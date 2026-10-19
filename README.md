@@ -28,12 +28,7 @@ Private tooling for the owner's Skyrim Special Edition modlist, run through Mod 
 | [Acquisition](docs/NEW-MODLIST-ACQUISITION.md) | `acquire-new-modlist` |
 | [Installation](docs/NEW-MODLIST-INSTALL.md) | `install-new-modlist` into a disposable trial profile |
 | [Audit](docs/NEW-MODLIST-AUDIT.md) | `audit-new-trial` |
-| [Winning inputs](docs/TRIAL-WINNING-INPUTS.md) | `materialize-trial-inputs`: private copies of the winning generator inputs |
 | [Trial localization](docs/TRIAL-LOCALIZATION.md) | Receipt-bound Traditional Chinese overlays for a trial |
-| [Semantic patches](docs/SEMANTIC-OVERRIDE-PATCHES.md) | `patch-trial-overrides`: explicit source-bound WRLD forwarding |
-| [Generation execution](docs/GENERATION-EXECUTION.md) | Scoped native generator candidates |
-| [Generated-artifact admission](docs/GENERATED-ARTIFACT-ADMISSION.md) | `admit-generated-artifact`: reviewed outputs into a separate trial |
-| [Trial feedback](docs/TRIAL-FEEDBACK.md) | `trial-feedback`, `inspect-trial-feedback`, `observe-trial-feedback` |
 | [Tool provisioning](docs/TOOL-PROVISIONING.md) | `ensure-tools` and the bounded 7-Zip bootstrap |
 | [Packed translation files](docs/ZHTW-PACKED.md) | `zhtw-check --packed` and `zhtw-queue --packed` for the existing modlist |
 
@@ -76,9 +71,8 @@ Private tooling for the owner's Skyrim Special Edition modlist, run through Mod 
 | `tools/system_one.py`, `tools/system_one_client.py` | System-One calibration schema, evaluator and binding check; the client is the only code that talks to the xor 1.2 sidecar's loopback llama-server |
 | `tools/autopilot.py`, `tools/autonomy*.py`, `tools/trial_qa_native.py` and the other pipeline modules | The automatic pipeline (`modops.py autopilot`, the launcher's "Full automatic"): run engine and stage tables, policy and consent layers, supply chain, and the observed-launch session owner. Enabled in the committed policy since 2026-10-18 (owner delegation, QS4) and run only after the user's consent; `localization_admission` stays off (see `docs/AUTONOMY-AMENDMENT.md`) |
 | `tools/Launcher/` | Windows launcher (C#, the compiler that ships with Windows): `Build-Launcher.ps1` embeds the toolkit into `bin/SkyrimModOps.exe`, `Test-Launcher.ps1` tests its non-UI logic |
-| `tools/GenerationHost/` | The original managed host console project of native generation, a distinct producer ([Generation execution](docs/GENERATION-EXECUTION.md)) |
 | `scripts/runtime/` | MO2/Skyrim QA: `SkyrimQa.ps1` (library), `Invoke-QaLaunch.ps1` (observed launch), `Capture-QaWindow.ps1` (bounded game-window capture), `Start-QaFrameCapture.ps1` (PresentMon frame-time capture), `Invoke-Mo2Tool.ps1` (runs one MO2 executable such as a generator through MO2), `Probe-Mo2Vfs.ps1` (read-only file hashes inside MO2's virtual file system), `qa_keys.py` (manual key sequence and screenshot), `qa_pilot.py` + `scenarios/` (System-One scenario driver), `qa_vision.py` (visual verdicts) |
-| `scripts/development/` | `Bounded-Native.ps1` (bounded native runner) with `Test-Bounded-Native.ps1` (its test), `run_tests_parallel.py` (the parallel test runner of CI's suite step), `Defender-Scan.ps1` (on-demand Defender scan), `Generation-Native.ps1` (internal native transport for generation runs, not an authorization) |
+| `scripts/development/` | `Bounded-Native.ps1` (bounded native runner) with `Test-Bounded-Native.ps1` (its test), `run_tests_parallel.py` (the parallel test runner of CI's suite step), `Defender-Scan.ps1` (on-demand Defender scan) |
 | `scripts/` | `check_public_privacy.py` (privacy gate for public exports) with `test_check_public_privacy.py` (its test), `export_public.py` (builds the public snapshot and runs the gate on it) |
 | `config/` | `modops-rules.json` (owner decisions as data), `local-settings.example.json` (template of the untracked `local-settings.json`), `modlist-catalog.json` (the owner's modlist catalog), `autonomy-policy.json` (the policy; every path off) |
 | `tests/` | `test_modops*.py` and the synthetic MO2 builder `mo2fixture.py` |

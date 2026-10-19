@@ -406,13 +406,6 @@ class CensusTests(unittest.TestCase):
             ("ni_fail", "status", "status"),  # ni_fail itself; its callers' literal NEEDS_HUMAN / DEFER statuses are counted above
         })
 
-    def test_the_sibling_modules_given_the_notes_object_only_report_errors(self):
-        for rel in ("tools/localization_inline_intent.py", "tools/admission_continuation.py", "tools/artifact_intake.py"):
-            methods = {n.func.attr for n in ast.walk(parsed(rel)) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
-                       and isinstance(n.func.value, ast.Name) and n.func.value.id == "notes"}
-            with self.subTest(module=rel):
-                self.assertLessEqual(methods, {"error"})
-
     def test_the_table_drives_the_passable_set(self):
         self.assertEqual({c for c, (_, passable) in CODES.items() if passable}, set(modops.AUDIT_LAUNCH_PASSABLE))
         self.assertTrue(all(kind in ("human", "warn", "info", "needs_human") for kind, _ in CODES.values()))

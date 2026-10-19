@@ -9,7 +9,7 @@ $form = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'MainForm.cs'))
 $core = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'Core.cs'))
 # R3 A1/A12: identity bookkeeping must not escape into worker cleanup.
 if ($form -notmatch '(?s)if \(isAutopilot\)\s*\{\s*try\s*\{\s*DateTime created = p\.CreationTimeUtc;.*?catch \(Exception ex\) \{ if \(reservation != null\) \{ state\["autopilot_run"\] = reservation; \} LogAutopilotIdentityFailure\(ex\); \}.*?catch \(Exception ex\) \{ LogAutopilotIdentityFailure\(ex\); \}\s*\}' -or
-    $form -notmatch 'if \(!\(keepAfterSuccess && code == 0\) && \(!isAutopilot \|\| !started \|\| childExited\)\)\s*\{\s*cleanupObserved = true;\s*cleanupProven = job.Terminate\(15000\);' -or
+    $form -notmatch 'if \(!\(keepAfterSuccess && code == 0\) && \(!isAutopilot \|\| !started \|\| childExited\)\)\s*\{\s*cleanupProven = job.Terminate\(15000\);' -or
     -not $form.Contains('childExited = p.HasExited;') -or
     -not $core.Contains('WaitForSingleObject(process, 0) == 0') -or
     $form -notmatch '(?s)void LogAutopilotIdentityFailure\(Exception ex\).*?try \{ Log\(ex.Message\); \} catch \(Exception\) \{ \}' -or
@@ -56,13 +56,18 @@ function Test-AutopilotPin([string]$source, [string]$name) {
     'start' {
       return ($start -match '^public bool StartAutopilot\(AutopilotRun.Session s\)\s*\{\s*if \(Occupied \|\| AutopilotRun.PendingStop\(Places.Data\).Pending\) \{ Log\(Lang.T\("busy"\)\); return false; \}' -and
         $start -match 'if \(RunModops\(AutopilotRun.Arguments\(s\), AfterAutopilot\)\)\s*\{\s*autopilotRunning = true;' -and
-        $start -notmatch 'RunOwnedModops|RunOwnedProcess|killOnClose')
+        $start -notmatch 'killOnClose|JobObject\(true\)')
+    }
+    'job' {
+      # RunProcess creates the one job of every command, the autopilot's included, without kill-on-close: the launcher's exit must not end the autopilot's children (the orphan and shutdown design).
+      $run = [regex]::Match($source, '(?s)bool RunProcess\(string exe, string args, string shown, Action<int> onExit, bool keepAfterSuccess, Dictionary<string, string> pinned, LineTaps taps = null\).*?(?=void LogAutopilotIdentityFailure)').Value
+      return ($run.Length -gt 0 -and [regex]::Matches($run, [regex]::Escape('job = new JobObject();')).Count -eq 1)
     }
     'alarm' { return ($after -match '^void AfterAutopilot\(int code\)\s*\{\s*autopilotRunning = false;' -and
       $after.Contains('bool alarm = AutopilotRun.Alarm(result, code);') -and
       $after.Contains('if ((code != 0 && code != 3 && code != 4) || alarm) { repeatTimer.Stop(); }')) }
     'modal' { return $after.Contains('if (alarm) { MessageBox.Show(this, text, Lang.T("nav.autopilot"), MessageBoxButtons.OK, MessageBoxIcon.Error); }') }
-    'token' { return ($source -match 'void StopAll\(\)\s*\{\s*if \(autopilotRunning\) \{ RequestAutopilotStop\(\); return; \}\s*autopilotStartToken = new object\(\);') }
+    'token' { return ($source -match 'void StopAll\(\)\s*\{\s*if \(autopilotRunning\) \{ RequestAutopilotStop\(\); return; \}\s*autopilotStartToken = new object\(\);\s*EndSeries\(\);') }
     'close' {
       $close = [regex]::Match($flatSource, 'bool ConfirmAutopilotKill\(\).*?(?=internal void ReadAutopilotStatus)').Value
       return $close.Contains('if (!shutdown && MessageBox.Show(this, Lang.T("ap.close"), Lang.T("nav.autopilot"), MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) { return false; }')
@@ -97,16 +102,25 @@ $mutations = @{
 }
 $flat = [regex]::Replace($form, '\s+', ' ')
 $weak = @()
-foreach ($name in @('start', 'alarm', 'modal', 'token', 'close', 'poll')) {
+foreach ($name in @('start', 'alarm', 'modal', 'token', 'job', 'close', 'poll')) {
   if (-not (Test-AutopilotPin $form $name)) { throw "R3 safeguard missing: $name" }
   if ($name -eq 'token') {
-    $mutant = $flat.Replace('return; } autopilotStartToken = new object(); RevokeObserve', 'return; } RevokeObserve')
+    # StopAll's own anchor: the close delegate rotates the token too, so the shorter anchor would delete two tokens at once.
+    $anchor = 'RequestAutopilotStop(); return; } autopilotStartToken = new object(); EndSeries();'
+    if ([regex]::Matches($flat, [regex]::Escape($anchor)).Count -ne 1) { throw 'R3 token mutation anchor must hit exactly one site' }
+    $mutant = $flat.Replace($anchor, 'RequestAutopilotStop(); return; } EndSeries();')
+    $tokens = [regex]::Escape($mutations['token'])
+    if ([regex]::Matches($flat, $tokens).Count - [regex]::Matches($mutant, $tokens).Count -ne 1) { throw 'R3 token mutation must delete exactly one token statement' }
+  } elseif ($name -eq 'job') {
+    $anchor = 'job = new JobObject();'
+    if ([regex]::Matches($flat, [regex]::Escape($anchor)).Count -ne 1) { throw 'R3 job mutation anchor must hit exactly one site' }
+    $mutant = $flat.Replace($anchor, 'job = new JobObject(true);')
   } else { $mutant = $flat.Replace($mutations[$name], '') }
   if ($mutant -eq $flat) { throw "R3 mutation did not change its site: $name" }
   if (Test-AutopilotPin $mutant $name) { $weak += $name }
 }
 if ($weak.Count) { throw ('R3 mutation survived: ' + ($weak -join ', ')) }
-'PASS R3 six in-memory safeguard deletion mutations'
+'PASS R3 seven in-memory safeguard mutations'
 # R4: restore the orphan-identity and shutdown pins at their own method/event sites.
 foreach ($name in @('restore-identity', 'shutdown')) {
   if (-not (Test-AutopilotPin $form $name)) { throw "R4 safeguard missing: $name" }
@@ -193,8 +207,8 @@ function Test-SeriesLiterals([string]$source) {
   # No bool overload: the member-exit path is the inMemberExit field.
   if ([regex]::Matches($s, 'EndSeries\(false\)|EndSeries\(true\)|bool refresh').Count -ne 0) { return $false }
   foreach ($required in @(
-    'autopilotStartToken = new object(); EndSeries(); RevokeObserve',
-    'RevokeObserve(NewListText("已按下停止", "Stop was pressed")); EndSeries();',
+    'autopilotStartToken = new object(); EndSeries(); newList = null; StopWatching();',
+    'RequestAutopilotStop(); return; } autopilotStartToken = new object(); EndSeries(); newList = null; autoMode = false;',
     'public void RequestAutopilotStop(AutopilotRun.StopAction action = AutopilotRun.StopAction.Request) { autopilotStartToken = new object(); EndSeries();',
     'internal void CancelSeries() { autopilotStartToken = new object(); EndSeries(); }',
     'bool Occupied { get { return busy || autoMode || suite != null || newList != null || autopilotRunning || seriesWaiting; } }',
@@ -234,8 +248,8 @@ function Test-SeriesLiterals([string]$source) {
 if (-not (Test-SeriesPins $form)) { throw 'S6b series site pins missing' }
 $seriesFlat = [regex]::Replace([regex]::Replace($form, '//[^\r\n]*', ''), '\s+', ' ')
 foreach ($text in @(
-  'autopilotStartToken = new object(); EndSeries(); RevokeObserve',
-  'RevokeObserve(NewListText("已按下停止", "Stop was pressed")); EndSeries();',
+  'autopilotStartToken = new object(); EndSeries(); newList = null; StopWatching();',
+  'RequestAutopilotStop(); return; } autopilotStartToken = new object(); EndSeries(); newList = null; autoMode = false;',
   'public void RequestAutopilotStop(AutopilotRun.StopAction action = AutopilotRun.StopAction.Request) { autopilotStartToken = new object(); EndSeries();',
   'internal void CancelSeries() { autopilotStartToken = new object(); EndSeries(); }',
   'seriesTimer.Stop(); seriesTimer.Dispose(); seriesTimer = null;',
@@ -277,6 +291,14 @@ foreach ($row in @(
 )) {
   $mutant = $seriesFlat.Replace($row[0], $row[1])
   if ($mutant -eq $seriesFlat -or (Test-SeriesPins $mutant)) { throw 'S6b individual tick-guard deletion survived or missed' }
+}
+# Stop and the close handler each rotate the start token before EndSeries(): deleting the token statement at either site is caught.
+foreach ($row in @(
+  @('autopilotStartToken = new object(); EndSeries(); newList = null; StopWatching();', 'EndSeries(); newList = null; StopWatching();'),
+  @('RequestAutopilotStop(); return; } autopilotStartToken = new object(); EndSeries(); newList = null; autoMode = false;', 'RequestAutopilotStop(); return; } EndSeries(); newList = null; autoMode = false;')
+)) {
+  $mutant = $seriesFlat.Replace($row[0], $row[1])
+  if ($mutant -eq $seriesFlat -or (Test-SeriesPins $mutant)) { throw 'S6b Stop/close token deletion survived or missed' }
 }
 foreach ($forbidden in @('KillRunning', 'ClearStop', 'RequestStop(', 'ReadAutopilotStatus', 'retryTimer', 'RunCycleAgain', 'AfterCycle', 'Settings.Load')) {
   foreach ($anchor in @(
@@ -507,7 +529,7 @@ function Test-BuildPins([string]$text) {
 if (-not (Test-BuildPins $buildSource)) { throw 'S5a-5 bundle pins missing: the exemption rule document, its digest check' }
 foreach ($row in @(
   @('first path list', "'config/autonomy-policy.json', 'docs/development/dedicated-instance-exemption.md'", "'config/autonomy-policy.json'"),
-  @('required list', "'scripts/development/Generation-Native.ps1', 'docs/development/dedicated-instance-exemption.md')", "'scripts/development/Generation-Native.ps1')"),
+  @('required list', "'scripts/development/Bounded-Native.ps1', 'docs/development/dedicated-instance-exemption.md')", "'scripts/development/Bounded-Native.ps1')"),
   @('digest check', '-cne $ruleSha) { throw ', '-cne $ruleSha) { Write-Host '),
   @('System One client, first path list', "'tools/system_one.py', 'tools/system_one_client.py', 'scripts/runtime'", "'tools/system_one.py', 'scripts/runtime'"),
   @('System One client, required list', "'tools/system_one.py', 'tools/system_one_client.py', 'config/autonomy-policy.json'", "'tools/system_one.py', 'config/autonomy-policy.json'"),
@@ -519,6 +541,41 @@ foreach ($row in @(
   if (Test-BuildPins $mutant) { throw "S5a-5 bundle mutation survived: $($row[0])" }
 }
 'PASS S5a-5 bundle payload pins with deletion mutations'
+# MIN-2b: the native generation and admission track, the input materializer and the semantic patch stage are gone from the fresh-list state machine.
+# A saved run that still carries one of their keys, phases or schemas is refused whole at the head of ValidateBindings (every Load, PrepareStep and
+# CompleteStep reaches it), and Load accepts only the four live schemas. NewModlistChecks tests the behaviour; these pins keep its sites in the source.
+$newListFlat = Get-Flat ([IO.File]::ReadAllText((Join-Path $PSScriptRoot 'NewModlist.cs')))
+function Test-RemovedTrackPins([string]$flat) {
+  foreach ($required in @(
+    'void ValidateBindings(bool verifyArtifacts) { RefuseRemovedTrackState();',
+    'static readonly string[] RemovedStateKeys = { "prepare_inputs", "patch_rules", "patch_rules_sha256", "game_data_provider", "materializer_packed_inputs", "materialized_root" };',
+    'static readonly string[] RemovedStatePrefixes = { "admission_", "native_", "semantic_", "materializer_" };',
+    'if (phase == "admission" || phase == "materialize" || phase == "semantic" || phase.StartsWith("native-", StringComparison.Ordinal)) throw new InvalidOperationException(',
+    'if (schema == SchemaRemovedGameData || schema == SchemaRemovedPackedGameData) throw new InvalidOperationException(',
+    'if (removed && !IsEmptyRemovedValue(item.Value)) throw new InvalidOperationException(',
+    'GetString(d, "schema") != SchemaPacked && GetString(d, "schema") != SchemaPackedInterface)) { throw new InvalidOperationException("Not a supported launcher new-list state file."); }',
+    'if (d != null && (GetString(d, "schema") == SchemaRemovedGameData || GetString(d, "schema") == SchemaRemovedPackedGameData)) throw new InvalidOperationException(')) {
+    if (-not $flat.Contains($required)) { return $false }
+  }
+  return $true
+}
+if (-not (Test-RemovedTrackPins $newListFlat)) { throw 'MIN-2b pins missing: the refusal of saved runs of the removed native generation and admission track' }
+foreach ($row in @(
+  @('the refusal call', 'void ValidateBindings(bool verifyArtifacts) { RefuseRemovedTrackState();', 'void ValidateBindings(bool verifyArtifacts) {'),
+  @('a removed key', '"game_data_provider", "materializer_packed_inputs", "materialized_root" };', '"materializer_packed_inputs", "materialized_root" };'),
+  @('the prepare_inputs key', '{ "prepare_inputs", "patch_rules", "patch_rules_sha256",', '{ "patch_rules", "patch_rules_sha256",'),
+  @('the native prefix', '{ "admission_", "native_", "semantic_", "materializer_" };', '{ "admission_", "semantic_", "materializer_" };'),
+  @('the admission prefix', '{ "admission_", "native_", "semantic_", "materializer_" };', '{ "native_", "semantic_", "materializer_" };'),
+  @('the materialize phase', 'phase == "materialize" ||', ''),
+  @('the native phases', '|| phase.StartsWith("native-", StringComparison.Ordinal)) throw', ') throw'),
+  @('the removed schemas', 'if (schema == SchemaRemovedGameData || schema == SchemaRemovedPackedGameData) throw', 'if (false) throw'),
+  @('the value test', 'if (removed && !IsEmptyRemovedValue(item.Value)) throw', 'if (false) throw'),
+  @('the Load schema list', 'GetString(d, "schema") != SchemaPacked && GetString(d, "schema") != SchemaPackedInterface))', 'GetString(d, "schema") != SchemaPacked))'))) {
+  $mutant = $newListFlat.Replace($row[1], $row[2])
+  if ($mutant -ceq $newListFlat) { throw "MIN-2b mutation did not change its site: $($row[0])" }
+  if (Test-RemovedTrackPins $mutant) { throw "MIN-2b mutation survived: $($row[0])" }
+}
+'PASS MIN-2b pins: saved runs of the removed track are refused, with deletion mutations'
 $observedLaunchSource = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'ObservedLaunch.cs'))
 $observedTestSource = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'tests\ObservedTests.cs'))
 if ($observedLaunchSource.Contains('Places.') -or $observedTestSource -match 'Places\.Data|LocalApplicationData|KillRunning' -or $observedTestSource -match 'autopilot.stop' -or
@@ -530,15 +587,9 @@ foreach ($source in @($pageSource, $runSource, $observedLaunchSource)) {
 }
 'PASS S5a-5 helper isolation and no report-only claims'
 # SX2: the launcher is on the xor 1.2 sidecar. The decider's names are gone from the launcher sources and each integration point is pinned at its own site
-# (the logic itself is tested in CoreTests: SystemOneOk, the URL rule, ChildEnvironment, ObserveBinding and the sidecar check).
+# (the logic itself is tested in CoreTests: SystemOneOk, the URL rule, ChildEnvironment and the sidecar check).
 function Test-SystemOnePins([hashtable]$flat, [string]$allText) {
   $required = [ordered]@{
-    'NewModlistPage.cs' = @(
-      'return new ObserveToken(s.Mo2Root, s.GameData, s.SystemOneDir, s.SystemOneUrl, Places.Root, python, Places.Evidence, launcherRoot, baseline, trial, utc, uptime);',
-      'if (ObserveBinding.SettingsChanged(s, token.Mo2Root, token.GameData, token.SystemOneDir, token.SystemOneUrl)) return NewListText(',
-      'if (!Settings.SystemOneOk(token.SystemOneDir)) { return Lang.T("qa.needs"); }',
-      'Dictionary<string, string> pinned = ObserveBinding.Pinned(token.Mo2Root, token.GameData, token.SystemOneDir, token.SystemOneUrl, token.Baseline);',
-      'if (!Settings.SystemOneOk(s.SystemOneDir)) { throw new InvalidOperationException(Lang.T("qa.needs")); }')
     'Pages.cs' = @(
       'string normalizedUrl = SystemOneUrl.FromField(systemOneUrl.Text); if (normalizedUrl == null) { Log(Lang.T("settings.system_one_url.bad")); ShowLog(); return; }',
       's.SystemOneDir = systemOne.Text.Trim(); s.SystemOneUrl = normalizedUrl; s.AutopilotMo2Root = dedicated.Text.Trim(); try { s.Save(Occupied); }',
@@ -556,7 +607,8 @@ function Test-SystemOnePins([hashtable]$flat, [string]$allText) {
   }
   foreach ($file in $required.Keys) { foreach ($r in $required[$file]) { if (-not $flat[$file].Contains($r)) { return $false } } }
   if ([regex]::Matches($flat['MainForm.cs'], [regex]::Escape('Settings.SystemOneOk(s.SystemOneDir)')).Count -ne 5) { return $false }
-  if ([regex]::Matches($flat['NewModlistPage.cs'], [regex]::Escape('Settings.SystemOneOk(')).Count -ne 4) { return $false }
+  # the fresh-list page starts no game and so holds no System One precondition
+  if ([regex]::Matches($flat['NewModlistPage.cs'], [regex]::Escape('Settings.SystemOneOk(')).Count -ne 0) { return $false }
   # the URL field keeps no trim of its own: the rule (SystemOneUrl.FromField) takes the raw text, white space around a URL included
   if ($flat['Pages.cs'].Contains('systemOneUrl.Text.Trim()')) { return $false }
   # nothing of the decider is left in the launcher sources (the three retired MODOPS_DECIDER_* names stay in ChildEnvironment only, as variable names)
@@ -566,13 +618,9 @@ function Test-SystemOnePins([hashtable]$flat, [string]$allText) {
 }
 $sx2Flat = @{}
 foreach ($name in @('NewModlistPage.cs', 'Pages.cs', 'ModelTab.cs', 'MainForm.cs')) { $sx2Flat[$name] = Get-Flat ([IO.File]::ReadAllText((Join-Path $PSScriptRoot $name))) }
-if (-not (Test-SystemOnePins $sx2Flat $allSource)) { throw 'SX2 pins missing: the System One folder and URL at the settings page, the model page, the check row, the QA buttons and the observed-launch token, or a trace of the decider' }
+if (-not (Test-SystemOnePins $sx2Flat $allSource)) { throw 'SX2 pins missing: the System One folder and URL at the settings page, the model page, the check row and the QA buttons, or a trace of the decider' }
 foreach ($row in @(
-  @('NewModlistPage.cs', 'the token captures the folder and URL', 'return new ObserveToken(s.Mo2Root, s.GameData, s.SystemOneDir, s.SystemOneUrl, Places.Root,', 'return new ObserveToken(s.Mo2Root, s.GameData, s.SystemOneDir, "", Places.Root,'),
-  @('NewModlistPage.cs', 'the boundary re-check', 'if (ObserveBinding.SettingsChanged(s, token.Mo2Root, token.GameData, token.SystemOneDir, token.SystemOneUrl)) return NewListText(', 'if (s.Invalid) return NewListText('),
-  @('NewModlistPage.cs', 'the boundary precondition', 'if (!Settings.SystemOneOk(token.SystemOneDir)) { return Lang.T("qa.needs"); }', ''),
-  @('NewModlistPage.cs', 'the pinned child variables', 'Dictionary<string, string> pinned = ObserveBinding.Pinned(token.Mo2Root, token.GameData, token.SystemOneDir, token.SystemOneUrl, token.Baseline);', 'Dictionary<string, string> pinned = new Dictionary<string, string> { { "MODOPS_MO2_ROOT", token.Mo2Root } };'),
-  @('NewModlistPage.cs', 'the click precondition', 'if (!Settings.SystemOneOk(s.SystemOneDir)) { throw new InvalidOperationException(Lang.T("qa.needs")); }', ''),
+  @('NewModlistPage.cs', 'a System One precondition on the fresh-list page', 'bool NewListReady() { ', 'bool NewListReady() { if (!Settings.SystemOneOk(Settings.Load().SystemOneDir)) { return false; } '),
   @('Pages.cs', 'the URL field goes through the rule with its raw text', 'string normalizedUrl = SystemOneUrl.FromField(systemOneUrl.Text);', 'string normalizedUrl = SystemOneUrl.Normalize(systemOneUrl.Text.Trim());'),
   @('Pages.cs', 'a trim of the URL text beside the rule', 'string normalizedUrl = SystemOneUrl.FromField(systemOneUrl.Text);', 'string normalizedUrl = SystemOneUrl.FromField(systemOneUrl.Text); systemOneUrl.Text = systemOneUrl.Text.Trim();'),
   @('Pages.cs', 'the URL refusal', 'if (normalizedUrl == null) { Log(Lang.T("settings.system_one_url.bad")); ShowLog(); return; }', ''),

@@ -125,13 +125,11 @@ class ShippedSetTests(unittest.TestCase):
         "tools/Launcher/tests/autopilot-summary-v4-INTERRUPTED.json", "tools/Launcher/tests/autopilot-summary-v4-LIMIT.json", "tools/Launcher/tests/autopilot-summary-v4-REFUSED-DEFER.json",
         "tools/Launcher/tests/dedicated-check-for-mark.json", "tools/Launcher/tests/dedicated-instance-marker.golden.json"]
     LAUNCHER_PRIVATE = ["tools/Launcher/Test-Launcher.ps1", "tools/Launcher/tests/CoreTests.cs", "tools/Launcher/tests/ObservedTests.cs"]
-    GENERATION_HOST_SHIPPED = ["tools/GenerationHost/EngineSession.cs", "tools/GenerationHost/GenerationHost.csproj", "tools/GenerationHost/OwnedPaths.cs",
-                               "tools/GenerationHost/Program.cs", "tools/GenerationHost/Protocol.cs"]
 
-    def test_the_shipped_files_under_the_two_folder_prefixes_are_exactly_these(self):
-        """INCLUDE names tools/Launcher/ and tools/GenerationHost/ as folders, so a file added under either would ship unseen. The exact lists make that a decision."""
+    def test_the_shipped_files_under_the_launcher_folder_prefix_are_exactly_these(self):
+        """INCLUDE names tools/Launcher/ as a folder, so a file added under it would ship unseen. The exact list makes that a decision."""
         files = candidates()
-        for prefix, want, private in (("tools/Launcher/", self.LAUNCHER_SHIPPED, self.LAUNCHER_PRIVATE), ("tools/GenerationHost/", self.GENERATION_HOST_SHIPPED, [])):
+        for prefix, want, private in (("tools/Launcher/", self.LAUNCHER_SHIPPED, self.LAUNCHER_PRIVATE),):
             with self.subTest(prefix=prefix):
                 self.assertEqual(sorted(f for f in files if f.startswith(prefix) and export_public.shipped(f)), sorted(want),
                                  "a file under " + prefix + " would ship (or stop shipping) without this list changing")

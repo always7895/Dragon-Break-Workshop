@@ -48,7 +48,7 @@ The bootstrap bounds downloads to the pinned payload sizes, each native bootstra
 
 **Manual resolution (deliberately not automated).** Interrupted, retained, unknown or locked states are never repaired by the tool. After checking that no process uses the root, either choose a new `--root` or remove this toolkit-owned private root by hand. A stale lock is removed by hand, never by age or process id. Up to 32 attempt folders are kept; more ask for a new root.
 
-**Protection.** Any folder that holds the marker `SKYRIM-MODOPS-PANDORA-TOOL` (by logical or resolved ancestry) refuses `--out-root` of `materialize-trial-inputs`, the reports of `install-new-modlist`, `audit-new-trial` and `materialize-trial-inputs`, and the global `--report` of every command, independent of configuration and checked again immediately before the report is written. A tool root may not lie in an MO2 or game folder, a cache, another tool root, or the configured MO2, game, saves and formal-saves folders.
+**Protection.** Any folder that holds the marker `SKYRIM-MODOPS-PANDORA-TOOL` (by logical or resolved ancestry) refuses the reports of `install-new-modlist` and `audit-new-trial`, and the global `--report` of every command, independent of configuration and checked again immediately before the report is written. A tool root may not lie in an MO2 or game folder, a cache, another tool root, or the configured MO2, game, saves and formal-saves folders.
 
 **Not claimed.**
 - A SHA256 is not authenticity: the executable is unsigned, the release is not immutable, no attestation was verified, the binary was not reproduced from source, and the embedded .NET runtime and 78 NuGet packages carry licenses that this project has not verified.

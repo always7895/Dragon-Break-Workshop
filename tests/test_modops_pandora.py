@@ -64,10 +64,6 @@ UNCHANGED_SOURCE_SHA256 = {
         "cb739a1072c9870a3beff28762ecdf81a8413e658538bedf3fbbe18ae721b19f",
     "cmd_ensure_tools":
         "733fec83ff1f59f5b5ed68d55478e6477d3d7c4f22cfe78a414cba6806261624",
-    "tm_takeback_published":
-        "e8c99bcb0cc7dc533e0172caa457cf4d9802d9039b731d5c69ff617b197aefe2",
-    "tm_recover_published":
-        "09a1f9bb83c16c795b69f4a929e0342c0647895d75472462e6116614704bf708",
     "tm_ledger_rollback":
         "53b79b1aada6211a34de2200eb96c45d6552fcf8e9c54e33180f34f4919d028b",
     "tm_mkdir_owned":
@@ -84,24 +80,12 @@ UNCHANGED_SOURCE_SHA256 = {
         "60876ac3dc0e4e21657773dcba353629f756148d2066afc9b285244705480d3a",
     "tm_journal_append":
         "bc5961dce7039615c83dac237027ec32b89f34e290b9e62aa857dd7679f3752a",
-    "tm_copy_bounded":
-        "f3dfb0050a9de9e9a4ac4eb9e7573f722a14a05d42e95212da426887d5c533ff",
-    "tm_observe_state":
-        "2bc091f284d827de8f39d0e68a53b7018800d679f9d234602a2645af8051fd3b",
-    "tm_preflight_destinations":
-        "fd8fa2a2a8696e52cdc022fff6619879d134c0c59192e4d906c3aad986f7eb14",
-    "tm_outroot_ancestry_guard":
-        "bde937f5dc92a55a897d468414ec2da25fa9b14b6b7a89a26af5b95a5808948b",
-    "tm_report_marker_guard":
-        "719198e48e932855e8c3fcd6e10e6a76b5aeeb8ef339a894709e8ea4106663bc",
     "ni_report_guard":
         "7b215f255842da324da9ac80b449270f5450374482cb9fd8da32b18f5453426b",
     "plan_write":
         "05c5096f1397bb24647ff468fff9a1aa5ccf5496e3c6085c4af57b307ba03e64",
     "audit_read":
         "0d931927081aaec526bb0165fd72bc125e1b24ee875c7b50cbb01d623d5dc90e",
-    "audit_digest":
-        "4fb5395cb3bcb5a27e35b3cc5bf79943cf30376275253b625f685e39e551704b",
     "audit_charge":
         "fafd5ee8b0a1d5f5e2721e32c5ef3fd2bd66a5d1b83b5a9204f0a0b31d7707c0",
     "acquire_get":
@@ -336,7 +320,7 @@ class UnchangedCodeTests(unittest.TestCase):
         return sha(ast.get_source_segment(self.source, self.nodes[name]).encode("utf-8"))
 
     def test_generic_guards_and_shared_primitives_are_byte_identical(self):
-        self.assertEqual(len(UNCHANGED_SOURCE_SHA256), 38)
+        self.assertEqual(len(UNCHANGED_SOURCE_SHA256), 30)
         # Fresh-list launcher integration exposed ordinary deep-cache Windows I/O failures. Admit ONLY these exact
         # adapter-bearing bodies, then remove those wrappers and require the original pinned bytes as well. None of the
         # original link/type/size/hash/publication predicates or the historical pin values may change.
@@ -344,10 +328,6 @@ class UnchangedCodeTests(unittest.TestCase):
             "ni_archive": "485c32412dd79affad750770dffcd6f34c82c532085f56992572c93324f19795",
             "_Acquirer": "ceae103c6bc0436cf42ad374ad32ea622783e150a3238ea1a193d5a7c04b428e",
         }
-        # private-evidence/reviews/game-data-provider-resume-20261004/RESULT.md and
-        # private-evidence/reviews/materializer-packed-20261006/RESULT.md: game-root and packed-option guards.
-        # Keep the historical pin; admit only this exact later body.
-        reviewed = {"tm_preflight_destinations": "a5dd1a4d5767a6ce4c36674447973e757cb8b53b77f293bf0d2fc51ced92ff93"}
         # private-evidence/reviews/autonomy-s2-20261007: pin the new inspection adapters, then mechanically undo only
         # the extracted ZIP listing and keyword-only disk switch to require the ORIGINAL historical digests too.
         inspection_adapters = {
@@ -417,7 +397,7 @@ class UnchangedCodeTests(unittest.TestCase):
                         call = "            entries, total = ni_zip_members(z, lim, where, work, archive_size=archive.stat().st_size)"
                         self.assertEqual(text.count(call), 1)
                         text = text.replace(call, inline)
-                self.assertEqual(sha(text.encode("utf-8")), reviewed.get(name, digest))
+                self.assertEqual(sha(text.encode("utf-8")), digest)
 
     def test_automated_acquisition_adapters_do_not_relax_the_historical_pin(self):
         pin = "3a910dd18cb274779e7aac01c8ad30e1121748d5e5b9882b409337be749051a4"  # the S3 route/digest additions plus the D4 owner_supplied clause
@@ -1125,8 +1105,7 @@ class ZipAdmissionTests(ProvisionBase):
 
 
 class RetentionTests(ProvisionBase):
-    FORBIDDEN = ("tm_verify_tree", "pd_alias_proof", "tm_ledger_rollback", "tm_owned_delete", "tm_takeback_published",
-                 "tm_recover_published")
+    FORBIDDEN = ("tm_verify_tree", "pd_alias_proof", "tm_ledger_rollback")
 
     def install(self, fault=None):
         """Wrap every recovery primitive and the destructive os calls; calls made after the injected fault are recorded."""
@@ -1223,7 +1202,7 @@ class RetentionTests(ProvisionBase):
         self.assertEqual(self.counts["pd_alias_proof"], 2)
         self.assertEqual(self.counts["os.rename"], 1)
         self.assertEqual(self.counts["os.unlink"], 1)
-        for name in ("tm_ledger_rollback", "tm_owned_delete", "tm_takeback_published", "tm_recover_published"):
+        for name in ("tm_ledger_rollback",):
             self.assertNotIn(name, self.counts)
         self.assertNotIn("os.replace", self.counts)
         self.assertNotIn("os.rmdir", self.counts)
@@ -1811,12 +1790,17 @@ class ProtectionTests(ProvisionBase):
         alias = self.tmp / "alias"
         junction(self.root, alias)
         self.addCleanup(os.rmdir, alias)
-        for out in (self.root, self.root / "new", self.root / ".state", self.identity, self.root / self.h8 / "x", alias,
+        def guard(out):
+            # The shared guard exactly as the localization commands call it for their --out-root.
+            modops.ni_protected_ancestry_guard(dict.fromkeys((*out.parents, *out.resolve().parents)), "TRIAL_LOCALIZATION", "--out-root")
+        # The root itself and its alias exist, so a localization --out-root equal to either is refused as an existing output instead
+        # (TRIAL_LOCALIZATION_OUTPUT_EXISTS, tested with the output guard); everything below them is refused by this ancestry predicate.
+        for out in (self.root / "new", self.root / ".state", self.identity, self.root / self.h8 / "x",
                     alias / "new", alias / ".state" / self.h8):
             with self.subTest(out=str(out)):
-                self.refused(lambda out=out: modops.tm_outroot_ancestry_guard(out), "MATERIALIZE_OUTPUT_UNSAFE")
-        modops.tm_outroot_ancestry_guard(self.tmp / "beside")
-        modops.tm_outroot_ancestry_guard(self.tmp / "elsewhere" / "deep")
+                self.refused(lambda out=out: guard(out), "TRIAL_LOCALIZATION_OUTPUT_UNSAFE")
+        guard(self.tmp / "beside")
+        guard(self.tmp / "elsewhere" / "deep")
 
     def test_reports_of_the_shared_guard_are_refused_inside_the_root_and_its_aliases(self):
         alias = self.tmp / "alias2"
@@ -2265,6 +2249,112 @@ class RepairOneTests(ProvisionBase):
         self.assertIn("ownership-checked lock", doc)
         self.assertIn("scheduled success path still renames, verifies and commits after `PUBLISH`", doc)
         self.assertIn("After a failure at or after the", modops.pd_provision.__doc__)
+
+
+@unittest.skipUnless(WINDOWS, "junction and marker ancestry checks require Windows")
+class GenerationRootProtectionTests(unittest.TestCase):
+    """An existing generation root (a folder holding the SKYRIM-MODOPS-GENERATION marker) stays protected after the generation commands
+    were retired: nothing is written below it, reports included, whatever the command and however the path is spelled. These tests
+    moved here from the retired generation tests; the root is a synthetic marker folder because no command creates one any more."""
+
+    GID = "0123456789ab"
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.tmp = Path(temp.name).resolve()
+        self.root = self.tmp / "work" / "gen"
+        self.gid = self.root / ".state" / self.GID
+        self.gid.mkdir(parents=True)
+        (self.root / modops.GENERATION_MARKER_NAME).write_bytes(b"synthetic generation marker\n")
+        self.context = self.gid / "context.json"
+        self.context.write_bytes(b"{}\n")
+
+    def refused(self, call, code):
+        with self.assertRaises(modops.ModopsError) as caught:
+            call()
+        self.assertEqual(caught.exception.code, code, str(caught.exception))
+
+    def cli(self, *args):
+        err = io.StringIO()
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+            code = run(list(args))
+        return code, err.getvalue()
+
+    def test_the_shared_output_guards_refuse_a_generation_root_and_everything_below_it(self):
+        alias = self.tmp / "work" / "alias-root"
+        junction(self.root, alias)
+        self.addCleanup(lambda: os.path.lexists(alias) and os.rmdir(alias))
+        before = snapshot(self.root)
+        for out in (self.root / "new", self.root / ".state", self.gid, alias / "new", alias / ".state"):
+            with self.subTest(out=str(out)):
+                self.refused(lambda out=out: modops.ni_protected_ancestry_guard(
+                    dict.fromkeys((*out.parents, *out.resolve().parents)), "TRIAL_LOCALIZATION", "--out-root"), "TRIAL_LOCALIZATION_OUTPUT_UNSAFE")
+        for prefix in ("AUDIT", "INSTALL"):
+            for report in (self.context, self.root / "r.json", alias / "r.json", self.root / ".state" / "x" / "r.json"):
+                with self.subTest(prefix=prefix, report=str(report)):
+                    args = mock.Mock(report=str(report))
+                    self.refused(lambda: modops.ni_report_guard(args, prefix, set(), [("the target MO2 instance", self.tmp / "mo2")], []),
+                                 prefix + "_OUTPUT_UNSAFE")
+        self.refused(lambda: modops.ensure_pandora(self.root / "tool2", min_free_mib=1), "PANDORA_OUTPUT_UNSAFE")
+        self.assertEqual(snapshot(self.root), before)
+        self.assertEqual(sorted(p.name for p in self.root.iterdir()), sorted([modops.GENERATION_MARKER_NAME, ".state"]))
+
+    def test_the_global_report_of_any_command_is_refused_inside_a_generation_root_and_a_report_elsewhere_still_works(self):
+        before = snapshot(self.root)
+        ran = []
+        with mock.patch.object(modops, "cmd_hardware", lambda args: ran.append(1) or 0):
+            for report in (self.context, self.root / "r.json", self.gid / "x.json"):
+                code, err = self.cli("--report", str(report), "hardware")
+                self.assertEqual(code, 1)
+                self.assertIn("GENERATION_REPORT_IN_ROOT", err)
+            self.assertEqual(ran, [])  # refused before the command started
+            self.assertEqual(snapshot(self.root), before)
+            elsewhere = self.tmp / "work" / "reports" / "r.json"
+            self.assertEqual(self.cli("--report", str(elsewhere), "hardware")[0], 0)
+            self.assertEqual(json.loads(elsewhere.read_text())["status"], "PASS")
+
+    def test_a_report_parent_retargeted_into_a_generation_root_while_the_command_runs_is_refused_at_the_write(self):
+        decoy, link = self.tmp / "work" / "decoy", self.tmp / "work" / "link"
+        decoy.mkdir()
+        junction(decoy, link)
+        self.addCleanup(lambda: os.path.lexists(link) and os.rmdir(link))
+
+        def stub(args):
+            os.rmdir(link)
+            junction(self.gid, link)
+            return 0
+        with mock.patch.object(modops, "cmd_hardware", stub):
+            code, err = self.cli("--report", str(link / "r.json"), "hardware")
+        self.assertEqual(code, 1)
+        self.assertIn("GENERATION_REPORT_IN_ROOT", err)
+        self.assertEqual([p.name for p in self.gid.iterdir() if p.is_file()], ["context.json"])
+
+    def test_a_report_below_a_link_inside_a_generation_root_is_refused_by_its_logical_ancestry(self):
+        decoy, link = self.tmp / "work" / "decoy3", self.root / "out-link"
+        decoy.mkdir()
+        junction(decoy, link)
+        self.addCleanup(lambda: os.path.lexists(link) and os.rmdir(link))
+        with mock.patch.object(modops, "cmd_hardware", lambda args: 0):
+            code, err = self.cli("--report", str(link / "r.json"), "hardware")
+        self.assertEqual(code, 1)
+        self.assertIn("GENERATION_REPORT_IN_ROOT", err)
+        self.assertFalse((decoy / "r.json").exists())
+
+    def test_a_marker_appearing_above_the_report_while_the_command_runs_is_refused(self):
+        decoy, link = self.tmp / "work" / "decoy2", self.tmp / "work" / "link2"
+        decoy.mkdir()
+        junction(decoy, link)
+        self.addCleanup(lambda: os.path.lexists(link) and os.rmdir(link))
+
+        def stub(args):
+            (decoy / modops.GENERATION_MARKER_NAME).write_bytes(b"synthetic generation marker\n")
+            return 0
+        with mock.patch.object(modops, "cmd_hardware", stub):
+            code, err = self.cli("--report", str(link / "r.json"), "hardware")
+        self.assertEqual(code, 1)
+        self.assertIn("GENERATION_REPORT_IN_ROOT", err)
+        self.assertFalse((decoy / "r.json").exists())
 
 
 class RepairTwoTests(ProvisionBase):

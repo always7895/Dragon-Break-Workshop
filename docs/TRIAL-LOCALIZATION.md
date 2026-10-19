@@ -6,13 +6,13 @@ This path creates a private translation queue and an isolated Traditional Chines
 
 ## Pipeline and launcher
 
-Selecting an explicit localization rules JSON on the fresh-list page enables these optional steps after audit PASS and optional input materialization:
+Selecting an explicit localization rules JSON on the fresh-list page enables these optional steps after audit PASS:
 
 1. `export-trial-localization` captures receipt-known winning loose translation tables (and explicitly selected packed translation files in any localization mode, below).
 2. `zhtw-translate` uses the existing configured provider and deterministic translation validator, with frozen queue/rules SHA256 arguments.
 3. `build-trial-localization --package` re-audits the source trial, validates the complete result, and writes a private overlay, per-source ZIPs and an unreviewed candidate catalogue.
 
-Rules are frozen before any stage starts. A run with no rules selected retains the existing pipeline. Empty permitted queues skip the model step, but unresolved rights and broader coverage gaps remain in the manifest. A completed overlay intentionally returns NEEDS_HUMAN and starts no later mutation; it is not installed or accepted. Optional semantic steps remain pending when this stop is reached.
+Rules are frozen before any stage starts. A run with no rules selected retains the existing pipeline. Empty permitted queues skip the model step, but unresolved rights and broader coverage gaps remain in the manifest. A completed overlay intentionally returns NEEDS_HUMAN and starts no later mutation; it is not installed or accepted.
 
 The same page provides standalone export/build actions using the selected trial receipt, original catalogue and localization rules. Its queue-directory and translated-JSONL selectors support the isolated build path. Resume verifies saved artifact and source hashes; it never silently changes rules or targets.
 
@@ -43,7 +43,7 @@ The builder regenerates the current queue projection and requires it to equal th
 
 Files are created exclusively under the private output root, read back, and checked again before publication. Rules, translated inputs, queue inputs, trial observations and source table bytes are rechecked. Only an exclusively published final `manifest.json` marks completion; failed partial directories remain evidence and are not automatically adopted or cleaned. Reports and outputs are excluded from MO2/game/save/formal-baseline roots and from the source queue and input files.
 
-`activated`, `runtime_ready` and `accepted` remain false. The overlay manifest records queue/translation/source/output digests. The builder also retains exact original `translation-rules.json` bytes and their manifest binding, outside the installable ZIPs, so admission can reproduce deterministic validation without substituting current settings. The launcher binds the reported rules snapshot as well as overlay/package files and rechecks them on resume.
+`activated`, `runtime_ready` and `accepted` remain false. The overlay manifest records queue/translation/source/output digests. The builder also retains exact original `translation-rules.json` bytes and their manifest binding, outside the installable ZIPs. The launcher binds the reported rules snapshot as well as overlay/package files and rechecks them on resume.
 
 ## Private package/composition bridge
 
@@ -54,8 +54,6 @@ For a nonempty overlay, `--package` creates one ZIP per exact source provider, n
 The generated catalogue retains **unreviewed** qualification, unverified hash trust and unknown rights, resource/ranking/runtime/linguistic claims. Knowing the ZIP bytes does not approve their contents or redistribution. The source-version dependency is useful planning data, not by itself a byte-level compatibility admission: review/composition must also respect the recorded original archive digest, including same-version source rebuilds.
 
 All package files pass the same exclusive-write, readback, pre-publication and source-recheck path as the overlays. The launcher retains the ZIP/catalogue hashes, requires one catalogue candidate per private archive with matching names/digests/manual retrieval, and rechecks them on resume. It never selects this catalogue for installation automatically.
-
-The [explicit generated-artifact admission](GENERATED-ARTIFACT-ADMISSION.md) path binds a supplied review to exact source/archive/evidence bytes, rechecks winning providers, upstream rights and the frozen-rule source-key merge, and derives a reviewed combined catalogue/request with fresh folder labels. Its launcher entry connects to the existing guarded planner/acquisition/separate-trial installer. It never appends into the producing trial or rewrites its receipt; the new trial's conflict audit and runtime gates still apply.
 
 ## Optional plugin string tables (binary localization)
 
@@ -74,7 +72,7 @@ The options change the manifest schemas to `modops.trial-localization-queue.v2` 
 
 - **STRINGS / DLSTRINGS / ILSTRINGS** ([UESP String Table File Format](https://en.uesp.net/wiki/Skyrim_Mod:String_Table_File_Format)): header count and data size must describe exactly the file's bytes; ids must be unique; offsets may alias and need not be sorted; every referenced string must be NUL-terminated (DL/IL: a `uint32` length that includes the NUL, exactly one trailing NUL, no inner NUL); the sorted distinct offsets must tile the data area exactly, which is checked before any string is searched, sliced or allocated, so unreferenced, overlapping, nested or trailing bytes refuse the table with linear work (aliased identical offsets and an unordered directory stay valid).
   - Rebuild changes the requested ids and re-encodes the others as canonical UTF-8 (see above), preserves id order, keeps aliases among untouched ids as aliases and never lets a translated id share storage; the rebuilt bytes are reparsed and every id's decoded value, the id order, the alias relationships and the all-UTF-8 property are proved.
-  - The set of untouched strings that the rebuild rewrites (`normalized` count and `normalized_sha256` per table) is bound in the queue manifest, rechecked at build time and recomputed at admission, which reconstructs the exact same bytes.
+  - The set of untouched strings that the rebuild rewrites (`normalized` count and `normalized_sha256` per table) is bound in the queue manifest, rechecked at build time.
 - **Row text form**: line breaks and tabs are carried as the reversible escapes `\n`, `\r`, `\t`, which the existing placeholder validator already protects; a string containing a backslash or another control character, or longer than 8,192 characters, is not queued and is reported under `unsupported`. Translated rows must keep the escape sequence exactly.
 - **BSA v104 (zlib) and v105 (LZ4 frame)** ([UESP Archive File Format](https://en.uesp.net/wiki/Skyrim_Mod:Archive_File_Format); TES5Edit `wbBSArchive.pas` for the compression toggle `0x40000000`, per-archive flag `0x4`, embedded names and the stored size that includes the embedded name and the uncompressed-size field): the whole header, folder records, file records and name blocks are bounds- and consistency-checked before any member is read; names must be ASCII, safe path components and unique; there are no root-level members; file data must lie after the metadata, inside the archive and without overlap or aliasing; unknown flag bits, Xbox/XMem archives, archives without directory/file names and other versions are refused.
   - Lookup identity is verified, not trusted from the name tables: each stored folder offset must equal that folder's name-block start plus the file-name-block length (`wbBSArchive.pas`), every folder and file hash must equal the TES5 hash recomputed from the stored name (`wbHash.pas` `_TES4`, unsigned bytes, extension bits for `.kf/.nif/.dds/.wav`; written from the wire-format facts, ASCII names only, so unknown name encodings stay refused), and folder hashes, and the file hashes within each folder, must be strictly ascending unsigned 64-bit values, so colliding hashes are refused as ambiguous.
@@ -101,19 +99,19 @@ Only a table whose file name is `<stem>_english.<strings|dlstrings|ilstrings>` a
   - Base-game and Creation Club archives actually in the game's `Data` folder, INI-listed and other providers outside the receipt are not covered (a receipt mod's own base-master-named archive is the only exception, scanned as above); a table whose plugin is not an active receipt-known one is `STRING_TABLE_PLUGIN_UNKNOWN`.
 - Provider modification **and** translation rights with evidence are required, exactly as for loose text; otherwise `TRANSLATION_RIGHTS_UNRESOLVED` and no rows.
 - Per table the manifest binds: the provider candidate, the plugin (name, mod, audited digest), the raw SHA-256 of the table bytes, the source rule, string/queued/normalized counts, why strings were not queued (`blank`, `untranslatable`, `already_target`, `no_letters`) or are unsupported (`text_backslash`, `text_control`, `too_long`; they are never translated and keep their decoded value), and for packed tables the container (path, size, SHA-256, BSA version/flags) and member (path, stored and extracted size, codec, extracted SHA-256). Every applicable archive is read completely once to build its index: its SHA-256 must equal the audited inventory digest and its metadata must be byte-identical across both readings before the index counts, so a verified absence of tables is as bound as a verified table; an archive that supplies a selected table is read and verified again for the extraction.
-- The codec's own SHA-256 is part of the manifest inputs and is rechecked (with the receipt, rules, rows, containers and gaps) before publication and at admission.
+- The codec's own SHA-256 is part of the manifest inputs and is rechecked (with the receipt, rules, rows, containers and gaps) before publication.
 
 ### Packed string-table precedence (`--packed-precedence`)
 
 **Source-only and untested: not imported, compiled, built or run, and no archive of a real modlist has been read with it.**
 
-`--packed-precedence` is valid **only together with `--binary-strings`** (with `--inline-plugin-text` the run is refused) and adds the one frozen option `packed_precedence` = `skyrim-se-archive-precedence.v1` to the v2 `options`, so build and admission re-derive with it.
+`--packed-precedence` is valid **only together with `--binary-strings`** (with `--inline-plugin-text` the run is refused) and adds the one frozen option `packed_precedence` = `skyrim-se-archive-precedence.v1` to the v2 `options`, so build re-derives with it.
 - The launcher's default-off **Resolve string-table source ties with the archive precedence model (runtime-unqualified)** box is available only with string tables; clearing string tables clears it.
-- Pipeline export/build use the frozen `localization_packed_precedence` choice (run schema v4, or v5 with the game-Data provider, unless either v6 packed option selects the umbrella schema); standalone export/build use the current box.
+- Pipeline export/build use the frozen `localization_packed_precedence` choice (run schema v4, unless packed Interface translation selects the v6 umbrella schema); standalone export/build use the current box.
 - [Saved-state and refusal rules](NEW-MODLIST-LAUNCHER.md#optional-packed-string-table-precedence-runtime-unqualified) prevent silently dropping or changing the mode.
 - Without the flag, options and source-selection behavior stay unchanged.
 
-With this option (or `--packed-interface` below), manifest inputs also bind the bundled `container_layer.py` bytes as `container_layer_sha256`, beside `codec_sha256`. The whole-input export/build recheck includes it; admission compares it to the bundled module once, just like the codec digest, and refuses that key when the option is absent. With the option present but the digest key missing, admission refuses with `ARTIFACT_ADMISSION_PRODUCER`: "archive precedence module digest missing; regenerate the artifact"; a present but mismatching digest retains the bytes-changed refusal. Flag-absent collection does not resolve the container-layer module.
+With this option (or `--packed-interface` below), manifest inputs also bind the bundled `container_layer.py` bytes as `container_layer_sha256`, beside `codec_sha256`. The whole-input export/build recheck includes it. Flag-absent collection does not resolve the container-layer module.
 
 It changes exactly one thing: the two gaps `STRING_TABLE_SOURCE_AMBIGUOUS` (a table exists loose **and** packed) and `STRING_TABLE_PACKED_AMBIGUOUS` (several examined archives hold it) may be resolved by the runtime-unqualified `skyrim-se-archive-precedence.v1` model of `tools/container_layer.py`, run once per collection over this audit's own verified bytes — the actual profile order, the receipt inventories, the `[Archive]` archive lists of the profile-snapshot INI bytes and the digest-bound archive indexes.
 
@@ -124,15 +122,15 @@ It changes exactly one thing: the two gaps `STRING_TABLE_SOURCE_AMBIGUOUS` (a ta
   - A packed table never wins over a loose one, and the model never selects a source the existing rules refuse: rights, ownership, cross-mod, unexamined archives, base-master scan-only, size, decoding and file/folder rules run as today.
 - **Verification and allowance.** Known source changes (`late` or a returned `INVALIDATED` report) refuse first as `SOURCE_CHANGED`, even if the model also exhausted the audit budget; a change recorded before an exception also refuses first. Otherwise budget exhaustion is `LIMIT`, followed by the archive recheck: every registered archive, including one refused structurally before reading it, is re-hashed against its audited inventory digest in sorted order before any result may be used. Its mismatch or unreadability is `SOURCE_CHANGED`; its budget exhaustion remains `LIMIT`, never a gap. The model retains its fixed per-call byte allowance, comparison bound and 10,000-key entry bound.
 - **Unknown members.** If any indexed archive is an unsupported container or sits in a loose name clash, or the model's key list exceeds its entry bound, **no** key is resolved by the model in that call and every original gap stays.
-- **Markers.** Every model-selected source carries `precedence: {model, outcome, qualified: false}` in its `binary_sources` entry plus one `STRING_TABLE_PRECEDENCE_MODELLED` gap row, so reviewers and admission see that the choice came from a model, not from a proven runtime or VFS precedence. A key the model did not resolve keeps its original gap with an added `model_outcome` (its outcome, or `NOT_LISTED`). When the model itself could not be run — its own bound, an unreadable INI, unknown members, an over-long key list — the run says so once with `PACKED_PRECEDENCE_NOT_ANALYSED` and behaves exactly as without the option. Nothing here is runtime-qualified, installed or accepted.
+- **Markers.** Every model-selected source carries `precedence: {model, outcome, qualified: false}` in its `binary_sources` entry plus one `STRING_TABLE_PRECEDENCE_MODELLED` gap row, so reviewers see that the choice came from a model, not from a proven runtime or VFS precedence. A key the model did not resolve keeps its original gap with an added `model_outcome` (its outcome, or `NOT_LISTED`). When the model itself could not be run — its own bound, an unreadable INI, unknown members, an over-long key list — the run says so once with `PACKED_PRECEDENCE_NOT_ANALYSED` and behaves exactly as without the option. Nothing here is runtime-qualified, installed or accepted.
 
 ### Output
 
-Built tables are loose `Strings/<plugin>_english.<kind>` files inside a create-only private package, one ZIP per source provider and content type (`interface-text` / `string-tables`), with a candidate that depends on the source provider and the owning plugin's provider. Original plugins and archives are never touched; no BSA is repacked. The artifact keeps `activated`, `runtime_ready` and `accepted` false; installation requires the [explicit review admission](GENERATED-ARTIFACT-ADMISSION.md) and a separate trial.
+Built tables are loose `Strings/<plugin>_english.<kind>` files inside a create-only private package, one ZIP per source provider and content type (`interface-text` / `string-tables`), with a candidate that depends on the source provider and the owning plugin's provider. Original plugins and archives are never touched; no BSA is repacked. The artifact keeps `activated`, `runtime_ready` and `accepted` false.
 
 ## Optional packed translation files (`--packed-interface`)
 
-**Source-only, unbuilt, untested and runtime-unqualified. Nothing in this addition has been imported, compiled, executed or tried against a live modlist. CLI, admission and launcher wiring are source only.**
+**Source-only, unbuilt, untested and runtime-unqualified. Nothing in this addition has been imported, compiled, executed or tried against a live modlist. CLI and launcher wiring are source only.**
 
 Pass `--packed-interface` to **both** export and build in any of the three localization modes.
 - With `--binary-strings` or `--inline-plugin-text`, the explicit `--string-source-encoding` remains required and the flag adds exactly `packed_interface: "skyrim-se-archive-precedence.v1"` to the closed v2 or v3 options, independently of v2's `packed_precedence`.
@@ -145,7 +143,7 @@ Pass `--packed-interface` to **both** export and build in any of the three local
 The launcher now offers the default-off **Also translate MCM/UI translation files packed in archives (archive precedence model, runtime-unqualified)** / **同時翻譯封存檔內的 MCM/UI 翻譯檔（封存優先模型，未經實機驗證）** box below packed precedence.
 - It is always enabled in all three modes; mode switches, clearing both plugin modes and page rebuilds do not clear it.
 - A rules file is required when configuring a selected packed-interface run; clearing the rules does not silently discard the checkbox choice.
-- All three new-trial starts freeze `localization_packed_interface: true` (off removes it) in the v6 run-state umbrella, independently of materializer packed inputs and packed string-table precedence.
+- All three new-trial starts freeze `localization_packed_interface: true` (off removes it) in the v6 run-state umbrella, independently of packed string-table precedence.
 - Pipeline export/build pass the frozen `--packed-interface`, after `--packed-precedence` when both; standalone buttons use the current box.
 - Queue and artifact options must exactly match the two base options for a plugin mode, any frozen inline selection, and each permitted frozen packed option; loose-only plus packed interface instead requires the v4 schema and its single option.
 - Resume uses saved keys, not the current UI.
@@ -180,7 +178,6 @@ The same archive model described above uses the receipt-known actual mod/plugin 
 - Codec lookup uses the model's original member spelling; the returned member must have the same canonical key.
 - Stored-byte extraction is budgeted, and the common loose-plus-packed limits remain 256 winners, 1 MiB per extracted file and 16 MiB total, with the same overall 10,000-row cap.
 - `collect` caps the combined winners at `MAX_FILES = 256`; build emits at most one `files` entry per such winner, so packed Interface output cannot exceed the launcher's unchanged 256-file cap.
-- The dedicated admission `interface_bindings` list is likewise capped at 256, independently of the 256 plugin-bound string-table bindings.
 
 Build regenerates the exact queue projection, merges only accepted keys into the extracted original, reparses and verifies it, and writes a **loose** file at the member's original slash-normalized spelling (`Interface/Translations/<name>_english.txt`), not a repacked BSA.
 - It joins the `interface-text` package of the archive mod's candidate and the font corpus in ordinary source-file order.
@@ -190,45 +187,20 @@ Build regenerates the exact queue projection, merges only accepted keys into the
 - Other packed resources remain excluded from translation; the separate optional font observation below writes no font output.
 - Font corpus gaps and build reporting name packed Interface contributions in every flagged mode, and v4 coverage gaps exclude other packed resources rather than claiming packed translation files were not inspected.
 
-**Admission and rechecks.**
+**Rechecks.**
 - Inputs bind both `codec_sha256` and `container_layer_sha256`.
-- Admission validates the closed options before using the interface view, re-derives packed winners, withheld states, shadowed providers and interface gaps, checks container inventory and extracted member bytes, rights, exact output merge, clashes and complete output/package coverage.
-- Packed-origin outputs require the archive mod, never a fictitious plugin, and do not enter loose provider lookups or `loose_decisions`.
-- They use a dedicated top-level `interface_bindings` list with `{path, winner, origin: "packed", container, member, output}` and **no plugin key**, capped at 256.
-- `string_table_bindings` again requires a real plugin object on every item and has its pre-L1 cap of 256; plugin-null items are refused.
-- `check_interface_bindings` rechecks the closed shape, translation path, exact `member.path == path`, distinct paths, packed origin, generated winner, non-generated source container and installed container/output inventory equality under every loose policy, including `{}`.
-- Native bindings cannot coexist with interface bindings.
-- STRING_POLICY and INLINE_POLICY carry an equal copy as the optional closed `interface_bindings` key whenever the top-level list is emitted; missing or differing copies refuse.
-- V4 uses the ordinary tables policy, whose key set is closed: its interface bindings stay **top-level only**, not in that policy, and its loose decisions remain exactly `{path, winner, providers}` without `kind`.
-- Interface bindings never enter the expected loose-overlap member map: they prove packed provenance/output inventories, not loose-conflict permission.
 
-Reviewer `loose_paths` excludes packed-origin outputs.
-- In v2, if the only differing outputs are packed-origin, use `separate-new-game-catalogue-declarations`, exactly as for packed string tables.
-- V3 also permits that catalogue-only scope, but only when `inline_files` and loose decisions are both empty and `interface_bindings` is nonempty.
-- It emits the interface list only at top level with `{}` policy and no inline-plugin bindings; a v3 artifact with any inline output or loose-overlap decision still requires INLINE_SCOPE.
-- V4 follows v1's catalogue-only rule (no loose-conflict exemption), or uses `separate-new-game-catalogue-and-loose-intent` for its loose decisions.
-- A defensive guard requires nonempty `interface_bindings` in catalogue-only v4 when no loose decisions exist: it cannot fail for a valid nonempty package, because every member yields either a loose decision or a packed binding.
-- No string-table or inline-plugin bindings are emitted for v4.
-- Ordinary review, rights, separate-trial and runtime gates remain.
-
-The cache is never publication proof: producer recheck uses a fresh audit/model/extraction and also compares loose `gaps`; admission's interface source/gap recheck forces fresh model/extraction.
+The cache is never publication proof: producer recheck uses a fresh audit/model/extraction and also compares loose `gaps`.
 - `collect_binary` calls `packed_view` only with `packed_precedence`, so interface-only binary rechecks no longer repeat an unused model/extraction; `recheck_interface` still re-verifies interface data.
-- With both options, the binary source recheck also forces fresh model/extraction: initial derivation plus these two rechecks can run the model three times against admission's cumulative hash budget.
-- Interface-only admission has the initial derivation plus its interface recheck, and publication repeats recheck rounds (font coverage adds its own collection/recheck).
-- Admission can therefore end in `LIMIT` for an artifact the producer built.
 - No stale cache substitutes for archive digest re-verification.
-- Without `--packed-interface`, no interface-binding field or packed-interface option is added, and the pre-L1 strict string-table binding shape and 256 cap are restored.
 - Producer-source hash pins naturally change with source edits.
-- V3 packed runs and all v4 runs additionally pin `codec_sha256` and `container_layer_sha256`; v3 without the option refuses either pin, and v4 admission first requires exactly the packed-interface option before accepting those pins.
+- V3 packed runs and all v4 runs additionally pin `codec_sha256` and `container_layer_sha256`; v3 without the option refuses either pin.
 - Packed sources, withheld/shadowed entries and interface gaps travel through the shared collection into the v3 queue/artifact unchanged in shape, including the font corpus and packed-output reporting.
 
 ### L3b test-phase notes (NOT RUN; extends L3a)
 
-- Exercise v3 packed export/build/admission, with and without an inline selection, including inline-plus-packed output and packed-only output admitted under catalogue-only scope; refuse that scope with inline files, loose decisions or no interface bindings.
-- Check v2 relocation to `interface_bindings`, the restored strict 256-item `string_table_bindings`, and rejection of tampered or plugin-null string bindings.
-- Tamper interface paths/member paths, origin, winner, container/output digests, generated container source and policy copies; confirm rechecks under `{}`, ordinary tables, STRING_POLICY and INLINE_POLICY, native coexistence refusal, and no interface members added to loose `expected`.
 - Check v3 closed options and codec/container pins with and without the flag, source/gap re-derivation and font corpus; keep inline packed-precedence refusal.
-- Exercise v4 export, build **with `--package`**, and admission for mixed loose/packed and packed-only output, with and without fonts. Check exact single-key options, codec/container pins, no binary/inline fields, typed interface archives, the `{"files": manifest["files"]}` catalogue inventory, untyped loose decisions and top-level-only interface bindings under the ordinary tables policy or `{}`. Refuse source encoding in loose-packed mode.
+- Exercise v4 export and build **with `--package`** for mixed loose/packed and packed-only output, with and without fonts. Check exact single-key options, codec/container pins, no binary/inline fields, typed interface archives, the `{"files": manifest["files"]}` catalogue inventory. Refuse source encoding in loose-packed mode.
 - Check the launcher's v4 queue/artifact manifests, always-enabled box on page rebuild and both mode switches (clearing both must retain it), rules-required configuration before state writes, and pipeline/standalone loose-only argv with `--packed-interface` but no encoding. Both backend saved-run readers and the launcher require `localization_rules` to be a nonempty string, not a plugin mode; v6 coupling stays unchanged. Update tests matching changed refusal messages.
 - Compare flag-absent v1 identity, including untyped packages and catalogue inventory, and flag-absent v2/v3 identity against post-L3a with producer-source pins accounted for.
 
@@ -246,7 +218,7 @@ Passing `--inline-plugin-text` **and** an explicit `--string-source-encoding utf
 
 ### Codec (`tools/localization_inline.py`, standard library only)
 
-- **Framing** ([UESP Mod File Format](https://en.uesp.net/wiki/Skyrim_Mod:Mod_File_Format) and the pinned TES5Edit `wbDefinitionsTES5.pas`, facts only): a first TES4 record, then only groups; 24-byte record and `GRUP` headers; a group size includes its header and its children must tile it exactly; strict signatures, group types, depth, record/group counts and a size bound before parsing: **8 MiB for a source plugin, 16 MiB for an overlay** (two explicit limits passed to the walk, scan, rebuild, inspection, admission, install and audit code; translated 3-byte UTF-8 text may grow a source past 8 MiB, and an overlay that would pass 16 MiB fails the build as `OUTPUT_TOO_LARGE`, publishing nothing).
+- **Framing** ([UESP Mod File Format](https://en.uesp.net/wiki/Skyrim_Mod:Mod_File_Format) and the pinned TES5Edit `wbDefinitionsTES5.pas`, facts only): a first TES4 record, then only groups; 24-byte record and `GRUP` headers; a group size includes its header and its children must tile it exactly; strict signatures, group types, depth, record/group counts and a size bound before parsing: **8 MiB for a source plugin, 16 MiB for an overlay** (two explicit limits passed to the walk, scan, rebuild, inspection, install and audit code; translated 3-byte UTF-8 text may grow a source past 8 MiB, and an overlay that would pass 16 MiB fails the build as `OUTPUT_TOO_LARGE`, publishing nothing).
   - TES4 must be uncompressed, form version 43 or 44 with HEDR 0.94 (LE), 1.70 or 1.71 (SSE, as current xEdit and the Creation Kit write it; the float is only checked, never interpreted and the header bytes are never changed), with a strict master list; any other version is refused.
   - A localized plugin (flag `0x80`) is refused here (its text is in string tables).
   - Record form versions above 44, deleted records and FormIDs whose master index is not in the header are left alone and counted.
@@ -270,7 +242,7 @@ Passing `--inline-plugin-text` **and** an explicit `--string-source-encoding utf
 A plugin is a source only when exactly one receipt mod provides its active file name, the file is the audited plain file within the 8 MiB source bound, its framing parses strictly, it is not localized and the provider has modification **and** translation rights with evidence (otherwise `TRANSLATION_RIGHTS_UNRESOLVED` and no rows).
 - Everything else is an aggregated gap in `inline_gaps` with its reason and the first 64 names (`PLUGIN_AMBIGUOUS`, `PLUGIN_TOO_LARGE`, `PLUGIN_UNSUPPORTED`, `PLUGIN_LOCALIZED`, `TRANSLATION_RIGHTS_UNRESOLVED`); per plugin `inline_sources` records the audited digest, masters, record/group counts, field and queue counts, why lines were not queued and what the codec skipped, and `supported_fields_sha256` binds the exact supported-field mapping.
 - The queue is capped at 10,000 rows like every localization queue and stops with an error beyond that; an explicit [plugin selection](#optional-plugin-selection---inline-plugin) narrows which plugins are read but does not raise that cap or any other limit.
-- A source must fit 8 MiB and its overlay 16 MiB; the artifact, package and admission members are bound to 16 MiB (`reader.bound`), and one provider's overlays together, with the ZIP directory, must fit one 16 MiB package (otherwise `PACKAGE_LIMIT` and no package is written), so an overlay near 16 MiB cannot be packaged on its own.
+- A source must fit 8 MiB and its overlay 16 MiB; the artifact and package members are bound to 16 MiB (`reader.bound`), and one provider's overlays together, with the ZIP directory, must fit one 16 MiB package (otherwise `PACKAGE_LIMIT` and no package is written), so an overlay near 16 MiB cannot be packaged on its own.
 - An oversized overlay or package fails the whole run before anything is published; earlier outputs of the same run are not published partially, and the queue and translated rows stay for another run.
 
 ### Optional plugin selection (`--inline-plugin`)
@@ -291,12 +263,9 @@ The launcher offers the same through a multi-line field beside the inline box (o
   - Input must be a list of strings; the count is bounded before duplicates are removed.
   - The launcher ignores empty lines and line-edge whitespace and refuses every other invalid entry instead of dropping it.
 - **Canonical, frozen identity.** The selection is stored as the lowercase, ordinal-sorted list `inline_plugins` in the v3 `options` of the queue and artifact manifests, so the existing option, `inputs`/builder-hash and queue bindings cover it: build must be given the exact list of its queue, and a dropped, added, different or non-canonical list refuses (`INLINE_SELECTION_MISMATCH`, `INLINE_SELECTION`, or the existing `QUEUE_STALE`). Only v3 may carry the key. Queues and artifacts made before this change carry another producer hash and are refused as stale, never reinterpreted; none is claimed reusable.
-- **The audit and ambiguity checks come first.** The whole trial audit is unchanged. The active receipt-known plugin map and the name-ambiguity check are built for every plugin before the selector applies. A selected name that is not an active receipt-known plugin (absent, inactive, base master, Creation Club) refuses the whole run (`INLINE_SELECTION_UNKNOWN`), never an empty success. A plugin with several providers, including an inline-overlay pair of a continuation trial, stays a `PLUGIN_AMBIGUOUS` gap even when selected: a selection never chooses a winner between physical copies.
+- **The audit and ambiguity checks come first.** The whole trial audit is unchanged. The active receipt-known plugin map and the name-ambiguity check are built for every plugin before the selector applies. A selected name that is not an active receipt-known plugin (absent, inactive, base master, Creation Club) refuses the whole run (`INLINE_SELECTION_UNKNOWN`), never an empty success. A plugin with several providers stays a `PLUGIN_AMBIGUOUS` gap even when selected: a selection never chooses a winner between physical copies.
 - **Unselected plugins are an explicit gap.** Every other unambiguous active plugin becomes the aggregated gap `INLINE_PLUGIN_NOT_SELECTED` in `inline_gaps` (count and first 64 names). Its bytes are not read, hashed or parsed, it is not translated and it is not counted as covered; `coverage_gaps` says so. Selected plugins go through every existing size, framing, localized-flag, rights, row and safety check: naming a plugin never forces an unsupported, localized or rights-unresolved one into the queue. Shared loose text files use the unchanged collection path and cannot be deselected, so loose rows still count toward the cap.
-- **Admission re-derives, never trusts.**
-  - `admit-generated-artifact` re-collects with the options frozen in the manifest, so the selected list, the gaps and the results come from the audited bytes again.
-  - The reviewed inline-plugin admission path (`localization_inline_intent.py`) keeps its closed option shape, the two earlier keys plus optional `inline_plugins` and exact-valued `packed_interface`, through one shared check used before packed-interface derivation and by `inline_inputs`, and hands the same options object to the collector, which validates the persisted selection canonically (list, non-empty, bounds, names, order, duplicates) and which the external source recheck uses again; a malformed or non-canonical stored selection still refuses, and every source, gap and output comparison, rights, intent and review requirement is unchanged.
-  - A selected run is a deliberate partial-language run, never full-list localization, a rights review, installation or runtime acceptance.
+- A selected run is a deliberate partial-language run, never full-list localization, a rights review, installation or runtime acceptance.
 - **Launcher saved runs.**
   - A run with a positive selection saves `run.json` as `modops.launcher-new-modlist.v2` with `localization_inline_plugins` (the canonical list), `localization_inline_plugins_frozen` and `localization_inline_plugins_sha256`; an older launcher accepts exactly v1 and therefore refuses it instead of resuming it with every plugin.
   - A run without a selection stays v1 with none of these fields, and this launcher rejects a v1 state that carries any of them, a v2 state that lacks or alters any of them, and a selection without the inline option.
@@ -310,14 +279,7 @@ A translated plugin is written under its **original file name** into a create-on
 - This is never a new patch plugin and never an in-place edit of the source: no FormID is remapped, and the header, masters, FormIDs, flags, versions, group labels, record order, ESL state and every non-target subrecord are proven unchanged.
 - No script/VMAD, BSA, font, DLL or save is touched.
 - The artifact keeps `activated`, `runtime_ready` and `accepted` false.
-- Installing a duplicate plugin name needs the distinct [inline-plugin admission and intent](GENERATED-ARTIFACT-ADMISSION.md); ordinary duplicate plugins still refuse the install.
-
-### Later steps over a trial that holds such overlays
-
-A trial installed from an inline-plugin admission is queried, audited and extended with that admission's manifest as `--admission` (the launcher's standalone export/build actions pass the **Source admission** field; a pipeline run passes its own accepted admission).
-- A further localization of the same trial treats each already-translated plugin as a `PLUGIN_AMBIGUOUS` gap: a pair is never queued again and a translated output is never re-translated or layered (a third provider of a carried member stops the later admission as `SAME_TARGET`/`POLICY_DRIFT`).
-- A semantic WRLD patch over such a plugin is supported through the [effective inline-plugin view](SEMANTIC-OVERRIDE-PATCHES.md#trials-installed-from-an-admission-the-effective-inline-plugin-view), and the admission of that or any later artifact carries this admission's proofs and exact packages forward ([continuation](GENERATED-ARTIFACT-ADMISSION.md#continuation-admitting-from-a-trial-that-was-installed-from-an-admission)).
-- None of this is runtime acceptance.
+- Duplicate plugin names still refuse the install.
 
 ## Optional static font selection (`--font-selection`)
 
@@ -365,13 +327,13 @@ Both options are required, in any localization mode; no new option, schema or la
   - Changed/missing archive members refuse as `SOURCE_CHANGED`; `ARCHIVE_BUDGET` and hash-budget exhaustion refuse as `LIMIT`, never a gap.
   - A genuine size-valid codec decode/format error marks every requested size-valid member of that container's batch unresolved with the codec code (config → `CONFIG_NOT_EVALUATED`, libraries → `PACKED_UNRESOLVED`); other containers are unaffected.
   - No per-member retry or partial batch is accepted.
-- Export inspection/recheck, build inspection/recheck and admission inspection/recheck are **six fresh inspections**, each with its own font model plus config/library extraction.
+- Export inspection/recheck and build inspection/recheck are **four fresh inspections**, each with its own font model plus config/library extraction.
   - Publication can repeat rechecks.
   - Every model reads and re-verifies registered archives.
   - Its font filter also compares multi-provider SWF/GFX keys, re-reading their archives in every inspection and charging those comparisons to the hash budget, even for libraries the config does not select.
   - Each extraction charges metadata and the whole archive again, plus prefix reads and extracted-byte hashing.
   - A config and libraries in one archive therefore need at least two extraction passes per inspect.
-  - No cache is publication proof, and an artifact built within budget can still fail admission with `LIMIT`.
+  - No cache is publication proof.
 
 Without either option this addition leaves the prior font/translation behavior and block shape unchanged, apart from necessarily changed producer-source digest pins. Deferred test requirement (NOT RUN): compare translation queue bytes, rows and gaps with and without `--font-selection`, and exercise fresh rechecks, loose/packed disagreements, base-master suffixes, mixed size-valid/oversized members and container-level decode errors.
 
@@ -412,18 +374,12 @@ The queue manifest gains `font_selection` (the frozen block: selection bytes and
 - Controls are counted and excluded, code points beyond UCS-2 are reported as outside it, an unpaired surrogate is refused, and an empty corpus is never a success (`CORPUS_EMPTY`).
 - Per alias the result is counts, a bounded missing-code-point sample and a digest of the full missing list.
 
-Every coverage and selection block carries a closed acceptance object whose flags (`activated`, `runtime_ready`, `accepted`, `authorizes_install`, `authorizes_admission`, `game_font_selection_verified`, `glyph_shapes_verified`, `rendering_verified`, `text_to_alias_mapping_known`, `linguistic_review`, `full_language_coverage`) are all false and are checked as such by the launcher and admission. The result is code-table membership only: it is neither glyph-shape validity, rendering, layout, the font the game really uses, translation quality, review, rights, a font permission nor full-language or runtime acceptance, and it acquires, rewrites, installs or enables no font.
+Every coverage and selection block carries a closed acceptance object whose flags (`activated`, `runtime_ready`, `accepted`, `authorizes_install`, `authorizes_admission`, `game_font_selection_verified`, `glyph_shapes_verified`, `rendering_verified`, `text_to_alias_mapping_known`, `linguistic_review`, `full_language_coverage`) are all false and are checked as such by the launcher. The result is code-table membership only: it is neither glyph-shape validity, rendering, layout, the font the game really uses, translation quality, review, rights, a font permission nor full-language or runtime acceptance, and it acquires, rewrites, installs or enables no font.
 
-### Launcher and admission
+### Launcher
 
 The pipeline passes the same frozen file to export and build, validates the manifest blocks (schema, selection digest, producer pin, kinds, false flags, one frozen observation digest, target block only for artifacts), checks the retained `font-selection.json` against the producer's report and rechecks it on resume; a digest without a path, a missing or stale block or a changed file stops the run.
-- `admit-generated-artifact` re-derives the frozen observation from the retained selection bytes against the installed receipt-bound sources and requires both producer pins and the recorded `font_selection` block to equal it.
-- It also re-derives **both coverage results** and compares them exactly with the recorded ones, trusting no recorded summary, count or digest: the source result from the actual `collect` queue rows, the target result from the same rows' target texts and the merged values of the written loose tables, taken from the admitted output bytes (loose tables, string-table members and inline-plugin overlays already verified as the exact permitted rebuild) and run through the producer's own corpus code.
-- A stale or edited result is refused (`FONT_COVERAGE`).
-- Admission therefore runs one further `collect` (and one more before publication, to re-compare the rows), which spends more of the audit hash budget and can make a font-bearing admission fail closed on budget alone.
-- The checks are repeated before publication and a gap note is added; it consumes only the existing unreviewed package and still needs the separate rights and manual review gates.
-- Static membership can neither supply them nor change a package's review state.
-- Nothing runs automatically: explicit invocation and `pipeline_not_autorun` are unchanged.
+- Nothing runs automatically: each stage needs an explicit start.
 
 ### Remaining gaps
 

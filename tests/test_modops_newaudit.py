@@ -11,7 +11,6 @@ import shutil
 import stat
 import subprocess
 import sys
-import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -1485,57 +1484,6 @@ class AuditReportGuardTests(AuditFixture):
                 self.assertIn(expect, self.codes(rep))
 
 
-class AdmissionProtectionTests(unittest.TestCase):
-    def test_native_inputs_and_roots_are_protected_directly_and_in_embedded_admissions(self):
-        continuation = modops.toolkit_sibling("admission_continuation")
-        for embedded in (False, True):
-            with self.subTest(embedded=embedded), tempfile.TemporaryDirectory() as tmp:
-                root = Path(tmp).resolve()
-                bundle, artifact, execution, evidence = (root / name for name in ("bundle", "artifact", "execution", "evidence"))
-                for folder in (bundle, artifact, execution, evidence):
-                    folder.mkdir()
-                manifest = artifact / "manifest.json"
-                archive = artifact / "generated-native.zip"
-                marker = execution / modops.GENERATION_MARKER_NAME
-                receipt = execution / "execution.json"
-                outcome = evidence / "outcome.json"
-                native_files = {manifest, archive, marker, receipt, outcome}
-                for path in native_files:
-                    path.write_bytes(b"synthetic native input")
-                doc = {"schema": "modops.generated-artifact-admission.v1", "status": "ADMITTED",
-                       "local_archive_root": str(artifact),
-                       "native_bindings": [{"kind": kind, "path": str(path), "bytes": path.stat().st_size,
-                                            "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
-                                           for kind, path in (("archive", archive), ("execution-evidence", marker),
-                                                              ("execution-evidence", receipt), ("execution-evidence", outcome))]}
-                expected_files = native_files | {bundle / "catalogue.json", bundle / "request.json"}
-                if embedded:
-                    raw = modops.plan_json_bytes(doc)
-                    digest = hashlib.sha256(raw).hexdigest()
-                    member = continuation.member_name(0, digest)
-                    member_path = bundle / member
-                    member_path.parent.mkdir()
-                    member_path.write_bytes(raw)
-                    expected_files.add(member_path)
-                    doc = {"continuation": {"schema": continuation.SCHEMA,
-                                            "components": [{"index": 0, "member": member, "bytes": len(raw),
-                                                            "sha256": digest, "policy": "native", "generated": ["native"]}],
-                                            "packages": []}}
-                admission = bundle / "manifest.json"
-                admission.write_bytes(modops.plan_json_bytes(doc))
-                before = tree(root)
-                args = modops.argparse.Namespace(admission=str(admission))
-                names, roots = continuation.guard_inputs(modops, args)
-                self.assertEqual({Path(getattr(args, name)) for name in names}, expected_files)
-                self.assertEqual({path for _, path in roots}, {bundle, artifact, execution})
-                rows, protected = continuation.guard_protection(modops, str(admission))
-                self.assertEqual({path for _, path in rows}, expected_files)
-                self.assertEqual({path for _, path in protected}, {artifact, execution})
-                self.assertTrue(all(label == "--admission original native file" for label, path in rows if path in native_files))
-                self.assertNotIn(evidence, {path for _, path in protected})  # an evidence file does not protect its whole parent
-                self.assertEqual(tree(root), before)
-
-
 class AuditUnitTests(unittest.TestCase):
     def test_declared_conflicts_families_and_skse_declarations(self):
         rep = modops.StageReport("t")
@@ -1556,6 +1504,175 @@ class AuditUnitTests(unittest.TestCase):
                          ("Scripts/Source/a.psc", "script"), ("a.esp", "plugin"), ("a.bsa", "container"), ("textures/a.dds", "textures"),
                          ("interface/translations/a.txt", "interface"), ("a.json", "config"), ("x/a.dll", "native"), ("a.bin", "other")):
             self.assertEqual(modops.audit_class(rel), cls, rel)
+
+
+class GenerationInputDiagnosticTests(unittest.TestCase):
+    """The generation-input diagnostics of the audit report: the container blockers of `audit_generation_inputs`, the overlap truncation
+    of `audit_loose` and the truncation notice of `_AuditNotes.close`. They moved here from the retired materializer gate tests (MIN-2b,
+    repair round 1): the gate that consumed these diagnostics is gone, the diagnostics are part of the kept audit report. Every expected
+    number and text is the one of the retired tests; the fixtures are built from receipt-shaped dictionaries and need neither the gate
+    nor an installed trial."""
+
+    @staticmethod
+    def blocker(folder, rel):
+        return (f"container input unresolved: {folder}/{rel}; "
+                "archive contents are not inventoried as loose generator inputs")
+
+    def setUp(self):
+        self.receipt = {"mods": [
+            {"folder": "First", "inventory": {"files": {"fOo.BsA": [0, "0" * 64], "meshes/a.hkx": [0, "0" * 64]}}},
+            {"folder": "Second", "inventory": {"files": {"Bar.bsa": [0, "0" * 64]}}},
+        ], "modlist_priority": ["First", "Second"]}
+        self.nested = modops.StageReport("audit-new-trial")
+
+    def verified(self):
+        return [{"id": str(i), "folder": mod["folder"], "inventory": mod["inventory"]["files"],
+                 "dirs": mod["inventory"].get("dirs", [])} for i, mod in enumerate(self.receipt["mods"])]
+
+    def use_many_containers(self, *, extra=()):
+        files = {f"Archive{i:03}.bsa": [0, "0" * 64] for i in range(125)}
+        files.update({rel: [0, "0" * 64] for rel in extra})
+        self.receipt["mods"][0]["inventory"]["files"] = files
+        self.receipt["mods"][1]["inventory"]["files"] = {}
+        verified = [{"id": f"m{i}", "folder": mod["folder"], "inventory": mod["inventory"]["files"], "dirs": []}
+                    for i, mod in enumerate(self.receipt["mods"])]
+        gi, _ = modops.audit_generation_inputs(Path("unused"), verified, {}, [], self.receipt["modlist_priority"])
+        self.assertEqual(len(gi["blockers"]), 100)
+        self.assertEqual(gi["blocker_count"], gi["container_blocker_count"] + gi["other_blocker_count"])
+        return gi
+
+    def use_loose_files(self, first, second):
+        for mod, files in zip(self.receipt["mods"], (first, second)):
+            mod["inventory"] = {"files": files, "dirs": []}
+        return self.verified()
+
+    def test_more_than_100_containers_keep_exact_counts_and_a_truncated_display(self):
+        gi = self.use_many_containers()
+        self.assertEqual((gi["blocker_count"], gi["container_blocker_count"], gi["other_blocker_count"]), (125, 125, 0))
+
+    def test_a_container_hidden_beyond_the_display_cap_is_still_counted(self):
+        for rel in ("zzz.ba2", "zzz.BA2", "zzz/Hidden.bsa", "zzz/Hidden.BSA", "zzz\\Hidden.bsa"):
+            with self.subTest(rel=rel):
+                gi = self.use_many_containers(extra=(rel,))
+                self.assertEqual(gi["container_blocker_count"], 126)
+                self.assertEqual(gi["other_blocker_count"], 0)
+                self.assertNotIn(self.blocker("First", rel), gi["blockers"])
+
+    def test_another_blocker_hidden_beyond_the_display_cap_is_still_counted(self):
+        gi = self.use_many_containers(extra=("Pandora_Engine/mod/Code/blob.unknown",))
+        self.assertEqual((gi["container_blocker_count"], gi["other_blocker_count"]), (125, 1))
+        self.assertTrue(all(item.startswith("container input unresolved: ") for item in gi["blockers"]))
+
+    def test_a_differing_top_level_bsa_is_a_container_blocker_of_both_providers(self):
+        verified = self.use_loose_files({"Foo.bsa": [1, "0" * 64]}, {"Foo.bsa": [1, "1" * 64]})
+        gi, _ = modops.audit_generation_inputs(Path("unused"), verified, {}, [], ["First", "Second"])
+        self.assertEqual((gi["container_blocker_count"], gi["other_blocker_count"]), (2, 0))
+
+    def test_more_than_100_candidates_without_collisions_are_counted_and_truncated(self):
+        for packed in (False, True):
+            with self.subTest(packed=packed):
+                files = {f"meshes/{n:03}.hkx": [1, "0" * 64] for n in range(125)}
+                if packed:
+                    files["Foo.bsa"] = [0, "0" * 64]
+                self.receipt["mods"][0]["inventory"]["files"] = files
+                self.receipt["mods"][1]["inventory"]["files"] = {}
+                verified = [{"id": "first", "folder": "First", "inventory": files, "dirs": []}]
+                gi, _ = modops.audit_generation_inputs(Path("unused"), verified, {}, [], ["First", "Second"])
+                self.assertEqual((gi["input_candidate_count"], len(gi["input_candidates"])), (125, 100))
+                self.assertEqual(gi["truncated_lists"], ["candidate"])
+                self.assertEqual((gi["blocker_count"], gi["container_blocker_count"], gi["other_blocker_count"]),
+                                 (int(packed), int(packed), 0))
+
+    def test_exactly_100_candidates_are_listed_in_full_and_are_not_a_truncation(self):
+        files = {f"meshes/{n:03}.hkx": [1, "0" * 64] for n in range(modops.AUDIT_SHOWN)}
+        verified = [{"id": "first", "folder": "First", "inventory": files, "dirs": []}]
+        gi, _ = modops.audit_generation_inputs(Path("unused"), verified, {}, [], ["First", "Second"])
+        self.assertEqual((gi["input_candidate_count"], len(gi["input_candidates"])), (100, 100))
+        self.assertEqual(gi["truncated_lists"], [])
+
+    def test_a_hidden_out_of_scope_collision_is_a_per_item_blocker_whatever_the_overlap_display_cap(self):
+        # A real overlap beyond the actual display cap, not a fabricated truncation flag.
+        common = {f"aaa/{n:05}.txt": [1, "0" * 64] for n in range(modops.AUDIT_OVERLAPS)}
+        path = "zzz/walk.hkx"
+        verified = []
+        for i, mod in enumerate(self.receipt["mods"]):
+            mod["inventory"]["files"] = common | {path: [1, str(i) * 64]}
+            verified.append({"id": str(i), "folder": mod["folder"], "inventory": mod["inventory"]["files"], "dirs": []})
+        sections = []
+        for cap in (modops.AUDIT_OVERLAPS, modops.AUDIT_OVERLAPS + 1):
+            with mock.patch.object(modops, "AUDIT_OVERLAPS", cap), mock.patch.object(modops, "report", return_value=modops.StageReport("test")):
+                loose = modops.audit_loose(verified, {"0": set(), "1": set()}, modops._AuditNotes())
+            self.assertEqual(loose["overlaps"], len(common) + 1)
+            self.assertEqual(loose["listed_all"], cap > len(common))
+            self.assertEqual(any(row["path"] == path for row in loose["entries"]), cap > len(common))
+            gi, _ = modops.audit_generation_inputs(Path("unused"), verified, loose, [], ["First", "Second"])
+            self.assertEqual(gi["loose_input_collisions"], [{"path": path, "outcome": "DIFFERS", "providers": ["First", "Second"]}])
+            self.assertEqual(gi["loose_input_collision_count"], 1)
+            self.assertEqual(gi["blockers"], [f"differing loose generator-input collision unresolved: {path}"])
+            self.assertEqual((gi["blocker_count"], gi["container_blocker_count"], gi["other_blocker_count"]), (1, 0, 1))
+            self.assertEqual(gi["truncated_lists"], [])
+            sections.append(gi)
+        self.assertEqual(sections[0], sections[1])
+
+    def test_a_truncated_overlap_listing_is_announced_and_its_hidden_differences_are_counted(self):
+        for case, path in (("relevant", "meshes/hidden.txt"), ("excluded", "meshes/hidden.nif"),
+                           ("identical", "meshes/hidden.txt")):
+            with self.subTest(case=case):
+                nested = modops.StageReport("audit-new-trial")
+                common = {"aaa/identical.txt": [1, "0" * 64]}
+                verified = self.use_loose_files(common | {path: [1, "0" * 64]},
+                                               common | {path: [1, ("0" if case == "identical" else "1") * 64]})
+                with mock.patch.object(modops, "AUDIT_OVERLAPS", 1), mock.patch.object(modops, "report", return_value=nested):
+                    notes = modops._AuditNotes()
+                    loose = modops.audit_loose(verified, {"0": set(), "1": set()}, notes)
+                    notes.close()
+                self.assertEqual(loose["overlaps"], 2)
+                self.assertFalse(loose["listed_all"])
+                self.assertEqual([row["path"] for row in loose["entries"]], ["aaa/identical.txt"])
+                self.assertIn("AUDIT_OVERLAPS_TRUNCATED", [row["code"] for row in nested.findings])
+                self.assertEqual(loose["differing"], int(case != "identical"))
+                self.assertEqual(bool(nested.human_actions), case != "identical")
+                gi, _ = modops.audit_generation_inputs(Path("unused"), verified, loose, [], ["First", "Second"])
+                self.assertEqual((gi["blocker_count"], gi["other_blocker_count"]), (0, 0))
+
+    def test_an_excluded_animationdata_difference_remains_a_generation_blocker(self):
+        path = "meshes/animationdata/x.nif"
+        verified = self.use_loose_files({path: [1, "0" * 64]}, {path: [1, "1" * 64]})
+        with mock.patch.object(modops, "report", return_value=self.nested):
+            notes = modops._AuditNotes()
+            loose = modops.audit_loose(verified, {"0": set(), "1": set()}, notes)
+            notes.close()
+        gi, _ = modops.audit_generation_inputs(Path("unused"), verified, loose, [], ["First", "Second"])
+        self.assertEqual((gi["blocker_count"], gi["container_blocker_count"], gi["other_blocker_count"]), (1, 0, 1))
+        self.assertEqual(gi["blockers"], [f"differing loose generator-input collision unresolved: {path}"])
+
+    def test_the_notes_close_counts_every_finding_and_announces_the_truncation_with_its_subject(self):
+        # _AuditNotes.close emits a subject-bound truncation warning (overlap-relevance R3).
+        count = 125
+        self.assertGreater(count, modops.AUDIT_SHOWN)
+        verified = self.use_loose_files(*({f"meshes/{n:03}.nif": [1, str(i) * 64] for n in range(count)} for i in range(2)))
+        with mock.patch.object(modops, "report", return_value=self.nested):
+            notes = modops._AuditNotes()
+            loose = modops.audit_loose(verified, {"0": set(), "1": set()}, notes)
+            counts = notes.close()
+        self.assertEqual(counts, {"AUDIT_LOOSE_DIFFERS": count})
+        self.assertEqual(loose["differing"], count)
+        notice, = [row for row in self.nested.findings if row["code"] == "AUDIT_FINDINGS_TRUNCATED"]
+        self.assertEqual((notice["severity"], notice["subject"]), ("warn", "AUDIT_LOOSE_DIFFERS"))
+        self.assertEqual(notice["detail"], "125 findings, the first 100 are listed; the audit section counts all of them")
+        self.assertEqual(sum(row["code"] == "AUDIT_LOOSE_DIFFERS" for row in self.nested.findings), modops.AUDIT_SHOWN)
+        self.assertEqual([row["code"] for row in self.nested.human_actions], ["AUDIT_LOOSE_DIFFERS"])
+        gi, _ = modops.audit_generation_inputs(Path("unused"), verified, loose, [], ["First", "Second"])
+        self.assertEqual((gi["blocker_count"], gi["other_blocker_count"]), (0, 0))
+
+    def test_the_notes_close_announces_nothing_up_to_the_display_cap(self):
+        verified = self.use_loose_files(*({f"meshes/{n:03}.nif": [1, str(i) * 64] for n in range(modops.AUDIT_SHOWN)} for i in range(2)))
+        with mock.patch.object(modops, "report", return_value=self.nested):
+            notes = modops._AuditNotes()
+            modops.audit_loose(verified, {"0": set(), "1": set()}, notes)
+            counts = notes.close()
+        self.assertEqual(counts, {"AUDIT_LOOSE_DIFFERS": modops.AUDIT_SHOWN})
+        self.assertNotIn("AUDIT_FINDINGS_TRUNCATED", [row["code"] for row in self.nested.findings])
 
 
 if __name__ == "__main__":

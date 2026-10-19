@@ -3,14 +3,13 @@
 Synthetic bytes and temporary mod folders only; no game, live MO2, or runtime claim.
 Run from tests/: python -B -m unittest test_modops_packed
 """
-import argparse
 import hashlib
 import io
 import struct
 import tempfile
 import unittest
 import zlib
-from pathlib import Path, PurePosixPath
+from pathlib import PurePosixPath
 from unittest import mock
 
 from mo2fixture import make_mo2, modops
@@ -505,46 +504,6 @@ class CanonicalKeyPredicateTests(PackedFixture):
                 self.assertEqual(set(model["by_key"]), expected)
                 self.assertTrue(all(row["outcome"] == "PACKED_SINGLE" for row in model["by_key"].values()))
 
-    def test_materializer_packed_filter_normalizes_uppercase_member_suffixes(self):
-        member = "Meshes/Actors/Foo.HKX"
-        # NIF must be excluded: without suffix.lower(), it becomes "refuse" and leaks through the key filter.
-        raw = synthetic_bsa({member: b"synthetic behavior", "Meshes/Foo.NIF": b"excluded mesh"})
-        context = self.context({"Packed": {"Foo.bsa": raw, "Foo.esp": PLUGIN}}, ["Foo.esp"])
-        args = argparse.Namespace(max_hash_mib=64, max_packed_mib=1)
-        model = modops.tm_packed_model(context, args)
-        key = layer.container_key(member, modops.ni_key)
-        self.assertEqual(key, "MESHES/ACTORS/FOO.HKX")
-        self.assertEqual([row["path"] for row in model["entries"]], [key],
-                         "CODE DEFECT: materializer packed filter dropped HKX or admitted uppercase NIF")
-        entry, = model["entries"]
-        self.assertEqual(entry["outcome"], "PACKED_SINGLE")
-        self.assertEqual(entry["winner"], {"kind": "archive", "mod": "Packed", "path": "Foo.bsa",
-                                          "archive": layer.container_key("Foo.bsa", modops.ni_key)})
-        archive = model["archives"][("Packed", "Foo.bsa")]
-        self.assertEqual(archive["state"], "LOADED")
-        self.assertEqual(archive["members"], 2)
-        self.assertEqual(archive["sha256"], hashlib.sha256(raw).hexdigest())
-        self.assertLess(args.materialize_hash_budget[0], args.max_hash_mib << 20)
-        for field in ("model_qualified", "runtime_ready", "accepted", "authorizes_generation"):
-            self.assertIs(model["summary"][field], False)
-
-    def test_materializer_classification_matches_original_spelling(self):
-        cases = (("Meshes/Actors/Foo.hkx", "copy"), ("Meshes/Foo.nif", "exclude"),
-                 ("Meshes/Foo.xyz", "refuse"), ("Nemesis_Engine/mod/Foo/info.ini", "copy"),
-                 ("Pandora_Engine/mod/Foo/info.xml", "copy"), ("Pandora_Engine/mod/Foo/native/patch.dll", "refuse"),
-                 ("Pandora_Engine/tool.exe", "refuse"), ("Foo.bsa", "container"),
-                 ("Subdir/Foo.bsa", "refuse"), ("Foo.ba2", "refuse"),
-                 (TRANSLATION, "exclude"), ("Interface/fonts_x.swf", "exclude"))
-        for path, expected in cases:
-            with self.subTest(path=path):
-                key = layer.container_key(path, modops.ni_key)
-                self.assertEqual(key, path.upper())
-                # tm_packed_model normalizes the suffix separately before calling tm_classify.
-                original = modops.tm_classify(path, Path(path).suffix.lower(), packed_inputs=True)
-                canonical = modops.tm_classify(key, Path(key).suffix.lower(), packed_inputs=True)
-                self.assertEqual(original[0], expected)
-                self.assertEqual(canonical, original, "CODE DEFECT: tm_classify changed classification for an uppercase key")
-
 
 class PackedFontHardeningTests(PackedFixture):
     CONFIG = "Interface/fontconfig.txt"
@@ -658,88 +617,6 @@ class PackedFontHardeningTests(PackedFixture):
                 self.assertEqual(record["provider"]["bytes"], self.font.MAX_CONFIG_BYTES)
                 self.assertNotIn("packed_providers", record)
                 self.assertNotIn("outcome", record)
-
-
-class PackedMaterializerMessageTests(PackedFixture):
-    def model(self, members, active):
-        context = self.context({"Packed": {"Foo.bsa": synthetic_bsa(members), "Foo.esp": PLUGIN}}, active)
-        args = argparse.Namespace(max_hash_mib=64, max_packed_mib=1)
-        return modops.tm_packed_model(context, args), args
-
-    def test_scope_refusal_uses_bound_original_member_spelling_even_when_unresolved(self):
-        for path in ("Meshes/Actors/MixedCase.xyz", "Pandora_Engine/mod/Foo/native/Patch.dll", "Pandora_Engine/Tool.exe"):
-            for active in (["Foo.esp"], []):
-                with self.subTest(path=path, active=active):
-                    model, args = self.model({path: b"refused payload"}, active)
-                    with mock.patch.object(codec, "_member_bytes", wraps=codec._member_bytes) as decode:
-                        with self.assertRaises(modops.ModopsError) as caught:
-                            modops.tm_packed_project(model, {"entries": []}, {}, None, args)
-                    self.assertEqual(caught.exception.code, "MATERIALIZE_SCOPE_REFUSED")
-                    self.assertIn(path, str(caught.exception))
-                    self.assertNotIn(layer.container_key(path, modops.ni_key), str(caught.exception))
-                    decode.assert_not_called()
-
-    def test_scope_refusal_keeps_full_count_and_twenty_original_spellings(self):
-        paths = ["Meshes/Mixed%02d.xyz" % i for i in range(22)]
-        model, args = self.model({path: b"refused" for path in paths}, ["Foo.esp"])
-        with self.assertRaises(modops.ModopsError) as caught:
-            modops.tm_packed_project(model, {"entries": []}, {}, None, args)
-        self.assertEqual(caught.exception.code, "MATERIALIZE_SCOPE_REFUSED")
-        self.assertIn("22 in-scope", str(caught.exception))
-        for path in paths[:20]:
-            self.assertIn(path, str(caught.exception))
-        for path in paths[20:]:
-            self.assertNotIn(path, str(caught.exception))
-
-    def test_refusal_spelling_scan_rejects_changed_digest(self):
-        model, args = self.model({"Meshes/Mixed.xyz": b"refused"}, ["Foo.esp"])
-        path = model["by_folder"]["Packed"]["path"] / "Foo.bsa"
-        raw = path.read_bytes()
-        path.write_bytes(raw[:-1] + bytes([raw[-1] ^ 1]))
-        with self.assertRaises(modops.ModopsError) as caught:
-            modops.tm_packed_project(model, {"entries": []}, {}, None, args)
-        self.assertEqual(caught.exception.code, "MATERIALIZE_SOURCE_CHANGED")
-
-    def test_refusal_spelling_budget_falls_back_after_full_archive_charge(self):
-        path = "Meshes/Mixed.xyz"
-        members = {path: b"refused"}
-        raw = synthetic_bsa(members)
-        index = codec.scan_archive(io.BytesIO(raw), len(raw), lambda *_: None)
-        # The second allowance covers the header and metadata, but not the additional full-archive read.
-        for budget in (0, 36 + index.meta_len):
-            with self.subTest(budget=budget):
-                model, args = self.model(members, ["Foo.esp"])
-                model["hashes"][0] = budget
-                with mock.patch.object(modops, "tm_packed_charge", wraps=modops.tm_packed_charge) as charge, \
-                        mock.patch.object(codec, "_member_bytes", wraps=codec._member_bytes) as decode:
-                    with self.assertRaises(modops.ModopsError) as caught:
-                        modops.tm_packed_project(model, {"entries": []}, {}, None, args)
-                self.assertEqual(caught.exception.code, "MATERIALIZE_SCOPE_REFUSED")
-                self.assertIn(layer.container_key(path, modops.ni_key), str(caught.exception))
-                self.assertNotIn(path, str(caught.exception))
-                expected = [(36, "refused member index Packed/Foo.bsa")]
-                if budget:
-                    expected += [(index.meta_len, "Packed/Foo.bsa: archive metadata"),
-                                 (len(raw), "Packed/Foo.bsa: archive contents")]
-                self.assertEqual([call.args[1:] for call in charge.call_args_list], expected)
-                self.assertEqual(model["hashes"][0], 0)
-                decode.assert_not_called()
-
-
-class FontTargetDerivationSignatureTests(unittest.TestCase):
-    def test_target_derivation_uses_options_without_an_inline_argument(self):
-        intake = modops.toolkit_sibling("artifact_intake")
-        options = (None, {"packed_interface": localization.PACKED_MODEL_ID},
-                   {"binary_string_tables": True, "string_source_encoding": "utf-8"},
-                   {"inline_plugin_text": True, "string_source_encoding": "utf-8"})
-        raw = b"$Foo\tTarget\n"
-        rows = [{"id": "row", "file": TRANSLATION, "key": "$Foo"}]
-        collected = (rows, [{"path": TRANSLATION, "state": "QUEUED"}], {}, [], b"", {})
-        for option in options:
-            with self.subTest(options=option):
-                result = intake.font_target_derivation(modops, None, None, {"binary_files": [], "inline_files": []},
-                                                       localization, collected, {TRANSLATION: raw}, option)
-                self.assertEqual(result, ({"row": "Target"}, ["Target"]))
 
 
 if __name__ == "__main__":

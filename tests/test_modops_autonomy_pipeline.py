@@ -10,7 +10,6 @@ import copy
 import hashlib
 import io
 import json
-import os
 import tempfile
 import unittest
 import zipfile
@@ -725,13 +724,6 @@ class InstallAuditTests(unittest.TestCase):
         bad = dict(r, review={"kind": "automated-policy"})
         self.assertIsNotNone(modops.audit_receipt_problem(bad, Path("MO2"), r["install_id"]))
 
-    def test_install_and_audit_admission_refuse_without_enablement_or_writes(self):
-        self.prepare()
-        self.install()
-        for args in (self.argv(), self.audit_argv()):
-            args += ["--admission", str(self.root / "missing-admission.json")]
-            assert_non_admissible(self, args)
-
     def test_catalog_export_refuses_automated_profile_and_mod_in_another_profile(self):
         self.prepare()
         self.install()
@@ -798,15 +790,6 @@ class NonAdmissibleTests(unittest.TestCase):
     def test_prepare_lifecycle(self):
         self.refuse("prepare-lifecycle-trial", {"before": self.catalogue, "after": self.catalogue, "lifecycle-request": self.req,
                     "request": self.req, "out": self.output / "request.json"})
-
-    def test_generated_artifact_admission(self):
-        self.refuse("admit-generated-artifact", {"candidates": self.catalogue, "target-mo2": self.mo2,
-                    "receipt": self.root / "receipt.json", "artifact-root": self.root / "artifact", "review": self.req,
-                    "request": self.req, "namespace": "trial", "out-root": self.output})
-
-    def test_continuation_patch_builder(self):
-        self.refuse("patch-trial-overrides", {"candidates": self.catalogue, "target-mo2": self.mo2,
-                    "receipt": self.root / "receipt.json", "patch-rules": self.req, "out-root": self.output})
 
     def test_continuation_localization_export_and_builder(self):
         options = {"candidates": self.catalogue, "target-mo2": self.mo2, "receipt": self.root / "receipt.json",

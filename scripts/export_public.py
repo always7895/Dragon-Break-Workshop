@@ -30,11 +30,8 @@ REPO = Path(__file__).resolve().parents[1]
 # tests import or run is listed by path, and tools/ files that stay home are named in PRIVATE; tests/test_modops_export_public.py
 # fails when a tracked tools/ file is in neither. The Autonomy amendment (docs/AUTONOMY-AMENDMENT.md) is not shipped, so the
 # automatic pipeline cannot bind there and stays inert; the launcher build still needs the policy and the exemption rule document.
-INCLUDE = ("tools/modops.py", "tools/nexus_mcp.py", "tools/semantic_patch.py", "tools/trial_localization.py", "tools/artifact_intake.py", "tools/localization_binary.py",
-           "tools/container_layer.py", "tools/generation_native.py", "tools/generation_output.py", "tools/generation_execution.py",
-           "tools/generation_package.py", "tools/generation_host.py", "tools/GenerationHost/",
-           "tools/native_admission.py", "tools/native_archive.py", "tools/native_intent.py",
-           "tools/localization_inline.py", "tools/localization_inline_intent.py", "tools/admission_continuation.py", "tools/font_coverage.py",
+INCLUDE = ("tools/modops.py", "tools/nexus_mcp.py", "tools/trial_localization.py", "tools/localization_binary.py",
+           "tools/container_layer.py", "tools/localization_inline.py", "tools/font_coverage.py",
            "tools/autonomy.py", "tools/autonomy_supply.py", "tools/autonomy_synth.py", "tools/autopilot.py", "tools/trial_qa_native.py",
            "tools/system_one.py", "tools/system_one_client.py",
            "tools/Launcher/", "scripts/runtime/", "scripts/development/",
@@ -47,7 +44,7 @@ HARNESS_TESTS = (
     "tests/test_modops_acquire.py", "tests/test_modops_audit_gate.py", "tests/test_modops_autonomy_guards.py",
     "tests/test_modops_autonomy_supply.py", "tests/test_modops_autopilot.py", "tests/test_modops_autopilot_restore.py",
     "tests/test_modops_autopilot_runtime.py", "tests/test_modops_dedicated.py", "tests/test_modops_elevation.py", "tests/test_modops_gemini.py",
-    "tests/test_modops_generation.py", "tests/test_modops_materialize.py", "tests/test_modops_native_session.py", "tests/test_modops_newinstall.py",
+    "tests/test_modops_materialize.py", "tests/test_modops_native_session.py", "tests/test_modops_newinstall.py",
     "tests/test_modops_nxm_box.py", "tests/test_modops_pandora.py", "tests/test_modops_qa_lifecycle.py", "tests/test_modops_trial_assess.py",
 )
 DEPENDENT_TESTS = (

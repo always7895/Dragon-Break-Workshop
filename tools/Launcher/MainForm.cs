@@ -22,9 +22,6 @@ namespace SkyrimModOps
         readonly object gate = new object();
         bool busy, cancelRequested, lastRunWithoutRuntime;
         JobObject job;
-        // The one live observation invocation (NewModlistPage.cs) that holds the RunProcess reservation, and the ticket of its one outstanding owned call.
-        // Both change only under gate and are null for every legacy command. This guards RunProcess dispatch only: it is no machine-wide or all-UI exclusion.
-        object ownedOwner, ownedTicket;
 
         // shell
         readonly TextBox output = new TextBox();
@@ -129,7 +126,6 @@ namespace SkyrimModOps
                 if (autopilotRunning && !ConfirmAutopilotKill()) { e.Cancel = true; return; }
                 autopilotStartToken = new object();
                 EndSeries();
-                RevokeObserve(NewListText("視窗關閉", "the window is closing"));  // the live authorization ends before any job does
                 newList = null;  // revoke fresh-list callbacks before ending its job
                 StopWatching();
                 if (suite != null) { suite.Stop(false); FinishSuite(suite); }  // its folder records the stop
@@ -426,7 +422,7 @@ namespace SkyrimModOps
             if (python == null) { Log(Lang.T("check.python") + "：" + Lang.T("notfound")); ShowLog(); return false; }
             if (Settings.Load().Invalid) { Log(Lang.T("settings.invalid") + Places.SettingsFile); ShowLog(); return false; }
             if (Places.Root == null) { Log("toolkit: " + Lang.T("notfound")); ShowLog(); return false; }
-            return RunProcess(python, "-B tools\\modops.py " + args, "python tools\\modops.py " + args, onExit, false, null, null, null, false, taps);
+            return RunProcess(python, "-B tools\\modops.py " + args, "python tools\\modops.py " + args, onExit, false, null, taps);
         }
 
         internal sealed class LineTaps
@@ -449,64 +445,14 @@ namespace SkyrimModOps
             return RunProcess(exe, args, shown, onExit, keepAfterSuccess, null);
         }
 
-        // What the worker of ONE owned call actually saw, delivered once to its callback and never inferred from the exit code alone: whether the process
-        // really started, whether the call was cancelled before it did, the exit code, and whether job.Terminate(15000) observed the job empty. Started and
-        // CleanupProven are separate facts: a failed start, a cancel or an unobserved job never claims a clean tree.
-        sealed class OwnedRunResult
-        {
-            public object Ticket;
-            public int ExitCode = -1;
-            public bool Started, Cancelled, CleanupObserved, CleanupProven;
-            public string StartFailure = "";
-        }
-
-        // True exactly once per owned call, and only while that call's owner still holds the reservation: a revoked, stopped or replaced invocation finds
-        // its ticket stale, and a stale callback can never consume another invocation's.
-        bool ConsumeOwnedTicket(object owner, object ticket)
-        {
-            lock (gate)
-            {
-                if (ticket == null || !object.ReferenceEquals(ownedOwner, owner) || !object.ReferenceEquals(ownedTicket, ticket)) { return false; }
-                ownedTicket = null;
-                return true;
-            }
-        }
-
-        // The scoped counterpart of RunModops for the live fresh-list invocation: the same preconditions, but the completion carries what the worker saw.
-        bool RunOwnedModops(object owner, string args, Action<OwnedRunResult> onDone)
-        {
-            if (python == null) { Log(Lang.T("check.python") + "：" + Lang.T("notfound")); ShowLog(); return false; }
-            if (Settings.Load().Invalid) { Log(Lang.T("settings.invalid") + Places.SettingsFile); ShowLog(); return false; }
-            if (Places.Root == null) { Log("toolkit: " + Lang.T("notfound")); ShowLog(); return false; }
-            return RunOwnedProcess(owner, python, "-B tools\\modops.py " + args, "python tools\\modops.py " + args, onDone, null, false);
-        }
-
         // `pinned` sets environment variables after the usual cleanup, for a command bound to values checked beforehand.
-        bool RunProcess(string exe, string args, string shown, Action<int> onExit, bool keepAfterSuccess, Dictionary<string, string> pinned)
+        bool RunProcess(string exe, string args, string shown, Action<int> onExit, bool keepAfterSuccess, Dictionary<string, string> pinned, LineTaps taps = null)
         {
-            return RunProcess(exe, args, shown, onExit, keepAfterSuccess, pinned, null, null, false);
-        }
-
-        // `owner` must be the reservation holder (ownedOwner); only the observation child asks for killOnClose (installation steps keep today's job, so the
-        // installer's lock and recovery behave as before when the launcher dies).
-        bool RunOwnedProcess(object owner, string exe, string args, string shown, Action<OwnedRunResult> onDone, Dictionary<string, string> pinned, bool killOnClose)
-        {
-            return RunProcess(exe, args, shown, null, false, pinned, owner, onDone, killOnClose);
-        }
-
-        bool RunProcess(string exe, string args, string shown, Action<int> onExit, bool keepAfterSuccess, Dictionary<string, string> pinned,
-                        object owner, Action<OwnedRunResult> onDone, bool killOnClose, LineTaps taps = null)
-        {
-            object ticket = null;
             lock (gate)
             {
-                // A legacy, manual or timer start is refused while an invocation holds the reservation, even when busy is false between its callbacks;
-                // an owned call must be the holder's and may not overlap its own previous, unconsumed one.
-                if (owner == null ? ownedOwner != null : (!object.ReferenceEquals(ownedOwner, owner) || ownedTicket != null)) { Log(Lang.T("busy")); return false; }
                 // while the full runtime test is between steps only its own next step may start
-                if (seriesWaiting || autopilotRunning || busy || (suite != null && !suiteStepStarting) || (owner == null && newList != null && !newListStepStarting)) { Log(Lang.T("busy")); return false; }
+                if (seriesWaiting || autopilotRunning || busy || (suite != null && !suiteStepStarting) || (newList != null && !newListStepStarting)) { Log(Lang.T("busy")); return false; }
                 busy = true; cancelRequested = false;
-                if (owner != null) { ticket = new object(); ownedTicket = ticket; }
             }
             Log("> " + shown);
             SetState(Lang.T("state.running"));
@@ -517,16 +463,15 @@ namespace SkyrimModOps
             {
                 int code = -1;
                 Thread[] pumps = new Thread[0];
-                bool started = false, cancelled = false, childExited = false;
-                string startFailure = "";
+                bool started = false, childExited = false;
                 try
                 {
                     ChildProcess p;
                     lock (gate)
                     {
-                        // a stop, or a revoked reservation, before the process exists means it never starts
-                        if (cancelRequested || (owner != null && !object.ReferenceEquals(ownedOwner, owner))) { throw new OperationCanceledException(Lang.T("stopped")); }
-                        job = new JobObject(owner != null && killOnClose);
+                        // a stop before the process exists means it never starts
+                        if (cancelRequested) { throw new OperationCanceledException(Lang.T("stopped")); }
+                        job = new JobObject();
                         p = ChildProcess.Start(exe, args, psi.WorkingDirectory, psi.EnvironmentVariables, job);  // in the job before it runs
                         running = p; started = true;
                     }
@@ -555,19 +500,18 @@ namespace SkyrimModOps
                     finally { if (!isAutopilot || childExited) { p.Dispose(); } }
                     pumps = new[] { outPump, errPump };
                 }
-                catch (OperationCanceledException ex) { cancelled = true; Log(ex.Message); }
-                catch (Exception ex) { if (!started) { startFailure = ex.Message; } Log(ex.Message); }
-                bool cleanupObserved = false, cleanupProven = false;
+                catch (OperationCanceledException ex) { Log(ex.Message); }
+                catch (Exception ex) { Log(ex.Message); }
+                bool cleanupProven = false;
                 lock (gate)
                 {
                     if (!isAutopilot || !started || childExited) { running = null; }
                     if (job != null && (!isAutopilot || !started || childExited))
                     {
                         // A failed or stopped command leaves nothing behind; only a successful hand-off such as the browser with the
-                        // Nexus pages may outlive it (review 2026-09-28). The outcome of Terminate is what an owned call reports.
+                        // Nexus pages may outlive it (review 2026-09-28).
                         if (!(keepAfterSuccess && code == 0) && (!isAutopilot || !started || childExited))
                         {
-                            cleanupObserved = true;
                             cleanupProven = job.Terminate(15000);
                             if (!cleanupProven) { Log(Lang.F("stop.left", job.Active)); }
                         }
@@ -583,15 +527,7 @@ namespace SkyrimModOps
                 Log(Lang.F("exit.code", code, code >= 0 && code <= 5 ? Lang.T("exit." + code) : "?"));
                 if (code != 0 && code != 3 && code != 4) { ShowLog(); }
                 if (code == 0 || !autoMode) { SetState(Lang.T("state.ready")); }
-                if (owner != null)
-                {
-                    // Cleanup is proven only for a process that really started AND whose job Terminate observed empty. A failed start never claims it (an
-                    // empty job proves nothing about a root that was never assigned), and neither does the exit code or the end of the output.
-                    OwnedRunResult result = new OwnedRunResult { Ticket = ticket, ExitCode = code, Started = started, Cancelled = cancelled, StartFailure = startFailure,
-                                                                 CleanupObserved = cleanupObserved, CleanupProven = started && cleanupObserved && cleanupProven };
-                    if (onDone != null) { BeginInvoke(onDone, result); }
-                }
-                else if (onExit != null) { BeginInvoke(onExit, code); }
+                if (onExit != null) { BeginInvoke(onExit, code); }
             });
             return true;
         }
@@ -619,7 +555,6 @@ namespace SkyrimModOps
         {
             if (autopilotRunning) { RequestAutopilotStop(); return; }
             autopilotStartToken = new object();
-            RevokeObserve(NewListText("已按下停止", "Stop was pressed"));  // before the job is terminated, so no completion can still use the authorization
             EndSeries();
             newList = null;  // retain replayable artifacts, but revoke the stopped run's continuations
             autoMode = false;

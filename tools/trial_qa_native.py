@@ -1,10 +1,9 @@
-"""Windows session owner for the observed-trial orchestration (``observe-trial-feedback``).
+"""Windows session owner for the observed-trial orchestration.
 
 Standard library only. Importing this module performs no native call and does not touch ctypes.WinDLL; the Windows
 availability check and the kernel32 binding happen on the first actual use (``NativeSession.acquire`` and later calls).
-It is separate from generation_native.py and shares none of its storage or private-home policy.
 
-Public API (the caller is tools/modops.py ``observe-trial-feedback``; every value below is JSON-safe)::
+Public API (the caller is tools/autopilot.py; every value below is JSON-safe)::
 
     with NativeSession(session_id) as session:        # session_id: 32 lowercase hex
         pins = session.pin_inputs(entries, per_file_limit=..., total_limit=..., deadline_seconds=...)
@@ -36,9 +35,7 @@ KILL_ON_JOB_CLOSE and decides nothing; its handle is closed after the pins and j
 What the right enables: every start that goes through MO2's ``spawn()`` can break away from J2, not only the executable
 launch; that includes ``startSteam``. In the autopilot runtime stage the existing gates stay: its DG4/R8 gate that Steam must be
 running before the launch, F3 RUNTIME_STEAM_IN_JOB for a Steam process in the job, and rule P13 of the dedicated instance, which
-refuses a stored Steam answer in ``[DialogChoices]``. On the ``observe-trial-feedback`` path, which has none of those gates, a
-stored or clicked "Start Steam" starts Steam inside J1; the session then ends it with the job, and the run ends
-TRIALFEEDBACK_NATIVE_INCOMPLETE (follow-up F-s5a-otf-steam).
+refuses a stored Steam answer in ``[DialogChoices]``.
 One level only: a process that has left J2 is only in J1, which has no breakaway right, so a further
 CREATE_BREAKAWAY_FROM_JOB in that chain fails with error 5 and surfaces as a start failure, never as an escape. MO2's
 administrator restart (``helper::adminLaunch``) is not a ``spawn()`` path and is not shown to stay in J1.

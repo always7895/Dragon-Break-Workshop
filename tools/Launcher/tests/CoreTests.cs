@@ -905,6 +905,7 @@ namespace SkyrimModOps
                 "http://127.0.0.1:1\u0000", "http://localhost:3000\u0000", "http://[::1]:5\u0000/" };
             foreach (string url in refused) { Check(SystemOneUrl.Normalize(url) == null, "URL refused: " + Show(url)); }
             Check(SystemOneUrl.Normalize(SystemOneUrl.Default) == SystemOneUrl.Default, "the client's default URL passes its own rule");
+            Check(SystemOneUrl.Default == "http://127.0.0.1:30001", "the client's default URL is http://127.0.0.1:30001");
 
             // ---- the Settings page's URL field (SystemOneUrl.FromField): blank is the client's default, any other text goes raw through the rule with no trim
             string[] blank = { "", "   ", "\u3000", "\t \u3000\r\n", null };
@@ -929,34 +930,6 @@ namespace SkyrimModOps
                 ChildEnvironment.Scrub(env);
                 Check(!env.ContainsKey(name) && env["MODOPS_PYTHON"] == "keep", "Scrub removes " + name + " and nothing else");
             }
-
-            // ---- the observe-once binding: a changed folder or URL refuses, the child gets the captured values
-            SkyrimModOps.Settings bound = new SkyrimModOps.Settings { Mo2Root = "M", GameData = "G", SystemOneDir = both, SystemOneUrl = "http://127.0.0.1:31000" };
-            Check(!ObserveBinding.SettingsChanged(bound, "M", "G", both, "http://127.0.0.1:31000"), "unchanged settings are no change");
-            Check(ObserveBinding.SettingsChanged(bound, "M", "G", both + "-other", "http://127.0.0.1:31000"), "a changed System One folder refuses");
-            Check(ObserveBinding.SettingsChanged(bound, "M", "G", both.ToUpperInvariant(), "http://127.0.0.1:31000"), "the folder is compared ordinally, not case-insensitively");
-            Check(ObserveBinding.SettingsChanged(bound, "M", "G", both, "http://127.0.0.1:31001"), "a changed System One URL refuses");
-            Check(ObserveBinding.SettingsChanged(bound, "M", "G", both, ""), "a URL captured as empty while one is saved refuses");
-            bound.SystemOneUrl = "";
-            Check(!ObserveBinding.SettingsChanged(bound, "M", "G", both, "") && ObserveBinding.SettingsChanged(bound, "M", "G", both, "http://127.0.0.1:31000"), "an empty saved URL equals only an empty captured URL");
-            bound.SystemOneUrl = "http://127.0.0.1:31000";
-            Check(ObserveBinding.SettingsChanged(bound, "N", "G", both, "http://127.0.0.1:31000") && ObserveBinding.SettingsChanged(bound, "M", "H", both, "http://127.0.0.1:31000"),
-                  "a changed MO2 target or game Data folder still refuses");
-            bound.Invalid = true;
-            Check(ObserveBinding.SettingsChanged(bound, "M", "G", both, "http://127.0.0.1:31000") && ObserveBinding.SettingsChanged(null, "M", "G", both, ""), "unusable settings refuse");
-            Dictionary<string, string> pinned = ObserveBinding.Pinned("M", "G", both, "http://127.0.0.1:31000", "B");
-            Check(pinned.Count == 5 && pinned["MODOPS_MO2_ROOT"] == "M" && pinned["MODOPS_GAME_DATA"] == "G" && pinned["MODOPS_SYSTEM_ONE_DIR"] == both &&
-                  pinned["MODOPS_SYSTEM_ONE_URL"] == "http://127.0.0.1:31000" && pinned["MODOPS_FORMAL_SAVES_BASELINE"] == "B", "the child gets the captured folder and URL, and the other captured values");
-            bool decider = false;
-            foreach (string key in pinned.Keys) { if (key.StartsWith("MODOPS_DECIDER", StringComparison.OrdinalIgnoreCase)) { decider = true; } }
-            Check(!decider, "the child gets no MODOPS_DECIDER_* variable");
-            Dictionary<string, string> noUrl = ObserveBinding.Pinned("M", "G", both, "", "B");
-            Check(noUrl.Count == 5 && noUrl.ContainsKey("MODOPS_SYSTEM_ONE_URL") && noUrl["MODOPS_SYSTEM_ONE_URL"] == "http://127.0.0.1:30001" && noUrl["MODOPS_SYSTEM_ONE_DIR"] == both,
-                  "an empty URL is pinned as the client's default http://127.0.0.1:30001, never left to the settings file");
-            Check(noUrl.ContainsKey("MODOPS_SYSTEM_ONE_URL") && noUrl["MODOPS_SYSTEM_ONE_URL"] == SystemOneUrl.Default && SystemOneUrl.Normalize(noUrl["MODOPS_SYSTEM_ONE_URL"]) == noUrl["MODOPS_SYSTEM_ONE_URL"],
-                  "the pinned default is SystemOneUrl.Default and passes the URL rule");
-            Dictionary<string, string> nullUrl = ObserveBinding.Pinned("M", "G", both, null, "B");
-            Check(nullUrl.Count == 5 && nullUrl.ContainsKey("MODOPS_SYSTEM_ONE_URL") && nullUrl["MODOPS_SYSTEM_ONE_URL"] == "http://127.0.0.1:30001", "a null URL is pinned as the client's default too");
 
             // ---- the status line of the client
             bool oldEnglish = Lang.English;

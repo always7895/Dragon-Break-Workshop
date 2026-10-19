@@ -2,8 +2,6 @@
 
 `python tools/modops.py audit-new-trial` is a **read-only** consumer of one trial that [`install-new-modlist`](NEW-MODLIST-INSTALL.md) published. It reads the install receipt and its journal, the installed bytes and the trial profile as it is now, and it lists where the trial's mods overlap as loose files, by the profile's actual MO2 priority. It writes only its report.
 
-**Working-copy extension (unverified):** optional `--admission` can recognize explicitly reviewed generated translation-table intent. It is bounded to the exact installed provider bytes and current winner, not a general conflict waiver. See [generated-artifact admission](GENERATED-ARTIFACT-ADMISSION.md). No tests or runtime results qualify this addition yet.
-
 It does **not** change anything. It takes no lock, extracts nothing, installs, generates, launches, promotes and cleans nothing. Its report says `accepted: false`, `runtime_ready: false` and `authorizes_write: false` in every case. Its report is evidence for later stages (conflict review, generators, zh-TW, runtime QA, promotion), never permission to act.
 
 **No production catalogue exists.** Every trial in `tests/test_modops_newaudit.py` is installed by the real planner, acquirer and installer from invented synthetic archives in a temporary folder.
@@ -43,10 +41,9 @@ The audit never exits 5: it rolls nothing back.
   - Plugin facts are parsed from one bounded read of the full plugin file. That read is charged at the verified file size, and its SHA256 must still match the inventory. A file that grows between inspection and reading is never read past the charged size and fails closed.
 
 **Source-only, untested ancestry hardening:**
-- Hardened reads and inspections are limited to: content digests; `meta.ini`; SKSE/plugin facts; generation metadata; record projection reads and rereads; inline-plugin proof reads; container-layer reads (`audit_open_verified`); the profile folder, files and `saves` tree (names, sizes and times only for saves); `overwrite`; `ModOrganizer.ini`; `mods`/`profiles` listings; and second-reading rechecks of the items above (mod trees, record plugins, BSA/BA2 containers, generation metadata, profile, overwrite, `ModOrganizer.ini`, listings).
+- Hardened reads and inspections are limited to: content digests; `meta.ini`; SKSE/plugin facts; generation metadata; record projection reads and rereads; container-layer reads (`audit_open_verified`); the profile folder, files and `saves` tree (names, sizes and times only for saves); `overwrite`; `ModOrganizer.ini`; `mods`/`profiles` listings; and second-reading rechecks of the items above (mod trees, record plugins, BSA/BA2 containers, generation metadata, profile, overwrite, `ModOrganizer.ini`, listings).
 - For these accesses, the audit re-checks the applicable chain from the target MO2 folder, including `mods`/`profiles`, the recorded mod/profile folder identity and folders below it where applicable, refusing link/reparse ancestry observed at access time.
-- The receipt, state folder and supplied inputs (`--plan`, `--candidates`, admission files) and the loose-intent recheck are re-read without this chain check.
-- Installed-byte readers in `artifact_intake` / `admission_continuation` were not part of this change.
+- The receipt, state folder and supplied inputs (`--plan`, `--candidates`) are re-read without this chain check.
 - The target MO2 folder is the trust anchor; its own ancestors are out of scope.
 - These path-based checks are not race-free.
 
@@ -180,11 +177,10 @@ Either way, the rule applies only to `meta.ini` and never to asset files. The in
 Every file of every verified mod except the root `meta.ini`, which MO2 keeps out of the virtual Data folder, is placed by the profile's actual priority, highest first. Every path that more than one mod provides is listed with every provider, its bytes and SHA256, the winner, and a class (`skse-dll`, `skse-config`, `script`, `native`, `plugin`, `container`, `interface`, `meshes`, `textures`, `sound`, `music`, `seq`, `strings`, `config`, `other`). Paths compare as NTFS does (case-insensitive by Windows' own table).
 
 - **`IDENTICAL`**: every provider has the same bytes. It is redundant at the loose layer and needs nothing.
-- **`DIFFERS`**: different bytes without exact reviewed intent. It needs a person (`AUDIT_LOOSE_DIFFERS`). Filename/type/order alone never permits an override.
-- **`REVIEWED_GENERATED_TABLE`**: only an explicitly supplied generated loose-table intent matched every installed provider's identity/size/digest and the actual winner. Raw differences remain in `differing`; `reviewed_differing` separately counts recognized intent. Missing/stale/unobserved policy entries refuse the audit. This does not apply to records, scripts, DLLs, containers or file/folder clashes.
+- **`DIFFERS`**: different bytes. It needs a person (`AUDIT_LOOSE_DIFFERS`). Filename/type/order alone never permits an override.
 - **`FILE_FOLDER_CLASH`**: a file in one mod and a folder of the same name in another. It needs a person.
 
-Each overlap records its ordering evidence: whether the winner depends on the loser in the plan, the reverse, or neither (`undeclared`). **A dependency is evidence, not permission.** A mod that depends on another and wins by priority is not thereby allowed to replace its bytes. This holds above all for scripts, SKSE DLLs and SKSE configuration, where order says nothing about safety. The optional generated-table policy is explicit and byte/provider-bound; a catalogue-only review supplies no such permission. Other policies remain unimplemented.
+Each overlap records its ordering evidence: whether the winner depends on the loser in the plan, the reverse, or neither (`undeclared`). **A dependency is evidence, not permission.** A mod that depends on another and wins by priority is not thereby allowed to replace its bytes. This holds above all for scripts, SKSE DLLs and SKSE configuration, where order says nothing about safety.
 
 ## Container layer (optional, source-only, runtime-unqualified model)
 
@@ -249,15 +245,7 @@ The gaps always include `RUNTIME_NOT_QUALIFIED`, `CONFLICT_RESOLUTION_NOT_PERFOR
 - `blocker_count`: total, equal to `container_blocker_count + other_blocker_count`.
 - `truncated_lists`: sorted labels of lists exceeding `AUDIT_SHOWN`: `candidate`, `collision`, `directory`, `discovery`, `duplicate code`. The five displayed lists remain capped at 100; each associated count stays exact. Display truncation alone is not a blocker.
 
-Collision diagnostics use the complete internal set of unreviewed `DIFFERS` and `FILE_FOLDER_CLASH` keys, not the loose layer's capped `entries`. That internal set is never serialized in the report. Every key touching a generator candidate (equal, ancestor or descendant) contributes its per-item semantic blocker, including candidates outside the materialized roots and overlaps beyond `AUDIT_OVERLAPS`. There is no separate loose-listing-truncation blocker. Reviewed generated overlaps remain excluded from this set; no new overlap permission is granted. `status` and `readiness` remain `NOT_READY`.
-
-The opt-in [packed materializer gate](TRIAL-WINNING-INPUTS.md#optional-packed-inputs---packed-inputs-source-only-unqualified) requires exact integer counts, zero `other_blocker_count`, and a `container_blocker_count` equal to the receipt-mod top-level `.bsa` set size (never game Data).
-- The total must equal their sum; every listed blocker must exactly match that set, without duplicates.
-- It does not require the truncated display to be complete.
-- Nested `.bsa`, `.ba2`, excess containers and unrelated blockers still refuse.
-- Without `--packed-inputs`, all three counts must be zero and the blocker list empty.
-- Both modes require the counts and a well-typed, sorted, unique `truncated_lists` containing only the five labels above; missing or malformed fields refuse.
-- More than 100 collision-free candidates or valid discovery directories alone does not block either mode.
+Collision diagnostics use the complete internal set of unreviewed `DIFFERS` and `FILE_FOLDER_CLASH` keys, not the loose layer's capped `entries`. That internal set is never serialized in the report. Every key touching a generator candidate (equal, ancestor or descendant) contributes its per-item semantic blocker, including candidates outside the materialized roots and overlaps beyond `AUDIT_OVERLAPS`. There is no separate loose-listing-truncation blocker. `status` and `readiness` remain `NOT_READY`.
 
 ## Threat limits
 
@@ -275,6 +263,6 @@ The opt-in [packed materializer gate](TRIAL-WINNING-INPUTS.md#optional-packed-in
 
 ## Not covered yet
 
-- BA2 contents, base-game/CC/DLC archives and a runtime-qualified archive precedence (the optional container layer indexes receipt-known BSA v104/v105 archives under an unqualified model only), record-level semantic conflict analysis, and reviewed overlap policies beyond the exact generated-table path.
-- Trial-scoped generator and translation outputs, a fresh-list orchestrator, runtime QA and promotion. The first building block towards generator inputs is [`materialize-trial-inputs`](TRIAL-WINNING-INPUTS.md), a private, receipt-bound copy of the winning loose behavior inputs of an audited trial; it is not generation readiness.
+- BA2 contents, base-game/CC/DLC archives and a runtime-qualified archive precedence (the optional container layer indexes receipt-known BSA v104/v105 archives under an unqualified model only) and record-level semantic conflict analysis.
+- Trial-scoped generator and translation outputs, a fresh-list orchestrator, runtime QA and promotion.
 - The launcher's [New modlist page](NEW-MODLIST-LAUNCHER.md) runs this audit with `--record-overrides` after a successful fresh-trial installation, and displays the real result without claiming semantic or runtime acceptance.

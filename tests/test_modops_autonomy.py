@@ -10,13 +10,11 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
-import types
 import unittest
 from unittest import mock
 
 import private_only
 from mo2fixture import modops, run
-from test_modops_newplan import cand, catalogue, dep, request
 import autonomy as a
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -1089,66 +1087,6 @@ class LedgerTests(TempCase):
         with mock.patch.object(Path, "open", side_effect=PermissionError()):
             with self.assertRaises(a.LedgerCorrupt):
                 self.ledger()
-
-
-class ReviewGateTests(TempCase):
-    def test_artifact_intake_accepts_then_refuses_review_kind(self):
-        # Exercise the real review validator and byte-binding reader. Synthetic source
-        # audit/package observations replace unrelated MO2/package work, not review gates.
-        bridge = modops.toolkit_sibling("artifact_intake")
-        evidence = self.root / "evidence.txt"
-        evidence.write_bytes(b"synthetic review declarations")
-        ref = "sha256:" + sha(evidence.read_bytes())
-        base = catalogue([cand("base", ["weather"])], qualification="owner-reviewed")
-        base["catalogue"]["evidence"] = [ref]
-        addon = cand("addon", ["extra"], deps=[dep("base")])
-        def refs(node):
-            if isinstance(node, dict):
-                for key, value in node.items():
-                    if key == "evidence":
-                        node[key] = [ref]
-                    else:
-                        refs(value)
-            elif isinstance(node, list):
-                for value in node:
-                    refs(value)
-        refs(addon)
-        generated = catalogue([addon], qualification="unreviewed")
-        base_path = self.put(base, self.root / "base.json")
-        req_path = self.put(request(["weather"]), self.root / "request.json")
-        receipt = {"inputs": {"request": {"sha256": sha(req_path.read_bytes())},
-                              "candidates": {"sha256": sha(base_path.read_bytes())}}}
-        receipt_path = self.put(receipt, self.root / "receipt.json")
-        manifest = self.put({"schema": bridge.LOCAL_V1}, self.root / "manifest.json")
-        generated_sha = sha(canonical(generated))
-        review = {"schema": bridge.REVIEW, "id": "review", "reviewer": "synthetic test", "reviewed_on": "2026-01-01",
-                  "scope": "separate-new-game-catalogue-declarations", "artifact_sha256": sha(manifest.read_bytes()),
-                  "generated_catalogue_sha256": generated_sha, "source_catalogue_sha256": sha(base_path.read_bytes()),
-                  "source_receipt_sha256": sha(receipt_path.read_bytes()), "request_sha256": sha(req_path.read_bytes()),
-                  "selected_ids": ["base", "addon"], "evidence": [{"file": evidence.name, "sha256": sha(evidence.read_bytes())}],
-                  "combined_evidence": [ref], "candidates": [{"id": "addon", "facts": {k: addon[k] for k in bridge.FACTS}}]}
-        review_path = self.put(review)
-        args = types.SimpleNamespace(namespace="test", review=str(review_path), candidates=str(base_path), request=str(req_path),
-                                     receipt=str(receipt_path), artifact_root=str(self.root), out_root=str(self.root / "out"),
-                                     execute=False, semantic_guard=lambda: None, audit_hash_budget=[128 << 20],
-                                     admission_manifest_sha256=sha(manifest.read_bytes()))
-        context = {"receipt_sha256": sha(receipt_path.read_bytes()), "doc": {"auditor": {"sha256": sha(Path(modops.__file__).read_bytes())}},
-                   "verified": [{"id": "base"}], "snapshot": {}}
-        package = (generated, {"sha256": generated_sha}, {"addon": addon}, [], {"addon": {"base"}}, [])
-        stage = modops.StageReport("admit-generated-artifact")
-        with mock.patch.object(bridge, "audit", return_value=context), mock.patch.object(bridge, "package_inputs", return_value=package), \
-                mock.patch.object(modops.toolkit_sibling("admission_continuation"), "successor", return_value=None), \
-                mock.patch.object(modops.toolkit_sibling("trial_localization"), "publish"), \
-                mock.patch.object(modops, "report", return_value=stage), contextlib.redirect_stdout(io.StringIO()):
-            args.admission_review_sha256 = sha(review_path.read_bytes())
-            bridge.run(modops, args)
-            self.assertEqual(stage.sections["artifact_admission"]["status"], "PLANNED")
-            review["review_kind"] = "automated-policy"
-            self.put(review)
-            args.admission_review_sha256 = sha(review_path.read_bytes())  # avoid a vacuous REVIEW_CHANGED refusal
-            with self.assertRaisesRegex(modops.ModopsError, r"unknown.*review_kind") as caught:
-                bridge.run(modops, args)
-            self.assertEqual(caught.exception.code, "PLAN_INPUT_INVALID")
 
 
 class AmendmentLocationTests(unittest.TestCase):

@@ -2358,7 +2358,7 @@ def good_box(*entries, **edits):
 
 
 class ReaderTests(unittest.TestCase):
-    """The S5a-2b reader's closed schema takes the record with exact types and bounds and refuses anything malformed; the legacy reader still refuses the key."""
+    """The S5a-2b reader's closed schema takes the record with exact types and bounds and refuses anything malformed; the shared type table still does not model the key."""
 
     def check(self, box):
         return modops.tf_result_automated_check(started_result(nxm_box=box))
@@ -2370,10 +2370,7 @@ class ReaderTests(unittest.TestCase):
                                 log={"root_string": None, "line_sha256": None, "line_utc": None, "creation_utc": None})
         self.assertEqual(self.check(good_box(none_entry)), modops.QA_VARIANTS[3])
 
-    def test_the_legacy_reader_and_a_result_without_the_key_are_unchanged(self):
-        with self.assertRaises(modops.ModopsError) as caught:
-            modops.tf_result_check({"profile": "Trial", "nxm_box": good_box()})
-        self.assertEqual(caught.exception.code, "TRIALFEEDBACK_RESULT_UNMODELLED")
+    def test_the_shared_type_table_and_a_result_without_the_key_are_unchanged(self):
         self.assertEqual(modops.tf_result_automated_check(started_result()), modops.QA_VARIANTS[3])
         self.assertIn("nxm_box", modops.TF_AUTOMATED_STARTED_OPTIONAL)
         self.assertNotIn("nxm_box", modops.TF_RESULT_TYPES)

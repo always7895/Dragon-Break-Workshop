@@ -12,8 +12,7 @@ record, script, font or archive is rewritten, and a packed table is never treate
 Optional, explicitly requested (--inline-plugin-text with a closed --string-source-encoding; exclusive with --binary-strings):
 the allowlisted inline text fields of receipt-known, active, non-localized plugins, through tools/localization_inline.py. Those
 queues and artifacts use distinct v3 schemas: a translated plugin is a same-name private overlay (never an in-place edit of a
-source, never a new patch plugin), admitted only through the separately typed inline-plugin intent of
-tools/localization_inline_intent.py. The v1 loose path and the v2 string-table path are unchanged.
+source, never a new patch plugin). The v1 loose path and the v2 string-table path are unchanged.
 Optionally, repeated --inline-plugin NAME (only with --inline-plugin-text) names the exact active receipt-known plugins to read; without it every
 eligible plugin is processed as before. The names are 1-128 distinct ASCII plugin file names, frozen as the canonical (lowercase, sorted) list
 option inline_plugins of the v3 options; omitting it keeps the exact earlier options. The whole trial audit and the name-ambiguity check run
@@ -38,7 +37,6 @@ import os
 import re
 import stat
 import struct
-import time
 import zipfile
 from pathlib import Path, PurePosixPath
 import shutil
@@ -79,15 +77,86 @@ def fail(api, code, text, status="FAIL"):
 
 
 def destinations(api, args):
-    args.patch_rules = args.translation_rules  # shared artifact guard protects this explicit source file
     extra, protected = [], []
     if getattr(args, "queue_root", None):
         extra.extend(("queue_root", "translated"))
         protected.append(("source localization queue", Path(args.queue_root)))
     if getattr(args, "font_selection", None):
         extra.append("font_selection")  # the explicit selection file is protected like every other named input
-    api.toolkit_sibling("semantic_patch").destinations(api, args, extra, protected)
+    output_guard(api, args, extra, protected)
     args.record_overrides = False
+
+
+def output_guard(api, args, extra_inputs=(), extra_roots=()):
+    for key, high in (("max_files", 100000000), ("max_hash_mib", api.NEW_PLAN_MIB)):
+        api._pv_int(getattr(args, key), key, 1, high)
+    hashes = [args.max_hash_mib << 20]
+    named = [(key, getattr(args, key)) for key in ("target_mo2", "receipt", "candidates", "plan", "translation_rules", "out_root", "report") + tuple(extra_inputs)
+             if getattr(args, key, None)]
+    roots = api.ni_named_roots(named)
+    protected = api.audit_protected_roots(Path(args.target_mo2), hashes) + list(extra_roots)
+    formal_roots = []
+    inputs = [(key, Path(value)) for key, value in named if key in ("receipt", "candidates", "plan", "translation_rules") + tuple(extra_inputs)]
+    baseline = Path(os.environ.get("MODOPS_FORMAL_SAVES_BASELINE") or api.FORMAL_BASELINE)
+    baseline_digest = None
+    if baseline.exists() or os.environ.get("MODOPS_FORMAL_SAVES_BASELINE"):
+        raw = api.audit_read(baseline, hashes, api.NEW_PLAN_INPUT_LIMIT, "formal baseline root declarations")
+        baseline_digest = hashlib.sha256(raw).hexdigest()
+        data, _ = api.plan_input(baseline, "formal baseline root declarations", allow_null=True, data=raw.removeprefix(b"\xef\xbb\xbf"))
+        formal = data.get("roots") if isinstance(data, dict) else None
+        if not isinstance(formal, list) or not 1 <= len(formal) <= 512 or not all(isinstance(p, str) and Path(p).is_absolute() for p in formal):
+            fail(api, "PROTECTED_ROOTS", "formal baseline has no bounded absolute root declarations")
+        formal_roots = [("declared formal save root", Path(p)) for p in formal]
+        protected += formal_roots
+        inputs.append(("formal baseline", baseline))
+    out = Path(args.out_root).absolute()
+    if not out.parent.is_dir():
+        fail(api, "OUTPUT_PARENT", "create the isolated output's parent first; the output directory itself must be new")
+    pins = []
+    for path in reversed(list(out.parents)):
+        api.tm_pin_existing(path, pins)
+    def check_output():
+        api.tm_check_pins(pins)
+        if baseline_digest is not None:
+            current = api.audit_read(baseline, hashes, api.NEW_PLAN_INPUT_LIMIT, "protected-root declaration recheck")
+            if hashlib.sha256(current).hexdigest() != baseline_digest:
+                fail(api, "PROTECTION_CHANGED", "formal root declarations changed", "ROLLBACK_FAILED")
+        elif baseline.exists():
+            fail(api, "PROTECTION_CHANGED", "formal root declarations appeared during the operation", "ROLLBACK_FAILED")
+        owned = getattr(args, "semantic_owned", None)
+        if api.ni_lookup(out) != "absent":
+            if owned is None:
+                fail(api, "OUTPUT_EXISTS", "artifact directory already exists; no replay, overwrite or automatic cleanup")
+            st = os.lstat(out)
+            if api._acq_is_link(st) or (st.st_dev, st.st_ino) != owned:
+                fail(api, "OUTPUT_CHANGED", "owned output identity changed", "ROLLBACK_FAILED")
+        for label, root in protected + inputs:
+            if api.tm_contains(out, root) or api.tm_contains(root, out):
+                fail(api, "OUTPUT_PROTECTED", "output overlaps " + label)
+        api.ni_protected_ancestry_guard(dict.fromkeys((*out.parents, *out.resolve().parents)), "TRIAL_LOCALIZATION", "--out-root")
+    check_output()
+    # The report is also excluded from the artifact and rule namespaces before its writer is installed.
+    api.ni_report_guard(args, "TRIAL_LOCALIZATION", roots, protected + [("localization artifact", out)], inputs)
+    writer = getattr(args, "write_report", None)
+    if writer:
+        def guarded_report(data):
+            check_output()
+            checked = api.argparse.Namespace(**vars(args))
+            fresh = api.audit_protected_roots(Path(args.target_mo2), hashes) + formal_roots + list(extra_roots)
+            api.ni_report_guard(checked, "TRIAL_LOCALIZATION", roots, fresh + [("localization artifact", out)], inputs)
+            checked.write_report(data)
+        args.write_report = guarded_report
+    args.audit_hash_budget = hashes
+    args.audit_guarded = True
+    args.semantic_guard = (out, pins, check_output)
+
+
+def context_ok(api, context):
+    st = context["doc"]["statuses"]
+    if (context["doc"]["result"] == "FAIL" or st["input_integrity"] != "PASS" or
+            st["content_integrity"] not in ("PASS", "METADATA_REWRITTEN") or st["profile"] != "PASS" or
+            st["plugin_order"] != "PASS" or st["candidate_declarations"] != "CHECKED"):
+        fail(api, "TRIAL_UNQUALIFIED", "receipt, current bytes, profile order and bound candidate declarations are required", "NEEDS_HUMAN")
 
 
 def rules_snapshot(api, args):
@@ -109,7 +178,7 @@ def audit_context(api, args):
         api._REPORTS.pop()
     api.report().sections["localization_source_audit"] = nested.to_json()
     api.report().inputs.update(nested.inputs)
-    api.toolkit_sibling("semantic_patch").context_ok(api, context)
+    context_ok(api, context)
     if nested.status in ("FAIL", "DEFER", "ROLLBACK_FAILED") or context["doc"].get("invalidated"):
         fail(api, "SOURCE_UNSTABLE", "the receipt-bound source audit did not establish stable source observations")
     return context
@@ -292,7 +361,7 @@ def row_text(api, row, inline, field):
 
 
 def font_source_corpus(api, rows, inline):
-    """The SOURCE corpus: the real source text of every queued row, in queue order. Export and admission both derive it from collect() rows."""
+    """The SOURCE corpus: the real source text of every queued row, in queue order."""
     font = font_module(api)
     corpus = font.Corpus(font.SOURCE_KIND, [
         "advisory: the exported SOURCE-language strings of the queued rows, never the translated target text",
@@ -305,7 +374,7 @@ def font_source_corpus(api, rows, inline):
 def font_target_corpus(api, rows, options, inline, texts, values):
     """The TARGET corpus of one build: `texts` maps every queued row id to its accepted real target text, `values` lists the merged (translated
     plus unchanged) values of every written loose table in write order. The build derives both from the accepted translated rows and its merged
-    tables, admission from the admitted output bytes; both go through this one function, so equal inputs give an equal corpus."""
+    tables."""
     font = font_module(api)
     mode = localization_mode(options)
     gaps = ["unchanged values of loose tables that no queued row changed are not part of any output and are not inspected"]
@@ -1263,7 +1332,7 @@ def binary_view(binary):
 
 
 def translation_source(api, context, rules, mod, rel, size, digest, table, used_rows, packed=None):
-    """The unchanged loose-table queue/rights projection, shared with packed sources and their admission re-derivation."""
+    """The unchanged loose-table queue/rights projection, shared with packed sources."""
     rights = context["declared"]["candidates"][mod["id"]]["rights"]
     permitted = rights["translate"] == "allowed" and rights["modify"] == "allowed" and bool(rights["evidence"])
     rows, gaps, queued, needs = [], [], 0, 0
@@ -1366,11 +1435,9 @@ def source_inputs(api, context, rule_sha, options=None, font_in=None):
     inputs = {"receipt_sha256": context["receipt_sha256"], "rules_sha256": rule_sha,
               "modops_sha256": context["doc"]["auditor"]["sha256"],
               "python_version": list(api.sys.version_info[:3]),
-              "builder_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
-              "artifact_guard_sha256": hashlib.sha256(Path(api.toolkit_sibling("semantic_patch").__file__).read_bytes()).hexdigest()}
-    if mode == "inline":  # codec and intent bytes are pinned through queue, build and admission
+              "builder_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest()}
+    if mode == "inline":  # the codec bytes are pinned through queue and build
         inputs["inline_codec_sha256"] = hashlib.sha256(Path(inline_module(api).__file__).read_bytes()).hexdigest()
-        inputs["inline_intent_sha256"] = hashlib.sha256(Path(api.toolkit_sibling("localization_inline_intent").__file__).read_bytes()).hexdigest()
         inputs["active_plugin_order"] = list(context["active"])  # the actual load order the overlays were derived under
         if options.get("packed_interface") == PACKED_MODEL_ID:
             inputs["codec_sha256"] = hashlib.sha256(Path(codec_module(api).__file__).read_bytes()).hexdigest()
@@ -1379,7 +1446,7 @@ def source_inputs(api, context, rule_sha, options=None, font_in=None):
         inputs["codec_sha256"] = hashlib.sha256(Path(codec_module(api).__file__).read_bytes()).hexdigest()
         if options.get("packed_precedence") == PACKED_MODEL_ID or options.get("packed_interface") == PACKED_MODEL_ID:
             inputs["container_layer_sha256"] = hashlib.sha256(Path(api.toolkit_sibling("container_layer").__file__).read_bytes()).hexdigest()
-    if font_in is not None:  # the exact selection bytes and the static inspector are pinned through queue, build and admission
+    if font_in is not None:  # the exact selection bytes and the static inspector are pinned through queue and build
         inputs["font_selection_sha256"] = font_in["sha256"]
         inputs["font_coverage_sha256"] = hashlib.sha256(Path(font_module(api).__file__).read_bytes()).hexdigest()
     return inputs
@@ -1512,127 +1579,13 @@ def package_candidates(api, manifest, context, overlays, typed, binary_overlays=
                      "integration": "review and compose with exact source candidates, then plan/acquire/install a separate new-game trial"}
 
 
-NATIVE_COPY_KEYS = ("name", "source", "bytes", "sha256", "members", "candidate")
-
-
-def native_refusal(api, exc, what):
-    """A refusal while copying or proving a native package: a spent budget, a spent deadline or missing space keep their explicit operator
-    status (never a regeneration verdict); anything else propagates unchanged. The incomplete owned output has no completion marker."""
-    code, note = getattr(exc, "code", ""), "; the incomplete owned output folder is retained without a completion marker, nothing is accepted: use a new --out-root"
-    if code in ("GENERATION_LIMIT", "GENERATION_HASH_BUDGET", "NATIVE_ARCHIVE_BUDGET", "AUDIT_LIMIT"):
-        fail(api, "NATIVE_BUDGET", "the copy or hash budget is spent while " + what + " (" + code + ")" + note, "NEEDS_HUMAN")
-    if code in ("GENERATION_DEADLINE", "MATERIALIZE_VERIFY_DEADLINE"):
-        fail(api, "NATIVE_DEADLINE", "the time limit ran out while " + what + note, "DEFER")
-    if code == "GENERATION_SPACE":
-        fail(api, "NATIVE_SPACE", "the volume would fall below the " + str(api.toolkit_sibling("native_admission").CARRY_RESERVE >> 20) +
-             " MiB reserve while " + what + note, "DEFER")
-    raise exc
-
-
-def native_copy_plan(api, out, outputs, copies):
-    """The internally constructed typed native copies, checked BEFORE anything is created: the exact item shape, a plain .zip name that
-    collides with no output (by Windows name equivalence) and no reserved bundle name, a bounded size, SHA256 and member inventory per
-    item, the separate count and aggregate bounds, a source outside the output folder that is still a plain single-link file of the
-    recorded size with a plain ancestry. Nothing here is an arbitrary file copy: the items come from the continuation's typed native
-    descriptors, never from JSON. Returns the validated plan with each item's destination and pinned source ancestry."""
-    if not copies:
-        return []
-    native = api.toolkit_sibling("native_admission")
-    verifier = api.toolkit_sibling("native_archive")
-    reserved = api.toolkit_sibling("admission_continuation").RESERVED
-    if not isinstance(copies, (list, tuple)) or len(copies) > native.CARRY_MAX:
-        fail(api, "NATIVE_COPY", "more native copies than their separate bound of " + str(native.CARRY_MAX), "NEEDS_HUMAN")
-    taken = {api.ni_key(rel.split("/")) for rel in outputs}
-    plan, total = [], 0
-    for item in copies:
-        if not isinstance(item, dict) or set(item) != set(NATIVE_COPY_KEYS):
-            fail(api, "NATIVE_COPY", "a native copy item is not the internally constructed typed shape")
-        name, source, size, digest, members = (item[key] for key in ("name", "source", "bytes", "sha256", "members"))
-        if (type(name) is not str or not name.lower().endswith(".zip") or "/" in name or "\\" in name or name.casefold() in reserved or
-                not isinstance(source, Path) or not source.is_absolute() or type(size) is not int or not 1 <= size <= verifier.MAX_ARCHIVE_BYTES or
-                not isinstance(digest, str) or not verifier.HEX64.fullmatch(digest) or not isinstance(members, dict) or
-                not verifier.MIN_MEMBERS <= len(members) <= verifier.MAX_MEMBERS):
-            fail(api, "NATIVE_COPY", "a native copy item has an unsafe name, source, size, digest or member inventory")
-        key = api.ni_key([name])
-        if key in taken:
-            fail(api, "NATIVE_COPY", "a native copy name collides with another output of this bundle: " + name)
-        taken.add(key)
-        total += size
-        if total > native.CARRY_TOTAL:
-            fail(api, "NATIVE_COPY", "the native copies exceed their separate " + str(native.CARRY_TOTAL >> 30) + " GiB aggregate bound", "NEEDS_HUMAN")
-        if api.tm_contains(out, source):
-            fail(api, "NATIVE_COPY", "a native copy source lies inside the output folder")
-        try:
-            source_pins = api.tm_plain_chain(source.parent)
-            before = os.lstat(source)
-        except (api.ModopsError, OSError) as exc:
-            fail(api, "NATIVE_SOURCE_CHANGED", "a native copy source or its ancestry cannot be inspected as plain folders and a file (" + type(exc).__name__ + ")")
-        if api._acq_is_link(before) or not stat.S_ISREG(before.st_mode) or before.st_nlink != 1 or before.st_size != size:
-            fail(api, "NATIVE_SOURCE_CHANGED", "a native copy source is no longer the plain single-link file of its recorded size")
-        plan.append(dict(item, dest=out / name, source_pins=source_pins))
-    return plan
-
-
-def native_copy_all(api, args, pins, ledger, check_output, plan):
-    """Copy every planned native archive under the same owned ledger: exclusive creation registered before the first byte, bounded 1 MiB
-    chunks under the shared hash budget, the separate copy budget and a finite deadline, the 256 MiB free-space reserve, and the source's
-    identity, size and SHA256 proven again by the copy itself. No whole-file read, no cache. Returns the written identities."""
-    native = api.toolkit_sibling("native_admission")
-    deadline, copy_budget, written = time.monotonic() + api.GX_RUN_DEADLINE_S, [native.CARRY_TOTAL], {}
-    for item in plan:
-        check_output()
-        api.tm_check_pins(item["source_pins"])
-        try:
-            api.gx_copy_bounded(item["source"], item["dest"], item["bytes"], item["sha256"], args.audit_hash_budget, copy_budget, ledger, pins,
-                                deadline, native.CARRY_RESERVE)
-        except api.ModopsError as exc:
-            native_refusal(api, exc, "copying " + item["name"])
-        api.tm_check_pins(item["source_pins"])
-        try:
-            st = os.lstat(item["dest"])
-        except OSError:
-            fail(api, "WRITE_MISMATCH", "a written native package cannot be inspected", "ROLLBACK_FAILED")
-        if api._acq_is_link(st) or not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or st.st_size != item["bytes"]:
-            fail(api, "WRITE_MISMATCH", "a written native package is not the plain single-link file of its size", "ROLLBACK_FAILED")
-        written[item["name"]] = (st.st_dev, st.st_ino)
-    return written
-
-
-def native_copy_recheck(api, args, plan, written):
-    """Before the completion marker: the source and the written destination are each proven again, streaming, as exactly the producer's
-    native archive of the member inventory (native_archive.verify: SHA256, framing, every member's size, SHA256 and CRC), and the
-    destination is still the very file this run created. A source that changed is refused as such; a destination that differs leaves the
-    output incomplete and unaccepted."""
-    verifier = api.toolkit_sibling("native_archive")
-    deadline = time.monotonic() + api.GX_RUN_DEADLINE_S
-    for item in plan:
-        for role, path in (("source", item["source"]), ("written", item["dest"])):
-            try:
-                verifier.verify(api, path, item["members"], item["bytes"], item["sha256"], args.audit_hash_budget, deadline)
-            except api.ModopsError as exc:
-                if not str(getattr(exc, "code", "")).startswith("NATIVE_ARCHIVE_") or exc.code == "NATIVE_ARCHIVE_BUDGET":
-                    native_refusal(api, exc, "proving the " + role + " native package " + item["name"])
-                if role == "source":
-                    fail(api, "NATIVE_SOURCE_CHANGED", "the source native package changed before completion publication (" + exc.code + ")")
-                fail(api, "WRITE_MISMATCH", "the written native package is not the exact archive of its member inventory (" + exc.code + ")", "ROLLBACK_FAILED")
-        try:
-            st = os.lstat(item["dest"])
-        except OSError:
-            fail(api, "WRITE_MISMATCH", "a written native package cannot be inspected before completion publication", "ROLLBACK_FAILED")
-        if (st.st_dev, st.st_ino) != written[item["name"]] or api._acq_is_link(st) or st.st_nlink != 1 or st.st_size != item["bytes"]:
-            fail(api, "WRITE_MISMATCH", "a written native package changed before completion publication", "ROLLBACK_FAILED")
-
-
-def publish(api, args, manifest, outputs, before_commit, native_copies=()):
-    """Publish the byte outputs and, only for a successor admission that carries a native archive above the ordinary bound, the separate
-    typed native copies of native_copies (built by admission_continuation, never by a caller's JSON), under one owned ledger and one
-    exclusive completion marker. Without native_copies this is exactly the byte-only publication."""
+def publish(api, args, manifest, outputs, before_commit):
+    """Publish the byte outputs under one owned ledger and one exclusive completion marker."""
     out, pins, check_output = args.semantic_guard
     if not args.execute:
         api.report().skipped = True
         return
-    plan = native_copy_plan(api, out, outputs, native_copies)
-    if shutil.disk_usage(out.parent).free < sum(len(raw) for raw in outputs.values()) + sum(item["bytes"] for item in plan) + (256 << 20):
+    if shutil.disk_usage(out.parent).free < sum(len(raw) for raw in outputs.values()) + (256 << 20):
         fail(api, "SPACE", "isolated artifact must retain256 MiB free space", "DEFER")
     check_output()
     ledger, written = {}, {}
@@ -1654,7 +1607,6 @@ def publish(api, args, manifest, outputs, before_commit, native_copies=()):
         if identity != seen or actual != raw:
             fail(api, "WRITE_MISMATCH", "written localization artifact changed", "ROLLBACK_FAILED")
         written[rel] = identity
-    native_written = native_copy_all(api, args, pins, ledger, check_output, plan) if plan else {}
     before_commit()
     check_output()
     for rel, raw in outputs.items():
@@ -1662,9 +1614,6 @@ def publish(api, args, manifest, outputs, before_commit, native_copies=()):
                                             "localization pre-publication recheck", args.audit_hash_budget)
         if identity != written[rel] or actual != raw:
             fail(api, "WRITE_MISMATCH", "artifact changed before completion publication", "ROLLBACK_FAILED")
-    if plan:
-        native_copy_recheck(api, args, plan, native_written)
-        check_output()
     raw_manifest = api.plan_json_bytes(manifest)
     api.plan_input(out / "manifest.json", "localization manifest", allow_null=True, data=raw_manifest)
     pending, final = out / ".manifest.pending.json", out / "manifest.json"
@@ -1676,8 +1625,6 @@ def publish(api, args, manifest, outputs, before_commit, native_copies=()):
     api._acq_publish(pending, final)
     for rel in outputs:
         api.report().output(out.joinpath(*PurePosixPath(rel).parts))
-    for item in plan:  # the proven digest, never a second unbudgeted read of the large file
-        api.report().outputs[str(item["dest"])] = item["sha256"]
     api.report().output(final)
 
 

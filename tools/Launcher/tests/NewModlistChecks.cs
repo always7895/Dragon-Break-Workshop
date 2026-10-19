@@ -24,6 +24,7 @@ namespace SkyrimModOps
                 string req = Write(Path.Combine(temp, "request.json"), "request bytes");
                 string local = Path.Combine(temp, "Downloads"); Directory.CreateDirectory(local);
                 CheckAutomatedRefusals(temp, target, game, cat, req, local);
+                CheckRemovedTrackRefusals(target, game, cat, req, local);
                 NewModlistRun run = NewModlistRun.Create(target, game, cat, req, "Trial label", local);
                 Check(run.Phase == "hardware" && Directory.Exists(Path.GetDirectoryName(run.StatePath)), "Create makes fresh run under test evidence");
                 NewModlistStep hw = run.PrepareStep();
@@ -74,10 +75,10 @@ namespace SkyrimModOps
                 NewModlistStep audit = run.PrepareStep();
                 Check(audit.Command == "audit-new-trial" && audit.Arguments.Contains("--record-overrides") && audit.Arguments.Contains(receipt), "audit uses receipt and records raw overrides");
                 WriteReport(audit.ReportPath, "audit-new-trial", "FAIL", null, null);
-                // A failed audit stops progression, but is not a completed run eligible for observation hand-over.
+                // A failed audit stops progression and is not a completed run.
                 // Only an explicit retry with a receipt-bound PASS may finish this no-optional-stages pipeline.
                 Check(!run.CompleteStep(1, audit.ReportPath) && run.Phase == "audit" && run.LastMessage.Contains("FAIL") &&
-                    run.CanResumeCurrentStep && !run.SealCompleted(), "failed audit stops progression and remains explicitly retryable, never completed/sealed");
+                    run.CanResumeCurrentStep && run.Phase != "complete", "failed audit stops progression and remains explicitly retryable, never completed");
                 CheckNoAcceptance(run);
                 NewModlistRun loaded = NewModlistRun.Load(run.StatePath, target, game);
                 Check(loaded.Phase == "audit" && loaded.ReceiptPath == receipt && loaded.CanResumeCurrentStep,
@@ -161,6 +162,68 @@ namespace SkyrimModOps
                 catch (InvalidOperationException ex) { refused = ex.Message.Contains("Automated-policy"); }
                 Check(refused, "resume also refuses a hash-bound automated plan");
             }
+        }
+        // The native generation and admission track, the input materializer and the semantic patch stage are gone. A saved run that still carries one of
+        // their keys, phases or schemas is refused whole; the empty values older launchers always wrote still load, and a new run writes none of them.
+        static void CheckRemovedTrackRefusals(string target, string game, string cat, string req, string local)
+        {
+            NewModlistRun fresh = NewModlistRun.Create(target, game, cat, req, "Removed track", local);
+            string[] removedKeys = { "prepare_inputs", "patch_rules", "patch_rules_sha256", "game_data_provider", "materializer_packed_inputs", "materialized_root" };
+            bool leftover = false;
+            foreach (string key in Json.ReadObject(fresh.StatePath).Keys)
+            {
+                if (Array.IndexOf(removedKeys, key) >= 0) leftover = true;
+                foreach (string prefix in new[] { "admission_", "native_", "semantic_", "materializer_" }) if (key.StartsWith(prefix, StringComparison.Ordinal)) leftover = true;
+            }
+            Check(!leftover, "a new run state carries no key of the removed native generation and admission track");
+            var legacy = Json.ReadObject(fresh.StatePath);
+            legacy["prepare_inputs"] = false; legacy["patch_rules"] = ""; legacy["patch_rules_sha256"] = ""; legacy["game_data_provider"] = false;
+            legacy["native_enabled"] = false; legacy["native_baseline_path"] = ""; legacy["admission_continuation"] = false; legacy["pipeline_not_autorun"] = true;
+            legacy["admission_input_files"] = new List<object>(); legacy["native_description"] = new Dictionary<string, object>();
+            Json.WriteObject(fresh.StatePath, legacy);
+            bool loads = false;
+            try { loads = NewModlistRun.Load(fresh.StatePath, target, game).Phase == "hardware"; } catch (InvalidOperationException) { }
+            Check(loads, "the empty legacy values of the removed track still load");
+            foreach (KeyValuePair<string, object> row in new Dictionary<string, object> {
+                { "prepare_inputs", true }, { "patch_rules", "rules.json" }, { "patch_rules_sha256", "0" }, { "game_data_provider", true },
+                { "materializer_packed_inputs", true }, { "materialized_root", "saved-value" }, { "admission_source_root", "saved-value" }, { "admission_manifest_path", "saved-value" },
+                { "native_enabled", true }, { "native_workspace", "saved-value" }, { "native_gid", "0123456789ab" }, { "semantic_manifest_path", "saved-value" },
+                { "materializer_report_path", "saved-value" }, { "materializer_game_data_external_rows", 2 },
+                { "admission_input_files", new List<object> { "saved-value" } }, { "native_description", new Dictionary<string, object> { { "k", "v" } } } })
+            {
+                var state = Json.ReadObject(fresh.StatePath);
+                state[row.Key] = row.Value;
+                Json.WriteObject(fresh.StatePath, state);
+                Check(LoadRefused(fresh.StatePath, target, game, "removed native generation and admission track"), "Load refuses a saved run carrying " + row.Key);
+                state.Remove(row.Key);
+                Json.WriteObject(fresh.StatePath, state);
+            }
+            foreach (string phase in new[] { "admission", "materialize", "semantic", "native-tool", "native-context", "native-review", "native-await-review",
+                                              "native-admit", "native-await-invocation", "native-execute", "native-inspect", "native-package" })
+            {
+                var state = Json.ReadObject(fresh.StatePath);
+                state["phase"] = phase;
+                Json.WriteObject(fresh.StatePath, state);
+                Check(LoadRefused(fresh.StatePath, target, game, "removed native generation and admission track"), "Load refuses a saved run stopped at " + phase);
+                state["phase"] = "hardware";
+                Json.WriteObject(fresh.StatePath, state);
+            }
+            foreach (string schema in new[] { "modops.launcher-new-modlist.v3", "modops.launcher-new-modlist.v5" })
+            {
+                var state = Json.ReadObject(fresh.StatePath);
+                state["schema"] = schema;
+                Json.WriteObject(fresh.StatePath, state);
+                Check(LoadRefused(fresh.StatePath, target, game, "game-Data provider"), "Load refuses the removed schema " + schema);
+                state["schema"] = "modops.launcher-new-modlist.v1";
+                Json.WriteObject(fresh.StatePath, state);
+            }
+            Check(NewModlistRun.Load(fresh.StatePath, target, game).Phase == "hardware", "the restored fixture loads again");
+        }
+        static bool LoadRefused(string statePath, string target, string game, string expected)
+        {
+            try { NewModlistRun.Load(statePath, target, game); }
+            catch (InvalidOperationException ex) { return ex.Message.Contains(expected); }
+            return false;
         }
         static void CheckNoAcceptance(NewModlistRun run)
         {

@@ -1094,40 +1094,6 @@ namespace SkyrimModOps
         }
     }
 
-    // The clock of one observation hand-over, read once at the explicit click and afterwards only compared, never renewed: the UTC time spelled
-    // yyyy-MM-ddTHH:mm:ss.fffZ beside Windows uptime in milliseconds (kernel32 GetTickCount64, an unsigned 64-bit value; Environment.TickCount64 does not
-    // exist on .NET Framework 4.x). tools/modops.py (ctypes) and Invoke-QaLaunch.ps1 (a fixed Add-Type) read the same two clocks, and both must stay
-    // within the lifetime, so a clock change, a restart or a long wait fails closed.
-    public static class OwnerClock
-    {
-        public const long LifetimeMs = 300000;
-        [System.Runtime.InteropServices.DllImport("kernel32.dll")]
-        static extern UInt64 GetTickCount64();
-
-        public static UInt64 UptimeMs() { return GetTickCount64(); }
-
-        // UTC truncated to whole milliseconds, the precision of the spelling below.
-        public static DateTime UtcNowMs()
-        {
-            DateTime now = DateTime.UtcNow;
-            return new DateTime(now.Ticks - now.Ticks % TimeSpan.TicksPerMillisecond, DateTimeKind.Utc);
-        }
-
-        public static string UtcText(DateTime utc) { return utc.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture); }
-
-        // Null while both clocks are within the lifetime; otherwise the reason (a clock that went backwards, a restart, or the expiry).
-        public static string Refusal(DateTime startUtc, UInt64 startTick)
-        {
-            DateTime nowUtc = DateTime.UtcNow;
-            UInt64 nowTick = GetTickCount64();
-            if (nowUtc < startUtc) { return "the UTC clock is earlier than at the click"; }
-            if (nowTick < startTick) { return "Windows uptime is lower than at the click (a restart)"; }
-            if ((nowUtc - startUtc).TotalMilliseconds > LifetimeMs) { return "more than five minutes have passed (UTC)"; }
-            if (nowTick - startTick > (UInt64)LifetimeMs) { return "more than five minutes have passed (Windows uptime)"; }
-            return null;
-        }
-    }
-
     // A command's process, created suspended and put into the job before its first instruction, so nothing it starts can
     // escape Stop (Process.Start runs the child before it can be assigned; review 2026-09-28). stdout and stderr are pipes.
     public sealed class ChildProcess : IDisposable
@@ -1441,8 +1407,7 @@ namespace SkyrimModOps
     // the campaign folder's url_diff.py compares the two on a few hundred thousand strings.
     public static class SystemOneUrl
     {
-        // The client's default when no URL is configured (DEFAULT_URL in tools/system_one_client.py; a Python pin keeps the two literals equal). The observed
-        // launch passes it to its child when the token's URL is empty, so the child never reads system_one_url from the settings file after the boundary.
+        // The client's default when no URL is configured (DEFAULT_URL in tools/system_one_client.py; a Python pin keeps the two literals equal).
         public const string Default = "http://127.0.0.1:30001";
         public const int MaxLength = 64;
         static readonly string[] Hosts = { "127.0.0.1", "[::1]", "localhost" };

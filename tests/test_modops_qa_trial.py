@@ -32,10 +32,8 @@ IID, OLD_IID = "a1b2c3d4e5f6", "0f0e0d0c0b0a"
 TRIAL, OLD = f"Trial -nm-{IID}", f"Old -nm-{OLD_IID}"
 RUN_MARKER_BYTES = b"modops.autopilot-run.v1\n"
 HEX = "0123456789abcdef"
-TOOLKIT_NAMES = ("modops.py", "nexus_mcp.py", "semantic_patch.py",
-                 "trial_localization.py", "artifact_intake.py", "localization_binary.py", "localization_inline.py", "localization_inline_intent.py",
-                 "generation_native.py", "generation_output.py", "generation_execution.py", "generation_package.py", "native_admission.py",
-                 "native_archive.py", "native_intent.py", "admission_continuation.py", "font_coverage.py", "system_one_client.py", "system_one.py")
+TOOLKIT_NAMES = ("modops.py", "nexus_mcp.py", "trial_localization.py", "localization_binary.py", "localization_inline.py", "font_coverage.py",
+                 "system_one_client.py", "system_one.py")
 SEVEN = ("AUDIT_RECORD_SEMANTICS_NOT_ANALYSED", "AUDIT_RECORD_ORDER_UNQUALIFIED", "AUDIT_RECORD_ORIGIN_GAPS", "AUDIT_RECORDS_NOT_ANALYSED",
          "AUDIT_CONTAINERS_NOT_PARSED", "AUDIT_CONTAINER_ORDER_UNQUALIFIED", "AUDIT_CONTAINER_PRECEDENCE_UNQUALIFIED")
 
@@ -621,18 +619,22 @@ class AutomatedReaderTests(unittest.TestCase):
             with self.subTest(early=reason):
                 refused(self, modops.tf_result_automated_check, early(reason))
 
-    def test_the_legacy_readers_still_refuse_every_automated_only_form(self):
+    def test_the_shared_tables_model_no_automated_only_form(self):
+        """The legacy result reader is removed; what made it refuse each automated-only form stays pinned on the tables it consulted: the key is a telemetry key or is
+        absent from the shared TF_RESULT_TYPES, the legacy value types refuse the odd game_stop, a not_started reason other than OWNER_ACTIVE and an unpassed early pre-check."""
         legacy = {**BASE, "lifecycle_errors": [], "launch_record": drive("x"), "profile_lists_sha256": dict(LISTS), "trial_binding": {}}
-        modops.tf_result_check(legacy)
-        for key, value in {"remaining_owned": [], "remaining_foreign": [], "remaining_unknown": [], "steam_in_job": [], "stray_save_move": "SKIPPED_AUTOMATED",
-                           "screenshots_skipped": "NO_VISION_AUTOMATED", "owner_input_at_s": 1, "game_parent": {"pid": 1, "image": "x"}, "startup_refusal": "OWNER_PROCESS_RUNNING",
-                           "formal_unverified_reason": "ERROR", "trial_binding_reason": "OTHER", "trial_binding_failure": "x"}.items():
+        self.assertTrue(all(key in modops.TF_RESULT_TYPES and modops.TF_RESULT_TYPES[key](value) for key, value in legacy.items()))
+        self.assertFalse([key for key in modops.TF_RESULT_COMMON if key not in legacy])
+        for key in ("remaining_owned", "remaining_foreign", "remaining_unknown", "steam_in_job", "stray_save_move", "screenshots_skipped", "owner_input_at_s", "game_parent",
+                    "startup_refusal", "formal_unverified_reason", "trial_binding_reason", "trial_binding_failure"):
             with self.subTest(key=key):
-                refused(self, modops.tf_result_check, {**legacy, key: value})
-        refused(self, modops.tf_result_check, {**legacy, "game_stop": "untouched"}, code="RESULT_INVALID")
+                self.assertTrue(key in modops.TF_TELEMETRY or key not in modops.TF_RESULT_TYPES, key)
+        self.assertFalse(modops.TF_RESULT_TYPES["game_stop"]("untouched"))
         for reason in ("OWNER_PROCESS_RUNNING", "STEAM_NOT_RUNNING", "SESSION_LOCKED", "TRIAL_BINDING_FAILED", "FORMAL_PRECHECK_FAILED"):
-            refused(self, modops.tf_result_check, {**early(reason), "profile_lists_sha256": dict(LISTS), "trial_binding": {}}, code="RESULT_INVALID")
-        refused(self, modops.tf_result_check, {**early("OWNER_ACTIVE", False), "profile_lists_sha256": dict(LISTS), "trial_binding": {}}, code="RESULT_INVALID")
+            with self.subTest(early=reason):
+                self.assertFalse(modops.TF_RESULT_TYPES["not_started"](early(reason)["not_started"]), reason)
+        self.assertTrue(modops.TF_RESULT_TYPES["not_started"](early("OWNER_ACTIVE")["not_started"]))
+        self.assertFalse(modops.TF_RESULT_TYPES["formal_saves_before"](early("OWNER_ACTIVE", False)["formal_saves_before"]))
         v1 = {k: v for k, v in binding_v2().items() if k in modops.TF_BINDING_KEYS}
         v1.update(schema="modops.qa-trial-binding.v1")
         modops.tf_binding(v1)
@@ -813,7 +815,7 @@ def refusal_scenarios(base):
     def add(label, setup=None, **case):
         return add_scenario(items, base, label, setup, **case)
     for name, args in {"admission": {"TrialAdmission": "x"}, "pilot": {"Pilot": "x"}, "scene": {"Scene": "x"}, "autoframes": {"AutoFrames": True},
-                       "keeprunning": {"KeepRunning": True}, "installreport": {"InstallReport": "x"}, "ownerstamp": {"InitialOwnerUtc": "x"}, "shot": {"ShotEverySec": 5}}.items():
+                       "keeprunning": {"KeepRunning": True}, "installreport": {"InstallReport": "x"}, "frames": {"Frames": "x"}, "shot": {"ShotEverySec": 5}}.items():
         add("args forbidden " + name, args=args)
     add("args no NoVision", drop_args=("NoVision",))
     add("args no KeepLogs", drop_args=("KeepLogs",))
@@ -1221,6 +1223,20 @@ class AutomatedLaunchTests(BatchCase):
         self.assertEqual(out.text.count("modops-trial-evidence-v1"), 1)
         self.assertNotIn("qa-verdict:", out.text)  # the verdict text is not echoed
 
+    def test_a_run_outside_the_launcher_data_root_keeps_every_protected_root(self):
+        r"""SKSE-COPY-1 regression: Get-QaAutoCopyProtected removes the data root only for a run directly below <data root>\autopilot. This world lives in a temporary folder, so the
+        copy is still called with the whole list, the real %LOCALAPPDATA%\SkyrimModOps among it, in the order of the literal (no folder of the real data root is touched)."""
+        out = self.assertEvidence("happy", "started", 1)
+        w = out.world
+        local_app = os.environ.get("LOCALAPPDATA") or os.path.expanduser(r"~\AppData\Local")
+        roaming_app = os.environ.get("APPDATA") or os.path.expanduser(r"~\AppData\Roaming")
+        local, roaming = os.path.join(local_app, "SkyrimModOps"), os.path.join(roaming_app, "SkyrimModOps")
+        self.assertFalse(str(w.run).lower().startswith(local.lower() + "\\"), "the premise: this run does not lie under the real data root")
+        roots = next(e for e in out.events if e.startswith("skse-copy")).split("protected=")[1].split("|")
+        self.assertEqual(len(roots), 8)
+        self.assertEqual([r.lower() for r in roots[:6]], [str(p).lower() for p in (w.mo2, w.real, w.game, w.game / "Data")] + [roaming.lower(), local.lower()])
+        self.assertTrue(roots[6].lower().endswith("private-evidence\\project-final"))
+
     def test_an_owner_at_the_pc_before_the_start_does_not_stop_the_launch(self):
         """The idle time is read at two points and never compared with anything: 100 s of idle time at both is the same flow as 100000 s, a started result without not_started."""
         out = self.assertEvidence("owner at the PC before the start", "started", 1)
@@ -1556,6 +1572,303 @@ class ScriptFunctionTests(unittest.TestCase):
                 self.assertEqual(self.result(label), "False")
 
 
+# ------------------------------------------------------------------------------------------------ SKSE-COPY-1: the roots of the SKSE log copy
+# The real SkyrimQa.ps1 is dot-sourced (so Copy-QaSkseLogsBounded and its separation checks are the shipped ones) and every function of the script is defined after it.
+# Only temporary folders are named: the data root of these cases is a fake folder, never the real %LOCALAPPDATA%\SkyrimModOps.
+SKSE_PROBE = """$ErrorActionPreference = 'Stop'
+$library = $args[1]
+. $library
+$ast = [Management.Automation.Language.Parser]::ParseFile($args[0], [ref]$null, [ref]$null)
+foreach ($f in $ast.FindAll({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] }, $true)) { . ([scriptblock]::Create($f.Extent.Text)) }
+$script:QaTrialDrivePins = @{}
+$script:fakeRoot = $null
+function Get-QaMyGamesRoot { $script:fakeRoot }
+$cases = ConvertFrom-QaTrialJson ([IO.File]::ReadAllBytes($args[2])) 'cases'
+$shapes = [ordered]@{}
+$i = 0
+foreach ($case in $cases.cases) {
+  $line = ''
+  try {
+    switch ($case.op) {
+      'helper' {
+        # an if/else used as an expression would enumerate an empty array to nothing and pass $null for it: assign inside the branch, so an empty list stays an empty [string[]]
+        $keep = $null
+        if ($null -ne $case.keep) { $keep = [string[]]@($case.keep) }
+        $shapes["$i"] = if ($null -eq $keep) { 'null' } else { $keep.GetType().FullName + '[' + $keep.Count + ']' }
+        $r = Get-QaAutoCopyProtected ([string[]]@($case.roots)) $case.data $case.run $case.out $keep
+        $line = ConvertTo-Json -InputObject @($r) -Compress
+      }
+      'copy' {
+        $script:fakeRoot = $case.my_games
+        $since = (Get-Date).AddMinutes(-10)
+        $raw = [string[]]@($case.roots)
+        $rawRefusal = 'NONE'
+        try { [void](Copy-QaSkseLogsBounded -Destination $case.out -Since $since -ProtectedRoots $raw) } catch { $rawRefusal = $_.Exception.Message }
+        $before = @(Get-ChildItem -LiteralPath $case.out | ForEach-Object { $_.Name })
+        $admitted = Get-QaAutoCopyProtected $raw $case.data $case.run $case.out ([string[]]@($case.keep))
+        $record = Copy-QaSkseLogsBounded -Destination $case.out -Since $since -ProtectedRoots $admitted
+        $after = @(Get-ChildItem -LiteralPath $case.out | ForEach-Object { $_.Name })
+        $elsewhere = 'NONE'
+        try { [void](Copy-QaSkseLogsBounded -Destination $case.elsewhere -Since $since -ProtectedRoots $admitted) } catch { $elsewhere = $_.Exception.Message }
+        $line = ConvertTo-Json -Compress -Depth 5 ([ordered]@{ raw_refusal = $rawRefusal; before = $before; removed = ($raw.Count - @($admitted).Count)
+          copied = @($record.copied | ForEach-Object { $_.name }); skipped = @($record.skipped | ForEach-Object { $_.name }); limit = $record.limit; after = $after; elsewhere = $elsewhere })
+      }
+    }
+  } catch { $line = 'THROW ' + $_.Exception.Message }
+  "$i|$line"
+  $i++
+}
+'shapes|' + (ConvertTo-Json -InputObject $shapes -Compress)
+"""
+
+
+def run_skse_probe(cases, cwd):
+    """The probe over `cases` in one Windows PowerShell 5.1 process started in `cwd`; returns the result text of each, in order, and {case position: the shape of the kept-roots
+    argument the helper received ('null' or 'System.String[][<count>]')} for the helper cases."""
+    with tempfile.TemporaryDirectory() as work:
+        probe_file, corpus = Path(work) / "probe.ps1", Path(work) / "cases.json"
+        probe_file.write_bytes(b"\xef\xbb\xbf" + SKSE_PROBE.encode("utf-8"))
+        corpus.write_bytes(json.dumps({"cases": cases}).encode("utf-8"))
+        env = clean_env(MODOPS_LOCAL_SETTINGS=str(Path(work) / "no-settings.json"))
+        for name in MANAGED:
+            env.pop(name, None)
+        done = subprocess.run([str(POWERSHELL), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(probe_file), str(SCRIPT), str(LIBRARY), str(corpus)],
+                              env=env, capture_output=True, encoding="utf-8", errors="replace", timeout=300, cwd=cwd)
+    if done.returncode != 0:
+        raise AssertionError(done.stdout[-1500:] + done.stderr[-1500:])
+    lines = [line for line in done.stdout.splitlines() if re.match(r"\d+\|", line)]
+    shapes = [line for line in done.stdout.splitlines() if line.startswith("shapes|")]
+    if len(lines) != len(cases) or len(shapes) != 1:
+        raise AssertionError(done.stdout[-1500:] + done.stderr[-1500:])
+    return [line.split("|", 1)[1] for line in lines], json.loads(shapes[0].split("|", 1)[1])
+
+
+@unittest.skipUnless(os.name == "nt" and POWERSHELL.is_file(), "Windows PowerShell 5.1")
+class SkseCopyAdmissionTests(unittest.TestCase):
+    """SKSE-COPY-1: Get-QaAutoCopyProtected on temporary folders, and the shipped Copy-QaSkseLogsBounded with and without its result. The helper takes the launcher's data root
+    out of the protected roots in exactly one case: the run folder is a direct child of <data root>\\autopilot, the output folder lies strictly inside it and both are plain."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.base = Path(tempfile.mkdtemp()).resolve()
+        cls.addClassCleanup(shutil.rmtree, cls.base, ignore_errors=True)
+        cls.junctions, cls.junction_skip = [], None
+        cls.addClassCleanup(cls.drop_junctions)
+        cls.cases, cls.index, cls.roots = [], {}, {}
+        cls.build()
+        results, shapes = run_skse_probe(cls.cases, cls.base)
+        cls.results = dict(zip(cls.index, results))
+        cls.kept_shapes = {label: shapes.get(str(position)) for label, position in cls.index.items()}
+
+    @classmethod
+    def drop_junctions(cls):
+        for link in cls.junctions:  # a junction is removed as a link, never by recursing through it
+            try:
+                os.rmdir(link)
+            except OSError:
+                pass
+
+    @classmethod
+    def link(cls, link: Path, target: Path) -> bool:
+        try:
+            junction(link, target)
+        except unittest.SkipTest as skipped:
+            cls.junction_skip = str(skipped)
+            return False
+        cls.junctions.append(link)
+        return True
+
+    @classmethod
+    def add(cls, label, op="helper", roots=None, keep=..., **case):
+        """`keep` is the list of kept role roots (Roaming, the real instance) the call site passes; the default names two folders that are not the data root, None passes no list."""
+        cls.index[label] = len(cls.cases)
+        cls.roots[label] = list(cls.protected if roots is None else roots)
+        cls.cases.append({"op": op, "roots": cls.roots[label], "keep": cls.keep if keep is ... else keep, **case})
+
+    @staticmethod
+    def folder(path: Path) -> Path:
+        path.mkdir(parents=True, exist_ok=True)
+        return path
+
+    @classmethod
+    def build(cls):
+        h = cls.base / "h"
+        data = cls.folder(h / "Local" / "SkyrimModOps")
+        run = cls.folder(data / "autopilot" / "run-1")
+        out = cls.folder(run / "work" / "stages" / "00001-runtime" / "trial-launch-s")
+        # the launcher's roots, then decoys that contain the run folder or lie inside the data root: only the data root itself may go
+        names = {"mo2": h / "MO2-Dedicated", "real": h / "MO2-Real", "game": h / "Game", "game_data": h / "Game" / "Data", "roaming": h / "Roaming" / "SkyrimModOps",
+                 "project": h / "repo" / "private-evidence" / "project-final", "saves": h / "MyGames" / "Saves", "local": h / "Local", "autopilot": data / "autopilot",
+                 "run": run, "inside": data / "mo2"}
+        for path in names.values():
+            cls.folder(path)
+        n = {key: str(path) for key, path in names.items()}
+        spellings = [str(data).upper() + "\\", str(data).replace("\\", "/")]  # the data root again, spelled differently
+        # a protected entry relative to the probe's working folder (cls.base) that resolves to the data root: it is not an absolute drive path, so it is never taken for the data root and stays
+        relative = data.relative_to(cls.base).as_posix()
+        cls.protected = [n["mo2"], n["real"], n["game"], n["game_data"], n["roaming"], str(data), n["project"], n["saves"], n["local"], n["autopilot"], n["run"], n["inside"], *spellings, relative]
+        cls.kept = [p for p in cls.protected if p != str(data) and p not in spellings]
+        cls.keep = [n["roaming"], n["real"]]  # the roots of the other roles that the call site passes as the kept roots
+        cls.paths = {"data": str(data), "run": str(run), "out": str(out), "relative": relative}
+        add = cls.add
+        add("admitted", data=str(data), run=str(run), out=str(out))
+        add("admitted respelled", data=str(data) + "\\", run=str(run).upper(), out=str(out).replace("\\", "/") + "/")
+        # kept roots that name other folders, inside or around the data root, do not stop the admission: only a root equal to the data root does
+        add("keep control: kept roots inside and around the data root", data=str(data), run=str(run), out=str(out), keep=[str(data / "mo2"), str(h / "Local")])
+        # a role root that is the data root (Roaming AppData redirected to the same folder, or the real instance naming it) must stay protected whatever it names: the raw list is returned
+        for role, index in (("roaming", 4), ("real", 1)):
+            for how, spelled in (("exact", str(data)), ("respelled", spellings[0] if role == "roaming" else spellings[1])):
+                roots = list(cls.protected)
+                roots[index] = spelled
+                add(f"{role} root is the data root, {how}", roots=roots, data=str(data), run=str(run), out=str(out), keep=[spelled if r == role else n[r] for r in ("roaming", "real")])
+        # the kept roots must be absolute drive paths that normalise, and there must be some
+        add("kept root is empty", data=str(data), run=str(run), out=str(out), keep=["", n["real"]])
+        add("kept root is null", data=str(data), run=str(run), out=str(out), keep=[None, n["real"]])
+        add("kept root is relative, naming another folder", data=str(data), run=str(run), out=str(out), keep=[(h / "Roaming" / "SkyrimModOps").relative_to(cls.base).as_posix(), n["real"]])
+        add("kept root has an ambiguous 8.3 component", data=str(data), run=str(run), out=str(out), keep=[str(h / "Roaming") + "\\SKYRIM~1", n["real"]])
+        add("no kept roots are given", data=str(data), run=str(run), out=str(out), keep=None)
+        add("the kept roots are an empty list", data=str(data), run=str(run), out=str(out), keep=[])
+        # the run folder is not a direct child of <data root>\autopilot
+        for label, parent in {"parent is the data root": data, "parent is another folder of the data root": data / "other", "parent is nested below autopilot": data / "autopilot" / "nested",
+                              "parent is the data root's parent": h / "Local", "run is the autopilot folder": None}.items():
+            folder = cls.folder(data / "autopilot") if parent is None else cls.folder(parent / "run-1")
+            inner = cls.folder(folder / "work" / "stages" / "00001-runtime" / "trial-launch-s")
+            add(label, data=str(data), run=str(folder), out=str(inner))
+        # a sibling data root that shares a string prefix: SkyrimModOps2\autopilot\run-x is not under SkyrimModOps
+        sibling = cls.folder(h / "Local" / "SkyrimModOps2" / "autopilot" / "run-x")
+        add("sibling data root with a shared prefix", data=str(data), run=str(sibling), out=str(cls.folder(sibling / "out")))
+        add("sibling data root as the data root", data=str(h / "Local" / "SkyrimModOps2"), run=str(run), out=str(out))
+        # the output folder must lie strictly inside the run folder
+        add("out equals run", data=str(data), run=str(run), out=str(run))
+        add("out equals run, spelled differently", data=str(data), run=str(run), out=str(run).upper() + "\\")
+        add("out is the parent of run", data=str(data), run=str(run), out=str(data / "autopilot"))
+        other = cls.folder(data / "autopilot" / "run-2" / "work")
+        add("out is inside another run", data=str(data), run=str(run), out=str(other))
+        near = cls.folder(data / "autopilot" / "run-1x" / "out")
+        add("out is a sibling sharing the run's string prefix", data=str(data), run=str(run), out=str(near))
+        add("out is outside the data root", data=str(data), run=str(run), out=str(cls.folder(h / "elsewhere" / "out")))
+        # empty and relative paths, and a drive root as the data root
+        add("run is null", data=str(data), run=None, out=str(out))
+        add("run is empty", data=str(data), run="", out=str(out))
+        add("out is null", data=str(data), run=str(run), out=None)
+        add("out is empty", data=str(data), run=str(run), out="")
+        add("data root is empty", data=None, run=str(run), out=str(out))
+        add("relative run", data=str(data), run="autopilot/run-1", out=str(out))
+        add("relative out", data=str(data), run=str(run), out="work/stages/00001-runtime/trial-launch-s")
+        # all three relative: they would resolve against the folder the probe starts in (cls.base) to the very folders of "admitted", but the helper reads no current folder
+        add("data root, run and out folder all relative", data=data.relative_to(cls.base).as_posix(), run=run.relative_to(cls.base).as_posix(), out=out.relative_to(cls.base).as_posix())
+        drive = os.path.splitdrive(str(cls.base))[0] + "\\"
+        add("drive root as the data root", roots=[*cls.protected, drive], data=drive, run=drive + "autopilot\\run-x", out=drive + "autopilot\\run-x\\out")
+        # a junction anywhere in the existing ancestry of the output folder or the run folder
+        autopilot = data / "autopilot"
+        inside = cls.folder(autopilot / "run-j")
+        # the same shapes without a link are admitted, so the refusals below come from the link and from nothing else
+        plain = cls.folder(inside / "work-plain" / "stages" / "s")
+        add("control: a plain folder between the run and the out folder", data=str(data), run=str(inside), out=str(plain))
+        add("control: a plain run folder", data=str(data), run=str(cls.folder(autopilot / "run-p")), out=str(cls.folder(autopilot / "run-p" / "out")))
+        cls.folder(h / "target-a" / "stages" / "s")
+        if cls.link(inside / "work", h / "target-a"):
+            add("junction between the run and the out folder", data=str(data), run=str(inside), out=str(inside / "work" / "stages" / "s"))
+        cls.folder(h / "target-b" / "out")
+        if cls.link(autopilot / "run-jl", h / "target-b"):
+            add("the run folder is a junction", data=str(data), run=str(autopilot / "run-jl"), out=str(autopilot / "run-jl" / "out"))
+        if cls.link(h / "alias", h / "Local"):
+            alias = h / "alias" / "SkyrimModOps"
+            add("a junction above the data root", roots=[*cls.protected, str(alias)], data=str(alias), run=str(alias / "autopilot" / "run-1"), out=str(alias / "autopilot" / "run-1" / "work" / "stages" / "00001-runtime" / "trial-launch-s"))
+        # the real Copy-QaSkseLogsBounded, a fake SKSE folder holding a new skse64.log, and the destination of a launcher observed launch
+        e = cls.base / "e2e"
+        e_data = cls.folder(e / "Local" / "SkyrimModOps")
+        e_run = cls.folder(e_data / "autopilot" / "run-x")
+        e_out = cls.folder(e_run / "work" / "stages" / "00001-runtime" / "trial-launch-s")
+        my_games = cls.folder(e / "Docs" / "My Games" / "Skyrim Special Edition")
+        cls.skse_bytes = b"SKSE64 runtime: initialize\n"
+        log = cls.folder(my_games / "SKSE") / "skse64.log"
+        log.write_bytes(cls.skse_bytes)
+        os.utime(log, (log.stat().st_atime - 30, log.stat().st_mtime - 30))
+        roaming = cls.folder(e / "Roaming" / "SkyrimModOps")
+        e_roots = [str(cls.folder(e / "MO2-Dedicated")), str(cls.folder(e / "MO2-Real")), str(cls.folder(e / "Game")), str(cls.folder(e / "Game" / "Data")), str(roaming), str(e_data),
+                   str(cls.folder(e / "repo" / "private-evidence" / "project-final")), str(cls.folder(e / "Saves"))]
+        cls.e2e = {"out": e_out, "data": e_data}
+        add("copy", op="copy", roots=e_roots, keep=[str(roaming), e_roots[1]], data=str(e_data), run=str(e_run), out=str(e_out), my_games=str(my_games), elsewhere=str(cls.folder(roaming / "logs")))
+
+    def result(self, label):
+        return json.loads(self.results[label])
+
+    def test_the_admitted_case_removes_only_the_data_root_in_every_spelling_and_keeps_the_order(self):
+        self.assertEqual(self.result("admitted"), self.kept)
+        self.assertEqual(self.result("admitted respelled"), self.kept)
+        # the decoys that contain the run folder or lie inside the data root stay, so does every launcher root
+        for decoy in (self.paths["run"], str(Path(self.paths["data"]).parent), str(Path(self.paths["data"]) / "autopilot"), str(Path(self.paths["data"]) / "mo2")):
+            self.assertIn(decoy, self.result("admitted"))
+        # an entry relative to the working folder that resolves to the data root is not an absolute drive path: it is kept, never taken for the data root
+        self.assertIn(self.paths["relative"], self.result("admitted"))
+        self.assertEqual(len(self.kept), len(self.protected) - 3)
+
+    def test_the_controls_without_a_link_are_admitted(self):
+        controls = [label for label in self.index if label.startswith("control: ")]
+        self.assertEqual(len(controls), 2)
+        for label in controls:
+            with self.subTest(label):
+                self.assertEqual(self.result(label), self.kept)
+
+    def test_kept_roots_that_name_other_folders_still_admit(self):
+        """The kept roots stop the admission only when one of them is the data root itself; roots inside it or around it do not."""
+        self.assertEqual(self.result("keep control: kept roots inside and around the data root"), self.kept)
+
+    def refused(self):
+        return [label for label in self.index if not label.startswith(("control: ", "keep control: ")) and label not in ("admitted", "admitted respelled", "copy")]
+
+    def test_every_refused_case_returns_the_roots_unchanged(self):
+        refused_labels = self.refused()
+        self.assertGreaterEqual(len(refused_labels), 35)
+        for label in refused_labels:
+            with self.subTest(label):
+                self.assertTrue(self.results[label].startswith("["), self.results[label])
+                self.assertEqual(self.result(label), self.roots[label])
+
+    def test_a_role_root_that_names_the_data_root_keeps_the_raw_list(self):
+        """L0F0: the Roaming root or the real instance equal to the data root (exact or spelled differently) must stay protected: the data root is not taken out of the list."""
+        labels = [f"{role} root is the data root, {how}" for role in ("roaming", "real") for how in ("exact", "respelled")]
+        self.assertTrue(set(labels) <= set(self.refused()))
+        for label in labels:
+            with self.subTest(label):
+                result = self.result(label)
+                self.assertEqual(result, self.roots[label])
+                self.assertEqual(sum(1 for p in result if p.lower().replace("/", "\\").rstrip("\\") == self.paths["data"].lower()), 4)  # the data root, its two spellings and the role root
+        # the kept roots that are missing, empty, relative or not normalisable also keep the raw list
+        for label in ("kept root is empty", "kept root is null", "kept root is relative, naming another folder", "kept root has an ambiguous 8.3 component", "no kept roots are given",
+                      "the kept roots are an empty list"):
+            with self.subTest(label):
+                self.assertIn(label, self.refused())
+                self.assertEqual(self.result(label), self.protected)
+
+    def test_a_null_and_an_empty_kept_roots_list_reach_the_helper_as_different_values(self):
+        """The probe must not turn an empty list into $null: the two cases pin the two disjuncts of the helper's missing-or-empty check, so the helper has to receive a genuine empty
+        [string[]] in the one case and $null in the other (the shape is read from the argument variable right before the call)."""
+        self.assertEqual(self.kept_shapes["no kept roots are given"], "null")
+        self.assertEqual(self.kept_shapes["the kept roots are an empty list"], "System.String[][0]")
+        self.assertEqual(self.kept_shapes["admitted"], "System.String[][2]")
+        self.assertEqual(self.kept_shapes["kept root is null"], "System.String[][2]")  # a null element is still an element of a two-entry list
+        self.assertNotEqual(self.kept_shapes["no kept roots are given"], self.kept_shapes["the kept roots are an empty list"])
+
+    def test_the_junction_cases_ran_or_say_why_not(self):
+        if self.junction_skip:
+            self.skipTest("cannot create a junction: " + self.junction_skip)
+        for label in ("junction between the run and the out folder", "the run folder is a junction", "a junction above the data root"):
+            self.assertIn(label, self.index)
+
+    def test_the_defect_and_the_fix_with_the_real_copy(self):
+        out = self.result("copy")
+        # the raw list names the data root, which the run lies under: the copy refuses (the defect)
+        self.assertTrue(out["raw_refusal"].startswith("SKSE log copy refused"), out["raw_refusal"])
+        self.assertEqual(out["before"], [])
+        # the helper's result: only the data root is gone, and the new skse64.log is copied into the launch's own output folder
+        self.assertEqual((out["removed"], out["copied"], out["skipped"], out["limit"], out["after"]), (1, ["skse64.log"], [], None, ["skse64.log"]))
+        self.assertEqual((self.e2e["out"] / "skse64.log").read_bytes(), self.skse_bytes)
+        # every other root still protects: the Roaming SkyrimModOps folder refuses a copy even with the helper's list
+        self.assertTrue(out["elsewhere"].startswith("SKSE log copy refused"), out["elsewhere"])
+
+
 # ------------------------------------------------------------------------------------------------ the text of the script
 def ps_list(text: str, name: str) -> list:
     match = re.search(r"\$script:" + re.escape(name) + r" = @\((.*?)\)\n", text, re.S)
@@ -1585,6 +1898,18 @@ class ScriptTextTests(unittest.TestCase):
         self.assertNotIn(b"iex ", self.raw)
         self.assertEqual(self.raw.count(b"\xef\xbb\xbf"), 1)
         self.assertTrue(self.raw[3:].isascii())
+
+    def test_the_skse_copy_call_site_passes_the_roots_through_the_helper(self):
+        """SKSE-COPY-1: the list literal is unchanged, the helper then gets the launcher's data root, the run folder, the output folder and the kept roots (Roaming and the real instance),
+        and the one copy call takes its result. The data root of a real launch is the real %LOCALAPPDATA%, so this call site is pinned by its text: no test may start a run below that folder."""
+        literal = ("    $protected = @($mo2, $auto.doc.dedicated.real_instance, $trial.game_root, $auto.doc.game_data, (Join-Path ([Environment]::GetFolderPath('ApplicationData')) 'SkyrimModOps'),\n"
+                   "      (Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'SkyrimModOps'), (Join-Path (Join-Path $PSScriptRoot '..\\..') 'private-evidence\\project-final')) + @($trial.roots)\n")
+        call = ("    $keepRoots = @((Join-Path ([Environment]::GetFolderPath('ApplicationData')) 'SkyrimModOps'), $auto.doc.dedicated.real_instance)\n"
+                "    $protected = Get-QaAutoCopyProtected $protected (Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'SkyrimModOps') $runDir $script:OutDir $keepRoots\n"
+                "    $copy = Copy-QaSkseLogsBounded -Destination $script:OutDir -Since $start -ProtectedRoots $protected\n")
+        self.assertIsNotNone(re.search(re.escape(literal) + r"    # [^\n]+\n" + re.escape(call), self.text))
+        self.assertEqual((self.text.count("Get-QaAutoCopyProtected"), self.text.count("Copy-QaSkseLogsBounded")), (2, 1))  # the definition and this call; no other copy
+        self.assertEqual(self.text.count("$keepRoots"), 2)  # the one assignment and the one use
 
     @unittest.skipUnless(os.name == "nt" and POWERSHELL.is_file(), "Windows PowerShell 5.1")
     def test_the_script_parses_with_the_51_parser(self):
@@ -1726,7 +2051,7 @@ class ScriptTextTests(unittest.TestCase):
         names = re.findall(r"\$(\w+)(?:\s*=|,|\s*$)", block, re.M)
         for new in ("TrialAutomatedInputs", "PreauditTimeoutSec"):
             self.assertIn(new, names)
-        self.assertEqual(len(names), 25)
+        self.assertEqual(len(names), 23)
         self.assertIn("[ValidateRange(60,900)][int]$FrameSeconds = 180", self.text)  # untouched
 
     def test_the_budget_guard_before_the_game_and_no_prompt_output_in_the_helpers(self):

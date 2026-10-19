@@ -7462,7 +7462,7 @@ class LauncherSummaryDriftPinTests(unittest.TestCase):
         root = Path(__file__).resolve().parents[1]
         rule = "230e4a58074791dae328554736aed4fd88a7c0a0d7ba67ed325b5aabd6fb50f6"
         self.assertEqual(modops.EXEMPTION_RULE_SHA256, rule, "the digest the docs print is the toolkit's rule digest")
-        private_only.require("docs/AUTOMATION-STATUS.md", "docs/TRIAL-FEEDBACK.md", "docs/NEW-MODLIST-LAUNCHER.md", "AGENTS.md",
+        private_only.require("docs/AUTOMATION-STATUS.md", "docs/NEW-MODLIST-LAUNCHER.md", "AGENTS.md",
                              ".claude/skills/skyrim-runtime-qa/SKILL.md", ".claude/skills/project-maintenance/SKILL.md")
 
         def flat(name):
@@ -7499,10 +7499,6 @@ class LauncherSummaryDriftPinTests(unittest.TestCase):
                 "SX2 is in source", "a read-only Check sidecar button", "the System One folder and loopback URL (`system_one_dir`, `system_one_url`; an old `decider_dir` is ignored)",
                 "the static precondition `Settings.SystemOneOk` in place of the decider folder", "its bundle carries `tools/system_one_client.py`",
             ),
-            "docs/TRIAL-FEEDBACK.md": (
-                "This describes the manual and legacy paths, which are unchanged", "marked dedicated MO2 instance only", "applies exemption rule v1", "seven (e) incomplete-analysis classes", "`audit_launch_gate`",
-                "(`--observed-launch`, source only; enabled in the committed policy since 2026-10-18 and needing the user's consent)",
-            ),
             "README.md": (
                 "**Observed launch (single run; source only, enabled in the policy).**", "manual and legacy paths unchanged", "marked dedicated MO2 instance only", "exemption rule v1", rule, "(e)-only NEEDS_HUMAN",
                 "synthetic non-UI tests and static pins only", "not been exercised in a running launcher or against a real MO2", "a launch-requested run never exits 0", "`TRIAL_CODE_SIGNALS_ONLY` (exit 3)",
@@ -7532,15 +7528,12 @@ class LauncherSummaryDriftPinTests(unittest.TestCase):
                 "the launcher refuses a relative, drive-relative, root-relative, quoted or malformed path, a UNC path and any path that does not start with a drive letter and a separator",
                 "it makes no claim about a mapped network drive letter", "verifies it with a plain `dedicated-instance check` (without `--for-mark`)",
                 "the instance stays blocked until the owner runs Restore (ASTRA-5)", "Clearing the record never clears a pending `launch-restore-pending.json`",
-                # SX2: the launcher is on the System One folder and URL
+                # SX2: the launcher is on the System One folder and URL (MIN-2a repair 1: these sentences described kept code and moved out of the removed trial-feedback section)
                 "the retired `MODOPS_DECIDER_DIR`, `MODOPS_DECIDER_PYTHON` and `MODOPS_DECIDER_VISION`", "An old `decider_dir` stays in the settings file as an unknown key and is never read",
-                "The existing Settings precondition (`Settings.SystemOneOk`, the same one the other observed launches use)",
-                "the same existing Settings precondition (`Settings.SystemOneOk`) must hold; inspection does not need it", "**The System One folder and URL are bound by the click.**",
-                # SX2 repair 1 (S-F0, U-F0): the observed child always gets the URL, and the doc tells the button's plain `status` from the launch gate's `status --require-folder`
-                "the one observation child always gets the captured `MODOPS_SYSTEM_ONE_DIR` and `MODOPS_SYSTEM_ONE_URL` (an empty captured URL is passed as the client's default `http://127.0.0.1:30001`",
-                "so the child never reads `system_one_url` from the settings file after the boundary", "and no `MODOPS_DECIDER_*` variable",
+                "The existing Settings precondition (`Settings.SystemOneOk`, the same one the QA buttons use)",
                 "`Invoke-QaLaunch.ps1` (`python tools/system_one_client.py status --require-folder`; otherwise `vision: UNAVAILABLE` and the verdict fails closed)",
                 "The model page's **Check sidecar** button runs plain `status`, which checks that the server is ready and reads images and, when a folder is configured, that it serves a model from that folder; it needs no folder and never hashes",
+                "the URL must pass a mirror of the client's loopback rule when it is saved, and the Python client stays authoritative and applies its own rule at every run",
             ),
             ".claude/skills/skyrim-runtime-qa/SKILL.md": (
                 "marking the instance, consent, Restore, Start and Clear stop are owner clicks on the launcher's pages until the launcher's delegated route is committed",
@@ -7782,8 +7775,7 @@ class LauncherSummaryDriftPinTests(unittest.TestCase):
                 self.assertTrue((root / name).is_file())
 
     def test_sx2_the_launcher_default_url_is_the_clients_default(self):
-        """S-F0 (SX2 review 1): an empty captured URL is pinned for the observed child as SystemOneUrl.Default, so that literal in Core.cs must be the DEFAULT_URL of
-        tools/system_one_client.py, the client's own rule must accept it, and ObserveBinding.Pinned must use it for an empty URL and put the URL in unconditionally."""
+        """S-F0 (SX2 review 1): the SystemOneUrl.Default literal in Core.cs must be the DEFAULT_URL of tools/system_one_client.py, and the client's own rule must accept it."""
         import importlib.util
         import re
         root = Path(__file__).resolve().parents[1]
@@ -7800,9 +7792,6 @@ class LauncherSummaryDriftPinTests(unittest.TestCase):
         spec.loader.exec_module(client)
         self.assertEqual(client.DEFAULT_URL, literals[0])
         self.assertEqual(client.validate_url(literals[0]), literals[0], "the client accepts its default as is")
-        observed = (self.LAUNCHER / "ObservedLaunch.cs").read_bytes().decode("utf-8-sig")
-        self.assertIn('{ "MODOPS_SYSTEM_ONE_URL", string.IsNullOrEmpty(systemOneUrl) ? SystemOneUrl.Default : systemOneUrl },', observed)
-        self.assertNotIn('pinned["MODOPS_SYSTEM_ONE_URL"]', observed, "the URL is no longer added only when one is configured")
 
     def test_sx2_the_systemoneok_comment_names_the_launch_gate_and_the_buttons_plain_status(self):
         """U-F0 (SX2 review 1): Invoke-QaLaunch.ps1 runs `status --require-folder`; the model page's Check sidecar button runs plain `status`. The comment of

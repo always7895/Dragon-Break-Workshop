@@ -24,8 +24,6 @@ param(
   [switch]$KeepLogs,
   [string]$TrialReceipt,
   [string]$TrialAdmission,
-  [string]$InitialOwnerUtc,
-  [string]$InitialOwnerTickMs,
   [string]$TrialAutomatedInputs,
   [int]$PreauditTimeoutSec
 )
@@ -48,7 +46,7 @@ $automated = $PSBoundParameters.ContainsKey('TrialAutomatedInputs')
 if (-not $automated -and $PSBoundParameters.ContainsKey('PreauditTimeoutSec')) { throw '-PreauditTimeoutSec is valid only together with -TrialAutomatedInputs' }
 $script:QaAutoClock = [Diagnostics.Stopwatch]::StartNew()
 if ($automated) {
-  # ARGS: the closed argv of 2.1 and nothing else (no pilots, frames, scene, keep-running, install report, admission or initial owner stamp).
+  # ARGS: the closed argv of 2.1 and nothing else (no pilots, frames, scene, keep-running, install report or admission).
   $allowedParameters = @('ProfileName', 'OutDir', 'FormalSavesBaseline', 'TrialReceipt', 'TrialAutomatedInputs', 'PreauditTimeoutSec', 'ObserveSec', 'NoVision', 'KeepLogs')
   foreach ($boundName in @($PSBoundParameters.Keys)) { if ($allowedParameters -cnotcontains $boundName) { Stop-QaPreRefusal 'ARGS' } }
   foreach ($requiredName in 'TrialReceipt', 'FormalSavesBaseline', 'PreauditTimeoutSec') { if (-not $PSBoundParameters.ContainsKey($requiredName)) { Stop-QaPreRefusal 'ARGS' } }
@@ -123,35 +121,6 @@ if ($null -ne $ownedContract) {
   if (-not [string]::Equals($ownedLeaf, ('trial-launch-' + $ownedContract.session), [StringComparison]::Ordinal)) { throw 'an owned-orchestration launch needs -OutDir named trial-launch-<session id>; refused' }
   Enable-QaOwnedMode $ownedContract
   "owned-job-membership: producer pid $PID is a member of the owned job (short-lived query handle closed)"
-}
-# Optional PAIRED initial owner authorization (the launcher's observe-once hand-over, passed by tools/modops.py observe-trial-feedback): presence is the
-# parameter being bound, so an empty supplied value is not absence. It is valid only inside the verified owned-orchestration contract above; a partial,
-# malformed or contract-less pair refuses here, before the trial binding, the output folder or any game action, and with it absent nothing below changes.
-function Get-QaInitialOwnerStamp([string]$Utc, [string]$Tick) {
-  if ($Utc -cnotmatch '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z\z') { throw '-InitialOwnerUtc must be exactly yyyy-MM-ddTHH:mm:ss.fffZ; refused' }
-  if ($Tick -cnotmatch '^(0|[1-9][0-9]{0,19})\z') { throw '-InitialOwnerTickMs must be an unsigned decimal; refused' }
-  $moment = [DateTime]::MinValue
-  $styles = [Globalization.DateTimeStyles]::AssumeUniversal -bor [Globalization.DateTimeStyles]::AdjustToUniversal
-  if (-not [DateTime]::TryParseExact($Utc, "yyyy-MM-dd'T'HH:mm:ss.fff'Z'", [Globalization.CultureInfo]::InvariantCulture, $styles, [ref]$moment)) { throw '-InitialOwnerUtc is not a real UTC time; refused' }
-  $ticks = [uint64]0
-  if (-not [uint64]::TryParse($Tick, [Globalization.NumberStyles]::None, [Globalization.CultureInfo]::InvariantCulture, [ref]$ticks)) { throw '-InitialOwnerTickMs does not fit 64 bits; refused' }
-  return [pscustomobject]@{ Moment = $moment; Ticks = $ticks }
-}
-# The freshness check of a pair: both clocks within 300 seconds, neither original value in the future (a clock change or a restart). Called only inside the
-# trial-bound try block below, so a refusal is recorded by Stop-QaTrialBinding; never after a game was started.
-function Assert-QaInitialOwnerFresh($Stamp) {
-  $nowUtc = [DateTime]::UtcNow
-  $nowTick = [ModOps.SkyrimQaTrialPaths]::TickCount64()
-  if ($Stamp.Moment -gt $nowUtc -or $Stamp.Ticks -gt $nowTick) { throw 'OWNER_AUTHORIZATION_INVALID: the initial owner time or uptime lies in the future (a clock change or a restart); refused before the game starts' }
-  if (($nowUtc - $Stamp.Moment).TotalMilliseconds -gt 300000 -or ($nowTick - $Stamp.Ticks) -gt 300000) { throw 'OWNER_AUTHORIZATION_EXPIRED: the initial owner authorization is older than 300 seconds; refused before the game starts' }
-}
-$ownerStamp = $null
-$ownerHasUtc = $PSBoundParameters.ContainsKey('InitialOwnerUtc')
-$ownerHasTick = $PSBoundParameters.ContainsKey('InitialOwnerTickMs')
-if ($ownerHasUtc -or $ownerHasTick) {
-  if ($null -eq $ownedContract) { throw '-InitialOwnerUtc and -InitialOwnerTickMs are valid only with the verified owned-orchestration contract; refused' }
-  if (-not ($ownerHasUtc -and $ownerHasTick)) { throw '-InitialOwnerUtc and -InitialOwnerTickMs are given together or not at all; refused' }
-  $ownerStamp = Get-QaInitialOwnerStamp $InitialOwnerUtc $InitialOwnerTickMs
 }
 # A completed, bounded sidecar precedes log parsing or game cleanup. Persist the original argv and full runner result.
 function Invoke-QaRecordedNative([string]$Name, [string]$FilePath, [string[]]$NativeArgs, [int]$TimeoutSec) {
@@ -720,6 +689,40 @@ function Invoke-QaAutoPreaudit([System.Collections.IDictionary]$T, $Auto, [strin
   }
   return [ordered]@{ binding = $binding; audit_profile = $auditProfile; audit = $audit; receipt = $receiptDoc }
 }
+# SKSE-COPY-1: the roots the SKSE log copy must not write into, for the one case where the launcher's own run lives under its data root. Pure: explicit paths only, no
+# environment. It returns $Roots without the entries that name $DataRoot, and only when all of these hold: $RunDir is not empty, its parent is exactly <DataRoot>\autopilot
+# (whole paths by device key, case-insensitive, never a string prefix), $OutDir lies strictly inside $RunDir, and $OutDir and $RunDir are plain (no link, junction or alias
+# anywhere in the existing ancestry). $Keep names the roots of other roles (Roaming AppData, the real instance) that must stay protected whatever they name: a missing or empty $Keep, an
+# entry that is not an absolute drive path or cannot be normalised, and an entry whose device key equals the data root's all return $Roots unchanged. Any other case, and any error, returns
+# $Roots unchanged, so the copy then refuses exactly as before. No other root is ever removed.
+function Get-QaAutoCopyProtected([string[]]$Roots, [string]$DataRoot, [string]$RunDir, [string]$OutDir, [string[]]$Keep) {
+  try {
+    foreach ($given in @($DataRoot, $RunDir, $OutDir)) { if ([string]::IsNullOrEmpty($given) -or $given -cnotmatch '^[A-Za-z]:[\\/]') { return , $Roots } }
+    $data = Get-QaTrialFullPath $DataRoot 'the data root'
+    $run = Get-QaTrialFullPath $RunDir 'the run folder'
+    $out = Get-QaTrialFullPath $OutDir 'the output folder'
+    $dataKey = Get-QaTrialDeviceKey $data 'the data root'
+    $runKey = Get-QaTrialDeviceKey $run 'the run folder'
+    $outKey = Get-QaTrialDeviceKey $out 'the output folder'
+    $parentKey = Get-QaTrialDeviceKey ([IO.Path]::GetDirectoryName($run)) 'the run folder parent'
+    if (-not [string]::Equals($parentKey, $dataKey + '\autopilot', [StringComparison]::OrdinalIgnoreCase)) { return , $Roots }
+    if (-not $outKey.StartsWith($runKey + '\', [StringComparison]::OrdinalIgnoreCase)) { return , $Roots }
+    if ($null -eq $Keep -or $Keep.Count -eq 0) { return , $Roots }
+    foreach ($role in $Keep) {
+      if ($role -cnotmatch '^[A-Za-z]:[\\/]') { return , $Roots }
+      if ([string]::Equals((Get-QaTrialDeviceKey (Get-QaTrialFullPath $role 'a kept root') 'a kept root'), $dataKey, [StringComparison]::OrdinalIgnoreCase)) { return , $Roots }
+    }
+    Assert-QaTrialPlainPath $out 'the output folder'
+    Assert-QaTrialPlainPath $run 'the run folder'
+    $kept = New-Object System.Collections.Generic.List[string]
+    foreach ($root in @($Roots)) {
+      $names = $false
+      try { $names = ($root -cmatch '^[A-Za-z]:[\\/]') -and [string]::Equals((Get-QaTrialDeviceKey (Get-QaTrialFullPath $root 'a protected root') 'a protected root'), $dataKey, [StringComparison]::OrdinalIgnoreCase) } catch { $names = $false }
+      if (-not $names) { $kept.Add($root) }
+    }
+    return , $kept.ToArray()
+  } catch { return , $Roots }
+}
 # The automated launch. Never returns: every path ends in Stop-QaPreRefusal (before the output folder exists) or Complete-QaAuto (after it).
 function Invoke-QaAutomatedLaunch {
   $python = if ($env:MODOPS_PYTHON) { $env:MODOPS_PYTHON } else { 'python' }
@@ -912,6 +915,9 @@ function Invoke-QaAutomatedLaunch {
     if ($game -or $result.Contains('pid')) { Start-Sleep -Seconds 2 }  # the game's logs settle; nothing to wait for when it never ran
     $protected = @($mo2, $auto.doc.dedicated.real_instance, $trial.game_root, $auto.doc.game_data, (Join-Path ([Environment]::GetFolderPath('ApplicationData')) 'SkyrimModOps'),
       (Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'SkyrimModOps'), (Join-Path (Join-Path $PSScriptRoot '..\..') 'private-evidence\project-final')) + @($trial.roots)
+    # The launcher's run lives under its data root and the copy writes only new SKSE log files into this launch's own fresh output folder there; Roaming and the real instance stay protected.
+    $keepRoots = @((Join-Path ([Environment]::GetFolderPath('ApplicationData')) 'SkyrimModOps'), $auto.doc.dedicated.real_instance)
+    $protected = Get-QaAutoCopyProtected $protected (Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'SkyrimModOps') $runDir $script:OutDir $keepRoots
     $copy = Copy-QaSkseLogsBounded -Destination $script:OutDir -Since $start -ProtectedRoots $protected
     if ($copy.limit) { $result.lifecycle_errors += "SKSE_COPY_LIMIT: $($copy.limit)" }
     $result.crash_logs = @(Get-ChildItem -LiteralPath $script:OutDir -Filter 'crash-*.log' | ForEach-Object Name)
@@ -943,9 +949,7 @@ function Invoke-QaAutomatedLaunch {
 # a file. The evidence is unsigned and the pre-audit is not a lock: the profile may still change between audit and launch.
 # Drive-letter namespace, trial mode only. The fixed P/Invoke type below is declared by the first trial-mode path check of an
 # explicit future invocation, never by loading this script. It holds only the documented kernel32 calls QueryDosDeviceW and
-# GetDriveTypeW (Microsoft Learn: QueryDosDevice, GetDriveTypeW) and one bounded 32768-char buffer, with no retries, plus GetTickCount64 (an
-# unsigned 64-bit Windows uptime in milliseconds) for the optional initial owner authorization clock.
-# Environment.TickCount64 does not exist on .NET Framework 4.x and the 32-bit tick count wraps, so neither is used.
+# GetDriveTypeW (Microsoft Learn: QueryDosDevice, GetDriveTypeW) and one bounded 32768-char buffer, with no retries.
 function Initialize-QaTrialNative {
   if (-not ('ModOps.SkyrimQaTrialPaths' -as [type])) {
     Add-Type -Namespace ModOps -Name SkyrimQaTrialPaths -MemberDefinition @'
@@ -972,10 +976,6 @@ public static string[] Mappings(string device) {
 }
 // The root passed here must end with a backslash, as the documentation requires.
 public static uint DriveType(string root) { return GetDriveTypeW(root); }
-[DllImport("kernel32.dll")]
-private static extern ulong GetTickCount64();
-// Windows uptime in milliseconds as an unsigned 64-bit value: the clock the launcher and tools/modops.py read for the same authorization.
-public static ulong TickCount64() { return GetTickCount64(); }
 '@
   }
 }
@@ -1134,9 +1134,8 @@ function Test-QaTrialSafeName([string]$Name) {
 # the path relative to the checkout, in a stable ordinal order. This binds the known file set, not the authenticity of Python,
 # .NET, the OS or site-packages, and does not make the run hermetic.
 function Get-QaTrialToolkitHashes([string]$Checkout) {
-  $required = @('modops.py', 'nexus_mcp.py', 'semantic_patch.py', 'trial_localization.py', 'artifact_intake.py',
-    'localization_binary.py', 'localization_inline.py', 'localization_inline_intent.py', 'generation_native.py', 'generation_output.py', 'generation_execution.py', 'generation_package.py',
-    'native_admission.py', 'native_archive.py', 'native_intent.py', 'admission_continuation.py', 'font_coverage.py', 'system_one_client.py', 'system_one.py')
+  $required = @('modops.py', 'nexus_mcp.py', 'trial_localization.py', 'localization_binary.py', 'localization_inline.py', 'font_coverage.py',
+    'system_one_client.py', 'system_one.py')
   $folders = @($Checkout, (Join-Path $Checkout 'tools'), (Join-Path $Checkout 'scripts\runtime'), (Join-Path $Checkout 'scripts\development'))
   foreach ($folder in $folders) {
     if (-not [IO.Directory]::Exists($folder)) { throw "the toolkit folder is missing: $folder" }
@@ -1702,9 +1701,6 @@ if ($trialBound) {
     Assert-QaTrialListBinding $lists $trialPre.audit_profile $profileDir
     Assert-QaTrialProfileSpelling $trial.mo2_root $ProfileName
     Assert-QaTrialDrivePins
-    # The last check of an initial owner authorization: after the pre-audit, the list, profile and drive checks, and BEFORE the binding is stored and any game
-    # call. An expiry is recorded by Stop-QaTrialBinding below (not_started=TRIAL_BINDING_FAILED, exit 1), never thrown unrecorded and never a game call.
-    if ($null -ne $ownerStamp) { Assert-QaInitialOwnerFresh $ownerStamp }
     $trialPre.binding.profile_lists_match_audit = $true
     $result.trial_binding = $trialPre.binding
   } catch { Stop-QaTrialBinding $_.Exception.Message }

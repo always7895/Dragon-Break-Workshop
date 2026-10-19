@@ -153,18 +153,15 @@ class InputPathTests(unittest.TestCase):
 
     def test_all_consumer_paths_are_checked_before_automated_refusal_reads(self):
         local = Path.cwd() / "synthetic-autonomy-consumer-path-check"
-        audit = ("report", "target_mo2", "receipt", "plan", "candidates", "admission", "request", "facts", "sources")
-        artifact = ("report", "target_mo2", "receipt", "plan", "candidates", "admission", "out_root")
+        audit = ("report", "target_mo2", "receipt", "plan", "candidates", "request", "facts", "sources")
+        artifact = ("report", "target_mo2", "receipt", "plan", "candidates", "out_root")
         cases = (
             (modops.lifecycle_trial_destinations,
              ("report", "out", "target_mo2", "before", "after", "lifecycle_request", "request", "catalogue_out"),
              {"namespace": "trial"}, {}),
-            (modops.semantic_patch_destinations, artifact + ("patch_rules",), {}, {}),
             (modops.trial_localization_destinations, artifact + ("translation_rules", "font_selection"), {}, {}),
             (modops.trial_localization_destinations,
              artifact + ("translation_rules", "font_selection", "queue_root", "translated"), {}, {}),
-            (modops.artifact_admission_destinations, artifact + ("artifact_root", "review", "request"),
-             {"namespace": "trial"}, {}),
             (modops.audit_run_mapped, audit, {"audit_guarded": False}, {"capture": True}),
             (modops.audit_run_mapped, audit, {"audit_guarded": True}, {"capture": True}),
         )
