@@ -153,16 +153,9 @@ class InputPathTests(unittest.TestCase):
 
     def test_all_consumer_paths_are_checked_before_automated_refusal_reads(self):
         local = Path.cwd() / "synthetic-autonomy-consumer-path-check"
-        review = ("report", "out", "target_mo2", "candidates", "review", "evidence_root")
-        prepare = ("report", "out", "target_mo2", "candidates", "provenance_index", "evidence_out", "research")
         audit = ("report", "target_mo2", "receipt", "plan", "candidates", "admission", "request", "facts", "sources")
         artifact = ("report", "target_mo2", "receipt", "plan", "candidates", "admission", "out_root")
         cases = (
-            (modops.candidate_review_destinations, review, {"prepare": False}, {}),
-            (modops.candidate_review_destinations, prepare, {"prepare": True}, {}),
-            (modops.cmd_prepare_candidate_review, prepare, {"prepare": True}, {}),
-            (modops.composition_destinations, ("report", "out", "target_mo2", "base", "addon", "request"), {}, {}),
-            (modops.lifecycle_destinations, ("report", "out", "target_mo2", "before", "after", "request"), {}, {}),
             (modops.lifecycle_trial_destinations,
              ("report", "out", "target_mo2", "before", "after", "lifecycle_request", "request", "catalogue_out"),
              {"namespace": "trial"}, {}),

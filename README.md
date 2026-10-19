@@ -24,12 +24,6 @@ Private tooling for the owner's Skyrim Special Edition modlist, run through Mod 
 | [Mod source policy](docs/MOD-SOURCE-POLICY.md) | Which sources may supply candidates, and the shared admission gates |
 | [Adaptive best-available policy](docs/development/adaptive-best-available-policy.md) | Comparison order and the assessment before a replacement |
 | [Dedicated-instance exemption](docs/development/dedicated-instance-exemption.md) | Exemption rule v1 for the dedicated MO2 instance (hash-bound; edit only by owner decision) |
-| [Candidate discovery](docs/CANDIDATE-DISCOVERY.md) | `discover-candidates`: public Nexus and GitHub discovery and tracking |
-| [Candidate intake](docs/CANDIDATE-INTAKE.md) | `candidate-intake`: saved observations into an unreviewed catalogue |
-| [Author-source research](docs/CANDIDATE-RESEARCH.md) | `research-candidates`: exact public author text bound to catalogue rows |
-| [Candidate review](docs/CANDIDATE-REVIEW.md) | `prepare-candidate-review` and `review-candidates` |
-| [Candidate composition](docs/CANDIDATE-COMPOSITION.md) | `compose-candidates`: exact rows from two catalogues |
-| [Candidate lifecycle](docs/CANDIDATE-LIFECYCLE.md) | `plan-candidate-lifecycle`: replacement proposals from declared selections |
 | [Planner](docs/NEW-MODLIST-PLANNER.md) | `plan-new-modlist` input contract |
 | [Acquisition](docs/NEW-MODLIST-ACQUISITION.md) | `acquire-new-modlist` |
 | [Installation](docs/NEW-MODLIST-INSTALL.md) | `install-new-modlist` into a disposable trial profile |
@@ -89,7 +83,6 @@ Private tooling for the owner's Skyrim Special Edition modlist, run through Mod 
 | `config/` | `modops-rules.json` (owner decisions as data), `local-settings.example.json` (template of the untracked `local-settings.json`), `modlist-catalog.json` (the owner's modlist catalog), `autonomy-policy.json` (the policy; every path off) |
 | `tests/` | `test_modops*.py` and the synthetic MO2 builder `mo2fixture.py` |
 | `docs/` | The documents listed above |
-| `localization/candidates/` | Staged Traditional Chinese localization candidates |
 | `release/public/` | The public README and LICENSE that `scripts/export_public.py` puts into the public snapshot |
 | `.github/` | `workflows/ci.yml` (CI on the owner's self-hosted runner) and `dependabot.yml` (weekly GitHub Actions updates) |
 | `AGENTS.md`, `CLAUDE.md`, `.mcp.json` | The project contract, its Claude Code mapping, and the MCP servers `github` and `nexus` |

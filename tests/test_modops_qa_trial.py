@@ -32,7 +32,7 @@ IID, OLD_IID = "a1b2c3d4e5f6", "0f0e0d0c0b0a"
 TRIAL, OLD = f"Trial -nm-{IID}", f"Old -nm-{OLD_IID}"
 RUN_MARKER_BYTES = b"modops.autopilot-run.v1\n"
 HEX = "0123456789abcdef"
-TOOLKIT_NAMES = ("modops.py", "nexus_mcp.py", "semantic_patch.py", "candidate_sources.py", "candidate_research.py", "candidate_review.py",
+TOOLKIT_NAMES = ("modops.py", "nexus_mcp.py", "semantic_patch.py",
                  "trial_localization.py", "artifact_intake.py", "localization_binary.py", "localization_inline.py", "localization_inline_intent.py",
                  "generation_native.py", "generation_output.py", "generation_execution.py", "generation_package.py", "native_admission.py",
                  "native_archive.py", "native_intent.py", "admission_continuation.py", "font_coverage.py", "system_one_client.py", "system_one.py")

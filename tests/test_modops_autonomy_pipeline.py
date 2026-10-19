@@ -789,26 +789,7 @@ class NonAdmissibleTests(unittest.TestCase):
         self.assertEqual(json.loads((self.output / "report.json").read_bytes())["status"], "PASS")
         self.assertEqual(json.loads((self.output / "export.json").read_bytes())["schema"], "modops.modlist-catalog.v1")
 
-    def test_review_bridge(self):
-        self.refuse("review-candidates", {"candidates": self.catalogue, "review": self.req,
-                    "evidence-root": self.sources, "out": self.output / "review.json"})
-
-    def test_prepare_review(self):
-        self.refuse("prepare-candidate-review", {"candidates": self.catalogue, "out": self.output / "draft.json"})
-
-    def test_composition_either_side_and_pure_builder(self):
-        from test_modops_newplan import catalogue
-        human = self.root / "human.json"
-        human.write_bytes(raw(catalogue(base_catalogue())))
-        for base, addon in ((human, self.catalogue), (self.catalogue, human)):
-            self.refuse("compose-candidates", {"base": base, "addon": addon, "request": self.req, "out": self.output / "composed.json"})
-            with self.assertRaises(modops.ModopsError) as raised:
-                modops.compose_candidates(json.loads(base.read_bytes()), json.loads(addon.read_bytes()), {}, {})
-            self.assertEqual(raised.exception.code, "AUTOMATED_CATALOGUE_NOT_ADMISSIBLE")
-
     def test_lifecycle_plan(self):
-        self.refuse("plan-candidate-lifecycle", {"before": self.catalogue, "after": self.catalogue,
-                    "request": self.req, "out": self.output / "lifecycle.json"})
         doc = json.loads(self.catalogue.read_bytes())
         with self.assertRaises(modops.ModopsError) as raised:
             modops.candidate_lifecycle(doc, doc, {}, {})

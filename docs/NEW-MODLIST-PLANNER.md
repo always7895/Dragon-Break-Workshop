@@ -4,7 +4,7 @@
 
 It is different from `plan-modlist`, which only rebuilds the enabled entries of an existing `config/modlist-catalog.json` for a hardware tier.
 
-**No production catalogue exists.** [`candidate-intake`](CANDIDATE-INTAKE.md) can import saved real Nexus identities as an explicitly unreviewed, blocked catalogue; it does not manufacture a review. The repository has no reviewed catalogue of real mods. The candidates in `tests/test_modops_newplan.py` are invented example data for the solver, not recommendations or compatibility facts. Don't fill a real catalogue from them.
+**No production catalogue exists.** The repository has no reviewed catalogue of real mods. The candidates in `tests/test_modops_newplan.py` are invented example data for the solver, not recommendations or compatibility facts. Don't fill a real catalogue from them.
 
 ```powershell
 python tools/modops.py --report plan-report.json plan-new-modlist --candidates candidates.json --request request.json --hardware hardware.json --out plan.json [--target-mo2 <empty MO2 instance>]
@@ -95,7 +95,7 @@ Duplicate candidate ids, folder names, known archive names, known archive hashes
 | `budgets` | `disk_mib`, `vram_mib`, `ram_mib` (each at most the hardware's figure), `full_plugins` (at most 254), `light_plugins` (at most 4096). The plugin budgets cover only the planned mods; keep room for the base game and generated outputs |
 | `search_limit` | Maximum number of search attempts (1 to 1,000,000) |
 
-The optional `exact_selection` extension and [lifecycle-trial continuation](CANDIDATE-LIFECYCLE.md) are unverified working-copy additions. An unknown/ineligible exact id or a required dependency outside the exact set blocks; the final chosen set must match exactly. Omitting the field preserves ordinary category-driven selection. It is not a review, rights or runtime bypass.
+The optional `exact_selection` extension and lifecycle-trial continuation are unverified working-copy additions. An unknown/ineligible exact id or a required dependency outside the exact set blocks; the final chosen set must match exactly. Omitting the field preserves ordinary category-driven selection. It is not a review, rights or runtime bypass.
 
 ### Hardware
 

@@ -282,11 +282,13 @@ BASELINE_SOURCE_SHA256 = {
 REVIEWED_SOURCE_SHA256 = {
     # main's observe-trial-feedback report-marker exemption is covered by
     # private-evidence/reviews/trial-feedback-orchestration-20261004/RESULT.md (observe slice; Astra PASS after repair).
-    # ADDED_INTAKE's "Nexus or GitHub observations" / "discovery snapshot" wording is present in the reviewed source
-    # private-evidence/reviews/admission-continuation-20261003/preimages/tools/modops.py
-    # (origin earlier; record not otherwise located). Other main changes are CLI registrations of the 2026-10-05/06 slices.
+    # The candidate-intake parser exemption (ADDED_INTAKE) was retired by MIN-1 (2026-10-19) together with the command.
+    # Other main changes are CLI registrations of the 2026-10-05/06 slices.
     # Exact remaining bytes stay pinned; any further change fails, including changes to the exemption checked below.
-    "main@WORKTREE-20261006": "3bccabf44a69499b37f23ac44940d051fbbb722f20f271a7bef7eff0602c91b0",
+    # MIN-1 (2026-10-19): the seven candidate-curation parsers (discover-candidates, review-candidates, prepare-candidate-review,
+    # research-candidates, compose-candidates, plan-candidate-lifecycle, and the already-stripped candidate-intake) left main(); the previous pin was
+    # 3bccabf44a69499b37f23ac44940d051fbbb722f20f271a7bef7eff0602c91b0 and differed from this one by exactly those parser lines.
+    "main@WORKTREE-20261006": "a41533e2623a4cee3afd77e2f56736fea8f7dd7e3d0c6fbd91400c94cc7dedf8",
     # audit-ancestry-20261006/RESULT.md: check target MO2 ancestry before the INI read.
     "audit_protected_roots": "1ab01aab7af6181fbcbbc9ac3a98bf26e66bd0b9067f9a6db499880bc770bd5d",
     # game-data-provider-resume-20261004/RESULT.md + materializer-packed-20261006/RESULT.md: provider copying/packed staging.
@@ -793,12 +795,6 @@ class UnchangedCodeTests(unittest.TestCase):
         '    p.add_argument("--sources", help="read-only capture directory for automated audit only")\n',
         '    p.add_argument("--request", help="receipt-bound request for automated catalogue recomputation only")\n',
     )
-    # Later candidate-intake registration: admit exactly these parser bytes, not arbitrary main() changes.
-    ADDED_INTAKE = ('    p = sub.add_parser("candidate-intake", help="import saved Nexus or GitHub observations as a blocked, unreviewed planner catalogue; no network")\n'
-                    '    p.add_argument("--observations", required=True, help="captured observations or a discovery snapshot with explicit file selections")\n'
-                    '    p.add_argument("--out", required=True, help="unreviewed modops.new-modlist-candidates.v1 JSON")\n'
-                    '    p.add_argument("--target-mo2", help="optional MO2 instance to protect from output writes; no profile is inspected")\n'
-                    '    p.set_defaults(func=cmd_candidate_intake, guard=candidate_intake_destinations)\n')
 
     @classmethod
     def setUpClass(cls):
@@ -828,8 +824,6 @@ class UnchangedCodeTests(unittest.TestCase):
         stripped = main.replace(self.ADDED_MAIN, "", 1).replace(self.ADDED_MAIN_2, "", 1)
         stripped, parsers = re.subn(r'    p = sub\.add_parser\("prepare-generation-context".*?guard=gx_preflight\)\n', "", stripped, flags=re.S)
         self.assertEqual(parsers, 1)
-        self.assertEqual(stripped.count(self.ADDED_INTAKE), 1)
-        stripped = stripped.replace(self.ADDED_INTAKE, "", 1)
         self.assertEqual(stripped.count(self.ADDED_RECORDS), 1)
         stripped = stripped.replace(self.ADDED_RECORDS, "", 1)
         for declaration in self.ADDED_AUTO_FRAMES + self.ADDED_ZHTW_PACKED + self.ADDED_AUTONOMY_STATUS + self.ADDED_AUTONOMY_INSPECT + self.ADDED_AUTOPILOT + self.ADDED_VERIFY_LAUNCH_MARKER + self.ADDED_RECOVER_LAUNCH + self.ADDED_OBSERVED_LAUNCH + self.ADDED_DEDICATED_INSTANCE + self.ADDED_AUTOMATED_PLAN + self.ADDED_AUTOMATED_ACQUIRE + self.ADDED_AUTOMATED_INSTALL_AUDIT:
@@ -843,12 +837,10 @@ class UnchangedCodeTests(unittest.TestCase):
         stripped = stripped.replace(export_guard, 'p.set_defaults(func=cmd_catalog_export)', 1)
         self.assertEqual(sha(stripped.encode("utf-8")), REVIEWED_SOURCE_SHA256["main@WORKTREE-20261006"])
 
-    def test_later_intake_registration_does_not_relax_guard_or_main_protection(self):
+    def test_later_registrations_do_not_relax_guard_or_main_protection(self):
         original = self.segment
         main = original("main")
-        for old, new in (("guard=candidate_intake_destinations", "guard=plan_destinations"),
-                         (self.ADDED_INTAKE, self.ADDED_INTAKE.replace('required=True', 'required=False', 1)),
-                         (self.ADDED_MAIN, ""),
+        for old, new in ((self.ADDED_MAIN, ""),
                          *((line, line + '    p.add_argument("--unreviewed-packed-option", action="store_true")\n')
                            for line in self.ADDED_ZHTW_PACKED),
                          *((line, line.replace('read-only', 'writable', 1)) for line in self.ADDED_AUTONOMY_STATUS[:1]),
@@ -861,7 +853,7 @@ class UnchangedCodeTests(unittest.TestCase):
                          ('guard=new_plan_destinations', 'guard=plan_destinations'),
                          ('            pd_marker_guard(args.report, "PANDORA_REPORT_IN_TOOL_ROOT", "--report")\n', ""),
                          *((line, line.replace('args.cmd != "observe-trial-feedback"',
-                                               'args.cmd not in ("observe-trial-feedback", "candidate-intake")'))
+                                               'args.cmd not in ("observe-trial-feedback", "hardware")'))
                            for line in self.ADDED_OBSERVE_REPORT_EXEMPTIONS[1:])):
             with self.subTest(mutation=old), mock.patch.object(self, "segment", side_effect=lambda name: main.replace(old, new, 1)
                                                              if name == "main" else original(name)):

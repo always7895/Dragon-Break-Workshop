@@ -2,14 +2,10 @@
 import copy
 import hashlib
 import json
-import os
-import tempfile
 import unittest
-from pathlib import Path
-from unittest import mock
 
-from test_modops_newplan import cand, catalogue, codes, hardware, plan, reasons, request, tree
-from mo2fixture import make_mo2, modops, run
+from test_modops_newplan import cand, catalogue, codes, hardware, plan, reasons, request
+from mo2fixture import modops
 
 
 def observation(mid=11, fid=22, archive="Example-11-1.zip"):
@@ -143,64 +139,6 @@ class IntakeTests(unittest.TestCase):
                 c = cand("example", ["world-map"], skse={"plugins": "unknown", "status": status, "evidence": ["test"]})
                 with self.assertRaises(modops.ModopsError):
                     modops.plan_candidates(catalogue([c]))
-
-
-class IntakeCommandTests(unittest.TestCase):
-    def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.root = Path(self.tmp.name)
-        self.src, self.out, self.report = (self.root / n for n in ("obs.json", "c.json", "report.json"))
-        self.src.write_bytes(modops.plan_json_bytes(observations(observation(11, 22, None))))
-        self.argv = ["--report", str(self.report), "candidate-intake", "--observations", str(self.src), "--out", str(self.out)]
-
-    def tearDown(self):
-        self.tmp.cleanup()
-
-    def test_cli_binds_actual_bytes_then_planner_blocks_no_network_or_mo2_write(self):
-        mo2 = make_mo2(self.root / "target")
-        before = tree(mo2)
-        with mock.patch.object(modops, "nexus_query", side_effect=AssertionError("no network")):
-            self.assertEqual(run(self.argv + ["--target-mo2", str(mo2)]), 3)
-        data = json.loads(self.out.read_bytes())
-        self.assertIn(hashlib.sha256(self.src.read_bytes()).hexdigest(), data["catalogue"]["evidence"][0])
-        self.assertEqual(json.loads(self.report.read_bytes())["inputs"][str(self.src)], hashlib.sha256(self.src.read_bytes()).hexdigest())
-        r, h, p = (self.root / n for n in ("r.json", "h.json", "p.json"))
-        r.write_bytes(modops.plan_json_bytes(request(["world-map"])))
-        h.write_bytes(modops.plan_json_bytes(hardware()))
-        args = ["--candidates", str(self.out), "--request", str(r), "--hardware", str(h), "--target-mo2", str(mo2)]
-        self.assertEqual(run(["plan-new-modlist", *args, "--out", str(p)]), 3)
-        self.assertEqual(json.loads(p.read_bytes())["selected"], [])
-        cache = self.root / "cache"
-        acq_report = self.root / "acq-report.json"
-        self.assertEqual(run(["--report", str(acq_report), "acquire-new-modlist", *args, "--plan", str(p),
-                              "--cache", str(cache), "--manifest", str(self.root / "acq.json"), "--execute"]), 3)
-        self.assertIn("BLOCKED", acq_report.read_text(encoding="utf-8"))
-        self.assertFalse(cache.exists())
-        self.assertEqual(tree(mo2), before)
-
-    def test_destinations_preserve_observation_bytes(self):
-        before = self.src.read_bytes()
-        self.assertEqual(run(self.argv[:-1] + [str(self.src)]), 1)
-        self.assertEqual(self.src.read_bytes(), before)
-        self.assertEqual(run(["--report", str(self.src), *self.argv[2:]]), 1)
-        self.assertEqual(self.src.read_bytes(), before)
-        self.assertFalse(self.out.exists())
-
-    def test_target_and_hardlink_destinations_are_refused(self):
-        mo2 = make_mo2(self.root / "target")
-        before = tree(mo2)
-        self.assertEqual(run(self.argv[:-1] + [str(mo2 / "c.json"), "--target-mo2", str(mo2)]), 1)
-        self.assertEqual(tree(mo2), before)
-        os.link(self.src, self.out)
-        before = self.src.read_bytes()
-        self.assertEqual(run(self.argv), 1)
-        self.assertEqual(self.src.read_bytes(), before)
-        self.assertEqual(self.out.read_bytes(), before)
-
-    def test_strict_json_duplicate_keys_no_output(self):
-        self.src.write_bytes(b'{"schema": 1, "schema": 2}')
-        self.assertEqual(run(self.argv), 1)
-        self.assertFalse(self.out.exists())
 
 
 if __name__ == "__main__":

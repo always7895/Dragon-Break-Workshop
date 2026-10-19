@@ -145,7 +145,7 @@ The remaining sections describe the separate **New modlist** page.
 ## Inputs
 
 1. Configure the MO2 and game Data paths in Settings.
-2. Select a [reviewed candidate catalogue and request](NEW-MODLIST-PLANNER.md). Candidate intake produces an **unreviewed** catalogue; this page does not turn it into an approved recommendation or invent quality scores, rights, measured resources or compatibility evidence.
+2. Select a [reviewed candidate catalogue and request](NEW-MODLIST-PLANNER.md).
 3. Optionally select a local download folder. Archive bytes are verified by the existing acquirer; filenames alone do not establish identity.
 4. Optionally choose **After audit PASS, prepare isolated generation inputs**. This invokes the guarded lexical materializer, not a generator. Supplying the optional native-stage immutable formal baseline also enables private tool/context preparation and real review-binding description. That flow stops for a real review, then performs read-only admission and stops again for a separate **one-invocation** action; `pipeline_not_autorun` remains true. The action expires after five minutes, is not inherited on restart and cannot replay an already attempted invocation. See [native generation](GENERATION-EXECUTION.md).
 5. Optionally select explicit [semantic patch rules](SEMANTIC-OVERRIDE-PATCHES.md) for automatic isolated artifact production after the audit (and materialization, if selected). Rules must bind actual source plugin digests and are frozen by hash for the run. The pipeline also requests a private ZIP/unreviewed catalogue for later reviewed acquisition into a separate trial. This does not install or activate a patch.
@@ -301,37 +301,7 @@ The coordinator accepts a localization manifest only if its font blocks are exac
 
 ## Lifecycle trial entry
 
-The lifecycle card can start **Create new trial from desired selection** using its before/after catalogues and lifecycle request, plus the planner template/trial/download/later-stage settings above. These extra sources are frozen by hash. After hardware capture, `prepare-lifecycle-trial` emits a normal exact-selection request and a catalogue copy with run-unique MO2 folder labels; subsequent stages use those report-bound artifacts. This avoids overwriting/reusing the old trial's mod folders. It is new-game only and preserves all original profiles/mods/saves. See [lifecycle rules](CANDIDATE-LIFECYCLE.md).
-
-## Candidate review entry
-
-The fresh-list card can **prepare a non-authorizing review draft** from the selected unreviewed catalogue and **record a completed review** with its dossier and evidence folder, using [`prepare-candidate-review` and `review-candidates`](CANDIDATE-REVIEW.md). A draft is incomplete (attestation false, exit 3) and only fills an empty dossier path. Recording selects the new catalogue only after the exit-0 report, flags and output SHA256 check out, never starts installation, and does not overwrite a selection the user changed meanwhile. Review declarations are not authenticated, and the result is not runtime acceptance. Source-only and unverified.
-
-**Optional provenance index.**
-- The card also has a *Provenance index JSON* picker (optional).
-- Leave it empty for the blank draft above.
-- The index is a closed object `{"schema": "modops.candidate-provenance-inputs.v1", "sources": [{"kind": "observations" or "reviewed-catalogue", "path": "relative/path.json"}]}`; each `path` is a relative, slash-separated file below the index file's own folder (no absolute path, `..`, link or alias), and the page says so next to the picker.
-- When an index is chosen, **Prepare non-authorizing review draft** passes fixed, quoted `--provenance-index <index> --evidence-out <new run folder>\evidence`, a folder inside the draft's own new run folder, so nothing existing is adopted or overwritten; there is no editable command text.
-- The backend re-imports the saved sources offline, checks every candidate row against them and copies the exact source bytes into that new folder (details, bounds and refusals: [the provenance bundle](CANDIDATE-REVIEW.md)).
-
-The launcher adopts paths only after the expected exit 3, the exact `prepare-candidate-review` stage with NEEDS_HUMAN and `DRAFT_REVIEW`, the raw draft hash, a false attestation and the catalogue binding all check out, **and** the report's `BUNDLE_COMPLETE` provenance binding matches the files on disk: the index's raw hash and size, the bundle manifest, every member's raw hash and size, the draft's evidence entries and per-row provenance ids, and an exact folder listing (members plus the manifest, no links, nothing else).
-- Only then does it fill the dossier path and the evidence-folder path, and only if both fields were empty and untouched when the draft finished; a user's edits made during the run are never overwritten.
-- A failed or unverifiable bundle is retained and never retried in place (start again, which uses a fresh folder).
-- The launcher never approves, records, installs or attests anything: the draft still has blank reviewer, date, assessments and topic references, and a person must add genuine review documents and declarations.
-- No network, no semantic reading of the sources.
-
-**Optional author-source research.**
-- The card has an *Author-source research snapshot JSON* picker and a **Capture author sources (network)** button (Traditional Chinese and English), using [`research-candidates`](CANDIDATE-RESEARCH.md).
-- The button is the only network consent: it is never run automatically, by selecting a catalogue, or by drafting, and it passes a fixed, quoted `--fetch` command (no editable command text) into a new `candidate-research-…` folder.
-- The launcher sets the snapshot path only after exit 3 (CAPTURED: every row captured with a confirmed source identity and kept text, which the launcher re-checks from the snapshot's own status counts) or exit 4 (PARTIAL, which it keeps labelled partial and unreviewed, never complete), the exact `research-candidates` stage with NEEDS_HUMAN/DEFER, a result section whose status matches the exit code and whose flags are all false, and both SHA256 bindings (the exact selected catalogue and the exact snapshot file) all check out; an offline PLANNED or failed output is never adopted, and a snapshot is not applied if the catalogue field changed while it ran.
-- A label shows the snapshot's own scope view for the selected catalogue only: candidates by status (captured, identity-only, partial, unavailable, unsupported, pending, identity mismatch) and how many have a confirmed source identity, documents, requirements listed and how many match no catalogue mod.
-- Nothing is described as resolved.
-- Changing the catalogue field drops a snapshot that no longer binds the exact selected bytes, so stale or foreign rows do not survive; a manually typed path is accepted only if it binds the current catalogue and is a fetched snapshot (`CAPTURED`, or `PARTIAL`, which stays labelled partial and unreviewed); a planned-only, stale or foreign snapshot is not.
-- With a snapshot and the provenance index chosen, **Prepare non-authorizing review draft** adds `--research`, produces the v2 draft and bundle, and verifies the v2 manifest, the research member and the references before adopting paths; research without an index is refused.
-- The v1 workflow and a genuine manual review are unchanged: the launcher never attests, reviews, plans or installs.
-- Research text is unverified author assertion, not provenance or a review document; this is not a semantic reading of any source, and it is source-only and untested.
-
-[Candidate composition](CANDIDATE-COMPOSITION.md) is a separate source-bound operation for integrating addon/generated candidates. Its output remains unreviewed and is never automatically selected as an install input.
+The lifecycle card can start **Create new trial from desired selection** using its before/after catalogues and lifecycle request, plus the planner template/trial/download/later-stage settings above. These extra sources are frozen by hash. After hardware capture, `prepare-lifecycle-trial` emits a normal exact-selection request and a catalogue copy with run-unique MO2 folder labels; subsequent stages use those report-bound artifacts. This avoids overwriting/reusing the old trial's mod folders. It is new-game only and preserves all original profiles/mods/saves.
 
 ## Reviewed generated-artifact entry
 

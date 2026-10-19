@@ -30,8 +30,7 @@ REPO = Path(__file__).resolve().parents[1]
 # tests import or run is listed by path, and tools/ files that stay home are named in PRIVATE; tests/test_modops_export_public.py
 # fails when a tracked tools/ file is in neither. The Autonomy amendment (docs/AUTONOMY-AMENDMENT.md) is not shipped, so the
 # automatic pipeline cannot bind there and stays inert; the launcher build still needs the policy and the exemption rule document.
-INCLUDE = ("tools/modops.py", "tools/nexus_mcp.py", "tools/candidate_sources.py", "tools/candidate_research.py", "tools/candidate_review.py",
-           "tools/semantic_patch.py", "tools/trial_localization.py", "tools/artifact_intake.py", "tools/localization_binary.py",
+INCLUDE = ("tools/modops.py", "tools/nexus_mcp.py", "tools/semantic_patch.py", "tools/trial_localization.py", "tools/artifact_intake.py", "tools/localization_binary.py",
            "tools/container_layer.py", "tools/generation_native.py", "tools/generation_output.py", "tools/generation_execution.py",
            "tools/generation_package.py", "tools/generation_host.py", "tools/GenerationHost/",
            "tools/native_admission.py", "tools/native_archive.py", "tools/native_intent.py",

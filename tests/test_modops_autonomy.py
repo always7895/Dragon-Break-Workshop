@@ -1092,46 +1092,6 @@ class LedgerTests(TempCase):
 
 
 class ReviewGateTests(TempCase):
-    def test_candidate_review_accepts_then_refuses_review_kind(self):
-        bridge = modops.toolkit_sibling("candidate_review")
-        c = cand("example", ["weather"])
-        doc = catalogue([c], qualification="unreviewed")
-        doc["catalogue"].update(reviewed_on="unknown", evidence=["synthetic provenance"])
-        source = self.put(doc, self.root / "source.json")
-        inherited = catalogue([c], qualification="owner-reviewed")
-        inherited["catalogue"]["evidence"] = ["synthetic provenance"]
-        provenance = self.put(inherited, self.root / "provenance.json")
-        evidence = self.root / "evidence.txt"
-        evidence.write_bytes(b"Synthetic review, not real approval.")
-        replacement = copy.deepcopy(c)
-        for field in ("rights", "runtime", "skse", "resources", "ranking"):
-            replacement[field]["evidence"] = []
-        review = {"schema": bridge.SCHEMA, "id": "review", "catalogue_sha256": sha(source.read_bytes()),
-                  "catalogue_id": "reviewed-example", "reviewer": "synthetic test", "reviewed_on": "2026-09-29",
-                  "owner_review_attested": True,
-                  "evidence": [{"id": name, "path": path.name, "bytes": len(path.read_bytes()),
-                                "sha256": sha(path.read_bytes()), "kind": kind}
-                               for name, path, kind in (("evidence", evidence, "review-document"),
-                                                        ("provenance", provenance, "reviewed-catalogue"))],
-                  "candidates": [{"id": c["id"], "source_row_sha256": bridge.row_hash(modops, c),
-                                  "provenance": "provenance", "candidate": replacement,
-                                  "topics": {topic: {"references": ["evidence"], "assessment": "Synthetic test declaration"}
-                                             for topic in bridge.TOPICS}}]}
-        review_path = self.put(review)
-        outputs = []
-        args = types.SimpleNamespace(candidates=str(source), review=str(review_path), evidence_root=str(self.root),
-                                     out=str(self.root / "output.json"), candidate_review_guard=lambda: None,
-                                     write_out=outputs.append)
-        with contextlib.redirect_stdout(io.StringIO()):
-            bridge.run(modops, args)
-            self.assertEqual(outputs[0]["catalogue"]["qualification"], "owner-reviewed")
-            review["review_kind"] = "automated-policy"
-            self.put(review)
-            with self.assertRaisesRegex(modops.ModopsError, r"unknown.*review_kind") as caught:
-                bridge.run(modops, args)
-            self.assertEqual(caught.exception.code, "PLAN_INPUT_INVALID")
-        self.assertEqual(len(outputs), 1)
-
     def test_artifact_intake_accepts_then_refuses_review_kind(self):
         # Exercise the real review validator and byte-binding reader. Synthetic source
         # audit/package observations replace unrelated MO2/package work, not review gates.

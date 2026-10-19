@@ -94,7 +94,7 @@ def rights(row, research, policy):
         if _obj(row.get("rights")).get(name) == "restricted":
             out["notes"].append("Catalogue " + name + " is restricted; no modification/translation grant")
     out["notes"].append("S2 never grants modification/translation; bare owner allowlists contain no release-specific permission evidence")
-    # A candidate_research licence source is optional verified input, not a grant.
+    # A research licence source is optional verified input, not a grant.
     fact = _obj(research)
     spdx = _obj(fact.get("detected_license")).get("spdx_id", fact.get("spdx_id"))
     commit = fact.get("commit_sha", fact.get("commit"))

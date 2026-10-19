@@ -1134,7 +1134,7 @@ function Test-QaTrialSafeName([string]$Name) {
 # the path relative to the checkout, in a stable ordinal order. This binds the known file set, not the authenticity of Python,
 # .NET, the OS or site-packages, and does not make the run hermetic.
 function Get-QaTrialToolkitHashes([string]$Checkout) {
-  $required = @('modops.py', 'nexus_mcp.py', 'semantic_patch.py', 'candidate_sources.py', 'candidate_research.py', 'candidate_review.py', 'trial_localization.py', 'artifact_intake.py',
+  $required = @('modops.py', 'nexus_mcp.py', 'semantic_patch.py', 'trial_localization.py', 'artifact_intake.py',
     'localization_binary.py', 'localization_inline.py', 'localization_inline_intent.py', 'generation_native.py', 'generation_output.py', 'generation_execution.py', 'generation_package.py',
     'native_admission.py', 'native_archive.py', 'native_intent.py', 'admission_continuation.py', 'font_coverage.py', 'system_one_client.py', 'system_one.py')
   $folders = @($Checkout, (Join-Path $Checkout 'tools'), (Join-Path $Checkout 'scripts\runtime'), (Join-Path $Checkout 'scripts\development'))

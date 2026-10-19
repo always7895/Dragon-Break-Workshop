@@ -55,7 +55,7 @@ The generated catalogue retains **unreviewed** qualification, unverified hash tr
 
 All package files pass the same exclusive-write, readback, pre-publication and source-recheck path as the overlays. The launcher retains the ZIP/catalogue hashes, requires one catalogue candidate per private archive with matching names/digests/manual retrieval, and rechecks them on resume. It never selects this catalogue for installation automatically.
 
-The [explicit generated-artifact admission](GENERATED-ARTIFACT-ADMISSION.md) path binds a supplied review to exact source/archive/evidence bytes, rechecks winning providers, upstream rights and the frozen-rule source-key merge, and derives a reviewed combined catalogue/request with fresh folder labels. Its launcher entry connects to the existing guarded planner/acquisition/separate-trial installer. [Generic composition](CANDIDATE-COMPOSITION.md) still remains unreviewed. Neither path appends into the producing trial or rewrites its receipt; the new trial's conflict audit and runtime gates still apply.
+The [explicit generated-artifact admission](GENERATED-ARTIFACT-ADMISSION.md) path binds a supplied review to exact source/archive/evidence bytes, rechecks winning providers, upstream rights and the frozen-rule source-key merge, and derives a reviewed combined catalogue/request with fresh folder labels. Its launcher entry connects to the existing guarded planner/acquisition/separate-trial installer. It never appends into the producing trial or rewrites its receipt; the new trial's conflict audit and runtime gates still apply.
 
 ## Optional plugin string tables (binary localization)
 

@@ -33,41 +33,15 @@
 
 **Remaining boundary or functionality.** Human, deferred, rollback and runtime failures still stop; this is not the fresh-list pipeline
 
-## Public source discovery
-
-**Implemented source path.** Nexus/GitHub single-source and bounded cross-source capture, retained watches, explicit asset selections
-
-**Remaining boundary or functionality.** Other community adapters and exhaustive coverage are not implemented; no login or CAPTCHA automation
-
 ## Intake/provenance
 
-**Implemented source path.** Source-bound unreviewed catalogues; exact-row composition; explicit evidence/byte-bound generated-package admission into a separate trial
+**Implemented source path.** Explicit evidence/byte-bound generated-package admission into a separate trial
 
 **Remaining boundary or functionality.** Review assertions are not authenticated and cannot be fabricated
 
-## Catalogue review
-
-**Implemented source path.**
-- [Scoped bridge](CANDIDATE-REVIEW.md): non-authorizing draft, then an explicit, hash-bound, all-candidate, eight-topic review recorded as an owner-reviewed catalogue; CLI, launcher and payload source.
-- Limited source-provenance handover: an optional index of saved observations/owner-reviewed catalogues plus a new evidence folder makes the draft carry the exact source bytes, evidence entries and per-row provenance ids (offline, row-hash checked, create-only bundle with manifest, launcher verifies it before adopting paths)
-
-**Remaining boundary or functionality.**
-- Source-only, never run.
-- The review bridge itself does no research: nothing in it finds, fetches or reads sources for meaning, and the index is written by hand (the separate research row captures author text but also reads nothing for meaning).
-- A person must still write the real review documents, assessments and declarations (the draft stays blank and unattested); declarations are unauthenticated and evidence meaning is unverified; no ranking or rights inference; not installation or runtime authority; not overall completion
-
-## Author-source research
-
-**Implemented source path.** [`research-candidates`](CANDIDATE-RESEARCH.md) (explicit `--fetch`; CLI, v2 draft/bundle/review integration, bilingual launcher control and payload source): bounded public GitHub release notes and README/licence at the tag's resolved commit, Nexus summary, selected-file description and requirements, kept as exact, passage-addressable author text bound to catalogue rows, with unavailable, identity-only, unsupported, pending, partial and mismatch rows listed (CAPTURED only when every row is captured with a confirmed source identity, otherwise PARTIAL), the contents answer's own returned ref bound to the resolved commit, an unpublished asset digest reported as a gap rather than a mismatch, the commit read by the documented SHA-only media type, copies of research or provenance bytes refused as review documents, and strict offline re-derivation
-
-**Remaining boundary or functionality.**
-- Source-only, never run.
-- Author assertions only: not provenance, not a review document, no rights, compatibility or ranking judgment, no semantic reading of the text; a licence file grants nothing for a packaged mod, fonts or native payloads.
-- Local and other-community candidates, topics beyond these fields and exhaustive coverage remain manual; a person still writes the review documents and the declaration; no coherence acceptance
-
 ## Replacement lifecycle
 
-**Implemented source path.** Declared comparisons plus exact-selection new-game-trial continuation through the existing installer; independent run-namespaced mod folders
+**Implemented source path.** Exact-selection new-game-trial continuation through the existing installer; independent run-namespaced mod folders
 
 **Remaining boundary or functionality.** No in-place replacement/removal executor or existing-save migration is authorized; facts/review gates still apply
 
@@ -271,8 +245,8 @@ S3-4n's seed copies the game's `Skyrim_Default.ini` exactly into trial `Skyrim.i
 - The live packed zh-TW check is read-only evidence, not translation-import or runtime qualification.
 - Cancelled telemetry is not part of this work.
 
-The remaining implementation work includes automated evidence gathering for catalogue review (the [review bridge](CANDIDATE-REVIEW.md) only records a person's explicit review, its optional provenance bundle only copies and hash-binds saved source bytes that a person lists, and [author-source research](CANDIDATE-RESEARCH.md) only keeps exact public author text for a person to read: real semantic interpretation, other communities and a coherent composition acceptance are not implemented) and composition orchestration, broader semantic/tool/generator coverage, complete language coverage/overlay integration and runtime-feedback orchestration beyond the connected observe path (written, unverified), and eventual qualified promotion/cleanup beyond isolated lifecycle trials.
-- The generated-package/composition bridge, [explicit review admission](GENERATED-ARTIFACT-ADMISSION.md), isolated lifecycle-trial entry and bounded loose-table and (explicitly selected, separately) plugin string-table or inline-plugin-text localization chains, and the optional explicit static font code-table membership check of their aliases (`--font-selection`; membership only), are written but unverified.
+The remaining implementation work includes broader semantic/tool/generator coverage, complete language coverage/overlay integration and runtime-feedback orchestration beyond the connected observe path (written, unverified), and eventual qualified promotion/cleanup beyond isolated lifecycle trials.
+- The generated-package bridge, [explicit review admission](GENERATED-ARTIFACT-ADMISSION.md), isolated lifecycle-trial entry and bounded loose-table and (explicitly selected, separately) plugin string-table or inline-plugin-text localization chains, and the optional explicit static font code-table membership check of their aliases (`--font-selection`; membership only), are written but unverified.
 - Admission can feed the actual existing guarded installer through a separate namespaced trial; optional explicit intent recognizes only exact members of its separately reviewed table/native type, not unrelated conflicts, record semantics or runtime gates.
 - A further artifact admitted from such a trial carries those proofs forward through the [continuation](GENERATED-ARTIFACT-ADMISSION.md#continuation-admitting-from-a-trial-that-was-installed-from-an-admission) (written, unverified).
 - Launcher report sections were corrected to consume the backend's flat report shape; no execution has confirmed the integration.

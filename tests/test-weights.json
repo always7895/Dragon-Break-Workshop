@@ -101,7 +101,6 @@
  "test_modops_backup.BackupRoundTwoTests": 0.56,
  "test_modops_backup.BackupSafetyTests": 0.76,
  "test_modops_backup.BackupTests": 0.54,
- "test_modops_candidate_intake.IntakeCommandTests": 0.18,
  "test_modops_candidate_intake.IntakeTests": 0.02,
  "test_modops_carry.CarryTests": 0.38,
  "test_modops_catalog.ExportAndIdentifyTests": 0.1,
