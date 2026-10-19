@@ -118,7 +118,9 @@ namespace SkyrimModOps
                 return 0;
             }
             if (args.Length != 1 || string.IsNullOrEmpty(args[0])) { Console.WriteLine("FAIL golden folder supplied"); return 1; }
-            string root = Path.Combine(Path.GetTempPath(), "modops-launcher-tests-" + Guid.NewGuid().ToString("N"));
+            // A short root: the route fixtures nest up to about 160 characters below it, and CI's temp folder is long (C:\Windows\ServiceProfiles\NetworkService\...),
+            // so a long root pushes the deepest fixture paths past the .NET Framework MAX_PATH of 260 and those writes fail.
+            string root = Path.Combine(Path.GetTempPath(), "mlt-" + Guid.NewGuid().ToString("N").Substring(0, 12));
             // MODOPS_CORETESTS_ONLY=NAME,NAME runs only the named groups (the mutation campaign's fast path). It announces itself on the first line, ends with a different
             // result line, and Test-Launcher.ps1 refuses to run while it is set, so a subset can never stand in for the full test.
             string only = Environment.GetEnvironmentVariable("MODOPS_CORETESTS_ONLY");
@@ -3395,12 +3397,11 @@ namespace SkyrimModOps
             Check(DelegatedRoute.CloseAllowed(false, false, false, 0) && !DelegatedRoute.CloseAllowed(true, false, false, 0) && !DelegatedRoute.CloseAllowed(false, true, false, 0) &&
                   !DelegatedRoute.CloseAllowed(false, false, true, 0) && !DelegatedRoute.CloseAllowed(false, false, false, 1), "the window may close only when idle, with no run, orphan or callback, no alarm and no other window");
 
-            // CI: a plain owned top-level Form shown modelessly, closed by a posted WM_CLOSE; the thread is joined with a fixed 30 s timeout that records FAIL
-            RtWindowRun("a plain owned top-level Form", delegate(System.Windows.Forms.Form main2) { return null; }, null);
-
-            // only when the session is interactive: a real MessageBox (OK only) and a real FolderBrowserDialog, each closed by a posted WM_CLOSE
+            // only when the session is interactive (CI's service session shows no visible window): a plain owned top-level Form shown modelessly, a real MessageBox (OK only) and a
+            // real FolderBrowserDialog, each closed by a posted WM_CLOSE; each thread is joined with a fixed 30 s timeout that records FAIL
             if (Environment.UserInteractive)
             {
+                RtWindowRun("a plain owned top-level Form", delegate(System.Windows.Forms.Form main2) { return null; }, null);
                 RtWindowRun("a real MessageBox", delegate(System.Windows.Forms.Form main2) { return new Action(delegate { System.Windows.Forms.MessageBox.Show(main2, "ROUTE-1 test box (closes itself)", "ROUTE-1 test", System.Windows.Forms.MessageBoxButtons.OK); }); }, "box");
                 RtWindowRun("a real FolderBrowserDialog", delegate(System.Windows.Forms.Form main2) { return new Action(delegate { using (System.Windows.Forms.FolderBrowserDialog d = new System.Windows.Forms.FolderBrowserDialog()) { d.ShowDialog(main2); } }); }, "dialog");
                 Console.WriteLine("INTERACTIVE-WINDOWS RAN");
