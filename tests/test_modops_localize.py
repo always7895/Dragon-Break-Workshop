@@ -6,6 +6,7 @@ No real model server, MO2 instance, game, save, policy, amendment or consent is 
 """
 import copy
 import hashlib
+import http.client
 import json
 import os
 import shutil
@@ -343,7 +344,18 @@ class SharedRuns(unittest.TestCase):
                     seen.append(Path(argv[argv.index("--translated") + 1]).read_bytes())
                 return modops.main(argv)
             cloud = {"MODOPS_LLM_BASE_URL": "https://api.example.invalid/v1", "MODOPS_LLM_API_KEY": "secret-key-never-sent", "MODOPS_LLM_ALLOW_REMOTE": "1"}
-            with mock.patch.dict(os.environ, cloud), mock.patch.object(localization, "FILE_LIMIT", 600):
+            sent = {"requests": [], "headers": []}   # what THIS process sent over HTTP, recorded on the client side (the fake's own log can hold requests from another process, so it is not proof of what the run contacted)
+            real_putrequest, real_putheader = http.client.HTTPConnection.putrequest, http.client.HTTPConnection.putheader
+            def putrequest(connection, method, url, *args, **kwargs):
+                sent["requests"].append((connection.host, connection.port, method, url))
+                return real_putrequest(connection, method, url, *args, **kwargs)
+            def putheader(connection, header, *values):
+                sent["headers"].append(str(header).lower())
+                return real_putheader(connection, header, *values)
+            with (mock.patch.dict(os.environ, cloud),
+                  mock.patch.object(localization, "FILE_LIMIT", 600),
+                  mock.patch.object(http.client.HTTPConnection, "putrequest", putrequest),
+                  mock.patch.object(http.client.HTTPConnection, "putheader", putheader)):
                 out["env_before"] = model_env()
                 before = []
                 original = ap.LocalizeStages.run
@@ -357,7 +369,7 @@ class SharedRuns(unittest.TestCase):
                     out["result"] = f.go(main=spy)
                 out["env_after"] = model_env()
             out.update(trees=before, translated=seen, journal=f.journal(), rows=f.rows(), stages=f.stages(), report=f.report(),
-                       requests=list(f.fake.chat_requests), headers=list(f.fake.header_log), commands=list(f.commands),
+                       requests=list(f.fake.chat_requests), headers=list(f.fake.header_log), sent=sent, fake_port=f.fake.server.server_address[1], commands=list(f.commands),
                        docs={s: f.docs(s) for s in ap.LOCALIZE_STAGES}, files=sorted(p.relative_to(f.run).as_posix() for p in f.run.rglob("*") if p.is_file()))
             out["secrets"] = [p.name for p in f.run.rglob("*") if p.is_file() and any(n in p.read_bytes().decode("utf-8", "ignore") for n in (
                 "secret-key-never-sent", "Authorization", "api_key", "Bearer"))]
@@ -419,9 +431,14 @@ class SharedRuns(unittest.TestCase):
         for payload in self.dry["requests"]:
             self.assertEqual((payload["model"], payload["temperature"], payload["chat_template_kwargs"]), ("xor", 0, {"enable_thinking": False}))
             self.assertLessEqual(payload["max_tokens"], 4096)
+        # What the run contacted is read from what this process sent: the fake's own log can hold requests from another process (e.g. /v1/models and /models on CI run 39272130923; sender not identified)
+        sent = self.dry["sent"]
+        self.assertEqual({(host, port) for host, port, _, _ in sent["requests"]}, {("127.0.0.1", self.dry["fake_port"])}, "only the sidecar's address was contacted")
+        self.assertEqual({path for _, _, _, path in sent["requests"]}, {"/health", "/props", "/v1/chat/completions"})
+        self.assertNotIn("authorization", sent["headers"])
         for path, headers in self.dry["headers"]:
             self.assertNotIn("authorization", headers)
-        self.assertEqual({path for path, _ in self.dry["headers"]}, {"/health", "/props", "/v1/chat/completions"})
+        self.assertTrue({"/health", "/props", "/v1/chat/completions"} <= {path for path, _ in self.dry["headers"]}, "the fake really received the run's requests")
         self.assertEqual(self.dry["secrets"], [], "no key and no Authorization text in any run file")
         self.assertEqual(self.dry["env_after"], self.dry["env_before"], "the scrub is undone when the run ends")
 
