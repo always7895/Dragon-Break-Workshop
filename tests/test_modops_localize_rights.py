@@ -68,7 +68,13 @@ def assert_committed_state_is_consistent(test, raw, policy):
         test.assertFalse(policy["code_paths"]["localization_admission"])
         test.assertNotIn("localization_font", policy)
     else:
-        test.assertEqual(pinned_now, frozenset({policy["owner_amendment"]["sha256"]}))
+        bound = policy["owner_amendment"]["sha256"]
+        if autonomy.FONT_ROUTE_AMENDMENT_SHA256:   # after the G4FA owner commit the G4a section stays approved beside the font-route section the policy binds
+            test.assertEqual(autonomy.FONT_ROUTE_AMENDMENT_SHA256, frozenset({bound}))
+            test.assertLessEqual(autonomy.FONT_ROUTE_AMENDMENT_SHA256, pinned_now)
+            test.assertEqual(len(pinned_now), 2)
+        else:
+            test.assertEqual(pinned_now, frozenset({bound}))
         test.assertIs(flag, True)
         test.assertIs(policy["code_paths"]["localization_admission"], True)
     return "INERT" if not pinned_now else "APPLIED"

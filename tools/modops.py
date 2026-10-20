@@ -14865,8 +14865,11 @@ def ni_automated_facts(ctx, args):
             if supply.hash_archive(copied, cap) != expected:
                 mismatch(cid)
             kind = "zip" if path.suffix.lower() == ".zip" else "7z" if path.suffix.lower() == ".7z" else "rar"
+            autonomy = toolkit_sibling("autonomy")   # G4FA: the policy-only half of the font gate; the recorded intake gives the community the lift needs
+            font = ({"rows": autonomy.font_rows(args.automated_policy), "row": rows[cid].get("intake")}
+                    if autonomy.font_lift_allowed(args.automated_policy) else None)
             observed = supply.archive_facts(copied, kind, args.automated_policy, work=root, limits=lim,
-                                           runtime=ctx.plan["assumptions"]["game_runtime"])
+                                           runtime=ctx.plan["assumptions"]["game_runtime"], **({"font": font} if font else {}))
             if observed != rows[cid]["archive_facts"] or supply.hash_archive(path, cap) != expected:
                 mismatch(cid)
 

@@ -2842,7 +2842,7 @@ def unknown_archive():
             "reasons": [], **dict.fromkeys(supply.FACT_FIELDS, "unknown")}
 
 
-def gate_pass(row, adapter, artifacts, prefix, policy, pass_no, *, runner=None):
+def gate_pass(row, adapter, artifacts, prefix, policy, pass_no, *, runner=None, font=None):
     """A single gate pass, with its own durable-driver intent and evidence namespace."""
     if pass_no not in (1, 2):
         raise Stop("AUTOPILOT_GATE_INVALID")
@@ -2868,7 +2868,7 @@ def gate_pass(row, adapter, artifacts, prefix, policy, pass_no, *, runner=None):
         raise Stop("AUTOPILOT_GATE_INVALID")
     if pass_no == 2:
         intake["source"].update(sha256=row["sha256"], hash_trust="nexus-identity")
-    deps = {"identify": adapter.identify, "work": work, "limits": limits, "runner": runner, "lister": lister}
+    deps = {"identify": adapter.identify, "work": work, "limits": limits, "runner": runner, "lister": lister, "font": font}
     artifacts.check()
     adapter.pending_stop = None
     with offline_seven_zip():
@@ -2896,7 +2896,7 @@ def gate_pass(row, adapter, artifacts, prefix, policy, pass_no, *, runner=None):
     return record
 
 
-def inspect_facts(row, record, artifacts, prefix, policy, runtime):
+def inspect_facts(row, record, artifacts, prefix, policy, runtime, font=None):
     """Archive facts after the gate; excluded archives have explicitly unknown facts."""
     supply = api.toolkit_sibling("autonomy_supply")
     cid = row["intake"]["id"]
@@ -2911,7 +2911,7 @@ def inspect_facts(row, record, artifacts, prefix, policy, runtime):
             intake["source"].update(sha256=row["sha256"], hash_trust="nexus-identity")
         kind = "zip" if qpath.suffix.lower() == ".zip" else ("7z" if qpath.suffix.lower() == ".7z" else "rar")
         with offline_seven_zip():
-            facts = supply.archive_facts(qpath, kind, policy, work=work, limits=api.ni_default_limits(), row=intake, runtime=runtime)
+            facts = supply.archive_facts(qpath, kind, policy, work=work, limits=api.ni_default_limits(), row=intake, runtime=runtime, **({"font": font} if font else {}))
     else:
         raise Stop("AUTOPILOT_FACTS_INVALID")
     artifacts.json(f"{prefix}/archive-facts/{cid}.json", facts, "facts")
@@ -2923,14 +2923,14 @@ def inspect_facts(row, record, artifacts, prefix, policy, runtime):
     return facts
 
 
-def gate_and_facts(row, adapter, artifacts, prefix, policy, runtime, *, before_mutation, runner=None):
+def gate_and_facts(row, adapter, artifacts, prefix, policy, runtime, *, before_mutation, runner=None, font=None):
     """Compatibility composition; the durable driver dispatches each operation separately."""
     with offline_seven_zip():
         quarantine_copy(row, artifacts, before_mutation=before_mutation)
-    record = gate_pass(row, adapter, artifacts, prefix, policy, 1, runner=runner)
+    record = gate_pass(row, adapter, artifacts, prefix, policy, 1, runner=runner, font=font)
     if record["verdict"] != "EXCLUDE" and row.get("status") != "OWNER_SUPPLIED":
-        record = gate_pass(row, adapter, artifacts, prefix, policy, 2, runner=runner)
-    facts = inspect_facts(row, record, artifacts, prefix, policy, runtime)
+        record = gate_pass(row, adapter, artifacts, prefix, policy, 2, runner=runner, font=font)
+    facts = inspect_facts(row, record, artifacts, prefix, policy, runtime, font=font)
     return {"id": row["intake"]["id"], "intake": row["intake"], "gate": record, "archive_facts": facts}
 
 
@@ -5681,7 +5681,7 @@ class ResumeInspection:
 SUMMARY_CODES = frozenset(TERMINAL_EXITS) | frozenset(SAFETY_FACTS) | frozenset({
     "HARD_STOP_INTERRUPTED", "FORMAL_BASELINE_INVALID", "FORMAL_BASELINE_SOURCE_MISMATCH", "ARCHIVE_CHANGED",
     "POLICY_ATTEMPTS_TOO_LOW", "LOOKUP_FAILED", "NO_OBSERVATION_OWNER_ACTIVE", "STAGE_DEFER", "TOOLS_RUNNING",
-    "INSTALL_PLAN_STALE", "INSTALL_TARGET_CHANGED", "LOCALIZE_OWNER_ACTIVE", "FORMAL_BASELINE_MISMATCH"}) | frozenset(TABLE_P.values()) | RUNTIME_CODES | RUNTIME_DEFER_CODES | frozenset("AUTOPILOT_" + name for name in (
+    "INSTALL_PLAN_STALE", "INSTALL_TARGET_CHANGED", "LOCALIZE_OWNER_ACTIVE", "FORMAL_BASELINE_MISMATCH", "FONT_ROW_MISMATCH"}) | frozenset(TABLE_P.values()) | RUNTIME_CODES | RUNTIME_DEFER_CODES | frozenset("AUTOPILOT_" + name for name in (
     "ACCOUNTING_INVALID ACTIVITY_UNKNOWN ARGS_CONFLICT ARTIFACT_MISSING BASE_PLUGINS_UNKNOWN CLOSE_CHANGED CLOSE_EXCEPTION "
     "CLOSE_INCOMPLETE CLOSE_INVALID CLOSE_UNCONFIGURED COMMAND_EXIT_INVALID COMMAND_INVALID COMMAND_OUTPUT_LIMIT "
     "EVIDENCE_INVALID FACTS_INVALID FILE_CHANGED FILE_UNSAFE FINAL GAME_UNKNOWN GATE_INVALID GUARD_MISSING "
@@ -6314,13 +6314,13 @@ class DownloadsDriver:
                     # The copy is disposable, but each pass rechecks its identity;
                     # do not use a cached success to skip a missing/changed copy.
                     internal_outcome(a, "quarantine", quarantine_rel)
-                    gate_pass(row, self.adapter, a, prefix, self.policy, pass_no, runner=self.runner)
+                    gate_pass(row, self.adapter, a, prefix, self.policy, pass_no, runner=self.runner, font=self.font_context())
                     return f"{prefix}/gates/{cid}.{pass_no}.json"
                 _, gate_rel = self.stage("gate", gate_one, inputs=[intake_rel, quarantine_rel] + ([gate_rel] if gate_rel else []))
                 if self.document(gate_rel)["verdict"] == "EXCLUDE":
                     break
             def facts(prefix):
-                inspect_facts(row, self.document(gate_rel), a, prefix, self.policy, runtime)
+                inspect_facts(row, self.document(gate_rel), a, prefix, self.policy, runtime, font=self.font_context())
                 return f"{prefix}/archive-facts/{cid}.json"
             _, facts_rel = self.stage("facts", facts, inputs=[intake_rel, gate_rel])
             candidate_edges.append((cid, gate_rel, facts_rel))
@@ -6407,6 +6407,11 @@ class DownloadsDriver:
                 return trial.install_trial(manifest_rel, prefix, main=self.main, observe_target=observe)["outcome"]
         _, installed = self.stage("install", install, inputs=[*bound_inputs, manifest_rel], expected_install=trial.install)
         receipt_rel = self.document(installed)["artifact"]
+        def font_verify():
+            problem = font_route_problem(self.policy[1], self.document(receipt_rel), trial.target, disk=True, tick=a.check)
+            if problem is not None:
+                raise Stop("FONT_ROW_MISMATCH", details={"reason": problem})
+        font_verify()   # G4FA: the installed SWF set and the winning fontconfig equal one font row (written bytes re-read and hashed)
         def audit(prefix):
             started = time.monotonic()
             outcome = trial.audit(receipt_rel, prefix, main=self.main)["outcome"]
@@ -6414,6 +6419,7 @@ class DownloadsDriver:
                 a.json(prefix + "/" + AUDIT_TIMING_NAME, {"elapsed_ms": max(1, int((time.monotonic() - started) * 1000))}, "audit")
             return outcome
         audited, audited_rel = self.stage("audit", audit, inputs=[*bound_inputs, manifest_rel, receipt_rel])
+        font_verify()   # G4FA: and again after the audit
         done = {"plan": trial.paths["plan"], "manifest": manifest_rel, "receipt": receipt_rel, "intake": intake_rel, "resolution": resolution_rel}
         if launch and audited["terminal"] is None:  # A-3 / A-4: launchable, so the run goes on
             final = ObservedRuntime(self, trial, audited, audited_rel, receipt_rel).run()
@@ -6422,6 +6428,16 @@ class DownloadsDriver:
             final = LocalizeStages(self, trial, audited, receipt_rel).run()
             return dict(done, terminal=final["terminal"], exit=TERMINAL_EXITS[final["terminal"]])
         return dict(done, terminal=audited["terminal"], exit=TERMINAL_EXITS[audited["terminal"]])
+
+    def font_context(self):
+        """The font-library lift context of this run (G4FA): the supply gate and the facts see it only when the run-level gate is open (a non-launch run whose personal-use
+        admission held at run start and still holds, in a font-route amendment section); None otherwise, and then every SWF member stays CODE_CONTENT."""
+        o = self.bootstrap
+        autonomy = api.toolkit_sibling("autonomy")
+        launch = self.j.state["schema"] == RUN_SCHEMA_V3 or getattr(getattr(o, "p", None), "runtime_request", None) is not None   # a launch-requested run keeps every SWF code (L2F1)
+        open_ = (isinstance(o, OwnedSession) and getattr(o, "localize", False)
+                 and autonomy.font_gate_open(o.p.snapshot, *o.p.policy, launch=launch))
+        return api.toolkit_sibling("autonomy_supply").font_context(self.policy, open_)
 
     def localize_possible(self, plan):
         """r5 4.1: personal use admitted at run start and still now (the same policy and consent), not a launch run, run schema not v3, and at least one planned item."""
@@ -6466,7 +6482,7 @@ LOCALIZE_KEYS = {
     "localize-close": ("schema", "state", "reason", "audit_terminal", "gaps")}
 LOCALIZE_SIDECAR_KEYS = ("url", "model_path", "build_info", "n_ctx", "weights_sha256", "chat_config_sha256")
 # Every HARD_STOP code a localization stage can raise itself; each must be a listed summary code (a code outside SUMMARY_CODES leaves the run without a summary).
-LOCALIZE_HARD_STOP_CODES = frozenset({"FORMAL_BASELINE_MISMATCH", "AUTOPILOT_OUTCOME_UNLISTED", "AUTOPILOT_EVIDENCE_INVALID", "AUTOPILOT_REPORT_STACK_CHANGED",
+LOCALIZE_HARD_STOP_CODES = frozenset({"FORMAL_BASELINE_MISMATCH", "FONT_ROW_MISMATCH", "AUTOPILOT_OUTCOME_UNLISTED", "AUTOPILOT_EVIDENCE_INVALID", "AUTOPILOT_REPORT_STACK_CHANGED",
                                       "AUTOPILOT_COMMAND_EXIT_INVALID", "AUTOPILOT_REPORT_MISSING", "AUTOPILOT_UNLISTED_FILE", "AUTOPILOT_COMMAND_OUTPUT_LIMIT",
                                       "AUTOPILOT_FILE_CHANGED", "AUTOPILOT_GUARD_MISSING", "AUTOPILOT_INTENT_AMBIGUOUS", "AUTOPILOT_RUN_CHANGED", "AUTOPILOT_ROOT_OVERLAP",
                                       "AUTOPILOT_REPORT_INVALID"})
@@ -6577,6 +6593,29 @@ def localize_game_running(run, store):
         return localize_document_problem("localize-close", doc) is None and (doc["state"], doc["reason"]) == ("NOT_ADMITTED", "GAME_RUNNING")
     except (Stop, ValueError, KeyError, TypeError, OSError, api.ModopsError):
         return False
+
+
+FONT_DISK_LIMIT = 32 << 20
+
+
+def font_route_problem(policy, receipt, target, *, disk=True, tick=None):
+    """None, or a short reason (G4FA, DESIGN-G4FA r5 5.4): the installed trial of one install receipt holds either no .swf or .gfx file, or exactly the SWF set of one policy
+    font row and, by receipt priority, that row's pinned fontconfig. With `disk` every file the check relied on is also re-read from the target MO2 folder (bounded,
+    plain files only) and re-hashed, so a change after the install is found here. The caller turns a reason into the HARD_STOP FONT_ROW_MISMATCH."""
+    autonomy = api.toolkit_sibling("autonomy")
+    reason, used = autonomy.font_receipt_problem(autonomy.font_rows(policy), receipt)
+    if reason is not None or not disk:
+        return reason
+    for folder, rel, sha in used:
+        if tick is not None:
+            tick()
+        try:
+            raw = _read_created(Path(target) / "mods" / folder / Path(*rel.split("/")), FONT_DISK_LIMIT)
+        except (OSError, Stop):
+            return "DISK_READ"
+        if digest(raw) != sha:
+            return "DISK_HASH"
+    return None
 
 
 class LocalizeGuard:
@@ -6696,9 +6735,20 @@ class LocalizeStages:
         return rel
 
     def begin_stage(self):
-        """The guard's deadline fact belongs to one stage: it is cleared when a stage's operation starts, so an overrun is charged to the stage that overran (L2F1)."""
+        """The guard's deadline fact belongs to one stage: it is cleared when a stage's operation starts, so an overrun is charged to the stage that overran (L2F1).
+        Every stage entry also re-hashes the installed font-library files (G4FA): a change after the audit is the HARD_STOP FONT_ROW_MISMATCH."""
         if self.o.guard is not None:
             self.o.guard.facts["deadline_exceeded"] = False
+        self.font_check()
+
+    def font_check(self):
+        try:
+            receipt, policy, target = _decode(self.a.read(self.receipt_rel)), self.p.policy[1], self.trial.target
+        except (AttributeError, TypeError, KeyError):
+            return   # a stage unit without a pipeline has no receipt to check
+        problem = font_route_problem(policy, receipt, target, disk=True, tick=self.a.check)
+        if problem is not None:
+            raise Stop("FONT_ROW_MISMATCH", details={"reason": problem})
 
     @staticmethod
     def output_tokens(rows):
@@ -7168,6 +7218,10 @@ class LocalizeStages:
         summary = font.get("summary") if isinstance(font, dict) else None
         qualified = (isinstance(summary, dict) and summary.get("static_table_membership_all_present") is True
                      and summary.get("aliases_not_evaluated") == 0 and summary.get("aliases_with_dependency_gaps") == 0)
+        rows = api.toolkit_sibling("autonomy").font_rows(self.p.policy[1])
+        if rows and qualified:   # G4FA (T44): with font rows configured, the selection's fontconfig must be one a row pins; without rows the G4a rule stands unchanged
+            provider = ((manifest.get("font_selection") or {}).get("config") or {}).get("provider")
+            qualified = isinstance(provider, dict) and provider.get("sha256") in {row["fontconfig"]["sha256"] for row in rows}
         font_doc = {k: summary.get(k) for k in ("aliases", "aliases_evaluated", "aliases_not_evaluated", "aliases_with_dependency_gaps",
                                                  "static_table_membership_all_present")} if isinstance(summary, dict) else None
         state, reason = ("BUILT", None) if status == "BUILT_UNVERIFIED" and qualified else ("NOT_ADMITTED", "QUEUE_EMPTY" if status == "NO_TEXT_WORK" else "FONT_NOT_QUALIFIED")

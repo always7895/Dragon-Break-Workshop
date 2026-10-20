@@ -189,8 +189,9 @@ def quarantine(path):
     return path
 
 
-def list_archive(path, limits, work):
-    """(kind, [(parts, size-or-None)]) using the installer's exact listing checks."""
+def list_archive(path, limits, work, seven_zip=None):
+    """(kind, [(parts, size-or-None)]) using the installer's exact listing checks. `seven_zip` is an already resolved 7-Zip executable (the read-only inspector resolves it once, without
+    any bootstrap); without it the installer's own resolution (which may bootstrap the pinned portable copy) applies, as before."""
     suffix = path.suffix.lower()
     if suffix == ".zip":
         try:
@@ -202,7 +203,7 @@ def list_archive(path, limits, work):
             api.ni_fail("INSTALL_ARCHIVE_INVALID", "not a readable zip archive: " + type(exc).__name__)
     if suffix not in api.NI_7Z_TYPES:
         api.ni_fail("ARCHIVE_TYPE", "only ZIP, 7z and RAR archives are inspected")
-    argv = [str(api.ensure_seven_zip()), "l", "-slt", "-sccUTF-8"]
+    argv = [str(seven_zip if seven_zip is not None else api.ensure_seven_zip()), "l", "-slt", "-sccUTF-8"]
     code, raw = api.newinstall_native(argv + (["-t7z"] if suffix == ".7z" else []) + ["--", str(path)], limits.deadline, work)
     if code != 0:
         api.ni_fail("INSTALL_ARCHIVE_INVALID", "7-Zip could not list the archive")
@@ -212,8 +213,8 @@ def list_archive(path, limits, work):
         api.ni_fail("INSTALL_ARCHIVE_INVALID", "7-Zip listing is not UTF-8")
 
 
-def _extract_member(path, kind, parts, size, dest, limits, work):
-    """Exactly one listed member, into a new disposable directory; hash the extracted bytes."""
+def _extract_member(path, kind, parts, size, dest, limits, work, seven_zip=None):
+    """Exactly one listed member, into a new disposable directory; hash the extracted bytes. `seven_zip` as in list_archive."""
     api.ni_limits(size, 1, path.stat().st_size, limits, "single member", work, copies=1)
     target = dest.joinpath(*parts)
     if kind == "zip":
@@ -240,7 +241,7 @@ def _extract_member(path, kind, parts, size, dest, limits, work):
                 OverflowError) as exc:
             api.ni_fail("INSTALL_ARCHIVE_INVALID", "single member is not readable: " + type(exc).__name__)
         return target, digest.hexdigest()
-    argv = [str(api.ensure_seven_zip()), "x", "-y", "-bd", "-sccUTF-8", "-sns-", "-snl-", "-spd", "-t" + kind,
+    argv = [str(seven_zip if seven_zip is not None else api.ensure_seven_zip()), "x", "-y", "-bd", "-sccUTF-8", "-sns-", "-snl-", "-spd", "-t" + kind,
             "-o" + str(dest), "--", str(path), "/".join(parts)]
     code, _ = api.newinstall_native(argv, limits.deadline, work)
     if code != 0:
@@ -323,7 +324,114 @@ class Budget:
         setattr(self, field, left)
 
 
-def inspect_archive(path, policy, *, lister=None, bsa_reader=None, limits=None, work, row=None):
+# ---------------------------------------------------------------- font-library SWF lift (G4FA, DESIGN-G4FA r5 sections 2 and 5)
+# The lift of CODE_CONTENT for the SWF members of one archive, only for the exact installed set that one policy font row lists, only when the run-level gate is open
+# (the caller passes font_context(...) only then). It is decided on bytes: every SWF member and the row's fontconfig are hashed, the byte proof of font_coverage
+# runs for each member (with the pinned tags of the code table where the row's member value is the pin object), and each member must be a `fontlib` target of the
+# pinned fontconfig. Anything else leaves every SWF member CODE_CONTENT. FOMOD archives are never lifted (the installed set depends on the answers).
+
+FONT_FILE_LIMIT = 32 << 20
+FONT_CONFIG_LIMIT = 1 << 20
+
+
+def font_context(policy, gate_open):
+    """None (no lift anywhere) unless the run-level gate is open and the policy has font rows; else {"rows": [...]} to pass as `font=`."""
+    if not gate_open:
+        return None
+    rows = api.toolkit_sibling("autonomy").font_rows(_policy(policy)[1])
+    return {"rows": rows} if rows else None
+
+
+def _names_data_root(files):
+    """The folder (a tuple of names) that modops.ni_data_root picks for an archive holding these outer files, decided from names alone (the shallowest folder with a
+    known Data subfolder or a plugin or archive at its top); None when two such folders sit at the same depth (ambiguous: never a guess)."""
+    nodes = {(): (set(), set())}
+    for parts in files:
+        for i in range(len(parts)):
+            dirs, names = nodes.setdefault(parts[:i], (set(), set()))
+            if i == len(parts) - 1:
+                names.add(parts[i])
+            else:
+                dirs.add(parts[i])
+                nodes.setdefault(parts[:i + 1], (set(), set()))
+    level = [()]
+    while level:
+        hits = [d for d in level if any(n.lower() in api.DATA_MARKERS for n in nodes[d][0]) or any(Path(n).suffix.lower() in api.PLUGIN_EXT for n in nodes[d][1])]
+        if len(hits) > 1:
+            return None
+        if hits:
+            return hits[0]
+        level = [d + (n,) for d in sorted(level) for n in sorted(nodes[d][0])]
+    return ()
+
+
+def _font_lift(ctx, row, outer, read):
+    """(lifted, record): `lifted` is the set of outer member name tuples whose SWF content is admitted, `record` the deterministic evidence (None when nothing is
+    lifted). `outer` lists (parts, size) of every outer file; read(parts) returns the member's bytes."""
+    row = row if isinstance(row, dict) else (ctx or {}).get("row")   # the installer-side recompute passes the bound intake in the context
+    if not ctx or not ctx.get("rows") or not isinstance(row, dict):
+        return set(), None
+    swf_files = [(parts, size) for parts, size in outer if _extension(parts) in ("swf", "gfx")]
+    if not swf_files:
+        return set(), None
+    autonomy, fonts = api.toolkit_sibling("autonomy"), api.toolkit_sibling("font_coverage")
+    names = [parts for parts, _ in outer]
+    root = _names_data_root(names)
+    if root is None or any(len(parts) <= len(root) or tuple(parts[:len(root)]) != tuple(root) for parts, _ in swf_files):
+        return set(), None
+    if any(len(parts) >= 2 and [v.lower() for v in parts[-2:]] == ["fomod", "moduleconfig.xml"] for parts in names):
+        return set(), None
+    installed = lambda parts: "/".join(parts[len(root):])
+    if any(size is None or size > FONT_FILE_LIMIT for _, size in swf_files):
+        return set(), None
+    source = _obj(row.get("source"))
+    retrieval = _obj(source.get("retrieval"))
+    nexus = (_id(retrieval.get("mod_id")), _id(retrieval.get("file_id"))) if source.get("community") == "nexus" else None
+    swf = {}
+    bytes_of = {}
+    for parts, size in swf_files:
+        raw = read(parts)
+        if len(raw) != size:
+            return set(), None
+        rel = installed(parts)
+        if rel.casefold() in swf:
+            return set(), None   # two members map to one installed path
+        swf[rel.casefold()] = (rel, hashlib.sha256(raw).hexdigest())
+        bytes_of[rel.casefold()] = raw
+    wanted = {r["fontconfig"]["path"].casefold() for r in ctx["rows"]}
+    files = {}
+    for parts, size in outer:
+        if size is not None and size <= FONT_CONFIG_LIMIT and parts[:len(root)] == tuple(root) and len(parts) > len(root) and installed(parts).casefold() in wanted:
+            if installed(parts).casefold() in files:
+                return set(), None
+            files[installed(parts).casefold()] = (hashlib.sha256(read(parts)).hexdigest(), read(parts))
+    chosen, why = autonomy.font_row_match(ctx["rows"], swf, {k: v[0] for k, v in files.items()}, community=source.get("community"), nexus=nexus)
+    if chosen is None:
+        return set(), None
+    config_text = fonts.decode_config(files[chosen["fontconfig"]["path"].casefold()][1])
+    targets = fonts.fontlib_targets(config_text) if config_text is not None else set()
+    proofs = []
+    for path, value in sorted(chosen["members"].items(), key=lambda item: item[0].casefold()):
+        key = path.casefold()
+        raw = bytes_of[key]
+        pin = autonomy.font_pin(swf[key][1]) if isinstance(value, dict) else None
+        if isinstance(value, dict) and (pin is None or pin != value):
+            return set(), None
+        if key[len("interface/"):] not in targets:
+            return set(), None   # no pinned fontconfig loads it
+        try:
+            record = fonts.font_swf_proof(raw, pin)
+        except fonts.FontError:
+            return set(), None
+        proofs.append({"path": path, "sha256": record["sha256"], "tags_total": record["tags_total"], "pinned_tags": [
+            {k: tag[k] for k in ("index", "code", "sha256")} for tag in record["pinned_tags_used"]]})
+    record = {"row": chosen["id"] if chosen["kind"] == "local" else "nexus:%d:%d" % (chosen["mod_id"], chosen["file_id"]), "kind": chosen["kind"],
+              "basis": "OWNER_SUPPLIED" if chosen["kind"] == "local" else "NEXUS",
+              "fontconfig": {"path": chosen["fontconfig"]["path"], "sha256": chosen["fontconfig"]["sha256"]}, "members": proofs}
+    return {parts for parts, _ in swf_files}, record
+
+
+def inspect_archive(path, policy, *, lister=None, bsa_reader=None, limits=None, work, row=None, font=None):
     out = {"verdict": "PASS", "reasons": [], "members": 0, "extensions": {}, "bsa": [], "sample": []}
     def reject(reason, name):
         out["verdict"] = "EXCLUDE"
@@ -341,6 +449,20 @@ def inspect_archive(path, policy, *, lister=None, bsa_reader=None, limits=None, 
         api.ni_layout([(parts, size is None) for parts, size in entries], "archive")
         allowlisted = _code_allowlisted(row, p)
         configs, bsas = [], []
+        lifted = set()
+        if font:
+            origin = {tuple(parts): (parts, size) for parts, size in entries if size is not None}
+            def read_member(parts):
+                original, size = origin[tuple(parts)]
+                with tempfile.TemporaryDirectory(dir=work, prefix="member-") as temp:
+                    target, _ = _extract_member(path, kind, original, size, Path(temp), limits, work)
+                    return target.read_bytes()
+            try:
+                lifted, font_record = _font_lift(font, row, [(tuple(parts), size) for parts, size in entries if size is not None], read_member)
+            except Exception:
+                lifted, font_record = set(), None   # an unreadable member never lifts anything
+            if font_record is not None:
+                out["font_swf"] = font_record
         def member(parts, inner=False, prefix=""):
             out["members"] += 1
             if out["members"] > limits.max_files:
@@ -348,6 +470,8 @@ def inspect_archive(path, policy, *, lister=None, bsa_reader=None, limits=None, 
             ext = _extension(parts)
             out["extensions"][ext] = out["extensions"].get(ext, 0) + 1
             reason = _member_reason(parts, p, allowlisted, inner)
+            if reason == "CODE_CONTENT" and not inner and ext == "swf" and tuple(parts) in lifted:
+                reason = None   # the font-library lift (G4FA): exactly the members of the matched row, proved on bytes
             if reason:
                 reject(reason, prefix + "/".join(parts))
         for parts, size in entries:
@@ -541,7 +665,7 @@ def gate(row, path, research, policy, *, deps, acquisition_route=None):
             out.update(verdict="IDENTIFIED_AWAITING_REBIND", stage="rebind", reasons=["IDENTIFIED_AWAITING_REBIND"])
             return out
         inspected = stage("inspection", lambda: inspect_archive(path, p, row=row, lister=deps.get("lister"),
-                          bsa_reader=deps.get("bsa_reader"), limits=deps.get("limits"), work=deps["work"]))
+                          bsa_reader=deps.get("bsa_reader"), limits=deps.get("limits"), work=deps["work"], font=deps.get("font")))
         if inspected["verdict"] != "PASS":
             return stop(inspected)
         out.update(verdict="PASS", reasons=[])
@@ -723,7 +847,7 @@ def _facts_fomod(base, runtime):
     return {"present": True, "required_only": not groups, "answers": answers}, placed
 
 
-def _facts_inspection(root, inventory, policy, row, limits):
+def _facts_inspection(root, inventory, policy, row, limits, font=None):
     """S2 rules on the single extracted tree; each BSA scanned once, index reused.
 
     Unlike inspect_archive's pre-extraction gate, this observation can also check
@@ -733,6 +857,15 @@ def _facts_inspection(root, inventory, policy, row, limits):
     result = {"verdict": "PASS", "reasons": [], "members": 0, "extensions": {}, "bsa": [], "sample": []}
     indexes, configs = {}, []
     allowlisted = _code_allowlisted(row, p)
+    lifted = set()
+    if font:
+        try:
+            outer = [(tuple(api.ni_member(rel, "archive")), size) for rel, (size, _) in inventory["files"].items()]
+            lifted, font_record = _font_lift(font, row, outer, lambda parts: root.joinpath(*parts).read_bytes())
+        except Exception:
+            lifted, font_record = set(), None
+        if font_record is not None:
+            result["font_swf"] = font_record
     def reject(code, name):
         result["verdict"] = "EXCLUDE"
         if code not in result["reasons"]:
@@ -746,6 +879,8 @@ def _facts_inspection(root, inventory, policy, row, limits):
         ext = _extension(parts)
         result["extensions"][ext] = result["extensions"].get(ext, 0) + 1
         why = _member_reason(parts, p, allowlisted, inner)
+        if why == "CODE_CONTENT" and not inner and ext == "swf" and tuple(parts) in lifted:
+            why = None   # the font-library lift (G4FA)
         if why:
             reject(why, prefix + "/".join(parts))
     codec = api.toolkit_sibling("localization_binary")
@@ -827,7 +962,7 @@ def _generator_rules(paths):
     return sorted(rules)
 
 
-def archive_facts(path, kind, policy, *, work, limits=None, row=None, runtime="unknown"):
+def archive_facts(path, kind, policy, *, work, limits=None, row=None, runtime="unknown", font=None):
     """Observe quarantine bytes over the installer's resolved destination set.
 
     Unknowns are string sentinels except FOMOD answers (null by contract). Reasons
@@ -869,7 +1004,7 @@ def archive_facts(path, kind, policy, *, work, limits=None, row=None, runtime="u
             else:
                 api.ni_extract_7z(path, root, limits, "archive", work)
             inv = api.ni_inventory(root)
-            inspection, indexes = _facts_inspection(root, inv, policy, row, limits)
+            inspection, indexes = _facts_inspection(root, inv, policy, row, limits, font)
             out["inspection"] = inspection
             if inspection["verdict"] != "PASS":
                 for code in inspection["reasons"]:
@@ -949,6 +1084,10 @@ def archive_facts(path, kind, policy, *, work, limits=None, row=None, runtime="u
                             reason(exc.code)
                             unknown.update(("plugins", "exterior", "lod_grass_unmodelled"))
                 content(parts, size, head)
+            if "font_swf" in inspection:   # the lift was decided on names; the resolved destination set must hold exactly the row's SWF files (G4FA)
+                listed = {m["path"].casefold() for m in inspection["font_swf"]["members"]}
+                if {v for v in paths if v.endswith((".swf", ".gfx"))} != listed:
+                    api.ni_fail("CODE_CONTENT", "the resolved destination set differs from the font row's SWF files")
             out.update(unpacked_bytes=disk, dds_bytes=dds, non_dds_bytes=non_dds, plugins=plugins, bsa=bsas,
                        nif=counts["nif"], hkx=counts["hkx"], installed_paths=sorted(paths),
                        generator_inputs=_generator_rules(paths), exterior=any("WRLD" in p["top_groups"] for p in plugins),

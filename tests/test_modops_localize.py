@@ -517,6 +517,53 @@ class RunVariantTests(LocalizeFixture):
         self.assertEqual(dict(os.environ), before)
         self.assertEqual(self.fake.chat_requests, [])
 
+    # ---- G4FA: the installed font-library set is re-checked after the install, after the audit and at every localization stage entry (T59)
+    def test_g4fa_the_installed_font_set_is_checked_at_every_point_of_the_run(self):
+        self.mod()
+        real = ap.font_route_problem
+        seen = []
+        def spy(policy, receipt, target, **kwargs):
+            seen.append(self.rows()[-1]["stage"])   # the stage row written last when the check ran
+            return real(policy, receipt, target, **kwargs)
+        with mock.patch.object(ap, "font_route_problem", spy):
+            result = self.go()
+        self.assertEqual((result["terminal"], result["exit"]), ("TRIAL_INSTALLED_AUDITED", 0))
+        self.assertEqual(seen, ["install", "audit", "audit", "localize-queue", "localize-translate", "localize-build"],
+                         "after the install, after the audit, then once at the entry of each of the four localization stage operations (one table: one translate)")
+
+    def font_mismatch_at(self, point):
+        """The `point`-th check of the run (0 after the install, 1 after the audit, 2 and on at the localization stage entries) reports a mismatch."""
+        self.mod()
+        real = ap.font_route_problem
+        count = []
+        def spy(policy, receipt, target, **kwargs):
+            count.append(1)
+            return "DISK_HASH" if len(count) == point + 1 else real(policy, receipt, target, **kwargs)
+        with mock.patch.object(ap, "font_route_problem", spy):
+            result = self.go()
+        self.assertEqual((result["terminal"], result["code"], result["finalized"]), ("HARD_STOP", "FONT_ROW_MISMATCH", True), repr(result)[:800])
+        return [(r["stage"], r["code"]) for r in self.rows()]
+
+    def test_g4fa_a_mismatch_after_the_install_stops_before_the_audit(self):
+        rows = self.font_mismatch_at(0)
+        self.assertEqual(rows[-2:], [("install", "INSTALL_COMPLETE"), ("guard", "FONT_ROW_MISMATCH")])
+        self.assertNotIn("audit", [stage for stage, _ in rows])
+
+    def test_g4fa_a_mismatch_after_the_audit_stops_before_any_localization_stage(self):
+        rows = self.font_mismatch_at(1)
+        self.assertEqual(rows[-2:], [("audit", "TRIAL_INSTALLED_AUDITED"), ("guard", "FONT_ROW_MISMATCH")])
+        self.assertFalse([stage for stage, _ in rows if stage.startswith("localize-")])
+
+    def test_g4fa_a_mismatch_at_the_first_localization_stage_entry_ends_that_stage_and_the_run(self):
+        rows = self.font_mismatch_at(2)
+        self.assertEqual(rows[-1], ("localize-queue", "FONT_ROW_MISMATCH"))
+        self.assertNotIn("localize-translate", [stage for stage, _ in rows])
+
+    def test_g4fa_a_mismatch_at_the_entry_of_the_close_stage_is_the_same_stop(self):
+        rows = self.font_mismatch_at(5)
+        self.assertEqual(rows[-1], ("localize-close", "FONT_ROW_MISMATCH"))
+        self.assertIn("localize-build", [stage for stage, _ in rows])
+
     # ---- the game at the closure (T15c)
     def test_t15c_the_game_seen_by_a_stage_and_still_running_is_a_non_retryable_defer(self):
         self.mod(count=45)

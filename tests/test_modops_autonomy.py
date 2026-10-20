@@ -32,18 +32,22 @@ DEFAULT = (ROOT / a.POLICY_PATH).read_bytes()
 # the launcher's delegated route; nothing else in the literal changes.
 # G4a enable (2026-10-20, owner personal-use clause): owner_amendment.sha256 is re-bound to the section that adds the clause, code_paths.localization_admission is on,
 # and rights gains personal_use_translation: true (its first key); tools/autonomy.py pins the same section digest in PERSONAL_USE_AMENDMENT_SHA256.
+# G4FA enable (2026-10-20, owner-rule commit): owner_amendment.sha256 is re-bound to the section that adds the font item, acquisition gains font_swf_allowlist (the main library's
+# row) and the policy gains the localization_font key; tools/autonomy.py pins the section in FONT_ROUTE_AMENDMENT_SHA256 and beside the G4a section in PERSONAL_USE_AMENDMENT_SHA256.
 # DEFAULT_SHA256 below is the sha256 of config/autonomy-policy.json with exactly those edits. Before 2026-10-18 it was
 # 967a9f25a4b2b3fe4c390f8663d0946ee75487041beafaecd2088501e65a072c; before 2026-10-19 it was
 # 086e3345bfaef597f691ba4604180cb784b0d4ab8ad97f8c7eb0ae4e0955c669; before the G4a enable it was
-# 031b4954b1e26bb9101eaf0c055eb858779eec75a50af0feaa9163e9a254c4fc.
-DEFAULT_SHA256 = "bbc6a32674b611ac66dc95d3ed8158db6904b7e87e51d072db02f623d399eede"
+# 031b4954b1e26bb9101eaf0c055eb858779eec75a50af0feaa9163e9a254c4fc; before the G4FA enable it was
+# bbc6a32674b611ac66dc95d3ed8158db6904b7e87e51d072db02f623d399eede.
+DEFAULT_SHA256 = "e457c50d7922e693ab34cdf334bee80089f1843e9d72c3f65ffb6bfa8b7c9616"
 V3_SCHEMA_EDIT = (b'"schema": "modops.autonomy-policy.v2",', b'"schema": "modops.autonomy-policy.v3",')
 V3_KEY_ANCHOR = b'                 "observed_launch": false, "localization_admission": false},\n'
 V3_KEY_LINE = b'  "observed_launch_exemption_rule_sha256": null,\n'
 AMENDMENT_SHA256_S0 = "aff47abdfdb6d35b9f3814c9c06e70791901f38c4c3d2f75a9006cfd442a85b5"  # 2026-10-08 binding of the AGENTS.md section; the derivation starts here
 # 2026-10-18 binding of docs/AUTONOMY-AMENDMENT.md (items E1 to E4): d1c49f62fb308e8107712719dfee45eea477f2e22037c2e825318eac83324be2
 # 2026-10-19 binding (owner delegation: the consent clause admits the launcher's delegated route): a97e04e1dae51415c78ada5c359777535e1ce4a8ec019d428abd495510486a87
-AMENDMENT_SHA256 = "cd977ed15ca678c892eaebbcf14b850bfc2269f5edd4899c093137c659a4ec0e"  # 2026-10-20 binding (G4a: the personal-use translation clause)
+G4A_AMENDMENT_SHA256 = "cd977ed15ca678c892eaebbcf14b850bfc2269f5edd4899c093137c659a4ec0e"   # the section that holds the personal-use clause (G4a enable, 2026-10-20)
+AMENDMENT_SHA256 = "85e20a9646f05c2bd789078258ad5025f67dac288f8f36cd7243fd0d7b35c935"  # 2026-10-20 binding (G4FA: the font item of the personal-use clause)
 EXEMPTION_RULE_V1 = "230e4a58074791dae328554736aed4fd88a7c0a0d7ba67ed325b5aabd6fb50f6"
 QS4_EDITS = (
     (b'"code_paths": {"autopilot": false, "automated_review": false, "network_capture": false,\n                 "observed_launch": false, "localization_admission": false},',
@@ -52,6 +56,8 @@ QS4_EDITS = (
     (b'"sha256": "' + AMENDMENT_SHA256_S0.encode() + b'"}', b'"sha256": "' + AMENDMENT_SHA256.encode() + b'"}'),
     (b'"routes": ["github_digest", "nexus_present"],', b'"routes": ["github_digest", "nexus_present", "owner_supplied"],'),
     (b'  "rights": {\n    "spdx": {', b'  "rights": {\n    "personal_use_translation": true,\n    "spdx": {'),  # G4a enable: the first key of rights
+    (b'    "scan": "required"\n  },\n  "owner_pins": {},',
+     b'    "scan": "required",\n    "font_swf_allowlist": [\n      {"kind": "local", "id": "cht-university-base", "label": "CHT - Base Game and Official Content",\n       "folder": "CHT - Base Game and Official Content", "entries": ["owner_archive"],\n       "fontconfig": {"path": "Interface/fontconfig.txt", "sha256": "e3d17737293034ed25d06dc9249d6496695be5a7d933e9b30eccffa2b32c76fc"},\n       "members": {\n         "Interface/DX_Futura Condensed & WenQuanYi Micro Hei (Incl Bold).swf": {\n           "sha256": "35a530d722f21a80000db9536e7d7df7a769903770987187e04e6365c31334c2",\n           "header_sha256": "b6d1921ab8c8dc64613f5713579171c17096e978555e98c947a335c550b46731", "tags_total": 16,\n           "pinned_tags": [\n             {"index": 0, "code": 69, "length": 4, "long_form": false, "sha256": "0623ccb9b1619bd388284a438034d8cb6431964ba727d8b1c450303105735488"},\n             {"index": 2, "code": 65, "length": 4, "long_form": false, "sha256": "1fd6f3f462ab087f59033a9831ed96c8cae01b3b3f83959f81578f0e2ae4514b"},\n             {"index": 4, "code": 41, "length": 26, "long_form": false, "sha256": "8c79ba29a403027c8ea94c214cfa711d337dca739a75f95ddf1c3e95d540dec4"},\n             {"index": 5, "code": 43, "length": 12, "long_form": false, "sha256": "55f7e70e0241db31eefb481f7088c6b35b6356261b0126953af4992233b7654c"},\n             {"index": 10, "code": 82, "length": 942, "long_form": true, "sha256": "294a06a8f3f5e7a53839d68ac67a6d96ac2b16db46ba1c661ed94b4645bf51c2"},\n             {"index": 11, "code": 76, "length": 66, "long_form": true, "sha256": "0843b2b3dc4f10bb8a1b50c38d47a4ca44a0a15975f0395339f7e2c563967585"}]},\n         "Interface/DX_SkyrimBooks_Gaelic & FZLiBian (Bold).swf": {\n           "sha256": "3982e64f7700ba8942b0190039e70da16537ff41bef803241ef9ad3aba1a6e70",\n           "header_sha256": "12002d72c8b6588ab31abfa352ea97496ca099cb7a9c37ae218351865c5b4ccb", "tags_total": 12,\n           "pinned_tags": [\n             {"index": 6, "code": 37, "length": 460, "long_form": true, "sha256": "a47f9f7bd583d7c53a6c9b43323a82d7b04476ffb6cf88681ec6374c9b8db752"}]},\n         "Interface/DX_SkyrimBooks_Handwritten_Bold & SentyZHAO.swf": {\n           "sha256": "787f419241366287d75abc3f45ae2c20aa8713ed748d7c2773d4234c1daac8f0",\n           "header_sha256": "1126d86357649631ecf665126109eb16e1cf250bfb02217af6dfd8fa47b8858f", "tags_total": 12,\n           "pinned_tags": [\n             {"index": 6, "code": 37, "length": 469, "long_form": true, "sha256": "f644e9df455fbc6792dc369758842a7e313843b63690897f4cd200a9eec3dd58"}]}}}\n    ]\n  },\n  "localization_font": {"schema": "modops.font-selection.v1", "config": "Interface/fontconfig.txt",\n                        "aliases": ["$EverywhereFont", "$DialogueFont", "$ConsoleFont"]},\n  "owner_pins": {},'),  # G4FA enable: the font row and the localization_font key (the controller's owner-rule edit)
 )
 ENABLED_PATHS = {"autopilot": True, "automated_review": True, "network_capture": True, "observed_launch": True, "localization_admission": True}
 # The literal consent statements of PLAN-R5 P3-5 (S1 code review P3-2); an edit makes recorded consents stale.
@@ -64,17 +70,18 @@ STATEMENT_SHA256 = {
     # Changed 2026-10-18 (review b-1, B1-1; D5): the statement disclosed the wait for 10 minutes without input before the launch. Changed again 2026-10-18 (owner decision, IR-1):
     # the launch starts right after the install and audit and does not wait for the owner to be away; input during the observation defers an otherwise clean run.
     "observed_launch": "e7d47d5a350c7c47b6ee776297ec5c1e91b61164ae0287cae99430eb4ba534d3",
-    # G4a (r5 3.5, owner decision 2026-10-19): machine translations made only by the local loopback model, for personal use.
-    "localization_admission": "fca23bb8eff75760f106d484a78c94fbbd41729df7717c0e4f7d7fc601e4b9a3",
+    # G4a (r5 3.5, owner decision 2026-10-19): machine translations made only by the local loopback model, for personal use. G4FA (DESIGN-G4FA r5 3.1,
+    # 2026-10-20): the statement also names the font-library SWF files of the policy rows; the G4a text (fca23bb8...) moved to EARLIER_STATEMENT_SHA256.
+    "localization_admission": "ccd0beaae27cee15f0299ff670b349b9c359ad1ea9fb1c74e1e30801d1b76210",
 }
 # The statements before the current ones. A consent recorded under any of them must read CONSENT_STATEMENT_CHANGED now. For observed_launch the earlier text is the D5
 # text of 2026-10-18 (the owner-away wait, which the owner may already have granted); the text before D5 is in OLDER_STATEMENT_SHA256.
 EARLIER_STATEMENT_SHA256 = {
-    "localization_admission": "37cca36d8296c58939fb113a8433ca65419b0997eb2c2414797c0638adb3b37e",
+    "localization_admission": "fca23bb8eff75760f106d484a78c94fbbd41729df7717c0e4f7d7fc601e4b9a3",
     "autopilot": "be17b967f5e30338bea59f818c89c6dccf8a20942dc546f0f0af440d2726607d",
     "observed_launch": "cde209a4de32340f95d598837dd8e8cbcf49b42ad47c23f24e0062447087c7a1",
 }
-OLDER_STATEMENT_SHA256 = {"observed_launch": "a3eacd612645013a3745343b6f7090c7137424df94cfbf22ac6433e45ae545d1"}
+OLDER_STATEMENT_SHA256 = {"observed_launch": "a3eacd612645013a3745343b6f7090c7137424df94cfbf22ac6433e45ae545d1", "localization_admission": "37cca36d8296c58939fb113a8433ca65419b0997eb2c2414797c0638adb3b37e"}
 
 
 def sha(raw):
@@ -143,7 +150,9 @@ class PolicyTests(TempCase):
         self.assertEqual(p["code_paths"], ENABLED_PATHS)  # the four QS4 paths and, since the G4a enable, localization_admission
         self.assertTrue(p["code_paths"]["localization_admission"])
         self.assertIs(p["rights"]["personal_use_translation"], True)
-        self.assertEqual(a.PERSONAL_USE_AMENDMENT_SHA256, frozenset({AMENDMENT_SHA256}))
+        # both approved sections stay pinned: the G4a section (personal use) and the section that adds the font item, which is the one the policy binds
+        self.assertEqual(a.PERSONAL_USE_AMENDMENT_SHA256, frozenset({G4A_AMENDMENT_SHA256, AMENDMENT_SHA256}))
+        self.assertEqual(a.FONT_ROUTE_AMENDMENT_SHA256, frozenset({AMENDMENT_SHA256}))
         self.assertEqual(p["owner_amendment"]["sha256"], AMENDMENT_SHA256)
         self.assertEqual(p["schema"], "modops.autonomy-policy.v3")
         self.assertIn("observed_launch_exemption_rule_sha256", p)
@@ -613,6 +622,27 @@ class DeveloperTests(TempCase):
                 if "observed_launch" in names:
                     self.assertEqual(result["code_paths"]["observed_launch"]["reason"], "CONSENT_STATEMENT_CHANGED")
                     self.assertFalse(a.enabled("observed_launch", root=self.root, consent_path=path))
+
+    def test_a_g4a_localization_admission_grant_is_stale_and_keeps_the_font_gate_closed(self):
+        """L2F3 (G4FA-FINAL-1 review): a localization_admission consent recorded under the G4a text (fca23bb8) reads CONSENT_STATEMENT_CHANGED, is not granted, and the
+        font gate stays closed for that snapshot, while the same checkout with a current grant opens it."""
+        self.checkout(flags=True)
+        raw = (self.root / a.POLICY_PATH).read_bytes()
+        _, policy = a.load_policy(ROOT / a.POLICY_PATH)   # the committed policy: personal-use right and the font row
+        fresh = a.status(root=self.root, consent_path=self.put(consent()))
+        section = {fresh["amendment_section_sha256"]}   # the synthetic fixture's section stands for the pinned one
+        with mock.patch.object(a, "PERSONAL_USE_AMENDMENT_SHA256", frozenset(section)), mock.patch.object(a, "FONT_ROUTE_AMENDMENT_SHA256", frozenset(section)):
+            self.assertTrue(a.font_gate_open(fresh, raw, policy), "control: a current grant opens the gate")
+        doc = consent()
+        doc["consents"]["localization_admission"]["statement_sha256"] = EARLIER_STATEMENT_SHA256["localization_admission"]
+        self.assertEqual(EARLIER_STATEMENT_SHA256["localization_admission"][:8], "fca23bb8")
+        path = self.put(doc)
+        self.assertEqual(a.load_consent(path)["consents"]["localization_admission"], {"granted": False, "reason": "CONSENT_STATEMENT_CHANGED"})
+        stale = a.status(root=self.root, consent_path=path)
+        self.assertFalse(stale["code_paths"]["localization_admission"]["honoured"])
+        self.assertEqual(stale["code_paths"]["localization_admission"]["reason"], "CONSENT_STATEMENT_CHANGED")
+        with mock.patch.object(a, "PERSONAL_USE_AMENDMENT_SHA256", frozenset(section)), mock.patch.object(a, "FONT_ROUTE_AMENDMENT_SHA256", frozenset(section)):
+            self.assertFalse(a.font_gate_open(stale, raw, policy))
 
     def test_status_reports_owner_delegation_as_policy_valid_bound_and_configured(self):
         """route-1: owner_delegation = {configured, honoured, reason}; honoured only when the policy is valid, the amendment binds and the key is true. code_paths and autonomy are unchanged."""

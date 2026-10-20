@@ -406,7 +406,7 @@ def archive_input(a):
         fail("inconsistent required-only FOMOD")
     ins = a["inspection"]
     if ins != "unknown":
-        obj(ins, ("verdict", "reasons", "members", "extensions", "bsa", "sample"), ("detail",))
+        obj(ins, ("verdict", "reasons", "members", "extensions", "bsa", "sample"), ("detail", "font_swf"))
         enum(ins["verdict"], ("PASS", "EXCLUDE"))
         sequence(ins["reasons"], lambda v: text(v, r"[A-Z][A-Z0-9_]*"), 128)
         integer(ins["members"], 0, 200000)
@@ -427,6 +427,21 @@ def archive_input(a):
         sequence(ins["sample"], lambda v: (obj(v, ("name", "reason")), text(v["name"], limit=1024), text(v["reason"])), 20)
         if "detail" in ins:
             text(ins["detail"])
+        if "font_swf" in ins:   # G4FA: the evidence of the font-library lift (autonomy_supply._font_lift)
+            rec = obj(ins["font_swf"], ("row", "kind", "basis", "fontconfig", "members"))
+            text(rec["row"], r"[a-z0-9:-]{3,60}")
+            enum(rec["kind"], ("local", "nexus"))
+            enum(rec["basis"], ("OWNER_SUPPLIED", "NEXUS"))
+            fc = obj(rec["fontconfig"], ("path", "sha256"))
+            path(fc["path"])
+            text(fc["sha256"], HEX)
+            def member_record(m):
+                obj(m, ("path", "sha256", "tags_total", "pinned_tags"))
+                path(m["path"])
+                text(m["sha256"], HEX)
+                integer(m["tags_total"], 1, 4096)
+                sequence(m["pinned_tags"], lambda t: (obj(t, ("index", "code", "sha256")), integer(t["index"], 0, 4095), integer(t["code"], 0, 1023), text(t["sha256"], HEX)), 8)
+            sequence(rec["members"], member_record, 8)
 
 
 def gate_input(g):
@@ -700,6 +715,50 @@ def validate_structure(data):
     return data
 
 
+def _font_lift_ok(ins, a, p, src):
+    """True only when the inspection carries the font-library lift evidence (G4FA) and it matches, field for field, one font row of the policy: the same SWF set
+    and hashes (pinned tags as the row's own pin objects, which the policy loader already holds to the code table), the same fontconfig, the community that row
+    kind needs, and a resolved destination set whose SWF files are exactly the row's. This module is pure: whether the run-level gate was open is decided where the
+    evidence is produced (the supply gate and the facts recompute) and again by the installer-side recompute."""
+    try:
+        rec = ins.get("font_swf") if isinstance(ins, dict) else None
+        if not isinstance(rec, dict) or p["rights"].get("personal_use_translation") is not True or p["code_paths"].get("localization_admission") is not True:
+            return False
+        for row in p["acquisition"].get("font_swf_allowlist", []):
+            if row["kind"] != rec["kind"]:
+                continue
+            if row["kind"] == "local":
+                if rec["row"] != row["id"] or src["community"] != OWNER:
+                    continue
+            else:
+                retrieval = src["retrieval"]
+                if (rec["row"] != "nexus:%d:%d" % (row["mod_id"], row["file_id"]) or src["community"] != "nexus"
+                        or (int(retrieval["mod_id"]), int(retrieval["file_id"])) != (row["mod_id"], row["file_id"])):
+                    continue
+            if rec["fontconfig"] != row["fontconfig"] or rec["basis"] != ("OWNER_SUPPLIED" if row["kind"] == "local" else "NEXUS"):
+                continue
+            listed = {path.casefold(): value for path, value in row["members"].items()}
+            seen = {m["path"].casefold(): m for m in rec["members"]}
+            if set(seen) != set(listed) or len(seen) != len(rec["members"]) or not seen:
+                continue
+            for key, value in listed.items():
+                m = seen[key]
+                pins = [] if isinstance(value, str) else [{k: t[k] for k in ("index", "code", "sha256")} for t in value["pinned_tags"]]
+                if m["sha256"] != (value if isinstance(value, str) else value["sha256"]) or m["pinned_tags"] != pins:
+                    break
+            else:
+                if set(ins["extensions"]) & CODE != {"swf"} or ins["extensions"]["swf"] != len(seen):
+                    return False
+                if a["installed_paths"] != "unknown":
+                    installed = {v for v in a["installed_paths"] if Path(v).suffix.lower().lstrip(".") in CODE}
+                    if installed != set(seen) or row["fontconfig"]["path"].casefold() not in a["installed_paths"]:
+                        return False
+                return True
+        return False
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return False
+
+
 def _exclusion(c, p, pdigest):
     g, a, i = c["gate"], c["archive_facts"], c["intake"]
     if g["verdict"] != "PASS":
@@ -750,11 +809,12 @@ def _exclusion(c, p, pdigest):
         return ins["reasons"][0] if ins["reasons"] else "INSPECTION_NOT_PASS"
     if "inspection" in f and f["inspection"] != ins:
         return "INSPECTION_MISMATCH"
-    if set(ins["extensions"]) & CODE:
+    lifted = _font_lift_ok(ins, a, p, src)
+    if set(ins["extensions"]) & CODE and not lifted:
         return "CODE_CONTENT"
     if a["installed_paths"] == "unknown":
         return a["reasons"][0] if a["reasons"] else "INSTALLED_PATHS_UNKNOWN"
-    if any(Path(v).suffix.lower().lstrip(".") in CODE for v in a["installed_paths"]):
+    if any(Path(v).suffix.lower().lstrip(".") in CODE for v in a["installed_paths"]) and not lifted:
         return "CODE_CONTENT"
     if any(v.rsplit("/", 1)[-1].casefold() in BASE for v in a["installed_paths"]):
         return "SHIPS_BASE_MASTER"

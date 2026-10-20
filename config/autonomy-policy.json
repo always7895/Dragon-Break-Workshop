@@ -1,6 +1,6 @@
 {
   "schema": "modops.autonomy-policy.v3",
-  "owner_amendment": {"heading": "## Autonomy amendment", "sha256": "cd977ed15ca678c892eaebbcf14b850bfc2269f5edd4899c093137c659a4ec0e"},
+  "owner_amendment": {"heading": "## Autonomy amendment", "sha256": "85e20a9646f05c2bd789078258ad5025f67dac288f8f36cd7243fd0d7b35c935"},
   "code_paths": {"autopilot": true, "automated_review": true, "network_capture": true,
                  "observed_launch": true, "localization_admission": true},
   "observed_launch_exemption_rule_sha256": "230e4a58074791dae328554736aed4fd88a7c0a0d7ba67ed325b5aabd6fb50f6",
@@ -23,8 +23,36 @@
                         "lip", "seq", "tri", "hkx", "bgsm", "bgem", "btr", "bto", "strings", "dlstrings", "ilstrings",
                         "txt", "ini", "json", "xml", "md"],
     "native_code_allowlist": [],
-    "scan": "required"
+    "scan": "required",
+    "font_swf_allowlist": [
+      {"kind": "local", "id": "cht-university-base", "label": "CHT - Base Game and Official Content",
+       "folder": "CHT - Base Game and Official Content", "entries": ["owner_archive"],
+       "fontconfig": {"path": "Interface/fontconfig.txt", "sha256": "e3d17737293034ed25d06dc9249d6496695be5a7d933e9b30eccffa2b32c76fc"},
+       "members": {
+         "Interface/DX_Futura Condensed & WenQuanYi Micro Hei (Incl Bold).swf": {
+           "sha256": "35a530d722f21a80000db9536e7d7df7a769903770987187e04e6365c31334c2",
+           "header_sha256": "b6d1921ab8c8dc64613f5713579171c17096e978555e98c947a335c550b46731", "tags_total": 16,
+           "pinned_tags": [
+             {"index": 0, "code": 69, "length": 4, "long_form": false, "sha256": "0623ccb9b1619bd388284a438034d8cb6431964ba727d8b1c450303105735488"},
+             {"index": 2, "code": 65, "length": 4, "long_form": false, "sha256": "1fd6f3f462ab087f59033a9831ed96c8cae01b3b3f83959f81578f0e2ae4514b"},
+             {"index": 4, "code": 41, "length": 26, "long_form": false, "sha256": "8c79ba29a403027c8ea94c214cfa711d337dca739a75f95ddf1c3e95d540dec4"},
+             {"index": 5, "code": 43, "length": 12, "long_form": false, "sha256": "55f7e70e0241db31eefb481f7088c6b35b6356261b0126953af4992233b7654c"},
+             {"index": 10, "code": 82, "length": 942, "long_form": true, "sha256": "294a06a8f3f5e7a53839d68ac67a6d96ac2b16db46ba1c661ed94b4645bf51c2"},
+             {"index": 11, "code": 76, "length": 66, "long_form": true, "sha256": "0843b2b3dc4f10bb8a1b50c38d47a4ca44a0a15975f0395339f7e2c563967585"}]},
+         "Interface/DX_SkyrimBooks_Gaelic & FZLiBian (Bold).swf": {
+           "sha256": "3982e64f7700ba8942b0190039e70da16537ff41bef803241ef9ad3aba1a6e70",
+           "header_sha256": "12002d72c8b6588ab31abfa352ea97496ca099cb7a9c37ae218351865c5b4ccb", "tags_total": 12,
+           "pinned_tags": [
+             {"index": 6, "code": 37, "length": 460, "long_form": true, "sha256": "a47f9f7bd583d7c53a6c9b43323a82d7b04476ffb6cf88681ec6374c9b8db752"}]},
+         "Interface/DX_SkyrimBooks_Handwritten_Bold & SentyZHAO.swf": {
+           "sha256": "787f419241366287d75abc3f45ae2c20aa8713ed748d7c2773d4234c1daac8f0",
+           "header_sha256": "1126d86357649631ecf665126109eb16e1cf250bfb02217af6dfd8fa47b8858f", "tags_total": 12,
+           "pinned_tags": [
+             {"index": 6, "code": 37, "length": 469, "long_form": true, "sha256": "f644e9df455fbc6792dc369758842a7e313843b63690897f4cd200a9eec3dd58"}]}}}
+    ]
   },
+  "localization_font": {"schema": "modops.font-selection.v1", "config": "Interface/fontconfig.txt",
+                        "aliases": ["$EverywhereFont", "$DialogueFont", "$ConsoleFont"]},
   "owner_pins": {},
   "caps": {"attempts": 10, "exclusions": 100, "stage_wall_seconds": 7200,
            "download_bytes": 107374182400, "disk_bytes": 214748364800, "nexus_requests": 500,

@@ -1134,3 +1134,169 @@ def check_manifest(manifest, artifact):
     if any(item.get("frozen_block_sha256") != digest for item in blocks[1:]):
         raise FontError("MANIFEST", "a coverage result does not bind the frozen font selection block")
     return block
+
+
+# ---------------------------------------------------------------- font-library SWF proof (G4FA, DESIGN-G4FA r5 section 5)
+# A pure check of one SWF font library against the closed tag list of the amendment's font item (3) and, only for the three files
+# it names, the pinned tags of its item 5. It reads no file, writes nothing and decides no rights: it answers "are these exact bytes
+# admissible" and nothing about what the bytes do. FONT_PINNED_EXCEPTIONS must equal the item-5 table of the committed amendment
+# section whose digest is in autonomy.FONT_ROUTE_AMENDMENT_SHA256 (tests compare them); a policy row can never add to it.
+
+FONT_SWF_INPUT_LIMIT = 32 << 20     # compressed (or plain) bytes of one library (observed maximum 12,553,647)
+FONT_SWF_BODY_LIMIT = 64 << 20      # inflated body (observed maximum 17,646,402)
+FONT_SWF_MAX_TAGS = 4096
+FONT_SWF_TAG_LIMIT = 48 << 20       # one tag body (observed maximum 15,110,498)
+# 0 End, 1 ShowFrame, 9 SetBackgroundColor, 69 FileAttributes, 77 Metadata, 48 DefineFont2, 75 DefineFont3, 73 DefineFontAlignZones,
+# 88 DefineFontName, 56 ExportAssets, 26 PlaceObject2 (clip actions clear), 74 CSMTextSettings
+FONT_GENERAL_TAGS = frozenset({0, 1, 9, 26, 48, 56, 69, 73, 74, 75, 77, 88})
+FONT_PINNED_EXCEPTIONS = {
+    "35a530d722f21a80000db9536e7d7df7a769903770987187e04e6365c31334c2": {
+        "sha256": "35a530d722f21a80000db9536e7d7df7a769903770987187e04e6365c31334c2",
+        "header_sha256": "b6d1921ab8c8dc64613f5713579171c17096e978555e98c947a335c550b46731", "tags_total": 16,
+        "pinned_tags": [
+            {"index": 0, "code": 69, "length": 4, "long_form": False, "sha256": "0623ccb9b1619bd388284a438034d8cb6431964ba727d8b1c450303105735488"},
+            {"index": 2, "code": 65, "length": 4, "long_form": False, "sha256": "1fd6f3f462ab087f59033a9831ed96c8cae01b3b3f83959f81578f0e2ae4514b"},
+            {"index": 4, "code": 41, "length": 26, "long_form": False, "sha256": "8c79ba29a403027c8ea94c214cfa711d337dca739a75f95ddf1c3e95d540dec4"},
+            {"index": 5, "code": 43, "length": 12, "long_form": False, "sha256": "55f7e70e0241db31eefb481f7088c6b35b6356261b0126953af4992233b7654c"},
+            {"index": 10, "code": 82, "length": 942, "long_form": True, "sha256": "294a06a8f3f5e7a53839d68ac67a6d96ac2b16db46ba1c661ed94b4645bf51c2"},
+            {"index": 11, "code": 76, "length": 66, "long_form": True, "sha256": "0843b2b3dc4f10bb8a1b50c38d47a4ca44a0a15975f0395339f7e2c563967585"}]},
+    "3982e64f7700ba8942b0190039e70da16537ff41bef803241ef9ad3aba1a6e70": {
+        "sha256": "3982e64f7700ba8942b0190039e70da16537ff41bef803241ef9ad3aba1a6e70",
+        "header_sha256": "12002d72c8b6588ab31abfa352ea97496ca099cb7a9c37ae218351865c5b4ccb", "tags_total": 12,
+        "pinned_tags": [
+            {"index": 6, "code": 37, "length": 460, "long_form": True, "sha256": "a47f9f7bd583d7c53a6c9b43323a82d7b04476ffb6cf88681ec6374c9b8db752"}]},
+    "787f419241366287d75abc3f45ae2c20aa8713ed748d7c2773d4234c1daac8f0": {
+        "sha256": "787f419241366287d75abc3f45ae2c20aa8713ed748d7c2773d4234c1daac8f0",
+        "header_sha256": "1126d86357649631ecf665126109eb16e1cf250bfb02217af6dfd8fa47b8858f", "tags_total": 12,
+        "pinned_tags": [
+            {"index": 6, "code": 37, "length": 469, "long_form": True, "sha256": "f644e9df455fbc6792dc369758842a7e313843b63690897f4cd200a9eec3dd58"}]},
+}
+
+
+def _proof_fail(reason, message):
+    raise FontError("FONT_PROOF:" + reason, message)
+
+
+def font_swf_proof(raw, pin=None):
+    """The record of one admissible SWF font library, or FontError('FONT_PROOF:<reason>'). `pin` is an entry of FONT_PINNED_EXCEPTIONS (the caller looks it up by the
+    whole-file SHA256 in the code table, never from an archive or a policy row alone) or None: without it no tag outside the general list is admitted and the
+    ActionScript 3 and network flags of FileAttributes must be clear."""
+    if not isinstance(raw, (bytes, bytearray)):
+        _proof_fail("INPUT", "the library is not bytes")
+    raw = bytes(raw)
+    if len(raw) > FONT_SWF_INPUT_LIMIT:
+        _proof_fail("LIMIT", "the library exceeds its input limit")
+    digest = hashlib.sha256(raw).hexdigest()
+    if pin is not None and pin.get("sha256") != digest:
+        _proof_fail("FILE_HASH", "the whole-file SHA256 differs from the pin")
+    if len(raw) < 8:
+        _proof_fail("HEADER", "shorter than the eight-byte header")
+    signature, version = raw[:3], raw[3]
+    if signature not in (b"FWS", b"CWS"):
+        _proof_fail("SIGNATURE", "only FWS and CWS are admitted (GFX, CFX, ZWS and anything else are refused)")
+    if not 1 <= version <= 50:
+        _proof_fail("VERSION", "the version byte is outside 1..50")
+    declared = struct.unpack_from("<I", raw, 4)[0]
+    if declared < 8 or declared - 8 > FONT_SWF_BODY_LIMIT:
+        _proof_fail("LIMIT", "the declared length is below the header or above the inflation limit")
+    compressed = signature == b"CWS"
+    if compressed:
+        inflater = zlib.decompressobj()
+        try:
+            body = inflater.decompress(raw[8:], declared - 8 + 1)
+        except zlib.error:
+            _proof_fail("INFLATE", "the zlib stream is invalid")
+        if len(body) > declared - 8 or inflater.unconsumed_tail:
+            _proof_fail("LIMIT", "the inflated body exceeds the declared length")
+        if not inflater.eof or inflater.unused_data:
+            _proof_fail("INFLATE", "the zlib stream is truncated or has trailing bytes")
+        if len(body) != declared - 8:
+            _proof_fail("LENGTH", "the declared length differs from the inflated body plus eight")
+    else:
+        body = raw[8:]
+        if declared != len(raw):
+            _proof_fail("LENGTH", "the declared length differs from the file length")
+    if len(body) < 1:
+        _proof_fail("HEADER", "no frame header")
+    nbits = body[0] >> 3
+    start = (5 + 4 * nbits + 7) // 8 + 4
+    if start > len(body):
+        _proof_fail("HEADER", "the frame header extends past the body")
+    header_sha256 = hashlib.sha256(raw[:8] + body[:start]).hexdigest()
+    pinned = {}
+    if pin is not None:
+        if pin.get("header_sha256") != header_sha256:
+            _proof_fail("PIN_MISMATCH", "the header differs from the pin")
+        pinned = {row["index"]: row for row in pin["pinned_tags"]}
+    pinned_bodies = {row["sha256"] for row in pinned.values()}
+    pos, tags, counts, fonts, used = start, 0, {}, 0, []
+    ended = False
+    while pos < len(body):
+        if tags >= FONT_SWF_MAX_TAGS:
+            _proof_fail("LIMIT", "more than " + str(FONT_SWF_MAX_TAGS) + " tags")
+        if pos + 2 > len(body):
+            _proof_fail("TRUNCATED", "a tag header extends past the body")
+        head = struct.unpack_from("<H", body, pos)[0]
+        pos += 2
+        code, length, long_form = head >> 6, head & 63, (head & 63) == 63
+        if long_form:
+            if pos + 4 > len(body):
+                _proof_fail("TRUNCATED", "a long tag header extends past the body")
+            length = struct.unpack_from("<I", body, pos)[0]
+            pos += 4
+        if length > FONT_SWF_TAG_LIMIT:
+            _proof_fail("LIMIT", "a tag body exceeds its limit")
+        if pos + length > len(body):
+            _proof_fail("TRUNCATED", "a tag body extends past the body")
+        data = body[pos:pos + length]
+        pos += length
+        index = tags
+        tags += 1
+        counts[code] = counts.get(code, 0) + 1
+        sha = hashlib.sha256(data).hexdigest()
+        row = pinned.get(index)
+        if row is not None:
+            if (row["code"], row["length"], row["long_form"], row["sha256"]) != (code, length, long_form, sha):
+                _proof_fail("PIN_MISMATCH", "the pinned tag at index " + str(index) + " differs")
+            used.append({"index": index, "code": code, "length": length, "long_form": long_form, "sha256": sha})
+        else:
+            if sha in pinned_bodies:
+                _proof_fail("PIN_MISMATCH", "a pinned body occurs at another position")
+            if code not in FONT_GENERAL_TAGS:
+                _proof_fail("TAG_NOT_ALLOWED", "tag code " + str(code) + " is not on the closed list")
+            if code == 69 and (length != 4 or data[0] & 0x09):
+                _proof_fail("TAG_NOT_ALLOWED", "FileAttributes with an ActionScript 3 or network flag, or of an odd length")
+            if code == 26 and (length < 1 or data[0] & 0x80):
+                _proof_fail("TAG_NOT_ALLOWED", "PlaceObject2 with clip actions")
+        if code in (48, 75):
+            fonts += 1
+        if code == 0:
+            if length != 0:
+                _proof_fail("TAG_NOT_ALLOWED", "an End tag with a body")
+            ended = True
+            break
+    if not ended:
+        _proof_fail("END", "no End tag")
+    if pos != len(body):
+        _proof_fail("TRAILING", "bytes follow the End tag")
+    if fonts < 1:
+        _proof_fail("NO_FONT", "no DefineFont2 or DefineFont3 tag")
+    if pin is not None:
+        if pin.get("tags_total") != tags:
+            _proof_fail("PIN_MISMATCH", "the tag count differs from the pin")
+        if len(used) != len(pinned):
+            _proof_fail("PIN_MISMATCH", "a pinned tag index lies past the last tag")
+    return {"sha256": digest, "signature": signature.decode("ascii"), "version": version, "compressed": compressed, "declared_length": declared,
+            "body_bytes": len(body), "header_sha256": header_sha256, "tags_total": tags, "tag_counts": {str(k): counts[k] for k in sorted(counts)},
+            "font_tags": fonts, "pinned_tags_used": used}
+
+
+def fontlib_targets(text):
+    """The casefolded, slash-normalised `fontlib` targets of one fontconfig text (a leading `Interface/` removed), as the game names them."""
+    found = set()
+    for value in _FONTLIB.findall(text):
+        name = value.replace("\\", "/").strip().casefold()
+        if name.startswith("interface/"):
+            name = name[len("interface/"):]
+        found.add(name)
+    return found

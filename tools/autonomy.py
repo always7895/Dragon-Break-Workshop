@@ -36,7 +36,7 @@ CAP_RANGES = {"attempts": (1, 50), "exclusions": (1, 500), "stage_wall_seconds":
 # S3a: the optional policy key system_one holds the gates of the System-One questions (tools/system_one.py reads them).
 # G4a (r5 3.2, 3.3): the approved amendment-section digests, pinned in code. Set by the G4a enable (2026-10-20) to the digest of the section
 # that holds the personal-use clause; were it empty, personal_use_admitted would never be true and the whole localization feature would be inert.
-PERSONAL_USE_AMENDMENT_SHA256 = frozenset({"cd977ed15ca678c892eaebbcf14b850bfc2269f5edd4899c093137c659a4ec0e"})
+PERSONAL_USE_AMENDMENT_SHA256 = frozenset({"cd977ed15ca678c892eaebbcf14b850bfc2269f5edd4899c093137c659a4ec0e", "85e20a9646f05c2bd789078258ad5025f67dac288f8f36cd7243fd0d7b35c935"})   # the G4a section, then the section that adds the font item (G4FA, 2026-10-20)
 FONT_SELECTION_SCHEMA = "modops.font-selection.v1"
 GATE_KEY = r"[a-z][a-z0-9_]{0,39}"
 GATE_KINDS = ("defect", "positive")
@@ -51,7 +51,8 @@ CONSENT_STATEMENTS = {
     "network_capture": "I allow Skyrim-ModOps to fetch public author pages and API facts (GitHub, Nexus) for candidate discovery and rights checks within the configured request and byte caps, without asking me at each fetch. It never signs in, solves challenges or buys anything.",
     "observed_launch": "I allow Skyrim-ModOps to launch Skyrim through Mod Organizer 2 for automated code-signal checks, without asking me at each launch, only on a disposable trial profile that its automatic pipeline created and only in the separate MO2 instance I marked for it, never in my own MO2 instance or on my formal profile. It re-hashes my formal saves before and after each launch and never changes them. It starts the launch right after the install and audit and does not wait for me to stop using the keyboard or mouse. It does not start a launch while I am using Skyrim or MO2, while my session is locked or while Steam is not running; in those cases it ends that run as deferred instead, does not reuse the install, and never starts Steam. Once the game has started it runs in front of my desktop for about two minutes and takes no screenshots; keyboard or mouse input during those minutes ends an otherwise clean run as deferred; any Steam process started during the launch is closed with the game. Before each launch it copies the marked instance's own MO2 files that MO2 or the game may change (such as ModOrganizer.ini and logs); afterwards, only when the launch ended cleanly, it restores them and deletes new files in overwrite, logs, webcache and crash dumps, keeping bounded copies of new logs and crash dumps as evidence. After a crash, a regression, a protection failure, malformed evidence or an unknown outcome it restores and deletes nothing, keeps the evidence, and the marked instance stays blocked until I run the restore. It does not restore the launched trial profile, which keeps its new saves and settings; MO2 and the game rewrite its lists and INI files at each launch. Saves of disposable trial profiles in the marked instance are not covered by my formal-save baseline (exemption rule v1, SHA256 230e4a58074791dae328554736aed4fd88a7c0a0d7ba67ed325b5aabd6fb50f6). Each launch also lets SKSE and its plugins write files, such as their logs and data, in my My Games SKSE folder, which it does not check for changes or restore; after each launch attempt it keeps bounded copies of the files written at that folder's top level since the attempt began, even by a game I started myself, as evidence. It does not restore files outside the marked instance: if the launch changed my Skyrim INI files in My Games, Mod Organizer registry settings or MO2's application data, it stops and leaves them to me. If the restore fails or is interrupted, including when I confirm closing the launcher while it owns a launch (which kills MO2 and Skyrim; closing a restored or unknown-ownership session neither kills nor adopts it) or the PC shuts down or crashes, the marked instance stays blocked until I run the restore. If only the launcher is killed, the launch may continue in the background, and the restore refuses until it has ended. MO2, Steam and the game may use the network outside the toolkit's network budget. It reports code signals only, never a PASS.",
     # G4a (r5 3.5, owner decision 2026-10-19): machine translations made only by the local loopback model, for the owner's personal use. A grant under the earlier text reads CONSENT_STATEMENT_CHANGED.
-    "localization_admission": "I allow Skyrim-ModOps to add machine translations made only by the local loopback model into the disposable trial profile, for my own personal non-commercial use, without the permission of the mod authors. They are never shared, committed or exported, are labelled QUALITY_UNVERIFIED, and are not linguistically reviewed.",
+    # G4FA (DESIGN-G4FA r5 3.1): the statement also discloses the font-library SWF files a policy font row lists by exact SHA256 (one with a pinned, unanalysed ActionScript stub); a G4a-era grant reads CONSENT_STATEMENT_CHANGED.
+    "localization_admission": "I allow Skyrim-ModOps to add machine translations made only by the local loopback model into the disposable trial profile, for my own personal non-commercial use, without the permission of the mod authors. They are never shared, committed or exported, are labelled QUALITY_UNVERIFIED, and are not linguistically reviewed. It may also install, in that profile only, the font-library SWF files that my policy lists by their exact SHA256, including one file whose pinned ActionScript font stub is not analysed.",
 }
 LIMITS = {
     "consent": "Consent is a procedural record of the user's decision, not a defence against a process with the user's write access. Only the launcher writes consent: the user's two clicks on the consent page, or the delegated route on the owner's word. No CLI command writes it.",
@@ -232,6 +233,270 @@ def personal_use_admitted(snapshot, policy_raw, policy):
         return False
 
 
+# ---------------------------------------------------------------- font-library SWF route (G4FA, DESIGN-G4FA r5 sections 3 to 5)
+# The policy key acquisition.font_swf_allowlist and the gate of the lift. Everything here is pure: no file, no network. The lift itself (supply gate,
+# facts, synthesizer, audit adapter) lives next to the code it lifts and calls font_row_match below; the byte proof is font_coverage.font_swf_proof.
+# FONT_ROUTE_AMENDMENT_SHA256 holds the section digests that contain the font item of the amendment (block hash FONT_CLAUSE_SHA256). It was EMPTY until the
+# owner-rule commit of DESIGN-G4FA 3.1 step 5 (2026-10-20), which set it to the section that holds the font item and added that section to PERSONAL_USE_AMENDMENT_SHA256 too;
+# were it empty, font_gate_open would never be true and every SWF member would stay CODE_CONTENT. It is a subset of PERSONAL_USE_AMENDMENT_SHA256.
+FONT_ROUTE_AMENDMENT_SHA256 = frozenset({"85e20a9646f05c2bd789078258ad5025f67dac288f8f36cd7243fd0d7b35c935"})
+FONT_CLAUSE_SHA256 = "65462ff54fd244125b78916b47453da6852926ba13e0b35db8b71a69bc85cbf0"   # the reviewed font item (DESIGN-G4FA r5 3, `block-r5.out`)
+FONT_CLAUSE_LENGTH = 5015
+MAX_FONT_ROWS = 16
+MAX_FONT_MEMBERS = 8
+MAX_FONT_SWF = 32
+FONT_ROW_ID = r"[a-z0-9][a-z0-9-]{2,39}"
+FONT_ENTRIES = ("owner_archive",)
+# The base game's own Interface movies: the 53 `Interface/*.swf` paths of `Skyrim - Interface.bsa` (casefolded), read through the toolkit's bounded BSA reader from the game install's
+# Data folder on 2026-10-20 (BSA sha256 e3d0c8d13d76ddb5cf9fc4cffe916475b708ea6cac2a46956442a558f14324de; listing sha256 741560182605c3224fd35adfabe8d46005fda90bcbb9bd3df38bde5a69334038,
+# kept as evidence by the controller). A font row may never name one of these files.
+FONT_BASE_MOVIES = frozenset(n.strip() for n in """
+interface/bartermenu.swf
+interface/bethesdanetlogin.swf
+interface/book.swf
+interface/bookmenu.swf
+interface/console.swf
+interface/containermenu.swf
+interface/craftingmenu.swf
+interface/creationclubmenu.swf
+interface/creditsmenu.swf
+interface/cursormenu.swf
+interface/dialoguemenu.swf
+interface/fadermenu.swf
+interface/favoritesmenu.swf
+interface/fonts_buttons.swf
+interface/fonts_cclub.swf
+interface/fonts_cn.swf
+interface/fonts_console.swf
+interface/fonts_en.swf
+interface/fonts_ja.swf
+interface/fonts_pl.swf
+interface/fonts_ru.swf
+interface/gfxfontlib.swf
+interface/giftmenu.swf
+interface/hudmenu.swf
+interface/inventory components/bottombar.swf
+interface/inventory components/inventorylists.swf
+interface/inventory components/invertedinventorylists.swf
+interface/inventory components/itemcard.swf
+interface/inventorymenu.swf
+interface/kinectmenu.swf
+interface/levelupmenu.swf
+interface/loadingmenu.swf
+interface/loadwaitspinner.swf
+interface/lockpickingmenu.swf
+interface/logindialog.swf
+interface/magicmenu.swf
+interface/map.swf
+interface/messagebox.swf
+interface/modmanager.swf
+interface/quest_journal.swf
+interface/racesex_menu.swf
+interface/safezone.swf
+interface/sharedcomponents.swf
+interface/sleepwaitmenu.swf
+interface/startmenu.swf
+interface/statsmenu.swf
+interface/streaminginstall.swf
+interface/textentry.swf
+interface/titles.swf
+interface/trainingmenu.swf
+interface/tutorialmenu.swf
+interface/tweenmenu.swf
+interface/widgetoverlay.swf
+""".splitlines() if n.strip())
+_font_coverage_module = None
+
+
+def _font_coverage():
+    """tools/font_coverage.py, loaded by file name next to this module (it holds the pinned-tag table FONT_PINNED_EXCEPTIONS)."""
+    global _font_coverage_module
+    api = globals().get("_modops_api")
+    if api is not None:
+        return api.toolkit_sibling("font_coverage")
+    if _font_coverage_module is None:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("_modops_bundled_font_coverage_pins", Path(__file__).resolve().with_name("font_coverage.py"))
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        _font_coverage_module = module
+    return _font_coverage_module
+
+
+def font_pin(sha256):
+    """The FONT_PINNED_EXCEPTIONS entry of one whole-file SHA256 (a deep copy), or None."""
+    entry = _font_coverage().FONT_PINNED_EXCEPTIONS.get(sha256)
+    return None if entry is None else json.loads(json.dumps(entry))
+
+
+def _font_path(value, suffix, where):
+    _require(isinstance(value, str) and 1 <= len(value) <= 200 and _encodable(value) and "\\" not in value and
+             not any(ord(c) < 32 or ord(c) == 127 for c in value), where)
+    parts = value.split("/")
+    _require(len(parts) >= 2 and parts[0].casefold() == "interface" and value.casefold().endswith(suffix), where)
+    for part in parts:
+        _require(0 < len(part) <= 120 and part not in (".", "..") and part == part.rstrip(" .") and
+                 re.search(r'[<>:"|?*]', part) is None and
+                 re.fullmatch(r"(?i)(con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³]) *(\..*)?", part) is None, where)
+
+
+def _font_pin_object(value, where):
+    _object(value, ("sha256", "header_sha256", "tags_total", "pinned_tags"), where)
+    _require(_hex(value["sha256"]) and _hex(value["header_sha256"]) and _integer(value["tags_total"], 1, 4096), where)
+    tags = value["pinned_tags"]
+    _list(tags, 1, 8, where + ".pinned_tags")
+    last = -1
+    for tag in tags:
+        _object(tag, ("index", "code", "length", "long_form", "sha256"), where + ".pinned_tags entry")
+        _require(_integer(tag["index"], 0, value["tags_total"] - 1) and tag["index"] > last and _integer(tag["code"], 0, 1023) and
+                 _integer(tag["length"], 0, 2**31) and isinstance(tag["long_form"], bool) and _hex(tag["sha256"]), where + ".pinned_tags value")
+        last = tag["index"]
+    # the object is accepted only when it equals the code table's entry for that file, field for field (a policy row cannot add or change an exception)
+    _require(value == font_pin(value["sha256"]), where + ": not the pinned exception of the code table")
+
+
+def _validate_font_rows(rows):
+    """acquisition.font_swf_allowlist (DESIGN-G4FA r5 4.1): a closed list of at most 16 rows of two kinds, `nexus` and `local`. fontconfig is required in every row,
+    a .swf path appears in one row only, a fontconfig.txt path may repeat, a member is a SHA256 or (local rows only) the pinned-tag object of the code table."""
+    _list(rows, 0, MAX_FONT_ROWS, "font_swf_allowlist")
+    swf_paths, ids, pairs, total = set(), set(), set(), 0
+    for row in rows:
+        _require(isinstance(row, dict) and row.get("kind") in ("nexus", "local"), "font_swf_allowlist: kind")
+        if row["kind"] == "nexus":
+            _object(row, ("kind", "mod_id", "file_id", "fontconfig", "members"), "font_swf_allowlist nexus row")
+            _require(_integer(row["mod_id"], 1, 10**9) and _integer(row["file_id"], 1, 10**12), "font_swf_allowlist nexus ids")
+            _require((row["mod_id"], row["file_id"]) not in pairs, "font_swf_allowlist: duplicate nexus pair")
+            pairs.add((row["mod_id"], row["file_id"]))
+            low = 0
+        else:
+            _object(row, ("kind", "id", "label", "entries", "fontconfig", "members") + (("folder",) if "folder" in row else ()), "font_swf_allowlist local row")
+            _require(_match(FONT_ROW_ID, row["id"]) and row["id"] not in ids, "font_swf_allowlist local id")
+            ids.add(row["id"])
+            for field in ("label",) + (("folder",) if "folder" in row else ()):
+                _require(isinstance(row[field], str) and 1 <= len(row[field]) <= 80 and row[field].isprintable() and _encodable(row[field]) and
+                         not any(0xD800 <= ord(c) <= 0xDFFF for c in row[field]), "font_swf_allowlist " + field)
+            _require(row["entries"] == list(FONT_ENTRIES), "font_swf_allowlist entries")
+            low = 1
+        _object(row["fontconfig"], ("path", "sha256"), "font_swf_allowlist fontconfig")
+        _font_path(row["fontconfig"]["path"], ".txt", "font_swf_allowlist fontconfig path")
+        _require(_hex(row["fontconfig"]["sha256"]), "font_swf_allowlist fontconfig sha256")
+        members = row["members"]
+        _require(isinstance(members, dict) and low <= len(members) <= MAX_FONT_MEMBERS, "font_swf_allowlist members")
+        for path, value in members.items():
+            _font_path(path, ".swf", "font_swf_allowlist member path")
+            key = path.casefold()
+            _require(key not in swf_paths and key not in FONT_BASE_MOVIES, "font_swf_allowlist member path unique and not a base movie")
+            swf_paths.add(key)
+            total += 1
+            if isinstance(value, str):
+                _require(_hex(value), "font_swf_allowlist member sha256")
+            else:
+                _require(row["kind"] == "local", "font_swf_allowlist: pinned tags only in a local row")
+                _font_pin_object(value, "font_swf_allowlist member")
+    _require(total <= MAX_FONT_SWF, "font_swf_allowlist: more than 32 pinned SWF files")
+
+
+def font_rows(policy):
+    """The font rows of a parsed policy (a list, empty when the key is absent or the policy is malformed)."""
+    try:
+        rows = policy["acquisition"].get("font_swf_allowlist", [])
+        return rows if isinstance(rows, list) else []
+    except (KeyError, TypeError, AttributeError):
+        return []
+
+
+def font_lift_allowed(policy):
+    """The policy-only half of the gate (it needs no snapshot): the committed amendment section is a font-route one, the personal-use right and the localization
+    code path are on in the policy, and there is at least one row. The synthesizer and the installer-side recompute use this; the run-level half is font_gate_open."""
+    try:
+        return (policy["owner_amendment"]["sha256"] in FONT_ROUTE_AMENDMENT_SHA256 and FONT_ROUTE_AMENDMENT_SHA256 <= PERSONAL_USE_AMENDMENT_SHA256
+                and policy["rights"].get("personal_use_translation") is True and policy["code_paths"].get("localization_admission") is True
+                and bool(font_rows(policy)))
+    except (KeyError, TypeError, AttributeError):
+        return False
+
+
+def font_gate_open(snapshot, policy_raw, policy, launch=False):
+    """True only in a non-launch run in which personal_use_admitted holds (the clause, the right, the consent) and the bound amendment section is a font-route
+    one; anything malformed is False and this never raises. A launch-requested run keeps every SWF CODE_CONTENT."""
+    try:
+        if launch or not personal_use_admitted(snapshot, policy_raw, policy):
+            return False
+        return (snapshot["amendment_section_sha256"] in FONT_ROUTE_AMENDMENT_SHA256 and FONT_ROUTE_AMENDMENT_SHA256 <= PERSONAL_USE_AMENDMENT_SHA256
+                and bool(font_rows(policy)))
+    except (KeyError, TypeError, AttributeError, ValueError):
+        return False
+
+
+def font_row_match(rows, swf, files, *, community, nexus=None):
+    """(row, None) when exactly one row admits the observed installed set, else (None, reason). `swf` maps the casefolded installed path of every .swf or .gfx file
+    to (path, sha256); `files` maps the casefolded installed path of every other file to its sha256 (only the row's fontconfig is looked up). A row matches only
+    when its member set equals the observed SWF set exactly (a missing, extra, unlisted or renamed file is no match), every hash is equal, and its pinned fontconfig
+    is present with its hash. A local row needs community `owner-supplied` (an archive Nexus identified takes the Nexus route); a nexus row needs `nexus` ==
+    (mod_id, file_id). `.gfx` files never match."""
+    if not swf:
+        return None, "NO_SWF"
+    if any(path.casefold().endswith(".gfx") for path, _ in swf.values()):
+        return None, "GFX"
+    hits = []
+    for row in rows:
+        if row["kind"] == "local":
+            if community != "owner-supplied":
+                continue
+        elif nexus != (row["mod_id"], row["file_id"]):
+            continue
+        listed = {path.casefold(): (path, value if isinstance(value, str) else value["sha256"]) for path, value in row["members"].items()}
+        if set(listed) != set(swf) or any(listed[key][1] != swf[key][1] for key in listed):
+            continue
+        if files.get(row["fontconfig"]["path"].casefold()) != row["fontconfig"]["sha256"]:
+            continue
+        hits.append(row)
+    if len(hits) != 1:
+        return None, "NO_ROW" if not hits else "AMBIGUOUS_ROW"
+    return hits[0], None
+
+
+def font_receipt_problem(rows, receipt):
+    """(reason, used): None for the reason when the installed trial of one install receipt holds no .swf or .gfx file, or holds exactly the SWF set of one font row (the
+    same paths and hashes, each from one mod only) and the winning `fontconfig.txt` by receipt priority equals that row's pinned fontconfig hash; else a short reason.
+    `used` lists (folder, path, sha256) of every file the check relied on (the SWF files and the winning fontconfig) so a caller can re-hash them on disk. Pure; a
+    malformed receipt is a reason, never an exception. (G4FA, DESIGN-G4FA r5 5.4: the post-install audit and every later stage entry.)"""
+    try:
+        if isinstance(receipt, dict) and "mods" not in receipt:
+            return None, []   # not an install receipt (every real receipt lists its mods and is audited for it); nothing recorded to check
+        mods, priority = receipt["mods"], receipt["modlist_priority"]
+        found = {}
+        for mod in mods:
+            for rel, (size, sha) in mod["inventory"]["files"].items():
+                name = rel.rsplit("/", 1)[-1]
+                if "." in name and name.rsplit(".", 1)[1].casefold() in ("swf", "gfx"):
+                    found.setdefault(rel.casefold(), []).append((mod["folder"], rel, sha))
+        if not found:
+            return None, []
+        if any(key.endswith(".gfx") for key in found):
+            return "GFX_INSTALLED", []
+        if any(len(v) != 1 for v in found.values()):
+            return "SWF_PROVIDED_TWICE", []
+        installed = {key: (v[0][1], v[0][2]) for key, v in found.items()}
+        for row in rows:
+            listed = {path.casefold(): (value if isinstance(value, str) else value["sha256"]) for path, value in row["members"].items()}
+            if set(listed) != set(installed) or any(listed[key] != installed[key][1] for key in listed):
+                continue
+            winner = None
+            for folder in priority:
+                inventory = next(m["inventory"]["files"] for m in mods if m["folder"] == folder)
+                hit = next((rel for rel in inventory if rel.casefold() == row["fontconfig"]["path"].casefold()), None)
+                if hit is not None:
+                    winner = (folder, hit, inventory[hit][1])
+                    break
+            if winner is None or winner[2] != row["fontconfig"]["sha256"]:
+                return "FONTCONFIG_MISMATCH", []
+            return None, [(v[0][0], v[0][1], v[0][2]) for v in found.values()] + [winner]
+        return "NO_ROW", []
+    except (KeyError, TypeError, ValueError, AttributeError, StopIteration):
+        return "RECEIPT_SHAPE", []
+
+
 def _validate_policy(p):
     # v3 (S5a-0b) adds observed_launch_exemption_rule_sha256: null until the owner binds exemption rule v1. A v2 document lacks it.
     _require(not isinstance(p, dict) or p.get("schema") != "modops.autonomy-policy.v2", "schema v2 superseded")
@@ -273,7 +538,9 @@ def _validate_policy(p):
         _require(repo.lower() not in seen, "duplicate github repository")
         seen.add(repo.lower())
     a = p["acquisition"]
-    _object(a, ("routes", "data_extensions", "native_code_allowlist", "scan"), "acquisition")
+    _object(a, ("routes", "data_extensions", "native_code_allowlist", "scan") + (("font_swf_allowlist",) if isinstance(a, dict) and "font_swf_allowlist" in a else ()), "acquisition")
+    if "font_swf_allowlist" in a:
+        _validate_font_rows(a["font_swf_allowlist"])
     _list(a["routes"], 1, 4, "routes")
     _require(all(isinstance(v, str) and v in ACQUISITION_ROUTES for v in a["routes"]), "routes entry")
     _require(len(set(a["routes"])) == len(a["routes"]), "duplicate route")
