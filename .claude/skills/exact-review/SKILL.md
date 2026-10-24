@@ -1,13 +1,11 @@
 ---
 name: exact-review
-description: Runs the project's independent exact-byte review. Read-only Opus 5.5 lenses quote every claim verbatim, and a script verifies the quotes mechanically. The skill also covers dispositions, repair and the focused re-review. Use before committing any code diff, before a high-risk live operation (a plan and its tool), and after each repair, until no actionable finding is left.
+description: Runs independent exact-byte code and high-risk-plan review with read-only lenses, mechanically verified verbatim quotes, finding dispositions, repairs and focused re-review. Use before committing code, before a high-risk live operation and after repairs.
 ---
 
 # Exact review
 
-This is the Roles review gate of `AGENTS.md`: an independent review of every code diff before commit, and of every high-risk plan before it runs. The route is a read-only Opus 5.5 Workflow with mechanical quote verification, plus one Gemini lens (review sets: `AGENTS.md`, Roles; the Gemini form for Claude Code: `CLAUDE.md`, Dispatch).
-
-Start every review from the Opus controller session, in the checkout root `w/`. Never accept an unverified model claim as evidence: a Gemini review once cited 9 identifiers that do not exist.
+Implements `AGENTS.md`, Roles. Model routing and review sets live there; dispatch forms live in `CLAUDE.md` and `.pi/MODEL_ROUTING.md`. Start from the existing Opus controller in `w/`. Never accept an unverified model claim.
 
 ## Procedure
 
@@ -16,16 +14,17 @@ Start every review from the Opus controller session, in the checkout root `w/`. 
    - Plans and tools: hash every input file.
    - Hash every input outside the diff that the lenses judge, such as untracked or ignored `.pi/*.md` files.
    - Record `git status --porcelain` and all these hashes **before the run**.
-2. **Run the lenses**: the Opus lenses as one Workflow, which counts as one review worker, and the Gemini lens (review sets: `AGENTS.md`, Roles).
-   - Code: `Workflow({scriptPath: ".claude/skills/exact-review/code-review.js", args: {slice, author, base, delta, deltaSha, plan, planSection, taskFile, resultFile, evidenceIndex, context, lenses: [{key, focus}]}})`. For a re-review, also pass `interdiff`, `interdiffSha` and `dispositions`.
-   - Plan or tool: `.claude/skills/exact-review/plan-review.js` with `{subject, inputs: [..], context, lenses}`.
-   - **Lens agents:** each lens runs as the agent `exact-reviewer` (`.claude/agents/`), which has only the tools Read, Grep and Glob and is pinned to Opus. A session started before that file existed must pass `agentType: "general-purpose"`. In that case the read-only rule is prompt-only, and step 3's comparison is the guard.
-   - **Lens design:** write 2-5 lenses, each naming exact contracts to check and adversarial scenarios. A focused re-review needs only 1-2 lenses.
-   - **Gemini lens:** run it as well (dispatch form: `CLAUDE.md`, Dispatch; Pi: `.pi/MODEL_ROUTING.md`), then convert its answer with `python -B private-evidence/reviews/gemini_to_lenses.py <agy result.json> <gemini-lens-results.json>`, which extracts the lens JSON and is create-only (local), and verify it with `verify_quotes.py` in step 4 like every Opus lens. It is never the only review of a high-risk change.
-3. **Collect and check that the review is complete.** Run `python -B .claude/skills/exact-review/journal_to_lenses.py <workflow journal.jsonl> <ev>/<review>/lens-results.json`. It is create-only, and prints the non-PASS checks and the findings as `LiFj`.
-   - **Missing lenses:** the Workflow result lists `missing` lens keys. Re-run any missing lens; never treat a partial set as complete.
+2. **Run the independent lenses** required by Roles, using frozen inputs and exact read-only tools.
+   - Primary route: one GPT-6.1 Sol lens for normal changes/plans; GPT-6 Astra + Sol for hard/high-risk work. Sol-authored work gets Astra instead of Sol; Sonnet never reviews. Dispatch through local `python -B private-evidence/reviews/omp_review.py <model> <task.md> <out-dir>`, then mechanically verify the returned quotes. Never substitute self-review.
+   - Opus fallback: one `Workflow({scriptPath: ".claude/skills/exact-review/code-review.js", args: {slice, author, base, delta, deltaSha, plan, planSection, taskFile, resultFile, evidenceIndex, context, lenses: [{key, focus}]}})`. Re-review also passes `interdiff`, `interdiffSha`, `dispositions`.
+   - Plan/tool fallback: `.claude/skills/exact-review/plan-review.js` with `{subject, inputs: [..], context, lenses}`.
+   - Workflow lens agent `exact-reviewer` has only Read/Grep/Glob and is pinned to Opus. An older session may need `agentType: "general-purpose"`; then read-only behavior is prompt-only, guarded by step 3's byte comparison.
+   - Give each lens exact contracts and concrete adversarial scenarios; use Roles' normal/high-risk/focused set, not extra duplicate reviews.
+   - Convert agy results with local create-only `python -B private-evidence/reviews/gemini_to_lenses.py <agy result.json> <gemini-lens-results.json>` and verify them like every other lens. Gemini is never the sole high-risk review.
+3. **Collect the complete required set.** For omp use the local runner's lens output. For Workflow use create-only `python -B .claude/skills/exact-review/journal_to_lenses.py <workflow journal.jsonl> <ev>/<review>/lens-results.json`, which prints non-PASS checks and findings as `LiFj`.
+   - Re-run missing lens keys; a partial required set is never complete.
    - **Bytes changed during the run:** re-run the step 1 freeze into a new file (the same `git diff --binary <base> -- <paths>`, plus the hashes of untracked inputs). Compare its SHA256 with the recorded one, and compare `git status --porcelain` too. A change during the run discards the review.
-4. **Verify the quotes**, for the Opus lenses and for the converted Gemini lens alike. `python -B .claude/skills/exact-review/verify_quotes.py <lens-results.json> <quote-verification.json>`.
+4. **Verify every lens's quotes:** `python -B .claude/skills/exact-review/verify_quotes.py <lens-results.json> <quote-verification.json>`.
 
    | Result | Meaning | What to do |
    |---|---|---|
@@ -37,7 +36,7 @@ Start every review from the Opus controller session, in the checkout root `w/`. 
    - Decide every finding: accept with the exact fix, or rebut with evidence.
    - Merge duplicates across lenses.
    - Severity: P1 and P2 block the commit; P3 is fixed or explicitly accepted.
-6. **Repair** through the executor that wrote the bytes, usually by `SendMessage` to the same Sonnet agent, which keeps its context. Save a byte copy of the reviewed revision first, for example `<file>.rN.py`.
+6. **Repair** through the original executor, retaining its context. Save the reviewed revision's bytes first, e.g. `<file>.rN.py`.
 7. **Re-review the interdiff.**
    - Build it from `w/`: `python -B .claude/skills/exact-review/make_interdiff.py <base> <reviewed.patch> <paths.txt> <out> <scratch>`, with a new `<out>` and `<scratch>` each round (both are create-only), or use `diff -u` for single files.
    - Run a focused lens with `interdiff`/`dispositions`, or, for a small P3-only interdiff, a controller check written up as `R<n>-CONTROLLER-REVIEW.md`. The controller must not have written the bytes, and the check rests on the tests and mutation output as deterministic evidence.
@@ -54,6 +53,5 @@ Start every review from the Opus controller session, in the checkout root `w/`. 
 
 ## Fallbacks
 
-Used only when the primary route is unavailable (order: `AGENTS.md`, Roles).
-- **Gemini 3.8 Flash alone**, through agy in a Herdr pane. Every identifier it cites is grep-verified before the review counts, and it is never the only review of a high-risk slice.
+Fallback order: Opus exact-review lenses, then Gemini 3.8 Flash through agy with mechanically verified identifiers, then the browser route below. Required sets are in `AGENTS.md`, Roles; Gemini alone never qualifies high-risk work.
 - **ChatGPT in the browser:** `python -B tools/chatgpt_review.py review <diff>` sends the exact bytes of the diff file through the owner's local chatgpt-web-mcp server (`D:/chatgpt-web-mcp`, registered as `chatgpt` in `.pi/mcp.json`) on its own Chrome profile (`~/.chatgpt-web-mcp-skyrim`), and reads the answer from that browser over DevTools. The answer tier is Pro first, and 极高 only when Pro is out of quota. The owner decided this on 2026-09-26, knowing that OpenAI's Terms of Use restrict programmatic use of the chat. Send one real prompt per review, never a probe, test or follow-up, and never during a runtime QA session.
