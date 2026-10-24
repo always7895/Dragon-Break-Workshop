@@ -1,21 +1,18 @@
 # Skyrim-ModOps agent guide
 
-Skyrim-ModOps is the owner's private Python and PowerShell toolkit for planning, validating and running Skyrim Special Edition modlist operations through Mod Organizer 2 (MO2). The project also covers work on the owner's modlist itself: installation, patching, generators, Traditional Chinese localization and runtime QA.
+Private Python/PowerShell toolkit for Skyrim Special Edition modlist operations through Mod Organizer 2 (MO2): installation, updates, patching, generators, Traditional Chinese localization and runtime QA.
 
-This file is the single project contract for every coding agent (Claude Code through `CLAUDE.md`, which imports it, and Pi). Tool-specific files may add detail but never contradict it. Historical Event90/Event180/Event181 governance, receipts, failures and routing decisions are immutable evidence only. They restrict current work only where an active safety boundary or acceptance gate says so.
+This is the shared agent contract; `CLAUDE.md` imports it and adds only Claude-specific mapping. Historical governance, receipts, failures and routing decisions remain immutable evidence, not current authority unless an active boundary or acceptance gate cites them.
 
-- **Language.** Talk to the owner in Traditional Chinese (owner 2026-10-08: 「用中文回應，寫進AGENT.md」). Code, commits, plans and evidence stay in English.
-- **Speed (owner priority 2026-10-10: 「以最快完成此專案為第一要務」).** Finish the project as fast as the boundaries in this file allow; speed never relaxes a safety, review, cost or owner-only boundary.
-  - Continue automatically after every routine PASS, and act on your own recommendation instead of asking, unless a decision belongs to the owner.
-  - Batch related work, and overlap implementation with review where Roles allows it.
-  - When one path is blocked, keep every independent path moving.
+- **Language:** owner chat in Traditional Chinese; code, commits, plans and evidence in English.
+- **Priority:** finish quickly without relaxing safety, review, cost or owner-only boundaries. Continue after routine PASS, act on recommendations unless the decision is owner-only, batch work within Roles limits, and keep independent paths moving when one is blocked.
 
 ## Workspace
 - Workspace root is `D:\Skyrim-ModOps-Codex-Workspace`. Edit only in the primary checkout `w/`. `repository/Skyrim-ModOps/` is the shared Git directory and `worktrees/` holds linked worktrees; never move or delete either with filesystem commands.
 - Remote: private `github.com/always7895/Skyrim-ModOps`. `main` is far behind; active work lives on `develop/**`, `routing/**` and `validation/**` branches.
 - Current state and next action: `.pi/HANDOFF.md`. Runtime evidence: `private-evidence/`. Both are local and untracked.
 - File layout: `README.md`, "Repository layout". Procedures: `.claude/skills/` (also loaded by Pi).
-- Pre-renewal state (Event-era governance, workflows, receipts): tag `archive/pre-renewal-20260925`. The Go supervisor, contracts, schemas, fixtures and receipts retired on 2026-09-25 are in Git history and under that tag.
+- Retired supervisor, contracts, schemas, fixtures and receipts: Git tag `archive/pre-renewal-20260925`.
 
 ## Build and test
 ```powershell
@@ -74,26 +71,29 @@ The controller is the single existing current session. Today that is the Claude 
 - **Running commands itself:** it may run deterministic checks and already-approved fixed commands when delegating them would only add latency. It does not do routine bulk implementation or repetitive extraction.
 - **Helpers:** the optional helpers are listed below. Use them when they save effort; their absence never blocks work.
 
-Owner work allocation (2026-10-08, amending 2026-10-04: 「分工sonnet5.5難題處理，haiku5.5執行」, then 「加入jev、herdr分工」) divides work by value, not by clock time or quota. Concrete model IDs and dispatch forms live in `.pi/MODEL_ROUTING.md` (Pi) and `CLAUDE.md` (Claude Code), not here. It supersedes the earlier timed (21:10) routing, the recovered-bridge "Sonnet implements everything" allocation and the 2026-10-04 "Qwen executes" default.
-- **Haiku5.5** is the primary executor: bounded concrete implementation from an agreed plan, routine edits, batch and repetitive reading, extraction and evidence organization, and it actually runs the routine commands and deterministic checks when the current phase permits. **Qwen** (the local server, when it runs) remains an optional executor for the same work.
-  - Give it exact commands or controller-written fixed scripts, an exact file allowlist and a result file.
-  - Haiku's own assertions are not proof; deterministic proof is actual tool output. No costly model re-verifies routine work merely because Haiku did it.
-- **Opus5.5** works with the controller at the high-value end: exact-byte independent code review, high-risk plan review, architecture and root-cause judgment. Not routine bulk labour. An independent reviewer never reviews its own implementation as independent.
-- **Fable 5.1 is excluded** (owner 2026-10-12: 「剔除fable 5.1」). No worker, review lens, Workflow agent, fallback or Claude Code advisor (`advisorModel`) uses it.
-- **Sonnet5.5** (or Opus 5.5 when Sonnet is unavailable) takes bounded genuinely difficult engineering, debugging, cross-module design or repairs beyond a concrete Haiku task, including the P1/P2 repairs from an independent review that need design judgment; it is not the default for routine execution.
-  - When Haiku hits a real difficulty, narrow the plan once, escalate only the hard part and return the mechanical remainder to Haiku. Don't run both models on the same issue by default.
-- **Independent review.** GPT-6 Astra and Codex are retired (owner 2026-10-09: 「codex已過期並淘汰」); the Codex review server (`tools/codex_mcp.py` and its `codex` MCP entry) was retired on 2026-10-09 and removed; it is never the independent review.
-  - **Route.** Read-only Opus 5.5 lenses, run as one Workflow, plus one Gemini 3.8 Flash lens through agy (owner 2026-10-13: 「加入agy的gemini到工作流，最大程度減少消耗token，善用jev」). Every claim is quoted verbatim and the quotes are verified mechanically (`.claude/skills/exact-review/`); a lens with any quote that is not found is discarded, whichever model wrote it.
-  - **Review sets:** normal change: 1-2 Opus lenses and 1 Gemini lens; high-risk change: 2 Opus lenses and 1 Gemini lens (Gemini is never the only review of a high-risk change); focused re-review: 1 Opus lens and 1 Gemini lens.
-  - **Its tasks:**
-    1. the review of every code diff before it is committed;
-    2. the independent review of high-risk changes: SKSE/DLL, save, profile-sync, restore and rollback code, and any change to a safety boundary;
-    3. root-cause analysis of a runtime crash or regression when crash-triage and the logs leave it open;
-    4. the review of a written plan, and of its tool, before a high-risk operation on live data, before anything runs. Live-data operations include deleting or moving profiles, saves or mod folders, changing the formal-save baseline, DLL swaps, and provisioning or launching an MO2 instance. The operation waits until every actionable finding is fixed in the plan or rebutted with evidence. A clean plan review never overrides formal-save protection or Runtime safety.
-  - **Fallbacks, in order:** (1) Gemini 3.8 Flash alone: every identifier it cites is grep-verified before the review counts, and it is never the only review of a high-risk change. (2) ChatGPT in the browser (`tools/chatgpt_review.py`; owner decision 2026-09-26, taken knowing that OpenAI's Terms of Use restrict programmatic use of the chat): send only real review prompts, never a probe, test or follow-up. Answer tier and profile: `exact-review` skill.
-- **Gemini 3.8 Flash** (existing Google AI Pro subscription; owner 2026-10-13) is the default for read-only bulk work and adds one lens to every review round. It never runs commands or edits files. It runs through agy (`gemini-3.8-flash-high`) or as a read-only Pi worker (`antigravity/gemini-3.8-flash`) in a Herdr pane.
-  - Use it for bulk read-only inspection, fact sheets, requirement extraction from long plans, gap lists of task files, log triage, source and config lookups and evidence compression, in place of a Claude reading phase that needs no design judgment.
-  - Its answers use the review lens format with verbatim quotes, which are verified mechanically. Give it bounded tasks sized to its quota, bundle related reads, and check any fact you build on.
+Owner routing (2026-10-24) supersedes the earlier GPT retirement and executor allocation. Use existing subscription quota first; no new spend. All agents have Serena for code navigation. Concrete dispatch forms: `CLAUDE.md`; Pi mapping: `.pi/MODEL_ROUTING.md`.
+
+| Work | Model / route |
+|---|---|
+| Controller, framework/programme, architecture, risk, dispositions, integration and acceptance | Existing Opus 5.5 session; delegates bounded work |
+| Design, plans and hard root-cause work | GPT-6 Luna max through omp |
+| First-line code execution needing in-process tools, tests, PowerShell or mutation campaigns; own-slice repairs | Sonnet 5.5 through background Claude Code Agent |
+| Large-context bulk edits and documentation | GPT-6.1 Sol through omp |
+| Fixed commands, routine execution and checks | Haiku 5.5; optional local Qwen |
+| Read-only bulk inspection, fact sheets and log triage | Gemini 3.8 Flash through agy |
+| Independent review | Normal change/plan: one Sol lens; hard/high-risk: Astra + Sol through omp; Sol-authored work gets Astra instead of Sol |
+
+- Give executors exact commands or fixed scripts, a file allowlist and a result file. Assertions are not proof: rely on actual deterministic output, without costly model re-verification of routine checks.
+- GPT models use omp `openai-codex/*`, not the removed Codex CLI MCP server. Never restore `tools/codex_mcp.py` or its `codex` MCP entry.
+- **Fable 5.1 stays excluded:** no worker, review lens, Workflow fallback or `advisorModel`.
+- **Independent review:** read-only lenses judge frozen bytes they did not write and quote every claim verbatim. Mechanically verify quotes (`.claude/skills/exact-review/`); discard a whole lens if any quote is absent. Normal/focused work uses one Sol lens; hard/high-risk work uses Astra + Sol. Sol-authored work gets Astra instead of Sol; Sonnet is an executor, never a reviewer. High-risk work never relies on Gemini alone.
+  1. Every code diff before commit.
+  2. SKSE/DLL, save, profile-sync, restore/rollback and safety-boundary changes.
+  3. Unresolved runtime-crash/regression root causes after crash-triage and logs.
+  4. Every high-risk live-data plan and its tool before execution.
+  - Live-data plans include profile/save/mod deletion or moves, formal-save baseline changes, DLL swaps, MO2 provisioning and launch. Fix or evidence-rebut every actionable finding first. A clean plan review never overrides formal-save protection or Runtime safety.
+  - **Fallbacks, in order:** Opus exact-review Workflow lenses (normal/focused: 1; high-risk: 2), then Gemini 3.8 Flash through agy with every cited identifier grep-verified; Gemini is never the only high-risk review. Last: `tools/chatgpt_review.py` in the browser under the `exact-review` skill's tier/profile rules; real review prompts only, never probes, tests or follow-ups. The owner accepted this route knowing OpenAI's programmatic-use restriction.
+- **Gemini is read-only:** no commands or edits. Use bounded jobs and verbatim-quote lens output, verify every fact relied on, and respect quota. Its default route is agy; an existing read-only Pi/Herdr route remains available.
 - **JEV** (`pi-typesafe@0.7.1 -> jev-latest`; call form in `CLAUDE.md`): optional governance adviser in the working split (owner decisions 2026-10-04 and 2026-10-08). The controller may consult it for meaningful routing or risk-priority decisions, batching related typed questions and a minimal fact state into one request and reusing the result while relevant facts remain unchanged. Do not call it for routine PASS results, and don't repeat unchanged questions.
   - `JEV_VERDICT=PROCEED|HOLD|REPAIR` is advisory only: HOLD/REPAIR has no independent veto, and neither a call nor PROCEED is required for planning, dispatch, implementation or commit. Unavailability or client/authorization failure alone does not block project work; do not bypass provider limits or credentials.
   - The controller evaluates concrete findings against the existing safety and acceptance requirements, records their disposition with evidence, and stops for any independently established blocker, not for the label alone. When calling, record request count, token usage and estimated cost.
@@ -106,7 +106,7 @@ Owner work allocation (2026-10-08, amending 2026-10-04: 「分工sonnet5.5難題
   - A reviewer reads only frozen bytes that no active worker edits. Work that depends on bytes under review waits for their commit, or runs in its own git worktree. Close workers after capturing their evidence, and don't run several models over the same evidence.
   - Model selection never changes safety, tool or phase permissions: reviewers default to exact read-only tools, execution tools only as a bounded task requires, and no broad filesystem searching.
 
-Any model, local or cloud, may be used; the owner lifted the earlier Qwen/Terra ban on 2026-09-26. Cloud models are the owner's explicit choice and may cost money. Don't restore the deleted legacy Decider stack: decider-v8, old Decider services or configs, the TabbyAPI Decider integration, or `system_one_decide` routing.
+Any local or cloud model may be used within Cost and Roles. Never restore decider-v8, legacy Decider services/configs, the TabbyAPI Decider integration or `system_one_decide` routing.
 
 ## System-One sidecar and text models
 - **System-One sidecar** xor 1.2 (Qwen3.6-35B-A3B with its vision projector, served by llama.cpp on loopback from `D:\AI\system-one\xor-35b`; owner change 2026-10-17, replacing `Mapika/decider-2b-vision`; fallback: Von 1.2; CPU-first, so the game keeps the GPU; one sidecar at a time). Owner 2026-10-17: 「把xor加入工作中所有必要節點，用system one幫助整個專案」.

@@ -1,17 +1,19 @@
 @AGENTS.md
 
-## Claude Code
-`AGENTS.md`, imported above, is the contract. This section only maps it onto Claude Code; it never relaxes or restates it.
-- **Controller.** The Opus 5.5 session named in `.pi/HANDOFF.md`. Read that file first; update its headline after every milestone and keep it sealed-ready. Its replacement is a fresh Claude Code session in a new project pane, which verifies its own session id against the sealed predecessor (`.pi/SESSION_POLICY.md`).
-- **Dispatch.** Use the Agent tool in the background, with a task file under `private-evidence/reviews/<task>/` and a request for a one-line result. Continue the same worker with SendMessage for repair rounds; it keeps its context.
-  - `model: "sonnet"` for hard engineering and review repairs; `model: "haiku"` for routine execution with exact commands and a file allowlist.
-  - Never `model: "fable"`, in an Agent call or a Workflow `agent()` call, and never as the advisor model.
-  - Gemini through agy for read-only bulk work and the extra review lens: `pwsh -NoProfile -File private-evidence/reviews/gemini-review.ps1 -Task <task.md> -Out <result.json>` (local), in the background. The task asks for lens JSON with verbatim quotes, copying markdown characters exactly; convert the result with `private-evidence/reviews/gemini_to_lenses.py` (local) and check it with `verify_quotes.py`.
-  - Sonnet writes mutation campaigns (mutants as data and a runner); Haiku runs them from fixed commands.
-- **Independent review.** Invoke the `exact-review` skill from the Opus controller session.
-- **JEV.** `node .pi/jev-relay/jev_call.mjs ask <request.json> <result.json>` (local, create-only result; the key comes from the environment and is never printed). Batch routing and risk-priority questions into one request, and log each call in `private-evidence/project-final/controller/jev-routing-cache/jev-accounting.jsonl`.
-- **Concurrency.** Don't start a worker that edits files another active worker is editing. Don't run two full test suites at once, nor a full suite while a live MO2 or game run holds `Global\SkyrimModOps-TrialQaObservation-v1`.
-- **Checks.** `private-evidence/reviews/make_checks.py` (local) generates each slice's check script. The script freezes the delta and runs the full checks (`summary.json` `all_pass`). Strip `CLAUDE*`/`ANTHROPIC*` variables and set `MODOPS_NO_MODEL_CONFIG=1` before tests, as CI's environment has neither.
-- **Commits.** Commit as `git -c user.name="Claude Code" -c user.email="claude-code@local.invalid" commit -- <explicit paths>`, with the `Co-Authored-By` trailer. Never stage the inherited `release/public/*` or `scripts/export_public.py` changes. Push only after the previous CI run has completed, then watch CI and confirm the remote SHA.
-- **Permissions.** A denied command stops that path: don't vary its spelling or switch shells to get around it. The owner's allow rules match exact command prefixes, for example `python -I private-evidence/reviews/autonomy-s5a-20261009/qs0a/first_run.py …`; keep that exact spelling, with no extra interpreter flags.
-- **Scratch.** Use the session scratchpad for temporary scripts. Evidence that must survive goes under `private-evidence/` (create-only, with SHA256).
+## Claude Code mapping
+
+`AGENTS.md` is the contract. Read `.pi/HANDOFF.md` for the existing Opus 5.5 controller; never start a second controller. Keep its headline current and sealed-ready. Renewal uses a fresh project pane and verifies session identity against `.pi/SESSION_POLICY.md`.
+
+- **Dispatch:** bounded task file in `private-evidence/reviews/<task>/`, exact file allowlist/commands, one-line result. Continue the same worker for repairs. Serena is available to every agent.
+  - Design/plans/hard root cause: omp `openai-codex/gpt-6-luna --thinking max`. First-line implementation needing in-process tools, tests, PowerShell 5.1 or mutation campaigns: background Agent `model: "sonnet"`; SendMessage continues its own-slice repairs.
+  - Bulk edits/docs: omp `openai-codex/gpt-6.1-sol`.
+  - Fixed commands/checks: background Agent `model: "haiku"`.
+  - Read-only bulk inspection: Gemini 3.8 Flash through agy, using the local wrapper `pwsh -NoProfile -File private-evidence/reviews/gemini-review.ps1 -Task <task.md> -Out <result.json>`.
+  - Review: normal change/plan = one Sol lens; hard/high-risk = Astra + Sol; Sol-authored work gets Astra instead of Sol. Local runner: `python -B private-evidence/reviews/omp_review.py <model> <task.md> <out-dir>`. Fallbacks: Opus exact-review lenses, then Gemini through agy. Sonnet never reviews. Convert agy output with local `private-evidence/reviews/gemini_to_lenses.py`; mechanically verify every lens with `verify_quotes.py`.
+  - Never use Fable 5.1 in Agent, Workflow or `advisorModel`. Do not restore Codex CLI MCP. Engineering writes mutation campaigns; Haiku runs fixed commands.
+- **JEV adviser:** `node .pi/jev-relay/jev_call.mjs ask <request.json> <result.json>`; create-only result, environment key never printed. Batch meaningful routing/risk questions; account requests, tokens and cost in `private-evidence/project-final/controller/jev-routing-cache/jev-accounting.jsonl`. This is not a replacement for the shared review gate.
+- **Concurrency:** Roles worker limits apply. Never edit another worker's files, run concurrent full suites, or run one while live MO2/game work holds `Global\SkyrimModOps-TrialQaObservation-v1`.
+- **Checks:** local `private-evidence/reviews/make_checks.py` generates the slice check script; executing that script freezes the delta, runs the full checks and writes `summary.json`, which must have `all_pass: true`. Strip `CLAUDE*`/`ANTHROPIC*`, set `MODOPS_NO_MODEL_CONFIG=1`.
+- **Commit identity:** `git -c user.name="Claude Code" -c user.email="claude-code@local.invalid" commit -- <explicit paths>` with `Co-Authored-By`. Never stage inherited `release/public/*` or `scripts/export_public.py` changes. Wait for previous CI before push; watch CI and verify remote SHA.
+- **Permissions:** a denial stops that path; never change spelling, flags or shells to bypass it. Owner prefix rules require exact commands, e.g. `python -I private-evidence/reviews/autonomy-s5a-20261009/qs0a/first_run.py …`.
+- **Scratch:** session scratchpad for temporary scripts; durable evidence in `private-evidence/`, create-only and SHA256-bound.
