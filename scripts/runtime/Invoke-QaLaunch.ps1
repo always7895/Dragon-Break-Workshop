@@ -23,7 +23,6 @@ param(
   [switch]$NoVision,
   [switch]$KeepLogs,
   [string]$TrialReceipt,
-  [string]$TrialAdmission,
   [string]$TrialAutomatedInputs,
   [int]$PreauditTimeoutSec
 )
@@ -46,18 +45,16 @@ $automated = $PSBoundParameters.ContainsKey('TrialAutomatedInputs')
 if (-not $automated -and $PSBoundParameters.ContainsKey('PreauditTimeoutSec')) { throw '-PreauditTimeoutSec is valid only together with -TrialAutomatedInputs' }
 $script:QaAutoClock = [Diagnostics.Stopwatch]::StartNew()
 if ($automated) {
-  # ARGS: the closed argv of 2.1 and nothing else (no pilots, frames, scene, keep-running, install report or admission).
+  # ARGS: the closed argv of 2.1 and nothing else (no pilots, frames, scene, keep-running or install report).
   $allowedParameters = @('ProfileName', 'OutDir', 'FormalSavesBaseline', 'TrialReceipt', 'TrialAutomatedInputs', 'PreauditTimeoutSec', 'ObserveSec', 'NoVision', 'KeepLogs')
   foreach ($boundName in @($PSBoundParameters.Keys)) { if ($allowedParameters -cnotcontains $boundName) { Stop-QaPreRefusal 'ARGS' } }
   foreach ($requiredName in 'TrialReceipt', 'FormalSavesBaseline', 'PreauditTimeoutSec') { if (-not $PSBoundParameters.ContainsKey($requiredName)) { Stop-QaPreRefusal 'ARGS' } }
   if (-not $NoVision -or -not $KeepLogs -or $PreauditTimeoutSec -lt 1 -or $PreauditTimeoutSec -gt 600 -or $ObserveSec -lt 1 -or $ObserveSec -gt 120 -or
       [string]::IsNullOrWhiteSpace($TrialAutomatedInputs) -or [string]::IsNullOrWhiteSpace($FormalSavesBaseline)) { Stop-QaPreRefusal 'ARGS' }
 }
-# Opt-in trial-bound mode (-TrialReceipt, optionally -TrialAdmission): checked before anything else, so a refused combination
-# touches neither the old-mode telemetry nor the output folder. Without either parameter every line below behaves as before.
-$trialBound = $PSBoundParameters.ContainsKey('TrialReceipt') -or $PSBoundParameters.ContainsKey('TrialAdmission')
-$trialHasAdmission = $PSBoundParameters.ContainsKey('TrialAdmission')
-if ($trialHasAdmission -and -not $PSBoundParameters.ContainsKey('TrialReceipt')) { throw '-TrialAdmission is valid only together with -TrialReceipt' }
+# Opt-in trial-bound mode (-TrialReceipt): checked before anything else, so a refused combination
+# touches neither the old-mode telemetry nor the output folder. Without the parameter every line below behaves as before.
+$trialBound = $PSBoundParameters.ContainsKey('TrialReceipt')
 if ($trialBound -and ($AutoFrames -or $Frames -or $KeepRunning)) { throw 'a trial-bound launch cannot be combined with -AutoFrames, -Frames or -KeepRunning' }
 # powershell -File passes an array parameter as one string, so '|' also separates entries (update-cycle uses this).
 $Pilot = @($Pilot | ForEach-Object { $_ -split '\|' } | Where-Object { $_ })
@@ -346,18 +343,31 @@ function Find-QaAutoRunDir([string]$InputsFull, [string]$OutFull) {
   if ($found.Count -ne 1 -or -not (Test-QaTrialUnder $OutFull $found[0])) { return $null }
   return $found[0]
 }
+# MARKER-FIX-1: the path of the dedicated-instance output this producer asks tools/modops.py for (today the marker verdict). modops refuses such an output anywhere inside
+# %LOCALAPPDATA%\SkyrimModOps (DEDICATED_OUTPUT_UNSAFE, "the local settings folder") and the launcher keeps every run there, so the verdict never goes into the run folder: it is a new file
+# directly in the user's temp folder named for the session, the launcher's own pattern (MainForm.cs ReadDedicatedCheck). Pure: it builds the path and creates nothing (no folder either), so
+# the check of modops runs before anything is written. Throws unless $Session is the 32 lowercase hexadecimal characters of the owned-job session.
+function Get-QaAutoVerdictPath([string]$Session) {
+  if ($Session -cnotmatch '^[0-9a-f]{32}\z') { throw 'the session is not 32 lowercase hexadecimal characters' }
+  return (Join-Path ([IO.Path]::GetTempPath()) ('modops-qa-' + $Session + '-' + [guid]::NewGuid().ToString('N') + '.json'))
+}
 # ASTRA-1: the pending marker must be bound to this run, the dedicated root and its launch plan, and the plan's session must be this producer's proven
 # owned-job session. One bounded read-only call of the shared validator; anything but a clean exit 0 with ok true is $false. No bypass.
+# MARKER-FIX-1: the validator writes its verdict (create-only) to a new file of the temp folder, read back as before. The producer creates no folder and never touches a path that already
+# exists (that is $false and the file stays); the finally block deletes only the file this call proved absent before the native call ($owned).
 function Test-QaAutoMarkerBinding([string]$RunDir, [string]$Session, [string]$Python, [string]$Modops) {
-  $json = Join-Path $RunDir ('work\qa-marker-' + [guid]::NewGuid().ToString('N') + '.json')
+  $json = $null; $owned = $false
   try {
+    $json = Get-QaAutoVerdictPath $Session
+    if ([IO.File]::Exists($json) -or [IO.Directory]::Exists($json)) { return $false }
+    $owned = $true
     $native = Invoke-QaAutoNative 'marker' $Python @('-B', $Modops, 'autopilot', '--verify-launch-marker', $RunDir, '--session', $Session, '--json', $json) $script:QaAutoBudget.marker_binding $null
     if (-not (Test-QaAutoNativeClean $native) -or $native.Reason -cne 'PASS' -or $native.ExitCode -ne 0) { return $false }
     $doc = ConvertFrom-QaTrialJson (Read-QaTrialFile $json 65536 'marker verdict') 'marker verdict'
     return ((Test-QaAutoKeys $doc 'schema', 'ok', 'mode', 'problem', 'session', 'run') -and (Test-QaTrialString $doc.schema 'modops.autopilot-launch-marker-check.v1') -and $doc.ok -is [bool] -and $doc.ok -and
       $null -eq $doc.problem -and (Test-QaTrialString $doc.mode 'live') -and (Test-QaTrialString $doc.session $Session))
   } catch { return $false }
-  finally { try { if (Test-Path -LiteralPath $json) { [IO.File]::Delete($json) } } catch { } }
+  finally { try { if ($owned -and $json -and [IO.File]::Exists($json)) { [IO.File]::Delete($json) } } catch { } }
 }
 # The authorization check: observed_launch honoured, and the policy, consent and exemption-rule digests equal the frozen ones (ASTRA-8). $null, or a
 # reason. The rule digest has no field of the status: it is the key of the policy file whose bytes the status digest binds, and the rule document.
@@ -599,7 +609,7 @@ function Stop-QaAutoBinding([string]$Reason, [string]$Text) {
 }
 # A binding failure with its reason: the caller's catch reads $script:QaAutoReason.
 function Stop-QaAutoReason([string]$Reason, [string]$Text) { $script:QaAutoReason = $Reason; throw $Text }
-# The automated pre-audit (2.3 step 5): the argv autopilot's audit stage uses (never --admission), bounded by -PreauditTimeoutSec, accepted through
+# The automated pre-audit (2.3 step 5): the argv autopilot's audit stage uses, bounded by -PreauditTimeoutSec, accepted through
 # Test-QaTrialAuditLaunchGate and Test-QaTrialSeedIniBinding (ASTRA-9); its findings and human actions must be the audit autopilot recorded. Returns the
 # binding (v2) to publish, the audit's profile-file hashes, the nested audit and the gate verdict. A failure names its reason (Stop-QaAutoReason) and throws.
 function Invoke-QaAutoPreaudit([System.Collections.IDictionary]$T, $Auto, [string]$Python, [string]$Modops, [string]$ProfileDir) {
@@ -947,7 +957,7 @@ function Invoke-QaAutomatedLaunch {
   }
   Complete-QaAuto $verdictExit
 }
-# ---- Opt-in trial-bound mode (-TrialReceipt/-TrialAdmission). Nothing below is called without those parameters. ----
+# ---- Opt-in trial-bound mode (-TrialReceipt). Nothing below is called without that parameter. ----
 # Reads are bounded and refuse reparse-point ancestry; every binding is a hash of bytes the script read itself, never a claim of
 # a file. The evidence is unsigned and the pre-audit is not a lock: the profile may still change between audit and launch.
 # Drive-letter namespace, trial mode only. The fixed P/Invoke type below is declared by the first trial-mode path check of an
@@ -1209,12 +1219,6 @@ function Initialize-QaTrialBinding {
   }
   $receiptBytes = Read-QaTrialFile $receiptFull 16MB 'trial receipt'
   $t.receipt = [ordered]@{ path = $receiptFull; bytes = $receiptBytes.Length; sha256 = (Get-QaTrialSha256 $receiptBytes); install_id = $installId; raw = $receiptBytes }
-  $t.admission = $null
-  if ($trialHasAdmission) {
-    $admissionFull = Get-QaTrialFullPath $TrialAdmission 'trial admission'
-    $admissionBytes = Read-QaTrialFile $admissionFull 16MB 'trial admission'
-    $t.admission = [ordered]@{ path = $admissionFull; bytes = $admissionBytes.Length; sha256 = (Get-QaTrialSha256 $admissionBytes) }
-  }
   # Formal-save baseline: the exact bytes now, again after the formal pre-check and after the audit. Its roots must be plain,
   # distinct and must cover every save scope that is not this trial; a gap is a refusal, never an automatic baseline change.
   $baselineFull = Get-QaTrialFullPath $FormalSavesBaseline 'formal-save baseline'
@@ -1300,7 +1304,6 @@ function Initialize-QaTrialBinding {
   }
   if (Test-QaTrialUnderDev $checkout $out) { throw "OutDir is, or contains, the checkout root: $out" }
   $inputPaths = @($receiptFull, $baselineFull) + @($scenarios | ForEach-Object { $_.path })
-  if ($t.admission) { $inputPaths += $t.admission.path }
   foreach ($inputPath in $inputPaths) {
     if (Test-QaTrialUnderDev $inputPath $out) { throw "OutDir would hold an input file: $inputPath" }
   }
@@ -1311,14 +1314,13 @@ function Initialize-QaTrialBinding {
   $t.toolkit = Get-QaTrialToolkitHashes $checkout
   return $t
 }
-# Re-reads the bound inputs; any changed byte refuses, and so does a changed drive mapping. -Full adds receipt, admission,
+# Re-reads the bound inputs; any changed byte refuses, and so does a changed drive mapping. -Full adds receipt,
 # scenarios and the toolkit set (exact key-set equality: an added or removed file refuses too). Not a lock.
 function Assert-QaTrialInputsUnchanged([System.Collections.IDictionary]$T, [string]$Stage, [bool]$Full) {
   Assert-QaTrialDrivePins
   $items = @(@{ label = 'formal-save baseline'; path = $T.baseline.path; limit = 32MB; sha = $T.baseline.sha256 })
   if ($Full) {
     $items += @{ label = 'trial receipt'; path = $T.receipt.path; limit = 16MB; sha = $T.receipt.sha256 }
-    if ($T.admission) { $items += @{ label = 'trial admission'; path = $T.admission.path; limit = 16MB; sha = $T.admission.sha256 } }
     foreach ($scenario in $T.scenarios) { $items += @{ label = 'pilot scenario'; path = $scenario.path; limit = 1MB; sha = $scenario.sha256 } }
   }
   foreach ($item in $items) {
@@ -1354,7 +1356,7 @@ function Get-QaTrialReportInput($Report, [string]$Path) {
   if ($value -isnot [string]) { throw "the pre-audit report input for $Path is not a string" }
   return $value
 }
-# The bounded, recorded audit-new-trial of the exact receipt (and admission) in this MO2 instance, then every binding check.
+# The bounded, recorded audit-new-trial of the exact receipt in this MO2 instance, then every binding check.
 # Returns the binding to publish and the audit's profile-file hashes for the list comparison.
 function Invoke-QaTrialPreaudit([System.Collections.IDictionary]$T, [string]$Python, [string]$Modops) {
   Assert-QaTrialProfileSpelling $T.mo2_root $ProfileName
@@ -1363,7 +1365,6 @@ function Invoke-QaTrialPreaudit([System.Collections.IDictionary]$T, [string]$Pyt
   $recordPath = Join-Path $OutDir 'trial-preaudit.native.json'
   if (Test-Path -LiteralPath $reportPath) { throw "fresh pre-audit report required: $reportPath" }
   $auditArgs = @('-B', $Modops, '--mo2', $T.mo2_root, '--report', $reportPath, 'audit-new-trial', '--target-mo2', $T.mo2_root, '--receipt', $T.receipt.path)
-  if ($T.admission) { $auditArgs += @('--admission', $T.admission.path) }
   $native = Invoke-QaRecordedNative -Name 'trial-preaudit' -FilePath $Python -NativeArgs $auditArgs -TimeoutSec 900
   if ($native.Reason -ne 'PASS' -or $native.ExitCode -ne 0) { throw "the pre-audit did not exit 0 (reason $($native.Reason), exit $($native.ExitCode)); see $recordPath" }
   $reportBytes = Read-QaTrialFile $reportPath 16MB 'pre-audit report'
@@ -1381,10 +1382,6 @@ function Invoke-QaTrialPreaudit([System.Collections.IDictionary]$T, [string]$Pyt
     throw 'the audit did not bind this exact receipt (path, bytes, SHA256, installation id)'
   }
   if (-not (Test-QaTrialString (Get-QaTrialReportInput $report $T.receipt.path) $T.receipt.sha256)) { throw 'the pre-audit report inputs do not bind the receipt bytes' }
-  if ($T.admission) {
-    if (-not (Test-QaTrialString (Get-QaTrialReportInput $report $T.admission.path) $T.admission.sha256)) { throw 'the pre-audit report inputs do not bind the admission bytes' }
-    if ($audit.generated_loose_intent -isnot [pscustomobject] -or -not (Test-QaTrialString $audit.generated_loose_intent.admission_sha256 $T.admission.sha256)) { throw 'the audit intent digest is not this admission' }
-  }
   if ($audit.profile -isnot [pscustomobject] -or $audit.profile.sha256 -isnot [pscustomobject]) { throw 'the audit holds no profile file hash map' }
   $auditProfile = @{}
   foreach ($property in $audit.profile.sha256.PSObject.Properties) {
@@ -1408,15 +1405,13 @@ function Invoke-QaTrialPreaudit([System.Collections.IDictionary]$T, [string]$Pyt
   Assert-QaTrialProfileSpelling $T.mo2_root $ProfileName
   if ($null -ne $receiptDoc.install_id -and -not (Test-QaTrialString $receiptDoc.install_id $T.receipt.install_id)) { throw 'the receipt names another installation id than its folder' }
   $recordBytes = Read-QaTrialFile $recordPath 64MB 'pre-audit native record'
-  $admissionBinding = $null
-  if ($T.admission) { $admissionBinding = [ordered]@{ path = $T.admission.path; bytes = $T.admission.bytes; sha256 = $T.admission.sha256 } }
   $scenarioRows = @($T.scenarios | ForEach-Object { [ordered]@{ path = $_.path; sha256 = $_.sha256; output_stem = $_.output_stem } })
   $binding = [ordered]@{
     schema = 'modops.qa-trial-binding.v1'
     mo2_root = $T.mo2_root
     receipt = [ordered]@{ path = $T.receipt.path; bytes = $T.receipt.bytes; sha256 = $T.receipt.sha256; install_id = $T.receipt.install_id }
     profile = [ordered]@{ name = $receiptProfile.name; dir_id = @($receiptProfile.dir_id) }
-    admission = $admissionBinding
+    admission = $null
     audit_report = [ordered]@{ path = $reportPath; bytes = $reportBytes.Length; sha256 = (Get-QaTrialSha256 $reportBytes) }
     native_record = [ordered]@{ path = $recordPath; sha256 = (Get-QaTrialSha256 $recordBytes) }
     formal_baseline = [ordered]@{ path = $T.baseline.path; bytes = $T.baseline.bytes; sha256 = $T.baseline.sha256 }

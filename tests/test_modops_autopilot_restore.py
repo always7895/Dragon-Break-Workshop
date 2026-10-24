@@ -99,10 +99,12 @@ class Instance(unittest.TestCase):
              "mods/Old -nm-aaaaaaaaaaaa/meta.ini": b"m", "profiles/Trial/settings.ini": b"[General]\n", "profiles/Trial/saves/.keep": b"",
              f"mods/Mod -nm-{IID}/a.esp": b"esp", "modops/dedicated-instance.json": b"{}", f"modops/new-installs/{IID}/receipt.json": b"{}"}
 
+    RUN_REL = "run"  # the run folder, relative to tmp (LauncherLayoutCliTests puts it where the launcher does)
+
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp()).resolve()
         self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
-        self.root, self.run_dir, self.published = self.tmp / "MO2-Autopilot", self.tmp / "run", {}
+        self.root, self.run_dir, self.published = self.tmp / "MO2-Autopilot", self.tmp / self.RUN_REL, {}
         for rel, data in self.FILES.items():
             path = self.root / rel
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -1322,6 +1324,87 @@ class CliTests(BindingCase):
         code, _, err = self.cli("--run", "r", "--downloads", "d", "--target-mo2", "t", "--trial", "T", "--session", SESSION)
         self.assertEqual(code, 2)
         self.assertIn("only valid with --verify-launch-marker", err)
+
+
+class LauncherLayoutCliTests(BindingCase):
+    r"""MARKER-FIX-1: the launcher keeps every run in %LOCALAPPDATA%\SkyrimModOps\autopilot\run-<id>, and tools/modops.py refuses a dedicated-instance output anywhere in that folder (QS5
+    attempt 3: the producer's marker check ended MARKER_BINDING after 1.6 s). The real `autopilot --verify-launch-marker` over a bound run in exactly that layout (a fake LOCALAPPDATA):
+    the verdict path the producer used to build, inside the run's work folder, is refused and nothing is written; the verdict as a new file of the temp folder, where the producer
+    now writes it, is accepted, and the marker verifies as bound; a temp folder inside the data root is refused before anything is created."""
+    RUN_REL = "Local/SkyrimModOps/autopilot/run-20261024T080000000Z-0123abcd"
+
+    def setUp(self):
+        super().setUp()
+        self.real, self.game, self.saves, self.temp = self.tmp / "MO2", self.tmp / "Game", self.tmp / "saves", self.tmp / "Temp"
+        for folder in (self.real, self.game / "Data", self.saves, self.temp, self.tmp / "toolkit" / "private-evidence", self.tmp / "baseline", self.tmp / "Roaming", self.tmp / "Documents"):
+            folder.mkdir(parents=True)
+        baseline = self.tmp / "baseline" / "FORMAL-SAVES.json"
+        baseline.write_text(json.dumps({"roots": [str(self.saves)], "count": 0, "files": []}), encoding="utf-8")
+        autonomy = modops.toolkit_sibling("autonomy")
+        for patch in (mock.patch.object(modops, "AUTOPILOT_MO2_ROOT", str(self.root)), mock.patch.object(modops, "DEDICATED_TOOLKIT_ROOT", self.tmp / "toolkit"),
+                      mock.patch.object(modops, "DEFAULT_MO2", str(self.real)), mock.patch.object(modops, "GAME_DATA", str(self.game / "Data")),
+                      mock.patch.object(modops, "FORMAL_BASELINE", baseline), mock.patch.object(modops, "LOCAL_SETTINGS", self.tmp / "no-settings.json"),
+                      mock.patch.object(modops, "documents_dir", return_value=self.tmp / "Documents"),
+                      mock.patch.object(autonomy, "_local_appdata", return_value=self.tmp / "Local"), mock.patch.object(autonomy, "_roaming_appdata", return_value=self.tmp / "Roaming")):
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.local_data = self.tmp / "Local" / "SkyrimModOps"
+
+    def cli(self, *argv):
+        with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit) as exit:
+            modops.main(["autopilot", *argv])
+        return exit.exception.code, out.getvalue(), err.getvalue()
+
+    def verify(self, target, session=SESSION):
+        return self.cli("--verify-launch-marker", str(self.run_dir), "--session", session, "--json", str(target))
+
+    def test_the_premise_is_the_launcher_layout(self):
+        self.assertEqual(self.run_dir.parent.parent, self.local_data)
+        self.assertTrue(self.run_dir.name.startswith("run-"))
+        self.assertEqual(ap.LaunchRestore.binding_problem(self.run_dir, self.marker, session=SESSION, mode="live", root=self.root), None)
+
+    def test_the_old_verdict_path_inside_the_run_is_refused_and_nothing_is_written(self):
+        old = self.run_dir / "work" / ("qa-marker-" + os.urandom(16).hex() + ".json")
+        before = fingerprint(self.run_dir)
+        code, out, err = self.verify(old)
+        self.assertNotEqual(code, 0, out)
+        self.assertIn("the local settings folder", err)
+        self.assertIn("nothing was written", err)
+        self.assertFalse(old.exists())
+        self.assertEqual(fingerprint(self.run_dir), before)
+
+    def test_the_verdict_in_a_new_file_of_the_temp_folder_is_accepted_and_a_bound_marker_exits_zero(self):
+        target = self.temp / ("modops-qa-" + SESSION + "-" + os.urandom(16).hex() + ".json")  # the shape of Get-QaAutoVerdictPath (pinned against the script in test_modops_qa_trial)
+        code, out, err = self.verify(target)
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual(json.loads(target.read_text("utf-8")), {"schema": ap.MARKER_CHECK_SCHEMA, "ok": True, "mode": "live", "problem": None, "session": SESSION, "run": str(self.run_dir)})
+        self.assertNotEqual(self.verify(target)[0], 0, "create-only: the verdict is never replaced")
+
+    def test_an_unbound_marker_still_writes_its_verdict_there_and_exits_one(self):
+        target = self.temp / ("modops-qa-" + "cd" * 16 + "-" + os.urandom(16).hex() + ".json")
+        code, out, err = self.verify(target, session="cd" * 16)
+        self.assertEqual((code, json.loads(target.read_text("utf-8"))["problem"]), (1, "SESSION_FOREIGN"), out + err)
+
+    def test_a_temp_folder_inside_the_data_root_is_refused_before_anything_is_created(self):
+        """MARKER-FIX-1 (Astra A1): the CLI checks the destination before it creates the folders of the path, so the producer, which makes no folder itself, leaves a protected tree untouched."""
+        inside = self.local_data / "Temp"  # a user TEMP in the launcher's data root, not even created yet
+        target = inside / ("modops-qa-" + SESSION + "-" + os.urandom(16).hex() + ".json")
+        before = fingerprint(self.tmp / "Local")
+        code, out, err = self.verify(target)
+        self.assertNotEqual(code, 0, out)
+        self.assertIn("the local settings folder", err)
+        self.assertFalse(inside.exists())
+        self.assertEqual(fingerprint(self.tmp / "Local"), before)
+
+    def test_the_launchers_other_dedicated_outputs_are_outside_the_data_root(self):
+        """The recovery folder (Places.RecoveryRoot) is a sibling of the data root and the status files of the launcher are in the temp folder; anything inside the data root is refused."""
+        for accepted in (self.tmp / "Local" / "SkyrimModOps-LaunchRecovery" / "run-1-20261024T080000Z-0123abcd" / "recovery-record.json",
+                         self.temp / ("modops-dedicated-" + os.urandom(16).hex() + ".json")):
+            self.assertEqual(modops.dedicated_output_check(accepted, self.root), Path(os.path.abspath(accepted)))
+        for refused in (self.local_data / "x.json", self.local_data / "autopilot" / "x.json", self.local_data / "delegation" / "state" / "x.json"):
+            with self.assertRaises(modops.ModopsError) as caught:
+                modops.dedicated_output_check(refused, self.root)
+            self.assertEqual(caught.exception.code, "DEDICATED_OUTPUT_UNSAFE")
 
 
 class GuardTests(unittest.TestCase):

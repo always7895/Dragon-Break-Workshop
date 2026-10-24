@@ -38,14 +38,17 @@ DEFAULT = (ROOT / a.POLICY_PATH).read_bytes()
 # 967a9f25a4b2b3fe4c390f8663d0946ee75487041beafaecd2088501e65a072c; before 2026-10-19 it was
 # 086e3345bfaef597f691ba4604180cb784b0d4ab8ad97f8c7eb0ae4e0955c669; before the G4a enable it was
 # 031b4954b1e26bb9101eaf0c055eb858779eec75a50af0feaa9163e9a254c4fc; before the G4FA enable it was
-# bbc6a32674b611ac66dc95d3ed8158db6904b7e87e51d072db02f623d399eede.
-DEFAULT_SHA256 = "e457c50d7922e693ab34cdf334bee80089f1843e9d72c3f65ffb6bfa8b7c9616"
+# bbc6a32674b611ac66dc95d3ed8158db6904b7e87e51d072db02f623d399eede; before the owner_delegation enable (ROUTE-1 "Enabling commit") it was
+# e457c50d7922e693ab34cdf334bee80089f1843e9d72c3f65ffb6bfa8b7c9616.
+DEFAULT_SHA256 = "fe6d4adf1564a7682ae79e6cb4528b411e852b07599ef2280e1077d950fdfc40"
 V3_SCHEMA_EDIT = (b'"schema": "modops.autonomy-policy.v2",', b'"schema": "modops.autonomy-policy.v3",')
 V3_KEY_ANCHOR = b'                 "observed_launch": false, "localization_admission": false},\n'
 V3_KEY_LINE = b'  "observed_launch_exemption_rule_sha256": null,\n'
 AMENDMENT_SHA256_S0 = "aff47abdfdb6d35b9f3814c9c06e70791901f38c4c3d2f75a9006cfd442a85b5"  # 2026-10-08 binding of the AGENTS.md section; the derivation starts here
 # 2026-10-18 binding of docs/AUTONOMY-AMENDMENT.md (items E1 to E4): d1c49f62fb308e8107712719dfee45eea477f2e22037c2e825318eac83324be2
 # 2026-10-19 binding (owner delegation: the consent clause admits the launcher's delegated route): a97e04e1dae51415c78ada5c359777535e1ce4a8ec019d428abd495510486a87
+# owner_delegation enable (ROUTE-1 "Enabling commit", DESIGN-ROUTE.r16): the policy gains the top-level key owner_delegation: true, directly after owner_pins (the owner's own edit of 2026-10-24, byte for byte, including the space before its comma); nothing else in the literal changes,
+# and owner_amendment.sha256 stays the G4FA binding. The key is outside CODE_CONSENTS: it needs no consent, only a valid policy and a bound amendment (status owner_delegation.honoured).
 G4A_AMENDMENT_SHA256 = "cd977ed15ca678c892eaebbcf14b850bfc2269f5edd4899c093137c659a4ec0e"   # the section that holds the personal-use clause (G4a enable, 2026-10-20)
 AMENDMENT_SHA256 = "85e20a9646f05c2bd789078258ad5025f67dac288f8f36cd7243fd0d7b35c935"  # 2026-10-20 binding (G4FA: the font item of the personal-use clause)
 EXEMPTION_RULE_V1 = "230e4a58074791dae328554736aed4fd88a7c0a0d7ba67ed325b5aabd6fb50f6"
@@ -58,6 +61,7 @@ QS4_EDITS = (
     (b'  "rights": {\n    "spdx": {', b'  "rights": {\n    "personal_use_translation": true,\n    "spdx": {'),  # G4a enable: the first key of rights
     (b'    "scan": "required"\n  },\n  "owner_pins": {},',
      b'    "scan": "required",\n    "font_swf_allowlist": [\n      {"kind": "local", "id": "cht-university-base", "label": "CHT - Base Game and Official Content",\n       "folder": "CHT - Base Game and Official Content", "entries": ["owner_archive"],\n       "fontconfig": {"path": "Interface/fontconfig.txt", "sha256": "e3d17737293034ed25d06dc9249d6496695be5a7d933e9b30eccffa2b32c76fc"},\n       "members": {\n         "Interface/DX_Futura Condensed & WenQuanYi Micro Hei (Incl Bold).swf": {\n           "sha256": "35a530d722f21a80000db9536e7d7df7a769903770987187e04e6365c31334c2",\n           "header_sha256": "b6d1921ab8c8dc64613f5713579171c17096e978555e98c947a335c550b46731", "tags_total": 16,\n           "pinned_tags": [\n             {"index": 0, "code": 69, "length": 4, "long_form": false, "sha256": "0623ccb9b1619bd388284a438034d8cb6431964ba727d8b1c450303105735488"},\n             {"index": 2, "code": 65, "length": 4, "long_form": false, "sha256": "1fd6f3f462ab087f59033a9831ed96c8cae01b3b3f83959f81578f0e2ae4514b"},\n             {"index": 4, "code": 41, "length": 26, "long_form": false, "sha256": "8c79ba29a403027c8ea94c214cfa711d337dca739a75f95ddf1c3e95d540dec4"},\n             {"index": 5, "code": 43, "length": 12, "long_form": false, "sha256": "55f7e70e0241db31eefb481f7088c6b35b6356261b0126953af4992233b7654c"},\n             {"index": 10, "code": 82, "length": 942, "long_form": true, "sha256": "294a06a8f3f5e7a53839d68ac67a6d96ac2b16db46ba1c661ed94b4645bf51c2"},\n             {"index": 11, "code": 76, "length": 66, "long_form": true, "sha256": "0843b2b3dc4f10bb8a1b50c38d47a4ca44a0a15975f0395339f7e2c563967585"}]},\n         "Interface/DX_SkyrimBooks_Gaelic & FZLiBian (Bold).swf": {\n           "sha256": "3982e64f7700ba8942b0190039e70da16537ff41bef803241ef9ad3aba1a6e70",\n           "header_sha256": "12002d72c8b6588ab31abfa352ea97496ca099cb7a9c37ae218351865c5b4ccb", "tags_total": 12,\n           "pinned_tags": [\n             {"index": 6, "code": 37, "length": 460, "long_form": true, "sha256": "a47f9f7bd583d7c53a6c9b43323a82d7b04476ffb6cf88681ec6374c9b8db752"}]},\n         "Interface/DX_SkyrimBooks_Handwritten_Bold & SentyZHAO.swf": {\n           "sha256": "787f419241366287d75abc3f45ae2c20aa8713ed748d7c2773d4234c1daac8f0",\n           "header_sha256": "1126d86357649631ecf665126109eb16e1cf250bfb02217af6dfd8fa47b8858f", "tags_total": 12,\n           "pinned_tags": [\n             {"index": 6, "code": 37, "length": 469, "long_form": true, "sha256": "f644e9df455fbc6792dc369758842a7e313843b63690897f4cd200a9eec3dd58"}]}}}\n    ]\n  },\n  "localization_font": {"schema": "modops.font-selection.v1", "config": "Interface/fontconfig.txt",\n                        "aliases": ["$EverywhereFont", "$DialogueFont", "$ConsoleFont"]},\n  "owner_pins": {},'),  # G4FA enable: the font row and the localization_font key (the controller's owner-rule edit)
+    (b'  "owner_pins": {},', b'  "owner_pins": {},\n  "owner_delegation": true ,'),  # ROUTE-1 enable: the delegated launcher route (outside the code paths)
 )
 ENABLED_PATHS = {"autopilot": True, "automated_review": True, "network_capture": True, "observed_launch": True, "localization_admission": True}
 # The literal consent statements of PLAN-R5 P3-5 (S1 code review P3-2); an edit makes recorded consents stale.
@@ -148,6 +152,7 @@ class PolicyTests(TempCase):
         raw, p = a.load_policy(ROOT / a.POLICY_PATH)
         self.assertEqual(raw, DEFAULT)
         self.assertEqual(p["code_paths"], ENABLED_PATHS)  # the four QS4 paths and, since the G4a enable, localization_admission
+        self.assertIs(p["owner_delegation"], True)  # the ROUTE-1 enable; it is not a code path (see test_the_committed_policy_honours_owner_delegation)
         self.assertTrue(p["code_paths"]["localization_admission"])
         self.assertIs(p["rights"]["personal_use_translation"], True)
         # both approved sections stay pinned: the G4a section (personal use) and the section that adds the font item, which is the one the policy binds
@@ -334,8 +339,13 @@ class PolicyTests(TempCase):
             self.assertEqual(policy()["code_paths"][name], ENABLED_PATHS[name], name)
 
     def test_owner_delegation_is_an_optional_boolean_outside_the_code_paths(self):
-        """route-1 (owner decision 2026-10-19): the optional top-level key owner_delegation is absent (false), true or false; anything else is invalid; the committed policy has no key."""
-        self.assertNotIn("owner_delegation", policy())
+        """route-1 (owner decision 2026-10-19): the optional top-level key owner_delegation is absent (false), true or false; anything else is invalid. The committed policy carries it as true
+        since the ROUTE-1 enabling commit, and a policy without the key stays valid."""
+        self.assertIs(policy()["owner_delegation"], True)
+        without = policy()
+        del without["owner_delegation"]
+        self.put(without)
+        self.assertNotIn("owner_delegation", a.load_policy(self.path)[1])
         self.assertNotIn("owner_delegation", a.CODE_CONSENTS)
         for value in (True, False):
             with self.subTest(value=value):
@@ -502,6 +512,7 @@ class DeveloperTests(TempCase):
         p = policy()
         p["owner_amendment"]["sha256"] = expected or sha(b"## Autonomy amendment\nApproved.\n")
         p["code_paths"] = dict.fromkeys(a.CODE_CONSENTS, flags)
+        p.pop("owner_delegation", None)  # the committed policy carries the key now: delegation=None means a policy without it
         if delegation is not None:
             p["owner_delegation"] = delegation
         raw = canonical(p)
@@ -684,6 +695,36 @@ class DeveloperTests(TempCase):
         broken = a.status(root=self.root, consent_path=cp)
         self.assertEqual(broken["owner_delegation"], {"configured": False, "honoured": False, "reason": "POLICY_INVALID"})
         self.assertEqual(broken["autonomy"], "DISABLED")
+
+    def test_the_committed_policy_honours_owner_delegation(self):
+        """The ROUTE-1 enabling commit: the committed policy and amendment bytes, committed to a disposable repository, make the status honour owner_delegation (valid policy, bound amendment,
+        key true) with no consent file, because the route's consent is the owner's word and the key is not a code path. The same policy without the key is not honoured."""
+        raw, loaded = a.load_policy(ROOT / a.POLICY_PATH)
+        self.assertIs(loaded["owner_delegation"], True)
+        self.assertNotIn("owner_delegation", a.CODE_CONSENTS)
+        self.assertNotIn("owner_delegation", loaded["code_paths"])
+        amendment = (ROOT / a.AMENDMENT_PATH).read_bytes()
+        for label, policy_bytes, expected in (("committed", raw, {"configured": True, "honoured": True, "reason": "ENABLED"}),
+                                              ("without the key", canonical({k: v for k, v in loaded.items() if k != "owner_delegation"}),
+                                               {"configured": False, "honoured": False, "reason": "OWNER_DELEGATION_DISABLED"})):
+            with self.subTest(label):
+                root = self.root / label.replace(" ", "-")
+                root.mkdir()
+                git = lambda *args: subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True, timeout=20, shell=False,
+                                                   env={k: v for k, v in os.environ.items() if not k.upper().startswith("GIT_")}).stdout
+                git("init", "--quiet")
+                git("config", "core.autocrlf", "false")
+                (root / "config").mkdir()
+                (root / "docs").mkdir()
+                (root / a.POLICY_PATH).write_bytes(policy_bytes)
+                (root / a.AMENDMENT_PATH).write_bytes(amendment)
+                git("add", "--", a.AMENDMENT_PATH, a.POLICY_PATH)
+                git("-c", "user.name=Autonomy Test", "-c", "user.email=autonomy-test@local.invalid", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null",
+                    "commit", "--quiet", "-m", "synthetic fixture")
+                result = a.status(root=root, consent_path=self.root / "absent-consent.json")
+                self.assertTrue(result["amendment_bound"], result["amendment_reason"])
+                self.assertEqual(result["owner_delegation"], expected)
+                self.assertEqual(result["autonomy"], "DISABLED")  # no consent file: every code path stays off, the route is a separate gate
 
     def test_bounded_git_environment_and_failures(self):
         raw, p = self.checkout()

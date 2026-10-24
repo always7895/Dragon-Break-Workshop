@@ -2646,7 +2646,7 @@ namespace SkyrimModOps
             Check(DelegatedRoute.GateStatus(RtStatus(false, "CONSENT_ABSENT", new string[0])) == "REFUSED:NOT_HONOURED", "owner_delegation false (not honoured) is refused");
             Dictionary<string, object> noKey = RtStatus(true, "CONSENT_ABSENT", new string[0]);
             noKey.Remove("owner_delegation");
-            Check(DelegatedRoute.GateStatus(noKey) == "REFUSED:NOT_HONOURED", "an absent owner_delegation key (the committed policy) is refused: the route is inert");
+            Check(DelegatedRoute.GateStatus(noKey) == "REFUSED:NOT_HONOURED", "an absent owner_delegation key is refused");
             Dictionary<string, object> configured = RtStatus(true, "CONSENT_ABSENT", new string[0]);
             configured["owner_delegation"] = new Dictionary<string, object> { { "configured", true }, { "honoured", false }, { "reason", "AMENDMENT_SHA256_MISMATCH" } };
             Dictionary<string, object> unbound = RtStatus(true, "CONSENT_ABSENT", new string[0]);

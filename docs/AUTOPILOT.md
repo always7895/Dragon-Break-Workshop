@@ -29,6 +29,7 @@ Downloads-only trial pipeline: policy, consent and supply gates. All five paths 
 - Consent likewise is a procedural record, not a defence against a process with the user's write access.
 - `amendment_bound` binds text in an unsigned HEAD commit, not authenticated owner identity.
 - The exclusion ledger's checksum detects corruption, not authorship.
+- `owner_delegation` is `true` in the committed policy (ROUTE-1 enabling commit). It is a separate top-level key, not a code path, so it needs no consent: the launcher's delegated route works only while `autonomy-status` reports `owner_delegation.honoured` (valid policy, bound amendment, policy equal to HEAD, key true). `resolve_run`, `clear_stop`, `resume` and `grant_consent` each still need the owner's word; `start_observed` takes no word and relies on the granted consents and the clean-start, stop and dedicated-instance gates. Restore is not a delegated action.
 
 ## Command
 

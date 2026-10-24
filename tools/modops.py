@@ -7604,8 +7604,8 @@ def tf_binding(b) -> None:
     if (not tf_keys(p, ("name", "dir_id")) or not tf_safe_name(p["name"])
             or not (type(p["dir_id"]) is list and len(p["dir_id"]) == 2 and all(tf_count(v) for v in p["dir_id"]))):
         bad("has a malformed profile name or dir_id (a rounded or non-integer folder id is refused, never coerced)")
-    if b["admission"] is not None and not file_row(b["admission"]):
-        bad("has a malformed admission binding")
+    if b["admission"] is not None:
+        bad("names an admission, which no producer binds any more (the key stays null)")
     if not file_row(b["audit_report"]) or not file_row(b["formal_baseline"]) or not file_row(b["native_record"], ("path", "sha256")):
         bad("has a malformed audit report, native record or baseline binding")
     scenarios = b["scenarios"]
@@ -8136,13 +8136,13 @@ def tf_baseline(run: _TfRun, path: Path) -> tuple[list, bytes]:
 
 def tf_preaudit(run: _TfRun, b: dict, launch: Path, receipt: dict, *, automated: dict | None = None) -> tuple[dict, dict]:
     """(the audit's profile file hashes, a summary) of the recorded pre-audit: the report and native record are the bytes the launch binding
-    names, the report is a PASS stage report with a PASS nested audit that binds this receipt and admission, and the native argv is the
-    producer's closed form. The admission is not opened: its proof is the recorded pre-audit assertion, not independently reverified.
+    names, the report is a PASS stage report with a PASS nested audit that binds this receipt, and the native argv is the producer's closed form.
+    No admission is modelled: the report may not claim an admission intent and the argv may not carry --admission.
     automated (S5a-4a, ASTRA-9; None keeps every byte of the legacy form above) is {"inputs": the validated launch-inputs document, "profile_dir": the
     trial profile folder}: the report must pass audit_launch_gate with the native exit (0 or 3) and be the verdict the binding and the inputs record, the
-    native argv is the automated form without --admission, and both seeded INIs must be bound by the receipt and the audit (an unseeded or
+    native argv is the automated form, and both seeded INIs must be bound by the receipt and the audit (an unseeded or
     audit-unbound trial refuses); the summary carries seed_ini_launch_problem for the live files, which the assessor judges (Table F7b)."""
-    row, nrow, rr, adm = b["audit_report"], b["native_record"], b["receipt"], b["admission"]
+    row, nrow, rr = b["audit_report"], b["native_record"], b["receipt"]
 
     def bad(why):
         tf_fail("PREAUDIT_INVALID", f"the pre-audit report {why}")
@@ -8173,13 +8173,8 @@ def tf_preaudit(run: _TfRun, b: dict, launch: Path, receipt: dict, *, automated:
         return hits[0] if len(hits) == 1 else None
     if declared(rr["path"]) != rr["sha256"]:
         bad("inputs do not bind the receipt bytes")
-    intent = audit.get("generated_loose_intent")
-    if adm is None:
-        if "generated_loose_intent" in audit:
-            bad("claims an admission intent for a launch bound to none")
-    elif (declared(adm["path"]) != adm["sha256"] or type(intent) is not dict or intent.get("admission_sha256") != adm["sha256"]
-          or any(intent.get(k) is not False for k in ("review_assertions_authenticated", "runtime_ready", "accepted"))):
-        bad("does not bind the admission bytes and intent digest the launch binding declares")
+    if "generated_loose_intent" in audit:
+        bad("claims an admission intent for a launch bound to none")
     profile = audit.get("profile")
     shas = profile.get("sha256") if type(profile) is dict else None
     if type(shas) is not dict:
@@ -8205,8 +8200,6 @@ def tf_preaudit(run: _TfRun, b: dict, launch: Path, receipt: dict, *, automated:
                 ("path", row["path"]), ("text", "audit-new-trial")]
     if automated is None:
         expected += [("text", "--target-mo2"), ("path", b["mo2_root"]), ("text", "--receipt"), ("path", rr["path"])]
-        if adm is not None:
-            expected += [("text", "--admission"), ("path", adm["path"])]
     else:
         pinned = automated["inputs"]
         for flag, path in (("--plan", pinned["plan"]["path"]), ("--candidates", pinned["candidates"]["path"]), ("--request", pinned["request"]["path"]),
@@ -8214,8 +8207,7 @@ def tf_preaudit(run: _TfRun, b: dict, launch: Path, receipt: dict, *, automated:
             expected += [("text", flag), ("path", path)]
         expected += [("text", "--record-overrides"), ("text", "--container-layer")]
     tf_match_argv(argv, expected, "the pre-audit native argv")
-    summary = {"stage_status": doc.get("status"), "audit_result": audit.get("result"), "journal": bound["journal"], "attempt": bound["attempt"], "trial": bound["trial"],
-               "admission_proof": "recorded pre-audit assertion, not independently reverified" if adm is not None else "no admission bound"}
+    summary = {"stage_status": doc.get("status"), "audit_result": audit.get("result"), "journal": bound["journal"], "attempt": bound["attempt"], "trial": bound["trial"]}
     if automated is not None:
         verdict, blocking = audit_launch_gate(doc, code)
         seen = automated["inputs"]["audit"]

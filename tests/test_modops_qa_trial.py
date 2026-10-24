@@ -7,6 +7,7 @@ the real instance, or reads a real instance, formal save, baseline or %APPDATA%/
 The producer runs once per scenario inside ONE PowerShell process per batch: `& script.ps1` returns to the driver at the script's own `exit`.
 """
 import ast
+import contextlib
 import hashlib
 import json
 import os
@@ -52,6 +53,20 @@ def clean_env(**extra) -> dict:
                PSModulePath=str(POWERSHELL.parent / "Modules"))
     env.update(extra)
     return env
+
+
+def launcher_machine_patches(local, roaming, documents, settings, dedicated, real, game_data, baseline, toolkit):
+    """MARKER-FIX-1: the patches that make tools/modops.py see a fake launcher machine (the known folders Local and Roaming AppData and Documents, the settings file, the dedicated and the real
+    instance, the game's Data folder, the formal baseline and a checkout-mode toolkit root); an ExitStack to use as a context manager. Nothing of the real machine is named."""
+    autonomy = modops.toolkit_sibling("autonomy")
+    stack = contextlib.ExitStack()
+    for patch in (mock.patch.object(autonomy, "_local_appdata", return_value=Path(local)), mock.patch.object(autonomy, "_roaming_appdata", return_value=Path(roaming)),
+                  mock.patch.object(modops, "documents_dir", return_value=Path(documents)), mock.patch.object(modops, "LOCAL_SETTINGS", Path(settings)),
+                  mock.patch.object(modops, "AUTOPILOT_MO2_ROOT", str(dedicated)), mock.patch.object(modops, "DEFAULT_MO2", str(real)),
+                  mock.patch.object(modops, "GAME_DATA", str(game_data)), mock.patch.object(modops, "FORMAL_BASELINE", Path(baseline)),
+                  mock.patch.object(modops, "DEDICATED_TOOLKIT_ROOT", Path(toolkit))):
+        stack.enter_context(patch)
+    return stack
 
 
 # --------------------------------------------------------------------------------------------------------------- stubs
@@ -218,10 +233,16 @@ def option(name, default=None):
 if command == "autopilot":
     n = bump("marker")
     spec = state().get("marker", {})
+    out = Path(option("--json"))
+    with open(os.environ["QA_TEST_EVENTS"] + ".marker", "a", encoding="utf-8") as fh:  # what the producer made in the verdict's folder before it asked (a file of its own: the event list stays as it was)
+        fh.write(("|".join(sorted(os.listdir(out.parent))) if out.parent.is_dir() else "<absent>") + "\n")
     if spec.get("crash"):
         print("boom", file=sys.stderr)
         sys.exit(2)
-    out = Path(option("--json"))
+    guard = state().get("marker_guard")  # the CLI checks the destination before anything is written (dedicated_output_check)
+    if guard and os.path.normcase(os.path.abspath(str(out))).startswith(os.path.normcase(os.path.abspath(guard)) + os.sep):
+        print(str(out) + ": it is, contains or lies inside the local settings folder, or its separation from it cannot be proven; nothing was written", file=sys.stderr)
+        sys.exit(1)
     doc = {"schema": "modops.autopilot-launch-marker-check.v1", "ok": True, "mode": "live", "problem": None, "session": option("--session"), "run": option("--verify-launch-marker")}
     doc.update(spec.get("doc", {}))
     if not spec.get("nowrite"):
@@ -325,6 +346,8 @@ class World:
         self.prep = self.run / "work/stages/00001-prep"
         self.out = self.run / "work/stages/00002-runtime" / f"trial-launch-{SESSION}"
         self.state_path, self.events, self.baseline = r / "state.json", r / "events.txt", r / "baseline/FORMAL-SAVES.json"
+        self.tmp = r / "tmp"  # the default TEMP and TMP of the producer: where its dedicated-instance outputs go (MARKER-FIX-1)
+        self.temp_dir = self.tmp  # the TEMP and TMP this world's case hands the producer (a scenario setup may move it, before case() is called)
         self.inputs_path = self.prep / "launch-inputs.json"
         self.profile = self.mo2 / "profiles" / TRIAL
         self.receipt = self.mo2 / "modops/new-installs" / IID / "receipt.json"
@@ -378,6 +401,7 @@ class World:
         # the formal saves and their baseline
         self.put(self.saves_root / "a.ess", b"formal save")
         self.put(self.baseline, json.dumps({"roots": [str(self.saves_root)], "count": 1, "files": [{"path": str(self.saves_root / "a.ess"), "sha256": sha(b"formal save")}]}))
+        self.tmp.mkdir(parents=True, exist_ok=True)
         # the run folder with the pinned inputs
         self.put(self.run / ".modops-autopilot", RUN_MARKER_BYTES)
         self.put(self.run / "run.json", b"{}")
@@ -430,7 +454,7 @@ class World:
              "TrialAutomatedInputs": str(self.inputs_path), "PreauditTimeoutSec": 600, "ObserveSec": 1, "NoVision": True, "KeepLogs": True}
         e = {"MODOPS_MO2_ROOT": str(self.mo2), "MODOPS_GAME_DATA": str(self.game / "Data"), "MODOPS_LOCAL_SETTINGS": str(self.root / "none.json"),
              "MODOPS_PYTHON": sys.executable, "MODOPS_TRIAL_QA_JOB": JOB, "MODOPS_TRIAL_QA_JOB_VERSION": "1", "MODOPS_TRIAL_QA_SESSION": SESSION,
-             "QA_TEST_STATE": str(self.state_path), "QA_TEST_EVENTS": str(self.events), "QA_TEST_MYGAMES": str(self.mygames)}
+             "QA_TEST_STATE": str(self.state_path), "QA_TEST_EVENTS": str(self.events), "QA_TEST_MYGAMES": str(self.mygames), "TEMP": str(self.temp_dir), "TMP": str(self.temp_dir)}
         a.update(args or {})
         e.update(env or {})
         for name in drop_args:
@@ -450,8 +474,11 @@ class Outcome:
         self.exit, self.text, self.threw, self.ms = record["exit"], record["text"], record["threw"], record["ms"]
         w = self.world
         self.events = w.events.read_text("utf-8").splitlines() if w.events.is_file() else []
+        marker_file = w.events.with_name(w.events.name + ".marker")
+        self.marker_parents = marker_file.read_text("utf-8").splitlines() if marker_file.is_file() else []  # one line per marker call: the entries of the verdict's folder at the call
         self.out_exists = w.out.is_dir()
         self.files = sorted(p.name for p in w.out.iterdir()) if self.out_exists else []
+        self.temp_left = sorted(p.name for p in w.temp_dir.iterdir()) if w.temp_dir.is_dir() else []  # what the producer left in its temp folder
         self.result = json.loads((w.out / "result.json").read_text("utf-8")) if (w.out / "result.json").is_file() else None
         self.manifest = json.loads((w.out / "evidence-manifest.json").read_text("utf-8")) if (w.out / "evidence-manifest.json").is_file() else None
         self.refusal = modops.tf_refusal_line(self.text)
@@ -640,6 +667,10 @@ class AutomatedReaderTests(unittest.TestCase):
         modops.tf_binding(v1)
         refused(self, modops.tf_binding, binding_v2(), code="BINDING_INVALID")
         refused(self, modops.tf_binding_v2, v1, code="BINDING_INVALID")
+        # P-L0F0 (MIN-2b): -TrialAdmission is gone, so the key stays in the document but only as null; a v1 binding that names an admission is refused, valid row or not
+        refused(self, modops.tf_binding, dict(v1, admission=dict(v1["audit_report"])), code="BINDING_INVALID")
+        refused(self, modops.tf_binding, dict(v1, admission={"path": "x"}), code="BINDING_INVALID")
+        self.assertIn("admission", modops.TF_BINDING_KEYS)
 
     def test_binding_v2_is_exact(self):
         modops.tf_binding_v2(binding_v2())
@@ -754,6 +785,24 @@ class BatchCase(unittest.TestCase):
     def out(self, label):
         return self.outcomes[label]
 
+    def assertMarkerVerdictInTemp(self, label):
+        """MARKER-FIX-1: the one marker call of the scenario (None of them: False) was given `--json <TEMP>\\modops-qa-<session>-<32 hex>.json`, a file directly in the temp folder and outside the
+        run folder; the producer had created nothing in that folder when it made the call (the CLI checks the destination before it writes anything); and nothing is left behind, whatever the
+        validator did (a crash, no verdict, a malformed one, a refusal)."""
+        out = self.out(label)
+        calls = [e for e in out.events if e.startswith("modops autopilot")]
+        if not calls:
+            return False
+        self.assertEqual(len(calls), 1, label)
+        target = Path(calls[0].rsplit(" --json ", 1)[1])
+        self.assertEqual(os.path.normcase(os.path.realpath(target.parent)), os.path.normcase(os.path.realpath(out.world.temp_dir)), label)
+        self.assertRegex(target.name, "^modops-qa-" + SESSION + "-[0-9a-f]{32}\\.json$", label)
+        self.assertFalse(os.path.normcase(str(target)).startswith(os.path.normcase(str(out.world.run)) + os.sep), label)
+        self.assertEqual(out.marker_parents, [""], label)  # the folder of the verdict was empty at the call: no file, no folder made before the CLI could judge the path
+        self.assertEqual(out.temp_left, [], label)
+        self.assertEqual([p.name for p in out.world.run.glob("work/qa-marker-*")], [], label)
+        return True
+
     def assertRefused(self, label, reason, folder=False):
         out = self.out(label)
         self.assertEqual((out.exit, out.refusal, out.out_exists, out.started(), out.digest), (1, reason, folder, False, None), label + "\n" + out.text[-900:])
@@ -814,7 +863,7 @@ def refusal_scenarios(base):
 
     def add(label, setup=None, **case):
         return add_scenario(items, base, label, setup, **case)
-    for name, args in {"admission": {"TrialAdmission": "x"}, "pilot": {"Pilot": "x"}, "scene": {"Scene": "x"}, "autoframes": {"AutoFrames": True},
+    for name, args in {"pilot": {"Pilot": "x"}, "scene": {"Scene": "x"}, "autoframes": {"AutoFrames": True},
                        "keeprunning": {"KeepRunning": True}, "installreport": {"InstallReport": "x"}, "frames": {"Frames": "x"}, "shot": {"ShotEverySec": 5}}.items():
         add("args forbidden " + name, args=args)
     add("args no NoVision", drop_args=("NoVision",))
@@ -858,6 +907,15 @@ def refusal_scenarios(base):
     add("marker two run markers", lambda w: w.put(w.root / ".modops-autopilot", RUN_MARKER_BYTES))  # one above the run: the nearest is the right folder, the pair is still ambiguous
     add("marker run marker changed", lambda w: w.put(w.run / ".modops-autopilot", b"another" + chr(10).encode()))
     add("marker outdir elsewhere", lambda w: (w.root / "elsewhere").mkdir(), args=lambda w: {"OutDir": str(w.root / "elsewhere" / f"trial-launch-{SESSION}")})
+
+    def temp_in_the_data_root(w):
+        """MARKER-FIX-1: the user's TEMP lies inside the launcher's data root, <Local>\\SkyrimModOps. The stub refuses the destination the way the CLI's dedicated_output_check does, before it
+        writes anything; the producer must not have made a file or a folder there."""
+        data = w.root / "Local" / "SkyrimModOps"
+        w.temp_dir = data / "Temp"
+        w.temp_dir.mkdir(parents=True)
+        w.state["marker_guard"] = str(data)
+    add("marker temp inside the data root", temp_in_the_data_root)
     add("inputs missing", lambda w: w.inputs_path.unlink())
     add("inputs not json", write_raw_inputs(lambda w: b"not json"))
     add("inputs duplicate key", write_raw_inputs(lambda w: b'{"schema":"modops.qa-trial-automated-inputs.v1",' + canonical(w.inputs())[1:]))
@@ -952,6 +1010,32 @@ class AutomatedRefusalTests(BatchCase):
         self.assertEqual(good[0].split(" ")[0:3], ["modops", "autopilot", "--verify-launch-marker"])
         self.assertIn(f"--session {SESSION}", good[0])
         self.assertIn(str(world.run), good[0])
+
+    def test_the_marker_verdict_is_a_new_file_of_the_temp_folder_never_in_the_run_folder(self):
+        """MARKER-FIX-1: modops refuses a dedicated-instance output anywhere inside %LOCALAPPDATA%\\SkyrimModOps, where the launcher keeps every run (QS5 attempt 3: MARKER_BINDING after
+        1.6 s). The producer passes `--json <TEMP>\\modops-qa-<session>-<32 hex>.json` in every scenario that reaches the validator, makes nothing before the call and leaves nothing after it."""
+        seen = sum(1 for label in self.scenarios if self.assertMarkerVerdictInTemp(label))
+        self.assertGreaterEqual(seen, 20)
+
+    def test_a_temp_folder_inside_the_launcher_data_root_is_refused_and_the_producer_created_nothing_there(self):
+        """MARKER-FIX-1 (Astra A1): with TEMP inside <Local>\\SkyrimModOps the producer still passes a plain new file path to the CLI, whose dedicated_output_check refuses it before any write:
+        the REAL check is run on the very path the producer gave, in the fake launcher layout of this scenario, and the producer made neither a file nor a folder in that data root."""
+        label = "marker temp inside the data root"
+        self.assertRefused(label, "MARKER_BINDING")
+        self.assertTrue(self.assertMarkerVerdictInTemp(label))  # empty at the call and afterwards
+        out = self.out(label)
+        w = out.world
+        data = w.root / "Local" / "SkyrimModOps"
+        target = Path(next(e for e in out.events if e.startswith("modops autopilot")).rsplit(" --json ", 1)[1])
+        self.assertEqual(target.parent, data / "Temp")
+        self.assertEqual(sorted(str(p.relative_to(data)) for p in data.rglob("*")), ["Temp"])  # nothing in the data root but the TEMP folder this test made
+        (w.checkout / "private-evidence").mkdir(exist_ok=True)
+        with launcher_machine_patches(w.root / "Local", w.root / "Roaming", w.root / "Docs", w.root / "no-settings.json", w.mo2, w.real, w.game / "Data", w.baseline, w.checkout):
+            with self.assertRaises(modops.ModopsError) as caught:
+                modops.dedicated_output_check(target, w.mo2)
+        self.assertEqual(caught.exception.code, "DEDICATED_OUTPUT_UNSAFE")
+        self.assertIn("the local settings folder", str(caught.exception))
+        self.assertFalse(target.exists())
 
     def test_inputs(self):
         for label in self.labels("inputs "):
@@ -1052,6 +1136,10 @@ class AutomatedBindingTests(BatchCase):
     @classmethod
     def setUpClass(cls):
         cls.run_scenarios(binding_scenarios)
+
+    def test_every_scenario_verifies_the_marker_through_the_temp_folder_and_leaves_it_clean(self):
+        """MARKER-FIX-1: past the marker gate the folder of the verdict is already removed, whatever stops the run later."""
+        self.assertTrue(all(self.assertMarkerVerdictInTemp(label) for label in self.scenarios))
 
     def test_the_formal_precheck_failure_has_its_own_variant_and_still_records_the_idle_reading(self):
         """The first idle reading is kept for the record (owner_idle_s) and decides nothing: a changed formal save ends the run as FORMAL_PRECHECK_FAILED whatever it was."""
@@ -1173,6 +1261,10 @@ class AutomatedLaunchTests(BatchCase):
     @classmethod
     def setUpClass(cls):
         cls.run_scenarios(launch_scenarios)
+
+    def test_every_scenario_verifies_the_marker_through_the_temp_folder_and_leaves_it_clean(self):
+        """MARKER-FIX-1: a started launch has passed the marker gate with its verdict in the temp folder, and the producer leaves nothing there at its end."""
+        self.assertTrue(all(self.assertMarkerVerdictInTemp(label) for label in self.scenarios))
 
     def test_the_whole_flow_in_order_with_the_exact_argv_and_a_valid_binding(self):
         out = self.assertEvidence("happy", "started", 1)
@@ -1334,6 +1426,23 @@ foreach ($case in $cases.cases) {
         $line = [string](Test-QaAutoExempt $case.need $case.mo2 $case.profiles)
       }
       'sha' { $clock = [Diagnostics.Stopwatch]::StartNew(); $r = Get-QaAutoFileSha256 $case.path $clock ([double]$case.seconds); $line = if ($null -eq $r) { 'NULL' } else { $r } }
+      'verdictpath' { $env:TEMP = $case.temp; $env:TMP = $case.temp; $line = [string](Get-QaAutoVerdictPath $case.session) }
+      'marker' {
+        # the script's own Test-QaAutoMarkerBinding with a fixed verdict path and a fake native call, both defined in a child scope so that nothing outlives the case
+        $script:QaAutoBudget = @{ marker_binding = 30 }
+        $script:QaFakeCalls = 0; $script:QaFakeJson = ''; $script:QaFakeResult = $null
+        & {
+          function Get-QaAutoVerdictPath([string]$Session) { return $case.path }
+          function Invoke-QaAutoNative([string]$Name, [string]$FilePath, [string[]]$NativeArgs, [int]$TimeoutSec, [string]$RecordDir) {
+            $script:QaFakeCalls++
+            $script:QaFakeJson = $NativeArgs[[Array]::IndexOf($NativeArgs, '--json') + 1]
+            if ($null -ne $case.write) { [IO.File]::WriteAllText($script:QaFakeJson, [string]$case.write, (New-Object System.Text.UTF8Encoding($false))) }
+            return [pscustomobject]@{ Reason = [string]$case.reason; ExitCode = [int]$case.exit; RootProcessExited = $true; ProcessTreeClean = $true }
+          }
+          $script:QaFakeResult = Test-QaAutoMarkerBinding 'C:\\run' $case.session 'python' 'modops.py'
+        }
+        $line = ConvertTo-Json -Compress ([ordered]@{ result = [bool]$script:QaFakeResult; calls = $script:QaFakeCalls; json = $script:QaFakeJson })
+      }
     }
   } catch { $line = 'THROW ' + $_.Exception.Message }
   "$i|$line"
@@ -1490,6 +1599,62 @@ class ScriptFunctionTests(unittest.TestCase):
         edit_tree("no iid in the name", name="Old", iid=OLD_IID, rows=[{"profile": "Old", "receipt": f"modops/new-installs/{OLD_IID}/receipt.json", "receipt_sha256": "0" * 64, "dir_id": ["1", "2"]}])
         for label, c in exempt.items():
             add("exempt " + label, c)
+        # MARKER-FIX-1: the verdict path of the marker check, built under the temp folder of a fake launcher machine
+        cls.layout = cls.launcher_layout()
+        temp = str(cls.layout["temp"])
+        for label in ("verdictpath", "verdictpath again"):
+            add(label, {"op": "verdictpath", "temp": temp, "session": SESSION})
+        for n, bad in enumerate(("", "abc", SESSION.upper(), SESSION + "0", SESSION[:-1], "..\\" + SESSION[3:], SESSION[:-1] + "\n", SESSION[:-1] + "g")):
+            add(f"verdictpath bad session {n}", {"op": "verdictpath", "temp": temp, "session": bad})
+        add("verdictpath to publish", {"op": "verdictpath", "temp": temp, "session": SESSION})
+        add("verdictpath temp inside the data root", {"op": "verdictpath", "temp": str(cls.layout["data_temp"]), "session": SESSION})
+        # Astra A2/A1: the script's own Test-QaAutoMarkerBinding over a fixed verdict path and a fake native call. It deletes only a file it proved absent before the call, never
+        # touches a path that already exists, and makes no folder.
+        verdict = json.dumps({"schema": "modops.autopilot-launch-marker-check.v1", "ok": True, "mode": "live", "problem": None, "session": SESSION, "run": "C:\run"})
+        unbound = json.dumps({"schema": "modops.autopilot-launch-marker-check.v1", "ok": False, "mode": "live", "problem": "RUN_FOREIGN", "session": SESSION, "run": "C:\run"})
+        own = cls.layout["temp"] / "ownership"
+        own.mkdir()
+        cls.owned = {}
+
+        def marker(label, name, write=None, exit_code=0, reason="PASS", before=None, folder=None):
+            path = (own / name) if folder is None else (own / folder / name)
+            if before is not None:
+                if before == "folder":
+                    path.mkdir(parents=True)
+                    (path / "inner.txt").write_bytes(b"inner")
+                else:
+                    path.write_bytes(before)
+            cls.owned[label] = path
+            add("marker " + label, {"op": "marker", "path": str(path), "session": SESSION, "write": write, "exit": exit_code, "reason": reason})
+        marker("bound", "bound.json", write=verdict)
+        marker("unbound verdict", "unbound.json", write=unbound)
+        marker("no verdict written", "none.json")
+        marker("native refused", "refused.json", exit_code=1, reason="NONZERO_EXIT")
+        marker("native failed after writing", "failed.json", write="junk", exit_code=1, reason="NONZERO_EXIT")
+        marker("existing file", "existing.json", write=verdict, before=b"another process owns this file\n")
+        marker("existing file with a bound verdict", "existing-bound.json", write=verdict, before=verdict.encode("utf-8"))
+        marker("existing folder", "existing-folder.json", write=verdict, before="folder")
+        marker("parent folder absent", "absent.json", folder="no-such-folder")
+
+    @classmethod
+    def launcher_layout(cls):
+        r"""A fake launcher machine: the launcher's data root with a run (<Local>\SkyrimModOps\autopilot\run-<id>), Roaming, the temp folder, the dedicated and the real instance, the
+        game, Documents, the formal saves with their baseline and a checkout-mode toolkit. Nothing here is the real %LOCALAPPDATA%."""
+        h = cls.base / "launcher"
+        layout = {"local": h / "Local", "roaming": h / "Roaming", "temp": h / "Temp", "dedicated": h / "MO2-Dedicated", "real": h / "MO2-Real", "game": h / "Game",
+                  "documents": h / "Documents", "saves": h / "Saves", "toolkit": h / "toolkit", "baseline": h / "baseline" / "FORMAL-SAVES.json"}
+        layout["run"] = layout["local"] / "SkyrimModOps" / "autopilot" / "run-20261024T080000000Z-0123abcd"
+        layout["data_temp"] = layout["local"] / "SkyrimModOps" / "Temp"  # a user TEMP inside the launcher's data root
+        for folder in (layout["run"] / "work", layout["data_temp"], layout["roaming"], layout["temp"], layout["dedicated"], layout["real"], layout["game"] / "Data", layout["documents"], layout["saves"],
+                       layout["toolkit"] / "private-evidence", layout["baseline"].parent):
+            folder.mkdir(parents=True)
+        layout["baseline"].write_text(json.dumps({"roots": [str(layout["saves"])], "count": 0, "files": []}), encoding="utf-8")
+        return layout
+
+    def launcher_machine(self):
+        """The patches that make tools/modops.py see the fake launcher machine (its known folders and instances); use as a context manager."""
+        L = self.layout
+        return launcher_machine_patches(L["local"], L["roaming"], L["documents"], L["toolkit"] / "no-settings.json", L["dedicated"], L["real"], L["game"] / "Data", L["baseline"], L["toolkit"])
 
     @staticmethod
     def upper_baseline(world):
@@ -1546,6 +1711,75 @@ class ScriptFunctionTests(unittest.TestCase):
         self.assertEqual(self.result("identity junction"), f"{link.st_dev}:{link.st_ino}")
         self.assertNotEqual(self.result("identity junction"), self.result("identity folder"))  # a link is itself, never its target
         self.assertEqual(self.result("identity missing"), "NULL")
+
+    def test_the_verdict_path_is_a_new_file_of_the_temp_folder_named_for_the_session(self):
+        """MARKER-FIX-1: Get-QaAutoVerdictPath (the script's own text) is pure, names the session, differs per call, makes neither a file nor a folder and takes nothing but a 32-character
+        lowercase hexadecimal session."""
+        temp = os.path.normcase(os.path.realpath(self.layout["temp"]))
+        first, second = self.result("verdictpath"), self.result("verdictpath again")
+        for path in (first, second):
+            self.assertEqual(os.path.normcase(os.path.realpath(Path(path).parent)), temp)
+            self.assertRegex(Path(path).name, "^modops-qa-" + SESSION + "-[0-9a-f]{32}\\.json$")
+            self.assertFalse(Path(path).exists(), "the helper builds a path and creates nothing")
+        self.assertNotEqual(first, second)
+        self.assertEqual([p.name for p in self.layout["temp"].iterdir() if p.is_dir()], ["ownership"], "the helper made no folder in the temp folder")
+        bad = [label for label in self.index if label.startswith("verdictpath bad session ")]
+        self.assertEqual(len(bad), 8)
+        for label in bad:
+            with self.subTest(label):
+                self.assertEqual(self.result(label), "THROW the session is not 32 lowercase hexadecimal characters")
+
+    def test_the_verdict_path_is_accepted_by_the_real_dedicated_output_check_where_the_run_folder_and_a_temp_inside_the_data_root_are_refused(self):
+        r"""MARKER-FIX-1, the launcher layout: a run in <Local>\SkyrimModOps\autopilot\run-<id>. The real dedicated_output_check refuses the path the producer used to build (<run>\work\qa-marker-
+        <guid>.json), every other place in the launcher's data and consent folders, and the path the script's own function builds when the user's TEMP lies inside the data root (Astra A1: the
+        CLI judges the path before anything is written, and the helper made nothing there); it accepts the path built under the real temp folder, which dedicated_publish then creates once.
+        The launcher's own outputs are outside: the recovery record folder is a sibling of the data root and its status files are in the temp folder."""
+        L = self.layout
+        new = Path(self.result("verdictpath to publish"))
+        inside = Path(self.result("verdictpath temp inside the data root"))
+        old = L["run"] / "work" / ("qa-marker-" + "a" * 32 + ".json")
+        self.assertEqual(os.path.normcase(os.path.realpath(inside.parent)), os.path.normcase(os.path.realpath(L["data_temp"])))
+        self.assertEqual(list(L["data_temp"].iterdir()), [], "the helper made nothing in the data root")
+        with self.launcher_machine():
+            for label, refused in (("the run's work folder (the old verdict path)", old), ("the data root", L["local"] / "SkyrimModOps" / "x.json"),
+                                   ("the delegation state folder", L["local"] / "SkyrimModOps" / "delegation" / "state" / "x.json"), ("a temp folder inside the data root", inside),
+                                   ("the consent folder", L["roaming"] / "SkyrimModOps" / "x.json")):
+                with self.subTest(label), self.assertRaises(modops.ModopsError) as caught:
+                    modops.dedicated_output_check(refused, L["dedicated"])
+                self.assertEqual(caught.exception.code, "DEDICATED_OUTPUT_UNSAFE", label)
+                self.assertIn("the local settings folder" if "consent" not in label else "the consent folder", str(caught.exception), label)
+            self.assertEqual(modops.dedicated_output_check(new, L["dedicated"]), Path(os.path.abspath(new)))
+            self.assertEqual(modops.dedicated_publish(new, L["dedicated"], b'{"ok":true}\n'), Path(os.path.abspath(new)))
+            self.assertEqual(new.read_bytes(), b'{"ok":true}\n')
+            with self.assertRaises(modops.ModopsError):  # create-only: the second write is refused
+                modops.dedicated_publish(new, L["dedicated"], b"{}")
+            self.assertEqual(list(L["data_temp"].iterdir()), [], "nothing was written into the data root")
+            for accepted in (L["local"] / "SkyrimModOps-LaunchRecovery" / "run-1-20261024T080000Z-0123abcd" / "recovery-record.json", L["temp"] / ("modops-dedicated-" + "b" * 32 + ".json")):
+                self.assertEqual(modops.dedicated_output_check(accepted, L["dedicated"]), Path(os.path.abspath(accepted)), str(accepted))
+
+    def test_the_marker_check_owns_only_the_file_it_proved_absent_and_makes_no_folder(self):
+        """MARKER-FIX-1 (Astra A2, A1): the script's own Test-QaAutoMarkerBinding with a fixed verdict path and a fake native call. A path that already exists (another process's file, even one
+        holding a bound verdict, or a folder) is $false without a native call and is left byte for byte as it was; a file the call proved absent is the only thing its finally block deletes, on
+        every outcome; and no folder is made for it."""
+        def outcome(label):
+            return json.loads(self.result("marker " + label))
+        for label in ("bound", "unbound verdict", "no verdict written", "native refused", "native failed after writing"):
+            with self.subTest(label):
+                got, path = outcome(label), self.owned[label]
+                self.assertEqual((got["result"], got["calls"], got["json"]), (label == "bound", 1, str(path)))
+                self.assertFalse(path.exists(), "the file this call made is removed")
+        self.assertEqual(outcome("existing file"), {"result": False, "calls": 0, "json": ""})
+        self.assertEqual(self.owned["existing file"].read_bytes(), b"another process owns this file\n")
+        existing = self.owned["existing file with a bound verdict"]
+        self.assertEqual(outcome("existing file with a bound verdict"), {"result": False, "calls": 0, "json": ""})
+        self.assertEqual(json.loads(existing.read_bytes())["ok"], True)  # an existing file is never trusted and never touched
+        folder = self.owned["existing folder"]
+        self.assertEqual(outcome("existing folder"), {"result": False, "calls": 0, "json": ""})
+        self.assertEqual([p.name for p in folder.iterdir()], ["inner.txt"])
+        self.assertEqual((folder / "inner.txt").read_bytes(), b"inner")
+        absent = self.owned["parent folder absent"]
+        self.assertEqual(outcome("parent folder absent"), {"result": False, "calls": 1, "json": str(absent)})
+        self.assertFalse(absent.parent.exists(), "the producer made no folder for the verdict")
 
     def test_the_bounded_formal_check(self):
         def fmt(passed, current, added=(), removed=(), changed=(), unverified=""):
@@ -2072,7 +2306,11 @@ class ScriptTextTests(unittest.TestCase):
         names = re.findall(r"\$(\w+)(?:\s*=|,|\s*$)", block, re.M)
         for new in ("TrialAutomatedInputs", "PreauditTimeoutSec"):
             self.assertIn(new, names)
-        self.assertEqual(len(names), 23)
+        self.assertEqual(len(names), 22)  # MIN-2b (P-L0F0): -TrialAdmission is gone
+        self.assertNotIn("TrialAdmission", names)
+        for gone in ("TrialAdmission", "trialHasAdmission", "$T.admission", "$t.admission", "$admissionBinding", "--admission"):
+            self.assertNotIn(gone, self.text, gone)
+        self.assertEqual(self.text.count("admission = $null"), 2)  # the binding documents keep the key, null in v1 and v2
         self.assertIn("[ValidateRange(60,900)][int]$FrameSeconds = 180", self.text)  # untouched
 
     def test_the_budget_guard_before_the_game_and_no_prompt_output_in_the_helpers(self):
@@ -2084,6 +2322,44 @@ class ScriptTextTests(unittest.TestCase):
             self.assertNotIn("exit ", body, name)
         for name in ("Stop-QaPreRefusal", "Complete-QaAuto"):
             self.assertIn("exit", ps_function(self.text, name))
+
+    def test_the_marker_verdict_path_is_a_new_file_of_the_temp_folder_and_the_producer_makes_no_folder(self):
+        """MARKER-FIX-1: tools/modops.py refuses a dedicated-instance output inside %LOCALAPPDATA%\\SkyrimModOps, where the launcher keeps every run (QS5 attempt 3). The verdict of
+        `autopilot --verify-launch-marker` therefore goes to a new file directly in [IO.Path]::GetTempPath() (the launcher's own pattern), read back as before. The producer creates no folder
+        (the CLI judges the path before anything is written: Astra A1), refuses a path that already exists and deletes only the file it proved absent before the call (Astra A2)."""
+        helper = ps_function(self.text, "Get-QaAutoVerdictPath")
+        self.assertIn("[IO.Path]::GetTempPath()", helper)
+        self.assertIn("('modops-qa-' + $Session + '-' + [guid]::NewGuid().ToString('N') + '.json')", helper)
+        self.assertIn("if ($Session -cnotmatch '^[0-9a-f]{32}\\z') { throw", helper)
+        for forbidden in ("$RunDir", "$OutDir", "LocalApplicationData", "LOCALAPPDATA", "SkyrimModOps", "CreateDirectory", "New-Item", "Delete"):
+            self.assertNotIn(forbidden, helper, forbidden)
+        body = ps_function(self.text, "Test-QaAutoMarkerBinding")
+        self.assertIn("$json = Get-QaAutoVerdictPath $Session", body)
+        self.assertIn("if ([IO.File]::Exists($json) -or [IO.Directory]::Exists($json)) { return $false }\n    $owned = $true\n    $native = Invoke-QaAutoNative 'marker'", body)
+        self.assertIn("'--verify-launch-marker', $RunDir, '--session', $Session, '--json', $json)", body)
+        self.assertIn("(Read-QaTrialFile $json 65536 'marker verdict')", body)
+        for forbidden in ("Join-Path", "$RunDir)", "work\\", "qa-marker", "LocalApplicationData", "CreateDirectory", "New-Item", "Directory]::Delete", "Remove-Item", "-Recurse"):
+            self.assertNotIn(forbidden, body, forbidden)
+        self.assertEqual(body.count("$owned = $true"), 1)
+        self.assertEqual(body.count("::Delete("), 1)
+        self.assertRegex(body, r"  finally \{ try \{ if \(\$owned -and \$json -and \[IO\.File\]::Exists\(\$json\)\) \{ \[IO\.File\]::Delete\(\$json\) \} \} catch \{ \} \}\s*\}\s*\Z")
+
+    def test_the_audit_of_the_dedicated_outputs_the_producer_asks_for(self):
+        """MARKER-FIX-1 audit pin: the only command of this script whose output tools/modops.py guards with dedicated_output_check is `autopilot --verify-launch-marker`, once. The
+        `--json` of autonomy-status is written by write_json without that guard (it stays in the run folder); the dedicated-instance, recovery and route-state commands are not run here."""
+        code = "\n".join(line for line in self.text.splitlines() if not line.lstrip().startswith("#"))
+        self.assertEqual(code.count("--verify-launch-marker"), 1)
+        self.assertEqual(code.count("'--json', $json"), 2)  # the marker verdict and autonomy-status (the legacy vision call names its own file)
+        self.assertEqual(code.count("'autonomy-status', '--json', $json)"), 1)
+        for name in ("'dedicated-instance'", "'--recover-launch'", "'route-state'", "'--for-mark'"):
+            self.assertNotIn(name, code, name)
+        policy = ps_function(self.text, "Test-QaAutoPolicy")
+        self.assertIn("$json = Join-Path $RunDir ('work\\qa-autonomy-'", policy)
+        modops_text = (ROOT / "tools/modops.py").read_text("utf-8")
+        status = modops_text[modops_text.index("def cmd_autonomy_status(args):"):modops_text.index("def cmd_route_state(args):")]
+        self.assertIn("write_json(Path(args.json), result)", status)
+        for guarded in ("dedicated_output_check", "dedicated_publish"):
+            self.assertNotIn(guarded, status)
 
 
 class DefaultInstanceAuditTests(apt.ProtectionFixture):

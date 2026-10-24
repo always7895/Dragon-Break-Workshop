@@ -1081,8 +1081,8 @@ class AssessTests(apt.ProtectionFixture):
         binding = dict(rows, audit_report={"path": str(folder / "trial-preaudit.json"), "bytes": len(compact(report)), "sha256": sha(compact(report))},
                        native_record={"path": str(folder / "trial-preaudit.native.json"), "sha256": sha(compact(native))})
         lists, summary = modops.tf_preaudit(modops._TfRun(), binding, folder, st.receipt)
-        self.assertEqual(sorted(summary), ["admission_proof", "attempt", "audit_result", "journal", "stage_status", "trial"])
-        self.assertEqual((summary["stage_status"], summary["audit_result"], summary["admission_proof"]), ("PASS", "PASS", "no admission bound"))
+        self.assertEqual(sorted(summary), ["attempt", "audit_result", "journal", "stage_status", "trial"])
+        self.assertEqual((summary["stage_status"], summary["audit_result"]), ("PASS", "PASS"))
         self.assertEqual(lists, {k.lower(): v for k, v in st.report["audit"]["profile"]["sha256"].items()})
         for label, edit in (("exit 3", lambda n: n["native_result"].update(Reason="NONZERO_EXIT", ExitCode=3)), ("the automated timeout", lambda n: n.update(timeout_seconds=600)),
                             ("the automated argv", lambda n: n["argv"].extend(["--record-overrides", "--container-layer"]))):
@@ -1283,31 +1283,25 @@ class AssessTests(apt.ProtectionFixture):
                        native_record={"path": str(folder / "trial-preaudit.native.json"), "sha256": sha((folder / "trial-preaudit.native.json").read_bytes())})
         return folder, binding, native
 
-    def test_L1F2_the_legacy_admission_branch_of_the_pre_audit_is_pinned(self):
-        folder, binding, native = self.legacy_case("legacy-admission", admission=True)
-        lists, summary = modops.tf_preaudit(modops._TfRun(), binding, folder, self.st.receipt)
-        self.assertEqual((summary["stage_status"], summary["audit_result"], summary["admission_proof"]),
-                         ("PASS", "PASS", "recorded pre-audit assertion, not independently reverified"))
-        self.assertEqual(sorted(summary), ["admission_proof", "attempt", "audit_result", "journal", "stage_status", "trial"])
+    def test_L1F2_the_pre_audit_models_no_admission(self):
+        """P-L0F0 (MIN-2b): -TrialAdmission is gone, so tf_preaudit binds no admission. The plain form passes and its summary has no admission field; a report that claims an
+        admission intent and an argv that carries --admission are refused, alone and together, whatever the launch binding says."""
+        plain, plain_binding, plain_native = self.legacy_case("legacy-plain", admission=False)
+        lists, summary = modops.tf_preaudit(modops._TfRun(), plain_binding, plain, self.st.receipt)
+        self.assertEqual(sorted(summary), ["attempt", "audit_result", "journal", "stage_status", "trial"])
         self.assertEqual(lists, {k.lower(): v for k, v in self.st.report["audit"]["profile"]["sha256"].items()})
-        def admission_first(argv):
-            flag = argv[-2:]
-            del argv[-2:]
-            argv[argv.index("--target-mo2"):argv.index("--target-mo2")] = flag
-        for label, edit in (("no --admission in the argv", lambda a: a.__delitem__(slice(-2, None))), ("--admission first", admission_first),
-                            ("another admission path", lambda a: a.__setitem__(-1, str(folder / "other.json")))):
-            with self.subTest(label):
-                other = copy.deepcopy(native)
-                edit(other["argv"])
-                (folder / "trial-preaudit.native.json").write_bytes(compact(other))
-                bound = dict(binding, native_record={"path": str(folder / "trial-preaudit.native.json"), "sha256": sha(compact(other))})
-                self.refused("NATIVE_INVALID", modops.tf_preaudit, modops._TfRun(), bound, folder, self.st.receipt)
-        plain, plain_binding, _ = self.legacy_case("legacy-plain", admission=False)  # an --admission the binding does not name is refused as well
-        other = json.loads((plain / "trial-preaudit.native.json").read_bytes())
-        other["argv"] += ["--admission", str(plain / "admission.json")]
-        (plain / "trial-preaudit.native.json").write_bytes(compact(other))
-        self.refused("NATIVE_INVALID", modops.tf_preaudit, modops._TfRun(), dict(plain_binding, native_record={
-            "path": str(plain / "trial-preaudit.native.json"), "sha256": sha(compact(other))}), plain, self.st.receipt)
+        both, both_binding, _ = self.legacy_case("legacy-admission", admission=True)  # intent, --admission and an admission row in the binding
+        self.refused("PREAUDIT_INVALID", modops.tf_preaudit, modops._TfRun(), both_binding, both, self.st.receipt)
+        report = json.loads((plain / "trial-preaudit.json").read_bytes())  # the intent alone, in an otherwise plain report
+        report["audit"]["generated_loose_intent"] = {"admission_sha256": "a" * 64, "review_assertions_authenticated": False, "runtime_ready": False, "accepted": False}
+        (plain / "trial-preaudit.json").write_bytes(compact(report))
+        self.refused("PREAUDIT_INVALID", modops.tf_preaudit, modops._TfRun(), dict(plain_binding, audit_report=self.row(plain / "trial-preaudit.json")), plain, self.st.receipt)
+        alone, alone_binding, alone_native = self.legacy_case("legacy-argv", admission=False)  # --admission alone, in the argv of the plain form
+        other = copy.deepcopy(alone_native)
+        other["argv"] += ["--admission", str(alone / "admission.json")]
+        (alone / "trial-preaudit.native.json").write_bytes(compact(other))
+        self.refused("NATIVE_INVALID", modops.tf_preaudit, modops._TfRun(), dict(alone_binding, native_record={
+            "path": str(alone / "trial-preaudit.native.json"), "sha256": sha(compact(other))}), alone, self.st.receipt)
 
     def test_L2F1_the_preaudit_report_and_native_record_are_the_manifest_pinned_bytes(self):
         for name in ("trial-preaudit.json", "trial-preaudit.native.json"):

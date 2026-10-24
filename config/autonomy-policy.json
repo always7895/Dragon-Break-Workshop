@@ -54,6 +54,7 @@
   "localization_font": {"schema": "modops.font-selection.v1", "config": "Interface/fontconfig.txt",
                         "aliases": ["$EverywhereFont", "$DialogueFont", "$ConsoleFont"]},
   "owner_pins": {},
+  "owner_delegation": true ,
   "caps": {"attempts": 10, "exclusions": 100, "stage_wall_seconds": 7200,
            "download_bytes": 107374182400, "disk_bytes": 214748364800, "nexus_requests": 500,
            "network_requests": 2000, "network_bytes": 137438953472}

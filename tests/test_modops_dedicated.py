@@ -3,6 +3,7 @@
 Nothing here launches MO2 or the game, writes the real marker, or touches a real instance, formal save or baseline.
 The tests that write a marker stand in for the launcher, in a throw-away folder.
 """
+import ast
 import contextlib
 import copy
 import hashlib
@@ -2876,6 +2877,48 @@ class ObservedCliTests(ObservedFixture):
         self.assertEqual(code, 3, err)  # enabled: the run goes on into the pipeline, which has no download to select
         self.assertIn("NOTHING_ELIGIBLE", out)
         self.assertNotIn("OBSERVED_LAUNCH_NOT_IMPLEMENTED", out)
+
+
+class OutputSiteAuditTests(unittest.TestCase):
+    r"""MARKER-FIX-1 audit pins. tools/modops.py refuses a dedicated-instance output inside %LOCALAPPDATA%\SkyrimModOps (and the consent folder), and the launcher keeps every run there, so
+    every site that hands an output path to dedicated_output_check / dedicated_publish, and every caller of those commands, was audited against the layout: a new site or caller needs the
+    same review before this list is changed."""
+
+    SITES = {"autopilot.py": {"verify_launch_marker_command", "_recovery_steps", "recover_launch"},
+             "modops.py": {"dedicated_publish", "dedicated_tree", "dedicated_instance_guard", "cmd_dedicated_instance"}}
+
+    def test_the_callers_of_the_dedicated_output_guard_are_the_audited_ones(self):
+        found = {}
+        for path in sorted((ROOT / "tools").glob("*.py")):
+            tree = ast.parse(path.read_text("utf-8"))
+            parent = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
+            for node in ast.walk(tree):
+                if not isinstance(node, ast.Call):
+                    continue
+                name = node.func.attr if isinstance(node.func, ast.Attribute) else node.func.id if isinstance(node.func, ast.Name) else None
+                if name in ("dedicated_output_check", "dedicated_publish"):
+                    scope = node
+                    while scope in parent and not isinstance(scope, ast.FunctionDef):
+                        scope = parent[scope]
+                    found.setdefault(path.name, set()).add(getattr(scope, "name", "<module>"))
+        self.assertEqual(found, self.SITES)
+
+    def test_the_launcher_writes_its_dedicated_outputs_outside_the_local_settings_folder(self):
+        launcher = ROOT / "tools" / "Launcher"
+        main = (launcher / "MainForm.cs").read_text("utf-8-sig")
+        body = main[main.index("internal void ReadDedicatedCheck("):main.index("void MarkFailed(")]
+        self.assertIn('Path.Combine(Path.GetTempPath(), "modops-dedicated-" + Guid.NewGuid().ToString("N") + ".json")', body)
+        self.assertIn('"dedicated-instance check --target " + Quote(root)', body)
+        self.assertIn('" --json " + Quote(file)', body)
+        # the recovery record folder is a sibling of the data root when installed, and beside the other evidence in a checkout (only private-evidence\project-final is protected there)
+        self.assertIn('Path.Combine(localAppData, "SkyrimModOps-LaunchRecovery")', (launcher / "Core.cs").read_text("utf-8-sig"))
+        self.assertIn('Path.Combine(evidence, "launch-recovery")', (launcher / "Core.cs").read_text("utf-8-sig"))
+        # no other launcher source runs the guarded commands; the producer's marker check is the only caller of --verify-launch-marker
+        sources = {path.name: path.read_text("utf-8-sig") for path in launcher.glob("*.cs")}
+        self.assertEqual([n for n, t in sources.items() if "--verify-launch-marker" in t], [])
+        self.assertEqual([n for n, t in sources.items() if 'RunModops("dedicated-instance' in t], ["MainForm.cs"])
+        self.assertEqual([n for n, t in sources.items() if '"autopilot --recover-launch "' in t], ["ObservedLaunch.cs"])
+        self.assertEqual(sum(t.count('RunModops("dedicated-instance') for t in sources.values()), 1)
 
 
 if __name__ == "__main__":
