@@ -1,6 +1,6 @@
 ---
 name: skyrim-mod-update
-description: Finds and installs Skyrim mod updates for game runtime 1.7.104: predicts which SKSE DLLs the loader will refuse, finds compatible builds on GitHub or Nexus, installs them with the right FOMOD option, fixes plugin lists and verifies in game. Use after a game or SKSE update, when mods stop loading, or when refreshing the modlist.
+description: Updates Skyrim mods for runtime 1.7.104 with SKSE loader prediction, compatible-build lookup, guarded installation, zh-TW reconciliation and runtime verification. Use after game/SKSE updates, loading failures or a modlist refresh.
 ---
 
 # Skyrim mod update
@@ -14,10 +14,7 @@ Tools: `python tools/modops.py <command>` (standard library only) and `scripts/r
 - Profiles come from `rules.qa_profile` / `formal_profile`, evidence goes under `private-evidence/auto/<UTC stamp>/`, and the formal-saves baseline is found automatically.
 - Run it again after exit 3 or 4 and it resumes the open cycle. `open-downloads` opens the Nexus page of each file the cycle waits for.
 
-Nexus downloads: owner decision (2026-09-26, accepting the risk under Nexus ToS §11), the controller clicks the download itself through computer-use.
-- Open the exact `file_id` URL (`launch_app` with `urls`), check that the page names the listed file, click **Slow download** once (files over 500 MB ask again: choose **Standard download**), one file at a time, and confirm with `cycle_downloads` before running `auto` again.
-- Then close the tab you opened (Ctrl+W, foreground delivery, after the window title shows that Nexus page), so only the owner's own tabs stay.
-- Never log in or fill a form; a login, CAPTCHA or challenge page goes to the owner.
+Nexus free-account website downloads are owner-only (`AGENTS.md`, Authority). Open the exact `file_id` page for the owner, verify its listed file, and resume only after `cycle_downloads` confirms it. Never click the download, log in, fill credentials, or solve CAPTCHA/challenge pages for the owner. Close only tabs opened for this task.
 
 Update lookup:
 - Nexus files it cannot pin to the installed file's successor (another edition, config or patch on the same page) come back as `UPDATE_AMBIGUOUS` warnings for a person.
@@ -99,8 +96,4 @@ The zh-TW overlays (`zz - FastLean V8 Unified Taiwan CHT Overlay`, `CHT - *`) sh
 
 ## Old patterns
 
-Historical state kept for context. Check `.pi/HANDOFF.md` and the profile before relying on any of it.
-
-- **Known state (2026-09-25).** Community Shaders 1.9.1 (AIO, one mod) and Engine Fixes 7.0.21-beta5 load on 1.7.104. CS requires `EngineFixes.dll`. With both loaded, PBR and parallax surfaces render correctly again, which fixes the white textures.
-- **No 1.7.x build then:** RaceMenu, Fuz Ro D-oh (use Silent Dialogue Universal), Light Placer, Skyrim Souls RE (fixed in source, not released), Seamless Saving, Skyrim Save Manager, Precision NPC Combat Fix, Bound Weapon Fix, Dialogue Movement Enabler, Immersive Equipment Displays, Loading Menu Overhaul, OneClickTravel. They stay disabled until an update ships.
-- **Research records:** `private-evidence/project-final/evidence/claude-modlist-117-01/`.
+Historical build compatibility is evidence, not a current recommendation or enablement grant. Consult `.pi/HANDOFF.md`, inspect the profile and re-run loader prediction before enabling a formerly disabled mod. Preserve research at `private-evidence/project-final/evidence/claude-modlist-117-01/`.

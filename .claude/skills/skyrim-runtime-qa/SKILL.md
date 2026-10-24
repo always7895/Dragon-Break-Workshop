@@ -20,7 +20,7 @@ Runtime work follows `AGENTS.md`. The owner pre-approves mod, DLL and profile ch
 | Game | SkyrimSE 1.7.104, SKSE 2.3.1, `E:/SteamLibrary/steamapps/common/Skyrim Special Edition` |
 | MO2 | 2.5.2, `E:/Modding/Skyrim/MO2` (override with `MODOPS_MO2_ROOT`) |
 | QA profile | `Skyrim ModOps Final QA 20260923`; local saves in the profile's `saves` folder; disposable |
-| Protected | formal profile `Skyrim CHT BFCO - LOD Build`; 206 formal saves in `private-evidence/project-final/runtime-preflight/FORMAL-SAVES.json` |
+| Protected | formal profile `Skyrim CHT BFCO - LOD Build`; every save bound by `private-evidence/project-final/runtime-preflight/FORMAL-SAVES.json` |
 | Playtest criteria | `private-evidence/project-final/PROJECT-COMPLETION-PLAN.json` |
 
 Keep evidence for each session in `private-evidence/project-final/evidence/<batch>/`, with a `RESULT.json` stating PASS, PARTIAL, UNKNOWN or BLOCKED for each task and its limits.
@@ -50,14 +50,14 @@ The automatic pipeline's observed launch runs only in a separate **dedicated MO2
    - `Invoke-QaLaunch.ps1` supplies `qa_pilot.py` the launched process ID, observed main-window handle, and exact process creation FILETIME (`--pid`/`--hwnd`/`--creation-filetime`). For direct `qa_pilot.py` or `qa_keys.py` use, obtain all three from the observed launcher; creation FILETIME is the integer from `.StartTime.ToUniversalTime().ToFileTimeUtc()`. Do not discover or substitute a window by title. These tools require the explicit process/window/creation binding and capture only that window; unavailable capture fails/defer rather than taking a desktop screenshot.
    - Synchronous window capture runs only in an owned, bounded capture child (`Capture-QaWindow.ps1` or the Python pilot's capture-worker entry); a timeout discards its output and never terminates the observed game. Uniform loading frames are withheld and pilot observation retries within its existing timeout without inference or input; blank waits do not advance scenario ticks or usable-duration actions.
    - The pilot takes the foreground only when the owner has not used keyboard or mouse for `MODOPS_QA_IDLE_S` seconds (default 600, checked once at start, after the sidecar is bound: binding hashes the whole models folder and takes minutes, so any keyboard or mouse input during the binding also refuses, whatever `MODOPS_QA_IDLE_S` is); otherwise it writes `pilot.json` with `OWNER_ACTIVE` and exits 4 without touching the game. `Invoke-QaLaunch.ps1` applies the same threshold before it starts the game when pilots are requested: an owner at the PC gets `not_started: OWNER_ACTIVE` and a DEFER verdict, and the game never opens over their work.
-   - The pilot asks each state's questions of the xor 1.2 sidecar through `tools/system_one_client.py` (two requests per question on a CPU server: seconds per question, to be measured at runtime, where the old GPU decider took about 80 ms) and logs every decision with its image tokens and milliseconds to `pilot.json`. A client error ends the tick as "nothing confident" (no rule fires), three in a row end the run with `SYSTEM_ONE_ERROR`, and a sidecar that cannot be bound (no System-One folder included: `NO_FOLDER`) ends it with `SYSTEM_ONE_UNAVAILABLE` before the game is touched.
+   - Each state's question uses two option-order requests through `tools/system_one_client.py`; record image tokens and latency in `pilot.json`, not historical timing estimates. A client error fires no rule; three consecutive errors end `SYSTEM_ONE_ERROR`. A missing/unbindable folder (`NO_FOLDER`) gives `SYSTEM_ONE_UNAVAILABLE` before the game is touched.
    - When the forward and the reversed request agree on an option, the pilot uses it with its mean probability even below the client's 0.75 floor, so a rule's `min_p` (0.6 in the scenarios) works as before; a disagreement or an exact tie counts as unsure.
    - An answer below the scenario's `min_confidence` waits instead of acting.
-   - `continue-walk-save.json` goes from main menu to Continue, the world, F5 and the HUD check in about 17 s. The old way took about 130 s.
-   - `reset-riverwood-noon.json` runs `set gamehour to 12` and `coc riverwood` through the scenario's `console` action and quicksaves once the HUD is back (about 25 s). The update cycle runs it right after continue-walk-save, so screenshots, vision checks and frame times always see lit Riverwood: a long t6 walk once ended in Embershard Mine and the next session's frames were black, which the vision questions did not flag.
-   - The model reads screen state reliably (menus, confirmation boxes, HUD). It is weak at 3D judgments such as "is a wall ahead", so script movement and let the model gate it.
+   - `continue-walk-save.json`: main menu → Continue → world → F5 → HUD.
+   - `reset-riverwood-noon.json`: console `set gamehour to 12`, `coc riverwood`, then quicksave after HUD return. The update cycle runs it next to give capture an explicit lit scene.
+   - Script 3D movement; use the model only for bounded screen-state gates, never a claim of reliable overall perception.
    - Pass/fail still comes from logs, crash logs and save hashes.
-   - `t4-animation-combat.json` runs idle, walk, run, sprint, jump, draw, light attacks, power attack, block and sheathe, and checks the HUD before each step (about 40 s).
+   - `t4-animation-combat.json`: idle, walk, run, sprint, jump, draw, light/power attack, block, sheathe; HUD-gated before each step.
    - `t4-combat-features.json` (disposable QA save only) gives and equips an iron sword through the console, switches to third person (gated on the vision model seeing the player character; F and R toggle, and the QA save carries camera and weapon state between runs) and draws it with one attack click (no vision gate), then BFCO light and power attacks, a TK Dodge roll (G while moving; its ini key, scan code 34), spawns a skeever and locks on with TDM (middle mouse, 258) once TrueHUD's enemy bar shows. Pilot PASS does not prove the sword or the lock: the controller checks the recorded attack frames for the sword in hand and the swing, and the dodge and lock frames for the roll and lock-on marker.
    - Before changing a vision question, probe candidates on saved frames whose truth you checked by zooming (`private-evidence/project-final/evidence/final-acceptance-20260927/probe_draw_questions.py`): "is the player holding a sword?" once answered yes on sheathed frames and no on a drawn one.
 - T3 save round-trip: `python tools/modops.py qa-roundtrip --before <launch A result.json> --after <launch B result.json> --profile <QA>` passes when A's game closed cleanly (`game_stop: closed`, recorded by `Invoke-QaLaunch.ps1`), no save was written between the launches, and B's first save continues A's last one (same character, play time from the save header continuing within B's running time).
@@ -117,16 +117,7 @@ The automatic pipeline's observed launch runs only in a separate **dedicated MO2
 
 ## Old patterns
 
-Historical measurements and state, kept as evidence and context. They are not a guarantee, an optimization claim or whole-modlist acceptance; new numbers describe only the recorded QA workload and scene-label provenance. Check `.pi/HANDOFF.md` before relying on any of it.
-
-**Frame-time measurements**
-- 2026-09-27, interior (Sleeping Giant Inn at noon via `reset-sleeping-giant-noon.json`, 120 s of frames after the 30 s skip): 240.0 FPS average, 1 % low 194.0, p99 4.65 ms, max 9.11 ms, no frames over 50 ms. Evidence: `private-evidence/project-final/evidence/t6-interior-mcm-20260927/`.
-- 2026-09-26 after the 16-mod update, Winged Hussar 1.3 and the EngineFixes #98 setting (Riverwood noon, 150 s): 235.0 FPS average, 1 % low 127.3, p99 5.99 ms, no frames over 50 ms. No regression against the exterior baseline. Evidence: `private-evidence/project-final/evidence/t6-perf-20260926/`.
-- Baseline (2026-09-25, 4K 240 Hz borderless, RTX 5090 with VRAM free):
-  - Interior: 240 FPS average, 1 % low about 172, p99 4.8 ms, CPU-bound (CPU 4.0 ms against GPU 2.8 ms).
-  - Exterior (Riverwood, reached with `qa_keys.py console "type:coc riverwood" Enter` on a QA save): 234 FPS average, 1 % low 122, p99 6.4 ms, no frames over 50 ms, 11 GB VRAM.
-
-**Status (2026-09-27)**
-
-- T1–T6 PASS on the current stack: T4 in the reenable cycle (`private-evidence/auto/20260926T134700Z-reenable-17/runtime-2`), T6 exterior on 2026-09-26 and interior on 2026-09-27, T5 with the SkyUI MCM text 預設值：開啟 seen in game on 2026-09-27.
-- OAR 3.2.1 (`Open Animation Replacer 3.2.1`), Community Shaders 1.9.1 and Engine Fixes 7.0.21 load on 1.7.104 and the white textures are fixed (2026-09-25, `claude-oar-canary-01`, `claude-cs191-01`).
+Historical measurements and PASS results apply only to their recorded bytes, workloads and scenes; never transfer them to the current stack or claim full-list acceptance. See `.pi/HANDOFF.md` and preserved evidence:
+- `private-evidence/project-final/evidence/t6-interior-mcm-20260927/`
+- `private-evidence/project-final/evidence/t6-perf-20260926/`
+- `private-evidence/auto/20260926T134700Z-reenable-17/runtime-2`
