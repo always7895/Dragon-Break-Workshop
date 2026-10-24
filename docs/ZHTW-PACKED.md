@@ -1,14 +1,13 @@
 # Packed translation files (existing modlist)
 
-Opt-in handling of translation text that lives inside mod BSA archives, for the existing modlist's `zhtw-check` and `zhtw-queue`. The same machinery for a fresh trial is in [TRIAL-LOCALIZATION.md](TRIAL-LOCALIZATION.md#optional-packed-translation-files---packed-interface).
+Opt-in BSA MCM/UI text for existing-list `zhtw-check` / `zhtw-queue`. Fresh-trial rules: [TRIAL-LOCALIZATION.md](TRIAL-LOCALIZATION.md#optional-packed-translation-files---packed-interface).
 
 ## Switches
 
 - `zhtw-check --packed` and `zhtw-queue export|import --packed` opt into mod BSA MCM/UI text (`interface/translate_english.txt` and `interface/translations/*_english.txt`, case-insensitive).
-- Without the flag, the existing loose-only output is unchanged.
-- The optional rules boolean `"zhtw_packed": true` makes the `zhtw` update-cycle stage pass the flag to **both** export and import (including `auto` and the launcher's automatic update); it defaults to false when omitted.
-- Standalone commands still need the flag.
-- `zhtw-translate` preserves packed bindings automatically.
+- No flag: loose-only output unchanged. Standalone commands require the flag.
+- Rules `"zhtw_packed": true` passes it to both export/import in the `zhtw` update-cycle stage, including `auto` and launcher updates; omitted means false.
+- `zhtw-translate` retains packed bindings.
 - Run `zhtw-check --packed` on the live profile before enabling `zhtw_packed`.
 
 ## Association and priority

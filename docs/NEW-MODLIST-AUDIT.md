@@ -1,10 +1,10 @@
 # New trial audit (`audit-new-trial`)
 
-`python tools/modops.py audit-new-trial` is a **read-only** consumer of one trial that [`install-new-modlist`](NEW-MODLIST-INSTALL.md) published. It reads the install receipt and its journal, the installed bytes and the trial profile as it is now, and it lists where the trial's mods overlap as loose files, by the profile's actual MO2 priority. It writes only its report.
+`python tools/modops.py audit-new-trial` reads one [published trial](NEW-MODLIST-INSTALL.md): receipt/journal, installed bytes, actual profile order and loose-file overlaps. It writes only its report; no lock, extraction, install, generation, launch, promotion or cleanup.
 
-It does **not** change anything. It takes no lock, extracts nothing, installs, generates, launches, promotes and cleans nothing. Its report says `accepted: false`, `runtime_ready: false` and `authorizes_write: false` in every case. Its report is evidence for later stages (conflict review, generators, zh-TW, runtime QA, promotion), never permission to act.
+Every report keeps `accepted`, `runtime_ready` and `authorizes_write` false. Evidence is not action permission.
 
-**No production catalogue exists.** Every trial in `tests/test_modops_newaudit.py` is installed by the real planner, acquirer and installer from invented synthetic archives in a temporary folder.
+**No production catalogue exists.** `tests/test_modops_newaudit.py` installs synthetic trials through the real planner/acquirer/installer.
 
 ```powershell
 python tools/modops.py --report audit.json audit-new-trial --target-mo2 <MO2> --receipt <MO2>\modops\new-installs\<id>\receipt.json [--plan plan.json] [--candidates candidates.json] [--max-files 2000000] [--max-hash-mib 1048576] [--record-overrides]
@@ -20,11 +20,7 @@ The audit never exits 5: it rolls nothing back.
 
 ## Why a separate reader
 
-`install-new-modlist` replays only for its own build. Its plan binds the SHA256 of `modops.py`, so any later tool edit makes the plan stale and the installer refuses it, which is intended and stays unchanged. Later stages still need to read a trial that an older build installed. The audit does not run the planner again or execute any archived code. It checks the receipt's own shape, its journal binding and the installed bytes directly.
-
-- The receipt's `installer.sha256` is kept as **provenance** (`producer`). It is a claim of the receipt, not authentication.
-- The audit records its own SHA256 separately (`auditor`) and says whether the two builds match.
-- A later build can audit an old receipt. The same later build still refuses to replay that install (`INSTALL_PLAN_STALE`); a test proves both with a copied, edited `modops.py`.
+The installer binds its plan to its own `modops.py` hash; later tool bytes make replay `INSTALL_PLAN_STALE`. The audit instead checks receipt shape, journal binding and installed bytes without solving the plan or executing archived code. It may read an older receipt, records its claimed `installer.sha256` as `producer` (provenance, not authentication), records its own hash as `auditor`, and reports whether they match.
 
 ## Inputs and where they may be
 

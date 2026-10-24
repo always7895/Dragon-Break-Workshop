@@ -1,8 +1,8 @@
 # New modlist install (`install-new-modlist`)
 
-`python tools/modops.py install-new-modlist` is the stage after [acquisition](NEW-MODLIST-ACQUISITION.md). It installs the verified archives of a `COMPLETE` acquisition into **new** mod folders and a **new, disposable trial profile** of one MO2 instance that you name. It is installation only. It never replaces or adopts an existing mod folder or profile, never copies or touches saves, and never changes another profile or `ModOrganizer.ini`. It runs no generator, launches nothing and syncs no profile. Conflict analysis, generators, zh-TW coverage, runtime QA and promotion are later, unfinished stages. A `COMPLETE` install is not runtime-ready and not accepted.
+`python tools/modops.py install-new-modlist` consumes a `COMPLETE` [acquisition](NEW-MODLIST-ACQUISITION.md) into **new** mod folders and a **new disposable trial profile** in the named MO2 instance. Never adopts/replaces existing folders/profiles, touches/copies saves, changes another profile or `ModOrganizer.ini`, runs generators, launches or syncs. Conflict analysis, generators, zh-TW, runtime QA and promotion remain separate; `COMPLETE` is not runtime-ready or accepted.
 
-**No production catalogue exists.** Every candidate, archive, plugin and MO2 instance in `tests/test_modops_newinstall.py` is invented test data in a temporary folder.
+**No production catalogue exists.** `tests/test_modops_newinstall.py` uses synthetic candidates, archives, plugins and MO2 instances.
 
 ```powershell
 # check (the default): nothing is extracted or written except the report
@@ -150,18 +150,7 @@ The receipt has the following fields:
   - the full file inventory with SHA256.
 - The MO2 priority, the load order, the open gaps and the plan's gaps.
 
-It is the mapping later stages (conflict review, generators, zh-TW, runtime QA) start from; [`audit-new-trial`](NEW-MODLIST-AUDIT.md) reads it without replaying the install. The gaps always include:
-
-- `RUNTIME_NOT_QUALIFIED`
-- `CONFLICTS_NOT_ANALYSED`
-- `GENERATORS_NOT_RUN`
-- `ZH_TW_NOT_VERIFIED`
-- `PROFILE_NOT_PROMOTED`
-- `MO2_REWRITES_LISTS`
-- `CATALOGUE_REVIEW_DECLARED`
-- `HASH_IS_NOT_AUTHENTICITY`
-
-and, where they apply, `PROFILE_INI_NOT_SEEDED`, `SKSE_NOT_PROVEN` and `SKSE_VERDICT_RUNTIME`.
+[`audit-new-trial`](NEW-MODLIST-AUDIT.md) consumes this receipt without install replay. Required gaps: `RUNTIME_NOT_QUALIFIED`, `CONFLICTS_NOT_ANALYSED`, `GENERATORS_NOT_RUN`, `ZH_TW_NOT_VERIFIED`, `PROFILE_NOT_PROMOTED`, `MO2_REWRITES_LISTS`, `CATALOGUE_REVIEW_DECLARED`, `HASH_IS_NOT_AUTHENTICITY`; when applicable also `PROFILE_INI_NOT_SEEDED`, `SKSE_NOT_PROVEN`, `SKSE_VERDICT_RUNTIME`.
 
 ## Limits of the ownership records
 

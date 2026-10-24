@@ -1,8 +1,8 @@
 # New modlist acquisition (`acquire-new-modlist`)
 
-`python tools/modops.py acquire-new-modlist` is the stage after the [planner](NEW-MODLIST-PLANNER.md). It fetches the exact archives of a `SELECTED` plan into a dedicated cache, each bound to its expected SHA256. It installs, extracts, enables or patches nothing, and it never launches the game. [`install-new-modlist`](NEW-MODLIST-INSTALL.md) installs a `COMPLETE` result into a new trial profile; conflict analysis, generators, zh-TW coverage and runtime QA are later, unfinished stages.
+`python tools/modops.py acquire-new-modlist` fetches a [planner](NEW-MODLIST-PLANNER.md) `SELECTED` plan's exact SHA256-bound archives into a dedicated cache. No extraction, installation, enablement, patching or launch. A `COMPLETE` result feeds the separate [trial installer](NEW-MODLIST-INSTALL.md); conflicts, generators, zh-TW and runtime qualification remain open.
 
-**No production catalogue exists.** The candidates, hosts, keys and archives in `tests/test_modops_acquire.py` are invented test data served by a fake transport. They are not real mods, sources or recommendations.
+**No production catalogue exists.** `tests/test_modops_acquire.py` uses invented candidates, hosts, keys and archives with fake transport, never real-mod recommendations.
 
 ```powershell
 # check (the default): nothing is requested, copied or written except the report
@@ -60,7 +60,7 @@ Archives are handled in plan order. For each one: a verified copy in the cache, 
 - `--deadline-s` is one wall-clock budget per archive, started before its first name lookup: API answers, lookups, connections, TLS handshakes, the request, status line and headers, every redirect, the body, chunk sizes and trailers all count. Each blocking socket step gets at most the time left, so a peer trickling headers, chunk framing or trailers below the idle timeout still ends at the deadline (`ACQUIRE_DEADLINE`, DEFER), the connection is closed and only that archive's partial file is removed. Nothing is retried.
 - Name lookups (`getaddrinfo`) have no timeout of their own and cannot be cancelled: each runs on one daemon thread whose result is discarded when the budget runs out first, and nothing is connected. While such a lookup still runs no other starts, so at most one such thread lives per process, until the operating system's resolver gives up; it sends only the name query.
 - 429, or 403 with an exhausted rate limit (GitHub `X-RateLimit-Remaining: 0`, Nexus `X-RL-Hourly-Remaining` or `X-RL-Daily-Remaining: 0`), defers that provider for the rest of the run (`NOT_ATTEMPTED` for its later archives). This is classified before any access refusal, the Nexus account check included; another 401/403 needs a person. Nothing is retried within a run, and no paid fallback exists. Proxies are not used. The Nexus `X-RL-*` header names follow the public API documentation; they have not been observed live here.
-- Tests replace the name table and either the whole transport or, for the production transport, only the socket and the TLS layer: `http.client` still parses the status line, headers, chunk framing and trailers from an offline scripted peer on a fake clock, and one test runs the real TLS handshake against a silent local socket pair. There is no option that disables any check. No real retrieval has been qualified.
+- Offline tests exercise transport parsing and a local TLS handshake, not real retrieval qualification. No option disables the checks.
 
 ## Paths
 

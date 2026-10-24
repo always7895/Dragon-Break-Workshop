@@ -1,10 +1,10 @@
 # New modlist planner (`plan-new-modlist`)
 
-`python tools/modops.py plan-new-modlist` chooses a **new** modlist from a reviewed candidate catalogue, a request and a hardware description. It is the first piece of the whole new-modlist flow (choose, acquire, install, patch, translate, runtime QA); [`acquire-new-modlist`](NEW-MODLIST-ACQUISITION.md) is the next, then [`install-new-modlist`](NEW-MODLIST-INSTALL.md). Conflict and patch analysis and runtime qualification are still separate, unfinished work. A plan is not an install list, and it grants no permission to download or install anything.
+`python tools/modops.py plan-new-modlist` selects a **new** modlist from a reviewed catalogue, request and hardware description. It writes a plan, not an install list or download/install permission. [Acquisition](NEW-MODLIST-ACQUISITION.md) and [trial installation](NEW-MODLIST-INSTALL.md) are separate; conflict/patch analysis and runtime qualification remain unfinished.
 
-It is different from `plan-modlist`, which only rebuilds the enabled entries of an existing `config/modlist-catalog.json` for a hardware tier.
+`plan-modlist` instead plans only an existing `config/modlist-catalog.json` catalogue's enabled entries for a hardware tier; disabled entries are skipped.
 
-**No production catalogue exists.** The repository has no reviewed catalogue of real mods. The candidates in `tests/test_modops_newplan.py` are invented example data for the solver, not recommendations or compatibility facts. Don't fill a real catalogue from them.
+**No production catalogue exists.** `tests/test_modops_newplan.py` contains synthetic solver data, not real recommendations, compatibility facts or material for filling an actual catalogue.
 
 ```powershell
 python tools/modops.py --report plan-report.json plan-new-modlist --candidates candidates.json --request request.json --hardware hardware.json --out plan.json [--target-mo2 <empty MO2 instance>]

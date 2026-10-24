@@ -2,11 +2,11 @@
 
 [專案說明](../README.md) · [開發與授權邊界](../AGENTS.md) · [自適應選型與替換政策](development/adaptive-best-available-policy.md) · [新清單規劃器](NEW-MODLIST-PLANNER.md)
 
-來源可列為候選不等於必須採用或永久保留。現行選型使用 `ADAPTIVE_BEST_AVAILABLE_POLICY`，每階段依整體品質、穩定性、相容性等優先順序重新比較；不以 PBR、BFCO、特定品牌／框架或現有 MOD 限制較佳新方案。重大替換另須 dependency／conflict／save-risk／compatibility 及 snapshot／rollback 評估，並保持下列安全與授權門檻。
+選型依 [自適應政策](development/adaptive-best-available-policy.md)，不綁 PBR、BFCO、品牌或既有 MOD；重大替換先做 dependency／conflict／save-risk／compatibility 與 snapshot／rollback 評估。
 
-**任何社群或作者都可以成為 MOD 候選來源，不限 Nexus Mods、GitHub，也沒有僅憑平台名稱決定候選來源資格的白名單。** 作者網站、論壇、社群發布頁、聊天社群、區域／語言社群與合法鏡像，都可納入來源評估。例子不是完整名單，也不是背書。
+**任何社群或作者都可成為候選來源，不限 Nexus、GitHub；沒有平台白名單。** 作者網站、論壇、聊天／區域／語言社群與合法鏡像皆可評估，列舉不是背書。
 
-來源開放 ≠ 來源可信 ≠ adapter 已支援 ≠ 可以取得／安裝。現行權限以 [AGENTS.md](../AGENTS.md) 的 Authority、Cost 與 Runtime safety 為準，**FREE_ONLY／USD0** 不變。本政策本身不授權下載 MOD 檔案、啟動程式、操作遊戲／Profile、付款、繞過存取限制或發布。
+來源開放 ≠ 可信 ≠ adapter 支援 ≠ 取得／安裝許可。權限依 [AGENTS.md](../AGENTS.md) 的 Authority、Cost、Runtime safety；**FREE_ONLY／USD0** 不變。本政策不授權下載、啟動、遊戲／Profile 操作、付款、繞過存取限制或發布。
 
 ## 所有來源使用相同門檻
 
@@ -22,7 +22,7 @@
 
 | 層次 | 目前情況 |
 |---|---|
-| 來源候選資格 | 不限平台；每筆來源仍需上述獨立審查 |
+| 來源候選資格 | 不限平台；每筆仍須上述審查 |
 | 新清單規劃 | `plan-new-modlist`（[規劃器契約](NEW-MODLIST-PLANNER.md)）：`source.community` 是任意 ID，不是平台白名單。每個候選綁定精確版本、發布頁、檔案身分、可信預期雜湊、權利、成本、runtime／SKSE 狀態及證據參照；未知值不能被選入，重複的 ID、資料夾名稱、封存檔名或雜湊整份拒絕。規劃不授權下載或安裝。目前**沒有**經審查的正式候選目錄 |
 | 既有更新流程 | `nexus-check`、`mod-check`、`github-check`、`install-list` 以 Nexus 與 GitHub 為主；`fetch-github` 以 GitHub 公布的 digest 或釘選 SHA256 驗證資產 |
 | 依規劃取得 | `acquire-new-modlist`（[取得契約](NEW-MODLIST-ACQUISITION.md)）：先以現有輸入重算並逐位元比對規劃，預設只檢查；`--execute` 才取得。只有候選明確宣告的 `https`（經審查的公開網址）、`github-release`、`nexus`（僅 Premium 帳號，先驗證 entitlement 才要求下載連結）路線會連線，每個檔案以預期 SHA256 驗證後才進入專用快取；其他來源一律是 `manual` 人工下載後以 `--local` 提供 |

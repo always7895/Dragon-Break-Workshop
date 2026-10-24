@@ -6,10 +6,9 @@ The bootstrap is Windows-only. It downloads only the two pinned HTTPS assets fro
 
 The managed directory is built in a unique sibling staging directory and atomically renamed into place. Its receipt binds source and output sizes/hashes. Replay rechecks every pinned byte and rejects extra files; changed, poisoned or unmanaged roots are preserved and never overwritten. Failed/interrupted staging directories are retained as evidence. The package files are not an authenticated signature chain: the hashes are audited project data, and GitHub HTTPS supplies transport.
 
-Ordinary `install` and `install-list` extraction and the extraction phase of `install-new-modlist --execute` call the same lookup. ZIP extraction remains Python-native. Dry-run `install` never bootstraps; if non-ZIP extraction needs a missing tool, it reports `7ZIP_MISSING_DRY_RUN` and tells the operator to provision explicitly. Check-only/read-only commands do not acquire tools. A missing native tool on non-Windows refuses before creating any path.
+`install` / `install-list` and `install-new-modlist --execute` share this lookup; ZIP remains Python-native. Dry-run never bootstraps (`7ZIP_MISSING_DRY_RUN`); check-only/read-only commands acquire nothing. Missing tools on non-Windows refuse before creating paths.
 
-The bootstrap bounds downloads to the pinned payload sizes, each native bootstrap extraction to 600 seconds and 32 MiB of output, and accepts only the three qualified regular output files with no links, reparse points, ADS, traversal components or other extracted files. Existing archive-extraction limits remain responsible for mod archives; this feature does not provision any generator or other tool.
-
+Bounds: pinned download sizes, 600 s / 32 MiB per native extraction, exactly three qualified regular outputs. Refuse links, reparse points, ADS, traversal and extra files. Mod-archive extraction limits remain separate; this bootstrap provisions no generator or other tool.
 
 ## Official Pandora Behaviour Engine archive (`ensure-pandora`)
 
