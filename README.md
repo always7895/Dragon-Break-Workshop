@@ -36,62 +36,55 @@ Private tooling for the owner's Skyrim Special Edition modlist, run through Mod 
 
 | Command | Use |
 |---|---|
-| `python tools/modops.py auto` | The whole update in one command (see Quick start) |
-| `python tools/modops.py update-cycle` / `next` / `status` | Run a whole update (install, reconcile, carry-over, config merge, overlays, zh-TW, generators, runtime QA, profile sync, cleanup) with gating, rollback and resume; `next` prints the one next command |
-| `python tools/modops.py hardware` / `settings-check` | Detect GPU/VRAM, CPU, RAM and display; derive the planning tier and frame cap; compare the effective SSE Display Tweaks settings |
-| `python tools/modops.py catalog-export` / `catalog-enrich` / `plan-modlist` | Export the modlist as a catalog, resolve Nexus files (upload time, file id, version) and 1K/2K/4K variants, identify local mods by their Nexus archive name, record the ids in meta.ini (`--write-meta`), plan a download list for a hardware tier |
-| `python tools/modops.py plan-new-modlist` | Choose a **new** modlist from a reviewed candidate catalogue, a request and hardware budgets, with reasons for every choice and the stages still open. It only plans: no download or install is authorized and no reviewed production catalogue exists yet. Complete semantic conflict resolution and full-list runtime qualification remain unfinished. [Input contract](docs/NEW-MODLIST-PLANNER.md) |
-| `python tools/modops.py acquire-new-modlist` | Re-verify a plan against its exact inputs, then check (default) or, with `--execute`, fetch its archives into a dedicated cache, each bound to its expected SHA256 (local copies first, then reviewed https URLs, GitHub release assets or, for a Premium account only, the Nexus API). Manual sources and missing entitlements stay human actions. It installs nothing. [Contract](docs/NEW-MODLIST-ACQUISITION.md) |
-| `python tools/modops.py install-new-modlist` | Re-verify a `COMPLETE` manifest, its plan and every cached archive, then check (default) or, with `--execute`, install into new plan-scoped mod folders and a new disposable trial profile (local saves and settings) of a named MO2 instance. It uses only the plan's explicit FOMOD answers, checks paths, SKSE DLLs and plugin masters, never replaces an existing folder or touches saves, and takes back its own folders on failure. Not runtime-ready: conflicts, generators, zh-TW and runtime QA follow. [Contract](docs/NEW-MODLIST-INSTALL.md) |
-| `python tools/modops.py audit-new-trial` | Read-only audit of one installed trial (receipt, journal, every installed byte, the profile as MO2 left it, loose-file overlaps by MO2 priority). Differing overlaps, archives and plugin records stay open for a person; it writes only its report and authorizes nothing. [Contract](docs/NEW-MODLIST-AUDIT.md) |
-| `python tools/modops.py skse-scan` | Predict which SKSE plugin DLLs the loader refuses on the installed runtime |
-| `python tools/modops.py route-state --data <launcher data folder> --json <new file>` | Read-only: whether the current `skse64.log` equals the copy in exactly one autopilot launch folder (the delegated launcher route's clean-start fact). It writes only the new document and authorizes nothing |
-| `python tools/modops.py mod-check <Nexus URL or id>` | Before installing a mod: its requirements in the QA profile, game-1.7 notes, the owner's rules, a verdict and a recommendation (QA profile or trial profile) from fixed rules; `--list-out` writes the download list `update-cycle` installs from |
-| `python tools/modops.py nexus-check` / `github-check` | List newer Nexus files through the public API, and newer GitHub releases of mods installed from GitHub; `--list-out` writes the unambiguous ones as a download list |
-| `python tools/modops.py ensure-tools` | Verify the configured 7-Zip or bootstrap its pinned official portable build for archive extraction; Windows only. `MODOPS_7Z_ROOT` chooses the managed root. [Provisioning contract](docs/TOOL-PROVISIONING.md) |
-| `python tools/modops.py install` / `install-list` / `fetch-github` | Install archives into MO2 with fail-closed FOMOD selection, an SKSE gate and rollback; fetch digest-verified GitHub release assets. Missing 7-Zip is privately bootstrapped only when extraction is actually applied; dry-runs do not download tools |
-| `python tools/modops.py plugins-check` | Find missing or late masters and plugins missing from `plugins.txt` |
-| `python tools/modops.py overrides` / `retranslate` | Find stale overlay files after an update; rebuild a translated plugin on the new version, keeping only its text |
-| `python tools/modops.py reconcile` / `carry-over` / `config-merge` / `overlay-sync` | After an install: enabled state, executables and LOD order; old-only files; owner-tuned config values; stale zh-TW overlays |
-| `python tools/modops.py zhtw-check` / `zhtw-queue` / `zhtw-translate` | Report untranslated strings; queue them, translate with a local model and import only validated rows; `--packed` adds mod BSA text ([packed files](docs/ZHTW-PACKED.md)) |
-| `python tools/modops.py generate` | Rerun Pandora or PGPatcher through MO2, verify the output and roll back on failure |
-| `python tools/modops.py qa-verdict` / `crash-triage` / `ini-effective` | Deterministic runtime verdict (with frame times); name the mod behind a crash; show the INI value the game sees |
-| `python tools/modops.py profile-sync` / `cleanup-mods` | Copy QA lists to the formal profile after a QA PASS; delete replaced mod folders nothing references |
-| `python tools/modops.py snapshot` / `restore` | Copy profile lists, `ModOrganizer.ini` or mod files with a SHA256 manifest; restore only after the copies verify |
-| `python tools/modops.py backup-local` / `restore-local` | Mirror the enabled local and translation mods (the ones no download brings back) to the `backup_dir` of `config/local-settings.json`: incremental, SHA256-verified, pruned to the current set; `--verify` re-hashes it; `restore-local` copies them back into an MO2 instance (a rebuild with `plan-modlist`) |
-| `scripts/runtime/Invoke-QaLaunch.ps1` | One observed game launch: dialogs, SKSE logs, crash logs, pilot scenarios, formal-save check, then `qa-verdict` |
-| `scripts/runtime/qa_pilot.py` | Drive the game from a pre-authored scenario with the xor 1.2 System-One sidecar (`tools/system_one_client.py`), only after the owner has been idle |
+| `python tools/modops.py auto` | Existing-list update and resume; see Quick start |
+| `python tools/modops.py update-cycle` / `next` / `status` | Guarded update stages, rollback and resume; `next` prints the next command |
+| `python tools/modops.py hardware` / `settings-check` | Detect hardware/display and compare effective frame-cap settings |
+| `python tools/modops.py catalog-export` / `catalog-enrich` / `plan-modlist` | Rebuild an existing catalogue; resolve file/version/texture variants and optionally write verified Nexus ids with `--write-meta` |
+| `python tools/modops.py plan-new-modlist` | [Fresh-list planning](docs/NEW-MODLIST-PLANNER.md): no acquisition/install permission or production catalogue |
+| `python tools/modops.py acquire-new-modlist` | [Exact-plan acquisition](docs/NEW-MODLIST-ACQUISITION.md): check by default; `--execute` verifies cache bytes; missing entitlement/manual sources remain human actions |
+| `python tools/modops.py install-new-modlist` | [Disposable-trial installation](docs/NEW-MODLIST-INSTALL.md): explicit FOMOD answers, no adoption/replacement/save writes; not runtime readiness |
+| `python tools/modops.py audit-new-trial` | [Read-only audit](docs/NEW-MODLIST-AUDIT.md): reports integrity/overlaps; no conflict-resolution or write authority |
+| `python tools/modops.py skse-scan` / `plugins-check` | Predict loader refusal; find missing/late masters and plugin-list gaps |
+| `python tools/modops.py route-state --data <launcher data folder> --json <new file>` | Read-only SKSE-log equality fact for one autopilot launch folder; authorizes nothing |
+| `python tools/modops.py mod-check <Nexus URL or id>` | Requirements, runtime notes, rule verdict and a `--list-out` update list |
+| `python tools/modops.py nexus-check` / `github-check` | Available updates; unambiguous entries may become `--list-out` |
+| `python tools/modops.py ensure-tools` | [Pinned 7-Zip provisioning](docs/TOOL-PROVISIONING.md), Windows only; `MODOPS_7Z_ROOT` chooses its private root |
+| `python tools/modops.py install` / `install-list` / `fetch-github` | Guarded install/rollback and digest-verified GitHub assets; dry-runs never bootstrap tools |
+| `python tools/modops.py overrides` / `retranslate` | Find stale overlays; rebuild plugin text against the updated source |
+| `python tools/modops.py reconcile` / `carry-over` / `config-merge` / `overlay-sync` | Reconcile profile state, old-only files, tuned config and zh-TW overlays |
+| `python tools/modops.py zhtw-check` / `zhtw-queue` / `zhtw-translate` | Queue/validate translations; optional [packed text](docs/ZHTW-PACKED.md) |
+| `python tools/modops.py generate` | Guarded MO2 Pandora/PGPatcher generation, verification and rollback |
+| `python tools/modops.py qa-verdict` / `crash-triage` / `ini-effective` | Code-based runtime verdict, crash attribution and effective INI values |
+| `python tools/modops.py profile-sync` / `cleanup-mods` | Sync only after matching QA PASS; delete only unreferenced replaced folders |
+| `python tools/modops.py snapshot` / `restore` | SHA256-bound profile/INI/mod backup and verified restore |
+| `python tools/modops.py backup-local` / `restore-local` | Incremental SHA256-verified/pruned local-mod mirror; `--verify` re-hashes; restore into the rebuilt MO2 instance |
+| `scripts/runtime/Invoke-QaLaunch.ps1` | Observed launch, protected saves, dialogs/logs/pilot and `qa-verdict` |
+| `scripts/runtime/qa_pilot.py` | Pre-authored, owner-idle scenario driving through the System-One client |
 
 ## Repository layout
 
 | Path | Contents |
 |---|---|
-| `tools/modops.py` | Modlist CLI (Python standard library only) with the commands listed under Commands; every command can write a `--report` stage report |
-| `tools/nexus_mcp.py` | Read-only Nexus MCP server (stdio, standard library): mod search, requirements, files, the author's update chain of a file, archive identification by MD5, and the downloads the open `auto` cycle waits for. `.mcp.json` registers it as `nexus` next to the GitHub MCP server `github` |
-| `tools/chatgpt_review.py` | Code review by ChatGPT in the browser (standard library), the fallback review route: sends the exact bytes of a diff file through the owner's local chatgpt-web-mcp server; `python tools/chatgpt_review.py review <diff>` |
-| `tools/system_one.py`, `tools/system_one_client.py` | System-One calibration schema, evaluator and binding check; the client is the only code that talks to the xor 1.2 sidecar's loopback llama-server |
-| `tools/autopilot.py`, `tools/autonomy*.py`, `tools/trial_qa_native.py` and the other pipeline modules | The automatic pipeline (`modops.py autopilot`, the launcher's "Full automatic"): run engine and stage tables, policy and consent layers, supply chain, and the observed-launch session owner. Enabled in the committed policy since 2026-10-18 (owner delegation, QS4) and run only after the user's consent; `localization_admission` was enabled on 2026-10-20 with the owner's personal-use clause, and still needs the user's consent (see `docs/AUTONOMY-AMENDMENT.md`) |
-| `tools/Launcher/` | Windows launcher (C#, the compiler that ships with Windows): `Build-Launcher.ps1` embeds the toolkit into `bin/SkyrimModOps.exe`, `Test-Launcher.ps1` tests its non-UI logic |
-| `scripts/runtime/` | MO2/Skyrim QA: `SkyrimQa.ps1` (library), `Invoke-QaLaunch.ps1` (observed launch), `Capture-QaWindow.ps1` (bounded game-window capture), `Start-QaFrameCapture.ps1` (PresentMon frame-time capture), `Invoke-Mo2Tool.ps1` (runs one MO2 executable such as a generator through MO2), `Probe-Mo2Vfs.ps1` (read-only file hashes inside MO2's virtual file system), `qa_keys.py` (manual key sequence and screenshot), `qa_pilot.py` + `scenarios/` (System-One scenario driver), `qa_vision.py` (visual verdicts) |
-| `scripts/development/` | `Bounded-Native.ps1` (bounded native runner) with `Test-Bounded-Native.ps1` (its test), `run_tests_parallel.py` (the parallel test runner of CI's suite step), `Defender-Scan.ps1` (on-demand Defender scan) |
-| `scripts/` | `check_public_privacy.py` (privacy gate for public exports) with `test_check_public_privacy.py` (its test), `export_public.py` (builds the public snapshot and runs the gate on it) |
-| `config/` | `modops-rules.json` (owner decisions as data), `local-settings.example.json` (template of the untracked `local-settings.json`), `modlist-catalog.json` (the owner's modlist catalog), `autonomy-policy.json` (the policy; all five code paths enabled, each honoured only after the user's consent) |
-| `tests/` | `test_modops*.py` and the synthetic MO2 builder `mo2fixture.py` |
-| `docs/` | The documents listed above |
-| `release/public/` | The public README and LICENSE that `scripts/export_public.py` puts into the public snapshot |
-| `.github/` | `workflows/ci.yml` (CI on the owner's self-hosted runner) and `dependabot.yml` (weekly GitHub Actions updates) |
-| `AGENTS.md`, `CLAUDE.md`, `.mcp.json` | The project contract, its Claude Code mapping, and the MCP servers `github` and `nexus` |
-| `.claude/skills/` | Project skills, also loaded by Pi: `project-maintenance`, `exact-review` (the independent review procedure and its scripts), `skyrim-runtime-qa`, `skyrim-mod-update` |
+| `tools/modops.py` | Standard-library CLI; `--report` stage evidence |
+| `tools/nexus_mcp.py` | Read-only Nexus stdio MCP: requirements/files/update chains/archive identity/pending downloads |
+| `tools/chatgpt_review.py` | Browser fallback review; route restrictions in the exact-review skill |
+| `tools/system_one.py`, `tools/system_one_client.py` | Calibration/binding; only the client contacts the loopback sidecar |
+| `tools/autopilot.py`, `tools/autonomy*.py`, `tools/trial_qa_native.py` | Consent/policy-gated trial pipeline; [contract](docs/AUTOPILOT.md) |
+| `tools/Launcher/` | Windows C# launcher, bundled toolkit, build and non-UI checks |
+| `scripts/runtime/` | MO2/game launch, owned-window capture/input, VFS probes, scenarios and frame-time collection |
+| `scripts/development/` | Bounded-native runner/checks, CI test runner, Defender scan |
+| `scripts/` | Privacy checking, public export and their checks |
+| `config/` | Rules, local-settings template, catalogue and bound autonomy policy |
+| `tests/` | Synthetic `test_modops*.py`, `mo2fixture.py` |
+| `docs/` | Operator/artifact contracts indexed above |
+| `release/public/` | Public README/LICENSE export inputs; not the private agent contract |
+| `.github/` | runner21 CI; weekly pinned-action dependency updates |
+| `AGENTS.md`, `CLAUDE.md`, `.mcp.json` | Contract, Claude import/mapping, GitHub/Nexus MCP registration |
+| `.claude/skills/` | On-demand maintenance, exact review, runtime QA and mod-update procedures |
 
 ## Build and test
 
-```powershell
-python -B -m unittest discover -s tests -p "test_modops*.py"
-python -B scripts/test_check_public_privacy.py
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/development/Test-Bounded-Native.ps1
-```
-
-CI (`.github/workflows/ci.yml`, runner21 only) and the rest of the delivery rules are in [AGENTS.md](AGENTS.md).
+Canonical test commands and CI/delivery gates: [AGENTS.md, Build and test](AGENTS.md#build-and-test). Build the launcher with `tools/Launcher/Build-Launcher.ps1`.
 
 ## Automatic install (trial) and the observed launch
 
