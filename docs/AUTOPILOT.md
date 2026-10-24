@@ -1,14 +1,14 @@
 # Autopilot and autonomy status
 
-The downloads-only `autopilot` command and the autonomy layers around it (policy, consent, supply gates). Since 2026-10-18 (owner delegation, QS4) the committed `config/autonomy-policy.json` enables `autopilot`, `automated_review`, `network_capture` and `observed_launch` and binds exemption rule v1; since 2026-10-20 it also enables `localization_admission` (the owner's personal-use clause). A path runs only after the installation user grants the matching consent; no agent or CLI writes consent. No runtime acceptance exists: the first real observed launch (QS5) has not run. The launcher's **Automatic install (trial)** page that starts these runs, its capped series and the observed launch are described in [the launcher page](NEW-MODLIST-LAUNCHER.md#automatic-install-trial). What exists in source, and what is still unqualified, is in [AUTOMATION-STATUS.md](AUTOMATION-STATUS.md).
+Downloads-only trial pipeline: policy, consent and supply gates. All five paths are enabled in the committed policy, but each needs matching installation-user consent; no agent or CLI writes it. No runtime acceptance: the first real observed launch (QS5) has not run. [Launcher controls/series/Restore](NEW-MODLIST-LAUNCHER.md#automatic-install-trial); [coverage and open gaps](AUTOMATION-STATUS.md); [binding authority](AUTONOMY-AMENDMENT.md).
 
 ## Policy, consent and bundle stamp
 
 ### Status command
 
-- `python -B tools/modops.py autonomy-status [--json PATH]` reports the strict v2 policy, unsigned-HEAD amendment binding and installation consent without network access or running the pipeline.
-- All five flags ship enabled: four since 2026-10-18 (owner delegation, QS4: `autopilot`, `automated_review`, `network_capture`, `observed_launch`) and `localization_admission` since 2026-10-20. The amendment hash is bound to the owner-approved section in `docs/AUTONOMY-AMENDMENT.md` (approved 2026-10-08, re-bound on 2026-10-18 for the owner-supplied archive rules and on 2026-10-20 for the personal-use translation clause), and the exemption rule key binds rule v1.
-- The v2 policy requires scanning and shared request/byte caps across acquisition routes.
+- `python -B tools/modops.py autonomy-status [--json PATH]` reports the strict v3 policy, unsigned-HEAD amendment binding and installation consent without network or pipeline execution.
+- `autopilot`, `automated_review`, `network_capture`, `observed_launch` and `localization_admission` are enabled. `owner_amendment.sha256` binds the approved amendment section; `observed_launch_exemption_rule_sha256` binds exemption rule v1.
+- Scanning and shared request/byte caps remain mandatory across acquisition routes.
 
 ### Consent page
 
@@ -16,10 +16,9 @@ The downloads-only `autopilot` command and the autonomy layers around it (policy
 - Its zh-TW explanations are keyed to those hashes; the English text is authoritative.
 - Only your **Save consent** click writes your choices to the RoamingAppData `SkyrimModOps/autonomy-consent.json`; **Withdraw all** clears all grants even if status or statements cannot be read.
 - A stale statement is not pre-checked.
-- Two statements changed on 2026-10-18 (review b-1): the `autopilot` statement now says that archives you put into the downloads folder yourself, from any mod site, are used and identified only by their SHA256, and the `observed_launch` statement said that the run first waits up to 30 minutes for 10 minutes without input. The `observed_launch` statement changed again the same day by your decision: it no longer waits for you to be away, and says that keyboard or mouse input during the roughly two minutes the game runs ends an otherwise clean run as deferred. A consent recorded under the earlier text reads `CONSENT_STATEMENT_CHANGED`, honours nothing and has to be granted again on this page.
+- The `autopilot` statement discloses owner-supplied archives identified only by SHA256. The `observed_launch` statement changed again the same day by your decision: it no longer waits for you to be away; input during observation defers an otherwise clean run. A consent recorded under the earlier text reads `CONSENT_STATEMENT_CHANGED`, honours nothing and has to be granted again on this page.
 - The `autopilot` consent also covers `automated_review`.
 - Saving consent does not enable a disabled code path.
-- The owner approved the autonomy amendment on 2026-10-08; the committed policy has enabled four code paths since 2026-10-18 and `localization_admission` since 2026-10-20, each honoured only after the user's matching consent, and no agent or CLI writes consent.
 
 ### Build stamp and procedural limits
 

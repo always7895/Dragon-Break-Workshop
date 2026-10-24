@@ -1,6 +1,6 @@
 # Receipt-bound trial localization
 
-**Source-only, unverified working copy. No tests, builds, model calls or live trial operations have been performed for this addition.**
+**Runtime-unqualified. Synthetic checks never establish live behavior, language quality or acceptance.**
 
 This path creates a private translation queue and an isolated Traditional Chinese overlay (loose Interface text, plus either plugin string tables or the allowlisted inline text of non-localized plugins as same-name private overlays, each only when explicitly selected and never both in one run; see below). It does not run legacy queue import, edit a mod or profile, enable output, change formal saves, prove linguistic correctness or establish runtime acceptance.
 
@@ -57,7 +57,7 @@ All package files pass the same exclusive-write, readback, pre-publication and s
 
 ## Optional plugin string tables (binary localization)
 
-**Source-only and untested: no code in this section has been imported, compiled, built or run, and no archive or table of a real modlist has been read with it.**
+**Runtime-unqualified; real-modlist table and archive behavior is not established.**
 
 The default path above is unchanged.
 - Passing `--binary-strings` **and** an explicit `--string-source-encoding utf-8|windows-1252` to both `export-trial-localization` and `build-trial-localization` (the launcher's *Also process plugin string tables* box and encoding list, frozen with the rules before any stage starts and persisted in `run.json`; older run states have neither key and stay loose-only) additionally queues receipt-known plugin string tables.
@@ -103,7 +103,7 @@ Only a table whose file name is `<stem>_english.<strings|dlstrings|ilstrings>` a
 
 ### Packed string-table precedence (`--packed-precedence`)
 
-**Source-only and untested: not imported, compiled, built or run, and no archive of a real modlist has been read with it.**
+**Runtime-unqualified source-selection model, not observed archive precedence.**
 
 `--packed-precedence` is valid **only together with `--binary-strings`** (with `--inline-plugin-text` the run is refused) and adds the one frozen option `packed_precedence` = `skyrim-se-archive-precedence.v1` to the v2 `options`, so build re-derives with it.
 - The launcher's default-off **Resolve string-table source ties with the archive precedence model (runtime-unqualified)** box is available only with string tables; clearing string tables clears it.
@@ -130,7 +130,7 @@ Built tables are loose `Strings/<plugin>_english.<kind>` files inside a create-o
 
 ## Optional packed translation files (`--packed-interface`)
 
-**Source-only, unbuilt, untested and runtime-unqualified. Nothing in this addition has been imported, compiled, executed or tried against a live modlist. CLI and launcher wiring are source only.**
+**Runtime-unqualified; CLI and launcher source do not prove live integration.**
 
 Pass `--packed-interface` to **both** export and build in any of the three localization modes.
 - With `--binary-strings` or `--inline-plugin-text`, the explicit `--string-source-encoding` remains required and the flag adds exactly `packed_interface: "skyrim-se-archive-precedence.v1"` to the closed v2 or v3 options, independently of v2's `packed_precedence`.
@@ -140,15 +140,7 @@ Pass `--packed-interface` to **both** export and build in any of the three local
 - `--string-source-encoding` is refused in that mode: Interface files retain their strict UTF-16LE-with-BOM/UTF-8-SIG decoding through `decode_table`, not a plugin source-encoding rule.
 - Without `--packed-interface`, the existing v1/v2/v3 paths retain their behavior (producer-source hash pins necessarily change with source edits); v1 still has no options.
 
-The launcher now offers the default-off **Also translate MCM/UI translation files packed in archives (archive precedence model, runtime-unqualified)** / **同時翻譯封存檔內的 MCM/UI 翻譯檔（封存優先模型，未經實機驗證）** box below packed precedence.
-- It is always enabled in all three modes; mode switches, clearing both plugin modes and page rebuilds do not clear it.
-- A rules file is required when configuring a selected packed-interface run; clearing the rules does not silently discard the checkbox choice.
-- All three new-trial starts freeze `localization_packed_interface: true` (off removes it) in the v6 run-state umbrella, independently of packed string-table precedence.
-- Pipeline export/build pass the frozen `--packed-interface`, after `--packed-precedence` when both; standalone buttons use the current box.
-- Queue and artifact options must exactly match the two base options for a plugin mode, any frozen inline selection, and each permitted frozen packed option; loose-only plus packed interface instead requires the v4 schema and its single option.
-- Resume uses saved keys, not the current UI.
-- The launcher has no strict `source_files` parser to widen; the backend still re-derives the source entries and gaps.
-- [Saved-state rules and retained messages](NEW-MODLIST-LAUNCHER.md#optional-packed-interface-translation-runtime-unqualified).
+The default-off launcher control, frozen v6 state, rules-required configuration, exact option checks and resume behavior are specified once in [the launcher contract](NEW-MODLIST-LAUNCHER.md#optional-packed-interface-translation-runtime-unqualified). The backend always re-derives source entries and gaps.
 
 The same archive model described above uses the receipt-known actual mod/plugin priority, snapshot INI lists and audited archive digests.
 - Its translation run covers only indexed translation-file keys accepted by `is_translation_file`, not scripts, arbitrary Interface assets, base-game/Creation Club or external providers.
@@ -197,18 +189,9 @@ The cache is never publication proof: producer recheck uses a fresh audit/model/
 - V3 packed runs and all v4 runs additionally pin `codec_sha256` and `container_layer_sha256`; v3 without the option refuses either pin.
 - Packed sources, withheld/shadowed entries and interface gaps travel through the shared collection into the v3 queue/artifact unchanged in shape, including the font corpus and packed-output reporting.
 
-### L3b test-phase notes (NOT RUN; extends L3a)
-
-- Check v3 closed options and codec/container pins with and without the flag, source/gap re-derivation and font corpus; keep inline packed-precedence refusal.
-- Exercise v4 export and build **with `--package`** for mixed loose/packed and packed-only output, with and without fonts. Check exact single-key options, codec/container pins, no binary/inline fields, typed interface archives, the `{"files": manifest["files"]}` catalogue inventory. Refuse source encoding in loose-packed mode.
-- Check the launcher's v4 queue/artifact manifests, always-enabled box on page rebuild and both mode switches (clearing both must retain it), rules-required configuration before state writes, and pipeline/standalone loose-only argv with `--packed-interface` but no encoding. Both backend saved-run readers and the launcher require `localization_rules` to be a nonempty string, not a plugin mode; v6 coupling stays unchanged. Update tests matching changed refusal messages.
-- Compare flag-absent v1 identity, including untyped packages and catalogue inventory, and flag-absent v2/v3 identity against post-L3a with producer-source pins accounted for.
-
-These are deferred test requirements, not test results. L3b remains source-only, untested and runtime-unqualified.
-
 ## Optional inline plugin text (same-name plugin overlays)
 
-**Source-only and untested: no code in this section has been imported, compiled, built or run, and no plugin of a real modlist has been read with it.**
+**Runtime-unqualified; real-plugin rendering and live overlay behavior are not established.**
 
 Passing `--inline-plugin-text` **and** an explicit `--string-source-encoding utf-8|windows-1252` to `export-trial-localization` and `build-trial-localization` (the launcher's *Instead process allowlisted inline text of non-localized plugins* box, frozen with the rules before any stage starts and persisted in `run.json` as `localization_inline`) queues the inline player-visible text of receipt-known, active, **non-localized** plugins.
 - It is a separate run from `--binary-strings` (a string-table run); the two options cannot be combined, and the launcher and CLI refuse both together.
@@ -247,9 +230,7 @@ A plugin is a source only when exactly one receipt mod provides its active file 
 
 ### Optional plugin selection (`--inline-plugin`)
 
-**Source-only and untested: not imported, compiled, built or run, and no real plugin was selected with it.**
-
-The concrete gap this closes: an inline run over a large modlist could exceed the 10,000-row queue cap with no way to say which plugins to process. Repeating `--inline-plugin=NAME` (only together with `--inline-plugin-text`, on both `export-trial-localization` and `build-trial-localization`) reads and queues only the named plugins:
+**Runtime-unqualified.** Repeat `--inline-plugin=NAME` with `--inline-plugin-text` on both export and build to narrow a run without raising the 10,000-row cap:
 
 ```powershell
 python tools/modops.py export-trial-localization ... --inline-plugin-text --string-source-encoding utf-8 --inline-plugin=Example.esp --inline-plugin=Another.esm
@@ -378,8 +359,7 @@ Every coverage and selection block carries a closed acceptance object whose flag
 
 ### Launcher
 
-The pipeline passes the same frozen file to export and build, validates the manifest blocks (schema, selection digest, producer pin, kinds, false flags, one frozen observation digest, target block only for artifacts), checks the retained `font-selection.json` against the producer's report and rechecks it on resume; a digest without a path, a missing or stale block or a changed file stops the run.
-- Nothing runs automatically: each stage needs an explicit start.
+The [launcher contract](NEW-MODLIST-LAUNCHER.md#optional-font-selection-static-code-table-check) defines the frozen selection/manifest checks, resume refusals and explicit-stage starts. The backend re-derives coverage; launcher shape checks are not coverage proof.
 
 ### Remaining gaps
 

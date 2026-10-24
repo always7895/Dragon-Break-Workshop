@@ -158,9 +158,9 @@ The remaining sections describe the separate **New modlist** page.
 3. Optionally select a local download folder. Archive bytes are verified by the existing acquirer; filenames alone do not establish identity.
 4. Optionally select a localization rules file to enable the [receipt-bound localization chain](TRIAL-LOCALIZATION.md).
    - It uses the existing configured translation provider, with all account/credit/endpoint safeguards intact, and produces an unaccepted private overlay rather than changing the trial.
-   - Two further controls, off by default, add receipt-known **plugin string tables** (loose, or in `<plugin>.bsa` / `<plugin> - Textures.bsa`): the *Also process plugin string tables* box and the source-encoding rule list (`utf-8` = every string strict UTF-8; `windows-1252` = strict UTF-8 first, Windows-1252 only for a string that is not valid UTF-8; no default, no locale detection, required when the box is checked; a table with an undecodable string is not used and rebuilt tables are entirely UTF-8).
+   - **Also process plugin string tables** and an explicit encoding rule (`utf-8` or strict UTF-8-first/Windows-1252 fallback), off by default. No guessed encoding; undecodable tables are gaps and rebuilt tables are entirely UTF-8. Source/codec limits live in [trial localization](TRIAL-LOCALIZATION.md#optional-plugin-string-tables-binary-localization).
    - Both are frozen with the rules before any stage starts, saved in `run.json` (older states have neither and stay loose-only), passed as fixed quoted `--binary-strings --string-source-encoding <value>` to the export and build stages and to the standalone export/build buttons, and rechecked on resume; the stages then expect the v2 queue/artifact schemas, the exact frozen options in the manifest, and only `Strings/<plugin>_english.<kind>` members for the string tables.
-   - Receipt-shipped archives with the exact names of an implicit base master are scanned only to detect extra copies (never selected, the game's own archives are not read).
+   - Receipt-shipped base-master-named archives are scan-only for extra copies, never selected; game archives are not read.
    - A third control, also off by default, **Instead process allowlisted inline text of non-localized plugins**, shares that encoding list and is a **separate run** from the string-table box (checking one clears the other; the page, `ConfigureLocalization` and the CLI refuse both): it passes fixed quoted `--inline-plugin-text --string-source-encoding <value>` to the export and build stages and the standalone buttons, is saved as `localization_inline` in `run.json` (older states have no such key and keep their behavior), and expects the v3 queue/artifact schemas, the exact frozen `options` (`inline_plugin_text`, `string_source_encoding`, optional `packed_interface` as described below and, only with a plugin selection, `inline_plugins`), `inline_sources`/`inline_gaps` and, in the artifact, only plain plugin file names in `inline_files`.
    - Translated plugins are same-name private overlays; the retained message says this launcher does not install them and that UTF-8 rendering is unverified.
    - An optional multi-line field beside that box, **Inline text: only these plugins**, selects a subset (one plugin file name per line, ASCII only, at most 128 distinct names, blank = every eligible plugin as before; empty lines and line-edge whitespace are ignored, every other invalid entry is refused, and text with the inline box unchecked is refused).
@@ -168,7 +168,6 @@ The remaining sections describe the separate **New modlist** page.
    - This launcher rejects a v1 state carrying any selector field, and a v2 state with a missing, altered, non-canonical, empty or digest-mismatched selection or without the inline option; nothing is migrated or repaired at load, resume uses the saved list and never the current field, and the digests are consistency checks, not authentication of the local file.
    - The export and build commands receive `--inline-plugin=<name>` for each name, the standalone buttons use the field's current text, and the queue and artifact `options` must carry exactly the frozen list (a missing, added or different list is refused).
    - Unselected plugins are untranslated gaps, the 10,000-row cap is unchanged and a subset is neither full-list coverage nor acceptance (see [trial localization](TRIAL-LOCALIZATION.md#optional-plugin-selection---inline-plugin)).
-   - Scope, bounds, gaps and what is not covered: [trial localization](TRIAL-LOCALIZATION.md).
    - Source-only and untested.
 5. Give the new trial a label and choose **Plan and create new trial**.
 
@@ -224,11 +223,6 @@ Pipeline export and build append `--packed-interface` in all three modes (after 
 - V4 package archives are typed `interface-text`, unlike v1's untyped archives.
 
 The retained message adds a packed-interface note at empty export completion, successful export and build retention: packed translation files are resolved by the runtime-unqualified model and translated as loose overlays above the archive, not engine-verified. No archive is rewritten, installed or accepted. See [packed translation files](TRIAL-LOCALIZATION.md#optional-packed-translation-files---packed-interface).
-
-**L3b test phase remains NOT RUN:**
-- cover the always-enabled box on page rebuild, both mode switches and retaining it when both are cleared; pipeline and standalone loose-only argv without encoding; exact v4 manifests and v3 option counts with/without selection and packed interface; rules-required configuration before writes and saved-run acceptance/refusal with missing, empty or non-string `localization_rules`; flag-absent v1 identity.
-- Python v4 export/build **with `--package`** and binding-tamper cases are listed in [trial localization](TRIAL-LOCALIZATION.md#l3b-test-phase-notes-not-run-extends-l3a).
-- No build, test, command or runtime qualification was performed for this source-only change.
 
 ### Optional font selection (static code-table check)
 
