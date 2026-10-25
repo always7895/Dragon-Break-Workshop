@@ -62,7 +62,6 @@ RUNTIME_STAGE_MIN = 2800
 PREAUDIT_SECONDS = 600
 PRODUCER_TIMEOUT = 1800
 PIN_DEADLINE = 60
-RESTORE_WAIT = 300
 RESTORE_BUDGET = 300
 MARKER_UNLINK_TRIES = 5  # D5: the final unlink of the marker retries a sharing violation (a reader that has the file open) this often, MARKER_UNLINK_PAUSE seconds apart
 MARKER_UNLINK_PAUSE = 0.2
@@ -688,7 +687,7 @@ RUNTIME_ROWS = {  # row -> (terminal, code, exit)
     "R8b": ("HARD_STOP", "FORMAL_SAVE_CHANGED", 1), "R9": ("HARD_STOP", "RUNTIME_BINDING_FAILED", 1), "R11": ("HARD_STOP", "RUNTIME_OUTCOME_UNLISTED", 1),
     # Table S, the rows LaunchRestore.settle returns before and after the restore (S2b is the pre-restore row itself, S7 is the restored and verified instance)
     "S1": ("ROLLBACK_FAILED", "RUNTIME_CLEANUP_UNPROVEN", 5), "S2": ("HARD_STOP", "FORMAL_SAVE_CHANGED", 1), "S3": ("HARD_STOP", "RUNTIME_RESTORE_BLOCKED", 1),
-    "S4": ("HARD_STOP", "RUNTIME_RESTORE_DEFERRED", 1), "S5": ("ROLLBACK_FAILED", "RUNTIME_RESTORE_FAILED", 5), "S6": ("ROLLBACK_FAILED", "RUNTIME_RESTORE_UNSCOPED", 5),
+    "S4": ("DEFER", "RUNTIME_RESTORE_DEFERRED", 4), "S5": ("ROLLBACK_FAILED", "RUNTIME_RESTORE_FAILED", 5), "S6": ("ROLLBACK_FAILED", "RUNTIME_RESTORE_UNSCOPED", 5),  # review S0-3 H1: S4 is owner or modlist activity at the rollback entry, a non-mutating DEFER (marker kept, no alarm)
 }
 # The codes the engine of S5a-3 (Table S, the marker, the plan and the census) and the assessor of S5a-4a (Table F) add; with the rows above they are every code a runtime
 # stage can record (SUMMARY_CODES, and the launcher's copy).
@@ -701,8 +700,12 @@ RUNTIME_CODES = frozenset({code for _, code, _ in RUNTIME_ROWS.values()}) | froz
     "RUNTIME_PROCESSES_REMAINING", "RUNTIME_SIGNAL_UNQUALIFIED", "RUNTIME_TRIAL_PROFILE_CHANGED", "RUNTIME_VERDICT_INCOMPLETE", "RUNTIME_OWNER_INTERFERED",
     "RUNTIME_REGRESSION", "RUNTIME_INPUTS_INVALID", "RUNTIME_CLOSURE_UNOBSERVED"})  # the last one is Table C row C-4 (S5a-4c); S5a-5 mirrors it in the launcher's SUMMARY_CODES
 # The codes that raise the launcher's alarm (S5a-5 reads this list); a safety fact has its own alarm.
-RUNTIME_ALARM_CODES = frozenset({"RUNTIME_CRASH", "RUNTIME_RESTORE_DEFERRED", "RUNTIME_RESTORE_BLOCKED", "RUNTIME_CLEANUP_UNPROVEN", "RUNTIME_OUTSIDE_WRITE",
+RUNTIME_ALARM_CODES = frozenset({"RUNTIME_CRASH", "RUNTIME_RESTORE_BLOCKED", "RUNTIME_CLEANUP_UNPROVEN", "RUNTIME_OUTSIDE_WRITE",
                                  "RUNTIME_INSTANCE_UNPROVEN", "RUNTIME_STEAM_IN_JOB"})
+# Review S0-3 H1: the one non-failure terminal that a run may end with while its pending marker is retained. Owner or modlist activity at the rollback entry is not a blocker: the
+# marker stays, nothing is written, no alarm is raised, and a later, separately started Restore revalidates everything and restores once the activity has ended. It is not a
+# retryable DEFER (RUNTIME_DEFER_CODES, DEFER_CODES): the run is final and the pending marker refuses every new run until that Restore.
+RESTORE_DEFER = ("DEFER", "RUNTIME_RESTORE_DEFERRED")
 # What a post-launch guard must never swallow: ownership and journal-integrity failures. They end the runtime stage as they were raised, after ObservedRuntime.retain bound a
 # runtime-outcome.json that records the marker's actual state (F-xr-1), so that the run is a final one the owner's Restore accepts; a marker in a state retain cannot name binds
 # nothing (the projection stays "unknown"), and a journal that can no longer write keeps its active intent.
@@ -873,13 +876,17 @@ def recorded_runtime(run, store):
             disposition = None
         if disposition == "RETAINED":
             return ("RESTORE_FAILED", "RESTORE_FAILED", False) if terminal == "ROLLBACK_FAILED" else ("RESTORE_PENDING", "MARKER_RETAINED", False)
-        if disposition != "REMOVED_AFTER_VERIFIED_RESTORE":
+        if disposition != "REMOVED_AFTER_VERIFIED_RESTORE" or (terminal, code) == RESTORE_DEFER:   # the restore deferral keeps its marker: a document that says otherwise contradicts the row
             return "RESTORE_PENDING", "MARKER_STATE_UNKNOWN", False
         if terminal == "DEFER" and code in RUNTIME_DEFER_REASONS:  # a clean not-started refusal (R7, R8), restored
             return "DEFERRED", RUNTIME_DEFER_REASONS[code], True
         if terminal in ("STOPPED", "CAP_REACHED"):  # section 4.6 merged over such a refusal
             return "STOPPED", terminal, True
         return "RESTORE_FAILED", "RESTORE_NOT_VERIFIED", True  # R6, or a row that called itself clean: the restore does not hold
+    # Review S0-3 H1: the restore deferral is raised only by finish(), which binds the outcome document first, and it keeps the marker by design; the row without that document is not
+    # a refusal before the marker: what the marker is cannot be read back, so the state is unknown (fail closed, and never "not run").
+    if (terminal, code) == RESTORE_DEFER:
+        return "RESTORE_PENDING", "MARKER_STATE_UNKNOWN", False
     # A terminal row without its outcome document. What the row can prove about the marker (S5a-4c repair 1): the five runtime defer codes are raised only
     # before the marker (after it only finish() records a DEFER, and it binds the outcome document first), so DEFER with one of them is a refusal before the marker.
     if terminal == "DEFER" and code in RUNTIME_DEFER_REASONS:
@@ -935,10 +942,16 @@ def runtime_projection(run, store, final=None):
 
 SUMMARY_COUNTERS = ("network_requests", "network_bytes", "nexus_requests", "disk_bytes")
 SERIES_LIMIT = 1 << 42
+# AUTO-S0 repair (D8, amendment item (b)): the shared request, byte, disk, time, attempt and exclusion budget persists across fresh runs. The four summary counters are
+# always carried; the others are carried when given: the run's own download_bytes, attempts and exclusions counters, and stage_seconds (the wall time earlier runs
+# used, which narrows the stage_wall_seconds cap). A baseline without them is the earlier four-counter baseline.
+SERIES_EXTRA = ("download_bytes", "attempts", "exclusions", "stage_seconds")
+SERIES_REPORTED = ("download_bytes", "attempts", "exclusions")   # the extra items a finished run's own counters report (the launcher adds the time it measured)
+SPENT_CAP = {"stage_seconds": "stage_wall_seconds"}
 
 
 def valid_series_spent(value):
-    return (isinstance(value, dict) and set(value) == set(SUMMARY_COUNTERS)
+    return (isinstance(value, dict) and set(SUMMARY_COUNTERS) <= set(value) <= set(SUMMARY_COUNTERS + SERIES_EXTRA)
             and all(type(v) is int and 0 <= v <= SERIES_LIMIT for v in value.values()))
 
 
@@ -948,7 +961,8 @@ def effective_caps(policy_caps, series_spent):
         return policy_caps
     if not valid_series_spent(series_spent):
         raise Stop("AUTOPILOT_SERIES_SPENT_INVALID")
-    return {k: max(0, v - series_spent.get(k, 0)) for k, v in policy_caps.items()}
+    spent = {SPENT_CAP.get(k, k): v for k, v in series_spent.items()}
+    return {k: max(0, v - spent.get(k, 0)) for k, v in policy_caps.items()}
 
 
 def policy_caps(policy, series_spent=None):
@@ -3254,6 +3268,37 @@ def planning_outcome(artifacts, result_rel):
     return autopilot_outcome(artifacts, result_rel)["document"]
 
 
+def _command_row(stage, exit_code, status, causal, codes):
+    """The listed row of autopilot_outcome that a validated command report falls in: its label in tools/autonomy.py COMMAND_STAGE_ROWS, else None. A success is a row only
+    with the evidence it requires among the report's codes (review S0-2 E7); the deferral and rollback rows are named by their exit, status and causal codes."""
+    if stage in ("acquire", "install"):
+        if (exit_code, status) == (4, "DEFER"):
+            return "STAGE_DEFER"
+        if (exit_code, status) == (1, "FAIL") and causal == {"TOOLS_RUNNING"}:
+            return "TOOLS_RUNNING"
+        if stage == "install" and (exit_code, status) == (1, "FAIL") and len(causal) == 1 and causal <= {"INSTALL_PLAN_STALE", "INSTALL_TARGET_CHANGED"}:
+            return next(iter(causal))  # a row only if the owner is also active; autopilot_outcome asks that where it always did
+        if stage == "install" and (exit_code, status) == (5, "ROLLBACK_FAILED"):
+            return "ROLLBACK_FAILED"
+    if exit_code == 0 and status == "PASS":
+        if stage == "hardware":
+            return "HARDWARE_COMPLETE"
+        if stage == "plan":
+            return "PLAN_SELECTED" if "PLAN_SELECTED" in codes else None
+        if stage == "acquire":
+            return "ACQUIRED" if "ACQUIRED" in codes else None
+        if stage == "install":
+            return "INSTALL_ALREADY_COMPLETE" if "INSTALL_ALREADY_COMPLETE" in codes else "INSTALL_COMPLETE" if "INSTALL_COMPLETE" in codes else None
+        if stage == "audit":
+            return "AUDIT_COMPLETE"
+        return None
+    if stage == "install-probe" and (exit_code, status) == (0, "SKIPPED") and "INSTALL_ALREADY_COMPLETE" in codes:
+        return "INSTALL_ALREADY_COMPLETE"
+    if stage == "audit" and (exit_code, status) == (3, "NEEDS_HUMAN"):
+        return "AUDIT_NEEDS_HUMAN"
+    return None
+
+
 def autopilot_outcome(artifacts, result_rel, *, facts=frozenset(), owner_active=None, expected_install=None, launch_follows=False, localize_follows=False):
     """Closed command table. A classifier label alone never admits a table row.
 
@@ -3280,11 +3325,25 @@ def autopilot_outcome(artifacts, result_rel, *, facts=frozenset(), owner_active=
     causal = {f["code"] for f in rep["findings"] if f["severity"] == "error" or f.get("escalate")}
     causal.update(h["code"] for h in rep["human_actions"])
     autonomy = api.toolkit_sibling("autonomy")
-    verdict = autonomy.classify(autonomy.Outcome(stage, exit_code, sorted(causal)[0] if causal else codes[0] if codes else None, (), facts))
+    # AUTO-S0 repair (D9, review S0-2 E7): the command stages register the exact rows they can act on (schema, exit code, row label) in tools/autonomy.py; a result in none of
+    # them is HARD_STOP before classify. A result that falls in no listed row is classified for the report only and ends at AUTOPILOT_OUTCOME_UNLISTED below, after the
+    # evidence checks, as it always did.
+    row = _command_row(stage, exit_code, rep["status"], causal, codes)
+    verdict = autonomy.adjudicate_stage_result(stage, {"schema": result["schema"], "exit_code": exit_code, "mods": (), "facts": facts, "code": row})
+    listed = verdict.reason != "UNKNOWN_RESULT_SCHEMA"
+    if not listed:
+        if row is not None:
+            raise Stop("AUTOPILOT_EVIDENCE_INVALID")
+        verdict = autonomy.classify(autonomy.Outcome(stage, exit_code, sorted(causal)[0] if causal else codes[0] if codes else None, (), facts))
     detail = {"stage": stage, "exit": exit_code, "status": rep["status"], "codes": codes,
               "classification": {"kind": verdict.kind, "reason": verdict.reason}, "report_sha256": digest(report_raw)}
     if facts or verdict.reason in ("TYPE_VIOLATION", "UNKNOWN_FACT"):
         raise Stop("AUTOPILOT_SAFETY_FACT", details=detail)
+    # Review S0-3 H3 and S0-4 K3: the report's ACTUAL codes are validated against the contract of its row (tools/autonomy.py COMMAND_ROW_CAUSAL for the causal codes, the stage's
+    # COMMAND_STAGE_DIAGNOSTICS for the others) BEFORE any row-specific handling: a refusal, a deferral and an incomplete audit are held to it exactly like a success. Any other
+    # code is HARD_STOP AUTOPILOT_OUTCOME_UNLISTED. The safety facts above and a rollback failure (no contract: the stronger outcome) keep precedence.
+    if autonomy.command_report_problem(stage, row, causal, codes):
+        raise Stop("AUTOPILOT_OUTCOME_UNLISTED", details=detail)
 
     # If an artifact is present, even a refusal must bind valid evidence. Missing
     # artifacts are allowed ONLY for listed refusal rows that can precede a writer.
@@ -4106,6 +4165,90 @@ INTERNAL_CODES = {"ownership": "OWNERSHIP_COMPLETE", "preflight": "PREFLIGHT_COM
                   "localize-queue": "LOCALIZE_QUEUED", "localize-translate": "LOCALIZE_TRANSLATED", "localize-build": "LOCALIZE_BUILT", "localize-close": "LOCALIZE_CLOSED"}
 LOCALIZE_STAGES = ("localize-queue", "localize-translate", "localize-build", "localize-close")
 RUN_STAGES = frozenset(COMMANDS) | frozenset(INTERNAL_CODES) | {"quarantine", "resolve", "report", "guard"}
+# AUTO-S0 (amendment 2026-10-24, "Owner-activity deferral"): every stage is classified once against the entry points of tools/autonomy.py ENTRY_POINTS. A stage that mutates the
+# target, writes the cache or quarantine, launches or restores names its entry point; a stage that only reads, or writes only this run's own evidence folder, names None. The
+# journal begins no stage that is not classified here, so a new stage cannot be added without deciding whether it is a mutation (StageTableTests in tests/test_modops_autopilot.py
+# checks the mapping against RUN_STAGES and against the entry-point table). The activity DEFER itself is raised by RunJournal.begin through its check, immediately before the dispatch.
+STAGE_ENTRY_POINTS = {
+    "hardware": None, "plan": None, "install-probe": None, "audit": None,
+    "acquire": "acquisition_cache_write", "quarantine": "acquisition_cache_write",
+    "install": "install_publish", "ownership": "install_publish",
+    "preflight": None, "identify": None, "capture": None, "intake": None, "gate": None, "facts": None, "synthesize": None, "resolve": None, "report": None, "guard": None,
+    "runtime-prepare": None, "runtime": "launch", "runtime-feedback": None,
+    "localize-queue": None, "localize-translate": "localization_write", "localize-build": "localization_write", "localize-close": None,
+}
+# AUTO-S0 repair (D6): the capability path that governs each entry point of the 2026-10-08 pipeline, and the production boundaries that call the entry contract of
+# tools/autonomy.py (guarded_entry) immediately before their dispatch with the observers the journal already uses: DownloadsDriver.stage (acquire, quarantine, install),
+# the ownership claim, the localization stages (translate, build), the launch (the step before the marker) and the rollback (LaunchRestore.settle, before the first write).
+ENTRY_CAPABILITY = {"acquisition_cache_write": "autopilot", "install_publish": "autopilot", "localization_write": "localization_admission", "launch": "observed_launch",
+                    "rollback": "observed_launch"}
+
+
+def stage_decision(owned, entry, *, activity=None, run_id=None, receipt=None):
+    """(decision, seen). The entry decision of tools/autonomy.py with this run's observers: owner and modlist activity (`activity`, the preflight's by default), the STOP
+    controls of the run, and the formal saves read from the baseline (read-only). `seen` holds the Stop an observer raised, so a refusal can keep the code it always had."""
+    autonomy = api.toolkit_sibling("autonomy")
+    p, seen = owned.p, []
+
+    def observed(call):
+        def observe():
+            try:
+                return call()
+            except Stop as exc:
+                seen.append(exc)
+                raise
+        return observe
+
+    def stop():
+        try:
+            check_stops(p.run, p.launcher_stop)
+            return False
+        except Stop as exc:
+            if exc.code == "STOPPED":
+                return True
+            raise
+
+    def formal():
+        try:
+            p._formal_verify(final=False)
+            return "UNCHANGED"
+        except Stop as exc:
+            if exc.code == "FORMAL_SAVE_CHANGED":
+                return "CHANGED"
+            raise
+    decision, _ = autonomy.guarded_entry(entry, ENTRY_CAPABILITY[entry], p.snapshot, lambda: None, activity=observed(activity or p.owner_active),
+                                         formal_save=observed(formal), stop=observed(stop), run_id=run_id, receipt=receipt)
+    return decision, seen
+
+
+def stage_refusal(decision, seen):
+    """The Stop for a refused entry decision: the Stop an observer raised when there was one, else the code the pipeline already uses for that refusal."""
+    if seen:
+        return seen[0]
+    if decision.kind == "STOPPED":
+        return Stop("STOPPED", "STOPPED", 3)
+    if decision.kind == "DEFER":
+        return Stop("NO_OBSERVATION_OWNER_ACTIVE", "DEFER", 4)
+    if decision.kind == "AUTONOMY_DISABLED":
+        return Stop("AUTONOMY_DISABLED", "AUTONOMY_DISABLED", 3, details={ENTRY_CAPABILITY.get(decision.entry, "autopilot"): decision.reason})
+    if decision.reason == "FORMAL_SAVE_DELTA":
+        return Stop("FORMAL_SAVE_CHANGED")
+    if decision.reason == "FORMAL_SAVE_UNKNOWN":
+        return Stop("FORMAL_SAVE_PROTECTION_FAILED")
+    return Stop("AUTOPILOT_COMMAND_INVALID")
+
+
+def stage_guard(owned, entry, *, activity=None, defer=None):
+    """Proceed only on a PROCEED decision; the stage body that follows is the dispatch. `defer` (a callable returning the exception to raise) replaces the DEFER Stop where a
+    boundary has its own outcome for owner activity (the localization stages end NOT_ADMITTED)."""
+    decision, seen = stage_decision(owned, entry, activity=activity)
+    if decision.kind == "PROCEED":
+        return decision
+    if decision.kind == "DEFER" and defer is not None and not seen:
+        raise defer()
+    raise stage_refusal(decision, seen)
+
+
 TERMINAL_EXITS = {"HARD_STOP": 1, "FAIL": 1, "ROLLBACK_FAILED": 5, "DEFER": 4,
                   "TRIAL_INSTALLED_AUDITED": 0, **dict.fromkeys(("TRIAL_INSTALLED_AUDIT_INCOMPLETE", "AUDIT_FINDINGS",
                   "NOTHING_ELIGIBLE", "OVER_BUDGET", "PINS_CONTRADICT", "PIN_INVALID", "ROUTE_WOULD_FETCH",
@@ -4782,7 +4925,8 @@ class RunJournal:
     def begin(self, stage, inputs=()):
         self._idle()
         self.check()
-        if stage not in RUN_STAGES or not isinstance(inputs, (list, tuple)) or len(set(inputs)) != len(inputs):
+        if (stage not in RUN_STAGES or stage not in STAGE_ENTRY_POINTS
+                or not isinstance(inputs, (list, tuple)) or len(set(inputs)) != len(inputs)):
             raise Stop("AUTOPILOT_COMMAND_INVALID")
         for rel in inputs:
             self.artifacts.read(rel)
@@ -4844,7 +4988,7 @@ class RunJournal:
                    ("STOPPED", "CAP_REACHED", "TOOL_MISSING", "NOTHING_ELIGIBLE", "OVER_BUDGET",
                     "PINS_CONTRADICT", "PIN_INVALID", "ROUTE_WOULD_FETCH", "AUTONOMY_DISABLED")
                    or stop.terminal == "DEFER" and (stop.code in ("LOOKUP_FAILED", "STAGE_DEFER", "TOOLS_RUNNING", "AUTOPILOT_TARGET_LOCKED", "AUTOPILOT_RUN_LOCKED",
-                       "NO_OBSERVATION_OWNER_ACTIVE", "INSTALL_PLAN_STALE", "INSTALL_TARGET_CHANGED") or stop.code in RUNTIME_DEFER_CODES)
+                       "NO_OBSERVATION_OWNER_ACTIVE", "INSTALL_PLAN_STALE", "INSTALL_TARGET_CHANGED") or stop.code in RUNTIME_DEFER_CODES or (stop.terminal, stop.code) == RESTORE_DEFER)
                    or stop.code == "POLICY_ATTEMPTS_TOO_LOW" and stop.terminal == "CAP_REACHED")
         if safety or not allowed or TERMINAL_EXITS.get(stop.terminal) != stop.exit_code:
             if safety:
@@ -5259,14 +5403,15 @@ class RunClosure:
         # owner has left) replaces the closure's own unobserved boundary (RUNTIME_CLOSURE_UNOBSERVED, which only C-4 raises).
         # Only a HARD_STOP result carrying that code: a safety fact (returned above), any other code and a ROLLBACK_FAILED result stay. RunClosure.validate exempts exactly this step.
         unobserved = stop.code == "AUTOPILOT_TARGET_CHANGED" and result["terminal"] == "HARD_STOP" and result["code"] == "RUNTIME_CLOSURE_UNOBSERVED"
-        if result["terminal"] in FINAL_FAILURES and not safety and not unobserved:
-            return result
+        if (result["terminal"] in FINAL_FAILURES or (result["terminal"], result["code"]) == RESTORE_DEFER) and not safety and not unobserved:
+            return result   # a recorded failure is preserved, and so is the recorded restore deferral (review S0-3 H1): the retained marker is the dominant fact
         if launched and not safety and (stop.terminal == "DEFER" and result["terminal"] in ("STOPPED", "CAP_REACHED")
                                         or result["terminal"] == "CAP_REACHED" and stop.terminal == "STOPPED"):
             return result  # C-5, section 4.6: CAP_REACHED over STOPPED over DEFER
         allowed = (stop.terminal in FINAL_FAILURES or stop.code == stop.terminal and stop.terminal in
                    ("STOPPED", "CAP_REACHED", "TOOL_MISSING")
-                   or stop.terminal == "DEFER" and (stop.code in ("NO_OBSERVATION_OWNER_ACTIVE", LOCALIZE_OWNER_ACTIVE) or stop.code in RUNTIME_DEFER_CODES))
+                   or stop.terminal == "DEFER" and (stop.code in ("NO_OBSERVATION_OWNER_ACTIVE", LOCALIZE_OWNER_ACTIVE) or stop.code in RUNTIME_DEFER_CODES
+                                                    or (stop.terminal, stop.code) == RESTORE_DEFER))
         if safety or not allowed or TERMINAL_EXITS.get(stop.terminal) != stop.exit_code:
             stop = Stop("AUTOPILOT_SAFETY_FACT" if safety else "AUTOPILOT_CLOSE_EXCEPTION")
         autonomy = api.toolkit_sibling("autonomy")
@@ -5376,7 +5521,7 @@ class RunClosure:
                         or not autonomy._match(r"[A-Z][A-Z0-9_]{0,63}", result["code"])
                         or result["classification"]["kind"] not in ("PASS", "FAIL", "DEFER", "HARD_STOP")
                         or not isinstance(result["classification"]["reason"], str)
-                        or prior["terminal"] in FINAL_FAILURES and result != prior and not (
+                        or (prior["terminal"] in FINAL_FAILURES or (prior["terminal"], prior["code"]) == RESTORE_DEFER) and result != prior and not (
                             result["terminal"] == ("ROLLBACK_FAILED" if prior["terminal"] == "ROLLBACK_FAILED" else "HARD_STOP")
                             and result["code"] == "AUTOPILOT_SAFETY_FACT" and result["classification"]["kind"] == "HARD_STOP"
                             and result["classification"]["reason"] in {"FACT:" + fact for fact in SAFETY_FACTS.values()}
@@ -5407,7 +5552,8 @@ class RunClosure:
                     if (result["classification"] != {"kind": verdict.kind, "reason": verdict.reason}
                             or not (result["terminal"] in FINAL_FAILURES or result["code"] == result["terminal"] and
                                     result["terminal"] in ("STOPPED", "CAP_REACHED", "TOOL_MISSING")
-                                    or result["terminal"] == "DEFER" and (result["code"] in ("NO_OBSERVATION_OWNER_ACTIVE", LOCALIZE_OWNER_ACTIVE) or result["code"] in RUNTIME_DEFER_CODES))
+                                    or result["terminal"] == "DEFER" and (result["code"] in ("NO_OBSERVATION_OWNER_ACTIVE", LOCALIZE_OWNER_ACTIVE) or result["code"] in RUNTIME_DEFER_CODES
+                                                                         or (result["terminal"], result["code"]) == RESTORE_DEFER))
                             or result["code"] == "AUTOPILOT_SAFETY_FACT" and not facts):
                         raise ValueError("unlisted closure outcome")
                 prior = result
@@ -5531,7 +5677,8 @@ class RunClosure:
         stop = None
         if run["outcomes"][-1]["terminal"] == "TRIAL_CODE_SIGNALS_ONLY" and runtime_signals_problem(run, self.j.artifacts) is not None:
             stop = Stop("AUTOPILOT_CLOSE_INVALID")
-        elif self.launched and result["terminal"] not in FINAL_FAILURES and api.launch_restore_pending(self.o.p.target):
+        elif (self.launched and result["terminal"] not in FINAL_FAILURES and (result["terminal"], result["code"]) != RESTORE_DEFER
+              and api.launch_restore_pending(self.o.p.target)):
             stop = Stop("AUTOPILOT_LAUNCH_RESTORE_PENDING")
         return result if stop is None else self.outcome(result, stop, launched=self.launched, localize_busy=getattr(self, "localize_busy", False))
 
@@ -5708,7 +5855,8 @@ def summary_document(result, *, series=False, observed=False):
     bad_runtime = (runtime != "NOT_RUN" or reason is not None) if not observed else (
         series or runtime not in RUNTIME_STATES or not isinstance(reason, str) or reason not in RUNTIME_REASONS or runtime not in RUNTIME_REASONS[reason]
         or phase in ("FINAL", "REFUSED") and ((terminal == "TRIAL_CODE_SIGNALS_ONLY") != ((runtime, reason) == ("CODE_SIGNALS_ONLY", "CODE_SIGNALS_ONLY"))
-                                              or runtime in ("RESTORE_PENDING", "RESTORE_FAILED") and terminal not in FINAL_FAILURES))
+                                              or runtime in ("RESTORE_PENDING", "RESTORE_FAILED") and terminal not in FINAL_FAILURES
+                                              and not (runtime == "RESTORE_PENDING" and (terminal, code) == RESTORE_DEFER)))
     if (phase not in ("FINAL", "REFUSED", "EXISTING", "INTERRUPTED") or code not in SUMMARY_CODES
             or type(exit_code) is not int or bad_runtime
             or type(result.get("finalized")) is not bool or type(reusable) is not bool
@@ -5937,7 +6085,7 @@ def run_downloads(run, downloads, target, trial, runtime, *, report=None, series
         # Use the final persisted journal, not an adapter's in-memory counters.
         try:
             final = RunJournal.inspect(owned.p.run, owned.p.snapshot, owned.p.policy, owned.p.inputs)
-            result["counters"] = {k: final["counters"][k] for k in SUMMARY_COUNTERS}
+            result["counters"] = {k: final["counters"][k] for k in SUMMARY_COUNTERS + SERIES_REPORTED}
         except Exception as exc:
             # The run is already final; unreadable counters only forfeit the summary.
             # canonical_only is kept: the closure already published report.json.
@@ -6008,6 +6156,7 @@ class OwnedSession:
             self.lease = TargetOwnership(self.p, self.j.artifacts)
             def claim(prefix):
                 self.before_mutation()
+                stage_guard(self, "install_publish")   # AUTO-S0 repair (D6): the target lock is the first write of the install
                 self.lease.acquire()
                 rel = prefix + "/ownership.json"
                 self.j.artifacts.json(rel, {"schema": self.SCHEMA, "preflight": self.preflight_rel,
@@ -6228,6 +6377,8 @@ class DownloadsDriver:
                 self.localize_gate()  # G4a: a change of the personal-use admission, the policy or the consent is AUTONOMY_DISABLED before the stage runs
             if self.bootstrap is not None:
                 self.bootstrap.boundary()
+            if self.bootstrap is not None and STAGE_ENTRY_POINTS.get(name) in ("acquisition_cache_write", "install_publish"):
+                stage_guard(self.bootstrap, STAGE_ENTRY_POINTS[name], activity=self.owner_active)   # AUTO-S0 repair (D6)
             evidence = operation(prefix)
             if self.bootstrap is not None:
                 self.bootstrap.boundary()
@@ -7108,6 +7259,7 @@ class LocalizeStages:
         rules = api.load_rules(Path(self.a.path(queue["queue"]).parent / "translation-rules.json"))
         validated = {}
         try:
+            stage_guard(self.o, "localization_write", activity=self.owner_busy, defer=lambda: LocalizeAbort("GAME_RUNNING"))   # AUTO-S0 repair (D6)
             self.reverify_sidecar()
             self.pre_request()
             pending = rows
@@ -7145,6 +7297,7 @@ class LocalizeStages:
             return self.write(prefix, "localize-build", self.blank("localize-build", "NOT_ADMITTED", reason, **fields))
         self.begin_stage()
         try:
+            stage_guard(self.o, "localization_write", activity=self.owner_busy, defer=lambda: LocalizeAbort("GAME_RUNNING"))   # AUTO-S0 repair (D6)
             self.pre_request()
             if any(p["remaining"] for p in parts) or any(p["part"] is None for p in parts):
                 raise LocalizeAbort("TRANSLATION_INCOMPLETE")
@@ -7276,7 +7429,6 @@ TRIAL_MAX_ENTRIES = 50000
 TRIAL_REWRITE_LEAVES = frozenset({"MODLIST.TXT", "PLUGINS.TXT", "LOADORDER.TXT", "ARCHIVES.TXT", "SKYRIM.INI", "SKYRIMCUSTOM.INI", "INITWEAKS.INI", "LOCKEDORDER.TXT"})
 TRIAL_LISTS_BEFORE_SCHEMA = "modops.trial-lists-before.v1"
 TRIAL_LISTS_BEFORE_NAME = "trial-lists-before.json"
-RESTORE_POLL = 10
 SESSION_RE = re.compile(r"[0-9a-f]{32}")
 HEX64 = re.compile(r"[0-9a-f]{64}")
 DEC_ID = re.compile(r"(?:0|[1-9][0-9]{0,19})")
@@ -7782,7 +7934,7 @@ class LaunchRestore:
             raise Stop("RUNTIME_MARKER_INVALID")
 
     def __init__(self, root, manifest, rows, scope, *, check, bundle=None, ini=None, read_ini=None, marker=None, protected=(), census=None,
-                 sleep=time.sleep, clock=time.monotonic):
+                 sleep=time.sleep, clock=time.monotonic, rollback_receipt=None, run_id=None):
         self.root = Path(os.path.abspath(str(root)))
         for folder in protected:  # the formal-save roots, the configured real MO2 instance and the game folder are never written (SAFETY-9)
             if api.dedicated_overlap(self.root, folder):
@@ -7790,6 +7942,8 @@ class LaunchRestore:
         self.manifest, self.rows, self.scope, self.bundle, self.marker = manifest, rows, dict(scope), bundle, marker
         self.ini, self.read_ini, self._check, self._census = ini, read_ini, check, census
         self._sleep, self._clock, self._deadline, self.files = sleep, clock, None, {}
+        # AUTO-S0 repair (D2, D6): the receipt of the owned launch that this restore undoes and the run it belongs to; settle dispatches nothing without them
+        self.rollback_receipt, self.run_id = rollback_receipt, run_id
 
     def tick(self):
         self._check()
@@ -8092,19 +8246,28 @@ class LaunchRestore:
         try:  # an exception before step 6 is S3
             if self.marker is None or self.read_marker(self.root) != self.marker:
                 return done("S3", "RUNTIME_RESTORE_BLOCKED", "HARD_STOP", 1, alarm=True, reasons=["MARKER"])
-            end = self._clock() + RESTORE_WAIT
-            while True:
-                census = (self._census or guarded_census)()
-                if not isinstance(census, dict) or census.get("complete") is not True:
-                    return done("S3", "RUNTIME_RESTORE_BLOCKED", "HARD_STOP", 1, alarm=True, reasons=["CENSUS_INCOMPLETE"])
-                if not census.get("matches"):
-                    break
-                if self._clock() >= end:
-                    return done("S4", "RUNTIME_RESTORE_DEFERRED", "HARD_STOP", 1, alarm=True)
-                self._check()  # the post-launch check only: no STOP, no stage deadline
-                self._sleep(RESTORE_POLL)
+            # Review S0-2 E3: the activity is evaluated once, here at the rollback entry, before anything else; there is no wait for it to clear. Owner or modlist activity ends
+            # this call at S4 (below, by the entry's DEFER) with the marker retained and nothing written; a later, separately started Restore revalidates everything again.
+            census = (self._census or guarded_census)()
+            if not isinstance(census, dict) or census.get("complete") is not True:
+                return done("S3", "RUNTIME_RESTORE_BLOCKED", "HARD_STOP", 1, alarm=True, reasons=["CENSUS_INCOMPLETE"])
         except Exception as exc:
             return done("S3", "RUNTIME_RESTORE_BLOCKED", "HARD_STOP", 1, alarm=True, reasons=[getattr(exc, "code", type(exc).__name__)])
+        # AUTO-S0 repair (D2, D6): the rollback entry of tools/autonomy.py, immediately before the first write of the restore. It needs the receipt of the owned launch it undoes,
+        # finds no owner or modlist process (the census again) and the formal saves as the caller verified them; a refusal keeps the marker and is a row of Table S.
+        def rollback_activity():   # the census taken right before this entry: no second observation
+            if not isinstance(census, dict) or census.get("complete") is not True:
+                raise Stop("RUNTIME_RESTORE_BLOCKED")
+            return bool(census.get("matches"))
+        decision, _ = api.toolkit_sibling("autonomy").guarded_entry(
+            "rollback", "observed_launch", None, lambda: None, activity=rollback_activity, formal_save=lambda: "UNCHANGED" if status == "PASS" else "CHANGED",
+            stop=lambda: False, run_id=self.run_id, receipt=self.rollback_receipt)
+        if decision.kind != "PROCEED":
+            if decision.reason == "OWNER_ACTIVE":   # review S0-3 H1: a non-mutating DEFER end to end (Table S row S4: marker RETAINED, nothing written, no alarm)
+                return done("S4", "RUNTIME_RESTORE_DEFERRED", "DEFER", 4)
+            if decision.reason in ("FORMAL_SAVE_DELTA", "FORMAL_SAVE_UNKNOWN"):
+                return done("S2", "FORMAL_SAVE_CHANGED" if decision.reason == "FORMAL_SAVE_DELTA" else "FORMAL_SAVE_PROTECTION_FAILED", "HARD_STOP", 1, alarm=True, safety=True)
+            return done("S3", "RUNTIME_RESTORE_BLOCKED", "HARD_STOP", 1, alarm=True, reasons=["CENSUS_INCOMPLETE" if decision.reason == "ACTIVITY_UNKNOWN" else decision.reason])
         self._deadline = self._clock() + RESTORE_BUDGET
         try:  # from step 6 on, an exception is S5
             self._bind()
@@ -8875,11 +9038,23 @@ class ObservedRuntime:
         finally:
             c.session.close()  # idempotent: the close record of the teardown is kept
 
+    def launch_receipt(self, c):
+        """The hash-bound receipt of the owned launch that the entry contract just released (AUTO-S0 repair D2): the rollback of this launch is dispatched against it only."""
+        return api.toolkit_sibling("autonomy").entry_receipt("launch", ENTRY_CAPABILITY["launch"], Path(self.p.run).name, digest(c.plan_raw))
+
     def under_job(self, c):
         p, o, a = self.p, self.o, self.a
         c.lr = self.engine(c)
-        if census_present(self.census()) or p.owner_active():  # step 4: owner processes, Steam and the session, immediately before the marker (SAFETY-8)
+        # step 4: owner processes, Steam and the session, immediately before the marker (SAFETY-8). AUTO-S0 repair (D6): the launch entry of tools/autonomy.py decides, with
+        # these observers; a deferral keeps the DG3 row, and the receipt of this PROCEED is what the rollback of this launch is later dispatched against.
+        decision, seen = stage_decision(o, "launch", activity=lambda: census_present(self.census()) or p.owner_active())
+        if seen:
+            raise seen[0]
+        if decision.kind == "DEFER":
             raise self.reason(c.prefix, "DG3", reasons=["OWNER_PROCESS_BEFORE_MARKER"])
+        if decision.kind != "PROCEED":
+            raise stage_refusal(decision, seen)
+        c.lr.run_id, c.lr.rollback_receipt = Path(p.run).name, self.launch_receipt(c)
         if not steam_alive():
             raise self.reason(c.prefix, "DG4", reasons=["STEAM_NOT_RUNNING"])
         if session_locked():
@@ -9310,7 +9485,7 @@ RECOVERY_CODES = {  # the new result codes: code -> (result, exit)
     "RECOVERY_GUARD_HELD": ("DEFER", 4), "RECOVERY_OWNER_ACTIVE": ("DEFER", 4), "RECOVERY_CENSUS_INCOMPLETE": ("DEFER", 4)}
 RECOVERY_REUSED = {  # existing codes a recovery result may carry: code -> (result, exit)
     "RUNTIME_MARKER_INVALID": ("HARD_STOP", 1), "RUNTIME_RECOVERY_GUARD_UNAVAILABLE": ("HARD_STOP", 1), "RUNTIME_RESTORE_BLOCKED": ("HARD_STOP", 1),
-    "RUNTIME_RESTORE_DEFERRED": ("HARD_STOP", 1), "RUNTIME_RESTORE_FAILED": ("ROLLBACK_FAILED", 5), "RUNTIME_RESTORE_UNSCOPED": ("ROLLBACK_FAILED", 5),
+    "RUNTIME_RESTORE_DEFERRED": ("DEFER", 4), "RUNTIME_RESTORE_FAILED": ("ROLLBACK_FAILED", 5), "RUNTIME_RESTORE_UNSCOPED": ("ROLLBACK_FAILED", 5),
     "FORMAL_SAVE_CHANGED": ("HARD_STOP", 1), "FORMAL_SAVE_PROTECTION_FAILED": ("HARD_STOP", 1)}
 RECOVERY_PUBLISH_NAMES = frozenset({"restore-record.json", "launch-restore-result.json"})  # the only documents the engine may hand to a recovery
 RECOVERY_PUBLISH_LIMIT = 8 << 20
@@ -9667,10 +9842,12 @@ def _recovery_steps(run_dir, out, root, rec, held):
         if name not in RECOVERY_PUBLISH_NAMES or not isinstance(data, bytes) or sum(map(len, collected.values())) + len(data) > RECOVERY_PUBLISH_LIMIT:
             raise Stop("RECOVERY_PUBLISH_REFUSED")
         collected[name] = data
+    # AUTO-S0 repair (D2): the verified pending marker bound to the dead run is the receipt of the launch this recovery undoes
     engine = LaunchRestore(root, ev.manifest, ev.rows, ev.scope, check=recovery_check(root, marker["root_id"]), bundle=ev.bundle, ini=ev.ini,
                            read_ini=lambda: api._dedicated_plain_file(root / "ModOrganizer.ini", api.NI_INI_LIMIT), marker=marker,
                            protected=[*formal.roots, *([api.DEFAULT_MO2] if api.DEFAULT_MO2 else []), Path(ev.preflight["roots"]["game"]["path"])],
-                           census=recovery_census)
+                           census=recovery_census, run_id=run.name,
+                           rollback_receipt=api.toolkit_sibling("autonomy").entry_receipt("launch", ENTRY_CAPABILITY["launch"], run.name, marker_sha))
     rec["engine_entered"] = True
     done = engine.settle(close=None, formal=before, pre_restore=None, publish=publish, recovery=True, facts={})
     rec["engine"] = {k: done.get(k) for k in ("row", "code", "terminal", "exit", "marker", "alarm", "restore_record_sha256", "reasons", "paths")}

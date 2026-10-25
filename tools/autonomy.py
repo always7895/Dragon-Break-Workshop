@@ -24,10 +24,25 @@ ACQUISITION_ROUTES = ("github_digest", "nexus_present", "nexus_premium", "owner_
 BUILD_SCHEMA = "modops.autonomy-build.v1"
 BUILD_PATH = "config/autonomy-build.json"
 CONSENT_SCHEMA = "modops.autonomy-consent.v1"
+# AUTO-S0 repair (review S0-1 D4): a grant is bound to the amendment section it was given under and to a consent revision. The launcher consent page and the delegated
+# route write both fields; status() honours a grant only while its amendment_sha256 is the committed, bound section's digest and its revision is this one. A grant
+# without the fields (every grant before the r2 amendment) or with other values is CONSENT_AMENDMENT_CHANGED or CONSENT_REVISION_CHANGED and is given again. Raising
+# the revision invalidates every grant without touching a statement (a changed tool manifest or rights scope).
+CONSENT_REVISION = 2
+CONSENT_ROW_FIELDS = ("granted", "statement_sha256", "at")
+CONSENT_BINDING_FIELDS = ("amendment_sha256", "revision")
 LEDGER_SCHEMA = "modops.autonomy-exclusions.v1"
+# The five paths of the 2026-10-08 amendment. The launcher's consent page and status aggregate know exactly these.
+LEGACY_CODE_PATHS = ("autopilot", "automated_review", "network_capture", "observed_launch", "localization_admission")
+# AUTO-S0 (owner decision 2026-10-24, tenth; amendment section "Two layers and per-capability enablement"): one separately gated code path per new capability.
+# All are false in the committed policy and each has its own consent statement (CAPABILITY_CONSENT_STATEMENTS); no slice enables one without a later reviewed commit.
+CAPABILITY_PATHS = ("fixed_baseline", "source_adapters", "hardware_selection", "selected_tools", "automated_acquisition", "install_categorize_sort",
+                    "conflict_analysis", "patch_generation", "native_tools", "integrated_localization", "integrated_runtime_qa", "local_promotion",
+                    "minimized_launcher")
 CODE_CONSENTS = {"autopilot": "autopilot", "automated_review": "autopilot",
                  "network_capture": "network_capture", "observed_launch": "observed_launch",
-                 "localization_admission": "localization_admission"}
+                 "localization_admission": "localization_admission",
+                 **{name: name for name in CAPABILITY_PATHS}}
 # gfx (G4a, r5 6.2 (1)): a Scaleform library is code like swf; a code change that only refuses more, whatever the owner decides on the font route.
 CODE_EXTENSIONS = frozenset("dll exe com cmd bat ps1 vbs js py jar msi scr pex psc swf gfx 7z zip rar".split())
 CAP_RANGES = {"attempts": (1, 50), "exclusions": (1, 500), "stage_wall_seconds": (60, 86400),
@@ -36,7 +51,8 @@ CAP_RANGES = {"attempts": (1, 50), "exclusions": (1, 500), "stage_wall_seconds":
 # S3a: the optional policy key system_one holds the gates of the System-One questions (tools/system_one.py reads them).
 # G4a (r5 3.2, 3.3): the approved amendment-section digests, pinned in code. Set by the G4a enable (2026-10-20) to the digest of the section
 # that holds the personal-use clause; were it empty, personal_use_admitted would never be true and the whole localization feature would be inert.
-PERSONAL_USE_AMENDMENT_SHA256 = frozenset({"cd977ed15ca678c892eaebbcf14b850bfc2269f5edd4899c093137c659a4ec0e", "85e20a9646f05c2bd789078258ad5025f67dac288f8f36cd7243fd0d7b35c935"})   # the G4a section, then the section that adds the font item (G4FA, 2026-10-20)
+PERSONAL_USE_AMENDMENT_SHA256 = frozenset({"cd977ed15ca678c892eaebbcf14b850bfc2269f5edd4899c093137c659a4ec0e", "85e20a9646f05c2bd789078258ad5025f67dac288f8f36cd7243fd0d7b35c935",
+                                           "ed720dd803986eaa130777d904829147fb89dd630e2a5d3d5234ea2dd6ec1a9a"})   # the G4a section, the section that adds the font item (G4FA, 2026-10-20), then the AUTO-S0 section (2026-10-24; it carries both clauses forward)
 FONT_SELECTION_SCHEMA = "modops.font-selection.v1"
 GATE_KEY = r"[a-z][a-z0-9_]{0,39}"
 GATE_KINDS = ("defect", "positive")
@@ -54,6 +70,26 @@ CONSENT_STATEMENTS = {
     # G4FA (DESIGN-G4FA r5 3.1): the statement also discloses the font-library SWF files a policy font row lists by exact SHA256 (one with a pinned, unanalysed ActionScript stub); a G4a-era grant reads CONSENT_STATEMENT_CHANGED.
     "localization_admission": "I allow Skyrim-ModOps to add machine translations made only by the local loopback model into the disposable trial profile, for my own personal non-commercial use, without the permission of the mod authors. They are never shared, committed or exported, are labelled QUALITY_UNVERIFIED, and are not linguistically reviewed. It may also install, in that profile only, the font-library SWF files that my policy lists by their exact SHA256, including one file whose pinned ActionScript font stub is not analysed.",
 }
+# AUTO-S0 (2026-10-24): one consent statement per new capability path. They stay out of CONSENT_STATEMENTS on purpose: the launcher's consent page and its status reader
+# (AutonomyConsent.Statements) demand exactly the four statements above, so the new ones are a separate list that status() reports by digest under capability_consent_sha256.
+# Nothing writes a consent for them yet: until a later reviewed commit teaches the consent page and the delegated route these names, every new path reads CONSENT_ABSENT
+# and is not honoured, even if its policy value were true. A changed text makes an earlier recorded grant read CONSENT_STATEMENT_CHANGED.
+CAPABILITY_CONSENT_STATEMENTS = {
+    "fixed_baseline": "I allow Skyrim-ModOps to provision, inside its own toolkit folder only, the closed fixed baseline of tools that hardware capture, source discovery and plan calculation need, each by exact version and SHA256 and bounded by its manifest, without asking me at each tool. It provisions no tool that only a possible mod would need, and it never signs in, solves challenges or buys anything.",
+    "source_adapters": "I allow Skyrim-ModOps to run separately reviewed candidate and source adapters that read public mod pages and API facts from any community for discovery, ranking and rights intake, within the shared request and byte budget, without asking me at each fetch. Pages and archives are untrusted input and never change what the toolkit may do. It never signs in, solves challenges or scrapes around access controls.",
+    "hardware_selection": "I allow Skyrim-ModOps to rank eligible candidates against my detected hardware and the deterministic default performance objective derived from my primary display, and to record the result as an unsealed selection, without asking me to confirm the objective. Unknown compatibility, rights or resource cost excludes a candidate.",
+    "selected_tools": "I allow Skyrim-ModOps to provision, only after candidates are selected, the platform and mod-conditioned tools that the selected candidates require, each admitted, licensed, versioned, hashed and bounded by its manifest, inside its own dedicated MO2 instance and toolkit folder, and to seal the plan only when every tool hash is bound. It never touches my own MO2 instance.",
+    "automated_acquisition": "I allow Skyrim-ModOps to fetch archive bytes through separately reviewed public HTTPS, GitHub digest or my Nexus Premium API routes into a hash-bound quarantine, within one shared finite request, byte, disk, time and attempt budget that carries across runs, without asking me at each download. It never automates the Nexus free-account download click, sign-in or challenge pages; for those it shows me the exact page and file and waits for me.",
+    "install_categorize_sort": "I allow Skyrim-ModOps to install the planned archives into new toolkit-owned mod folders and new disposable profiles of its dedicated MO2 instance, to categorize them and sort the plugin order, and to bind that order to the sealed plan, with a snapshot and a rollback receipt for each write. It never adopts an existing mod or profile and never writes to my own MO2 instance, my formal profile or my saves.",
+    "conflict_analysis": "I allow Skyrim-ModOps to analyse conflicts between loose files, archives, plugin records, scripts and patches of its disposable profiles without writing to them, and to make capped pre-runtime exclusions followed by a fresh plan, only for a deterministic finding that points to exactly one hash-bound mod. A crash is never used to pick a mod to exclude.",
+    "patch_generation": "I allow Skyrim-ModOps to generate patches for understood conflicts with pinned tools into a new managed patch mod of its dedicated MO2 instance, only where retained rights evidence covers the exact release and files, and then to reinstall and re-audit in a fresh trial. Unknown or restricted rights block the output.",
+    "native_tools": "I allow Skyrim-ModOps to run the pinned, admitted native Skyrim tools that the sealed plan requires (such as behavior, LOD, shader, cache and animation generators), one closed adapter each, through its bounded runner on a disposable profile of its dedicated MO2 instance, with exact inputs, an owned output root, process and output caps, cleanup and rollback. A missing adapter, a timeout or a leaked process stops the run.",
+    "integrated_localization": "I allow Skyrim-ModOps to extend its machine translation with the local loopback model to the rights-scoped text of its disposable profiles, keeping the output on this machine, labelled QUALITY_UNVERIFIED and checked by the deterministic validator, and to record complete-coverage receipts. Where the right is unknown and the personal-use clause does not apply, nothing is translated, and no subscription or remote model is ever used.",
+    "integrated_runtime_qa": "I allow Skyrim-ModOps to run its six versioned runtime scenarios (launch, menu, disposable-save load, selected features, streaming and a bounded soak) on the exact disposable profile of its dedicated MO2 instance, with exclusive ownership, my formal saves re-hashed before and after every session, and every crash, regression or unknown result a hard stop. A launch is deferred, not started, while I am using Skyrim or MO2.",
+    "local_promotion": "I allow Skyrim-ModOps to mark a modlist that passed every gate as a versioned stable profile inside its dedicated MO2 instance, as a local status record only, with a snapshot and rollback of that record. It never writes to my own MO2 instance or formal profile, never sets FINAL_ACCEPT, and never merges, releases or publishes.",
+    "minimized_launcher": "I allow Skyrim-ModOps to offer its minimized launcher surfaces (Build, Machine setup, and Safety and evidence) as the way to start, stop and continue the pipeline, with Stop always visible. The surfaces start nothing that the other capability consents do not already allow, and they accept no free-form command.",
+}
+ALL_CONSENT_STATEMENTS = {**CONSENT_STATEMENTS, **CAPABILITY_CONSENT_STATEMENTS}
 LIMITS = {
     "consent": "Consent is a procedural record of the user's decision, not a defence against a process with the user's write access. Only the launcher writes consent: the user's two clicks on the consent page, or the delegated route on the owner's word. No CLI command writes it.",
     "amendment_bound": "amendment_bound binds the text of an unsigned HEAD commit: a procedural record, not authentication.",
@@ -239,9 +275,13 @@ def personal_use_admitted(snapshot, policy_raw, policy):
 # FONT_ROUTE_AMENDMENT_SHA256 holds the section digests that contain the font item of the amendment (block hash FONT_CLAUSE_SHA256). It was EMPTY until the
 # owner-rule commit of DESIGN-G4FA 3.1 step 5 (2026-10-20), which set it to the section that holds the font item and added that section to PERSONAL_USE_AMENDMENT_SHA256 too;
 # were it empty, font_gate_open would never be true and every SWF member would stay CODE_CONTENT. It is a subset of PERSONAL_USE_AMENDMENT_SHA256.
-FONT_ROUTE_AMENDMENT_SHA256 = frozenset({"85e20a9646f05c2bd789078258ad5025f67dac288f8f36cd7243fd0d7b35c935"})
-FONT_CLAUSE_SHA256 = "65462ff54fd244125b78916b47453da6852926ba13e0b35db8b71a69bc85cbf0"   # the reviewed font item (DESIGN-G4FA r5 3, `block-r5.out`)
-FONT_CLAUSE_LENGTH = 5015
+# AUTO-S0 (2026-10-24): the font-route set is the section that carries the font item in the reviewed r2 wording (AMENDMENT-DRAFT.r2.md, review-2 PASS); the
+# G4FA section digest 85e20a96... is no longer a font-route section because it is no longer the committed text.
+FONT_ROUTE_AMENDMENT_SHA256 = frozenset({"ed720dd803986eaa130777d904829147fb89dd630e2a5d3d5234ea2dd6ec1a9a"})
+# The reviewed font item: the G4FA block (DESIGN-G4FA r5 3, `block-r5.out`, 5015 bytes, 65462ff5...) re-wrapped on one line per numbered item in the r2 draft; the
+# SWF files, tags, hashes and conditions are the same, the block bytes are not. These two values are the digest and length of the r2 block as committed.
+FONT_CLAUSE_SHA256 = "0cdfcbe96a9d216a6ba45de4522c708f4ec3a22a4cea3956181f0c0c5cda2df0"
+FONT_CLAUSE_LENGTH = 4827
 MAX_FONT_ROWS = 16
 MAX_FONT_MEMBERS = 8
 MAX_FONT_SWF = 32
@@ -717,7 +757,7 @@ def load_consent(path):
     """Read a procedural record. None resolves the real known folder; never writes."""
     path = _consent_path() if path is None else Path(path)
     result = {"consent_path_resolved": path is not None, "consent_sha256": None,
-              "consent_reason": "CONSENT_PATH_UNRESOLVED", "consents": {}}
+              "consent_reason": "CONSENT_PATH_UNRESOLVED", "consents": {}, "consent_bindings": {}}
     reason = "CONSENT_PATH_UNRESOLVED"
     data = None
     if path is not None:
@@ -727,11 +767,13 @@ def load_consent(path):
             _object(candidate, ("schema", "consents"), "consent")
             _require(candidate["schema"] == CONSENT_SCHEMA, "consent schema")
             consents = candidate["consents"]
-            _require(isinstance(consents, dict) and set(consents) <= set(CONSENT_STATEMENTS), "consent names")
+            _require(isinstance(consents, dict) and set(consents) <= set(ALL_CONSENT_STATEMENTS), "consent names")
             for row in consents.values():
-                _object(row, ("granted", "statement_sha256", "at"), "consent entry")
+                _require(isinstance(row, dict) and set(CONSENT_ROW_FIELDS) <= set(row) <= set(CONSENT_ROW_FIELDS + CONSENT_BINDING_FIELDS), "consent entry: wrong fields")
                 _require(isinstance(row["granted"], bool) and _hex(row["statement_sha256"]) and _text(row["at"], 1, 64),
                          "consent entry values")
+                _require("amendment_sha256" not in row or row["amendment_sha256"] is None or _hex(row["amendment_sha256"]), "consent entry amendment_sha256")
+                _require("revision" not in row or row["revision"] is None or _integer(row["revision"], 0, 10**6), "consent entry revision")
             data = candidate
             result["consent_sha256"] = _sha(raw)
             reason = "CONSENT_LOADED"
@@ -742,13 +784,15 @@ def load_consent(path):
         except (ValueError, RecursionError):
             reason = "CONSENT_MALFORMED"
     result["consent_reason"] = reason
-    for name, statement in CONSENT_STATEMENTS.items():
+    for name, statement in ALL_CONSENT_STATEMENTS.items():
         row = data["consents"].get(name) if data is not None else None
         state = reason if data is None else "CONSENT_ABSENT"
         if row is not None:
             state = ("CONSENT_STATEMENT_CHANGED" if row["statement_sha256"] != _sha(statement.encode("utf-8")) else
                      "CONSENT_GRANTED" if row["granted"] is True else "CONSENT_NOT_GRANTED")
         result["consents"][name] = {"granted": state == "CONSENT_GRANTED", "reason": state}
+        result["consent_bindings"][name] = {"amendment_sha256": row.get("amendment_sha256") if row is not None else None,
+                                            "revision": row.get("revision") if row is not None else None}
     return result
 
 
@@ -770,7 +814,10 @@ def status(root=None, consent_path=None):
     result = {"policy_path": POLICY_PATH, "policy_sha256": None, "policy_error": None,
               "limits": dict(LIMITS),
               "consent_statements": {name: {"text": text, "sha256": _sha(text.encode("utf-8"))}
-                                     for name, text in CONSENT_STATEMENTS.items()}}
+                                     for name, text in CONSENT_STATEMENTS.items()},
+              # AUTO-S0: the capability statements are reported apart and by digest only, so the launcher's strict four-statement reader (AutonomyConsent.Statements)
+              # never sees them and `autonomy-status` prints no statement text (S1b PLAN-R2 P3-1). A later slice that teaches the consent page these names adds their text.
+              "capability_consent_sha256": {name: _sha(text.encode("utf-8")) for name, text in CAPABILITY_CONSENT_STATEMENTS.items()}}
     policy = None
     try:
         raw, policy = load_policy(root / POLICY_PATH)
@@ -787,6 +834,17 @@ def status(root=None, consent_path=None):
         result.update(mode="checkout" if checkout else "bundle", amendment_bound=False,
                       amendment_section_sha256=None, amendment_reason=exc.code)
     result.update(load_consent(consent_path))
+    result["consent_revision"] = CONSENT_REVISION
+    # AUTO-S0 repair (D4): a grant counts only under the revision and the amendment section it was given under. While the amendment is not bound nothing is honoured anyway
+    # (the code paths report the binding reason), so the recorded choices are left as read; once it is bound, an unbound or older grant is not granted.
+    if result.get("amendment_bound") is True:
+        for name, row in result["consents"].items():
+            if row["granted"]:
+                bound = result["consent_bindings"][name]
+                if bound["revision"] != CONSENT_REVISION:
+                    row.update(granted=False, reason="CONSENT_REVISION_CHANGED")
+                elif bound["amendment_sha256"] != result["amendment_section_sha256"]:
+                    row.update(granted=False, reason="CONSENT_AMENDMENT_CHANGED")
     result["code_paths"] = {}
     for name, consent in CODE_CONSENTS.items():
         configured = policy["code_paths"][name] if policy is not None else False
@@ -795,8 +853,11 @@ def status(root=None, consent_path=None):
                   result["amendment_reason"] if not result["amendment_bound"] else
                   "CODE_PATH_DISABLED" if not configured else state["reason"] if not state["granted"] else "ENABLED")
         result["code_paths"][name] = {"configured": configured, "honoured": reason == "ENABLED", "reason": reason}
-    count = sum(row["honoured"] for row in result["code_paths"].values())
-    result["autonomy"] = "ENABLED" if count == len(CODE_CONSENTS) else "PARTIAL" if count else "DISABLED"
+    # The aggregate is that of the five paths of the 2026-10-08 amendment (what the launcher shows); the AUTO-S0 capability paths are false until a later reviewed
+    # commit and would otherwise pin the aggregate at PARTIAL. They are reported one by one in code_paths and counted in capability_paths below.
+    count = sum(result["code_paths"][name]["honoured"] for name in LEGACY_CODE_PATHS)
+    result["autonomy"] = "ENABLED" if count == len(LEGACY_CODE_PATHS) else "PARTIAL" if count else "DISABLED"
+    result["capability_paths"] = {"total": len(CAPABILITY_PATHS), "honoured": sum(result["code_paths"][name]["honoured"] for name in CAPABILITY_PATHS)}
     # The delegated launcher route works only while this is honoured: policy valid, amendment bound and the key true. It is not a code path.
     configured = policy is not None and policy.get("owner_delegation", False) is True
     reason = (result["policy_error"]["code"] if policy is None else
@@ -981,6 +1042,380 @@ def classify(outcome: Outcome) -> Verdict:
             return Verdict("EXCLUDE", outcome.mods[0], "EXCLUDABLE")
         return Verdict("FAIL", None, "NOT_EXCLUDABLE")
     return Verdict("HARD_STOP", None, "EXIT_OTHER")
+
+
+# ---------------------------------------------------------------- AUTO-S0: the entry-point contract, the lifecycle and the closed result schemas
+# (amendment 2026-10-24, "Owner-activity deferral" and item (i); design PROGRAM.r2.md S0). Pure: no file, no network, no process, no clock. The observers are
+# arguments; each is called at most once per decision, and a failure of any of them is an unknown, never a pass.
+# Every entry point that mutates, launches or rolls back names the capability paths that may govern it. A caller names the one that does; the decision fails closed
+# when the pair is not listed. `rollback` is protective: a Stop or a withdrawn consent must still let the pipeline undo what it did, so it needs no honoured path and
+# no clear Stop. That exemption is not an authorization: a rollback needs the hash-bound receipt of an owned operation of the same capability and run that an earlier
+# PROCEED released (entry_receipt), and it still meets the activity deferral and the formal-save check. `promotion` needs every conflict layer COMPLETE.
+ENTRY_POINTS = {
+    "baseline_provisioning": frozenset({"fixed_baseline"}),
+    "tool_provisioning": frozenset({"selected_tools"}),
+    "acquisition_cache_write": frozenset({"autopilot", "network_capture", "automated_acquisition"}),
+    "install_publish": frozenset({"autopilot", "install_categorize_sort"}),
+    "patch_write": frozenset({"patch_generation"}),
+    "generator_write": frozenset({"native_tools"}),
+    "localization_write": frozenset({"localization_admission", "integrated_localization"}),
+    "launch": frozenset({"observed_launch", "integrated_runtime_qa"}),
+    "rollback": frozenset({"observed_launch", "integrated_runtime_qa", "local_promotion"}),
+    "promotion": frozenset({"local_promotion"}),
+}
+PROTECTIVE_ENTRIES = frozenset({"rollback"})
+ENTRY_KINDS = ("PROCEED", "DEFER", "HARD_STOP", "STOPPED", "AUTONOMY_DISABLED")
+FORMAL_SAVE_STATES = ("UNCHANGED", "CHANGED")
+RECEIPT_SCHEMA = "modops.entry-receipt.v1"
+# the entry whose PROCEED a rollback of each capability undoes
+ROLLBACK_OF = {"observed_launch": "launch", "integrated_runtime_qa": "launch", "local_promotion": "promotion"}
+# Amendment item (e): each layer is COMPLETE, INCOMPLETE or INVALIDATED; incomplete is never PASS and blocks promotion.
+CONFLICT_LAYERS = ("loose_assets", "archive_precedence", "plugin_records_order", "scripts", "dependencies", "patches", "generator_inputs")
+LAYER_RESULTS = ("COMPLETE", "INCOMPLETE", "INVALIDATED")
+# The seven global incomplete-analysis classes of the audit (modops.AUDIT_LAUNCH_PASSABLE; a test pins the two sets to each other). Under the replacement item (e) they are
+# INCOMPLETE results of the layer they name, not conflict findings: a trial whose only findings are these may still be launched for observation (the launch gate is
+# unchanged), the result is never PASS, and a promotion entry refuses it.
+AUDIT_CLASS_LAYER = {
+    "AUDIT_RECORD_SEMANTICS_NOT_ANALYSED": "plugin_records_order", "AUDIT_RECORD_ORDER_UNQUALIFIED": "plugin_records_order",
+    "AUDIT_RECORD_ORIGIN_GAPS": "plugin_records_order", "AUDIT_RECORDS_NOT_ANALYSED": "plugin_records_order",
+    "AUDIT_CONTAINERS_NOT_PARSED": "archive_precedence", "AUDIT_CONTAINER_ORDER_UNQUALIFIED": "archive_precedence",
+    "AUDIT_CONTAINER_PRECEDENCE_UNQUALIFIED": "archive_precedence",
+}
+AUDIT_INCOMPLETE_CLASSES = frozenset(AUDIT_CLASS_LAYER)
+
+
+def audit_layers(codes):
+    """The layer results that a static audit speaks for: plugin_records_order and archive_precedence, INCOMPLETE when one of the seven global classes names them, else
+    COMPLETE. Every other layer is not the audit's to state and is absent, so a promotion built from this alone is refused."""
+    found = {AUDIT_CLASS_LAYER[code] for code in codes if isinstance(code, str) and code in AUDIT_CLASS_LAYER}
+    return {layer: ("INCOMPLETE" if layer in found else "COMPLETE") for layer in ("plugin_records_order", "archive_precedence")}
+
+
+def layers_problem(layers):
+    """None when every conflict layer is stated and COMPLETE; else the first fixed reason."""
+    if not isinstance(layers, dict) or set(layers) != set(CONFLICT_LAYERS):
+        return "LAYER_EVIDENCE_MISSING"
+    if any(not isinstance(value, str) or value not in LAYER_RESULTS for value in layers.values()):
+        return "LAYER_RESULT_UNKNOWN"
+    return None if all(layers[name] == "COMPLETE" for name in CONFLICT_LAYERS) else "LAYER_INCOMPLETE"
+
+
+@dataclass(frozen=True)
+class EntryDecision:
+    kind: str
+    entry: str | None
+    capability: str | None
+    reason: str
+
+    def record(self):
+        """The closed, path-free form that evidence may carry: the exact entry point and the reason (a DEFER names both)."""
+        return {"kind": self.kind, "entry": self.entry, "capability": self.capability, "reason": self.reason}
+
+
+def entry_receipt(entry, capability, run_id, evidence_sha256):
+    """The hash-bound record of an owned operation that a PROCEED decision released: the entry, its capability path, the run and the SHA256 of the evidence the operation
+    wrote (its journal intent, its marker). A rollback is dispatched only against such a record. None when a field is malformed or the entry is a rollback itself."""
+    if (not isinstance(entry, str) or entry not in ENTRY_POINTS or entry in PROTECTIVE_ENTRIES or not isinstance(capability, str) or capability not in ENTRY_POINTS[entry]
+            or not _text(run_id, 1, 128) or not _hex(evidence_sha256)):
+        return None
+    body = {"schema": RECEIPT_SCHEMA, "entry": entry, "capability": capability, "run_id": run_id, "evidence_sha256": evidence_sha256, "decision": "PROCEED"}
+    return dict(body, sha256=_sha(_canonical(body)))
+
+
+def receipt_problem(receipt, capability, run_id):
+    """None when `receipt` is a well-formed, self-consistent receipt of a PROCEEDed owned operation that a rollback of `capability` undoes in `run_id`; else a fixed reason."""
+    keys = {"schema", "entry", "capability", "run_id", "evidence_sha256", "decision", "sha256"}
+    if not isinstance(receipt, dict) or set(receipt) != keys:
+        return "ROLLBACK_WITHOUT_RECEIPT"
+    try:
+        rebuilt = entry_receipt(receipt["entry"], receipt["capability"], receipt["run_id"], receipt["evidence_sha256"])
+    except (TypeError, ValueError):
+        rebuilt = None
+    if rebuilt is None or rebuilt != receipt:
+        return "ROLLBACK_RECEIPT_INVALID"
+    if receipt["capability"] != capability or receipt["run_id"] != run_id or ROLLBACK_OF.get(capability) != receipt["entry"]:
+        return "ROLLBACK_RECEIPT_MISMATCH"
+    return None
+
+
+def _observe(call):
+    """(True, value) or (False, None) when the observer raised. An observation that cannot be made is never read as quiet, unchanged or clear."""
+    try:
+        return True, call()
+    except Exception:
+        return False, None
+
+
+def entry_decision(entry, capability, snapshot, *, activity, formal_save, stop, run_id=None, receipt=None, layers=None):
+    """The decision immediately before a mutation, a launch or a rollback is dispatched. Order: the pair is listed; the capability path is honoured (policy true, the
+    amendment section bound, a matching consent: a disabled path never defers) and the Stop entry is clear, neither for the protective rollback; the evidence the entry
+    needs is present (a rollback: the receipt of the owned operation it undoes; a promotion: every layer COMPLETE); owner or modlist activity is absent (DEFER); the
+    formal saves are unchanged (HARD_STOP). Activity precedes the save check on purpose: the owner's own play changes their saves and must read as a deferral, not as
+    damage. `activity()` is True or False, `stop()` is True or False and `formal_save()` is "UNCHANGED" or "CHANGED"; any other answer or an exception fails closed.
+    Only a PROCEED decision may be followed by the dispatch, and nothing here waits, sleeps or retries."""
+    def make(kind, reason):
+        return EntryDecision(kind, entry if isinstance(entry, str) else None, capability if isinstance(capability, str) else None, reason)
+    if not isinstance(entry, str) or entry not in ENTRY_POINTS:
+        return make("HARD_STOP", "UNKNOWN_ENTRY_POINT")
+    if not isinstance(capability, str) or capability not in ENTRY_POINTS[entry]:
+        return make("HARD_STOP", "CAPABILITY_NOT_FOR_ENTRY")
+    if not all(callable(call) for call in (activity, formal_save, stop)):
+        return make("HARD_STOP", "OBSERVER_MISSING")
+    protective = entry in PROTECTIVE_ENTRIES
+    if not protective:
+        try:
+            row = snapshot["code_paths"][capability]
+            honoured, reason = row["honoured"] is True, row["reason"]
+        except (KeyError, TypeError):
+            return make("AUTONOMY_DISABLED", "SNAPSHOT_INVALID")
+        if not honoured:
+            return make("AUTONOMY_DISABLED", reason if isinstance(reason, str) and reason else "SNAPSHOT_INVALID")
+        known, stopped = _observe(stop)
+        if not known or type(stopped) is not bool:
+            return make("STOPPED", "STOP_UNREADABLE")
+        if stopped:
+            return make("STOPPED", "STOP_REQUESTED")
+    if protective:
+        problem = receipt_problem(receipt, capability, run_id)
+        if problem is not None:
+            return make("HARD_STOP", problem)
+    elif entry == "promotion":
+        problem = layers_problem(layers)
+        if problem is not None:
+            return make("HARD_STOP", problem)
+    known, active = _observe(activity)
+    if not known or type(active) is not bool:
+        return make("DEFER", "ACTIVITY_UNKNOWN")
+    if active:
+        return make("DEFER", "OWNER_ACTIVE")
+    known, saves = _observe(formal_save)
+    if not known or saves not in FORMAL_SAVE_STATES:
+        return make("HARD_STOP", "FORMAL_SAVE_UNKNOWN")
+    if saves == "CHANGED":
+        return make("HARD_STOP", "FORMAL_SAVE_DELTA")
+    return make("PROCEED", "CLEAR")
+
+
+def guarded_entry(entry, capability, snapshot, dispatch, *, activity, formal_save, stop, run_id=None, receipt=None, layers=None):
+    """(decision, result). `dispatch` is called once, right after a PROCEED decision, and never otherwise; a refusal leaves no write, child process, launch or rollback
+    and no retry (result is None). An exception of the dispatch is not caught."""
+    decision = entry_decision(entry, capability, snapshot, activity=activity, formal_save=formal_save, stop=stop, run_id=run_id, receipt=receipt, layers=layers)
+    if decision.kind != "PROCEED":
+        return decision, None
+    return decision, dispatch()
+
+
+# ---------------------------------------------------------------- AUTO-S0: the shared lifecycle (PROGRAM.r2.md "Shared lifecycle, authority, and stop semantics")
+# Every stage ends in an immutable, hash-bound receipt; a state is entered only from its predecessor, and the receipt names that predecessor's digest. DEFER,
+# NEEDS_OWNER_ACTION and HARD_STOP end a run: none has a successor inside it. A fresh run may follow a DEFER or a NEEDS_OWNER_ACTION (and revalidates everything); it
+# never follows a HARD_STOP. Unknown is never encoded as zero, false or PASS: a state name, a status or a field that is not listed is refused.
+LIFECYCLE_STATES = ("PREFLIGHTED", "MACHINE_BOUND", "BASELINE_READY", "CANDIDATES_REVIEWED", "SELECTED_UNSEALED", "TOOLCHAIN_READY", "PLAN_SEALED", "ACQUIRED",
+                    "INSTALLED", "ANALYSED", "PATCHED", "GENERATED", "LOCALIZED", "RUNTIME_ACCEPTED", "PROMOTED")
+LIFECYCLE_TERMINALS = ("NEEDS_OWNER_ACTION", "DEFER", "HARD_STOP")
+LIFECYCLE_RECEIPT_SCHEMA = "modops.lifecycle-receipt.v1"
+LIFECYCLE_STATUSES = ("COMPLETE", "NOT_REQUIRED")
+OWNER_ACTION_FIELDS = ("page", "file", "version", "folder", "expected_sha256")
+
+
+def lifecycle_transition_allowed(current, target):
+    """True for the next state in order and for a terminal result from any state that is not itself a terminal; nothing else (no skip, no step back, no exit from a terminal)."""
+    if not isinstance(current, str) or not isinstance(target, str):
+        return False
+    if current in LIFECYCLE_STATES:
+        order = LIFECYCLE_STATES.index(current)
+        return target in LIFECYCLE_TERMINALS or order + 1 < len(LIFECYCLE_STATES) and target == LIFECYCLE_STATES[order + 1]
+    return False
+
+
+def fresh_run_may_follow(terminal):
+    """A new run (new run and trial identity, everything revalidated, the shared budgets carried) may follow a DEFER or a NEEDS_OWNER_ACTION; a HARD_STOP, an unknown
+    result and anything else bypass nothing: they allow none."""
+    return isinstance(terminal, str) and terminal in ("DEFER", "NEEDS_OWNER_ACTION")
+
+
+def owner_action_problem(action):
+    """None when `action` names the exact page, file, version, folder and expected SHA256 of an owner action (credentials, a challenge, a payment, the Nexus free-account
+    download click, unresolved third-party rights); else a fixed reason. The owner's action is the only thing a NEEDS_OWNER_ACTION asks for."""
+    if not isinstance(action, dict) or set(action) != set(OWNER_ACTION_FIELDS):
+        return "OWNER_ACTION_FIELDS"
+    if any(not _text(action[name], 1, 2048) for name in OWNER_ACTION_FIELDS[:4]) or not _hex(action["expected_sha256"]):
+        return "OWNER_ACTION_VALUES"
+    return None
+
+
+def lifecycle_receipt(state, run_id, predecessor_sha256, evidence_sha256, status="COMPLETE"):
+    """The receipt of one lifecycle state. predecessor_sha256 is None for PREFLIGHTED and the previous receipt's `sha256` for every other state. None when a field is
+    malformed or the state is not a lifecycle state."""
+    if (not isinstance(state, str) or state not in LIFECYCLE_STATES or not _text(run_id, 1, 128) or not _hex(evidence_sha256)
+            or not isinstance(status, str) or status not in LIFECYCLE_STATUSES
+            or (state == LIFECYCLE_STATES[0]) != (predecessor_sha256 is None) or (predecessor_sha256 is not None and not _hex(predecessor_sha256))):
+        return None
+    body = {"schema": LIFECYCLE_RECEIPT_SCHEMA, "state": state, "run_id": run_id, "predecessor_sha256": predecessor_sha256, "evidence_sha256": evidence_sha256, "status": status}
+    return dict(body, sha256=_sha(_canonical(body)))
+
+
+def lifecycle_problem(chain):
+    """None when `chain` is a gap-free run of receipts from PREFLIGHTED, each in the legal order, each naming its predecessor's digest, each self-consistent and all of
+    one run; else the first fixed reason. A chain may stop at any state (a run that ended), never skip one."""
+    if not isinstance(chain, (list, tuple)) or not chain:
+        return "LIFECYCLE_EMPTY"
+    if len(chain) > len(LIFECYCLE_STATES):  # review S0-2 E8: the last state has no successor, so a receipt beyond it is a forbidden successor, not an index
+        return "LIFECYCLE_ORDER"
+    previous = None
+    for index, receipt in enumerate(chain):
+        if not isinstance(receipt, dict) or set(receipt) != {"schema", "state", "run_id", "predecessor_sha256", "evidence_sha256", "status", "sha256"}:
+            return "LIFECYCLE_RECEIPT_SHAPE"
+        try:
+            rebuilt = lifecycle_receipt(receipt["state"], receipt["run_id"], receipt["predecessor_sha256"], receipt["evidence_sha256"], receipt["status"])
+        except TypeError:
+            rebuilt = None
+        if rebuilt is None or rebuilt != receipt:
+            return "LIFECYCLE_RECEIPT_INVALID"
+        if receipt["state"] != LIFECYCLE_STATES[index]:
+            return "LIFECYCLE_ORDER"
+        if previous is not None and (receipt["predecessor_sha256"] != previous["sha256"] or receipt["run_id"] != previous["run_id"]):
+            return "LIFECYCLE_PREDECESSOR"
+        previous = receipt
+    return None
+
+
+# Result schemas of the stages. The stages of the 2026-10-08 pipeline that run an external command return the one command-result document
+# (tools/autopilot.py COMMAND_SCHEMA) with an exit code of 0 to 5. Review S0-2 E7: each registers the exact rows that tools/autopilot.py autopilot_outcome can act on, as
+# (exit code, row label); the schema is the one command-result schema. The label is the code of the row, not any finding of the report: for a success it is the evidence that
+# the success requires (the plan names PLAN_SELECTED, the acquisition ACQUIRED, an install INSTALL_COMPLETE or INSTALL_ALREADY_COMPLETE), for a deferral or a rollback failure
+# the cause that the row names. A result in none of these rows, an unknown code beside success evidence included, is HARD_STOP before `classify`. The adapter of every other
+# stage registers its (schema, exit code, code) triples in the same reviewed change that adds the stage; until then a stage has none, and any result of it is a HARD_STOP.
+COMMAND_RESULT_SCHEMA = "modops.autopilot-command.v1"
+COMMAND_STAGES = ("hardware", "plan", "acquire", "install", "install-probe", "audit")
+COMMAND_STAGE_ROWS = {
+    "hardware": ((0, "HARDWARE_COMPLETE"),),
+    "plan": ((0, "PLAN_SELECTED"),),
+    "acquire": ((0, "ACQUIRED"), (1, "TOOLS_RUNNING"), (4, "STAGE_DEFER")),
+    "install": ((0, "INSTALL_COMPLETE"), (0, "INSTALL_ALREADY_COMPLETE"), (1, "INSTALL_PLAN_STALE"), (1, "INSTALL_TARGET_CHANGED"), (1, "TOOLS_RUNNING"), (4, "STAGE_DEFER"), (5, "ROLLBACK_FAILED")),
+    "install-probe": ((0, "INSTALL_ALREADY_COMPLETE"),),
+    "audit": ((0, "AUDIT_COMPLETE"), (3, "AUDIT_NEEDS_HUMAN")),
+}
+STAGE_RESULT_CONTRACTS = {stage: frozenset((COMMAND_RESULT_SCHEMA, exit_code, label) for exit_code, label in COMMAND_STAGE_ROWS[stage]) for stage in COMMAND_STAGES}
+
+# Review S0-3 H3: the codes a SUCCESS report (exit 0, status PASS or SKIPPED) of each command stage may carry. The decisive evidence code of the row is one of them; the others
+# are the explicit, reviewed diagnostics (info or warn findings, never an error, an escalation or a human action) that the command itself can add beside it. tools/autopilot.py
+# autopilot_outcome holds EVERY report to them (command_report_problem below, review S0-4 K3: the non-causal codes of any row, a refusal and a deferral included), so an unknown
+# code beside valid success evidence ends HARD_STOP AUTOPILOT_OUTCOME_UNLISTED. The sets are the closed output of tools/modops.py (tests/test_modops_autonomy_s0.py scans the
+# command functions and fails when a command can add a code that is not listed here): a new code is a reviewed change of this table, never an implicit pass.
+_PLAN_GAPS = frozenset({
+    "ACQUISITION_NOT_AUTHORIZED", "ARTIFACTS_NOT_VERIFIED", "CONFLICTS_NOT_ANALYSED", "RUNTIME_NOT_QUALIFIED", "AUTOMATED_OBSERVATIONS_PROCEDURAL", "CATALOGUE_SYNTHETIC",
+    "CATALOGUE_REVIEW_DECLARED", "CATALOGUE_UNREVIEWED", "RUNTIME_DOCUMENTED_ONLY", "RESOURCES_ESTIMATED", "ZH_TW_INCOMPLETE", "TARGET_NOT_INSPECTED", "TARGET_NOT_EMPTY",
+    "TARGET_NAME_COLLISION",
+    # the gap codes of the bound automated catalogue (tools/autonomy_synth.py): the closed set it can write
+    "CATALOGUE_AUTOMATED_POLICY", "QUALITY_UNASSESSED", "DEPENDENCIES_AUTHOR_DECLARED", "DEPENDENCIES_MASTERS_ONLY", "RUNTIME_HEADER_CHECKED_ONLY", "RESOURCES_CONTENT_BYTES",
+    "ROUTE_OWNER_SUPPLIED", "SOURCE_UNVERIFIED", "LOD_GRASS_UNMODELLED"})
+# INSTALL_CHECK_ONLY and INSTALL_RECOVERY_PENDING are the two install codes that autopilot_outcome refuses on their own (a check-only run installed nothing, a pending recovery is
+# unfinished work): they are deliberately not diagnostics.
+_INSTALL_CODES = frozenset({
+    "INSTALL_COMPLETE", "INSTALL_ALREADY_COMPLETE", "INSTALL_ID", "INSTALL_MAPPING", "INSTALL_RECOVERED", "INSTALL_STAGED", "FOMOD_PICK",
+    "INSTALL_ATTEMPT_ABANDONED", "INSTALL_COMMIT_UNRECORDED", "INSTALL_LOCK_LEFT", "INSTALL_LOCK_PRESENT", "INSTALL_ROLLBACK_LEFTOVER",
+    "INSTALL_STATE_UNKNOWN_ENTRY", "INSTALL_WORK_KEPT", "INSTALL_WORK_LEFT",
+    # the open gaps of the install receipt (tools/modops.py ni_gaps)
+    "RUNTIME_NOT_QUALIFIED", "CONFLICTS_NOT_ANALYSED", "GENERATORS_NOT_RUN", "ZH_TW_NOT_VERIFIED", "PROFILE_NOT_PROMOTED", "MO2_REWRITES_LISTS", "CATALOGUE_REVIEW_DECLARED",
+    "HASH_IS_NOT_AUTHENTICITY", "PROFILE_INI_NOT_SEEDED", "SKSE_NOT_PROVEN", "SKSE_VERDICT_RUNTIME"})
+COMMAND_STAGE_DIAGNOSTICS = {
+    "hardware": frozenset(),
+    "plan": frozenset({"PLAN_SELECTED"}) | _PLAN_GAPS,
+    "acquire": frozenset({"ACQUIRED", "ACQUIRE_LOCAL_AVAILABLE", "ACQUIRE_WOULD_FETCH", "ACQUIRE_STALE_PARTIAL", "LOCAL_HASH_MISMATCH", "LOCAL_OVERSIZE"}),
+    "install": _INSTALL_CODES,
+    "install-probe": _INSTALL_CODES,
+    "audit": frozenset({"AUDIT_ATTEMPT_ABANDONED", "AUDIT_COMMIT_UNRECORDED", "AUDIT_CONTAINER_ENTRIES_TRUNCATED", "AUDIT_FACTS_DIFFER", "AUDIT_FOREIGN_SUFFIX",
+                        "AUDIT_JOURNAL_TORN", "AUDIT_OVERLAPS_TRUNCATED", "AUDIT_RECOVERY_UNREFERENCED", "AUDIT_STATE_UNKNOWN_ENTRY",
+                        "AUDIT_RECORD_SEMANTICS_NOT_ANALYSED", "AUDIT_RECORD_ORDER_UNQUALIFIED", "AUDIT_RECORD_ORIGIN_GAPS", "AUDIT_RECORDS_NOT_ANALYSED",
+                        "AUDIT_CONTAINERS_NOT_PARSED", "AUDIT_CONTAINER_ORDER_UNQUALIFIED", "AUDIT_CONTAINER_PRECEDENCE_UNQUALIFIED",
+                        # review S0-6 L4: _AuditNotes.close adds this warning when one code has more than AUDIT_SHOWN cases (a diagnostic of a large audit, never a human action)
+                        "AUDIT_FINDINGS_TRUNCATED"}),
+}
+assert set(COMMAND_STAGE_DIAGNOSTICS) == set(COMMAND_STAGES)
+
+# Review S0-4 K3: the contract of every row of COMMAND_STAGE_ROWS for the report that falls in it, checked by tools/autopilot.py autopilot_outcome BEFORE the row's own handling
+# (command_report_problem). A report is within its row when (a) every CAUSAL code of it (an error finding, a finding escalated to DEFER or ROLLBACK_FAILED, a human action) is a
+# causal code the row names here, and (b) every other code of it is a listed diagnostic of the stage (COMMAND_STAGE_DIAGNOSTICS). Any other code, beside valid success evidence
+# or beside a refusal, a deferral or an incomplete audit alike, is HARD_STOP AUTOPILOT_OUTCOME_UNLISTED. A success row has no causal code (a PASS or SKIPPED report has none by
+# construction). TOOLS_RUNNING and the two stale-input rows are exactly their one code. The deferral rows name the transport deferrals of the acquirer (tools/modops.py
+# _AcqStop with the status DEFER: the install stage meets them through its pinned 7-Zip download; only an acquisition has a provider that an earlier refusal halted). The audit
+# row names the codes the audit emits as human actions (review S0-5 L3, below). ROLLBACK_FAILED is not validated here: it is the
+# stronger outcome and an unknown code beside it never downgrades it (as a safety fact, which autopilot_outcome checks first, never is). tests/test_modops_autonomy_s0.py scans
+# the sources and fails when a command can raise a code that this table does not list: a new code is a reviewed change of the table.
+_TRANSPORT_DEFER_CODES = frozenset({"ACQUIRE_DEADLINE", "ACQUIRE_DNS", "ACQUIRE_HTTP", "ACQUIRE_NETWORK", "ACQUIRE_RATE_LIMITED", "ACQUIRE_TRUNCATED"})
+# Review S0-5 L3: the human-action vocabulary of the audit is exactly its producers on the audit command's paths in tools/modops.py and tools/container_layer.py: a Report.human(...)
+# call (directly, through _AuditNotes.human and its close, through the profile audit's local wrapper, or through the container layer's notes) and a ModopsError or ni_fail raised
+# with the status NEEDS_HUMAN. An audit failure (an error finding, status FAIL: AUDIT_STATE_INVALID, AUDIT_ATTEMPT_UNRESOLVED and the rest of its integrity and input
+# refusals) is never a human action, and a diagnostic-only code (COMMAND_STAGE_DIAGNOSTICS) is not one either: a NEEDS_HUMAN report that carries such a code as a human action is
+# not a report the audit makes and is HARD_STOP AUTOPILOT_OUTCOME_UNLISTED. The two AUTONOMY_ codes are the automated-review gate that the audit command meets before it reads a
+# receipt (automated_audit_context, automated_plan_context). tests/test_modops_autonomy_s0.py scans these producers and fails in both directions: a producer that emits an unlisted
+# human code, and a listed code that has no human producer.
+AUDIT_HUMAN_CODES = frozenset({
+    "AUDIT_CONTAINERS_NOT_PARSED", "AUDIT_CONTAINER_AMBIGUOUS", "AUDIT_CONTAINER_DIFFERS", "AUDIT_CONTAINER_INI_UNREADABLE", "AUDIT_CONTAINER_LIMIT", "AUDIT_CONTAINER_NAME_CLASH",
+    "AUDIT_CONTAINER_NOT_COMPARED", "AUDIT_CONTAINER_ORDER_UNQUALIFIED", "AUDIT_CONTAINER_PRECEDENCE_UNQUALIFIED", "AUDIT_CONTAINER_UNRESOLVED", "AUDIT_CONTAINER_UNSUPPORTED",
+    "AUDIT_LOOSE_DIFFERS", "AUDIT_LOOSE_FILE_FOLDER_CLASH", "AUDIT_META_REWRITTEN", "AUDIT_MO2_PATHS_CUSTOM", "AUDIT_OVERWRITE_ACTIVE", "AUDIT_PROFILE_UNKNOWN_ENTRY",
+    "AUDIT_PROFILE_UNMANAGED", "AUDIT_RECORDS_NOT_ANALYSED", "AUDIT_RECORD_ORDER_UNQUALIFIED", "AUDIT_RECORD_ORIGIN_GAPS", "AUDIT_RECORD_SEMANTICS_NOT_ANALYSED",
+    "AUTONOMY_DISABLED", "AUTONOMY_POLICY_MISMATCH"})
+COMMAND_ROW_CAUSAL = {
+    ("hardware", "HARDWARE_COMPLETE"): frozenset(),
+    ("plan", "PLAN_SELECTED"): frozenset(),
+    ("acquire", "ACQUIRED"): frozenset(),
+    ("acquire", "TOOLS_RUNNING"): frozenset({"TOOLS_RUNNING"}),
+    ("acquire", "STAGE_DEFER"): _TRANSPORT_DEFER_CODES | {"ACQUIRE_PROVIDER_HALTED"},
+    ("install", "INSTALL_COMPLETE"): frozenset(),
+    ("install", "INSTALL_ALREADY_COMPLETE"): frozenset(),
+    ("install", "INSTALL_PLAN_STALE"): frozenset({"INSTALL_PLAN_STALE"}),
+    ("install", "INSTALL_TARGET_CHANGED"): frozenset({"INSTALL_TARGET_CHANGED"}),
+    ("install", "TOOLS_RUNNING"): frozenset({"TOOLS_RUNNING"}),
+    ("install", "STAGE_DEFER"): _TRANSPORT_DEFER_CODES,
+    ("install", "ROLLBACK_FAILED"): None,
+    ("install-probe", "INSTALL_ALREADY_COMPLETE"): frozenset(),
+    ("audit", "AUDIT_COMPLETE"): frozenset(),
+    ("audit", "AUDIT_NEEDS_HUMAN"): AUDIT_HUMAN_CODES,
+}
+assert set(COMMAND_ROW_CAUSAL) == {(stage, label) for stage in COMMAND_STAGES for _, label in COMMAND_STAGE_ROWS[stage]}
+
+
+def command_report_problem(stage, row, causal, codes):
+    """The sorted codes of one command report that lie outside the contract of its row (COMMAND_ROW_CAUSAL, COMMAND_STAGE_DIAGNOSTICS), () when it is within it, None when the
+    row has no contract to check (no row, or ROLLBACK_FAILED, which keeps precedence)."""
+    key = (stage, row)
+    if key not in COMMAND_ROW_CAUSAL or COMMAND_ROW_CAUSAL[key] is None:
+        return None
+    allowed, causal = COMMAND_ROW_CAUSAL[key], set(causal)
+    return tuple(sorted({c for c in causal if c not in allowed} | {c for c in codes if c not in causal and c not in COMMAND_STAGE_DIAGNOSTICS[stage]}))
+
+
+def adjudicate_stage_result(stage, result, contracts=None):
+    """Before `classify`: a result is classified only when its stage lists exactly its (schema, exit code, code) triple and every field has its closed type. Anything else,
+    an exit code of 0 and a code beside valid success evidence included, is HARD_STOP UNKNOWN_RESULT_SCHEMA. No code stands for another: there is no wildcard."""
+    table = STAGE_RESULT_CONTRACTS if contracts is None else contracts
+    try:
+        if not _text(stage, 1, 64) or not isinstance(result, dict) or set(result) != {"schema", "exit_code", "code", "mods", "facts"}:
+            return Verdict("HARD_STOP", None, "UNKNOWN_RESULT_SCHEMA")
+        schema, exit_code, code = result["schema"], result["exit_code"], result["code"]
+        allowed = table.get(stage) if isinstance(table, dict) else None
+        if (not isinstance(allowed, frozenset) or not isinstance(schema, str) or not isinstance(exit_code, int) or isinstance(exit_code, bool)
+                or not (code is None or isinstance(code, str)) or (schema, exit_code, code) not in allowed):
+            return Verdict("HARD_STOP", None, "UNKNOWN_RESULT_SCHEMA")
+        return classify(Outcome(stage, exit_code, code, result["mods"], result["facts"]))
+    except TypeError:
+        return Verdict("HARD_STOP", None, "UNKNOWN_RESULT_SCHEMA")
+
+
+# Stop ownership (amendment 2026-10-24 and OWNER-DECISION-11; review S0-2 E1). The kill switch is the owner's: every Stop press is the owner's, and until the reviewed
+# controller-action route exists (a later slice) no record and no file can make a press the controller's. The controller never clears a Stop. The owner's words stay in
+# private evidence and in the request the controller writes; the code holds their SHA256 only, and tools/Launcher/DelegatedRoute.cs repeats the digest
+# (tests/test_modops_autonomy_s0.py pins the two copies to each other).
+STOP_ORIGINS = ("owner",)
+DECISION_11_ID = "OWNER-DECISION-11"
+DECISION_11_QUOTE_SHA256 = "b465990a412407ef69ddd160248bd100e25e21c948c1b377dfe398129f751494"
+
+
+def stop_clear_decision(origins, evidence_quote):
+    """(allowed, reason) for a clear of the pending Stop by the controller: never allowed. Every origin is the owner's (an unknown origin, a missing one or an origin claimed
+    by a file included) and no word, the decision-11 words included, clears an owner-origin Stop."""
+    return False, "OWNER_ORIGIN_STOP"
 
 
 class ExclusionLedger:

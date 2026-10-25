@@ -271,6 +271,9 @@ class UnchangedCodeTests(unittest.TestCase):
         '        return int(text)\n',
         '    for counter in ("network-requests", "network-bytes", "nexus-requests", "disk-bytes"):\n',
         '        p.add_argument("--series-spent-" + counter, type=series_spent_integer, help="spend by earlier launcher series members; all four or none")\n',
+        # AUTO-S0 repair (D8): the optional further budget items of a carried series (download bytes, attempts, exclusions, stage seconds); textual undo retains the qualified main hash.
+        '    for counter in ("download-bytes", "attempts", "exclusions", "stage-seconds"):\n',
+        '        p.add_argument("--series-spent-" + counter, type=series_spent_integer, help="optional further spend carried to a new run (only with all four counters)")\n',
         '    p.set_defaults(func=cmd_autopilot, guard=lambda args: setattr(args, "write_report", None), series_spent_error=p.error)\n',
     )
     # S5a-0a (private-evidence/reviews/autonomy-s5a-20261009): the read-only dedicated-instance parser; exactly these bytes.

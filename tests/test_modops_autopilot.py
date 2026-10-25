@@ -1459,6 +1459,191 @@ class OutcomeTableTests(SourceFixture):
                     self.assertEqual(out["classification"]["kind"], "PASS")
         self.assertEqual(classified.call_count, len(calls))
 
+    def test_s0r3_h3_an_unknown_code_beside_success_evidence_is_hard_stop_through_autopilot_outcome(self):
+        """Review S0-3 H3: the production adapter validates the report's ACTUAL codes against the stage contract (tools/autonomy.py COMMAND_STAGE_DIAGNOSTICS) before it reduces
+        the report to a row: valid success evidence plus an unknown info or warn code is HARD_STOP AUTOPILOT_OUTCOME_UNLISTED; the explicit diagnostics of the stage still pass."""
+        detected = {"schema": "modops.hardware.v1", "gpu": {"name": "Synthetic", "vram_gib": 8}, "other_gpus": [],
+                    "cpu": {"name": "Synthetic", "logical_cores": 4}, "ram_gib": 16, "display": hardware()["display"],
+                    "disks_free_gib": {"mo2": 100, "game": 100}, "tier": modops.VRAM_TIERS[0][1], "notes": [],
+                    "recommended": {"texture_resolution": "2K", "frame_cap": 60, "max_refresh": 60, "vsync": True, "borderless": True}}
+        plan = {"schema": modops.NEW_PLAN_SCHEMA, "status": "SELECTED", "blocked": []}
+        cases = (("hardware", "PASS", (), detected, ()),
+                 ("plan", "PASS", ("PLAN_SELECTED",), plan, ("ACQUISITION_NOT_AUTHORIZED", "TARGET_NOT_INSPECTED")),
+                 ("acquire", "PASS", ("ACQUIRED",), self.manifest(), ("ACQUIRE_STALE_PARTIAL", "LOCAL_HASH_MISMATCH")),
+                 ("install", "PASS", ("INSTALL_COMPLETE",), self.receipt(), ("RUNTIME_NOT_QUALIFIED", "SKSE_NOT_PROVEN")),
+                 ("install", "PASS", ("INSTALL_ALREADY_COMPLETE",), self.receipt(), ("INSTALL_ID",)),
+                 ("install-probe", "SKIPPED", ("INSTALL_ALREADY_COMPLETE",), self.receipt(), ("INSTALL_ID",)))
+        for stage, status, evidence, doc, diagnostics in cases:
+            for unknown in ("BRAND_NEW_INFO_CODE", "PLAN_SELECTED_BUT_ODD"):
+                for severity_status in ("info", "warn"):
+                    with self.subTest(stage=stage, evidence=evidence, unknown=unknown, severity=severity_status):
+                        rel, expected = self.evidence(stage, status, 0, (*evidence, unknown), doc=doc,
+                                                      mutate=None if severity_status == "info" else lambda value, u=unknown: [f.update(severity="warn") for f in value["findings"] if f["code"] == u])
+                        exc = self.stopped("AUTOPILOT_OUTCOME_UNLISTED", lambda: ap.autopilot_outcome(self.store, rel, expected_install=expected))
+                        self.assertEqual(exc.terminal, "HARD_STOP")
+                        self.assertIn(unknown, exc.details["codes"])
+            for diagnostic in diagnostics:
+                with self.subTest(stage=stage, evidence=evidence, diagnostic=diagnostic):
+                    out = self.outcome(stage, status, 0, (*evidence, diagnostic), doc=doc)
+                    self.assertIsNone(out["terminal"])
+                    self.assertEqual(out["classification"]["kind"], "PASS")
+        # a hardware report carries no finding at all: any code beside the (code-less) success is unlisted
+        self.stopped("AUTOPILOT_OUTCOME_UNLISTED", lambda: self.outcome("hardware", "PASS", 0, ("PLAN_SELECTED",), doc=detected))
+        # each stage lists only its own diagnostics: a real diagnostic of another stage, beside valid success evidence, is unlisted too
+        for stage, status, evidence, doc, foreign in (("hardware", "PASS", (), detected, "INSTALL_ID"), ("hardware", "PASS", (), detected, "ACQUIRED"),
+                                                      ("plan", "PASS", ("PLAN_SELECTED",), plan, "INSTALL_ID"), ("plan", "PASS", ("PLAN_SELECTED",), plan, "ACQUIRED"),
+                                                      ("acquire", "PASS", ("ACQUIRED",), self.manifest(), "ACQUISITION_NOT_AUTHORIZED"),
+                                                      ("install", "PASS", ("INSTALL_COMPLETE",), self.receipt(), "ACQUIRED"), ("install", "PASS", ("INSTALL_COMPLETE",), self.receipt(), "PLAN_SELECTED"),
+                                                      ("install-probe", "SKIPPED", ("INSTALL_ALREADY_COMPLETE",), self.receipt(), "ACQUISITION_NOT_AUTHORIZED")):
+            with self.subTest(stage=stage, foreign=foreign):
+                self.stopped("AUTOPILOT_OUTCOME_UNLISTED", lambda: self.outcome(stage, status, 0, (*evidence, foreign), doc=doc))
+        # the audit stage: an audit code the command cannot add is unlisted, the ones it can add pass
+        self.stopped("AUTOPILOT_OUTCOME_UNLISTED", lambda: self.outcome("audit", "PASS", 0, ("AUDIT_BRAND_NEW",), doc=self.audit_doc()))
+        out = self.outcome("audit", "PASS", 0, ("AUDIT_JOURNAL_TORN",), doc=self.audit_doc())
+        self.assertEqual(out["terminal"], "TRIAL_INSTALLED_AUDITED")
+
+    @staticmethod
+    def beside(code, severity="info"):
+        """mutate=: add one non-causal finding (information or warning: never an error, an escalation or a human action) to a report of any status."""
+        def add(value):
+            value["findings"].append({"code": code, "severity": severity, "subject": "", "detail": "", "rule": None})
+        return add
+
+    def test_s0r4_k3_every_report_is_held_to_the_contract_of_its_row_through_autopilot_outcome(self):
+        """Review S0-4 K3: the report's actual codes are validated against the contract of its row (tools/autonomy.py COMMAND_ROW_CAUSAL and COMMAND_STAGE_DIAGNOSTICS) before the
+        row's own handling, for a refusal, a deferral, a stale-input row and an incomplete audit as for a success. Real bound reports through autopilot_outcome."""
+        unknown = "BRAND_NEW_INFO_CODE"
+        diagnostic = {"acquire": "ACQUIRE_STALE_PARTIAL", "install": "INSTALL_ID"}
+        for stage in ("acquire", "install"):
+            # exit 1 FAIL with exactly TOOLS_RUNNING
+            for severity in ("info", "warn"):
+                with self.subTest(row="TOOLS_RUNNING", stage=stage, severity=severity):
+                    exc = self.stopped("AUTOPILOT_OUTCOME_UNLISTED", lambda: self.outcome(stage, "FAIL", 1, ["TOOLS_RUNNING"], mutate=self.beside(unknown, severity)))
+                    self.assertEqual((exc.terminal, exc.exit_code), ("HARD_STOP", 1))
+                    self.assertIn(unknown, exc.details["codes"])
+            with self.subTest(row="TOOLS_RUNNING", stage=stage, listed=diagnostic[stage]):
+                exc = self.stopped("TOOLS_RUNNING", lambda: self.outcome(stage, "FAIL", 1, ["TOOLS_RUNNING"], mutate=self.beside(diagnostic[stage])))
+                self.assertEqual((exc.terminal, exc.exit_code), ("DEFER", 4))
+            # a diagnostic of another stage is no diagnostic of this one
+            with self.subTest(row="TOOLS_RUNNING", stage=stage, foreign="AUDIT_JOURNAL_TORN"):
+                self.stopped("AUTOPILOT_OUTCOME_UNLISTED", lambda: self.outcome(stage, "FAIL", 1, ["TOOLS_RUNNING"], mutate=self.beside("AUDIT_JOURNAL_TORN")))
+            # exit 4 DEFER
+            for severity in ("info", "warn"):
+                with self.subTest(row="STAGE_DEFER", stage=stage, severity=severity):
+                    exc = self.stopped("AUTOPILOT_OUTCOME_UNLISTED", lambda: self.outcome(stage, "DEFER", 4, ["ACQUIRE_NETWORK"], mutate=self.beside(unknown, severity)))
+                    self.assertEqual((exc.terminal, exc.exit_code), ("HARD_STOP", 1))
+            with self.subTest(row="STAGE_DEFER", stage=stage, listed=diagnostic[stage]):
+                exc = self.stopped("STAGE_DEFER", lambda: self.outcome(stage, "DEFER", 4, ["ACQUIRE_NETWORK"], mutate=self.beside(diagnostic[stage])))
+                self.assertEqual((exc.terminal, exc.exit_code), ("DEFER", 4))
+            with self.subTest(row="STAGE_DEFER", stage=stage, unknown_causal=True):
+                self.stopped("AUTOPILOT_OUTCOME_UNLISTED", lambda: self.outcome(stage, "DEFER", 4, ["BRAND_NEW_DEFER"]))
+                self.stopped("AUTOPILOT_OUTCOME_UNLISTED", lambda: self.outcome(stage, "DEFER", 4, ["ACQUIRE_NETWORK", "BRAND_NEW_DEFER"]))
+            for code in sorted(pipeline.autonomy.COMMAND_ROW_CAUSAL[(stage, "STAGE_DEFER")]):
+                with self.subTest(row="STAGE_DEFER", stage=stage, listed_causal=code):
+                    self.stopped("STAGE_DEFER", lambda: self.outcome(stage, "DEFER", 4, [code]))
+        # only an acquisition has a provider that an earlier refusal halted
+        self.assertIn("ACQUIRE_PROVIDER_HALTED", pipeline.autonomy.COMMAND_ROW_CAUSAL[("acquire", "STAGE_DEFER")])
+        self.assertNotIn("ACQUIRE_PROVIDER_HALTED", pipeline.autonomy.COMMAND_ROW_CAUSAL[("install", "STAGE_DEFER")])
+        self.stopped("AUTOPILOT_OUTCOME_UNLISTED", lambda: self.outcome("install", "DEFER", 4, ["ACQUIRE_PROVIDER_HALTED"]))
+        # the stale-input rows (they are rows only when the owner's programs are also active)
+        for reason in ("INSTALL_PLAN_STALE", "INSTALL_TARGET_CHANGED"):
+            with self.subTest(row=reason):
+                exc = self.stopped("AUTOPILOT_OUTCOME_UNLISTED", lambda: self.outcome("install", "FAIL", 1, [reason], mutate=self.beside(unknown), owner_active=lambda: True))
+                self.assertEqual((exc.terminal, exc.exit_code), ("HARD_STOP", 1))
+                exc = self.stopped(reason, lambda: self.outcome("install", "FAIL", 1, [reason], mutate=self.beside("INSTALL_ID"), owner_active=lambda: True))
+                self.assertEqual((exc.terminal, exc.exit_code), ("DEFER", 4))
+        # the incomplete audit (exit 3, NEEDS_HUMAN)
+        passable = sorted(ap.AUDIT_INCOMPLETE_CODES)[0]
+        with self.subTest(row="AUDIT_NEEDS_HUMAN"):
+            exc = self.stopped("AUTOPILOT_OUTCOME_UNLISTED", lambda: self.outcome("audit", "NEEDS_HUMAN", 3, [passable], doc=self.audit_doc("NEEDS_HUMAN"), mutate=self.beside(unknown)))
+            self.assertEqual(exc.terminal, "HARD_STOP")
+            self.assertIn(unknown, exc.details["codes"])
+            out = self.outcome("audit", "NEEDS_HUMAN", 3, [passable], doc=self.audit_doc("NEEDS_HUMAN"), mutate=self.beside("AUDIT_JOURNAL_TORN"))
+            self.assertEqual(out["terminal"], "TRIAL_INSTALLED_AUDIT_INCOMPLETE")
+            self.stopped("AUTOPILOT_OUTCOME_UNLISTED", lambda: self.outcome("audit", "NEEDS_HUMAN", 3, [passable, "AUDIT_BRAND_NEW"], doc=self.audit_doc("NEEDS_HUMAN")))
+            out = self.outcome("audit", "NEEDS_HUMAN", 3, [passable, "AUDIT_LOOSE_DIFFERS"], doc=self.audit_doc("NEEDS_HUMAN"))
+            self.assertEqual(out["terminal"], "AUDIT_FINDINGS")
+        # stronger outcomes keep precedence: a safety fact, and a rollback failure that an unknown code sits beside
+        for fact in ("formal_save_changed", "intent_ambiguous", "protection_failed"):
+            with self.subTest(fact=fact):
+                self.stopped("AUTOPILOT_SAFETY_FACT", lambda: self.outcome("install", "FAIL", 1, ["TOOLS_RUNNING"], mutate=self.beside(unknown), facts=frozenset({fact})))
+                self.stopped("AUTOPILOT_SAFETY_FACT", lambda: self.outcome("acquire", "DEFER", 4, ["BRAND_NEW_DEFER"], facts=frozenset({fact})))
+        with self.subTest(row="ROLLBACK_FAILED"):
+            for mutate, codes in ((self.beside(unknown), ["INSTALL_ROLLBACK_FAILED"]), (None, ["BRAND_NEW_ROLLBACK_CODE"])):
+                exc = self.stopped("ROLLBACK_FAILED", lambda: self.outcome("install", "ROLLBACK_FAILED", 5, codes, mutate=mutate))
+                self.assertEqual((exc.terminal, exc.exit_code), ("ROLLBACK_FAILED", 5))
+
+    def test_s0r5_l3_a_failure_only_audit_code_is_no_human_action_through_autopilot_outcome(self):
+        """Review S0-5 L3: the audit row's causal codes are the codes the audit emits as human actions (tools/autonomy.py AUDIT_HUMAN_CODES). A failure-only code of the audit (the audit
+        raises it with the status FAIL, so a real report that carries it is FAIL, never NEEDS_HUMAN) as a human action of an exit 3 NEEDS_HUMAN report is not a report the audit makes:
+        HARD_STOP AUTOPILOT_OUTCOME_UNLISTED, alone and beside any real human code. Real bound reports through autopilot_outcome."""
+        incomplete = sorted(ap.AUDIT_INCOMPLETE_CODES)
+        for code in ("AUDIT_STATE_INVALID", "AUDIT_ATTEMPT_UNRESOLVED", "AUDIT_ASSET_ADDED", "AUDIT_MISSING_MASTER", "AUDIT_RECEIPT_INVALID"):
+            for codes in ([code], [incomplete[0], code], [*incomplete, code], ["AUDIT_LOOSE_DIFFERS", code]):
+                with self.subTest(code=code, codes=codes):
+                    exc = self.stopped("AUTOPILOT_OUTCOME_UNLISTED", lambda: self.outcome("audit", "NEEDS_HUMAN", 3, codes, doc=self.audit_doc("NEEDS_HUMAN")))
+                    self.assertEqual((exc.terminal, exc.exit_code), ("HARD_STOP", 1))
+                    self.assertIn(code, exc.details["codes"])
+        # a real human code still gives AUDIT_FINDINGS, beside the incomplete classes or alone; an incomplete-only set still gives TRIAL_INSTALLED_AUDIT_INCOMPLETE
+        for codes in (["AUDIT_LOOSE_DIFFERS"], [incomplete[0], "AUDIT_LOOSE_DIFFERS"], [*incomplete, "AUDIT_META_REWRITTEN"]):
+            with self.subTest(real=codes):
+                self.assertEqual(self.outcome("audit", "NEEDS_HUMAN", 3, codes, doc=self.audit_doc("NEEDS_HUMAN"))["terminal"], "AUDIT_FINDINGS")
+        self.assertEqual(self.outcome("audit", "NEEDS_HUMAN", 3, incomplete, doc=self.audit_doc("NEEDS_HUMAN"))["terminal"], "TRIAL_INSTALLED_AUDIT_INCOMPLETE")
+        # every code of the table is a row of its own, accepted: the passable classes end incomplete, every other human code ends AUDIT_FINDINGS
+        for code in sorted(pipeline.autonomy.AUDIT_HUMAN_CODES):
+            with self.subTest(table=code):
+                out = self.outcome("audit", "NEEDS_HUMAN", 3, [code], doc=self.audit_doc("NEEDS_HUMAN"))
+                self.assertEqual(out["terminal"], "TRIAL_INSTALLED_AUDIT_INCOMPLETE" if code in ap.AUDIT_INCOMPLETE_CODES else "AUDIT_FINDINGS")
+        # the refusal does not depend on the run asking for a launch
+        self.stopped("AUTOPILOT_OUTCOME_UNLISTED", lambda: self.outcome("audit", "NEEDS_HUMAN", 3, ["AUDIT_STATE_INVALID"], doc=self.audit_doc("NEEDS_HUMAN"), launch_follows=True))
+
+    @staticmethod
+    def audit_notes_report(*cases):
+        """A real audit report from the production `_AuditNotes`: each (code, count) is noted `count` times through `notes.human` and the notes are closed, exactly as audit_run does,
+        so the report carries the first AUDIT_SHOWN warnings of a code, the truncation warning beyond that and one human action per code."""
+        rep = modops.StageReport("audit-new-trial")
+        modops._REPORTS.append(rep)
+        try:
+            notes = modops._AuditNotes()
+            for code, count in cases:
+                for i in range(count):
+                    notes.human(code, f"subject {i}", "detail")
+            notes.close()
+        finally:
+            modops._REPORTS.pop()
+        return rep.to_json()
+
+    def test_s0r6_l4_a_truncated_audit_report_keeps_its_terminal_through_autopilot_outcome(self):
+        """Review S0-6 L4: `_AuditNotes.close` adds the warning AUDIT_FINDINGS_TRUNCATED when one code has more than AUDIT_SHOWN cases. It is a listed diagnostic of the audit stage, never a
+        human action: the exit 3 NEEDS_HUMAN report of a large audit ends AUDIT_FINDINGS, or TRIAL_INSTALLED_AUDIT_INCOMPLETE when every code is an incomplete class, not an unknown outcome.
+        Real bound reports made by the production `_AuditNotes`, through autopilot_outcome."""
+        limit = modops.AUDIT_SHOWN
+        incomplete = sorted(ap.AUDIT_INCOMPLETE_CODES)
+        cases = {
+            "a real human code one over the limit": ([("AUDIT_LOOSE_DIFFERS", limit + 1)], "AUDIT_FINDINGS"),
+            "a real human code far over the limit beside a small incomplete class": ([("AUDIT_LOOSE_DIFFERS", limit + 50), (incomplete[0], 2)], "AUDIT_FINDINGS"),
+            "an incomplete class over the limit": ([(incomplete[0], limit + 1)], "TRIAL_INSTALLED_AUDIT_INCOMPLETE"),
+            "every incomplete class, two over the limit": ([(code, limit + 1 if index in (0, 3) else 1) for index, code in enumerate(incomplete)], "TRIAL_INSTALLED_AUDIT_INCOMPLETE"),
+        }
+        for name, (spec, terminal) in cases.items():
+            with self.subTest(name):
+                real = self.audit_notes_report(*spec)
+                self.assertIn("AUDIT_FINDINGS_TRUNCATED", [f["code"] for f in real["findings"]], "the report is a truncated one")
+                self.assertNotIn("AUDIT_FINDINGS_TRUNCATED", [h["code"] for h in real["human_actions"]])
+                self.assertEqual(real["status"], "NEEDS_HUMAN")
+                out = self.outcome("audit", "NEEDS_HUMAN", 3, [h["code"] for h in real["human_actions"]], doc=self.audit_doc("NEEDS_HUMAN"),
+                                   mutate=lambda value, r=real: value.update(findings=r["findings"], human_actions=r["human_actions"]))
+                self.assertEqual(out["terminal"], terminal)
+                self.assertEqual(out["exit"], 3)
+        # the listing is what decides it: the same report with another unknown warning in place of the truncation is an unknown outcome
+        real = self.audit_notes_report(("AUDIT_LOOSE_DIFFERS", limit + 1))
+        other = [dict(f, code="AUDIT_BRAND_NEW_WARNING") if f["code"] == "AUDIT_FINDINGS_TRUNCATED" else f for f in real["findings"]]
+        exc = self.stopped("AUTOPILOT_OUTCOME_UNLISTED", lambda: self.outcome("audit", "NEEDS_HUMAN", 3, ["AUDIT_LOOSE_DIFFERS"], doc=self.audit_doc("NEEDS_HUMAN"),
+                                                                                  mutate=lambda value: value.update(findings=other, human_actions=real["human_actions"])))
+        self.assertIn("AUDIT_BRAND_NEW_WARNING", exc.details["codes"])
+        # and the truncation warning is a diagnostic, not a cause: as a human action it is unlisted
+        self.stopped("AUTOPILOT_OUTCOME_UNLISTED", lambda: self.outcome("audit", "NEEDS_HUMAN", 3, ["AUDIT_FINDINGS_TRUNCATED"], doc=self.audit_doc("NEEDS_HUMAN")))
+
     def test_audit_pass_all_seven_incomplete_codes_and_other_human_findings(self):
         out = self.outcome("audit", doc=self.audit_doc())
         self.assertEqual(out["terminal"], "TRIAL_INSTALLED_AUDITED")
@@ -1467,7 +1652,7 @@ class OutcomeTableTests(SourceFixture):
                 out = self.outcome("audit", "NEEDS_HUMAN", 3, [code], doc=self.audit_doc("NEEDS_HUMAN"))
                 self.assertEqual(out["terminal"], "TRIAL_INSTALLED_AUDIT_INCOMPLETE")
                 self.assertEqual(out["classification"]["kind"], "FAIL")  # terminal observation, not EXCLUDABLE/PASS
-        out = self.outcome("audit", "NEEDS_HUMAN", 3, [*ap.AUDIT_INCOMPLETE_CODES, "AUDIT_LOOSE_CONFLICT"],
+        out = self.outcome("audit", "NEEDS_HUMAN", 3, [*ap.AUDIT_INCOMPLETE_CODES, "AUDIT_LOOSE_DIFFERS"],
                            doc=self.audit_doc("NEEDS_HUMAN"))
         self.assertEqual(out["terminal"], "AUDIT_FINDINGS")
         syntax = ast.parse(inspect.getsource(modops.audit_run))
@@ -1480,7 +1665,7 @@ class OutcomeTableTests(SourceFixture):
         import traceback
         for stage in ("acquire", "install"):
             with self.subTest(stage=stage):
-                rel, _ = self.evidence(stage, "DEFER", 4, ["SYNTHETIC_DEFER"])
+                rel, _ = self.evidence(stage, "DEFER", 4, ["ACQUIRE_NETWORK"])
                 trial = mock.Mock(a=self.store, owner_active=lambda: False)
                 refusal = ap.cap_reached("disk_bytes", 0)
                 with mock.patch.object(self.store, "charge", side_effect=refusal):
@@ -1493,7 +1678,7 @@ class OutcomeTableTests(SourceFixture):
 
     def test_defer_tools_and_activity_qualified_stale_rows(self):
         for stage in ("acquire", "install"):
-            for status, code, reason in (("DEFER", 4, "SYNTHETIC_DEFER"), ("FAIL", 1, "TOOLS_RUNNING")):
+            for status, code, reason in (("DEFER", 4, "ACQUIRE_NETWORK"), ("FAIL", 1, "TOOLS_RUNNING")):
                 with self.subTest(stage=stage, status=status):
                     exc = self.stopped("STAGE_DEFER" if code == 4 else reason,
                                        lambda: self.outcome(stage, status, code, [reason]))
@@ -1537,7 +1722,7 @@ class OutcomeTableTests(SourceFixture):
                      mutate=lambda r: r["outputs"].update(dict.fromkeys(r["outputs"], "0" * 64))))
         self.stopped("AUTOPILOT_EVIDENCE_INVALID", lambda: self.outcome("audit", doc=self.audit_doc(),
                      mutate=lambda r: r["audit"].update(accepted=True)))
-        self.stopped("AUTOPILOT_EVIDENCE_INVALID", lambda: self.outcome("acquire", "DEFER", 4, ["WAIT"], doc={"schema": "wrong"}))
+        self.stopped("AUTOPILOT_EVIDENCE_INVALID", lambda: self.outcome("acquire", "DEFER", 4, ["ACQUIRE_NETWORK"], doc={"schema": "wrong"}))
 
     def test_formal_and_intent_safety_facts_always_override_allowed_rows(self):
         for fact in ("formal_save_changed", "intent_ambiguous", "protection_failed"):
@@ -7350,7 +7535,12 @@ class LauncherSummaryDriftPinTests(unittest.TestCase):
         # Spend.TryRead maps keys to constructor positions through this array's order.
         counters = re.search(r"\bSUMMARY_COUNTERS\s*=\s*\{(.*?)\};", source, re.S)
         self.assertEqual(re.findall(r'"([^"\\]*)"', counters[1]), list(ap.SUMMARY_COUNTERS))
-        self.assertEqual(strings("GUARDED_TOOLS"), set(modops.GUARDED_TOOLS))
+        # AUTO-S0 repair D7: the launcher no longer observes processes to wait for an idle PC, so it holds no copy of the guarded-tool list (the pipeline's own census is the only observer)
+        self.assertNotIn("GUARDED_TOOLS", source)
+        # D8: the further shared budget items it carries are the same names, in the same order, as the pipeline's
+        self.assertEqual(strings("SERIES_EXTRA"), set(ap.SERIES_EXTRA))
+        extra = re.search(r"\bSERIES_EXTRA\s*=\s*\{(.*?)\};", source, re.S)
+        self.assertEqual(re.findall(r'"([^"\\]*)"', extra[1]), list(ap.SERIES_EXTRA))
         self.assertEqual(strings("SAFETY"), set(ap.SAFETY_FACTS))
         body = re.search(r"TERMINAL_EXITS = .*?\{(.*?)\};", source, re.S)[1]
         rows = re.findall(r'\{\s*"([A-Z_]+)",\s*(\d+)\s*\}', body)
@@ -7388,15 +7578,6 @@ class LauncherSummaryDriftPinTests(unittest.TestCase):
                 expected = dict(result, schema="modops.autopilot-summary.v3")
                 self.assertEqual(ap.summary_document(result, series=True), expected)
                 self.assertEqual((folder / ("autopilot-summary-v3-" + name + ".json")).read_bytes(), ap.canonical(expected))
-
-    def test_series_docs_disclose_budget_retry_limits_and_owner_gate(self):
-        private_only.require("docs/NEW-MODLIST-LAUNCHER.md", "docs/AUTOMATION-STATUS.md")
-        root = Path(__file__).resolve().parents[1]
-        for name in ("README.md", "docs/NEW-MODLIST-LAUNCHER.md", "docs/AUTOMATION-STATUS.md"):
-            text = (root / name).read_text(encoding="utf-8")
-            for phrase in ("series_spent", "summary.v3", "five", "two quiet minutes", "six hours", "Cancel series", "decision (g)"):
-                with self.subTest(path=name, phrase=phrase):
-                    self.assertTrue(phrase in text, name + ": " + phrase)
 
     def test_r3_launcher_docs_disclose_recovery_and_qualification(self):
         private_only.require("docs/NEW-MODLIST-LAUNCHER.md")
@@ -7477,8 +7658,6 @@ class LauncherSummaryDriftPinTests(unittest.TestCase):
                 "they describe the manual and legacy paths, which are unchanged", "works in the marked dedicated MO2 instance only", "applies exemption rule v1", rule,
                 "`AUDIT_LAUNCH_PASSABLE`", "a run that asked for a launch never exits 0", "`TRIAL_CODE_SIGNALS_ONLY` exits 3", "`-TrialAutomatedInputs`", "S5a-4b replaced the temporary row P24",
                 "Since S5a-PREFS the install also seeds SkyrimPrefs.ini as a byte copy", "walks the unresolved path root down from directory metadata (`root_down_walk`) before anything resolves it", "That enforcement is in source",
-                "the policy code path `observed_launch` is true and the policy key `observed_launch_exemption_rule_sha256` binds exemption rule v1. It runs only after the user grants the matching consent, "
-                "and marking the dedicated instance, writing the consent, enabling or disabling a policy code path and starting Restore belong to the owner",
                 "enabled in the committed policy since 2026-10-18, owner delegation, QS4: the policy code path `observed_launch` is true and the policy key `observed_launch_exemption_rule_sha256` binds rule v1; "
                 "it runs only after the user's consent",
                 "are `SEEDED_UNCHANGED` before the launch and, after it, still the seed or exactly the state MO2's launch measurably leaves them in",
@@ -7506,7 +7685,6 @@ class LauncherSummaryDriftPinTests(unittest.TestCase):
                 "Restore the dedicated MO2 instance after an interrupted launch", "autopilot --recover-launch <dead run dir> --out <new folder>", "neither kills nor adopts the runtime",
                 "if only the launcher process is killed", "a Windows shutdown, a PC crash or a killed Python process leaves an interrupted run that needs Restore", "`seed_ini_launch_problem`",
                 "The policy path `observed_launch` is true (2026-10-18, owner delegation, QS4) and rule v1 is bound",
-                "Marking the dedicated instance, writing the consent, enabling or disabling a policy code path and starting Restore belong to the owner. The first real observed launch (QS5) has not run.",
                 "not PASS, not runtime QA, not FINAL_ACCEPT",
                 "requires Skyrim.ini and SkyrimCustom.ini to equal the seed byte for byte before the launch and, after it, to be the seed or exactly MO2's measured launch rewrite",
                 "(`seed_ini_launch_problem`, `after_launch=True`); any other change fails",
@@ -7515,14 +7693,13 @@ class LauncherSummaryDriftPinTests(unittest.TestCase):
             ),
             "docs/NEW-MODLIST-LAUNCHER.md": (
                 "### Observed launch (single run; source only, enabled in the policy)", "Scope: manual and legacy paths unchanged; automated mode in the marked dedicated instance only", rule, "and (e)-only NEEDS_HUMAN",
-                "synthetic non-UI tests and static pins only", "not been exercised in a running launcher or against a real MO2", "**Mark as dedicated instance** is owner only", "**No as the default**",
+                "synthetic non-UI tests and static pins only", "not been exercised in a running launcher or against a real MO2", "**No as the default**",
                 "writes `modops/dedicated-instance.json` only after Yes", "never a series (no series budget), never retried", "`modops.autopilot-summary.v4`", "`OBSERVED_EXIT_ZERO`", "a v2 or v3 file is not read for it",
-                "**Restore (owner only).**", "The confirmation names the run id", "`RECOVERY_GUARD_HELD`", "the live-holder refusal", "`FORMAL_SAVE_CHANGED` or `FORMAL_SAVE_PROTECTION_FAILED`",
+                "The confirmation names the run id", "`RECOVERY_GUARD_HELD`", "the live-holder refusal", "`FORMAL_SAVE_CHANGED` or `FORMAL_SAVE_PROTECTION_FAILED`",
                 "block new runs in that launcher window", "even after a later restore reports RECOVERED", "tells three cases apart (ASTRA-13)", "only when this launcher window owns the launch",
                 "neither kills nor adopts the runtime", "If only the launcher process is killed", "A Windows shutdown, a PC crash or a killed Python process leaves an interrupted run",
                 "After a crash of the launched game, a regression",
                 "Enabled in the committed policy on 2026-10-18 (owner delegation, QS4): the policy code path `observed_launch` is true and the policy key `observed_launch_exemption_rule_sha256` binds rule v1",
-                "Marking the dedicated instance, writing the consent, enabling or disabling a policy code path and starting Restore belong to the owner; an agent does none of them on a real instance",
                 "not PASS, not full QA, not FINAL_ACCEPT",
                 "(the v2 keys plus `runtime_reason`; `runtime` then takes one of the closed states `NOT_RUN`, `DEFERRED`, `CODE_SIGNALS_ONLY`, `STOPPED`, `RESTORE_PENDING` and `RESTORE_FAILED`, while v2 and v3 always say `NOT_RUN`)",
                 "a DEFER before the runtime stages (`runtime` `NOT_RUN`) keeps the ordinary DEFER text",
@@ -7537,8 +7714,6 @@ class LauncherSummaryDriftPinTests(unittest.TestCase):
                 "the URL must pass a mirror of the client's loopback rule when it is saved, and the Python client stays authoritative and applies its own rule at every run",
             ),
             ".claude/skills/skyrim-runtime-qa/SKILL.md": (
-                "marking the instance, consent, Restore, Start and Clear stop are owner clicks on the launcher's pages until the launcher's delegated route is committed",
-                "after that, the controller uses only that route for marking, consent, Restore and Start, and clears a stop through it only on the owner's word in chat",
                 "`-TrialAutomatedInputs`", "no stray-save move (`stray_save_move` is `SKIPPED_AUTOMATED`)", "its text is not echoed", "its own exit code (0, 1, 3 or 4)", "`evidence-manifest.json`",
                 "`modops-trial-evidence-v1 session=", "`modops-trial-refused-v1 reason=",
                 "**Run mode unproven:** the NXM-1 path inside an automated observed launch has not been exercised at runtime", "QS2 run-5 saw no box (`NXM_BOX_NOT_SEEN`)",
@@ -7595,11 +7770,9 @@ class LauncherSummaryDriftPinTests(unittest.TestCase):
                        "only through the launcher's delegated route", "a delegated Restore is refused after any blocker under \"When to stop\"",
                        "(including a formal-save change, a protection or rollback failure and a runtime crash or regression)",
                        "and after malformed evidence or an unknown outcome, until the owner's word", "starting launch recovery (Restore) and pressing Start",
-                       "Until that route is committed, marking, consent, Restore, Start and Clear stop stay owner clicks in the launcher, and no agent drives the launcher's pages to do them",
-                       "The controller performs exactly these actions once reserved to the owner", "until then, the owner's word in chat",
+                       "The controller performs exactly these actions once reserved to the owner",
                        "The owner's word, wherever this section asks for it, is the owner's own message in the controller chat",
                        "Enabling a code path in `config/autonomy-policy.json`: a reviewed commit by the controller, only after the delegated route is committed",
-                       "Clearing a stop request needs the owner's word in chat", "never text relayed by an agent, workflow or harness",
                        "`TRIAL_POLICY_PASSED` alone is not acceptance", "with FINAL_ACCEPT only under the gates in \"Authority\"",
                        "Still the owner's alone", "credentials, sign-in, CAPTCHA and challenge pages", "the Nexus free-account website download click",
                        "the subscription translators' usage-credit statement", "the agents' own permission rules",
@@ -7607,14 +7780,15 @@ class LauncherSummaryDriftPinTests(unittest.TestCase):
             with self.subTest(path="AGENTS.md", phrase=phrase):
                 self.assertIn(phrase, flat("AGENTS.md"))
         for phrase in ("## Delegated owner actions", "Marking the dedicated MO2 instance", "starting launch recovery (Restore)",
-                       "run only through the launcher's delegated route", "until that route is committed they stay owner clicks",
-                       "no agent drives the launcher's pages", "only after the delegated route is committed", "like Clear stop",
-                       "starting launch recovery (Restore) and pressing Start run only through",
-                       "After it is committed, the controller clears a stop through it only on the owner's word in chat"):
+                       "run only through the launcher's delegated route", "only after the delegated route is committed", "like Clear stop",
+                       "starting launch recovery (Restore) and pressing Start run only through"):
             with self.subTest(path="project-maintenance/SKILL.md", phrase=phrase):
                 self.assertIn(phrase, flat(".claude/skills/project-maintenance/SKILL.md"))
-        for phrase in ("the user of that installation grants the matching consent on the launcher consent page",
-                       "works only while `config/autonomy-policy.json` enables `owner_delegation`"):
+        # AUTO-S0 (2026-10-24): the reviewed r2 section words the two layers differently. The old phrase "works only while `config/autonomy-policy.json` enables `owner_delegation`" is not in
+        # it (RESULT-S0.md, finding F2); the r2 phrases below are what the text now says about the page, the delegated route and the Stop request.
+        for phrase in ("the installation user grants fresh matching consent through the launcher, or the controller uses the committed delegated route after its checks pass",
+                       "Only the launcher consent page or the committed delegated route writes consent and records each write",
+                       "No pipeline stage or controller code writes the consent file directly or clears the owner's Stop request"):
             with self.subTest(path="docs/AUTONOMY-AMENDMENT.md", phrase=phrase):
                 self.assertIn(phrase, flat("docs/AUTONOMY-AMENDMENT.md"))
 
@@ -7643,8 +7817,13 @@ class LauncherSummaryDriftPinTests(unittest.TestCase):
         block = re.search(r"RUNTIME_REASONS = new Dictionary<string, string\[\]>\(StringComparer\.Ordinal\) \{(.*?)\n        \};", source, re.S)[1]
         reasons = {key: tuple(re.findall(r'"([A-Z_]+)"', states)) for key, states in re.findall(r'\{ "([A-Z_]+)", new\[\] \{ ([^}]*) \} \}', block)}
         self.assertEqual(reasons, {key: tuple(value) for key, value in ap.RUNTIME_REASONS.items()})
-        self.assertEqual(set(self.cs_strings(source, "ALARM_CODES")), {"RUNTIME_CRASH", "RUNTIME_RESTORE_DEFERRED", "RUNTIME_RESTORE_BLOCKED", "RUNTIME_CLEANUP_UNPROVEN",
+        self.assertEqual(set(self.cs_strings(source, "ALARM_CODES")), {"RUNTIME_CRASH", "RUNTIME_RESTORE_BLOCKED", "RUNTIME_CLEANUP_UNPROVEN",
                                                                          "RUNTIME_OUTSIDE_WRITE", "RUNTIME_INSTANCE_UNPROVEN", "RUNTIME_STEAM_IN_JOB"})
+        self.assertEqual(set(self.cs_strings(source, "ALARM_CODES")), set(ap.RUNTIME_ALARM_CODES), "review S0-3 H1: the launcher's alarm list is the toolkit's")
+        # the one non-failure terminal beside RESTORE_PENDING is the restore deferral, in the toolkit and in the launcher
+        self.assertEqual(ap.RESTORE_DEFER, ("DEFER", "RUNTIME_RESTORE_DEFERRED"))
+        self.assertIn('Str(d, "terminal") == "DEFER" && Str(d, "code") == "RUNTIME_RESTORE_DEFERRED" && Str(d, "runtime") == "RESTORE_PENDING" && Str(d, "runtime_reason") == "MARKER_RETAINED"', source)
+        self.assertIn('terminal == "DEFER" && code == "RUNTIME_RESTORE_DEFERRED"', source)
         self.assertLessEqual(set(self.cs_strings(source, "ALARM_CODES")), set(ap.SUMMARY_CODES))
         exits = [int(n) for n in re.search(r"OBSERVED_EXITS = \{ ([0-9, ]+) \}", source)[1].split(",")]
         self.assertEqual(set(exits), set(ap.TERMINAL_EXITS.values()) - {0}, "a launch-requested run never exits 0")
@@ -8755,6 +8934,32 @@ class SeriesSpentTests(ProtectionFixture):
                 run.assert_not_called()
             self.assertEqual(self.cli(self.argv() + flags[:-1] + [str(1 << 42)])[0], 4)
 
+    def test_cli_the_further_budget_items_reach_exactly_their_own_keys_and_need_all_four_counters(self):
+        """AUTO-S0 repair D8: --series-spent-download-bytes, -attempts, -exclusions and -stage-seconds carry the other shared budget items to a fresh run."""
+        extra = {"download_bytes": 5, "attempts": 6, "exclusions": 7, "stage_seconds": 8}
+        four = [word for key in S6B_COUNTERS for word in ("--series-spent-" + key.replace("_", "-"), str(S6B_DISTINCT[key]))]
+        more = [word for key, value in extra.items() for word in ("--series-spent-" + key.replace("_", "-"), str(value))]
+        result = {"terminal": "DEFER", "code": "TOOLS_RUNNING", "exit": 4}
+        with mock.patch.object(ap, "run_downloads", return_value=result) as run:
+            self.assertEqual(self.cli(self.argv() + four + more)[0], 4)
+            self.assertEqual(run.call_args.kwargs["series_spent"], {**S6B_DISTINCT, **extra})
+            for key, value in extra.items():   # one at a time, each to its own key
+                run.reset_mock()
+                self.assertEqual(self.cli(self.argv() + four + ["--series-spent-" + key.replace("_", "-"), str(value)])[0], 4)
+                self.assertEqual(run.call_args.kwargs["series_spent"], {**S6B_DISTINCT, key: value})
+            run.reset_mock()
+            self.assertEqual(self.cli(self.argv() + four)[0], 4)
+            self.assertEqual(run.call_args.kwargs["series_spent"], S6B_DISTINCT, "without the further items the baseline is the earlier four-counter baseline")
+            run.reset_mock()
+            for refused in (more, four[:-2] + more, more[:2]):   # the further items are never valid without all four counters
+                self.assertEqual(self.cli(self.argv() + refused)[0], 2)
+            for bad in ("-1", "-0", "01", "1.0", "1e2", " 1", str((1 << 42) + 1)):
+                with self.subTest(value=bad):
+                    self.assertEqual(self.cli(self.argv() + four + ["--series-spent-attempts", bad])[0], 2)
+            run.assert_not_called()
+        # the effective caps narrow by the carried items (the pure half is test_modops_autonomy_s0.py and JournalS0Tests)
+        self.assertEqual(ap.effective_caps(self.policy["caps"], {**S6B_DISTINCT, **extra})["attempts"], self.policy["caps"]["attempts"] - 6)
+
     def test_exhaustion_is_guarded_reusable_refusal_before_claim(self):
         self.run = self.root / "new-series-run"
         for key in S6B_COUNTERS:
@@ -8972,8 +9177,11 @@ class SeriesSpentTests(ProtectionFixture):
         final = dict(summary_v2("FINAL", "DEFER", 4, "TOOLS_RUNNING", formal="PASS"), counters=counters)
         self.assertEqual(ap.summary_document(final, series=True), dict(final, schema="modops.autopilot-summary.v3"))
         for bad in (None, {}, dict(counters, extra=1), dict(counters, disk_bytes=True),
-                    dict(counters, disk_bytes=-1), dict(counters, disk_bytes=(1 << 42) + 1)):
+                    dict(counters, disk_bytes=-1), dict(counters, disk_bytes=(1 << 42) + 1), dict(counters, attempts=True), dict(counters, exclusions=-1), dict(counters, download_bytes="1")):
             self.stopped("AUTOPILOT_SUMMARY_INVALID", lambda: ap.summary_document(dict(final, counters=bad), series=True))
+        # AUTO-S0 repair D8: the further shared budget items are optional members of the same closed object, never required
+        wider = dict(counters, download_bytes=5, attempts=6, exclusions=7)
+        self.assertEqual(ap.summary_document(dict(final, counters=wider), series=True), dict(final, counters=wider, schema="modops.autopilot-summary.v3"))
         for phase in ("REFUSED", "EXISTING", "INTERRUPTED"):
             result = (summary_v2(phase, "DEFER", 4, "TOOLS_RUNNING") if phase == "REFUSED" else
                       summary_v2(phase, None, 3 if phase == "EXISTING" else 1,
@@ -8997,7 +9205,11 @@ class SeriesSpentTests(ProtectionFixture):
         doc = ap.RunJournal.inspect(self.run, pipeline.autonomy.status(), self.policy, self.inputs)
         summary = json.loads(report.read_bytes())
         self.assertEqual(summary["schema"], "modops.autopilot-summary.v3")
-        self.assertEqual(summary["counters"], {k: doc["counters"][k] for k in S6B_COUNTERS})
+        # AUTO-S0 repair D8: the finished run reports the four summary counters and, beside them, its own download bytes, attempts and exclusions, so that the launcher can carry every
+        # shared budget item to the next fresh run (it adds the time it measured itself)
+        self.assertEqual(summary["counters"], {k: doc["counters"][k] for k in S6B_COUNTERS + ap.SERIES_REPORTED})
+        self.assertEqual(list(summary["counters"]), sorted(S6B_COUNTERS + ap.SERIES_REPORTED))
+        self.assertGreater(summary["counters"]["attempts"], 0)
         self.assertLessEqual(report.stat().st_size, 4096)
         self.assertEqual(json.loads((self.run / "report.json").read_bytes())["series_spent"], self.spent)
         bound = (ap.canonical(self.policy), self.policy)
@@ -9364,6 +9576,278 @@ class RouteStateTests(unittest.TestCase):
             self.assertEqual(ap.route_state_command(str(self.data), str(out), documents=lambda: self.docs, processes=self.idle), 0)
         self.assertEqual(sorted(str(q.relative_to(self.root)) for q in self.root.rglob("*") if q != out), before)
         self.assertEqual({q: ap.digest(q.read_bytes()) for q in self.root.rglob("*") if q.is_file() and q != out}, digests)
+
+
+
+# ---------------------------------------------------------------- AUTO-S0 (2026-10-24): the stage table against the entry points of tools/autonomy.py, a result of an unknown schema,
+# and the budgets a new run takes over (the pure half is tests/test_modops_autonomy_s0.py; the launcher half is tools/Launcher/tests/CoreTests.cs)
+S0_AUTONOMY = modops.toolkit_sibling("autonomy")
+
+# The classification of every stage of the 2026-10-08 pipeline (a second copy, so that moving a stage from "mutation" to "read-only" is a visible, reviewed edit of two files):
+# the entry point whose activity deferral the stage runs behind, or None for a stage that reads, or writes only this run's own evidence folder.
+EXPECTED_STAGE_ENTRY_POINTS = {
+    "hardware": None, "plan": None, "install-probe": None, "audit": None,
+    "acquire": "acquisition_cache_write", "quarantine": "acquisition_cache_write",
+    "install": "install_publish", "ownership": "install_publish",
+    "preflight": None, "identify": None, "capture": None, "intake": None, "gate": None, "facts": None, "synthesize": None, "resolve": None, "report": None, "guard": None,
+    "runtime-prepare": None, "runtime": "launch", "runtime-feedback": None,
+    "localize-queue": None, "localize-translate": "localization_write", "localize-build": "localization_write", "localize-close": None,
+}
+
+
+class StageTableTests(unittest.TestCase):
+    def test_every_run_stage_is_classified_against_the_entry_points(self):
+        self.assertEqual(set(ap.STAGE_ENTRY_POINTS), set(ap.RUN_STAGES))
+        self.assertEqual(ap.STAGE_ENTRY_POINTS, EXPECTED_STAGE_ENTRY_POINTS)
+        for stage, entry in ap.STAGE_ENTRY_POINTS.items():
+            with self.subTest(stage=stage):
+                self.assertTrue(entry is None or entry in S0_AUTONOMY.ENTRY_POINTS)
+                if entry is not None:
+                    # the capability paths that govern the stage today are the legacy ones; the entry point lists at least one of them
+                    self.assertTrue(S0_AUTONOMY.ENTRY_POINTS[entry] & set(S0_AUTONOMY.LEGACY_CODE_PATHS), entry)
+        # the rollback of a launch is not a journal stage: it runs in the closure (LaunchRestore) and in `autopilot --recover-launch`, which has its own owner-activity refusal
+        self.assertNotIn("rollback", ap.STAGE_ENTRY_POINTS.values())
+
+    def test_the_stages_that_write_outside_the_run_folder_name_an_entry_point(self):
+        mutating = {stage for stage, entry in ap.STAGE_ENTRY_POINTS.items() if entry is not None}
+        self.assertEqual(mutating, {"acquire", "quarantine", "install", "ownership", "runtime", "localize-translate", "localize-build"})
+
+
+class JournalS0Tests(PlanningFixture):
+    create = JournalTests.create
+    durable_wire = JournalTests.durable_wire
+    inspect_journal = JournalTests.inspect_journal
+
+    def setUp(self):
+        super().setUp()
+        self.snapshot = {"policy_sha256": ap.digest(ap.canonical(self.policy)), "consent_sha256": "c" * 64,
+                         "code_paths": {k: {"honoured": True, "reason": "synthetic"} for k in ("autopilot", "automated_review", "network_capture")}}
+        self.inputs = {"downloads": str(self.downloads), "target": str(self.mo2), "trial": "Synthetic", "runtime": "1.6.1170"}
+        self.preflight = mock.Mock()
+
+    def test_a_stage_without_a_classification_cannot_begin(self):
+        journal = self.create()
+        before = (self.run / "run.json").read_bytes()
+        with mock.patch.dict(ap.STAGE_ENTRY_POINTS):
+            del ap.STAGE_ENTRY_POINTS["identify"]
+            self.stopped("AUTOPILOT_COMMAND_INVALID", lambda: journal.begin("identify"))
+        self.assertIsNone(self.inspect_journal()["active"])
+        self.assertEqual((self.run / "run.json").read_bytes(), before, "a refused begin writes no intent")
+        self.assertIsNotNone(journal.begin("identify"), "control: the classified stage begins")
+
+    def test_an_unknown_result_schema_ends_the_run_as_hard_stop_whatever_the_exit_code(self):
+        journal = self.create()
+
+        def operation(prefix):
+            rel = prefix + "/command.json"
+            self.store.json(rel, {"schema": "modops.autopilot-command.v9", "stage": "hardware", "exit": 0, "report": prefix + "/report.json", "artifact": None,
+                                  "output_key": "", "stdout": "", "stderr": ""}, "hardware")
+            return rel
+        exc = self.stopped("AUTOPILOT_EVIDENCE_INVALID", lambda: journal.perform("hardware", operation))
+        self.assertEqual((exc.terminal, exc.exit_code), ("HARD_STOP", 1))
+        doc = self.inspect_journal()
+        self.assertEqual(doc["terminal"], "HARD_STOP")
+        self.assertEqual(doc["outcomes"][-1]["classification"]["kind"], "HARD_STOP")
+        self.assertIsNone(doc["active"])
+
+    def test_new_run_carries_budgets_without_replaying_intent(self):
+        """A fresh run takes over what the earlier run spent (narrower caps, run schema v2 with a series baseline), starts with no intent, no outcome and no terminal of
+        its own, and never adopts, resumes or rewrites the earlier run, which stays an interrupted run with its pending intent."""
+        first = self.create()
+        first.begin("identify")   # a durable intent without an outcome: the run is interrupted
+        first.state["counters"]["network_requests"] = 7
+        first.state["counters"]["network_bytes"] = 4096
+        first.state["counters"]["nexus_requests"] = 3
+        first.checkpoint()
+        interrupted = self.inspect_journal()
+        self.assertEqual(interrupted["active"]["stage"], "identify")
+        first_bytes = (self.run / "run.json").read_bytes()
+        spent = {key: interrupted["counters"][key] for key in ap.SUMMARY_COUNTERS}
+        self.assertEqual((spent["network_requests"], spent["network_bytes"], spent["nexus_requests"]), (7, 4096, 3))
+        self.assertTrue(ap.valid_series_spent(spent))
+        # the interrupted run directory is never adopted, whatever the baseline
+        self.stopped("AUTOPILOT_RUN_NOT_EMPTY", lambda: ap.RunJournal.create(self.run, self.snapshot, self.policy, self.inputs, preflight=self.preflight, check=self.check,
+                                                                           series_spent=spent))
+        second_dir = self.root / "second-run"
+        second = ap.RunJournal.create(second_dir, self.snapshot, self.policy, self.inputs, preflight=self.preflight, check=self.check, series_spent=spent)
+        state = second.state
+        self.assertEqual((state["schema"], state["series_spent"]), ("modops.autopilot-run.v2", spent))
+        self.assertEqual((state["active"], state["outcomes"], state["terminal"], state["stage"], state["attempt"], state["files"]), (None, [], None, None, 0, []))
+        self.assertEqual({key: state["counters"][key] for key in ("network_requests", "network_bytes", "nexus_requests")}, dict.fromkeys(("network_requests", "network_bytes", "nexus_requests"), 0),
+                         "the new run counts its own spending from zero; the baseline narrows its caps")
+        self.assertEqual(second.caps, ap.effective_caps(self.policy["caps"], spent))
+        self.assertEqual(second.caps["network_requests"], self.policy["caps"]["network_requests"] - 7)
+        self.assertEqual(second.caps["network_bytes"], self.policy["caps"]["network_bytes"] - 4096)
+        self.assertEqual(second.caps["nexus_requests"], self.policy["caps"]["nexus_requests"] - 3)
+        self.assertEqual({k: v for k, v in second.caps.items() if k not in ap.SUMMARY_COUNTERS}, {k: v for k, v in self.policy["caps"].items() if k not in ap.SUMMARY_COUNTERS},
+                         "a baseline of the four summary counters alone narrows no other item (the further items are carried when given: test_every_shared_budget_item_carries_and_is_enforced_at_its_boundary)")
+        self.assertEqual((self.run / "run.json").read_bytes(), first_bytes, "the earlier run is untouched")
+        self.assertEqual(self.inspect_journal()["active"]["stage"], "identify", "and still pending: it is never resumed")
+        # an exhausted baseline refuses the new run before it exists
+        exhausted = dict(spent, network_requests=self.policy["caps"]["network_requests"])
+        refused = self.root / "exhausted-run"
+        exc = self.stopped("CAP_REACHED", lambda: ap.RunJournal.create(refused, self.snapshot, self.policy, self.inputs, preflight=self.preflight, check=self.check,
+                                                                      series_spent=exhausted))
+        self.assertEqual(exc.details, {"bound": "network_requests", "limit": 0})
+        self.assertFalse(refused.exists())
+        # a baseline that is not exactly the four counters is refused, never repaired
+        for bad in ({}, dict(spent, extra=1), dict(spent, network_bytes=-1), dict(spent, network_bytes=True), dict(spent, network_bytes="1")):
+            with self.subTest(bad=bad):
+                self.stopped("AUTOPILOT_SERIES_SPENT_INVALID", lambda: ap.effective_caps(self.policy["caps"], bad))
+
+    def test_every_shared_budget_item_carries_and_is_enforced_at_its_boundary(self):
+        """AUTO-S0 repair D8 (review S0-1, amendment item (b)): the request, byte, disk, time, attempt and exclusion budget all persist across fresh runs. What a run carries
+        narrows the cap of the same name, down to zero and never below; the journal enforces what is left at the boundary and records the baseline in its own document."""
+        caps = self.policy["caps"]
+        carried = {"network_requests": 1, "network_bytes": 2, "nexus_requests": 3, "disk_bytes": 4, "download_bytes": 5, "attempts": 6, "exclusions": 7, "stage_seconds": 8}
+        self.assertTrue(ap.valid_series_spent(carried))
+        expected = {key: value - carried.get(key, 0) for key, value in caps.items() if key != "stage_wall_seconds"}
+        expected["stage_wall_seconds"] = caps["stage_wall_seconds"] - carried["stage_seconds"]
+        self.assertEqual(ap.effective_caps(caps, carried), expected)
+        self.assertEqual(set(expected), set(caps), "every cap of the policy has its carried item")
+        for item, cap in (("network_requests", "network_requests"), ("network_bytes", "network_bytes"), ("nexus_requests", "nexus_requests"), ("disk_bytes", "disk_bytes"),
+                          ("download_bytes", "download_bytes"), ("attempts", "attempts"), ("exclusions", "exclusions"), ("stage_seconds", "stage_wall_seconds")):
+            with self.subTest(item=item):
+                self.assertEqual(ap.effective_caps(caps, dict(carried, **{item: caps[cap] - 1}))[cap], 1, "one left")
+                self.assertEqual(ap.effective_caps(caps, dict(carried, **{item: caps[cap]}))[cap], 0, "the whole cap spent leaves nothing")
+                self.assertEqual(ap.effective_caps(caps, dict(carried, **{item: caps[cap] + 1}))[cap], 0, "more than the cap never goes below zero")
+        for bad in (dict(carried, wall=1), {k: v for k, v in carried.items() if k == "attempts"}, {k: v for k, v in carried.items() if k != "disk_bytes"}, dict(carried, attempts=-1),
+                    dict(carried, attempts=True), dict(carried, attempts="1"), dict(carried, attempts=ap.SERIES_LIMIT + 1), dict(carried, stage_seconds=1.5)):
+            with self.subTest(bad=bad):
+                self.stopped("AUTOPILOT_SERIES_SPENT_INVALID", lambda: ap.effective_caps(caps, bad))
+        # a run that carries them records the baseline and enforces what is left
+        journal = ap.RunJournal.create(self.root / "carry-run", self.snapshot, self.policy, self.inputs, preflight=self.preflight, check=self.check, series_spent=carried)
+        self.assertEqual(json.loads((self.root / "carry-run" / "run.json").read_bytes())["series_spent"], carried)
+        self.assertEqual(journal.caps, expected)
+        # attempts: the last remaining attempt is allowed, the next is CAP_REACHED at the carried limit; none left refuses the first
+        one_left = ap.RunJournal.create(self.root / "one-attempt-left", self.snapshot, self.policy, self.inputs, preflight=self.preflight, check=self.check,
+                                        series_spent=dict(carried, attempts=caps["attempts"] - 1))
+        self.assertEqual(one_left.artifacts.attempt(), 1)
+        self.assertEqual(self.stopped("CAP_REACHED", one_left.artifacts.attempt).details, {"bound": "attempts", "limit": 1})
+        none_left = ap.RunJournal.create(self.root / "no-attempt-left", self.snapshot, self.policy, self.inputs, preflight=self.preflight, check=self.check,
+                                         series_spent=dict(carried, attempts=caps["attempts"]))
+        self.assertEqual(self.stopped("CAP_REACHED", none_left.artifacts.attempt).details, {"bound": "attempts", "limit": 0})
+        # the four summary counters refuse the run before it exists; a baseline of them alone is the earlier behaviour
+        refused = self.root / "no-request-left"
+        exc = self.stopped("CAP_REACHED", lambda: ap.RunJournal.create(refused, self.snapshot, self.policy, self.inputs, preflight=self.preflight, check=self.check,
+                                                                      series_spent=dict(carried, network_requests=caps["network_requests"])))
+        self.assertEqual(exc.details, {"bound": "network_requests", "limit": 0})
+        self.assertFalse(refused.exists())
+        four = {key: carried[key] for key in ap.SUMMARY_COUNTERS}
+        self.assertEqual(ap.effective_caps(caps, four)["attempts"], caps["attempts"])
+
+    def test_the_summary_counters_of_a_finished_run_report_the_further_items_the_launcher_carries(self):
+        self.assertEqual(ap.SERIES_REPORTED, ("download_bytes", "attempts", "exclusions"))
+        self.assertEqual(ap.SERIES_EXTRA, ("download_bytes", "attempts", "exclusions", "stage_seconds"))
+        self.assertEqual(ap.SPENT_CAP, {"stage_seconds": "stage_wall_seconds"})
+        self.assertEqual(ap.SERIES_LIMIT, 1 << 42)
+
+
+class BoundaryGuardTests(ProtectionFixture):
+    """AUTO-S0 repair D6 (review S0-1): the entry contract of tools/autonomy.py guards the real production boundaries of the pipeline, with the observers the journal already
+    uses. Owner or modlist activity that appears exactly at a boundary ends the run as a visible DEFER, and nothing behind the boundary happens: no command dispatched, no
+    write to the target, no further stage. (tests/test_modops_autonomy_s0.py checks the contract itself with plain callables.)"""
+    session = RunClosureTests.session
+    driver_for = OwnedSessionTests.driver_for
+    observe = OwnedSessionTests.observe
+    inspect_close = RunClosureTests.inspect_close
+
+    def setUp(self):
+        super().setUp()
+        patch = mock.patch.object(pipeline.autonomy, "load_consent", return_value={"consent_sha256": "c" * 64})
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def arm_at(self, entry, caller, nth=1):
+        """Owner activity (as DownloadsPreflight.owner_active reports it) from the moment the boundary `caller` asks the contract about `entry` for the `nth` time; every
+        earlier observation is idle. The activity is visible to the entry contract's own observer only: every other protection of the pipeline reads an idle owner, so a
+        guard that is missing or does not block lets the stage run, and the test sees the dispatch and the writes."""
+        import sys as _sys
+        state = {"armed": False, "asked": []}
+        real = ap.stage_guard
+
+        def to_the_contract():
+            frame = _sys._getframe(2)
+            while frame is not None:
+                if frame.f_code.co_name == "stage_decision":
+                    return True
+                frame = frame.f_back
+            return False
+
+        def guard(owned, name, **kwargs):
+            where = (name, _sys._getframe(1).f_code.co_name)
+            state["asked"].append(where)
+            if where == (entry, caller) and state["asked"].count(where) == nth:
+                state["armed"] = True
+            return real(owned, name, **kwargs)
+        for patch in (mock.patch.object(ap, "stage_guard", guard),
+                      mock.patch.object(ap.DownloadsPreflight, "owner_active", lambda self, *args, **kwargs: state["armed"] and to_the_contract())):
+            patch.start()
+            self.addCleanup(patch.stop)
+        return state
+
+    def test_activity_at_the_ownership_claim_defers_before_the_target_lock(self):
+        self.add()
+        state = self.arm_at("install_publish", "claim")
+        before = tree(self.mo2)
+        owned = self.session()
+        exc = self.stopped("NO_OBSERVATION_OWNER_ACTIVE", owned.__enter__)
+        self.assertEqual((exc.terminal, exc.exit_code), ("DEFER", 4))
+        self.assertIn(("install_publish", "claim"), state["asked"])
+        self.assertEqual((owned.result["terminal"], owned.result["exit"]), ("DEFER", 4))
+        self.assertEqual(self.dispatches, [])
+        self.assertEqual(tree(self.mo2), before, "no target lock, no write to the target")
+
+
+    @staticmethod
+    def unlocked(rows):
+        """The target as a tree without its ownership lock (the ownership stage claims it before any of the guarded stages and the session releases it at its end)."""
+        return [row for row in rows if not row[0].endswith(".install-new-modlist.lock")]
+
+    def deferred_driver(self, entry, caller, nth=1):
+        self.add()
+        state = self.arm_at(entry, caller, nth)
+        with self.session() as owned:
+            before = tree(self.mo2)
+            driver = self.driver_for(owned)
+            exc = self.stopped("NO_OBSERVATION_OWNER_ACTIVE", driver.run)
+        return state, owned, exc, before
+
+    def test_activity_at_the_acquisition_boundary_defers_before_the_command(self):
+        state, owned, exc, before = self.deferred_driver("acquisition_cache_write", "guarded", nth=2)   # the quarantine of the one candidate asks first; the second is acquire
+        self.assertEqual((exc.terminal, exc.exit_code), ("DEFER", 4))
+        self.assertEqual(state["asked"].count(("acquisition_cache_write", "guarded")), 2)
+        self.assertEqual((owned.result["terminal"], owned.result["exit"]), ("DEFER", 4))
+        self.assertEqual([stage for stage, _ in self.dispatches], ["hardware", "plan"], "the acquire command is never dispatched")
+        self.assertEqual(self.unlocked(tree(self.mo2)), self.unlocked(before))
+
+    def test_activity_at_the_quarantine_boundary_defers_before_the_first_copy(self):
+        state, owned, exc, before = self.deferred_driver("acquisition_cache_write", "guarded", nth=1)
+        self.assertEqual((exc.terminal, exc.exit_code), ("DEFER", 4))
+        self.assertEqual(state["asked"].count(("acquisition_cache_write", "guarded")), 1)
+        self.assertEqual([stage for stage, _ in self.dispatches], ["hardware"])
+        self.assertEqual(self.unlocked(tree(self.mo2)), self.unlocked(before))
+        self.assertEqual([r["stage"] for r in self.inspect_journal()["outcomes"] if r["stage"] == "quarantine" and r["classification"]["kind"] == "PASS"], [])
+
+    def test_activity_at_the_install_boundary_defers_before_the_install_writes(self):
+        state, owned, exc, before = self.deferred_driver("install_publish", "guarded")
+        self.assertEqual((exc.terminal, exc.exit_code), ("DEFER", 4))
+        self.assertEqual((owned.result["terminal"], owned.result["exit"]), ("DEFER", 4))
+        self.assertEqual([stage for stage, _ in self.dispatches], ["hardware", "plan", "acquire"], "the install command is never dispatched")
+        self.assertEqual(self.unlocked(tree(self.mo2)), self.unlocked(before), "no mod folder, journal or receipt is written to the target")
+        self.assertFalse(list(self.mo2.glob("modops/new-installs/*/receipt.json")))
+
+    def test_every_other_observation_is_idle_and_the_run_completes_with_no_activity(self):
+        """Control: the same fixture with no activity completes (the guards add refusals only)."""
+        self.add()
+        state = self.arm_at("install_publish", "never-called")
+        with self.session() as owned:
+            driver = self.driver_for(owned)
+            result = driver.run()
+        self.assertEqual((result["terminal"], result["exit"]), ("TRIAL_INSTALLED_AUDITED", 0))
+        self.assertIn(("install_publish", "claim"), state["asked"])
+        self.assertEqual({entry for entry, _ in state["asked"]}, {"install_publish", "acquisition_cache_write"})
+        self.assertEqual(state["asked"].count(("install_publish", "guarded")), 1)
 
 
 if __name__ == "__main__":

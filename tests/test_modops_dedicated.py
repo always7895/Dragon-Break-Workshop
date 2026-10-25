@@ -908,8 +908,9 @@ class AutopilotU1Tests(apt.ProtectionFixture):
 class HelperTests(unittest.TestCase):
     def test_budget_constants(self):
         self.assertEqual(ap.RUNTIME_STAGE_MIN, 60 + 1800 + 15 + 7 + 120 + 60 + 300 + 300 + 120 + 18)
-        self.assertEqual((ap.RUNTIME_STAGE_MIN, ap.PREAUDIT_SECONDS, ap.PRODUCER_TIMEOUT, ap.PIN_DEADLINE, ap.RESTORE_WAIT, ap.RESTORE_BUDGET),
-                         (2800, 600, 1800, 60, 300, 300))
+        self.assertEqual((ap.RUNTIME_STAGE_MIN, ap.PREAUDIT_SECONDS, ap.PRODUCER_TIMEOUT, ap.PIN_DEADLINE, ap.RESTORE_BUDGET),
+                         (2800, 600, 1800, 60, 300))
+        self.assertFalse(hasattr(ap, "RESTORE_WAIT") or hasattr(ap, "RESTORE_POLL"), "review S0-2 E3: the restore waits for nothing")
 
     def census(self, complete=True, listing=(), image=None):
         return ap.guarded_census(processes=lambda: (complete, list(listing)), image_path=image or (lambda pid: None))
@@ -1588,8 +1589,10 @@ class RuleDocumentTests(unittest.TestCase):
         _, policy = autonomy.load_policy(ROOT / autonomy.POLICY_PATH)
         self.assertEqual(policy["observed_launch_exemption_rule_sha256"], RULE_SHA)
         self.assertEqual(policy["observed_launch_exemption_rule_sha256"], modops.EXEMPTION_RULE_SHA256)
+        # AUTO-S0 (2026-10-24): the five paths above stay on; the thirteen capability paths of the r2 amendment are all false until a later reviewed commit
         self.assertEqual(policy["code_paths"], {"autopilot": True, "automated_review": True, "network_capture": True,
-                                                "observed_launch": True, "localization_admission": True})
+                                                "observed_launch": True, "localization_admission": True,
+                                                **dict.fromkeys(autonomy.CAPABILITY_PATHS, False)})
 
 
 class PathMirrorTests(unittest.TestCase):
@@ -2857,7 +2860,8 @@ class ObservedCliTests(ObservedFixture):
         before = apt.tree(self.root)
         spent = ["--series-spent-network-requests", "0", "--series-spent-network-bytes", "0", "--series-spent-nexus-requests", "0",
                  "--series-spent-disk-bytes", "0"]
-        for extra in (spent, spent[:2], spent[6:]):
+        further = ["--series-spent-download-bytes", "1", "--series-spent-attempts", "2", "--series-spent-exclusions", "3", "--series-spent-stage-seconds", "4"]   # AUTO-S0 repair D8
+        for extra in (spent, spent[:2], spent[6:], further[:2], further[2:4], further[4:6], further[6:], spent + further):
             with self.subTest(extra=extra), mock.patch.object(ap, "run_downloads", side_effect=AssertionError("refused before the run")):
                 code, out, err = self.cli(self.argv("--observed-launch", *extra))
                 self.assertEqual(code, 1, err)

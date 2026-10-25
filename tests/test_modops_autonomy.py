@@ -40,7 +40,9 @@ DEFAULT = (ROOT / a.POLICY_PATH).read_bytes()
 # 031b4954b1e26bb9101eaf0c055eb858779eec75a50af0feaa9163e9a254c4fc; before the G4FA enable it was
 # bbc6a32674b611ac66dc95d3ed8158db6904b7e87e51d072db02f623d399eede; before the owner_delegation enable (ROUTE-1 "Enabling commit") it was
 # e457c50d7922e693ab34cdf334bee80089f1843e9d72c3f65ffb6bfa8b7c9616.
-DEFAULT_SHA256 = "fe6d4adf1564a7682ae79e6cb4528b411e852b07599ef2280e1077d950fdfc40"
+# AUTO-S0 (2026-10-24, owner decision 10 and the reviewed r2 amendment): owner_amendment.sha256 is re-bound to the r2 section and code_paths gains the thirteen capability paths, all false;
+# nothing else in the literal changes. Before that DEFAULT_SHA256 was fe6d4adf1564a7682ae79e6cb4528b411e852b07599ef2280e1077d950fdfc40.
+DEFAULT_SHA256 = "43ae05df2125e5ee96fb55522efa5efc12c7e50c5dcaa7fc2fd4071b87a9b9be"
 V3_SCHEMA_EDIT = (b'"schema": "modops.autonomy-policy.v2",', b'"schema": "modops.autonomy-policy.v3",')
 V3_KEY_ANCHOR = b'                 "observed_launch": false, "localization_admission": false},\n'
 V3_KEY_LINE = b'  "observed_launch_exemption_rule_sha256": null,\n'
@@ -50,20 +52,28 @@ AMENDMENT_SHA256_S0 = "aff47abdfdb6d35b9f3814c9c06e70791901f38c4c3d2f75a9006cfd4
 # owner_delegation enable (ROUTE-1 "Enabling commit", DESIGN-ROUTE.r16): the policy gains the top-level key owner_delegation: true, directly after owner_pins (the owner's own edit of 2026-10-24, byte for byte, including the space before its comma); nothing else in the literal changes,
 # and owner_amendment.sha256 stays the G4FA binding. The key is outside CODE_CONSENTS: it needs no consent, only a valid policy and a bound amendment (status owner_delegation.honoured).
 G4A_AMENDMENT_SHA256 = "cd977ed15ca678c892eaebbcf14b850bfc2269f5edd4899c093137c659a4ec0e"   # the section that holds the personal-use clause (G4a enable, 2026-10-20)
-AMENDMENT_SHA256 = "85e20a9646f05c2bd789078258ad5025f67dac288f8f36cd7243fd0d7b35c935"  # 2026-10-20 binding (G4FA: the font item of the personal-use clause)
+G4FA_AMENDMENT_SHA256 = "85e20a9646f05c2bd789078258ad5025f67dac288f8f36cd7243fd0d7b35c935"  # 2026-10-20 binding (G4FA: the font item of the personal-use clause)
+AMENDMENT_SHA256 = "ed720dd803986eaa130777d904829147fb89dd630e2a5d3d5234ea2dd6ec1a9a"  # 2026-10-24 binding (AUTO-S0: the reviewed r2 section; it carries the personal-use clause and the font item forward)
 EXEMPTION_RULE_V1 = "230e4a58074791dae328554736aed4fd88a7c0a0d7ba67ed325b5aabd6fb50f6"
 QS4_EDITS = (
     (b'"code_paths": {"autopilot": false, "automated_review": false, "network_capture": false,\n                 "observed_launch": false, "localization_admission": false},',
      b'"code_paths": {"autopilot": true, "automated_review": true, "network_capture": true,\n                 "observed_launch": true, "localization_admission": true},'),
     (b'"observed_launch_exemption_rule_sha256": null,', b'"observed_launch_exemption_rule_sha256": "' + EXEMPTION_RULE_V1.encode() + b'",'),
-    (b'"sha256": "' + AMENDMENT_SHA256_S0.encode() + b'"}', b'"sha256": "' + AMENDMENT_SHA256.encode() + b'"}'),
+    (b'"sha256": "' + AMENDMENT_SHA256_S0.encode() + b'"}', b'"sha256": "' + G4FA_AMENDMENT_SHA256.encode() + b'"}'),
     (b'"routes": ["github_digest", "nexus_present"],', b'"routes": ["github_digest", "nexus_present", "owner_supplied"],'),
     (b'  "rights": {\n    "spdx": {', b'  "rights": {\n    "personal_use_translation": true,\n    "spdx": {'),  # G4a enable: the first key of rights
     (b'    "scan": "required"\n  },\n  "owner_pins": {},',
      b'    "scan": "required",\n    "font_swf_allowlist": [\n      {"kind": "local", "id": "cht-university-base", "label": "CHT - Base Game and Official Content",\n       "folder": "CHT - Base Game and Official Content", "entries": ["owner_archive"],\n       "fontconfig": {"path": "Interface/fontconfig.txt", "sha256": "e3d17737293034ed25d06dc9249d6496695be5a7d933e9b30eccffa2b32c76fc"},\n       "members": {\n         "Interface/DX_Futura Condensed & WenQuanYi Micro Hei (Incl Bold).swf": {\n           "sha256": "35a530d722f21a80000db9536e7d7df7a769903770987187e04e6365c31334c2",\n           "header_sha256": "b6d1921ab8c8dc64613f5713579171c17096e978555e98c947a335c550b46731", "tags_total": 16,\n           "pinned_tags": [\n             {"index": 0, "code": 69, "length": 4, "long_form": false, "sha256": "0623ccb9b1619bd388284a438034d8cb6431964ba727d8b1c450303105735488"},\n             {"index": 2, "code": 65, "length": 4, "long_form": false, "sha256": "1fd6f3f462ab087f59033a9831ed96c8cae01b3b3f83959f81578f0e2ae4514b"},\n             {"index": 4, "code": 41, "length": 26, "long_form": false, "sha256": "8c79ba29a403027c8ea94c214cfa711d337dca739a75f95ddf1c3e95d540dec4"},\n             {"index": 5, "code": 43, "length": 12, "long_form": false, "sha256": "55f7e70e0241db31eefb481f7088c6b35b6356261b0126953af4992233b7654c"},\n             {"index": 10, "code": 82, "length": 942, "long_form": true, "sha256": "294a06a8f3f5e7a53839d68ac67a6d96ac2b16db46ba1c661ed94b4645bf51c2"},\n             {"index": 11, "code": 76, "length": 66, "long_form": true, "sha256": "0843b2b3dc4f10bb8a1b50c38d47a4ca44a0a15975f0395339f7e2c563967585"}]},\n         "Interface/DX_SkyrimBooks_Gaelic & FZLiBian (Bold).swf": {\n           "sha256": "3982e64f7700ba8942b0190039e70da16537ff41bef803241ef9ad3aba1a6e70",\n           "header_sha256": "12002d72c8b6588ab31abfa352ea97496ca099cb7a9c37ae218351865c5b4ccb", "tags_total": 12,\n           "pinned_tags": [\n             {"index": 6, "code": 37, "length": 460, "long_form": true, "sha256": "a47f9f7bd583d7c53a6c9b43323a82d7b04476ffb6cf88681ec6374c9b8db752"}]},\n         "Interface/DX_SkyrimBooks_Handwritten_Bold & SentyZHAO.swf": {\n           "sha256": "787f419241366287d75abc3f45ae2c20aa8713ed748d7c2773d4234c1daac8f0",\n           "header_sha256": "1126d86357649631ecf665126109eb16e1cf250bfb02217af6dfd8fa47b8858f", "tags_total": 12,\n           "pinned_tags": [\n             {"index": 6, "code": 37, "length": 469, "long_form": true, "sha256": "f644e9df455fbc6792dc369758842a7e313843b63690897f4cd200a9eec3dd58"}]}}}\n    ]\n  },\n  "localization_font": {"schema": "modops.font-selection.v1", "config": "Interface/fontconfig.txt",\n                        "aliases": ["$EverywhereFont", "$DialogueFont", "$ConsoleFont"]},\n  "owner_pins": {},'),  # G4FA enable: the font row and the localization_font key (the controller's owner-rule edit)
     (b'  "owner_pins": {},', b'  "owner_pins": {},\n  "owner_delegation": true ,'),  # ROUTE-1 enable: the delegated launcher route (outside the code paths)
+    # AUTO-S0: the r2 section binding and the thirteen capability paths, all false (a later reviewed commit enables one; the policy never enables a path by itself)
+    (b'"sha256": "' + G4FA_AMENDMENT_SHA256.encode() + b'"}', b'"sha256": "' + AMENDMENT_SHA256.encode() + b'"}'),
+    (b'"observed_launch": true, "localization_admission": true},',
+     b'"observed_launch": true, "localization_admission": true,\n                 "fixed_baseline": false, "source_adapters": false, "hardware_selection": false,\n                 "selected_tools": false, "automated_acquisition": false, "install_categorize_sort": false,\n'
+     b'                 "conflict_analysis": false, "patch_generation": false, "native_tools": false,\n                 "integrated_localization": false, "integrated_runtime_qa": false, "local_promotion": false,\n                 "minimized_launcher": false},'),
 )
 ENABLED_PATHS = {"autopilot": True, "automated_review": True, "network_capture": True, "observed_launch": True, "localization_admission": True}
+CAPABILITY_PATHS_OFF = dict.fromkeys(a.CAPABILITY_PATHS, False)   # AUTO-S0: the thirteen new paths are false in the committed policy
+ALL_PATHS = {**ENABLED_PATHS, **CAPABILITY_PATHS_OFF}
 # The literal consent statements of PLAN-R5 P3-5 (S1 code review P3-2); an edit makes recorded consents stale.
 STATEMENT_SHA256 = {
     # autonomy-s1b-20261007/PLAN-R3.md P3-h supersedes the R5 and R2 autopilot literals. Changed 2026-10-18 (review b-1, B1-1; D4): the statement discloses the
@@ -100,9 +110,14 @@ def policy():
     return json.loads(DEFAULT)
 
 
-def consent():
+SYNTHETIC_SECTION_SHA256 = sha(b"## Autonomy amendment\nApproved.\n")   # the section of the disposable fixture repository (DeveloperTests.checkout)
+
+
+def consent(amendment=SYNTHETIC_SECTION_SHA256, revision=None):
+    """A complete grant. AUTO-S0 repair D4: every row is bound to the amendment section it was given under and to the consent revision."""
+    bound = {} if amendment is False else {"amendment_sha256": amendment, "revision": a.CONSENT_REVISION if revision is None else revision}
     return {"schema": a.CONSENT_SCHEMA, "consents": {
-        name: {"granted": True, "statement_sha256": sha(text.encode("utf-8")), "at": "2026-10-07"}
+        name: {"granted": True, "statement_sha256": sha(text.encode("utf-8")), "at": "2026-10-07", **bound}
         for name, text in a.CONSENT_STATEMENTS.items()}}
 
 
@@ -151,12 +166,12 @@ class PolicyTests(TempCase):
         self.assertTrue(DEFAULT.endswith(b"\n"))
         raw, p = a.load_policy(ROOT / a.POLICY_PATH)
         self.assertEqual(raw, DEFAULT)
-        self.assertEqual(p["code_paths"], ENABLED_PATHS)  # the four QS4 paths and, since the G4a enable, localization_admission
+        self.assertEqual(p["code_paths"], ALL_PATHS)  # the four QS4 paths and, since the G4a enable, localization_admission; the thirteen AUTO-S0 capability paths are all false
         self.assertIs(p["owner_delegation"], True)  # the ROUTE-1 enable; it is not a code path (see test_the_committed_policy_honours_owner_delegation)
         self.assertTrue(p["code_paths"]["localization_admission"])
         self.assertIs(p["rights"]["personal_use_translation"], True)
         # both approved sections stay pinned: the G4a section (personal use) and the section that adds the font item, which is the one the policy binds
-        self.assertEqual(a.PERSONAL_USE_AMENDMENT_SHA256, frozenset({G4A_AMENDMENT_SHA256, AMENDMENT_SHA256}))
+        self.assertEqual(a.PERSONAL_USE_AMENDMENT_SHA256, frozenset({G4A_AMENDMENT_SHA256, G4FA_AMENDMENT_SHA256, AMENDMENT_SHA256}))
         self.assertEqual(a.FONT_ROUTE_AMENDMENT_SHA256, frozenset({AMENDMENT_SHA256}))
         self.assertEqual(p["owner_amendment"]["sha256"], AMENDMENT_SHA256)
         self.assertEqual(p["schema"], "modops.autonomy-policy.v3")
@@ -336,7 +351,7 @@ class PolicyTests(TempCase):
             a.load_policy(self.put(p))
         self.assertEqual(a.POLICY_SCHEMA, "modops.autonomy-policy.v3")
         for name in a.CODE_CONSENTS:  # the shipped policy enables the four QS4 paths and localization_admission; the key alone enables nothing without the user's consent
-            self.assertEqual(policy()["code_paths"][name], ENABLED_PATHS[name], name)
+            self.assertEqual(policy()["code_paths"][name], ALL_PATHS[name], name)
 
     def test_owner_delegation_is_an_optional_boolean_outside_the_code_paths(self):
         """route-1 (owner decision 2026-10-19): the optional top-level key owner_delegation is absent (false), true or false; anything else is invalid. The committed policy carries it as true
@@ -590,17 +605,17 @@ class DeveloperTests(TempCase):
         for flag, row in result["code_paths"].items():
             with self.subTest(flag=flag):
                 self.assertEqual((row["configured"], row["honoured"], row["reason"]),
-                                 (True, False, "CONSENT_ABSENT") if ENABLED_PATHS[flag] else (False, False, "CODE_PATH_DISABLED"))
+                                 (True, False, "CONSENT_ABSENT") if ALL_PATHS[flag] else (False, False, "CODE_PATH_DISABLED"))
                 self.assertFalse(a.enabled(flag, root=self.root, consent_path=empty))
         self.assertEqual(result["autonomy"], "DISABLED")
         # the user's consent, and only that, honours a path: autopilot's consent also covers automated_review; observed_launch is a separate grant
-        doc = consent()
+        doc = consent(AMENDMENT_SHA256)
         for name in doc["consents"]:
             doc["consents"][name]["granted"] = name == "autopilot"
         granted = self.put(doc)
         result = a.status(root=self.root, consent_path=granted)
         self.assertEqual({k: v["honoured"] for k, v in result["code_paths"].items()},
-                         {"autopilot": True, "automated_review": True, "network_capture": False, "observed_launch": False, "localization_admission": False})
+                         {"autopilot": True, "automated_review": True, "network_capture": False, "observed_launch": False, "localization_admission": False, **CAPABILITY_PATHS_OFF})
         self.assertEqual(result["code_paths"]["observed_launch"]["reason"], "CONSENT_NOT_GRANTED")
         self.assertEqual(result["autonomy"], "PARTIAL")
 
@@ -611,7 +626,7 @@ class DeveloperTests(TempCase):
         observed_launch are not honoured until the user grants again on the launcher consent page; the grants that did not change stay honoured."""
         self.checkout(flags=True)
         fresh = a.status(root=self.root, consent_path=self.put(consent()))
-        self.assertEqual({k: v["honoured"] for k, v in fresh["code_paths"].items()},
+        self.assertEqual({k: v["honoured"] for k, v in fresh["code_paths"].items() if k in a.LEGACY_CODE_PATHS},   # AUTO-S0: the capability paths have no recorded consent here
                          {"autopilot": True, "automated_review": True, "network_capture": True, "observed_launch": True, "localization_admission": True})
         for names, earlier in ((("autopilot",), EARLIER_STATEMENT_SHA256), (("observed_launch",), EARLIER_STATEMENT_SHA256), (("observed_launch",), OLDER_STATEMENT_SHA256),
                                (("autopilot", "observed_launch"), EARLIER_STATEMENT_SHA256)):
@@ -624,7 +639,7 @@ class DeveloperTests(TempCase):
                 for name in names:
                     self.assertEqual(loaded[name], {"granted": False, "reason": "CONSENT_STATEMENT_CHANGED"})
                 result = a.status(root=self.root, consent_path=path)
-                honoured = {k: v["honoured"] for k, v in result["code_paths"].items()}
+                honoured = {k: v["honoured"] for k, v in result["code_paths"].items() if k in a.LEGACY_CODE_PATHS}
                 self.assertEqual(honoured, {"autopilot": "autopilot" not in names, "automated_review": "autopilot" not in names, "network_capture": True,
                                             "observed_launch": "observed_launch" not in names, "localization_admission": True})
                 for flag in ("autopilot", "automated_review") if "autopilot" in names else ():
@@ -654,6 +669,62 @@ class DeveloperTests(TempCase):
         self.assertEqual(stale["code_paths"]["localization_admission"]["reason"], "CONSENT_STATEMENT_CHANGED")
         with mock.patch.object(a, "PERSONAL_USE_AMENDMENT_SHA256", frozenset(section)), mock.patch.object(a, "FONT_ROUTE_AMENDMENT_SHA256", frozenset(section)):
             self.assertFalse(a.font_gate_open(stale, raw, policy))
+
+    def test_a_grant_is_bound_to_the_amendment_section_and_the_consent_revision(self):
+        """AUTO-S0 repair D4 (review S0-1): the same statement text under a changed and rebound amendment, or under another consent revision, does not honour an old grant;
+        a grant given again under the current section and revision does. The binding is checked by status(), not by the launcher."""
+        v1 = b"## Autonomy amendment\nApproved.\n"
+        v2 = b"## Autonomy amendment\nApproved again, in other words.\n"
+        self.checkout(blob=b"# Contract\n" + v1, expected=sha(v1), flags=True)
+        old_grant = self.put(consent(sha(v1)))
+        first = a.status(root=self.root, consent_path=old_grant)
+        self.assertEqual((first["amendment_bound"], first["amendment_section_sha256"], first["consent_revision"]), (True, sha(v1), a.CONSENT_REVISION))
+        self.assertTrue(all(row["granted"] for name, row in first["consents"].items() if name in a.CONSENT_STATEMENTS))
+        self.assertEqual(first["autonomy"], "ENABLED")
+        # the amendment is changed and rebound (policy digest and committed section both move); the statements are byte for byte the same
+        self.checkout(blob=b"# Contract\n" + v2, expected=sha(v2), flags=True)
+        stale = a.status(root=self.root, consent_path=old_grant)
+        self.assertEqual((stale["amendment_bound"], stale["amendment_section_sha256"]), (True, sha(v2)))
+        self.assertEqual(a.load_consent(old_grant)["consents"]["autopilot"], {"granted": True, "reason": "CONSENT_GRANTED"}, "control: the statement itself is unchanged")
+        for name in a.CONSENT_STATEMENTS:
+            self.assertEqual(stale["consents"][name], {"granted": False, "reason": "CONSENT_AMENDMENT_CHANGED"})
+        self.assertEqual({k: v["honoured"] for k, v in stale["code_paths"].items()}, {k: False for k in stale["code_paths"]})
+        self.assertEqual(stale["autonomy"], "DISABLED")
+        self.assertFalse(a.enabled("autopilot", root=self.root, consent_path=old_grant))
+        self.assertTrue(all(v["reason"] == "CONSENT_AMENDMENT_CHANGED" for k, v in stale["code_paths"].items() if k in a.LEGACY_CODE_PATHS))
+        fresh = a.status(root=self.root, consent_path=self.put(consent(sha(v2))))
+        self.assertEqual(fresh["autonomy"], "ENABLED")
+        self.assertTrue(a.enabled("autopilot", root=self.root, consent_path=self.path))
+
+    def test_a_grant_without_the_binding_or_under_another_revision_is_not_granted(self):
+        self.checkout(flags=True)
+        for label, doc, reason in (("no binding fields at all (every grant before the repair)", consent(False), "CONSENT_REVISION_CHANGED"),
+                                   ("an earlier revision", consent(revision=a.CONSENT_REVISION - 1), "CONSENT_REVISION_CHANGED"),
+                                   ("a later revision", consent(revision=a.CONSENT_REVISION + 1), "CONSENT_REVISION_CHANGED"),
+                                   ("a null revision", consent(revision=0), "CONSENT_REVISION_CHANGED"),
+                                   ("another section", consent("f" * 64), "CONSENT_AMENDMENT_CHANGED")):
+            with self.subTest(label):
+                if label == "a null revision":
+                    for row in doc["consents"].values():
+                        row["revision"] = None
+                path = self.put(doc)
+                result = a.status(root=self.root, consent_path=path)
+                for name in a.CONSENT_STATEMENTS:
+                    self.assertEqual(result["consents"][name], {"granted": False, "reason": reason}, name)
+                self.assertEqual(result["autonomy"], "DISABLED")
+                self.assertFalse(a.enabled("autopilot", root=self.root, consent_path=path))
+        # a binding with an invalid shape makes the whole record malformed
+        for field, value in (("amendment_sha256", "short"), ("amendment_sha256", 5), ("revision", "2"), ("revision", True), ("revision", -1)):
+            with self.subTest(field=field, value=value):
+                doc = consent()
+                doc["consents"]["autopilot"][field] = value
+                path = self.put(doc)
+                self.assertEqual(a.load_consent(path)["consent_reason"], "CONSENT_MALFORMED")
+        doc = consent()
+        doc["consents"]["autopilot"]["extra"] = 1
+        self.assertEqual(a.load_consent(self.put(doc))["consent_reason"], "CONSENT_MALFORMED")
+        # the capability statements stay outside the four-statement reader, bound or not
+        self.assertEqual(set(a.CONSENT_STATEMENTS), {"autopilot", "network_capture", "observed_launch", "localization_admission"})
 
     def test_status_reports_owner_delegation_as_policy_valid_bound_and_configured(self):
         """route-1: owner_delegation = {configured, honoured, reason}; honoured only when the policy is valid, the amendment binds and the key is true. code_paths and autonomy are unchanged."""
@@ -770,7 +841,7 @@ class DeveloperTests(TempCase):
             result = a.status(root=self.root, consent_path=cp)
             self.assertEqual(result["autonomy"], "PARTIAL")
             for flag, required in a.CODE_CONSENTS.items():
-                expected = required != consent_name
+                expected = required != consent_name and flag in a.LEGACY_CODE_PATHS   # AUTO-S0: a capability path has no recorded consent here, so it is never honoured
                 self.assertEqual(result["code_paths"][flag]["honoured"], expected)
                 self.assertEqual(a.enabled(flag, root=self.root, consent_path=cp), expected)
         self.assertFalse(a.enabled("unknown"))
@@ -975,11 +1046,17 @@ class BuildStampTests(TempCase):
 class ConsentTests(TempCase):
     def test_shared_csharp_literal(self):
         # S1b PLAN-R2 P2-4: exactly the same document is parsed and compared by CoreTests.
-        raw = b'{"schema":"modops.autonomy-consent.v1","consents":{"network_capture":{"granted":true,"statement_sha256":"c27823f1fbc0b60165935cf125b38a610da4fe928c7611f6f70bf69edbad420e","at":"2026-10-07T00:00:00Z"}}}'
+        # AUTO-S0 repair D4: the row carries the amendment section digest and the consent revision the launcher bound it to (the C# literal has the same two fields).
+        section = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        raw = (b'{"schema":"modops.autonomy-consent.v1","consents":{"network_capture":{"granted":true,"statement_sha256":"c27823f1fbc0b60165935cf125b38a610da4fe928c7611f6f70bf69edbad420e",'
+               b'"at":"2026-10-07T00:00:00Z","amendment_sha256":"' + section.encode() + b'","revision":2}}}')
         self.path.write_bytes(raw)
-        result = a.load_consent(self.path)["consents"]
+        loaded = a.load_consent(self.path)
+        result = loaded["consents"]
         for name, row in result.items():
             self.assertEqual(row, {"granted": name == "network_capture", "reason": "CONSENT_GRANTED" if name == "network_capture" else "CONSENT_ABSENT"})
+        self.assertEqual(loaded["consent_bindings"]["network_capture"], {"amendment_sha256": section, "revision": 2})
+        self.assertEqual(a.CONSENT_REVISION, 2)
         self.put({"schema": a.CONSENT_SCHEMA, "consents": {}})
         self.assertTrue(all(row["reason"] == "CONSENT_ABSENT" for row in a.load_consent(self.path)["consents"].values()))
 
@@ -994,7 +1071,10 @@ class ConsentTests(TempCase):
         self.put(consent())
         result = a.load_consent(self.path)
         self.assertEqual(result["consent_sha256"], sha(self.path.read_bytes()))
-        self.assertTrue(all(v["granted"] for v in result["consents"].values()))
+        self.assertTrue(all(result["consents"][name]["granted"] for name in a.CONSENT_STATEMENTS))
+        # AUTO-S0: the thirteen capability statements are reported too, and read as absent where the file holds no row for them
+        self.assertEqual({name: row["reason"] for name, row in result["consents"].items() if name not in a.CONSENT_STATEMENTS},
+                         dict.fromkeys(a.CAPABILITY_PATHS, "CONSENT_ABSENT"))
         self.assertNotIn(str(self.path), json.dumps(result))
 
     def test_stale_false_and_absent_entries(self):

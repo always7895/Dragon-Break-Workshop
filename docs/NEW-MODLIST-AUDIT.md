@@ -261,4 +261,5 @@ Collision diagnostics use the complete internal set of unreviewed `DIFFERS` and 
 
 - BA2 contents, base-game/CC/DLC archives and a runtime-qualified archive precedence (the optional container layer indexes receipt-known BSA v104/v105 archives under an unqualified model only) and record-level semantic conflict analysis.
 - Trial-scoped generator and translation outputs, a fresh-list orchestrator, runtime QA and promotion.
+- Amendment item (e) reading: the seven `AUDIT_LAUNCH_PASSABLE` classes are `INCOMPLETE` results of the `plugin_records_order` and `archive_precedence` layers, so `LAUNCHABLE_INCOMPLETE` may still be launched for observation, is never PASS, and a promotion entry refuses it (`tools/autonomy.py` `audit_layers`).
 - The launcher's [New modlist page](NEW-MODLIST-LAUNCHER.md) runs this audit with `--record-overrides` after a successful fresh-trial installation, and displays the real result without claiming semantic or runtime acceptance.

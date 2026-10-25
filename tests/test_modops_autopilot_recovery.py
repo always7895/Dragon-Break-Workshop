@@ -1239,7 +1239,7 @@ class CodeTableTests(unittest.TestCase):
                                              "RECOVERY_EVIDENCE_INVALID": ("HARD_STOP", 1), "RECOVERY_SCOPE_INVALID": ("HARD_STOP", 1), "RECOVERY_GUARD_HELD": ("DEFER", 4),
                                              "RECOVERY_OWNER_ACTIVE": ("DEFER", 4), "RECOVERY_CENSUS_INCOMPLETE": ("DEFER", 4)})
         self.assertEqual(ap.RECOVERY_REUSED, {"RUNTIME_MARKER_INVALID": ("HARD_STOP", 1), "RUNTIME_RECOVERY_GUARD_UNAVAILABLE": ("HARD_STOP", 1),
-                                              "RUNTIME_RESTORE_BLOCKED": ("HARD_STOP", 1), "RUNTIME_RESTORE_DEFERRED": ("HARD_STOP", 1), "RUNTIME_RESTORE_FAILED": ("ROLLBACK_FAILED", 5),
+                                              "RUNTIME_RESTORE_BLOCKED": ("HARD_STOP", 1), "RUNTIME_RESTORE_DEFERRED": ("DEFER", 4), "RUNTIME_RESTORE_FAILED": ("ROLLBACK_FAILED", 5),
                                               "RUNTIME_RESTORE_UNSCOPED": ("ROLLBACK_FAILED", 5), "FORMAL_SAVE_CHANGED": ("HARD_STOP", 1), "FORMAL_SAVE_PROTECTION_FAILED": ("HARD_STOP", 1)})
         joined = set(ap.SUMMARY_CODES) | set(ap.RUNTIME_CODES) | set(ap.INTERNAL_CODES.values())
         self.assertFalse(set(ap.RECOVERY_CODES) & joined, "a recovery writes no run summary: its codes join no summary table (and not the launcher's mirror)")
@@ -1296,6 +1296,8 @@ class CodeTableTests(unittest.TestCase):
         self.assertEqual(verdict(done("S3", "RUNTIME_RESTORE_BLOCKED", ["MARKER"]), passed)[0], "RUNTIME_RESTORE_BLOCKED")
         self.assertEqual(verdict(done("S3", "RUNTIME_RESTORE_BLOCKED", ["CENSUS_INCOMPLETE"]), passed)[0], "RUNTIME_RESTORE_BLOCKED")
         self.assertEqual(verdict(done("S4", "RUNTIME_RESTORE_DEFERRED"), passed)[0], "RUNTIME_RESTORE_DEFERRED")
+        deferred = ap.recovery_result("RUNTIME_RESTORE_DEFERRED", [])   # review S0-3 H1: activity at the rollback entry is a DEFER with exit 4 for the owner-started recovery as well
+        self.assertEqual((deferred["result"], deferred["exit"], deferred["code"]), ("DEFER", 4, "RUNTIME_RESTORE_DEFERRED"))
         self.assertEqual(verdict(done("S2", "FORMAL_SAVE_CHANGED"), passed)[0], "FORMAL_SAVE_CHANGED")
         self.assertEqual(verdict(done("S2", "SURPRISE"), passed)[0], "RUNTIME_RESTORE_BLOCKED", "an unlisted code is never passed on")
         # a formal change (or an unverifiable formal state) after the engine outranks every result but a failed restore: never DEFER, never RECOVERED

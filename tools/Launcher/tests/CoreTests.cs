@@ -121,6 +121,9 @@ namespace SkyrimModOps
             // A short root: the route fixtures nest up to about 160 characters below it, and CI's temp folder is long (C:\Windows\ServiceProfiles\NetworkService\...),
             // so a long root pushes the deepest fixture paths past the .NET Framework MAX_PATH of 260 and those writes fail.
             string root = Path.Combine(Path.GetTempPath(), "mlt-" + Guid.NewGuid().ToString("N").Substring(0, 12));
+            // Review S0-1 D10: the shipped source holds only the SHA256 of the owner's decision-11 words. The tests use words of their own and inject their digest.
+            RtShippedDigest = DelegatedRoute.Decision11QuoteSha256;
+            DelegatedRoute.Decision11QuoteSha256 = DelegatedRoute.Sha(RtDecision11Words);
             // MODOPS_CORETESTS_ONLY=NAME,NAME runs only the named groups (the mutation campaign's fast path). It announces itself on the first line, ends with a different
             // result line, and Test-Launcher.ps1 refuses to run while it is set, so a subset can never stand in for the full test.
             string only = Environment.GetEnvironmentVariable("MODOPS_CORETESTS_ONLY");
@@ -143,7 +146,10 @@ namespace SkyrimModOps
                 if (wanted("GEMINI")) { Gemini(); }
                 if (wanted("SYSTEMONE")) { SystemOne(root, self); }
                 if (wanted("ROUTEREC")) { RtGroup("ROUTEREC", delegate { RouteRecords(root, args[0]); }); RtGroup("ROUTEREC gaps", delegate { RouteRecordGaps(root); }); }
-                if (wanted("ROUTESTOP")) { RtGroup("ROUTESTOP", delegate { RouteStop(root); }); RtGroup("ROUTESTOP actions", delegate { RouteStopActions(root); }); RtGroup("ROUTESTOP gaps", delegate { RouteStopGaps(root); }); RtGroup("ROUTESTOP repair", delegate { RouteRepairStop(root); }); }
+                if (wanted("ROUTESTOP")) { RtGroup("ROUTESTOP", delegate { RouteStop(root); }); RtGroup("ROUTESTOP actions", delegate { RouteStopActions(root); }); RtGroup("ROUTESTOP gaps", delegate { RouteStopGaps(root); }); RtGroup("ROUTESTOP repair", delegate { RouteRepairStop(root); }); RtGroup("ROUTESTOP ownership", delegate { RouteStopOwnership(root); }); }
+                if (wanted("S0CARRY")) { RtGroup("S0CARRY", delegate { S0BudgetCarry(root); }); }
+                if (wanted("S0TRANSFER")) { RtGroup("S0TRANSFER", delegate { S0Transfer(root); }); }
+                if (wanted("S0LAUNCH")) { RtGroup("S0LAUNCH start", delegate { S0LaunchStart(root); }); RtGroup("S0LAUNCH restore", delegate { S0LaunchRestore(root); }); }
                 if (wanted("ROUTEREQ")) { RtGroup("ROUTEREQ request", delegate { RouteRequest(root); }); RtGroup("ROUTEREQ claim", delegate { RouteClaim(root); }); RtGroup("ROUTEREQ race", delegate { RouteClaimRace(root); }); RtGroup("ROUTEREQ shapes", delegate { RouteShapeGaps(root); }); RtGroup("ROUTEREQ repair", delegate { RouteRepairShapes(root); }); }
                 if (wanted("ROUTESTATE"))
                 {
@@ -368,26 +374,10 @@ namespace SkyrimModOps
             Check(series.Account(first), "S6b finalized counters accepted");
             Check(!series.Account(first), "S6b cannot account a member twice");
             Check(Is(series.Total, 1, 20, 300, 4000), "S6b first member's counters are the total");
-            string second = final.Replace(counters, "{\"network_requests\":5,\"network_bytes\":60,\"nexus_requests\":700,\"disk_bytes\":8000}");
-            for (int k = 2; k <= 5; k++)
-            {
-                AutopilotRun.Session next = series.Next(Path.Combine(root, "series"), DateTime.UtcNow);
-                Check(next != null && series.Runs == k && next.Target == first.Target && next.Downloads == first.Downloads && next.RunId != first.RunId,
-                      "S6b every dispatch counted with pinned inputs " + k);
-                bool added = k > 2;  // the second member's counters join the total from the third dispatch on
-                Check(added ? Is(next.SeriesSpent, 6, 80, 1000, 12000) : Is(next.SeriesSpent, 1, 20, 300, 4000), "S6b dispatch spend is the exact sum of earlier counters " + k);
-                string expectedArgv = "autopilot --run " + CommandLine.Quote(next.RunDir) + " --downloads \"downloads\" --target-mo2 \"target\" --trial " +
-                    CommandLine.Quote(next.Label) + " --report " + CommandLine.Quote(next.SummaryPath) + (added ? SpendArgv(6, 80, 1000, 12000) : SpendArgv(1, 20, 300, 4000));
-                Check(AutopilotRun.Arguments(next) == expectedArgv, "S6b automatic argv exact cumulative spend " + k);
-                next.Finished = true; next.ExitCode = 4; next.Outcome = ParseSummary(k == 2 ? second : refused, 4);
-                Check(series.Account(next), "S6b member accounted " + k);
-            }
-            Check(series.Next(root, DateTime.UtcNow) == null && series.Runs == 5, "S6b five-run cap includes refused dispatches");
+            // Review S0-1 D7: a series member that ends at DEFER ends there. The series type only accounts spending; it has no Next, no wait and no timer, and nothing here starts a run.
+            Check(series.Runs == 1 && series.First.RunId == first.RunId && series.RunId == first.RunId, "S6b D7 series holds exactly its first member");
             AutopilotSeries failed = new AutopilotSeries(ticket, first);
-            Check(failed.Account(first), "S6b other window series has its own user budget");
-            AutopilotRun.Session unsent = failed.Next(root, DateTime.UtcNow);
-            Check(failed.Runs == 2 && unsent != null && !failed.Account(unsent) && failed.Next(root, DateTime.UtcNow) == null,
-                  "S6b failed dispatch counted and cannot re-wait");
+            Check(failed.Account(first) && failed.Runs == 1, "S6b other window series has its own user budget");
             foreach (bool orphan in new[] { false, true })
             foreach (int exit in new[] { -1, 0, 1, 2, 3, 4, 5 })
             {
@@ -401,18 +391,6 @@ namespace SkyrimModOps
             Check(new AutopilotRun.Spend(1, 2, 3, 4).Add(new AutopilotRun.Spend(4, 3, 2, 1)).DiskBytes == 5, "S6b componentwise addition");
             Check(Is(new AutopilotRun.Spend(1, 2, 3, 4).Add(new AutopilotRun.Spend(40, 300, 2000, 10000)), 41, 302, 2003, 10004) &&
                   Is(new AutopilotRun.Spend(40, 300, 2000, 10000).Add(new AutopilotRun.Spend(1, 2, 3, 4)), 41, 302, 2003, 10004), "S6b asymmetric addition keeps every component");
-            TimeSpan? quiet;
-            Check(AutopilotRun.Wait(TimeSpan.Zero, null, false, out quiet) == AutopilotRun.WaitResult.Wait && quiet == TimeSpan.Zero, "S6b first quiet observation does not start");
-            Check(AutopilotRun.Wait(TimeSpan.FromSeconds(119), quiet, false, out quiet) == AutopilotRun.WaitResult.Wait, "S6b before two minutes");
-            Check(AutopilotRun.Wait(TimeSpan.FromSeconds(120), quiet, false, out quiet) == AutopilotRun.WaitResult.Start, "S6b two quiet minutes");
-            Check(AutopilotRun.Wait(TimeSpan.FromSeconds(121), quiet, true, out quiet) == AutopilotRun.WaitResult.Wait && quiet == null, "S6b activity resets quiet duration");
-            Check(AutopilotRun.Wait(TimeSpan.FromHours(6), TimeSpan.Zero, false, out quiet) == AutopilotRun.WaitResult.End, "S6b six-hour expiry never starts");
-            Check(AutopilotRun.Wait(TimeSpan.Zero, null, null, out quiet) == AutopilotRun.WaitResult.End, "S6b observation failure ends");
-            Check(AutopilotRun.Wait(TimeSpan.FromSeconds(-1), null, false, out quiet) == AutopilotRun.WaitResult.End, "S6b negative monotonic interval ends");
-            foreach (string name in new[] { "modorganizer", "SKYRIMSE", "skse64_loader", "Pandora Behaviour Engine+", "PGPatcher", "SSEEdit64", "DynDOLODx64", "TexGenx64" })
-            { Check(AutopilotRun.Guarded(new[] { name }), "S6b guarded process " + name); }
-            Check(!AutopilotRun.Guarded(new[] { "python", "Pandora Behaviour Engine", "XSSEEdit", "otherSSEEdit" }), "S6b only glob wildcards, plus is literal");
-            Check(Throws(() => AutopilotRun.Guarded(null)) && Throws(() => AutopilotRun.Guarded(new string[] { null })), "S6b invalid observation refuses");
             // The exhaustion refusal: a counter bound with limit 0 is the only reusable CAP_REACHED, and it never retries.
             foreach (string bound in AutopilotRun.SUMMARY_COUNTERS)
             {
@@ -628,15 +606,20 @@ namespace SkyrimModOps
             foreach (bool english in new[] { true, false })
             {
                 bool previous = Lang.English; Lang.English = english;
-                AutopilotRun.Session waiting = new AutopilotRun.Session { Finished = true, ExitCode = 4, SeriesNext = true,
+                // review S0-1 D7: a deferred run ends there; its wording never promises that anything starts by itself, only that Start begins a fresh run that takes the shared budget over
+                AutopilotRun.Session waiting = new AutopilotRun.Session { Finished = true, ExitCode = 4, SeriesSpent = AutopilotRun.Spend.Zero,
                     Outcome = ParseSummary(SeriesSummaryJson("REFUSED", "DEFER", 4, "TOOLS_RUNNING").Replace("\"run_reusable\":false", "\"run_reusable\":true"), 4) };
                 string waitText = AutopilotRun.ResultText(waiting);
-                Check(waitText.Contains(Lang.T("ap.result.DEFER.series")) && !waitText.Contains(Lang.T("ap.result.DEFER")), "S6b waiting series says the series starts the next run");
-                waiting.SeriesNext = false;
-                Check(AutopilotRun.ResultText(waiting).Contains(Lang.T("ap.result.DEFER")) && !AutopilotRun.ResultText(waiting).Contains(Lang.T("ap.result.DEFER.series")), "S6b a finished series keeps the start-a-new-run wording");
-                foreach (string key in new[] { "ap.result.DEFER.series", "ap.source.series", "ap.series.ended" })
-                { Check(!Lang.T(key).StartsWith("ap."), "S6b series wording exists in " + (english ? "English " : "Chinese ") + key); }
-                Check(!Lang.T("ap.source.series").StartsWith("ap.") && Lang.T("ap.source.series") != Lang.T("ap.source") && !Lang.T("ap.source.series").Contains("still start"), "S6b series source wording");
+                Check(waitText.Contains(Lang.T("ap.result.DEFER.series")) && !waitText.Contains(Lang.T("ap.result.DEFER")), "D7 a deferred run that carries a budget says that Start begins a fresh run which takes it over");
+                waiting.SeriesSpent = null;
+                Check(AutopilotRun.ResultText(waiting).Contains(Lang.T("ap.result.DEFER")) && !AutopilotRun.ResultText(waiting).Contains(Lang.T("ap.result.DEFER.series")), "D7 a deferred run without a carried budget keeps the start-a-new-run wording");
+                foreach (string key in new[] { "ap.result.DEFER.series", "ap.source.series", "ap.series.ended", "ap.series.run", "ap.series.rules", "ap.series.cancel.note", "ap.continuation.invalid" })
+                {
+                    Check(!Lang.T(key).StartsWith("ap."), "D7 series wording exists in " + (english ? "English " : "Chinese ") + key);
+                    foreach (string promise in new[] { "starts the next run itself", "series starts", "quiet", "30 seconds", "安靜", "兩分鐘" })
+                    { Check(!Lang.T(key).Contains(promise), "D7 no wording promises an automatic start or a quiet wait: " + key + " / " + promise); }
+                }
+                Check(!Lang.T("ap.source.series").StartsWith("ap.") && Lang.T("ap.source.series") != Lang.T("ap.source") && !Lang.T("ap.source.series").Contains("still start"), "D7 series source wording");
                 Lang.English = previous;
             }
             Check(goldens != null, "golden folder supplied");
@@ -1142,6 +1125,13 @@ namespace SkyrimModOps
                 object other;
                 if (!right.TryGetValue(entry.Key, out other)) { return false; }
                 Dictionary<string, object> child = entry.Value as Dictionary<string, object>;
+                Json.StrictNumber left1 = entry.Value as Json.StrictNumber, right1 = other as Json.StrictNumber;
+                if (left1 != null || right1 != null)
+                {
+                    string a = left1 != null ? left1.Text : Convert.ToString(entry.Value, CultureInfo.InvariantCulture), b = right1 != null ? right1.Text : Convert.ToString(other, CultureInfo.InvariantCulture);
+                    if (a != b) { return false; }
+                    continue;
+                }
                 if (child != null ? !SameConsentObject(child, other as Dictionary<string, object>) : !object.Equals(entry.Value, other)) { return false; }
             }
             return true;
@@ -1150,13 +1140,21 @@ namespace SkyrimModOps
         static void Autonomy(string root)
         {
             // PLAN-R2 P2-4 shared literal: Python's load_consent reads these exact bytes in test_modops_autonomy.py.
-            const string literal = "{\"schema\":\"modops.autonomy-consent.v1\",\"consents\":{\"network_capture\":{\"granted\":true,\"statement_sha256\":\"c27823f1fbc0b60165935cf125b38a610da4fe928c7611f6f70bf69edbad420e\",\"at\":\"2026-10-07T00:00:00Z\"}}}";
+            // Review S0-1 D4: every row carries the amendment section digest and the consent revision it was given under.
+            const string section = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+            const string literal = "{\"schema\":\"modops.autonomy-consent.v1\",\"consents\":{\"network_capture\":{\"granted\":true,\"statement_sha256\":\"c27823f1fbc0b60165935cf125b38a610da4fe928c7611f6f70bf69edbad420e\",\"at\":\"2026-10-07T00:00:00Z\",\"amendment_sha256\":\"" + section + "\",\"revision\":2}}}";
             const string network = "I allow Skyrim-ModOps to fetch public author pages and API facts (GitHub, Nexus) for candidate discovery and rights checks within the configured request and byte caps, without asking me at each fetch. It never signs in, solves challenges or buys anything.";
             const string hash = "c27823f1fbc0b60165935cf125b38a610da4fe928c7611f6f70bf69edbad420e";
             DateTime time = new DateTime(2026, 10, 7, 0, 0, 0, DateTimeKind.Utc);
             Dictionary<string, string> statements = new Dictionary<string, string> { { "network_capture", network } };
             HashSet<string> granted = new HashSet<string> { "network_capture" };
             Dictionary<string, object> expected = Json.ParseStrictObject(Encoding.UTF8.GetBytes(literal), 4096, 8, 100);
+            Dictionary<string, object> boundRows = new Dictionary<string, object>();
+            foreach (string name in AutonomyConsent.Names) { boundRows[name] = new Dictionary<string, object> { { "text", network }, { "sha256", hash } }; }
+            Dictionary<string, object> boundStatus = new Dictionary<string, object> { { "consent_statements", boundRows }, { "amendment_bound", true }, { "amendment_section_sha256", section },
+                { "consent_revision", Json.ParseStrictObject(Encoding.UTF8.GetBytes("{\"n\":2}"), 64, 4, 10)["n"] } };
+            AutonomyConsent.Statements(boundStatus);
+            Check(AutonomyConsent.BoundAmendment == section && AutonomyConsent.BoundRevision == 2, "D4 the statements the user saw bind the amendment section digest and the consent revision");
             Dictionary<string, object> built = AutonomyConsent.Build(statements, granted, time);
             Check(AutonomyConsent.StatementHash(network) == hash, "autonomy network_capture hash matches Python's pinned R5 text");
             Check(SameConsentObject(built, expected), "autonomy consent schema, nesting and invariant UTC timestamp match the shared literal");
@@ -1182,6 +1180,16 @@ namespace SkyrimModOps
             Check(!(bool)AutonomyConsent.Object(AutonomyConsent.Object(AutonomyConsent.Build(statements, new HashSet<string>(), time), "consents"), "network_capture")["granted"],
                   "autonomy Build records exactly the unchecked choice");
             Check(AutonomyConsent.Path == Path.Combine(Places.Config, "autonomy-consent.json"), "autonomy path uses the same RoamingAppData known folder as Python");
+            // D4: a status without a bound amendment or a revision binds nothing; Python reads such a row as not granted (CONSENT_AMENDMENT_CHANGED / CONSENT_REVISION_CHANGED)
+            Dictionary<string, object> unboundStatus = new Dictionary<string, object> { { "consent_statements", boundRows }, { "amendment_bound", false }, { "amendment_section_sha256", section } };
+            AutonomyConsent.Statements(unboundStatus);
+            Dictionary<string, object> unboundRow = AutonomyConsent.Object(AutonomyConsent.Object(AutonomyConsent.Build(statements, granted, time), "consents"), "network_capture");
+            Check(AutonomyConsent.BoundAmendment == null && AutonomyConsent.BoundRevision == 0 && unboundRow["amendment_sha256"] == null && unboundRow["revision"] == null, "D4 an unbound status writes null bindings, never the stale ones of an earlier status");
+            Dictionary<string, object> badSection = new Dictionary<string, object> { { "consent_statements", boundRows }, { "amendment_bound", true }, { "amendment_section_sha256", "short" } };
+            AutonomyConsent.Statements(badSection);
+            Check(AutonomyConsent.BoundAmendment == null, "D4 a section digest that is not a SHA256 binds nothing");
+            AutonomyConsent.Statements(boundStatus);
+            Check(AutonomyConsent.Object(AutonomyConsent.Object(AutonomyConsent.Build(statements, granted, time), "consents"), "network_capture")["amendment_sha256"] as string == section, "D4 a fresh status binds again");
 
             foreach (string reason in new[] { "CONSENT_GRANTED", "CONSENT_STATEMENT_CHANGED", "CONSENT_ABSENT", "CONSENT_MALFORMED" })
             {
@@ -1499,8 +1507,9 @@ namespace SkyrimModOps
             AutopilotRun.Session done = first.Snapshot();
             done.Finished = true; done.ExitCode = 4; done.Outcome = AutopilotRun.ParseSummary(Encoding.UTF8.GetBytes(SeriesSummaryJson("FINAL", "DEFER", 4, "TOOLS_RUNNING")), 4);
             Check(series.Account(done), "a retryable DEFER run is accounted by its series");
-            AutopilotRun.Session next = series.Next(e.Data, DateTime.UtcNow);
-            Check(next != null && next.StartedBy == AutopilotRun.SeriesStart && first.StartedBy == AutopilotRun.ClickStart, "AutopilotSeries.Next returns a session whose StartedBy is SeriesStart (the review-11 L0F4 scenario)");
+            AutopilotRun.Session next = AutopilotRun.NewSession(e.Data, root, root, DateTime.UtcNow);
+            next.StartedBy = AutopilotRun.SeriesStart;   // review S0-1 D7: no code path creates a series start any more; the record vocabulary stays readable
+            Check(next.StartedBy == AutopilotRun.SeriesStart && first.StartedBy == AutopilotRun.ClickStart, "the start kinds stay distinct: a session that says SeriesStart is not a click start (the review-11 L0F4 scenario)");
             DelegatedRoute.WriteStart(e.Data, next);
             Check(RtStr(RtJson(DelegatedRoute.StartPath(e.Data, next.RunId)), "started_by") == "series", "so its start record says that the series started it");
             Check(next.Snapshot().StartedBy == AutopilotRun.SeriesStart && routed.Snapshot().RequestId == "request-0001" && click.Snapshot().AnchorBase == null, "Snapshot copies StartedBy, RequestId and AnchorBase");
@@ -1641,7 +1650,8 @@ namespace SkyrimModOps
             DateTime when;
             Check(DelegatedRoute.PressKind(e.Data, names[0], out when) == "stop" && when > DateTime.UtcNow.AddMinutes(-5) && when <= DateTime.UtcNow.AddMinutes(1), "the record is a stop record with its time");
             Dictionary<string, object> record = RtJson(Path.Combine(DelegatedRoute.PressesFolder(e.Data), names[0]));
-            Check(RtStr(record, "schema") == "modops.stop-press.v2" && RtStr(record, "kind") == "stop" && record.Count == 4 && record["pid"] is Json.StrictNumber, "it holds the schema, the kind, the time and the pid");
+            Check(RtStr(record, "schema") == "modops.stop-press.v3" && RtStr(record, "kind") == "stop" && record.Count == 5 && record["pid"] is Json.StrictNumber && record.ContainsKey("run_id") && record["run_id"] == null && !record.ContainsKey("origin"),
+                  "it holds the schema, the kind, the time, the pid and the run (none here: no run is active); a press has no origin field, every press is the owner's (review S0-1 D1)");
             DelegatedRoute.WriteStop(e.Data, false, out entry, out press);
             DelegatedRoute.TryListPresses(e.Data, out names, out problem);
             Check(entry && press && names.Length == 1, "with recordPress false it verifies the entry, reports pressRecorded true (r15) and creates no record (r12)");
@@ -1741,12 +1751,36 @@ namespace SkyrimModOps
 
         // ---------------------------------------------------------------- clear_stop and resume
 
-        static DelegatedRoute.ActionSpec RtClearSpec(RouteEnv e, string wordTime)
+        static DelegatedRoute.ActionSpec RtClearSpec(RouteEnv e, string wordTime, string wordText = "Yes, clear the stop entry.")
         {
             long ticks; string id; string[] names; string problem;
             if (!DelegatedRoute.TryEntryBinding(e.Data, out ticks, out id) || !DelegatedRoute.TryListPresses(e.Data, out names, out problem)) { throw new InvalidOperationException("fixture"); }
-            return new DelegatedRoute.ActionSpec { Name = "clear_stop", Word = RtWord("Yes, clear the stop entry.", wordTime), StopTicks = ticks, StopFileId = id, PressesSha = DelegatedRoute.PressesSha256(names) };
+            return new DelegatedRoute.ActionSpec { Name = "clear_stop", Word = RtWord(wordText, wordTime), StopTicks = ticks, StopFileId = id, PressesSha = DelegatedRoute.PressesSha256(names) };
         }
+
+        // Review S0-1 D10: words of the tests' own, not the owner's. Main injects their digest into DelegatedRoute; RtShippedDigest is the digest the source ships.
+        const string RtDecision11Words = "synthetic standing evidence words, not the owner's";
+        static string RtShippedDigest;
+
+        // a clock step: two records made one after the other must not share a tick (the press order is the order of their names)
+        static void RtTick() { System.Threading.Thread.Sleep(25); }
+
+        static string RtStamp(DateTime utc) { return utc.ToString("yyyyMMdd'T'HHmmssfffffff'Z'", CultureInfo.InvariantCulture); }
+
+        static string RtIso(DateTime utc) { return utc.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture); }
+
+        // A Stop press made while a run is active: it names that run (stop-press.v3). Every press is the owner's, whatever it names (review S0-2 E1). Returns the press name; throws
+        // when the press is refused.
+        static string RtRunStop(RouteEnv e, int run = 90)
+        {
+            RtTick();
+            string press;
+            if (!DelegatedRoute.TryRecordPress(e.Data, "stop", e.Run(run), out press)) { throw new InvalidOperationException("fixture"); }
+            return press;
+        }
+
+        // the standing decision-11 evidence as the word of a clear_stop (it predates the Stop it clears, so the freshness rule does not apply to it)
+        static DelegatedRoute.ActionSpec RtStandingSpec(RouteEnv e) { return RtClearSpec(e, RtOldTime, RtDecision11Words); }
 
         static string RtPressesSha(RouteEnv e)
         {
@@ -1757,24 +1791,20 @@ namespace SkyrimModOps
 
         static void RouteStopActions(string root)
         {
-            // clear_stop with matching state
+            // clear_stop with matching state: review S0-2 E1, the route never clears a Stop. The Stop is a run-bound press (the nearest thing to a controller Stop), the word is the
+            // decision-11 evidence, every binding matches, and the action still refuses, writes nothing and audits nothing.
             RouteEnv e = new RouteEnv(root, "clear-ok");
             AutopilotRun.RequestStop(e.Data);
-            DelegatedRoute.RecordPress(e.Data, "stop");
-            DelegatedRoute.ActionSpec spec = RtClearSpec(e, RtWordTime);
+            RtRunStop(e);
+            DelegatedRoute.ActionSpec spec = RtStandingSpec(e);
             DelegatedRoute.Context c = RtContext(e, RtRequest("request-clear-001", spec), null);
             string[] namesBefore; string problem;
             DelegatedRoute.TryListPresses(e.Data, out namesBefore, out problem);
-            Check(DelegatedRoute.ClearStopAction(c, spec) == null && !AutopilotRun.PendingStop(e.Data).Pending, "clear_stop with matching state deletes the entry");
+            Check(DelegatedRoute.ClearStopAction(c, spec) == "REFUSED:OWNER_ORIGIN_STOP" && AutopilotRun.PendingStop(e.Data).Pending, "clear_stop with matching state is refused as the owner's Stop: the entry stays");
             string[] namesAfter;
             DelegatedRoute.TryListPresses(e.Data, out namesAfter, out problem);
-            Check(string.Join("|", namesAfter) == string.Join("|", namesBefore) && c.BoundPresses.Count == 1 && c.BoundPresses[0] == spec.PressesSha, "the press records are kept as history, the route's clear writes none, and the bound presses are recorded");
-            string[] audit = Directory.GetFiles(DelegatedRoute.AuditFolder(e.Data));
-            Check(audit.Length == 2 && Array.Exists(audit, a => a.EndsWith("-intent.json", StringComparison.Ordinal)) && Array.Exists(audit, a => a.EndsWith("-outcome.json", StringComparison.Ordinal)), "an intent record and an outcome record are written");
-            Dictionary<string, object> intent = RtJson(Array.Find(audit, a => a.EndsWith("-intent.json", StringComparison.Ordinal))), outcome = RtJson(Array.Find(audit, a => a.EndsWith("-outcome.json", StringComparison.Ordinal)));
-            Check(RtStr(intent, "action") == "clear_stop" && RtStr(intent, "request_id") == "request-clear-001" && RtStr(outcome, "outcome") == "OK" && intent["word"] is Dictionary<string, object> &&
-                  RtStr((Dictionary<string, object>)intent["word"], "text") == "Yes, clear the stop entry." && RtStr(intent, "exe_sha256") == new string('a', 64) && RtStr(intent, "phase") == "intent" && RtStr(outcome, "phase") == "outcome",
-                  "the audit records carry the request, the action, the word verbatim, the outcome and the build facts");
+            Check(string.Join("|", namesAfter) == string.Join("|", namesBefore) && c.BoundPresses.Count == 0 && RtFiles(DelegatedRoute.AuditFolder(e.Data)) == 0,
+                  "the refusal writes no press record, binds no presses and writes no audit record");
 
             // a press after the read gives STOP_CHANGED
             RouteEnv changed = new RouteEnv(root, "clear-changed");
@@ -1825,11 +1855,13 @@ namespace SkyrimModOps
             c = RtContext(stale, RtRequest("request-clear-006", spec), null);
             Check(DelegatedRoute.ClearStopAction(c, spec) == "REFUSED:WORD_STALE" && AutopilotRun.PendingStop(stale.Data).Pending, "the review-10 L1F2 scenario: a word older than the stop entry's creation gives WORD_STALE for clear_stop");
             File.SetCreationTimeUtc(AutopilotRun.StopPath(stale.Data), new DateTime(2000, 1, 1, 0, 0, 0, DateTimeKind.Utc));
-            DelegatedRoute.RecordPress(stale.Data, "stop");
+            RtRunStop(stale);
             spec = RtClearSpec(stale, RtMidTime);
             Check(DelegatedRoute.ClearStopAction(c, spec) == "REFUSED:WORD_STALE" && AutopilotRun.PendingStop(stale.Data).Pending, "and a word older than the newest press record (the entry itself being older than the word) does too");
             spec = RtClearSpec(stale, RtWordTime);
-            Check(DelegatedRoute.ClearStopAction(c, spec) == null, "a later word passes");
+            Check(DelegatedRoute.ClearStopAction(c, spec) == "REFUSED:OWNER_ORIGIN_STOP" && AutopilotRun.PendingStop(stale.Data).Pending, "a later ordinary word is fresh but clears nothing: the Stop is the owner's");
+            spec = RtStandingSpec(stale);
+            Check(DelegatedRoute.ClearStopAction(c, spec) == "REFUSED:OWNER_ORIGIN_STOP" && AutopilotRun.PendingStop(stale.Data).Pending, "and the decision-11 evidence, whatever its age, clears nothing either (review S0-2 E1)");
             RouteEnv stray = new RouteEnv(root, "clear-stray");
             AutopilotRun.RequestStop(stray.Data);
             spec = RtClearSpec(stray, RtWordTime);
@@ -1852,19 +1884,16 @@ namespace SkyrimModOps
             Check(DelegatedRoute.ClearStopAction(marker, spec) == "REFUSED:STOP_STATE" && DelegatedRoute.ResumeAction(marker, resume) == "REFUSED:STOP_STATE" && AutopilotRun.PendingStop(flags.Data).Pending,
                   "the review-10 L1F0 scenarios: a failed record writes a press-failure marker, and any marker makes every action give STOP_STATE");
 
-            // the review-11 L1F0 scenarios: a Stop pressed while the status read is in flight (the late check flips)
+            // the review-11 L1F0 scenario: a Stop pressed while the status read is in flight (the late check flips) is refused as OWNER_STOP before anything else. Review S0-2 E1:
+            // clear_stop has no intent, no re-read and no deletion any more, so the later late checks of the earlier design do not exist.
             RouteEnv race = new RouteEnv(root, "clear-race");
             AutopilotRun.RequestStop(race.Data);
-            spec = RtClearSpec(race, RtWordTime);
-            foreach (int flipAt in new[] { 2, 3 })
-            {
-                int calls = 0;
-                c = RtContext(race, RtRequest("request-race-00" + flipAt, spec), () => ++calls >= flipAt ? "REFUSED:OWNER_STOP" : null);
-                Check(DelegatedRoute.ClearStopAction(c, spec) == "REFUSED:OWNER_STOP" && AutopilotRun.PendingStop(race.Data).Pending,
-                      flipAt == 2 ? "the review-11 L1F0 scenario: a Stop pressed while clear_stop's status read is in flight gives OWNER_STOP at the late check, and the entry stays"
-                                  : "the review-11 L1F0 scenario: a cancel set after the intent write and before the deletion's re-read gives OWNER_STOP, and the entry stays");
-            }
-            Check(RtFiles(DelegatedRoute.AuditFolder(race.Data)) == 2, "the cancel after the intent leaves an intent record and an outcome record that says so");
+            RtRunStop(race);
+            spec = RtStandingSpec(race);
+            int lateCalls = 0;
+            c = RtContext(race, RtRequest("request-race-001", spec), () => { lateCalls++; return "REFUSED:OWNER_STOP"; });
+            Check(DelegatedRoute.ClearStopAction(c, spec) == "REFUSED:OWNER_STOP" && lateCalls == 1 && AutopilotRun.PendingStop(race.Data).Pending && RtFiles(DelegatedRoute.AuditFolder(race.Data)) == 0,
+                  "the review-11 L1F0 scenario: a Stop pressed while clear_stop's status read is in flight gives OWNER_STOP at the one late check, and the entry stays");
 
             // resume
             RouteEnv r = new RouteEnv(root, "resume");
@@ -1882,6 +1911,1129 @@ namespace SkyrimModOps
             Check(DelegatedRoute.ResumeAction(c, resume) == "REFUSED:STOP_CHANGED", "resume bound to presses that changed gives STOP_CHANGED");
             DelegatedRoute.ActionSpec older = new DelegatedRoute.ActionSpec { Name = "resume", Word = RtWord("Resume the route.", RtOldTime), PressesSha = RtPressesSha(r) };
             Check(DelegatedRoute.ResumeAction(c, older) == "REFUSED:WORD_STALE", "the review-10 L1F2 scenario: a word older than the newest press record gives WORD_STALE for resume");
+        }
+
+        // ---------------------------------------------------------------- AUTO-S0: Stop ownership (OWNER-DECISION-11) and the budgets of a new run
+
+        // every press record of a root as a document (press names carry the clock's resolution, so a test never relies on the order of two presses made back to back)
+        static List<Dictionary<string, object>> RtPresses(RouteEnv e)
+        {
+            string[] names; string problem;
+            List<Dictionary<string, object>> list = new List<Dictionary<string, object>>();
+            DelegatedRoute.TryListPresses(e.Data, out names, out problem);
+            foreach (string name in names) { list.Add(RtJson(Path.Combine(DelegatedRoute.PressesFolder(e.Data), name))); }
+            return list;
+        }
+
+        // a session as the launcher builds it for a Start: the owner's click Start of a series run (click = true) or an observed run (click = false)
+        static AutopilotRun.Session RtGateSession(string data, bool click, int startedSecondsAgo = 0)
+        {
+            DateTime at = DateTime.UtcNow.AddSeconds(-startedSecondsAgo);
+            AutopilotRun.Session g = click ? AutopilotRun.NewSession(data, "target", "downloads", at) : AutopilotRun.NewObservedSession(data, "target", "downloads", at);
+            if (click) { g.SeriesSpent = AutopilotRun.Spend.Zero; }
+            return g;
+        }
+
+        // the origins since the last Clear as a sorted, comma-separated set; UNTRUSTED when TryStopOrigins refuses
+        static string RtOrigins(RouteEnv e)
+        {
+            string[] names, origins; string problem;
+            if (!DelegatedRoute.TryListPresses(e.Data, out names, out problem) || !DelegatedRoute.TryStopOrigins(e.Data, names, out origins)) { return "UNTRUSTED"; }
+            Array.Sort(origins, StringComparer.Ordinal);
+            return string.Join(",", origins);
+        }
+
+        // a v3 press record with a chosen time in its name (and so in the press order) and in its body, for the cases that depend on the order or the age of presses
+        static string RtPressAt(RouteEnv e, string stamp, string kind, string runId, string utc = "2026-01-01T00:00:00.000Z")
+        {
+            string name = stamp + "-" + Guid.NewGuid().ToString("N") + ".json";
+            DelegatedRoute.CreateOnly(Path.Combine(DelegatedRoute.PressesFolder(e.Data), name),
+                Encoding.UTF8.GetBytes(DelegatedRoute.Canon(new Dictionary<string, object> { { "schema", DelegatedRoute.PressSchema }, { "kind", kind }, { "utc", utc }, { "pid", 1 }, { "run_id", runId } }) + "\n"), false);
+            return name;
+        }
+
+        // a press-folder entry with the given text as it is (damaged records)
+        static string RtRawPress(RouteEnv e, string stamp, string text)
+        {
+            string name = stamp + "-" + Guid.NewGuid().ToString("N") + ".json";
+            DelegatedRoute.CreateOnly(Path.Combine(DelegatedRoute.PressesFolder(e.Data), name), new UTF8Encoding(false).GetBytes(text), false);
+            return name;
+        }
+
+        // A file placed in the folder where the earlier design kept controller attestations (review S0-2 E1). The production reader no longer looks there, so whatever is placed is
+        // inert; the helper writes the text as it is.
+        static string RtAttestationFolder(RouteEnv e) { return Path.Combine(DelegatedRoute.DelegationFolder(e.Data), "controller-aborts"); }
+
+        static string RtForgeAttestation(RouteEnv e, string press, string runId, string utc, string stamp = null)
+        {
+            string name = (stamp ?? RtStamp(DateTime.UtcNow)) + "-" + Guid.NewGuid().ToString("N") + ".json";
+            Directory.CreateDirectory(RtAttestationFolder(e));
+            File.WriteAllBytes(Path.Combine(RtAttestationFolder(e), name),
+                Encoding.UTF8.GetBytes(DelegatedRoute.Canon(new Dictionary<string, object> { { "schema", "modops.controller-abort.v1" }, { "procedure", "A" }, { "decision", DelegatedRoute.Decision11Id },
+                    { "quote_sha256", DelegatedRoute.Decision11QuoteSha256 }, { "run_id", runId }, { "press", press }, { "utc", utc } }) + "\n"));
+            return name;
+        }
+
+        // the files in that folder, by name and content hash, to show that a reader changed nothing
+        static string RtAttestationState(RouteEnv e)
+        {
+            string folder = RtAttestationFolder(e);
+            if (File.Exists(folder)) { return "FILE:" + RtSha(File.ReadAllBytes(folder)); }
+            if (!Directory.Exists(folder)) { return "ABSENT"; }
+            List<string> rows = new List<string>();
+            foreach (string entry in Directory.GetFileSystemEntries(folder)) { rows.Add(Path.GetFileName(entry) + "=" + (File.Exists(entry) ? RtSha(File.ReadAllBytes(entry)) : "DIR")); }
+            rows.Sort(StringComparer.Ordinal);
+            return string.Join("|", rows);
+        }
+
+        // the body of a press record: "ok" is the exact v3 shape, the others each break it in one way (review S0-1 D3)
+        static string RtPressBody(string variant)
+        {
+            string utc = "2026-01-01T00:00:00.000Z", run = "run-20261019T120000001Z-00000001";
+            switch (variant)
+            {
+                case "ok": return "{\"kind\":\"stop\",\"pid\":1,\"run_id\":null,\"schema\":\"modops.stop-press.v3\",\"utc\":\"" + utc + "\"}";
+                case "ok-run": return "{\"kind\":\"stop\",\"pid\":1,\"run_id\":\"" + run + "\",\"schema\":\"modops.stop-press.v3\",\"utc\":\"" + utc + "\"}";
+                case "ok-v2": return "{\"kind\":\"stop\",\"pid\":1,\"schema\":\"modops.stop-press.v2\",\"utc\":\"" + utc + "\"}";
+                case "schema-v9-short": return "{\"kind\":\"stop\",\"pid\":1,\"schema\":\"modops.stop-press.v9\",\"utc\":\"" + utc + "\"}";
+                case "schema-v9": return "{\"kind\":\"stop\",\"pid\":1,\"run_id\":null,\"schema\":\"modops.stop-press.v9\",\"utc\":\"" + utc + "\"}";
+                case "round0-v3": return "{\"declaration\":null,\"kind\":\"stop\",\"origin\":\"owner\",\"pid\":1,\"schema\":\"modops.stop-press.v3\",\"utc\":\"" + utc + "\"}";
+                case "v3-extra": return "{\"kind\":\"stop\",\"origin\":\"owner\",\"pid\":1,\"run_id\":null,\"schema\":\"modops.stop-press.v3\",\"utc\":\"" + utc + "\"}";
+                case "v3-no-run": return "{\"kind\":\"stop\",\"pid\":1,\"schema\":\"modops.stop-press.v3\",\"utc\":\"" + utc + "\"}";
+                case "v2-run": return "{\"kind\":\"stop\",\"pid\":1,\"run_id\":null,\"schema\":\"modops.stop-press.v2\",\"utc\":\"" + utc + "\"}";
+                case "kind": return "{\"kind\":\"reset\",\"pid\":1,\"run_id\":null,\"schema\":\"modops.stop-press.v3\",\"utc\":\"" + utc + "\"}";
+                case "clear-run": return "{\"kind\":\"clear\",\"pid\":1,\"run_id\":\"" + run + "\",\"schema\":\"modops.stop-press.v3\",\"utc\":\"" + utc + "\"}";
+                case "run-format": return "{\"kind\":\"stop\",\"pid\":1,\"run_id\":\"run-1\",\"schema\":\"modops.stop-press.v3\",\"utc\":\"" + utc + "\"}";
+                case "pid-negative": return "{\"kind\":\"stop\",\"pid\":-1,\"run_id\":null,\"schema\":\"modops.stop-press.v3\",\"utc\":\"" + utc + "\"}";
+                case "pid-text": return "{\"kind\":\"stop\",\"pid\":\"1\",\"run_id\":null,\"schema\":\"modops.stop-press.v3\",\"utc\":\"" + utc + "\"}";
+                case "utc": return "{\"kind\":\"stop\",\"pid\":1,\"run_id\":null,\"schema\":\"modops.stop-press.v3\",\"utc\":\"yesterday\"}";
+                case "array": return "[]";
+                case "empty": return "";
+                default: throw new ArgumentException(variant);
+            }
+        }
+
+        static void RouteStopOwnership(string root)
+        {
+            // review S0-1 D10: the shipped source holds only the digest of the owner's decision-11 words; the tests use words of their own and inject their digest (Main)
+            Check(RtShippedDigest == "b465990a412407ef69ddd160248bd100e25e21c948c1b377dfe398129f751494" && DelegatedRoute.Decision11QuoteSha256 == RtSha(Encoding.UTF8.GetBytes(RtDecision11Words)) &&
+                  DelegatedRoute.Decision11Id == "OWNER-DECISION-11" && DelegatedRoute.OriginOwner == "owner" && DelegatedRoute.PressSchema == "modops.stop-press.v3",
+                  "the shipped digest, the decision id, the one origin and the press schema are the pinned ones (tests/test_modops_autonomy_s0.py pins the Python copy to these)");
+
+            // test_stop_cannot_clear_owner_origin_request: an ordinary Stop press is always the owner's, in a run or not, and no word clears it, the decision-11 evidence included
+            RouteEnv owner = new RouteEnv(root, "own-owner");
+            AutopilotRun.RequestStop(owner.Data);
+            string ownerPress;
+            Check(DelegatedRoute.TryRecordPress(owner.Data, "stop", owner.Run(1), out ownerPress), "a Stop press made while a run is active records that run");
+            Dictionary<string, object> press = RtPresses(owner)[0];
+            Check(press.Count == 5 && RtStr(press, "schema") == "modops.stop-press.v3" && RtStr(press, "run_id") == owner.Run(1) && !press.ContainsKey("origin") && !press.ContainsKey("declaration") && RtOrigins(owner) == "owner",
+                  "the v3 record holds schema, kind, utc, pid and run_id and no origin: an ordinary press is the owner's, even in a run");
+            int n = 0;
+            foreach (DelegatedRoute.ActionSpec spec in new[] { RtStandingSpec(owner), RtClearSpec(owner, RtWordTime, RtDecision11Words), RtClearSpec(owner, RtWordTime), RtClearSpec(owner, RtWordTime, "the owner's own word") })
+            {
+                DelegatedRoute.Context c = RtContext(owner, RtRequest("request-own-0" + (++n), spec), null);
+                Check(DelegatedRoute.ClearStopAction(c, spec) == "REFUSED:OWNER_ORIGIN_STOP" && AutopilotRun.PendingStop(owner.Data).Pending && RtFiles(DelegatedRoute.AuditFolder(owner.Data)) == 0 && c.BoundPresses.Count == 0,
+                      "an owner-origin Stop is not cleared by the route, with the decision-11 evidence or with a fresh word (case " + n + "): the entry stays and nothing is audited");
+            }
+            RouteEnv noPress = new RouteEnv(root, "own-no-press");
+            AutopilotRun.RequestStop(noPress.Data);
+            DelegatedRoute.ActionSpec noPressSpec = RtStandingSpec(noPress);
+            string[] noPressNames; string noPressProblem; string[] noPressOrigins;
+            Check(DelegatedRoute.TryListPresses(noPress.Data, out noPressNames, out noPressProblem) && noPressNames.Length == 0 && DelegatedRoute.TryStopOrigins(noPress.Data, noPressNames, out noPressOrigins) && noPressOrigins.Length == 0 &&
+                  DelegatedRoute.ClearStopAction(RtContext(noPress, RtRequest("request-own-np01", noPressSpec), null), noPressSpec) == "REFUSED:OWNER_ORIGIN_STOP" && AutopilotRun.PendingStop(noPress.Data).Pending,
+                  "a Stop with no press record at all is refused as the owner's too");
+            RouteEnv idle = new RouteEnv(root, "own-idle");
+            string idlePress;
+            Check(DelegatedRoute.TryRecordPress(idle.Data, "stop", null, out idlePress) && RtPresses(idle)[0].ContainsKey("run_id") && RtPresses(idle)[0]["run_id"] == null && RtOrigins(idle) == "owner",
+                  "a Stop press made with no run active records no run and is the owner's");
+            string unused;
+            Check(!DelegatedRoute.TryRecordPress(idle.Data, "clear", idle.Run(1), out unused) && !DelegatedRoute.TryRecordPress(idle.Data, "stop", "run-1", out unused) && !DelegatedRoute.TryRecordPress(idle.Data, "other", null, out unused) && unused == null,
+                  "a run id belongs to a Stop press only and must be a launcher run id; an unknown kind is refused");
+
+            // review S0-2 E1: no file can claim controller origin. An attestation of any shape, in the folder where the earlier design kept them, leaves the press the owner's and the clear
+            // refused. The cases include the exact shape of the earlier design (a press of a run that has ended, inside the old window), which was the unbound attestation of the finding.
+            foreach (string shape in new[] { "exact", "other-run", "late", "two-attested-in-one-run", "double", "clear-press", "missing-press", "stray", "garbage", "empty", "huge", "folder", "folder-is-file", "extra-key" })
+            {
+                RouteEnv d = new RouteEnv(root, "own-forged-" + shape);
+                AutopilotRun.RequestStop(d.Data);
+                string first = RtRunStop(d, 1), second = null;
+                if (shape == "two-attested-in-one-run") { second = RtRunStop(d, 1); }
+                string folder = RtAttestationFolder(d);
+                string utcNow = RtIso(DateTime.UtcNow);
+                if (shape == "exact") { RtForgeAttestation(d, first, d.Run(1), utcNow); }
+                else if (shape == "other-run") { RtForgeAttestation(d, first, d.Run(2), utcNow); }
+                else if (shape == "late") { RtForgeAttestation(d, first, d.Run(1), RtIso(DateTime.UtcNow.AddSeconds(150))); }
+                else if (shape == "two-attested-in-one-run") { RtForgeAttestation(d, first, d.Run(1), utcNow); RtForgeAttestation(d, second, d.Run(1), utcNow); }
+                else if (shape == "double") { RtForgeAttestation(d, first, d.Run(1), utcNow); RtForgeAttestation(d, first, d.Run(1), utcNow); }
+                else if (shape == "clear-press") { RtTick(); string clearName; DelegatedRoute.TryRecordPress(d.Data, "clear", null, out clearName); RtTick(); RtRunStop(d, 1); RtForgeAttestation(d, clearName, d.Run(1), utcNow); }
+                else if (shape == "missing-press") { RtForgeAttestation(d, RtStamp(DateTime.UtcNow.AddMinutes(1)) + "-" + new string('a', 32) + ".json", d.Run(1), utcNow); }
+                else if (shape == "extra-key") { string attName = RtForgeAttestation(d, first, d.Run(1), utcNow); string attPath = Path.Combine(folder, attName); File.WriteAllText(attPath, "{\"extra\":1," + File.ReadAllText(attPath).TrimStart().Substring(1)); }
+                else if (shape == "stray") { Directory.CreateDirectory(folder); File.WriteAllText(Path.Combine(folder, "stray.txt"), "x"); }
+                else if (shape == "garbage") { Directory.CreateDirectory(folder); File.WriteAllBytes(Path.Combine(folder, RtStamp(DateTime.UtcNow) + "-" + new string('c', 32) + ".json"), new byte[] { 0, 1, 2, 255, 254 }); }
+                else if (shape == "empty") { Directory.CreateDirectory(folder); File.WriteAllBytes(Path.Combine(folder, RtStamp(DateTime.UtcNow) + "-" + new string('d', 32) + ".json"), new byte[0]); }
+                else if (shape == "huge") { Directory.CreateDirectory(folder); File.WriteAllText(Path.Combine(folder, RtStamp(DateTime.UtcNow) + "-" + new string('e', 32) + ".json"), new string('x', 20000)); }
+                else if (shape == "folder") { Directory.CreateDirectory(Path.Combine(folder, RtStamp(DateTime.UtcNow) + "-" + new string('f', 32) + ".json")); }
+                else { Directory.CreateDirectory(DelegatedRoute.DelegationFolder(d.Data)); File.WriteAllText(folder, "a file where the folder should be"); }
+                string stateBefore = RtAttestationState(d), expected = shape == "two-attested-in-one-run" ? "owner,owner" : "owner";
+                string[] dnames; string dproblem;
+                DelegatedRoute.TryListPresses(d.Data, out dnames, out dproblem);
+                DelegatedRoute.ActionSpec forgedSpec = RtStandingSpec(d);
+                DelegatedRoute.Context fc = RtContext(d, RtRequest("request-own-fg" + shape.Length, forgedSpec), null);
+                Check(RtOrigins(d) == expected && DelegatedRoute.ClearStopAction(fc, forgedSpec) == "REFUSED:OWNER_ORIGIN_STOP" && AutopilotRun.PendingStop(d.Data).Pending &&
+                      RtFiles(DelegatedRoute.AuditFolder(d.Data)) == 0 && fc.BoundPresses.Count == 0 && RtAttestationState(d) == stateBefore,
+                      "E1: an attestation file (" + shape + ") leaves the press the owner's and the clear refused; the reader changes nothing");
+            }
+            // and the earlier design's writer is gone: no production call can make one
+            Check(typeof(DelegatedRoute).GetMethod("WriteAbortAttestation") == null && typeof(DelegatedRoute).GetMethod("ReadAttestation") == null && typeof(DelegatedRoute).GetMethod("TryReadAttestations") == null &&
+                  typeof(DelegatedRoute).GetMethod("ControllerAbortsFolder") == null && typeof(DelegatedRoute).GetField("OriginControllerAbort") == null && typeof(DelegatedRoute).GetField("AbortSchema") == null,
+                  "E1: the attestation writer, its readers, its folder and its origin constant do not exist");
+
+            // a Stop record of the earlier schema has no run and reads as the owner's
+            RouteEnv v2 = new RouteEnv(root, "own-v2");
+            AutopilotRun.RequestStop(v2.Data);
+            string v2Press = RtRawPress(v2, "20260101T0000000000000Z", RtPressBody("ok-v2"));
+            DelegatedRoute.ActionSpec v2Spec = RtStandingSpec(v2);
+            Check(RtOrigins(v2) == "owner" && DelegatedRoute.ClearStopAction(RtContext(v2, RtRequest("request-own-v201", v2Spec), null), v2Spec) == "REFUSED:OWNER_ORIGIN_STOP", "a press record of the stop-press.v2 schema reads as the owner's");
+            // origins count only since the last Clear: the owner clears their own Stop, and a later Stop is the owner's again and is still not cleared by the route
+            RouteEnv cleared = new RouteEnv(root, "own-cleared");
+            AutopilotRun.RequestStop(cleared.Data);
+            DelegatedRoute.RecordPress(cleared.Data, "stop", cleared.Run(3));
+            RtTick();
+            Check(DelegatedRoute.RecordPress(cleared.Data, "clear") && RtOrigins(cleared) == "" && RtPresses(cleared).FindAll(d => RtStr(d, "kind") == "clear" && d["run_id"] == null).Count == 1,
+                  "a Clear press records no run and empties the origins since the last Clear");
+            RtRunStop(cleared);
+            DelegatedRoute.ActionSpec laterSpec = RtStandingSpec(cleared);
+            Check(RtOrigins(cleared) == "owner" && DelegatedRoute.ClearStopAction(RtContext(cleared, RtRequest("request-own-clr1", laterSpec), null), laterSpec) == "REFUSED:OWNER_ORIGIN_STOP" && AutopilotRun.PendingStop(cleared.Data).Pending,
+                  "after the owner's Clear a later Stop is the owner's and the route does not clear it");
+
+            // the standing word is no one-shot word and belongs to clear_stop alone (it still parses; it clears nothing)
+            RouteEnv words = new RouteEnv(root, "own-words");
+            DelegatedRoute.ActionSpec standingSpec = new DelegatedRoute.ActionSpec { Name = "clear_stop", Word = RtWord(RtDecision11Words, RtOldTime), StopTicks = 1, StopFileId = "00000001-0000000000000001", PressesSha = RtHash('a') };
+            DelegatedRoute.ActionSpec oneShot = new DelegatedRoute.ActionSpec { Name = "resume", Word = RtWord("resume the route", RtWordTime), PressesSha = RtHash('a') };
+            DelegatedRoute.Request standingRequest = RtRequest("request-own-wd01", standingSpec), oneShotRequest = RtRequest("request-own-wd02", oneShot);
+            Check(DelegatedRoute.ClaimWords(words.Data, standingRequest) == null && DelegatedRoute.ClaimWords(words.Data, standingRequest) == null && RtFiles(DelegatedRoute.WordsFolder(words.Data)) == 0,
+                  "the decision-11 word leaves no used-word record, so it can be used again (it clears nothing)");
+            Check(DelegatedRoute.ClaimWords(words.Data, oneShotRequest) == null && RtFiles(DelegatedRoute.WordsFolder(words.Data)) == 1 && DelegatedRoute.ClaimWords(words.Data, oneShotRequest) == "WORD_USED", "an ordinary word is consumed by its first request");
+            string clearQuote = "{\"action\":\"clear_stop\",\"owner_word\":" + RtWordJson(RtDecision11Words, RtOldTime) + ",\"stop_entry\":{\"creation_utc_ticks\":638000000000000000,\"file_id\":\"00000001-0000000000000002\"},\"presses_sha256\":\"" + RtHash('a') + "\"}";
+            Check(DelegatedRoute.ParseRequest(RtRequestBytes("request-own-ps01", clearQuote)) != null, "a request may carry the decision-11 word in clear_stop");
+            foreach (string other in new[] { RtResume(RtDecision11Words, RtOldTime),
+                "{\"action\":\"grant_consent\",\"names\":[\"autopilot\"],\"owner_word\":" + RtWordJson(RtDecision11Words, RtOldTime) + ",\"consent\":\"absent\",\"presses_sha256\":\"" + RtHash('a') + "\"}" })
+            {
+                Check(DelegatedRoute.ParseRequest(RtRequestBytes("request-own-ps02", other)) == null, "the decision-11 word is refused at parse time in any other action (consent writes stay with the owner's fresh word)");
+            }
+
+            // review S0-1 D3: the supported record shapes are exact; anything else refuses in every reader (clear, resume, start), whatever else the folder holds
+            RouteEnv control = new RouteEnv(root, "own-shape-ok");
+            string[] cnames; string cproblem;
+            RtRawPress(control, "20990101T0000000000000Z", RtPressBody("ok"));
+            RtRawPress(control, "20990102T0000000000000Z", RtPressBody("ok-run"));
+            RtRawPress(control, "20990103T0000000000000Z", RtPressBody("ok-v2"));
+            Check(DelegatedRoute.TryListPresses(control.Data, out cnames, out cproblem) && cnames.Length == 3 && DelegatedRoute.TryBase(control.Data, control.Recovery) != null &&
+                  DelegatedRoute.UnwrittenStops(control.Data, null).Count == 3 && DelegatedRoute.StartGate(control.Data, RtGateSession(control.Data, true)) == null,
+                  "D3 control: the three supported shapes (v3 without and with a run, v2) are read, by the start's base, by the check of a Stop that left no entry and by the start gate");
+            string[] controlOrigins;
+            Check(DelegatedRoute.TryStopOrigins(control.Data, cnames, out controlOrigins) && string.Join(",", controlOrigins) == "owner,owner,owner",
+                  "D3 control: the origin reader itself returns the owner for each of the three supported shapes");
+            foreach (string variant in new[] { "schema-v9", "schema-v9-short", "round0-v3", "v3-extra", "v3-no-run", "v2-run", "kind", "clear-run", "run-format", "pid-negative", "pid-text", "utc", "array", "empty" })
+            {
+                RouteEnv r = new RouteEnv(root, "own-shape-" + variant);
+                AutopilotRun.RequestStop(r.Data);
+                RtRunStop(r);   // a valid run-bound Stop: the damaged record alone must make every reader refuse
+                string badName = RtRawPress(r, "20990101T0000000000000Z", RtPressBody(variant));
+                string[] names; string problem; DateTime when;
+                Check(!DelegatedRoute.TryListPresses(r.Data, out names, out problem) && problem == "STOP_STATE" && DelegatedRoute.PressKind(r.Data, badName, out when) == null && RtOrigins(r) == "UNTRUSTED",
+                      "D3 " + variant + ": the record is not a press: no reader lists it, and its origin is untrusted");
+                long ticks; string id;
+                DelegatedRoute.TryEntryBinding(r.Data, out ticks, out id);
+                string[] listed = Array.ConvertAll(Directory.GetFiles(DelegatedRoute.PressesFolder(r.Data)), f => Path.GetFileName(f));
+                Array.Sort(listed, StringComparer.Ordinal);
+                string[] directOrigins;
+                Check(!DelegatedRoute.TryStopOrigins(r.Data, listed, out directOrigins) && directOrigins.Length == 0,
+                      "D3 " + variant + ": the origin reader itself refuses the damaged record instead of skipping it, even when it is handed the folder's names directly");
+                DelegatedRoute.ActionSpec spec = new DelegatedRoute.ActionSpec { Name = "clear_stop", Word = RtWord(RtDecision11Words, RtOldTime), StopTicks = ticks, StopFileId = id, PressesSha = DelegatedRoute.PressesSha256(listed) };
+                Check(DelegatedRoute.ClearStopAction(RtContext(r, RtRequest("request-own-sh01", spec), null), spec) == "REFUSED:STOP_STATE" && AutopilotRun.PendingStop(r.Data).Pending && RtFiles(DelegatedRoute.AuditFolder(r.Data)) == 0,
+                      "D3 " + variant + ": clear_stop through ClearStopAction refuses with STOP_STATE and keeps the entry, whatever the evidence");
+                RouteEnv q = new RouteEnv(root, "own-shape-resume-" + variant);
+                RtRawPress(q, "20990101T0000000000000Z", RtPressBody(variant));
+                string[] qlisted = Array.ConvertAll(Directory.GetFiles(DelegatedRoute.PressesFolder(q.Data)), f => Path.GetFileName(f));
+                DelegatedRoute.ActionSpec resume = new DelegatedRoute.ActionSpec { Name = "resume", Word = RtWord("resume the route", RtWordTime), PressesSha = DelegatedRoute.PressesSha256(qlisted) };
+                Check(DelegatedRoute.ResumeAction(RtContext(q, RtRequest("request-own-sh02", resume), null), resume) == "REFUSED:STOP_STATE" && RtFiles(DelegatedRoute.AuditFolder(q.Data)) == 0,
+                      "D3 " + variant + ": resume refuses with STOP_STATE as well");
+                Check(DelegatedRoute.TryBase(q.Data, q.Recovery) == null && Throws(() => DelegatedRoute.UnwrittenStops(q.Data, null)),
+                      "D3 " + variant + ": the start takes no base in (no anchor) and the check of a Stop that left no entry refuses");
+                // review S0-2 E2: the ordinary click Start refuses too, before it prepares, records or dispatches anything (the gate is what StartAutopilot calls first)
+                foreach (bool observedRun in new[] { false, true })
+                {
+                    AutopilotRun.Session gated = RtGateSession(q.Data, !observedRun);
+                    string gateCode = DelegatedRoute.StartGate(q.Data, gated);
+                    Check(gateCode == "STOP_STATE" && !File.Exists(AutopilotRun.TransferPath(q.Data)) && !File.Exists(AutopilotRun.ContinuationPath(q.Data)) && !Directory.Exists(gated.RunDir) && !File.Exists(gated.SummaryPath) &&
+                          RtFiles(DelegatedRoute.StartsFolder(q.Data)) == 0,
+                          "E2 " + variant + (observedRun ? " (observed)" : " (click)") + ": the start gate refuses with STOP_STATE and has written no transfer, no start record and no run folder");
+                }
+            }
+        }
+
+        // Review S0-1 D8: every shared budget item (request, byte, disk, time, attempt, exclusion) survives a deferral through the durable continuation binding. The launcher half;
+        // the journal half is tests/test_modops_autonomy_s0.py.
+        static bool IsAll(AutopilotRun.Spend v, long a, long b, long c, long d, long e, long f, long g, long h)
+        { return v != null && Is(v, a, b, c, d) && v.DownloadBytes == e && v.Attempts == f && v.Exclusions == g && v.StageSeconds == h; }
+
+        static void S0BudgetCarry(string root)
+        {
+            string dir = Path.Combine(root, "s0-carry");
+            Directory.CreateDirectory(dir);
+            string runId = AutopilotRun.NewSession(dir, "target", "downloads", DateTime.UtcNow).RunId;
+            AutopilotRun.Spend all = new AutopilotRun.Spend(11, 22, 33, 44, 55, 66, 77, 88);
+            Check(IsAll(all, 11, 22, 33, 44, 55, 66, 77, 88) && all.Arguments() == SpendArgv(11, 22, 33, 44) +
+                  " --series-spent-download-bytes 55 --series-spent-attempts 66 --series-spent-exclusions 77 --series-spent-stage-seconds 88",
+                  "D8 every one of the eight budget items has its own argv flag, the extras in a fixed order");
+            Check(AutopilotRun.Spend.Zero.Arguments() == SpendArgv(0, 0, 0, 0) && new AutopilotRun.Spend(1, 2, 3, 4, 0, 5, 0, 0).Arguments() == SpendArgv(1, 2, 3, 4) + " --series-spent-attempts 5",
+                  "D8 an extra that is zero never appears in the argv (the legacy four-counter argv is unchanged)");
+            Check(IsAll(all.Add(new AutopilotRun.Spend(1, 1, 1, 1, 1, 1, 1, 1)), 12, 23, 34, 45, 56, 67, 78, 89) && Throws(() => new AutopilotRun.Spend(0, 0, 0, 0, 0, 0, 0, 1L << 42).Add(new AutopilotRun.Spend(0, 0, 0, 0, 0, 0, 0, 1))),
+                  "D8 componentwise addition covers every item and never wraps past the bound");
+
+            // the durable binding: write, read for the same inputs, every item back
+            AutopilotRun.Spend got;
+            Check(AutopilotRun.ReadContinuation(dir, "target", "downloads", out got) == null && got == null, "D8 no binding carries nothing and is no problem");
+            AutopilotRun.WriteContinuation(dir, "target", "downloads", runId, all);
+            Check(AutopilotRun.ReadContinuation(dir, "target", "downloads", out got) == null && IsAll(got, 11, 22, 33, 44, 55, 66, 77, 88), "D8 the binding carries all eight items back for the same inputs");
+            Check(AutopilotRun.ReadContinuation(dir, "TARGET", "Downloads", out got) == null && got != null, "D8 inputs compare as Windows paths do (case-insensitive)");
+            Check(AutopilotRun.ReadContinuation(dir, "other", "downloads", out got) == null && got == null && AutopilotRun.ReadContinuation(dir, "target", "other", out got) == null && got == null,
+                  "D8 a binding for other inputs carries nothing into this run");
+            Dictionary<string, object> doc = Json.ParseStrictObject(File.ReadAllBytes(AutopilotRun.ContinuationPath(dir)), 4096, 4, 64);
+            Check(Json.Str(doc, "schema") == AutopilotRun.ContinuationSchema && Json.Str(doc, "run_id") == runId && doc.Count == 5, "D8 the binding names its schema, inputs, run and spend");
+
+            // a binding that cannot be trusted refuses, it never reads as a budget of zero
+            string valid = File.ReadAllText(AutopilotRun.ContinuationPath(dir), Encoding.UTF8);
+            foreach (string bad in new[] { "", "{", "[]", "null", valid.Replace("\"schema\"", "\"schemx\""), valid.Replace(AutopilotRun.ContinuationSchema, "modops.autopilot-continuation.v0"),
+                valid.Replace("\"run_id\"", "\"extra\":1,\"run_id\""), valid.Replace(runId, "run-1"), valid.Replace("\"attempts\":66", "\"attempts\":-1"), valid.Replace("\"attempts\":66", "\"attempts\":66.0"),
+                valid.Replace("\"attempts\":66", "\"attempts\":\"66\""), valid.Replace("\"attempts\":66", "\"attempts\":4398046511105"), valid.Replace("\"attempts\":66", "\"attempts\":66,\"surprise\":1"),
+                valid.Replace("\"network_requests\":11,", ""), valid.Replace("\"target\":\"target\"", "\"target\":\"\"") })
+            {
+                File.WriteAllText(AutopilotRun.ContinuationPath(dir), bad, new UTF8Encoding(false));
+                Check(AutopilotRun.ReadContinuation(dir, "target", "downloads", out got) == "CONTINUATION_INVALID" && got == null, "D8 a damaged binding refuses: " + (bad.Length > 40 ? bad.Substring(0, 40) : bad));
+            }
+            // review S0-2 E5: a binding that omits any one of the eight counters (the four extras included) is invalid, never a budget with a zero there; an unknown key is invalid too
+            File.WriteAllText(AutopilotRun.ContinuationPath(dir), valid, new UTF8Encoding(false));
+            foreach (string counter in new[] { "network_requests", "network_bytes", "nexus_requests", "disk_bytes", "download_bytes", "attempts", "exclusions", "stage_seconds" })
+            {
+                string without = System.Text.RegularExpressions.Regex.Replace(valid, "\"" + counter + "\":[0-9]+,?", "").Replace(",}", "}");
+                File.WriteAllText(AutopilotRun.ContinuationPath(dir), without, new UTF8Encoding(false));
+                Check(without != valid && AutopilotRun.ReadContinuation(dir, "target", "downloads", out got) == "CONTINUATION_INVALID" && got == null, "E5 a binding without " + counter + " refuses with CONTINUATION_INVALID");
+            }
+            File.WriteAllText(AutopilotRun.ContinuationPath(dir), valid.Replace("\"stage_seconds\":88", "\"stage_seconds\":88,\"surprise\":1"), new UTF8Encoding(false));
+            Check(AutopilotRun.ReadContinuation(dir, "target", "downloads", out got) == "CONTINUATION_INVALID" && got == null, "E5 a binding with an unknown counter key refuses");
+            File.WriteAllText(AutopilotRun.ContinuationPath(dir), valid.Replace("\"download_bytes\":55,\"attempts\":66,\"exclusions\":77,\"stage_seconds\":88", "").Replace(",}", "}"), new UTF8Encoding(false));
+            Check(AutopilotRun.ReadContinuation(dir, "target", "downloads", out got) == "CONTINUATION_INVALID" && got == null, "E5 a binding of the earlier four-counter form refuses (it would read as zero extras)");
+            File.WriteAllText(AutopilotRun.ContinuationPath(dir), valid, new UTF8Encoding(false));
+            Check(AutopilotRun.ReadContinuation(dir, "target", "downloads", out got) == null && IsAll(got, 11, 22, 33, 44, 55, 66, 77, 88), "E5 control: the intact binding still reads");
+            File.Delete(AutopilotRun.ContinuationPath(dir));
+            Directory.CreateDirectory(AutopilotRun.ContinuationPath(dir));
+            Check(AutopilotRun.ReadContinuation(dir, "target", "downloads", out got) == "CONTINUATION_UNREADABLE" && got == null, "D8 a binding that is not a plain file refuses");
+            Directory.Delete(AutopilotRun.ContinuationPath(dir));
+            Check(AutopilotRun.ClearContinuation(dir), "D8 clearing an absent binding succeeds");
+            AutopilotRun.WriteContinuation(dir, "target", "downloads", runId, all);
+            Check(AutopilotRun.ClearContinuation(dir) && !File.Exists(AutopilotRun.ContinuationPath(dir)), "D8 clearing removes the binding (a non-DEFER end, the owner's Cancel)");
+            Check(Throws(() => AutopilotRun.WriteContinuation(dir, "", "downloads", runId, all)) && Throws(() => AutopilotRun.WriteContinuation(dir, "target", "downloads", runId, null)),
+                  "D8 a binding needs inputs, a run and a spend");
+
+            // Spend.TryRead: the four counters are required, the extras optional, nothing else exists
+            Dictionary<string, object> four = Json.ParseStrictObject(Encoding.UTF8.GetBytes("{\"network_requests\":1,\"network_bytes\":2,\"nexus_requests\":3,\"disk_bytes\":4}"), 4096, 4, 64);
+            Check(AutopilotRun.Spend.TryRead(four, out got) && IsAll(got, 1, 2, 3, 4, 0, 0, 0, 0), "D8 a summary's four counters read with zero extras");
+            Dictionary<string, object> withExtra = Json.ParseStrictObject(Encoding.UTF8.GetBytes("{\"network_requests\":1,\"network_bytes\":2,\"nexus_requests\":3,\"disk_bytes\":4,\"exclusions\":9}"), 4096, 4, 64);
+            Check(AutopilotRun.Spend.TryRead(withExtra, out got) && IsAll(got, 1, 2, 3, 4, 0, 0, 9, 0), "D8 an extra item reads into its own field");
+            Dictionary<string, object> unknown = Json.ParseStrictObject(Encoding.UTF8.GetBytes("{\"network_requests\":1,\"network_bytes\":2,\"nexus_requests\":3,\"disk_bytes\":4,\"wall\":9}"), 4096, 4, 64);
+            Check(!AutopilotRun.Spend.TryRead(unknown, out got) && got == null, "D8 an unknown budget key is refused");
+            // review S0-2 E5: the exact parser of the durable records needs all eight and nothing else, where the summary parser above takes the four and the optional extras
+            Check(!AutopilotRun.Spend.TryReadExact(four, out got) && got == null && !AutopilotRun.Spend.TryReadExact(withExtra, out got) && got == null && !AutopilotRun.Spend.TryReadExact(unknown, out got) && got == null &&
+                  !AutopilotRun.Spend.TryReadExact(null, out got) && got == null, "E5 the exact parser refuses four counters, four plus one extra and an unknown key");
+            Check(AutopilotRun.Spend.TryReadExact(Json.ParseStrictObject(Encoding.UTF8.GetBytes(Encoding.UTF8.GetString(Encoding.UTF8.GetBytes(DelegatedRoute.Canon(all.ToObject())))), 4096, 4, 64), out got) && IsAll(got, 11, 22, 33, 44, 55, 66, 77, 88),
+                  "E5 the exact parser reads the eight counters back");
+
+            // the series only accounts: baseline, members' counters, the time they were alive
+            AutopilotRun.Session first = AutopilotRun.NewSession(dir, "target", "downloads", DateTime.UtcNow.AddSeconds(-120));
+            first.SeriesSpent = all;
+            first.Finished = true; first.ExitCode = 4; first.Outcome = ParseSummary(SeriesSummaryJson("FINAL", "DEFER", 4, "TOOLS_RUNNING"), 4);
+            AutopilotSeries series = new AutopilotSeries(new object(), first);
+            Check(IsAll(series.Total, 11, 22, 33, 44, 55, 66, 77, 88) && series.Runs == 1, "D8 a series that starts from a carried budget holds it as its baseline");
+            Check(series.Account(first) && Is(series.Total, 12, 42, 333, 4044) && series.Total.DownloadBytes == 55 && series.Total.Attempts == 66 && series.Total.Exclusions == 77 &&
+                  series.Total.StageSeconds >= 88 + 120 && series.Total.StageSeconds <= 88 + 130, "D8 accounting adds the member's counters and the whole seconds it was alive");
+            Check(!series.Account(first), "D8 a member is accounted once");
+            // a stop is never carried: every terminal but a DEFER, and an interrupted run, end the series
+            foreach (KeyValuePair<string, int> terminal in AutopilotRun.TERMINAL_EXITS)
+            {
+                if (terminal.Key == "DEFER") { continue; }
+                AutopilotRun.Session s = AutopilotRun.NewSession(dir, "target", "downloads", DateTime.UtcNow);
+                s.SeriesSpent = AutopilotRun.Spend.Zero;
+                s.Finished = true; s.ExitCode = terminal.Value; s.Outcome = ParseSummary(SeriesSummaryJson("FINAL", terminal.Key, terminal.Value, "TOOLS_RUNNING"), terminal.Value);
+                Check(!new AutopilotSeries(new object(), s).Account(s), "a " + terminal.Key + " run is not carried to a new run");
+            }
+            AutopilotRun.Session interrupted = AutopilotRun.NewSession(dir, "target", "downloads", DateTime.UtcNow);
+            interrupted.SeriesSpent = AutopilotRun.Spend.Zero;
+            interrupted.Finished = true; interrupted.ExitCode = 1; interrupted.Outcome = ParseSummary(SeriesSummaryJson("INTERRUPTED", null, 1, "HARD_STOP_INTERRUPTED"), 1);
+            Check(!new AutopilotSeries(new object(), interrupted).Account(interrupted), "an interrupted run (an active intent without an outcome) is final: never resumed, never carried");
+            // boundary: a budget that would pass its bound is not carried, it is refused (the series ends instead of widening)
+            AutopilotRun.Session edge = AutopilotRun.NewSession(dir, "target", "downloads", DateTime.UtcNow);
+            edge.SeriesSpent = new AutopilotRun.Spend(AutopilotRun.Spend.Limit, 0, 0, 0);
+            edge.Finished = true; edge.ExitCode = 4; edge.Outcome = ParseSummary(SeriesSummaryJson("FINAL", "DEFER", 4, "TOOLS_RUNNING"), 4);
+            AutopilotSeries atLimit = new AutopilotSeries(new object(), edge);
+            Check(!atLimit.Account(edge) && atLimit.Total.NetworkRequests == AutopilotRun.Spend.Limit, "D8 spending past the bound is refused and the total stays at the bound");
+            Check(Throws(() => AutopilotRun.Arguments(new AutopilotRun.Session { RunDir = dir, Downloads = "d", Target = "t", Label = "l", SummaryPath = dir + ".json", ObservedLaunch = true, SeriesSpent = AutopilotRun.Spend.Zero })),
+                  "a run that asks for a launch never carries a series budget");
+            Check(AutopilotRun.Arguments(first).EndsWith(all.Arguments(), StringComparison.Ordinal) && AutopilotRun.Fresh(first), "D8 the next run's argv carries all eight items under its own fresh run");
+        }
+
+        // ---------------------------------------------------------------- review S0-2 E2, E5, E6: the gates of a Start and the durable transfer of the shared budget
+
+        static string RtSummaryFile(string data, string runId, string json)
+        {
+            string path = Path.Combine(data, "autopilot", runId + ".summary.json");
+            Directory.CreateDirectory(Path.GetDirectoryName(path));
+            File.WriteAllText(path, json, new UTF8Encoding(false));
+            return path;
+        }
+
+        static bool SameBytes(byte[] a, byte[] b)
+        {
+            if (a == null || b == null || a.Length != b.Length) { return false; }
+            for (int i = 0; i < a.Length; i++) { if (a[i] != b[i]) { return false; } }
+            return true;
+        }
+
+        // a member run as the launcher holds it when the child has exited: finished, with the exit code it observed and the summary it read
+        static AutopilotRun.Session RtEnded(AutopilotRun.Session s, int exit, string json)
+        {
+            AutopilotRun.Session e = s.Snapshot();
+            e.Finished = true; e.ExitCode = exit; e.Outcome = ParseSummary(json, exit); e.SummaryAbsent = true;
+            return e;
+        }
+
+        static string RtTransferRun(string data)
+        {
+            AutopilotRun.Session held;
+            return AutopilotRun.ReadTransfer(data, out held) == null && held != null ? held.RunId : null;
+        }
+
+        static string RtDefer() { return SeriesSummaryJson("FINAL", "DEFER", 4, "TOOLS_RUNNING"); }
+
+        static void S0Transfer(string root)
+        {
+            AutopilotRun.Spend all = new AutopilotRun.Spend(11, 22, 33, 44, 55, 66, 77, 88);
+            AutopilotRun.Spend got;
+
+            // ---- the first start: the gate takes a budget of zero and writes the transfer before anything else of the start
+            string d1 = Path.Combine(root, "s0t-first");
+            AutopilotRun.Session s1 = RtGateSession(d1, true);
+            Check(DelegatedRoute.StartGate(d1, s1) == null && IsAll(s1.SeriesSpent, 0, 0, 0, 0, 0, 0, 0, 0) && RtTransferRun(d1) == s1.RunId && !File.Exists(AutopilotRun.ContinuationPath(d1)) &&
+                  !Directory.Exists(s1.RunDir) && !File.Exists(s1.SummaryPath) && RtFiles(DelegatedRoute.StartsFolder(d1)) == 0,
+                  "E6 the first click start: baseline zero, a transfer bound to the new run, and nothing else written (no run folder, no start record)");
+            Dictionary<string, object> tdoc = Json.ParseStrictObject(File.ReadAllBytes(AutopilotRun.TransferPath(d1)), 4096, 4, 64);
+            Check(tdoc.Count == 6 && Json.Str(tdoc, "schema") == "modops.autopilot-transfer.v1" && Json.Str(tdoc, "run_id") == s1.RunId && Json.Str(tdoc, "target") == "target" && Json.Str(tdoc, "downloads") == "downloads" &&
+                  Json.Str(tdoc, "started_utc") == s1.StartedUtc.ToString("o", CultureInfo.InvariantCulture) && tdoc["spent"] is Dictionary<string, object> && ((Dictionary<string, object>)tdoc["spent"]).Count == 8,
+                  "E6 the transfer names its schema, inputs, run, start time and all eight baseline counters");
+
+            // ---- a second start while that run is unsettled is refused, and writes nothing
+            AutopilotRun.Session s1b = RtGateSession(d1, true);
+            Check(DelegatedRoute.StartGate(d1, s1b) == "TRANSFER_RUN_UNRESOLVED" && RtTransferRun(d1) == s1.RunId && !Directory.Exists(s1b.RunDir),
+                  "E6 a start while an earlier run has no durable result is refused with TRANSFER_RUN_UNRESOLVED; the transfer still names the earlier run");
+
+            // ---- launcher failure after dispatch followed by a clean DEFER (review S0-2 E6): the next start recovers the spending from the run's own summary
+            string d2 = Path.Combine(root, "s0t-restart");
+            string runA = AutopilotRun.NewSession(d2, "target", "downloads", DateTime.UtcNow.AddMinutes(-9)).RunId;
+            AutopilotRun.WriteContinuation(d2, "target", "downloads", runA, all);
+            AutopilotRun.Session b = RtGateSession(d2, true, 200);
+            Check(DelegatedRoute.StartGate(d2, b) == null && IsAll(b.SeriesSpent, 11, 22, 33, 44, 55, 66, 77, 88) && RtTransferRun(d2) == b.RunId, "E6 run B takes over A's budget as its baseline and writes its transfer");
+            Check(File.Exists(AutopilotRun.ContinuationPath(d2)), "E6 the binding is not consumed in one step: it stays until B's end is settled");
+            // the launcher dies here (after the dispatch): nothing of B's end is handled. B finishes at a clean DEFER.
+            string bSummary = RtSummaryFile(d2, b.RunId, RtDefer());
+            File.SetLastWriteTimeUtc(bSummary, b.StartedUtc.AddSeconds(90));
+            AutopilotRun.Session c = RtGateSession(d2, true);
+            Check(DelegatedRoute.StartGate(d2, c) == null && IsAll(c.SeriesSpent, 12, 42, 333, 4044, 55, 66, 77, 88 + 90) && RtTransferRun(d2) == c.RunId,
+                  "E6 the replacement launcher's next start recovers A+B from B's summary (counters and the 90 seconds B was alive): never a series of zero; and the transfer now names C");
+            AutopilotRun.Spend settled;
+            Check(AutopilotRun.ReadContinuation(d2, "target", "downloads", out settled) == null && IsAll(settled, 12, 42, 333, 4044, 55, 66, 77, 88 + 90) &&
+                  Json.Str(Json.ParseStrictObject(File.ReadAllBytes(AutopilotRun.ContinuationPath(d2)), 4096, 4, 64), "run_id") == b.RunId, "E6 the binding of the settled run B holds the carried total");
+
+            // ---- a failed write (review S0-2 E6): the transfer stays, the next start refuses until the write can be made, then carries
+            string d3 = Path.Combine(root, "s0t-failed-write");
+            AutopilotRun.Session w1 = RtGateSession(d3, true, 100);
+            DelegatedRoute.StartGate(d3, w1);
+            Directory.CreateDirectory(AutopilotRun.ContinuationPath(d3) + ".tmp");   // the binding cannot be written: a folder stands where its temporary file belongs
+            RtSummaryFile(d3, w1.RunId, RtDefer());   // review S0-4 K2: the run's end is the write time of its own summary, which the child has written before the launcher settles
+            AutopilotRun.Session w1End = RtEnded(w1, 4, RtDefer());
+            Check(AutopilotRun.SettleTransfer(d3, w1End, false, true) == "TRANSFER_CONTINUATION_UNWRITTEN" && RtTransferRun(d3) == w1.RunId, "E6 a failed write of the binding leaves the transfer in place");
+            AutopilotRun.Session w2 = RtGateSession(d3, true);
+            string blockedCode = DelegatedRoute.StartGate(d3, w2);
+            Check(blockedCode == "TRANSFER_CONTINUATION_UNWRITTEN", "E6 and the next start refuses (the budget is settled from the summary but cannot be written yet); it does not start from zero (" + blockedCode + ")");
+            Check(RtTransferRun(d3) == w1.RunId && !Directory.Exists(w2.RunDir), "E6 the refused start wrote no transfer of its own");
+            Directory.Delete(AutopilotRun.ContinuationPath(d3) + ".tmp");
+            Check(DelegatedRoute.StartGate(d3, w2) == null && Is(w2.SeriesSpent, 1, 20, 300, 4000) && RtTransferRun(d3) == w2.RunId, "E6 once the write can be made the next start settles and carries the spending of the run whose write failed");
+            string d3b = Path.Combine(root, "s0t-folder-binding");
+            AutopilotRun.Session w3 = RtGateSession(d3b, true);
+            DelegatedRoute.StartGate(d3b, w3);
+            RtSummaryFile(d3b, w3.RunId, RtDefer());
+            Directory.CreateDirectory(AutopilotRun.ContinuationPath(d3b));   // a folder stands where the binding file belongs
+            Check(AutopilotRun.SettleTransfer(d3b, null, false, true) == "CONTINUATION_UNREADABLE" && RtTransferRun(d3b) == w3.RunId && Directory.Exists(AutopilotRun.ContinuationPath(d3b)),
+                  "H2 a binding that is not a plain file is reported, never overwritten, and the transfer stays");
+
+            // ---- the live end of a member (what the launcher calls when the child exits)
+            string d4 = Path.Combine(root, "s0t-live");
+            AutopilotRun.Session l1 = RtGateSession(d4, true, 30);
+            DelegatedRoute.StartGate(d4, l1);
+            File.SetLastWriteTimeUtc(RtSummaryFile(d4, l1.RunId, RtDefer()), l1.StartedUtc.AddSeconds(30));   // review S0-4 K2: the run ended 30 seconds after it began
+            Check(AutopilotRun.SettleTransfer(d4, RtEnded(l1, 4, RtDefer()), false, true) == null && RtTransferRun(d4) == null && File.Exists(AutopilotRun.ContinuationPath(d4)) &&
+                  AutopilotRun.ReadContinuation(d4, "target", "downloads", out got) == null && IsAll(got, 1, 20, 300, 4000, 0, 0, 0, 30),
+                  "E6 a retryable DEFER writes the binding (counters and whole seconds) and then removes the transfer");
+            AutopilotRun.Session l2 = RtGateSession(d4, true);
+            DelegatedRoute.StartGate(d4, l2);
+            Check(Is(l2.SeriesSpent, 1, 20, 300, 4000) && AutopilotRun.SettleTransfer(d4, RtEnded(l2, 0, SeriesSummaryJson("FINAL", "TRIAL_INSTALLED_AUDITED", 0, "TRIAL_INSTALLED_AUDITED")), false, true) == null &&
+                  RtTransferRun(d4) == null && !File.Exists(AutopilotRun.ContinuationPath(d4)), "E6 any other observed end drops the binding and the transfer (the documented end of a series)");
+            foreach (string how in new[] { "stopped", "owner" })
+            {
+                string dx = Path.Combine(root, "s0t-drop-" + how);
+                AutopilotRun.WriteContinuation(dx, "target", "downloads", runA, all);
+                AutopilotRun.Session m = RtGateSession(dx, true);
+                DelegatedRoute.StartGate(dx, m);
+                AutopilotRun.Session ended = how == "stopped" ? RtEnded(m, 3, SeriesSummaryJson("REFUSED", "STOPPED", 3, "STOPPED")) : RtEnded(m, 4, RtDefer());
+                Check(AutopilotRun.SettleTransfer(dx, ended, how == "owner", true) == null && RtTransferRun(dx) == null && !File.Exists(AutopilotRun.ContinuationPath(dx)),
+                      "E6 " + how + ": the binding and the transfer are dropped together, by a documented end of the series");
+            }
+            string d5 = Path.Combine(root, "s0t-unrecorded");
+            AutopilotRun.Session u = RtGateSession(d5, true);
+            DelegatedRoute.StartGate(d5, u);
+            Check(AutopilotRun.SettleTransfer(d5, RtEnded(u, 4, RtDefer()), false, false) == "TRANSFER_END_UNRECORDED" && RtTransferRun(d5) == u.RunId && !File.Exists(AutopilotRun.ContinuationPath(d5)),
+                  "E6 an end the launcher could not record leaves the transfer in place and settles nothing");
+
+            // ---- a restored run: the summary on disk carries the result, the exit code was not observed
+            string d6 = Path.Combine(root, "s0t-orphan");
+            AutopilotRun.Session o = RtGateSession(d6, true, 50);
+            DelegatedRoute.StartGate(d6, o);
+            AutopilotRun.Session orphan = o.Snapshot();
+            orphan.Orphan = true; orphan.Finished = true; orphan.ExitCode = -1; orphan.Outcome = null;
+            Check(AutopilotRun.SettleTransfer(d6, orphan, false, true) == "TRANSFER_RUN_UNRESOLVED" && RtTransferRun(d6) == o.RunId, "E6 a restored run without a readable summary leaves the transfer in place");
+            orphan.Outcome = ParseSummary(RtDefer(), 4);
+            Check(AutopilotRun.SettleTransfer(d6, orphan, false, true) == "TRANSFER_RUN_UNRESOLVED" && RtTransferRun(d6) == o.RunId && !File.Exists(AutopilotRun.ContinuationPath(d6)),
+                  "K2 a restored run whose summary file is absent has no end either: unresolved, the transfer stays and no binding is written");
+            File.SetLastWriteTimeUtc(RtSummaryFile(d6, o.RunId, RtDefer()), o.StartedUtc.AddSeconds(50));   // review S0-4 K2: the run ended 50 seconds after it began
+            Check(AutopilotRun.SettleTransfer(d6, orphan, false, true) == null && RtTransferRun(d6) == null && AutopilotRun.ReadContinuation(d6, "target", "downloads", out got) == null && IsAll(got, 1, 20, 300, 4000, 0, 0, 0, 50),
+                  "E6 a restored run with a retryable DEFER summary carries its spending");
+            AutopilotRun.Session o2 = RtGateSession(d6, true);
+            DelegatedRoute.StartGate(d6, o2);
+            AutopilotRun.Session orphan2 = o2.Snapshot();
+            orphan2.Orphan = true; orphan2.Finished = true; orphan2.ExitCode = -1; orphan2.Outcome = ParseSummary(SeriesSummaryJson("REFUSED", "STOPPED", 3, "STOPPED"), 3);
+            Check(AutopilotRun.SettleTransfer(d6, orphan2, false, true) == null && RtTransferRun(d6) == null && !File.Exists(AutopilotRun.ContinuationPath(d6)), "E6 a restored run that ended in any other way drops the budget");
+
+            // ---- a transfer that names another run, or cannot be trusted, is never read as nothing
+            string d7 = Path.Combine(root, "s0t-other");
+            AutopilotRun.Session x = RtGateSession(d7, true);
+            DelegatedRoute.StartGate(d7, x);
+            AutopilotRun.Session stranger = RtGateSession(d7, true);
+            Check(AutopilotRun.SettleTransfer(d7, RtEnded(stranger, 4, RtDefer()), false, true) == "TRANSFER_OTHER_RUN" && RtTransferRun(d7) == x.RunId, "E6 the end of another run does not settle a transfer");
+            string goodTransfer = File.ReadAllText(AutopilotRun.TransferPath(d7));
+            foreach (string bad in new[] { "", "{", "[]", "null", goodTransfer.Replace("\"schema\"", "\"schemx\""), goodTransfer.Replace("modops.autopilot-transfer.v1", "modops.autopilot-transfer.v0"),
+                goodTransfer.Replace("\"run_id\"", "\"extra\":1,\"run_id\""), goodTransfer.Replace(x.RunId, "run-1"), goodTransfer.Replace("\"target\":\"target\"", "\"target\":\"\""),
+                goodTransfer.Replace("\"started_utc\":\"" + x.StartedUtc.ToString("o", CultureInfo.InvariantCulture) + "\"", "\"started_utc\":\"yesterday\""),
+                goodTransfer.Replace("\"attempts\":0,", ""), goodTransfer.Replace("\"stage_seconds\":0", "\"stage_seconds\":-1"), goodTransfer.Replace("\"stage_seconds\":0", "\"stage_seconds\":0,\"surprise\":1") })
+            {
+                File.WriteAllText(AutopilotRun.TransferPath(d7), bad, new UTF8Encoding(false));
+                AutopilotRun.Session next = RtGateSession(d7, true);
+                Check(DelegatedRoute.StartGate(d7, next) == "TRANSFER_INVALID" && AutopilotRun.SettleTransfer(d7, null, false, true) == "TRANSFER_INVALID" && !Directory.Exists(next.RunDir) && !File.Exists(AutopilotRun.ContinuationPath(d7)),
+                      "E6 a damaged transfer refuses every start and settles nothing: " + (bad.Length > 40 ? bad.Substring(0, 40) : bad));
+            }
+            File.Delete(AutopilotRun.TransferPath(d7));
+            Directory.CreateDirectory(AutopilotRun.TransferPath(d7));
+            Check(DelegatedRoute.StartGate(d7, RtGateSession(d7, true)) == "TRANSFER_UNREADABLE", "E6 a transfer that is not a plain file refuses the start");
+            Directory.Delete(AutopilotRun.TransferPath(d7));
+            Check(AutopilotRun.ClearTransfer(d7) && AutopilotRun.ClearTransfer(d7), "E6 clearing an absent transfer succeeds");
+
+            // ---- the start that cannot write its transfer does not start; one that does not dispatch releases the transfer and the binding is still there
+            string d8 = Path.Combine(root, "s0t-unwritten");
+            Directory.CreateDirectory(Path.Combine(d8, "autopilot"));
+            Directory.CreateDirectory(AutopilotRun.TransferPath(d8) + ".tmp");   // the temporary file of the atomic write cannot be created
+            AutopilotRun.Session blocked = RtGateSession(d8, true);
+            Check(DelegatedRoute.StartGate(d8, blocked) == "TRANSFER_UNWRITTEN" && !File.Exists(AutopilotRun.TransferPath(d8)), "E6 a start that cannot write its transfer is refused");
+            string d9 = Path.Combine(root, "s0t-release");
+            AutopilotRun.WriteContinuation(d9, "target", "downloads", runA, all);
+            AutopilotRun.Session r1 = RtGateSession(d9, true);
+            DelegatedRoute.StartGate(d9, r1);
+            Check(AutopilotRun.ClearTransfer(d9) && AutopilotRun.ReadContinuation(d9, "target", "downloads", out got) == null && IsAll(got, 11, 22, 33, 44, 55, 66, 77, 88),
+                  "E6 a start that did not dispatch releases its transfer and leaves the carried binding as it was");
+            AutopilotRun.Session r2 = RtGateSession(d9, true);
+            Check(DelegatedRoute.StartGate(d9, r2) == null && IsAll(r2.SeriesSpent, 11, 22, 33, 44, 55, 66, 77, 88), "E6 and the next start carries it again, not a budget of zero");
+
+            // ---- a binding for other inputs carries nothing into this run and is replaced or dropped when this run ends
+            string d10 = Path.Combine(root, "s0t-foreign");
+            AutopilotRun.WriteContinuation(d10, "other-target", "downloads", runA, all);
+            AutopilotRun.Session f = RtGateSession(d10, true);
+            Check(DelegatedRoute.StartGate(d10, f) == null && IsAll(f.SeriesSpent, 0, 0, 0, 0, 0, 0, 0, 0) && RtTransferRun(d10) == f.RunId, "E6 a binding for other inputs carries nothing: the baseline is zero");
+            string d10b = Path.Combine(root, "s0t-foreign-downloads");
+            AutopilotRun.WriteContinuation(d10b, "target", "other-downloads", runA, all);
+            AutopilotRun.Session fb = RtGateSession(d10b, true);
+            Check(DelegatedRoute.StartGate(d10b, fb) == null && IsAll(fb.SeriesSpent, 0, 0, 0, 0, 0, 0, 0, 0) && RtTransferRun(d10b) == fb.RunId, "K1 a binding for other downloads carries nothing either: the baseline is zero");
+
+            // ---- the other starts: an observed run carries no budget, so an unsettled transfer neither blocks it nor is touched by it
+            string d11 = Path.Combine(root, "s0t-observed");
+            AutopilotRun.Session m1 = RtGateSession(d11, true);
+            DelegatedRoute.StartGate(d11, m1);
+            string before = File.ReadAllText(AutopilotRun.TransferPath(d11));
+            AutopilotRun.Session obs = RtGateSession(d11, false);
+            Check(DelegatedRoute.StartGate(d11, obs) == "TRANSFER_RUN_UNRESOLVED" && File.ReadAllText(AutopilotRun.TransferPath(d11)) == before && obs.SeriesSpent == null && !Directory.Exists(obs.RunDir),
+                  "H2 an observed start is refused while an earlier run's handoff is unresolved, and writes nothing");
+            AutopilotRun.Session routeRun = RtGateSession(d11, true);
+            routeRun.StartedBy = AutopilotRun.RouteStart;
+            Check(DelegatedRoute.StartGate(d11, routeRun) == "TRANSFER_RUN_UNRESOLVED" && File.ReadAllText(AutopilotRun.TransferPath(d11)) == before && !Directory.Exists(routeRun.RunDir),
+                  "H2 a start that is not the owner's click is refused the same way, and writes nothing");
+            string d11b = Path.Combine(root, "s0t-observed-clean");
+            AutopilotRun.Session obsClean = RtGateSession(d11b, false);
+            AutopilotRun.Session routeClean = RtGateSession(d11b, true);
+            routeClean.StartedBy = AutopilotRun.RouteStart;
+            Check(DelegatedRoute.StartGate(d11b, obsClean) == null && DelegatedRoute.StartGate(d11b, routeClean) == null && !File.Exists(AutopilotRun.TransferPath(d11b)) && obsClean.SeriesSpent == null,
+                  "H2 control: with no unresolved handoff an observed start and a route start pass the gate and write no transfer (an observed run carries no budget)");
+
+            // ---- a drop that cannot remove the binding leaves the transfer in place: the budget is never forgotten half way
+            string d13 = Path.Combine(root, "s0t-undeletable");
+            AutopilotRun.Session u13 = RtGateSession(d13, true);
+            DelegatedRoute.StartGate(d13, u13);
+            Directory.CreateDirectory(Path.Combine(AutopilotRun.ContinuationPath(d13), "keep"));   // a folder with content where the binding file belongs: it cannot be deleted
+            Check(AutopilotRun.SettleTransfer(d13, RtEnded(u13, 4, RtDefer()), true, true) == "CONTINUATION_UNCLEARED" && RtTransferRun(d13) == u13.RunId,
+                  "E6 a drop that cannot remove the binding leaves the transfer in place");
+            AutopilotRun.Session next13 = RtGateSession(d13, true);
+            Check(DelegatedRoute.StartGate(d13, next13) != null && RtTransferRun(d13) == u13.RunId, "E6 and the next start refuses; it does not start from a budget of zero");
+
+            // ---- H2 sequence 1: a live run that exits with no readable summary has an unknown result. The budget is kept (never a budget of zero) and every start is refused
+            string d14 = Path.Combine(root, "s0t-unknown-live");
+            AutopilotRun.WriteContinuation(d14, "target", "downloads", runA, all);
+            AutopilotRun.Session u14 = RtGateSession(d14, true);
+            DelegatedRoute.StartGate(d14, u14);
+            AutopilotRun.Session ended14 = u14.Snapshot();
+            ended14.Finished = true; ended14.ExitCode = 1; ended14.Outcome = null;
+            Check(AutopilotRun.SettleEnd(d14, ended14, false, true) == "TRANSFER_RUN_UNRESOLVED" && RtTransferRun(d14) == u14.RunId && File.Exists(AutopilotRun.ContinuationPath(d14)),
+                  "H2 a live run with no readable result keeps the transfer and the carried binding");
+            ended14.ExitCode = 4;
+            RtSummaryFile(d14, u14.RunId, "{\"not\":\"a summary\"}");
+            Check(AutopilotRun.SettleEnd(d14, ended14, false, true) == "TRANSFER_RUN_UNRESOLVED" && RtTransferRun(d14) == u14.RunId, "H2 a malformed summary is no result either, even with the exit code of a deferral");
+            foreach (bool click in new[] { true, false })
+            {
+                AutopilotRun.Session blocked14 = RtGateSession(d14, click);
+                Check(DelegatedRoute.StartGate(d14, blocked14) == "TRANSFER_RUN_UNRESOLVED" && RtTransferRun(d14) == u14.RunId && !Directory.Exists(blocked14.RunDir) && IsAll(blocked14.SeriesSpent == null ? AutopilotRun.Spend.Zero : blocked14.SeriesSpent, 0, 0, 0, 0, 0, 0, 0, 0),
+                      "H2 and the next " + (click ? "click" : "observed") + " start is refused: the unresolved run is not a series of zero");
+            }
+            Check(AutopilotRun.ClearContinuation(d14) && AutopilotRun.ClearTransfer(d14), "H2 the owner's Cancel series resolves it");
+            AutopilotRun.Session after14 = RtGateSession(d14, true);
+            Check(DelegatedRoute.StartGate(d14, after14) == null && IsAll(after14.SeriesSpent, 0, 0, 0, 0, 0, 0, 0, 0), "H2 and only then does the next start begin a new series");
+            // a summary that arrives later (a restart, the child's late write) settles the very same transfer from its own result
+            string d15 = Path.Combine(root, "s0t-late-summary");
+            AutopilotRun.Session u15 = RtGateSession(d15, true, 60);
+            DelegatedRoute.StartGate(d15, u15);
+            AutopilotRun.Session ended15 = u15.Snapshot();
+            ended15.Finished = true; ended15.ExitCode = 4; ended15.Outcome = null;
+            Check(AutopilotRun.SettleEnd(d15, ended15, false, true) == "TRANSFER_RUN_UNRESOLVED", "H2 no summary yet: unresolved");
+            RtSummaryFile(d15, u15.RunId, RtDefer());
+            AutopilotRun.Session next15 = RtGateSession(d15, true);
+            Check(DelegatedRoute.StartGate(d15, next15) == null && Is(next15.SeriesSpent, 1, 20, 300, 4000) && next15.SeriesSpent.StageSeconds >= 60, "H2 the summary that arrives later settles the same transfer and its spending is carried");
+
+            // ---- H2 sequence 2: a launcher-state failure ends the in-memory series object but is not the owner's cancel. The host passes the owner's explicit end on its own
+            string d16 = Path.Combine(root, "s0t-state-failure");
+            AutopilotRun.WriteContinuation(d16, "target", "downloads", runA, all);
+            AutopilotRun.Session u16 = RtGateSession(d16, true);
+            DelegatedRoute.StartGate(d16, u16);
+            Check(AutopilotRun.SettleEnd(d16, RtEnded(u16, 4, RtDefer()), false, false) == "TRANSFER_END_UNRECORDED" && RtTransferRun(d16) == u16.RunId && File.Exists(AutopilotRun.ContinuationPath(d16)),
+                  "H2 the state of the end could not be saved and the owner cancelled nothing: the transfer and the binding stay (TRANSFER_END_UNRECORDED), they are not dropped as a cancel");
+            AutopilotRun.Session blocked16 = RtGateSession(d16, true);
+            Check(DelegatedRoute.StartGate(d16, blocked16) == "TRANSFER_RUN_UNRESOLVED" && RtTransferRun(d16) == u16.RunId, "H2 the next start is refused while the run has no readable summary of its own");
+            RtSummaryFile(d16, u16.RunId, RtDefer());
+            AutopilotRun.Session carried16 = RtGateSession(d16, true);
+            Check(DelegatedRoute.StartGate(d16, carried16) == null && Is(carried16.SeriesSpent, 12, 42, 333, 4044), "H2 once the summary is there the same transfer settles and the earlier budget plus this run's spending is carried, not lost");
+            string d17 = Path.Combine(root, "s0t-owner-cancel");
+            AutopilotRun.Session u17 = RtGateSession(d17, true);
+            DelegatedRoute.StartGate(d17, u17);
+            Check(AutopilotRun.SettleEnd(d17, RtEnded(u17, 4, RtDefer()), true, false) == null && RtTransferRun(d17) == null && !File.Exists(AutopilotRun.ContinuationPath(d17)),
+                  "H2 an explicit owner Cancel or Stop drops the budget even when the state could not be saved");
+            string d18 = Path.Combine(root, "s0t-owner-stop-entry");
+            AutopilotRun.Session u18 = RtGateSession(d18, true);
+            DelegatedRoute.StartGate(d18, u18);
+            AutopilotRun.RequestStop(d18);
+            Check(AutopilotRun.SettleEnd(d18, RtEnded(u18, 4, RtDefer()), false, true) == null && RtTransferRun(d18) == null && !File.Exists(AutopilotRun.ContinuationPath(d18)),
+                  "H2 a Stop entry that is still pending is the owner's end too");
+
+            // ---- review S0-4 K2: a settlement is idempotent, and the end of a run is one durable value (the write time of its own summary) for a live and for a restored member
+            string d19 = Path.Combine(root, "s0t-replay");
+            AutopilotRun.Session u19 = RtGateSession(d19, true, 120);
+            DelegatedRoute.StartGate(d19, u19);
+            string summary19 = RtSummaryFile(d19, u19.RunId, RtDefer());
+            File.SetLastWriteTimeUtc(summary19, u19.StartedUtc.AddSeconds(90));
+            AutopilotRun.Spend first19;
+            byte[] bytes19;
+            using (FileStream hold = new FileStream(AutopilotRun.TransferPath(d19), FileMode.Open, FileAccess.Read, FileShare.Read))   // the transfer cannot be removed while this handle is open
+            {
+                Check(AutopilotRun.SettleTransfer(d19, RtEnded(u19, 4, RtDefer()), false, true, u19.StartedUtc.AddSeconds(300)) == "TRANSFER_UNCLEARED" && RtTransferRun(d19) == u19.RunId,
+                      "K2 the live settlement wrote the binding but could not remove the transfer");
+                Check(AutopilotRun.ReadContinuation(d19, "target", "downloads", out first19) == null && first19 != null && IsAll(first19, 1, 20, 300, 4000, 0, 0, 0, 90),
+                      "K2 the binding holds the 90 seconds up to the write of the run's summary: not the 300 of the observation, not the 120 since the run began (" + (first19 == null ? "none" : first19.StageSeconds.ToString()) + ")");
+                bytes19 = File.ReadAllBytes(AutopilotRun.ContinuationPath(d19));
+                foreach (int secondsAfterStart in new[] { 5000, 10, 90, 300 })
+                {
+                    DateTime observed = u19.StartedUtc.AddSeconds(secondsAfterStart);
+                    Check(AutopilotRun.SettleTransfer(d19, RtEnded(u19, 4, RtDefer()), false, true, observed) == "TRANSFER_UNCLEARED" && AutopilotRun.SettleTransfer(d19, null, false, true, observed) == "TRANSFER_UNCLEARED" &&
+                          SameBytes(File.ReadAllBytes(AutopilotRun.ContinuationPath(d19)), bytes19) && RtTransferRun(d19) == u19.RunId,
+                          "K2 a live and a restored replay observed " + secondsAfterStart + " seconds after the start keep the persisted binding byte for byte and only retry the removal");
+                }
+                File.SetLastWriteTimeUtc(summary19, u19.StartedUtc.AddSeconds(600));
+                Check(AutopilotRun.SettleTransfer(d19, null, false, true, u19.StartedUtc.AddSeconds(5000)) == "TRANSFER_UNCLEARED" && SameBytes(File.ReadAllBytes(AutopilotRun.ContinuationPath(d19)), bytes19),
+                      "K2 a replay that finds a later write time on the summary keeps the persisted binding");
+                File.SetLastWriteTimeUtc(summary19, u19.StartedUtc.AddSeconds(5));
+                Check(AutopilotRun.SettleTransfer(d19, null, false, true, u19.StartedUtc.AddSeconds(5000)) == "TRANSFER_UNCLEARED" && SameBytes(File.ReadAllBytes(AutopilotRun.ContinuationPath(d19)), bytes19),
+                      "K2 and a replay that finds an earlier write time keeps it too");
+            }
+            AutopilotRun.Session replay19 = RtGateSession(d19, true);
+            AutopilotRun.Spend again19;
+            Check(DelegatedRoute.StartGate(d19, replay19) == null && AutopilotRun.ReadContinuation(d19, "target", "downloads", out again19) == null && again19 != null && IsAll(again19, 1, 20, 300, 4000, 0, 0, 0, 90) &&
+                  SameBytes(File.ReadAllBytes(AutopilotRun.ContinuationPath(d19)), bytes19) && IsAll(replay19.SeriesSpent, 1, 20, 300, 4000, 0, 0, 0, 90) && RtTransferRun(d19) == replay19.RunId,
+                  "K2 once the transfer can be removed the next start ends the settlement from the same binding: byte for byte, 90 seconds carried; the transfer is then the new run's");
+            // one end value, whichever route settles it and whenever it is observed (the summary was written 90 seconds after the start)
+            foreach (bool live in new[] { true, false })
+            {
+                string dl = Path.Combine(root, "s0t-same-end-" + (live ? "live" : "restored"));
+                AutopilotRun.Session ul = RtGateSession(dl, true, 400);
+                DelegatedRoute.StartGate(dl, ul);
+                File.SetLastWriteTimeUtc(RtSummaryFile(dl, ul.RunId, RtDefer()), ul.StartedUtc.AddSeconds(90));
+                Check(AutopilotRun.SettleTransfer(dl, live ? RtEnded(ul, 4, RtDefer()) : null, false, true, ul.StartedUtc.AddSeconds(live ? 350 : 3000)) == null && AutopilotRun.ReadContinuation(dl, "target", "downloads", out got) == null &&
+                      IsAll(got, 1, 20, 300, 4000, 0, 0, 0, 90) && RtTransferRun(dl) == null,
+                      "K2 a " + (live ? "live" : "restored") + " member's end is the 90 seconds up to the write of its summary, whatever the time of the observation");
+            }
+            // the bounds of that end: never later than it is observed, never before the run started
+            string d19c = Path.Combine(root, "s0t-end-observed");
+            AutopilotRun.Session u19c = RtGateSession(d19c, true, 400);
+            DelegatedRoute.StartGate(d19c, u19c);
+            File.SetLastWriteTimeUtc(RtSummaryFile(d19c, u19c.RunId, RtDefer()), u19c.StartedUtc.AddSeconds(90));
+            Check(AutopilotRun.SettleTransfer(d19c, null, false, true, u19c.StartedUtc.AddSeconds(30)) == null && AutopilotRun.ReadContinuation(d19c, "target", "downloads", out got) == null && IsAll(got, 1, 20, 300, 4000, 0, 0, 0, 30),
+                  "K2 a summary dated after the moment it is observed ends the run at that moment, not later");
+            string d19d = Path.Combine(root, "s0t-end-before-start");
+            AutopilotRun.Session u19d = RtGateSession(d19d, true, 400);
+            DelegatedRoute.StartGate(d19d, u19d);
+            File.SetLastWriteTimeUtc(RtSummaryFile(d19d, u19d.RunId, RtDefer()), u19d.StartedUtc.AddSeconds(-50));
+            Check(AutopilotRun.SettleTransfer(d19d, null, false, true, u19d.StartedUtc.AddSeconds(3000)) == null && AutopilotRun.ReadContinuation(d19d, "target", "downloads", out got) == null && IsAll(got, 1, 20, 300, 4000, 0, 0, 0, 0),
+                  "K2 a summary dated before the run started ends the run at its start: no negative or invented time");
+            // a member without a summary file of its own has no end: unresolved, nothing written, the transfer stays (the production launcher reads the result from that very file)
+            string d19e = Path.Combine(root, "s0t-end-no-summary");
+            AutopilotRun.Session u19e = RtGateSession(d19e, true, 60);
+            DelegatedRoute.StartGate(d19e, u19e);
+            Check(AutopilotRun.SettleEnd(d19e, RtEnded(u19e, 4, RtDefer()), false, true) == "TRANSFER_RUN_UNRESOLVED" && RtTransferRun(d19e) == u19e.RunId && !File.Exists(AutopilotRun.ContinuationPath(d19e)),
+                  "K2 a live member whose summary file is absent has no end: unresolved, no binding is written and the transfer stays");
+            // a persisted binding of the same run with larger counters than the summary: kept exactly as it is
+            string d20 = Path.Combine(root, "s0t-replay-larger");
+            AutopilotRun.Session u20 = RtGateSession(d20, true, 30);
+            DelegatedRoute.StartGate(d20, u20);
+            RtSummaryFile(d20, u20.RunId, RtDefer());
+            AutopilotRun.WriteContinuation(d20, "target", "downloads", u20.RunId, new AutopilotRun.Spend(9, 99, 999, 9999, 7, 8, 9, 5000));
+            byte[] bytes20 = File.ReadAllBytes(AutopilotRun.ContinuationPath(d20));
+            Check(AutopilotRun.SettleTransfer(d20, null, false, true) == null && AutopilotRun.ReadContinuation(d20, "target", "downloads", out got) == null && got.NetworkRequests == 9 && got.NetworkBytes == 99 && got.NexusRequests == 999 &&
+                  got.DiskBytes == 9999 && got.DownloadBytes == 7 && got.Attempts == 8 && got.Exclusions == 9 && got.StageSeconds == 5000 && SameBytes(File.ReadAllBytes(AutopilotRun.ContinuationPath(d20)), bytes20) && RtTransferRun(d20) == null,
+                  "K2 a binding of the same run with larger counters is kept byte for byte; the transfer is then removed");
+            // a binding that is there but cannot be trusted stops the settlement instead of being overwritten
+            string d21 = Path.Combine(root, "s0t-replay-damaged");
+            AutopilotRun.Session u21 = RtGateSession(d21, true);
+            DelegatedRoute.StartGate(d21, u21);
+            RtSummaryFile(d21, u21.RunId, RtDefer());
+            File.WriteAllText(AutopilotRun.ContinuationPath(d21), "{", new UTF8Encoding(false));
+            Check(AutopilotRun.SettleTransfer(d21, null, false, true) == "CONTINUATION_INVALID" && RtTransferRun(d21) == u21.RunId && File.ReadAllText(AutopilotRun.ContinuationPath(d21)) == "{",
+                  "H2 a damaged binding is reported, not overwritten, and the transfer stays");
+            // K2: nothing of this run's binding is recomputed, so a binding of the same run with smaller counters is not raised either
+            string d22 = Path.Combine(root, "s0t-replay-smaller");
+            AutopilotRun.Session u22 = RtGateSession(d22, true, 30);
+            DelegatedRoute.StartGate(d22, u22);
+            RtSummaryFile(d22, u22.RunId, RtDefer());
+            AutopilotRun.WriteContinuation(d22, "target", "downloads", u22.RunId, new AutopilotRun.Spend(0, 0, 0, 0, 0, 0, 0, 1));
+            byte[] bytes22 = File.ReadAllBytes(AutopilotRun.ContinuationPath(d22));
+            Check(AutopilotRun.SettleTransfer(d22, null, false, true) == null && AutopilotRun.ReadContinuation(d22, "target", "downloads", out got) == null && IsAll(got, 0, 0, 0, 0, 0, 0, 0, 1) &&
+                  SameBytes(File.ReadAllBytes(AutopilotRun.ContinuationPath(d22)), bytes22) && RtTransferRun(d22) == null,
+                  "K2 a persisted binding of the same run with smaller counters is neither lowered nor raised by a settlement: it stays as persisted");
+            // and only a binding of THIS run counts as persisted: another run's binding, even with larger counters, is replaced like any earlier baseline
+            string d23 = Path.Combine(root, "s0t-replay-other-run");
+            AutopilotRun.Session u23 = RtGateSession(d23, true, 30);
+            DelegatedRoute.StartGate(d23, u23);
+            RtSummaryFile(d23, u23.RunId, RtDefer());
+            AutopilotRun.WriteContinuation(d23, "target", "downloads", runA, new AutopilotRun.Spend(9, 99, 999, 9999, 7, 8, 9, 5000));
+            Check(AutopilotRun.SettleTransfer(d23, null, false, true) == null && AutopilotRun.ReadContinuation(d23, "target", "downloads", out got) == null && Is(got, 1, 20, 300, 4000) && got.StageSeconds < 5000 &&
+                  RtTransferRun(d23) == null, "H2 a binding that names another run is not this run's persisted value");
+
+            // ---- review S0-4 K1: one validator for the continuation binding. A binding that is there with a null, non-string, empty or malformed identity (or a wrong schema, key set or
+            // counter) is neither this run's nor another run's: a settlement does not repair it, both files are kept and every later start is refused
+            string k1Spent = "{\"network_requests\":9,\"network_bytes\":99,\"nexus_requests\":999,\"disk_bytes\":9999,\"download_bytes\":7,\"attempts\":8,\"exclusions\":9,\"stage_seconds\":5000}";
+            Func<string, string, string, string, string> k1Binding = delegate(string schema, string target, string downloads, string run)
+            { return "{\"schema\":" + schema + ",\"target\":" + target + ",\"downloads\":" + downloads + ",\"run_id\":" + run + ",\"spent\":" + k1Spent + "}"; };
+            // every case is a text with the placeholder @RUN@ for the run whose settlement it meets: the identity under test is the only thing wrong with the document
+            string okSchema = "\"modops.autopilot-continuation.v1\"", okTarget = "\"target\"", okDownloads = "\"downloads\"", okRun = "\"@RUN@\"";
+            List<string> k1Labels = new List<string>(), k1Texts = new List<string>();
+            foreach (string field in new[] { "schema", "target", "downloads", "run_id" })
+            {
+                List<string> k1Bad = new List<string> { "null", "5", "true", "\"\"", "[\"x\"]", "{}" };
+                if (field == "schema") { k1Bad.Add("\"modops.autopilot-continuation.v0\""); }
+                if (field == "run_id") { k1Bad.Add("\"run-1\""); k1Bad.Add("\"run-20261024T101010123Z-ABCDEF12\""); k1Bad.Add("\"run-20261024T101010123Z-abcdef12x\""); }
+                foreach (string bad in k1Bad)
+                {
+                    k1Labels.Add(field + " = " + bad);
+                    k1Texts.Add(k1Binding(field == "schema" ? bad : okSchema, field == "target" ? bad : okTarget, field == "downloads" ? bad : okDownloads, field == "run_id" ? bad : okRun));
+                }
+            }
+            string k1Ok = k1Binding(okSchema, okTarget, okDownloads, okRun);
+            k1Labels.Add("an unknown extra key"); k1Texts.Add(k1Ok.Replace("\"spent\":", "\"extra\":1,\"spent\":"));
+            k1Labels.Add("no target key"); k1Texts.Add(k1Ok.Replace("\"target\":\"target\",", ""));
+            k1Labels.Add("no run_id key"); k1Texts.Add(k1Ok.Replace("\"run_id\":\"@RUN@\",", ""));
+            k1Labels.Add("seven counters"); k1Texts.Add(k1Ok.Replace("\"attempts\":8,", ""));
+            k1Labels.Add("a negative counter"); k1Texts.Add(k1Ok.Replace("\"stage_seconds\":5000", "\"stage_seconds\":-1"));
+            k1Labels.Add("a fractional counter"); k1Texts.Add(k1Ok.Replace("\"stage_seconds\":5000", "\"stage_seconds\":5.5"));
+            k1Labels.Add("spent that is not an object"); k1Texts.Add(k1Ok.Replace(k1Spent, "5"));
+            foreach (string other in new[] { "", "[]", "null", "{", "\"text\"" }) { k1Labels.Add("the document [" + other + "]"); k1Texts.Add(other); }
+            Check(k1Texts.Count == 40 && k1Labels.Count == 40, "K1 the table holds the 28 identity cases (7 schema, 6 target, 6 downloads, 9 run id) and the 12 shape cases (" + k1Texts.Count + ")");
+            for (int k1i = 0; k1i < k1Texts.Count; k1i++)
+            {
+                string dk = Path.Combine(root, "s0t-k1-" + (k1i + 1));
+                AutopilotRun.Session uk = RtGateSession(dk, true, 30);
+                DelegatedRoute.StartGate(dk, uk);
+                RtSummaryFile(dk, uk.RunId, RtDefer());
+                File.WriteAllText(AutopilotRun.ContinuationPath(dk), k1Texts[k1i].Replace("@RUN@", uk.RunId), new UTF8Encoding(false));
+                byte[] k1Binding0 = File.ReadAllBytes(AutopilotRun.ContinuationPath(dk)), k1Transfer0 = File.ReadAllBytes(AutopilotRun.TransferPath(dk));
+                string viaEnd = AutopilotRun.SettleEnd(dk, RtEnded(uk, 4, RtDefer()), false, true);
+                string viaRestart = AutopilotRun.SettleTransfer(dk, null, false, true);
+                AutopilotRun.Session nextk = RtGateSession(dk, true);
+                string viaGate = DelegatedRoute.StartGate(dk, nextk);
+                AutopilotRun.Spend ofRun, carriedK;
+                string viaOfRun = AutopilotRun.ReadContinuationOfRun(dk, uk.RunId, out ofRun), viaCarried = AutopilotRun.ReadContinuation(dk, "target", "downloads", out carriedK);
+                Check(viaEnd == "CONTINUATION_INVALID" && viaRestart == "CONTINUATION_INVALID" && viaGate == "CONTINUATION_INVALID" && viaOfRun == "CONTINUATION_INVALID" && viaCarried == "CONTINUATION_INVALID" && ofRun == null && carriedK == null &&
+                      SameBytes(File.ReadAllBytes(AutopilotRun.ContinuationPath(dk)), k1Binding0) && SameBytes(File.ReadAllBytes(AutopilotRun.TransferPath(dk)), k1Transfer0) && RtTransferRun(dk) == uk.RunId && !Directory.Exists(nextk.RunDir),
+                      "K1 a binding with " + k1Labels[k1i] + ": the live end, the restart settlement, the next start and both readers refuse it (" + viaEnd + "," + viaRestart + "," + viaGate + "," + viaOfRun + "," + viaCarried + "); both files are as they were");
+                // with no transfer to settle the next start reads the binding itself and refuses it with the same code, writing nothing of its own
+                AutopilotRun.Session lone = RtGateSession(dk, true);
+                Check(AutopilotRun.ClearTransfer(dk) && DelegatedRoute.StartGate(dk, lone) == "CONTINUATION_INVALID" && RtTransferRun(dk) == null && !Directory.Exists(lone.RunDir) && SameBytes(File.ReadAllBytes(AutopilotRun.ContinuationPath(dk)), k1Binding0),
+                      "K1 a binding with " + k1Labels[k1i] + " also refuses the start that has no transfer to settle, and writes nothing");
+            }
+            // control: the same shape with a well-formed identity of another run is settled like any earlier baseline
+            string dkc = Path.Combine(root, "s0t-k1-control");
+            AutopilotRun.Session ukc = RtGateSession(dkc, true, 30);
+            DelegatedRoute.StartGate(dkc, ukc);
+            RtSummaryFile(dkc, ukc.RunId, RtDefer());
+            File.WriteAllText(AutopilotRun.ContinuationPath(dkc), k1Binding(okSchema, okTarget, okDownloads, "\"" + runA + "\""), new UTF8Encoding(false));
+            Check(AutopilotRun.SettleEnd(dkc, RtEnded(ukc, 4, RtDefer()), false, true) == null && RtTransferRun(dkc) == null && AutopilotRun.ReadContinuation(dkc, "target", "downloads", out got) == null && Is(got, 1, 20, 300, 4000) &&
+                  Json.Str(Json.ParseStrictObject(File.ReadAllBytes(AutopilotRun.ContinuationPath(dkc)), 4096, 4, 64), "run_id") == ukc.RunId,
+                  "K1 control: a well-formed binding of another run is replaced by this run's settlement");
+
+            // ---- review S0-5 L1: an automatic end that is not the owner's explicit Stop or Cancel validates the binding before it drops it. A run that ends in any way but a retryable DEFER
+            // drops the carried budget; a binding that is there and cannot be trusted is not silently deleted (the next start would begin at zero): CONTINUATION_INVALID, both files kept
+            string l1Stopped = SeriesSummaryJson("REFUSED", "STOPPED", 3, "STOPPED");
+            for (int l1i = 0; l1i < k1Texts.Count; l1i++)
+            {
+                string dl1 = Path.Combine(root, "s0t-l1-" + (l1i + 1));
+                AutopilotRun.Session ul1 = RtGateSession(dl1, true, 30);
+                DelegatedRoute.StartGate(dl1, ul1);
+                RtSummaryFile(dl1, ul1.RunId, l1Stopped);
+                File.WriteAllText(AutopilotRun.ContinuationPath(dl1), k1Texts[l1i].Replace("@RUN@", ul1.RunId), new UTF8Encoding(false));
+                byte[] l1Binding0 = File.ReadAllBytes(AutopilotRun.ContinuationPath(dl1)), l1Transfer0 = File.ReadAllBytes(AutopilotRun.TransferPath(dl1));
+                string l1Live = AutopilotRun.SettleEnd(dl1, RtEnded(ul1, 3, l1Stopped), false, true);          // a live member with a non-retryable summary
+                string l1Restored = AutopilotRun.SettleTransfer(dl1, null, false, true);                       // the same run settled after a restart, from its summary file
+                AutopilotRun.Session l1Next = RtGateSession(dl1, true);
+                string l1Gate = DelegatedRoute.StartGate(dl1, l1Next);
+                Check(l1Live == "CONTINUATION_INVALID" && l1Restored == "CONTINUATION_INVALID" && l1Gate == "CONTINUATION_INVALID" &&
+                      SameBytes(File.ReadAllBytes(AutopilotRun.ContinuationPath(dl1)), l1Binding0) && SameBytes(File.ReadAllBytes(AutopilotRun.TransferPath(dl1)), l1Transfer0) && RtTransferRun(dl1) == ul1.RunId && !Directory.Exists(l1Next.RunDir),
+                      "L1 a binding with " + k1Labels[l1i] + " is not dropped by a non-retryable end: the live end, the restart settlement and the next start refuse it (" + l1Live + "," + l1Restored + "," + l1Gate + "); both files are as they were");
+                // the owner's explicit Stop or Cancel keeps its behaviour: it drops whatever binding there is, and the transfer with it
+                Check(AutopilotRun.SettleEnd(dl1, RtEnded(ul1, 3, l1Stopped), true, true) == null && !File.Exists(AutopilotRun.ContinuationPath(dl1)) && RtTransferRun(dl1) == null,
+                      "L1 the owner's explicit end still drops a binding with " + k1Labels[l1i]);
+            }
+            // controls: a well-formed binding (of another run) and no binding at all are dropped by a non-retryable end, as before
+            string dl1c = Path.Combine(root, "s0t-l1-control");
+            AutopilotRun.WriteContinuation(dl1c, "target", "downloads", runA, all);
+            AutopilotRun.Session ul1c = RtGateSession(dl1c, true, 30);
+            DelegatedRoute.StartGate(dl1c, ul1c);
+            RtSummaryFile(dl1c, ul1c.RunId, l1Stopped);
+            Check(AutopilotRun.SettleEnd(dl1c, RtEnded(ul1c, 3, l1Stopped), false, true) == null && !File.Exists(AutopilotRun.ContinuationPath(dl1c)) && RtTransferRun(dl1c) == null,
+                  "L1 control: a well-formed binding is dropped by a non-retryable live end");
+            string dl1d = Path.Combine(root, "s0t-l1-control-restored");
+            AutopilotRun.WriteContinuation(dl1d, "target", "downloads", runA, all);
+            AutopilotRun.Session ul1d = RtGateSession(dl1d, true, 30);
+            DelegatedRoute.StartGate(dl1d, ul1d);
+            RtSummaryFile(dl1d, ul1d.RunId, l1Stopped);
+            Check(AutopilotRun.SettleTransfer(dl1d, null, false, true) == null && !File.Exists(AutopilotRun.ContinuationPath(dl1d)) && RtTransferRun(dl1d) == null,
+                  "L1 control: a well-formed binding is dropped by a non-retryable restored end");
+            string dl1e = Path.Combine(root, "s0t-l1-control-absent");
+            AutopilotRun.Session ul1e = RtGateSession(dl1e, true, 30);
+            DelegatedRoute.StartGate(dl1e, ul1e);
+            RtSummaryFile(dl1e, ul1e.RunId, l1Stopped);
+            Check(AutopilotRun.SettleEnd(dl1e, RtEnded(ul1e, 3, l1Stopped), false, true) == null && !File.Exists(AutopilotRun.ContinuationPath(dl1e)) && RtTransferRun(dl1e) == null,
+                  "L1 control: with no binding a non-retryable end settles as before");
+            string dl1f = Path.Combine(root, "s0t-l1-folder");
+            AutopilotRun.Session ul1f = RtGateSession(dl1f, true, 30);
+            DelegatedRoute.StartGate(dl1f, ul1f);
+            RtSummaryFile(dl1f, ul1f.RunId, l1Stopped);
+            Directory.CreateDirectory(Path.Combine(AutopilotRun.ContinuationPath(dl1f), "keep"));   // a folder with content stands where the binding belongs
+            Check(AutopilotRun.SettleEnd(dl1f, RtEnded(ul1f, 3, l1Stopped), false, true) == "CONTINUATION_UNREADABLE" && Directory.Exists(AutopilotRun.ContinuationPath(dl1f)) && RtTransferRun(dl1f) == ul1f.RunId,
+                  "L1 a binding that is not a plain file is reported by a non-retryable end, never dropped, and the transfer stays");
+
+            // ---- review S0-5 L2: the byte-identical replay applies only when the binding names the transfer's run, target and downloads. A binding of this run for other inputs is
+            // CONTINUATION_INVALID, neither file changes, and the next start refuses (it would otherwise carry a budget of zero for the transfer's inputs)
+            foreach (string l2Field in new[] { "target", "downloads" })
+            {
+                string dl2 = Path.Combine(root, "s0t-l2-" + l2Field);
+                AutopilotRun.Session ul2 = RtGateSession(dl2, true, 30);
+                DelegatedRoute.StartGate(dl2, ul2);
+                RtSummaryFile(dl2, ul2.RunId, RtDefer());
+                AutopilotRun.WriteContinuation(dl2, l2Field == "target" ? "other-target" : "target", l2Field == "downloads" ? "other-downloads" : "downloads", ul2.RunId, new AutopilotRun.Spend(9, 99, 999, 9999, 7, 8, 9, 5000));
+                byte[] l2Binding0 = File.ReadAllBytes(AutopilotRun.ContinuationPath(dl2)), l2Transfer0 = File.ReadAllBytes(AutopilotRun.TransferPath(dl2));
+                string l2Live = AutopilotRun.SettleEnd(dl2, RtEnded(ul2, 4, RtDefer()), false, true);
+                string l2Restored = AutopilotRun.SettleTransfer(dl2, null, false, true);
+                AutopilotRun.Session l2Next = RtGateSession(dl2, true);
+                string l2Gate = DelegatedRoute.StartGate(dl2, l2Next);
+                Check(l2Live == "CONTINUATION_INVALID" && l2Restored == "CONTINUATION_INVALID" && l2Gate == "CONTINUATION_INVALID" &&
+                      SameBytes(File.ReadAllBytes(AutopilotRun.ContinuationPath(dl2)), l2Binding0) && SameBytes(File.ReadAllBytes(AutopilotRun.TransferPath(dl2)), l2Transfer0) && RtTransferRun(dl2) == ul2.RunId && !Directory.Exists(l2Next.RunDir),
+                      "L2 a binding of this run that names other " + l2Field + " is not this transfer's completed settlement: the live end, the restart settlement and the next start refuse it (" + l2Live + "," + l2Restored + "," + l2Gate + "); both files are as they were");
+                // control: the same binding with the transfer's own inputs (the paths compare ignoring case, as ReadContinuation does) is the byte-identical replay
+                string dl2c = Path.Combine(root, "s0t-l2-control-" + l2Field);
+                AutopilotRun.Session ul2c = RtGateSession(dl2c, true, 30);
+                DelegatedRoute.StartGate(dl2c, ul2c);
+                RtSummaryFile(dl2c, ul2c.RunId, RtDefer());
+                AutopilotRun.WriteContinuation(dl2c, l2Field == "target" ? "TARGET" : "target", l2Field == "downloads" ? "DOWNLOADS" : "downloads", ul2c.RunId, new AutopilotRun.Spend(9, 99, 999, 9999, 7, 8, 9, 5000));
+                byte[] l2cBinding0 = File.ReadAllBytes(AutopilotRun.ContinuationPath(dl2c));
+                AutopilotRun.Session l2cNext = RtGateSession(dl2c, true);
+                Check(AutopilotRun.SettleEnd(dl2c, RtEnded(ul2c, 4, RtDefer()), false, true) == null && RtTransferRun(dl2c) == null && SameBytes(File.ReadAllBytes(AutopilotRun.ContinuationPath(dl2c)), l2cBinding0) &&
+                      DelegatedRoute.StartGate(dl2c, l2cNext) == null && IsAll(l2cNext.SeriesSpent, 9, 99, 999, 9999, 7, 8, 9, 5000),
+                      "L2 control: a binding of this run with the transfer's " + l2Field + " (other case) is the byte-identical replay, and the next start carries it");
+            }
+
+            // ---- the same gate enforces the Stop history for every kind of start (E2), on a record that is not a press
+            string d12 = Path.Combine(root, "s0t-stopstate");
+            Directory.CreateDirectory(DelegatedRoute.PressesFolder(d12));
+            File.WriteAllText(Path.Combine(DelegatedRoute.PressesFolder(d12), "stray.txt"), "x");
+            AutopilotRun.Session g1 = RtGateSession(d12, true), g2 = RtGateSession(d12, false);
+            Check(DelegatedRoute.StartGate(d12, g1) == "STOP_STATE" && DelegatedRoute.StartGate(d12, g2) == "STOP_STATE" && !File.Exists(AutopilotRun.TransferPath(d12)), "E2 a Stop history with a stray entry refuses a click start and an observed start alike");
+        }
+
+        // ---------------------------------------------------------------- review S0-3 H4: the launcher's Start and Restore, from the decision to the dispatch
+        // DelegatedRoute.RunStart and RunRestore are the code MainForm.StartAutopilot and MainForm.RestoreInstance run. The host seam below counts everything that would touch a window,
+        // the launcher state or a process; the folders are owned fixtures. What these tests cannot reach is named in RESULT-S0-R3.md (message boxes, the page, the launcher-state save,
+        // the timers and RunModops itself: the job object, the child process and its readers). Whether the owner's programs run is decided by the child, not here.
+
+        sealed class StartSeam
+        {
+            public readonly List<string> Events = new List<string>(), Logs = new List<string>();
+            public bool Busy, Usable = true, DispatchOk = true, RecordedThrows;
+            public string Args;
+            public bool StartRecordAtDispatch, TransferAtDispatch, PreparedAtDispatch;
+            public DelegatedRoute.StartHost Host(string data, AutopilotRun.Session s)
+            {
+                return new DelegatedRoute.StartHost {
+                    Occupied = delegate { return Busy; },
+                    TargetUsable = delegate(AutopilotRun.Session t) { Events.Add("target"); return Usable; },
+                    Begin = delegate(AutopilotRun.Session t) { Events.Add("begin"); },
+                    Recorded = delegate(AutopilotRun.Session t) { Events.Add("recorded"); if (RecordedThrows) { throw new IOException("the launcher state cannot be saved"); } },
+                    Dispatch = delegate(string arguments) {
+                        Events.Add("dispatch"); Args = arguments;
+                        StartRecordAtDispatch = File.Exists(DelegatedRoute.StartPath(data, s.RunId)); TransferAtDispatch = File.Exists(AutopilotRun.TransferPath(data)); PreparedAtDispatch = s.SummaryAbsent;   // AutopilotRun.Prepare sets it after its freshness check
+                        return DispatchOk;
+                    },
+                    Dispatched = delegate { Events.Add("dispatched"); },
+                    NotDispatched = delegate { Events.Add("notdispatched"); },
+                    Log = delegate(string line) { Logs.Add(line); },
+                    ShowLog = delegate { Events.Add("showlog"); }
+                };
+            }
+        }
+
+        // nothing prepared, recorded or dispatched: no host call but the log lines, no run folder, no summary, no start record, no child record and no transfer
+        static bool NothingHappened(string data, AutopilotRun.Session s, StartSeam seam)
+        {
+            foreach (string e in seam.Events) { if (e != "showlog") { return false; } }
+            return !Directory.Exists(s.RunDir) && !s.SummaryAbsent && !File.Exists(s.SummaryPath) && RtFiles(DelegatedRoute.StartsFolder(data)) == 0 && seam.Args == null;
+        }
+
+        static void S0LaunchStart(string root)
+        {
+            // ---- control: a clean click start runs the whole path in order, and the dispatch sees the records written ahead of it
+            string d1 = Path.Combine(root, "s0l-clean");
+            AutopilotRun.Session s1 = RtGateSession(d1, true);
+            StartSeam q1 = new StartSeam();
+            bool ok1 = DelegatedRoute.RunStart(d1, Path.Combine(d1, "recovery"), s1, q1.Host(d1, s1));
+            Check(ok1 && string.Join(",", q1.Events.ToArray()) == "begin,target,recorded,dispatch,dispatched" && q1.Args == AutopilotRun.Arguments(s1) && q1.StartRecordAtDispatch && q1.TransferAtDispatch && q1.PreparedAtDispatch &&
+                  File.Exists(DelegatedRoute.StartPath(d1, s1.RunId)) && !File.Exists(DelegatedRoute.RunChildPath(d1, s1.RunId)),
+                  "H4 a clean click start: begin, target, record, dispatch, in that order; the transfer, the preparation and the start record are there before the child is dispatched");
+
+            // ---- every refusal ahead of the dispatch writes nothing and starts no child
+            string[] cases = { "busy", "stop-pending", "stop-history", "unresolved-transfer", "unresolved-transfer-observed", "unresolved-transfer-route" };
+            foreach (string name in cases)
+            {
+                string d = Path.Combine(root, "s0l-" + name);
+                bool click = name != "unresolved-transfer-observed";
+                if (name == "unresolved-transfer" || name == "unresolved-transfer-observed" || name == "unresolved-transfer-route")
+                {
+                    AutopilotRun.Session earlier = RtGateSession(d, true, 40);
+                    DelegatedRoute.StartGate(d, earlier);   // an earlier click start whose run never left a result
+                }
+                if (name == "stop-pending") { AutopilotRun.RequestStop(d); }
+                if (name == "stop-history") { Directory.CreateDirectory(DelegatedRoute.PressesFolder(d)); File.WriteAllText(Path.Combine(DelegatedRoute.PressesFolder(d), "stray.txt"), "x"); }
+                AutopilotRun.Session s = RtGateSession(d, click);
+                if (name == "unresolved-transfer-route") { s.StartedBy = AutopilotRun.RouteStart; }
+                StartSeam q = new StartSeam { Busy = name == "busy" };
+                string transferBefore = File.Exists(AutopilotRun.TransferPath(d)) ? File.ReadAllText(AutopilotRun.TransferPath(d)) : null;
+                bool ok = DelegatedRoute.RunStart(d, Path.Combine(d, "recovery"), s, q.Host(d, s));
+                Check(!ok && q.Args == null && q.Events.FindAll(delegate(string e) { return e != "showlog"; }).Count == 0 && !Directory.Exists(s.RunDir) && !s.SummaryAbsent && !File.Exists(s.SummaryPath) && !File.Exists(DelegatedRoute.StartPath(d, s.RunId)) &&
+                      !File.Exists(DelegatedRoute.RunChildPath(d, s.RunId)) && (File.Exists(AutopilotRun.TransferPath(d)) ? File.ReadAllText(AutopilotRun.TransferPath(d)) : null) == transferBefore,
+                      "H4 " + name + ": no preparation, no run folder, no start record, no child record, no dispatch and the transfer untouched");
+            }
+
+            // ---- a start that fails after the gate leaves a consistent state and releases only its own transfer
+            string d2 = Path.Combine(root, "s0l-target");
+            AutopilotRun.Session s2 = RtGateSession(d2, true);
+            StartSeam q2 = new StartSeam { Usable = false };
+            Check(!DelegatedRoute.RunStart(d2, Path.Combine(d2, "recovery"), s2, q2.Host(d2, s2)) && string.Join(",", q2.Events.ToArray()) == "begin,target,showlog" && q2.Args == null && !Directory.Exists(s2.RunDir) &&
+                  RtFiles(DelegatedRoute.StartsFolder(d2)) == 0 && !File.Exists(AutopilotRun.TransferPath(d2)),
+                  "H4 a target that is not an MO2 folder: nothing is prepared or recorded, no child is dispatched, and the transfer this start wrote is released");
+            string d3 = Path.Combine(root, "s0l-refused");
+            AutopilotRun.Session s3 = RtGateSession(d3, true);
+            StartSeam q3 = new StartSeam { DispatchOk = false };
+            Check(!DelegatedRoute.RunStart(d3, Path.Combine(d3, "recovery"), s3, q3.Host(d3, s3)) && string.Join(",", q3.Events.ToArray()) == "begin,target,recorded,dispatch,notdispatched" && File.Exists(DelegatedRoute.StartPath(d3, s3.RunId)) &&
+                  File.Exists(DelegatedRoute.RunChildPath(d3, s3.RunId)) && File.ReadAllText(DelegatedRoute.RunChildPath(d3, s3.RunId)).Contains("\"started\":false") && !File.Exists(AutopilotRun.TransferPath(d3)),
+                  "H4 a child that did not start: the start record stays, the child record says started false, the launcher state is undone and the transfer is released");
+            string d4 = Path.Combine(root, "s0l-state");
+            AutopilotRun.Session s4 = RtGateSession(d4, true);
+            StartSeam q4 = new StartSeam { RecordedThrows = true };
+            Check(!DelegatedRoute.RunStart(d4, Path.Combine(d4, "recovery"), s4, q4.Host(d4, s4)) && q4.Args == null && string.Join(",", q4.Events.ToArray()) == "begin,target,recorded,showlog" && File.Exists(DelegatedRoute.StartPath(d4, s4.RunId)) &&
+                  File.Exists(DelegatedRoute.RunChildPath(d4, s4.RunId)) && File.ReadAllText(DelegatedRoute.RunChildPath(d4, s4.RunId)).Contains("\"started\":false") && !File.Exists(AutopilotRun.TransferPath(d4)),
+                  "H4 a launcher state that cannot be saved ends the start before any dispatch, with started false recorded and the transfer released");
+
+            // ---- an observed click start carries no budget and writes no transfer, and a clean one dispatches
+            string d5 = Path.Combine(root, "s0l-observed");
+            AutopilotRun.Session s5 = RtGateSession(d5, false);
+            StartSeam q5 = new StartSeam();
+            Check(DelegatedRoute.RunStart(d5, Path.Combine(d5, "recovery"), s5, q5.Host(d5, s5)) && string.Join(",", q5.Events.ToArray()) == "begin,target,recorded,dispatch,dispatched" && !File.Exists(AutopilotRun.TransferPath(d5)) &&
+                  q5.Args == AutopilotRun.Arguments(s5) && q5.Args.EndsWith(" --observed-launch") && s5.AnchorBase != null && s1.AnchorBase == null,
+                  "H4 a clean observed start dispatches with the observed flag, takes in its base for the anchor and writes no transfer (an owner's click start of a fresh trial takes no base)");
+        }
+
+        static string RsMarkerFolder(string root, string name, out LaunchRecovery.Marker marker)
+        {
+            string data = Path.Combine(root, "s0r-" + name);
+            string runId = "run-20261024T000000000Z-aaaaaaaa";
+            Directory.CreateDirectory(Path.Combine(data, "recovery"));
+            Directory.CreateDirectory(Path.Combine(data, "runs", runId));
+            marker = new LaunchRecovery.Marker { RunDir = Path.Combine(data, "runs", runId), RunId = runId };
+            return data;
+        }
+
+        sealed class RestoreSeam
+        {
+            public readonly List<string> Events = new List<string>(), Logs = new List<string>();
+            public bool Busy, Confirm = true, DispatchOk = true;
+            public LaunchRecovery.Marker Marker;
+            public string[] Protected = new string[0];
+            public string Args, OutDir;
+            public int IntentsAtDispatch = -1;
+            public Action<string> OutTap, ErrTap;
+            public Action<int> OnExit;
+            public DelegatedRoute.RestoreEnd End;
+            public DelegatedRoute.RestoreHost Host(string data)
+            {
+                return new DelegatedRoute.RestoreHost {
+                    Occupied = delegate { return Busy; },
+                    Marker = delegate { Events.Add("marker"); return Marker; },
+                    ProtectedRoots = delegate { return Protected; },
+                    Confirm = delegate(string runId, string outDir) { Events.Add("confirm"); OutDir = outDir; return Confirm; },
+                    Dispatch = delegate(string arguments, Action<string> outTap, Action<string> errTap, Action<int> onExit, string childRecord) {
+                        Events.Add("dispatch"); Args = arguments; OutTap = outTap; ErrTap = errTap; OnExit = onExit;
+                        IntentsAtDispatch = Directory.Exists(DelegatedRoute.RestoresFolder(data)) ? Directory.GetFiles(DelegatedRoute.RestoresFolder(data), "*.intent.json").Length : 0;
+                        return DispatchOk;
+                    },
+                    Finished = delegate(DelegatedRoute.RestoreEnd end) { Events.Add("finished"); End = end; },
+                    Log = delegate(string line) { Logs.Add(line); },
+                    ShowLog = delegate { Events.Add("showlog"); }
+                };
+            }
+        }
+
+        static int RsFiles(string data, string pattern)
+        { string folder = DelegatedRoute.RestoresFolder(data); return Directory.Exists(folder) ? Directory.GetFiles(folder, pattern).Length : 0; }
+
+        static void S0LaunchRestore(string root)
+        {
+            // ---- the refusals ahead of the dispatch: no intent, no child
+            LaunchRecovery.Marker marker;
+            string dBusy = RsMarkerFolder(root, "busy", out marker);
+            RestoreSeam busy = new RestoreSeam { Busy = true, Marker = marker };
+            Check(!DelegatedRoute.RunRestore(dBusy, Path.Combine(dBusy, "recovery"), busy.Host(dBusy)) && busy.Args == null && RsFiles(dBusy, "*") == 0 && busy.Events.FindAll(delegate(string e) { return e == "confirm" || e == "dispatch" || e == "marker"; }).Count == 0,
+                  "H4 Restore while the launcher is busy: no marker read, no question, no intent, no child");
+            string dNone = RsMarkerFolder(root, "nomarker", out marker);
+            RestoreSeam none = new RestoreSeam { Marker = null };
+            Check(!DelegatedRoute.RunRestore(dNone, Path.Combine(dNone, "recovery"), none.Host(dNone)) && none.Args == null && RsFiles(dNone, "*") == 0 && !none.Events.Contains("confirm"), "H4 Restore with no valid marker: no question, no intent, no child");
+            string dProt = RsMarkerFolder(root, "protected", out marker);
+            RestoreSeam prot = new RestoreSeam { Marker = marker, Protected = new[] { dProt } };
+            Check(!DelegatedRoute.RunRestore(dProt, Path.Combine(dProt, "recovery"), prot.Host(dProt)) && prot.Args == null && RsFiles(dProt, "*") == 0 && !prot.Events.Contains("confirm") && prot.Logs.Count == 1,
+                  "H4 an out folder inside a protected root is refused before the question: no intent, no child");
+            string dNo = RsMarkerFolder(root, "declined", out marker);
+            RestoreSeam no = new RestoreSeam { Marker = marker, Confirm = false };
+            Check(!DelegatedRoute.RunRestore(dNo, Path.Combine(dNo, "recovery"), no.Host(dNo)) && no.Args == null && RsFiles(dNo, "*") == 0 && no.Events.Contains("confirm"), "H4 an owner who says No: no intent, no child");
+            string dFile = RsMarkerFolder(root, "intent", out marker);
+            Directory.CreateDirectory(Path.Combine(dFile, "delegation"));
+            File.WriteAllText(DelegatedRoute.RestoresFolder(dFile), "a file where the folder of the Restore records belongs");
+            RestoreSeam intent = new RestoreSeam { Marker = marker };
+            Check(!DelegatedRoute.RunRestore(dFile, Path.Combine(dFile, "recovery"), intent.Host(dFile)) && intent.Args == null && intent.Events.Contains("showlog"), "H4 an intent that cannot be written starts no child");
+
+            // ---- the dispatch: the intent is written first, the argv is the recovery command of exactly this run and out folder
+            string dRun = RsMarkerFolder(root, "dispatch", out marker);
+            RestoreSeam run = new RestoreSeam { Marker = marker };
+            bool started = DelegatedRoute.RunRestore(dRun, Path.Combine(dRun, "recovery"), run.Host(dRun));
+            Check(started && run.IntentsAtDispatch == 1 && run.Args == LaunchRecovery.Arguments(marker.RunDir, run.OutDir) && run.Args.StartsWith("autopilot --recover-launch ") && run.Events.IndexOf("confirm") < run.Events.IndexOf("dispatch") &&
+                  RsFiles(dRun, "*.result.json") == 0, "H4 a Restore that is confirmed writes its intent, then dispatches exactly one recovery command for this run and out folder; no result exists yet");
+            // ---- the child answers that the owner's programs run: a deferral, with no alarm and no block, and a result record that says so
+            run.OutTap("DEFER: RUNTIME_RESTORE_DEFERRED; record: not written");
+            run.OnExit(4);
+            Check(run.End != null && run.End.Result.Kind == "DEFER" && run.End.Result.Code == "RUNTIME_RESTORE_DEFERRED" && !run.End.Alarm && !run.End.BlocksNewRuns && run.End.BlockKey == null && !run.End.ResultUnrecorded &&
+                  run.End.Text.Contains(Lang.T("ap.restoreinstance.DEFER")) && RsFiles(dRun, "*.result.json") == 1 &&
+                  File.ReadAllText(Directory.GetFiles(DelegatedRoute.RestoresFolder(dRun), "*.result.json")[0]).Contains("\"result\":\"DEFER\"") &&
+                  File.ReadAllText(Directory.GetFiles(DelegatedRoute.RestoresFolder(dRun), "*.result.json")[0]).Contains("\"code\":\"RUNTIME_RESTORE_DEFERRED\""),
+                  "H4 a deferral because the owner's programs run is shown as such: no alarm, new runs are not blocked, the record keeps result DEFER and the code");
+            // ---- and a later Restore, started separately, is eligible: nothing the deferral left blocks it
+            RestoreSeam later = new RestoreSeam { Marker = marker };
+            Check(DelegatedRoute.RunRestore(dRun, Path.Combine(dRun, "recovery"), later.Host(dRun)) && later.Args != null && later.IntentsAtDispatch == 2, "H4 a later Restore after the activity ended is eligible: it asks, writes a second intent and dispatches again");
+            later.OutTap("RECOVERED: RECOVERED; record: " + Path.Combine(dRun, "recovery", "x", "recovery-record.json"));
+            later.OnExit(0);
+            Check(later.End != null && later.End.Result.Recovered && !later.End.Alarm && !later.End.BlocksNewRuns && RsFiles(dRun, "*.result.json") == 2, "H4 and its RECOVERED result is no alarm and no block");
+
+            // ---- the other deferral code of the child, and the results that do alarm or block
+            string[][] results = {
+                new[] { "DEFER: RECOVERY_OWNER_ACTIVE; record: not written", "4", "DEFER", "false", "false" },
+                new[] { "HARD_STOP: FORMAL_SAVE_CHANGED; record: x", "1", "HARD_STOP", "true", "true" },
+                new[] { "ROLLBACK_FAILED: RUNTIME_RESTORE_FAILED; record: x", "5", "ROLLBACK_FAILED", "true", "true" },
+                new[] { "HARD_STOP: RUNTIME_RESTORE_BLOCKED; record: x", "1", "HARD_STOP", "false", "false" } };
+            for (int i = 0; i < results.Length; i++)
+            {
+                string[] r = results[i];
+                string dr = RsMarkerFolder(root, "result" + i.ToString(CultureInfo.InvariantCulture), out marker);
+                RestoreSeam q = new RestoreSeam { Marker = marker };
+                DelegatedRoute.RunRestore(dr, Path.Combine(dr, "recovery"), q.Host(dr));
+                q.OutTap(r[0]);
+                q.OnExit(int.Parse(r[1], CultureInfo.InvariantCulture));
+                Check(q.End != null && q.End.Result.Kind == r[2] && q.End.Alarm == (r[3] == "true") && q.End.BlocksNewRuns == (r[4] == "true"),
+                      "H4 the launcher's reading of '" + r[0] + "': kind " + r[2] + ", alarm " + r[3] + ", blocks new runs " + r[4]);
+            }
+            // a child output that is not a result is never read as a deferral or as success
+            string dBad = RsMarkerFolder(root, "garbage", out marker);
+            RestoreSeam bad = new RestoreSeam { Marker = marker };
+            DelegatedRoute.RunRestore(dBad, Path.Combine(dBad, "recovery"), bad.Host(dBad));
+            bad.OutTap("DEFER: RUNTIME_RESTORE_DEFERRED; record: x");
+            bad.OnExit(0);
+            Check(bad.End != null && bad.End.Result.Kind == "INVALID" && bad.End.Alarm && bad.End.BlocksNewRuns, "H4 a DEFER line with the exit of a success is INVALID: an alarm, never a deferral");
+            // a result record that cannot be created is reported to the host, which then keeps new runs blocked
+            string dUn = RsMarkerFolder(root, "unrecorded", out marker);
+            RestoreSeam un = new RestoreSeam { Marker = marker };
+            DelegatedRoute.RunRestore(dUn, Path.Combine(dUn, "recovery"), un.Host(dUn));
+            string stemUn = Path.GetFileName(Directory.GetFiles(DelegatedRoute.RestoresFolder(dUn), "*.intent.json")[0]).Replace(".intent.json", "");
+            Directory.CreateDirectory(Path.Combine(DelegatedRoute.RestoresFolder(dUn), stemUn + ".result.json"));   // a folder where the result record belongs
+            un.OutTap("RECOVERED: RECOVERED; record: x");
+            un.OnExit(0);
+            Check(un.End != null && un.End.ResultUnrecorded && un.End.Result.Recovered, "H4 a result record that cannot be created is reported to the host (ResultUnrecorded), the result itself is still read");
+            // ---- the child that could not be started
+            string dRef = RsMarkerFolder(root, "refused", out marker);
+            RestoreSeam refused = new RestoreSeam { Marker = marker, DispatchOk = false };
+            Check(!DelegatedRoute.RunRestore(dRef, Path.Combine(dRef, "recovery"), refused.Host(dRef)) && RsFiles(dRef, "*.intent.json") == 1 && RsFiles(dRef, "*.result.json") == 1 &&
+                  File.ReadAllText(Directory.GetFiles(DelegatedRoute.RestoresFolder(dRef), "*.result.json")[0]).Contains("\"code\":\"NOT_STARTED\""), "H4 a child that did not start leaves its intent and a NOT_STARTED result");
         }
 
         // ---------------------------------------------------------------- the request, the owner's word, the claim and the used-word records
@@ -2400,11 +3552,17 @@ namespace SkyrimModOps
             Check(pass.Code == null && pass.Base.PressesSha256 == resumeQ.PressesSha && pass.Base.PressNames.Length == 3, "[resume, start_observed] bound to the new presses passes the presses check; the session's base holds the presses of that one listing");
             RouteFix cs = RtAnchored(root, "diff-presses-clear", goldens);
             AutopilotRun.RequestStop(cs.Env.Data);
-            DelegatedRoute.RecordPress(cs.Env.Data, "stop");
-            DelegatedRoute.ActionSpec clearSpec = RtClearSpec(cs.Env, RtWordTime);
+            // review S0-2 E1: the route never clears a Stop, so clear_stop re-arms nothing; only resume does (above). The Stop here is a run-bound press after the owner's Clear.
+            RtTick();
+            DelegatedRoute.RecordPress(cs.Env.Data, "clear");
+            RtRunStop(cs.Env, 91);
+            Check(RtOrigins(cs.Env) == "owner", "the anchored fixture: the owner's press is cleared and the later Stop is the owner's too");
+            DelegatedRoute.ActionSpec clearSpec = RtStandingSpec(cs.Env);
             DelegatedRoute.Context cc = RtContext(cs.Env, RtRequest("request-presses-04", clearSpec), null);
-            Check(DelegatedRoute.ClearStopAction(cc, clearSpec) == null && DelegatedRoute.CheckDifference(cs.Env.Data, cs.Env.Recovery, cs.Session.RunId, cs.Summary, cc.BoundPresses).Code == null &&
-                  DelegatedRoute.CheckDifference(cs.Env.Data, cs.Env.Recovery, cs.Session.RunId, cs.Summary, null).Code == "REFUSED:STOP_CHANGED", "[clear_stop, start_observed] bound to the new presses passes the presses check, and a bare start_observed still does not");
+            string clearResult = DelegatedRoute.ClearStopAction(cc, clearSpec);
+            Check(clearResult == "REFUSED:OWNER_ORIGIN_STOP" && cc.BoundPresses.Count == 0, "the route's clear_stop of that Stop is refused and binds nothing (" + clearResult + ")");
+            string boundCode = DelegatedRoute.CheckDifference(cs.Env.Data, cs.Env.Recovery, cs.Session.RunId, cs.Summary, cc.BoundPresses).Code;
+            Check(boundCode == "REFUSED:STOP_CHANGED", "so a [clear_stop, start_observed] request does not pass the presses check (" + boundCode + ")");
             Check(DelegatedRoute.CheckDifference(p.Env.Data, p.Env.Recovery, p.Session.RunId, p.Summary, null, 1).Code == "REFUSED:ROUTE_STATE", "more items than the bound in a set give ROUTE_STATE");
 
             // the review-6 scenarios as named tests
@@ -2910,24 +4068,17 @@ namespace SkyrimModOps
                 Check(DelegatedRoute.ClearStopAction(c, spec) == "REFUSED:STOP_CHANGED" && AutopilotRun.PendingStop(t.Data).Pending && RtFiles(DelegatedRoute.AuditFolder(t.Data)) == 0,
                       "clear_stop with only the " + (how == "ticks" ? "creation time" : "file identity") + " changed gives STOP_CHANGED at the first check, with nothing audited");
             }
-            // and again right before the deletion: each of the three bindings changed between the first check and the intent
+            // review S0-2 E1: there is no deletion any more, so no re-read before it; the bindings changed after the first check are caught by the one check that exists, and a refused clear writes nothing
             foreach (string how in new[] { "ticks", "identity", "press" })
             {
                 RouteEnv t = new RouteEnv(root, "clear-second-" + how);
                 AutopilotRun.RequestStop(t.Data);
-                DelegatedRoute.ActionSpec spec = RtClearSpec(t, RtWordTime);
-                int calls = 0;
-                Func<string> late = delegate
-                {
-                    if (++calls == 2)
-                    {
-                        if (how == "press") { DelegatedRoute.RecordPress(t.Data, "stop"); } else { RtChangeStopEntry(t, spec, how); }
-                    }
-                    return null;
-                };
-                DelegatedRoute.Context c = RtContext(t, RtRequest("request-gap-2" + how, spec), late);
-                Check(DelegatedRoute.ClearStopAction(c, spec) == "REFUSED:STOP_CHANGED" && AutopilotRun.PendingStop(t.Data).Pending && RtFiles(DelegatedRoute.AuditFolder(t.Data)) == 2,
-                      "clear_stop with the " + (how == "ticks" ? "creation time" : how == "identity" ? "file identity" : "press records") + " changed after the first check gives STOP_CHANGED at the re-read before the deletion: an intent and an outcome record, the entry stays");
+                RtRunStop(t);
+                DelegatedRoute.ActionSpec spec = RtStandingSpec(t);
+                if (how == "press") { DelegatedRoute.RecordPress(t.Data, "stop"); } else { RtChangeStopEntry(t, spec, how); }
+                DelegatedRoute.Context c = RtContext(t, RtRequest("request-gap-2" + how, spec), null);
+                Check(DelegatedRoute.ClearStopAction(c, spec) == "REFUSED:STOP_CHANGED" && AutopilotRun.PendingStop(t.Data).Pending && RtFiles(DelegatedRoute.AuditFolder(t.Data)) == 0,
+                      "clear_stop with the " + (how == "ticks" ? "creation time" : how == "identity" ? "file identity" : "press records") + " changed after the read gives STOP_CHANGED, the entry stays and nothing is audited");
             }
         }
 
@@ -3262,7 +4413,12 @@ namespace SkyrimModOps
             DelegatedRoute.ActionSpec same = RtClearSpec(w, "2030-06-01T12:00:00.000Z");
             Check(DelegatedRoute.ClearStopAction(RtContext(w, RtRequest("request-shape-4", same), null), same) == "REFUSED:WORD_STALE" && AutopilotRun.PendingStop(w.Data).Pending, "a word at the same instant as the stop entry's creation is stale");
             DelegatedRoute.ActionSpec later = RtClearSpec(w, "2030-06-01T12:00:00.001Z");
-            Check(DelegatedRoute.ClearStopAction(RtContext(w, RtRequest("request-shape-5", later), null), later) == null, "a word a millisecond later passes");
+            Check(DelegatedRoute.ClearStopAction(RtContext(w, RtRequest("request-shape-5", later), null), later) == "REFUSED:OWNER_ORIGIN_STOP" && AutopilotRun.PendingStop(w.Data).Pending,
+                  "a word a millisecond later is fresh, but the Stop is the owner's and is not cleared (AUTO-S0)");
+            RtRunStop(w, 92);
+            later = RtClearSpec(w, "2030-06-01T12:00:00.001Z", RtDecision11Words);
+            Check(DelegatedRoute.ClearStopAction(RtContext(w, RtRequest("request-shape-6", later), null), later) == "REFUSED:OWNER_ORIGIN_STOP" && AutopilotRun.PendingStop(w.Data).Pending,
+                  "and the decision-11 evidence a millisecond later clears nothing either (review S0-2 E1)");
         }
 
         // ---------------------------------------------------------------- repair 1 (review route1-1): protective stops are audited, -0 is refused, create-only writes stay inside the plain tree, readers fail closed, a lone child record is judged

@@ -123,9 +123,13 @@ class Instance(unittest.TestCase):
     def scan(self):
         return ap.TargetObservation.scan(self.root, lambda: None, rows=True, **self.scope)
 
+    def receipt(self):
+        """AUTO-S0 repair (D2): the hash-bound receipt of the owned launch that this restore undoes, as the production launch step makes it."""
+        return ap.api.toolkit_sibling("autonomy").entry_receipt("launch", "observed_launch", self.run_dir.name, sha(ap.canonical(self.marker)))
+
     def engine(self, **kw):
         args = dict(check=lambda: None, bundle=self.bundle, ini=self.ini, read_ini=lambda: (self.root / "ModOrganizer.ini").read_bytes(),
-                    marker=self.marker, census=NO_PROCESS, sleep=lambda s: None)
+                    marker=self.marker, census=NO_PROCESS, sleep=lambda s: None, rollback_receipt=self.receipt(), run_id=self.run_dir.name)
         args.update(kw)
         return ap.LaunchRestore(self.root, self.manifest, self.preimage["rows"], self.scope, **args)
 
@@ -514,6 +518,9 @@ class BlockerTests(Instance):
         deferred = self.settle(self.engine(census=lambda: {"complete": False, "matches": []}), recovery=True, close=None, pre_restore=None)
         self.assertEqual(deferred["row"], "S3")
         self.assertTrue((self.root / "crashDumps" / "x.dmp").exists())
+        busy = self.settle(self.engine(census=lambda: next(census)), recovery=True, close=None, pre_restore=None)
+        self.assertEqual((busy["row"], busy["marker"]), ("S4", "RETAINED"), "review S0-2 E3: owner activity defers the recovery at its entry; it does not wait for the program to close")
+        self.assertTrue((self.root / "crashDumps" / "x.dmp").exists())
         result = self.settle(self.engine(census=lambda: next(census)), recovery=True, close=None, pre_restore=None)
         self.assertEqual((result["row"], result["recovery"], result["marker"]), ("S7", True, "REMOVED"), result)
         self.assertFalse((self.root / "crashDumps").exists())
@@ -557,22 +564,75 @@ class TableSTests(Instance):
         os.unlink(self.root / "modops/launch-restore-pending.json")
         self.assertEqual(self.settle()["reasons"], ["RUNTIME_MARKER_INVALID"])
 
-    def test_s4_a_census_that_never_empties_waits_without_a_stop_or_deadline_check_and_then_defers(self):
-        now, sleeps, checks = [0.0], [], [0]
+    def test_the_rollback_entry_needs_the_receipt_of_the_launch_it_undoes_and_writes_nothing_without_it(self):
+        """AUTO-S0 repair D2 and D6 (review S0-1): the restore asks the rollback entry of tools/autonomy.py immediately before its first write. The entry keeps its exemption from
+        the Stop and consent checks (a restore must still run), but it needs the hash-bound receipt of the owned launch of this run; without it the decision is a HARD_STOP and
+        the restore writes nothing and keeps the marker (a row of Table S, never a quiet pass)."""
+        autonomy = ap.api.toolkit_sibling("autonomy")
+        good = self.receipt()
+        run = self.run_dir.name
+        for label, receipt, run_id in (("no receipt", None, run), ("another run", good, "elsewhere"), ("no run", good, None), ("tampered digest", dict(good, sha256="0" * 64), run),
+                                       ("tampered evidence", dict(good, evidence_sha256="1" * 64), run),
+                                       ("a promotion receipt", autonomy.entry_receipt("promotion", "local_promotion", run, "a" * 64), run),
+                                       ("a receipt of an unrelated entry", autonomy.entry_receipt("install_publish", "autopilot", run, "a" * 64), run)):
+            with self.subTest(label):
+                self.setUp()
+                result = self.refused("S3", "RUNTIME_RESTORE_BLOCKED", "HARD_STOP", 1, engine=self.engine(rollback_receipt=receipt, run_id=run_id))
+                self.assertTrue(result["reasons"][0].startswith("ROLLBACK_"), result["reasons"])
+        self.setUp()
+        self.launch()
+        self.assertEqual(self.settle()["row"], "S7", "control: the receipt of this launch releases the restore")
+
+    def test_s4_owner_activity_defers_at_the_rollback_entry_without_waiting_or_writing(self):
+        """Review S0-2 E3 and S0-3 H1: the activity is evaluated once, at the rollback entry. There is no sleep until idle and no restore in the same call: S4 is a non-mutating
+        DEFER (terminal DEFER, exit 4, no alarm) with the marker retained and nothing written; a later, separately started Restore revalidates and restores."""
+        now, sleeps, checks, calls = [0.0], [], [0], [0]
         def sleep(seconds):
             sleeps.append(seconds)
             now[0] += seconds
+        def active():
+            calls[0] += 1
+            return {"complete": True, "matches": [{"name": "ModOrganizer.exe", "pid": 3}]}
         self.launch()
         before = fingerprint(self.root)
-        engine = self.engine(census=lambda: {"complete": True, "matches": [{"name": "ModOrganizer.exe", "pid": 3}]}, sleep=sleep, clock=lambda: now[0],
-                             check=lambda: checks.__setitem__(0, checks[0] + 1))
+        engine = self.engine(census=active, sleep=sleep, clock=lambda: now[0], check=lambda: checks.__setitem__(0, checks[0] + 1))
         result = self.settle(engine)
-        self.assertEqual((result["row"], result["code"], result["terminal"], result["alarm"]), ("S4", "RUNTIME_RESTORE_DEFERRED", "HARD_STOP", True))
-        self.assertEqual((sleeps[0], len(sleeps), now[0]), (ap.RESTORE_POLL, ap.RESTORE_WAIT // ap.RESTORE_POLL, ap.RESTORE_WAIT))
-        self.assertEqual(checks[0], len(sleeps), "the post-launch check runs in every wait iteration")
+        self.assertEqual((result["row"], result["code"], result["terminal"], result["exit"], result["alarm"], result["marker"]),
+                         ("S4", "RUNTIME_RESTORE_DEFERRED", "DEFER", 4, False, "RETAINED"), "activity is a DEFER with exit 4 and no alarm, never a HARD_STOP")
+        published_result = json.loads(self.published["launch-restore-result.json"])
+        self.assertEqual((published_result["row"], published_result["terminal"], published_result["exit"], published_result["alarm"], published_result["marker"]),
+                         ("S4", "DEFER", 4, False, "RETAINED"), "the published restore result says the same")
+        self.assertNotIn("RUNTIME_RESTORE_DEFERRED", ap.RUNTIME_ALARM_CODES, "ordinary activity is not an alarm code")
+        self.assertEqual(ap.RUNTIME_ROWS["S4"], ("DEFER", "RUNTIME_RESTORE_DEFERRED", 4))
+        self.assertEqual(ap.RECOVERY_REUSED["RUNTIME_RESTORE_DEFERRED"], ("DEFER", 4), "the owner-started recovery reports the same deferral")
+        self.assertEqual((sleeps, now[0], checks[0], calls[0]), ([], 0.0, 0, 1), "no sleep, no clock advance, no post-launch check, one census")
+        self.assertFalse(hasattr(ap, "RESTORE_WAIT") or hasattr(ap, "RESTORE_POLL"), "the wait and its poll interval are gone")
         self.assertEqual(fingerprint(self.root), before)
-        answers = iter([{"complete": True, "matches": [{"name": "x", "pid": 1}]}] * 2 + [{"complete": True, "matches": []}])
-        self.assertEqual(self.settle(self.engine(census=lambda: next(answers)))["row"], "S7", "a census that empties in time restores")
+        self.assertTrue(self.pending(), "the marker is kept")
+        self.assertEqual(self.published["launch-restore-result.json"] and json.loads(self.published["launch-restore-result.json"])["row"], "S4", "the deferral is published")
+        # the owner closing the program a moment later does not make the same call restore: the second answer of the census is never asked for
+        answers = iter([{"complete": True, "matches": [{"name": "x", "pid": 1}]}, {"complete": True, "matches": []}])
+        deferred = self.settle(self.engine(census=lambda: next(answers)))
+        self.assertEqual(deferred["row"], "S4")
+        self.assertEqual(fingerprint(self.root), before)
+        # a later Restore, started separately, asks again and restores
+        self.assertEqual(self.settle(self.engine(census=lambda: next(answers)))["row"], "S7", "a separately started Restore revalidates and restores once the census is empty")
+        # the owner-started recovery path defers the same way
+        self.setUp()
+        self.launch()
+        again = self.settle(self.engine(census=active), recovery=True)
+        self.assertEqual((again["row"], again["code"], again["terminal"], again["exit"], again["alarm"], again["marker"], again["recovery"]),
+                         ("S4", "RUNTIME_RESTORE_DEFERRED", "DEFER", 4, False, "RETAINED", True))
+        # every genuine protection refusal is unchanged: it is still a HARD_STOP with its alarm (only the activity refusal became a deferral)
+        self.setUp()
+        self.launch()
+        changed = self.settle(formal={"status": "CHANGED"})
+        self.assertEqual((changed["row"], changed["terminal"], changed["exit"], changed["alarm"], changed["marker"]), ("S2", "HARD_STOP", 1, True, "RETAINED"))
+        self.setUp()
+        self.launch()
+        incomplete = self.settle(self.engine(census=lambda: {"complete": False, "matches": []}))
+        self.assertEqual((incomplete["row"], incomplete["terminal"], incomplete["exit"], incomplete["alarm"], incomplete["marker"]), ("S3", "HARD_STOP", 1, True, "RETAINED"))
+        self.assertEqual(sleeps, [], "still no sleep")
 
     def test_s5_a_bad_bundle_a_failed_write_a_failed_verification_a_budget_overrun_and_an_unpublishable_record(self):
         self.launch()
@@ -884,7 +944,7 @@ class ContainmentTests(Instance):
                 forged["files"][0]["path"] = path
                 self.launch()
                 engine = ap.LaunchRestore(self.root, forged, self.preimage["rows"], self.scope, check=lambda: None, bundle=self.bundle, ini=self.ini,
-                                          read_ini=lambda: b"", marker=self.marker, census=NO_PROCESS)
+                                          read_ini=lambda: b"", marker=self.marker, census=NO_PROCESS, rollback_receipt=self.receipt(), run_id=self.run_dir.name)
                 result = self.settle(engine)
                 self.assertEqual((result["row"], result["code"]), ("S5", "RUNTIME_RESTORE_FAILED"))
                 self.assertEqual(outside.read_bytes(), b"keep")

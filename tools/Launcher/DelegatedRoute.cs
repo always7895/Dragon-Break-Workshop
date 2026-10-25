@@ -18,7 +18,14 @@ namespace SkyrimModOps
         // ------------------------------------------------------------------ names, limits and small helpers
 
         public const string StartSchema = "modops.route-start.v2", ChildSchema = "modops.route-child.v2", AnchorSchema = "modops.route-anchor.v4";
-        public const string PressSchema = "modops.stop-press.v2", RestoreIntentSchema = "modops.restore-intent.v1", RestoreResultSchema = "modops.restore-result.v1";
+        public const string PressSchema = "modops.stop-press.v3", RestoreIntentSchema = "modops.restore-intent.v1", RestoreResultSchema = "modops.restore-result.v1";
+        // AUTO-S0 (amendment 2026-10-24, OWNER-DECISION-11; review S0-2 E1): who pressed a Stop. Every press is the owner's. Until the reviewed controller-action route exists (a later
+        // slice) no record and no file can make a press the controller's: the reader looks at the press records only, and the route never clears a Stop (ClearStopAction).
+        // The owner's words of decision 11 are not in this source: Decision11QuoteSha256 is the SHA256 of their UTF-8 bytes (trimmed), and the words stay in private evidence and in the
+        // clear request that the controller writes. The digest repeats tools/autonomy.py DECISION_11_QUOTE_SHA256 (a Python test pins the two to each other). It is a field only so
+        // that the tests can set the digest of synthetic words and restore it; no production code assigns it.
+        public const string PressSchemaV2 = "modops.stop-press.v2", OriginOwner = "owner", Decision11Id = "OWNER-DECISION-11";
+        public static string Decision11QuoteSha256 = "b465990a412407ef69ddd160248bd100e25e21c948c1b377dfe398129f751494";
         public const string RequestSchema = "modops.delegation-request.v2", ResultSchema = "modops.delegation-result.v1", ResolvedSchema = "modops.route-resolved.v1";
         public const string AuditSchema = "modops.delegation-audit.v1", ClaimSchema = "modops.delegation-claim.v1", WordSchema = "modops.delegation-word.v1";
         public const string RouteStateSchema = "modops.route-state.v1", FailureSchema = "modops.press-failure.v1";
@@ -319,18 +326,94 @@ namespace SkyrimModOps
 
         // ------------------------------------------------------------------ Stop is durable: the press records, the stop entry, the press-failure markers
 
-        // One record per owner Stop press and per owner Clear: <utc>-<guid>.json, created with CreateNew and flushed. False on any failure (never throws).
-        public static bool RecordPress(string dataRoot, string kind)
+        // One record per Stop press and per Clear: <utc>-<guid>.json, created with CreateNew and flushed. False on any failure (never throws). Every press is the owner's; a Stop press
+        // made while a run is active records that run's id (runId, null otherwise), as history only: it makes no press the controller's (review S0-2 E1). Exact shape of the v3
+        // record: schema, kind, utc, pid, run_id.
+        public static bool RecordPress(string dataRoot, string kind, string runId = null)
         {
+            string name;
+            return TryRecordPress(dataRoot, kind, runId, out name);
+        }
+
+        public static bool TryRecordPress(string dataRoot, string kind, string runId, out string name)
+        {
+            name = null;
             try
             {
                 if (kind != "stop" && kind != "clear") { return false; }
+                if (runId != null && (kind != "stop" || !RunIdPattern.IsMatch(runId))) { return false; }
                 DateTime now = DateTime.UtcNow;
-                string name = now.ToString("yyyyMMdd'T'HHmmssfffffff'Z'", CultureInfo.InvariantCulture) + "-" + Guid.NewGuid().ToString("N") + ".json";
-                CreateOnly(Path.Combine(PressesFolder(dataRoot), name), Doc(Obj("schema", PressSchema, "kind", kind, "utc", UtcText(now), "pid", System.Diagnostics.Process.GetCurrentProcess().Id)), false);
+                string leaf = now.ToString("yyyyMMdd'T'HHmmssfffffff'Z'", CultureInfo.InvariantCulture) + "-" + Guid.NewGuid().ToString("N") + ".json";
+                CreateOnly(Path.Combine(PressesFolder(dataRoot), leaf), Doc(Obj("schema", PressSchema, "kind", kind, "utc", UtcText(now), "pid", System.Diagnostics.Process.GetCurrentProcess().Id, "run_id", runId)), false);
+                name = leaf;
                 return true;
             }
             catch (Exception) { return false; }
+        }
+
+        // ---- press records, read in exactly their supported shape (review S0-1 D3)
+
+        public sealed class PressInfo
+        {
+            public string Name, Schema, Kind, RunId;
+            public DateTime Utc;
+        }
+
+        // The exact shape of one press record. stop-press.v3: schema, kind, utc, pid, run_id (null or a run id). stop-press.v2 (before the origin work, read as the owner's): schema, kind,
+        // utc, pid. An unknown schema, a missing or extra field, a kind other than stop and clear, a malformed time, pid or run id is not a record: false.
+        public static bool ReadPress(string dataRoot, string name, out PressInfo info)
+        {
+            info = null;
+            try
+            {
+                if (name == null || !PressFile.IsMatch(name)) { return false; }
+                byte[] bytes;
+                Dictionary<string, object> d = ReadObject(Path.Combine(PressesFolder(dataRoot), name), RecordLimit, out bytes);
+                if (d == null) { return false; }
+                string schema = Text(d, "schema"), kind = Text(d, "kind"), stamp = Text(d, "utc");
+                bool v3 = schema == PressSchema;
+                DateTime utc = DateTime.MinValue;
+                long pid = 0;
+                if ((!v3 && schema != PressSchemaV2) || (kind != "stop" && kind != "clear") || stamp == null || !TryMessageUtc(stamp, out utc) || !d.ContainsKey("pid") || !Whole(d["pid"], out pid) || pid < 0) { return false; }
+                if (!(v3 ? Exact(d, "schema", "kind", "utc", "pid", "run_id") : Exact(d, "schema", "kind", "utc", "pid"))) { return false; }
+                string run = null;
+                if (v3 && d["run_id"] != null)
+                {
+                    run = d["run_id"] as string;
+                    if (run == null || !RunIdPattern.IsMatch(run) || kind != "stop") { return false; }
+                }
+                info = new PressInfo { Name = name, Schema = schema, Kind = kind, RunId = run, Utc = utc };
+                return true;
+            }
+            catch (Exception) { return false; }
+        }
+
+        // The origins of every Stop press since the last Clear, in press order: every one is the owner's (review S0-2 E1). Every record is read in its exact shape first (a Clear record
+        // is no exception: it resets nothing before it has been validated). false (and no list) when any record is unreadable, unknown or malformed. No other file is read: an
+        // attestation file of any shape, in any folder, changes nothing here. A record of the v2 schema is the owner's as well.
+        public static bool TryStopOrigins(string dataRoot, IList<string> names, out string[] origins)
+        {
+            origins = new string[0];
+            try
+            {
+                List<string> since = new List<string>();
+                foreach (string name in names)
+                {
+                    PressInfo info;
+                    if (!ReadPress(dataRoot, name, out info)) { return false; }
+                    if (info.Kind == "clear") { since.Clear(); continue; }
+                    since.Add(OriginOwner);
+                }
+                origins = since.ToArray();
+                return true;
+            }
+            catch (Exception) { origins = new string[0]; return false; }
+        }
+
+        // The decision-11 words: the owner's quoted words, compared by digest (trailing white space aside). A standing word, not a fresh one. It clears nothing now (review S0-2 E1); the request parser still knows it.
+        public static bool IsDecision11Word(Word w)
+        {
+            return w != null && w.Text != null && Sha(w.Text.Trim()) == Decision11QuoteSha256;
         }
 
         // A press or Clear whose record failed also leaves this marker; while any entry is in the folder every action and the route's start refuse (STOP_STATE).
@@ -443,6 +526,11 @@ namespace SkyrimModOps
                     if (list.Count > max) { problem = "STOP_STATE"; return false; }
                 }
                 list.Sort(StringComparer.Ordinal);
+                foreach (string leaf in list)
+                {
+                    PressInfo info;
+                    if (!ReadPress(dataRoot, leaf, out info)) { problem = "STOP_STATE"; return false; }   // review S0-1 D3: an unknown or malformed record refuses every reader
+                }
                 names = list.ToArray();
                 return true;
             }
@@ -466,12 +554,9 @@ namespace SkyrimModOps
             {
                 foreach (string name in names)
                 {
-                    byte[] bytes;
-                    Dictionary<string, object> d = ReadObject(Path.Combine(PressesFolder(dataRoot), name), RecordLimit, out bytes);
-                    string stamp = Text(d, "utc");
-                    DateTime t;
-                    if (d == null || stamp == null || !TryMessageUtc(stamp, out t)) { return false; }
-                    if (!any || t > newest) { newest = t; }
+                    PressInfo info;
+                    if (!ReadPress(dataRoot, name, out info)) { return false; }
+                    if (!any || info.Utc > newest) { newest = info.Utc; }
                     any = true;
                 }
                 return true;
@@ -490,11 +575,10 @@ namespace SkyrimModOps
         public static string PressKind(string dataRoot, string name, out DateTime utc)
         {
             utc = DateTime.MinValue;
-            byte[] bytes;
-            Dictionary<string, object> d = ReadObject(Path.Combine(PressesFolder(dataRoot), name), RecordLimit, out bytes);
-            string kind = Text(d, "kind"), stamp = Text(d, "utc");
-            if (d == null || (kind != "stop" && kind != "clear") || stamp == null || !TryMessageUtc(stamp, out utc)) { return null; }
-            return kind;
+            PressInfo info;
+            if (!ReadPress(dataRoot, name, out info)) { return null; }
+            utc = info.Utc;
+            return info.Kind;
         }
 
         // ------------------------------------------------------------------ the process query (the seam beneath CreationFiletime) and file identity
@@ -1246,6 +1330,7 @@ namespace SkyrimModOps
                     {
                         spec.Word = ParseWord(a.ContainsKey("owner_word") ? a["owner_word"] : null);
                         if (spec.Word == null || !words.Add(spec.Word.Sha256)) { return null; }
+                        if (IsDecision11Word(spec.Word) && name != "clear_stop") { return null; }   // the standing decision-11 evidence belongs to clear_stop alone
                         if (name == "resolve_run")
                         {
                             if (!Exact(a, "action", "owner_word", "run", "restores", "presses_sha256")) { return null; }
@@ -1466,7 +1551,7 @@ namespace SkyrimModOps
             {
                 foreach (ActionSpec a in r.Actions)
                 {
-                    if (a.Word == null) { continue; }
+                    if (a.Word == null || IsDecision11Word(a.Word)) { continue; }   // a standing word is no one-shot word; it clears nothing (review S0-2 E1)
                     CreateOnly(WordPath(dataRoot, a.Word.Sha256), Doc(Obj("schema", WordSchema, "request_id", r.RequestId, "action", a.Name, "sha256", a.Word.Sha256, "utc", UtcText(DateTime.UtcNow))), true);
                 }
                 return null;
@@ -1748,6 +1833,124 @@ namespace SkyrimModOps
             catch (Exception) { return false; }
         }
 
+        // The gates of every production Start, before anything is prepared, recorded or dispatched (review S0-2 E2, E5, E6). null: go on. Otherwise a fixed code and nothing of the
+        // run was written: STOP_STATE (the Stop history holds an unreadable, unknown or malformed record), or for an owner's click Start of a run that carries the shared budget a
+        // CONTINUATION_* or TRANSFER_* code (the budget of an earlier run is neither settled nor readable). That start settles an earlier transfer first, takes the binding for its inputs
+        // (or a budget of zero when there is none), and writes its own transfer; session.SeriesSpent is then the baseline it starts with.
+        public static string StartGate(string dataRoot, AutopilotRun.Session s)
+        {
+            string[] names; string problem;
+            if (!TryListPresses(dataRoot, out names, out problem)) { return "STOP_STATE"; }
+            // review S0-3 H2: every production Start, the observed one and the route's included, refuses an unresolved handoff of the shared budget before its early return
+            string unsettled = AutopilotRun.SettleTransfer(dataRoot, null, false, true);
+            if (unsettled != null) { return unsettled; }
+            if (s.ObservedLaunch || s.StartedBy != AutopilotRun.ClickStart) { return null; }
+            AutopilotRun.Spend carried;
+            string unreadable = AutopilotRun.ReadContinuation(dataRoot, s.Target, s.Downloads, out carried);
+            if (unreadable != null) { return unreadable; }
+            s.SeriesSpent = carried != null ? carried : AutopilotRun.Spend.Zero;
+            try { AutopilotRun.WriteTransfer(dataRoot, s); } catch (Exception) { return "TRANSFER_UNWRITTEN"; }
+            return null;
+        }
+
+        // ------------------------------------------------------------------ review S0-3 H4: Start and Restore from the decision to the dispatch, without a window
+        // MainForm.StartAutopilot and MainForm.RestoreInstance only hand the host's effects in; every decision, its order and every record written before a child starts are here, so
+        // the tests run the launcher's own path against owned folders with a dispatch seam that counts. A refusal ahead of the dispatch prepares nothing, records nothing and starts
+        // no child. What stays in the host because it needs a window or a process: the message boxes and the page, the launcher-state save and its timers, and RunModops itself (the
+        // job object, the child process and its readers). Whether the owner's programs are running is decided by the child (tools/autopilot.py), never by the launcher.
+
+        public sealed class StartHost
+        {
+            public Func<bool> Occupied = delegate { return false; };                           // another job runs in the launcher
+            public Func<AutopilotRun.Session, bool> TargetUsable = delegate { return true; };  // the target is a rooted MO2 folder
+            public Action<AutopilotRun.Session> Begin = delegate { };                          // before anything is prepared: the host forgets an earlier owner cancel
+            public Action<AutopilotRun.Session> Recorded = delegate { };                       // after the start record: the session, the launcher-state record and its save, the repeat timer
+            public Func<string, bool> Dispatch = delegate { return false; };                   // starts the child with these arguments; false when it did not start
+            public Action Dispatched = delegate { };                                           // the child runs
+            public Action NotDispatched = delegate { };                                        // the child did not start: the launcher-state record is removed again
+            public Action<string> Log = delegate { };
+            public Action ShowLog = delegate { };
+        }
+
+        // true when the child was dispatched. The order is the contract: the busy and Stop check, the gate (Stop history, unresolved handoff, carried budget, own transfer), the host's
+        // begin, the target check, Prepare, the anchor base, the start record, the host's record, and only then the dispatch.
+        public static bool RunStart(string dataRoot, string recoveryRoot, AutopilotRun.Session s, StartHost host)
+        {
+            if (host.Occupied() || AutopilotRun.PendingStop(dataRoot).Pending) { host.Log(Lang.T("busy")); return false; }
+            string gate = StartGate(dataRoot, s);
+            if (gate != null) { host.Log(Lang.F("ap.continuation.invalid", gate)); host.ShowLog(); return false; }
+            host.Begin(s);
+            bool carries = !s.ObservedLaunch && s.StartedBy == AutopilotRun.ClickStart;   // the transfer written by the gate is this start's to release when the run does not start
+            try
+            {
+                if (!host.TargetUsable(s)) { throw new IOException(Lang.T("settings.mo2bad")); }
+                AutopilotRun.Prepare(s);
+                if (s.ObservedLaunch && s.StartedBy == AutopilotRun.ClickStart) { s.AnchorBase = TryBase(dataRoot, recoveryRoot); }
+                WriteStart(dataRoot, s);
+                host.Recorded(s);
+                if (host.Dispatch(AutopilotRun.Arguments(s))) { host.Dispatched(); return true; }
+                TryWriteNotStarted(RunChildPath(dataRoot, s.RunId), host.Log);
+                host.NotDispatched();
+            }
+            catch (Exception ex) { host.Log(Lang.T("ap.start.failed") + "\n" + ex.Message); host.ShowLog(); TryWriteNotStartedAfterFailure(dataRoot, s.RunId, host.Log); }
+            if (carries && !AutopilotRun.ClearTransfer(dataRoot)) { host.Log(Lang.F("ap.continuation.invalid", "TRANSFER_UNCLEARED")); host.ShowLog(); }
+            return false;
+        }
+
+        public sealed class RestoreHost
+        {
+            public Func<bool> Occupied = delegate { return false; };
+            public Func<LaunchRecovery.Marker> Marker = delegate { return null; };                  // the valid pending marker, or null (no marker, an unreadable one: Restore is not offered)
+            public Func<string[]> ProtectedRoots = delegate { return new string[0]; };
+            public Func<string, string, bool> Confirm = delegate { return false; };                 // run id, out folder: the owner's YesNo, whose default is No
+            public Func<string, Action<string>, Action<string>, Action<int>, string, bool> Dispatch = delegate { return false; };   // arguments, stdout tap, stderr tap, onExit, child record
+            public Action<RestoreEnd> Finished = delegate { };
+            public Action<string> Log = delegate { };
+            public Action ShowLog = delegate { };
+        }
+
+        // What the launcher makes of a finished Restore child: the text, whether new runs stay blocked (and which sentence holds), whether it alarms, and whether its result record failed.
+        public sealed class RestoreEnd
+        {
+            public LaunchRecovery.Result Result;
+            public string Text, BlockKey;
+            public bool BlocksNewRuns, Alarm, ResultUnrecorded;
+        }
+
+        public static RestoreEnd FinishRestore(string dataRoot, string stem, string runId, string outDir, int exit, List<string> outLines, List<string> errLines, Action<string> log)
+        {
+            RestoreEnd end = new RestoreEnd();
+            lock (outLines) { lock (errLines) { end.Result = LaunchRecovery.Parse(outLines.ToArray(), errLines.ToArray(), exit); } }
+            end.ResultUnrecorded = !TryWriteRestoreResult(dataRoot, stem, runId, exit, end.Result, outDir, log);
+            end.Text = LaunchRecovery.Text(end.Result);
+            end.BlocksNewRuns = LaunchRecovery.BlocksNewRuns(end.Result);
+            end.BlockKey = LaunchRecovery.BlockKey(end.Result);
+            end.Alarm = LaunchRecovery.NeedsAlarm(end.Result);
+            return end;
+        }
+
+        // true when the child was dispatched. The intent of the Restore is written before the dispatch; a refusal ahead of it (busy, no marker, an out folder that fails its first-line
+        // checks, an owner who says No, an intent that cannot be written) writes nothing and starts no child.
+        public static bool RunRestore(string dataRoot, string recoveryRoot, RestoreHost host)
+        {
+            if (host.Occupied()) { host.Log(Lang.T("busy")); host.ShowLog(); return false; }
+            LaunchRecovery.Marker marker = host.Marker();
+            if (marker == null) { return false; }
+            string outDir = LaunchRecovery.NewOutFolder(recoveryRoot, marker.RunId, DateTime.UtcNow);
+            string refusal = LaunchRecovery.OutProblem(outDir, marker.RunDir, host.ProtectedRoots());
+            if (refusal != null) { host.Log(Lang.F("ap.restoreinstance.out", refusal)); host.ShowLog(); return false; }
+            if (!host.Confirm(marker.RunId, outDir)) { return false; }
+            List<string> outLines = new List<string>(), errLines = new List<string>();
+            Action<string> outTap = delegate(string line) { lock (outLines) { outLines.Add(line); } };
+            Action<string> errTap = delegate(string line) { lock (errLines) { errLines.Add(line); } };
+            string restoreStem = TryWriteRestoreIntent(dataRoot, marker.RunId, outDir, host.Log); if (restoreStem == null) { host.ShowLog(); return false; }
+            bool started = host.Dispatch(LaunchRecovery.Arguments(marker.RunDir, outDir), outTap, errTap, delegate(int exit) {
+                host.Finished(FinishRestore(dataRoot, restoreStem, marker.RunId, outDir, exit, outLines, errLines, host.Log));
+            }, RestoreChildPath(dataRoot, restoreStem));
+            if (!started) { TryWriteRestoreNotStarted(dataRoot, restoreStem, marker.RunId, outDir, host.Log); host.Log(Lang.T("busy")); }
+            return started;
+        }
+
         public static string ClearStopAction(Context c, ActionSpec a)
         {
             string late = c.LateCheck();
@@ -1761,37 +1964,11 @@ namespace SkyrimModOps
             bool any;
             if (!TryNewestPress(c.DataRoot, names, out newest, out any)) { return "REFUSED:STOP_STATE"; }
             DateTime created = new DateTime(ticks, DateTimeKind.Utc);
-            if ((any && !Newer(a.Word, newest)) || !Newer(a.Word, created)) { return "REFUSED:WORD_STALE"; }
-            late = c.LateCheck();
-            if (late != null) { return late; }
-            string target = AutopilotRun.StopPath(c.DataRoot);
-            int number = c.Audit == null ? 0 : c.Audit.Next();
-            Dictionary<string, object> checks = Obj("creation_utc_ticks", ticks, "file_id", id, "presses_sha256", a.PressesSha);
-            if (!c.Intent(number, "clear_stop", checks, target, "present", a.Word)) { return "FAILED:AUDIT"; }
-            // all three again right before the deletion, with the late check; no asynchronous step lies between this and the deletion
-            long ticks2; string id2; string[] names2;
-            if (!TryEntryBinding(c.DataRoot, out ticks2, out id2) || !TryListPresses(c.DataRoot, out names2, out problem) ||
-                ticks2 != a.StopTicks || id2 != a.StopFileId || PressesSha256(names2) != a.PressesSha)
-            {
-                c.Outcome(number, "clear_stop", checks, target, "present", "present", a.Word, "REFUSED:STOP_CHANGED");
-                return "REFUSED:STOP_CHANGED";
-            }
-            late = c.LateCheck();
-            if (late != null) { c.Outcome(number, "clear_stop", checks, target, "present", "present", a.Word, late); return late; }
-            try
-            {
-                AutopilotRun.ClearStop(c.DataRoot, false);
-                bool gone = !AutopilotRun.PendingStop(c.DataRoot).Pending;
-                c.Outcome(number, "clear_stop", checks, target, "present", gone ? "absent" : "present", a.Word, gone ? "OK" : "FAILED:STILL_PRESENT");
-                if (!gone) { return "FAILED:CLEAR_STOP"; }
-                c.BoundPresses.Add(a.PressesSha);
-                return null;
-            }
-            catch (Exception)
-            {
-                c.Outcome(number, "clear_stop", checks, target, "present", null, a.Word, "FAILED:CLEAR_STOP");
-                return "FAILED:CLEAR_STOP";
-            }
+            // an ordinary word must be newer than the Stop; the standing decision-11 word predates it by design (it is not a one-shot word)
+            if (!IsDecision11Word(a.Word) && ((any && !Newer(a.Word, newest)) || !Newer(a.Word, created))) { return "REFUSED:WORD_STALE"; }
+            // AUTO-S0 review S0-2 E1: the controller never clears a Stop. Every press is the owner's (TryStopOrigins), so after the same state checks as before the route refuses, whatever
+            // the word: the owner clears the Stop in the launcher. Nothing is written or audited, and the entry stays. A controller-action route is a later, separately reviewed slice.
+            return "REFUSED:OWNER_ORIGIN_STOP";
         }
 
         // resume writes no file but its intent and outcome records; its only effect is that a later start_observed in the same request may pass the presses check with this value.

@@ -21965,11 +21965,15 @@ def utf8_streams() -> None:
             pass
 
 
+SERIES_SPENT_KEYS = ("network_requests", "network_bytes", "nexus_requests", "disk_bytes")
+SERIES_SPENT_EXTRA = ("download_bytes", "attempts", "exclusions", "stage_seconds")   # AUTO-S0 repair (D8): the other shared budget items; optional, never without the four
+
+
 def cmd_autopilot(args):
     given = vars(args).get  # a hand-built namespace (as tests build it) simply lacks the options it does not set
     if given("recover_launch") is not None:  # S5a-3b: the owner-started rollback of a dead observed-launch run; no run, no other option
         if (given("verify_launch_marker") is not None or any(given(k) is not None for k in ("run", "downloads", "target_mo2", "trial", "report", "session", "json"))
-                or given("observed_launch") is True or any(vars(args).get("series_spent_" + k) is not None for k in ("network_requests", "network_bytes", "nexus_requests", "disk_bytes"))):
+                or given("observed_launch") is True or any(vars(args).get("series_spent_" + k) is not None for k in SERIES_SPENT_KEYS + SERIES_SPENT_EXTRA)):
             args.series_spent_error("--recover-launch takes only --out")
         if given("out") is None:
             args.series_spent_error("--recover-launch requires --out")
@@ -21985,15 +21989,20 @@ def cmd_autopilot(args):
         args.series_spent_error("--session and --json are only valid with --verify-launch-marker")
     if given("out") is not None:
         args.series_spent_error("--out is only valid with --recover-launch")
-    keys = ("network_requests", "network_bytes", "nexus_requests", "disk_bytes")
+    keys = SERIES_SPENT_KEYS
     spent = {k: vars(args).get("series_spent_" + k) for k in keys}
+    extra = {k: vars(args).get("series_spent_" + k) for k in SERIES_SPENT_EXTRA if vars(args).get("series_spent_" + k) is not None}   # AUTO-S0 repair (D8)
     observed = given("observed_launch") is True
-    if observed and any(v is not None for v in spent.values()):  # S5a-0b P0: a launch run is a separate single run, before any run exists
+    if observed and (any(v is not None for v in spent.values()) or extra):  # S5a-0b P0: a launch run is a separate single run, before any run exists
         print("HARD_STOP: AUTOPILOT_ARGS_CONFLICT; report: not written")
         print("--observed-launch cannot be combined with --series-spent-*: a run that requests a launch is never a series member.")
         return 1
     if any(v is not None for v in spent.values()) and any(v is None for v in spent.values()):
         args.series_spent_error("--series-spent-* must be given all four or none")
+    if extra and any(v is None for v in spent.values()):
+        args.series_spent_error("--series-spent-download-bytes, -attempts, -exclusions and -stage-seconds are only valid with all four counters")
+    if extra:
+        spent.update(extra)
     if not re.fullmatch(NEW_PLAN_RUNTIME, args.runtime):
         print("autopilot: --runtime must be a dotted game version", file=sys.stderr)
         return 2
@@ -22342,6 +22351,8 @@ def main(argv=None):
         return int(text)
     for counter in ("network-requests", "network-bytes", "nexus-requests", "disk-bytes"):
         p.add_argument("--series-spent-" + counter, type=series_spent_integer, help="spend by earlier launcher series members; all four or none")
+    for counter in ("download-bytes", "attempts", "exclusions", "stage-seconds"):
+        p.add_argument("--series-spent-" + counter, type=series_spent_integer, help="optional further spend carried to a new run (only with all four counters)")
     p.set_defaults(func=cmd_autopilot, guard=lambda args: setattr(args, "write_report", None), series_spent_error=p.error)
     p = sub.add_parser("autonomy-status", help="read-only autonomy policy, unsigned-HEAD binding and consent status")
     p.add_argument("--json", help="also write the status JSON here"); p.set_defaults(func=cmd_autonomy_status)

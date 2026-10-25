@@ -1,8 +1,13 @@
 {
   "schema": "modops.autonomy-policy.v3",
-  "owner_amendment": {"heading": "## Autonomy amendment", "sha256": "85e20a9646f05c2bd789078258ad5025f67dac288f8f36cd7243fd0d7b35c935"},
+  "owner_amendment": {"heading": "## Autonomy amendment", "sha256": "ed720dd803986eaa130777d904829147fb89dd630e2a5d3d5234ea2dd6ec1a9a"},
   "code_paths": {"autopilot": true, "automated_review": true, "network_capture": true,
-                 "observed_launch": true, "localization_admission": true},
+                 "observed_launch": true, "localization_admission": true,
+                 "fixed_baseline": false, "source_adapters": false, "hardware_selection": false,
+                 "selected_tools": false, "automated_acquisition": false, "install_categorize_sort": false,
+                 "conflict_analysis": false, "patch_generation": false, "native_tools": false,
+                 "integrated_localization": false, "integrated_runtime_qa": false, "local_promotion": false,
+                 "minimized_launcher": false},
   "observed_launch_exemption_rule_sha256": "230e4a58074791dae328554736aed4fd88a7c0a0d7ba67ed325b5aabd6fb50f6",
   "rights": {
     "personal_use_translation": true,

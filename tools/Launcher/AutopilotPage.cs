@@ -122,7 +122,7 @@ namespace SkyrimModOps
             if (!Visible) { return; }
             AutopilotRun.Entry pending = AutopilotRun.PendingStop(Places.Data);
             stop.Enabled = true;
-            cancel.Enabled = host.HasAutopilotSeries;
+            cancel.Enabled = host.HasAutopilotSeries || host.HasCarriedBudget;
             clear.Visible = pending.Pending; clear.Enabled = !host.AutopilotRunning;
             refresh.Enabled = !checking && !host.AutopilotOccupied && !starting;
             string guard = ObservedGuardNow();
@@ -306,7 +306,7 @@ namespace SkyrimModOps
             if (d != null)
             {
                 card.Controls.Add(Theme.Muted(Json.Str(d, "honesty"), inner));
-                card.Controls.Add(Theme.Muted(Lang.F(s.SeriesNext ? "ap.source.series" : "ap.source", d["formal_baseline_source"] ?? "null", d["run_reusable"]), inner));
+                card.Controls.Add(Theme.Muted(Lang.F(s.SeriesSpent != null && !s.ObservedLaunch ? "ap.source.series" : "ap.source", d["formal_baseline_source"] ?? "null", d["run_reusable"]), inner));
                 if (Json.Str(d, "code") == "AUTOPILOT_TARGET_LOCKED")
                 { card.Controls.Add(Theme.Muted(Path.Combine(s.Target, "modops", "new-installs", ".install-new-modlist.lock"), inner)); }
             }

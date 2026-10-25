@@ -597,7 +597,7 @@ ORACLE = {
     "R7": ("DEFER", "RUNTIME_OWNER_ACTIVE", 4), "R8": ("DEFER", "STEAM_NOT_RUNNING", 4),
     "R8b": ("HARD_STOP", "FORMAL_SAVE_CHANGED", 1), "R9": ("HARD_STOP", "RUNTIME_BINDING_FAILED", 1), "R11": ("HARD_STOP", "RUNTIME_OUTCOME_UNLISTED", 1),
     "S1": ("ROLLBACK_FAILED", "RUNTIME_CLEANUP_UNPROVEN", 5), "S2": ("HARD_STOP", "FORMAL_SAVE_CHANGED", 1), "S3": ("HARD_STOP", "RUNTIME_RESTORE_BLOCKED", 1),
-    "S4": ("HARD_STOP", "RUNTIME_RESTORE_DEFERRED", 1), "S5": ("ROLLBACK_FAILED", "RUNTIME_RESTORE_FAILED", 5), "S6": ("ROLLBACK_FAILED", "RUNTIME_RESTORE_UNSCOPED", 5),
+    "S4": ("DEFER", "RUNTIME_RESTORE_DEFERRED", 4), "S5": ("ROLLBACK_FAILED", "RUNTIME_RESTORE_FAILED", 5), "S6": ("ROLLBACK_FAILED", "RUNTIME_RESTORE_UNSCOPED", 5),
 }
 ELEVATION = ("HARD_STOP", "RUNTIME_ELEVATION_REQUESTED", 1, None)  # H2a: row DG7b, a HARD_STOP of the pre-marker checks (never a DEFER: a setting does not go away by waiting)
 NEW_DEFER = {"STEAM_NOT_RUNNING", "RUNTIME_OWNER_ACTIVE", "RUNTIME_SESSION_LOCKED", "RUNTIME_JOB_BUSY", "RUNTIME_OWNER_INTERFERED"}
@@ -617,8 +617,10 @@ class TableTests(ded.ObservedFixture):
 
     def test_the_tables_are_the_plan(self):
         self.assertEqual(ap.RUNTIME_ROWS, ORACLE)
-        self.assertEqual(ap.RUNTIME_ALARM_CODES, {"RUNTIME_CRASH", "RUNTIME_RESTORE_DEFERRED", "RUNTIME_RESTORE_BLOCKED", "RUNTIME_CLEANUP_UNPROVEN", "RUNTIME_OUTSIDE_WRITE",
-                                                  "RUNTIME_INSTANCE_UNPROVEN", "RUNTIME_STEAM_IN_JOB"})
+        self.assertEqual(ap.RUNTIME_ALARM_CODES, {"RUNTIME_CRASH", "RUNTIME_RESTORE_BLOCKED", "RUNTIME_CLEANUP_UNPROVEN", "RUNTIME_OUTSIDE_WRITE",
+                                                  "RUNTIME_INSTANCE_UNPROVEN", "RUNTIME_STEAM_IN_JOB"}, "review S0-3 H1: owner or modlist activity at the rollback entry is a deferral, not an alarm")
+        self.assertEqual(ap.RESTORE_DEFER, ("DEFER", "RUNTIME_RESTORE_DEFERRED"))
+        self.assertNotIn("RUNTIME_RESTORE_DEFERRED", ap.RUNTIME_DEFER_CODES, "the restore deferral is final (the pending marker refuses every new run), never a retryable deferral")
         self.assertEqual(ap.RUNTIME_DEFER_CODES, NEW_DEFER)
         self.assertEqual(ap.CLEAN_OUTCOMES, {("R7", "DEFER", "RUNTIME_OWNER_ACTIVE"), ("R8", "DEFER", "STEAM_NOT_RUNNING"), ("R8", "DEFER", "RUNTIME_SESSION_LOCKED"),
                                              ("F6", "DEFER", "RUNTIME_OWNER_INTERFERED"), ("F9", "TRIAL_CODE_SIGNALS_ONLY", "TRIAL_CODE_SIGNALS_ONLY")})
@@ -898,7 +900,7 @@ class TableATests(apt.SourceFixture):
         cases = {"an info finding beside a PASS": dict(findings=[("AUDIT_COMMIT_UNRECORDED", "info")]),
                  "a warn finding that is not one of the seven": dict(findings=[("AUDIT_FOREIGN_SUFFIX", "warn")]),
                  "a passable warn finding beside a PASS (no human action)": dict(findings=[("AUDIT_RECORD_SEMANTICS_NOT_ANALYSED", "warn")]),
-                 "a human code that is not passable": dict(status="NEEDS_HUMAN", exit_code=3, codes=["AUDIT_LOOSE_CONFLICT"], findings=[("AUDIT_LOOSE_CONFLICT", "warn")]),
+                 "a human code that is not passable": dict(status="NEEDS_HUMAN", exit_code=3, codes=["AUDIT_LOOSE_DIFFERS"], findings=[("AUDIT_LOOSE_DIFFERS", "warn")]),
                  "passable human codes without their findings": dict(status="NEEDS_HUMAN", exit_code=3, codes=["AUDIT_RECORD_SEMANTICS_NOT_ANALYSED"])}
         for name, kw in cases.items():
             with self.subTest(name):
@@ -1472,6 +1474,7 @@ class PipelineTests(RuntimeFixture):
         """A context like launch() builds, aimed at its own output folder, with a sink instead of the run's store and a post-launch stub instead of the guard."""
         c = rt.context(prefix)
         c.lr = rt.engine(c)
+        c.lr.run_id, c.lr.rollback_receipt = Path(rt.p.run).name, rt.launch_receipt(c)   # AUTO-S0 repair D2: what the released launch step hands the engine in production
         rt.observe_outside(c, lambda: None)
         c.sink = Sink(rt.a)
         rt.attach(c, c.sink)
@@ -1661,27 +1664,37 @@ class PipelineTests(RuntimeFixture):
             doc = c.sink.json_of(c.prefix + "/runtime-outcome.json")
             found[tag] = (existed, final["row"], final["code"], final["disposition"], len(final["restore_sha"] or ""), removed, returned, stop[:4], stop[4].endswith("/runtime-outcome.json"),
                           doc["marker_disposition"], doc["pre_restore"], doc["alarm"], doc["alarm_codes"], self.instance_tree() == tree)
-        # what a REAL startup refusal gets: the owner's MO2 that caused it is still running, so the classification is the clean R7 but the engine waits for the census to be
-        # empty and ends S4 (HARD_STOP RUNTIME_RESTORE_DEFERRED, alarm, marker kept, nothing written) unless the owner has closed it
+        # what a REAL startup refusal gets: the owner's MO2 that caused it is still running, so the classification is the clean R7 but the engine does not wait for the census to
+        # be empty: it ends S4 at its entry (DEFER RUNTIME_RESTORE_DEFERRED, exit 4, no alarm, marker kept, nothing written) and a later Restore revalidates (reviews S0-2 E3, S0-3 H1)
         pre, c = self.pres["R7 startup refusal"]
         ap.LaunchRestore.write_marker(self.ded, c.marker)
         self.matches.append({"name": "ModOrganizer.exe", "pid": 4321})
         rt.a = c.sink
         try:
-            with mock.patch.object(ap, "RESTORE_WAIT", 0.3), mock.patch.object(ap, "RESTORE_POLL", 0.05), Spy(self.ded) as spy:
+            with Spy(self.ded) as spy:
                 final = rt.settle(c, ok, {"status": "PASS"}, pre)
+            try:   # review S0-3 H1: the stage's own finish turns the row into the recorded outcome and the Stop of the run
+                rt.finish(c, final)
+                ended = None
+            except ap.Stop as exc:
+                ended = (exc.terminal, exc.code, exc.exit_code, exc.details, exc.evidence.endswith("/runtime-outcome.json"))
             kept = marker.exists()
+            outcome = c.sink.json_of(c.prefix + "/runtime-outcome.json")
         finally:
             rt.a = real
             self.matches.clear()
             if marker.exists():
                 marker.unlink()
         found["owner MO2 still running"] = (final["row"], final["code"], final["terminal"], final["alarm"], final["disposition"], kept, spy.writes)
+        found["owner MO2 still running, finished"] = (ended, outcome["marker_disposition"], outcome["alarm"], outcome["alarm_codes"], outcome["pre_restore"])
         self.found["restore"] = found
 
     def assert_restore_probes(self):
-        self.assertEqual(self.found["restore"]["owner MO2 still running"], ("S4", "RUNTIME_RESTORE_DEFERRED", "HARD_STOP", True, "RETAINED", True, []),
-                         "a real startup refusal is the clean R7, and the restore defers while the owner's MO2 runs: alarm, marker kept, nothing written")
+        self.assertEqual(self.found["restore"]["owner MO2 still running"], ("S4", "RUNTIME_RESTORE_DEFERRED", "DEFER", False, "RETAINED", True, []),
+                         "a real startup refusal is the clean R7, and the restore defers while the owner's MO2 runs: a DEFER without an alarm, marker kept, nothing written")
+        self.assertEqual(self.found["restore"]["owner MO2 still running, finished"],
+                         (("DEFER", "RUNTIME_RESTORE_DEFERRED", 4, None, True), "RETAINED", False, [], {"table": "R", "row": "R7", "code": "RUNTIME_OWNER_ACTIVE"}),
+                         "review S0-3 H1: the stage records the deferral as a DEFER of exit 4 with the pending marker retained and no alarm, and its Stop carries the recorded outcome")
         for tag, code in (("R7 early owner refusal", "RUNTIME_OWNER_ACTIVE"), ("R7 startup refusal", "RUNTIME_OWNER_ACTIVE"), ("R7 pre-start owner process", "RUNTIME_OWNER_ACTIVE"),
                           ("R8 steam", "STEAM_NOT_RUNNING"), ("R8 session locked", "RUNTIME_SESSION_LOCKED")):
             row = tag.split()[0]
@@ -1852,7 +1865,18 @@ class PipelineTests(RuntimeFixture):
         self.hook("launch", before=self.launch_probes)
         self.hook("feedback", before=self.feedback_probes)
         restore_problems = self.watch_closure()
-        result = self.pipeline(self.native(self.main_behaviour))
+        asked, real_decision = [], ap.stage_decision
+
+        def spy(owned, entry, **kwargs):   # AUTO-S0 repair D6: the launch step asks the entry contract, with the receipt of the released launch as its only way to a later rollback
+            decision, seen = real_decision(owned, entry, **kwargs)
+            asked.append((entry, decision.kind, decision.reason))
+            return decision, seen
+        with mock.patch.object(ap, "stage_decision", spy):
+            result = self.pipeline(self.native(self.main_behaviour))
+        self.assertIn(("launch", "PROCEED", "CLEAR"), asked)
+        self.assertEqual({entry for entry, _, _ in asked}, {"launch", "acquisition_cache_write", "install_publish"}, "every mutating boundary of the run asked the entry contract")
+        self.assertEqual([kind for entry, kind, _ in asked if entry == "launch" and kind == "DEFER"], ["DEFER"] * 3, "the three DG3 probes (a guarded process, an incomplete census, owner activity) are deferrals of the entry contract")
+        self.assertEqual({kind for entry, kind, _ in asked if entry != "launch"}, {"PROCEED"})
         run = self.journal_doc()
         self.assertEqual([(r["stage"], r["terminal"], r["code"], r["exit"]) for r in run["outcomes"][-4:]],
                          [("audit", None, "TRIAL_INSTALLED_AUDITED", 0), ("runtime-prepare", None, "RUNTIME_PREPARED", 0), ("runtime", None, "LAUNCH_RECORDED", 0),
@@ -3237,7 +3261,8 @@ class NoIdleWaitTests(unittest.TestCase):
 
     def test_the_budget_of_the_runtime_stage_is_the_sum_of_its_own_parts_and_did_not_change(self):
         self.assertEqual(ap.RUNTIME_STAGE_MIN, 60 + 1800 + 15 + 7 + 120 + 60 + 300 + 300 + 120 + 18)
-        self.assertEqual((ap.RUNTIME_STAGE_MIN, ap.PREAUDIT_SECONDS, ap.PRODUCER_TIMEOUT, ap.PIN_DEADLINE, ap.RESTORE_WAIT, ap.RESTORE_BUDGET), (2800, 600, 1800, 60, 300, 300))
+        self.assertEqual((ap.RUNTIME_STAGE_MIN, ap.PREAUDIT_SECONDS, ap.PRODUCER_TIMEOUT, ap.PIN_DEADLINE, ap.RESTORE_BUDGET), (2800, 600, 1800, 60, 300))
+        self.assertFalse(hasattr(ap, "RESTORE_WAIT") or hasattr(ap, "RESTORE_POLL"), "review S0-2 E3: the restore waits for nothing")
 
 
 class NoIdleWaitPipelineTests(RuntimeFixture):
@@ -3336,7 +3361,7 @@ class ClosureTableTests(unittest.TestCase):
 
     def test_c2_c3_c3b_a_recorded_failure_is_preserved_whatever_the_closure_observes(self):
         for name, previous in {"a crash": forged_row("runtime", "HARD_STOP", "RUNTIME_CRASH"), "a blocked restore": forged_row("runtime", "HARD_STOP", "RUNTIME_RESTORE_BLOCKED"),
-                               "a deferred restore": forged_row("runtime", "HARD_STOP", "RUNTIME_RESTORE_DEFERRED"),
+                               "a deferred restore": forged_row("runtime", "DEFER", "RUNTIME_RESTORE_DEFERRED"),
                                "unproven cleanup": forged_row("runtime", "ROLLBACK_FAILED", "RUNTIME_CLEANUP_UNPROVEN"),
                                "a failed restore": forged_row("runtime", "ROLLBACK_FAILED", "RUNTIME_RESTORE_FAILED"), "a formal-save fact": self.SAFETY_ROW}.items():
             for launched in (True, False):
@@ -3345,11 +3370,53 @@ class ClosureTableTests(unittest.TestCase):
                         kept = ap.RunClosure.outcome(previous, error, launched=launched)
                         self.assertEqual(kept, ap.RunClosure.outcome(previous), "nothing the closure observes about the owner, a STOP or the deadline changes it")
                         self.assertEqual(self.shape(kept)[0], previous["terminal"])
+        # review S0-3 H1: the Stop of the restore deferral is itself a listed closure observation (a DEFER of exit 4), not a closure exception; a deferral with another exit is not
+        listed = ap.RunClosure.outcome(forged_row("runtime", "DEFER", "RUNTIME_OWNER_ACTIVE"), ap.Stop("RUNTIME_RESTORE_DEFERRED", "DEFER", 4), launched=True)
+        self.assertEqual(self.shape(listed), ("DEFER", "RUNTIME_RESTORE_DEFERRED", 4))
+        unlisted = ap.RunClosure.outcome(forged_row("runtime", "DEFER", "RUNTIME_OWNER_ACTIVE"), ap.Stop("RUNTIME_RESTORE_DEFERRED", "DEFER", 1), launched=True)
+        self.assertEqual(self.shape(unlisted), ("HARD_STOP", "AUTOPILOT_CLOSE_EXCEPTION", 1))
         crash = forged_row("runtime", "HARD_STOP", "RUNTIME_CRASH")
         fact = ap.RunClosure.outcome(crash, ap.Stop("FORMAL_SAVE_CHANGED"), launched=True)
         self.assertEqual(self.shape(fact), ("HARD_STOP", "AUTOPILOT_SAFETY_FACT", 1), "a formal-save fact of the closure still outranks a crash (the precedence is unchanged)")
         rollback = ap.RunClosure.outcome(crash, ap.Stop("ROLLBACK_FAILED", "ROLLBACK_FAILED", 5), launched=True)
         self.assertEqual(rollback["terminal"], "ROLLBACK_FAILED")
+
+    def test_s0r3_h1_the_closure_validator_keeps_a_recorded_restore_deferral_and_lists_its_stop(self):
+        """Review S0-3 H1: RunClosure.validate reads the restore deferral of the journal's last row like a recorded failure (a later event may only repeat it, or add the safety fact) and
+        lists the deferral as a closure result when the journal recorded another deferral; no other change over it is a valid document."""
+        autonomy = ap.api.toolkit_sibling("autonomy")
+
+        def result_of(terminal, code, facts=frozenset()):
+            verdict = autonomy.classify(autonomy.Outcome("closure", ap.TERMINAL_EXITS[terminal], code, (), facts))
+            return {"terminal": terminal, "exit": ap.TERMINAL_EXITS[terminal], "code": code, "classification": {"kind": verdict.kind, "reason": verdict.reason}}
+        protection = {"status": "PASS", "baseline_sha256": "a" * 64, "files": 1}
+        preflight = forged_row("preflight", None, "PREFLIGHT_COMPLETE", "stages/00001-preflight/preflight.json")
+
+        def run_of(row):
+            return dict(forged_run(preflight, row), finalization=ap.RunClosure.reservation(False), terminal=row["terminal"], active=None, self_sha256="b" * 64, inputs={"target": "target"})
+
+        def valid(run, results):
+            doc = {"schema": ap.RunClosure.SCHEMA, "run_sha256": run["self_sha256"], "preflight": preflight["evidence"], "target_lock": None,
+                   "events": [{"phase": ap.RunClosure.PHASES[i], "result": result, "protection": protection} for i, result in enumerate(results)]}
+            doc["self_sha256"] = ap.digest(ap.canonical(doc))
+            try:
+                ap.RunClosure.validate(doc, run)
+            except ap.Stop as stop:
+                return stop.code
+            return None
+        safety = result_of("HARD_STOP", "AUTOPILOT_SAFETY_FACT", frozenset({"formal_save_changed"}))
+        recorded = run_of(forged_row("runtime", "DEFER", "RUNTIME_RESTORE_DEFERRED"))
+        deferral = ap.RunClosure.outcome(recorded["outcomes"][-1])   # the closure's result over the recorded row, as the closure itself makes it
+        self.assertEqual(valid(recorded, [deferral] * 4), None, "the closure repeats the recorded deferral")
+        self.assertEqual(valid(recorded, [deferral, deferral, deferral, safety]), None, "and only a safety fact may follow it")
+        for name, other in {"a STOP": result_of("STOPPED", "STOPPED"), "the deadline": result_of("CAP_REACHED", "CAP_REACHED"),
+                            "an owner DEFER": result_of("DEFER", "NO_OBSERVATION_OWNER_ACTIVE"), "the unobserved boundary": result_of("HARD_STOP", "RUNTIME_CLOSURE_UNOBSERVED")}.items():
+            with self.subTest(name):
+                self.assertEqual(valid(recorded, [deferral, deferral, deferral, other]), "AUTOPILOT_CLOSE_INVALID", "a recorded restore deferral is not changed by what the closure observes")
+        owner = run_of(forged_row("runtime", "DEFER", "RUNTIME_OWNER_ACTIVE"))
+        kept = ap.RunClosure.outcome(owner["outcomes"][-1])
+        self.assertEqual(valid(owner, [kept] * 3 + [result_of("DEFER", "RUNTIME_RESTORE_DEFERRED")]), None, "the restore deferral is a listed closure result")
+        self.assertEqual(valid(owner, [kept] * 3 + [result_of("DEFER", "RUNTIME_RESTORE_DEFERRED_X")]), "AUTOPILOT_CLOSE_INVALID", "and no other new code is")
 
     def test_c4_a_closure_owner_defer_over_a_launched_trial_or_defer_is_a_hard_stop_that_is_not_retryable(self):
         recorded = {"TRIAL_CODE_SIGNALS_ONLY": self.TRIAL, "NO_OBSERVATION_OWNER_ACTIVE": forged_row("runtime", "DEFER", "NO_OBSERVATION_OWNER_ACTIVE"),
@@ -3531,6 +3598,11 @@ class ClosureTableTests(unittest.TestCase):
                 self.assertEqual(checks(result, pending=True, launched=False), result, "a run that launched nothing has nothing to restore")
                 self.assertEqual(checks(result, pending=False), result)
         self.assertEqual(checks(crash, pending=True), crash, "the recorded terminal stays beside the marker it kept (C-3)")
+        # review S0-3 H1: the recorded restore deferral is the one non-failure whose marker is retained by design; the same exit and terminal with any other code is still inconsistent
+        restore_deferral = ap.RunClosure.outcome(forged_row("runtime", "DEFER", "RUNTIME_RESTORE_DEFERRED"))
+        self.assertEqual(self.shape(restore_deferral), ("DEFER", "RUNTIME_RESTORE_DEFERRED", 4))
+        self.assertEqual(checks(restore_deferral, pending=True), restore_deferral, "the recorded restore deferral stays beside the marker it kept (C-3)")
+        self.assertEqual(self.shape(checks(deferred, pending=True)), ("HARD_STOP", "AUTOPILOT_LAUNCH_RESTORE_PENDING", 1), "and no other deferral is excused")
         for run in (forged_run(*rows, schema=ap.RUN_SCHEMA), forged_run(*rows, schema="modops.autopilot-run.v2")):
             self.assertEqual(checks(trial, run=run, problem="EVIDENCE", pending=True), trial, "a run that never asked for a launch is not read by these rows")
 
@@ -3800,6 +3872,9 @@ class RuntimeProjectionTests(unittest.TestCase):
             "a restored deadline": ((*head, forged_row("runtime", "CAP_REACHED", "CAP_REACHED", self.OUTCOME, details=limit)), "REMOVED"),
             "a restore that does not hold": ((*head, row("HARD_STOP", "AUTOPILOT_TARGET_CHANGED", self.OUTCOME)), "REMOVED"),
             "a crash": ((*head, row("HARD_STOP", "RUNTIME_CRASH", self.OUTCOME)), "RETAINED"),
+            "a restore deferral": ((*head, row("DEFER", "RUNTIME_RESTORE_DEFERRED", self.OUTCOME)), "RETAINED"),   # review S0-3 H1: owner activity at the rollback entry, the marker kept
+            "a restore deferral whose document says the marker is gone": ((*head, row("DEFER", "RUNTIME_RESTORE_DEFERRED", self.OUTCOME)), "REMOVED"),
+            "a restore deferral without its document": ((*head, row("DEFER", "RUNTIME_RESTORE_DEFERRED")), None),
             "a failed rollback": ((*head, row("ROLLBACK_FAILED", "RUNTIME_RESTORE_FAILED", self.OUTCOME)), "RETAINED"),
             "a refusal with its reason document": ((*head, row("DEFER", "RUNTIME_JOB_BUSY", self.REASON)), None),
             "a failure with its reason document": ((*head, row("HARD_STOP", "RUNTIME_NATIVE_REFUSED", self.REASON)), None),
@@ -3841,10 +3916,37 @@ class RuntimeProjectionTests(unittest.TestCase):
         for sequence in (("an owner DEFER", "a changed target"), ("a changed target", "an owner DEFER")):  # repair 2: a failed restore-aware check after (or before) an owner DEFER
             self.assertEqual(reached[("a clean launch", sequence, False)], ("HARD_STOP", "AUTOPILOT_TARGET_CHANGED", "RESTORE_FAILED", "RESTORE_NOT_VERIFIED"), sequence)
         self.assertEqual(refused[:5], [], f"{len(refused)} of {checked} summaries refused")
+        # review S0-3 H1: whatever the closure observes (a STOP, the deadline, an owner DEFER, a pending marker), a recorded restore deferral stays the final result of the run with its
+        # marker retained; only a safety fact or an invalid closure replaces it, exactly as for a recorded failure
+        replaced = {"a changed target", "a formal-save fact", "an invalid closure", "an exception", "a refusal of the bindings"}
+        for (name, sequence, driver_first), got in reached.items():
+            if not name.startswith("a restore deferral") or driver_first or replaced & set(sequence):
+                continue
+            # the marker is retained when its document says so; a document that says it is gone, or no document, leaves its state unknown (never "not run", never a removed marker)
+            reason = "MARKER_RETAINED" if name == "a restore deferral" else "MARKER_STATE_UNKNOWN"
+            self.assertEqual(got, ("DEFER", "RUNTIME_RESTORE_DEFERRED", "RESTORE_PENDING", reason), (name, sequence))
         for triple in (("STOPPED", "STOPPED", "STOPPED"), ("CAP_REACHED", "STOPPED", "CAP_REACHED"), ("HARD_STOP", "STOPPED", "CLOSURE_UNOBSERVED"), ("HARD_STOP", "STOPPED", "STOPPED"),
                        ("HARD_STOP", "RESTORE_PENDING", "MARKER_STATE_UNKNOWN"), ("HARD_STOP", "RESTORE_PENDING", "MARKER_RETAINED"), ("HARD_STOP", "RESTORE_FAILED", "RESTORE_NOT_VERIFIED"),
+                       ("DEFER", "RESTORE_PENDING", "MARKER_RETAINED"),
                        ("DEFER", "NOT_RUN", "REFUSED_BEFORE_LAUNCH"), ("TRIAL_CODE_SIGNALS_ONLY", "CODE_SIGNALS_ONLY", "CODE_SIGNALS_ONLY")):
             self.assertIn(triple, seen, "the enumeration reaches " + str(triple))
+
+    def test_s0r3_h1_the_restore_deferral_is_the_one_non_failure_summary_beside_a_pending_marker(self):
+        """Review S0-3 H1: DEFER RUNTIME_RESTORE_DEFERRED (exit 4) is written with RESTORE_PENDING and MARKER_RETAINED, as a final and as a refused summary; every other terminal that is
+        not a failure still refuses RESTORE_PENDING, so the exemption is the pair and not the state."""
+        def built(terminal, code, runtime="RESTORE_PENDING", reason="MARKER_RETAINED", phase="FINAL"):
+            return {"phase": phase, "finalized": phase == "FINAL", "terminal": terminal, "exit": ap.TERMINAL_EXITS[terminal], "code": code, "run_reusable": False, "details": None,
+                    "formal_saves": {"status": "PASS"}, "formal_baseline_source": "checkout", "runtime": runtime, "runtime_reason": reason}
+        for phase in ("FINAL", "REFUSED"):
+            with self.subTest(phase=phase):
+                doc = ap.summary_document(built("DEFER", "RUNTIME_RESTORE_DEFERRED", phase=phase), observed=True)
+                self.assertEqual((doc["terminal"], doc["exit"], doc["code"], doc["runtime"], doc["runtime_reason"]), ("DEFER", 4, "RUNTIME_RESTORE_DEFERRED", "RESTORE_PENDING", "MARKER_RETAINED"))
+                for terminal, code in (("DEFER", "RUNTIME_OWNER_ACTIVE"), ("DEFER", "NO_OBSERVATION_OWNER_ACTIVE"), ("STOPPED", "STOPPED"), ("CAP_REACHED", "CAP_REACHED")):
+                    with self.subTest(terminal=terminal, code=code):
+                        with self.assertRaises(ap.Stop):
+                            ap.summary_document(built(terminal, code, phase=phase), observed=True)
+                with self.assertRaises(ap.Stop):   # and the deferral does not excuse the other pending state
+                    ap.summary_document(built("DEFER", "RUNTIME_RESTORE_DEFERRED", "RESTORE_FAILED", "RESTORE_NOT_VERIFIED", phase=phase), observed=True)
 
     def test_each_projection_has_its_own_guidance_and_every_other_has_none(self):
         """Repair 1 (L2F4, D1): the guidance of a projection that needs the owner's attention is fixed text, and says only what that projection knows."""

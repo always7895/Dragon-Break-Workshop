@@ -360,6 +360,24 @@ namespace SkyrimModOps
             string pendingOk = crash.Replace("\"terminal\":\"HARD_STOP\"", "\"terminal\":\"STOPPED\"").Replace("\"code\":\"RUNTIME_CRASH\"", "\"code\":\"STOPPED\"").Replace("\"exit\":1", "\"exit\":3");
             Check(Parse(pendingOk, 3) == null, "RESTORE_PENDING beside a non-failure terminal is refused");
             Check(Parse(crash, 1) != null && Parse(crash.Replace("RESTORE_PENDING", "RESTORE_FAILED").Replace("MARKER_RETAINED", "RESTORE_FAILED"), 1) != null, "RESTORE_PENDING and RESTORE_FAILED are accepted beside HARD_STOP");
+            // review S0-3 H1: the one non-failure terminal beside RESTORE_PENDING is the restore deferral (owner or modlist activity at the rollback entry): DEFER, exit 4, no alarm, not retryable
+            string deferral = crash.Replace("\"terminal\":\"HARD_STOP\"", "\"terminal\":\"DEFER\"").Replace("\"code\":\"RUNTIME_CRASH\"", "\"code\":\"RUNTIME_RESTORE_DEFERRED\"").Replace("\"exit\":1", "\"exit\":4");
+            Dictionary<string, object> restoreDeferral = Parse(deferral, 4);
+            Check(restoreDeferral != null && AutopilotRun.IsRestoreDeferral(restoreDeferral), "RESTORE_PENDING beside the DEFER RUNTIME_RESTORE_DEFERRED is a valid observed summary");
+            Check(restoreDeferral != null && !AutopilotRun.Alarm(restoreDeferral, 4) && !AutopilotRun.Alarm(new AutopilotRun.Session { ObservedLaunch = true, Outcome = restoreDeferral, ExitCode = 4, Finished = true }) && !AutopilotRun.RetryableOutcome(restoreDeferral),
+                  "the restore deferral raises no alarm (summary or session) and is never a retryable deferral");
+            Check(Parse(deferral.Replace("RUNTIME_RESTORE_DEFERRED", "RUNTIME_OWNER_ACTIVE"), 4) == null && Parse(deferral.Replace("RUNTIME_RESTORE_DEFERRED", "STOPPED"), 4) == null,
+                  "RESTORE_PENDING beside any other non-failure code is still refused");
+            Check(Parse(deferral.Replace("RESTORE_PENDING", "RESTORE_FAILED").Replace("MARKER_RETAINED", "RESTORE_FAILED"), 4) == null, "RESTORE_FAILED beside the restore deferral is refused");
+            Check(Parse(deferral.Replace("MARKER_RETAINED", "MARKER_STATE_UNKNOWN"), 4) != null && !AutopilotRun.IsRestoreDeferral(Parse(deferral.Replace("MARKER_RETAINED", "MARKER_STATE_UNKNOWN"), 4)) &&
+                  AutopilotRun.Alarm(Parse(deferral.Replace("MARKER_RETAINED", "MARKER_STATE_UNKNOWN"), 4), 4),
+                  "a pending marker in an unknown state beside the deferral is not the restore deferral and alarms");
+            if (restoreDeferral != null)
+            {
+                string deferralText = AutopilotRun.ResultText(restoreDeferral, 4);
+                Check(deferralText.Contains(Lang.T("ap.defer.restore")) && deferralText.Contains(AutopilotRun.Guidance("ap.guidance.pending")) && !deferralText.Contains(Lang.T("ap.defer.unknown")),
+                      "the page says that Restore was deferred and points at Restore, and does not claim that the launch is unknown");
+            }
             Check(Parse(crash.Replace("\"terminal\":\"HARD_STOP\"", "\"terminal\":\"FAIL\""), 1) != null && Parse(crash.Replace("\"terminal\":\"HARD_STOP\"", "\"terminal\":\"ROLLBACK_FAILED\"").Replace("\"exit\":1", "\"exit\":5"), 5) != null,
                   "FAIL and ROLLBACK_FAILED are failure terminals too");
 
@@ -404,8 +422,8 @@ namespace SkyrimModOps
         {
             Dictionary<string, object> signals = Parse(V4(goldens, "FINAL-SIGNALS"), 3);
             Check(signals != null && !AutopilotRun.Alarm(signals, 3), "the signals golden raises no alarm");
-            // the plan's seven codes, spelled out here (not read from the mirror under test)
-            foreach (string code in new[] { "RUNTIME_CRASH", "RUNTIME_RESTORE_DEFERRED", "RUNTIME_RESTORE_BLOCKED", "RUNTIME_CLEANUP_UNPROVEN", "RUNTIME_OUTSIDE_WRITE", "RUNTIME_INSTANCE_UNPROVEN", "RUNTIME_STEAM_IN_JOB" })
+            // the plan's codes, spelled out here (not read from the mirror under test); review S0-3 H1: RUNTIME_RESTORE_DEFERRED (activity at the rollback entry) is a deferral, no alarm
+            foreach (string code in new[] { "RUNTIME_CRASH", "RUNTIME_RESTORE_BLOCKED", "RUNTIME_CLEANUP_UNPROVEN", "RUNTIME_OUTSIDE_WRITE", "RUNTIME_INSTANCE_UNPROVEN", "RUNTIME_STEAM_IN_JOB" })
             {
                 Dictionary<string, object> d = Parse(V4(goldens, "FINAL-SIGNALS"), 3);
                 d["code"] = code;
@@ -413,7 +431,7 @@ namespace SkyrimModOps
                 viaDetails["details"] = Dict("code", code);
                 Check(AutopilotRun.Alarm(d, 1) && AutopilotRun.Alarm(viaDetails, 1), "alarm on " + code);
             }
-            Check(AutopilotRun.ALARM_CODES.Length == 7, "the alarm list has the seven codes of the plan");
+            Check(AutopilotRun.ALARM_CODES.Length == 6 && Array.IndexOf(AutopilotRun.ALARM_CODES, "RUNTIME_RESTORE_DEFERRED") < 0, "the alarm list has the six codes (the restore deferral is no alarm code)");
             foreach (string code in AutopilotRun.ALARM_CODES) { Check(Array.IndexOf(AutopilotRun.SUMMARY_CODES, code) >= 0, "an alarm code is a summary code: " + code); }
             foreach (string runtime in new[] { "RESTORE_PENDING", "RESTORE_FAILED" })
             {

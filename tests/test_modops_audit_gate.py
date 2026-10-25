@@ -115,13 +115,59 @@ class PassableSetTests(unittest.TestCase):
         amendment = modops.toolkit_sibling("autonomy").AMENDMENT_PATH  # the file the binding reads, not a copy of its name
         private_only.require(amendment)
         text = (ROOT / amendment).read_text(encoding="utf-8")
-        item = text[text.index("- **(e) Audit incomplete analysis.**"):text.index("- **(f) Dependency basis.**")]
-        lines = [line for line in item.splitlines() if "The listed classes are exactly" in line]
-        self.assertEqual(len(lines), 1)
-        names = re.findall(r"`(AUDIT_[A-Z_]+)`", lines[0])
-        self.assertEqual(len(names), 7)
-        self.assertEqual(set(names), set(modops.AUDIT_LAUNCH_PASSABLE))
+        if "- **(e) Audit incomplete analysis.**" in text:   # the 2026-10-08 wording lists the seven classes in the amendment: the set is tied to the text
+            item = text[text.index("- **(e) Audit incomplete analysis.**"):text.index("- **(f) Dependency basis.**")]
+            lines = [line for line in item.splitlines() if "The listed classes are exactly" in line]
+            self.assertEqual(len(lines), 1)
+            names = re.findall(r"`(AUDIT_[A-Z_]+)`", lines[0])
+            self.assertEqual(len(names), 7)
+            self.assertEqual(set(names), set(modops.AUDIT_LAUNCH_PASSABLE))
+        else:
+            # AUTO-S0 (2026-10-24): the reviewed r2 section words item (e) as "Audit and conflict analysis" and lists no class, so the tie to the text cannot hold. The set stays pinned
+            # to SEVEN here as a tripwire. Review S0-1 D5 binds the reading instead: the seven classes are INCOMPLETE results of the plugin_records_order and archive_precedence
+            # layers (test_the_seven_classes_are_incomplete_layer_results_and_a_promotion_refuses_them), and the amendment says that an incomplete layer is never PASS.
+            self.assertIn("- **(e) Audit and conflict analysis.**", text)
+            self.assertIn("Incomplete is never PASS and blocks promotion.", text)
+            self.assertNotIn("The listed classes are exactly", text)
+        self.assertEqual(len(SEVEN), 7)
         self.assertEqual(set(SEVEN), set(modops.AUDIT_LAUNCH_PASSABLE))
+
+    def test_the_seven_classes_are_incomplete_layer_results_and_a_promotion_refuses_them(self):
+        """Review S0-1 D5: the launch behaviour is unchanged (the seven classes alone still give LAUNCHABLE_INCOMPLETE, which may be launched for observation); what is bound is
+        the reading. Under item (e) of the r2 amendment each class is an INCOMPLETE result of the layer it names, LAUNCHABLE_INCOMPLETE is never PASS, and a promotion entry
+        refuses it. The constant pin stays as a tripwire: a class added to or dropped from AUDIT_LAUNCH_PASSABLE breaks this test until the layer table is revised."""
+        autonomy = modops.toolkit_sibling("autonomy")
+        self.assertEqual(set(autonomy.AUDIT_CLASS_LAYER), set(modops.AUDIT_LAUNCH_PASSABLE))
+        self.assertEqual(autonomy.AUDIT_INCOMPLETE_CLASSES, frozenset(SEVEN))
+        self.assertEqual(set(autonomy.AUDIT_CLASS_LAYER.values()), {"plugin_records_order", "archive_precedence"})
+        for code in SEVEN:   # by the name of the class, independently of the table: a record class is the records layer, a container class the archive layer
+            self.assertEqual(autonomy.AUDIT_CLASS_LAYER[code], "archive_precedence" if "CONTAINER" in code else "plugin_records_order", code)
+        self.assertTrue(set(autonomy.AUDIT_CLASS_LAYER.values()) <= set(autonomy.CONFLICT_LAYERS))
+        for code in SEVEN:
+            with self.subTest(code=code):
+                report, exit_code = build([finding(code)], [code])
+                self.assertEqual(modops.audit_launch_gate(report, exit_code), ("LAUNCHABLE_INCOMPLETE", ()), "the launch gate is unchanged")
+                audit = autonomy.audit_layers([code])
+                self.assertEqual(audit[autonomy.AUDIT_CLASS_LAYER[code]], "INCOMPLETE")
+                self.assertEqual(set(audit), {"plugin_records_order", "archive_precedence"}, "the audit states no layer that is not its own")
+                layers = {**dict.fromkeys(autonomy.CONFLICT_LAYERS, "COMPLETE"), **audit}
+                self.assertEqual(autonomy.layers_problem(layers), "LAYER_INCOMPLETE")
+                snapshot = {"code_paths": {"local_promotion": {"configured": True, "honoured": True, "reason": "ENABLED"}}}
+                decision = autonomy.entry_decision("promotion", "local_promotion", snapshot, activity=lambda: False, formal_save=lambda: "UNCHANGED", stop=lambda: False, layers=layers)
+                self.assertEqual((decision.kind, decision.reason), ("HARD_STOP", "LAYER_INCOMPLETE"), "LAUNCHABLE_INCOMPLETE is never PASS: a promotion refuses it")
+                # the audit alone never makes a promotion: it states two of the seven layers
+                alone = autonomy.entry_decision("promotion", "local_promotion", snapshot, activity=lambda: False, formal_save=lambda: "UNCHANGED", stop=lambda: False, layers=audit)
+                self.assertEqual((alone.kind, alone.reason), ("HARD_STOP", "LAYER_EVIDENCE_MISSING"))
+        clean = autonomy.audit_layers([])
+        self.assertEqual(clean, {"plugin_records_order": "COMPLETE", "archive_precedence": "COMPLETE"})
+        self.assertEqual(autonomy.audit_layers(["AUDIT_LOOSE_DIFFERS", None, 5, ["AUDIT_RECORDS_NOT_ANALYSED"]]), clean, "only the seven classes name a layer")
+        # the reading is named once in the audit document, citing item (e)
+        private_only.require("docs/NEW-MODLIST-AUDIT.md")
+        document = (ROOT / "docs" / "NEW-MODLIST-AUDIT.md").read_text(encoding="utf-8")
+        lines = [line for line in document.splitlines() if "Amendment item (e) reading" in line]
+        self.assertEqual(len(lines), 1)
+        for phrase in ("`AUDIT_LAUNCH_PASSABLE`", "`INCOMPLETE`", "`plugin_records_order`", "`archive_precedence`", "`LAUNCHABLE_INCOMPLETE`", "never PASS", "promotion entry refuses it"):
+            self.assertIn(phrase, lines[0])
 
     def test_autopilot_shares_the_very_object_and_it_is_immutable(self):
         self.assertIs(ap.AUDIT_INCOMPLETE_CODES, modops.AUDIT_LAUNCH_PASSABLE)

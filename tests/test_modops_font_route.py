@@ -841,8 +841,8 @@ class AmendmentTests(unittest.TestCase):
     def test_the_font_set_is_the_live_section_and_nothing_else(self):
         self.assertEqual(autonomy.FONT_ROUTE_AMENDMENT_SHA256, frozenset({self.live_section()}))
         self.assertEqual(autonomy.FONT_ROUTE_AMENDMENT_SHA256, frozenset({SHIPPED["owner_amendment"]["sha256"]}))
-        self.assertEqual(autonomy.FONT_ROUTE_AMENDMENT_SHA256, frozenset({"85e20a9646f05c2bd789078258ad5025f67dac288f8f36cd7243fd0d7b35c935"}))
-        self.assertEqual(len(autonomy.PERSONAL_USE_AMENDMENT_SHA256), 2, "the G4a section stays approved beside the font section")
+        self.assertEqual(autonomy.FONT_ROUTE_AMENDMENT_SHA256, frozenset({"ed720dd803986eaa130777d904829147fb89dd630e2a5d3d5234ea2dd6ec1a9a"}))   # AUTO-S0: the reviewed r2 section
+        self.assertEqual(len(autonomy.PERSONAL_USE_AMENDMENT_SHA256), 3, "the G4a and G4FA sections stay approved beside the r2 font section")
 
     def test_t45_the_block_equals_the_reviewed_bytes_and_its_section_digest_is_pinned(self):
         block = self.block().encode("utf-8")
@@ -1350,7 +1350,7 @@ class PinTests(unittest.TestCase):
             self.assertEqual(entry["sha256"], key)
         # the whole table, byte for byte (canonical JSON): any edit of a position, code, length, form or hash changes this digest (T60 ties it to the amendment text)
         self.assertEqual(hashlib.sha256(fonts.canonical(fonts.FONT_PINNED_EXCEPTIONS)).hexdigest(), "b2dc66f5bcb49c6c82ef6acf066fbe0b0f0b888cd415b6fbfcdd8933c39f2e23")
-        self.assertEqual((autonomy.FONT_CLAUSE_LENGTH, autonomy.FONT_CLAUSE_SHA256), (5015, "65462ff54fd244125b78916b47453da6852926ba13e0b35db8b71a69bc85cbf0"))
+        self.assertEqual((autonomy.FONT_CLAUSE_LENGTH, autonomy.FONT_CLAUSE_SHA256), (4827, "0cdfcbe96a9d216a6ba45de4522c708f4ec3a22a4cea3956181f0c0c5cda2df0"))   # AUTO-S0: the font item as worded in the reviewed r2 section (it was 5015 bytes, 65462ff5...)
         for module in (autonomy, supply, synth):
             self.assertTrue({"swf", "gfx"} <= (module.CODE_EXTENSIONS if module is autonomy else module.CODE), module.__name__)
         self.assertEqual(supply._member_reason(["Interface", "x.swf"], SHIPPED, False), "CODE_CONTENT", "the member rule itself is unchanged: the lift is a separate, byte-checked step")

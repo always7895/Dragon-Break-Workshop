@@ -39,7 +39,6 @@ namespace SkyrimModOps
             public int ExitCode;
             public Dictionary<string, object> Outcome;
             public bool Finished, Orphan;
-            public bool SeriesNext;  // the window's series will start the next run itself (display only)
             public bool ObservedLaunch;  // one observed launch in the dedicated instance (summary v4); never a series member
             public string StartedBy = ClickStart;  // who started the run: ClickStart, SeriesStart or RouteStart; the start record says so
             public string RequestId;  // the delegated request that started a route run; null for every other start (the start record carries it)
@@ -261,7 +260,8 @@ namespace SkyrimModOps
         public static readonly string[] CAP_BOUNDS = { "target_entries", "stage_wall_seconds", "disk_bytes", "attempts", "network_requests",
             "nexus_requests", "network_bytes", "download_bytes", "archives", "exclusions", "prestate_bytes", "install_files", "extract_mib", "run_bytes", "rollback_binding_bytes", "preaudit_seconds" };
         public static readonly string[] SUMMARY_COUNTERS = { "network_requests", "network_bytes", "nexus_requests", "disk_bytes" };
-        public static readonly string[] GUARDED_TOOLS = { "ModOrganizer.exe", "SkyrimSE.exe", "skse64_loader.exe", "Pandora Behaviour Engine+.exe", "PGPatcher.exe", "SSEEdit*.exe", "DynDOLOD*.exe", "TexGen*.exe" };
+        // Review S0-1 D8: the further shared budget items. A finished run's summary reports the first three beside the four; the fourth is the time the launcher measured.
+        public static readonly string[] SERIES_EXTRA = { "download_bytes", "attempts", "exclusions", "stage_seconds" };
         public static readonly string[] SERIES_RETRYABLE = { "NO_OBSERVATION_OWNER_ACTIVE", "TOOLS_RUNNING" };
         public static readonly string[] FORMAL_STATUSES = { "PASS", "NOT_CONFIGURED", "CHANGED", "UNVERIFIED" };
         public static readonly string[] SUMMARY_CODES = {
@@ -299,8 +299,12 @@ namespace SkyrimModOps
         public const string SUMMARY_V4 = "modops.autopilot-summary.v4";
         public static readonly string[] RUNTIME_STATES = { "NOT_RUN", "DEFERRED", "CODE_SIGNALS_ONLY", "STOPPED", "RESTORE_PENDING", "RESTORE_FAILED" };
         public static readonly string[] FINAL_FAILURES = { "FAIL", "HARD_STOP", "ROLLBACK_FAILED" };
-        public static readonly string[] ALARM_CODES = { "RUNTIME_CRASH", "RUNTIME_RESTORE_DEFERRED", "RUNTIME_RESTORE_BLOCKED", "RUNTIME_CLEANUP_UNPROVEN",
+        public static readonly string[] ALARM_CODES = { "RUNTIME_CRASH", "RUNTIME_RESTORE_BLOCKED", "RUNTIME_CLEANUP_UNPROVEN",
             "RUNTIME_OUTSIDE_WRITE", "RUNTIME_INSTANCE_UNPROVEN", "RUNTIME_STEAM_IN_JOB" };
+        // Review S0-3 H1: owner or modlist activity at the rollback entry is a non-mutating DEFER (the pending marker stays, nothing is written, no alarm); it is the one non-failure
+        // terminal that may be recorded beside RESTORE_PENDING. A later, separately started Restore revalidates and restores. The copy of tools/autopilot.py RESTORE_DEFER.
+        public static bool IsRestoreDeferral(Dictionary<string, object> d)
+        { return d != null && Str(d, "terminal") == "DEFER" && Str(d, "code") == "RUNTIME_RESTORE_DEFERRED" && Str(d, "runtime") == "RESTORE_PENDING" && Str(d, "runtime_reason") == "MARKER_RETAINED"; }
         public static readonly int[] OBSERVED_EXITS = { 1, 3, 4, 5 };  // a launch-requested run never exits 0
         // runtime_reason -> the runtime states it may accompany
         public static readonly Dictionary<string, string[]> RUNTIME_REASONS = new Dictionary<string, string[]>(StringComparer.Ordinal) {
@@ -370,7 +374,8 @@ namespace SkyrimModOps
                     {
                         bool signals = Str(d, "runtime") == "CODE_SIGNALS_ONLY" && Str(d, "runtime_reason") == "CODE_SIGNALS_ONLY";
                         if ((terminal == "TRIAL_CODE_SIGNALS_ONLY") != signals) { return null; }
-                        if ((Str(d, "runtime") == "RESTORE_PENDING" || Str(d, "runtime") == "RESTORE_FAILED") && !Has(FINAL_FAILURES, terminal)) { return null; }
+                        if ((Str(d, "runtime") == "RESTORE_PENDING" || Str(d, "runtime") == "RESTORE_FAILED") && !Has(FINAL_FAILURES, terminal) &&
+                            !(Str(d, "runtime") == "RESTORE_PENDING" && terminal == "DEFER" && code == "RUNTIME_RESTORE_DEFERRED")) { return null; }
                     }
                 }
                 int terminalExit;
@@ -451,7 +456,7 @@ namespace SkyrimModOps
         static bool RuntimeAlarm(Dictionary<string, object> d)
         {
             return Has(ALARM_CODES, Str(d, "code")) || Has(ALARM_CODES, Str(Object(d, "details"), "code")) ||
-                Str(d, "runtime") == "RESTORE_PENDING" || Str(d, "runtime") == "RESTORE_FAILED";
+                (Str(d, "runtime") == "RESTORE_PENDING" && !IsRestoreDeferral(d)) || Str(d, "runtime") == "RESTORE_FAILED";
         }
 
         // An observed session that ended with no readable summary and an exit outside {3, 4} (refused or stopped before a result) is never a quiet result.
@@ -479,6 +484,7 @@ namespace SkyrimModOps
         static string DeferText(Dictionary<string, object> d)
         {
             if (Str(d, "terminal") != "DEFER" || Str(d, "runtime") == "NOT_RUN") { return null; }
+            if (IsRestoreDeferral(d)) { return Lang.T("ap.defer.restore"); }
             string reason = Str(d, "runtime_reason");
             if (Str(d, "runtime") == "DEFERRED")
             {
@@ -506,7 +512,7 @@ namespace SkyrimModOps
 
         public static string ResultText(Session s)
         {
-            if (!s.Orphan) { return UnreadableObserved(s, s.ExitCode, ResultText(s.Outcome, s.ExitCode, s.SeriesNext)); }
+            if (!s.Orphan) { return UnreadableObserved(s, s.ExitCode, ResultText(s.Outcome, s.ExitCode, s.SeriesSpent != null && !s.ObservedLaunch)); }
             if (s.Outcome == null) { return UnreadableObserved(s, s.ExitCode, Lang.T("ap.orphan.noresult") + (s.ExitCode == 5 ? "\n" + ResultText(null, 5) : "")); }
             long recordedExit;
             if (!((Json.StrictNumber)s.Outcome["exit"]).TryGetInt64(out recordedExit)) { return Lang.T("ap.orphan.noresult"); }
@@ -516,13 +522,14 @@ namespace SkyrimModOps
         public static string ResultText(Dictionary<string, object> d, int exit)
         { return ResultText(d, exit, false); }
 
-        public static string ResultText(Dictionary<string, object> d, int exit, bool seriesNext)
+        // carried: the run carries a shared budget (review S0-1 D8), so its Start is a fresh run that takes the budget over (D7); it never means that a run starts by itself
+        public static string ResultText(Dictionary<string, object> d, int exit, bool carried)
         {
-            string text = BaseResultText(d, exit, seriesNext);
+            string text = BaseResultText(d, exit, carried);
             return IsObserved(d) ? text + ObservedLines(d) : text;
         }
 
-        static string BaseResultText(Dictionary<string, object> d, int exit, bool seriesNext)
+        static string BaseResultText(Dictionary<string, object> d, int exit, bool carried)
         {
             string code = Str(d, "code"), phase = Str(d, "phase");
             if (exit == 5 || Str(d, "terminal") == "ROLLBACK_FAILED") { return (d == null ? Lang.T("ap.noresult") + "\n" : "") + Lang.T("ap.result.ROLLBACK_FAILED") + (code.Length == 0 ? "" : " (" + code + ")"); }
@@ -532,7 +539,7 @@ namespace SkyrimModOps
             string text;
             if (phase == "FINAL" && code == "TRIAL_INSTALLED_AUDITED" && exit == 0) { text = Lang.T("ap.result.TRIAL_INSTALLED_AUDITED"); }
             else if (code == "AUTOPILOT_TARGET_LOCKED") { text = Lang.T("ap.lock"); }
-            else if (exit == 4) { text = (IsObserved(d) ? DeferText(d) : null) ?? Lang.T(seriesNext ? "ap.result.DEFER.series" : "ap.result.DEFER"); }
+            else if (exit == 4) { text = (IsObserved(d) ? DeferText(d) : null) ?? Lang.T(carried ? "ap.result.DEFER.series" : "ap.result.DEFER"); }
             else if (TERMINAL_EXITS.ContainsKey(code) && code != "TRIAL_INSTALLED_AUDITED") { text = Lang.T("ap.result." + code); }
             else if (IsObserved(d) && TERMINAL_EXITS.ContainsKey(Str(d, "terminal")) && Str(d, "terminal") != "TRIAL_INSTALLED_AUDITED") { text = Lang.T("ap.result." + Str(d, "terminal")); }
             else { text = Lang.T("ap.seelog"); }
@@ -542,52 +549,87 @@ namespace SkyrimModOps
             return text;
         }
 
-        // Immutable four-component budget value; no partially specified argv or unchecked addition.
+        // Immutable budget value; no partially specified argv or unchecked addition. Review S0-1 D8: the four summary counters (requests, bytes, Nexus requests, disk) are always
+        // carried; the run's own download bytes, attempts and exclusions and the stage seconds that earlier runs used are carried too, so that every shared budget item of amendment
+        // item (b) (request, byte, disk, time, attempt, exclusion) persists across fresh runs. The extra items appear in the argv only when they are not zero.
         public sealed class Spend
         {
             public const long Limit = 1L << 42;
-            public readonly long NetworkRequests, NetworkBytes, NexusRequests, DiskBytes;
+            public readonly long NetworkRequests, NetworkBytes, NexusRequests, DiskBytes, DownloadBytes, Attempts, Exclusions, StageSeconds;
             public static Spend Zero { get { return new Spend(0, 0, 0, 0); } }
-            public Spend(long requests, long bytes, long nexus, long disk)
+            public Spend(long requests, long bytes, long nexus, long disk) : this(requests, bytes, nexus, disk, 0, 0, 0, 0) { }
+            public Spend(long requests, long bytes, long nexus, long disk, long download, long attempts, long exclusions, long seconds)
             {
-                foreach (long value in new[] { requests, bytes, nexus, disk })
+                foreach (long value in new[] { requests, bytes, nexus, disk, download, attempts, exclusions, seconds })
                 { if (value < 0 || value > Limit) { throw new ArgumentOutOfRangeException("spend"); } }
                 NetworkRequests = requests; NetworkBytes = bytes; NexusRequests = nexus; DiskBytes = disk;
+                DownloadBytes = download; Attempts = attempts; Exclusions = exclusions; StageSeconds = seconds;
             }
             public Spend Add(Spend other)
             { return new Spend(checked(NetworkRequests + other.NetworkRequests), checked(NetworkBytes + other.NetworkBytes),
-                               checked(NexusRequests + other.NexusRequests), checked(DiskBytes + other.DiskBytes)); }
+                               checked(NexusRequests + other.NexusRequests), checked(DiskBytes + other.DiskBytes),
+                               checked(DownloadBytes + other.DownloadBytes), checked(Attempts + other.Attempts),
+                               checked(Exclusions + other.Exclusions), checked(StageSeconds + other.StageSeconds)); }
             public static bool TryRead(Dictionary<string, object> d, out Spend value)
             {
                 value = null;
-                if (!Keys(d, SUMMARY_COUNTERS)) { return false; }
-                long[] values = new long[4];
+                if (d == null) { return false; }
+                foreach (string key in d.Keys) { if (Array.IndexOf(SUMMARY_COUNTERS, key) < 0 && Array.IndexOf(SERIES_EXTRA, key) < 0) { return false; } }
+                foreach (string key in SUMMARY_COUNTERS) { if (!d.ContainsKey(key)) { return false; } }
+                long[] values = new long[8];
                 for (int i = 0; i < values.Length; i++)
                 {
-                    Json.StrictNumber number = d[SUMMARY_COUNTERS[i]] as Json.StrictNumber;
+                    string key = i < 4 ? SUMMARY_COUNTERS[i] : SERIES_EXTRA[i - 4];
+                    if (!d.ContainsKey(key)) { continue; }
+                    Json.StrictNumber number = d[key] as Json.StrictNumber;
                     if (number == null || !Regex.IsMatch(number.Text, @"\A(?:0|[1-9][0-9]*)\z") ||
                         !number.TryGetInt64(out values[i]) || values[i] < 0 || values[i] > Limit) { return false; }
                 }
-                value = new Spend(values[0], values[1], values[2], values[3]);
+                value = new Spend(values[0], values[1], values[2], values[3], values[4], values[5], values[6], values[7]);
                 return true;
+            }
+            // The durable records (the continuation binding, the transfer): exactly the eight counters, each a strict number. A missing counter is no zero and an unknown key is no
+            // counter (review S0-2 E5). TryRead above stays what it is: the summary parser, where the four extras are optional.
+            public static bool TryReadExact(Dictionary<string, object> d, out Spend value)
+            {
+                value = null;
+                if (d == null || d.Count != SUMMARY_COUNTERS.Length + SERIES_EXTRA.Length) { return false; }
+                foreach (string key in SUMMARY_COUNTERS) { if (!d.ContainsKey(key)) { return false; } }
+                foreach (string key in SERIES_EXTRA) { if (!d.ContainsKey(key)) { return false; } }
+                return TryRead(d, out value);
             }
             public string Arguments()
             {
                 return " --series-spent-network-requests " + NetworkRequests.ToString(CultureInfo.InvariantCulture) +
                     " --series-spent-network-bytes " + NetworkBytes.ToString(CultureInfo.InvariantCulture) +
                     " --series-spent-nexus-requests " + NexusRequests.ToString(CultureInfo.InvariantCulture) +
-                    " --series-spent-disk-bytes " + DiskBytes.ToString(CultureInfo.InvariantCulture);
+                    " --series-spent-disk-bytes " + DiskBytes.ToString(CultureInfo.InvariantCulture) +
+                    (DownloadBytes == 0 ? "" : " --series-spent-download-bytes " + DownloadBytes.ToString(CultureInfo.InvariantCulture)) +
+                    (Attempts == 0 ? "" : " --series-spent-attempts " + Attempts.ToString(CultureInfo.InvariantCulture)) +
+                    (Exclusions == 0 ? "" : " --series-spent-exclusions " + Exclusions.ToString(CultureInfo.InvariantCulture)) +
+                    (StageSeconds == 0 ? "" : " --series-spent-stage-seconds " + StageSeconds.ToString(CultureInfo.InvariantCulture));
+            }
+            public Dictionary<string, object> ToObject()
+            {
+                return new Dictionary<string, object> { { "network_requests", NetworkRequests }, { "network_bytes", NetworkBytes }, { "nexus_requests", NexusRequests }, { "disk_bytes", DiskBytes },
+                    { "download_bytes", DownloadBytes }, { "attempts", Attempts }, { "exclusions", Exclusions }, { "stage_seconds", StageSeconds } };
             }
         }
 
         public static bool CanRetry(Session s)
         {
             if (s == null || s.Orphan || !s.Finished || s.ExitCode != 4 || s.Outcome == null) { return false; }
-            Dictionary<string, object> d = s.Outcome;
+            return RetryableOutcome(s.Outcome);
+        }
+
+        // The retryable shape of a validated v3 summary: a DEFER of owner or tool activity with a clean formal status. Its terminal DEFER is the exit 4 (ParseSummary pairs them).
+        public static bool RetryableOutcome(Dictionary<string, object> d)
+        {
+            if (d == null) { return false; }
             Spend counters;
             object reusable;
             if (Str(d, "schema") != "modops.autopilot-summary.v3" || Str(d, "terminal") != "DEFER" ||
-                !Has(SERIES_RETRYABLE, Str(d, "code")) || Alarm(d, s.ExitCode) ||
+                !Has(SERIES_RETRYABLE, Str(d, "code")) || Alarm(d, 4) ||
                 !Has(new[] { "PASS", "NOT_CONFIGURED" }, FormalStatus(d))) { return false; }
             return Str(d, "phase") == "FINAL" ? Spend.TryRead(Object(d, "counters"), out counters) :
                 Str(d, "phase") == "REFUSED" && d.TryGetValue("run_reusable", out reusable) && reusable is bool && (bool)reusable &&
@@ -615,32 +657,240 @@ namespace SkyrimModOps
             return null;
         }
 
-        public enum WaitResult { End, Wait, Start }
-        public static WaitResult Wait(TimeSpan elapsed, TimeSpan? quietSince, bool? guarded, out TimeSpan? nextQuiet)
+        // ---- the durable continuation binding (review S0-1 D7 and D8). A series member that ends at DEFER ends there, visibly: the launcher waits for nothing and starts nothing.
+        // What a later run may take over is the shared budget, carried in this binding: <data>\autopilot\continuation.json, the trial inputs it belongs to and the spending of every
+        // item of amendment item (b). The owner's next explicit start of the same inputs is the explicit Continue; it revalidates everything as a fresh run and carries the spending.
+        // A binding that is present but unreadable or malformed refuses the start (a budget that cannot be read is not a budget of zero). A run that ends in any other way, and the
+        // owner's Cancel, remove it. Review S0-2 E6: the binding is never consumed in one step. The run that takes it over is named by a durable transfer record (below) that is
+        // written first and settled from that run's own summary, so a launcher failure at any point never reads as a new series of zero spending.
+        public const string ContinuationSchema = "modops.autopilot-continuation.v1";
+
+        public static string ContinuationPath(string dataRoot) { return Path.Combine(Path.Combine(dataRoot, "autopilot"), "continuation.json"); }
+
+        public static void WriteContinuation(string dataRoot, string target, string downloads, string runId, Spend spent)
         {
-            nextQuiet = null;
-            if (elapsed < TimeSpan.Zero || elapsed >= TimeSpan.FromHours(6) || !guarded.HasValue ||
-                (quietSince.HasValue && (quietSince.Value < TimeSpan.Zero || quietSince.Value > elapsed))) { return WaitResult.End; }
-            if (guarded.Value) { return WaitResult.Wait; }
-            nextQuiet = quietSince ?? elapsed;
-            return elapsed - nextQuiet.Value >= TimeSpan.FromMinutes(2) ? WaitResult.Start : WaitResult.Wait;
+            if (string.IsNullOrEmpty(target) || string.IsNullOrEmpty(downloads) || string.IsNullOrEmpty(runId) || spent == null) { throw new ArgumentException("A continuation binds inputs, a run and a spend."); }
+            Json.WriteObject(ContinuationPath(dataRoot), new Dictionary<string, object> { { "schema", ContinuationSchema }, { "target", target }, { "downloads", downloads },
+                { "run_id", runId }, { "spent", spent.ToObject() } });
         }
 
-        public static bool Guarded(IEnumerable<string> processNames)
+        // Review S0-4 K1: the one validator of the continuation document. Both readers below go through it, so a binding is trusted by the same rules whichever question is asked of it:
+        // exactly the five keys, the schema, the two input identities and the run identity each a nonempty string (a null, a number or any other type is invalid, never an empty
+        // value read as "another run"), the run identity in the syntax of a run id, and exactly the eight counters.
+        sealed class Binding { public string Target, Downloads, RunId; public Spend Spent; }
+
+        // null: no binding (`binding` stays null) or one that is the exact shape (`binding`). Otherwise a fixed code: CONTINUATION_UNREADABLE (not a plain file, over its limit) or
+        // CONTINUATION_INVALID (not the exact shape).
+        static string ReadBinding(string dataRoot, out Binding binding)
         {
-            if (processNames == null) { throw new ArgumentException("Missing process observation."); }
-            bool guarded = false;
-            foreach (string name in processNames)
+            binding = null;
+            string path = ContinuationPath(dataRoot);
+            Entry entry = Inspect(path);
+            if (!entry.Pending) { return null; }
+            if (!entry.PlainFile || entry.Error != null) { return "CONTINUATION_UNREADABLE"; }
+            try
             {
-                if (string.IsNullOrEmpty(name)) { throw new ArgumentException("Invalid process observation."); }
-                foreach (string pattern in GUARDED_TOOLS)
-                {
-                    string regex = "\\A" + Regex.Escape(pattern).Replace("\\*", ".*").Replace("\\?", ".") + "\\z";
-                    if (Regex.IsMatch(name + ".exe", regex, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)) { guarded = true; }
-                }
+                Dictionary<string, object> d = Json.ParseStrictObject(ReadPlain(path, 4096), 4096, 4, 64);
+                if (!Keys(d, "schema", "target", "downloads", "run_id", "spent")) { return "CONTINUATION_INVALID"; }
+                string schema = d["schema"] as string, target = d["target"] as string, downloads = d["downloads"] as string, run = d["run_id"] as string;
+                if (schema != ContinuationSchema || string.IsNullOrEmpty(target) || string.IsNullOrEmpty(downloads) || run == null ||
+                    !Regex.IsMatch(run, @"\Arun-[0-9]{8}T[0-9]{9}Z-[0-9a-f]{8}\z")) { return "CONTINUATION_INVALID"; }
+                Spend spent;
+                if (!Spend.TryReadExact(Object(d, "spent"), out spent)) { return "CONTINUATION_INVALID"; }
+                binding = new Binding { Target = target, Downloads = downloads, RunId = run, Spent = spent };
+                return null;
             }
-            return guarded;
+            catch (Exception) { return "CONTINUATION_INVALID"; }
         }
+
+        // null: nothing is carried (no binding, or one for other inputs; `carried` stays null) or the spend of the binding for exactly these inputs (`carried`). A fixed code when the
+        // binding cannot be trusted (ReadBinding).
+        public static string ReadContinuation(string dataRoot, string target, string downloads, out Spend carried)
+        {
+            carried = null;
+            Binding binding;
+            string problem = ReadBinding(dataRoot, out binding);
+            if (problem != null) { return problem; }
+            if (binding != null && string.Equals(binding.Target, target, StringComparison.OrdinalIgnoreCase) && string.Equals(binding.Downloads, downloads, StringComparison.OrdinalIgnoreCase)) { carried = binding.Spent; }
+            return null;
+        }
+
+        // Review S0-3 H2: the spend of the binding when it names exactly this run (`spent` is null when there is no binding or it names another run); a fixed code when a binding is there
+        // and cannot be trusted (ReadBinding: review S0-4 K1, a binding that is not the exact shape is never read as another run's).
+        public static string ReadContinuationOfRun(string dataRoot, string runId, out Spend spent)
+        { return ReadContinuationOfRun(dataRoot, runId, null, null, out spent); }
+
+        // Review S0-5 L2: a binding is the completed settlement of a transfer only when its run id (ordinal), its target and its downloads (ordinal, ignoring case, as ReadContinuation
+        // compares them) all name that transfer. With target and downloads given, a binding that names this run but other inputs is CONTINUATION_INVALID, never this run's spend and
+        // never another run's: a settlement that met it would leave a binding for other inputs behind and the next start for the transfer's inputs would begin at zero.
+        public static string ReadContinuationOfRun(string dataRoot, string runId, string target, string downloads, out Spend spent)
+        {
+            spent = null;
+            Binding binding;
+            string problem = ReadBinding(dataRoot, out binding);
+            if (problem != null) { return problem; }
+            if (binding != null && string.Equals(binding.RunId, runId, StringComparison.Ordinal))
+            {
+                if ((target != null && !string.Equals(binding.Target, target, StringComparison.OrdinalIgnoreCase)) ||
+                    (downloads != null && !string.Equals(binding.Downloads, downloads, StringComparison.OrdinalIgnoreCase))) { return "CONTINUATION_INVALID"; }
+                spent = binding.Spent;
+            }
+            return null;
+        }
+
+        // false when the binding is there and could not be removed (the caller must not start from a budget it cannot reset).
+        public static bool ClearContinuation(string dataRoot)
+        {
+            try
+            {
+                string path = ContinuationPath(dataRoot);
+                if (!Inspect(path).Pending) { return true; }
+                File.Delete(path);
+                return !Inspect(path).Pending;
+            }
+            catch (Exception) { return false; }
+        }
+
+        // ---- the durable transfer of the shared budget (review S0-2 E6). A click Start writes <data>\autopilot\transfer.json, bound to the new run and holding the baseline that run
+        // starts with, BEFORE anything else of the start is done. It stays until the end of that run is settled from facts that outlive the launcher: the run's own validated
+        // summary. A retryable DEFER writes the continuation binding (baseline + what the run spent) and then removes the transfer; every other observed end, and the owner's Stop or
+        // Cancel, remove the binding and then the transfer; an end that was not observed, a summary that cannot be read for a restored run and every failed write leave the
+        // transfer in place. While one is in place a Start settles it first and refuses (a fixed TRANSFER_* code) when it cannot: a failed handoff is never a budget of zero.
+        public const string TransferSchema = "modops.autopilot-transfer.v1";
+
+        public static string TransferPath(string dataRoot) { return Path.Combine(Path.Combine(dataRoot, "autopilot"), "transfer.json"); }
+
+        public static void WriteTransfer(string dataRoot, Session s)
+        {
+            if (s == null || s.SeriesSpent == null || s.ObservedLaunch || string.IsNullOrEmpty(s.RunId) || string.IsNullOrEmpty(s.Target) || string.IsNullOrEmpty(s.Downloads))
+            { throw new ArgumentException("A transfer binds inputs, a series run and its baseline."); }
+            Json.WriteObject(TransferPath(dataRoot), new Dictionary<string, object> { { "schema", TransferSchema }, { "target", s.Target }, { "downloads", s.Downloads }, { "run_id", s.RunId },
+                { "started_utc", s.StartedUtc.ToString("o", CultureInfo.InvariantCulture) }, { "spent", s.SeriesSpent.ToObject() } });
+        }
+
+        // null: no transfer (session stays null) or a valid one (session is the run it names, as a restored session that carries the baseline); else a fixed code.
+        public static string ReadTransfer(string dataRoot, out Session session)
+        {
+            session = null;
+            string path = TransferPath(dataRoot);
+            Entry entry = Inspect(path);
+            if (!entry.Pending) { return null; }
+            if (!entry.PlainFile || entry.Error != null) { return "TRANSFER_UNREADABLE"; }
+            try
+            {
+                Dictionary<string, object> d = Json.ParseStrictObject(ReadPlain(path, 4096), 4096, 4, 64);
+                string run = Str(d, "run_id");
+                DateTime started;
+                Spend baseline;
+                if (!Keys(d, "schema", "target", "downloads", "run_id", "started_utc", "spent") || Str(d, "schema") != TransferSchema || Str(d, "target").Length == 0 || Str(d, "downloads").Length == 0 ||
+                    !Regex.IsMatch(run, @"\Arun-[0-9]{8}T[0-9]{9}Z-[0-9a-f]{8}\z") ||
+                    !DateTime.TryParseExact(Str(d, "started_utc"), "o", CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out started) || started.Kind != DateTimeKind.Utc ||
+                    !Spend.TryReadExact(Object(d, "spent"), out baseline)) { return "TRANSFER_INVALID"; }
+                string root = Path.Combine(dataRoot, "autopilot");
+                session = new Session { RunId = run, RunDir = Path.Combine(root, run), SummaryPath = Path.Combine(root, run + ".summary.json"), Label = "", Target = Str(d, "target"),
+                    Downloads = Str(d, "downloads"), StartedUtc = started, SeriesSpent = baseline, SummaryAbsent = true, Orphan = true };
+                return null;
+            }
+            catch (Exception) { return "TRANSFER_INVALID"; }
+        }
+
+        // false when the transfer is there and could not be removed.
+        public static bool ClearTransfer(string dataRoot)
+        {
+            try
+            {
+                string path = TransferPath(dataRoot);
+                if (!Inspect(path).Pending) { return true; }
+                File.Delete(path);
+                return !Inspect(path).Pending;
+            }
+            catch (Exception) { return false; }
+        }
+
+        static string DropBudget(string dataRoot)
+        {
+            if (!ClearContinuation(dataRoot)) { return "CONTINUATION_UNCLEARED"; }
+            return ClearTransfer(dataRoot) ? null : "TRANSFER_UNCLEARED";
+        }
+
+        // Review S0-4 K2: when a run ended is one durable fact, the last write of its own summary (the file the launcher read its result from), never before the run started and never
+        // later than the moment it is observed. It is the same value for a member the launcher held live and for one it restored after a restart, and it is never the time of the
+        // settlement itself, so a settlement that is repeated cannot charge the retry as run time. A summary that is not a plain file has no end: false.
+        static bool TryRunEnded(Session run, DateTime observedUtc, out DateTime ended)
+        {
+            ended = default(DateTime);
+            try
+            {
+                Entry entry = Inspect(run.SummaryPath);
+                if (!entry.Pending || !entry.PlainFile || entry.Error != null) { return false; }
+                DateTime written = File.GetLastWriteTimeUtc(run.SummaryPath);
+                DateTime bounded = written > observedUtc ? observedUtc : written;
+                ended = bounded < run.StartedUtc ? run.StartedUtc : bounded;
+                return true;
+            }
+            catch (Exception) { return false; }
+        }
+
+        // Settles the transfer when the run it names has ended. ended: that run's finished session in this launcher, or null when the launcher lost it (a restart, a crash between
+        // the run's end and this call): then the run's own summary is read from disk. ownerEnded: the owner stopped or cancelled the series. endRecorded: the launcher recorded the
+        // end (its state was saved). null: settled, or nothing to settle. Otherwise a fixed code and the transfer stays, so the next Start settles it again or refuses.
+        public static string SettleTransfer(string dataRoot, Session ended, bool ownerEnded, bool endRecorded)
+        { return SettleTransfer(dataRoot, ended, ownerEnded, endRecorded, DateTime.UtcNow); }
+
+        // observedUtc: the moment the settlement looks at the run. It only bounds the end of the run (TryRunEnded); it is never charged as time the run spent.
+        public static string SettleTransfer(string dataRoot, Session ended, bool ownerEnded, bool endRecorded, DateTime observedUtc)
+        {
+            Session baseline;
+            string problem = ReadTransfer(dataRoot, out baseline);
+            if (problem != null) { return problem; }
+            if (baseline == null) { return null; }
+            if (ended != null && ended.RunId != baseline.RunId) { return "TRANSFER_OTHER_RUN"; }
+            if (ownerEnded) { return DropBudget(dataRoot); }
+            if (!endRecorded) { return "TRANSFER_END_UNRECORDED"; }
+            Session member = ended;
+            if (member == null)
+            {
+                Dictionary<string, object> outcome = ReadSummary(baseline, -1);
+                if (outcome == null) { return "TRANSFER_RUN_UNRESOLVED"; }
+                member = baseline.Snapshot();
+                member.Outcome = outcome; member.Finished = true;
+            }
+            // Review S0-3 H2: a transfer is discarded only by a validated, resolved outcome (here) or by the owner's explicit Stop or Cancel (above). A run, live or restored, whose
+            // summary is absent or malformed has no result: its spending is unknown, so the transfer stays and every new start is refused until the owner resolves it.
+            if (member.Outcome == null) { return "TRANSFER_RUN_UNRESOLVED"; }
+            // a restored run: its summary carries the result (the exit code of its process was not observed)
+            bool retry = member.Orphan ? RetryableOutcome(member.Outcome) : CanRetry(member);
+            if (!retry)
+            {
+                // Review S0-5 L1: an automatic end that is not the owner's explicit Stop or Cancel (above) removes the binding only after it has been validated: a binding that is there and cannot
+                // be trusted (review S0-4 K1) is CONTINUATION_INVALID with both files kept, never silently deleted so that the next start begins at zero.
+                Binding existing;
+                string existingProblem = ReadBinding(dataRoot, out existing);
+                if (existingProblem != null) { return existingProblem; }
+                return DropBudget(dataRoot);
+            }
+            // Review S0-4 K2: idempotent. A retained transfer whose first settlement already wrote this run's binding (and then failed to remove the transfer) finds that binding here and
+            // keeps it exactly as it is: nothing is recomputed, raised or lowered, and only the removal of the transfer is retried. A binding that is there and cannot be trusted
+            // (review S0-4 K1), or that names this run but other inputs than the transfer (review S0-5 L2), stops the settlement and is not overwritten.
+            Spend persisted;
+            string persistedProblem = ReadContinuationOfRun(dataRoot, baseline.RunId, baseline.Target, baseline.Downloads, out persisted);
+            if (persistedProblem != null) { return persistedProblem; }
+            if (persisted != null) { return ClearTransfer(dataRoot) ? null : "TRANSFER_UNCLEARED"; }
+            DateTime runEnded;
+            if (!TryRunEnded(baseline, observedUtc, out runEnded)) { return "TRANSFER_RUN_UNRESOLVED"; }
+            Session counted = member.Snapshot();
+            counted.Orphan = false; counted.Finished = true; counted.ExitCode = 4; counted.SeriesSpent = baseline.SeriesSpent; counted.StartedUtc = baseline.StartedUtc;
+            AutopilotSeries tally = new AutopilotSeries(new object(), counted);
+            if (!tally.Account(counted, runEnded)) { return "TRANSFER_ACCOUNTING"; }
+            try { WriteContinuation(dataRoot, baseline.Target, baseline.Downloads, baseline.RunId, tally.Total); } catch (Exception) { return "TRANSFER_CONTINUATION_UNWRITTEN"; }
+            return ClearTransfer(dataRoot) ? null : "TRANSFER_UNCLEARED";
+        }
+
+        // Review S0-3 H2: what the launcher calls when the process of a series member has exited. ownerCancelled is the owner's explicit Cancel series or Stop since that run started,
+        // which the host tracks on its own: the absence of its in-memory series object is not a cancel (a failed launcher-state write ends the series too). A Stop entry that is still
+        // pending is the owner's Stop as well. stateSaved is whether the launcher recorded the end.
+        public static string SettleEnd(string dataRoot, Session ended, bool ownerCancelled, bool stateSaved)
+        { return SettleTransfer(dataRoot, ended, ownerCancelled || PendingStop(dataRoot).Pending, stateSaved); }
 
         public static string Arguments(Session s)
         {
@@ -651,10 +901,10 @@ namespace SkyrimModOps
         }
     }
 
-    // One window-owned series, never serialized into launcher settings. No filesystem I/O.
+    // One window-owned series, never serialized into launcher settings. No filesystem I/O. Review S0-1 D7: it only accounts what its members spent (the shared budget a later
+    // explicit start carries, see AutopilotRun.WriteContinuation); it never starts a run, waits for one or counts dispatches. Its first member may itself carry a baseline.
     public sealed class AutopilotSeries
     {
-        public const int SERIES_MAX_RUNS = 5;
         public readonly object Ticket;
         readonly AutopilotRun.Session first;
         public string RunId { get; private set; }
@@ -663,28 +913,21 @@ namespace SkyrimModOps
         bool accounted;
         public AutopilotSeries(object ticket, AutopilotRun.Session session)
         {
-            if (ticket == null || session == null || session.SeriesSpent == null || session.SeriesSpent.Arguments() != AutopilotRun.Spend.Zero.Arguments())
-            { throw new ArgumentException("A series starts with a user ticket and zero spend."); }
-            Ticket = ticket; first = session.Snapshot(); RunId = first.RunId; Runs = 1; Total = AutopilotRun.Spend.Zero;
+            if (ticket == null || session == null || session.SeriesSpent == null)
+            { throw new ArgumentException("A series starts with a user ticket and a baseline spend."); }
+            Ticket = ticket; first = session.Snapshot(); RunId = first.RunId; Runs = 1; Total = session.SeriesSpent;
         }
-        public bool Account(AutopilotRun.Session s)
+        public AutopilotRun.Session First { get { return first; } }
+        public bool Account(AutopilotRun.Session s, DateTime? endedUtc = null)
         {
             if (accounted || s == null || s.RunId != RunId || !AutopilotRun.CanRetry(s)) { return false; }
             AutopilotRun.Spend used;
             if (AutopilotRun.Object(s.Outcome, "counters") == null) { used = AutopilotRun.Spend.Zero; }
             else if (!AutopilotRun.Spend.TryRead(AutopilotRun.Object(s.Outcome, "counters"), out used)) { return false; }
-            try { Total = Total.Add(used); } catch (ArgumentOutOfRangeException) { return false; } catch (OverflowException) { return false; }
+            long seconds = s.StartedUtc == default(DateTime) ? 0 : (long)((endedUtc.HasValue ? endedUtc.Value : DateTime.UtcNow) - s.StartedUtc).TotalSeconds;   // the time this run was alive; whole seconds
+            try { Total = Total.Add(used).Add(new AutopilotRun.Spend(0, 0, 0, 0, 0, 0, 0, Math.Max(0, Math.Min(seconds, AutopilotRun.Spend.Limit)))); } catch (ArgumentOutOfRangeException) { return false; } catch (OverflowException) { return false; }
             accounted = true;
             return true;
-        }
-        public AutopilotRun.Session Next(string dataRoot, DateTime utc)
-        {
-            if (!accounted || Runs >= SERIES_MAX_RUNS) { return null; }
-            Runs++; accounted = false; // count before construction/dispatch, even if either refuses
-            AutopilotRun.Session next = AutopilotRun.NewSession(dataRoot, first.Target, first.Downloads, utc);
-            next.StartedBy = AutopilotRun.SeriesStart;
-            next.SeriesSpent = Total; RunId = next.RunId;
-            return next;
         }
     }
 }

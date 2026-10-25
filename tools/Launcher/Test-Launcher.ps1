@@ -18,9 +18,9 @@ if ($form -notmatch '(?s)if \(isAutopilot\)\s*\{\s*try\s*\{\s*DateTime created =
   throw 'R3 A1/A12: isolate child-handle identity/save failure and never terminate a started, unproven-exited autopilot'
 }
 $lifecycle = @(
-  'bool Occupied { get { return busy || autoMode || suite != null || newList != null || autopilotRunning || seriesWaiting; } }',
+  'bool Occupied { get { return busy || autoMode || suite != null || newList != null || autopilotRunning; } }',
   'public bool StartAutopilot(AutopilotRun.Session s)',
-  'if (RunModops(AutopilotRun.Arguments(s), AfterAutopilot))',
+  'Dispatch = delegate(string arguments) { return RunModops(arguments, AfterAutopilot); },',
   'RestoreAutopilot();',
   'LauncherState.AutopilotRecord(autopilotSession, p.Id, created)',
   'using (LauncherMutex instance = new LauncherMutex())',
@@ -62,8 +62,8 @@ function Test-AutopilotPin([string]$source, [string]$name) {
   $flatSource = [regex]::Replace($source, '\s+', ' ')
   switch ($name) {
     'start' {
-      return ($start -match '^public bool StartAutopilot\(AutopilotRun.Session s\)\s*\{\s*if \(Occupied \|\| AutopilotRun.PendingStop\(Places.Data\).Pending\) \{ Log\(Lang.T\("busy"\)\); return false; \}' -and
-        $start -match 'if \(RunModops\(AutopilotRun.Arguments\(s\), AfterAutopilot\)\)\s*\{\s*autopilotRunning = true;' -and
+      return ($start -match '^public bool StartAutopilot\(AutopilotRun.Session s\)\s*\{\s*return DelegatedRoute.RunStart\(Places.Data, Places.RecoveryRoot, s, new DelegatedRoute.StartHost\s*\{\s*Occupied = delegate \{ return Occupied; \},' -and
+        $start -match 'Dispatch = delegate\(string arguments\) \{ return RunModops\(arguments, AfterAutopilot\); \},\s*Dispatched = delegate \{ autopilotRunning = true; \},' -and
         $start -notmatch 'killOnClose|JobObject\(true\)')
     }
     'job' {
@@ -102,7 +102,7 @@ function Test-AutopilotPin([string]$source, [string]$name) {
   return $false
 }
 $mutations = @{
-  start = 'if (Occupied || AutopilotRun.PendingStop(Places.Data).Pending) { Log(Lang.T("busy")); return false; }'
+  start = 'Occupied = delegate { return Occupied; },'
   alarm = 'if ((code != 0 && code != 3 && code != 4) || alarm) { repeatTimer.Stop(); }'
   modal = 'if (alarm) { MessageBox.Show(this, text, Lang.T("nav.autopilot"), MessageBoxButtons.OK, MessageBoxIcon.Error); }'
   token = 'autopilotStartToken = new object();'
@@ -211,10 +211,16 @@ if (-not $runSource.Contains('return "autopilot --run "') -or ([regex]::Matches(
 'PASS S6a lifecycle, stop/close, orphan, synthetic-root and non-resuming dispatch pins'
 # S6b R3: site-scoped checks, each tested against deletion mutations, never source writes.
 function Get-SeriesRegion([string]$s) { [regex]::Match($s, 'internal void BeginSeries\(.*?(?= void RestoreAutopilot)').Value }
+# Review S0-1 D7 and D8: the series is accounting plus a durable continuation binding. A member that ends at DEFER ends there; no timer, no quiet wait, no process census and no automatic
+# dispatch exist, and the owner's next Start is the explicit Continue that takes the binding over. The tokens of the old wait are forbidden in the whole of MainForm.cs (they could hide
+# anywhere), the required literals are checked at their own sites, and each has a deletion mutation.
+$seriesForbiddenEverywhere = @('seriesWaiting', 'SeriesWaiting', 'seriesTimer', 'SeriesTick', 'seriesQuietSince', 'seriesNextCheck', 'seriesClock', 'series.Next(', 'AutopilotRun.Wait(', 'AutopilotRun.Guarded(',
+  'GUARDED_TOOLS', 'WaitResult', 'SERIES_MAX_RUNS', 'SeriesNext', 'StartAutopilot(next)', 'ap.series.wait')
 function Test-SeriesPins([string]$source) {
   $s = [regex]::Replace([regex]::Replace($source, '//[^\r\n]*', ''), '\s+', ' ')
   $region = Get-SeriesRegion $s
-  if (-not $region -or $region -match 'KillRunning|ClearStop|RequestStop\(|ReadAutopilotStatus|retryTimer|RunCycleAgain|AfterCycle|Settings.Load') { return $false }
+  if (-not $region -or $region -match 'KillRunning|ClearStop|RequestStop\(|ReadAutopilotStatus|retryTimer|RunCycleAgain|AfterCycle|Settings.Load|System\.Windows\.Forms\.Timer|StartAutopilot\(') { return $false }
+  foreach ($token in $seriesForbiddenEverywhere) { if ($s.Contains($token)) { return $false } }
   return Test-SeriesLiterals $source
 }
 function Test-SeriesLiterals([string]$source) {
@@ -223,91 +229,71 @@ function Test-SeriesLiterals([string]$source) {
   if (-not $region) { return $false }
   # No bool overload: the member-exit path is the inMemberExit field.
   if ([regex]::Matches($s, 'EndSeries\(false\)|EndSeries\(true\)|bool refresh').Count -ne 0) { return $false }
-  foreach ($required in @(
-    'autopilotStartToken = new object(); EndSeries(); newList = null; StopWatching();',
-    'RequestAutopilotStop(); return; } autopilotStartToken = new object(); EndSeries(); newList = null; autoMode = false;',
-    'public void RequestAutopilotStop(AutopilotRun.StopAction action = AutopilotRun.StopAction.Request) { autopilotStartToken = new object(); EndSeries();',
-    'internal void CancelSeries() { autopilotStartToken = new object(); EndSeries(); }',
-    'bool Occupied { get { return busy || autoMode || suite != null || newList != null || autopilotRunning || seriesWaiting; } }',
-    'if (seriesWaiting || autopilotRunning || busy ||',
-    'if (seriesTimer != null) { seriesTimer.Stop(); seriesTimer.Dispose(); seriesTimer = null; }',
-    'series = null; seriesWaiting = false;',
-    'if (AutopilotSeriesChanged != null) { AutopilotSeriesChanged(); }',
-    'ContinueSeries(code, stateSaved && !autopilotStateSaveFailed);',
-    'if (autopilotSession == null || autopilotSession.Orphan || autopilotSession.RunId != series.RunId || !stateSaved || code != 4 ||',
-    'if (!AutopilotTokenValid(series.Ticket) || AutopilotRun.PendingStop(Places.Data).Pending) { EndSeries(); return; }',
-    'if (!StartAutopilot(next)) { EndSeries(); return; }',
-    'seriesTimer = new System.Windows.Forms.Timer { Interval = 30000 };',
-    'AutopilotRun.Session next = series.Next(Places.Data, DateTime.UtcNow);',
-    'autopilotStateSaveFailed = true;',
-    'BeginInvoke(new Action(EndSeries));',
-    'bool stateSaved = false; try { state.Remove("autopilot_run"); LauncherState.Save(state); stateSaved = true; }',
-    'bool hadSeries = series != null;',
-    'inMemberExit = true; try { ContinueSeries(code, stateSaved && !autopilotStateSaveFailed); } finally { inMemberExit = false; }',
-'if (hadSeries && !inMemberExit) { try { BeginInvoke(new Action(RefreshAutopilotPage)); } catch (Exception) { } }',
-'if (hadSeries && !autopilotRunning) { try { SetState(autopilotSession != null && autopilotSession.Finished ? AutopilotRun.ResultText(autopilotSession) : Lang.T("ap.series.ended")); } catch (Exception) { } }',
-'autopilotSession != null && autopilotSession.Finished ? AutopilotRun.ResultText(autopilotSession)',
-': Lang.T("ap.series.ended")',
-'series.Runs >= AutopilotSeries.SERIES_MAX_RUNS) { EndSeries(); return; }',
-'protected override void OnFormClosed(FormClosedEventArgs e) { formClosed = true; base.OnFormClosed(e); }',
-'base.OnFormClosing(e); if (!e.Cancel) { closingHandled = true; }',
-'if (m.Msg == WM_ENDSESSION && m.WParam == IntPtr.Zero) { closingHandled = false; }',
-    'if (page == "autopilot" && !IsDisposed && !Disposing && !closingHandled && !formClosed && series == null) { ShowPage("autopilot"); }',
-    'autopilotSession.SeriesNext = true;', 'autopilotSession.SeriesNext = false;'
-  )) { if (-not $s.Contains($required)) { return $false } }
-  $tick = [regex]::Match($region, 'void SeriesTick\(\).*').Value
-  if ($tick -notmatch '^void SeriesTick\(\) \{ if \(series == null \|\| !seriesWaiting\) \{ return; \} if \(!AutopilotTokenValid\(series.Ticket\) \|\| AutopilotRun.PendingStop\(Places.Data\).Pending\) \{ EndSeries\(\); return; \}' -or
-      $tick -notmatch 'if \(!AutopilotTokenValid\(series.Ticket\) \|\| AutopilotRun.PendingStop\(Places.Data\).Pending\) \{ EndSeries\(\); return; \} seriesWaiting = false; seriesTimer.Stop\(\); if \(!StartAutopilot\(') { return $false }
-  $decision = [regex]::Match($region, 'void ContinueSeries\(.*?(?= void SeriesTick)').Value
-  if ($decision -notmatch 'AutopilotTokenValid\(series.Ticket\).*AutopilotRun.PendingStop\(Places.Data\).Pending.*series.Account\(autopilotSession\)') { return $false }
+  foreach ($required in $seriesRequired) { if (-not $s.Contains($required)) { return $false } }
   return $true
 }
-if (-not (Test-SeriesPins $form)) { throw 'S6b series site pins missing' }
-$seriesFlat = [regex]::Replace([regex]::Replace($form, '//[^\r\n]*', ''), '\s+', ' ')
-foreach ($text in @(
+$seriesRequired = @(
   'autopilotStartToken = new object(); EndSeries(); newList = null; StopWatching();',
   'RequestAutopilotStop(); return; } autopilotStartToken = new object(); EndSeries(); newList = null; autoMode = false;',
-  'public void RequestAutopilotStop(AutopilotRun.StopAction action = AutopilotRun.StopAction.Request) { autopilotStartToken = new object(); EndSeries();',
-  'internal void CancelSeries() { autopilotStartToken = new object(); EndSeries(); }',
-  'seriesTimer.Stop(); seriesTimer.Dispose(); seriesTimer = null;',
-  'series = null; seriesWaiting = false;',
-  'if (AutopilotSeriesChanged != null) { AutopilotSeriesChanged(); }',
-  ' || seriesWaiting; } }', 'seriesWaiting || ',
+  'public void RequestAutopilotStop(AutopilotRun.StopAction action = AutopilotRun.StopAction.Request) { autopilotOwnerEnded = true; autopilotStartToken = new object(); EndSeries();',
+  'internal void CancelSeries() { autopilotOwnerEnded = true; autopilotStartToken = new object(); EndSeries(); if (!AutopilotRun.ClearContinuation(Places.Data)) { Log(Lang.F("ap.continuation.invalid", "CONTINUATION_UNCLEARED")); ShowLog(); return; } if (!AutopilotRun.ClearTransfer(Places.Data)) { Log(Lang.F("ap.continuation.invalid", "TRANSFER_UNCLEARED")); ShowLog(); } }',
+  'bool Occupied { get { return busy || autoMode || suite != null || newList != null || autopilotRunning; } }',
+  'if (autopilotRunning || busy ||',
+  'series = null; if (AutopilotSeriesChanged != null) { AutopilotSeriesChanged(); }',
   'ContinueSeries(code, stateSaved && !autopilotStateSaveFailed);',
-  'autopilotSession.Orphan || ', 'autopilotSession.RunId != series.RunId || ', '!stateSaved || ', 'code != 4 ||',
-  'if (!AutopilotTokenValid(series.Ticket) || AutopilotRun.PendingStop(Places.Data).Pending) { EndSeries(); return; }',
-  'seriesWaiting = false; seriesTimer.Stop();',
-  'if (!StartAutopilot(next)) { EndSeries(); return; }',
-  'AutopilotRun.Session next = series.Next(Places.Data, DateTime.UtcNow);',
+  'void ContinueSeries(int code, bool stateSaved) { if (autopilotSession != null && !autopilotSession.ObservedLaunch) {',
+  'string unsettled = AutopilotRun.SettleEnd(Places.Data, autopilotSession, autopilotOwnerEnded, stateSaved); if (unsettled != null) { Log(Lang.F("ap.continuation.invalid", unsettled)); } } EndSeries(); }',
+  'void RestoreSeries() { AutopilotRun.Session held; if (autopilotSession.ObservedLaunch || AutopilotRun.ReadTransfer(Places.Data, out held) != null || held == null || held.RunId != autopilotSession.RunId) { return; } autopilotSession.SeriesSpent = held.SeriesSpent; series = new AutopilotSeries(AutopilotStartToken(), autopilotSession); }',
+  'autopilotSession = LauncherState.AutopilotSession(record, Places.Data); RestoreSeries(); autopilotOrphan = LauncherState.AutopilotProcess(record);',
+  'if (!AutopilotRun.ClearTransfer(Places.Data)) { Log(Lang.F("ap.continuation.invalid", "TRANSFER_UNCLEARED")); ShowLog(); } autopilotOrphanUnknown = false;',
   'autopilotStateSaveFailed = true;', 'BeginInvoke(new Action(EndSeries));',
   'bool stateSaved = false; try { state.Remove("autopilot_run"); LauncherState.Save(state); stateSaved = true; }',
   'bool hadSeries = series != null;',
   'inMemberExit = true; try { ContinueSeries(code, stateSaved && !autopilotStateSaveFailed); } finally { inMemberExit = false; }',
-'if (hadSeries && !inMemberExit) { try { BeginInvoke(new Action(RefreshAutopilotPage)); } catch (Exception) { } }',
-'if (hadSeries && !autopilotRunning) { try { SetState(autopilotSession != null && autopilotSession.Finished ? AutopilotRun.ResultText(autopilotSession) : Lang.T("ap.series.ended")); } catch (Exception) { } }',
-'autopilotSession != null && autopilotSession.Finished ? AutopilotRun.ResultText(autopilotSession)',
-': Lang.T("ap.series.ended")',
-'series.Runs >= AutopilotSeries.SERIES_MAX_RUNS) { EndSeries(); return; }',
-'protected override void OnFormClosed(FormClosedEventArgs e) { formClosed = true; base.OnFormClosed(e); }',
-'base.OnFormClosing(e); if (!e.Cancel) { closingHandled = true; }',
-'if (m.Msg == WM_ENDSESSION && m.WParam == IntPtr.Zero) { closingHandled = false; }',
+  'if (hadSeries && !inMemberExit) { try { BeginInvoke(new Action(RefreshAutopilotPage)); } catch (Exception) { } }',
+  'if (hadSeries && !autopilotRunning) { try { SetState(autopilotSession != null && autopilotSession.Finished ? AutopilotRun.ResultText(autopilotSession) : Lang.T("ap.series.ended")); } catch (Exception) { } }',
+  'autopilotSession != null && autopilotSession.Finished ? AutopilotRun.ResultText(autopilotSession)',
+  ': Lang.T("ap.series.ended")',
+  'protected override void OnFormClosed(FormClosedEventArgs e) { formClosed = true; base.OnFormClosed(e); }',
+  'base.OnFormClosing(e); if (!e.Cancel) { closingHandled = true; }',
+  'if (m.Msg == WM_ENDSESSION && m.WParam == IntPtr.Zero) { closingHandled = false; }',
   'if (page == "autopilot" && !IsDisposed && !Disposing && !closingHandled && !formClosed && series == null) { ShowPage("autopilot"); }',
-  'autopilotSession.SeriesNext = true;', 'autopilotSession.SeriesNext = false;'
-)) {
+  # review S0-2 E2, E5, E6: every start passes the gate first (the Stop history; for the owner's click start also the earlier run's transfer, the strictly read binding and its own transfer);
+  # a start that does not dispatch releases the transfer it wrote
+  'Begin = delegate(AutopilotRun.Session started) { autopilotOwnerEnded = false; },',
+  'return DelegatedRoute.RunStart(Places.Data, Places.RecoveryRoot, s, new DelegatedRoute.StartHost {',
+  # the press of a running Stop names the run (review S0-1 D1); every press is the owner's (review S0-2 E1), the run id is history only
+  'bool recorded = DelegatedRoute.RecordPress(Places.Data, "stop", autopilotSession != null && autopilotRunning ? autopilotSession.RunId : null), entryFailed = false;'
+)
+if (-not (Test-SeriesPins $form)) { throw 'S6b series site pins missing' }
+$seriesFlat = [regex]::Replace([regex]::Replace($form, '//[^\r\n]*', ''), '\s+', ' ')
+foreach ($text in $seriesRequired) {
   $replacement = if ($text.Contains('EndSeries();')) { $text.Replace('EndSeries();', '') } else { '' }
   $mutant = $seriesFlat.Replace($text, $replacement)
   if ($mutant -eq $seriesFlat) { throw "S6b mutation did not hit: $text" }
   if (Test-SeriesPins $mutant) { throw "S6b mutation survived: $text" }
 }
 foreach ($row in @(
-  @('void SeriesTick() { if (series == null || !seriesWaiting) { return; } if (!AutopilotTokenValid(series.Ticket) || AutopilotRun.PendingStop(Places.Data).Pending) { EndSeries(); return; }', 'void SeriesTick() { if (series == null || !seriesWaiting) { return; }'),
-  @('if (!AutopilotTokenValid(series.Ticket) || AutopilotRun.PendingStop(Places.Data).Pending) { EndSeries(); return; } seriesWaiting = false;', 'seriesWaiting = false;'),
   @('bool stateSaved = false; try {', 'bool stateSaved = true; try {'),
   @('LauncherState.Save(state); stateSaved = true; }', 'stateSaved = true; LauncherState.Save(state); }'),
-  @('state.Remove("autopilot_run"); LauncherState.Save(state); stateSaved = true;', 'stateSaved = true; state.Remove("autopilot_run"); LauncherState.Save(state);')
+  @('state.Remove("autopilot_run"); LauncherState.Save(state); stateSaved = true;', 'stateSaved = true; state.Remove("autopilot_run"); LauncherState.Save(state);'),
+  # review S0-2 E6: the end of a member is settled from the durable transfer. An end the launcher did not record, or the owner's Stop or Cancel, is told to the settle; nothing else decides
+  @('AutopilotRun.SettleEnd(Places.Data, autopilotSession, autopilotOwnerEnded, stateSaved)', 'AutopilotRun.SettleEnd(Places.Data, autopilotSession, autopilotOwnerEnded, true)'),
+  @('AutopilotRun.SettleEnd(Places.Data, autopilotSession, autopilotOwnerEnded, stateSaved)', 'AutopilotRun.SettleEnd(Places.Data, autopilotSession, false, stateSaved)'),
+  # review S0-3 H2: the owner's end is never inferred from the series object or its token (a failed launcher-state write ends the series without any owner act)
+  @('AutopilotRun.SettleEnd(Places.Data, autopilotSession, autopilotOwnerEnded, stateSaved)', 'AutopilotRun.SettleEnd(Places.Data, autopilotSession, series == null || !AutopilotTokenValid(series.Ticket), stateSaved)'),
+  @('autopilotSession, autopilotOwnerEnded, stateSaved); if (unsettled != null)', 'autopilotSession, autopilotOwnerEnded, stateSaved); if (false)'),
+  @('{ if (autopilotSession != null && !autopilotSession.ObservedLaunch) {', '{ if (autopilotSession != null) {'),
+  @('if (unsettled != null) { Log(Lang.F("ap.continuation.invalid", unsettled)); } } EndSeries(); }', '} EndSeries(); }'),
+  # E6: the owner's Cancel drops the binding and the transfer, and a drop that fails is told, never silent
+  @('if (!AutopilotRun.ClearContinuation(Places.Data)) { Log(Lang.F("ap.continuation.invalid", "CONTINUATION_UNCLEARED")); ShowLog(); return; } if (!AutopilotRun.ClearTransfer(Places.Data)) { Log(Lang.F("ap.continuation.invalid", "TRANSFER_UNCLEARED")); ShowLog(); } } void ContinueSeries', 'if (!AutopilotRun.ClearContinuation(Places.Data)) { Log(Lang.F("ap.continuation.invalid", "CONTINUATION_UNCLEARED")); ShowLog(); return; } } void ContinueSeries'),
+  @('if (!AutopilotRun.ClearContinuation(Places.Data)) { Log(Lang.F("ap.continuation.invalid", "CONTINUATION_UNCLEARED")); ShowLog(); return; } if (!AutopilotRun.ClearTransfer(Places.Data)) { Log(Lang.F("ap.continuation.invalid", "TRANSFER_UNCLEARED")); ShowLog(); } } void ContinueSeries', 'if (!AutopilotRun.ClearTransfer(Places.Data)) { Log(Lang.F("ap.continuation.invalid", "TRANSFER_UNCLEARED")); ShowLog(); } } void ContinueSeries'),
+  @('AutopilotRun.ReadTransfer(Places.Data, out held) != null || held == null || held.RunId != autopilotSession.RunId) { return; }', 'AutopilotRun.ReadTransfer(Places.Data, out held) != null || held == null) { return; }'),
+  @('autopilotSession.SeriesSpent = held.SeriesSpent; series = new AutopilotSeries(AutopilotStartToken(), autopilotSession);', 'autopilotSession.SeriesSpent = held.SeriesSpent;')
+  # E2, E5, E6, H4: the gate and the release of the start's own transfer are pinned and mutated in DelegatedRoute.RunStart (the route list below)
 )) {
   $mutant = $seriesFlat.Replace($row[0], $row[1])
-  if ($mutant -eq $seriesFlat -or (Test-SeriesPins $mutant)) { throw 'S6b individual tick-guard deletion survived or missed' }
+  if ($mutant -eq $seriesFlat -or (Test-SeriesPins $mutant)) { throw "S6b alteration survived or missed: $($row[0])" }
 }
 # Stop and the close handler each rotate the start token before EndSeries(): deleting the token statement at either site is caught.
 foreach ($row in @(
@@ -317,19 +303,69 @@ foreach ($row in @(
   $mutant = $seriesFlat.Replace($row[0], $row[1])
   if ($mutant -eq $seriesFlat -or (Test-SeriesPins $mutant)) { throw 'S6b Stop/close token deletion survived or missed' }
 }
-foreach ($forbidden in @('KillRunning', 'ClearStop', 'RequestStop(', 'ReadAutopilotStatus', 'retryTimer', 'RunCycleAgain', 'AfterCycle', 'Settings.Load')) {
+# The series region keeps its forbidden tokens out, and the old wait stays out of MainForm.cs altogether: each token is injected at a site that no required literal sees.
+foreach ($forbidden in @('KillRunning', 'ClearStop', 'RequestStop(', 'ReadAutopilotStatus', 'retryTimer', 'RunCycleAgain', 'AfterCycle', 'Settings.Load', 'System.Windows.Forms.Timer', 'StartAutopilot(') + $seriesForbiddenEverywhere) {
   foreach ($anchor in @(
-    @('bool? guarded = null;', ($forbidden + '; bool? guarded = null;')),
-    @('series = null; seriesWaiting = false; seriesQuietSince = null;', ('series = null; seriesWaiting = false; seriesQuietSince = null; ' + $forbidden + ';')))) {
+    @('bool hadSeries = series != null;', ($forbidden + '; bool hadSeries = series != null;')),
+    @('void RefreshAutopilotPage() {', ($forbidden + '; void RefreshAutopilotPage() {')))) {
     $mutant = $seriesFlat.Replace($anchor[0], $anchor[1])
     if ($mutant -eq $seriesFlat) { throw "S6b forbidden-region anchor missed: $($anchor[0])" }
-    # No required literal sees the token, so the region check is the only condition that can reject it.
+    # No required literal sees the token, so the forbidden-token check is the only condition that can reject it.
     if (-not (Test-SeriesLiterals $mutant)) { throw "S6b forbidden-region mutant also breaks a required literal: $forbidden" }
     if (Test-SeriesPins $mutant) { throw "S6b forbidden-region mutation survived: $forbidden at $($anchor[0])" }
   }
 }
-foreach ($text in @('cancel.Enabled = host.HasAutopilotSeries;', 'host.CancelSeries();', 'host.AutopilotSeriesText',
-    'Lang.F(s.SeriesNext ? "ap.source.series" : "ap.source"')) {
+# AutopilotRun.cs and the page: the continuation binding exists, the wait and the guarded-process list do not (review S0-1 D7, D8).
+function Get-RunFlat([string]$source) { [regex]::Replace([regex]::Replace($source, '//[^\r\n]*', ''), '\s+', ' ') }
+$deferForbidden = @('enum WaitResult', 'WaitResult Wait(', 'GUARDED_TOOLS', 'bool Guarded(', 'SERIES_MAX_RUNS', 'public AutopilotRun.Session Next(', 'SeriesNext', 'SeriesWaiting', 'ap.series.wait')
+$deferRequired = @('public const string ContinuationSchema = "modops.autopilot-continuation.v1";', 'public static string ReadContinuation(string dataRoot, string target, string downloads, out Spend carried)',
+  'public static void WriteContinuation(string dataRoot, string target, string downloads, string runId, Spend spent)', 'public static bool ClearContinuation(string dataRoot)',
+  'public static readonly string[] SERIES_EXTRA = { "download_bytes", "attempts", "exclusions", "stage_seconds" };',
+  'public static string ContinuationPath(string dataRoot) { return Path.Combine(Path.Combine(dataRoot, "autopilot"), "continuation.json"); }',
+  'Ticket = ticket; first = session.Snapshot(); RunId = first.RunId; Runs = 1; Total = session.SeriesSpent;',
+  'public const string TransferSchema = "modops.autopilot-transfer.v1";', 'public static string SettleTransfer(string dataRoot, Session ended, bool ownerEnded, bool endRecorded)',
+  'public static bool TryReadExact(Dictionary<string, object> d, out Spend value)',
+  'if (!Spend.TryReadExact(Object(d, "spent"), out spent)) { return "CONTINUATION_INVALID"; }', '!Spend.TryReadExact(Object(d, "spent"), out baseline)) { return "TRANSFER_INVALID"; }',
+  'try { WriteContinuation(dataRoot, baseline.Target, baseline.Downloads, baseline.RunId, tally.Total); } catch (Exception) { return "TRANSFER_CONTINUATION_UNWRITTEN"; }',
+  # review S0-3 H2: only a validated outcome settles a transfer, and the owner's end is told to the settle explicitly
+  'if (member.Outcome == null) { return "TRANSFER_RUN_UNRESOLVED"; }',
+  # review S0-4 K1 and K2: one validator for both binding readers (every identity a nonempty string, the run id in its syntax), the replay keeps this run's own binding unchanged
+  # and only retries the removal of the transfer, and the run's end is the one durable value of its summary for live and restored members, never the time of the settlement
+  'static string ReadBinding(string dataRoot, out Binding binding)', 'string schema = d["schema"] as string, target = d["target"] as string, downloads = d["downloads"] as string, run = d["run_id"] as string;',
+  'if (schema != ContinuationSchema || string.IsNullOrEmpty(target) || string.IsNullOrEmpty(downloads) || run == null ||',
+  'if (binding != null && string.Equals(binding.Target, target, StringComparison.OrdinalIgnoreCase) && string.Equals(binding.Downloads, downloads, StringComparison.OrdinalIgnoreCase)) { carried = binding.Spent; }',
+  'if (binding != null && string.Equals(binding.RunId, runId, StringComparison.Ordinal))',
+  # review S0-5 L2: this run's completed settlement is a binding whose run id, target and downloads all name the transfer; review S0-5 L1: an automatic end that drops the binding
+  # validates it first
+  '(target != null && !string.Equals(binding.Target, target, StringComparison.OrdinalIgnoreCase)) ||',
+  '(downloads != null && !string.Equals(binding.Downloads, downloads, StringComparison.OrdinalIgnoreCase))) { return "CONTINUATION_INVALID"; }',
+  'ReadContinuationOfRun(dataRoot, baseline.RunId, baseline.Target, baseline.Downloads, out persisted);',
+  'string existingProblem = ReadBinding(dataRoot, out existing);', 'if (existingProblem != null) { return existingProblem; }',
+  'if (persisted != null) { return ClearTransfer(dataRoot) ? null : "TRANSFER_UNCLEARED"; }', 'if (!TryRunEnded(baseline, observedUtc, out runEnded)) { return "TRANSFER_RUN_UNRESOLVED"; }',
+  'if (!tally.Account(counted, runEnded)) { return "TRANSFER_ACCOUNTING"; }',
+  'public static string ReadContinuationOfRun(string dataRoot, string runId, out Spend spent)', 'public static string SettleEnd(string dataRoot, Session ended, bool ownerCancelled, bool stateSaved)',
+  'return SettleTransfer(dataRoot, ended, ownerCancelled || PendingStop(dataRoot).Pending, stateSaved);')
+function Test-DeferEndsPins([string]$run, [string]$formText, [string]$page, [string]$coreText) {
+  $r = Get-RunFlat $run
+  foreach ($token in $deferForbidden) { foreach ($text in @($r, (Get-RunFlat $formText), (Get-RunFlat $page), (Get-RunFlat $coreText))) { if ($text.Contains($token)) { return $false } } }
+  foreach ($required in $deferRequired) { if (-not $r.Contains($required)) { return $false } }
+  return $true
+}
+if (-not (Test-DeferEndsPins $runSource $form $pageSource $core)) { throw 'S6b D7/D8: AutopilotRun.cs must hold the continuation binding and none of the old wait' }
+foreach ($token in $deferForbidden) {
+  foreach ($which in 0..3) {
+    $parts = @($runSource, $form, $pageSource, $core)
+    $parts[$which] = $parts[$which] + "`n" + $token + "`n"
+    if (Test-DeferEndsPins $parts[0] $parts[1] $parts[2] $parts[3]) { throw "S6b D7 forbidden token survived in source $which : $token" }
+  }
+}
+foreach ($required in $deferRequired) {
+  $mutant = $runSource.Replace($required, '')
+  if ($mutant -ceq $runSource) { throw "S6b D8 mutation did not hit: $required" }
+  if (Test-DeferEndsPins $mutant $form $pageSource $core) { throw "S6b D8 mutation survived: $required" }
+}
+foreach ($text in @('cancel.Enabled = host.HasAutopilotSeries || host.HasCarriedBudget;', 'host.CancelSeries();', 'host.AutopilotSeriesText',
+    'Lang.F(s.SeriesSpent != null && !s.ObservedLaunch ? "ap.source.series" : "ap.source"')) {
   if (-not $pageSource.Contains($text)) { throw "S6b page pin missing: $text" }
 }
 # ROUTE-1 replaces the old S6b pin `stop.Enabled = host.AutopilotRunning || host.SeriesWaiting;`: Stop is always enabled and always leaves the kill-switch entry (this changes the owner's click on purpose).
@@ -348,7 +384,7 @@ foreach ($row in @(
   if ($mutant -ceq $pageSource) { throw "ROUTE-1 stop mutation did not change its site: $($row[0])" }
   if (Test-StopEnabledPin $mutant) { throw "ROUTE-1 stop mutation survived: $($row[0])" }
 }
-'PASS S6b series rotation, wait/start, accounting, exclusion and page pins with deletion mutations'
+'PASS S6b series rotation, continuation binding (no wait, no automatic start), accounting, exclusion and page pins with deletion mutations'
 # S5a-5 amends the S6b page pins, which required Spend.Zero and BeginSeries unconditionally: a series budget and BeginSeries belong to the toggle-off branch only,
 # and the observed single run gets neither. Each pin below has in-memory deletion mutants that must fail it.
 function Get-Flat([string]$source) { [regex]::Replace([regex]::Replace($source, '//[^\r\n]*', ''), '\s+', ' ') }
@@ -466,10 +502,10 @@ function Test-ObservedFormPins([string]$formSource, [string]$others) {
   if (([regex]::Matches($f, 'DedicatedMark\.WriteMarker\(').Count + [regex]::Matches($others, 'DedicatedMark\.WriteMarker\(').Count) -ne 1) { return $false }
   # Restore: a confirmation whose default is No, then the one recovery command; no kill, stop or delete route of its own
   $restore = [regex]::Match($f, 'internal void RestoreInstance\(\).*?(?=public bool StartAutopilot)').Value
-  if (-not $restore.Contains('MessageBoxDefaultButton.Button2) != DialogResult.Yes) { return; }') -or
-      -not $restore.Contains('RunModopsTapped(LaunchRecovery.Arguments(marker.RunDir, outDir), taps,') -or
-      -not $restore.Contains('if (LaunchRecovery.BlocksNewRuns(result)) { NewRunsBlocked = true; } NewRunsBlockKey = LaunchRecovery.StrongerBlockKey(NewRunsBlockKey, LaunchRecovery.BlockKey(result));') -or
-      -not $restore.Contains('if (LaunchRecovery.NeedsAlarm(result)) { ShowLog(); MessageBox.Show(this, text, Lang.T("nav.autopilot"), MessageBoxButtons.OK, MessageBoxIcon.Error); }') -or
+  if (-not $restore.Contains('MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.Yes;') -or
+      -not $restore.Contains('return RunModopsTapped(arguments, new LineTaps { Out = outTap, Err = errTap }, onExit, childRecord);') -or
+      -not $restore.Contains('if (end.BlocksNewRuns) { NewRunsBlocked = true; } NewRunsBlockKey = LaunchRecovery.StrongerBlockKey(NewRunsBlockKey, end.BlockKey);') -or
+      -not $restore.Contains('if (end.Alarm) { ShowLog(); MessageBox.Show(this, end.Text, Lang.T("nav.autopilot"), MessageBoxButtons.OK, MessageBoxIcon.Error); }') -or
       $restore -match 'KillRunning|RequestAutopilotStop|ClearStop|RequestStop|File\.Delete|Directory\.Delete') { return $false }
   return $true
 }
@@ -485,13 +521,14 @@ foreach ($row in @(
   @('mark busy re-check', 'if (Occupied) { MarkFailed(Lang.T("busy")); return; } try { DedicatedMark.WriteMarker', 'try { DedicatedMark.WriteMarker'),
   @('mark check after the write', 'ReadDedicatedCheck(root, false,', 'ReadDedicatedCheck(root, true,'),
   @('mark undo', 'DedicatedMark.RemoveOwn(root, marker);', ''),
-  @('restore YesNo', 'MessageBoxDefaultButton.Button2) != DialogResult.Yes) { return; } List<string> outLines', 'MessageBoxDefaultButton.Button2) != DialogResult.Yes) { } List<string> outLines'),
-  @('restore command', 'RunModopsTapped(LaunchRecovery.Arguments(marker.RunDir, outDir), taps,', 'RunModopsTapped(LaunchRecovery.Arguments(marker.RunDir, outDir) + " --runtime", taps,'),
-  @('the active block of the window is lost', 'NewRunsBlockKey = LaunchRecovery.StrongerBlockKey(NewRunsBlockKey, LaunchRecovery.BlockKey(result));', ''),
-  @('the active block is the last result only', 'NewRunsBlockKey = LaunchRecovery.StrongerBlockKey(NewRunsBlockKey, LaunchRecovery.BlockKey(result));', 'NewRunsBlockKey = LaunchRecovery.BlockKey(result);'),
-  @('a blocked restore blocks new runs', 'if (LaunchRecovery.BlocksNewRuns(result)) { NewRunsBlocked = true; }', ''),
-  @('only a formal restore blocks new runs', 'if (LaunchRecovery.BlocksNewRuns(result)) { NewRunsBlocked = true; }', 'if (result.FormalBlock) { NewRunsBlocked = true; }'),
-  @('a restore alarm', 'if (LaunchRecovery.NeedsAlarm(result)) { ShowLog(); MessageBox.Show(this, text, Lang.T("nav.autopilot"), MessageBoxButtons.OK, MessageBoxIcon.Error); }', ''))) {
+  @('restore YesNo', 'MessageBoxDefaultButton.Button2) == DialogResult.Yes;', 'MessageBoxDefaultButton.Button2) != DialogResult.Yes;'),
+  @('restore default button', 'MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.Yes;', 'MessageBoxIcon.Warning, MessageBoxDefaultButton.Button1) == DialogResult.Yes;'),
+  @('restore command', 'return RunModopsTapped(arguments, new LineTaps { Out = outTap, Err = errTap }, onExit, childRecord);', 'return RunModopsTapped(arguments + " --runtime", new LineTaps { Out = outTap, Err = errTap }, onExit, childRecord);'),
+  @('the active block of the window is lost', 'NewRunsBlockKey = LaunchRecovery.StrongerBlockKey(NewRunsBlockKey, end.BlockKey);', ''),
+  @('the active block is the last result only', 'NewRunsBlockKey = LaunchRecovery.StrongerBlockKey(NewRunsBlockKey, end.BlockKey);', 'NewRunsBlockKey = end.BlockKey;'),
+  @('a blocked restore blocks new runs', 'if (end.BlocksNewRuns) { NewRunsBlocked = true; }', ''),
+  @('only a formal restore blocks new runs', 'if (end.BlocksNewRuns) { NewRunsBlocked = true; }', 'if (end.Result.FormalBlock) { NewRunsBlocked = true; }'),
+  @('a restore alarm', 'if (end.Alarm) { ShowLog(); MessageBox.Show(this, end.Text, Lang.T("nav.autopilot"), MessageBoxButtons.OK, MessageBoxIcon.Error); }', ''))) {
   $mutant = $formFlat.Replace($row[1], $row[2])
   if ($mutant -eq $formFlat) { throw "S5a-5 form mutation did not change its site: $($row[0])" }
   if (Test-ObservedFormPins $mutant $others) { throw "S5a-5 form mutation survived: $($row[0])" }
@@ -714,14 +751,27 @@ $routePins = @(
     'public MainForm(DelegatedRoute.Startup startup) { delegated = startup;',
     'if (autopilotRunning && !ConfirmAutopilotKill()) { e.Cancel = true; return; } DelegatedClose(e); autopilotStartToken = new object(); EndSeries();',
     'runRecordFound = delegated != null && state.ContainsKey("autopilot_run"); RestoreAutopilot(); Build();') }
-  @{ File = 'MainForm.cs'; Name = 'StartAutopilot: the base after Prepare, then the start record, both before the run; started false on the false path and in the catch'; Region = '(?s)public bool StartAutopilot\(.*?(?=public void RequestAutopilotStop)'; Texts = @(
+  @{ File = 'DelegatedRoute.cs'; Name = 'RunStart (review S0-3 H4): the busy and Stop check, the gate, the begin, Prepare, the base after Prepare, then the start record and the host record, all before the dispatch; started false on the false path and in the catch'; Region = '(?s)public static bool RunStart\(.*?(?=public sealed class RestoreHost)'; Texts = @(
+    'if (host.Occupied() || AutopilotRun.PendingStop(dataRoot).Pending) { host.Log(Lang.T("busy")); return false; }',
+    'string gate = StartGate(dataRoot, s); if (gate != null) { host.Log(Lang.F("ap.continuation.invalid", gate)); host.ShowLog(); return false; }',
+    'host.Begin(s);',
+    'bool carries = !s.ObservedLaunch && s.StartedBy == AutopilotRun.ClickStart;',
     'AutopilotRun.Prepare(s);',
-    'if (s.ObservedLaunch && s.StartedBy == AutopilotRun.ClickStart) { s.AnchorBase = DelegatedRoute.TryBase(Places.Data, Places.RecoveryRoot); }',
-    'DelegatedRoute.WriteStart(Places.Data, s);',
-    'autopilotSession = s.Snapshot();',
-    'if (RunModops(AutopilotRun.Arguments(s), AfterAutopilot)) { autopilotRunning = true; return true; }',
-    'DelegatedRoute.TryWriteNotStarted(DelegatedRoute.RunChildPath(Places.Data, s.RunId), Log); state.Remove("autopilot_run"); LauncherState.Save(state); }',
-    'ShowLog(); DelegatedRoute.TryWriteNotStartedAfterFailure(Places.Data, s.RunId, Log); }') }
+    'if (s.ObservedLaunch && s.StartedBy == AutopilotRun.ClickStart) { s.AnchorBase = TryBase(dataRoot, recoveryRoot); }',
+    'WriteStart(dataRoot, s);',
+    'host.Recorded(s);',
+    'if (host.Dispatch(AutopilotRun.Arguments(s))) { host.Dispatched(); return true; }',
+    'TryWriteNotStarted(RunChildPath(dataRoot, s.RunId), host.Log); host.NotDispatched();',
+    'host.ShowLog(); TryWriteNotStartedAfterFailure(dataRoot, s.RunId, host.Log); }',
+    'if (carries && !AutopilotRun.ClearTransfer(dataRoot)) { host.Log(Lang.F("ap.continuation.invalid", "TRANSFER_UNCLEARED")); host.ShowLog(); } return false; }') }
+  @{ File = 'MainForm.cs'; Name = 'StartAutopilot hands the host effects to RunStart (the session before the state record, the dispatch of the child, the running flag)'; Region = '(?s)public bool StartAutopilot\(.*?(?=public void RequestAutopilotStop)'; Texts = @(
+    'return DelegatedRoute.RunStart(Places.Data, Places.RecoveryRoot, s, new DelegatedRoute.StartHost {',
+    'Begin = delegate(AutopilotRun.Session started) { autopilotOwnerEnded = false; },',
+    'autopilotSession = recorded.Snapshot();',
+    'state["autopilot_run"] = LauncherState.AutopilotRecord(recorded, 0, DateTime.UtcNow); LauncherState.Save(state); repeatTimer.Stop();',
+    'Dispatch = delegate(string arguments) { return RunModops(arguments, AfterAutopilot); },',
+    'Dispatched = delegate { autopilotRunning = true; },',
+    'NotDispatched = delegate { state.Remove("autopilot_run"); LauncherState.Save(state); },') }
   @{ File = 'MainForm.cs'; Name = 'RunProcess: the optional parameter, the autopilot child path, the child record after the started lock block, started false after the last catch'; Region = '(?s)bool RunProcess\(string exe, string args, string shown, Action<int> onExit, bool keepAfterSuccess, Dictionary<string, string> pinned, LineTaps taps = null, string childRecord = null\).*?(?=void LogAutopilotIdentityFailure)'; Texts = @(
     'bool isAutopilot = onExit == (Action<int>)AfterAutopilot;',
     'if (isAutopilot) { childRecord = DelegatedRoute.RunChildPath(Places.Data, autopilotSession.RunId); }',
@@ -733,16 +783,45 @@ $routePins = @(
   @{ File = 'MainForm.cs'; Name = 'RunModopsTapped passes the child record on to RunProcess'; Region = '(?s)internal bool RunModopsTapped\(.*?(?= internal sealed class LineTaps)'; Texts = @(
     'internal bool RunModopsTapped(string args, LineTaps taps, Action<int> onExit, string childRecord = null)',
     'onExit, false, null, taps, childRecord);') }
-  @{ File = 'MainForm.cs'; Name = 'RestoreInstance: the intent before the call, the child path after the delegate, the result before the text, NOT_STARTED in the busy branch'; Region = '(?s)internal void RestoreInstance\(\).*?(?=public bool StartAutopilot)'; Texts = @(
-    'string restoreStem = DelegatedRoute.TryWriteRestoreIntent(Places.Data, marker.RunId, outDir, Log); if (restoreStem == null) { ShowLog(); return; }',
-    'bool started = RunModopsTapped(LaunchRecovery.Arguments(marker.RunDir, outDir), taps, delegate(int exit) {',
-    'lock (outLines) { lock (errLines) { result = LaunchRecovery.Parse(outLines.ToArray(), errLines.ToArray(), exit); } }',
-    'if (!DelegatedRoute.TryWriteRestoreResult(Places.Data, restoreStem, marker.RunId, exit, result, outDir, Log)) { NewRunsBlocked = true; BeginInvoke(new Action(ShowRestoreUnrecordedBox)); }',
-    'string text = LaunchRecovery.Text(result);',
-    '}, DelegatedRoute.RestoreChildPath(Places.Data, restoreStem));',
-    'if (!started) { DelegatedRoute.TryWriteRestoreNotStarted(Places.Data, restoreStem, marker.RunId, outDir, Log); Log(Lang.T("busy")); }') }
+  @{ File = 'DelegatedRoute.cs'; Name = 'RunRestore (review S0-3 H4): busy, marker, out folder and the owner before the intent; the intent before the call, the child path after the delegate, NOT_STARTED when the child did not start'; Region = '(?s)public static bool RunRestore\(.*?(?=public static string ClearStopAction)'; Texts = @(
+    'if (host.Occupied()) { host.Log(Lang.T("busy")); host.ShowLog(); return false; }',
+    'LaunchRecovery.Marker marker = host.Marker(); if (marker == null) { return false; }',
+    'string refusal = LaunchRecovery.OutProblem(outDir, marker.RunDir, host.ProtectedRoots());',
+    'if (!host.Confirm(marker.RunId, outDir)) { return false; }',
+    'string restoreStem = TryWriteRestoreIntent(dataRoot, marker.RunId, outDir, host.Log); if (restoreStem == null) { host.ShowLog(); return false; }',
+    'bool started = host.Dispatch(LaunchRecovery.Arguments(marker.RunDir, outDir), outTap, errTap, delegate(int exit) {',
+    'host.Finished(FinishRestore(dataRoot, restoreStem, marker.RunId, outDir, exit, outLines, errLines, host.Log));',
+    '}, RestoreChildPath(dataRoot, restoreStem));',
+    'if (!started) { TryWriteRestoreNotStarted(dataRoot, restoreStem, marker.RunId, outDir, host.Log); host.Log(Lang.T("busy")); }') }
+  @{ File = 'DelegatedRoute.cs'; Name = 'FinishRestore: the parse, the result record before the text, the reading of the result'; Region = '(?s)public static RestoreEnd FinishRestore\(.*?(?=public static bool RunRestore)'; Texts = @(
+    'end.Result = LaunchRecovery.Parse(outLines.ToArray(), errLines.ToArray(), exit);',
+    'end.ResultUnrecorded = !TryWriteRestoreResult(dataRoot, stem, runId, exit, end.Result, outDir, log);',
+    'end.Text = LaunchRecovery.Text(end.Result);',
+    'end.Alarm = LaunchRecovery.NeedsAlarm(end.Result);') }
+  @{ File = 'MainForm.cs'; Name = 'RestoreInstance hands the host effects to RunRestore (the marker, the question whose default is No, the child, the reading of the end)'; Region = '(?s)internal void RestoreInstance\(\).*?(?=public bool StartAutopilot)'; Texts = @(
+    'DelegatedRoute.RunRestore(Places.Data, Places.RecoveryRoot, new DelegatedRoute.RestoreHost {',
+    'Marker = delegate { LaunchRecovery.Marker found; return RestoreMarker(out found) == LaunchRecovery.MarkerKind.Present ? found : null; },',
+    'MessageBoxDefaultButton.Button2) == DialogResult.Yes;',
+    'return RunModopsTapped(arguments, new LineTaps { Out = outTap, Err = errTap }, onExit, childRecord);',
+    'if (end.ResultUnrecorded) { NewRunsBlocked = true; BeginInvoke(new Action(ShowRestoreUnrecordedBox)); }',
+    'RestoreResultText = end.Text;',
+    'Log(end.Text); SetState(end.Text);') }
+  @{ File = 'DelegatedRoute.cs'; Name = 'StartGate (review S0-2 E2, E5, E6, S0-3 H2): the Stop history first and the earlier unresolved handoff second, for every start observed and route starts included; then for the owner click start the strict binding and its own transfer'; Region = '(?s)public static string StartGate\(.*?(?=public static string ClearStopAction)'; Texts = @(
+    'public static string StartGate(string dataRoot, AutopilotRun.Session s) { string[] names; string problem;',
+    'if (!TryListPresses(dataRoot, out names, out problem)) { return "STOP_STATE"; }',
+    'string unsettled = AutopilotRun.SettleTransfer(dataRoot, null, false, true); if (unsettled != null) { return unsettled; }',
+    'if (s.ObservedLaunch || s.StartedBy != AutopilotRun.ClickStart) { return null; }',
+    'string unreadable = AutopilotRun.ReadContinuation(dataRoot, s.Target, s.Downloads, out carried); if (unreadable != null) { return unreadable; }',
+    's.SeriesSpent = carried != null ? carried : AutopilotRun.Spend.Zero;',
+    'try { AutopilotRun.WriteTransfer(dataRoot, s); } catch (Exception) { return "TRANSFER_UNWRITTEN"; }') }
+  @{ File = 'DelegatedRoute.cs'; Name = 'ClearStopAction (review S0-2 E1): the same state checks as before, then a refusal; it deletes, audits and binds nothing'; Region = '(?s)public static string ClearStopAction\(.*?(?=public static string ResumeAction)'; Texts = @(
+    'public static string ClearStopAction(Context c, ActionSpec a) { string late = c.LateCheck(); if (late != null) { return late; }',
+    'if (!TryEntryBinding(c.DataRoot, out ticks, out id)) { return "REFUSED:NOT_PENDING"; }',
+    'if (!TryListPresses(c.DataRoot, out names, out problem)) { return "REFUSED:STOP_STATE"; }',
+    'if (ticks != a.StopTicks || id != a.StopFileId || PressesSha256(names) != a.PressesSha) { return "REFUSED:STOP_CHANGED"; }',
+    'return "REFUSED:OWNER_ORIGIN_STOP"; }') }
   @{ File = 'MainForm.cs'; Name = 'RequestAutopilotStop: the cancel before the Clear branch and before the no-run line, the stop entry on both Stop paths, the Clear record, the press record on the running path'; Region = '(?s)public void RequestAutopilotStop\(.*?(?= void AfterAutopilot)'; Texts = @(
-    'public void RequestAutopilotStop(AutopilotRun.StopAction action = AutopilotRun.StopAction.Request) { autopilotStartToken = new object(); EndSeries();',
+    'public void RequestAutopilotStop(AutopilotRun.StopAction action = AutopilotRun.StopAction.Request) { autopilotOwnerEnded = true; autopilotStartToken = new object(); EndSeries();',
     'if (action == AutopilotRun.StopAction.Clear) { CancelDelegated(); if (autopilotRunning) { return; }',
     'ShowLog(); } RecordClear(); return; }',
     'autopilotOrphanUnknown = false; autopilotRunning = false; autopilotSession = null; AutopilotStopMessage = ""; if (page == "autopilot") { ShowPage("autopilot"); } return; } CancelDelegated(); if (!autopilotRunning) { WriteStopEntry(); return; }',
@@ -763,7 +842,7 @@ $routePins = @(
     'if (!suppressBox) { try { BeginInvoke(new Action(delegate { ShowUnrecordedBox(entryFailed); })); } catch (Exception) { } }') }
   @{ File = 'MainForm.cs'; Name = 'RecordStopPress'; Region = '(?s)void RecordStopPress\(\) \{.*?(?= void RecordClear)'; Texts = @(
     'void RecordStopPress() { CancelDelegated(); pressClose = closingEvent;',
-    'bool recorded = DelegatedRoute.RecordPress(Places.Data, "stop"), entryFailed = false;',
+    'bool recorded = DelegatedRoute.RecordPress(Places.Data, "stop", autopilotSession != null && autopilotRunning ? autopilotSession.RunId : null), entryFailed = false;',
     'if (!recorded) { pressUnrecorded = true; DelegatedRoute.RecordPressFailure(Places.Data, "stop"); }',
     'if (DelegatedRoute.StopEntryMissing(AutopilotRun.PendingStop(Places.Data))) {',
     'stopEntryFailed = true; entryFailed = true; }',
@@ -856,14 +935,13 @@ $routePins = @(
   @{ File = 'AutonomyPage.cs'; Name = 'the consent hook is the first statement of both handlers'; Region = ''; Texts = @(
     'saveButton.Click += delegate { host.ConsentClicked(); if (!rooted || statements == null || !saveButton.Enabled) { return; }',
     'withdrawButton.Click += delegate { host.ConsentClicked(); if (!rooted) { return; }') }
-  @{ File = 'AutopilotRun.cs'; Name = 'the session fields, the start kinds and the series member kind'; Region = ''; Texts = @(
+  @{ File = 'AutopilotRun.cs'; Name = 'the session fields and the start kinds'; Region = ''; Texts = @(
     'public bool ObservedLaunch;',
     'public string StartedBy = ClickStart;',
     'public string RequestId;',
     'public RouteBase AnchorBase;',
     'public const string ClickStart = "click", SeriesStart = "series", RouteStart = "route";',
-    'public sealed class RouteBase { public readonly SortedDictionary<string, string> Runs = new SortedDictionary<string, string>(StringComparer.Ordinal); public readonly SortedDictionary<string, string> Restores = new SortedDictionary<string, string>(StringComparer.Ordinal); public string[] PressNames; public string PressesSha256; }',
-    'AutopilotRun.Session next = AutopilotRun.NewSession(dataRoot, first.Target, first.Downloads, utc); next.StartedBy = AutopilotRun.SeriesStart; next.SeriesSpent = Total;') }
+    'public sealed class RouteBase { public readonly SortedDictionary<string, string> Runs = new SortedDictionary<string, string>(StringComparer.Ordinal); public readonly SortedDictionary<string, string> Restores = new SortedDictionary<string, string>(StringComparer.Ordinal); public string[] PressNames; public string PressesSha256; }') }
   @{ File = 'DelegatedRoute.cs'; Name = 'DelegatedRoute: the child record reads the process itself; the stop entry first and the press in a finally; the press list before the anchor'; Region = ''; Texts = @(
     'public static bool TryWriteChild(string path, ChildProcess p, Action<string> log) { try { long created = p.CreationTimeUtc.ToFileTimeUtc();',
     'try { try { AutopilotRun.RequestStop(dataRoot); entryWritten = true; } catch (Exception) { entryWritten = false; } } finally { if (recordPress) { pressRecorded = RecordPress(dataRoot, "stop"); } }',
@@ -953,10 +1031,19 @@ foreach ($row in @(
   @('MainForm.cs', 'the close hook runs after the result too', 'if (!RequestActive || routeClosing) { return; }', 'if (routeClosing) { return; }'),
   @('MainForm.cs', 'the child record gets the creation time as an argument', 'DelegatedRoute.TryWriteChild(childRecord, p, Log);', 'DelegatedRoute.TryWriteChild(childRecord, p.CreationTimeUtc, Log);'),
   @('MainForm.cs', 'the child record is written after the identity block', 'if (childRecord != null) { DelegatedRoute.TryWriteChild(childRecord, p, Log); } if (isAutopilot) { try {', 'if (isAutopilot) { try {', 'Thread outPump = ChildProcess.Pump(', 'if (childRecord != null) { DelegatedRoute.TryWriteChild(childRecord, p, Log); } Thread outPump = ChildProcess.Pump('),
-  @('MainForm.cs', 'the start record is written after the run starts', 'DelegatedRoute.WriteStart(Places.Data, s); autopilotSession = s.Snapshot();', 'autopilotSession = s.Snapshot();', 'autopilotRunning = true; return true; } DelegatedRoute.TryWriteNotStarted(', 'autopilotRunning = true; return true; } DelegatedRoute.WriteStart(Places.Data, s); DelegatedRoute.TryWriteNotStarted('),
-  @('MainForm.cs', 'the base is captured after the run starts', 'if (s.ObservedLaunch && s.StartedBy == AutopilotRun.ClickStart) { s.AnchorBase = DelegatedRoute.TryBase(Places.Data, Places.RecoveryRoot); } DelegatedRoute.WriteStart(', 'DelegatedRoute.WriteStart(', 'autopilotRunning = true; return true; } DelegatedRoute.TryWriteNotStarted(', 'autopilotRunning = true; return true; } s.AnchorBase = DelegatedRoute.TryBase(Places.Data, Places.RecoveryRoot); DelegatedRoute.TryWriteNotStarted('),
-  @('MainForm.cs', 'the base is captured for every start kind', 's.ObservedLaunch && s.StartedBy == AutopilotRun.ClickStart) { s.AnchorBase', 's.ObservedLaunch) { s.AnchorBase'),
-  @('MainForm.cs', 'the base is captured for a non-observed run too', 'if (s.ObservedLaunch && s.StartedBy == AutopilotRun.ClickStart) {', 'if (s.StartedBy == AutopilotRun.ClickStart) {'),
+  @('DelegatedRoute.cs', 'the start record is written after the run starts', 'WriteStart(dataRoot, s); host.Recorded(s);', 'host.Recorded(s);', 'return true; } TryWriteNotStarted(', 'return true; } WriteStart(dataRoot, s); TryWriteNotStarted('),
+  @('DelegatedRoute.cs', 'the base is captured after the run starts', 'if (s.ObservedLaunch && s.StartedBy == AutopilotRun.ClickStart) { s.AnchorBase = TryBase(dataRoot, recoveryRoot); } WriteStart(dataRoot, s);', 'WriteStart(dataRoot, s);', 'return true; } TryWriteNotStarted(', 'return true; } s.AnchorBase = TryBase(dataRoot, recoveryRoot); TryWriteNotStarted('),
+  # review S0-2 E2: the gate moves behind each statement it must precede (Prepare, the start record, the run itself): the ordered pin rejects every one
+  # review S0-3 H2: an observed or route start may not return before the unresolved-handoff check
+  @('DelegatedRoute.cs', 'the observed start returns before the unresolved-handoff check', 'string unsettled = AutopilotRun.SettleTransfer(dataRoot, null, false, true); if (unsettled != null) { return unsettled; } if (s.ObservedLaunch || s.StartedBy != AutopilotRun.ClickStart) { return null; }', 'if (s.ObservedLaunch || s.StartedBy != AutopilotRun.ClickStart) { return null; } string unsettled = AutopilotRun.SettleTransfer(dataRoot, null, false, true); if (unsettled != null) { return unsettled; }'),
+  @('DelegatedRoute.cs', 'the observed start skips the unresolved-handoff check', 'string unsettled = AutopilotRun.SettleTransfer(dataRoot, null, false, true); if (unsettled != null) { return unsettled; } if (s.ObservedLaunch', 'if (s.ObservedLaunch'),
+  @('DelegatedRoute.cs', 'the gate runs after Prepare', 'string gate = StartGate(dataRoot, s); if (gate != null) { host.Log(Lang.F("ap.continuation.invalid", gate)); host.ShowLog(); return false; }', '', 'AutopilotRun.Prepare(s);', 'AutopilotRun.Prepare(s); string gate = StartGate(dataRoot, s); if (gate != null) { host.Log(Lang.F("ap.continuation.invalid", gate)); host.ShowLog(); return false; }'),
+  @('DelegatedRoute.cs', 'the gate runs after the start record', 'string gate = StartGate(dataRoot, s); if (gate != null) { host.Log(Lang.F("ap.continuation.invalid", gate)); host.ShowLog(); return false; }', '', 'WriteStart(dataRoot, s);', 'WriteStart(dataRoot, s); string gate = StartGate(dataRoot, s); if (gate != null) { host.Log(Lang.F("ap.continuation.invalid", gate)); host.ShowLog(); return false; }'),
+  @('DelegatedRoute.cs', 'the gate runs after the child is dispatched', 'string gate = StartGate(dataRoot, s); if (gate != null) { host.Log(Lang.F("ap.continuation.invalid", gate)); host.ShowLog(); return false; }', '', 'if (host.Dispatch(AutopilotRun.Arguments(s))) {', 'string gate = StartGate(dataRoot, s); if (gate != null) { host.Log(Lang.F("ap.continuation.invalid", gate)); host.ShowLog(); return false; } if (host.Dispatch(AutopilotRun.Arguments(s))) {'),
+  @('DelegatedRoute.cs', 'a refused gate does not stop the start', 'host.ShowLog(); return false; } host.Begin(s);', 'host.ShowLog(); } host.Begin(s);'),
+  @('DelegatedRoute.cs', 'the transfer is not released when the run does not start', 'host.ShowLog(); TryWriteNotStartedAfterFailure(dataRoot, s.RunId, host.Log); } if (carries && !AutopilotRun.ClearTransfer(dataRoot)) { host.Log(Lang.F("ap.continuation.invalid", "TRANSFER_UNCLEARED")); host.ShowLog(); } return false; }', 'host.ShowLog(); TryWriteNotStartedAfterFailure(dataRoot, s.RunId, host.Log); } return false; }'),
+  @('DelegatedRoute.cs', 'the base is captured for every start kind', 's.ObservedLaunch && s.StartedBy == AutopilotRun.ClickStart) { s.AnchorBase', 's.ObservedLaunch) { s.AnchorBase'),
+  @('DelegatedRoute.cs', 'the base is captured for a non-observed run too', 'if (s.ObservedLaunch && s.StartedBy == AutopilotRun.ClickStart) { s.AnchorBase', 'if (s.StartedBy == AutopilotRun.ClickStart) { s.AnchorBase'),
   @('MainForm.cs', 'the no-run Stop line writes nothing again', 'CancelDelegated(); if (!autopilotRunning) { WriteStopEntry(); return; }', 'if (!autopilotRunning) { return; }'),
   @('MainForm.cs', 'the Stop press is not recorded on the running path', 'RecordStopPress(); Log(AutopilotStopMessage);', 'Log(AutopilotStopMessage);'),
   @('MainForm.cs', 'StopAll writes the entry before autoMode', 'autoMode = false; WriteStopEntry(); retryTimer.Stop();', 'WriteStopEntry(); autoMode = false; retryTimer.Stop();'),
@@ -967,10 +1054,10 @@ foreach ($row in @(
   @('MainForm.cs', 'RouteStart sets routeDispatched after the audit outcome', 'if (StartAutopilot(s)) { routeDispatched = true; routeContext.Outcome(number, "start_observed", checks, s.RunDir, "absent", null, null, "DISPATCHED");', 'if (StartAutopilot(s)) { routeContext.Outcome(number, "start_observed", checks, s.RunDir, "absent", null, null, "DISPATCHED"); routeDispatched = true;'),
   @('MainForm.cs', 'the final check drops the token', 'stop = RouteAbort(ticket) ? "REFUSED:OWNER_STOP" : routeContext.LateCheck(); if (stop == null) { stop = NewRunsBlocked', 'stop = routeContext.LateCheck(); if (stop == null) { stop = NewRunsBlocked'),
   @('MainForm.cs', 'the status step drops the token', 'RouteGuard(delegate { string problem = RouteAbort(ticket) ? "REFUSED:OWNER_STOP" : routeContext.LateCheck();', 'RouteGuard(delegate { string problem = routeContext.LateCheck();'),
-  @('MainForm.cs', 'the Restore intent is written after the call', 'string restoreStem = DelegatedRoute.TryWriteRestoreIntent(Places.Data, marker.RunId, outDir, Log); if (restoreStem == null) { ShowLog(); return; } bool started = RunModopsTapped(', 'bool started = RunModopsTapped('),
-  @('MainForm.cs', 'the Restore intent failure is silent', 'if (restoreStem == null) { ShowLog(); return; }', 'if (restoreStem == null) { return; }'),
-  @('MainForm.cs', 'the Restore result failure does not block new runs', 'result, outDir, Log)) { NewRunsBlocked = true; BeginInvoke', 'result, outDir, Log)) { BeginInvoke'),
-  @('MainForm.cs', 'the Restore result is written after the text', 'if (!DelegatedRoute.TryWriteRestoreResult(Places.Data, restoreStem, marker.RunId, exit, result, outDir, Log)) { NewRunsBlocked = true; BeginInvoke(new Action(ShowRestoreUnrecordedBox)); } string text = LaunchRecovery.Text(result);', 'string text = LaunchRecovery.Text(result); if (!DelegatedRoute.TryWriteRestoreResult(Places.Data, restoreStem, marker.RunId, exit, result, outDir, Log)) { NewRunsBlocked = true; BeginInvoke(new Action(ShowRestoreUnrecordedBox)); }'),
+  @('DelegatedRoute.cs', 'the Restore intent is written after the call', 'string restoreStem = TryWriteRestoreIntent(dataRoot, marker.RunId, outDir, host.Log); if (restoreStem == null) { host.ShowLog(); return false; } bool started = host.Dispatch(', 'bool started = host.Dispatch('),
+  @('DelegatedRoute.cs', 'the Restore intent failure is silent', 'if (restoreStem == null) { host.ShowLog(); return false; }', 'if (restoreStem == null) { return false; }'),
+  @('MainForm.cs', 'the Restore result failure does not block new runs', 'if (end.ResultUnrecorded) { NewRunsBlocked = true; BeginInvoke', 'if (end.ResultUnrecorded) { BeginInvoke'),
+  @('DelegatedRoute.cs', 'the Restore result is written after the text', 'end.ResultUnrecorded = !TryWriteRestoreResult(dataRoot, stem, runId, exit, end.Result, outDir, log); end.Text = LaunchRecovery.Text(end.Result);', 'end.Text = LaunchRecovery.Text(end.Result); end.ResultUnrecorded = !TryWriteRestoreResult(dataRoot, stem, runId, exit, end.Result, outDir, log);'),
   @('MainForm.cs', 'a direct MessageBox for the unrecorded Restore result', 'BeginInvoke(new Action(ShowRestoreUnrecordedBox));', 'MessageBox.Show(this, Lang.T("ap.restore.unrecorded"));'),
   @('MainForm.cs', 'the route exits the process', 'routeClosing = true; Close();', 'routeClosing = true; Environment.Exit(0);'),
   @('MainForm.cs', 'the route exits the application', 'routeClosing = true; Close();', 'routeClosing = true; Application.Exit();'),
@@ -979,8 +1066,6 @@ foreach ($row in @(
   @('AutonomyPage.cs', 'the hook moves behind the guard in the Save handler', 'saveButton.Click += delegate { host.ConsentClicked(); if (!rooted || statements == null || !saveButton.Enabled) { return; }', 'saveButton.Click += delegate { if (!rooted || statements == null || !saveButton.Enabled) { return; } host.ConsentClicked();'),
   @('AutonomyPage.cs', 'the hook moves behind the guard in the Withdraw handler', 'withdrawButton.Click += delegate { host.ConsentClicked(); if (!rooted) { return; }', 'withdrawButton.Click += delegate { if (!rooted) { return; } host.ConsentClicked();'),
   @('AutopilotPage.cs', 'the click chain names the route', 'void Dispatch(object token, AutopilotRun.Session s) { bool started = host.StartAutopilot(s);', 'void Dispatch(object token, AutopilotRun.Session s) { s.RequestId = null; bool started = host.StartAutopilot(s);'),
-  @('AutopilotRun.cs', 'the series member is not marked', 'next.StartedBy = AutopilotRun.SeriesStart;', ''),
-  @('AutopilotRun.cs', 'the series member is marked before its session exists', 'AutopilotRun.Session next = AutopilotRun.NewSession(dataRoot, first.Target, first.Downloads, utc); next.StartedBy = AutopilotRun.SeriesStart;', 'next.StartedBy = AutopilotRun.SeriesStart; AutopilotRun.Session next = AutopilotRun.NewSession(dataRoot, first.Target, first.Downloads, utc);'),
   @('DelegatedRoute.cs', 'the anchor is created before the press list', 'CreateOnly(PressListPath(dataRoot, s.RunId), list, true); CreateOnly(AnchorPath(dataRoot, s.RunId), anchorBytes, true);', 'CreateOnly(AnchorPath(dataRoot, s.RunId), anchorBytes, true); CreateOnly(PressListPath(dataRoot, s.RunId), list, true);'),
   @('DelegatedRoute.cs', 'the stop entry is written without the press in a finally', 'finally { if (recordPress) { pressRecorded = RecordPress(dataRoot, "stop"); } }', 'if (recordPress) { pressRecorded = RecordPress(dataRoot, "stop"); }'),
   @('DelegatedRoute.cs', 'the child record reads the creation time outside the try', 'try { long created = p.CreationTimeUtc.ToFileTimeUtc();', 'long created = p.CreationTimeUtc.ToFileTimeUtc(); try {')

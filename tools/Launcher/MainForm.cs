@@ -49,21 +49,17 @@ namespace SkyrimModOps
         readonly System.Windows.Forms.Timer suiteTimer = new System.Windows.Forms.Timer();
 
         // True while a command runs, an update cycle is open or the automated checks have not ended.
-        bool Occupied { get { return busy || autoMode || suite != null || newList != null || autopilotRunning || seriesWaiting; } }
+        bool Occupied { get { return busy || autoMode || suite != null || newList != null || autopilotRunning; } }
 
         bool autopilotRunning;
         AutopilotSeries series;
-        bool seriesWaiting;
         volatile bool autopilotStateSaveFailed;
-        System.Windows.Forms.Timer seriesTimer;
-        Stopwatch seriesClock;
-        TimeSpan? seriesQuietSince;
-        DateTime seriesNextCheck;
+        volatile bool autopilotOwnerEnded;   // review S0-3 H2: the owner's explicit Cancel series or Stop since this run started; never inferred from the absence of the series object
         internal event Action AutopilotSeriesChanged;
-        internal bool SeriesWaiting { get { return seriesWaiting; } }
         internal bool HasAutopilotSeries { get { return series != null; } }
-        internal string AutopilotSeriesText { get { return series == null ? "" : Lang.F("ap.series.run", series.Runs, AutopilotSeries.SERIES_MAX_RUNS) +
-            (seriesWaiting ? "\n" + Lang.F("ap.series.wait", seriesNextCheck.ToLocalTime().ToString("T", CultureInfo.CurrentCulture)) : ""); } }
+        // review S0-2 E6: a carried budget (the continuation binding) or an unsettled transfer exists; the owner's Cancel series drops it
+        internal bool HasCarriedBudget { get { return AutopilotRun.Inspect(AutopilotRun.ContinuationPath(Places.Data)).Pending || AutopilotRun.Inspect(AutopilotRun.TransferPath(Places.Data)).Pending; } }
+        internal string AutopilotSeriesText { get { return series == null ? "" : Lang.F("ap.series.run", series.Runs); } }
         AutopilotRun.Session autopilotSession;
         Process autopilotOrphan;
         bool autopilotOrphanUnknown;
@@ -470,7 +466,7 @@ namespace SkyrimModOps
             lock (gate)
             {
                 // while the full runtime test is between steps only its own next step may start
-                if (seriesWaiting || autopilotRunning || busy || (suite != null && !suiteStepStarting) || (newList != null && !newListStepStarting)) { Log(Lang.T("busy")); return false; }
+                if (autopilotRunning || busy || (suite != null && !suiteStepStarting) || (newList != null && !newListStepStarting)) { Log(Lang.T("busy")); return false; }
                 busy = true; cancelRequested = false;
             }
             Log("> " + shown);
@@ -726,62 +722,53 @@ namespace SkyrimModOps
 
         internal void RestoreInstance()
         {
-            if (Occupied) { Log(Lang.T("busy")); ShowLog(); return; }
-            Settings saved = Settings.Load();
-            LaunchRecovery.Marker marker;
-            if (RestoreMarker(out marker) != LaunchRecovery.MarkerKind.Present) { return; }
-            string outDir = LaunchRecovery.NewOutFolder(Places.RecoveryRoot, marker.RunId, DateTime.UtcNow);
-            string refusal = LaunchRecovery.OutProblem(outDir, marker.RunDir, new[] { saved.AutopilotMo2Root, saved.Mo2Root, Places.Data, Places.Config });
-            if (refusal != null) { Log(Lang.F("ap.restoreinstance.out", refusal)); ShowLog(); return; }
-            if (MessageBox.Show(this, Lang.F("ap.restoreinstance.confirm", marker.RunId, outDir), Lang.T("nav.autopilot"), MessageBoxButtons.YesNo,
-                MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) { return; }
-            List<string> outLines = new List<string>(), errLines = new List<string>();
-            LineTaps taps = new LineTaps { Out = delegate(string line) { lock (outLines) { outLines.Add(line); } }, Err = delegate(string line) { lock (errLines) { errLines.Add(line); } } };
-            string restoreStem = DelegatedRoute.TryWriteRestoreIntent(Places.Data, marker.RunId, outDir, Log); if (restoreStem == null) { ShowLog(); return; }
-            bool started = RunModopsTapped(LaunchRecovery.Arguments(marker.RunDir, outDir), taps, delegate(int exit) {
-                LaunchRecovery.Result result;
-                lock (outLines) { lock (errLines) { result = LaunchRecovery.Parse(outLines.ToArray(), errLines.ToArray(), exit); } }
-                if (!DelegatedRoute.TryWriteRestoreResult(Places.Data, restoreStem, marker.RunId, exit, result, outDir, Log)) { NewRunsBlocked = true; BeginInvoke(new Action(ShowRestoreUnrecordedBox)); }
-                string text = LaunchRecovery.Text(result);
-                RestoreResultText = text;
-                if (LaunchRecovery.BlocksNewRuns(result)) { NewRunsBlocked = true; }
-                NewRunsBlockKey = LaunchRecovery.StrongerBlockKey(NewRunsBlockKey, LaunchRecovery.BlockKey(result));
-                Log(text); SetState(text);
-                if (LaunchRecovery.NeedsAlarm(result)) { ShowLog(); MessageBox.Show(this, text, Lang.T("nav.autopilot"), MessageBoxButtons.OK, MessageBoxIcon.Error); }
-                if (page == "autopilot") { ShowPage("autopilot"); }
-            }, DelegatedRoute.RestoreChildPath(Places.Data, restoreStem));
-            if (!started) { DelegatedRoute.TryWriteRestoreNotStarted(Places.Data, restoreStem, marker.RunId, outDir, Log); Log(Lang.T("busy")); }
+            DelegatedRoute.RunRestore(Places.Data, Places.RecoveryRoot, new DelegatedRoute.RestoreHost {
+                Occupied = delegate { return Occupied; },
+                Marker = delegate { LaunchRecovery.Marker found; return RestoreMarker(out found) == LaunchRecovery.MarkerKind.Present ? found : null; },
+                ProtectedRoots = delegate { Settings saved = Settings.Load(); return new[] { saved.AutopilotMo2Root, saved.Mo2Root, Places.Data, Places.Config }; },
+                Confirm = delegate(string runId, string outDir) {
+                    return MessageBox.Show(this, Lang.F("ap.restoreinstance.confirm", runId, outDir), Lang.T("nav.autopilot"), MessageBoxButtons.YesNo,
+                        MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.Yes;
+                },
+                Dispatch = delegate(string arguments, Action<string> outTap, Action<string> errTap, Action<int> onExit, string childRecord) {
+                    return RunModopsTapped(arguments, new LineTaps { Out = outTap, Err = errTap }, onExit, childRecord);
+                },
+                Finished = delegate(DelegatedRoute.RestoreEnd end) {
+                    if (end.ResultUnrecorded) { NewRunsBlocked = true; BeginInvoke(new Action(ShowRestoreUnrecordedBox)); }
+                    RestoreResultText = end.Text;
+                    if (end.BlocksNewRuns) { NewRunsBlocked = true; }
+                    NewRunsBlockKey = LaunchRecovery.StrongerBlockKey(NewRunsBlockKey, end.BlockKey);
+                    Log(end.Text); SetState(end.Text);
+                    if (end.Alarm) { ShowLog(); MessageBox.Show(this, end.Text, Lang.T("nav.autopilot"), MessageBoxButtons.OK, MessageBoxIcon.Error); }
+                    if (page == "autopilot") { ShowPage("autopilot"); }
+                },
+                Log = Log, ShowLog = ShowLog });
         }
 
+        // Review S0-3 H4: the decisions and the records of a Start are DelegatedRoute.RunStart; this only supplies what needs the window or the process.
         public bool StartAutopilot(AutopilotRun.Session s)
         {
-            if (Occupied || AutopilotRun.PendingStop(Places.Data).Pending) { Log(Lang.T("busy")); return false; }
-            try
-            {
-                if (!Path.IsPathRooted(s.Target) || !Settings.IsMo2(s.Target)) { throw new IOException(Lang.T("settings.mo2bad")); }
-                AutopilotRun.Prepare(s);
-                if (s.ObservedLaunch && s.StartedBy == AutopilotRun.ClickStart) { s.AnchorBase = DelegatedRoute.TryBase(Places.Data, Places.RecoveryRoot); }
-                DelegatedRoute.WriteStart(Places.Data, s);
-                autopilotSession = s.Snapshot();
-                autopilotStateSaveFailed = false;
-                AutopilotStopMessage = "";
-                state["autopilot_run"] = LauncherState.AutopilotRecord(s, 0, DateTime.UtcNow);
-                LauncherState.Save(state);
-                repeatTimer.Stop();
-                if (RunModops(AutopilotRun.Arguments(s), AfterAutopilot))
-                {
-                    autopilotRunning = true;
-                    return true;
-                }
-                DelegatedRoute.TryWriteNotStarted(DelegatedRoute.RunChildPath(Places.Data, s.RunId), Log);
-                state.Remove("autopilot_run"); LauncherState.Save(state);
-            }
-            catch (Exception ex) { Log(Lang.T("ap.start.failed") + "\n" + ex.Message); ShowLog(); DelegatedRoute.TryWriteNotStartedAfterFailure(Places.Data, s.RunId, Log); }
-            return false;
+            return DelegatedRoute.RunStart(Places.Data, Places.RecoveryRoot, s, new DelegatedRoute.StartHost {
+                Occupied = delegate { return Occupied; },
+                TargetUsable = delegate(AutopilotRun.Session target) { return Path.IsPathRooted(target.Target) && Settings.IsMo2(target.Target); },
+                Begin = delegate(AutopilotRun.Session started) { autopilotOwnerEnded = false; },   // a new run starts with no owner cancel recorded (review S0-3 H2)
+                Recorded = delegate(AutopilotRun.Session recorded) {
+                    autopilotSession = recorded.Snapshot();
+                    autopilotStateSaveFailed = false;
+                    AutopilotStopMessage = "";
+                    state["autopilot_run"] = LauncherState.AutopilotRecord(recorded, 0, DateTime.UtcNow);
+                    LauncherState.Save(state);
+                    repeatTimer.Stop();
+                },
+                Dispatch = delegate(string arguments) { return RunModops(arguments, AfterAutopilot); },
+                Dispatched = delegate { autopilotRunning = true; },
+                NotDispatched = delegate { state.Remove("autopilot_run"); LauncherState.Save(state); },
+                Log = Log, ShowLog = ShowLog });
         }
 
         public void RequestAutopilotStop(AutopilotRun.StopAction action = AutopilotRun.StopAction.Request)
         {
+            autopilotOwnerEnded = true;
             autopilotStartToken = new object();
             EndSeries();
             if (action == AutopilotRun.StopAction.Clear)
@@ -810,6 +797,7 @@ namespace SkyrimModOps
                     MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) { return; }
                 try { state.Remove("autopilot_run"); LauncherState.Save(state); }
                 catch (Exception ex) { state["autopilot_run"] = saved; Log(ex.Message); ShowLog(); return; }
+                if (!AutopilotRun.ClearTransfer(Places.Data)) { Log(Lang.F("ap.continuation.invalid", "TRANSFER_UNCLEARED")); ShowLog(); }   // review S0-2 E6: the owner dismissed the run, and with it the budget it was carrying
                 autopilotOrphanUnknown = false; autopilotRunning = false; autopilotSession = null; AutopilotStopMessage = "";
                 if (page == "autopilot") { ShowPage("autopilot"); }
                 return;
@@ -863,13 +851,9 @@ namespace SkyrimModOps
         void EndSeries()
         {
             bool hadSeries = series != null;
-            if (autopilotSession != null) { autopilotSession.SeriesNext = false; }
-            if (seriesTimer != null) { seriesTimer.Stop(); seriesTimer.Dispose(); seriesTimer = null; }
-            if (seriesClock != null) { seriesClock.Stop(); seriesClock = null; }
-            series = null; seriesWaiting = false;
-            seriesQuietSince = null;
+            series = null;
             if (AutopilotSeriesChanged != null) { AutopilotSeriesChanged(); }
-            // The status bar must not keep the wait wording once no run is coming.
+            // The status bar must not keep the series wording once no run is coming.
             if (hadSeries && !autopilotRunning)
             { try { SetState(autopilotSession != null && autopilotSession.Finished ? AutopilotRun.ResultText(autopilotSession) : Lang.T("ap.series.ended")); } catch (Exception) { } }
             // Browse, the target line and the status text are set only when the page is built.
@@ -883,57 +867,34 @@ namespace SkyrimModOps
 
         internal void CancelSeries()
         {
+            autopilotOwnerEnded = true;
             autopilotStartToken = new object(); EndSeries();
+            // the owner drops the carried budget of the series: the binding and the transfer (review S0-2 E6)
+            if (!AutopilotRun.ClearContinuation(Places.Data)) { Log(Lang.F("ap.continuation.invalid", "CONTINUATION_UNCLEARED")); ShowLog(); return; }
+            if (!AutopilotRun.ClearTransfer(Places.Data)) { Log(Lang.F("ap.continuation.invalid", "TRANSFER_UNCLEARED")); ShowLog(); }
         }
 
+        // review S0-1 D7: a series member that ends at DEFER ends there, visibly. The launcher waits for nothing and starts nothing: no quiet interval, no timer, no automatic dispatch.
+        // Review S0-2 E6: the shared budget it spent goes into the durable continuation binding, which the owner's next explicit start of the same inputs takes over, and that is
+        // settled from the transfer record the member's start wrote (AutopilotRun.SettleTransfer): a retryable DEFER carries, any other observed end drops the budget, the owner's
+        // Stop or Cancel drops it, and an end that was not recorded or a write that failed leaves the transfer in place, which blocks the next start instead of resetting it.
         void ContinueSeries(int code, bool stateSaved)
         {
-            if (series == null) { return; }
-            if (autopilotSession == null || autopilotSession.Orphan || autopilotSession.RunId != series.RunId || !stateSaved || code != 4 ||
-                !AutopilotTokenValid(series.Ticket) || AutopilotRun.PendingStop(Places.Data).Pending ||
-                !series.Account(autopilotSession) || series.Runs >= AutopilotSeries.SERIES_MAX_RUNS) { EndSeries(); return; }
-            seriesWaiting = true; seriesQuietSince = null; autopilotSession.SeriesNext = true;
-            seriesClock = Stopwatch.StartNew();
-            if (seriesTimer == null)
+            if (autopilotSession != null && !autopilotSession.ObservedLaunch)
             {
-                seriesTimer = new System.Windows.Forms.Timer { Interval = 30000 };
-                seriesTimer.Tick += delegate { SeriesTick(); };
+                string unsettled = AutopilotRun.SettleEnd(Places.Data, autopilotSession, autopilotOwnerEnded, stateSaved);   // review S0-3 H2: the owner's end is tracked explicitly
+                if (unsettled != null) { Log(Lang.F("ap.continuation.invalid", unsettled)); }
             }
-            seriesTimer.Start();
-            SeriesTick(); // first observation; never an immediate start without two quiet minutes
+            EndSeries();
         }
 
-        void SeriesTick()
+        // review S0-2 E6: a restored member run that still holds its transfer is a series member again, so that its end is settled like any other
+        void RestoreSeries()
         {
-            if (series == null || !seriesWaiting) { return; }
-            if (!AutopilotTokenValid(series.Ticket) || AutopilotRun.PendingStop(Places.Data).Pending) { EndSeries(); return; }
-            bool? guarded = null;
-            Process[] processes = null;
-            try
-            {
-                processes = Process.GetProcesses();
-                List<string> names = new List<string>();
-                foreach (Process process in processes) { names.Add(process.ProcessName); }
-                guarded = AutopilotRun.Guarded(names);
-            }
-            catch (Exception ex) { Log(ex.Message); }
-            finally { if (processes != null) { foreach (Process process in processes) { process.Dispose(); } } }
-            AutopilotRun.WaitResult decision = AutopilotRun.Wait(seriesClock.Elapsed, seriesQuietSince, guarded, out seriesQuietSince);
-            if (decision == AutopilotRun.WaitResult.End) { EndSeries(); return; }
-            seriesNextCheck = DateTime.UtcNow.AddSeconds(30); // display only; elapsed rules use Stopwatch
-            if (decision == AutopilotRun.WaitResult.Wait)
-            { if (AutopilotSeriesChanged != null) { AutopilotSeriesChanged(); } return; }
-            try
-            {
-                AutopilotRun.Session next = series.Next(Places.Data, DateTime.UtcNow);
-                if (next == null) { EndSeries(); return; }
-                // Repeat both synchronous guards immediately before the only automatic dispatch.
-                if (!AutopilotTokenValid(series.Ticket) || AutopilotRun.PendingStop(Places.Data).Pending) { EndSeries(); return; }
-                seriesWaiting = false; seriesTimer.Stop();
-                if (!StartAutopilot(next)) { EndSeries(); return; }
-                if (page == "autopilot") { ShowPage("autopilot"); }
-            }
-            catch (Exception ex) { EndSeries(); Log(ex.Message); }
+            AutopilotRun.Session held;
+            if (autopilotSession.ObservedLaunch || AutopilotRun.ReadTransfer(Places.Data, out held) != null || held == null || held.RunId != autopilotSession.RunId) { return; }
+            autopilotSession.SeriesSpent = held.SeriesSpent;
+            series = new AutopilotSeries(AutopilotStartToken(), autopilotSession);
         }
         // End S6b series region.
 
@@ -948,6 +909,7 @@ namespace SkyrimModOps
                 Dictionary<string, object> record = saved as Dictionary<string, object>;
                 if (record == null) { throw new InvalidDataException("Invalid autopilot launcher record."); }
                 autopilotSession = LauncherState.AutopilotSession(record, Places.Data);
+                RestoreSeries();
                 autopilotOrphan = LauncherState.AutopilotProcess(record);
                 if (autopilotOrphan == null)
                 {
@@ -1008,7 +970,7 @@ namespace SkyrimModOps
         {
             CancelDelegated();
             pressClose = closingEvent;
-            bool recorded = DelegatedRoute.RecordPress(Places.Data, "stop"), entryFailed = false;
+            bool recorded = DelegatedRoute.RecordPress(Places.Data, "stop", autopilotSession != null && autopilotRunning ? autopilotSession.RunId : null), entryFailed = false;
             if (!recorded) { pressUnrecorded = true; DelegatedRoute.RecordPressFailure(Places.Data, "stop"); }
             if (DelegatedRoute.StopEntryMissing(AutopilotRun.PendingStop(Places.Data))) { stopEntryFailed = true; entryFailed = true; }
             if (recorded && !entryFailed) { return; }

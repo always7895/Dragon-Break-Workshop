@@ -19,8 +19,10 @@ autonomy = modops.toolkit_sibling("autonomy")
 localization = modops.toolkit_sibling("trial_localization")
 ROOT = Path(__file__).resolve().parents[1]
 
-CLAUSE_SHA256 = "17c37fb3c76fdab7f4c63b16772cf12754fc8e21553057740608325d88235b99"   # the expected hash of the reviewed clause bytes (design r5 3.1); the bytes are not here
-CLAUSE_LENGTH = 2184
+# AUTO-S0 (2026-10-24): the clause block as worded in the reviewed r2 section (AMENDMENT-DRAFT.r2.md, review-2 PASS): one line per numbered condition, a blank line before the next
+# top-level bullet. The conditions are the same; the bytes are not (the G4a text was 2184 bytes, 17c37fb3...).
+CLAUSE_SHA256 = "f9afea678f54bf25b278ef4eaedfe218dad611012af00e34a403f515d75293ba"   # the expected hash of the reviewed clause bytes; the bytes are not here
+CLAUSE_LENGTH = 2135
 FIXTURE_CLAUSE = "  - **Personal-use machine translation** (fixture text, not the reviewed clause)\n"
 NEW_SECTION = hashlib.sha256(b"## Autonomy amendment\n" + FIXTURE_CLAUSE.encode()).hexdigest()      # a fixture section digest the code pins in these tests
 OLD_SECTION = hashlib.sha256(b"## Autonomy amendment\n").hexdigest()                                   # the committed (clause-free) section
@@ -72,7 +74,7 @@ def assert_committed_state_is_consistent(test, raw, policy):
         if autonomy.FONT_ROUTE_AMENDMENT_SHA256:   # after the G4FA owner commit the G4a section stays approved beside the font-route section the policy binds
             test.assertEqual(autonomy.FONT_ROUTE_AMENDMENT_SHA256, frozenset({bound}))
             test.assertLessEqual(autonomy.FONT_ROUTE_AMENDMENT_SHA256, pinned_now)
-            test.assertEqual(len(pinned_now), 2)
+            test.assertEqual(len(pinned_now), 3)   # AUTO-S0: the G4a and G4FA sections stay approved beside the r2 section the policy binds
         else:
             test.assertEqual(pinned_now, frozenset({bound}))
         test.assertIs(flag, True)
@@ -217,7 +219,7 @@ class PredicateTests(unittest.TestCase):
         self.assertEqual((len(block), hashlib.sha256(block).hexdigest()), (CLAUSE_LENGTH, CLAUSE_SHA256))
 
     def test_the_clause_hash_constant_is_the_reviewed_one(self):
-        self.assertEqual((len(CLAUSE_SHA256), CLAUSE_LENGTH), (64, 2184))
+        self.assertEqual((len(CLAUSE_SHA256), CLAUSE_LENGTH), (64, 2135))
         self.assertNotEqual(hashlib.sha256(FIXTURE_CLAUSE.encode()).hexdigest(), CLAUSE_SHA256, "the fixture is a stand-in, never the reviewed clause")
 
 

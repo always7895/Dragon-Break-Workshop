@@ -27,13 +27,13 @@ namespace SkyrimModOps
             { "nav.models", new[] { "模型", "Models" } }, { "nav.qa", new[] { "實機測試", "Runtime QA" } }, { "nav.settings", new[] { "設定", "Settings" } },
             { "nav.autonomy", new[] { "自動化同意", "Automation consent" } },
             { "nav.autopilot", new[] { "自動安裝（試用）", "Automatic install (trial)" } },
-            { "ap.intro", new[] { "一次開始最多執行五次新的試用安裝與靜態稽核（最多四次自動重試），共用累計網路與磁碟預算。不是首頁的全自動更新；不做實機 QA、翻譯或升格。遊戲版本使用工具預設 1.7.104。", "One Start allows at most five new trial installs and static audits (four automatic retries), sharing cumulative network and disk budgets. Not Home's automatic update; no runtime QA, localization or promotion. Uses the toolkit's default game version 1.7.104." } },
-            { "ap.series.run", new[] { "系列：第 {0} 次／最多 {1} 次", "Series: run {0} of {1}" } },
-            { "ap.series.wait", new[] { "等待擁有者／工具活動結束：每 30 秒檢查，連續安靜兩分鐘後再開始；六小時到期結束。下次檢查：{0}。等待中其他指令皆被阻擋；可取消系列。", "Waiting for owner/tools: checked every 30 seconds, needs two quiet minutes; ends after six hours. Next check: {0}. All other commands are blocked while waiting; cancel the series to leave." } },
+            { "ap.intro", new[] { "每次開始執行一次新的試用安裝與靜態稽核；因活動而延後時，再按開始會以新的執行沿用共用累計預算。不是首頁的全自動更新；不做實機 QA、翻譯或升格。遊戲版本使用工具預設 1.7.104。", "Each Start runs one new trial install and static audit; after a deferral because of activity, Start again begins a fresh run that carries the shared cumulative budget. Not Home's automatic update; no runtime QA, localization or promotion. Uses the toolkit's default game version 1.7.104." } },
+            { "ap.series.run", new[] { "系列：第 {0} 次（延後即結束，不自動重試）", "Series: run {0} (a deferral ends it; nothing retries by itself)" } },
+            { "ap.continuation.invalid", new[] { "不能開始新的執行（{0}）：停止紀錄無法讀取，或延後系列所保留的共用預算無法讀取、寫入或結算。請修復啟動器資料夾中 delegation\\presses、autopilot\\continuation.json 或 autopilot\\transfer.json，或按「取消系列」放棄保留的預算。", "A run cannot start ({0}): the Stop history cannot be read, or the carried shared budget of the deferred series cannot be read, written or settled. Repair delegation\\presses, autopilot\\continuation.json or autopilot\\transfer.json in the launcher data folder, or press Cancel series to drop the carried budget." } },
             { "ap.series.ended", new[] { "系列已結束；需要時請自行開始新的執行。", "The series has ended; start a new run yourself when needed." } },
             { "ap.series.cancel", new[] { "取消系列", "Cancel series" } },
-            { "ap.series.cancel.note", new[] { "取消系列只阻止下一次自動執行，不寫停止檔也不終止程序。目前執行仍會自行結束；若要停止它請按「停止」。等待時「停止」也只取消系列。視窗關閉即結束系列；手動再次開始會使用新的預算。", "Cancel series prevents the next automatic run; it writes no stop file and kills nothing. A running member continues to its own end; press Stop to stop it. During a wait Stop only cancels the series. Closing the window ends the series; a user Start opens a fresh budget." } },
-            { "ap.series.rules", new[] { "只重試 DEFER 的 NO_OBSERVATION_OWNER_ACTIVE／TOOLS_RUNNING，且須有已驗證的最終摘要或可重用的執行前拒絕，正式存檔狀態為 PASS／NOT_CONFIGURED。首次預檢即發現活動而沒有摘要，或預檢階段結束但正式存檔為 UNVERIFIED，都會結束系列。STOPPED、LOOKUP_FAILED、鎖定、上限、未知結果皆不重試；絕不接續舊執行。", "Retries only DEFER with NO_OBSERVATION_OWNER_ACTIVE / TOOLS_RUNNING, a validated final summary or reusable pre-journal refusal, and formal saves PASS / NOT_CONFIGURED. First-read activity with no summary, or preflight-stage completion with UNVERIFIED saves, ends the series. STOPPED, LOOKUP_FAILED, locks, caps and unknown results never retry; old runs are never resumed." } },
+            { "ap.series.cancel.note", new[] { "取消系列會放棄這個系列保留的共用預算，不寫停止檔也不終止程序。目前執行仍會自行結束；若要停止它請按「停止」。關閉視窗即結束系列。", "Cancel series drops the shared budget that this series carries; it writes no stop file and kills nothing. A running member continues to its own end; press Stop to stop it. Closing the window ends the series." } },
+            { "ap.series.rules", new[] { "因擁有者或工具活動而 DEFER 的執行會在此結束：不等待、不自動重試。按「開始」就是明確的繼續：全新的執行，重新驗證所有保護，並沿用共用預算（請求、位元組、磁碟、時間、次數、排除）。STOPPED、鎖定、上限、未知結果與任何其他結束都會結束系列並放棄保留的預算；絕不接續舊執行。", "A run that is deferred (DEFER) because the owner or a tool is active ends there: nothing waits and nothing retries by itself. Pressing Start is the explicit continue: a fresh run that revalidates every protection and carries the shared budget (requests, bytes, disk, time, attempts, exclusions). STOPPED, a lock, a cap, an unknown result and every other end finish the series and drop the carried budget; an earlier run is never resumed." } },
             { "ap.target", new[] { "此執行會在這個 MO2 實例新增試用設定檔 <MO2>\\profiles\\<label> -nm-<id>、模組資料夾 <MO2>\\mods\\<name> -nm-<id>，以及 <MO2>\\modops\\new-installs\\ 內的安裝紀錄；無論結果如何都會保留。它不更改其他設定檔、其模組或你的存檔；MO2 本身會在所有設定檔中列出新資料夾（未勾選），下次開啟時可能寫入該設定檔的模組清單。中斷可能留下安裝鎖，只有你能移除。執行結束前請勿使用 MO2 或遊戲。", "A run adds a new trial profile <MO2>\\profiles\\<label> -nm-<id>, its new mod folders <MO2>\\mods\\<name> -nm-<id> and installer records under <MO2>\\modops\\new-installs\\ to this MO2 instance and leaves them there after any result. It never changes your other profiles, their mods or your saves; MO2 itself lists the new folders (unticked) in every profile and may write them into a profile's mod list when it next opens it. An interrupted run may leave the installer lock, which only you remove. Do not use MO2 or the game until the run ends." } },
             { "ap.downloads", new[] { "下載資料夾（只讀取直接在此資料夾的壓縮檔，絕不寫入）", "Downloads folder (only archives directly in this folder are used; never written)" } },
             { "ap.label", new[] { "每次開始時產生新的 Auto-UTC-隨機碼試用標籤與執行資料夾，不能編輯。", "Start generates a fresh Auto-UTC-random trial label and run folder; they cannot be edited." } },
@@ -84,7 +84,7 @@ namespace SkyrimModOps
             { "ap.formal.NOT_CONFIGURED", new[] { "未設定正式存檔基準：未檢查正式存檔", "No formal-save baseline configured: formal saves were not checked" } },
             { "ap.formal.UNVERIFIED", new[] { "正式存檔：未驗證", "Formal saves: not verified" } },
             { "ap.formal.CHANGED", new[] { "正式存檔已變更：立即停止其他工作並查看紀錄", "Formal saves CHANGED: stop other work and read the log now" } },
-            { "ap.source.series", new[] { "結果記錄的正式存檔基準來源：{0}；run_reusable={1}（僅供參考；系列會自動開始下一次執行）。", "Summary's formal baseline source: {0}; run_reusable={1} (information only; the series starts the next run itself)." } },
+            { "ap.source.series", new[] { "結果記錄的正式存檔基準來源：{0}；run_reusable={1}（僅供參考；按「開始」是沿用共用預算的全新執行）。", "Summary's formal baseline source: {0}; run_reusable={1} (information only; Start begins a fresh run that carries the shared budget)." } },
             { "ap.source", new[] { "結果記錄的正式存檔基準來源：{0}；run_reusable={1}（僅供參考，仍須新執行）。", "Summary's formal baseline source: {0}; run_reusable={1} (information only; still start a new run)." } },
             { "ap.result.TRIAL_INSTALLED_AUDITED", new[] { "自動政策試用安裝：試用設定檔已安裝並通過靜態稽核——不是人工審查、不是執行期 QA、不是最終驗收（FINAL_ACCEPT），品質未評估；正式設定檔與存檔未被升格或同步，試用設定檔留在 MO2 供你檢查。", "Automated-policy trial install: trial profile installed and statically audited — not a human review, not runtime QA, not FINAL_ACCEPT; quality unassessed. Nothing was promoted or synced; the trial profile stays in MO2 for you to inspect." } },
             { "ap.result.TRIAL_INSTALLED_AUDIT_INCOMPLETE", new[] { "試用設定檔已安裝，靜態稽核未完成；不是 PASS，未執行實機 QA。", "Trial profile installed, static audit incomplete; not PASS, runtime QA not run." } },
@@ -93,7 +93,7 @@ namespace SkyrimModOps
             { "ap.result.HARD_STOP", new[] { "硬性停止：請查看紀錄，勿自動重試。", "Hard stop: see the log; do not retry automatically." } },
             { "ap.result.FAIL", new[] { "失敗：請查看紀錄。", "Failed: see the log." } },
             { "ap.result.DEFER", new[] { "已延後：請處理紀錄中的原因，再開始新的執行。", "Deferred: resolve the logged reason and start a new run." } },
-            { "ap.result.DEFER.series", new[] { "已延後：系列會在安靜兩分鐘後自動開始下一次執行；按「取消系列」可停止，不需自行開始。", "Deferred: the series starts the next run itself after two quiet minutes; press Cancel series to stop it. Do not start one yourself." } },
+            { "ap.result.DEFER.series", new[] { "已延後：這次執行在此結束；按「開始」會是沿用共用預算的全新執行。", "Deferred: this run ends here; Start begins a fresh run that carries the shared budget." } },
             { "ap.result.STOPPED", new[] { "已停止：若要繼續，請自行清除停止要求後開始新的執行。", "Stopped: to continue, clear the stop request yourself and start a new run." } },
             { "ap.result.AUDIT_FINDINGS", new[] { "靜態稽核發現問題，請查看報告。", "Static audit findings: inspect the report." } },
             { "ap.result.NOTHING_ELIGIBLE", new[] { "沒有符合資格的候選。", "Nothing eligible." } },
@@ -150,6 +150,7 @@ namespace SkyrimModOps
             { "ap.runtime", new[] { "執行期：{0}（{1}）", "Runtime: {0} ({1})" } },
             { "ap.defer.notlaunched", new[] { "試用設定檔已安裝並稽核，但沒有啟動遊戲。這不是 PASS。重新開始會建立新的安裝。", "The trial was installed and audited but not launched. This is not PASS. A new Start creates a new installation." } },
             { "ap.defer.interfered", new[] { "試用設定檔已啟動；因為記錄到擁有者干擾，觀察被延後。這不是 PASS。重新開始會建立新的安裝。", "The trial was launched; observation was deferred because owner interference was recorded. This is not PASS. A new Start creates a new installation." } },
+            { "ap.defer.restore", new[] { "還原已延後：MO2、Skyrim 或工具仍在執行。待還原標記仍保留，沒有寫入任何內容。這不是 PASS。請先關閉它們，再按「還原」。", "Restore was deferred: MO2, Skyrim or a tool was still running. The pending marker is kept and nothing was written. This is not PASS. Close them, then press Restore." } },
             { "ap.defer.unknown", new[] { "無法確定是否已啟動 Skyrim。這不是 PASS；請先查看 REPORT.md 再重新開始。", "Whether Skyrim was launched is unknown. This is not PASS; read REPORT.md before starting again." } },
             { "ap.restore.generic", new[] { "獨立 MO2 實例可能仍保留這次啟動的變更。請勿開始其他執行；若下方出現「還原獨立 MO2 實例」，請使用它。", "The dedicated MO2 instance may still hold this launch's changes. Start no other run; use Restore the dedicated MO2 instance, below, if it is offered." } },
             { "ap.summary.unreadable", new[] { "沒有可讀取的機器結果；觀察式啟動的摘要無法使用。這不是結果，請查看 REPORT.md 與紀錄。", "No readable machine result; the observed launch's summary is unusable. This is not a result; see REPORT.md and the log." } },
@@ -473,6 +474,13 @@ namespace SkyrimModOps
             { "ccd0beaae27cee15f0299ff670b349b9c359ad1ea9fb1c74e1e30801d1b76210", "我允許 Skyrim-ModOps 僅將由本機回送（loopback）模型產生的機器翻譯加入可拋棄試用設定檔，供我個人非商業使用，不需取得模組作者的許可。這些翻譯絕不分享、提交或匯出，標示為 QUALITY_UNVERIFIED，且未經語言審校。此外，它也可能僅在該設定檔中安裝我的政策依確切 SHA256 列出的字型庫 SWF 檔案，其中包含一個其固定的 ActionScript 字型存根不被分析的檔案。" }
         };
 
+        // Review S0-1 D4: a grant is bound to the amendment section it was given under and to the consent revision, both taken from the status document whose statements the user
+        // saw (Statements records them) and written into every row. A status without a bound amendment or a revision leaves the binding null, which Python reads as not granted.
+        static string boundAmendment;
+        static long boundRevision;
+        public static string BoundAmendment { get { return boundAmendment; } }
+        public static long BoundRevision { get { return boundRevision; } }
+
         public static string Translation(string sha256)
         {
             string text;
@@ -496,7 +504,8 @@ namespace SkyrimModOps
                 if (Array.IndexOf(Names, entry.Key) < 0 || string.IsNullOrEmpty(entry.Value)) { throw new ArgumentException("Invalid consent statement."); }
                 consents[entry.Key] = new Dictionary<string, object> {
                     { "granted", granted.Contains(entry.Key) }, { "statement_sha256", StatementHash(entry.Value) },
-                    { "at", utcNow.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture) }
+                    { "at", utcNow.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture) },
+                    { "amendment_sha256", boundAmendment }, { "revision", boundRevision > 0 ? (object)boundRevision : null }
                 };
             }
             return new Dictionary<string, object> { { "schema", Schema }, { "consents", consents } };
@@ -546,6 +555,12 @@ namespace SkyrimModOps
         {
             Dictionary<string, object> rows = Object(statusDoc, "consent_statements");
             if (rows == null || rows.Count != Names.Length) { throw new FormatException("Missing or extra consent statements."); }
+            object bound, revision;
+            string section = statusDoc.TryGetValue("amendment_bound", out bound) && bound is bool && (bool)bound ? Json.Str(statusDoc, "amendment_section_sha256") : "";
+            long number;
+            Json.StrictNumber rev = statusDoc.TryGetValue("consent_revision", out revision) ? revision as Json.StrictNumber : null;
+            boundAmendment = section.Length == 64 ? section : null;
+            boundRevision = rev != null && rev.TryGetInt64(out number) && number > 0 ? number : 0;
             Dictionary<string, string> result = new Dictionary<string, string>();
             foreach (string name in Names)
             {

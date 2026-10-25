@@ -45,7 +45,7 @@ class StageUnit(base.SourceFixture):
 
     def setUp(self):
         super().setUp()
-        self.skew, self.busy, self.stop = [0.0], False, []
+        self.skew, self.busy, self.stop, self.formal_calls = [0.0], False, [], []
         real = time.monotonic
         for patch in (mock.patch.dict(os.environ), mock.patch.object(ap.time, "monotonic", side_effect=lambda: real() + self.skew[0])):
             patch.start()
@@ -72,9 +72,14 @@ class StageUnit(base.SourceFixture):
         s.client = s.identity = s.models_stat = s.queue_rows = None
         s.docs = {}
         s.audit_terminal = "TRIAL_INSTALLED_AUDITED"
-        s.o = SimpleNamespace(guard=self.guard)
-        s.p = SimpleNamespace(owner_active=self.owner_active, policy=(raw, {"localization_font": dict(FONT)}), snapshot={"amendment_section_sha256": NEW_SECTION},
-                              formal=SimpleNamespace(configured=True, path=self.root / "baseline.json", raw=b"baseline"))
+        # AUTO-S0 repair (D6): the localization stages ask the entry contract of tools/autonomy.py right before their dispatch, with the preflight's own observers: owner activity,
+        # the run's STOP controls and the formal-save check. The fixture's preflight answers them the way an idle, unstopped run does.
+        self.formal_answers = ["UNCHANGED"]
+        s.p = SimpleNamespace(owner_active=self.owner_active, policy=(raw, {"localization_font": dict(FONT)}),
+                              snapshot={"amendment_section_sha256": NEW_SECTION, "code_paths": {"localization_admission": {"configured": True, "honoured": True, "reason": "ENABLED"}}},
+                              formal=SimpleNamespace(configured=True, path=self.root / "baseline.json", raw=b"baseline"),
+                              run=self.root / "run", launcher_stop=self.root / "launcher-stop", _formal_verify=self.formal_verify)
+        s.o = SimpleNamespace(guard=self.guard, p=s.p)
         s.j = SimpleNamespace(_deadline=time.monotonic() + 7200, state={"policy_sha256": "a" * 64, "consent_sha256": "b" * 64, "started": "2026-10-19T00:00:00+00:00"})
         s.common_args = lambda rules_path, selection_path: []
         self.s = s
@@ -87,6 +92,12 @@ class StageUnit(base.SourceFixture):
             raise ap.Stop("STOPPED", "STOPPED", 3)
         if time.monotonic() > self.s.j._deadline:
             self.guard.facts["deadline_exceeded"] = True
+
+    def formal_verify(self, *, final):
+        self.formal_calls.append(final)
+        if self.formal_answers[0] == "CHANGED":
+            raise ap.Stop("FORMAL_SAVE_CHANGED")
+        return self.formal_answers[0]
 
     def owner_active(self):
         if isinstance(self.busy, Exception):
@@ -839,6 +850,84 @@ class CollectTests(unittest.TestCase):
             with self.assertRaises(modops.ModopsError) as raised:
                 localization.collect(modops, self.context(tmp, {"Aa": self.table(1), "Bb": self.table(2)}), {"untranslatable": []}, None, None)
         self.assertEqual(raised.exception.code, "TRIAL_LOCALIZATION_LIMIT")
+
+
+class BoundaryTests(StageUnit):
+    """AUTO-S0 repair D6 (review S0-1): the translate and build stages ask the localization_write entry of tools/autonomy.py right before their dispatch, with the preflight's own
+    observers. A refusal leaves no request to the sidecar and no builder command."""
+    prepare = BuildTests.prepare
+    build = BuildTests.build
+
+    def asked(self):
+        entries = []
+        real = ap.stage_decision
+
+        def spy(owned, entry, **kwargs):
+            entries.append(entry)
+            return real(owned, entry, **kwargs)
+        patch = mock.patch.object(ap, "stage_decision", spy)
+        patch.start()
+        self.addCleanup(patch.stop)
+        return entries
+
+    def only_the_contract_sees_the_owner(self):
+        """The owner is active for the entry contract's own observer and idle for every other check of the stage: a guard that is missing or does not block lets the stage run."""
+        import sys as _sys
+
+        def visible():
+            frame = _sys._getframe(1)
+            while frame is not None:
+                if frame.f_code.co_name == "stage_decision":
+                    return True
+                frame = frame.f_back
+            return False
+        self.s.p.owner_active = visible
+
+    def test_translate_asks_the_entry_once_before_its_first_request(self):
+        entries = self.asked()
+        doc = self.translate()
+        self.assertEqual((doc["state"], doc["validated"]), ("TRANSLATED", 3))
+        self.assertEqual(entries, ["localization_write"])
+        self.assertEqual(self.formal_calls, [False], "the formal saves are read once, immediately before the dispatch")
+
+    def test_owner_activity_at_the_translate_boundary_ends_not_admitted_with_zero_requests(self):
+        entries = self.asked()
+        self.only_the_contract_sees_the_owner()
+        doc = self.translate()
+        self.assertEqual((doc["state"], doc["reason"], doc["part"], doc["requests"]), ("NOT_ADMITTED", "GAME_RUNNING", None, 0))
+        self.assertEqual(self.fake.chat_requests, [])
+        self.assertEqual(self.formal_calls, [], "an active owner is a deferral: the saves are not hashed")
+        self.assertEqual(entries, ["localization_write"])
+
+    def test_a_stop_a_withdrawn_path_and_a_changed_formal_save_refuse_before_any_request(self):
+        for label, code, arrange in (("withdrawn", "AUTONOMY_DISABLED", lambda: self.s.p.snapshot["code_paths"]["localization_admission"].update(honoured=False, reason="CONSENT_NOT_GRANTED")),
+                                     ("formal save", "FORMAL_SAVE_CHANGED", lambda: self.formal_answers.__setitem__(0, "CHANGED")),
+                                     ("stop", "STOPPED", lambda: ((self.root / "run").mkdir(exist_ok=True), (self.root / "run" / "STOP").write_bytes(b"stop")))):
+            with self.subTest(label):
+                self.setUp()
+                arrange()
+                with self.assertRaises(ap.Stop) as raised:
+                    self.translate()
+                self.assertEqual(raised.exception.code, code)
+                self.assertEqual(self.fake.chat_requests, [])
+
+    def test_build_asks_the_entry_and_owner_activity_runs_no_builder(self):
+        with self.prepare() as builder:
+            entries = self.asked()
+            self.only_the_contract_sees_the_owner()
+            doc = self.build()
+            self.assertEqual((doc["state"], doc["reason"]), ("NOT_ADMITTED", "GAME_RUNNING"))
+            self.assertEqual(self.commands, [])
+            self.assertEqual(entries, ["localization_write"])
+            builder.assert_not_called()
+
+    def test_build_with_no_activity_asks_the_entry_once_and_runs_the_builder(self):
+        with self.prepare(manifest={"font_target_coverage": {"summary": FULL_FONT}}):
+            entries = self.asked()
+            doc = self.build()
+            self.assertEqual(doc["state"], "BUILT")
+            self.assertEqual(len(self.commands), 1)
+            self.assertEqual(entries, ["localization_write"])
 
 
 if __name__ == "__main__":
