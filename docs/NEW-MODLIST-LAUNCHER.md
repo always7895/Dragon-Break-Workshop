@@ -257,6 +257,8 @@ The lifecycle card can start **Create new trial from desired selection** using i
 | Translate permitted strings | `zhtw-translate ...` | PASS, frozen queue/rules input digests and hash-bound validated output; provider/game-running/validation failures stop |
 | Isolated localization overlay | `build-trial-localization --execute ...` (plus the same frozen `--font-selection`) | BUILT_UNVERIFIED/NO_TEXT_WORK artifact retained with NEEDS_HUMAN; no installation or activation; later mutation does not start; with a selection, also its target membership block and retained selection copy, all acceptance flags false |
 
+The Hardware step still runs `hardware --json`. The separate `hardware-inventory` command ([planner](NEW-MODLIST-PLANNER.md#hardware-inventory-and-default-objective)) captures the bare PC and the default frame-time objective; an unreadable value stays `UNKNOWN`, never a fallback, and no performance target is asked of the owner. The launcher does not call it yet.
+
 The child commands retain their own path guards, source/target verification, resource limits, exclusive install lock, transaction recovery and receipt replay checks. The launcher is a coordinator, not an alternative installer or a source of authorization. Long derived Windows cache filenames are opened internally through extended-length paths; external manifest/report spellings stay ordinary, and file type, link, size, digest and no-replace publication checks remain in place.
 
 ## Waiting, stop and resume

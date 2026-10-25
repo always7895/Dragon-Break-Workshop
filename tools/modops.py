@@ -71,6 +71,7 @@ import io
 import ipaddress
 import json
 import math
+import ntpath
 import os
 import queue
 import re
@@ -20775,8 +20776,8 @@ def read_gpus() -> list[dict]:
     return sorted(gpus, key=lambda g: -g["vram_bytes"])
 
 
-def read_display() -> dict:
-    """Current mode of the primary display (EnumDisplaySettingsW, ENUM_CURRENT_SETTINGS)."""
+def read_display(device: str | None = None) -> dict:
+    """Current mode of the primary display, or of the named display device (EnumDisplaySettingsW, ENUM_CURRENT_SETTINGS)."""
     import ctypes
     from ctypes import wintypes
 
@@ -20790,7 +20791,7 @@ def read_display() -> dict:
                     ("dmPelsHeight", wintypes.DWORD), ("dmDisplayFlags", wintypes.DWORD), ("dmDisplayFrequency", wintypes.DWORD)]
     mode = DEVMODEW()
     mode.dmSize = ctypes.sizeof(DEVMODEW)
-    if not ctypes.windll.user32.EnumDisplaySettingsW(None, -1, ctypes.byref(mode)):
+    if not ctypes.windll.user32.EnumDisplaySettingsW(device, -1, ctypes.byref(mode)):
         return {}
     return {"width": mode.dmPelsWidth, "height": mode.dmPelsHeight, "refresh_hz": mode.dmDisplayFrequency}
 
@@ -20852,6 +20853,764 @@ def cmd_hardware(args):
     if args.json:
         atomic_write(Path(args.json), (text + "\n").encode("utf-8"))
     print(text)
+
+
+# ---------------------------------------------------------------- bare-PC inventory, machine fingerprint and default objective (AUTO-S1)
+# hardware_profile stays the only tier rule. This section adds what the automatic pipeline needs around it: every visible adapter
+# and display with the primary GPU bound to the primary display, the game build and the canonical folders, a privacy-minimized
+# machine fingerprint and the default performance objective. A value it cannot read is None or UNKNOWN, never 0, a default refresh
+# rate or a guessed folder, and nothing here asks the owner for a performance target.
+
+INVENTORY_SCHEMA = "modops.hardware-inventory.v1"
+OBJECTIVE_SCHEMA = "modops.performance-objective.v1"
+OBJECTIVE_VERSION = 1
+FINGERPRINT_VERSION = 1
+# The only facts a fingerprint is made of: models, sizes, the GPU driver version and the primary display mode. Never a serial
+# number, identifier, account, host name or path. The free storage is not part of it: it changes with every download.
+FINGERPRINT_FIELDS = ("gpu_name", "gpu_vram_bytes", "gpu_driver_version", "ram_bytes", "cpu_name", "cpu_logical_cores",
+                      "display_width", "display_height", "display_refresh_hz")
+REFRESH_HZ_SANE = (24, 1000)  # EnumDisplaySettings answers 0 or 1 for "the hardware default"; a reading outside this range is not a refresh rate
+GAME_EXE = "SkyrimSE.exe"
+STEAM_SKYRIM_APP = "489830"
+FOLDERID_DOWNLOADS = "374DE290-123F-4565-9164-39C4925E467B"
+FOLDERID_LOCALAPPDATA = "F1B32785-6FBA-4FCF-9D55-7B8E7F157091"
+FOLDERID_PROFILE = "5E6C858F-0E22-4760-9AFE-EA3317B67173"
+MIB = 1024 ** 2
+PATH_NEEDS = {
+    "game": ("the game folder that holds " + GAME_EXE,
+             "install Skyrim Special Edition, or set MODOPS_GAME_DATA (or game_data in config/local-settings.json) to the Data folder of the install to use"),
+    "downloads": ("the Windows Downloads folder", "create or restore that folder, or repair the shell's Downloads location")}
+
+
+def registry_text(hive, subkey: str, value: str, wow32: bool = False) -> str | None:
+    """A REG_SZ value in its original spelling; None when the key or value is absent, empty or only whitespace. A key or value that cannot be
+    read (access denied, any other OS error) or that is not a string raises OSError: a discovery source that cannot be read is not one that
+    names nothing, and a value with leading or trailing whitespace is judged as written, not tidied."""
+    import winreg
+    try:
+        with winreg.OpenKey(hive, subkey, 0, winreg.KEY_READ | (winreg.KEY_WOW64_32KEY if wow32 else 0)) as key:
+            data, kind = winreg.QueryValueEx(key, value)
+    except FileNotFoundError:
+        return None
+    if kind != winreg.REG_SZ or not isinstance(data, str):
+        raise OSError(f"the registry value {value} of {subkey} is not a string")
+    return data if data.strip() else None
+
+
+def read_adapters() -> list[dict]:
+    """Display adapters from the registry for the inventory. Like read_gpus, but a size or driver the registry does not give stays None."""
+    import winreg
+    adapters = []
+    try:
+        root = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, GPU_CLASS_KEY)
+    except OSError:
+        return adapters
+    with root:
+        for i in range(64):
+            try:
+                sub = winreg.EnumKey(root, i)
+            except OSError:
+                break
+            if not re.fullmatch(r"\d{4}", sub):
+                continue
+            row = dict.fromkeys(("name", "vram_bytes", "driver_version", "driver_date"))  # an entry that cannot be read stays an unidentified adapter, never skipped
+            try:
+                with winreg.OpenKey(root, sub) as key:
+                    for field, value in (("name", "DriverDesc"), ("vram_bytes", "HardwareInformation.qwMemorySize"), ("driver_version", "DriverVersion"),
+                                         ("driver_date", "DriverDate")):
+                        try:
+                            data = winreg.QueryValueEx(key, value)[0]
+                        except OSError:
+                            continue
+                        if field == "vram_bytes" and isinstance(data, bytes) and len(data) == 8:  # older drivers write the size as REG_BINARY
+                            data = int.from_bytes(data, "little")
+                        row[field] = data
+            except OSError:
+                pass
+            adapters.append(row)
+    return adapters
+
+
+def read_display_devices() -> list[dict]:
+    """The displays attached to the desktop (EnumDisplayDevicesW; mirroring drivers left out): the adapter that drives each, whether it
+    is the primary display and its current mode. The device name is used to ask for the mode and is not kept."""
+    import ctypes
+    from ctypes import wintypes
+
+    class DISPLAY_DEVICEW(ctypes.Structure):
+        _fields_ = [("cb", wintypes.DWORD), ("DeviceName", wintypes.WCHAR * 32), ("DeviceString", wintypes.WCHAR * 128),
+                    ("StateFlags", wintypes.DWORD), ("DeviceID", wintypes.WCHAR * 128), ("DeviceKey", wintypes.WCHAR * 128)]
+    found = []
+    for index in range(64):
+        device = DISPLAY_DEVICEW()
+        device.cb = ctypes.sizeof(DISPLAY_DEVICEW)
+        if not ctypes.windll.user32.EnumDisplayDevicesW(None, index, ctypes.byref(device), 0):
+            break
+        if not device.StateFlags & 0x1 or device.StateFlags & 0x8:  # attached to the desktop, and not a mirroring driver
+            continue
+        mode = read_display(device.DeviceName)
+        found.append({"adapter": device.DeviceString.strip(), "primary": bool(device.StateFlags & 0x4),
+                      **{key: mode.get(key) for key in ("width", "height", "refresh_hz")}})
+    return found
+
+
+def known_folder_path(folder_id: str) -> str | None:
+    """A Windows known folder as the shell resolves it: no environment fallback, nothing created; None when it does not resolve."""
+    if os.name != "nt":
+        return None
+    import ctypes
+    from ctypes import wintypes
+    get = ctypes.WinDLL("shell32").SHGetKnownFolderPath
+    get.argtypes, get.restype = [ctypes.c_void_p, wintypes.DWORD, wintypes.HANDLE, ctypes.POINTER(ctypes.c_void_p)], ctypes.c_long
+    free = ctypes.WinDLL("ole32").CoTaskMemFree
+    free.argtypes, free.restype = [ctypes.c_void_p], None
+    out = ctypes.c_void_p()
+    if get(ctypes.create_string_buffer(uuid.UUID(folder_id).bytes_le, 16), 0x4000, None, ctypes.byref(out)) != 0 or not out.value:  # 0x4000: do not verify or create
+        return None
+    try:
+        return ctypes.wstring_at(out.value) or None
+    finally:
+        free(out.value)
+
+
+def read_file_version(path: str) -> str | None:
+    """The four-part file version of an executable (VS_FIXEDFILEINFO), None when it has none or cannot be read."""
+    import ctypes
+    from ctypes import wintypes
+    api = ctypes.WinDLL("version")
+    size_of, load, query = api.GetFileVersionInfoSizeW, api.GetFileVersionInfoW, api.VerQueryValueW
+    size_of.argtypes, size_of.restype = [wintypes.LPCWSTR, ctypes.POINTER(wintypes.DWORD)], wintypes.DWORD
+    load.argtypes, load.restype = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p], wintypes.BOOL
+    query.argtypes, query.restype = [ctypes.c_void_p, wintypes.LPCWSTR, ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(wintypes.UINT)], wintypes.BOOL
+    handle = wintypes.DWORD(0)
+    size = size_of(str(path), ctypes.byref(handle))
+    if not size:
+        return None
+    block = ctypes.create_string_buffer(size)
+    pointer, length = ctypes.c_void_p(), wintypes.UINT(0)
+    if not load(str(path), 0, size, block) or not query(block, "\\", ctypes.byref(pointer), ctypes.byref(length)) or length.value < 52 or not pointer.value:
+        return None
+    info = (wintypes.DWORD * 13).from_address(pointer.value)
+    if info[0] != 0xFEEF04BD:
+        return None
+    return f"{info[2] >> 16}.{info[2] & 0xFFFF}.{info[3] >> 16}.{info[3] & 0xFFFF}"
+
+
+class InventoryProbe:
+    """Everything the inventory reads from this PC, read only. Tests hand collect_inventory a synthetic probe with the same methods."""
+
+    def adapters(self):
+        return read_adapters()
+
+    def displays(self):
+        return read_display_devices()
+
+    def ram_bytes(self):
+        return read_memory_bytes() or None
+
+    def cpu(self):
+        cpu = read_cpu()
+        return {"name": cpu["name"] or None, "logical_cores": cpu["logical_cores"] or None}
+
+    def os_build(self):
+        version = sys.getwindowsversion()
+        return f"{version.major}.{version.minor}.{version.build}"
+
+    def game_data_setting(self):
+        return GAME_DATA if isinstance(GAME_DATA, str) and GAME_DATA else None  # a MissingSetting is not configured
+
+    def steam_roots(self):
+        import winreg
+        return [v for v in (registry_text(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Valve\Steam", "InstallPath", wow32=True),
+                            registry_text(winreg.HKEY_CURRENT_USER, r"Software\Valve\Steam", "SteamPath")) if v]
+
+    def bethesda_roots(self):
+        import winreg
+        value = registry_text(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Bethesda Softworks\Skyrim Special Edition", "Installed Path", wow32=True)
+        return [value] if value else []
+
+    def known_folder(self, name):
+        return known_folder_path({"Downloads": FOLDERID_DOWNLOADS, "LocalAppData": FOLDERID_LOCALAPPDATA, "Profile": FOLDERID_PROFILE}[name])
+
+    def profile(self):
+        return known_folder_path(FOLDERID_PROFILE)
+
+    @staticmethod
+    def _stat(path):
+        try:
+            return os.stat(win_long(path))
+        except (FileNotFoundError, NotADirectoryError):
+            return None  # absent; any other OSError is an unreadable path and propagates
+
+    def is_file(self, path):
+        st = self._stat(path)
+        return st is not None and stat.S_ISREG(st.st_mode)
+
+    def is_dir(self, path):
+        st = self._stat(path)
+        return st is not None and stat.S_ISDIR(st.st_mode)
+
+    def read_text(self, path):
+        try:
+            with open(win_long(path), "rb") as fh:
+                return fh.read(4 << 20).decode("utf-8", "replace")
+        except (FileNotFoundError, NotADirectoryError):
+            return None
+
+    def file_version(self, path):
+        return read_file_version(path)
+
+    def free_bytes(self, path):
+        try:
+            return shutil.disk_usage(path).free
+        except OSError:
+            return None
+
+
+def _inv_int(value, low=1, high=1 << 62):
+    return value if type(value) is int and low <= value <= high else None
+
+
+def _inv_text(value, limit=256):
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    return text if text and len(text) <= limit and text.isprintable() else None
+
+
+def inv_refresh(value):
+    """A refresh rate in Hz, or None for anything that is not a plausible reading."""
+    return value if type(value) is int and REFRESH_HZ_SANE[0] <= value <= REFRESH_HZ_SANE[1] else None
+
+
+def _nt_split(path):
+    drive, rest = ntpath.splitdrive(ntpath.normpath(str(path)))
+    return drive, rest.startswith("\\"), [part for part in rest.split("\\") if part]
+
+
+def _nt_join(drive, absolute, parts):
+    return drive + ("\\" if absolute else "") + "\\".join(parts)
+
+
+# The only folder names evidence may show; every other name is personal until proven otherwise.
+SAFE_PATH_PARTS = frozenset({"appdata", "common", "data", "downloads", "local", "program files", "program files (x86)", "skyrim special edition",
+                             "skyrimmodops", "steam", "steamapps", "tools"})
+
+
+def redact_path(path, profile=None) -> str:
+    """A path as evidence may carry it. Only the fixed names of SAFE_PATH_PARTS survive; every other folder name, and a network host and
+    share, is written *. The user-profile folder is %USERPROFILE% and the account folder of any other Users path %USER%. The identity of
+    the full path is its path_sha256, never this text."""
+    drive, absolute, parts = _nt_split(path)
+    fold = ntpath.normcase
+
+    def keep(names):
+        return [name if fold(name) in SAFE_PATH_PARTS else "*" for name in names]
+    if profile:
+        p_drive, _, p_parts = _nt_split(profile)
+        if p_parts and fold(drive) == fold(p_drive) and [fold(p) for p in parts[:len(p_parts)]] == [fold(p) for p in p_parts]:
+            return "%USERPROFILE%" + "".join("\\" + part for part in keep(parts[len(p_parts):]))
+    if drive.startswith("\\\\"):
+        drive = "\\\\*\\*"
+    if len(parts) >= 2 and fold(parts[0]) == "users":
+        return _nt_join(drive, absolute, [parts[0], "%USER%"] + keep(parts[2:]))
+    return _nt_join(drive, absolute, keep(parts))
+
+
+def path_digest(path) -> str:
+    return hashlib.sha256(ntpath.normcase(ntpath.normpath(str(path))).encode("utf-8")).hexdigest()
+
+
+def _vdf_values(text: str, key: str) -> list[str]:
+    """Every value of a "key" "value" line in a Valve KeyValues file, backslash escapes undone."""
+    return [v.replace("\\\\", "\\") for v in re.findall(r'"' + re.escape(key) + r'"\s+"([^"\r\n]*)"', text)]
+
+
+def _path_record(role, required, state, reason, path, source, checked):
+    return {"role": role, "required": required, "state": state, "reason": reason, "path": path, "source": source, "checked": checked}
+
+
+UNC_SHARE_ROOT = re.compile(r"[\\/]{2}[^\\/]+[\\/][^\\/]+[\\/]?")   # a complete share root (server and share), with or without a trailing separator; nothing else
+
+
+def split_path_strings(values):
+    """(valid, malformed count) of the nonempty path strings a discovery source named (a registry value). An empty or whitespace-only value
+    names nothing; anything else that is not an ordinary absolute path (a drive or a complete share root followed by a separator, or a
+    complete share root alone; no device or extended-length prefix, no stream colon, no name ending in a dot or space, no control or wildcard
+    characters) is malformed and must not be skipped as if it were absent."""
+    valid, malformed = [], 0
+    for value in values:
+        if isinstance(value, str) and not value.strip():
+            continue
+        drive, rest = ntpath.splitdrive(value) if isinstance(value, str) else ("", "")
+        if (not isinstance(value, str) or any(ord(c) < 32 or c in '<>"|?*' for c in value) or _plan_path_spelling(value) is not None
+                or not drive or (rest[:1] not in ("\\", "/") and not UNC_SHARE_ROOT.fullmatch(value))):
+            malformed += 1
+        else:
+            valid.append(value)
+    return valid, malformed
+
+
+def discover_game(probe) -> dict:
+    """The folder that holds SkyrimSE.exe. The owner's configured Data folder decides alone when there is one; otherwise the only folder
+    that Steam's app manifest or the Bethesda registry key names and that really holds the executable. No folder, several folders, or a
+    candidate that cannot be inspected is never resolved by a guess: the state is ABSENT, AMBIGUOUS or UNREADABLE."""
+    checked = []
+
+    def note(source, path, result):
+        checked.append({"source": source, "path": path, "result": result})
+
+    def has_exe(source, root):
+        try:
+            present = probe.is_file(ntpath.join(root, GAME_EXE))
+        except OSError:
+            note(source, root, "UNREADABLE")
+            return None
+        note(source, root, "FOUND" if present else "NO_EXE")
+        return present
+
+    configured = probe.game_data_setting()
+    if configured:
+        data = ntpath.normpath(configured)
+        if not ntpath.isabs(data) or ntpath.basename(data).lower() != "data":
+            note("configured", data, "NOT_A_DATA_FOLDER")
+            return _path_record("game", True, "ABSENT", "CONFIGURED_PATH_INVALID", None, "configured", checked)
+        root = ntpath.dirname(data)
+        present = has_exe("configured", root)
+        if present:
+            try:
+                present = probe.is_dir(data)
+            except OSError:
+                note("configured", data, "UNREADABLE")
+                present = None
+            else:
+                if not present:
+                    note("configured", data, "NO_DATA_FOLDER")
+        if present is None:
+            return _path_record("game", True, "UNREADABLE", "CONFIGURED_PATH_UNREADABLE", None, "configured", checked)
+        if not present:
+            return _path_record("game", True, "ABSENT", "CONFIGURED_PATH_HAS_NO_GAME", None, "configured", checked)
+        return _path_record("game", True, "FOUND", None, root, "configured", checked)
+
+    candidates, blocked = [], False   # (source, root); blocked: a source could not be read, so the list may be incomplete
+    steam_roots = {}   # the registry names the same Steam folder twice (HKLM and HKCU), often in another case
+    try:
+        listed, malformed = split_path_strings(probe.steam_roots())
+    except OSError:
+        note("registry:steam", None, "UNREADABLE")
+        blocked, listed, malformed = True, [], 0
+    if malformed:
+        note("registry:steam", None, "MALFORMED")
+        blocked = True
+    for steam in listed:
+        steam_roots.setdefault(ntpath.normcase(ntpath.normpath(steam)), ntpath.normpath(steam))
+    for steam in steam_roots.values():
+        libraries = [steam]
+        try:
+            text = probe.read_text(ntpath.join(steam, "steamapps", "libraryfolders.vdf"))
+        except OSError:
+            note("steam", steam, "UNREADABLE")
+            blocked, text = True, None
+        libraries += [ntpath.normpath(p) for p in _vdf_values(text or "", "path") if ntpath.isabs(p)]
+        unique = {}
+        for library in libraries:
+            unique.setdefault(ntpath.normcase(library), library)
+        for library in unique.values():
+            try:
+                manifest = probe.read_text(ntpath.join(library, "steamapps", "appmanifest_" + STEAM_SKYRIM_APP + ".acf"))
+            except OSError:
+                note("steam", library, "UNREADABLE")
+                blocked = True
+                continue
+            if manifest is None:
+                note("steam", library, "NO_MANIFEST")
+                continue
+            names = _vdf_values(manifest, "installdir")
+            if len(names) != 1 or not names[0] or any(c in names[0] for c in '\\/:') or names[0] in (".", ".."):
+                note("steam", library, "MANIFEST_INVALID")
+                blocked = True
+                continue
+            candidates.append(("steam", ntpath.join(library, "steamapps", "common", names[0])))
+    try:
+        listed, malformed = split_path_strings(probe.bethesda_roots())
+    except OSError:
+        note("registry:bethesda", None, "UNREADABLE")
+        blocked, listed, malformed = True, [], 0
+    if malformed:
+        note("registry:bethesda", None, "MALFORMED")
+        blocked = True
+    for root in listed:
+        candidates.append(("bethesda", ntpath.normpath(root)))
+    roots = {}
+    for source, root in candidates:
+        present = has_exe(source, root)
+        if present is None:
+            blocked = True
+        elif present:
+            roots.setdefault(ntpath.normcase(root), [root, set()])[1].add(source)
+    if len(roots) > 1:
+        return _path_record("game", True, "AMBIGUOUS", "SEVERAL_INSTALLS", None, "+".join(sorted({s for _, sources in roots.values() for s in sources})), checked)
+    if blocked:
+        return _path_record("game", True, "UNREADABLE", "SOURCE_UNREADABLE", None, None, checked)
+    if not roots:
+        return _path_record("game", True, "ABSENT", "NO_INSTALL_FOUND", None, None, checked)
+    root, sources = next(iter(roots.values()))
+    return _path_record("game", True, "FOUND", None, root, "+".join(sorted(sources)), checked)
+
+
+def discover_folder(probe, role, folder, tail, required) -> dict:
+    """A canonical folder: a Windows known folder plus a fixed tail. It is used without asking when it exists; never searched for elsewhere."""
+    base = probe.known_folder(folder)
+    checked = []
+    if not base or not ntpath.isabs(base):
+        return _path_record(role, required, "ABSENT", "KNOWN_FOLDER_UNRESOLVED", None, "known-folder:" + folder, checked)
+    path = ntpath.normpath(ntpath.join(base, *tail))
+    try:
+        exists = probe.is_dir(path)
+    except OSError:
+        checked.append({"source": "known-folder:" + folder, "path": path, "result": "UNREADABLE"})
+        return _path_record(role, required, "UNREADABLE", "FOLDER_UNREADABLE", path, "known-folder:" + folder, checked)
+    checked.append({"source": "known-folder:" + folder, "path": path, "result": "FOUND" if exists else "MISSING"})
+    return _path_record(role, required, "FOUND" if exists else "ABSENT", None if exists else "FOLDER_MISSING", path, "known-folder:" + folder, checked)
+
+
+def discover_paths(probe) -> list[dict]:
+    """game and downloads are required; the managed tool folder is only recorded (the provisioning stage creates it when it is first needed)."""
+    return [discover_game(probe), discover_folder(probe, "downloads", "Downloads", (), True),
+            discover_folder(probe, "tools", "LocalAppData", ("SkyrimModOps", "tools"), False)]
+
+
+def collect_inventory(probe) -> dict:
+    """The raw facts of this machine (read only), in the shape build_inventory takes."""
+    paths = discover_paths(probe)
+    for record in paths:
+        record["free_bytes"] = probe.free_bytes(record["path"]) if record["state"] == "FOUND" else None
+    game = next(r for r in paths if r["role"] == "game")
+    return {"adapters": probe.adapters(), "displays": probe.displays(), "ram_bytes": probe.ram_bytes(), "cpu": probe.cpu(),
+            "os_build": probe.os_build(), "paths": paths, "profile": probe.profile(),
+            "game_build": probe.file_version(ntpath.join(game["path"], GAME_EXE)) if game["state"] == "FOUND" else None}
+
+
+def path_evidence(record: dict, profile) -> dict:
+    """A path record as evidence: redacted display paths, and the SHA256 of each full path as its binding."""
+    def shown(path):
+        return redact_path(path, profile) if path else None
+    if record["state"] not in ("FOUND", "ABSENT", "AMBIGUOUS", "UNREADABLE") or type(record["required"]) is not bool or record["role"] not in ("game", "downloads", "tools"):
+        raise ValueError("unknown path state or role")
+    return {"role": record["role"], "required": record["required"], "state": record["state"], "reason": record["reason"],
+            "source": record["source"], "path": shown(record["path"]), "path_sha256": path_digest(record["path"]) if record["path"] else None,
+            "free_bytes": _inv_int(record.get("free_bytes"), 0), "checked": [{"source": c["source"], "path": shown(c["path"]), "result": c["result"]} for c in record["checked"]]}
+
+
+def path_handoff(evidence: dict) -> dict:
+    """The exact owner action for a required path that is absent, ambiguous or unreadable; the pipeline never fills it by guessing."""
+    needs, action = PATH_NEEDS[evidence["role"]]
+    return {"code": "PATH_" + evidence["state"], "role": evidence["role"], "state": evidence["state"], "reason": evidence["reason"], "needs": needs,
+            "action": action, "path": evidence["path"], "checked": evidence["checked"]}
+
+
+def _inv_gpus(rows) -> list[dict]:
+    seen = {}
+    for row in rows if isinstance(rows, list) else []:
+        row = row if isinstance(row, dict) else {}
+        gpu = {"name": _inv_text(row.get("name")), "vram_bytes": _inv_int(row.get("vram_bytes")), "driver_version": _inv_text(row.get("driver_version"), 64),
+               "driver_date": _inv_text(row.get("driver_date"), 32)}
+        seen.setdefault(json.dumps(gpu, sort_keys=True), [gpu, 0])[1] += 1
+    ordered = sorted(seen.values(), key=lambda gc: (-(gc[0]["vram_bytes"] or 0), gc[0]["name"] or "", gc[0]["driver_version"] or "", gc[0]["driver_date"] or ""))
+    return [dict(gpu, count=count) for gpu, count in ordered]
+
+
+def _inv_displays(rows) -> list[dict]:
+    shown = []
+    for row in rows if isinstance(rows, list) else []:
+        row = row if isinstance(row, dict) else {}
+        shown.append({"adapter": _inv_text(row.get("adapter")), "primary": row.get("primary") is True,
+                      "width": _inv_int(row.get("width"), 1, 100000), "height": _inv_int(row.get("height"), 1, 100000),
+                      "refresh_hz": inv_refresh(row.get("refresh_hz"))})
+    return sorted(shown, key=lambda d: (not d["primary"], d["adapter"] or "", d["width"] or 0, d["height"] or 0, d["refresh_hz"] or 0))
+
+
+def _primary_display(displays):
+    primary = [d for d in displays if d["primary"]]
+    if len(primary) != 1:
+        return None, ["PRIMARY_DISPLAY_AMBIGUOUS" if primary else "PRIMARY_DISPLAY_ABSENT"]
+    reasons = (["DISPLAY_RESOLUTION_UNKNOWN"] if primary[0]["width"] is None or primary[0]["height"] is None else [])
+    return primary[0], reasons + (["DISPLAY_REFRESH_UNKNOWN"] if primary[0]["refresh_hz"] is None else [])
+
+
+def _primary_gpu(gpus, display):
+    """The adapter that drives the primary display. Another adapter that is larger or of unknown size makes it ambiguous (a hybrid
+    laptop, a monitor on the integrated output): the game might render on either, so no tier is derived."""
+    if display is None:
+        return None, ["PRIMARY_GPU_UNRESOLVED"]
+    matches = [g for g in gpus if g["name"] is not None and g["name"] == display["adapter"]]
+    if not matches:
+        return None, ["PRIMARY_GPU_NOT_FOUND"]
+    if len(matches) > 1:
+        return None, ["PRIMARY_GPU_AMBIGUOUS"]
+    primary = matches[0]
+    if any(g is not primary and (g["vram_bytes"] is None or primary["vram_bytes"] is None or g["vram_bytes"] > primary["vram_bytes"]) for g in gpus):
+        return None, ["PRIMARY_GPU_AMBIGUOUS"]
+    return primary, []
+
+
+def machine_fingerprint(material: dict) -> dict:
+    """SHA256 over FINGERPRINT_FIELDS only (other keys of `material` are ignored). Incomplete material gets no digest: an unknown value is
+    never hashed in as if it were a fact, so no plan can be bound to a partly unknown machine."""
+    body = {key: material.get(key) for key in FINGERPRINT_FIELDS}
+    missing = sorted(key for key, value in body.items() if value is None)
+    digest = None if missing else hashlib.sha256(json.dumps({"version": FINGERPRINT_VERSION, "fields": body}, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+    return {"version": FINGERPRINT_VERSION, "fields": list(FINGERPRINT_FIELDS), "complete": not missing, "missing": missing, "sha256": digest}
+
+
+def _objective_digest(body: dict) -> str:
+    return hashlib.sha256(json.dumps(body, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+
+
+def default_objective(refresh_hz, vram_bytes, ram_bytes, disk_free_bytes, tier, pin_ms=None, readiness=()) -> dict:
+    """The versioned default target of this machine: frame_budget_ms = 1000 / primary display refresh rate, with the RAM and VRAM limits
+    of the machine. A missing or implausible refresh, VRAM, RAM or storage reading, and every reason in `readiness` (the machine is not
+    completely known: CPU, driver, resolution, primary GPU, a required folder's storage), make the whole objective UNKNOWN: no
+    effective budget, no fallback number, no question to the owner. The display-derived frame_budget_ms, the tier, the limits and the
+    observed storage stay informative when their own inputs were read; none of them can qualify performance. The optional owner pin
+    may only tighten the budget. The digest covers everything but the observed free storage, which changes with every download."""
+    refresh, vram, ram, disk = inv_refresh(refresh_hz), _inv_int(vram_bytes), _inv_int(ram_bytes), _inv_int(disk_free_bytes, 0)
+    if pin_ms is not None and (type(pin_ms) not in (int, float) or not math.isfinite(pin_ms) or pin_ms <= 0):
+        raise ModopsError("OBJECTIVE_PIN_INVALID", "the owner pin must be a positive, finite frame time in milliseconds")
+    if any(not isinstance(code, str) for code in readiness):
+        raise ModopsError("OBJECTIVE_INPUT_INVALID", "the readiness reasons must be strings")
+    reasons = sorted({code for code, value in (("DISPLAY_REFRESH_UNKNOWN", refresh), ("GPU_VRAM_UNKNOWN", vram), ("RAM_UNKNOWN", ram), ("STORAGE_UNKNOWN", disk)) if value is None}
+                     | set(readiness))
+    budget = 1000 / refresh if refresh else None
+    if pin_ms is not None and budget is not None and pin_ms > budget:
+        raise ModopsError("OBJECTIVE_PIN_LOOSENS", f"the owner pin {pin_ms} ms is looser than the derived budget {budget} ms; a pin may only tighten it")
+    body = {"schema": OBJECTIVE_SCHEMA, "version": OBJECTIVE_VERSION, "status": "UNKNOWN" if reasons else "DERIVED", "reasons": reasons,
+            "primary_display_refresh_hz": refresh, "frame_budget_ms": budget, "owner_pin_ms": pin_ms,
+            "effective_budget_ms": None if reasons or budget is None else min(budget, pin_ms) if pin_ms is not None else budget,
+            "tier": tier if tier in ("ultra", "high", "medium", "low") else "UNKNOWN",
+            "limits": {"vram_mib": None if vram is None else vram // MIB, "ram_mib": None if ram is None else ram // MIB},
+            "requires": {"t6_p95_frame_ms_at_or_below": "effective_budget_ms", "crash_or_regression": False}}
+    return body | {"objective_sha256": _objective_digest(body), "observed": {"disk_free_mib": None if disk is None else disk // MIB}}
+
+
+def objective_verdict(objective, p95_frame_ms, crash_or_regression) -> dict:
+    """PASS only for an objective whose digest still matches its content, a measured p95 frame time at or below its budget and a run known
+    to be free of crashes and regressions. UNKNOWN objectives and missing, zero, negative or non-finite measurements are NOT_QUALIFIED."""
+    def verdict(kind, reason):
+        return {"verdict": kind, "reason": reason}
+    body = {k: v for k, v in objective.items() if k not in ("objective_sha256", "observed")} if isinstance(objective, dict) else {}
+    effective = body.get("effective_budget_ms")
+    if (body.get("schema") != OBJECTIVE_SCHEMA or body.get("version") != OBJECTIVE_VERSION or body.get("status") != "DERIVED"
+            or type(effective) not in (int, float) or not math.isfinite(effective) or effective <= 0):
+        return verdict("NOT_QUALIFIED", "OBJECTIVE_UNKNOWN")
+    if objective.get("objective_sha256") != _objective_digest(body):
+        return verdict("NOT_QUALIFIED", "OBJECTIVE_DIGEST_MISMATCH")
+    refresh = inv_refresh(body.get("primary_display_refresh_hz"))
+    if refresh is None or body.get("frame_budget_ms") != 1000 / refresh or effective > body["frame_budget_ms"]:
+        return verdict("NOT_QUALIFIED", "OBJECTIVE_INCONSISTENT")
+    if crash_or_regression is True:
+        return verdict("FAIL", "CRASH_OR_REGRESSION")
+    if p95_frame_ms is None:
+        return verdict("NOT_QUALIFIED", "MEASUREMENT_MISSING")
+    if type(p95_frame_ms) not in (int, float) or not math.isfinite(p95_frame_ms) or p95_frame_ms <= 0:
+        return verdict("NOT_QUALIFIED", "MEASUREMENT_INVALID")
+    if crash_or_regression is not False:
+        return verdict("NOT_QUALIFIED", "CRASH_STATE_UNKNOWN")
+    return verdict("PASS" if p95_frame_ms <= effective else "FAIL", "WITHIN_BUDGET" if p95_frame_ms <= effective else "OVER_BUDGET")
+
+
+def build_inventory(raw: dict, pin_ms=None) -> dict:
+    """The inventory document from raw facts. Pure: the same facts give the same bytes whatever order the system listed them in, and every
+    field that is not a known fact is dropped. Unknown values are None; each reason they are unknown is named in `unknown`."""
+    if not isinstance(raw, dict):
+        raise ModopsError("INVENTORY_INVALID", "the raw inventory must be an object")
+    profile = raw.get("profile") if isinstance(raw.get("profile"), str) else None
+    gpus, displays = _inv_gpus(raw.get("adapters")), _inv_displays(raw.get("displays"))
+    display, display_why = _primary_display(displays)
+    gpu, gpu_why = _primary_gpu(gpus, display)
+    ram = _inv_int(raw.get("ram_bytes"))
+    cpu_raw = raw.get("cpu") if isinstance(raw.get("cpu"), dict) else {}
+    cpu = {"name": _inv_text(cpu_raw.get("name")), "logical_cores": _inv_int(cpu_raw.get("logical_cores"), 1, 4096)}
+    build_raw = raw.get("os_build")
+    os_build = build_raw if isinstance(build_raw, str) and re.fullmatch(r"\d{1,3}\.\d{1,3}\.\d{1,6}", build_raw) else None
+    records = [r for r in raw.get("paths") if isinstance(r, dict)] if isinstance(raw.get("paths"), list) else []
+    try:
+        paths = [path_evidence(r, profile) for r in records]
+        handoffs = [path_handoff(p) for p in paths if p["required"] and p["state"] != "FOUND"]
+    except (KeyError, TypeError, AttributeError, ValueError):
+        raise ModopsError("INVENTORY_INVALID", "a path record is malformed") from None
+    needed = [p for p in paths if p["required"] or p["state"] == "FOUND"]   # storage is measured for every required role and every folder found
+    unmeasured = sorted({role for role in ("game", "downloads") if role not in {p["role"] for p in paths}}
+                        | {p["role"] for p in needed if p["state"] != "FOUND" or p["free_bytes"] is None})
+    free = [p["free_bytes"] for p in needed if p["state"] == "FOUND" and p["free_bytes"] is not None]
+    game = next((p for p in paths if p["role"] == "game"), None)
+    game_build_raw = raw.get("game_build")
+    game_build = game_build_raw if game and game["state"] == "FOUND" and isinstance(game_build_raw, str) and re.fullmatch(r"\d{1,5}(\.\d{1,5}){3}", game_build_raw) else None
+    tier, notes = "UNKNOWN", []
+    if gpu is not None and gpu["vram_bytes"] is not None and ram is not None:
+        rated = hardware_profile([{"name": gpu["name"], "vram_bytes": gpu["vram_bytes"]}], {}, ram, {}, {})  # the one tier rule
+        tier, notes = rated["tier"], rated["notes"]
+    vram = gpu["vram_bytes"] if gpu else None
+    readiness = list(display_why) + list(gpu_why) + (["GPU_DRIVER_UNKNOWN"] if gpu is not None and gpu["driver_version"] is None else [])
+    readiness += (["CPU_UNKNOWN"] if cpu["name"] is None or cpu["logical_cores"] is None else []) + (["STORAGE_UNKNOWN"] if unmeasured else [])
+    objective = default_objective(display["refresh_hz"] if display else None, vram, ram, min(free) if free else None, tier, pin_ms, readiness)
+    fingerprint = machine_fingerprint({
+        "gpu_name": gpu["name"] if gpu else None, "gpu_vram_bytes": vram, "gpu_driver_version": gpu["driver_version"] if gpu else None,
+        "ram_bytes": ram, "cpu_name": cpu["name"], "cpu_logical_cores": cpu["logical_cores"],
+        "display_width": display["width"] if display else None, "display_height": display["height"] if display else None,
+        "display_refresh_hz": display["refresh_hz"] if display else None})
+    unknown = set(objective["reasons"])
+    if game is not None and game["state"] == "FOUND" and game_build is None:
+        unknown.add("GAME_BUILD_UNKNOWN")
+    unknown = sorted(unknown)
+    return {"schema": INVENTORY_SCHEMA, "version": 1, "status": "COMPLETE" if not unknown and not handoffs else "INCOMPLETE", "unknown": unknown,
+            "cpu": cpu, "memory": {"ram_bytes": ram, "ram_gib": None if ram is None else round(ram / 1024 ** 3, 1)},
+            "gpus": gpus, "primary_gpu": {"state": "RESOLVED" if gpu else "UNKNOWN", "reasons": gpu_why, "name": gpu["name"] if gpu else None,
+                                          "vram_bytes": vram, "driver_version": gpu["driver_version"] if gpu else None},
+            "displays": displays, "primary_display": {"state": "RESOLVED" if display else "UNKNOWN", "reasons": display_why,
+                                                      **{k: display[k] if display else None for k in ("adapter", "width", "height", "refresh_hz")}},
+            "os": {"build": os_build}, "tier": {"value": tier, "notes": notes},
+            "game": {"state": game["state"] if game else "ABSENT", "build": game_build},
+            "storage": {"free_bytes_min": min(free) if free else None, "measured_roles": sorted(p["role"] for p in needed if p["state"] == "FOUND" and p["free_bytes"] is not None),
+                        "unmeasured_roles": unmeasured},
+            "paths": paths, "handoffs": handoffs, "fingerprint": fingerprint, "objective": objective}
+
+
+def machine_plan_binding(inventory: dict) -> dict | None:
+    """What a plan must carry to show it was made for this machine and objective. None while either is incomplete: unknown is never bound."""
+    fingerprint, objective = inventory.get("fingerprint") or {}, inventory.get("objective") or {}
+    if not fingerprint.get("sha256") or objective.get("status") != "DERIVED":
+        return None
+    return {"fingerprint_sha256": fingerprint["sha256"], "objective_sha256": objective["objective_sha256"], "objective_version": objective["version"]}
+
+
+def machine_plan_binding_status(bound, inventory: dict) -> str:
+    """CURRENT only when the bound fingerprint and objective equal the present ones. A changed display refresh, driver, memory or GPU makes
+    a bound plan STALE (its frame budget or machine is no longer the one it was made for); an incomplete present state is UNKNOWN."""
+    present = machine_plan_binding(inventory)
+    if present is None:
+        return "UNKNOWN"
+    return "CURRENT" if isinstance(bound, dict) and bound == present else "STALE"
+
+
+def inventory_shown(path) -> str:
+    """How hardware-inventory names a file in its stage report and error details: the redacted display form, never the path as given."""
+    return redact_path(os.path.abspath(path), known_folder_path(FOLDERID_PROFILE))
+
+
+def inventory_output_guard(path, label: str) -> None:
+    """What --out and --report of hardware-inventory both pass before they are created: not inside a configured MO2 instance, game folder,
+    saves folder or the formal-saves baseline folder, and not below any MO2 instance, game folder, acquisition cache, Pandora root or
+    generation root (a probe that cannot be inspected refuses it). A refusal keeps its code but names the file only in redacted form: the
+    shared guards can carry folder names."""
+    try:
+        for where, protected in pd_protected_roots():
+            if tm_contains(protected, Path(path)):
+                raise ModopsError("INVENTORY_OUTPUT_IN_PROTECTED", f"{label} must not be inside {where}; nothing is written there")
+        pd_marker_guard(path, "INVENTORY_OUTPUT_IN_TOOL_ROOT", label)
+        gx_marker_guard(path, "INVENTORY_OUTPUT_IN_GENERATION_ROOT", label)
+        try:
+            ancestors = pd_ancestors(Path(path))
+        except (OSError, RuntimeError, ValueError) as exc:
+            raise ModopsError("INVENTORY_OUTPUT_UNSAFE", f"{label} ancestry cannot be resolved ({type(exc).__name__}); nothing is written") from None
+        ni_protected_ancestry_guard(ancestors, "INVENTORY", label)
+    except ModopsError as exc:
+        raise ModopsError(exc.code, f"{label} {inventory_shown(path)} must not be written here ({exc.code}); nothing is written there", exc.status) from None
+
+
+def inventory_destinations(args):
+    """Guard of hardware-inventory: --report gets the same rule as --out. It is a new .json file in a folder that already exists, outside the
+    protected places, not the --out file; an existing file is never replaced and no folder is created. A refused report is never written,
+    not even the final stage report. Without this guard main() would replace any existing file the report names."""
+    args.write_report = None
+    if not args.report:
+        return
+    problem = _plan_path_spelling(str(args.report))
+    if problem:
+        raise ModopsError("PLAN_PATH_UNSUPPORTED", f"--report {problem}; use an ordinary path")
+    rp = Path(os.path.abspath(args.report))
+
+    def check_destination():
+        if rp.suffix.lower() != ".json":
+            raise ModopsError("INVENTORY_REPORT_UNSAFE", "--report must name a .json file")
+        if not os.path.isdir(rp.parent):
+            raise ModopsError("INVENTORY_REPORT_UNSAFE", "--report: its folder must already exist; no folder is created")
+        if args.out and _plan_path_key(rp) == _plan_path_key(args.out):
+            raise ModopsError("INVENTORY_REPORT_UNSAFE", "--report is the same file as --out")
+        inventory_output_guard(rp, "--report")
+        if os.path.lexists(rp):
+            raise ModopsError("INVENTORY_REPORT_EXISTS", f"--report {inventory_shown(rp)} exists; the report is written to a new file only")
+
+    def check():
+        try:
+            check_destination()
+        except OSError as exc:   # an operating-system error text names the file
+            raise ModopsError("INVENTORY_REPORT_UNSAFE", f"--report {inventory_shown(rp)}: {exc.strerror or type(exc).__name__}") from None
+    check()
+
+    def write(data):
+        check()
+        try:
+            fh = ni_create(rp)
+        except FileExistsError:
+            raise ModopsError("INVENTORY_REPORT_EXISTS", f"--report {inventory_shown(rp)} exists; the report is written to a new file only") from None
+        except OSError as exc:
+            raise ModopsError("INVENTORY_REPORT_UNSAFE", f"--report {inventory_shown(rp)}: {exc.strerror or type(exc).__name__}") from None
+        try:
+            with fh:
+                fh.write(plan_json_bytes(data))
+                fh.flush()
+                os.fsync(fh.fileno())
+        except OSError as exc:
+            reason = f"--report {inventory_shown(rp)}: {exc.strerror or type(exc).__name__}"
+            try:
+                rp.unlink(missing_ok=True)  # created a moment ago by this run
+            except OSError:   # its text names the file; this writer reports the redacted form only and does not claim the cleanup worked
+                raise ModopsError("INVENTORY_REPORT_UNSAFE", reason + "; the partial report may remain") from None
+            raise ModopsError("INVENTORY_REPORT_UNSAFE", reason) from None
+
+    args.write_report = write
+
+
+def cmd_hardware_inventory(args):
+    """Read-only inventory of this PC for the automatic pipeline: GPUs, displays, RAM, CPU, game build, canonical folders, the machine
+    fingerprint and the default performance objective. Writes only --out, a new file that is never replaced. The stage report names that
+    output by role, content SHA256, path SHA256 and redacted display form, and no error detail carries a raw path."""
+    try:
+        run_hardware_inventory(args)
+    except OSError as exc:   # an operating-system error text names the file; this command shows none
+        raise ModopsError("INVENTORY_FAILED", f"{type(exc).__name__}: {exc.strerror or 'the operation failed'}; no path is shown") from None
+
+
+def run_hardware_inventory(args):
+    inventory = build_inventory(collect_inventory(InventoryProbe()), args.pin_ms)
+    for code in inventory["unknown"]:
+        report().add(code, "warn", "inventory", "the value could not be read or is ambiguous; it stays UNKNOWN and no fallback is used")
+    for handoff in inventory["handoffs"]:
+        report().human(handoff["code"], f"{handoff['role']}: {handoff['needs']} is {handoff['state']} ({handoff['reason']}); {handoff['action']}")
+    text = json.dumps(inventory, ensure_ascii=False, indent=1) + "\n"
+    if args.out:
+        out = Path(args.out)
+        inventory_output_guard(out, "--out")  # not into a game folder, MO2 instance, saves folder or tool cache
+        try:
+            fh = ni_create(out)
+        except FileExistsError:
+            raise ModopsError("INVENTORY_OUT_EXISTS", f"--out {inventory_shown(out)} exists; the inventory is written to a new file only") from None
+        except OSError as exc:
+            raise ModopsError("INVENTORY_OUT_UNWRITABLE", f"--out {inventory_shown(out)}: {exc.strerror or type(exc).__name__}") from None
+        try:
+            with fh:
+                fh.write(text.encode("utf-8"))
+                fh.flush()
+                os.fsync(fh.fileno())
+        except OSError as exc:
+            out.unlink(missing_ok=True)  # this run created it a moment ago (exclusive create), so it is this run's partial file
+            raise ModopsError("INVENTORY_OUT_UNWRITABLE", f"--out {inventory_shown(out)}: {exc.strerror or type(exc).__name__}") from None
+        digest = sha256_file(out)
+        report().outputs["inventory"] = digest   # a fixed role, never the path as given
+        report().sections["output_identity"] = {"role": "inventory", "sha256": digest, "path_sha256": path_digest(os.path.abspath(out)),
+                                                "display": inventory_shown(out)}
+    print(text, end="")
 
 
 DT_BASE, DT_CUSTOM = "SKSE/Plugins/SSEDisplayTweaks.ini", "SKSE/Plugins/SSEDisplayTweaks_Custom.ini"
@@ -22320,6 +23079,10 @@ def main(argv=None):
             p.add_argument("--translated", required=True, help="complete validator-passing JSONL output of zhtw-translate")
         p.set_defaults(func=cmd_trial_localization, guard=trial_localization_destinations, record_overrides=False, container_layer=False)
     p = sub.add_parser("hardware"); p.add_argument("--json", help="also write the result here"); p.set_defaults(func=cmd_hardware)
+    p = sub.add_parser("hardware-inventory", help="read-only inventory of this PC, its machine fingerprint and the default performance objective")
+    p.add_argument("--out", help="write the inventory to this new file (never replaces an existing one)")
+    p.add_argument("--pin-ms", type=float, help="optional owner pin: a frame-time target that may only be tighter than the derived one")
+    p.set_defaults(func=cmd_hardware_inventory, guard=inventory_destinations)
     p = sub.add_parser("settings-check"); p.add_argument("--profile", required=True); p.add_argument("--hardware", help="hardware JSON (default: detect now)")
     p.add_argument("--apply", action="store_true"); p.set_defaults(func=cmd_settings_check)
     p = sub.add_parser("open-downloads"); p.add_argument("--cycle", help="cycle.json (default: the open auto cycle)")
