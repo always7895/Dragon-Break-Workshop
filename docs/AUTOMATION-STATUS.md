@@ -7,13 +7,16 @@
 **Implemented source path.**
 - Policy/consent, supply gates, automated-policy synthesis and downloads-only `autopilot`; fixed launcher-baseline protection, known-folder STOP, failure precedence and guarded summaries.
 - S3-4n adds exact game-default Skyrim.ini plus empty SkyrimCustom.ini seeding, receipt/audit binding and pre-install file/folder clash facts.
-- S6b adds capped automatic new runs with shared spent-baseline budgets and summary v3 (legacy CLI v2 unchanged).
+- Fresh explicit runs carry shared spent-baseline budgets through a durable transfer and continuation binding; summary v3 and legacy CLI v2 remain distinct. No idle-wait timer or automatic retry dispatch remains.
+- Stage reports use explicit per-stage diagnostics and per-row causal-code contracts (`COMMAND_STAGE_DIAGNOSTICS`, `COMMAND_ROW_CAUSAL`, `command_report_problem`). An unlisted code is HARD_STOP `AUTOPILOT_OUTCOME_UNLISTED`; safety facts and rollback failure retain precedence.
+- Before every mutation, launch and rollback, owner/modlist activity returns a non-mutating DEFER. A later new run revalidates inputs and protections; no wait or automatic replay is added.
+- The read-only `hardware-inventory` command records machine facts and a fingerprint; the default objective is `frame_budget_ms = 1000 / primary display refresh rate`, with T6 p95 at or below it and no crash/regression. A pin may only tighten it; unknown/ambiguous facts cannot qualify a plan. [Inventory and objective](NEW-MODLIST-PLANNER.md#hardware-inventory-and-default-objective).
 - S5a adds, in source only, the observed launch of one trial in a marked dedicated MO2 instance (`--observed-launch`, run schema v3, summary v4, report v2): dedicated-instance identity and exemption rule v1, the launch snapshot/restore engine with its recovery guard, the shared audit launch gate (`audit_launch_gate`) and the seeded-INI launch binding (`seed_ini_launch_problem`), the automated owned mode of `Invoke-QaLaunch.ps1`, the runtime stages `runtime-prepare`, `runtime` and `runtime-feedback`, the owner-started `autopilot --recover-launch`, and, in the launcher, the Observed launch checkbox, the dedicated-instance settings and the Restore button (built and checked by synthetic non-UI tests and static pins only; not exercised in a running launcher or against a real MO2).
 - D4 (owner decision 2026-10-18, 「開放GitHub 來源、各大網站的MOD都開放權限」) adds, in source, the policy route `owner_supplied`: an archive the user placed in the downloads folder that Nexus does not identify is identified by its SHA256 alone (the adjacent MO2 `.meta` file only names its source and is never followed; no request), is gated by the unchanged inspection, extension allowlist, Defender scan and rights rules (a DLL, EXE or script inside it is still excluded; modification and translation stay unknown), and uses the plugin masters alone as its dependency basis (`DEPENDENCIES_MASTERS_ONLY`, ranked below an author-declared list; amendment items E1 to E4, section hash re-bound). Synthetic tests only; it has not run against a real downloads folder. See [AUTOPILOT.md](AUTOPILOT.md#owner-supplied-archives).
 - Synthetic and static qualification only
 
 **Remaining boundary or functionality.**
-- **Enabled in the committed policy on 2026-10-18 (owner delegation, QS4): `autopilot`, `automated_review`, `network_capture` and `observed_launch`; exemption rule v1 is bound. `localization_admission` was enabled on 2026-10-20 (G4a, below).** A path runs only after the user of that installation grants the matching consent on the launcher consent page (no agent or command writes consent); the observed launch also needs `autopilot_mo2_root` and a marked dedicated MO2 instance. Owner decision 4 (INI seed source) and decision (g) (persisted series budget) were taken on 2026-10-18 (owner decision, 2026-10-18; recorded below); neither enables a code path.
+- **Enabled in the committed policy on 2026-10-18 (owner delegation, QS4): `autopilot`, `automated_review`, `network_capture` and `observed_launch`; exemption rule v1 is bound. `localization_admission` was enabled on 2026-10-20 (G4a, below).** A path runs only after the user of that installation grants the matching consent on the launcher consent page (no agent or command writes consent); the observed launch also needs `autopilot_mo2_root` and a marked dedicated MO2 instance. Owner decision 4 (INI seed source) does not enable a code path.
 - No runtime or owner acceptance.
 - The NXM-1 run-mode path (the one close of MO2's nxm-registration box inside an automated observed launch) is unproven at runtime: QS2 run-5 saw no box (`NXM_BOX_NOT_SEEN`), and only the first start of the dedicated copy (QS0a attempt 2) has closed one.
 - The observed launch refuses a game folder whose `skse64_loader.exe` or `SkyrimSE.exe` asks for elevation, in `runtime-prepare` and again beside the Steam check before the marker: an application manifest level of `requireAdministrator` or `highestAvailable`, a `uiAccess` of `true`, an external `<binary>.manifest` file or folder beside the binary, a `RUNASADMIN` or `RUNASHIGHEST` compatibility layer in the registry (either hive, either view, by the binary's full path or by its file name in any folder) or in `__COMPAT_LAYER`, or a binary, manifest, registry key or listing that cannot be judged ends the run as HARD_STOP `RUNTIME_ELEVATION_REQUESTED` (row DG7b), because MO2 would answer the request with a box that only a human click resolves; the PowerShell producer and the manual launch are unchanged.
@@ -100,26 +103,17 @@ The launcher explicitly records `fully_automated: false` and `runtime_qualified:
 - Its terminal state means only the selected limited pipeline ended.
 - A failed/missing audit report cannot mark that pipeline complete.
 
-## S6b launcher series boundary
+## Shared budget across fresh runs
 
-A user Start permits at most five fresh runs, counting even refused automatic dispatches.
-- All members pass four `--series-spent-*` values: zero initially, then cumulative finalized counters.
-- Python enforces current policy caps minus this baseline; run.json v2 and report.json retain `series_spent` while the bounded `modops.autopilot-summary.v3` carries counters only for FINAL.
-- Unflagged CLI contracts stay run.json v1 / summary v2.
-- No policy or consent changes are made by this slice.
+Each Start dispatches one fresh run, never an automatic retry. Before a budget-carrying click Start, `<data>\autopilot\transfer.json` binds its run id, target, downloads, start time and baseline. Start first settles any earlier transfer and reads the continuation for the same target/downloads.
+- Only DEFER/4 with `NO_OBSERVATION_OWNER_ACTIVE` or `TOOLS_RUNNING`, validated v3 FINAL counters or REFUSED/reusable evidence, formal saves PASS/NOT_CONFIGURED and no alarm carries cumulative spend into `continuation.json`.
+- All eight budget counters persist: network requests/bytes, Nexus requests, disk reservations, download bytes, attempts, exclusions and elapsed run seconds. Python enforces current policy caps minus `series_spent`; run.json v2 and the report retain it. Unflagged CLI stays run.json v1 / summary v2.
+- Settlement uses the run's own validated summary once. Its last-write time, bounded by start and observation, fixes elapsed time; repeated settlement never charges waiting time or counts the run twice.
+- A malformed or contradictory continuation is `CONTINUATION_INVALID`: both files stay and the next Start is refused. Missing/malformed summaries or failed settlement likewise keep the transfer and refuse Start, never reset the budget.
+- A resolved non-carrying outcome or explicit Stop/Cancel drops the budget; closing/crashing the launcher alone does not. Restored runs may settle from durable evidence but never automatically restart.
+- **Cancel series** never kills or writes Stop; a running member continues. Pending Stop entries still refuse Start. No policy or consent changes are made by budget settlement.
+- [Restore activity deferral, pending markers and alarms](NEW-MODLIST-LAUNCHER.md#observed-launch-single-run-source-only-enabled-in-the-policy).
 
-Only observed DEFER/4 with NO_OBSERVATION_OWNER_ACTIVE or TOOLS_RUNNING, accepted FINAL or REFUSED/reusable v3 evidence, PASS/NOT_CONFIGURED formal saves and no alarm can retry.
-- Missing summaries, preflight UNVERIFIED, LOOKUP_FAILED, STAGE_DEFER, STOPPED, locks, caps and other outcomes end the series.
-- It needs two quiet minutes of process observations, checked every 30 seconds; failures or six hours elapsed end it.
-- **Cancel series** never kills or writes Stop; a running member continues.
-- Commands through the shared launcher gate (update cycle, Tools, custom commands, autopilot status, the Models-page Gemini check) are blocked while waiting; the Claude sign-in check and Models-page model listing/test requests are not.
-- Stop/Clear/recovery/closing also end the series.
-- Restored/orphan runs never restart it.
-- Target/downloads stay pinned.
-
-The list lives only in this window: closing it ends the series, so no further automatic run starts; a member already running (Windows shutdown, crash) may continue to its own end and is then shown only as a restored run.
-- Owner decision (g) (owner decision, 2026-10-18): accepted as implemented. Each member's persisted `series_spent` plus final counters is the shared budget under the policy in force, closing the window ends the series, and a user Start opens a fresh budget.
-- Durable cross-start budgeting is not implemented.
 
 ## S5 observed-launch precondition: trial INI binding
 

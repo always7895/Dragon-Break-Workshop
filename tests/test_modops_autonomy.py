@@ -770,6 +770,7 @@ class DeveloperTests(TempCase):
     def test_the_committed_policy_honours_owner_delegation(self):
         """The ROUTE-1 enabling commit: the committed policy and amendment bytes, committed to a disposable repository, make the status honour owner_delegation (valid policy, bound amendment,
         key true) with no consent file, because the route's consent is the owner's word and the key is not a code path. The same policy without the key is not honoured."""
+        private_only.require("docs/AUTONOMY-AMENDMENT.md")
         raw, loaded = a.load_policy(ROOT / a.POLICY_PATH)
         self.assertIs(loaded["owner_delegation"], True)
         self.assertNotIn("owner_delegation", a.CODE_CONSENTS)

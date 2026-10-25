@@ -55,7 +55,7 @@ Identical bytes, age, clean `git status` or a missing text reference alone never
 
 ## Delegated owner actions
 
-Since the owner delegation of 2026-10-19 (`AGENTS.md`, Authority), the controller performs FINAL_ACCEPT, merging to `main` and public release, each only after its gates pass, and records each with its evidence. Marking the dedicated MO2 instance, writing a consent, starting launch recovery (Restore) and pressing Start run only through the launcher's delegated route; until that route is committed they stay owner clicks, like Clear stop, and no agent drives the launcher's pages to do them. After it is committed, the controller clears a stop through it only on the owner's word in chat. Enabling a code path in `config/autonomy-policy.json` is a reviewed commit by the controller, only after the delegated route is committed. Tests do them only in synthetic temp folders.
+The controller performs FINAL_ACCEPT, merging to `main` and public release only after the gates in `AGENTS.md`, Authority, pass, recording each with its evidence. Marking the dedicated MO2 instance, writing a consent, starting launch recovery (Restore) and pressing Start run only through the launcher's delegated route, except the exact standing controller GUI exception in `docs/AUTONOMY-AMENDMENT.md`; until that route is committed, actions outside the exception stay owner clicks, like Clear stop, and no agent drives the launcher's pages to do them. Enabling a code path in `config/autonomy-policy.json` is a reviewed controller commit, only after the delegated route is committed. Stop provenance and controller-clear restrictions are defined in [AGENTS.md, Authority](../../../AGENTS.md#authority). Tests use synthetic temp folders only.
 
 ## Worker panes (Herdr)
 

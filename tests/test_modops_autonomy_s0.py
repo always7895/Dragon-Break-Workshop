@@ -1311,6 +1311,7 @@ class DriftPinTests(unittest.TestCase):
         self.assertEqual(match.group(1), "modops.autopilot-continuation.v1")
 
     def test_the_consent_binding_literal_is_the_same_in_python_and_in_the_launcher_tests(self):
+        private_only.require("tools/Launcher/tests/CoreTests.cs")
         core_tests = (ROOT / "tools" / "Launcher" / "tests" / "CoreTests.cs").read_text(encoding="utf-8")
         section = re.search(r'const string section = "([0-9a-f]{64})";', core_tests).group(1)
         python = (ROOT / "tests" / "test_modops_autonomy.py").read_text(encoding="utf-8")

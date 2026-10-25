@@ -6,7 +6,7 @@ The **建立新配單 / New modlist** page connects hardware, planner, acquirer,
 
 Built and checked by synthetic non-UI tests and static pins only. The page has not been exercised in a running launcher or against a real MO2 instance in this slice; there is no runtime QA or owner acceptance. The committed policy has enabled the paths since 2026-10-18 (owner delegation, QS4); exercising the page still requires the installation user to grant the matching consent, and the first real observed launch (QS5) has not run.
 
-The separate **自動安裝（試用） / Automatic install (trial)** page starts a downloads-only `autopilot` series of at most five runs (one user Start and four automatic dispatches), or, with the **Observed launch** checkbox, one single observed run in the dedicated MO2 instance (see *Observed launch* below), not the reviewed-catalogue chain below or Home's automatic update.
+The separate **自動安裝（試用） / Automatic install (trial)** page starts one downloads-only `autopilot` run per Start, or, with the **Observed launch** checkbox, one observed run in the dedicated MO2 instance (see *Observed launch* below), not the reviewed-catalogue chain below or Home's automatic update. It never waits for idle activity or automatically dispatches another run.
 - It is honoured only when the user has granted the consent for `autopilot`, `automated_review` and `network_capture`; the committed policy enables all three (2026-10-18) and, since 2026-10-20, `localization_admission` (the personal-use clause), which needs its own consent.
 - On open and before Start it checks all three paths: `CODE_PATH_DISABLED` means policy enablement is missing, `CONSENT_*` points to **Automation consent** (autopilot consent also covers automated review), and `BUNDLE_*` means this launcher build is not bound and cannot enable the path.
 - No policy or consent is written by this page.
@@ -25,29 +25,16 @@ Start generates a non-editable `Auto-<UTC yyyyMMdd-HHmmss>-<4 hex>` label and `r
 - The run directory and sibling `<id>.summary.json` must both be absent, below the LocalAppData known folder's `SkyrimModOps/autopilot/`, not the checkout or RoamingAppData baseline folder.
 - It uses game version **1.7.104** and no runtime QA; a run that is not a launch run may add the localization stages after the consent for `localization_admission`; the committed policy carries `localization_font` and the font row, the build is `BUILT` only when the winning fontconfig matches the row (without the row's library, or with incomplete coverage, the build ends `NOT_ADMITTED:FONT_NOT_QUALIFIED`; with the row's SWF installed, a different winning fontconfig or a changed byte is the HARD_STOP `FONT_ROW_MISMATCH`), and the artifact stays isolated and `QUALITY_UNVERIFIED` (an observed run adds one launch for code signals only, which is not runtime QA). A grant given under the earlier statement reads `CONSENT_STATEMENT_CHANGED` and must be renewed, and the font library enters a trial only as an owner-made archive of the CHT folder placed in the downloads folder (route `owner_supplied`).
 
-Each user Start opens a fresh budget.
-- The first member passes all four `--series-spent-*` flags as zero; each automatic member passes cumulative finalized network requests/bytes, Nexus requests and disk reservations.
-- Python subtracts these from the policy caps it actually loads. Requests persist before transport; only finalized bytes are carried forward.
-- `series_spent` is fixed in that member's run.json v2 and private report; no series list is saved in launcher.json.
-- Each retry keeps the initial target/downloads and uses a fresh run directory and trial label.
-- Refused dispatches count against five; a failed dispatch ends the series.
+Each explicit Start creates a fresh run and trial label; a deferred run is final, never resumed.
+- For a budget-carrying click Start, the launcher first settles any earlier `<data>\autopilot\transfer.json`, reads `continuation.json` for the same target/downloads, then writes the new transfer before dispatch. No binding means a zero baseline; an unreadable binding is never zero.
+- The baseline covers network requests/bytes, Nexus requests, disk reservations, download bytes, attempts, exclusions and elapsed run seconds. Python subtracts it from the current policy caps; `series_spent` stays fixed in run.json v2 and the private report.
+- Only DEFER / exit 4 with `NO_OBSERVATION_OWNER_ACTIVE` or `TOOLS_RUNNING`, a valid `modops.autopilot-summary.v3` FINAL (counters) or REFUSED/reusable (null counters), formal saves PASS/NOT_CONFIGURED and no alarm carries the cumulative budget to the next explicit Start.
+- Settlement reads the run's own validated summary. Its last-write time, bounded by the run's start and the observation time, supplies the end time; repeated settlement does not charge the run twice or add the wait before settlement.
+- The continuation binds target, downloads, run id and all eight counters. A malformed or contradictory binding is `CONTINUATION_INVALID`: both files stay, the next Start is refused. Other unreadable/unsettled transfers likewise refuse Start; missing or malformed summaries never reset spending.
+- A resolved non-carrying outcome or the owner's explicit Stop/Cancel removes the continuation and transfer. Closing or crashing the launcher alone does not reset the durable budget; a restored run can settle from its summary, never start another run automatically.
+- **Cancel series** drops the carried budget without writing Stop or killing a running member; that member continues to its own end. Stop requests its cooperative stop and ends the series, even when the stop-file write fails. Pending or unreadable Stop entries block Start and are never automatically cleared.
+- A later Start revalidates inputs and protections; no timer or hidden replay starts it.
 
-Only an observed exit 4 with DEFER / `NO_OBSERVATION_OWNER_ACTIVE` or `TOOLS_RUNNING`, a valid `modops.autopilot-summary.v3`, FINAL (with counters) or REFUSED/reusable (with null counters), formal saves PASS/NOT_CONFIGURED and no alarm can retry.
-- First-read activity with no summary and preflight-stage UNVERIFIED protection end the series.
-- STOPPED, LOOKUP_FAILED, STAGE_DEFER, locks, caps, missing/invalid summaries, restored/orphan sessions, save failures and unknown results never retry.
-- It waits for two quiet minutes of guarded-process observations at 30-second checks; failed observation or six hours since the member ended stops the series.
-- The clock is monotonic.
-- The page shows run k of 5, owner/tools wait and next-check time.
-- Every command through the shared launcher gate (update cycle, Tools/custom commands, autopilot status, the Models page's Gemini check) is blocked during a wait; the Claude sign-in check and the model listing and test requests on the Models page are not.
-
-**Cancel series** disposes the wait and prevents another automatic run, without a stop file or a kill.
-- A running member continues to its own end; Stop requests its cooperative stop and also ends the series, even when the stop-file write fails.
-- Stop during a wait acts as Cancel.
-- Clear, recovery, any stop-token rotation and window closure end the series.
-- Pending or unreadable stop entries end it at the retry decision or just before dispatch; they are never automatically cleared.
-
-Owner **decision (g)** (owner decision, 2026-10-18) accepts this reading of the persisted budget as implemented: `series_spent` plus the finalized member counters persists in each member; the in-memory series cannot survive the window (closing it ends the series), and a user Start opens a fresh budget and is not a retry.
-- Durable cross-start budgeting is a separate slice.
 - Managed 7-Zip (`MODOPS_7Z_ROOT`, otherwise LocalAppData `SkyrimModOps/tools/7zip`) must already exist; if missing, the page points to `ensure-tools` in **Tools > custom command**, which downloads pinned 7-Zip outside autopilot's network budget.
 - It never runs that command for you.
 - Progress is elapsed time and **Details**, never live journal reads.
@@ -88,22 +75,22 @@ For a restored orphan, a summary with a valid terminal exit can be accepted even
 - The page says "the launcher was closed during this run; the result comes from its summary".
 - Without a valid summary it says "the run ended while the launcher was closed; no machine-readable result; see REPORT.md".
 
-After exit the page accepts only its own new, plain, bounded summary whose exit matches the process, except for that restored-orphan case: v3, or v2 for a session without series spend (a restored run, whose launcher record does not carry series spend, or an older launcher's run), which it shows with its success text and alarms; series decisions use v3 only.
+After exit the page accepts only its own new, plain, bounded summary whose exit matches the process, except for that restored-orphan case: v3, or v2 for a session without series spend, which it shows with its success text and alarms; budget-carrying decisions use v3 only.
 - A session that asked for an observed launch accepts `modops.autopilot-summary.v4` only (the v2 keys plus `runtime_reason`; `runtime` then takes one of the closed states `NOT_RUN`, `DEFERRED`, `CODE_SIGNALS_ONLY`, `STOPPED`, `RESTORE_PENDING` and `RESTORE_FAILED`, while v2 and v3 always say `NOT_RUN`); a v2 or v3 file is not read for it.
 - It shows the report, cap details, honesty sentence and the summary's formal-save status/source, not a guess from launcher settings.
 - `PASS` means hashes unchanged; `NOT_CONFIGURED` means **not checked**, and `UNVERIFIED` is not protection.
 - A bundle with no baseline warns before Start.
 - Changed saves, safety codes and rollback failures raise a modal error and stop repeats.
-- No update-cycle timer restarts autopilot; only the capped series above starts automatic runs.
+- No update-cycle timer or series automatically restarts autopilot; every new run needs an explicit Start.
 - Missing summaries are normal for early refusals: inspect **Details** and `REPORT.md` if present.
 
 Even exit 0 is only **an automated-policy trial install, installed and statically audited — not a human review, not runtime QA, not FINAL_ACCEPT; quality unassessed; nothing promoted or synced**.
 - A run that asked for an observed launch never exits 0: a summary with exit 0 is refused (`OBSERVED_EXIT_ZERO`) and shown as an unreadable result, never as a success or a quiet one.
 - Incomplete audit is not PASS.
 - Existing/interrupted summaries label their terminal as an earlier run's, not a new installation.
-- Outside the closed retry table above, DEFER/STOPPED means **start a new run yourself**; `run_reusable` alone is never permission to retry.
+- DEFER/STOPPED ends the run; start a new run yourself only after its guards pass. `run_reusable` alone is never permission to retry; only the closed budget-carrying table above preserves spend.
 - Legacy unflagged CLI runs retain summary v2.
-- The page shows a v2 summary only for a session without series spend (a restored run, whose launcher record does not carry series spend, or an older launcher's run); no series decision ever uses v2 or treats its absent counters as zero.
+- The page shows a v2 summary only for a session without series spend; a restored run may recover its baseline from the durable transfer. No budget-carrying decision uses v2 or treats its absent counters as zero.
 
 ### Observed launch (single run; source only, enabled in the policy)
 
@@ -130,7 +117,8 @@ Scope: manual and legacy paths unchanged; automated mode in the marked dedicated
 - `TRIAL_CODE_SIGNALS_ONLY` (exit 3) is reached only when the game process stayed up for the observation window with no exit, crash log, crash dump or dialog; the main menu is not verified and no screenshots are taken.
 - `TRIAL_CODE_SIGNALS_ONLY` reads "Observed launch ended on code signals only": the trial profile was launched and the instance restored, with no visual verdict, not PASS, not full QA, not FINAL_ACCEPT.
 - A DEFER is worded from the recorded launch evidence: "installed and audited but not launched" only when non-start is proven, "launched; observation was deferred because owner interference was recorded" for owner interference, and "whether Skyrim was launched is unknown" otherwise; a DEFER before the runtime stages (`runtime` `NOT_RUN`) keeps the ordinary DEFER text.
-- The runtime alarm codes (`RUNTIME_CRASH`, `RUNTIME_RESTORE_DEFERRED`, `RUNTIME_RESTORE_BLOCKED`, `RUNTIME_CLEANUP_UNPROVEN`, `RUNTIME_OUTSIDE_WRITE`, `RUNTIME_INSTANCE_UNPROVEN`, `RUNTIME_STEAM_IN_JOB`) and the states `RESTORE_PENDING` and `RESTORE_FAILED` raise the alarm; a result that may keep the pending marker (those two states, `RUNTIME_CLEANUP_UNPROVEN`, the `RUNTIME_RESTORE_*` codes and `AUTOPILOT_LAUNCH_RESTORE_PENDING`) points to Restore.
+- `RUNTIME_RESTORE_DEFERRED` is a non-mutating DEFER for owner/modlist activity at the Restore entry: the pending marker stays, no alarm is raised, and the page points to a later Restore. It is not an automatic retry or permission for a new run while the marker remains.
+- Genuine protection refusals keep their alarm: `RUNTIME_CRASH`, `RUNTIME_RESTORE_BLOCKED`, `RUNTIME_CLEANUP_UNPROVEN`, `RUNTIME_OUTSIDE_WRITE`, `RUNTIME_INSTANCE_UNPROVEN`, `RUNTIME_STEAM_IN_JOB` and the states `RESTORE_PENDING`/`RESTORE_FAILED` outside that exact deferral. Results that may keep the pending marker (those two states, `RUNTIME_CLEANUP_UNPROVEN`, the `RUNTIME_RESTORE_*` codes and `AUTOPILOT_LAUNCH_RESTORE_PENDING`) point to Restore.
 - An observed run whose summary is missing, unreadable or refused is never a quiet result.
 
 **Restore (owner only).**
@@ -284,4 +272,4 @@ A terminal limited pipeline is **not full modlist completion**.
 
 See [acquisition](NEW-MODLIST-ACQUISITION.md), [installation](NEW-MODLIST-INSTALL.md) and [audit](NEW-MODLIST-AUDIT.md) for the underlying artifact contracts and limitations. Tests use explicitly synthetic catalogues/archives and do not establish production rankings or runtime acceptance.
 
-The summary code `LOCALIZE_OWNER_ACTIVE` (G4a) is a closure `DEFER` that is not in the launcher's retryable list: a series does not start a new run for it.
+The summary code `LOCALIZE_OWNER_ACTIVE` (G4a) is a closure `DEFER`, outside the closed budget-carrying table above. It ends the run without automatic dispatch.

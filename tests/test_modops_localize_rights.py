@@ -13,6 +13,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
+import private_only
 from mo2fixture import modops
 
 autonomy = modops.toolkit_sibling("autonomy")
@@ -212,6 +213,7 @@ class PredicateTests(unittest.TestCase):
     def test_the_committed_clause_bytes_are_the_reviewed_ones(self):
         """The clause block of docs/AUTONOMY-AMENDMENT.md (from the Personal-use bullet to the next top-level bullet) is exactly the reviewed text: a later edit of the
         clause cannot be re-pinned silently (the section digest in the policy follows whatever the file holds, this hash does not)."""
+        private_only.require("docs/AUTONOMY-AMENDMENT.md")
         lines = (ROOT / "docs/AUTONOMY-AMENDMENT.md").read_bytes().split(b"\n")
         start = next(i for i, line in enumerate(lines) if line.startswith(b"  - **Personal-use machine translation**"))
         end = next(i for i in range(start + 1, len(lines)) if lines[i].startswith(b"- "))
