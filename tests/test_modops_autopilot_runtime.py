@@ -37,7 +37,17 @@ DRIVE = "C" + ":"
 LISTS = ("modlist.txt", "plugins.txt", "loadorder.txt", "archives.txt")
 NO_LISTS = {leaf: [None, None] for leaf in LISTS}  # trial_lists of a launch that changed no list (S5a-3m)
 SKSE_OK = "SKSE64 runtime: initialize (version = 2.3.1 01070680)\nplugin A.dll (00000001 A 00000001) loaded correctly (handle 1)\n"
-PARENT = {"pid": 100, "image": DRIVE + "\\Tools\\Skyrim\\skse64_loader.exe"}
+
+
+def lineage_record(folder, pid=4242, created=123) -> dict:
+    """The game_lineage record (tools/modops.py QA_LINEAGE_*, FIX-RT-1) of a launch whose game (pid, created) the SKSE loader of `folder` started, as the producer writes it."""
+    def member(seq, member_pid, member_created, parent, image):
+        return {"seq": seq, "pid": member_pid, "creation_filetime": member_created, "parent_pid": parent, "image": image, "in_job": 1, "error": 0}
+    return {"source": "JOB_NEW_PROCESS", "events": {"received": 4, "expected": 4, "ignored": 0, "overflow": False, "settled": True, "port_error": 0, "counter_error": 0},
+            "members": [member(1, 5000, 40, 4000, DRIVE + "\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"), member(2, 4241, 90, 5000, DRIVE + "\\Dedicated\\ModOrganizer.exe"),
+                        member(3, 100, 100, 4241, str(folder) + "\\skse64_loader.exe"), member(4, pid, created, 100, str(folder) + "\\SkyrimSE.exe")]}
+
+
 PATTERN = re.compile(r"^using instance (?P<root>.+)$")
 DROP = object()
 NOT_STARTED = {"skipped_screenshots_unfocused": 0, "skipped_screenshots_target_unavailable": 0, "skipped_screenshots_not_ready": 0, "keep_running": False, "dialogs": [],
@@ -339,7 +349,7 @@ class RuntimeFixture(ded.ObservedFixture):
         base = dict(owner, profile_lists_sha256=lists, trial_binding=binding, lifecycle_errors=[], launch_record=str(out / "launch-identity.json"),
                     screenshots_skipped="NO_VISION_AUTOMATED", stray_save_move="SKIPPED_AUTOMATED", pid=4242, creation_filetime=123, remaining=[], game_stop="closed",
                     game_exit_code=0, stray_save_files_moved=[], formal_root_new_files=[], formal_saves_after={"pass": True, "count": 0, "added": [], "removed": [], "changed": []},
-                    crash_logs=[], remaining_owned=[], remaining_foreign=[], remaining_unknown=[], steam_in_job=[], game_parent=dict(PARENT))
+                    crash_logs=[], remaining_owned=[], remaining_foreign=[], remaining_unknown=[], steam_in_job=[], game_lineage=lineage_record(Path(inputs["game_data"]).parent))
         base.pop("not_started"), base.pop("owner_idle_s")
         edit(base)
         log = opts.get("log", SKSE_OK)
@@ -352,7 +362,7 @@ class RuntimeFixture(ded.ObservedFixture):
             put("launch-identity.json", {"pid": 4241, "creation_filetime": "9", "executable": str(self.ded / "ModOrganizer.exe"), "profile": name,
                                          "argv": ["-p", f'"{name}"', "run", "-e", '"SKSE"']})
         if "startup_refusal" not in edits or identity is True or identity == "game":
-            put("launch-identity.json.game.json", {"pid": 4242, "creation_filetime": "123", "executable": PARENT["image"], "profile": name, "mo2_pid": 4241,
+            put("launch-identity.json.game.json", {"pid": 4242, "creation_filetime": "123", "executable": str(Path(inputs["game_data"]).parent / "SkyrimSE.exe"), "profile": name, "mo2_pid": 4241,
                                                    "mo2_creation_filetime": "9"})
         for fname, data in (opts.get("files") or {}).items():
             put(fname, data)
@@ -787,7 +797,7 @@ class TableTests(ded.ObservedFixture):
         self.assertEqual((STARTUP_REFUSAL["game_stop"], STARTUP_REFUSAL["game_exit_code"], STARTUP_REFUSAL["startup_refusal"]), ("exited", None, "OWNER_PROCESS_RUNNING"))
         self.assertEqual(STARTUP_REFUSAL["remaining"], STARTUP_REFUSAL["remaining_foreign"])
         self.assertTrue(all(re.fullmatch(r"[A-Za-z]+:[0-9]+", label) for label in STARTUP_REFUSAL["remaining"]))
-        self.assertFalse({"pid", "creation_filetime", "verdict", "game_parent", *ap.STARTUP_OBSERVATION_KEYS} & {k for k, v in STARTUP_REFUSAL.items() if v is not DROP})
+        self.assertFalse({"pid", "creation_filetime", "verdict", "game_lineage", *ap.STARTUP_OBSERVATION_KEYS} & {k for k, v in STARTUP_REFUSAL.items() if v is not DROP})
 
     def test_a_partition_that_is_not_a_list_is_unproven_and_a_complete_one_is_not(self):
         """not_started_blocker is also correct for a document the validator never refused: an absent key and a non-list value are the same incomplete partition (F4)."""
@@ -926,7 +936,7 @@ R11U = ("R", "R11", "HARD_STOP", "RUNTIME_OUTCOME_UNLISTED", False)
 # census partitions them with the same labels): no pid, no verdict, no observation key; game_stop 'exited', game_exit_code null; the OWNER's own MO2 is in `remaining`
 # and in `remaining_foreign`.
 OWNER_MO2 = "ModOrganizer:4321"
-STARTUP_REFUSAL = {"pid": DROP, "creation_filetime": DROP, "verdict": DROP, "game_parent": DROP, "game_stop": "exited", "game_exit_code": None, "startup_refusal": "OWNER_PROCESS_RUNNING",
+STARTUP_REFUSAL = {"pid": DROP, "creation_filetime": DROP, "verdict": DROP, "game_lineage": DROP, "game_stop": "exited", "game_exit_code": None, "startup_refusal": "OWNER_PROCESS_RUNNING",
                    "remaining": [OWNER_MO2], "remaining_owned": [], "remaining_foreign": [OWNER_MO2], "remaining_unknown": []}
 
 

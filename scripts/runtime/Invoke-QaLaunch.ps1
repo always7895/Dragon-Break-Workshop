@@ -157,12 +157,12 @@ $script:QaAutoKeysEarly = @('skipped_screenshots_unfocused', 'skipped_screenshot
 $script:QaAutoKeysEarlyOptional = @('formal_unverified_reason')
 $script:QaAutoKeysPrestartOptional = @('profile_lists_sha256', 'trial_binding', 'trial_binding_failure', 'trial_binding_reason')
 $script:QaAutoKeysStartedRequired = @('skipped_screenshots_unfocused', 'skipped_screenshots_target_unavailable', 'skipped_screenshots_not_ready', 'profile', 'started', 'keep_running', 'dialogs', 'screenshots', 'auto_frames_requested', 'formal_saves_before', 'profile_lists_sha256', 'trial_binding', 'lifecycle_errors', 'launch_record', 'finished', 'screenshots_skipped', 'stray_save_move')
-$script:QaAutoKeysStartedOptional = @('pid', 'creation_filetime', 'exited_after_s', 'exit_code', 'dialog_blocked_s', 'target_capture_error', 'remaining', 'game_stop', 'game_exit_code', 'stray_save_files_moved', 'formal_root_new_files', 'formal_saves_after', 'formal_unverified_reason', 'crash_logs', 'vision', 'verdict', 'remaining_owned', 'remaining_foreign', 'remaining_unknown', 'steam_in_job', 'owner_input_at_s', 'game_parent', 'startup_refusal', 'nxm_box')
+$script:QaAutoKeysStartedOptional = @('pid', 'creation_filetime', 'exited_after_s', 'exit_code', 'dialog_blocked_s', 'target_capture_error', 'remaining', 'game_stop', 'game_exit_code', 'stray_save_files_moved', 'formal_root_new_files', 'formal_saves_after', 'formal_unverified_reason', 'crash_logs', 'vision', 'verdict', 'remaining_owned', 'remaining_foreign', 'remaining_unknown', 'steam_in_job', 'owner_input_at_s', 'game_lineage', 'startup_refusal', 'nxm_box')
 # Bounds of the formal-save check (a library or a test may set smaller ones before this line); anything past a bound is unverified, never a pass.
 if ($null -eq $script:QaFormalMaxFiles) { $script:QaFormalMaxFiles = 200000 }
 if ($null -eq $script:QaFormalSeconds) { $script:QaFormalSeconds = 120 }
-# The Steam-family processes in the owned job and the parent of the game process are facts of the running system; a library or a test may define
-# them first, the definitions below apply otherwise.
+# The Steam-family processes in the owned job are a fact of the running system; a library or a test may define it first, the definition below applies otherwise.
+# The game's lineage is the library's (SkyrimQa.ps1: Start-QaLineage, Get-QaGameLineage, Close-QaLineage): it must be collected from before MO2 starts.
 if (-not (Test-Path -LiteralPath Function:\Get-QaSteamInJob)) {
   function Get-QaSteamInJob {
     $found = @()
@@ -171,14 +171,6 @@ if (-not (Test-Path -LiteralPath Function:\Get-QaSteamInJob)) {
       finally { try { $process.Dispose() } catch { } }
     }
     return @($found | Select-Object -First 16)
-  }
-}
-if (-not (Test-Path -LiteralPath Function:\Get-QaGameParent)) {
-  function Get-QaGameParent($Process) {
-    $self = Get-CimInstance -ClassName Win32_Process -Filter "ProcessId = $([int]$Process.Id)" -ErrorAction Stop
-    $parent = Get-CimInstance -ClassName Win32_Process -Filter "ProcessId = $([int]$self.ParentProcessId)" -ErrorAction Stop
-    if ($null -eq $parent -or -not $parent.ExecutablePath) { return $null }
-    return [ordered]@{ pid = [int]$parent.ProcessId; image = [string]$parent.ExecutablePath }
   }
 }
 function Test-QaAutoHex($Value) { return ($Value -is [string] -and $Value -cmatch '^[0-9a-f]{64}\z') }
@@ -853,12 +845,13 @@ function Invoke-QaAutomatedLaunch {
   $phase = 'startup'
   Save-QaAutoResult
   try {
+    # FIX-RT-1 (Table F row F3): the owned job's process-start events are collected from here, before MO2 exists; a launch that cannot collect them starts nothing
+    Start-QaLineage
     # Rule NXM-1 (PLAN-S5a-NXM-1 R7): armed here and nowhere else in this producer, with the root identity and the real instance the run contract froze (Test-QaAutoDedicated passed above)
     $launched = Start-QaGame -ProfileName $ProfileName -LaunchRecord $launchRecord -NxmRootKind 'dedicated' -NxmRootId ([string[]]@($auto.doc.dedicated.root_id)) -NxmRealInstance ([string]$auto.doc.dedicated.real_instance)
     $game = $launched
     $result.pid = $game.Id
     $result.creation_filetime = [int64]$game.StartTime.ToUniversalTime().ToFileTimeUtc()
-    try { $parent = Get-QaGameParent $game; if ($parent) { $result.game_parent = [ordered]@{ pid = [int]$parent.pid; image = [string]$parent.image } } } catch { }
     Save-QaAutoResult
     $phase = 'observation'
     for (;;) {
@@ -902,6 +895,11 @@ function Invoke-QaAutomatedLaunch {
     } catch { $result.lifecycle_errors += "cleanup: $($_.Exception.Message)" }
     if ($null -ne $script:QaNxmBox) { $result.nxm_box = $script:QaNxmBox }  # after Stop-QaGame returned or threw, so the cleanup entries are in it; only the armed launch has one
     $result.steam_in_job = @($steam | Select-Object -Unique | Select-Object -First 16)
+    # The lineage of the whole launch (everything that joined the owned job since Start-QaLineage), read after the cleanup; the record carries facts only, tf_game_lineage decides.
+    # It is published only beside a game process: a start that never produced one has no lineage to state.
+    try { if ($result.Contains('pid')) { $lineage = Get-QaGameLineage; if ($null -ne $lineage) { $result.game_lineage = $lineage } } }
+    catch { $result.lifecycle_errors += "lineage: $($_.Exception.Message)" }
+    finally { $lineageLeft = Close-QaLineage; if ($lineageLeft) { $result.lifecycle_errors += [string]$lineageLeft } }  # an incomplete shutdown of the watcher is a lifecycle error, never a quiet success
     $result.stray_save_files_moved = @()
     try {
       $bound = $true

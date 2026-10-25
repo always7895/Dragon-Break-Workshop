@@ -8,6 +8,7 @@ import io
 import json
 import os
 import random
+import shutil
 import struct
 import sys
 import tempfile
@@ -255,9 +256,9 @@ class InstallTests(Fixture):
         self.assertIn(b"LocalSaves=true", (prof / "settings.ini").read_bytes())
         self.assertIn(b"LocalSettings=true", (prof / "settings.ini").read_bytes())
         modlist = (prof / "modlist.txt").read_bytes().decode().split("\r\n")
-        self.assertEqual(modlist[1:4], ["+" + folders["ex.ui"], "+" + folders["ex.lib"], "+" + folders["ex.dll"]])
+        self.assertEqual(modlist, [modops.NI_LIST_HEADER, "-Existing Mod", "+" + folders["ex.ui"], "+" + folders["ex.lib"], "+" + folders["ex.dll"], ""])
         self.assertEqual((prof / "plugins.txt").read_bytes().decode().split("\r\n")[1:3], ["*Lib.esm", "*UI.esp"])
-        self.assertNotIn("Existing", (prof / "modlist.txt").read_text() + (prof / "plugins.txt").read_text())
+        self.assertNotIn("Existing", (prof / "plugins.txt").read_text())  # the other mod is listed, disabled, in modlist.txt only (OtherModFolderTests)
         iid = self.install_id()
         receipt = json.loads((self.mo2 / "modops" / "new-installs" / iid / "receipt.json").read_text(encoding="utf-8"))
         self.assertEqual((receipt["stage"], receipt["status"], receipt["runtime_ready"], receipt["accepted"]),
@@ -1810,6 +1811,238 @@ class SevenZipTests(Fixture):
         code, rep, _ = self.install()
         self.assertEqual(code, 1)
         self.assertIn("INSTALL_ARCHIVE_INVALID", self.codes(rep))
+
+
+ATTEMPT4_STAR_LINES = ["*Creation Club: _ResourcePack", "*Creation Club: ccBGSSSE001-Fish", "*Creation Club: ccBGSSSE025-AdvDSGS", "*Creation Club: ccBGSSSE037-Curios",
+                       "*Creation Club: ccQDRSSE001-SurvivalMode", "*DLC: Dawnguard", "*DLC: Dragonborn", "*DLC: HearthFires", "*Unmanaged: EasierRidersDungeonPackSSE.esm"]
+LIST_ALLOWED_SHA256 = "a5842f47024f7a4b2b013796cfe651195c4b9f1c1dbabdeb279457e51d424548"  # tools/autopilot.py LaunchRestore.list_allowed at b57cba0d: FIX-RT-2 leaves it byte for byte
+
+
+class OtherModFolderTests(Fixture):
+    """FIX-RT-2 (MODLIST-DIFF P1): the new trial profile's modlist.txt lists every OTHER directory of the target's mods/ as a disabled `-` entry above the trial's
+    own `+` lines, descending by NTFS name order, so that MO2 has nothing to add but its `*` pseudo-mods (QS5 attempt 4 added the two stale trial folders as `-` entries
+    and the measured LIST_REWRITE rule refused that)."""
+
+    def other_mods(self, dirs=(), files=(), keep_existing=False):
+        """Make the target's mods/ hold exactly `dirs` (folders) and `files` (plain files), before the plan is made."""
+        mods = self.mo2 / "mods"
+        if not keep_existing:
+            shutil.rmtree(mods / "Existing Mod")
+        for name in dirs:
+            (mods / name).mkdir()
+        for name in files:
+            (mods / name).write_bytes(b"not a mod folder")
+
+    def trial_order(self):
+        folders, _ = self.names()
+        return [folders["ex.ui"], folders["ex.lib"], folders["ex.dll"]]
+
+    def expected(self, others):
+        return "\r\n".join([modops.NI_LIST_HEADER] + ["-" + n for n in others] + ["+" + f for f in self.trial_order()] + [""]).encode("utf-8")
+
+    def installed(self):
+        return (self.mo2 / "profiles" / self.names()[1] / "modlist.txt").read_bytes()
+
+    def install_ok(self):
+        code, rep, text = self.install()
+        self.assertEqual((code, rep["status"]), (0, "PASS"), text)
+        return rep
+
+    def refused(self, finding, execute=True):
+        before, prot = self.target_tree(), self.protected()
+        code, rep, text = self.install(execute=execute)
+        self.assertEqual(code, 1, text)
+        self.assertIn(finding, self.codes(rep) if rep else [], text)
+        self.assert_untouched(before, prot)
+        return rep, text
+
+    # ---- the exact bytes
+    def test_no_other_folder_writes_the_trials_lines_alone(self):
+        self.other_mods()
+        self.build()
+        self.install_ok()
+        self.assertEqual(self.installed(), self.expected([]))
+
+    def test_one_other_folder_is_a_disabled_entry_above_the_trials_lines(self):
+        self.build()
+        self.install_ok()
+        self.assertEqual(self.installed(), self.expected(["Existing Mod"]))
+
+    def test_three_other_folders_are_listed_descending_ignoring_case_and_files_are_ignored(self):
+        self.other_mods(["bravo mod", "Alpha Mod", "Charlie Mod"], files=["notes.txt", "pack.zip"])
+        self.build()
+        self.install_ok()
+        want = self.expected(["Charlie Mod", "bravo mod", "Alpha Mod"])  # c > b > a whatever the case; a plain byte sort would put "bravo mod" first
+        self.assertEqual(self.installed(), want)
+        self.assertNotIn(b"notes", want + self.installed())
+        folders, profile = self.names()
+        self.assertEqual(sorted(p.name for p in (self.mo2 / "mods").iterdir() if p.is_file()), ["notes.txt", "pack.zip"])  # still there, untouched
+        iid = self.install_id()
+        receipt = json.loads((self.mo2 / "modops" / "new-installs" / iid / "receipt.json").read_text(encoding="utf-8"))
+        self.assertEqual(receipt["modlist_priority"], self.trial_order())  # the receipt's enabled order is the `+` lines alone
+        self.assertEqual(receipt["profile"]["inventory"]["files"]["modlist.txt"], [len(want), hashlib.sha256(want).hexdigest()])
+        self.assertEqual(sorted(receipt["target"]["prestate_mod_folders"]), ["Alpha Mod", "Charlie Mod", "bravo mod", "notes.txt", "pack.zip"])  # unchanged meaning: every entry
+
+    def test_files_alone_list_nothing(self):
+        self.other_mods(files=["notes.txt"])
+        self.build()
+        self.install_ok()
+        self.assertEqual(self.installed(), self.expected([]))
+
+    def test_the_other_files_of_the_profile_do_not_depend_on_the_other_folders(self):
+        folders = ["F one", "F two"]
+        plain = modops.ni_profile_files(folders, ["A.esp"], [], [])
+        listed = modops.ni_profile_files(folders, ["A.esp"], [], ["x", "Y"])
+        self.assertEqual({k for k in plain if plain[k] != listed[k]}, {"modlist.txt"})
+        self.assertEqual(listed["modlist.txt"], "\r\n".join([modops.NI_LIST_HEADER, "-Y", "-x", "+F two", "+F one", ""]).encode("utf-8"))
+        import inspect
+        parameters = inspect.signature(modops.ni_profile_files).parameters
+        self.assertEqual(list(parameters), ["folders", "load_order", "ini", "others"])
+        self.assertIs(parameters["others"].default, inspect.Parameter.empty)  # required: a caller cannot forget the target's other folders
+
+    # ---- names a modlist line cannot hold
+    def test_a_folder_name_that_a_line_cannot_hold_refuses_the_install_before_anything_is_written(self):
+        for name in ("+Plus Mod", "-Dash Mod"):
+            with self.subTest(name=name):
+                self.setUp()
+                self.other_mods([name], keep_existing=True)
+                self.build()
+                for execute in (False, True):  # the check-only run says so as well; neither takes the lock or writes a state folder
+                    rep, text = self.refused("INSTALL_MOD_FOLDER_UNLISTABLE", execute=execute)
+                    self.assertIn(name, text + json.dumps(rep))
+                self.assertFalse((self.mo2 / "modops" / "new-installs").exists())
+
+    def test_every_unlistable_name_refuses_and_a_safe_set_is_sorted(self):
+        bad = {"leading plus": "+x", "leading minus": "-x", "leading star": "*x", "empty": "", "leading space": " x", "trailing space": "x ", "line feed": "a\nb",
+               "carriage return": "a\rb", "tab": "a\tb", "nul": "a\x00b", "delete": "a\x7fb", "next line": "a\x85b", "line separator": "a\u2028b", "paragraph separator": "a\u2029b",
+               "lone surrogate": "a\ud800b", "not text": 5, "the same name as a trial folder, ignoring case": "UI MOD"}
+        for label, name in bad.items():
+            with self.subTest(label):
+                with self.assertRaises(modops.ModopsError) as caught:
+                    modops.ni_other_mod_lines(["fine", name], ["ui mod"])
+                self.assertEqual(caught.exception.code, "INSTALL_MOD_FOLDER_UNLISTABLE")
+                with self.assertRaises(modops.ModopsError) as caught:
+                    modops.ni_profile_files(["ui mod"], [], [], ["fine", name])
+                self.assertEqual(caught.exception.code, "INSTALL_MOD_FOLDER_UNLISTABLE")
+        with self.assertRaises(modops.ModopsError) as caught:
+            modops.ni_other_mod_lines(["Same", "SAME"])  # two other folders equal under NTFS: ambiguous, never dropped
+        self.assertEqual(caught.exception.code, "INSTALL_MOD_FOLDER_UNLISTABLE")
+        self.assertEqual(modops.ni_other_mod_lines(["bravo", "Alpha", "charlie", "Delta", "a b", "a-b", "a_b"]), ["Delta", "charlie", "bravo", "a_b", "Alpha", "a-b", "a b"])
+        self.assertEqual(modops.ni_other_mod_lines(["bravo", "Alpha", "charlie", "Delta"]), ["Delta", "charlie", "bravo", "Alpha"])
+        self.assertEqual(modops.ni_other_mod_lines(["Éclair", "eclair"]), ["Éclair", "eclair"] if modops.name_key("Éclair") > modops.name_key("eclair") else ["eclair", "Éclair"])
+        self.assertEqual(modops.ni_other_mod_lines([]), [])
+
+    # ---- the races of the exclusive window still refuse
+    def raced(self, stage_action):
+        """Install while stage_action runs inside the first staging call (after the target was checked and before anything is published)."""
+        real = modops.ni_stage
+
+        done = []
+
+        def stage(*a, **k):
+            if not done:
+                done.append(1)
+                stage_action()
+            return real(*a, **k)
+        with mock.patch.object(modops, "ni_stage", stage):
+            return self.install()
+
+    def assert_nothing_published(self):
+        folders, profile = self.names()
+        self.assertFalse(any((self.mo2 / "mods" / f).exists() for f in folders.values()))
+        self.assertFalse((self.mo2 / "profiles" / profile).exists())
+
+    def test_a_folder_that_appears_during_the_install_refuses(self):
+        self.build()
+        code, rep, text = self.raced(lambda: (self.mo2 / "mods" / "Late Mod").mkdir())
+        self.assertEqual(code, 1, text)
+        self.assertIn("INSTALL_TARGET_CHANGED", self.codes(rep))
+        self.assert_nothing_published()
+        self.assertTrue((self.mo2 / "mods" / "Late Mod").is_dir())  # the owner's folder stays
+
+    def test_a_folder_that_disappears_during_the_install_refuses(self):
+        self.build()
+        code, rep, text = self.raced(lambda: shutil.rmtree(self.mo2 / "mods" / "Existing Mod"))
+        self.assertEqual(code, 1, text)
+        self.assertIn("INSTALL_TARGET_CHANGED", self.codes(rep))
+        self.assert_nothing_published()
+
+    def test_a_file_replaced_by_a_folder_of_the_same_name_refuses(self):
+        self.other_mods(files=["Swap"], keep_existing=True)
+        self.build()
+
+        def swap():
+            (self.mo2 / "mods" / "Swap").unlink()
+            (self.mo2 / "mods" / "Swap").mkdir()
+        code, rep, text = self.raced(swap)  # the names of mods/ are the same before and after: only the directory list shows it
+        self.assertEqual(code, 1, text)
+        self.assertIn("INSTALL_TARGET_CHANGED", self.codes(rep))
+        self.assert_nothing_published()
+
+    def test_a_folder_that_appears_between_the_check_and_the_prestate_refuses_before_the_first_write(self):
+        self.build()
+        real = modops.ni_prestate
+        calls = []
+
+        def prestate(*a, **k):
+            if not calls:
+                (self.mo2 / "mods" / "Raced Mod").mkdir()
+            calls.append(1)
+            return real(*a, **k)
+        with mock.patch.object(modops, "ni_prestate", prestate):
+            code, rep, text = self.install()
+        self.assertEqual(code, 1, text)
+        self.assertIn("INSTALL_TARGET_CHANGED", self.codes(rep))
+        self.assertEqual(len(calls), 1)  # it stopped at the first prestate
+        self.assertFalse((self.mo2 / "modops" / "new-installs" / self.install_id()).exists())
+        self.assert_nothing_published()
+
+    def test_a_folder_that_appears_after_publishing_fails_the_verification_and_takes_the_publication_back(self):
+        self.build()
+        real = modops.ni_rename
+        calls = []
+
+        def rename(src, dest):
+            real(src, dest)
+            calls.append(dest)
+            if len(calls) == 4:  # the profile, the last of the four, is in place
+                (self.mo2 / "mods" / "Very Late Mod").mkdir()
+        with mock.patch.object(modops, "ni_rename", rename):
+            code, rep, text = self.install()
+        self.assertEqual(code, 1, text)
+        self.assertIn("INSTALL_VERIFY_FAILED", self.codes(rep))
+        self.assert_nothing_published()
+        self.assertTrue((self.mo2 / "mods" / "Very Late Mod").is_dir())
+
+    # ---- MO2's rewrite of attempt 4 is now a measured LIST_REWRITE
+    def test_attempt_4s_mo2_rewrite_is_a_list_rewrite_when_the_stale_folders_were_listed(self):
+        import inspect
+        ap = modops.toolkit_sibling("autopilot")
+        self.assertEqual(hashlib.sha256(inspect.getsource(ap.LaunchRestore.list_allowed).encode("utf-8")).hexdigest(), LIST_ALLOWED_SHA256)  # the rule is not touched
+        stale = ["Glowing Ore Veins 300 SSE - Optimized -nm-3f881075d11a", "Glowing Ore Veins 300 SSE - Optimized -nm-a98689fb74a6"]
+        self.other_mods(stale)
+        self.build()
+        self.install_ok()
+        old = self.installed()
+        self.assertEqual(old, self.expected(sorted(stale, reverse=True)))  # a986 above 3f88: the order MO2 itself wrote in attempt 4
+        star = ("\r\n".join(ATTEMPT4_STAR_LINES) + "\r\n").encode("utf-8")
+        new = old + star  # MO2's launch rewrite: the nine `*` pseudo-mods below the trial's lines, nothing else (MODLIST-DIFF.md)
+        row = lambda data: ["profile/modlist.txt", "file", len(data), 1, hashlib.sha256(data).hexdigest()]
+
+        def rule(before, after):
+            return ap.LaunchRestore.rewrite_rule("profile/modlist.txt", row(before), row(after), {"modlist.txt": before}, {"MODLIST.TXT": after})
+        self.assertTrue(ap.LaunchRestore.list_allowed("modlist", ap.LaunchRestore.list_entries("modlist", old), ap.LaunchRestore.list_entries("modlist", new), None))
+        self.assertEqual(rule(old, new), "LIST_REWRITE")
+        # the control: the profile as the installer wrote it before this change, and the same MO2 rewrite of it (the two `-` entries added above) is refused, as in attempt 4
+        before_fix = modops.ni_profile_files([f for f in reversed(self.trial_order())], [], [], [])["modlist.txt"]
+        lines_before = before_fix.decode("utf-8").split("\r\n")
+        after_mo2 = "\r\n".join([lines_before[0]] + ["-" + n for n in sorted(stale, reverse=True)] + lines_before[1:-1] + ATTEMPT4_STAR_LINES + [""]).encode("utf-8")
+        self.assertFalse(ap.LaunchRestore.list_allowed("modlist", ap.LaunchRestore.list_entries("modlist", before_fix), ap.LaunchRestore.list_entries("modlist", after_mo2), None))
+        self.assertIsNone(rule(before_fix, after_mo2))
+        # MO2 keeps the order of the entries it finds; if it ever reordered them the rewrite is not excused (fail closed)
+        swapped = old.decode("utf-8").split("\r\n")
+        swapped[1], swapped[2] = swapped[2], swapped[1]
+        self.assertIsNone(rule(old, "\r\n".join(swapped).encode("utf-8") + star))
 
 
 class NativeRunnerTests(unittest.TestCase):

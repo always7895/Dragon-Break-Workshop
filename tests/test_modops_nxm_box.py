@@ -263,8 +263,15 @@ Add-Ledger 'outsider' $script:Outsider
 if ('@FORCE_SKIP@' -ceq '3') { throw 'forced PREAMBLE failure right after the ledger append' }  # test-only seam: ledger_throws
 $jobName = 'Local\ModOpsNxmTest-' + [guid]::NewGuid().ToString('N')
 $job = [ModOpsTest.Job]::CreateJobObjectW([IntPtr]::Zero, $jobName)
-$script:BeforeJoin = [ordered]@{ in_any_job = [ModOpsTest.Job]::InAnyJob([Diagnostics.Process]::GetCurrentProcess().Handle); ui_limits = [ModOpsTest.Job]::UiLimitsOfCallerJob() }  # the runner's own job, if any: measured before the join, never after
-$assigned = [ModOpsTest.Job]::AssignProcessToJobObject($job, (Microsoft.PowerShell.Management\Get-Process -Id $PID).Handle)
+# CI-FLAKE-1: a Process object that nothing references can be finalized, and that closes the handle it gave out (ERROR_INVALID_HANDLE, "error:6"): the object lives in a script variable for the rig's lifetime.
+$script:SelfProcess = [Diagnostics.Process]::GetCurrentProcess()
+$selfHandle = $script:SelfProcess.Handle
+[GC]::Collect(); [GC]::WaitForPendingFinalizers()  # the collection that used to come only now and then is forced between taking the handle and using it: a dropped Process object fails every run
+$script:BeforeJoin = [ordered]@{ in_any_job = [ModOpsTest.Job]::InAnyJob($selfHandle); ui_limits = [ModOpsTest.Job]::UiLimitsOfCallerJob() }  # the runner's own job, if any: measured before the join, never after
+$script:AssignProcess = Microsoft.PowerShell.Management\Get-Process -Id $PID  # CI-FLAKE-1: the same defect class as above, kept in a script variable too (a temporary Get-Process object could be finalized, closing the handle before the call)
+$assignHandle = $script:AssignProcess.Handle
+[GC]::Collect(); [GC]::WaitForPendingFinalizers()  # forced between taking the handle and using it, as above
+$assigned = [ModOpsTest.Job]::AssignProcessToJobObject($job, $assignHandle)
 if (-not $assigned -or '@FORCE_SKIP@' -ceq '1') { [IO.File]::WriteAllText('@OUT@', '{"__skip__":"this machine does not let the test place its own process in a job object"}'); Stop-Outsider; exit 0 }
 $script:QaOwnedJobName = $jobName
 Enable-QaOwnedMode ([ordered]@{ job = $jobName; version = '1'; session = ('a' * 32) })
@@ -494,7 +501,9 @@ if (-not $out.ok) {
                   elseif ($null -eq $snap -or -not $snap.Ok) { 'the sampler itself failed (stage ' + $snap.Stage + ', win32 error ' + $snap.Error + ')' }
                   else { "the library's sampler did not yield the probe fake's visible Failed window (expected pid $expected, hwnd $hwnd) within $limit s" })
   try {
-    $self = [Diagnostics.Process]::GetCurrentProcess().Handle
+    $selfProcess = [Diagnostics.Process]::GetCurrentProcess()  # CI-FLAKE-1: kept in a variable until the diagnostic is built, so the handle below cannot be closed by a finalizer ("error:6")
+    $self = $selfProcess.Handle
+    [GC]::Collect(); [GC]::WaitForPendingFinalizers()  # forced between taking the handle and using it, as in the PREAMBLE
     $reported = $null
     $envLine = @(Read-Events $events | Where-Object { $_ -match '^probe ENV ' })[0]
     if ($envLine) { try { $reported = ($envLine.Substring(10) | ConvertFrom-Json) } catch { $reported = 'unparsable' } }
@@ -1611,6 +1620,7 @@ class PreflightMismatchTests(unittest.TestCase):
                 before = diag["job"]["powershell_before_join"]  # the runner's own job, measured before the rig job was joined
                 self.assertEqual(set(before), {"in_any_job", "ui_limits"})
                 self.assertRegex(before["in_any_job"], r"^(true|false|error:[0-9]+)$")
+                self.assertNotEqual(before["in_any_job"], "error:6", "CI-FLAKE-1: error:6 is ERROR_INVALID_HANDLE, the handle of a finalized Process object; the rig keeps that object alive")
                 self.assertRegex(before["ui_limits"], r"^(0x[0-9a-f]+|error:[0-9]+)$")
                 self.assertEqual(diag["job"]["powershell_in_rig_job"], "true", "after the join it is in the rig job")
                 self.assertEqual(set(diag["fake"]), {"pid", "exited", "exit_code", "session_seen_by_powershell", "self_reported", "own_window", "events"})

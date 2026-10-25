@@ -76,7 +76,7 @@ def documents(api):
         inv = {"dirs": ["textures"], "files": {p: [len(b), sha(b)] for p, b in sorted(content.items())}}
         staged.append({"id": cid, "plugins": [], "skse": [], "inventory": inv})
         published.append(("mod", folders[cid], [0, n + 1], inv))
-    profile_files = api.ni_profile_files([folders[cid] for cid in plan["install_order"]], [], [])
+    profile_files = api.ni_profile_files([folders[cid] for cid in plan["install_order"]], [], [], [])
     profile_inv = {"dirs": ["saves"], "files": {p: [len(b), sha(b)] for p, b in sorted(profile_files.items())}}
     published.append(("profile", profile, [0, 99], profile_inv))
     receipt = api.ni_receipt(ctx, "attempt-20261007T000000Z-00000000", staged, published, [], {"mods": []})

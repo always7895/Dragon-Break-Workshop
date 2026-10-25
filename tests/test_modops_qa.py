@@ -2125,5 +2125,512 @@ $r | ConvertTo-Json -Compress -Depth 4
         self.assertEqual(([p.name for p in destination.iterdir()], list(inside.iterdir())), (["skse64.log"], []))  # only the accepted case wrote
 
 
+@unittest.skipUnless(os.name == "nt", "Windows PowerShell")
+class QaLineageNativeTests(PsLibraryCase):
+    """FIX-RT-1: the process-start lineage watcher of SkyrimQa.ps1 on REAL kernel jobs. Every job is a fresh, uniquely named job of the Local namespace holding only `cmd.exe` and
+    `ping.exe` children of this test (never the fixed owned-job name, MO2, the game or Steam); each is killed at the end of its scenario. The nested shape is the orchestrator's: a named
+    outer job J1 and an unnamed inner job J2 that allows breakaway, the root assigned to both."""
+
+    SCRIPT = r"""
+Add-Type -Namespace ModOpsTest -Name Jobs -MemberDefinition @'
+[DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] public static extern System.IntPtr CreateJobObjectW(System.IntPtr sa, string name);
+[DllImport("kernel32.dll", SetLastError = true)] public static extern bool SetInformationJobObject(System.IntPtr job, int cls, byte[] info, uint size);
+[DllImport("kernel32.dll", SetLastError = true)] public static extern bool AssignProcessToJobObject(System.IntPtr job, System.IntPtr process);
+[DllImport("kernel32.dll", SetLastError = true)] public static extern bool TerminateJobObject(System.IntPtr job, uint code);
+[DllImport("kernel32.dll", SetLastError = true)] public static extern bool CloseHandle(System.IntPtr h);
+[DllImport("kernel32.dll", SetLastError = true)] public static extern uint ResumeThread(System.IntPtr t);
+[StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] public struct STARTUPINFO { public int cb; public string r1; public string desk; public string title; public int x, y, xs, ys, xc, yc, fill, flags; public short show, r2; public System.IntPtr r3, hin, hout, herr; }
+[StructLayout(LayoutKind.Sequential)] public struct PI { public System.IntPtr hProcess, hThread; public int pid, tid; }
+[DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] public static extern bool CreateProcessW(string app, System.Text.StringBuilder cmd, System.IntPtr pa, System.IntPtr ta, bool inherit, uint flags, System.IntPtr env, string cwd, ref STARTUPINFO si, out PI pi);
+public static PI Suspended(string cmdline) {
+  STARTUPINFO si = new STARTUPINFO(); si.cb = Marshal.SizeOf(typeof(STARTUPINFO)); PI pi;
+  if (!CreateProcessW(null, new System.Text.StringBuilder(cmdline), System.IntPtr.Zero, System.IntPtr.Zero, false, 0x00000004u | 0x08000000u, System.IntPtr.Zero, null, ref si, out pi)) throw new System.Exception("CreateProcess " + Marshal.GetLastWin32Error());
+  return pi;
+}
+public static System.IntPtr Job(string name, uint flags) {
+  System.IntPtr j = CreateJobObjectW(System.IntPtr.Zero, name);
+  byte[] info = new byte[144]; System.BitConverter.GetBytes(flags).CopyTo(info, 16);
+  if (!SetInformationJobObject(j, 9, info, 144u)) throw new System.Exception("SetInfo " + Marshal.GetLastWin32Error());
+  return j;
+}
+'@
+# A named outer job that kills on close, an unnamed inner job that allows breakaway, and a suspended root placed in both (the orchestrator's shape).
+function New-TestRoot([string]$CmdLine) {
+  $name = 'Local\ModOpsLineageTest-' + [guid]::NewGuid().ToString('N')
+  $outer = [ModOpsTest.Jobs]::Job($name, 0x2000)
+  $inner = [ModOpsTest.Jobs]::Job($null, 0x800)
+  $pi = [ModOpsTest.Jobs]::Suspended($CmdLine)
+  if (-not [ModOpsTest.Jobs]::AssignProcessToJobObject($outer, $pi.hProcess)) { throw 'assign outer' }
+  if (-not [ModOpsTest.Jobs]::AssignProcessToJobObject($inner, $pi.hProcess)) { throw 'assign inner' }
+  return [pscustomobject]@{ Name = $name; Outer = $outer; Inner = $inner; Pi = $pi }
+}
+function Stop-TestRoot($Root) {
+  [void][ModOpsTest.Jobs]::TerminateJobObject($Root.Outer, 1)
+  foreach ($h in @($Root.Outer, $Root.Inner, $Root.Pi.hProcess, $Root.Pi.hThread)) { [void][ModOpsTest.Jobs]::CloseHandle($h) }
+}
+function Resume-TestRoot($Root) { [void][ModOpsTest.Jobs]::ResumeThread($Root.Pi.hThread) }
+Initialize-QaLineageNative
+$out = [ordered]@{ self_pid = $PID }
+
+# A: the library's own wrappers (owned mode on, the fixed job name replaced by this test's job) record a nested tree completely
+$a = New-TestRoot 'cmd.exe /c "ping -n 2 127.0.0.1 >nul & ping -n 2 127.0.0.1 >nul"'
+try {
+  $script:QaOwnedMode = $true; $script:QaOwnedJobName = $a.Name
+  Start-QaLineage
+  try { [void][ModOps.SkyrimQaLineage]::Arm($a.Name, 8); $out.second_arm = 'ARMED' } catch { $out.second_arm = $_.Exception.Message }
+  Resume-TestRoot $a
+  Start-Sleep -Seconds 4
+  $out.root_pid = $a.Pi.pid
+  $out.record = Get-QaGameLineage
+  Close-QaLineage
+  $out.closed = ($null -eq $script:QaLineage)
+} finally { Stop-TestRoot $a }
+
+# B: a watcher that stopped reading cannot hide what it missed: the packets received fall short of the processes the job counted
+$b = New-TestRoot 'cmd.exe /c "ping -n 2 127.0.0.1 >nul"'
+try {
+  $w = [ModOps.SkyrimQaLineage]::Arm($b.Name, 8)
+  $w.Dispose()
+  Resume-TestRoot $b
+  Start-Sleep -Seconds 1
+  $s = $w.Snapshot(300)
+  $out.lost = [ordered]@{ received = $s.Received; expected = $s.Expected; overflow = $s.Overflow; settled = $s.Settled }
+  $script:QaLineage = $w; $script:QaLineageWaitMs = 300
+  $out.lost_record = Get-QaGameLineage
+  $script:QaLineage = $null
+} finally { Stop-TestRoot $b }
+
+# C: more processes than the bound are counted and flagged, not dropped silently
+$c = New-TestRoot 'cmd.exe /c "for /l %i in (1,1,10) do @cmd /c exit"'
+try {
+  $w = [ModOps.SkyrimQaLineage]::Arm($c.Name, 3)
+  Resume-TestRoot $c
+  Start-Sleep -Seconds 3
+  $s = $w.Snapshot(1000)
+  $out.overflow = [ordered]@{ received = $s.Received; expected = $s.Expected; overflow = $s.Overflow; members = @($s.Members).Count }
+  $w.Dispose()
+} finally { Stop-TestRoot $c }
+
+# D: a job that does not exist refuses the arm
+try { [void][ModOps.SkyrimQaLineage]::Arm('Local\ModOpsLineageTest-missing-' + [guid]::NewGuid().ToString('N'), 8); $out.missing = 'ARMED' } catch { $out.missing = $_.Exception.Message }
+
+# E: a job that never becomes quiet (a process starts all the time) refuses the arm instead of taking an ambiguous baseline
+$e = New-TestRoot 'cmd.exe /c "for /l %i in (1,1,100000) do @cmd /c exit"'
+try {
+  Resume-TestRoot $e
+  Start-Sleep -Milliseconds 300
+  try { [void][ModOps.SkyrimQaLineage]::Arm($e.Name, 8); $out.busy = 'ARMED' } catch { $out.busy = $_.Exception.Message }
+} finally { Stop-TestRoot $e }
+
+# F: outside owned mode nothing is armed and nothing is published
+$script:QaOwnedMode = $null
+try { Start-QaLineage; $out.unowned = 'ARMED' } catch { $out.unowned = $_.Exception.Message }
+$out.unarmed_record = Get-QaGameLineage
+Close-QaLineage
+$out | ConvertTo-Json -Depth 8 -Compress
+"""
+
+    HELPERS = SCRIPT[:SCRIPT.index("$out = [ordered]@{ self_pid = $PID }")]  # the job helpers and the compiled watcher, without the scenarios
+    # The failure of QS5 attempt 4 on real processes: a "loader" (a copy of cmd.exe named skse64_loader.exe) starts a "game" (another copy named SkyrimSE.exe) and exits at once,
+    # so a lookup of the game's parent after the fact finds nothing; the watcher has the loader's identity from the moment it joined the job.
+    LOADER = r"""
+$folder = [string]$data.folder
+Copy-Item -LiteralPath (Join-Path $env:WINDIR 'System32\cmd.exe') -Destination (Join-Path $folder 'skse64_loader.exe')
+Copy-Item -LiteralPath (Join-Path $env:WINDIR 'System32\cmd.exe') -Destination (Join-Path $folder 'SkyrimSE.exe')
+$loaderExe = Join-Path $folder 'skse64_loader.exe'; $gameExe = Join-Path $folder 'SkyrimSE.exe'
+$a = New-TestRoot ($loaderExe + ' /c start /b ' + $gameExe + ' /c ping -n 6 127.0.0.1 >nul')
+try {
+  $script:QaOwnedMode = $true; $script:QaOwnedJobName = $a.Name
+  Start-QaLineage
+  Resume-TestRoot $a
+  Start-Sleep -Milliseconds 2500
+  $record = Get-QaGameLineage
+  $loader = @($record.members | Where-Object { ([string]$_.image).EndsWith('skse64_loader.exe', [StringComparison]::OrdinalIgnoreCase) })
+  $gone = ($loader.Count -eq 1) -and ($null -eq (Get-Process -Id ([int]$loader[0].pid) -ErrorAction SilentlyContinue))
+  Close-QaLineage
+  [ordered]@{ record = $record; loader_gone_at_snapshot = $gone } | ConvertTo-Json -Depth 8 -Compress
+} finally { Stop-TestRoot $a }
+"""
+
+    def test_a_loader_that_has_already_exited_is_still_bound_to_the_game_it_started(self):
+        folder = self.tmp / "game"
+        folder.mkdir()
+        if " " in str(folder):
+            self.skipTest("the stand-in loader command line is not quoted; needs a temp folder without a space")
+        out = self.ps(self.HELPERS + self.LOADER, {"folder": str(folder)}, timeout=300)
+        record = out["record"]
+        self.assertTrue(out["loader_gone_at_snapshot"], "the loader had exited when the record was read: the case that the lookup after the fact cannot see")
+        self.assertTrue(modops._qa_game_lineage(record))
+        games = [m for m in record["members"] if os.path.basename(m["image"]).lower() == "skyrimse.exe"]
+        self.assertEqual(len(games), 1, record)
+        result = {"pid": games[0]["pid"], "creation_filetime": games[0]["creation_filetime"]}
+        problem, summary = modops.tf_game_lineage(record, result, folder)
+        self.assertIsNone(problem, problem)
+        self.assertEqual(os.path.normcase(summary["loader"]["image"]), os.path.normcase(str(folder / "skse64_loader.exe")))
+        self.assertEqual(os.path.normcase(summary["game"]["image"]), os.path.normcase(str(folder / "SkyrimSE.exe")))
+        self.assertEqual(games[0]["parent_pid"], summary["loader"]["pid"])
+        self.assertLess(summary["loader"]["creation_filetime"], summary["game"]["creation_filetime"])
+        # the same real record refused for every way it could be taken for another launch
+        self.assertIn("bound game folder", modops.tf_game_lineage(record, result, self.tmp / "elsewhere")[0])
+        self.assertIn("not the game process", modops.tf_game_lineage(record, dict(result, pid=result["pid"] + 1), folder)[0])
+        self.assertIn("not the game process", modops.tf_game_lineage(record, dict(result, creation_filetime=result["creation_filetime"] + 1), folder)[0])
+        lost = dict(record, events=dict(record["events"], expected=record["events"]["expected"] + 1))
+        self.assertIn("events lost or surplus", modops.tf_game_lineage(lost, result, folder)[0])
+
+    def test_the_image_of_a_process_that_has_exited_is_read_from_its_nt_path(self):
+        out = self.ps(r"""
+Initialize-QaLineageNative
+$p = Start-Process -FilePath cmd.exe -ArgumentList '/c', 'ping -n 4 127.0.0.1 >nul' -PassThru -WindowStyle Hidden
+$e = [uint32]0
+$alive = [ModOps.SkyrimQaLineage]::ImageOf($p.Handle, [ref]$e); $aliveError = $e
+$p.Kill(); $p.WaitForExit()
+$e = [uint32]0
+$gone = [ModOps.SkyrimQaLineage]::ImageOf($p.Handle, [ref]$e); $goneError = $e
+$e = [uint32]0
+$bad = [ModOps.SkyrimQaLineage]::ImageOf([IntPtr]::Zero, [ref]$e)
+[ordered]@{ alive = $alive; alive_error = $aliveError; gone = $gone; gone_error = $goneError; bad = $bad; bad_error = $e; has_exited = $p.HasExited } | ConvertTo-Json -Compress
+""")
+        expected = os.path.normcase(os.path.join(os.environ["WINDIR"], "System32", "cmd.exe"))
+        self.assertTrue(out["has_exited"])
+        self.assertEqual((os.path.normcase(out["alive"]), out["alive_error"]), (expected, 0))  # while it lives: the Win32 query
+        self.assertEqual((os.path.normcase(out["gone"]), out["gone_error"]), (expected, 0))  # once it has gone: the NT path, with its drive letter back
+        self.assertEqual((out["bad"], out["bad_error"] != 0), (None, True))  # nothing readable: no path, and the error says so
+
+    # FIX-RT-1 review 1, A1/S1: completeness is published only after a confirmed, settled observation
+    SETTLE = r"""
+function New-Reading([bool]$Ok, [uint32]$Total, [uint32]$Fault = 0) { $c = New-Object 'ModOps.SkyrimQaLineage+Counter'; $c.Ok = $Ok; $c.Total = $Total; $c.Error = $Fault; return $c }
+function New-Seen([int]$Received) { $o = New-Object 'ModOps.SkyrimQaLineage+Observed'; $o.Received = $Received; $o.Members = [ModOps.SkyrimQaLineage+Member[]]@(); return $o }
+function Invoke-Settle($Reads, $Seens, [int]$WaitMs) {
+  $state = @{ r = 0; s = 0 }
+  $readBlock = { $i = [Math]::Min($state.r, $Reads.Count - 1); $state.r++; $Reads[$i] }.GetNewClosure()
+  $seenBlock = { $i = [Math]::Min($state.s, $Seens.Count - 1); $state.s++; $Seens[$i] }.GetNewClosure()
+  $snap = [ModOps.SkyrimQaLineage]::Settle([Func[ModOps.SkyrimQaLineage+Counter]]$readBlock, [Func[ModOps.SkyrimQaLineage+Observed]]$seenBlock, [uint32]6, [uint32]1, $WaitMs)
+  return [ordered]@{ settled = $snap.Settled; expected = $snap.Expected; received = $snap.Received; error = [int64]$snap.Error; reads = $state.r; seens = $state.s }
+}
+Initialize-QaLineageNative
+$ok10 = New-Reading $true 10; $ok11 = New-Reading $true 11
+$r = [ordered]@{}
+$r.confirmed = Invoke-Settle @($ok10, $ok10) @((New-Seen 5)) 1000
+$r.first_read_fails = Invoke-Settle @((New-Reading $false 0 5)) @((New-Seen 5)) 1000
+$r.first_read_fails_without_a_code = Invoke-Settle @((New-Reading $false 0 0)) @((New-Seen 5)) 1000
+$r.confirm_fails_at_the_deadline = Invoke-Settle @($ok10, (New-Reading $false 0 7)) @((New-Seen 5)) 0
+$r.confirm_fails_without_a_code = Invoke-Settle @($ok10, (New-Reading $false 0 0)) @((New-Seen 5)) 0
+$r.confirm_shows_growth_at_the_deadline = Invoke-Settle @($ok10, $ok11) @((New-Seen 5)) 0
+$r.earlier_confirm_failure_then_settlement = Invoke-Settle @($ok10, (New-Reading $false 0 7), $ok10, $ok10) @((New-Seen 5)) 1000
+$r.catches_up = Invoke-Settle @($ok10, $ok10, $ok10) @((New-Seen 4), (New-Seen 5)) 1000
+$r.never_catches_up = Invoke-Settle @($ok10, $ok10) @((New-Seen 4)) 40
+$r.surplus_never_settles = Invoke-Settle @($ok10, $ok10) @((New-Seen 6)) 40
+$r.growth_then_settlement = Invoke-Settle @($ok10, $ok11, $ok11, $ok11) @((New-Seen 5), (New-Seen 6)) 1000
+$r | ConvertTo-Json -Compress -Depth 4
+"""
+
+    def test_a_snapshot_publishes_completeness_only_after_a_confirmed_settled_observation(self):
+        out = self.ps(self.SETTLE, timeout=300)
+        # expected = Total(10) - baseline(6) + present(1) = 5 (6 when a second process has joined: Total 11)
+        self.assertEqual(out["confirmed"], {"settled": True, "expected": 5, "received": 5, "error": 0, "reads": 2, "seens": 1})
+        self.assertEqual((out["first_read_fails"]["settled"], out["first_read_fails"]["error"], out["first_read_fails"]["reads"]), (False, 5, 1))
+        self.assertEqual((out["first_read_fails_without_a_code"]["settled"], out["first_read_fails_without_a_code"]["error"]), (False, 0xFFFFFFFC))  # never a zero error
+        self.assertEqual(out["confirm_fails_at_the_deadline"], {"settled": False, "expected": 5, "received": 5, "error": 7, "reads": 2, "seens": 1})  # counts agree, yet unsettled
+        self.assertEqual((out["confirm_fails_without_a_code"]["settled"], out["confirm_fails_without_a_code"]["error"]), (False, 0xFFFFFFFC))
+        self.assertEqual(out["confirm_shows_growth_at_the_deadline"], {"settled": False, "expected": 6, "received": 5, "error": 0, "reads": 2, "seens": 1})  # growth stays visible
+        self.assertEqual(out["earlier_confirm_failure_then_settlement"], {"settled": False, "expected": 5, "received": 5, "error": 7, "reads": 2, "seens": 1})  # no retry, the error is kept
+        self.assertEqual((out["catches_up"]["settled"], out["catches_up"]["received"], out["catches_up"]["expected"], out["catches_up"]["reads"]), (True, 5, 5, 3))
+        self.assertEqual((out["never_catches_up"]["settled"], out["never_catches_up"]["error"], out["never_catches_up"]["received"], out["never_catches_up"]["expected"]), (False, 0, 4, 5))
+        self.assertEqual((out["surplus_never_settles"]["settled"], out["surplus_never_settles"]["error"], out["surplus_never_settles"]["received"], out["surplus_never_settles"]["expected"]),
+                         (False, 0, 6, 5))  # more packets than the job counted is no settlement either
+        self.assertEqual((out["growth_then_settlement"]["settled"], out["growth_then_settlement"]["expected"], out["growth_then_settlement"]["received"], out["growth_then_settlement"]["reads"]),
+                         (True, 6, 6, 4))
+
+    # FIX-RT-1 review 1, A2: no handle outlives the watcher, and an incomplete shutdown is told
+    DISPOSE = r"""
+$a = New-TestRoot 'cmd.exe /c "ping -n 3 127.0.0.1 >nul"'
+$out = [ordered]@{}
+try {
+  # a capture is held after its process was opened, while the watcher is disposed with a short wait
+  $w = [ModOps.SkyrimQaLineage]::Arm($a.Name, 8)
+  $gate = New-Object System.Threading.ManualResetEventSlim $false
+  $entered = New-Object System.Threading.ManualResetEventSlim $false
+  $w.CaptureEntered = $entered; $w.CaptureGate = $gate  # the signal first: a capture that sees the gate must find the signal
+  $w.JoinMs = 300
+  Resume-TestRoot $a
+  $out.entered = $entered.Wait(10000)
+  $w.Dispose()
+  $out.incomplete = $w.ShutdownIncomplete
+  $out.running_after_dispose = $w.WorkerRunning
+  $out.port_closed_while_held = $w.PortClosed
+  $gate.Set()
+  $deadline = [Diagnostics.Stopwatch]::StartNew()
+  while ($w.WorkerRunning -and $deadline.ElapsedMilliseconds -lt 10000) { Start-Sleep -Milliseconds 20 }
+  $out.running_after_release = $w.WorkerRunning
+  $out.late_closed = $w.LateClosed
+  $out.held_handles = $w.HeldHandles
+  $out.port_closed = $w.PortClosed
+} finally { Stop-TestRoot $a }
+# the producer's wrapper tells it: Close-QaLineage returns the text of an incomplete shutdown and nothing otherwise
+$b = New-TestRoot 'cmd.exe /c "ping -n 3 127.0.0.1 >nul"'
+try {
+  $script:QaOwnedMode = $true; $script:QaOwnedJobName = $b.Name
+  Start-QaLineage
+  $gate2 = New-Object System.Threading.ManualResetEventSlim $false
+  $entered2 = New-Object System.Threading.ManualResetEventSlim $false
+  $script:QaLineage.CaptureEntered = $entered2; $script:QaLineage.CaptureGate = $gate2; $script:QaLineage.JoinMs = 300
+  $held = $script:QaLineage
+  Resume-TestRoot $b
+  [void]$entered2.Wait(10000)
+  $out.close_incomplete = Close-QaLineage
+  $out.close_clears = ($null -eq $script:QaLineage)
+  $gate2.Set()
+  $deadline = [Diagnostics.Stopwatch]::StartNew()
+  while ($held.WorkerRunning -and $deadline.ElapsedMilliseconds -lt 10000) { Start-Sleep -Milliseconds 20 }
+} finally { Stop-TestRoot $b }
+# an ordinary shutdown is complete and silent
+$c = New-TestRoot 'cmd.exe /c "ping -n 2 127.0.0.1 >nul"'
+try {
+  $script:QaOwnedMode = $true; $script:QaOwnedJobName = $c.Name
+  Start-QaLineage
+  Resume-TestRoot $c
+  Start-Sleep -Milliseconds 1500
+  $kept = $script:QaLineage
+  $out.close_complete = Close-QaLineage
+  $out.complete = [ordered]@{ incomplete = $kept.ShutdownIncomplete; running = $kept.WorkerRunning; port_closed = $kept.PortClosed; held = $kept.HeldHandles; late = $kept.LateClosed }
+  $out.close_twice = Close-QaLineage
+} finally { Stop-TestRoot $c }
+# a new arm is refused while the watcher before it did not shut down cleanly
+$d = New-TestRoot 'cmd.exe /c "ping -n 3 127.0.0.1 >nul"'
+try {
+  $script:QaOwnedMode = $true; $script:QaOwnedJobName = $d.Name
+  Start-QaLineage
+  $gate3 = New-Object System.Threading.ManualResetEventSlim $false
+  $entered3 = New-Object System.Threading.ManualResetEventSlim $false
+  $script:QaLineage.CaptureEntered = $entered3; $script:QaLineage.CaptureGate = $gate3; $script:QaLineage.JoinMs = 300
+  $held3 = $script:QaLineage
+  Resume-TestRoot $d
+  [void]$entered3.Wait(10000)
+  try { Start-QaLineage; $out.restart = 'ARMED' } catch { $out.restart = $_.Exception.Message }
+  $gate3.Set()
+  $deadline = [Diagnostics.Stopwatch]::StartNew()
+  while ($held3.WorkerRunning -and $deadline.ElapsedMilliseconds -lt 10000) { Start-Sleep -Milliseconds 20 }
+} finally { Stop-TestRoot $d }
+$out | ConvertTo-Json -Compress -Depth 4
+"""
+
+    def test_dispose_leaves_no_handle_open_and_an_incomplete_shutdown_is_told(self):
+        out = self.ps(self.HELPERS + self.DISPOSE, timeout=300)
+        self.assertTrue(out["entered"], "a capture was held with its process open")
+        self.assertTrue(out["incomplete"])  # the wait ran out while the worker was inside the capture
+        self.assertTrue(out["running_after_dispose"])
+        self.assertFalse(out["port_closed_while_held"])  # the worker owns the port: it is not closed under a thread that may still wait on it
+        self.assertFalse(out["running_after_release"])
+        self.assertEqual((out["late_closed"], out["held_handles"], out["port_closed"]), (1, 0, True))  # the late capture closed its own handle; nothing is left, the port is closed
+        self.assertIn("did not stop within the shutdown wait", out["close_incomplete"])
+        self.assertTrue(out["close_clears"])
+        self.assertIsNone(out["close_complete"])
+        self.assertEqual(out["complete"], {"incomplete": False, "running": False, "port_closed": True, "held": 0, "late": 0})
+        self.assertIsNone(out["close_twice"])
+        self.assertIn("did not stop within the shutdown wait", out["restart"])  # Start-QaLineage refuses to arm beside a watcher that did not shut down cleanly
+
+    # FIX-RT-1 review 2, D1: a thread that was made and never started owns nothing, and Arm surfaces the exception of Begin
+    START_FAULT = r"""
+function Wait-Worker($w) { $limit = [Diagnostics.Stopwatch]::StartNew(); while ($w.WorkerRunning -and $limit.ElapsedMilliseconds -lt 10000) { Start-Sleep -Milliseconds 20 } }
+$out = [ordered]@{}
+$global:FaultStage = ''; $global:FaultJoinMs = 0; $global:Probe = $null
+[ModOps.SkyrimQaLineage]::Fault = [Action[ModOps.SkyrimQaLineage+Watcher, string]]{
+  param($w, $stage)
+  $global:Probe = $w
+  if ($stage -eq $global:FaultStage) { if ($global:FaultJoinMs) { $w.JoinMs = $global:FaultJoinMs }; throw ('injected ' + $stage + ' fault') }
+}
+# the failure comes after the completion port was made and associated and the thread object was made, before the thread started
+$a = New-TestRoot 'cmd.exe /c "ping -n 2 127.0.0.1 >nul"'
+try {
+  $global:FaultStage = 'before-start'
+  try { [void][ModOps.SkyrimQaLineage]::Arm($a.Name, 8); $out.before_start = 'ARMED' } catch { $out.before_start = $_.Exception.Message }
+  $p = $global:Probe
+  $out.before_start_facts = [ordered]@{ seen = ($null -ne $p); started = $p.Started; worker_running = $p.WorkerRunning; port_closed = $p.PortClosed; held = $p.HeldHandles; incomplete = $p.ShutdownIncomplete }
+} finally { Stop-TestRoot $a }
+# the failure comes after the thread started, and the disposal that follows throws (a negative wait): the exception that reaches the caller is still the one of Begin
+$b = New-TestRoot 'cmd.exe /c "ping -n 2 127.0.0.1 >nul"'
+try {
+  $global:FaultStage = 'after-start'; $global:FaultJoinMs = -2; $global:Probe = $null
+  try { [void][ModOps.SkyrimQaLineage]::Arm($b.Name, 8); $out.after_start = 'ARMED' } catch { $out.after_start = $_.Exception.Message }
+  $p = $global:Probe
+  Wait-Worker $p
+  $out.after_start_facts = [ordered]@{ started = $p.Started; worker_running = $p.WorkerRunning; port_closed = $p.PortClosed; held = $p.HeldHandles; incomplete = $p.ShutdownIncomplete }
+} finally { Stop-TestRoot $b }
+# a join that throws still closes the handles of the members, and tells the shutdown incomplete
+[ModOps.SkyrimQaLineage]::Fault = $null
+$c = New-TestRoot 'cmd.exe /c "ping -n 2 127.0.0.1 >nul"'
+try {
+  $w = [ModOps.SkyrimQaLineage]::Arm($c.Name, 8)
+  $limit = [Diagnostics.Stopwatch]::StartNew(); while ($w.HeldHandles -lt 1 -and $limit.ElapsedMilliseconds -lt 10000) { Start-Sleep -Milliseconds 20 }
+  $out.held_before = $w.HeldHandles
+  $w.JoinMs = -2
+  try { $w.Dispose(); $out.dispose = 'RETURNED' } catch { $out.dispose = $_.Exception.Message }
+  $out.join_throws_facts = [ordered]@{ started = $w.Started; held = $w.HeldHandles; incomplete = $w.ShutdownIncomplete }
+  Wait-Worker $w
+  $out.join_throws_port_closed = $w.PortClosed
+} finally { Stop-TestRoot $c }
+$out | ConvertTo-Json -Compress -Depth 4
+"""
+
+    def test_a_failed_begin_releases_the_port_without_joining_and_surfaces_its_own_exception(self):
+        out = self.ps(self.HELPERS + self.START_FAULT, timeout=300)
+        self.assertIn("injected before-start fault", out["before_start"])  # the exception of Begin, not a ThreadStateException of the disposal
+        self.assertEqual(out["before_start_facts"], {"seen": True, "started": False, "worker_running": False, "port_closed": True, "held": 0, "incomplete": False})
+        self.assertIn("injected after-start fault", out["after_start"])  # the disposal threw (negative wait), the caller still gets Begin's own exception
+        self.assertNotIn("millisecondsTimeout", out["after_start"])  # the parameter name of the disposal's ArgumentOutOfRangeException (the message text is localized)
+        self.assertEqual(out["after_start_facts"], {"started": True, "worker_running": False, "port_closed": True, "held": 0, "incomplete": True})  # the worker closed its own port; the join that threw is not a clean shutdown
+        self.assertGreaterEqual(out["held_before"], 1, "the root of the job was a member with a handle")
+        self.assertIn("millisecondsTimeout", out["dispose"])  # Dispose threw ...
+        self.assertEqual(out["join_throws_facts"], {"started": True, "held": 0, "incomplete": True})  # ... and closed the handles of its members all the same
+        self.assertTrue(out["join_throws_port_closed"])
+
+    # FIX-RT-1 review 2, D2: a watcher whose shutdown was incomplete or threw is kept in a latch, and nothing is armed beside it
+    LEFTOVER = r"""
+function Wait-Worker($w) { $limit = [Diagnostics.Stopwatch]::StartNew(); while ($w.WorkerRunning -and $limit.ElapsedMilliseconds -lt 10000) { Start-Sleep -Milliseconds 20 } }
+$script:QaOwnedMode = $true
+function Test-Sequence([string]$Name, [int]$JoinMs, $Out) {
+  # the first job holds a capture (its worker sits inside the capture), the second job is a fresh one: an arm on it does not meet the old port, so only the latch can refuse it
+  $one = New-TestRoot 'cmd.exe /c "ping -n 3 127.0.0.1 >nul"'
+  $two = New-TestRoot 'cmd.exe /c "ping -n 3 127.0.0.1 >nul"'
+  try {
+    $script:QaOwnedJobName = $one.Name
+    Start-QaLineage
+    $gate = New-Object System.Threading.ManualResetEventSlim $false
+    $entered = New-Object System.Threading.ManualResetEventSlim $false
+    $held = $script:QaLineage
+    $held.CaptureEntered = $entered; $held.CaptureGate = $gate; $held.JoinMs = $JoinMs
+    Resume-TestRoot $one
+    [void]$entered.Wait(10000)
+    $Out[$Name + '_close'] = Close-QaLineage
+    $Out[$Name + '_latched'] = [object]::ReferenceEquals($script:QaLineageLeft, $held)
+    $script:QaOwnedJobName = $two.Name
+    try { Start-QaLineage; $Out[$Name + '_start1'] = 'ARMED' } catch { $Out[$Name + '_start1'] = $_.Exception.Message }
+    $Out[$Name + '_armed1'] = ($null -ne $script:QaLineage)
+    try { Start-QaLineage; $Out[$Name + '_start2'] = 'ARMED' } catch { $Out[$Name + '_start2'] = $_.Exception.Message }
+    $Out[$Name + '_armed2'] = ($null -ne $script:QaLineage)
+    $Out[$Name + '_still_latched'] = [object]::ReferenceEquals($script:QaLineageLeft, $held)
+    $gate.Set()
+    Wait-Worker $held
+    $Out[$Name + '_gone'] = [ordered]@{ running = $held.WorkerRunning; port_closed = $held.PortClosed; held = $held.HeldHandles }
+    try { Start-QaLineage; $Out[$Name + '_start3'] = 'ARMED' } catch { $Out[$Name + '_start3'] = $_.Exception.Message }
+    $Out[$Name + '_armed3'] = ($null -ne $script:QaLineage)
+    $Out[$Name + '_latch_cleared'] = ($null -eq $script:QaLineageLeft)
+    $Out[$Name + '_close3'] = Close-QaLineage
+  } finally { Stop-TestRoot $one; Stop-TestRoot $two; $script:QaLineage = $null; $script:QaLineageLeft = $null }
+}
+Initialize-QaLineageNative
+$out = [ordered]@{}
+Test-Sequence 'timeout' 300 $out   # the join ran out of time
+Test-Sequence 'throw' -2 $out      # the join threw
+# an ordinary shutdown leaves no latch
+$h = New-TestRoot 'cmd.exe /c "ping -n 2 127.0.0.1 >nul"'
+try {
+  $script:QaOwnedJobName = $h.Name
+  Start-QaLineage
+  Resume-TestRoot $h
+  Start-Sleep -Milliseconds 1000
+  $out.plain_close = Close-QaLineage
+  $out.plain_latch = ($null -ne $script:QaLineageLeft)
+} finally { Stop-TestRoot $h }
+# the latch is cleared only when the worker has left AND its port is closed (a stand-in for each half, since a real watcher passes both at once)
+$script:QaLineageLeft = [pscustomobject]@{ WorkerRunning = $false; PortClosed = $false }
+$out.port_open = Get-QaLineageLeftover
+$out.port_open_kept = ($null -ne $script:QaLineageLeft)
+$script:QaLineageLeft = [pscustomobject]@{ WorkerRunning = $true; PortClosed = $true }
+$out.worker_running = Get-QaLineageLeftover
+$out.worker_running_kept = ($null -ne $script:QaLineageLeft)
+$script:QaLineageLeft = [pscustomobject]@{ WorkerRunning = $false; PortClosed = $true }
+$out.both = Get-QaLineageLeftover
+$out.both_cleared = ($null -eq $script:QaLineageLeft)
+$out | ConvertTo-Json -Compress -Depth 4
+"""
+
+    def test_a_watcher_that_did_not_shut_down_cleanly_is_never_forgotten_and_nothing_is_armed_beside_it(self):
+        out = self.ps(self.HELPERS + self.LEFTOVER, timeout=300)
+        for name, close_text in (("timeout", "did not stop within the shutdown wait"), ("throw", "shutdown failed")):
+            self.assertIn(close_text, out[name + "_close"], name)  # Close-QaLineage tells it
+            self.assertTrue(out[name + "_latched"], name)  # ... and keeps the watcher
+            for key in ("_start1", "_start2"):  # Close, then Start; and two Starts in a row: the second refuses as the first did
+                self.assertIn("worker of an earlier watcher is still running", out[name + key], name + key)
+            self.assertEqual((out[name + "_armed1"], out[name + "_armed2"]), (False, False), name)  # nothing was armed beside the old worker
+            self.assertTrue(out[name + "_still_latched"], name)  # a refusal does not clear the latch
+            self.assertEqual(out[name + "_gone"], {"running": False, "port_closed": True, "held": 0}, name)
+            self.assertEqual((out[name + "_start3"], out[name + "_armed3"], out[name + "_latch_cleared"], out[name + "_close3"]), ("ARMED", True, True, None), name)  # worker gone and port closed: armed again
+        self.assertEqual((out["plain_close"], out["plain_latch"]), (None, False))
+        self.assertIn("completion port of an earlier watcher is not closed", out["port_open"])
+        self.assertTrue(out["port_open_kept"])
+        self.assertIn("worker of an earlier watcher is still running", out["worker_running"])
+        self.assertTrue(out["worker_running_kept"])
+        self.assertEqual((out["both"], out["both_cleared"]), (None, True))
+
+    def test_the_producer_records_an_incomplete_shutdown_as_a_lifecycle_error_and_never_as_success(self):
+        import re
+        text = (ROOT / "scripts" / "runtime" / "Invoke-QaLaunch.ps1").read_text(encoding="utf-8-sig")
+        main = text[text.index("function Invoke-QaAutomatedLaunch"):]
+        self.assertIn("finally { $lineageLeft = Close-QaLineage; if ($lineageLeft) { $result.lifecycle_errors += [string]$lineageLeft } }", main)
+        self.assertEqual(len(re.findall(r"Close-QaLineage", main)), 1)
+
+    def test_the_watcher_on_real_nested_jobs(self):
+        out = self.ps(self.SCRIPT, timeout=300)
+        # A: the tree is complete, in order, every process read, and the record is the closed shape the reader takes
+        record = out["record"]
+        self.assertTrue(modops._qa_game_lineage(record))
+        self.assertEqual(record["source"], modops.QA_LINEAGE_SOURCE)
+        events = record["events"]
+        self.assertEqual((events["received"] == events["expected"], events["overflow"], events["ignored"], events["port_error"], events["counter_error"]), (True, False, 0, 0, 0))
+        self.assertIs(events["settled"], True)  # a confirmed observation
+        members = record["members"]
+        self.assertEqual([m["seq"] for m in members], list(range(1, len(members) + 1)))
+        self.assertEqual(len(members), events["received"])
+        self.assertTrue(all(m["error"] == 0 and m["in_job"] == 1 and m["image"] and m["creation_filetime"] and m["parent_pid"] for m in members), members)
+        names = [os.path.basename(m["image"]).lower() for m in members]
+        self.assertEqual(names[0], "cmd.exe")  # the root was already in the job: the association itself reports it
+        self.assertEqual((members[0]["pid"], members[0]["parent_pid"]), (out["root_pid"], out["self_pid"]))
+        self.assertEqual((names.count("ping.exe"), names.count("cmd.exe")), (2, 1))
+        by_pid = {m["pid"]: m for m in members}
+        for m in members[1:]:
+            self.assertIn(m["parent_pid"], by_pid, m)  # every other process names a creator that is a member, and was created before it
+            self.assertLess(by_pid[m["parent_pid"]]["creation_filetime"], m["creation_filetime"])
+        self.assertTrue(out["closed"])
+        self.assertIn("could not be associated", out["second_arm"])  # one port per job: a second arm is refused, not shared
+        # B: loss shows
+        self.assertLess(out["lost"]["received"], out["lost"]["expected"])
+        self.assertIs(out["lost"]["settled"], False)
+        self.assertIs(out["lost_record"]["events"]["settled"], False)  # the producer's record carries it too (Get-QaGameLineage)
+        self.assertTrue(modops._qa_game_lineage(out["lost_record"]))
+        self.assertIn("not settled", modops.tf_game_lineage(out["lost_record"], {"pid": 1, "creation_filetime": 1}, "folder")[0])
+        # C: overflow shows
+        self.assertEqual((out["overflow"]["overflow"], out["overflow"]["members"], out["overflow"]["received"] == out["overflow"]["expected"], out["overflow"]["received"] > 3),
+                         (True, 3, True, True))
+        # D, E, F: the refusals
+        self.assertIn("could not be opened", out["missing"])
+        self.assertIn("did not become quiet", out["busy"])
+        self.assertIn("needs owned mode", out["unowned"])
+        self.assertIsNone(out["unarmed_record"])
+
+    def test_the_wrappers_and_the_library_text_follow_the_record_the_reader_takes(self):
+        import re
+        text = PS_LIBRARY.read_text(encoding="utf-8-sig")
+        self.assertEqual(int(re.search(r"\$script:QaLineageMax = (\d+)", text).group(1)), modops.QA_LINEAGE_MAX)
+        for name in ("Initialize-QaLineageNative", "Start-QaLineage", "Get-QaGameLineage", "Close-QaLineage"):  # the seam the producer calls and the stub of the producer tests defines
+            self.assertEqual(text.count("function " + name + " "), 1, name)
+        record = text[text.index("function Get-QaGameLineage"):text.index("function Close-QaLineage")]
+        for key in modops.QA_LINEAGE_MEMBER_KEYS:
+            self.assertIn(f"{key} = ", record, key)
+        for key in modops.QA_LINEAGE_EVENT_KEYS:
+            self.assertIn(f"{key} = ", record, key)
+        self.assertIn(f"source = '{modops.QA_LINEAGE_SOURCE}'", record)
+        # the job is opened with SET_ATTRIBUTES and QUERY only for the association and QUERY only afterwards, and every open handle is closed in the same call
+        native = text[text.index("function Initialize-QaLineageNative"):text.index("function Start-QaLineage")]
+        self.assertEqual(native.count("OpenJobObjectW(JobQuery, false"), 2)  # the counter reads and the membership test: QUERY only, each closed in its own call
+        self.assertEqual(native.count("OpenJobObjectW(JobQuery | JobSetAttributes, false"), 1)  # the association: the one place with SET_ATTRIBUTES
+        self.assertEqual(native.count("CloseHandle(job)"), 3)  # a job handle is closed on every path that opens one
+        self.assertNotIn("TerminateJobObject", native)
+        self.assertNotIn("AssignProcessToJobObject", native)
+        self.assertNotIn("JOB_OBJECT_ALL_ACCESS", native)
+        self.assertEqual(native.count("Process.Start"), 0)
+        self.assertIsNone(re.search(r"(?i)Invoke-Expression|\biex\b", native))
+
+
 if __name__ == "__main__":
     unittest.main()

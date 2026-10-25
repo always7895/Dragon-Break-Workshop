@@ -29,7 +29,20 @@ ap = apt.ap
 DRIVE = "C" + ":"  # kept out of the literal text: the public-export privacy gate rejects drive paths
 DROP = object()
 SESSION = "0123456789abcdef0123456789abcdef"
-PARENT = {"pid": 100, "image": DRIVE + "\\Tools\\Skyrim\\skse64_loader.exe"}
+GAME_PID, GAME_CREATED = 4242, 123  # the game process make() records (result.json, launch-identity.json.game.json) and the lineage names
+
+
+def lineage_record(folder, pid=GAME_PID, created=GAME_CREATED) -> dict:
+    """A game_lineage record the producer could write for a launch whose game (pid, created) was started by an SKSE loader of `folder`: the producer's host, MO2, the loader and the
+    game, reported in that order by the owned job, every process read completely and in the job, and the packets received equal to the processes the job counted."""
+    def member(seq, member_pid, member_created, parent, image):
+        return {"seq": seq, "pid": member_pid, "creation_filetime": member_created, "parent_pid": parent, "image": image, "in_job": 1, "error": 0}
+    return {"source": modops.QA_LINEAGE_SOURCE,
+            "events": {"received": 4, "expected": 4, "ignored": 0, "overflow": False, "settled": True, "port_error": 0, "counter_error": 0},
+            "members": [member(1, 5000, 40, 4000, DRIVE + "\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"),
+                        member(2, 4241, 90, 5000, DRIVE + "\\Dedicated\\ModOrganizer.exe"),
+                        member(3, 100, 100, 4241, str(folder) + "\\skse64_loader.exe"),
+                        member(4, pid, created, 100, str(folder) + "\\SkyrimSE.exe")]}
 SKSE_OK = "SKSE64 runtime: initialize (version = 2.3.1 01070680)\nplugin A.dll (00000001 A 00000001) loaded correctly (handle 1)\n"
 LISTS = ("modlist.txt", "plugins.txt", "loadorder.txt", "archives.txt")
 NO_LISTS = {leaf: [None, None] for leaf in LISTS}  # trial_lists of a launch that changed no list (S5a-3m)
@@ -59,6 +72,104 @@ RECIPES = {
 
 def sha(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
+
+
+# QS5 attempt 4 (run-20261024T131814252Z-0cfe2fc3, FIX-RT-1), minimised to the facts that decided Table F: the producer recorded no game parent and an empty steam_in_job, MO2 rewrote the
+# trial profile's modlist.txt beside the measured rewrites, the owner touched the PC 52 s into the run and -NoVision left VISION_UNAVAILABLE. The hashes are the captured ones.
+A4_RESULT = {"owner_input_at_s": 52, "steam_in_job": [], "nxm_box": {"evaluations": 0, "entries": [], "action_count": 0}}
+A4_REWRITE = [("Skyrim.ini", "SEED_INI_APPEND", "61c151bc60d5d737dad3d65a99a48d9bb8b50812b6b9f1f993323f0337813fa8", "d3c99fd9eafb0d5006254f017e0cefacf9dd0155e72a7ff46bb9106c74683dd5"),
+              ("SkyrimCustom.ini", "CUSTOM_INI_LOCAL_SAVES", "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+               "8366576f9fd230224a93fe943f4bdd2e0ec7759f65434dc3e83493d0e06a291e"),
+              ("SkyrimPrefs.ini", "PREFS_REWRITE", "670ed944afdd5ab7d402370d0670e9d8df98b9b731c0f0e89133fab9c2bfb5cc", "667fdd1dfd82505bdaba6dc85b5e3060b6645e0b23e320775bdeed034495b880"),
+              ("initweaks.ini", "ADDED_PINNED", None, "c35e72b526cf46723f3559435de33c388f431966e48f66dfb6556283609cd27c"),
+              ("loadorder.txt", "LIST_REWRITE", "9649c8722c0debf46f205e706d45bd50cc40cb9abbc1aad249988e7c0cd22292", "07bf11accd609dc045d94921532fb927d96ae4144fecf487682ce59865512756"),
+              ("lockedorder.txt", "ADDED_PINNED", None, "9962fbb07e4c40c4c39b6fe7cedf3f1527cdda5ad0a60d7d53a872b5ae52812d"),
+              ("plugins.txt", "LIST_REWRITE", "9962fbb07e4c40c4c39b6fe7cedf3f1527cdda5ad0a60d7d53a872b5ae52812d", "c340a11119d02896db8eda98a5c7842f1eff8df17700bcd1c7484538a234fbe5"),
+              ("settings.ini", "CONTENT_EQUAL", "40196cc186af865412c5ef0f629355ad7bf96dcc61907d41df8c00ebfaf2c7fb", "40196cc186af865412c5ef0f629355ad7bf96dcc61907d41df8c00ebfaf2c7fb")]
+A4_MODLIST = ("f09d20736a6cd8c47699bc15505843f2627126d86ef1e0e15965ad667bfb055f", "f1d84554137ea2a961773a547808a313e1f70cf41006f12c8f4476439152c56e")
+A4_LISTS = {"archives.txt": [None, None], "loadorder.txt": [A4_REWRITE[4][2], A4_REWRITE[4][3]], "modlist.txt": list(A4_MODLIST), "plugins.txt": [A4_REWRITE[6][2], A4_REWRITE[6][3]]}
+
+
+def a4_captured(lists, changes):
+    """The captured facts of attempt 4 (changes: its trial_changes; lists: its trial_lists), with the rewrite entries it measured."""
+    return {"crash_dumps": [], "trial_changes": list(changes), "trial_lists": lists,
+            "trial_rewrite": [entry(leaf, rule, before, after, "{name}") for leaf, rule, before, after in A4_REWRITE]}
+
+
+def renumber(record):
+    for number, member in enumerate(record["members"], 1):
+        member["seq"] = number
+
+
+def swapped_order(record, folder):
+    record["members"][2], record["members"][3] = record["members"][3], record["members"][2]
+    renumber(record)
+
+
+# One entry per clause of modops.tf_game_lineage that can refuse: label -> (edit(record, folder), a text of the problem it must state). The record is lineage_record(folder), valid.
+LINEAGE_REFUSALS = {
+    "an error of the event queue": (lambda r, f: r["events"].update(port_error=5), "event source reported an error"),
+    "an error of the job counter": (lambda r, f: r["events"].update(counter_error=5), "event source reported an error"),
+    "an observation that was never settled against the counter": (lambda r, f: r["events"].update(settled=False), "not settled"),
+    "an observation that is unsettled although every count agrees": (lambda r, f: r["events"].update(settled=False, received=4, expected=4), "not settled"),
+    "more processes than the record holds": (lambda r, f: r["events"].update(overflow=True), "more processes joined"),
+    "a packet that is not a process event": (lambda r, f: r["events"].update(ignored=1), "not a process event"),
+    "a lost event": (lambda r, f: r["events"].update(expected=5), "events lost or surplus"),
+    "a surplus event": (lambda r, f: r["events"].update(received=5), "events lost or surplus"),
+    "a member missing from the record": (lambda r, f: r["members"].pop(0), "does not hold every process event"),
+    "the last member missing from the record": (lambda r, f: r["members"].pop(), "does not hold every process event"),
+    "events out of order": (lambda r, f: r["members"][1].update(seq=7), "consecutive order"),
+    "a repeated process id": (lambda r, f: r["members"][0].update(pid=4241), "repeats"),
+    "a member read with an error": (lambda r, f: r["members"][0].update(error=5), "not read completely"),
+    "a member not in the job": (lambda r, f: r["members"][0].update(in_job=0), "not read completely"),
+    "a member whose job membership is unknown": (lambda r, f: r["members"][0].update(in_job=-1), "not read completely"),
+    "a member without an image": (lambda r, f: r["members"][0].update(image=None), "not read completely"),
+    "a member without a creation time": (lambda r, f: r["members"][0].update(creation_filetime=None), "not read completely"),
+    "a member without a creator": (lambda r, f: r["members"][0].update(parent_pid=None), "not read completely"),
+    "a Steam member": (lambda r, f: r["members"][0].update(image=DRIVE + "\\Steam\\steamwebhelper.exe"), "Steam"),
+    "a Steam overlay member": (lambda r, f: r["members"][0].update(image=DRIVE + "\\Steam\\GameOverlayUI.exe"), "Steam"),
+    "a member whose image is no absolute path": (lambda r, f: r["members"][0].update(image="powershell.exe"), "not an absolute path"),
+    "no loader": (lambda r, f: r["members"][2].update(image=str(f) + "\\skse64_loader.exe.bak"), "0 skse64_loader.exe"),
+    "a file name that only ends like the loader": (lambda r, f: r["members"][2].update(image=str(f) + "\\xskse64_loader.exe"), "0 skse64_loader.exe"),
+    "a second loader": (lambda r, f: r["members"][1].update(image=str(f) + "\\skse64_loader.exe"), "2 skse64_loader.exe"),
+    "no game": (lambda r, f: r["members"][3].update(image=str(f) + "\\SkyrimSE.exe.bak"), "0 SkyrimSE.exe"),
+    "a second game": (lambda r, f: r["members"][1].update(image=str(f) + "\\SkyrimSE.exe"), "2 SkyrimSE.exe"),
+    "another game process than the result's": (lambda r, f: r["members"][3].update(pid=9999), "not the game process of the result"),
+    "another creation time than the result's": (lambda r, f: r["members"][3].update(creation_filetime=GAME_CREATED + 1), "not the game process of the result"),
+    "a creator that is not the loader": (lambda r, f: r["members"][3].update(parent_pid=4241), "creator is not"),
+    "a loader created after the game": (lambda r, f: r["members"][2].update(creation_filetime=GAME_CREATED + 1), "before the game"),
+    "a loader created with the game's own creation time": (lambda r, f: r["members"][2].update(creation_filetime=GAME_CREATED), "before the game"),
+    "a loader reported after the game": (swapped_order, "before the game"),
+    "a loader of another folder": (lambda r, f: r["members"][2].update(image=DRIVE + "\\Elsewhere\\skse64_loader.exe"), "bound game folder"),
+    "a game of another folder": (lambda r, f: r["members"][3].update(image=DRIVE + "\\Elsewhere\\SkyrimSE.exe"), "bound game folder"),
+    "a loader in a subfolder of the game's": (lambda r, f: r["members"][2].update(image=str(f) + "\\sub\\skse64_loader.exe"), "bound game folder"),
+    "a loader of a sibling folder with the same prefix": (lambda r, f: r["members"][2].update(image=str(f) + "2\\skse64_loader.exe"), "bound game folder"),
+}
+# Spellings of the same files that still prove the lineage: the comparison is by name and folder, case-insensitive and separator-insensitive.
+LINEAGE_SPELLINGS = {
+    "upper case": lambda r, f: (r["members"][2].update(image=str(f).upper() + "\\SKSE64_LOADER.EXE"), r["members"][3].update(image=str(f).upper() + "\\SKYRIMSE.EXE")),
+    "forward slashes": lambda r, f: (r["members"][2].update(image=str(f).replace("\\", "/") + "/skse64_loader.exe"), r["members"][3].update(image=str(f).replace("\\", "/") + "/SkyrimSE.exe")),
+    "a doubled separator": lambda r, f: r["members"][2].update(image=str(f) + "\\\\skse64_loader.exe"),
+}
+# Shapes the reader refuses outright (RESULT_INVALID), whatever they would prove: label -> edit(record).
+LINEAGE_MALFORMED = {
+    "an extra key of the record": lambda r: r.update(extra=1), "another source": lambda r: r.update(source="CIM"), "no events": lambda r: r.pop("events"),
+    "an events key missing": lambda r: r["events"].pop("ignored"), "an extra events key": lambda r: r["events"].update(extra=0),
+    "an overflow that is no boolean": lambda r: r["events"].update(overflow=0), "a negative count": lambda r: r["events"].update(received=-1),
+    "a settled flag that is no boolean": lambda r: r["events"].update(settled=1), "a settled flag that is text": lambda r: r["events"].update(settled="true"),
+    "no settled flag": lambda r: r["events"].pop("settled"),
+    "a count that is text": lambda r: r["events"].update(expected="4"), "a count that is a boolean": lambda r: r["events"].update(ignored=True),
+    "a count past 32 bits": lambda r: r["events"].update(port_error=1 << 32), "members that are no list": lambda r: r.update(members="x"),
+    "too many members": lambda r: r.update(members=[dict(r["members"][0], seq=n + 1, pid=n + 1) for n in range(modops.QA_LINEAGE_MAX + 1)]),
+    "an extra member key": lambda r: r["members"][0].update(extra=1), "a member key missing": lambda r: r["members"][0].pop("error"),
+    "a job membership that is a boolean": lambda r: r["members"][0].update(in_job=True), "a job membership of 2": lambda r: r["members"][0].update(in_job=2),
+    "a sequence of 0": lambda r: r["members"][0].update(seq=0), "a pid of 0": lambda r: r["members"][0].update(pid=0), "a pid past 32 bits": lambda r: r["members"][0].update(pid=1 << 32),
+    "a creation time of 0": lambda r: r["members"][0].update(creation_filetime=0), "a creation time past 63 bits": lambda r: r["members"][0].update(creation_filetime=1 << 63),
+    "a creator of 0": lambda r: r["members"][0].update(parent_pid=0), "an empty image": lambda r: r["members"][0].update(image=""),
+    "an image that is no text": lambda r: r["members"][0].update(image=5), "an image past 1024 characters": lambda r: r["members"][0].update(image="x" * 1025),
+    "a negative error": lambda r: r["members"][0].update(error=-1), "an error past 32 bits": lambda r: r["members"][0].update(error=1 << 32),
+    "the old game_parent shape": lambda r: (r.clear(), r.update(pid=321, image="skse64_loader.exe")),
+}
 
 
 def compact(value) -> bytes:
@@ -236,7 +347,7 @@ class AssessTests(apt.ProtectionFixture):
                 "screenshots_skipped": "NO_VISION_AUTOMATED", "stray_save_move": "SKIPPED_AUTOMATED", "pid": 4242, "creation_filetime": 123, "remaining": [],
                 "game_stop": "closed", "game_exit_code": 0, "stray_save_files_moved": [], "formal_root_new_files": [],
                 "formal_saves_after": {"pass": True, "count": 1, "added": [], "removed": [], "changed": []}, "crash_logs": [], "vision": "UNAVAILABLE",
-                "remaining_owned": [], "remaining_foreign": [], "remaining_unknown": [], "steam_in_job": [], "game_parent": dict(PARENT)}
+                "remaining_owned": [], "remaining_foreign": [], "remaining_unknown": [], "steam_in_job": [], "game_lineage": lineage_record(self.game_data.parent)}
         for key, value in (result or {}).items():
             base.pop(key, None) if value is DROP else base.__setitem__(key, value)
         if log is not None:
@@ -245,7 +356,7 @@ class AssessTests(apt.ProtectionFixture):
             put(name, b"Unhandled exception\n")
         put("launch-identity.json", {"pid": 4241, "creation_filetime": "9", "executable": str(st.mo2 / "ModOrganizer.exe"), "profile": st.name,
                                      "argv": ["-p", f'"{st.name}"', "run", "-e", '"SKSE"']})
-        put("launch-identity.json.game.json", {"pid": 4242, "creation_filetime": "123", "executable": PARENT["image"], "profile": st.name, "mo2_pid": 4241,
+        put("launch-identity.json.game.json", {"pid": 4242, "creation_filetime": "123", "executable": str(self.game_data.parent / "SkyrimSE.exe"), "profile": st.name, "mo2_pid": 4241,
                                                "mo2_creation_filetime": "9"})
         for name, data in (files or {}).items():
             put(name, data)
@@ -367,7 +478,8 @@ class AssessTests(apt.ProtectionFixture):
                    {"binding_edit": lambda b: b["formal_baseline"].update(sha256="9" * 64)}],
             "F1b": [{"result": {"formal_saves_after": DROP}}, {"result": {"formal_saves_after": DROP, "formal_unverified_reason": "DEADLINE"}}],
             "F2": [{"result": {"exited_after_s": 40, "exit_code": 0}}, {"captured": {"crash_dumps": ["crashDumps/x.dmp"]}}, {"files": {"crash-9.log": b"x"}, "result": {"crash_logs": DROP}}],
-            "F3": [{"result": {"game_parent": {"pid": 100, "image": DRIVE + "\\Tools\\steam.exe"}}}, {"result": {"game_parent": DROP}}],
+            "F3": [{"result": {"game_lineage": self.lineage(lambda r: r["members"][2].update(image=str(self.game_data.parent / "steam.exe")))}},
+                   {"result": {"game_lineage": self.lineage(lambda r: r["events"].update(expected=5))}}, {"result": {"game_lineage": DROP}}],
             "F4": [{"result": {"remaining": ["SkyrimSE:1"], "remaining_foreign": []}}],
             "F7": [{"orig_extra": [("LISTS_CHANGED_SINCE_LAUNCH", "warn")]}, {"result": {"skipped_screenshots_not_ready": 2}},
                    {"result": {"target_capture_error": "TARGET_CAPTURE_NOT_READY: x"}}, {"captured": {"trial_changes": ["profile:{name}/modlist.txt"]}}],
@@ -540,7 +652,7 @@ class AssessTests(apt.ProtectionFixture):
             "an audit without INI states": ("PREAUDIT_INVALID", {"report_edit": lambda r: r["audit"]["profile"].pop("ini_files")}),
             "a crash log nobody records": ("CRASH_LOG_LISTING", {"files": {"crash-9.log": b"x"}, "result": {"crash_logs": ["crash-1.log"]}}),
             "an identity of another profile": ("IDENTITY_CONTRADICTION", {"files": {"launch-identity.json.game.json": compact({
-                "pid": 4242, "creation_filetime": "123", "executable": PARENT["image"], "profile": "Other", "mo2_pid": 4241, "mo2_creation_filetime": "9"})}}),
+                "pid": 4242, "creation_filetime": "123", "executable": str(self.game_data.parent / "SkyrimSE.exe"), "profile": "Other", "mo2_pid": 4241, "mo2_creation_filetime": "9"})}}),
         }
         for label, (code, spec) in refusals.items():
             with self.subTest(label):
@@ -621,7 +733,7 @@ class AssessTests(apt.ProtectionFixture):
                  "formal_saves_before": {"pass": True, "count": 1}, "not_started": "OWNER_ACTIVE", "owner_idle_s": 1.5, "finished": "2026-10-10T00:00:01Z"}
         doc = self.assess(self.rewrite(self.make(), early))
         self.assertEqual((doc["row"], doc["terminal"], doc["code"]), ("F11", "HARD_STOP", "RUNTIME_OUTCOME_UNLISTED"))
-        refusal = self.make({"startup_refusal": "OWNER_PROCESS_RUNNING", "pid": DROP, "creation_filetime": DROP, "game_parent": DROP, "verdict": DROP}, verdict="absent")
+        refusal = self.make({"startup_refusal": "OWNER_PROCESS_RUNNING", "pid": DROP, "creation_filetime": DROP, "game_lineage": DROP, "verdict": DROP}, verdict="absent")
         self.assertEqual(self.assess(refusal)["row"], "F11")
 
     def test_a_formal_precheck_failure_that_could_not_be_completed_is_f1b_not_f1(self):
@@ -769,7 +881,6 @@ class AssessTests(apt.ProtectionFixture):
     def test_every_trigger_of_every_row_holds_on_its_own(self):
         base = self.clean_facts()
         vu = {"VISION_UNAVAILABLE"}
-        loader = "skse64_loader.exe"
         triggers = {
             "F1": [{"orig__error": vu | {"FORMAL_SAVES_CHANGED"}}, {"re__error": vu | {"FORMAL_SAVES_CHANGED"}}, {"orig__human": {"FORMAL_ROOT_NEW_FILE"}},
                    {"re__human": {"FORMAL_ROOT_NEW_FILE"}}, {"result__formal_root_new_files": ["x"]},
@@ -779,8 +890,7 @@ class AssessTests(apt.ProtectionFixture):
             "F0": [{"instance_ok": False}],
             "F2": [{"orig__error": vu | {"CRASH_LOG"}}, {"re__error": vu | {"CRASH_LOG"}}, {"orig__error": vu | {"GAME_EXITED"}}, {"re__error": vu | {"GAME_EXITED"}},
                    {"result__crash_logs": ["crash-1.log"]}, {"crash_dumps": ["crashDumps/a.dmp"]}, {"crash_disk": ["crash-1.log"]}],
-            "F3": [{"result__steam_in_job": ["steam:probe-failed"]}, {"result__game_parent": DROP}, {"result__game_parent": {"pid": 1, "image": DRIVE + "\\x\\" + loader + ".bak"}},
-                   {"result__game_parent": {"pid": 1, "image": DRIVE + "\\x\\x" + loader}}, {"result__game_parent": {"pid": 1, "image": DRIVE + "\\x\\steam.exe"}}],
+            "F3": [{"result__steam_in_job": ["steam:probe-failed"]}, {"lineage_problem": "the process-event source reported an error"}],
             "F4": [{"result__remaining_unknown": ["x:1"]}, {"result__remaining": ["x:1"]}],
             "F5": [{"result__remaining_owned": ["x:1"]}],
             "F7": [{f"{side}__warn": {code}} for side in ("orig", "re") for code in sorted(modops.TF_ASSESS_FORBIDDEN_WARNS)]
@@ -794,8 +904,7 @@ class AssessTests(apt.ProtectionFixture):
                 with self.subTest(row=row, trigger=number):
                     self.assertEqual(self.held(base, edits)[0], row)
         self.assertEqual(set(modops.TF_ASSESS_FORBIDDEN_WARNS), {"GAME_STOP_ABNORMAL", "GAME_LEFT_RUNNING", "LISTS_CHANGED_SINCE_LAUNCH", "LISTS_HASHED_AFTER_LAUNCH"})
-        for image in (DRIVE + "\\a\\SKSE64_Loader.EXE", DRIVE + "/a/skse64_loader.exe", loader):  # the game's parent is compared by its file name, however it is spelled
-            self.assertEqual(self.held(base, {"result__game_parent": {"pid": 1, "image": image}}), ["F9"])
+        self.assertEqual(base["lineage_problem"], None)  # the clean launch proves its lineage; the file names of the loader and the game are tf_game_lineage's (GameLineageTests)
         self.assertEqual(self.held(base, {"result__remaining": ["a:1", "b:2"], "result__remaining_foreign": ["a:1", "b:2"]}), ["F6"])
         self.assertEqual(self.held(base, {"result__remaining_foreign": ["x:5"]}), ["F9"])  # the plan's trigger: a foreign guarded process outside remaining is no interference
 
@@ -885,6 +994,13 @@ class AssessTests(apt.ProtectionFixture):
                          "a list that differs and stands in trial_changes (of any profile) is accounted for; the profile-dependent step does not look at it")
         bad("a trial_changes path with an empty profile name", changes=["profile:/modlist.txt"])
         bad("a trial_changes path with an empty leaf", changes=["profile:T/"])
+
+    def lineage(self, edit=None, **kwargs):
+        """A valid game_lineage record for this fixture's game folder, edited in place by `edit(record)`."""
+        record = lineage_record(self.game_data.parent, **kwargs)
+        if edit:
+            edit(record)
+        return record
 
     def facts_for(self, launch, *, rewritten=("modlist.txt", "plugins.txt", "loadorder.txt"), before=None, extra=(), changes=(), dumps=()):
         """The captured facts of a launch in which MO2 rewrote `rewritten` lists, for the launch `launch` (its recorded pre-launch list hashes are the before values)."""
@@ -1004,7 +1120,7 @@ class AssessTests(apt.ProtectionFixture):
             self.assertIsNone(modops.seed_ini_launch_problem(empty_seed, st.report["audit"], st.profile, after_launch=True))
 
     def test_the_captured_forms_on_a_started_and_on_a_not_started_result(self):
-        refusal = lambda: self.make({"startup_refusal": "OWNER_PROCESS_RUNNING", "pid": DROP, "creation_filetime": DROP, "game_parent": DROP, "verdict": DROP}, verdict="absent")
+        refusal = lambda: self.make({"startup_refusal": "OWNER_PROCESS_RUNNING", "pid": DROP, "creation_filetime": DROP, "game_lineage": DROP, "verdict": DROP}, verdict="absent")
         a = "a" * 64
         wrong = [{"trial_rewrite": [entry("archives.txt", "LIST_REWRITE", a, "b" * 64, "{name}")], "trial_lists": {**NO_LISTS, "archives.txt": [a, "b" * 64]}},
                  {"trial_rewrite": [entry("saves/x.ess", "SEED_INI_APPEND", a, "b" * 64, "{name}")]}]
@@ -1034,7 +1150,7 @@ class AssessTests(apt.ProtectionFixture):
                     "trial_rewrite": [entry("settings.ini", "CONTENT_EQUAL", a, a, "{name}"), entry("zzz.txt", "CONTENT_EQUAL", "b" * 64, "b" * 64, "{name}")]}
         want_paths = ["crashDumps/a.dmp", f"profile:{self.st.name}/notes.txt", f"profile:{self.st.name}/settings.ini", f"profile:{self.st.name}/zzz.txt"]
         want_facts = [dict(e, path=e["path"].replace("{name}", self.st.name)) for e in captured["trial_rewrite"]]
-        refusal = self.make({"startup_refusal": "OWNER_PROCESS_RUNNING", "pid": DROP, "creation_filetime": DROP, "game_parent": DROP, "verdict": DROP}, verdict="absent")
+        refusal = self.make({"startup_refusal": "OWNER_PROCESS_RUNNING", "pid": DROP, "creation_filetime": DROP, "game_lineage": DROP, "verdict": DROP}, verdict="absent")
         for label, launch, row in (("started", self.make(), "F2"), ("not started", refusal, "F11")):
             with self.subTest(label):
                 doc = self.assess(launch, captured=captured)
@@ -1324,7 +1440,7 @@ class AssessTests(apt.ProtectionFixture):
         self.refused("BINDING_INVALID", self.assess, launch)  # the assessor stops the same binding earlier, in tf_binding_v2
 
     def test_L2F2_the_early_branch_keeps_the_formal_safety_facts(self):
-        started = self.make({"pid": DROP, "creation_filetime": DROP, "game_parent": DROP})
+        started = self.make({"pid": DROP, "creation_filetime": DROP, "game_lineage": DROP})
         self.assertEqual(self.assess(started)["row"], "F11")
         for label, result, row, safety, alarm in (
                 ("new files in a formal root", {"formal_root_new_files": [DRIVE + "\\formal\\new.ess"]}, "F1", ["FORMAL_SAVE_CHANGED"], True),
@@ -1334,7 +1450,7 @@ class AssessTests(apt.ProtectionFixture):
                 ("an unverified reason", {"formal_saves_after": DROP, "formal_unverified_reason": "DEADLINE"}, "F1b", ["FORMAL_SAVE_PROTECTION_FAILED"], False),
                 ("both", {"formal_root_new_files": [DRIVE + "\\formal\\new.ess"], "formal_saves_after": DROP}, "F1", ["FORMAL_SAVE_CHANGED", "FORMAL_SAVE_PROTECTION_FAILED"], True)):
             with self.subTest(label):
-                doc = self.assess(self.make({"pid": DROP, "creation_filetime": DROP, "game_parent": DROP, **result}))
+                doc = self.assess(self.make({"pid": DROP, "creation_filetime": DROP, "game_lineage": DROP, **result}))
                 self.assertEqual((doc["row"], doc["safety"], doc["alarm"], doc["matched"][-1]["row"]), (row, safety, alarm, "F11"))
         early = {"skipped_screenshots_unfocused": 0, "skipped_screenshots_target_unavailable": 0, "skipped_screenshots_not_ready": 0, "profile": self.st.name,
                  "started": "2026-10-10T00:00:00Z", "keep_running": False, "dialogs": [], "screenshots": [], "auto_frames_requested": False,
@@ -1451,12 +1567,149 @@ class AssessTests(apt.ProtectionFixture):
         self.assertEqual([(f["code"], f["severity"]) for f in cli["findings"]], [(f["code"], f["severity"]) for f in mine["findings"]])
         self.assertEqual((cli["status"], cli["human_actions"], cli["pilots"]), (mine["status"], mine["human_actions"], mine["pilots"]))
 
+    # ------------------------------------------------------------------------------------------------------------ FIX-RT-1: the game's process-start lineage (row F3)
+    def a4_measured(self, launch):
+        """Attempt 4's captured facts for `launch` with the modlist.txt MO2 did not rewrite: the other lists keep the measured rewrite, their before values the launch's recorded hashes."""
+        recorded = launch.result["profile_lists_sha256"]
+        lists = {"archives.txt": [None, None], "modlist.txt": [recorded["modlist.txt"]] * 2, "loadorder.txt": [recorded["loadorder.txt"], A4_REWRITE[4][3]],
+                 "plugins.txt": [recorded["plugins.txt"], A4_REWRITE[6][3]]}
+        facts = a4_captured(lists, [])
+        for item in facts["trial_rewrite"]:
+            leaf = item["path"].rsplit("/", 1)[1]
+            if leaf in ("loadorder.txt", "plugins.txt"):
+                item["before"] = recorded[leaf]
+        return facts
+
+    def test_attempt_4_read_f3_and_f7_and_reads_f6_then_f9_once_the_lineage_is_proven_and_the_lists_are_measured(self):
+        warn = [("LISTS_CHANGED_SINCE_LAUNCH", "warn")]
+        rows = lambda doc: [m["row"] for m in doc["matched"]]
+        unmeasured = a4_captured(A4_LISTS, ["profile:{name}/modlist.txt"])
+        # 1. as it ran: no parent recorded and an empty Steam list stays F3 (missing evidence is not success), beside F7 for the modlist.txt nobody measured
+        launch = self.make({**A4_RESULT, "game_lineage": DROP}, orig_extra=warn)
+        doc = self.assess(launch, captured=unmeasured)
+        self.assertEqual((doc["row"], doc["terminal"], doc["code"], doc["exit"], rows(doc)), ("F3", "HARD_STOP", "RUNTIME_STEAM_IN_JOB", 1, ["F3", "F7"]))
+        self.assertEqual(doc["facts"]["steam_in_job"], [])
+        self.assertEqual(doc["facts"]["game_lineage"]["problem"], "result.json records no game_lineage")
+        self.assertNotIn("game_parent", doc["facts"])
+        # 2. the proven lineage alone clears F3 and leaves F7 for the modlist.txt that is in no measured rewrite
+        launch = self.make(dict(A4_RESULT), orig_extra=warn)
+        doc = self.assess(launch, captured=unmeasured)
+        self.assertEqual((doc["row"], rows(doc), doc["clean"]), ("F7", ["F7"], False))
+        self.assertEqual(doc["facts"]["game_lineage"]["problem"], None)
+        # 3. the lineage proven and the lists measured (or untouched): the owner's input at 52 s is the one thing left, F6 and its DEFER, exit 4
+        for label, captured in (("the measured rewrite of loadorder.txt and plugins.txt", self.a4_measured(launch)), ("no list changed at all", None)):
+            with self.subTest(label):
+                doc = self.assess(launch if captured else self.make(dict(A4_RESULT)), captured=captured or {"trial_rewrite": [e for e in a4_captured(NO_LISTS, [])["trial_rewrite"] if e["rule"] != "LIST_REWRITE"]})
+                self.assertEqual((doc["row"], doc["terminal"], doc["code"], doc["exit"], rows(doc), doc["clean"]), ("F6", "DEFER", "RUNTIME_OWNER_INTERFERED", 4, ["F6", "F9"], True))
+        # 4. without the owner's input the same evidence is F9 alone: the missing vision verdict is the one error, exit 3, never a PASS
+        quiet = {k: v for k, v in A4_RESULT.items() if k != "owner_input_at_s"}
+        launch = self.make(quiet, orig_extra=warn)
+        doc = self.assess(launch, captured=self.a4_measured(launch))
+        self.assertEqual((doc["row"], doc["terminal"], doc["code"], doc["exit"], rows(doc), doc["clean"]), ("F9", "TRIAL_CODE_SIGNALS_ONLY", "TRIAL_CODE_SIGNALS_ONLY", 3, ["F9"], True))
+        self.assertEqual(doc["facts"]["errors"], {"original": ["VISION_UNAVAILABLE"], "reassessed": ["VISION_UNAVAILABLE"]})
+        self.assertEqual(doc["facts"]["game_lineage"]["problem"], None)
+        self.assertEqual({k: doc["facts"]["game_lineage"][k] for k in ("received", "expected", "members")}, {"received": 4, "expected": 4, "members": 4})
+        self.assertEqual((doc["facts"]["game_lineage"]["game"]["pid"], doc["facts"]["game_lineage"]["loader"]["pid"]), (GAME_PID, 100))
+        # 5. a Steam member beside a perfect chain still holds F3, with the Steam list empty
+        steam = self.make({**quiet, "game_lineage": self.lineage(lambda r: r["members"][0].update(image=str(self.game_data.parent / "steam.exe")))}, orig_extra=warn)
+        self.assertEqual(self.assess(steam, captured=self.a4_measured(steam))["row"], "F3")
+
+    def test_f3_holds_on_every_refusal_of_the_lineage_and_a_spelling_of_the_same_files_does_not(self):
+        folder = self.game_data.parent
+        for label, (edit, problem) in LINEAGE_REFUSALS.items():
+            with self.subTest(label):
+                doc = self.assess(self.make({"game_lineage": self.lineage(lambda r: edit(r, folder))}))
+                self.assertEqual((doc["row"], doc["code"], doc["terminal"]), ("F3", "RUNTIME_STEAM_IN_JOB", "HARD_STOP"))
+                self.assertIn(problem, doc["facts"]["game_lineage"]["problem"])
+                self.assertEqual(doc["facts"]["steam_in_job"], [])
+        for label, edit in LINEAGE_SPELLINGS.items():
+            with self.subTest(label):
+                doc = self.assess(self.make({"game_lineage": self.lineage(lambda r: edit(r, folder))}))
+                self.assertEqual((doc["row"], doc["facts"]["game_lineage"]["problem"]), ("F9", None))
+
+    def test_a_lineage_of_another_game_folder_than_the_pinned_one_holds_f3(self):
+        elsewhere = self.assess(self.make({"game_lineage": lineage_record(self.game_data.parent.parent / "Elsewhere")}))
+        self.assertEqual((elsewhere["row"], "bound game folder" in elsewhere["facts"]["game_lineage"]["problem"]), ("F3", True))
+        self.assertEqual(self.assess(self.make({"game_lineage": lineage_record(str(self.game_data.parent) + "\\")}))["row"], "F9")  # a trailing separator is the same folder
+
+    def test_the_reader_refuses_a_malformed_lineage_and_the_old_parent_before_any_row(self):
+        for label, edit in LINEAGE_MALFORMED.items():
+            with self.subTest(label):
+                record = self.lineage()
+                edit(record)
+                self.assertFalse(modops._qa_game_lineage(record))
+                self.refused("RESULT_INVALID", self.assess, self.make({"game_lineage": record}))
+        self.refused("RESULT_UNMODELLED", self.assess, self.make({"game_parent": {"pid": 100, "image": str(self.game_data.parent / "skse64_loader.exe")}}))  # no shim for the old key
+        self.assertTrue(modops._qa_game_lineage(self.lineage()))
+        self.assertTrue(modops._qa_game_lineage(self.lineage(lambda r: r.update(members=[]))))  # an empty record is well formed; it proves nothing
+
     def run_cli(self, argv):
         try:
             modops.main(argv)
         except SystemExit as exc:
             return exc.code if isinstance(exc.code, int) else 1
         return 0
+
+
+class GameLineageTests(unittest.TestCase):
+    """modops.tf_game_lineage on its own (FIX-RT-1): the clauses that prove the game's parent from the producer's record, each refused alone, and the spellings that still prove it."""
+    FOLDER = DRIVE + "\\Games\\Skyrim Special Edition"
+    RESULT = {"pid": GAME_PID, "creation_filetime": GAME_CREATED}
+
+    def prove(self, record, folder=None, result=None):
+        return modops.tf_game_lineage(record, self.RESULT if result is None else result, self.FOLDER if folder is None else folder)
+
+    def test_a_complete_lineage_proves_the_game_and_the_loader(self):
+        record = lineage_record(self.FOLDER)
+        problem, summary = self.prove(record)
+        self.assertIsNone(problem)
+        self.assertEqual(summary, {"problem": None, "received": 4, "expected": 4, "members": 4,
+                                   "game": {"pid": GAME_PID, "creation_filetime": GAME_CREATED, "image": self.FOLDER + "\\SkyrimSE.exe"},
+                                   "loader": {"pid": 100, "creation_filetime": 100, "image": self.FOLDER + "\\skse64_loader.exe"}})
+        self.assertTrue(modops._qa_game_lineage(record))
+        self.assertEqual(record, lineage_record(self.FOLDER))  # the check reads and does not edit
+
+    def test_every_clause_refuses_alone_and_states_why(self):
+        problems = set()
+        for label, (edit, expected) in LINEAGE_REFUSALS.items():
+            with self.subTest(label):
+                record = lineage_record(self.FOLDER)
+                edit(record, self.FOLDER)
+                self.assertTrue(modops._qa_game_lineage(record), "a refusal of the clause, not of the shape")
+                problem, summary = self.prove(record)
+                self.assertIsNotNone(problem)
+                self.assertIn(expected, problem)
+                self.assertEqual((summary["problem"], summary["game"], summary["loader"]), (problem, None, None))
+                problems.add(problem)
+        self.assertGreaterEqual(len(problems), 14)  # the clauses are told apart
+        self.assertEqual(self.prove(None)[0], "result.json records no game_lineage")
+
+    def test_the_spellings_of_the_same_files_prove(self):
+        for label, edit in LINEAGE_SPELLINGS.items():
+            with self.subTest(label):
+                record = lineage_record(self.FOLDER)
+                edit(record, self.FOLDER)
+                self.assertIsNone(self.prove(record)[0])
+        self.assertIsNone(self.prove(lineage_record(self.FOLDER), folder=self.FOLDER.lower() + "\\")[0])
+        self.assertIsNone(self.prove(lineage_record(self.FOLDER), folder=self.FOLDER.replace("\\", "/"))[0])
+
+    def test_the_result_names_the_game_by_pid_and_creation_time_not_the_record(self):
+        record = lineage_record(self.FOLDER)
+        for other in ({"pid": GAME_PID + 1, "creation_filetime": GAME_CREATED}, {"pid": GAME_PID, "creation_filetime": GAME_CREATED + 1}):
+            with self.subTest(other):
+                self.assertIn("not the game process of the result", self.prove(record, result=other)[0])
+
+    def test_the_bounds_of_the_record(self):
+        record = lineage_record(self.FOLDER)
+        self.assertEqual(modops.QA_LINEAGE_MAX, 128)
+        full = [dict(record["members"][0], seq=n + 1, pid=1000 + n, creation_filetime=1 + n, image=self.FOLDER + f"\\helper{n}.exe") for n in range(modops.QA_LINEAGE_MAX - 4)]
+        full += record["members"]
+        for number, member in enumerate(full, 1):
+            member["seq"] = number
+        big = dict(record, members=full, events=dict(record["events"], received=len(full), expected=len(full)))
+        self.assertTrue(modops._qa_game_lineage(big))
+        self.assertIsNone(self.prove(big)[0])  # exactly the bound is a record like any other
+        self.assertEqual(len(big["members"]), 128)
 
 
 if __name__ == "__main__":

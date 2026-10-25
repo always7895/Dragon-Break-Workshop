@@ -195,6 +195,7 @@ class AuditTests(AuditFixture):
         self.assertEqual(rep["inputs"][str(self.receipt)], hashlib.sha256(self.receipt.read_bytes()).hexdigest())
         self.assertEqual([m["meta_ini"] for m in audit["mods"]], ["IDENTICAL"] * 3)
         self.assertEqual(audit["profile"]["enabled"], receipt["modlist_priority"])
+        self.assertEqual(audit["profile"]["disabled_entries"], 1)  # the installer lists the target's other mod folder (Existing Mod) as a disabled entry (FIX-RT-2)
         self.assertEqual(audit["plugin_order"]["active"], ["Lib.esm", "UI.esp"])
         gaps = [g.split(":")[0] for g in audit["gaps"]]
         for g in ("RUNTIME_NOT_QUALIFIED", "CONFLICT_RESOLUTION_NOT_PERFORMED", "GAME_DATA_NOT_INVENTORIED",
@@ -744,7 +745,7 @@ class AuditTests(AuditFixture):
         lists = [self.pdir / n for n in ("modlist.txt", "plugins.txt", "loadorder.txt")]
         with self.kept(*lists):
             modlist = (self.pdir / "modlist.txt").read_text(encoding="utf-8").replace("\r\n", "\n")
-            (self.pdir / "modlist.txt").write_bytes(b"\xef\xbb\xbf" + (modlist + "-Existing Mod\n-Tools_separator\n*DLC: Dawnguard\n"
+            (self.pdir / "modlist.txt").write_bytes(b"\xef\xbb\xbf" + (modlist + "-Tools_separator\n*DLC: Dawnguard\n"
                                                                           "# a comment MO2 keeps\n").encode())
             plugins = (self.pdir / "plugins.txt").read_text(encoding="utf-8").replace("\r\n", "\n")
             (self.pdir / "plugins.txt").write_bytes((plugins + "Existing.esp\n").encode())

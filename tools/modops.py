@@ -7699,12 +7699,103 @@ TF_AUTOMATED_STARTED_REQUIRED = TF_RESULT_COMMON + ("lifecycle_errors", "launch_
 TF_AUTOMATED_STARTED_OPTIONAL = ("pid", "creation_filetime", "exited_after_s", "exit_code", "dialog_blocked_s", "target_capture_error", "remaining", "game_stop",
                                  "game_exit_code", "stray_save_files_moved", "formal_root_new_files", "formal_saves_after", "formal_unverified_reason", "crash_logs",
                                  "vision", "verdict", "remaining_owned", "remaining_foreign", "remaining_unknown", "steam_in_job", "owner_input_at_s",
-                                 "game_parent", "startup_refusal", "nxm_box")
+                                 "game_lineage", "startup_refusal", "nxm_box")
 TF_AUTOMATED_TELEMETRY = tuple(k for k in TF_TELEMETRY if k != "trial_binding_failure")
 
 
-def _qa_game_parent(v) -> bool:
-    return tf_keys(v, ("pid", "image")) and tf_count(v["pid"]) and v["pid"] > 0 and type(v["image"]) is str and 0 < len(v["image"]) <= TF_MAX_PATH
+# FIX-RT-1 (Table F row F3): the game's process-start lineage. The producer (scripts/runtime/SkyrimQa.ps1, Start-QaLineage and Get-QaGameLineage) associates one I/O completion
+# port with the owned job BEFORE MO2 starts; the job reports every process that joins it, in order, and the producer opens each one at once. The record is the facts of those
+# events, with no verdict of its own: `members` are the processes in the order the job reported them (pid, creation FILETIME, the creator's pid, the image path, whether that
+# exact handle is in the job, and the first Win32 error of its capture, 0 for none) and `events` are the loss accounting (packets received against the processes the job
+# counted, packets that are not process events, an overflow of the member bound, whether the observation was settled against the counter, and the errors of the queue and of the
+# counter). tf_game_lineage binds them to the game.
+QA_LINEAGE_SOURCE = "JOB_NEW_PROCESS"
+QA_LINEAGE_MAX = 128  # $script:QaLineageMax of scripts/runtime/SkyrimQa.ps1 (pinned equal by the tests)
+QA_LINEAGE_EVENT_KEYS = ("received", "expected", "ignored", "overflow", "settled", "port_error", "counter_error")
+QA_LINEAGE_MEMBER_KEYS = ("seq", "pid", "creation_filetime", "parent_pid", "image", "in_job", "error")
+QA_LINEAGE_GAME, QA_LINEAGE_LOADER = "skyrimse.exe", "skse64_loader.exe"
+QA_LINEAGE_STEAM = re.compile(r"(?:steam[^\\/]*|gameoverlayui)\.exe", re.IGNORECASE)  # the Steam family the producer's own probe names (steam, steamwebhelper, steamerrorreporter*, GameOverlayUI), and any other steam*.exe
+
+
+def _qa_lineage_member(m) -> bool:
+    return (tf_keys(m, QA_LINEAGE_MEMBER_KEYS) and tf_count(m["seq"]) and m["seq"] > 0 and tf_count(m["pid"]) and 0 < m["pid"] <= 0xFFFFFFFF
+            and (m["creation_filetime"] is None or (tf_count(m["creation_filetime"]) and 0 < m["creation_filetime"] < 1 << 63))
+            and (m["parent_pid"] is None or (tf_count(m["parent_pid"]) and 0 < m["parent_pid"] <= 0xFFFFFFFF))
+            and (m["image"] is None or (type(m["image"]) is str and 0 < len(m["image"]) <= TF_MAX_PATH))
+            and type(m["in_job"]) is int and m["in_job"] in (-1, 0, 1) and tf_count(m["error"]) and m["error"] <= 0xFFFFFFFF)
+
+
+def _qa_game_lineage(v) -> bool:
+    """The closed shape of the record, whatever it proves: exact keys and types, at most QA_LINEAGE_MAX members. Whether it proves the game's parent is tf_game_lineage's."""
+    if not tf_keys(v, ("source", "events", "members")) or v["source"] != QA_LINEAGE_SOURCE:
+        return False
+    events, members = v["events"], v["members"]
+    return (tf_keys(events, QA_LINEAGE_EVENT_KEYS) and type(events["overflow"]) is bool and type(events["settled"]) is bool
+            and all(tf_count(events[k]) and events[k] <= 0xFFFFFFFF for k in QA_LINEAGE_EVENT_KEYS if k not in ("overflow", "settled"))
+            and type(members) is list and len(members) <= QA_LINEAGE_MAX and all(_qa_lineage_member(m) for m in members))
+
+
+def _qa_lineage_split(image) -> tuple:
+    """(folder, lower-case file name) of a recorded absolute drive path, or (None, None)."""
+    if not tf_record_path(image):
+        return None, None
+    parts = re.split(r"[\\/]", image)
+    return "\\".join(parts[:-1]), parts[-1].lower()
+
+
+def tf_game_lineage(lineage, result, folder) -> tuple:
+    """(problem, summary) of the producer's game_lineage record against the result's own game process and the bound game folder: problem is None only when EVERY clause holds,
+    else the first clause that does not (a text for the assessment, never a code). The clauses: the record exists; the event source had no error and no overflow, delivered only
+    process events, and the packets received are exactly the processes the job counted, an observation the producer CONFIRMED (settled: a second successful reading of the job's
+    counter equal to the first, with no process joined between, and the received count equal to it; every other end of the wait is an unsettled record); the record holds every event, in consecutive order, each process id once; every member
+    was read completely and was in the job when opened; no member is a Steam process; exactly one SkyrimSE.exe joined the job and it is the result's game (pid and creation
+    time) under the game folder; its creator is a member that is exactly one skse64_loader.exe under the same folder, created before the game and reported before it. The
+    summary is the compact form that reaches the assessment's facts: never the whole record."""
+    summary = {"problem": None, "received": None, "expected": None, "members": None, "game": None, "loader": None}
+
+    def bad(why):
+        summary["problem"] = why
+        return why, summary
+    if lineage is None:
+        return bad("result.json records no game_lineage")
+    events, members = lineage["events"], lineage["members"]
+    summary.update(received=events["received"], expected=events["expected"], members=len(members))
+    if events["port_error"] or events["counter_error"]:
+        return bad("the process-event source reported an error")
+    if not events["settled"]:
+        return bad("the process events were not settled against the owned job's counter: no confirmed observation before the deadline")
+    if events["overflow"]:
+        return bad("more processes joined the owned job than the record holds")
+    if events["ignored"]:
+        return bad("the process-event queue delivered a packet that is not a process event")
+    if events["received"] != events["expected"]:
+        return bad("the process events received differ from the processes the owned job counted (events lost or surplus)")
+    if len(members) != events["received"] or [m["seq"] for m in members] != list(range(1, len(members) + 1)):
+        return bad("the record does not hold every process event in consecutive order")
+    if len({m["pid"] for m in members}) != len(members):
+        return bad("a process id repeats among the members (ambiguous)")
+    for m in members:
+        if m["error"] or m["in_job"] != 1 or None in (m["creation_filetime"], m["parent_pid"], m["image"]):
+            return bad(f"member {m['pid']} was not read completely or is not proven to be in the owned job")
+    names = {m["pid"]: _qa_lineage_split(m["image"]) for m in members}
+    if any(name is None or QA_LINEAGE_STEAM.fullmatch(name) for _, name in names.values()):
+        return bad("a Steam process, or a process whose image is not an absolute path, joined the owned job")
+    games = [m for m in members if names[m["pid"]][1] == QA_LINEAGE_GAME]
+    loaders = [m for m in members if names[m["pid"]][1] == QA_LINEAGE_LOADER]
+    if len(games) != 1 or len(loaders) != 1:
+        return bad(f"{len(games)} SkyrimSE.exe and {len(loaders)} skse64_loader.exe processes joined the owned job (exactly one each is required)")
+    game, loader = games[0], loaders[0]
+    if game["pid"] != result["pid"] or game["creation_filetime"] != result["creation_filetime"]:
+        return bad("the SkyrimSE.exe of the record is not the game process of the result (pid or creation time)")
+    if game["parent_pid"] != loader["pid"]:
+        return bad("the game's creator is not the skse64_loader.exe of the record")
+    if not loader["creation_filetime"] < game["creation_filetime"] or not loader["seq"] < game["seq"]:
+        return bad("the loader was not created and reported before the game")
+    for member in (game, loader):
+        if tf_key(names[member["pid"]][0]) != tf_key(folder):
+            return bad("the game or the loader is not an image of the bound game folder")
+    summary.update(game={k: game[k] for k in ("pid", "creation_filetime", "image")}, loader={k: loader[k] for k in ("pid", "creation_filetime", "image")})
+    return None, summary
 
 
 # Rule NXM-1 (S5a-2c, PLAN-S5a-NXM-1 [R7] 2.4): the closed record the automated producer writes beside the startup of MO2 in a root without nxmhandler.exe. The reasons are
@@ -7788,7 +7879,7 @@ TF_RESULT_AUTOMATED_TYPES = {
     "remaining_owned": lambda v: tf_strlist(v, 64), "remaining_foreign": lambda v: tf_strlist(v, 64), "remaining_unknown": lambda v: tf_strlist(v, 64),
     "steam_in_job": lambda v: tf_strlist(v, 16),
     "stray_save_move": lambda v: v == "SKIPPED_AUTOMATED", "screenshots_skipped": lambda v: v == "NO_VISION_AUTOMATED",
-    "owner_input_at_s": tf_count, "game_parent": _qa_game_parent, "startup_refusal": lambda v: v == "OWNER_PROCESS_RUNNING",
+    "owner_input_at_s": tf_count, "game_lineage": _qa_game_lineage, "startup_refusal": lambda v: v == "OWNER_PROCESS_RUNNING",
     "trial_binding_failure": lambda v: type(v) is str and len(v) <= 600,
     "trial_binding_reason": lambda v: type(v) is str and v in QA_BINDING_REASONS,
     "formal_unverified_reason": lambda v: type(v) is str and v in QA_FORMAL_UNVERIFIED,
@@ -7843,8 +7934,8 @@ def tf_result_automated_check(result) -> str:
         bad("moved stray save files or holds vision answers (neither happens in an automated launch)")
     if "startup_refusal" in keys and keys & {"pid", "creation_filetime", "verdict", "nxm_box"}:
         bad("records a startup refusal together with a game process, a verdict or an nxm_box (MO2 was armed, so it was not an owner-process refusal)")
-    if "game_parent" in keys and "pid" not in keys:
-        bad("records a game parent without a game process")
+    if "game_lineage" in keys and "pid" not in keys:
+        bad("records a game lineage without a game process")
     return QA_VARIANTS[3]
 
 
@@ -8361,7 +8452,8 @@ TF_ASSESS_ROWS = (
     ("F1b", "HARD_STOP", "FORMAL_SAVE_PROTECTION_FAILED", "formal-safety", False, "the formal saves after the launch are unverified"),
     ("F0", "HARD_STOP", "RUNTIME_INSTANCE_UNPROVEN", "instance-unproven", True, "the MO2 instance line is absent or not the dedicated root"),
     ("F2", "HARD_STOP", "RUNTIME_CRASH", "crash", True, "a crash log, a crash dump or an exit of the game on its own"),
-    ("F3", "HARD_STOP", "RUNTIME_STEAM_IN_JOB", "steam-in-job", False, "a Steam process in the job, or the game's parent is not skse64_loader.exe"),
+    ("F3", "HARD_STOP", "RUNTIME_STEAM_IN_JOB", "steam-in-job", False,
+     "a Steam process in the job, or the game's parent is not proven to be this launch's skse64_loader.exe (the process-start lineage of tf_game_lineage)"),
     ("F4", "HARD_STOP", "RUNTIME_MEMBERSHIP_UNKNOWN", "membership-unknown", False, "a remaining process whose membership is unknown"),
     ("F5", "HARD_STOP", "RUNTIME_PROCESSES_REMAINING", "owned-remaining", False, "a process of the launch is still running"),
     ("F7", "HARD_STOP", "RUNTIME_SIGNAL_UNQUALIFIED", "other-findings", False, "an unqualified signal (abnormal stop, left running, capture not ready, a list change) (MO2's measured launch rewrite excepted, PLAN-S5a-3m)"),
@@ -8506,7 +8598,8 @@ def tf_assess_classify(f: dict) -> list:
     """[(row, reason)] of every row of Table F whose condition holds for the facts f, in the evaluation order of TF_ASSESS_ROWS; F11 stands alone when none holds. The
     facts: the validated started result, the original verdict's kinds (None when the verdict is incomplete) and the reassessment's, the consumer findings (a gap has no
     source here: the unpinned-inputs gap is impossible by construction and an install-report expectation in the verdict argv is refused),
-    whether skse64.log was read, whether the instance line proves the dedicated root, the crash dumps and crash logs on disk, the seeded-INI problem and the TRIAL-OWNED
+    whether skse64.log was read, whether the instance line proves the dedicated root, the crash dumps and crash logs on disk, lineage_problem (None only when tf_game_lineage proves
+    the game's process-start lineage from the result's game_lineage record; F3 holds on anything else, as on a Steam process in the job), the seeded-INI problem and the TRIAL-OWNED
     changes (and, from the validated trial_lists, lists_differ: whether some list differs between the manifest's observation and the one after the launch; and lists_excused: whether
     MO2's measured rewrite of the lists excuses the warn LISTS_CHANGED_SINCE_LAUNCH, tf_lists_warn_excused; both are required keys, plan amendment A1). F6 relaxes exactly the error-set,
     remaining and vision clauses of F9 (the producer writes vision LIFECYCLE_INCOMPLETE when a process remains) and nothing else, and only for a remaining set the partition proves foreign."""
@@ -8516,7 +8609,7 @@ def tf_assess_classify(f: dict) -> list:
     remaining, owned, foreign = r.get("remaining", []), r.get("remaining_owned", []), r.get("remaining_foreign", [])
     unknown = r.get("remaining_unknown", []) or [p for p in remaining if p not in {*owned, *foreign}]
     only_foreign = bool(remaining) and set(remaining) == set(foreign) and not owned and not unknown
-    after, parent, trial = r.get("formal_saves_after"), r.get("game_parent"), f["trial"]
+    after, trial = r.get("formal_saves_after"), f["trial"]
     unresolved = qa_nxm_unresolved(r)  # rule NXM-1 (S5a-2c): a box nothing resolved never lets F6 or F9 hold, and is an error of its own (F10); the record only ever adds findings
     excused = {"LISTS_CHANGED_SINCE_LAUNCH"} if f["lists_excused"] else set()  # S5a-3m: MO2's measured rewrite of the lists, by the one predicate tf_lists_warn_excused
     # Plan amendment A1: a list difference is excused only when the warn is present AND the predicate holds; with no warn the difference is unmeasured (it fails closed)
@@ -8536,7 +8629,7 @@ def tf_assess_classify(f: dict) -> list:
         "F1b": "FORMAL_SAVES_UNVERIFIED" in err or after is None or "formal_unverified_reason" in r,
         "F0": not f["instance_ok"],
         "F2": bool({"CRASH_LOG", "GAME_EXITED"} & err) or bool(r.get("crash_logs")) or bool(f["crash_dumps"]) or bool(f["crash_disk"]),
-        "F3": bool(r.get("steam_in_job")) or not (type(parent) is dict and re.split(r"[\\/]", parent["image"])[-1].lower() == "skse64_loader.exe"),
+        "F3": bool(r.get("steam_in_job")) or f["lineage_problem"] is not None,
         "F4": bool(unknown), "F5": bool(owned),
         "F7": (bool((TF_ASSESS_FORBIDDEN_WARNS & warn) - excused) or r.get("target_capture_error", "").startswith("TARGET_CAPTURE_NOT_READY")
                or r["skipped_screenshots_not_ready"] > 0 or bool(trial["lists"]) or list_difference),
@@ -8724,19 +8817,21 @@ def tf_assess_automated(launch_dir, manifest, expect_sha, formal_baseline, targe
     first = None if verdict is None else tf_assess_kinds(tf_findings(verdict["findings"], "verdict.json"), tf_human(verdict["human_actions"], "verdict.json"))
     again = tf_assess_kinds(judge.findings, judge.human_actions)
     trial = tf_assess_trial(changes, name)
+    lineage_problem, lineage = tf_game_lineage(result.get("game_lineage"), result, data_dir.parent)
     matched = tf_assess_classify({
         "result": result, "orig": first, "re": again, "incomplete": incomplete, "consumer": [c["code"] for c in consumer], "skse": skse_text is not None,
         "instance_ok": type(line) is str and tf_record_path(line) and tf_key(line) == tf_key(target_p), "crash_dumps": dumps, "crash_disk": on_disk,
-        "seed": preaudit["seed_ini"], "trial": trial, "formal_unbound": formal_unbound, "lists_differ": any(before != after for before, after in lists.values()),
+        "seed": preaudit["seed_ini"], "trial": trial, "formal_unbound": formal_unbound, "lineage_problem": lineage_problem,
+        "lists_differ": any(before != after for before, after in lists.values()),
         "lists_excused": tf_lists_warn_excused(lists, rewrite, trial, result["profile_lists_sha256"])})
     tf_recheck(run)
     run.tick()
-    kept = ("owner_input_at_s", "steam_in_job", "game_parent", "remaining", "remaining_owned", "remaining_foreign", "remaining_unknown", "crash_logs", "game_stop", "game_exit_code",
+    kept = ("owner_input_at_s", "steam_in_job", "remaining", "remaining_owned", "remaining_foreign", "remaining_unknown", "crash_logs", "game_stop", "game_exit_code",
             "formal_unverified_reason")
     return finish(matched, {
         "consumer": [c["code"] for c in consumer],
         "codes": [c for k in (first, again) if k is not None for key in ("error", "warn", "info", "human") for c in k[key]],
-        "facts": {**{key: result.get(key) for key in kept}, **({"nxm_box": result["nxm_box"]} if "nxm_box" in result else {}),
+        "facts": {**{key: result.get(key) for key in kept}, "game_lineage": lineage, **({"nxm_box": result["nxm_box"]} if "nxm_box" in result else {}),
                   "original": None if verdict is None else verdict["status"], "reassessment": judge.status, "profile": name,
                   "seed_ini": preaudit["seed_ini"], "launchable": preaudit["launchable"],
                   "errors": {"original": None if first is None else sorted(first["error"]), "reassessed": sorted(again["error"])}},
@@ -14761,11 +14856,50 @@ def ni_load_order(staged: list, plan: dict) -> list:
     return order
 
 
-def ni_profile_files(folders: list, load_order: list, ini: list) -> dict:
-    """{file name: bytes} of the new trial profile: MO2 lists (highest priority first), local saves and local settings,
-    and the explicitly approved INI files."""
+NI_MOD_LINE_BAD = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]")  # a control or line-break character: a modlist.txt line cannot hold it
+
+
+def ni_other_mod_lines(others, folders=()) -> list:
+    """The names of the target's OTHER mod folders (every directory directly under mods/ that is not this installation's), in the order
+    their `-` lines stand in a new trial profile's modlist.txt: above the trial's own `+` lines, descending by NTFS name order. MO2
+    adds every folder of mods/ that modlist.txt does not list as a disabled entry at its highest-priority end, in the order it enumerates
+    them (ascending), and writes highest priority first (QS5 attempt 4, MODLIST-DIFF.md); listing them already, in that order, leaves
+    MO2 nothing but its `*` pseudo-mods to add. Nothing is dropped silently: a name that a modlist.txt line cannot hold safely (empty, a
+    space at either end, a leading + - or *, a control or line-break character, text that is not valid Unicode, or a name equal to
+    another folder's under NTFS comparison) refuses with INSTALL_MOD_FOLDER_UNLISTABLE before anything is written."""
+    taken = {name_key(f) for f in folders}
+    for name in others:
+        why = None
+        if type(name) is not str or not name:
+            why = "is empty or not text"
+        elif name != name.strip():
+            why = "starts or ends with a space"
+        elif name[0] in "+-*":
+            why = "starts with +, - or *"
+        elif NI_MOD_LINE_BAD.search(name):
+            why = "holds a control or line-break character"
+        else:
+            try:
+                name.encode("utf-8")
+            except UnicodeEncodeError:
+                why = "is not valid Unicode text"
+            else:
+                if name_key(name) in taken:
+                    why = "has the same name, ignoring case, as another mod folder"
+        if why:
+            ni_fail("INSTALL_MOD_FOLDER_UNLISTABLE", f"the target's mods folder holds {str(name)[:80]!r}, which {why}, so a modlist.txt line "
+                    "cannot name it safely; nothing was written. Rename or move it, then run again")
+        taken.add(name_key(name))
+    return sorted(others, key=lambda n: (name_key(n), n), reverse=True)
+
+
+def ni_profile_files(folders: list, load_order: list, ini: list, others: list) -> dict:
+    """{file name: bytes} of the new trial profile: MO2 lists (highest priority first; `others`, the target's other mod folders,
+    as `-` lines above the trial's `+` lines, see ni_other_mod_lines), local saves and local settings, and the explicitly approved
+    INI files."""
     nl = "\r\n"
-    out = {"modlist.txt": (nl.join([NI_LIST_HEADER] + ["+" + f for f in reversed(folders)]) + nl).encode("utf-8"),
+    out = {"modlist.txt": (nl.join([NI_LIST_HEADER] + ["-" + n for n in ni_other_mod_lines(others, folders)]
+                                   + ["+" + f for f in reversed(folders)]) + nl).encode("utf-8"),
            "plugins.txt": (nl.join([NI_LIST_HEADER] + ["*" + p for p in load_order]) + nl).encode("utf-8"),
            "loadorder.txt": (nl.join([NI_LIST_HEADER] + list(BASE_MASTERS) + load_order) + nl).encode("utf-8"),
            "settings.ini": NI_SETTINGS}
@@ -15214,8 +15348,9 @@ def ni_target_summary(ctx, state) -> tuple[dict, set]:
 
 
 def ni_prestate(mo2: Path, skip: set) -> dict:
-    """Cheap protection record of what this installation never changes: mod folder names, every other profile's files
-    (hashes at its top, name/size/time below it, saves included) and ModOrganizer.ini. skip holds (kind, name) pairs."""
+    """Cheap protection record of what this installation never changes: mod folder names (mods: every entry; mod_dirs: the
+    directories among them, which the new profile's modlist.txt lists), every other profile's files (hashes at its top, name/size/time
+    below it, saves included) and ModOrganizer.ini. skip holds (kind, name) pairs."""
     profiles = {}
     for p in sorted(Path(win_long(mo2 / "profiles")).iterdir(), key=lambda p: p.name):
         if ("profile", p.name) in skip:
@@ -15234,7 +15369,8 @@ def ni_prestate(mo2: Path, skip: set) -> dict:
                         entry["below"].append([os.path.join(rel_dir, f).replace("\\", "/"), st.st_size, st.st_mtime_ns])
         profiles[p.name] = entry
     ini = mo2 / "ModOrganizer.ini"
-    return {"mods": sorted(p.name for p in Path(win_long(mo2 / "mods")).iterdir() if ("mod", p.name) not in skip),
+    entries = [p for p in Path(win_long(mo2 / "mods")).iterdir() if ("mod", p.name) not in skip]
+    return {"mods": sorted(p.name for p in entries), "mod_dirs": sorted(p.name for p in entries if p.is_dir()),
             "profiles": profiles, "ini": sha256_file(ini) if ini.is_file() else None}
 
 
@@ -15600,6 +15736,7 @@ def ni_command(args):
             report().skipped = True
         print(f"{ctx.profile}: install stage already COMPLETE and verified ({len(receipt['mods'])} mods); nothing written")
         return
+    ni_other_mod_lines(ctx.target_names, ctx.folders.values())  # an unlistable folder name refuses here, check-only or not, before any lock or write
     recovery = ni_recovery_plan(ctx, ctx.state)
     if not args.execute:
         for kind, name, _, _ in recovery:
@@ -15642,6 +15779,8 @@ def ni_transaction(ctx, args, lim):
     recovery = ni_recovery_plan(ctx, state)
     skip = {("mod", f) for f in ctx.folders.values()} | {("profile", ctx.profile)}
     pre = ni_prestate(ctx.mo2, skip)
+    if pre["mod_dirs"] != ctx.target_names:
+        ni_fail("INSTALL_TARGET_CHANGED", "the target's mod folders changed after they were checked; nothing was written. Run again")
     parents = {p: ni_file_id(ctx.mo2 / p) for p in ("mods", "profiles")}
     if not ni_plain_dir(ctx.root, "this installation's state folder"):
         os.mkdir(win_long(ctx.root))
@@ -15692,7 +15831,7 @@ def ni_transaction(ctx, args, lim):
                             "characters; the game and MO2 cannot open it")
         pstage = work / "profile"
         os.mkdir(win_long(pstage))
-        for name, data in ni_profile_files(folders, load_order, ctx.ini).items():
+        for name, data in ni_profile_files(folders, load_order, ctx.ini, pre["mod_dirs"]).items():  # the folders of the exclusive window that is checked again below
             with ni_create(pstage / name) as fh:
                 fh.write(data)
         os.mkdir(win_long(pstage / "saves"))

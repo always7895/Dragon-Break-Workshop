@@ -491,6 +491,386 @@ function Get-QaOwnedGameCandidate {
   return $null
 }
 
+# ---- Process-start lineage of the game (FIX-RT-1; Table F row F3) --------------------------------------------------------------------------
+# F3 needs the game's parent to be skse64_loader.exe. MO2 starts the SKSE loader, the loader starts SkyrimSE.exe and exits within moments, so a lookup made after
+# Start-QaGame returned (a 500 ms name poll, then a CIM query) finds no parent. The owned job (J1) already reports every process that joins it, in creation order, whether
+# or not the process lives on: a JOB_OBJECT_MSG_NEW_PROCESS packet to the completion port associated with the job. Start-QaLineage associates one port with J1 BEFORE MO2 is
+# started; a background thread reads the packets and opens each new process at once (PROCESS_QUERY_LIMITED_INFORMATION): full image path first (a process takes it with it
+# when it exits; its times, its creator and its job membership stay readable through a held handle), then creation FILETIME, the creator's PID (the process's own
+# InheritedFromUniqueProcessId) and a membership test of that exact handle. The handle is kept to the end, so no PID can be reused meanwhile. Nothing needs administrator
+# rights: the job is the caller's own, and the port is a plain kernel object. Measured on real nested jobs (the orchestrator's J1 and J2): the packets reach J1's port also for
+# children that MO2's spawn() starts with CREATE_BREAKAWAY_FROM_JOB, and the association itself reports every process already in the job.
+# Loss is detectable, not assumed away: the packets received must equal the processes already active in the job at the association plus the growth of its TotalProcesses
+# counter since, and only a SETTLED observation says so: the counter read twice with the same TotalProcesses (no process joined in between) around a received count equal to it.
+# A failed reading is kept as a nonzero counter error, growth between the readings starts another round, and the deadline passing without a settled observation publishes
+# settled=false (Settle). A baseline taken while a process joined or left, an unreadable process, a queue read error and more members than the bound all stay in the
+# published record as they are (or refuse the arm), never as a quiet success. At the end the worker closes its own port; a handle captured after Dispose is closed by its
+# capture, and a worker that does not stop within the wait is reported by Close-QaLineage (a lifecycle error of the producer) and kept in a latch that Start-QaLineage consults. A
+# thread that was made and never started owns nothing: the port is released by Dispose itself, with no join, and Arm surfaces the exception of Begin.
+# This file only collects facts. tools/modops.py (tf_game_lineage) binds game, loader and job from the published record and holds F3 on anything less.
+# The producer root keeps no job handle: the job is opened by name with SET_ATTRIBUTES and QUERY only for the association (and with QUERY for each later counter read and
+# membership test) and closed inside the same call, so it cannot keep J1 alive after the orchestrator dies. The completion port belongs to the job from then on and cannot be
+# released. A job has one port and the orchestrator sets none, so a port that is already associated makes the arm fail, and the launch is refused before MO2 starts.
+$script:QaLineage = $null
+$script:QaLineageLeft = $null      # the watcher whose shutdown was incomplete or threw, until its worker has left and its port is closed (Close-QaLineage sets it, Get-QaLineageLeftover clears it)
+$script:QaLineageMax = 128         # members kept (a handle each); more is recorded as overflow, never silently dropped (tools/modops.py QA_LINEAGE_MAX pins it)
+$script:QaLineageWaitMs = 1000     # bound of the final wait for the queue to catch up with the job's counter
+function Initialize-QaLineageNative {
+  if (-not ('ModOps.SkyrimQaLineage' -as [type])) {
+    Add-Type -Namespace ModOps -Name SkyrimQaLineage -MemberDefinition @'
+[DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+private static extern System.IntPtr OpenJobObjectW(uint access, bool inherit, string name);
+[DllImport("kernel32.dll", SetLastError = true)]
+private static extern bool SetInformationJobObject(System.IntPtr job, int infoClass, System.IntPtr info, uint size);
+[DllImport("kernel32.dll", SetLastError = true)]
+private static extern bool QueryInformationJobObject(System.IntPtr job, int infoClass, byte[] info, uint size, System.IntPtr returned);
+[DllImport("kernel32.dll", SetLastError = true)]
+private static extern System.IntPtr CreateIoCompletionPort(System.IntPtr file, System.IntPtr existing, System.UIntPtr key, uint threads);
+[DllImport("kernel32.dll", SetLastError = true)]
+private static extern bool GetQueuedCompletionStatus(System.IntPtr port, out uint bytes, out System.IntPtr key, out System.IntPtr overlapped, uint milliseconds);
+[DllImport("kernel32.dll", SetLastError = true)]
+private static extern bool CloseHandle(System.IntPtr handle);
+[DllImport("kernel32.dll", SetLastError = true)]
+private static extern System.IntPtr OpenProcess(uint access, bool inherit, uint pid);
+[DllImport("kernel32.dll", SetLastError = true)]
+private static extern bool GetProcessTimes(System.IntPtr process, out long creation, out long exit, out long kernel, out long user);
+[DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+private static extern bool QueryFullProcessImageNameW(System.IntPtr process, uint flags, System.Text.StringBuilder name, ref uint size);
+[DllImport("kernel32.dll", SetLastError = true)]
+private static extern bool IsProcessInJob(System.IntPtr process, System.IntPtr job, out bool result);
+[DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+private static extern uint QueryDosDeviceW(string device, System.Text.StringBuilder target, uint max);
+[DllImport("psapi.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+private static extern uint GetProcessImageFileNameW(System.IntPtr process, System.Text.StringBuilder name, uint size);
+[DllImport("ntdll.dll")]
+private static extern int NtQueryInformationProcess(System.IntPtr process, int infoClass, byte[] info, uint size, out uint returned);
+private const uint JobQuery = 0x0004u, JobSetAttributes = 0x0002u, ProcessQueryLimited = 0x1000u;
+private const int AccountingClass = 1, AssociatePortClass = 7;
+private const uint MsgActiveZero = 4u, MsgNewProcess = 6u, MsgExitProcess = 7u, MsgAbnormalExit = 8u;
+private static readonly System.IntPtr PortKey = new System.IntPtr(0x514C3031);
+// One process that joined the job: Error is 0 when every field was read, else the first failing Win32 error (an NTSTATUS has bit 31 set).
+public sealed class Member {
+  public long Seq; public uint Pid; public long Created; public uint ParentPid; public string Image; public int InJob; public uint Error;
+  internal System.IntPtr Handle;
+}
+// What Snapshot publishes. Settled is true only for a successful settled observation (see Settle); anything else is an unsettled state that the consumer refuses.
+public sealed class Snap {
+  public int Received; public int Expected; public int Ignored; public bool Overflow; public bool Settled; public uint PortError; public uint Error; public Member[] Members;
+}
+// One reading of the job's TotalProcesses counter (Ok false: the read failed, Error is its Win32 error), and one observation of the watcher (the packets counted, the members, the
+// flags), taken under one lock so that the counts and the members belong together.
+public sealed class Counter { public bool Ok; public uint Total; public uint Error; }
+public sealed class Observed { public int Received; public int Ignored; public bool Overflow; public uint PortError; public Member[] Members; }
+private const uint ErrorUnknownRead = 0xFFFFFFFCu;
+// The settled observation: the counter is read, the watcher is observed, and only a received count equal to the counter's growth that a SECOND successful reading confirms
+// (the same TotalProcesses, so no process joined in between) is Settled. Every other end is unsettled and says why: a failed reading ends the wait at once with its (never
+// zero) error kept; growth seen by the confirming reading starts another round with what the job counts now; the deadline passing without a settled observation publishes
+// Settled false with the last counts, whatever the earlier readings were. There is no way to leave this loop with Settled true except through the confirmed comparison.
+public static Snap Settle(System.Func<Counter> read, System.Func<Observed> observe, uint baseline, uint present, int waitMs) {
+  System.Diagnostics.Stopwatch clock = System.Diagnostics.Stopwatch.StartNew();
+  for (;;) {
+    Counter first = read();
+    Observed seen = observe();
+    if (!first.Ok) { return Finish(seen, 0, false, first.Error == 0 ? ErrorUnknownRead : first.Error); }
+    int expected = (int)(first.Total - baseline + present);
+    if (seen.Received == expected) {
+      Counter again = read();
+      if (!again.Ok) { return Finish(seen, expected, false, again.Error == 0 ? ErrorUnknownRead : again.Error); }
+      if (again.Total == first.Total) { return Finish(seen, expected, true, 0u); }
+      expected = (int)(again.Total - baseline + present);
+    }
+    if (clock.ElapsedMilliseconds >= waitMs) { return Finish(seen, expected, false, 0u); }
+    System.Threading.Thread.Sleep(5);
+  }
+}
+private static Snap Finish(Observed seen, int expected, bool settled, uint error) {
+  Snap snap = new Snap();
+  snap.Received = seen.Received; snap.Ignored = seen.Ignored; snap.Overflow = seen.Overflow; snap.PortError = seen.PortError; snap.Members = seen.Members;
+  snap.Expected = expected; snap.Settled = settled; snap.Error = error;
+  return snap;
+}
+// The job's TotalProcesses (offset 36) and ActiveProcesses (offset 40) counters of JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, through a short-lived QUERY handle closed before
+// this returns.
+private static bool Total(string jobName, out uint total, out uint active, out uint error) {
+  total = 0; active = 0; error = 0;
+  System.IntPtr job = OpenJobObjectW(JobQuery, false, jobName);
+  if (job == System.IntPtr.Zero) { error = (uint)Marshal.GetLastWin32Error(); return false; }
+  try {
+    byte[] buffer = new byte[48];
+    if (!QueryInformationJobObject(job, AccountingClass, buffer, 48u, System.IntPtr.Zero)) { error = (uint)Marshal.GetLastWin32Error(); return false; }
+    total = System.BitConverter.ToUInt32(buffer, 36);
+    active = System.BitConverter.ToUInt32(buffer, 40);
+    return true;
+  } finally { CloseHandle(job); }
+}
+// \Device\HarddiskVolumeN -> "X:" for the drive letters of this machine, read once (the NT form of an image path has no drive letter).
+private static System.Collections.Generic.Dictionary<string, string> volumes;
+private static readonly object volumeGate = new object();
+private static System.Collections.Generic.Dictionary<string, string> Volumes() {
+  lock (volumeGate) {
+    if (volumes == null) {
+      System.Collections.Generic.Dictionary<string, string> map = new System.Collections.Generic.Dictionary<string, string>(System.StringComparer.OrdinalIgnoreCase);
+      for (char letter = 'A'; letter <= 'Z'; letter++) {
+        System.Text.StringBuilder target = new System.Text.StringBuilder(1024);
+        if (QueryDosDeviceW(letter + ":", target, 1024u) == 0) { continue; }
+        string device = target.ToString();
+        if (device.StartsWith("\\Device\\", System.StringComparison.OrdinalIgnoreCase) && !map.ContainsKey(device)) { map[device] = letter + ":"; }
+      }
+      volumes = map;
+    }
+    return volumes;
+  }
+}
+// The full image path of a process handle with a drive letter, or null (error holds the Win32 code). While the process lives the Win32 query answers. Once it has exited that
+// query fails (error 31) although the handle stays valid; the image file object stays too, so its NT path is read and given back its drive letter (measured on a held handle).
+public static string ImageOf(System.IntPtr process, out uint error) {
+  error = 0;
+  System.Text.StringBuilder name = new System.Text.StringBuilder(1024);
+  uint size = 1024u;
+  if (QueryFullProcessImageNameW(process, 0u, name, ref size)) { return name.ToString(0, (int)size); }
+  error = (uint)Marshal.GetLastWin32Error();
+  if (error == 0) { error = 1; }
+  System.Text.StringBuilder nt = new System.Text.StringBuilder(1024);
+  uint length = GetProcessImageFileNameW(process, nt, 1024u);
+  if (length == 0 || length >= 1024u) { return null; }
+  string path = nt.ToString(0, (int)length);
+  foreach (System.Collections.Generic.KeyValuePair<string, string> volume in Volumes()) {
+    if (path.Length > volume.Key.Length && path.StartsWith(volume.Key + "\\", System.StringComparison.OrdinalIgnoreCase)) { error = 0; return volume.Value + path.Substring(volume.Key.Length); }
+  }
+  return null;
+}
+// 1 = the process handle is in the named job, 0 = it is not, -1 = unknown.
+private static int MemberOf(System.IntPtr process, string jobName) {
+  System.IntPtr job = OpenJobObjectW(JobQuery, false, jobName);
+  if (job == System.IntPtr.Zero) { return -1; }
+  try {
+    bool inJob;
+    return IsProcessInJob(process, job, out inJob) ? (inJob ? 1 : 0) : -1;
+  } finally { CloseHandle(job); }
+}
+// Test seam, null in production: a test sets it to fail Begin at a named stage ("before-start": the worker thread is made and not started; "after-start": it runs). The watcher is passed
+// so that the test can look at what the failure left.
+public static System.Action<Watcher, string> Fault;
+public static Watcher Arm(string jobName, int max) {
+  if (System.IntPtr.Size != 8) { throw new System.InvalidOperationException("lineage arm: this is not a 64-bit process"); }
+  Watcher w = new Watcher(jobName, max);
+  // A failed Begin releases what it made, and the exception that reaches the caller is Begin's own, never one that the disposal throws.
+  try { w.Begin(); } catch { try { w.Dispose(); } catch { } throw; }
+  return w;
+}
+public sealed class Watcher : System.IDisposable {
+  private readonly string jobName; private readonly int max; private readonly object gate = new object();
+  private readonly System.Collections.Generic.List<Member> members = new System.Collections.Generic.List<Member>();
+  private System.IntPtr port = System.IntPtr.Zero; private System.Threading.Thread thread; private volatile bool stop; private bool disposed;
+  private volatile bool started;  // set only after thread.Start() returned: before that no worker owns the port, and a thread that was made is not a thread that runs
+  private uint baseline; private uint present; private int received; private int ignored; private bool overflow; private uint portError;
+  // How the shutdown ended. The worker owns the port and, once the watcher is disposed, closes whatever handle it still holds when it leaves; Dispose waits JoinMs for it and
+  // says so when the wait ran out (ShutdownIncomplete), which the producer records as a lifecycle error, never as success.
+  public int JoinMs = 2000; public volatile bool ShutdownIncomplete; public volatile bool PortClosed; public int LateClosed;
+  // Test seam, null in production: a test sets CaptureGate to hold a capture after its process was opened (CaptureEntered is set when one is held), to dispose the watcher then.
+  public System.Threading.ManualResetEventSlim CaptureGate; public System.Threading.ManualResetEventSlim CaptureEntered;
+  public bool Started { get { return started; } }
+  public bool WorkerRunning { get { System.Threading.Thread worker = thread; return worker != null && worker.IsAlive; } }
+  public int HeldHandles { get { lock (gate) { int n = 0; foreach (Member held in members) { if (held.Handle != System.IntPtr.Zero) { n++; } } return n; } } }
+  internal Watcher(string name, int limit) { jobName = name; max = limit; }
+  internal void Begin() {
+    System.IntPtr job = OpenJobObjectW(JobQuery | JobSetAttributes, false, jobName);
+    if (job == System.IntPtr.Zero) { throw new System.InvalidOperationException("lineage arm: the owned job could not be opened (win32 error " + Marshal.GetLastWin32Error() + ")"); }
+    System.IntPtr info = System.IntPtr.Zero;
+    try {
+      uint before, beforeActive, after, afterActive, error;
+      // The job must be quiet before the association: a process that starts or ends while it is made would leave the baseline ambiguous (a process of this producer that has just
+      // finished, a console host on its way out). Four equal readings 25 ms apart, within 3 s, or the launch is refused.
+      uint lastTotal = 0, lastActive = 0; int stable = 0;
+      System.Diagnostics.Stopwatch quiet = System.Diagnostics.Stopwatch.StartNew();
+      for (;;) {
+        if (!Total(jobName, out before, out beforeActive, out error)) { throw new System.InvalidOperationException("lineage arm: the job counter could not be read (win32 error " + error + ")"); }
+        if (before == lastTotal && beforeActive == lastActive) { stable++; } else { stable = 0; lastTotal = before; lastActive = beforeActive; }
+        if (stable >= 4) { break; }
+        if (quiet.ElapsedMilliseconds > 3000) { throw new System.InvalidOperationException("lineage arm: the owned job did not become quiet"); }
+        System.Threading.Thread.Sleep(25);
+      }
+      port = CreateIoCompletionPort(new System.IntPtr(-1), System.IntPtr.Zero, System.UIntPtr.Zero, 1u);
+      if (port == System.IntPtr.Zero) { throw new System.InvalidOperationException("lineage arm: the completion port could not be created (win32 error " + Marshal.GetLastWin32Error() + ")"); }
+      if (!Total(jobName, out before, out beforeActive, out error)) { throw new System.InvalidOperationException("lineage arm: the job counter could not be read (win32 error " + error + ")"); }
+      info = Marshal.AllocHGlobal(16);
+      Marshal.WriteIntPtr(info, 0, PortKey);
+      Marshal.WriteIntPtr(info, 8, port);
+      if (!SetInformationJobObject(job, AssociatePortClass, info, 16u)) { throw new System.InvalidOperationException("lineage arm: the completion port could not be associated with the owned job (win32 error " + Marshal.GetLastWin32Error() + ")"); }
+      if (!Total(jobName, out after, out afterActive, out error)) { throw new System.InvalidOperationException("lineage arm: the job counter could not be read after the association (win32 error " + error + ")"); }
+      // A process that joined or left between the two readings is counted by one reading and may or may not have a packet: the baseline is then ambiguous.
+      if (before != after || beforeActive != afterActive) { throw new System.InvalidOperationException("lineage arm: the owned job changed while the port was being associated"); }
+      // The association itself reports every process that is already in the job (measured), so those packets are expected beside the ones for processes that join later.
+      baseline = after; present = afterActive;
+    } finally {
+      if (info != System.IntPtr.Zero) { Marshal.FreeHGlobal(info); }
+      CloseHandle(job);
+    }
+    thread = new System.Threading.Thread(Run);
+    thread.IsBackground = true;
+    thread.Priority = System.Threading.ThreadPriority.AboveNormal;  // a short-lived process is opened at once, also while the game is starting and the machine is busy
+    thread.Name = "ModOps.Lineage";
+    System.Action<Watcher, string> fault = Fault;
+    if (fault != null) { fault(this, "before-start"); }
+    thread.Start();
+    started = true;
+    if (fault != null) { fault(this, "after-start"); }
+  }
+  private void Run() {
+    try {
+      while (!stop) {
+        uint message; System.IntPtr key; System.IntPtr overlapped;
+        if (!GetQueuedCompletionStatus(port, out message, out key, out overlapped, 25u)) {
+          uint error = (uint)Marshal.GetLastWin32Error();
+          if (overlapped == System.IntPtr.Zero && error == 258u) { continue; }
+          lock (gate) { if (portError == 0) { portError = error == 0 ? 0xFFFFFFFDu : error; } }
+          break;
+        }
+        if (key != PortKey) { lock (gate) { ignored++; } continue; }
+        if (message == MsgNewProcess) { Capture((uint)overlapped.ToInt64()); }
+        else if (message != MsgActiveZero && message != MsgExitProcess && message != MsgAbnormalExit) { lock (gate) { ignored++; } }
+      }
+    } catch {
+      lock (gate) { if (portError == 0) { portError = 0xFFFFFFFEu; } }
+    } finally {
+      Release();
+    }
+  }
+  // The worker's exit path: the port is closed by the thread that used it (a handle closed under a thread that may still wait on it could be reused by another object). The handles
+  // of the list are Dispose's; a capture that finishes after Dispose closes its own (see Capture), so none is left open by a worker that outlives the wait.
+  private void Release() {
+    System.IntPtr released;
+    lock (gate) { released = port; port = System.IntPtr.Zero; }
+    if (released != System.IntPtr.Zero) { CloseHandle(released); PortClosed = true; }
+  }
+  private void CloseMemberHandles() {
+    lock (gate) {
+      foreach (Member held in members) { if (held.Handle != System.IntPtr.Zero) { CloseHandle(held.Handle); held.Handle = System.IntPtr.Zero; } }
+    }
+  }
+  // The process is opened at once; a process that is gone by now stays a member with its Error. The packet is counted only when its member is in the list (or the bound is
+  // reached and the overflow is flagged), so a reader that sees the counts equal also sees every member.
+  private void Capture(uint pid) {
+    Member m = new Member();
+    m.Pid = pid; m.Created = -1; m.InJob = -1; m.Image = null;
+    lock (gate) { if (members.Count >= max) { received++; overflow = true; return; } }
+    System.IntPtr handle = OpenProcess(ProcessQueryLimited, false, pid);
+    if (handle == System.IntPtr.Zero) { m.Error = (uint)Marshal.GetLastWin32Error(); if (m.Error == 0) { m.Error = 1; } }
+    else {
+      m.Handle = handle;
+      // The image path is the fact a process takes away first when it exits (measured: the held handle stays valid, its times, creator and job membership stay readable, the Win32
+      // image query fails with error 31), so it is read first, with the NT-path fallback of ImageOf for a process that is already gone.
+      uint imageError;
+      m.Image = ImageOf(handle, out imageError);
+      if (m.Image == null) { m.Error = imageError; }
+      long created, exited, kernel, user;
+      if (GetProcessTimes(handle, out created, out exited, out kernel, out user)) { m.Created = created; } else if (m.Error == 0) { m.Error = (uint)Marshal.GetLastWin32Error(); }
+      byte[] basic = new byte[48];
+      uint returned;
+      int status = NtQueryInformationProcess(handle, 0, basic, 48u, out returned);
+      if (status == 0 && returned >= 48u) { m.ParentPid = (uint)System.BitConverter.ToInt64(basic, 40); } else if (m.Error == 0) { m.Error = (uint)status | 0x80000000u; }
+      m.InJob = MemberOf(handle, jobName);
+    }
+    System.Threading.ManualResetEventSlim hold = CaptureGate;
+    if (hold != null) { System.Threading.ManualResetEventSlim entered = CaptureEntered; if (entered != null) { entered.Set(); } hold.Wait(10000); }
+    // The handle goes into the list only while the watcher is not disposed: Dispose closes the handles of the list once, and a capture that finishes after that closes its own.
+    bool late;
+    lock (gate) {
+      late = disposed;
+      if (!late) { received++; m.Seq = received; members.Add(m); }
+    }
+    if (late) {
+      if (m.Handle != System.IntPtr.Zero) { CloseHandle(m.Handle); m.Handle = System.IntPtr.Zero; }
+      System.Threading.Interlocked.Increment(ref LateClosed);
+    }
+  }
+  // One observation of the watcher: the counts and the members of one moment.
+  private Observed Observe() {
+    lock (gate) {
+      Observed seen = new Observed();
+      seen.Received = received; seen.Ignored = ignored; seen.Overflow = overflow; seen.PortError = portError; seen.Members = members.ToArray();
+      return seen;
+    }
+  }
+  private Counter ReadCounter() {
+    Counter reading = new Counter();
+    uint total, active, error;
+    reading.Ok = Total(jobName, out total, out active, out error);
+    reading.Total = total; reading.Error = error;
+    return reading;
+  }
+  // The facts so far, settled against the job's counter within waitMs or published as unsettled (see Settle).
+  public Snap Snapshot(int waitMs) {
+    return Settle(ReadCounter, Observe, baseline, present, waitMs);
+  }
+  public void Dispose() {
+    lock (gate) { if (disposed) { return; } disposed = true; }
+    stop = true;
+    try {
+      System.Threading.Thread worker = thread;
+      if (started && worker != null) {
+        // A worker that runs owns the port and closes it when it leaves. A join that ran out of time or threw leaves the shutdown incomplete: the worker's state is not known.
+        bool joined = false;
+        try { joined = worker.Join(JoinMs); } finally { if (!joined) { ShutdownIncomplete = true; } }
+      }
+      else { Release(); }  // no worker ever ran (Begin failed, also after the thread was made but before it started): nothing to join, and the port is released here
+    } finally { CloseMemberHandles(); }
+  }
+}
+'@
+  }
+}
+# Arms the lineage watcher on the owned job. Owned mode only; throws (and keeps nothing) when it cannot, and the caller then starts no process.
+function Start-QaLineage {
+  if (-not $script:QaOwnedMode) { throw 'process-start lineage needs owned mode' }
+  $left = Close-QaLineage
+  if ($left) { throw $left }  # a watcher left over from before did not shut down cleanly: nothing new is armed beside it
+  $left = Get-QaLineageLeftover
+  if ($left) { throw $left }  # also when Close-QaLineage was called before and has already told it: the latch below keeps the watcher until it is gone
+  Initialize-QaLineageNative
+  $script:QaLineage = [ModOps.SkyrimQaLineage]::Arm($script:QaOwnedJobName, [int]$script:QaLineageMax)
+}
+# The published record (tools/modops.py QA_LINEAGE_*): the facts of every process that joined the owned job since Start-QaLineage, in the order the job reported them.
+# $null when nothing was armed. It carries no verdict; tf_game_lineage decides.
+function Get-QaGameLineage {
+  if ($null -eq $script:QaLineage) { return $null }
+  $snap = $script:QaLineage.Snapshot([int]$script:QaLineageWaitMs)
+  $members = @()
+  foreach ($member in @($snap.Members)) {
+    $members += [ordered]@{
+      seq = [int64]$member.Seq; pid = [int64]$member.Pid
+      creation_filetime = $(if ([int64]$member.Created -gt 0) { [int64]$member.Created } else { $null })
+      parent_pid = $(if ([int64]$member.ParentPid -gt 0) { [int64]$member.ParentPid } else { $null })
+      image = $(if ([string]$member.Image) { [string]$member.Image } else { $null })
+      in_job = [int]$member.InJob; error = [int64]$member.Error }
+  }
+  return [ordered]@{ source = 'JOB_NEW_PROCESS'
+    events = [ordered]@{ received = [int]$snap.Received; expected = [int]$snap.Expected; ignored = [int]$snap.Ignored; overflow = [bool]$snap.Overflow; settled = [bool]$snap.Settled
+      port_error = [int64]$snap.PortError; counter_error = [int64]$snap.Error }
+    members = $members }
+}
+# Releases the watcher. Returns $null, or the text of a lifecycle error when the shutdown was not complete (the worker did not stop within the wait, or Dispose threw): the
+# caller records it, so an incomplete shutdown is never a quiet success. Such a watcher is not forgotten: it stays in $script:QaLineageLeft (the latch) until Get-QaLineageLeftover
+# finds its worker gone and its port closed, and Start-QaLineage arms nothing before that.
+function Close-QaLineage {
+  $watcher = $script:QaLineage
+  $script:QaLineage = $null
+  if ($null -eq $watcher) { return $null }
+  try { $watcher.Dispose() } catch { $script:QaLineageLeft = $watcher; return "lineage watcher: shutdown failed ($($_.Exception.Message))" }
+  if ($watcher.ShutdownIncomplete) { $script:QaLineageLeft = $watcher; return 'lineage watcher: its worker did not stop within the shutdown wait; it closes its own port and handles when it leaves' }
+  return $null
+}
+# The latch of Close-QaLineage: $null when nothing is left, otherwise the text of the refusal while the worker of that watcher still runs or its port is not closed. The latch is
+# cleared only when both are established (the worker has left and its port is closed), and a refusal does not clear it, so a second Start-QaLineage refuses as the first did.
+function Get-QaLineageLeftover {
+  $left = $script:QaLineageLeft
+  if ($null -eq $left) { return $null }
+  if ($left.WorkerRunning) { return 'lineage watcher: the worker of an earlier watcher is still running; nothing new is armed beside it' }
+  if (-not $left.PortClosed) { return 'lineage watcher: the completion port of an earlier watcher is not closed; nothing new is armed beside it' }
+  $script:QaLineageLeft = $null
+  return $null
+}
+
 # The one place owned mode starts MO2: CreateProcess directly (UseShellExecute=false, no shell broker), so the child inherits this producer's job and the Process
 # object holds the exact created handle. A seam only: tests replace it with a synthetic GUI process after dot-sourcing; every NXM-1 check is made on the real root
 # path before and after it.

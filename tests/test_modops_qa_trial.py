@@ -124,10 +124,22 @@ function Get-QaGuardedCensus {
 function Remove-QaProcessObjects($Processes) { }
 function Get-QaProcessProbe($Process) { [pscustomobject]@{ Member = 0; Error = [uint32]0; Image = $null } }
 function Get-QaSteamInJob { return @(ConvertTo-QaTestList (Get-QaTestState).steam_in_job) }
-function Get-QaGameParent($Process) {
-  $parent = (Get-QaTestState).parent
-  if ($null -eq $parent) { return $null }
-  return [ordered]@{ pid = [int]$parent.pid; image = [string]$parent.image }
+function Start-QaLineage {
+  $state = Get-QaTestState
+  Add-QaTestEvent 'lineage-arm'
+  if ($state.lineage_arm_throws) { throw [string]$state.lineage_arm_throws }
+}
+function Get-QaGameLineage {
+  $state = Get-QaTestState
+  Add-QaTestEvent 'lineage-snapshot'
+  if ($state.lineage_throws) { throw [string]$state.lineage_throws }
+  return $state.lineage
+}
+function Close-QaLineage {
+  Add-QaTestEvent 'lineage-close'
+  $state = Get-QaTestState
+  if ($state.lineage_close_message) { return [string]$state.lineage_close_message }
+  return $null
 }
 function Get-QaGuardedRemaining([string]$DedicatedRoot) {
   $remaining = (Get-QaTestState).remaining
@@ -318,6 +330,18 @@ foreach ($case in $cases) {
 '''
 
 
+def lineage_record(folder=None, pid=4242, created=134373220875418419) -> dict:
+    """A game_lineage record of the shape tools/modops.py QA_LINEAGE_* reads and tf_game_lineage proves: the producer, MO2, the SKSE loader that MO2 started and the game that the
+    loader started (folder is the game folder; the drive is the temp folder's, never a literal)."""
+    folder = str(folder if folder is not None else Path(tempfile.gettempdir()) / "Game")
+
+    def member(seq, member_pid, member_created, parent, image):
+        return {"seq": seq, "pid": member_pid, "creation_filetime": member_created, "parent_pid": parent, "image": image, "in_job": 1, "error": 0}
+    return {"source": "JOB_NEW_PROCESS", "events": {"received": 4, "expected": 4, "ignored": 0, "overflow": False, "settled": True, "port_error": 0, "counter_error": 0},
+            "members": [member(1, 5000, 134373220000000000, 4000, folder + "\\Host\\powershell.exe"), member(2, 4241, 134373220800000000, 5000, folder + "\\Dedicated\\ModOrganizer.exe"),
+                        member(3, 321, 134373220870000000, 4241, folder + "\\skse64_loader.exe"), member(4, pid, created, 321, folder + "\\SkyrimSE.exe")]}
+
+
 # ---------------------------------------------------------------------------------------------------------------- world
 RULE_SHA = sha(RULE_DOC.read_bytes())
 CONSENT_SHA = "c" * 64
@@ -328,7 +352,7 @@ MANAGED = ("MODOPS_MO2_ROOT", "MODOPS_GAME_DATA", "MODOPS_QA_IDLE_S", "MODOPS_LO
 DEFAULT_STATE = {
     "contract": "ok", "job_member": True, "steam_alive": True, "session_locked": False, "census": [], "census_complete": True,
     "idle_first": 100000, "idle_second": 100000, "idle_loop": 100000, "remaining": {"owned": [], "foreign": [], "unknown": []}, "stop_remaining": [],
-    "steam_in_job": [], "parent": {"pid": 321, "image": "skse64_loader.exe"}, "marker": {}, "status_exit": 0,
+    "steam_in_job": [], "lineage": lineage_record(), "marker": {}, "status_exit": 0,
     "audit": {"findings": [[SEVEN[3], "warn"], [SEVEN[4], "warn"]], "human": [SEVEN[3], SEVEN[4]]},
     "verdict": {"status": "FAIL"},
 }
@@ -528,7 +552,7 @@ def prestart(reason="STEAM_NOT_RUNNING", **extra):
 def started(**edit):
     doc = {**BASE, "profile_lists_sha256": dict(LISTS), "trial_binding": {"schema": modops.QA_BINDING_V2_SCHEMA}, "lifecycle_errors": [], "launch_record": drive("x", "id.json"),
            "finished": "2026-10-09T00:00:02Z", "screenshots_skipped": "NO_VISION_AUTOMATED", "stray_save_move": "SKIPPED_AUTOMATED", "pid": 4242, "creation_filetime": 1,
-           "game_parent": {"pid": 321, "image": "skse64_loader.exe"}, "remaining": [], "game_stop": "closed", "game_exit_code": 0, "remaining_owned": [], "remaining_foreign": [],
+           "game_lineage": lineage_record(), "remaining": [], "game_stop": "closed", "game_exit_code": 0, "remaining_owned": [], "remaining_foreign": [],
            "remaining_unknown": [], "steam_in_job": [], "stray_save_files_moved": [], "formal_saves_after": {"pass": True, "count": 1, "added": [], "removed": [], "changed": []},
            "formal_root_new_files": [], "crash_logs": [], "vision": "UNAVAILABLE", "verdict": "FAIL"}
     doc.update(edit)
@@ -568,7 +592,7 @@ class AutomatedReaderTests(unittest.TestCase):
         early_failure = {k: v for k, v in failed.items() if k not in ("trial_binding", "profile_lists_sha256")}
         self.assertEqual(modops.tf_result_automated_check(early_failure), "pre-start-not-started")
         self.assertEqual(modops.tf_result_automated_check(prestart("OWNER_ACTIVE")), "pre-start-not-started")  # stored evidence of an earlier build; the producer no longer emits it
-        refusal = started(pid=Ellipsis, creation_filetime=Ellipsis, verdict=Ellipsis, game_parent=Ellipsis, startup_refusal="OWNER_PROCESS_RUNNING")
+        refusal = started(pid=Ellipsis, creation_filetime=Ellipsis, verdict=Ellipsis, game_lineage=Ellipsis, startup_refusal="OWNER_PROCESS_RUNNING")
         self.assertEqual(modops.tf_result_automated_check(refusal), "started")
 
     def test_a_missing_required_key_an_unknown_key_or_a_wrong_type_refuses_every_variant(self):
@@ -586,7 +610,7 @@ class AutomatedReaderTests(unittest.TestCase):
                     refused(self, modops.tf_result_automated_check, {**doc, telemetry: 1}, code="RESULT_TELEMETRY")
             with self.subTest(variant=variant, screenshots=True):
                 refused(self, modops.tf_result_automated_check, {**doc, "screenshots": ["screen.png"]})
-        wrong = {"remaining_owned": "x", "remaining_foreign": [1], "remaining_unknown": ["a"] * 65, "steam_in_job": ["a"] * 17, "owner_input_at_s": -1, "game_parent": {"pid": 0, "image": "x"},
+        wrong = {"remaining_owned": "x", "remaining_foreign": [1], "remaining_unknown": ["a"] * 65, "steam_in_job": ["a"] * 17, "owner_input_at_s": -1, "game_lineage": {"pid": 321, "image": "skse64_loader.exe"},
                  "stray_save_move": "MOVED", "screenshots_skipped": "NO_VISION", "formal_unverified_reason": "SOON", "trial_binding_reason": "SOON", "game_stop": "killed",
                  "startup_refusal": "OTHER", "vision": [], "stray_save_files_moved": ["x"], "formal_saves_after": {"pass": 1}}
         for key, value in wrong.items():
@@ -634,7 +658,7 @@ class AutomatedReaderTests(unittest.TestCase):
             "refusal after the binding without it": {k: v for k, v in prestart().items() if k != "trial_binding"},
             "both formal results": started(formal_unverified_reason="ERROR"),
             "startup refusal with a game": started(startup_refusal="OWNER_PROCESS_RUNNING"),
-            "game parent without a game": started(pid=Ellipsis, creation_filetime=Ellipsis, verdict=Ellipsis, game_parent={"pid": 1, "image": "x"}),
+            "game lineage without a game": started(pid=Ellipsis, creation_filetime=Ellipsis, verdict=Ellipsis, game_lineage=lineage_record()),
             "owner idle in a started result": started(owner_idle_s=1.0),
             "hwnd in a started result": started(hwnd="0x7B"),
             "unknown reason": early("SOON"),
@@ -652,7 +676,7 @@ class AutomatedReaderTests(unittest.TestCase):
         legacy = {**BASE, "lifecycle_errors": [], "launch_record": drive("x"), "profile_lists_sha256": dict(LISTS), "trial_binding": {}}
         self.assertTrue(all(key in modops.TF_RESULT_TYPES and modops.TF_RESULT_TYPES[key](value) for key, value in legacy.items()))
         self.assertFalse([key for key in modops.TF_RESULT_COMMON if key not in legacy])
-        for key in ("remaining_owned", "remaining_foreign", "remaining_unknown", "steam_in_job", "stray_save_move", "screenshots_skipped", "owner_input_at_s", "game_parent",
+        for key in ("remaining_owned", "remaining_foreign", "remaining_unknown", "steam_in_job", "stray_save_move", "screenshots_skipped", "owner_input_at_s", "game_lineage",
                     "startup_refusal", "formal_unverified_reason", "trial_binding_reason", "trial_binding_failure"):
             with self.subTest(key=key):
                 self.assertTrue(key in modops.TF_TELEMETRY or key not in modops.TF_RESULT_TYPES, key)
@@ -1247,6 +1271,10 @@ def launch_scenarios(base):
     add("startup race", lambda w: w.state.update(start_throws="MO2 or the game is already running", stop_remaining=["ModOrganizer:5"],
                                                  remaining={"owned": [], "foreign": ["ModOrganizer:5"], "unknown": []}))
     add("start failure", lambda w: w.state.update(start_throws="SkyrimSE did not start within 90 s; "))
+    add("lineage arm refused", lambda w: w.state.update(lineage_arm_throws="lineage arm: the completion port could not be associated with the owned job (win32 error 87)"))
+    add("lineage snapshot fails", lambda w: w.state.update(lineage_throws="the job counter could not be read"))
+    add("lineage none", lambda w: w.state.update(lineage=None))
+    add("lineage shutdown incomplete", lambda w: w.state.update(lineage_close_message="lineage watcher: its worker did not stop within the shutdown wait; it closes its own port and handles when it leaves"))
     add("chaos", lambda w: w.state.update(exited_at_start=True, game_stop="forced", game_exit_code=7, cleanup_errors=["game cleanup: x"], stop_remaining=["SkyrimSE:99"],
                                           remaining={"owned": ["SkyrimSE:99"], "foreign": ["steam:5"], "unknown": ["x:1"]}, steam_in_job=["steam:12"], crash_log=True,
                                           skse_limit="FILE_LIMIT", stop_write=[append_to(w.saves_root / "a.ess", "x"), append_to(w.saves_root / "new.ess", "n")]))
@@ -1271,7 +1299,7 @@ class AutomatedLaunchTests(BatchCase):
         w = out.world
         names = [e.split(" ")[0] if not e.startswith("modops") else " ".join(e.split(" ")[:2]) for e in out.events]
         self.assertEqual(names[:4], ["enable-owned", "enable-owned", "modops autopilot", "modops autonomy-status"])
-        self.assertEqual(names[4:], ["modops audit-new-trial", "modops autonomy-status", "census", "start", "stop", "skse-copy", "modops qa-verdict"])
+        self.assertEqual(names[4:], ["modops audit-new-trial", "modops autonomy-status", "census", "lineage-arm", "start", "stop", "lineage-snapshot", "lineage-close", "skse-copy", "modops qa-verdict"])
         record = json.loads((w.out / "trial-preaudit.native.json").read_text("utf-8"))
         self.assertEqual(record["argv"], ["-B", str(w.checkout / "tools/modops.py"), "--mo2", str(w.mo2), "--report", str(w.out / "trial-preaudit.json"), "audit-new-trial",
                                           "--plan", str(w.pinned["plan"]), "--candidates", str(w.pinned["candidates"]), "--request", str(w.pinned["request"]),
@@ -1291,7 +1319,7 @@ class AutomatedLaunchTests(BatchCase):
         self.assertEqual((result["screenshots_skipped"], result["stray_save_move"], result["stray_save_files_moved"], result["formal_root_new_files"]),
                          ("NO_VISION_AUTOMATED", "SKIPPED_AUTOMATED", [], []))
         self.assertEqual((result["remaining"], result["remaining_owned"], result["remaining_foreign"], result["remaining_unknown"], result["steam_in_job"]), ([], [], [], [], []))
-        self.assertEqual((result["game_parent"], result["formal_saves_after"]["pass"], "owner_input_at_s" in result), ({"pid": 321, "image": "skse64_loader.exe"}, True, False))
+        self.assertEqual((result["game_lineage"], result["formal_saves_after"]["pass"], "owner_input_at_s" in result), (lineage_record(), True, False))
         binding = result["trial_binding"]
         modops.tf_binding_v2(binding)
         self.assertEqual((binding["automated_inputs"], binding["preaudit"], binding["exempt"], binding["rule_sha256"]),
@@ -1365,6 +1393,38 @@ class AutomatedLaunchTests(BatchCase):
         self.assertEqual(other.result["lifecycle_errors"], ["startup : SkyrimSE did not start within 90 s; "])
         self.assertEqual((other.result["vision"], other.result["remaining"]), ("LIFECYCLE_INCOMPLETE", []))  # a lifecycle error alone makes the vision incomplete
         self.assertTrue(any(e.startswith("modops qa-verdict") for e in other.events))
+
+    def test_the_lineage_is_armed_before_mo2_read_after_the_stop_and_published_only_beside_a_game(self):
+        """FIX-RT-1: the owned job's process-start events are collected from before MO2 starts, the record is read after the cleanup and closed, and it is published exactly when
+        a game process is: a launch that cannot arm the source starts nothing, and a record that cannot be read states why instead of a guess."""
+        happy = self.assertEvidence("happy", "started", 1)
+        events = happy.events
+        order = [events.index(name) for name in ("lineage-arm", "start", "stop", "lineage-snapshot", "lineage-close")]
+        self.assertEqual(order, sorted(order))
+        self.assertEqual([e for e in events if e.startswith("lineage")], ["lineage-arm", "lineage-snapshot", "lineage-close"])
+        self.assertEqual(happy.result["game_lineage"], lineage_record())
+        self.assertNotIn("game_parent", happy.result)
+        refused = self.assertEvidence("lineage arm refused", "started", 1)
+        self.assertNotIn("start", refused.events)  # nothing was started: no MO2, no game
+        self.assertEqual(refused.result["lifecycle_errors"], ["startup : lineage arm: the completion port could not be associated with the owned job (win32 error 87)"])
+        self.assertTrue({"pid", "creation_filetime", "game_lineage"}.isdisjoint(refused.result))
+        self.assertEqual([e for e in refused.events if e.startswith("lineage")], ["lineage-arm", "lineage-close"])  # closed although it was never read
+        failed = self.assertEvidence("lineage snapshot fails", "started", 1)
+        self.assertEqual(failed.result["lifecycle_errors"], ["lineage: the job counter could not be read"])
+        self.assertNotIn("game_lineage", failed.result)
+        self.assertIn("pid", failed.result)
+        self.assertLess(failed.events.index("lineage-snapshot"), failed.events.index("lineage-close"))
+        # R1 A2: an incomplete shutdown of the watcher is a lifecycle error beside the record that was read, never a quiet success
+        left = self.assertEvidence("lineage shutdown incomplete", "started", 1)
+        self.assertEqual(left.result["lifecycle_errors"], ["lineage watcher: its worker did not stop within the shutdown wait; it closes its own port and handles when it leaves"])
+        self.assertEqual(left.result["game_lineage"], lineage_record())
+        self.assertEqual(left.result["vision"], "LIFECYCLE_INCOMPLETE")  # a lifecycle error keeps the launch from being clean
+        none = self.assertEvidence("lineage none", "started", 1)
+        self.assertNotIn("game_lineage", none.result)  # the library returned nothing: nothing is published
+        self.assertEqual(none.result["lifecycle_errors"], [])
+        race = self.out("startup race")
+        self.assertEqual([e for e in race.events if e.startswith("lineage")], ["lineage-arm", "lineage-close"])  # MO2 was refused after the arm: no game, no record
+        self.assertNotIn("game_lineage", race.result)
 
     def test_a_crashed_forced_stop_with_leftovers_is_recorded_not_judged(self):
         out = self.assertEvidence("chaos", "started", 1)
@@ -2269,6 +2329,22 @@ class ScriptTextTests(unittest.TestCase):
         # the bounded copy of the SKSE logs has a 30 s deadline of its own; the stage keeps more than that in hand
         self.assertEqual(int(re.search(r"\$script:QaSkseCopySeconds = (\d+)", self.library).group(1)), 30)
         self.assertLessEqual(30, limit - sum(budget.values()))
+
+    def test_the_producer_arms_reads_and_closes_the_lineage_in_order_and_has_no_other_parent_lookup(self):
+        main = "\n".join(line for line in ps_function(self.text, "Invoke-QaAutomatedLaunch").splitlines() if not line.lstrip().startswith("#"))  # code, not comments
+        self.assertEqual((main.count("Start-QaLineage"), main.count("Get-QaGameLineage"), main.count("Close-QaLineage")), (1, 1, 1))
+        arm, start = main.index("Start-QaLineage"), main.index("$launched = Start-QaGame")
+        stop, read, close = main.index("$result.remaining = @(Stop-QaGame $game)"), main.index("Get-QaGameLineage"), main.index("Close-QaLineage")
+        self.assertLess(main.index("if (Test-QaAutoDedicated $auto $false)"), arm)
+        self.assertLess(arm, start)  # armed before MO2 exists
+        self.assertLess(stop, read)  # the record covers the whole launch
+        self.assertLess(read, close)
+        self.assertIn("if ($result.Contains('pid'))", main[read - 80:read])  # only beside a game process
+        self.assertIn('catch { $result.lifecycle_errors += "lineage: $($_.Exception.Message)" }', main)
+        self.assertIn("finally { $lineageLeft = Close-QaLineage; if ($lineageLeft) { $result.lifecycle_errors += [string]$lineageLeft } }", main)
+        for gone in ("Get-QaGameParent", "game_parent", "Win32_Process", "Get-CimInstance"):
+            self.assertNotIn(gone, self.text, gone)
+        self.assertEqual(self.text.count("'game_lineage'"), 1)  # the key list of the started variant, once
 
     def test_nothing_builds_the_automated_invocation_yet(self):
         holders = set()

@@ -1377,7 +1377,7 @@ class InstallEntryU1Tests(DedicatedFixture):
         self.pending_path = self.target / "modops" / "launch-restore-pending.json"
         self.complete = types.SimpleNamespace(install_id="0123456789ab", profile="Trial -nm-0123456789ab", plan={"install_order": []},
                                               root=self.target / "modops" / "new-installs" / "0123456789ab", mo2=self.target,
-                                              catalogue={"qualification": "owner-reviewed"}, folders={}, state={
+                                              catalogue={"qualification": "owner-reviewed"}, folders={}, target_names=[], state={
                                                   "unknown": [], "abandoned": [], "receipt_present": True, "receipt_sha": "0" * 64})
         self.check_only = types.SimpleNamespace(**dict(vars(self.complete), state=dict(self.complete.state, receipt_present=False)))
 
