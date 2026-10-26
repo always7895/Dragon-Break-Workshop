@@ -31,6 +31,20 @@ CODE = frozenset("dll exe com cmd bat ps1 vbs js py jar msi scr pex psc swf gfx"
 OWNER = "owner-supplied"  # source.community of an archive the user placed in the downloads folder (policy route owner_supplied)
 GITHUB_ID = r"[A-Za-z0-9-]{1,39}/[A-Za-z0-9._-]{1,100}"
 NEXUS_ID = r"mod:[1-9][0-9]{0,9}"
+_catalog_module = None
+
+
+def _catalog():
+    """Load the fixed sibling by path, including in isolated embedded Python."""
+    global _catalog_module
+    if _catalog_module is None:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            "_modops_source_catalog", Path(__file__).resolve().with_name("mod_catalog.py"))
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        _catalog_module = module
+    return _catalog_module
 
 
 def _policy(policy):
@@ -106,6 +120,33 @@ def rights(row, research, policy):
         out["notes"].append(f"SPDX {spdx} at tag {commit[:12]}; applicability to the release asset and bundled files is not verified; "
                             "release-specific permission evidence is required before modification can be granted")
     return out
+
+
+def catalog_intake(candidates, *, root=None, consent_path=None):
+    """Read-only S3 intake through S0's source_adapters gate; never fetch/install.
+
+    Adapter syntax is the existing acquisition contract. A supported locator is
+    not entitlement, permission to download, or archive admission. No page text
+    or caller-supplied policy snapshot can enable this capability.
+    """
+    autonomy = api.toolkit_sibling("autonomy")
+    if not autonomy.enabled("source_adapters", root=root, consent_path=consent_path):
+        return {"schema": "modops.catalog-intake.v1", "status": "AUTONOMY_DISABLED",
+                "reason": "SOURCE_ADAPTERS_DISABLED", "candidates": []}
+    catalog = _catalog()
+    try:
+        groups = catalog.deduplicate(candidates)
+        for candidate in candidates:
+            retrieval = candidate["source"]["retrieval"]
+            if retrieval["route"] in catalog.ROUTES:
+                api._pv_retrieval(retrieval, "source.retrieval", {"file_id": candidate["file"]["id"]})
+    except (catalog.CatalogError, api.ModopsError, TypeError, ValueError):
+        return {"schema": "modops.catalog-intake.v1", "status": "EXCLUDE",
+                "reason": "CANDIDATE_INVALID", "candidates": []}
+    body = {"schema": "modops.catalog-intake.v1", "status": "REVIEWED",
+            "candidates": groups, "acquisition": "NOT_AUTHORIZED", "authority": "NONE"}
+    body["sha256"] = catalog.digest(body)
+    return body
 
 
 def hash_archive(path, max_bytes=MAX_ARCHIVE):

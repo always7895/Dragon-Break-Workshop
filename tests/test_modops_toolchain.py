@@ -1759,13 +1759,19 @@ class ShippingTests(Fixture):
 
     @unittest.skipUnless(os.name == "nt", "Windows launcher compiler")
     def test_bundle_resources_and_missing_payload_refusals(self):
+        import re
         checkout = self.tmp / "public"
         for rel in ("tools", "scripts/runtime", "scripts/development", "docs/development"):
             shutil.copytree(ROOT / rel, checkout / rel, ignore=shutil.ignore_patterns("__pycache__", "bin"))
-        for rel in ("config/local-settings.example.json", "config/modops-rules.json", "config/autonomy-policy.json", *self.paths[1:]):
-            dest = checkout / rel
+        launcher = (ROOT / "tools/Launcher/Build-Launcher.ps1").read_text(encoding="utf-8-sig")
+        payload = re.search(r"(?m)^\$paths\s*=\s*(.+)$", launcher).group(1)
+        for rel in re.findall(r"'([^']+)'", payload):
+            source, dest = ROOT / rel, checkout / rel
             dest.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(ROOT / rel, dest)
+            if source.is_dir():
+                shutil.copytree(source, dest, dirs_exist_ok=True, ignore=shutil.ignore_patterns("__pycache__", "bin"))
+            else:
+                shutil.copyfile(source, dest)
         def quote(value):
             return "'" + str(value).replace("'", "''") + "'"
         env = {k: v for k, v in os.environ.items() if k.upper() in ("SYSTEMROOT", "WINDIR", "COMSPEC", "PATH")}

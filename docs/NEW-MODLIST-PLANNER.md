@@ -6,6 +6,10 @@
 
 **No production catalogue exists.** `tests/test_modops_newplan.py` contains synthetic solver data, not real recommendations, compatibility facts or material for filling an actual catalogue.
 
+S3 discovery records use `modops.source-candidate.v1` ([source policy](MOD-SOURCE-POLICY.md), `config/modlist-catalog.schema.json`), not the planner input schema below. `tools/mod_catalog.py` and the disabled `autonomy_supply.catalog_intake` gate preserve unknowns and scoped rights; an intake `ELIGIBLE` observation is neither a reviewed production catalogue nor selection, acquisition, installation or runtime permission. Conversion/ranking belongs to the separate selection stage.
+
+The discovery schema requires `rights.license_evidence`, `rights.basis` and `rights.verification_sha256` even when the evidence list is empty and verification is unknown. These fields belong only to S3 intake, not the planner schema below. Unbound publisher evidence and `owner-verified` claims without a retained verification store yield an owner handoff rather than eligibility; conflicting mirror observations are all excluded. The source policy defines known shared-host publisher binding and the origin-path boundary required on every other host.
+
 ```powershell
 python tools/modops.py --report plan-report.json plan-new-modlist --candidates candidates.json --request request.json --hardware hardware.json --out plan.json [--target-mo2 <empty MO2 instance>]
 ```

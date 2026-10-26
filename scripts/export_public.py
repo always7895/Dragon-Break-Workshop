@@ -33,6 +33,7 @@ REPO = Path(__file__).resolve().parents[1]
 INCLUDE = ("tools/modops.py", "tools/nexus_mcp.py", "tools/trial_localization.py", "tools/localization_binary.py",
            "tools/container_layer.py", "tools/localization_inline.py", "tools/font_coverage.py", "tools/font_inspect.py",
            "tools/autonomy.py", "tools/autonomy_supply.py", "tools/autonomy_synth.py", "tools/toolchain.py", "tools/autopilot.py", "tools/trial_qa_native.py",
+           "tools/mod_catalog.py", "config/modlist-catalog.schema.json",
            "tools/system_one.py", "tools/system_one_client.py",
            "tools/Launcher/", "scripts/runtime/", "scripts/development/",
            "tests/", "config/modops-rules.json", "config/local-settings.example.json", "config/autonomy-policy.json", "config/tool-manifests/baseline.json",

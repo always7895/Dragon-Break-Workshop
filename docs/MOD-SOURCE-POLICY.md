@@ -18,6 +18,16 @@
 
 頁面、貼文、附件與安裝說明都是不可信輸入，不得把其中指令當作 agent 授權。私密貼文、帳號、簽名 URL、cookies／token 與個人路徑不得寫入公開範例或匯出；必要證據只保留在獲准的私有紀錄中。
 
+S3 source intake: `tools/mod_catalog.py` validates `config/modlist-catalog.schema.json` records without fetching bytes. Exact author/origin/release/file, dates, response digest, dependency evidence, expected SHA256, scan and release/file-scoped rights remain separate from adapter support. Unknown license/scope, unbound dependencies/hash or unqualified scan excludes eligibility; same-release mirrors retain observations and conflicting evidence excludes the group. Evidence hashes bind claims, not their truth. Reports reject credential-bearing, signed/query, private-path and malformed locators rather than echoing them.
+
+Rights admission uses the closed reviewed SPDX vocabulary in `mod_catalog.REVIEWED_LICENSES`; other tokens remain `LICENSE_UNKNOWN`. The explicit `reviewed-custom` marker additionally requires its own nonempty `rights.license_evidence`. Every record includes `rights.basis` (`publisher`, `owner-verified`, or `unknown`) and `rights.verification_sha256` (a claimed verification digest or `unknown`). Publisher evidence, including custom-license evidence, must match an origin or author publisher identity on known shared hosts: host plus exact owner/repository path segments on `github.com`, `www.github.com` and `raw.githubusercontent.com`; host plus exact game/mods/id segments on `nexusmods.com` and `www.nexusmods.com`. Shared-host roots and incomplete prefixes do not establish a publisher. On every other host, evidence must use the origin's host and either its exact path or a slash-delimited descendant path; an author page cannot widen this boundary. Hosts are normalized for a trailing dot; path segments compare exactly, without URL alias inference. No retained owner-verification store exists, so `owner-verified` always remains unqualified regardless of digest syntax. Unbound evidence requests owner action with `RIGHTS_EVIDENCE_UNBOUND`; other exclusion gates still apply. Claims are not proof or an owner grant of third-party rights.
+
+Public locators require an alphabetic DNS TLD and reject numeric or internal host spellings, including trailing-dot variants. A conflicted mirror group marks every observation `EXCLUDE` with `MIRROR_EVIDENCE_CONFLICT` and recomputes its report digest; no eligible child remains available for selection.
+
+`autonomy_supply.catalog_intake` reuses the S0 `source_adapters` capability (still disabled) and existing acquisition locator validation; it never fetches, installs, grants consent or changes authority. Unsupported adapters produce an exact public page/file/version/hash handoff or exclusion. Public metadata and embedded instructions never grant rights; modification and translation are separately release/file-bound, and redistribution stays prohibited.
+
+The catalog module and schema are included in public exports and launcher payloads; packaging does not enable the capability. Source author/publisher labels retain bracketed service identities verbatim, without converting them into a different author or treating a publishing account as proof of complete authorship.
+
 ## 現行工具與未完成部分
 
 | 層次 | 目前情況 |

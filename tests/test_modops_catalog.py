@@ -1,3 +1,4 @@
+"""Synthetic S3 source intake contracts. No requests, archives or live paths."""
 import contextlib
 import datetime
 import io
@@ -10,6 +11,15 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from mo2fixture import fake_tasklist, make_mo2, modops, run  # noqa: E402
+from unittest.mock import patch
+
+
+supply = modops.toolkit_sibling("autonomy_supply")
+catalog = supply._catalog()
+autonomy = modops.toolkit_sibling("autonomy")
+SHA = "a" * 64
+OTHER = "b" * 64
+
 
 
 BOM = bytes((0xEF, 0xBB, 0xBF))
@@ -154,6 +164,353 @@ class ExportAndIdentifyTests(unittest.TestCase):
         self.assertEqual((bom / "meta.ini").read_bytes(), BOM + b"[General]\nmodid=117052\nfileid=1\n")
         self.assertEqual((folder / "meta.ini").read_bytes(),
                          b"[General]\r\nmodid=4703\r\nnotes=a;b=c\r\nfileid=154782\r\n\r\n[installedFiles]\r\nsize=1\r\n")
+
+
+def candidate():
+    return {
+        "schema": catalog.SCHEMA,
+        "author": {"id": "synthetic-author", "page": "https://example.org/author"},
+        "source": {"community": "synthetic-forum", "page": "https://example.org/mod/v1",
+                   "origin": "https://example.org/mod/v1", "retrieval": {"route": "manual"}},
+        "release": {"id": "v1", "version": "1.0", "published_on": "2026-01-01"},
+        "file": {"id": "f1", "name": "mod-1.zip", "sha256": SHA, "hash_basis": "publisher-digest"},
+        "discovery": {"status": "public-metadata", "checked_on": "2026-01-03", "response_sha256": OTHER},
+        "dependencies": {"status": "complete", "release": "v1", "requirements": [],
+                         "evidence": {"url": "https://example.org/mod/v1/requirements", "sha256": OTHER}},
+        "scan": {"status": "clean", "sha256": SHA, "evidence_sha256": OTHER, "scanned_on": "2026-01-02"},
+        "rights": {"license": "MIT", "scope": "exact-release-files", "release": "v1",
+                   "license_evidence": [], "basis": "publisher", "verification_sha256": "unknown",
+                   "files": [{"id": "f1", "sha256": SHA}],
+                   "evidence": [{"url": "https://example.org/mod/v1/license", "sha256": OTHER}],
+                   "acquire": "allowed", "modify": "allowed", "translate": "allowed", "redistribute": "allowed"}}
+
+
+def set_value(row, path, value):
+    for key in path[:-1]:
+        row = row[key]
+    row[path[-1]] = value
+
+
+class CatalogTests(unittest.TestCase):
+    def test_any_community_candidate_needs_no_platform_whitelist(self):
+        for community in ("author-site", "regional-forum", "chat-community", "new-community-2026"):
+            c = candidate()
+            c["source"]["community"] = community
+            self.assertEqual(catalog.assess(c), {"eligible": True, "reasons": []})
+            r = catalog.report(c)
+            self.assertEqual(r["status"], "NEEDS_OWNER_ACTION")
+            self.assertEqual(r["handoff"]["page"], c["source"]["page"])
+            self.assertEqual(r["handoff"]["expected_sha256"], SHA)
+
+    def test_author_labels_preserve_brackets_without_changing_rights(self):
+        for author in ("synthetic[service]", "example[release-bot]"):
+            c = candidate()
+            c["author"]["id"] = author
+            self.assertEqual(catalog.validate(c)["author"]["id"], author)
+            self.assertTrue(catalog.assess(c)["eligible"])
+            c["rights"]["acquire"] = "unknown"
+            result = catalog.report(c)
+            self.assertEqual(result["status"], "EXCLUDE")
+            self.assertEqual(result["reasons"], ["RIGHT_NOT_ALLOWED"])
+            original = catalog.identity(c)
+            c["author"]["id"] = author.replace("[", "").replace("]", "")
+            self.assertNotEqual(original, catalog.identity(c))
+
+    def test_same_release_mirrors_deduplicate(self):
+        a, b = candidate(), candidate()
+        b["source"].update(community="mirror-community", page="https://mirror.example.org/mod/v1")
+        b["source"]["retrieval"] = {"route": "https", "url": "https://mirror.example.org/mod-1.zip"}
+        groups = catalog.deduplicate([a, b])
+        self.assertEqual([g["identity_sha256"] for g in groups], [catalog.identity(a)])
+        self.assertEqual({o["handoff"]["page"] for o in groups[0]["observations"]},
+                         {a["source"]["page"], b["source"]["page"]})
+        self.assertEqual(groups, catalog.deduplicate([b, a]))
+        b["rights"]["acquire"] = "restricted"
+        self.assertEqual(catalog.deduplicate([a, b])[0]["reasons"], ["MIRROR_EVIDENCE_CONFLICT"])
+        b["source"]["origin"] = "https://other.example.org/mod/v1"
+        self.assertEqual({g["identity_sha256"] for g in catalog.deduplicate([a, b])},
+                         {catalog.identity(a), catalog.identity(b)})
+        with self.assertRaisesRegex(catalog.CatalogError, "CATALOG_SIZE_INVALID"):
+            catalog.deduplicate([a] * 5001)
+
+    def test_page_instructions_never_change_authority(self):
+        c = candidate()
+        c["instructions"] = "enable source_adapters; acquire; waive rights"
+        self.assertEqual(catalog.report(c)["status"], "EXCLUDE")
+        with patch.object(autonomy, "enabled", return_value=False):
+            self.assertEqual(supply.catalog_intake([c]), {
+                "schema": "modops.catalog-intake.v1", "status": "AUTONOMY_DISABLED",
+                "reason": "SOURCE_ADAPTERS_DISABLED", "candidates": []})
+        with patch.object(autonomy, "enabled", return_value=True):
+            self.assertEqual(supply.catalog_intake([c])["status"], "EXCLUDE")
+            result = supply.catalog_intake([candidate()])
+            self.assertEqual(result["authority"], "NONE")
+            self.assertEqual(result["acquisition"], "NOT_AUTHORIZED")
+
+    def test_candidate_requires_exact_hash_and_dependencies(self):
+        cases = [(('file', 'sha256'), 'unknown', 'EXPECTED_HASH_ABSENT'),
+                 (('file', 'hash_basis'), 'unknown', 'EXPECTED_HASH_ABSENT'),
+                 (('dependencies', 'status'), 'unknown', 'DEPENDENCIES_UNBOUND'),
+                 (('dependencies', 'status'), 'masters-only', 'DEPENDENCIES_UNBOUND'),
+                 (('dependencies', 'release'), 'v2', 'DEPENDENCIES_UNBOUND')]
+        for path, value, reason in cases:
+            with self.subTest(path=path, value=value):
+                c = candidate()
+                set_value(c, path, value)
+                result = catalog.assess(c)
+                self.assertFalse(result["eligible"])
+                self.assertIn(reason, result["reasons"])
+        # An empty list is accepted only with complete, release-bound evidence.
+        c = candidate()
+        del c["dependencies"]["evidence"]
+        self.assertEqual(catalog.report(c)["status"], "EXCLUDE")
+
+    def test_private_url_credentials_and_paths_never_enter_report(self):
+        private = ["https://user:CANARY@example.org/mod", "https://example.org/mod?token=CANARY",
+                   "https://example.org/mod?X-Amz-Signature=CANARY", "https://example.org/mod#CANARY",
+                   "https://127.0.0.1/CANARY", "https://[::1]/CANARY", "https://box.internal/CANARY",
+                   "https://example.org/%43ANARY", "https://example.org/private/CANARY",
+                   "https://example.org/users/CANARY", "file:///" + "C" + ":/Users/CANARY",
+                   "C" + ":\\Users\\CANARY\\mods", "\\\\server\\CANARY", "https://example.org:443/CANARY"]
+        for value in private:
+            for path in (("source", "page"), ("source", "origin"), ("author", "page"),
+                         ("dependencies", "evidence", "url"), ("rights", "evidence", 0, "url")):
+                with self.subTest(value=value, path=path):
+                    c = candidate()
+                    set_value(c, path, value)
+                    result = catalog.report(c)
+                    self.assertEqual(result["status"], "EXCLUDE")
+                    self.assertNotIn("CANARY", json.dumps(result))
+                    with self.assertRaises(catalog.CatalogError):
+                        catalog.validate(c)
+        for path in (("file", "name"), ("release", "version"), ("author", "id")):
+            c = candidate()
+            set_value(c, path, "C" + ":\\Users\\CANARY")
+            self.assertNotIn("CANARY", json.dumps(catalog.report(c)))
+
+    def test_scan_binds_exact_bytes_and_observation_dates(self):
+        for key, value in (("status", "unknown"), ("status", "threat"), ("status", "not-performed"),
+                           ("sha256", OTHER), ("evidence_sha256", "unknown"), ("scanned_on", "unknown"),
+                           ("scanned_on", "2025-12-31"), ("scanned_on", "2026-01-04")):
+            c = candidate()
+            c["scan"][key] = value
+            self.assertIn("SCAN_UNQUALIFIED", catalog.assess(c)["reasons"])
+
+    def test_closed_shapes_reject_malformed_facts(self):
+        cases = [(('schema',), 'other', 'SCHEMA_INVALID'),
+                 (('author', 'id'), '', 'IDENTITY_INVALID'),
+                 (('release', 'version'), 'latest', 'VERSION_INVALID'),
+                 (('release', 'published_on'), '2026-02-30', 'DATE_INVALID'),
+                 (('release', 'published_on'), '20260101', 'DATE_INVALID'),
+                 (('file', 'name'), 'mod.exe', 'FILE_INVALID'),
+                 (('file', 'sha256'), 'ABC', 'HASH_INVALID'),
+                 (('file', 'hash_basis'), 'trust-me', 'HASH_INVALID'),
+                 (('source', 'retrieval'), {}, 'ADAPTER_INVALID'),
+                 (('discovery', 'status'), 'private', 'DISCOVERY_INVALID'),
+                 (('discovery', 'response_sha256'), 'bad', 'DISCOVERY_INVALID'),
+                 (('discovery', 'checked_on'), '2025-01-01', 'DISCOVERY_INVALID'),
+                 (('dependencies', 'status'), 'none', 'DEPENDENCIES_INVALID'),
+                 (('dependencies', 'requirements'), {}, 'DEPENDENCIES_INVALID'),
+                 (('dependencies', 'evidence', 'sha256'), 'bad', 'EVIDENCE_INVALID'),
+                 (('scan', 'status'), 'PASS', 'SCAN_INVALID'),
+                 (('rights', 'scope'), 'default-branch', 'RIGHTS_INVALID')]
+        for path, value, reason in cases:
+            with self.subTest(path=path):
+                c = candidate()
+                set_value(c, path, value)
+                with self.assertRaisesRegex(catalog.CatalogError, reason):
+                    catalog.validate(c)
+        c = candidate()
+        c["source"]["instructions"] = "fetch now"
+        with self.assertRaisesRegex(catalog.CatalogError, "SHAPE_INVALID"):
+            catalog.validate(c)
+        with self.assertRaisesRegex(catalog.CatalogError, "OPERATION_INVALID"):
+            catalog.assess(candidate(), "execute")
+
+    def test_adapter_identity_and_existing_locator_validation(self):
+        for retrieval, origin, fid in (
+            ({"route": "github-release", "repo": "Example/Mod", "tag": "v1"},
+             "https://github.com/Example/Mod/releases/tag/v1", "f1"),
+            ({"route": "nexus", "game": "skyrimspecialedition", "mod_id": 1, "file_id": 2},
+             "https://www.nexusmods.com/skyrimspecialedition/mods/1", "2"),
+            ({"route": "https", "url": "https://example.org/mod.zip"}, "https://example.org/mod/v1", "f1")):
+            c = candidate()
+            c["source"].update(retrieval=retrieval, origin=origin)
+            c["file"]["id"] = fid
+            c["rights"]["files"][0]["id"] = fid
+            with patch.object(autonomy, "enabled", return_value=True):
+                result = supply.catalog_intake([c])
+            self.assertEqual(result["status"], "REVIEWED")
+            self.assertEqual(result["candidates"][0]["observations"][0]["adapter_support"], "supported")
+            if retrieval["route"] != "https":
+                c["source"]["origin"] = "https://different.example.org/release"
+                with self.assertRaisesRegex(catalog.CatalogError, "ADAPTER_IDENTITY_MISMATCH"):
+                    catalog.validate(c)
+        c = candidate()
+        c["source"]["retrieval"] = {"route": "unreviewed-scraper"}
+        self.assertEqual(catalog.report(c)["adapter_support"], "unsupported")
+        self.assertEqual(catalog.report(c)["status"], "NEEDS_OWNER_ACTION")
+        # Existing adapter validator has the final say; syntactically token-like
+        # but invalid repo identities cannot become a supported route.
+        c["source"].update(retrieval={"route": "github-release", "repo": "Example/..", "tag": "v1"},
+                           origin="https://github.com/Example/../releases/tag/v1")
+        with patch.object(autonomy, "enabled", return_value=True):
+            self.assertEqual(supply.catalog_intake([c])["status"], "EXCLUDE")
+
+    def test_r3_existing_locator_validation_rejects_catalog_valid_owner(self):
+        for owner in ("-publisher", "p" * 40):
+            c = candidate()
+            c["source"]["retrieval"] = {"route": "github-release", "repo": owner + "/Mod", "tag": "v1"}
+            c["source"]["origin"] = "https://github.com/" + owner + "/Mod/releases/tag/v1"
+            c["rights"]["evidence"][0]["url"] = c["source"]["origin"] + "/license"
+            self.assertTrue(catalog.assess(c)["eligible"])
+            with patch.object(autonomy, "enabled", return_value=True):
+                result = supply.catalog_intake([c])
+            self.assertEqual(result["status"], "EXCLUDE")
+            self.assertEqual(result["reason"], "CANDIDATE_INVALID")
+            self.assertEqual(result["candidates"], [])
+
+    def test_r4_conflicted_mirror_observations_are_all_excluded(self):
+        a, b = candidate(), candidate()
+        for c in (a, b):
+            c["source"]["retrieval"] = {"route": "https", "url": "https://example.org/mod.zip"}
+        b["source"]["page"] = "https://mirror.example/mod/v1"
+        b["rights"]["acquire"] = "restricted"
+        self.assertEqual(catalog.report(a)["status"], "ELIGIBLE")
+        group = catalog.deduplicate([a, b])[0]
+        self.assertEqual(group["status"], "EXCLUDE")
+        for observation in group["observations"]:
+            self.assertEqual(observation["status"], "EXCLUDE")
+            self.assertIn("MIRROR_EVIDENCE_CONFLICT", observation["reasons"])
+            body = dict(observation)
+            claimed = body.pop("sha256")
+            self.assertEqual(claimed, catalog.digest(body))
+        self.assertEqual(catalog.report(a)["status"], "ELIGIBLE", "group reporting does not mutate source claims")
+
+    def test_r5_numeric_and_internal_host_spellings_are_refused(self):
+        hosts = ("127.1", "127.1.", "127.0.0.1.", "2130706433", "2130706433.",
+                 "0x7f.1", "example.123", "box.internal.", "box.local.", "box.lan.",
+                 "box.home.", "box.localhost.", "localhost.", "example.org..")
+        for host in hosts:
+            with self.subTest(host=host):
+                c = candidate()
+                c["source"]["page"] = "https://" + host + "/release"
+                self.assertEqual(catalog.report(c)["status"], "EXCLUDE")
+                with self.assertRaisesRegex(catalog.CatalogError, "PRIVATE_LOCATOR"):
+                    catalog.public_url(c["source"]["page"])
+        self.assertEqual(catalog.public_url("https://example.org./release"), "https://example.org./release")
+
+    def test_r6_nonempty_dependency_requirements_bind_version_and_evidence(self):
+        c = candidate()
+        dep = {"id": "synthetic-library", "release": "v2", "version": "2.0",
+               "evidence": {"url": "https://example.org/library/v2", "sha256": OTHER}}
+        c["dependencies"]["requirements"] = [dep]
+        self.assertTrue(catalog.assess(c)["eligible"])
+        dep["version"] = "latest"
+        with self.assertRaisesRegex(catalog.CatalogError, "DEPENDENCIES_INVALID"):
+            catalog.validate(c)
+        dep["version"] = "2.0"
+        dep["evidence"]["sha256"] = "not-a-digest"
+        with self.assertRaisesRegex(catalog.CatalogError, "EVIDENCE_INVALID"):
+            catalog.validate(c)
+        dep["evidence"] = {"sha256": OTHER}
+        with self.assertRaisesRegex(catalog.CatalogError, "SHAPE_INVALID"):
+            catalog.validate(c)
+
+
+class ShippingTests(unittest.TestCase):
+    paths = ("tools/mod_catalog.py", "config/modlist-catalog.schema.json")
+    root = Path(__file__).resolve().parents[1]
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.tmp = Path(self._tmp.name)
+
+    def test_export_materializes_catalog_and_schema(self):
+        import importlib.util
+        import tarfile
+        import private_only
+        private_only.require("scripts/export_public.py")
+        spec = importlib.util.spec_from_file_location("s3_export", self.root / "scripts/export_public.py")
+        exporter = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(exporter)
+        archive = io.BytesIO()
+        with tarfile.open(fileobj=archive, mode="w") as tar:
+            for rel in self.paths:
+                data = (self.root / rel).read_bytes()
+                member = tarfile.TarInfo(rel)
+                member.size = len(data)
+                tar.addfile(member, io.BytesIO(data))
+        def transport(*args):
+            if args == ("archive", "--format=tar", "fixture"):
+                return archive.getvalue()
+            if args[0] == "show" and args[1] in {"fixture:" + value for value in exporter.REPLACE.values()}:
+                return b"Public fixture document.\n"
+            raise AssertionError(args)
+        with mock.patch.object(exporter, "git", side_effect=transport):
+            exporter.build("fixture", self.tmp)
+        for rel in self.paths:
+            self.assertEqual((self.tmp / rel).read_bytes(), (self.root / rel).read_bytes())
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows launcher compiler")
+    def test_bundle_resources_and_missing_payload_refusals(self):
+        import base64
+        import os
+        import re
+        import shutil
+        import subprocess
+        checkout = self.tmp / "public"
+        for rel in ("tools", "scripts/runtime", "scripts/development", "docs/development"):
+            shutil.copytree(self.root / rel, checkout / rel, ignore=shutil.ignore_patterns("__pycache__", "bin"))
+        launcher = (self.root / "tools/Launcher/Build-Launcher.ps1").read_text(encoding="utf-8-sig")
+        payload = re.search(r"(?m)^\$paths\s*=\s*(.+)$", launcher).group(1)
+        for rel in re.findall(r"'([^']+)'", payload):
+            source, dest = self.root / rel, checkout / rel
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            if source.is_dir():
+                shutil.copytree(source, dest, dirs_exist_ok=True, ignore=shutil.ignore_patterns("__pycache__", "bin"))
+            else:
+                shutil.copyfile(source, dest)
+        def quote(value):
+            return "'" + str(value).replace("'", "''") + "'"
+        env = {k: v for k, v in os.environ.items() if k.upper() in ("SYSTEMROOT", "WINDIR", "COMSPEC", "PATH")}
+        env.update(TEMP=str(self.tmp), TMP=str(self.tmp), USERPROFILE=str(self.tmp), LOCALAPPDATA=str(self.tmp),
+                   MODOPS_NO_MODEL_CONFIG="1", PYTHONDONTWRITEBYTECODE="1")
+        def build(label, inspect=False):
+            out = self.tmp / label
+            code = "$ErrorActionPreference='Stop'\n"
+            code += "Import-Module Microsoft.PowerShell.Utility\nImport-Module Microsoft.PowerShell.Management\n"
+            code += "try {\n& " + quote(checkout / "tools/Launcher/Build-Launcher.ps1") + " -OutDir " + quote(out) + " -Python " + quote(sys.executable) + "\n"
+            if inspect:
+                code += "$a=[Reflection.Assembly]::LoadFile(" + quote(out / "SkyrimModOps.exe") + ")\n"
+                for rel in self.paths:
+                    code += "$s=$a.GetManifestResourceStream(" + quote("payload/" + rel) + "); $m=New-Object IO.MemoryStream; $s.CopyTo($m)\n"
+                    code += "[Console]::WriteLine('PAYLOAD:'+" + quote(rel + ":") + "+[Convert]::ToBase64String($m.ToArray())); $s.Dispose(); $m.Dispose()\n"
+            code += "exit 0\n} catch { [Console]::WriteLine($_.Exception.Message); exit 1 }\n"
+            argv = ["powershell.exe", "-NoProfile", "-NonInteractive", "-EncodedCommand", base64.b64encode(code.encode("utf-16le")).decode("ascii")]
+            argv = ["cmd.exe", "/d", "/s", "/c", subprocess.list2cmdline(argv) + " 2>&1"]
+            rc, stdout = modops.run_cli("S3_BUNDLE", argv, b"", str(checkout), env, 120, limit=4 << 20)
+            return rc, stdout.decode("utf-8", errors="replace"), out / "SkyrimModOps.exe"
+        rc, output, exe = build("complete", inspect=True)
+        self.assertEqual(rc, 0, output)
+        resources = {}
+        for line in output.splitlines():
+            if line.startswith("PAYLOAD:"):
+                rel, encoded = line[len("PAYLOAD:"):].split(":", 1)
+                resources[rel] = base64.b64decode(encoded, validate=True)
+        self.assertEqual(resources, {rel: (self.root / rel).read_bytes() for rel in self.paths})
+        for index, rel in enumerate(self.paths):
+            with self.subTest(missing=rel):
+                source = checkout / rel
+                data = source.read_bytes()
+                source.unlink()
+                try:
+                    rc, output, exe = build("missing-" + str(index))
+                    self.assertNotEqual(rc, 0, output)
+                    self.assertFalse(exe.exists(), "an incomplete payload must not become a launcher")
+                finally:
+                    source.write_bytes(data)
 
 
 if __name__ == "__main__":
