@@ -32,10 +32,10 @@ REPO = Path(__file__).resolve().parents[1]
 # automatic pipeline cannot bind there and stays inert; the launcher build still needs the policy and the exemption rule document.
 INCLUDE = ("tools/modops.py", "tools/nexus_mcp.py", "tools/trial_localization.py", "tools/localization_binary.py",
            "tools/container_layer.py", "tools/localization_inline.py", "tools/font_coverage.py", "tools/font_inspect.py",
-           "tools/autonomy.py", "tools/autonomy_supply.py", "tools/autonomy_synth.py", "tools/autopilot.py", "tools/trial_qa_native.py",
+           "tools/autonomy.py", "tools/autonomy_supply.py", "tools/autonomy_synth.py", "tools/toolchain.py", "tools/autopilot.py", "tools/trial_qa_native.py",
            "tools/system_one.py", "tools/system_one_client.py",
            "tools/Launcher/", "scripts/runtime/", "scripts/development/",
-           "tests/", "config/modops-rules.json", "config/local-settings.example.json", "config/autonomy-policy.json",
+           "tests/", "config/modops-rules.json", "config/local-settings.example.json", "config/autonomy-policy.json", "config/tool-manifests/baseline.json",
            "docs/development/dedicated-instance-exemption.md", ".gitattributes", ".gitignore")
 PRIVATE = ("tools/chatgpt_review.py",)  # tools/ files that deliberately do not ship: the browser review tool is bound to the owner's account
 # Test files the export does not carry. test_modops_export_public.py tests scripts/export_public.py itself, which is not shipped.

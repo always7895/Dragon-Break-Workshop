@@ -45,6 +45,11 @@ python -B tools/modops.py autopilot --run <new-dir> --downloads <dir> --target-m
 - Set `--runtime` for your target game (toolkit default: `1.7.104`).
 - The launcher's **Automatic install (trial) / 自動安裝（試用）** page starts a downloads-only run with that default version, and at most five runs per Start through the capped automatic series ([launcher page](NEW-MODLIST-LAUNCHER.md#automatic-install-trial)); it is separate from Home's existing-list **Automatic update**.
 
+## Fixed baseline
+
+- Discovery and planning need only the [fixed baseline](TOOL-PROVISIONING.md#fixed-baseline): the pinned managed 7-Zip. Each use re-reads its manifest and pins, and a baseline that cannot be established is `TOOL_MISSING` (exit 3). No configured or PATH 7-Zip is tried, and nothing is downloaded or written.
+- `provision_baseline` is the only pipeline route that creates baseline bytes. It runs under `fixed_baseline` (disabled; matching consent is still required). S0 checks run before setup, child launch, rollback and cleanup. Initial owner/modlist activity returns non-mutating `DEFER`. After setup, guard refusals retain state and the lock: safety-fact codes and `STOPPED` preserve their original exception; other guard Stops become `HARD_STOP`, retaining their original code and details. Retained-lock advice requires inspection and does not declare the run reusable. An unresolved toolchain lock blocks even read-only use; a bare forensic stage blocks new provisioning, not `PRESENT` confirmation or offline use. Bootstrap refusals use the existing `HARD_STOP` or `TOOL_MISSING` summary code without changing the launcher contract; private details retain the cause and cleanup record described in the [fixed-baseline contract](TOOL-PROVISIONING.md#fixed-baseline). There is no idle wait, repair or retry.
+
 ## Target observation
 
 - Do not change the target MO2 instance during a run, except its downloads folder.

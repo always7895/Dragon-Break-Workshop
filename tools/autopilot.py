@@ -2783,6 +2783,42 @@ def intake_downloads(identified, adapter, artifacts, prefix, captured_on, pins, 
     return rows
 
 
+def toolchain_module():
+    """tools/toolchain.py (AUTO-S2a), loaded as a bundled sibling the way modops.toolkit_sibling loads the others; that table lives in modops.py, which this slice does not
+    edit. ImportError when the file is missing or does not load, so a build without it fails closed (baseline_manifest turns that into TOOL_MISSING)."""
+    import importlib.util
+    key = "_modops_bundled_toolchain"
+    if key in sys.modules:
+        return sys.modules[key]
+    path = Path(__file__).resolve().with_name("toolchain.py")
+    try:
+        spec = importlib.util.spec_from_file_location(key, path)
+        module = importlib.util.module_from_spec(spec)
+        module._modops_api = api
+        sys.modules[key] = module
+        spec.loader.exec_module(module)
+    except (OSError, SyntaxError, AttributeError, ImportError):
+        sys.modules.pop(key, None)
+        raise ImportError("toolchain") from None
+    return module
+
+
+def baseline_manifest():
+    """AUTO-S2a: the fixed baseline manifest (config/tool-manifests/baseline.json), validated and equal to the pins in modops.py. The discovery and planning stages need it, and
+    the baseline is all they may use; if it cannot be established the fixed refusal is TOOL_MISSING, exit 3. Nothing is guessed, no other 7-Zip is tried, nothing is written."""
+    try:
+        toolchain = toolchain_module()
+    except ImportError:
+        raise Stop("TOOL_MISSING", "TOOL_MISSING", 3) from None
+    try:
+        return toolchain.baseline_manifest(api)
+    except toolchain.ToolchainError as exc:
+        raise Stop("TOOL_MISSING", "TOOL_MISSING", 3,
+                   details={"toolchain_code": exc.code, "toolchain_record": exc.record}) from exc
+    except OSError:
+        raise Stop("TOOL_MISSING", "TOOL_MISSING", 3) from None
+
+
 @contextlib.contextmanager
 def offline_seven_zip():
     """Single-controller scope: pin EVERY installer/supply ensure call, never bootstrap.
@@ -2790,9 +2826,20 @@ def offline_seven_zip():
     ensure_seven_zip normally prefers an unpinned configured executable and can
     bootstrap after a preflight race. Scope it to the managed verified payload;
     reverify on every use and restore the original adapter even on failure.
+    AUTO-S2a: the payload is the fixed baseline, so every use also re-reads the baseline
+    manifest and its pins (baseline_manifest); a configured or PATH 7-Zip is never an
+    alternative, and a baseline that cannot be established is TOOL_MISSING.
     """
     root = api._seven_zip_plain_root(api.seven_zip_root())
     def pinned(*args, **kwargs):
+        baseline_manifest()
+        toolchain = toolchain_module()
+        try:
+            toolchain._check_pending(root)
+        except toolchain.ToolchainError as exc:
+            code = "HARD_STOP" if exc.code in BASELINE_HARD_STOPS else "TOOL_MISSING"
+            raise Stop(code, code, TERMINAL_EXITS[code],
+                       details={"toolchain_code": exc.code, "toolchain_record": exc.record}) from exc
         api._seven_zip_plain_root(root)
         exe = api._seven_zip_managed_valid(root)
         if exe is None:
@@ -4180,8 +4227,9 @@ STAGE_ENTRY_POINTS = {
 # AUTO-S0 repair (D6): the capability path that governs each entry point of the 2026-10-08 pipeline, and the production boundaries that call the entry contract of
 # tools/autonomy.py (guarded_entry) immediately before their dispatch with the observers the journal already uses: DownloadsDriver.stage (acquire, quarantine, install),
 # the ownership claim, the localization stages (translate, build), the launch (the step before the marker) and the rollback (LaunchRestore.settle, before the first write).
+# AUTO-S2a: the baseline bootstrap is not a journal stage (STAGE_ENTRY_POINTS is unchanged); provision_baseline calls the same entry contract with its own capability path.
 ENTRY_CAPABILITY = {"acquisition_cache_write": "autopilot", "install_publish": "autopilot", "localization_write": "localization_admission", "launch": "observed_launch",
-                    "rollback": "observed_launch"}
+                    "rollback": "observed_launch", "baseline_provisioning": "fixed_baseline"}
 
 
 def stage_decision(owned, entry, *, activity=None, run_id=None, receipt=None):
@@ -4247,6 +4295,42 @@ def stage_guard(owned, entry, *, activity=None, defer=None):
     if decision.kind == "DEFER" and defer is not None and not seen:
         raise defer()
     raise stage_refusal(decision, seen)
+
+
+# AUTO-S2a: toolchain refusals after which something may still lie on disk or an earlier attempt is unresolved: these end the run as a HARD_STOP and are never retried.
+# Every other toolchain refusal means the baseline could not be established (nothing, or nothing that remains, was written): the fixed refusal TOOL_MISSING.
+BASELINE_HARD_STOPS = frozenset({"TOOLCHAIN_ROLLBACK_RETAINED", "TOOLCHAIN_LOCK_LOST", "TOOLCHAIN_LOCKED",
+                               "TOOLCHAIN_WORKDIR_CHANGED", "TOOLCHAIN_OUTPUT_UNDECLARED"})
+
+
+def _baseline_retained(details):
+    return isinstance(details, dict) and (
+        "toolchain_retained" in details or details.get("toolchain_code") in BASELINE_HARD_STOPS)
+
+
+def provision_baseline(owned, *, root=None, activity=None, run_id=None):
+    """AUTO-S2a: provision the fixed baseline (config/tool-manifests/baseline.json) into the toolkit's own 7-Zip folder through the existing pinned bootstrap, or confirm it.
+
+    This is the only production route that creates baseline bytes, and it is its own gated capability: tools/autonomy.py `baseline_provisioning` under the code path
+    `fixed_baseline`. The entry contract is checked before the first write, again before
+    the child, and before cleanup. An initial refusal writes nothing. A later refusal
+    retains setup and the lock. Safety facts and STOPPED keep their original exception;
+    every other guard refusal becomes HARD_STOP with its original code in details.
+    No rollback runs during that refusal. A clean existing baseline is verified read-only.
+    Returns the provisioning record for a later BASELINE_READY receipt."""
+    manifest = baseline_manifest()
+    toolchain = toolchain_module()
+    try:
+        return toolchain.provision_baseline(api, manifest, root, run_id=run_id or Path(owned.p.run).name, guard_stop_type=Stop,
+                                            before_mutation=lambda: stage_guard(owned, "baseline_provisioning", activity=activity))
+    except Stop as exc:
+        if _baseline_retained(exc.details) and exc.code not in SAFETY_FACTS and exc.code != "STOPPED":
+            raise Stop("HARD_STOP", details=dict(exc.details, toolchain_guard_code=exc.code)) from exc
+        raise
+    except toolchain.ToolchainError as exc:
+        code = "HARD_STOP" if exc.code in BASELINE_HARD_STOPS else "TOOL_MISSING"
+        raise Stop(code, code, TERMINAL_EXITS[code],
+                   details={"toolchain_code": exc.code, "toolchain_record": exc.record}) from exc
 
 
 TERMINAL_EXITS = {"HARD_STOP": 1, "FAIL": 1, "ROLLBACK_FAILED": 5, "DEFER": 4,
@@ -5083,7 +5167,11 @@ class TerminalReport:
 
     @classmethod
     def advice(cls, result, *, interrupted=False, target_claim=False):
-        text = cls.NEW_RUN if interrupted or result["terminal"] in ("DEFER", "STOPPED") else "No runtime QA or acceptance is implied."
+        if _baseline_retained(result.get("details")):
+            text = ("Baseline provisioning is unresolved; inspect .toolchain-baseline.lock and retained setup paths "
+                    "before any new run. Do not remove the lock automatically. No runtime QA or acceptance is implied.")
+        else:
+            text = cls.NEW_RUN if interrupted or result["terminal"] in ("DEFER", "STOPPED") else "No runtime QA or acceptance is implied."
         if result["code"] == "AUTOPILOT_TARGET_LOCKED" or interrupted and target_claim:
             text += " " + TargetOwnership.LOCK_GUIDANCE
         return text
@@ -6057,7 +6145,7 @@ def run_downloads(run, downloads, target, trial, runtime, *, report=None, series
                          and stop.details is not None and stop.details.get("bound") in SUMMARY_COUNTERS
                          and stop.details.get("limit") == 0)
             reusable = (prerun and (stop.terminal in ("DEFER", "STOPPED") or exhausted) and stop.code not in SAFETY_FACTS
-                        and stop.code != "AUTOPILOT_RUN_LOCKED" and _empty_run(run))
+                        and stop.code != "AUTOPILOT_RUN_LOCKED" and not _baseline_retained(stop.details) and _empty_run(run))
             advice = TerminalReport.NEW_RUN if stop.terminal in ("DEFER", "STOPPED") else None
             if prerun:
                 start = "Nothing was written" if owned is None or owned.run_lease.phase == "new" else "No run was started"
@@ -6071,6 +6159,8 @@ def run_downloads(run, downloads, target, trial, runtime, *, report=None, series
             result = {"finalized": False, "phase": "REFUSED", "terminal": stop.terminal, "exit": stop.exit_code,
                       "code": stop.code, "runtime": "NOT_RUN", "details": stop.details, "next_action": advice,
                       "run_reusable": reusable, **({"classification": kept["classification"]} if kept is not None else {})}
+            if _baseline_retained(stop.details):
+                result["next_action"] = TerminalReport.advice(result)
             if owned is not None:
                 # Pre-mutation hashes are not completion evidence. Once a journal
                 # exists, only the closure's own observation may be projected.

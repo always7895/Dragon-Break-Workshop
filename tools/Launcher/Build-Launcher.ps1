@@ -9,7 +9,7 @@ if (-not (Test-Path -LiteralPath $csc)) { throw "csc.exe not found at $csc (.NET
 
 # The payload: tracked files only, so a local settings file or evidence never ends up in the EXE. A folder without Git (the
 # public export) takes the same paths from disk; it has no local files to leak.
-$paths = 'tools/modops.py', 'tools/nexus_mcp.py', 'tools/trial_localization.py', 'tools/localization_binary.py', 'tools/container_layer.py', 'tools/localization_inline.py', 'tools/font_coverage.py', 'tools/trial_qa_native.py', 'tools/autonomy.py', 'tools/autonomy_supply.py', 'tools/autonomy_synth.py', 'tools/autopilot.py', 'tools/system_one.py', 'tools/system_one_client.py', 'scripts/runtime', 'scripts/development/Defender-Scan.ps1', 'scripts/development/Bounded-Native.ps1', 'config/local-settings.example.json', 'config/modops-rules.json', 'config/autonomy-policy.json', 'docs/development/dedicated-instance-exemption.md'
+$paths = 'tools/modops.py', 'tools/nexus_mcp.py', 'tools/trial_localization.py', 'tools/localization_binary.py', 'tools/container_layer.py', 'tools/localization_inline.py', 'tools/font_coverage.py', 'tools/trial_qa_native.py', 'tools/autonomy.py', 'tools/autonomy_supply.py', 'tools/autonomy_synth.py', 'tools/toolchain.py', 'tools/autopilot.py', 'tools/system_one.py', 'tools/system_one_client.py', 'scripts/runtime', 'scripts/development/Defender-Scan.ps1', 'scripts/development/Bounded-Native.ps1', 'config/local-settings.example.json', 'config/modops-rules.json', 'config/tool-manifests/baseline.json', 'config/autonomy-policy.json', 'docs/development/dedicated-instance-exemption.md'
 if (Test-Path -LiteralPath (Join-Path $repo '.git')) {
   $tracked = @(& git -C $repo ls-files -- $paths)
   if ($LASTEXITCODE -ne 0) { throw 'git ls-files failed' }
@@ -25,7 +25,7 @@ if (Test-Path -LiteralPath (Join-Path $repo '.git')) {
 }
 if (-not $tracked.Count) { throw 'no toolkit files found' }
 # Never silently ship a CLI whose allowlisted sibling modules were omitted (e.g. untracked working-copy additions).
-foreach ($module in @('tools/modops.py', 'tools/nexus_mcp.py', 'tools/trial_localization.py', 'tools/localization_binary.py', 'tools/container_layer.py', 'tools/localization_inline.py', 'tools/font_coverage.py', 'tools/trial_qa_native.py', 'tools/autonomy.py', 'tools/autonomy_supply.py', 'tools/autonomy_synth.py', 'tools/autopilot.py', 'tools/system_one.py', 'tools/system_one_client.py', 'config/autonomy-policy.json', 'scripts/development/Defender-Scan.ps1', 'scripts/development/Bounded-Native.ps1', 'docs/development/dedicated-instance-exemption.md')) {
+foreach ($module in @('tools/modops.py', 'tools/nexus_mcp.py', 'tools/trial_localization.py', 'tools/localization_binary.py', 'tools/container_layer.py', 'tools/localization_inline.py', 'tools/font_coverage.py', 'tools/trial_qa_native.py', 'tools/autonomy.py', 'tools/autonomy_supply.py', 'tools/autonomy_synth.py', 'tools/toolchain.py', 'tools/autopilot.py', 'tools/system_one.py', 'tools/system_one_client.py', 'config/autonomy-policy.json', 'config/tool-manifests/baseline.json', 'scripts/development/Defender-Scan.ps1', 'scripts/development/Bounded-Native.ps1', 'docs/development/dedicated-instance-exemption.md')) {
   if ($tracked -notcontains $module) { throw "required toolkit module is outside the qualified payload: $module" }
 }
 $stage = Join-Path ([IO.Path]::GetTempPath()) ('modops-launcher-' + [guid]::NewGuid().ToString('N'))
