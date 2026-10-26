@@ -42,7 +42,8 @@ DEFAULT = (ROOT / a.POLICY_PATH).read_bytes()
 # e457c50d7922e693ab34cdf334bee80089f1843e9d72c3f65ffb6bfa8b7c9616.
 # AUTO-S0 (2026-10-24, owner decision 10 and the reviewed r2 amendment): owner_amendment.sha256 is re-bound to the r2 section and code_paths gains the thirteen capability paths, all false;
 # nothing else in the literal changes. Before that DEFAULT_SHA256 was fe6d4adf1564a7682ae79e6cb4528b411e852b07599ef2280e1077d950fdfc40.
-DEFAULT_SHA256 = "43ae05df2125e5ee96fb55522efa5efc12c7e50c5dcaa7fc2fd4071b87a9b9be"
+# OWNER-DECISION-14 (2026-10-26): only the amendment digest changes in the policy.
+DEFAULT_SHA256 = "4447d118637def0b9cc44257529d242523b14225063310fdcea9c64cdd4c6178"
 V3_SCHEMA_EDIT = (b'"schema": "modops.autonomy-policy.v2",', b'"schema": "modops.autonomy-policy.v3",')
 V3_KEY_ANCHOR = b'                 "observed_launch": false, "localization_admission": false},\n'
 V3_KEY_LINE = b'  "observed_launch_exemption_rule_sha256": null,\n'
@@ -53,7 +54,7 @@ AMENDMENT_SHA256_S0 = "aff47abdfdb6d35b9f3814c9c06e70791901f38c4c3d2f75a9006cfd4
 # and owner_amendment.sha256 stays the G4FA binding. The key is outside CODE_CONSENTS: it needs no consent, only a valid policy and a bound amendment (status owner_delegation.honoured).
 G4A_AMENDMENT_SHA256 = "cd977ed15ca678c892eaebbcf14b850bfc2269f5edd4899c093137c659a4ec0e"   # the section that holds the personal-use clause (G4a enable, 2026-10-20)
 G4FA_AMENDMENT_SHA256 = "85e20a9646f05c2bd789078258ad5025f67dac288f8f36cd7243fd0d7b35c935"  # 2026-10-20 binding (G4FA: the font item of the personal-use clause)
-AMENDMENT_SHA256 = "ed720dd803986eaa130777d904829147fb89dd630e2a5d3d5234ea2dd6ec1a9a"  # 2026-10-24 binding (AUTO-S0: the reviewed r2 section; it carries the personal-use clause and the font item forward)
+AMENDMENT_SHA256 = "0f33895c7a2844196d75c684d881273203aaa2557a7506498b41001ac26f2ee7"  # OWNER-DECISION-14 including its Scope addition
 EXEMPTION_RULE_V1 = "230e4a58074791dae328554736aed4fd88a7c0a0d7ba67ed325b5aabd6fb50f6"
 QS4_EDITS = (
     (b'"code_paths": {"autopilot": false, "automated_review": false, "network_capture": false,\n                 "observed_launch": false, "localization_admission": false},',
@@ -1050,14 +1051,14 @@ class ConsentTests(TempCase):
         # AUTO-S0 repair D4: the row carries the amendment section digest and the consent revision the launcher bound it to (the C# literal has the same two fields).
         section = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
         raw = (b'{"schema":"modops.autonomy-consent.v1","consents":{"network_capture":{"granted":true,"statement_sha256":"c27823f1fbc0b60165935cf125b38a610da4fe928c7611f6f70bf69edbad420e",'
-               b'"at":"2026-10-07T00:00:00Z","amendment_sha256":"' + section.encode() + b'","revision":2}}}')
+               b'"at":"2026-10-07T00:00:00Z","amendment_sha256":"' + section.encode() + b'","revision":3}}}')
         self.path.write_bytes(raw)
         loaded = a.load_consent(self.path)
         result = loaded["consents"]
         for name, row in result.items():
             self.assertEqual(row, {"granted": name == "network_capture", "reason": "CONSENT_GRANTED" if name == "network_capture" else "CONSENT_ABSENT"})
-        self.assertEqual(loaded["consent_bindings"]["network_capture"], {"amendment_sha256": section, "revision": 2})
-        self.assertEqual(a.CONSENT_REVISION, 2)
+        self.assertEqual(loaded["consent_bindings"]["network_capture"], {"amendment_sha256": section, "revision": 3})
+        self.assertEqual(a.CONSENT_REVISION, 3)
         self.put({"schema": a.CONSENT_SCHEMA, "consents": {}})
         self.assertTrue(all(row["reason"] == "CONSENT_ABSENT" for row in a.load_consent(self.path)["consents"].values()))
 

@@ -1142,7 +1142,7 @@ namespace SkyrimModOps
             // PLAN-R2 P2-4 shared literal: Python's load_consent reads these exact bytes in test_modops_autonomy.py.
             // Review S0-1 D4: every row carries the amendment section digest and the consent revision it was given under.
             const string section = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-            const string literal = "{\"schema\":\"modops.autonomy-consent.v1\",\"consents\":{\"network_capture\":{\"granted\":true,\"statement_sha256\":\"c27823f1fbc0b60165935cf125b38a610da4fe928c7611f6f70bf69edbad420e\",\"at\":\"2026-10-07T00:00:00Z\",\"amendment_sha256\":\"" + section + "\",\"revision\":2}}}";
+            const string literal = "{\"schema\":\"modops.autonomy-consent.v1\",\"consents\":{\"network_capture\":{\"granted\":true,\"statement_sha256\":\"c27823f1fbc0b60165935cf125b38a610da4fe928c7611f6f70bf69edbad420e\",\"at\":\"2026-10-07T00:00:00Z\",\"amendment_sha256\":\"" + section + "\",\"revision\":3}}}";
             const string network = "I allow Skyrim-ModOps to fetch public author pages and API facts (GitHub, Nexus) for candidate discovery and rights checks within the configured request and byte caps, without asking me at each fetch. It never signs in, solves challenges or buys anything.";
             const string hash = "c27823f1fbc0b60165935cf125b38a610da4fe928c7611f6f70bf69edbad420e";
             DateTime time = new DateTime(2026, 10, 7, 0, 0, 0, DateTimeKind.Utc);
@@ -1152,9 +1152,9 @@ namespace SkyrimModOps
             Dictionary<string, object> boundRows = new Dictionary<string, object>();
             foreach (string name in AutonomyConsent.Names) { boundRows[name] = new Dictionary<string, object> { { "text", network }, { "sha256", hash } }; }
             Dictionary<string, object> boundStatus = new Dictionary<string, object> { { "consent_statements", boundRows }, { "amendment_bound", true }, { "amendment_section_sha256", section },
-                { "consent_revision", Json.ParseStrictObject(Encoding.UTF8.GetBytes("{\"n\":2}"), 64, 4, 10)["n"] } };
+                { "consent_revision", Json.ParseStrictObject(Encoding.UTF8.GetBytes("{\"n\":3}"), 64, 4, 10)["n"] } };
             AutonomyConsent.Statements(boundStatus);
-            Check(AutonomyConsent.BoundAmendment == section && AutonomyConsent.BoundRevision == 2, "D4 the statements the user saw bind the amendment section digest and the consent revision");
+            Check(AutonomyConsent.BoundAmendment == section && AutonomyConsent.BoundRevision == 3, "D4 the statements the user saw bind the amendment section digest and the consent revision");
             Dictionary<string, object> built = AutonomyConsent.Build(statements, granted, time);
             Check(AutonomyConsent.StatementHash(network) == hash, "autonomy network_capture hash matches Python's pinned R5 text");
             Check(SameConsentObject(built, expected), "autonomy consent schema, nesting and invariant UTC timestamp match the shared literal");

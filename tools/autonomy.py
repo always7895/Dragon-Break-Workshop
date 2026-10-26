@@ -28,7 +28,7 @@ CONSENT_SCHEMA = "modops.autonomy-consent.v1"
 # route write both fields; status() honours a grant only while its amendment_sha256 is the committed, bound section's digest and its revision is this one. A grant
 # without the fields (every grant before the r2 amendment) or with other values is CONSENT_AMENDMENT_CHANGED or CONSENT_REVISION_CHANGED and is given again. Raising
 # the revision invalidates every grant without touching a statement (a changed tool manifest or rights scope).
-CONSENT_REVISION = 2
+CONSENT_REVISION = 3
 CONSENT_ROW_FIELDS = ("granted", "statement_sha256", "at")
 CONSENT_BINDING_FIELDS = ("amendment_sha256", "revision")
 LEDGER_SCHEMA = "modops.autonomy-exclusions.v1"
@@ -52,7 +52,7 @@ CAP_RANGES = {"attempts": (1, 50), "exclusions": (1, 500), "stage_wall_seconds":
 # G4a (r5 3.2, 3.3): the approved amendment-section digests, pinned in code. Set by the G4a enable (2026-10-20) to the digest of the section
 # that holds the personal-use clause; were it empty, personal_use_admitted would never be true and the whole localization feature would be inert.
 PERSONAL_USE_AMENDMENT_SHA256 = frozenset({"cd977ed15ca678c892eaebbcf14b850bfc2269f5edd4899c093137c659a4ec0e", "85e20a9646f05c2bd789078258ad5025f67dac288f8f36cd7243fd0d7b35c935",
-                                           "ed720dd803986eaa130777d904829147fb89dd630e2a5d3d5234ea2dd6ec1a9a"})   # the G4a section, the section that adds the font item (G4FA, 2026-10-20), then the AUTO-S0 section (2026-10-24; it carries both clauses forward)
+                                           "0f33895c7a2844196d75c684d881273203aaa2557a7506498b41001ac26f2ee7"})   # G4a, G4FA, and OWNER-DECISION-14 including its Scope addition (2026-10-26)
 FONT_SELECTION_SCHEMA = "modops.font-selection.v1"
 GATE_KEY = r"[a-z][a-z0-9_]{0,39}"
 GATE_KINDS = ("defect", "positive")
@@ -275,13 +275,14 @@ def personal_use_admitted(snapshot, policy_raw, policy):
 # FONT_ROUTE_AMENDMENT_SHA256 holds the section digests that contain the font item of the amendment (block hash FONT_CLAUSE_SHA256). It was EMPTY until the
 # owner-rule commit of DESIGN-G4FA 3.1 step 5 (2026-10-20), which set it to the section that holds the font item and added that section to PERSONAL_USE_AMENDMENT_SHA256 too;
 # were it empty, font_gate_open would never be true and every SWF member would stay CODE_CONTENT. It is a subset of PERSONAL_USE_AMENDMENT_SHA256.
-# AUTO-S0 (2026-10-24): the font-route set is the section that carries the font item in the reviewed r2 wording (AMENDMENT-DRAFT.r2.md, review-2 PASS); the
-# G4FA section digest 85e20a96... is no longer a font-route section because it is no longer the committed text.
-FONT_ROUTE_AMENDMENT_SHA256 = frozenset({"ed720dd803986eaa130777d904829147fb89dd630e2a5d3d5234ea2dd6ec1a9a"})
-# The reviewed font item: the G4FA block (DESIGN-G4FA r5 3, `block-r5.out`, 5015 bytes, 65462ff5...) re-wrapped on one line per numbered item in the r2 draft; the
-# SWF files, tags, hashes and conditions are the same, the block bytes are not. These two values are the digest and length of the r2 block as committed.
-FONT_CLAUSE_SHA256 = "0cdfcbe96a9d216a6ba45de4522c708f4ec3a22a4cea3956181f0c0c5cda2df0"
-FONT_CLAUSE_LENGTH = 4827
+# OWNER-DECISION-14: only the current section admits the dedicated-instance launch exception.
+# Earlier sections remain historical personal-use bindings, not launch-font authority.
+FONT_ROUTE_AMENDMENT_SHA256 = frozenset({"0f33895c7a2844196d75c684d881273203aaa2557a7506498b41001ac26f2ee7"})
+# OWNER-DECISION-14 admits only this existing complete row, including paths, fontconfig and tag pins.
+FONT_LAUNCH_ROW_SHA256 = "6d1160050ca79c61f0c0a3bfcdf4174082e77e81b74212d05c61084ec9fa85d6"
+# OWNER-DECISION-14's addition changes only item 1 of the font clause. Exact font bytes and tag pins stay unchanged.
+FONT_CLAUSE_SHA256 = "583fcde6702353da9c2dcbb204e7236cfb15b18a7b5f1fd6e0b82ce33005cd60"
+FONT_CLAUSE_LENGTH = 5017
 MAX_FONT_ROWS = 16
 MAX_FONT_MEMBERS = 8
 MAX_FONT_SWF = 32
@@ -456,11 +457,14 @@ def font_lift_allowed(policy):
         return False
 
 
-def font_gate_open(snapshot, policy_raw, policy, launch=False):
-    """True only in a non-launch run in which personal_use_admitted holds (the clause, the right, the consent) and the bound amendment section is a font-route
-    one; anything malformed is False and this never raises. A launch-requested run keeps every SWF CODE_CONTENT."""
+def font_gate_open(snapshot, policy_raw, policy, launch=False, *, launch_trial=False):
+    """The personal-use font gate. Launch additionally requires the driver's verified dedicated disposable trial
+    and the exact OWNER-DECISION-14 row; no caller-supplied policy row can widen that launch exception."""
     try:
-        if launch or not personal_use_admitted(snapshot, policy_raw, policy):
+        if type(launch) is not bool or not personal_use_admitted(snapshot, policy_raw, policy):
+            return False
+        if launch and (launch_trial is not True or len(font_rows(policy)) != 1
+                       or _sha(_canonical(font_rows(policy)[0])) != FONT_LAUNCH_ROW_SHA256):
             return False
         return (snapshot["amendment_section_sha256"] in FONT_ROUTE_AMENDMENT_SHA256 and FONT_ROUTE_AMENDMENT_SHA256 <= PERSONAL_USE_AMENDMENT_SHA256
                 and bool(font_rows(policy)))

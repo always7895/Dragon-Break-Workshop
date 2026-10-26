@@ -480,6 +480,27 @@ class SupplyTests(_supply.Fixture):
         self.archive(members or self.members())
         return self.inspect(row=kwargs.pop("row", self.owner), font=kwargs.pop("font", self.font), **kwargs)
 
+    def test_launch_admission_still_requires_exact_archive_bytes(self):
+        """Synthetic acceptance through the real supply gate; only the launch row pin is fixture-specific."""
+        self.policy["rights"]["personal_use_translation"] = True
+        self.policy["code_paths"]["localization_admission"] = True
+        raw = autonomy._canonical(self.policy)
+        snapshot = {"amendment_bound": True, "amendment_section_sha256": SHIPPED["owner_amendment"]["sha256"],
+                    "policy_sha256": sha(raw), "code_paths": {
+                        "localization_admission": {"configured": True, "honoured": True, "reason": "ENABLED"}}}
+        with mock.patch.object(autonomy, "FONT_LAUNCH_ROW_SHA256", sha(autonomy._canonical(self.row_policy))):
+            admitted = autonomy.font_gate_open(snapshot, raw, self.policy, launch=True, launch_trial=True)
+            context = supply.font_context(self.policy, admitted)
+            self.assertEqual(self.lifted(font=context)["verdict"], "PASS")
+            for label, members in (
+                    ("changed bytes", self.members(**{"Interface/Lib A.swf": self.A + b"x"})),
+                    ("another valid font", self.members(**{"Interface/Lib A.swf": self.B})),
+                    ("repacked extra font", self.members(**{"Interface/Other.swf": self.A}))):
+                with self.subTest(label=label):
+                    result = self.lifted(members, font=context)
+                    self.assertEqual(result["verdict"], "EXCLUDE")
+                    self.assertIn("CODE_CONTENT", result["reasons"])
+
     def test_t40_an_owner_supplied_archive_that_equals_the_row_is_lifted(self):
         out = self.lifted()
         self.assertEqual((out["verdict"], out["reasons"], out["extensions"]["swf"]), ("PASS", [], 2))
@@ -754,7 +775,7 @@ class GateTests(unittest.TestCase):
         self.assertTrue(self.gate())
         self.assertFalse(self.gate(section_in_font=False), "the G4a section alone never opens the font gate")
         self.assertFalse(self.gate(section_in_personal=False))
-        self.assertFalse(self.gate(launch=True), "a launch-requested run keeps every SWF CODE_CONTENT")
+        self.assertFalse(self.gate(launch=True), "a launch without a verified dedicated disposable trial stays refused")
         self.assertFalse(self.gate(snapshot={"code_paths": {"localization_admission": {"configured": True, "honoured": False, "reason": "CONSENT_ABSENT"}}}))
         self.assertFalse(self.gate(snapshot={"amendment_bound": False}))
         self.assertFalse(self.gate(raw=self.raw + b" "), "the policy bytes changed after the snapshot")
@@ -841,8 +862,8 @@ class AmendmentTests(unittest.TestCase):
     def test_the_font_set_is_the_live_section_and_nothing_else(self):
         self.assertEqual(autonomy.FONT_ROUTE_AMENDMENT_SHA256, frozenset({self.live_section()}))
         self.assertEqual(autonomy.FONT_ROUTE_AMENDMENT_SHA256, frozenset({SHIPPED["owner_amendment"]["sha256"]}))
-        self.assertEqual(autonomy.FONT_ROUTE_AMENDMENT_SHA256, frozenset({"ed720dd803986eaa130777d904829147fb89dd630e2a5d3d5234ea2dd6ec1a9a"}))   # AUTO-S0: the reviewed r2 section
-        self.assertEqual(len(autonomy.PERSONAL_USE_AMENDMENT_SHA256), 3, "the G4a and G4FA sections stay approved beside the r2 font section")
+        self.assertEqual(autonomy.FONT_ROUTE_AMENDMENT_SHA256, frozenset({"0f33895c7a2844196d75c684d881273203aaa2557a7506498b41001ac26f2ee7"}))   # OWNER-DECISION-14 including its Scope addition
+        self.assertEqual(len(autonomy.PERSONAL_USE_AMENDMENT_SHA256), 3, "the G4a and G4FA sections stay approved beside the current font section")
 
     def test_t45_the_block_equals_the_reviewed_bytes_and_its_section_digest_is_pinned(self):
         block = self.block().encode("utf-8")
@@ -887,7 +908,8 @@ class AmendmentTests(unittest.TestCase):
         self.assertTrue(autonomy.personal_use_admitted(snapshot, RAW_POLICY, SHIPPED))
         self.assertTrue(autonomy.font_gate_open(snapshot, RAW_POLICY, SHIPPED))
         self.assertTrue(autonomy.font_lift_allowed(SHIPPED))
-        self.assertFalse(autonomy.font_gate_open(snapshot, RAW_POLICY, SHIPPED, launch=True), "a launch-requested run keeps every SWF code")
+        self.assertFalse(autonomy.font_gate_open(snapshot, RAW_POLICY, SHIPPED, launch=True), "a launch without dedicated-trial proof stays refused")
+        self.assertTrue(autonomy.font_gate_open(snapshot, RAW_POLICY, SHIPPED, launch=True, launch_trial=True))
         self.assertFalse(autonomy.font_gate_open(dict(snapshot, amendment_section_sha256=ConsentTests.G4A_SECTION), RAW_POLICY, SHIPPED), "the G4a section alone never opens it")
         self.assertFalse(autonomy.font_gate_open(dict(snapshot, code_paths={"localization_admission": {"configured": True, "honoured": False, "reason": "CONSENT_ABSENT"}}),
                                                  RAW_POLICY, SHIPPED), "without the user's consent for localization_admission")
@@ -1350,7 +1372,7 @@ class PinTests(unittest.TestCase):
             self.assertEqual(entry["sha256"], key)
         # the whole table, byte for byte (canonical JSON): any edit of a position, code, length, form or hash changes this digest (T60 ties it to the amendment text)
         self.assertEqual(hashlib.sha256(fonts.canonical(fonts.FONT_PINNED_EXCEPTIONS)).hexdigest(), "b2dc66f5bcb49c6c82ef6acf066fbe0b0f0b888cd415b6fbfcdd8933c39f2e23")
-        self.assertEqual((autonomy.FONT_CLAUSE_LENGTH, autonomy.FONT_CLAUSE_SHA256), (4827, "0cdfcbe96a9d216a6ba45de4522c708f4ec3a22a4cea3956181f0c0c5cda2df0"))   # AUTO-S0: the font item as worded in the reviewed r2 section (it was 5015 bytes, 65462ff5...)
+        self.assertEqual((autonomy.FONT_CLAUSE_LENGTH, autonomy.FONT_CLAUSE_SHA256), (5017, "583fcde6702353da9c2dcbb204e7236cfb15b18a7b5f1fd6e0b82ce33005cd60"))   # OWNER-DECISION-14 Scope addition
         for module in (autonomy, supply, synth):
             self.assertTrue({"swf", "gfx"} <= (module.CODE_EXTENSIONS if module is autonomy else module.CODE), module.__name__)
         self.assertEqual(supply._member_reason(["Interface", "x.swf"], SHIPPED, False), "CODE_CONTENT", "the member rule itself is unchanged: the lift is a separate, byte-checked step")
@@ -1385,7 +1407,7 @@ class PinTests(unittest.TestCase):
 
 # ---------------------------------------------------------------- T47, T59, T44: the driver and the stages
 class DriverTests(unittest.TestCase):
-    """DownloadsDriver.font_context: the supply gate and the facts see the lift context only in a non-launch run whose admission held at run start and whose section is a font-route one."""
+    """Unqualified launch requests remain refused; LaunchAdmissionTests covers the dedicated disposable exception."""
 
     def setUp(self):
         self.section = "a" * 64
@@ -1429,16 +1451,221 @@ class DriverTests(unittest.TestCase):
         drv.bootstrap = types.SimpleNamespace(localize=True, p=drv.bootstrap.p)   # a stand-in that is no OwnedSession
         self.assertIsNone(self.context(drv))
 
-    def test_t47_the_launch_state_reaches_the_gate_itself(self):
-        drv = self.driver(runtime_request={"observed_launch": True})
-        seen = []
-        real = autonomy.font_gate_open
-        def spy(snapshot, raw, policy, launch=False):
-            seen.append(launch)
-            return real(snapshot, raw, policy, launch=launch)
-        with mock.patch.object(autonomy, "font_gate_open", spy):
-            self.context(drv)
-        self.assertEqual(seen, [True], "font_gate_open is called with the run's launch state, so its own launch guard is live")
+
+class LaunchAdmissionTests(unittest.TestCase):
+    """OWNER-DECISION-14 static acceptance: real pins, synthetic dedicated-instance/lease evidence; no game."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        for name in ("dedicated", "real", "formal", "downloads"):
+            (self.root / name).mkdir()
+        self.policy = copy.deepcopy(SHIPPED)
+        self.raw = RAW_POLICY
+        self.snapshot = {"amendment_bound": True, "amendment_section_sha256": SHIPPED["owner_amendment"]["sha256"],
+                         "policy_sha256": sha(self.raw), "consent_sha256": "c" * 64,
+                         "code_paths": {"localization_admission": {"configured": True, "honoured": True, "reason": "ENABLED"}}}
+        self.driver = object.__new__(ap.DownloadsDriver)
+        self.driver.policy = (self.raw, self.policy)
+        self.driver.inputs = {"target": str(self.root / "dedicated"), "downloads": str(self.root / "downloads"),
+                              "trial": "font-trial", "runtime": "1.6.1170"}
+        self.driver.j = types.SimpleNamespace(state={"schema": ap.RUN_SCHEMA_V3, "policy_sha256": sha(self.raw), "consent_sha256": "c" * 64})
+        self.owned = object.__new__(ap.OwnedSession)
+        self.owned.localize = False  # production launch sessions do not run the non-launch translation stages
+        self.owned.j = self.driver.j
+        self.driver.bootstrap = self.owned
+        self.p = types.SimpleNamespace(snapshot=self.snapshot, policy=self.driver.policy, inputs=dict(self.driver.inputs),
+                                       target=self.root / "dedicated", toolkit=ROOT,
+                                       runtime_request={"observed_launch": True}, runtime_refusal=None,
+                                       formal=types.SimpleNamespace(configured=True, roots=[self.root / "formal"]))
+        self.p.runtime_plan = {"requested": True, "launch_follows": True, "coverage": "OK", "rule_sha256": modops.EXEMPTION_RULE_SHA256,
+                               "dedicated": {"root": str(self.p.target), "root_id": ["1", "2"], "marker_sha256": "a" * 64,
+                                             "portable_sha256": "b" * 64, "program_sha256": "d" * 64, "real_instance": str(self.root / "real")},
+                               "exempt": [], "mo2_ini": {"sha256": "e" * 64, "bytes": 10}}
+        self.owned.p = self.p
+        self.lease = object.__new__(ap.TargetOwnership)
+        self.lease.p, self.lease.phase, self.lease.bound = self.p, "held", None
+        self.lease.entries = {"profiles": {}}
+        self.owned.lease = self.lease
+        # OS ownership and fresh status are existing boundaries, not the admission code under test.
+        patch = mock.patch.object(self.lease, "check", return_value=None)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def context(self):
+        with mock.patch.object(autonomy, "status", return_value=self.snapshot), \
+                mock.patch.object(autonomy, "load_policy", return_value=self.p.policy):
+            return self.driver.font_context()
+
+    def rebind(self):
+        self.raw = autonomy._canonical(self.policy)
+        self.p.policy = self.driver.policy = (self.raw, self.policy)
+        self.snapshot["policy_sha256"] = self.driver.j.state["policy_sha256"] = sha(self.raw)
+
+    def installed(self):
+        self.lease.phase = "installed"
+        self.lease.bound = {"install_id": "123456abcdef", "profile": "font-trial -nm-123456abcdef",
+                            "allowed": {"profiles": ["font-trial -nm-123456abcdef"]}}
+
+    def test_exact_pinned_font_admitted_for_dedicated_disposable_launch(self):
+        self.assertEqual(self.context(), {"rows": SHIPPED["acquisition"]["font_swf_allowlist"]})
+        self.installed()
+        self.assertEqual(self.context(), {"rows": SHIPPED["acquisition"]["font_swf_allowlist"]})
+
+    def test_a_second_valid_row_cannot_widen_launch_admission(self):
+        self.assertEqual(self.context(), {"rows": SHIPPED["acquisition"]["font_swf_allowlist"]})
+        second = local_row({"Interface/Other.swf": sha(library())}, config_for("Other.swf"), ident="other-library")
+        self.policy["acquisition"]["font_swf_allowlist"].append(second)
+        validate(self.policy)
+        self.rebind()  # the new policy and its snapshot agree, and the approved row is still first
+        self.assertIsNone(self.context())
+
+    def test_other_font_and_changed_policy_bytes_refused(self):
+        row = self.policy["acquisition"]["font_swf_allowlist"][0]
+        for field in ("id", "fontconfig", "members"):
+            with self.subTest(field=field):
+                original = copy.deepcopy(row[field])
+                if field == "id":
+                    row[field] = "another-font"
+                elif field == "fontconfig":
+                    row[field]["sha256"] = "0" * 64
+                else:
+                    next(iter(row[field].values()))["sha256"] = "0" * 64
+                self.rebind()  # even a newly bound policy cannot admit another row
+                self.assertIsNone(self.context())
+                row[field] = original
+        self.rebind()
+        self.assertIsNotNone(self.context())
+
+    def test_formal_profile_refused(self):
+        self.installed()
+        self.lease.bound["profile"] = "Formal"
+        self.lease.bound["allowed"]["profiles"] = ["Formal"]
+        self.assertIsNone(self.context())
+
+    def test_preexisting_trial_profile_refused(self):
+        self.installed()
+        self.lease.entries["profiles"][self.lease.bound["profile"]] = ["1", "2"]
+        self.assertIsNone(self.context())
+
+    def test_real_instance_refused(self):
+        self.p.runtime_plan["dedicated"]["real_instance"] = str(self.p.target)
+        self.assertIsNone(self.context())
+
+    def test_formal_root_overlap_refused(self):
+        self.p.formal.roots = [self.p.target / "profiles" / "Formal" / "saves"]
+        self.assertIsNone(self.context())
+
+    def test_missing_personal_use_condition_refused(self):
+        self.policy["rights"]["personal_use_translation"] = False
+        self.rebind()
+        self.assertIsNone(self.context())
+
+    def test_missing_localization_consent_refused(self):
+        self.snapshot["code_paths"]["localization_admission"]["honoured"] = False
+        self.assertIsNone(self.context())
+
+    def test_unbound_launch_and_lost_ownership_refused(self):
+        for field, bad in (("runtime_refusal", {"row": "P8"}), ("runtime_request", None), ("runtime_plan", None)):
+            with self.subTest(field=field):
+                original = getattr(self.p, field)
+                setattr(self.p, field, bad)
+                self.assertIsNone(self.context())
+                setattr(self.p, field, original)
+        self.lease.check.side_effect = ap.Stop("AUTOPILOT_OWNERSHIP_LOST")
+        with self.assertRaises(ap.Stop) as caught:
+            self.context()
+        self.assertEqual(caught.exception.code, "AUTOPILOT_OWNERSHIP_LOST")
+
+    def runtime_with_font(self):
+        self.installed()
+        swf_bytes, config = library(), config_for("x.swf")
+        row = local_row({"Interface/x.swf": sha(swf_bytes)}, config)
+        self.policy["acquisition"]["font_swf_allowlist"] = [row]
+        self.rebind()
+        folder = self.p.target / "mods" / "Lib" / "Interface"
+        folder.mkdir(parents=True)
+        (folder / "x.swf").write_bytes(swf_bytes)
+        (folder / "fontconfig.txt").write_bytes(config)
+        receipt = {"mods": [{"folder": "Lib", "inventory": {
+            "files": {"Interface/x.swf": [len(swf_bytes), sha(swf_bytes)], "Interface/fontconfig.txt": [len(config), sha(config)]},
+            "dirs": ["Interface"]}}], "modlist_priority": ["Lib"]}
+        runtime = object.__new__(ap.ObservedRuntime)
+        runtime.d, runtime.p, runtime.o = self.driver, self.p, self.owned
+        runtime.j, runtime.trial = self.driver.j, types.SimpleNamespace()
+        runtime.receipt_rel = "receipt.json"
+        runtime.a = types.SimpleNamespace(read=lambda path: ap.canonical(receipt))
+        runtime.context = lambda prefix: types.SimpleNamespace(plan={"session": "a" * 32})
+        runtime.fresh_status = lambda: None
+        self.owned.preflight_rel = "synthetic-preflight.json"
+        self.driver.j.protect = lambda *args, **kwargs: None
+        runtime.native = types.SimpleNamespace(NativeSession=mock.Mock(side_effect=AssertionError("native launch forbidden")))
+        self.p.tick = lambda: None
+        self.p.owner_active = mock.Mock(side_effect=AssertionError("prepare advanced past the font guard"))
+        return runtime, row, folder, swf_bytes, config
+
+    def test_launch_refuses_intact_font_when_admission_is_lost(self):
+        runtime, row, folder, swf_bytes, config = self.runtime_with_font()
+        receipt = json.loads(runtime.a.read(runtime.receipt_rel))
+        reason, used = autonomy.font_receipt_problem([row], receipt)
+        self.assertIsNone(reason)
+        self.assertTrue(used)
+        with mock.patch.object(autonomy, "FONT_LAUNCH_ROW_SHA256", sha(autonomy._canonical(row))), \
+                mock.patch.object(autonomy, "status", return_value=self.snapshot), \
+                mock.patch.object(autonomy, "load_policy", return_value=self.p.policy):
+            self.assertEqual(self.driver.font_context(), {"rows": [row]})
+            runtime.font_check()
+            for condition in ("runtime_refusal", "formal_profile"):
+                for entry in ("prepare", "launch"):
+                    with self.subTest(condition=condition, entry=entry):
+                        runtime.native.NativeSession.reset_mock()
+                        self.p.owner_active.reset_mock()
+                        original_refusal = self.p.runtime_refusal
+                        original_bound = copy.deepcopy(self.lease.bound)
+                        try:
+                            if condition == "runtime_refusal":
+                                self.p.runtime_refusal = {"row": "P8"}
+                            else:
+                                self.lease.bound["profile"] = "Formal"
+                                self.lease.bound["allowed"]["profiles"] = ["Formal"]
+                            self.assertIsNone(self.driver.font_context())
+                            self.assertEqual((folder / "x.swf").read_bytes(), swf_bytes)
+                            self.assertEqual((folder / "fontconfig.txt").read_bytes(), config)
+                            self.assertIsNone(ap.font_route_problem(self.p.policy[1], receipt, self.p.target, tick=self.p.tick))
+                            with self.assertRaises(ap.Stop) as caught:
+                                getattr(runtime, entry)("synthetic-runtime")
+                            self.assertEqual((caught.exception.code, caught.exception.details),
+                                             ("FONT_ROW_MISMATCH", {"reason": "LAUNCH_NOT_ADMITTED"}))
+                            runtime.native.NativeSession.assert_not_called()
+                            self.p.owner_active.assert_not_called()
+                        finally:
+                            self.p.runtime_refusal = original_refusal
+                            self.lease.bound = original_bound
+
+    def test_launch_rechecks_installed_bytes_before_native_session(self):
+        runtime, row, folder, swf_bytes, config = self.runtime_with_font()
+        with mock.patch.object(autonomy, "FONT_LAUNCH_ROW_SHA256", sha(autonomy._canonical(row))), \
+                mock.patch.object(autonomy, "status", return_value=self.snapshot), \
+                mock.patch.object(autonomy, "load_policy", return_value=self.p.policy):
+            self.assertEqual(self.driver.font_context(), {"rows": [row]})
+            runtime.font_check()
+            for entry in ("prepare", "launch"):
+                for path, original in ((folder / "x.swf", swf_bytes), (folder / "fontconfig.txt", config)):
+                    with self.subTest(entry=entry, member=path.name):
+                        runtime.native.NativeSession.reset_mock()
+                        self.p.owner_active.reset_mock()
+                        try:
+                            path.write_bytes(original + b"x")
+                            with self.assertRaises(ap.Stop) as caught:
+                                getattr(runtime, entry)("synthetic-runtime")
+                            self.assertEqual((caught.exception.code, caught.exception.details),
+                                             ("FONT_ROW_MISMATCH", {"reason": "DISK_HASH"}))
+                            runtime.native.NativeSession.assert_not_called()
+                            self.p.owner_active.assert_not_called()
+                        finally:
+                            path.write_bytes(original)
+
 
 
 def _null_inherited_tests(cls, base):

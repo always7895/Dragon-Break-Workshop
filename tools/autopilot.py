@@ -6671,14 +6671,45 @@ class DownloadsDriver:
         return dict(done, terminal=audited["terminal"], exit=TERMINAL_EXITS[audited["terminal"]])
 
     def font_context(self):
-        """The font-library lift context of this run (G4FA): the supply gate and the facts see it only when the run-level gate is open (a non-launch run whose personal-use
-        admission held at run start and still holds, in a font-route amendment section); None otherwise, and then every SWF member stays CODE_CONTENT."""
+        """Supply/facts font admission; launch uses only OWNER-DECISION-14's dedicated disposable trial."""
         o = self.bootstrap
         autonomy = api.toolkit_sibling("autonomy")
-        launch = self.j.state["schema"] == RUN_SCHEMA_V3 or getattr(getattr(o, "p", None), "runtime_request", None) is not None   # a launch-requested run keeps every SWF code (L2F1)
-        open_ = (isinstance(o, OwnedSession) and getattr(o, "localize", False)
-                 and autonomy.font_gate_open(o.p.snapshot, *o.p.policy, launch=launch))
+        launch = self.j.state["schema"] == RUN_SCHEMA_V3 or getattr(getattr(o, "p", None), "runtime_request", None) is not None
+        admitted = isinstance(o, OwnedSession) and (launch or getattr(o, "localize", False))
+        launch_trial = self._font_launch_trial() if admitted and launch else False
+        open_ = (admitted and autonomy.font_gate_open(o.p.snapshot, *o.p.policy, launch=launch, launch_trial=launch_trial))
         return api.toolkit_sibling("autonomy_supply").font_context(self.policy, open_)
+
+    def _font_launch_trial(self):
+        """Check the existing ownership/preflight proof, not a new authority flag. Installation still binds a fresh
+        plan-derived profile through TargetOwnership.bind_trial; pre-existing and formal profiles are never adopted."""
+        o = self.bootstrap
+        try:
+            p, lease = o.p, o.lease
+            if (o.j is not self.j or self.j.state["schema"] != RUN_SCHEMA_V3
+                    or p.runtime_request != {"observed_launch": True} or p.runtime_refusal is not None
+                    or not isinstance(lease, TargetOwnership) or lease.p is not p
+                    or lease.phase not in ("held", "installed") or self.inputs != p.inputs
+                    or self.policy != p.policy or str(p.target) != p.inputs["target"]):
+                return False
+            runtime_plan_check(p.runtime_plan, p.inputs)
+            if (api.dedicated_overlap(p.target, p.runtime_plan["dedicated"]["real_instance"])
+                    or not p.formal.configured or not p.formal.roots
+                    or any(api.dedicated_overlap(p.target, path) for path in p.formal.roots)):
+                return False
+            if lease.phase == "held":
+                if lease.bound is not None:
+                    return False
+            else:
+                bound = lease.bound
+                profile = f"{p.inputs['trial']} -nm-{bound['install_id']}"
+                if (bound["profile"] != profile or bound["allowed"]["profiles"] != [profile]
+                        or profile in lease.entries["profiles"]):
+                    return False
+            lease.check()
+            return self.localize_gate_problem(o) is None
+        except (AttributeError, KeyError, TypeError, ValueError, OSError, api.ModopsError):
+            return False
 
     def localize_possible(self, plan):
         """r5 4.1: personal use admitted at run start and still now (the same policy and consent), not a launch run, run schema not v3, and at least one planned item."""
@@ -8977,6 +9008,19 @@ class ObservedRuntime:
                 or not isinstance(state, dict) or state.get("honoured") is not True or not rule_ok):
             raise runtime_stop("DG2", details={"observed_launch": str(state.get("reason", "MISSING")) if isinstance(state, dict) else "MISSING"})
 
+    def font_check(self):
+        """Revalidate the launch exception and installed bytes before prepare and again before any native session."""
+        autonomy = api.toolkit_sibling("autonomy")
+        receipt = _decode(self.a.read(self.receipt_rel))
+        reason, used = autonomy.font_receipt_problem(autonomy.font_rows(self.p.policy[1]), receipt)
+        if reason is None and used:
+            if self.d.font_context() is None:
+                reason = "LAUNCH_NOT_ADMITTED"
+            else:
+                reason = font_route_problem(self.p.policy[1], receipt, self.p.target, tick=self.p.tick)
+        if reason is not None:
+            raise Stop("FONT_ROW_MISMATCH", details={"reason": reason})
+
     def audit_elapsed(self, prefix):
         rel = self.audited_rel.rsplit("/", 1)[0] + "/" + AUDIT_TIMING_NAME
         if self.a.record(rel) is None:
@@ -9022,6 +9066,7 @@ class ObservedRuntime:
         p, o, j, a, t = self.p, self.o, self.j, self.a, self.trial
         p.tick()  # DG1: a stop request is a clean STOPPED (the guards of begin() ran already)
         self.fresh_status()  # DG2
+        self.font_check()
         if p.owner_active():
             raise self.reason(prefix, "DG3", reasons=["OWNER_ACTIVE"])
         if not steam_alive():
@@ -9116,6 +9161,7 @@ class ObservedRuntime:
         p, o, a = self.p, self.o, self.a
         c = self.context(prefix)
         self.fresh_status()  # step 1 (INTEG-8): no job and no marker when the authorization went away between prepare and now
+        self.font_check()
         o.j.protect(p, o.preflight_rel, final=True, when="before_launch")  # step 2, a safety fact on failure
         native = self.native
         c.session = native.NativeSession(c.plan["session"])  # step 3

@@ -1316,11 +1316,12 @@ class DriftPinTests(unittest.TestCase):
         section = re.search(r'const string section = "([0-9a-f]{64})";', core_tests).group(1)
         python = (ROOT / "tests" / "test_modops_autonomy.py").read_text(encoding="utf-8")
         self.assertIn('section = "' + section + '"', python)
-        self.assertIn('\\"revision\\":2}}}', core_tests)
-        self.assertEqual(a.CONSENT_REVISION, 2)
+        self.assertIn('\\"revision\\":3}}}', core_tests)
+        self.assertEqual(a.CONSENT_REVISION, 3)
         self.assertEqual((a.CONSENT_ROW_FIELDS, a.CONSENT_BINDING_FIELDS), (("granted", "statement_sha256", "at"), ("amendment_sha256", "revision")))
         core = (ROOT / "tools" / "Launcher" / "Core.cs").read_text(encoding="utf-8")
         self.assertIn('{ "amendment_sha256", boundAmendment }, { "revision", boundRevision > 0 ? (object)boundRevision : null }', core)
+
 
 
 if __name__ == "__main__":
