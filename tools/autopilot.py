@@ -54,6 +54,107 @@ class Stop(Exception):
         self.evidence = None  # S5a-0b: a listed evidence file the failing stage already wrote (the runtime refusal document)
 
 
+def supported_machine_preflight(*, game_root=None, previous=None, check=lambda: None):
+    """S1b read-only admission document, separate from the legacy downloads journal.
+
+    Returns QUALIFIED, NOT_QUALIFIED, UNKNOWN or HARD_STOP without creating a run.
+    Retain the whole document; require QUALIFIED only at observed-launch entry.
+    no result grants consent, rights, provisioning or runtime acceptance.
+    """
+    return api.toolkit_sibling("hardware_inventory").capture_supported(
+        api, root=game_root, previous=previous, check=check)
+
+
+def machine_input_stop(preflight, reason):
+    inventory = api.toolkit_sibling("hardware_inventory")
+    body = {"runtime": {"game": None}, "root_sha256": api.path_digest(preflight.game)}
+    value = {"schema": inventory.SCHEMA, "status": "HARD_STOP", "reasons": [reason],
+             "binding": body, "binding_sha256": inventory.digest(body), "invalidates": inventory.INVALIDATES[:],
+             "runtime_accepted": False, "authorizes_mutation": False,
+             "handoff": {"action": "Revalidate machine inputs in a separate new run; no automatic retry."}}
+    return Stop("AUTOPILOT_INPUTS_CHANGED", details={"supported_runtime": value})
+
+
+def machine_tick(preflight, *, final=False):
+    """Identity has its own deadline and never calls the formal-save tick."""
+    deadline = time.monotonic() + preflight.caps["stage_wall_seconds"]
+    def check():
+        if time.monotonic() > deadline:
+            raise machine_input_stop(preflight, "IDENTITY_DEADLINE")
+        if not final:
+            try:
+                preflight.tick()
+            except Stop as exc:
+                if exc.code == "CAP_REACHED":
+                    raise machine_input_stop(preflight, "IDENTITY_DEADLINE") from exc
+                raise
+    return check
+
+
+def check_supported_machine(preflight, *, final=False):
+    """Cheap file-identity observation; a full capture is required at stage entry."""
+    if not hasattr(preflight, "supported_machine"):
+        return  # legacy non-owned compositions have no S1b binding
+    if getattr(preflight, "supported_stat", None) is None and preflight.supported_machine["status"] == "UNKNOWN":
+        return  # no comparison was bound; UNKNOWN still refuses at the full launch gate
+    inventory = api.toolkit_sibling("hardware_inventory")
+    check = machine_tick(preflight, final=final)
+    try:
+        current = inventory.stat_identity(preflight.game, check)
+        check()
+    except (OSError, ValueError, TypeError, AttributeError) as exc:
+        raise machine_input_stop(preflight, "MACHINE_STAT_UNREADABLE") from exc
+    if current != getattr(preflight, "supported_stat", None):
+        raise machine_input_stop(preflight, "GAME_STAT_IDENTITY_DRIFT")
+
+
+def observe_supported_machine(preflight, previous=None, *, final=False):
+    """Bind observations for every flow; qualification alone never blocks non-launch work."""
+    inventory = api.toolkit_sibling("hardware_inventory")
+    check = machine_tick(preflight, final=final)
+    before = None
+    try:
+        before = inventory.stat_identity(preflight.game, check)
+        value = supported_machine_preflight(game_root=preflight.game, previous=previous, check=check)
+        after = inventory.stat_identity(preflight.game, check)
+        check()
+        if before != after:
+            raise machine_input_stop(preflight, "GAME_CHANGED_DURING_CAPTURE")
+    except (OSError, ValueError, TypeError, AttributeError) as exc:
+        body = {"runtime": {"game": None}, "root_sha256": api.path_digest(preflight.game), "cause": type(exc).__name__}
+        value = {"schema": inventory.SCHEMA, "status": "UNKNOWN", "reasons": ["MACHINE_INPUT_UNREADABLE"],
+                 "binding": body, "binding_sha256": inventory.digest(body),
+                 "invalidates": inventory.INVALIDATES[:], "runtime_accepted": False, "authorizes_mutation": False,
+                 "handoff": {"action": "Resolve the unreadable runtime input, then start a separate new run."}}
+        after = before
+    if not inventory.valid_binding(value):
+        raise Stop("AUTOPILOT_EVIDENCE_INVALID")
+    if (value["status"] == "HARD_STOP" or previous is not None
+            and (not inventory.valid_binding(previous) or value["binding_sha256"] != previous["binding_sha256"])):
+        value = copy.deepcopy(value)
+        value["invalidates"] = inventory.INVALIDATES[:]
+        raise Stop("AUTOPILOT_INPUTS_CHANGED", details={"supported_runtime": value})
+    preflight.supported_stat = after
+    return value
+
+
+def require_supported_machine(preflight):
+    """Observed-launch prerequisite only; never substitutes for consent or native safety."""
+    inventory = api.toolkit_sibling("hardware_inventory")
+    value = observe_supported_machine(preflight, getattr(preflight, "supported_machine", None))
+    if value["status"] == "QUALIFIED":
+        game = value["binding"]["runtime"]["game"]
+        if (game.get("runtime") == preflight.inputs["runtime"]
+                and game.get("install_root_sha256") == api.path_digest(preflight.game)):
+            return value
+        value = copy.deepcopy(value)
+        value.update(status="NOT_QUALIFIED", reasons=["REQUESTED_GAME_IDENTITY_MISMATCH"], invalidates=inventory.INVALIDATES[:],
+                     handoff={"expected_runtime": preflight.inputs["runtime"], "expected_root_sha256": api.path_digest(preflight.game),
+                              "observed_runtime": game.get("runtime"), "observed_root_sha256": game.get("install_root_sha256"),
+                              "action": "Use the qualified game identity in a separate new run; no automatic update or downgrade."})
+    raise Stop("TOOL_MISSING", "TOOL_MISSING", 3, details={"supported_runtime": value})
+
+
 # ---------------------------------------------------------------- S5a-0a shared helpers (read-only, enable nothing)
 # Used by the later observed-launch slices. Budget constants: RUNTIME_STAGE_MIN is the sum of its parts
 # (pins 60 + producer 1800 + settle 15 + forced 7 + formal verify 120 + evidence import 60 + restore wait 300 + restore 300 +
@@ -882,6 +983,8 @@ def recorded_runtime(run, store):
             return "DEFERRED", RUNTIME_DEFER_REASONS[code], True
         if terminal in ("STOPPED", "CAP_REACHED"):  # section 4.6 merged over such a refusal
             return "STOPPED", terminal, True
+        if (terminal, code) == ("HARD_STOP", "AUTOPILOT_INPUTS_CHANGED"):
+            return "STOPPED", "OBSERVATION_REFUSED", True
         return "RESTORE_FAILED", "RESTORE_NOT_VERIFIED", True  # R6, or a row that called itself clean: the restore does not hold
     # Review S0-3 H1: the restore deferral is raised only by finish(), which binds the outcome document first, and it keeps the marker by design; the row without that document is not
     # a refusal before the marker: what the marker is cannot be read back, so the state is unknown (fail closed, and never "not run").
@@ -1735,6 +1838,7 @@ class DownloadsPreflight:
 
     def before_mutation(self):
         self.check()
+        # Identity is checked separately by the caller, outside RunJournal.protect.
         return self._formal_verify(final=False)
 
     def completion(self):
@@ -1804,6 +1908,8 @@ class PreflightEvidence:
             raise stop
         artifacts.put(prefix + "/policy.json", preflight.policy[0], "preflight")
         artifacts.put(prefix + "/ModOrganizer.ini", preflight.ini, "preflight")
+        if hasattr(preflight, "supported_machine"):
+            artifacts.json(prefix + "/machine-identity.json", preflight.supported_machine, "preflight")
         if preflight.formal.raw is not None:
             artifacts.put(prefix + "/formal-baseline.json", preflight.formal.raw, "preflight")
         rel = prefix + "/preflight.json"
@@ -1914,6 +2020,10 @@ class PreflightEvidence:
         run_schema = RUN_SCHEMA_V3 if declared_request(preflight) is not None else None
         if cls.read(artifacts, rel, run_schema) != preflight.observed or preflight.observed != cls.observation(preflight):
             raise Stop("AUTOPILOT_INPUTS_CHANGED")
+        if hasattr(preflight, "supported_machine"):
+            bound = _decode(artifacts.read(rel.rsplit("/", 1)[0] + "/machine-identity.json"))
+            if bound != preflight.supported_machine:
+                raise Stop("AUTOPILOT_INPUTS_CHANGED")
         preflight.check()
         if TargetOwnership.entries_for(preflight) != preflight.target_folders:
             preflight.target_changed()
@@ -1973,6 +2083,7 @@ class TargetOwnership:
         if self.phase != "new":
             raise Stop("AUTOPILOT_OWNERSHIP_INVALID")
         self.p.before_mutation()  # all read-only preconditions before target writes
+        check_supported_machine(self.p)
         if self.p.observed != PreflightEvidence.observation(self.p):
             raise Stop("AUTOPILOT_INPUTS_CHANGED")
         self.entries = copy.deepcopy(self.p.target_folders)
@@ -2102,6 +2213,7 @@ class TargetOwnership:
                     or ctx.plan_binding["sha256"] != b["plan_sha256"] or ctx.folders != b["folders"] or ctx.profile != b["profile"]):
                 raise Stop("AUTOPILOT_OWNERSHIP_INVALID")
             self.p.before_mutation()
+            check_supported_machine(self.p)
             self.borrowed, self.phase, ctx.lock_bytes = ctx, "installing", self.raw
             return self.path
         def give_back(ctx, lock):
@@ -2165,6 +2277,7 @@ class RunOwnership:
         if self.phase != "new":
             raise Stop("AUTOPILOT_OWNERSHIP_INVALID")
         self.p.before_mutation()
+        check_supported_machine(self.p)
         if self.p.observed != PreflightEvidence.observation(self.p):
             raise Stop("AUTOPILOT_INPUTS_CHANGED")
         if TargetOwnership.entries_for(self.p) != self.p.target_folders:
@@ -2197,6 +2310,7 @@ class RunOwnership:
         try:
             self.fresh()
             self.p.before_mutation()
+            check_supported_machine(self.p)
         except BaseException:
             self.release()
             raise
@@ -5034,11 +5148,11 @@ class RunJournal:
         self.state.update(active=None, terminal=row["terminal"])
         self.checkpoint()  # outcome BEFORE another stage may begin
 
-    def seal(self, exc, *, completion_check=None):
+    def seal(self, exc, *, completion_check=None, input_check=None):
         """Record a boundary refusal without an intent/dispatch for the next product stage."""
         self._idle()
         self._intent("guard", ())  # pre-reserved journal metadata only; bypass the tripped guard
-        return self._failure(exc, None, completion_check)
+        return self._failure(exc, None, completion_check, input_check)
 
     @staticmethod
     def _completion(check):
@@ -5056,13 +5170,24 @@ class RunJournal:
                 raise
             raise Stop("FORMAL_SAVE_PROTECTION_FAILED") from exc
 
-    def _failure(self, exc, evidence, completion_check):
+    def _failure(self, exc, evidence, completion_check, input_check=None):
         rollback_failed = isinstance(exc, Stop) and exc.terminal == "ROLLBACK_FAILED" and exc.exit_code == 5
         try:
             self._completion(completion_check)
         except Stop as protection:
             protection.details = copy.deepcopy(exc.details) if isinstance(exc, Stop) else None
             exc = protection  # completion formal-save facts override earlier observations
+        else:
+            # Independent input observation cannot turn a proven formal PASS into
+            # UNVERIFIED, or replace an existing safety/rollback hard stop or
+            # a restore deferral whose retained marker remains authoritative.
+            if input_check is not None and not (isinstance(exc, Stop) and
+                    (exc.code in SAFETY_FACTS or exc.terminal in ("HARD_STOP", "ROLLBACK_FAILED")
+                     or (exc.terminal, exc.code) == RESTORE_DEFER)):
+                try:
+                    input_check()
+                except Exception as changed:
+                    exc = changed
         stop = exc if isinstance(exc, Stop) else Stop("AUTOPILOT_STAGE_EXCEPTION", details={"type": type(exc).__name__})
         safety = frozenset({SAFETY_FACTS[stop.code]}) if stop.code in SAFETY_FACTS else frozenset()
         autonomy = api.toolkit_sibling("autonomy")
@@ -5094,7 +5219,7 @@ class RunJournal:
                      evidence if isinstance(evidence, str) and self.artifacts.record(evidence) else None)
         return stop
 
-    def perform(self, stage, operation, *, inputs=(), owner_active=None, expected_install=None, validate=None, completion_check=None):
+    def perform(self, stage, operation, *, inputs=(), owner_active=None, expected_install=None, validate=None, completion_check=None, input_check=None):
         """Durable intent, guarded operation, post-validation, protection, then outcome.
 
         BaseException interruptions retain active verbatim. Deadlines are cooperative
@@ -5126,6 +5251,8 @@ class RunJournal:
             if out["terminal"] is not None and completion_check is not None:
                 completed = True
                 self._completion(completion_check)
+            if input_check is not None:
+                input_check()
             self.check()  # validation/protection time is part of the stage too
         except Exception as exc:
             if self._broken:
@@ -5138,8 +5265,8 @@ class RunJournal:
                 # preflight refusal, not an indistinguishable later-stage guard.
                 # Reserved metadata only; the operation is never dispatched.
                 self._intent("preflight", ())
-            stop = (self.seal(exc, completion_check=finish) if self.state["active"] is None
-                    else self._failure(exc, evidence, finish))
+            stop = (self.seal(exc, completion_check=finish, input_check=input_check) if self.state["active"] is None
+                    else self._failure(exc, evidence, finish, input_check))
             if stop is exc:
                 raise
             raise stop from exc
@@ -6115,7 +6242,7 @@ def run_downloads(run, downloads, target, trial, runtime, *, report=None, series
                 try:
                     owned.j.artifacts.charge(4096)  # bounded optional output, reserved before product dispatch
                 except Exception as exc:
-                    raise owned.j.seal(exc, completion_check=owned.completion) from exc
+                    raise owned.j.seal(exc, completion_check=owned.completion, input_check=owned.input_completion) from exc
             owned.driver(**test_seams).run()  # a run that passed Table P (P24) goes on through the pipeline into runtime-prepare, runtime and runtime-feedback
     except Exception as exc:
         if owned is None or not owned.closed or owned.result is None:
@@ -6235,16 +6362,20 @@ class OwnedSession:
                 if (2 * RUN_LIMIT + len(RUN_MARKER_BYTES) + len(self.run_lease.raw)
                         + RunClosure.reservation(self.reporting)["bytes"] > self.p.caps["disk_bytes"]):
                     raise cap_reached("disk_bytes", self.p.caps["disk_bytes"])
+            # Bind machine identity only on entry, before the first claim; construction stays inert.
+            # NOT_QUALIFIED/UNKNOWN may still do non-launch work; launch qualification is a separate gate.
+            self.p.supported_machine = observe_supported_machine(self.p)
             self.run_lease.acquire()
             self.j = RunJournal.create(self.p.run, self.p.snapshot, self.p.policy, self.p.inputs,
                                        preflight=self.p.before_mutation, check=self.check, ownership=self.run_lease,
                                        finalization=self.durable_close, reporting=self.reporting, series_spent=self.p.series_spent,
                                        runtime_request=self.p.runtime_request)
             self.j.perform("preflight", lambda prefix: PreflightEvidence.publish(self.p, self.j.artifacts, prefix),
-                           completion_check=self.p.completion)
+                           completion_check=self.p.completion, input_check=self.input_completion)
             self.preflight_rel = self.j.state["outcomes"][-1]["evidence"]
             self.lease = TargetOwnership(self.p, self.j.artifacts)
             def claim(prefix):
+                observe_supported_machine(self.p, self.p.supported_machine)
                 self.before_mutation()
                 stage_guard(self, "install_publish")   # AUTO-S0 repair (D6): the target lock is the first write of the install
                 self.lease.acquire()
@@ -6254,7 +6385,7 @@ class OwnedSession:
                     "target_lock": {"path": str(self.lease.path),
                         "sha256": digest(self.lease.raw), "bytes": len(self.lease.raw), "identity": self.lease.identity}}, "ownership")
                 return rel
-            self.j.perform("ownership", claim, inputs=[self.preflight_rel], completion_check=self.completion)
+            self.j.perform("ownership", claim, inputs=[self.preflight_rel], completion_check=self.completion, input_check=self.input_completion)
             self.ownership_rel = self.j.state["outcomes"][-1]["evidence"]
             self.bootstrap_files = copy.deepcopy(self.j.state["files"])
             return self
@@ -6329,10 +6460,15 @@ class OwnedSession:
         self.boundary()
         if self.preflight_rel is None:
             raise Stop("AUTOPILOT_GUARD_MISSING")
-        return self.j.protect(self.p, self.preflight_rel)
+        result = self.j.protect(self.p, self.preflight_rel)
+        check_supported_machine(self.p, final=self.guard is not None)
+        return result
 
     def completion(self):
         return self.j.protect(self.p, self.preflight_rel, final=True)
+
+    def input_completion(self):
+        check_supported_machine(self.p, final=True)
 
     def driver(self, *, query_once=None, wait=None, runner=None, main=None, native=None, producer_script=None):
         if self.j is None or self.ownership_rel is None or self.closed:
@@ -6467,18 +6603,22 @@ class DownloadsDriver:
                 self.localize_gate()  # G4a: a change of the personal-use admission, the policy or the consent is AUTONOMY_DISABLED before the stage runs
             if self.bootstrap is not None:
                 self.bootstrap.boundary()
+                observe_supported_machine(self.bootstrap.p, self.bootstrap.p.supported_machine,
+                                          final=self.bootstrap.guard is not None)
             if self.bootstrap is not None and STAGE_ENTRY_POINTS.get(name) in ("acquisition_cache_write", "install_publish"):
                 stage_guard(self.bootstrap, STAGE_ENTRY_POINTS[name], activity=self.owner_active)   # AUTO-S0 repair (D6)
             evidence = operation(prefix)
             if self.bootstrap is not None:
                 self.bootstrap.boundary()
+                check_supported_machine(self.bootstrap.p, final=self.bootstrap.guard is not None)
             return evidence
         def postvalidate(out):
             if validate is not None:
                 validate(dict(out, evidence=evidence))
         try:
             out = self.j.perform(name, guarded, inputs=inputs, validate=postvalidate,
-                                 owner_active=self.owner_active, expected_install=expected_install, completion_check=self.completion_check)
+                                 owner_active=self.owner_active, expected_install=expected_install, completion_check=self.completion_check,
+                                 input_check=self.bootstrap.input_completion if self.bootstrap is not None else None)
         finally:
             # Post-launch guard mode ends when the outcome is assessed: at the end of runtime-feedback, or when the runtime stage ended on its blocker row.
             if self.bootstrap is not None and self.bootstrap.guard is not None and (name == "runtime-feedback" or self.j.state["terminal"] is not None):
@@ -6505,7 +6645,8 @@ class DownloadsDriver:
         except Exception as exc:
             if j._broken or j.state["terminal"] is not None or j.state["active"] is not None:
                 raise
-            raise j.seal(exc, completion_check=self.completion_check) from exc
+            raise j.seal(exc, completion_check=self.completion_check,
+                         input_check=self.bootstrap.input_completion if self.bootstrap is not None else None) from exc
 
     def _run(self):
         j, a = self.j, self.a
@@ -9161,8 +9302,9 @@ class ObservedRuntime:
         p, o, a = self.p, self.o, self.a
         c = self.context(prefix)
         self.fresh_status()  # step 1 (INTEG-8): no job and no marker when the authorization went away between prepare and now
-        self.font_check()
+        self.font_check()  # AMEND-2 admission first; both font and machine gates precede every native session.
         o.j.protect(p, o.preflight_rel, final=True, when="before_launch")  # step 2, a safety fact on failure
+        require_supported_machine(p)  # S1b: qualification is a launch prerequisite, not a planning/install gate.
         native = self.native
         c.session = native.NativeSession(c.plan["session"])  # step 3
         try:
@@ -9298,13 +9440,13 @@ class ObservedRuntime:
                     reasons=[*c.notes["reasons"], *row["reasons"]], codes=[*c.notes["codes"], *row["codes"]], paths=[*c.notes["paths"], *row["paths"]])
 
     def refused(self, c, exc):
-        """N2 / N3: the native session refused before anything started. The instance must still equal the snapshot (read-only check); the marker stays."""
+        """N2 / N3: native or identity refusal before the producer starts. Verify the snapshot read-only; retain the marker."""
         c.session.close()
-        row = "N2" if exc.code == "PIN_DRIFT" else "N3"
+        row = "N2" if exc.code in ("PIN_DRIFT", "AUTOPILOT_INPUTS_CHANGED") else "N3"
         scan = c.lr._observe()
         if {k: scan[k] for k in ("schema", "sha256", "entries", "bytes")} != c.manifest["observation"]:
             row = "N2b"
-        return self.blocker(c, runtime_row(row, reasons=[exc.message[:300]], codes=[exc.code]))
+        return self.blocker(c, runtime_row(row, reasons=[exc.code if isinstance(exc, Stop) else exc.message[:300]], codes=[exc.code]))
 
     def drive(self, c):
         """Steps 7 to 10; ownership and journal-integrity failures propagate, every other failure is a blocker of the caller."""
@@ -9314,6 +9456,13 @@ class ObservedRuntime:
         try:  # step 7
             session.pin_inputs(entries, per_file_limit=native.HARD_PIN_FILE_LIMIT, total_limit=native.HARD_PIN_TOTAL_LIMIT, deadline_seconds=PIN_DEADLINE)
         except native.TrialQaNativeError as exc:
+            return self.refused(c, exc)
+        try:
+            check_supported_machine(p, final=True)  # guard mode: last identity screen before a producer can start
+        except Stop as exc:
+            if exc.code != "AUTOPILOT_INPUTS_CHANGED":
+                raise
+            c.writer.json(c.prefix + "/pre-producer-identity.json", {"code": exc.code, "details": exc.details}, "runtime")
             return self.refused(c, exc)
         outcome, failed = None, None
         try:  # step 8
@@ -9364,7 +9513,7 @@ class ObservedRuntime:
                 raise
             c.notes["reasons"].append(f"OUTSIDE_CENSUS:{getattr(exc, 'code', type(exc).__name__)}")
             outside = ["UNKNOWN_OUTSIDE_STATE:" + str(getattr(exc, "code", type(exc).__name__))[:60]]  # what cannot be compared is not clean
-        formal = self.formal_after(c)
+        formal = self.completion_observation(c)
 
         def with_outside(row):  # a row decided before the classification keeps the outside write it did not look for
             if outside:
@@ -9390,6 +9539,21 @@ class ObservedRuntime:
             if exc.code in RUNTIME_FATAL_CODES:
                 raise
             return {"status": "CHANGED" if exc.code == "FORMAL_SAVE_CHANGED" else "UNVERIFIED"}
+
+    def completion_observation(self, c):
+        """Record identity drift independently; classification and settlement must still run."""
+        formal = self.formal_after(c)
+        c.identity_error = None
+        if formal["status"] == "PASS":
+            try:
+                check_supported_machine(self.p, final=True)
+            except Stop as exc:
+                if exc.code != "AUTOPILOT_INPUTS_CHANGED":
+                    raise
+                c.identity_error = exc
+                c.notes["codes"].append(exc.code)
+                c.writer.json(c.prefix + "/post-launch-identity.json", {"code": exc.code, "details": exc.details}, "runtime")
+        return formal
 
     def classify(self, c, captured, outside):
         """Table R, read-only for the instance, then Table F for a started launch (3.2 step 4a), in the order of the plan (first match wins): R1 was decided by the caller, then
@@ -9547,7 +9711,7 @@ class ObservedRuntime:
         return {"schema": OUTCOME_SCHEMA, "launch_plan_sha256": digest(c.plan_raw), "marker_descriptor": c.plan["marker_descriptor"], "session": c.plan["session"],
                 "pre_restore": {"table": final["pre"]["table"], "row": final["pre"]["row"], "code": final["pre"]["code"]},
                 "marker_disposition": "REMOVED_AFTER_VERIFIED_RESTORE" if final["disposition"] == "REMOVED" else "RETAINED", "restore_record_sha256": final["restore_sha"],
-                "facts": facts, "reasons": [str(r)[:1024] for r in final["reasons"][:64]], "codes": [str(x)[:1024] for x in [code, *final["codes"]][:64]],
+                "facts": facts, "reasons": [str(r)[:1024] for r in final["reasons"][:64]], "codes": list(dict.fromkeys(str(x)[:1024] for x in [code, *final["codes"]]))[:64],
                 "paths": [str(x)[:1024] for x in final["paths"][:256]], "alarm": bool(final["alarm"]) or any(x in RUNTIME_ALARM_CODES for x in [code, *final["codes"]]),
                 "alarm_codes": sorted({x for x in [code, *final["codes"]] if x in RUNTIME_ALARM_CODES})}
 
@@ -9559,6 +9723,9 @@ class ObservedRuntime:
         inconsistent = final["clean"] and not clean  # a clean row is the launch row itself and its marker is gone after a verified restore, or the stage is inconsistent
         if clean and final["pre"]["table"] == "R":  # a clean not-started DEFER: STOP and the deadline are merged over it (4.6)
             terminal, code, exit_code, details = runtime_merge(terminal, code, facts, self.j.caps["stage_wall_seconds"])
+        identity_error = getattr(c, "identity_error", None)
+        if identity_error is not None and terminal not in ("HARD_STOP", "ROLLBACK_FAILED") and (terminal, code) != RESTORE_DEFER:
+            terminal, code, exit_code, details = "HARD_STOP", identity_error.code, 1, identity_error.details
         doc = self.outcome_document(c, final, code, facts)
         if runtime_outcome_problem(doc) is not None:
             raise Stop("AUTOPILOT_EVIDENCE_INVALID")

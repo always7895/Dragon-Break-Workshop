@@ -247,6 +247,20 @@ The lifecycle card can start **Create new trial from desired selection** using i
 
 The Hardware step still runs `hardware --json`. The separate `hardware-inventory` command ([planner](NEW-MODLIST-PLANNER.md#hardware-inventory-and-default-objective)) captures the bare PC and the default frame-time objective; an unreadable value stays `UNKNOWN`, never a fallback, and no performance target is asked of the owner. The launcher does not call it yet.
 
+The separate `supported-runtime` command adds [S1b exact OS/game qualification and
+configuration bindings](NEW-MODLIST-PLANNER.md#exact-runtime-qualification-s1b).
+It is read-only and is not called by this launcher's legacy Hardware step.
+The owned backend records and binds identity for non-launch planning, acquisition,
+installation and audit without refusing solely for `NOT_QUALIFIED`/`UNKNOWN`.
+Only observed-launch entry requires qualification, using existing `TOOL_MISSING`
+(exit 3) before native-session construction, with the cause/handoff in backend
+details. Binding drift invalidates dependents and stops stale work with
+`AUTOPILOT_INPUTS_CHANGED` (`HARD_STOP`, exit 1).
+The legacy launcher summary's CAP-only details contract is unchanged; dedicated
+S1b handoff presentation is not implemented here. An observed game installation
+does not qualify a matrix row. No game update, downgrade, account action or
+pagefile change is automated.
+
 The child commands retain their own path guards, source/target verification, resource limits, exclusive install lock, transaction recovery and receipt replay checks. The launcher is a coordinator, not an alternative installer or a source of authorization. Long derived Windows cache filenames are opened internally through extended-length paths; external manifest/report spellings stay ordinary, and file type, link, size, digest and no-replace publication checks remain in place.
 
 ## Waiting, stop and resume

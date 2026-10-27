@@ -195,7 +195,7 @@ class StageNameTests(unittest.TestCase):
 
     def test_l1f1_the_owner_active_closure_code_is_not_a_stage_level_defer_code(self):
         source = (ROOT / "tools/autopilot.py").read_text("utf-8")
-        failure = source[source.index("    def _failure(self, exc, evidence, completion_check):"):source.index("    def perform(self, stage")]
+        failure = source[source.index("    def _failure(self, exc, evidence, completion_check, input_check=None):"):source.index("    def perform(self, stage")]
         self.assertNotIn("LOCALIZE_OWNER_ACTIVE", failure)
         self.assertIn("LOCALIZE_OWNER_ACTIVE", ap.SUMMARY_CODES)
         self.assertEqual(ap.LOCALIZE_OWNER_ACTIVE, "LOCALIZE_OWNER_ACTIVE")
@@ -506,7 +506,8 @@ class RunVariantTests(LocalizeFixture):
         os.environ["MODOPS_SYSTEM_ONE_URL"] = "http://127.0.0.1:9"
         before = dict(os.environ)
         stub = SimpleNamespace(snapshot=pipeline.autonomy.status(), policy=(ap.canonical(self.policy), copy.deepcopy(self.policy)), run=self.run)
-        with mock.patch.object(ap.DownloadsPreflight, "inspect", return_value=stub), mock.patch.object(ap, "RunOwnership", return_value=mock.Mock()):
+        with mock.patch.object(ap.DownloadsPreflight, "inspect", return_value=stub), mock.patch.object(ap, "RunOwnership", return_value=mock.Mock()), \
+                mock.patch.object(ap, "observe_supported_machine", side_effect=AssertionError("an unentered session must not inspect the machine")) as observe:
             launch = ap.OwnedSession(self.run, self.downloads, self.mo2, "Synthetic", "1.6.1170", runtime_request={"observed_launch": True})
             self.assertFalse(launch.localize)
             self.assertEqual(dict(os.environ), before, "a launch request changes no variable")
@@ -514,6 +515,7 @@ class RunVariantTests(LocalizeFixture):
             self.assertTrue(plain.localize)
             self.assertNotEqual(dict(os.environ), before, "the same session without the request scrubs")
             plain.close()
+            observe.assert_not_called()
         self.assertEqual(dict(os.environ), before)
         self.assertEqual(self.fake.chat_requests, [])
 

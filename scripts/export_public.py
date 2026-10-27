@@ -34,9 +34,9 @@ INCLUDE = ("tools/modops.py", "tools/nexus_mcp.py", "tools/trial_localization.py
            "tools/container_layer.py", "tools/localization_inline.py", "tools/font_coverage.py", "tools/font_inspect.py",
            "tools/autonomy.py", "tools/autonomy_supply.py", "tools/autonomy_synth.py", "tools/toolchain.py", "tools/autopilot.py", "tools/trial_qa_native.py",
            "tools/mod_catalog.py", "config/modlist-catalog.schema.json",
-           "tools/system_one.py", "tools/system_one_client.py",
+           "tools/system_one.py", "tools/system_one_client.py", "tools/hardware_inventory.py",
            "tools/Launcher/", "scripts/runtime/", "scripts/development/",
-           "tests/", "config/modops-rules.json", "config/local-settings.example.json", "config/autonomy-policy.json", "config/tool-manifests/baseline.json",
+           "tests/", "config/modops-rules.json", "config/local-settings.example.json", "config/autonomy-policy.json", "config/runtime-support-matrix.json", "config/tool-manifests/baseline.json",
            "docs/development/dedicated-instance-exemption.md", ".gitattributes", ".gitignore")
 PRIVATE = ("tools/chatgpt_review.py",)  # tools/ files that deliberately do not ship: the browser review tool is bound to the owner's account
 # Test files the export does not carry. test_modops_export_public.py tests scripts/export_public.py itself, which is not shipped.
@@ -52,7 +52,7 @@ DEPENDENT_TESTS = (
     "tests/test_modops_autonomy_pipeline.py", "tests/test_modops_autonomy_synth_clashes.py", "tests/test_modops_autonomy_synth_rules.py",
     "tests/test_modops_autopilot_recovery.py", "tests/test_modops_newaudit.py", "tests/test_modops_packed_e2e.py", "tests/test_modops_qa_trial.py",
     "tests/test_modops_owner_supplied.py", "tests/test_modops_records.py", "tests/test_modops_rootdown.py", "tests/test_modops_localize.py", "tests/test_modops_localize_stages.py",
-    "tests/test_modops_font_route.py",
+    "tests/test_modops_font_route.py", "tests/test_modops_supported_runtime.py",
 )
 EXCLUDE = ("tests/test_modops_chatgpt_review.py", "tests/test_modops_export_public.py",
            "tools/Launcher/Test-Launcher.ps1", "tools/Launcher/tests/CoreTests.cs", "tools/Launcher/tests/ObservedTests.cs") + HARNESS_TESTS + DEPENDENT_TESTS

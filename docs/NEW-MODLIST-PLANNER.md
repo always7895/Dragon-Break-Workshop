@@ -122,6 +122,92 @@ or the `hardware --json` output (`modops.hardware.v1`). Its GiB values are round
 - **Paths.** The game and Downloads folders are used when exactly one candidate exists (the configured Data folder alone, else the single Steam or Bethesda install). Absent, several or unreadable (an unreadable file or registry key, or a registry value that is not an absolute path as written, whitespace around it included, is a failure; an absent key or an empty or blank value is not; a share root such as server and share counts as absolute) ends with exit 3 and an exact handoff listing what was checked and what to supply.
 - **Plan binding.** A plan carries the fingerprint and objective digests; a changed refresh rate, resolution, driver, GPU or memory makes it stale. Free storage is observed, not bound.
 
+### Exact runtime qualification (S1b)
+
+`python tools/modops.py supported-runtime` captures a separate
+`modops.supported-runtime.v1` admission document on stdout. It does not alter S1's
+inventory schema, write game/Steam/OS settings, install, launch, or create a run.
+Optional `--report` uses the inventory command's existing no-replace destination
+guard. Exit 3 means unsupported or unknown inputs; exit 1 means a hard stop.
+
+The public source export and launcher payload both carry
+`tools/hardware_inventory.py` and `config/runtime-support-matrix.json`.
+The launcher build refuses either missing asset rather than shipping an incomplete
+runtime check. Packaging these files does not broaden the matrix or enable the
+automatic pipeline.
+
+- `config/runtime-support-matrix.json` is closed: exact Windows x64 build **and UBR**,
+  game store/edition/runtime/file-version, executable and game-data SHA256, language,
+  official SKSE mapping and qualification receipt hashes. Its qualification scope
+  is `BASE_GAME_SKSE`, not the selected modlist.
+  The default Steam AE row pins observed Windows x64 10.0.26300/UBR 9711 and file
+  version 1.7.104.0 with executable/data/language hashes. The [official SKSE page](https://skse.silverlock.org/),
+  captured 2026-10-26, maps AE 1.7.104 to SKSE 2.3.1 and directs current Steam users
+  to AE. Those exact pins and the retained mapping qualify the base row.
+  Crash-logger/plugin-ABI entries remain unknown unless separately evidenced:
+  base qualification never admits an unknown selected component, proves rights,
+  authenticates downloaded binaries or establishes runtime acceptance.
+  GOG, downgraded Steam, Windows Store and Epic receive no inferred support.
+- The binding includes S1's machine/objective, the matrix digest, OS/build/UBR,
+  redacted install root and its identity hash, executable bytes/version, language,
+  relevant top-level game masters/archives and `Skyrim.ccc`/`Skyrim.ini` hashes.
+  Game-data filenames are hashed, not exposed as personal mod names.
+- Steam app-manifest capture retains only build/update indicators and language.
+  Account identifiers, login/configuration files and raw manifests are not
+  published. An update in progress or incomplete indicators refuse qualification.
+- Explicit selection inputs include texture resolutions, INI alternatives, native
+  display mode, driver, RAM/VRAM and configured pagefile sizes. Measured VRAM
+  headroom, CPU bottleneck and pagefile allocation stay `UNKNOWN` until measured;
+  no GPU-name guess, selected texture tier, resource-cost PASS or OS mutation is
+  implied. Alternatives remain `UNSELECTED` and require exact variant bytes/costs
+  before later selection.
+- `autopilot.supported_machine_preflight(previous=...)` compares a retained
+  document (including unqualified/unknown observations) with fresh observations. Executable/runtime/data drift is
+  `HARD_STOP`; other machine/matrix/update/configuration changes are
+  `NOT_QUALIFIED`. Both invalidate dependent plans, acquisition/installation
+  receipts, QA and promotion. Missing evidence remains `UNKNOWN`. The handoff
+  names observed identity, failed prerequisites and the expected matrix.
+  No refusal retries: a separate explicit new run requires changed evidence.
+- The owned pipeline records identity before its run claim and retains it in a
+  hash-listed `machine-identity.json` sidecar. Planning, acquisition, installation
+  and audit do not refuse merely because the row is `NOT_QUALIFIED` or `UNKNOWN`.
+  A changed binding invalidates every dependent; stale work stops with
+  `AUTOPILOT_INPUTS_CHANGED` (`HARD_STOP`, exit 1). Full identity hashing runs at
+  stage entry and immediately before launch; mutation and completion boundaries
+  compare executable/data file IDs, sizes and modification times, including the
+  Steam manifest. The stat check detects changes but never grants qualification.
+  If no stat identity could be bound, an `UNKNOWN` run skips that comparison for
+  non-launch work; it stays unknown and cannot pass launch admission. A previously
+  bound stat is still enforced, including identical-byte executable recreation.
+  Identity checks have a separate bounded clock and stop reason; drift or a slow
+  hash never changes a recorded formal-save PASS into UNVERIFIED. Formal protection
+  and final read-only identity observations still run after STOP without clearing
+  it; sidecar replacement/rebinding is refused. Post-launch identity observations
+  retain the active guard mode and do not resume ordinary pre-launch STOP/target
+  checks while cleanup and the recorded outcome are being assessed.
+  Post-launch drift is a separate hash-listed fact: classification and Restore
+  settlement still run. Crash, outside-write, restore-failure and restore-deferral
+  rows keep their priority with `AUTOPILOT_INPUTS_CHANGED` alongside them; the
+  journal's completion input check also preserves the restore deferral. Outcome
+  codes are unique in first-seen order, with the primary code first. An otherwise
+  clean settled launch stops for the identity change after recording the outcome,
+  before feedback. Its verified restoration is reported as
+  `STOPPED / OBSERVATION_REFUSED` with primary code `AUTOPILOT_INPUTS_CHANGED`,
+  not as a failed restore.
+- Only the observed-launch entry requires `QUALIFIED`, after existing authorization
+  and formal-protection checks and before native-session construction. An unchanged
+  unsupported/unknown prerequisite maps to existing `TOOL_MISSING` (exit 3).
+  Backend details retain the exact cause and expected/observed handoff.
+  A second guard-mode stat screen runs after native input pinning and before the
+  producer starts. Drift takes the existing N2 refusal path, verifies the instance
+  snapshot read-only, and retains the pending marker without starting the producer.
+- The launcher terminal schema is unchanged; its legacy summary details remain
+  CAP-only. Dedicated S1b presentation is separate launcher work, not an implied
+  UI success. Qualification never grants consent or rights. Steam/account/install/
+  update/downgrade actions remain owner-only. T1-T6 remain the only full-modlist
+  runtime acceptance.
+
+
 ## How candidates are chosen
 
 1. **Static eligibility.** A candidate can't be selected when it is excluded, lacks the right to acquire, is not free, has no trusted expected hash, doesn't support the target runtime or has unknown runtime or SKSE status, has undecided FOMOD answers, unknown resources or unreviewed scores, exceeds a budget on its own, or has a required (or requested optional) dependency that is missing, bound to another version, ineligible, or part of a dependency loop with no alternative.

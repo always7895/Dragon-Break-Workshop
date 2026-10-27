@@ -193,6 +193,7 @@ class RuntimeFixture(ded.ObservedFixture):
 
     def setUp(self):
         super().setUp()
+        from test_modops_supported_runtime import capture_pipeline_fixture
         (self.game_root / "Skyrim_Default.ini").write_bytes(apt.S34N_INI)
         self.real = modops.toolkit_sibling("trial_qa_native")
         self.real_session_class = self.real.NativeSession  # kept for tests/test_modops_native_session.py; it is trapped below
@@ -205,6 +206,7 @@ class RuntimeFixture(ded.ObservedFixture):
         self.layers = {}
         FakeGuard.held, FakeGuard.log = set(), []
         for patch in (mock.patch.object(pipe.autonomy, "load_consent", return_value={"consent_sha256": "c" * 64}),
+                      mock.patch.object(ap, "supported_machine_preflight", side_effect=capture_pipeline_fixture),
                       mock.patch.object(self.real, "NativeSession", Trap),
                       mock.patch.object(ap, "guarded_census", side_effect=lambda **kw: {"complete": self.census_complete, "matches": list(self.matches), "paths": {}}),
                       mock.patch.object(ap, "owner_processes", return_value=[]),  # the host's tasklist is never read; a test that needs an owner patches it itself
@@ -448,6 +450,126 @@ class RuntimeFixture(ded.ObservedFixture):
 
     def artifact(self, rel):
         return json.loads((self.run / rel).read_bytes())
+
+
+class IdentityLifecycleTests(RuntimeFixture):
+    """Real launch/drive/classify/settle orchestration; native execution stays synthetic."""
+
+    def setUp(self):
+        super().setUp()
+        self.game_manifest = self.game_root / "Skyrim.ccc"
+        self.game_manifest.write_bytes(b"")
+
+    def drifting_producer(self, **options):
+        producer = self.producer(**options)
+        def run(session):
+            result = producer(session)
+            self.game_manifest.write_bytes(b"\n")
+            return result
+        return run
+
+    def identity_outcome(self):
+        run = self.journal_doc()
+        row = next(row for row in run["outcomes"] if row["stage"] == "runtime")
+        prefix = row["evidence"].rsplit("/", 1)[0]
+        doc = self.artifact(row["evidence"])
+        fact = self.artifact(prefix + "/post-launch-identity.json")
+        self.assertEqual(fact["code"], "AUTOPILOT_INPUTS_CHANGED")
+        self.assertEqual(fact["details"]["supported_runtime"]["reasons"], ["GAME_STAT_IDENTITY_DRIFT"])
+        self.assertEqual(doc["codes"].count("AUTOPILOT_INPUTS_CHANGED"), 1)
+        self.assertEqual([p["status"] for p in run["protections"] if p["when"] == "launch"], ["PASS"])
+        return prefix, doc
+
+    def test_manifest_drift_keeps_crash_classification_and_restore_decision(self):
+        result = self.pipeline(self.native({"producer": self.drifting_producer(result={"crash_logs": ["crash-1.log"]})}))
+        prefix, doc = self.identity_outcome()
+        self.assertEqual((result["terminal"], result["code"]), ("HARD_STOP", "RUNTIME_CRASH"))
+        self.assertEqual(doc["pre_restore"], {"table": "F", "row": "F2", "code": "RUNTIME_CRASH"})
+        self.assertEqual(self.artifact(prefix + "/launch-restore-result.json")["row"], "S2b")
+        self.assertEqual(doc["marker_disposition"], "RETAINED")
+        self.assertTrue((self.ded / "modops" / "launch-restore-pending.json").exists())
+
+    def test_manifest_drift_keeps_outside_write_classification_and_restore_decision(self):
+        with mock.patch.object(ap, "outside_changes", return_value=["registry:Software\\Mod Organizer"]):
+            result = self.pipeline(self.native({"producer": self.drifting_producer()}))
+        prefix, doc = self.identity_outcome()
+        self.assertEqual((result["terminal"], result["code"]), ("HARD_STOP", "RUNTIME_OUTSIDE_WRITE"))
+        self.assertEqual(doc["pre_restore"], {"table": "R", "row": "R1b", "code": "RUNTIME_OUTSIDE_WRITE"})
+        self.assertEqual(self.artifact(prefix + "/launch-restore-result.json")["row"], "S2b")
+        self.assertIn("registry:Software\\Mod Organizer", doc["paths"])
+        self.assertEqual(doc["marker_disposition"], "RETAINED")
+
+    def test_clean_launch_drift_is_reported_after_verified_restore_without_feedback(self):
+        result = self.pipeline(self.native({"producer": self.drifting_producer()}))
+        prefix, doc = self.identity_outcome()
+        self.assertEqual((result["terminal"], result["code"]), ("HARD_STOP", "AUTOPILOT_INPUTS_CHANGED"))
+        self.assertEqual(doc["pre_restore"]["row"], "F9")
+        self.assertEqual(doc["marker_disposition"], "REMOVED_AFTER_VERIFIED_RESTORE")
+        self.assertEqual(ap.digest((self.run / prefix / "restore-record.json").read_bytes()), doc["restore_record_sha256"])
+        self.assertFalse((self.ded / "modops" / "launch-restore-pending.json").exists())
+        self.assertNotIn("runtime-feedback", [row["stage"] for row in self.journal_doc()["outcomes"]])
+        self.assertEqual((result["runtime"], result["runtime_reason"]), ("STOPPED", "OBSERVATION_REFUSED"))
+        store = types.SimpleNamespace(read=lambda rel: (self.run / rel).read_bytes())
+        self.assertEqual(ap.recorded_runtime(self.journal_doc(), store), ("STOPPED", "OBSERVATION_REFUSED", True))
+
+    def drift_with_settlement(self, row, terminal, code, exit_code):
+        def settle(lr, *, publish, **kwargs):
+            result = {"row": row, "code": code, "terminal": terminal, "exit": exit_code,
+                      "marker": "RETAINED", "alarm": False, "recovery": False,
+                      "restore_record_sha256": None, "reasons": [], "facts": kwargs["facts"], "published": True}
+            publish("launch-restore-result.json", ap.canonical(result))
+            return result
+        with mock.patch.object(ap.LaunchRestore, "settle", settle):
+            result = self.pipeline(self.native({"producer": self.drifting_producer()}))
+        prefix, doc = self.identity_outcome()
+        self.assertEqual((result["terminal"], result["code"], result["exit"]), (terminal, code, exit_code))
+        self.assertEqual(doc["pre_restore"], {"table": "F", "row": "F9", "code": "TRIAL_CODE_SIGNALS_ONLY"})
+        self.assertEqual(self.artifact(prefix + "/launch-restore-result.json")["row"], row)
+        self.assertEqual(doc["marker_disposition"], "RETAINED")
+        self.assertEqual(doc["codes"][0], code)
+        self.assertIsNone(doc["restore_record_sha256"])
+        self.assertTrue((self.ded / "modops" / "launch-restore-pending.json").exists())
+        self.assertNotIn("runtime-feedback", [r["stage"] for r in self.journal_doc()["outcomes"]])
+        return result
+
+    def test_manifest_drift_keeps_rollback_failure(self):
+        result = self.drift_with_settlement("S5", "ROLLBACK_FAILED", "RUNTIME_RESTORE_FAILED", 5)
+        self.assertEqual((result["runtime"], result["runtime_reason"]), ("RESTORE_FAILED", "RESTORE_FAILED"))
+
+    def test_manifest_drift_keeps_restore_deferral(self):
+        result = self.drift_with_settlement("S4", "DEFER", "RUNTIME_RESTORE_DEFERRED", 4)
+        self.assertEqual((result["runtime"], result["runtime_reason"]), ("RESTORE_PENDING", "MARKER_RETAINED"))
+
+    def test_outcome_codes_are_unique_in_first_seen_order(self):
+        runtime = object.__new__(ap.ObservedRuntime)
+        context = types.SimpleNamespace(plan_raw=b"{}", plan={"marker_descriptor": {}, "session": "a" * 32})
+        final = {"pre": {"table": "F", "row": "F9", "code": "TRIAL_CODE_SIGNALS_ONLY"},
+                 "disposition": "RETAINED", "restore_sha": None, "reasons": [], "paths": [], "alarm": False,
+                 "codes": ["ZETA", "ALPHA", "ZETA", "PRIMARY", "OMEGA", "ALPHA"]}
+        doc = runtime.outcome_document(context, final, "PRIMARY", {})
+        self.assertEqual(doc["codes"], ["PRIMARY", "ZETA", "ALPHA", "OMEGA"])
+
+    def test_drift_after_pin_refuses_producer_and_retains_marker(self):
+        PipelineTests.guard_watch(self)
+        pin = FakeSession.pin_inputs
+        def drift(session, entries, **limits):
+            result = pin(session, entries, **limits)
+            self.game_manifest.write_bytes(b"\n")
+            return result
+        with mock.patch.object(FakeSession, "pin_inputs", drift):
+            result = self.pipeline()
+        run = self.journal_doc()
+        row = next(row for row in run["outcomes"] if row["stage"] == "runtime")
+        doc = self.artifact(row["evidence"])
+        self.assertEqual((result["terminal"], result["code"]), ("HARD_STOP", "AUTOPILOT_INPUTS_CHANGED"))
+        self.assertEqual(doc["pre_restore"]["row"], "N2")
+        self.assertEqual(doc["marker_disposition"], "RETAINED")
+        self.assertNotIn("run", self.events)
+        self.assertIn("close", self.events)
+        self.assertEqual(self.ordinary, [], "post-pin identity checks must remain in guard mode")
+        fact = self.artifact(row["evidence"].rsplit("/", 1)[0] + "/pre-producer-identity.json")
+        self.assertEqual(fact["details"]["supported_runtime"]["reasons"], ["GAME_STAT_IDENTITY_DRIFT"])
+        self.assertTrue((self.ded / "modops" / "launch-restore-pending.json").exists())
 
 
 def frozen_plan(rt):
@@ -1358,6 +1480,14 @@ class PipelineTests(RuntimeFixture):
             with mock.patch.dict(os.environ, {"MODOPS_TEST_BLOCK_1": "x" * 20000, "MODOPS_TEST_BLOCK_2": "x" * 20000}):
                 found["DG7"] = stop_of(lambda: rt.prepare(prefix))
             loader, game_exe = self.game_root / "skse64_loader.exe", self.game_root / "SkyrimSE.exe"
+            game_parent_stamp = self.game_root.stat()
+            hidden_game_exe = self.root / "hidden-game.exe"
+
+            def restore_game_exe():
+                # Undo the absence probe without creating a new executable identity.
+                hidden_game_exe.rename(game_exe)
+                os.utime(self.game_root, ns=(game_parent_stamp.st_atime_ns, game_parent_stamp.st_mtime_ns))
+
             real_environment = ap.runtime_environment
             command_env = mock.patch.object(ap, "runtime_environment", lambda p_: dict(real_environment(p_), __COMPAT_LAYER="RUNASADMIN"))  # an override of the command itself, none in the process
             for name, setup, undo in (
@@ -1366,7 +1496,7 @@ class PipelineTests(RuntimeFixture):
                     ("environment", lambda: os.environ.__setitem__("__COMPAT_LAYER", "~ RunAsAdmin"), lambda: os.environ.pop("__COMPAT_LAYER", None)),
                     ("environment of the command", lambda: command_env.start(), lambda: command_env.stop()),
                     ("manifest", lambda: loader.write_bytes(exe_image(manifest_xml("highestAvailable"))), lambda: loader.write_bytes(exe_image(manifest_xml("asInvoker")))),
-                    ("binary missing", game_exe.unlink, lambda: game_exe.write_bytes(exe_image(manifest_xml("asInvoker"))))):
+                    ("binary missing", lambda: game_exe.rename(hidden_game_exe), restore_game_exe)):
                 setup()
                 try:
                     with mock.patch.object(ap, "observed_launch_table", side_effect=Sentinel):  # the step after the gate: a probe that is not refused stops here and leaves no stage behind

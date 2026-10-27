@@ -98,7 +98,7 @@ from pathlib import Path, PureWindowsPath
 def toolkit_sibling(name):
     """Load only a named bundled sibling, even under embedded Python's isolated ._pth."""
     import importlib.util
-    if name not in ("nexus_mcp", "trial_localization",
+    if name not in ("nexus_mcp", "trial_localization", "hardware_inventory",
                     "container_layer", "localization_binary", "localization_inline", "font_coverage", "trial_qa_native", "autonomy", "autonomy_supply", "autonomy_synth", "autopilot", "system_one_client"):
         raise ValueError("unsupported toolkit sibling")
     path = Path(__file__).resolve().with_name(name + ".py")
@@ -21613,6 +21613,21 @@ def run_hardware_inventory(args):
     print(text, end="")
 
 
+def cmd_supported_runtime(args):
+    """Read-only S1b admission; stdout carries the exact refusal and handoff."""
+    try:
+        value = toolkit_sibling("autopilot").supported_machine_preflight()
+    except (OSError, ValueError, TypeError) as exc:
+        raise ModopsError("RUNTIME_INPUT_UNKNOWN", f"{type(exc).__name__}: runtime inputs could not be qualified; no path is shown",
+                          "NEEDS_HUMAN") from None
+    print(json.dumps(value, ensure_ascii=False, indent=1))
+    report().sections["supported_runtime"] = {"status": value["status"], "binding_sha256": value["binding_sha256"],
+                                             "reasons": value["reasons"], "invalidates": value["invalidates"]}
+    if value["status"] != "QUALIFIED":
+        raise ModopsError("RUNTIME_" + value["status"], "; ".join(value["reasons"]),
+                          "FAIL" if value["status"] == "HARD_STOP" else "NEEDS_HUMAN")
+
+
 DT_BASE, DT_CUSTOM = "SKSE/Plugins/SSEDisplayTweaks.ini", "SKSE/Plugins/SSEDisplayTweaks_Custom.ini"
 GENERATED_SETTINGS_MOD = "ModOps Generated Settings"
 
@@ -23083,6 +23098,8 @@ def main(argv=None):
     p.add_argument("--out", help="write the inventory to this new file (never replaces an existing one)")
     p.add_argument("--pin-ms", type=float, help="optional owner pin: a frame-time target that may only be tighter than the derived one")
     p.set_defaults(func=cmd_hardware_inventory, guard=inventory_destinations)
+    p = sub.add_parser("supported-runtime", help="read-only exact OS/game qualification and machine-bound configuration alternatives")
+    p.set_defaults(func=cmd_supported_runtime, guard=inventory_destinations, out=None)
     p = sub.add_parser("settings-check"); p.add_argument("--profile", required=True); p.add_argument("--hardware", help="hardware JSON (default: detect now)")
     p.add_argument("--apply", action="store_true"); p.set_defaults(func=cmd_settings_check)
     p = sub.add_parser("open-downloads"); p.add_argument("--cycle", help="cycle.json (default: the open auto cycle)")
