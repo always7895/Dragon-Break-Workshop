@@ -1,0 +1,222 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "revision",
+    "baseline_sha256",
+    "inventory_scope",
+    "supported_runtime",
+    "tools",
+    "components",
+    "assurance"
+  ],
+  "properties": {
+    "schema": {
+      "const": "modops.baseline-supply-chain.v1"
+    },
+    "revision": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 1000
+    },
+    "baseline_sha256": {
+      "const": "30a92fadabd06eaf1441e4fc08144e95f865d90996a6099818eff5bd20f0e07c"
+    },
+    "inventory_scope": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1000
+    },
+    "supported_runtime": {
+      "const": {
+        "os": "Windows",
+        "architecture": "x64",
+        "filesystem": "NTFS",
+        "game": "candidate_agnostic"
+      }
+    },
+    "tools": {
+      "const": [
+        {
+          "name": "7zip",
+          "roots": [
+            "7zr.exe",
+            "7z2603-x64.exe",
+            "7z.exe",
+            "7z.dll",
+            "License.txt"
+          ],
+          "adapter": "seven_zip_scan_first",
+          "argv": [
+            "7zr.exe",
+            "x",
+            "7z2603-x64.exe",
+            "-o<owned-work>",
+            "-y",
+            "7z.exe",
+            "7z.dll",
+            "License.txt"
+          ]
+        }
+      ]
+    },
+    "components": {
+      "type": "array",
+      "maxItems": 64,
+      "uniqueItems": true,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "file",
+          "version",
+          "sha256",
+          "identity_scope",
+          "publisher",
+          "source",
+          "dependencies",
+          "license",
+          "binary_redistribution",
+          "signing",
+          "provenance"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1000
+          },
+          "file": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1000
+          },
+          "version": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1000
+          },
+          "sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "identity_scope": {
+            "enum": [
+              "whole_file",
+              "containing_binary"
+            ]
+          },
+          "publisher": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1000
+          },
+          "source": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1000
+          },
+          "dependencies": {
+            "type": "array",
+            "maxItems": 64,
+            "uniqueItems": true,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          },
+          "license": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "evidence_file",
+              "evidence_sha256",
+              "applicability",
+              "local_use",
+              "terms"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 1000
+              },
+              "evidence_file": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 1000
+              },
+              "evidence_sha256": {
+                "const": "519ac0a4bded9c18ea02e0afb71f663d8c47373bd9facd3ac96a79f51d77765d"
+              },
+              "applicability": {
+                "const": "BUNDLED_BINARY_LICENSE"
+              },
+              "local_use": {
+                "const": "ALLOW_UNMODIFIED_LOCAL_USE"
+              },
+              "terms": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 1000
+              }
+            }
+          },
+          "binary_redistribution": {
+            "enum": [
+              "NOT_AUTHORIZED"
+            ]
+          },
+          "signing": {
+            "enum": [
+              "NOT_VERIFIED"
+            ]
+          },
+          "provenance": {
+            "enum": [
+              "PINNED_OFFICIAL_HTTPS"
+            ]
+          }
+        }
+      }
+    },
+    "assurance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "hash",
+        "authenticity",
+        "source",
+        "redistribution"
+      ],
+      "properties": {
+        "hash": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
+        },
+        "authenticity": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
+        },
+        "source": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
+        },
+        "redistribution": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
+        }
+      }
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Fixed baseline supply-chain sidecar v1"
+}

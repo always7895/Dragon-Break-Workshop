@@ -1,15 +1,21 @@
-"""AUTO-S2a: the fixed baseline manifest and the bounded toolchain machinery (standard library only).
+"""Fixed baseline manifest, S2b supply-chain admission and bounded tool machinery.
 
-The baseline is the closed, candidate-agnostic minimum that hardware capture, source discovery, catalogue processing and plan calculation need. Today that is the pinned
-portable 7-Zip of `modops.py ensure-tools` plus the standard-library Python that runs the toolkit (which is not a provisioned tool). The manifest is fixed by its own
-SHA256 in this file, names no tool that only a possible mod would need, and carries the same pins as `modops.py` (`pins_problem` compares them; nothing is pinned twice
-in code). This module owns what the S2a design asks for: load and validate the manifest, re-hash tool bytes on every use, provision through the existing bootstrap with the
-S0 deferral callback before setup, child launch and cleanup, give a bounded run its own working directory, end the owned process tree on timeout, and roll back only
-directly created setup paths. Child output has no creation-time identity receipt and is retained on failure. Provisioning runs the existing CLI route as a bounded child in a minimal
-environment; it never runs the 7-Zip installer (the bootstrap only extracts its payload with the pinned 7zr), never reads the network itself, never changes a global of
-`modops.py`, and never repairs an interrupted or retained state: a lock or a retained path is left for a person.
+The immutable S2a manifest names only the candidate-agnostic portable 7-Zip;
+Python is a host prerequisite, not a provisioned tool. A separately pinned S2b
+sidecar records the admitted component/dependency/license inventory. SHA256 is
+byte identity, not authenticity or permission.
 
-Every function that touches `modops.py` takes it as `api`, so this file does not import it and a test can supply a stand-in. Refusals are `ToolchainError` with a fixed code.
+The parent guards setup, child launch and cleanup, preflights each target volume,
+and owns the lock/workspace. Its internal scan-first child reuses the fixed
+download pins and bounded extraction adapter from modops.py without changing
+that module or its standalone ensure-tools route. Downloaded code is scanned
+before execution; extracted files are scanned before publication. No installer
+is executed. Failed child outputs have no transferred creation-time ownership
+and remain evidence; rollback removes only directly created empty setup paths.
+
+Offline reuse requires matching scan receipts and rehashed bytes. Refusals are
+ToolchainError with stable codes. APIs are injected for tests; only the internal
+CLI loads modops.py explicitly from its bundled path.
 """
 from __future__ import annotations
 
@@ -21,6 +27,7 @@ import re
 import secrets
 import stat
 import sys
+import importlib.util
 
 MANIFEST_SCHEMA = "modops.tool-manifest.v1"
 PROVISION_SCHEMA = "modops.baseline-provision.v1"
@@ -28,6 +35,8 @@ BASELINE_PATH = "config/tool-manifests/baseline.json"
 # The SHA256 of the committed manifest bytes (LF). The manifest is fixed before any candidate is looked at: an edit needs a reviewed commit that changes this pin, and a
 # changed manifest changes what the installation user consented to, so the consent revision is raised with it (tools/autonomy.py CONSENT_REVISION).
 BASELINE_MANIFEST_SHA256 = "30a92fadabd06eaf1441e4fc08144e95f865d90996a6099818eff5bd20f0e07c"
+SUPPLY_CHAIN_PATH = "config/tool-manifests/baseline-supply-chain.json"
+SUPPLY_CHAIN_SHA256 = "3d715754c0561bf983f40066945dc53e1a3319eb8bba1f9ac39a8f79286a3fd3"
 BASELINE_SCOPE = "candidate_agnostic_baseline"
 BASELINE_ROLES = ("hardware_capture", "source_discovery", "catalogue_processing", "plan_calculation")
 BASELINE_TOOLS = ("7zip",)
@@ -47,8 +56,8 @@ WINDOWS_DEVICES = frozenset({"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in ra
 LOCK_NAME = ".toolchain-baseline.lock"
 WORK_MARKER = ".modops-toolchain-work"
 WORK_MARKER_BYTES = b"modops.toolchain-work.v1\n"
-# Bounds of the existing CLI: two downloads (90 s each), extraction (600 s), margin.
-ROUTES = {"seven_zip_bootstrap": {"stage": re.compile(r"\.7zip-stage-[0-9a-f]{32}"), "seconds": 900, "output_bytes": 1 << 16}}
+# Two downloads (90 s each), two bounded scans (960 s each), extraction (600 s), margin.
+ROUTES = {"seven_zip_bootstrap": {"stage": re.compile(r"\.7zip-stage-[0-9a-f]{32}"), "seconds": 3000, "output_bytes": 1 << 16}}
 
 
 class ToolchainError(Exception):
@@ -373,6 +382,8 @@ def require_baseline(api, root=None, *, toolkit=None):
     handle = verify_tool(entry, base)
     if Path(managed) != handle["path"]:
         raise ToolchainError("TOOLCHAIN_TOOL_MISSING", "the route and the manifest name different executables")
+    supply_chain_gate(manifest)
+    scan_evidence_gate(entry, base)
     return handle["path"]
 
 
@@ -515,6 +526,8 @@ def run_tool(api, entry, root, args, workspace, *, seconds, outputs=None, stdout
         raise ToolchainError("TOOLCHAIN_RUN_INVALID", "only the pinned source listing is admitted")
     _check_pending(root)
     handle = verify_tool(entry, root)
+    supply_chain_gate(fixed)
+    scan_evidence_gate(entry, root)
     workspace.check()
     env = {"SystemRoot": os.environ.get("SystemRoot", ""), "TEMP": str(workspace.path), "TMP": str(workspace.path)}
     code, out = run_bounded(api, [str(handle["path"]), *args], workspace.path, env, seconds, limit)
@@ -654,9 +667,10 @@ def _retained_guard(before_mutation, stop_type, phase, tools, native=None):
 
 
 def provision_baseline(api, manifest, root=None, *, before_mutation, run_id, guard_stop_type=()):
-    """Provision the baseline 7-Zip through the existing bootstrap (`modops.py ensure-tools --root <owned root>`: pinned HTTPS download, bounded native extraction, atomic rename),
-    or confirm it is there. The route runs as a bounded child in a kill-on-close job with a minimal environment whose MODOPS_7Z names a file that does not exist inside the
-    attempt's own working directory, so a configured or installed 7-Zip can never be adopted in its place; no global of `modops.py` is touched.
+    """Provision the fixed baseline through toolchain.py's scan-first bounded child,
+    or confirm it is there. Downloaded native code is scanned before extraction;
+    extracted code is scanned before publication. The existing ensure-tools CLI
+    remains unchanged and is not this pipeline's provisioning route.
 
     Order: validate the fixed manifest and pins, refuse an unresolved lock, then verify
     a present baseline without mutation, leaving unrelated forensic stages untouched.
@@ -690,9 +704,13 @@ def provision_baseline(api, manifest, root=None, *, before_mutation, run_id, gua
                 raise ToolchainError("TOOLCHAIN_ROOT_DRIFT", "the folder does not match its receipt")
         except ToolchainError as exc:
             raise ToolchainError("TOOLCHAIN_ROOT_DRIFT", exc.code) from None
+        supply_chain_gate(manifest)
+        scan_evidence_gate(entry, target)
         return _record("PRESENT", run_id, entry, files)
     _check_pending(target, provisioning=True)
     before_mutation()
+    supply_chain_gate(manifest)
+    bootstrap_preflight(entry, target)
     missing, cur = [], tools
     while not os.path.lexists(cur):
         missing.append(cur)
@@ -714,7 +732,7 @@ def provision_baseline(api, manifest, root=None, *, before_mutation, run_id, gua
     except (OSError, ToolchainError):
         raise ToolchainError("TOOLCHAIN_ROLLBACK_RETAINED", "workspace setup failed; lock and setup paths retained") from None
     spec = ROUTES[entry["route"]]
-    argv = [sys.executable, "-I", "-B", str(Path(api.__file__).resolve()), "ensure-tools", "--root", str(target)]
+    argv = [sys.executable, "-I", "-B", str(Path(__file__).resolve()), "ensure-tools", "--root", str(target)]
     # modops.py needs a home folder to import (Path.home() is evaluated for a default): the working directory, so the child never reads the owner's profile or settings.
     env = {"SystemRoot": os.environ.get("SystemRoot", ""), "TEMP": str(workspace.path), "TMP": str(workspace.path), "USERPROFILE": str(workspace.path),
            "MODOPS_7Z": str(workspace.path / "no-configured-7z" / "7z.exe")}
@@ -724,10 +742,11 @@ def provision_baseline(api, manifest, root=None, *, before_mutation, run_id, gua
     try:
         code, out = run_bounded(api, argv, workspace.path, env, spec["seconds"], spec["output_bytes"])
         if code != 0:
-            raise ToolchainError("TOOLCHAIN_PROVISION_FAILED", f"ensure-tools exit {code}")
+            raise ToolchainError("TOOLCHAIN_PROVISION_FAILED", f"scan-first bootstrap exit {code}")
         handle = verify_tool(entry, target)
         if api._seven_zip_managed_valid(target) != handle["path"]:
             raise ToolchainError("TOOLCHAIN_PROVISION_FAILED", "the route did not publish the managed baseline")
+        scan_evidence_gate(entry, target)
         after = _snapshot(tools)
         if (any(after.get(name) != value for name, value in before.items())
                 or set(after) - set(before) != {target.name}):
@@ -755,3 +774,447 @@ def provision_baseline(api, manifest, root=None, *, before_mutation, run_id, gua
                              {"removed": [], "retained": ["<cleanup incomplete>"],
                               "native": {"argv": argv, "exit_code": code, "stdout": out.decode("utf-8", "replace")}}) from exc
     return _record("PROVISIONED", run_id, entry, handle["files"], {"argv": argv, "exit_code": code, "stdout": out.decode("utf-8", "replace")})
+
+
+def _local_module(name):
+    """Load one fixed sibling under isolated/embedded Python, never from PATH."""
+    if name not in ("path_preflight", "modops"):
+        raise ToolchainError("TOOLCHAIN_MODULE_INVALID")
+    key = "_modops_s2b_" + name
+    if key not in sys.modules:
+        spec = importlib.util.spec_from_file_location(key, Path(__file__).with_name(name + ".py"))
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[key] = module
+        try:
+            spec.loader.exec_module(module)
+        except BaseException:
+            del sys.modules[key]
+            raise
+    return sys.modules[key]
+
+
+def validate_supply_chain(doc, manifest):
+    """Closed BOM; dependency, license, provenance and identity are separate gates."""
+    def fail(code, detail):
+        raise ToolchainError(code, detail)
+    def obj(value, keys):
+        if not isinstance(value, dict) or set(value) != set(keys):
+            fail("TOOLCHAIN_SUPPLY_INVALID", "closed supply-chain fields required")
+    obj(doc, ("schema", "revision", "baseline_sha256", "inventory_scope", "supported_runtime", "tools", "components", "assurance"))
+    if doc["schema"] != "modops.baseline-supply-chain.v1" or type(doc["revision"]) is not int or doc["revision"] != 1:
+        fail("TOOLCHAIN_SUPPLY_INVALID", "unsupported sidecar revision")
+    if doc["baseline_sha256"] != BASELINE_MANIFEST_SHA256 or manifest != load_baseline():
+        fail("TOOLCHAIN_SUPPLY_BASELINE_MISMATCH", "sidecar does not bind the immutable baseline")
+    if doc["supported_runtime"] != {"os": "Windows", "architecture": "x64", "filesystem": "NTFS", "game": "candidate_agnostic"}:
+        fail("TOOLCHAIN_SUPPLY_RUNTIME", "unsupported tool runtime")
+    entry = baseline_entry(manifest)
+    files = {r["file"]: r for r in entry["sources"] + entry["outputs"]}
+    if doc["tools"] != [{"name": "7zip", "roots": list(files), "adapter": "seven_zip_scan_first",
+                         "argv": ["7zr.exe", "x", "7z2603-x64.exe", "-o<owned-work>", "-y", "7z.exe", "7z.dll", "License.txt"]}]:
+        fail("TOOLCHAIN_SUPPLY_ADAPTER", "unqualified adapter or tool roots")
+    obj(doc["assurance"], ("hash", "authenticity", "source", "redistribution"))
+    if (doc["assurance"]["hash"] != "BYTE_IDENTITY_ONLY" or doc["assurance"]["authenticity"] != "NOT_CRYPTOGRAPHICALLY_VERIFIED"
+            or doc["assurance"]["redistribution"] != "NEVER_REDISTRIBUTE"):
+        fail("TOOLCHAIN_SUPPLY_INVALID", "hash does not establish authenticity or permission")
+    if any(not isinstance(v, str) or not 1 <= len(v) <= 1000 for v in (doc["inventory_scope"], doc["assurance"]["source"])):
+        fail("TOOLCHAIN_SUPPLY_INVALID", "inventory and evidence scope required")
+    rows = doc["components"]
+    if not isinstance(rows, list) or not 1 <= len(rows) <= 64:
+        fail("TOOLCHAIN_SUPPLY_INVALID", "bounded bill of materials required")
+    graph, whole = {}, set()
+    for row in rows:
+        obj(row, ("id", "file", "version", "sha256", "identity_scope", "publisher", "source", "dependencies",
+                  "license", "binary_redistribution", "signing", "provenance"))
+        ident = row["id"]
+        if not isinstance(ident, str) or not FILE_NAME.fullmatch(ident) or ident in graph:
+            fail("TOOLCHAIN_SUPPLY_DEPENDENCY", "duplicate or malformed component identity")
+        if (row["file"] not in files or row["sha256"] != files[row["file"]]["sha256"] or row["version"] != entry["version"]
+                or row["identity_scope"] not in ("whole_file", "containing_binary")):
+            fail("TOOLCHAIN_SUPPLY_IDENTITY", ident)
+        if row["identity_scope"] == "whole_file":
+            if ident != row["file"] or ident in whole:
+                fail("TOOLCHAIN_SUPPLY_IDENTITY", ident)
+            whole.add(ident)
+        if not isinstance(row["publisher"], str) or not 1 <= len(row["publisher"]) <= 200:
+            fail("TOOLCHAIN_SUPPLY_PROVENANCE", ident)
+        if (row["provenance"] != "PINNED_OFFICIAL_HTTPS" or row["source"] not in
+                {entry["source_url"], *(f["url"] for f in entry["sources"])} or row["signing"] != "NOT_VERIFIED"):
+            fail("TOOLCHAIN_SUPPLY_PROVENANCE", ident)
+        license = row["license"]
+        obj(license, ("id", "evidence_file", "evidence_sha256", "applicability", "local_use", "terms"))
+        if (not isinstance(license["id"], str) or license["id"].lower() in ("", "unknown", "unresolved")
+                or not isinstance(license["terms"], str) or not 1 <= len(license["terms"]) <= 1000
+                or license["local_use"] != "ALLOW_UNMODIFIED_LOCAL_USE" or license["applicability"] != "BUNDLED_BINARY_LICENSE"
+                or license["evidence_file"] != entry["license"]["evidence_file"]
+                or license["evidence_sha256"] != entry["license"]["evidence_sha256"]):
+            fail("TOOLCHAIN_SUPPLY_LICENSE", ident + ": publisher/license applicability or terms need resolution; do not install")
+        if row["binary_redistribution"] != "NOT_AUTHORIZED":
+            fail("TOOLCHAIN_SUPPLY_REDISTRIBUTION", ident + ": local use is not binary redistribution permission")
+        deps = row["dependencies"]
+        if (not isinstance(deps, list) or len(deps) > 64 or any(not isinstance(d, str) for d in deps)
+                or len(set(deps)) != len(deps)):
+            fail("TOOLCHAIN_SUPPLY_DEPENDENCY", ident)
+        graph[ident] = deps
+    if whole != set(files) or set(graph) != set(files) | {"rar", "lzfse", "zstd", "xxh64"}:
+        fail("TOOLCHAIN_SUPPLY_DEPENDENCY", "baseline or embedded component absent from inventory")
+    if graph["7z.exe"] != ["7z.dll"] or set(graph["7z.dll"]) != {"rar", "lzfse", "zstd", "xxh64"}:
+        fail("TOOLCHAIN_SUPPLY_DEPENDENCY", "qualified dynamic and embedded dependencies required")
+    active, done = set(), set()
+    def visit(ident):
+        if ident not in graph or ident in active:
+            fail("TOOLCHAIN_SUPPLY_DEPENDENCY", "missing or cyclic dependency")
+        if ident in done:
+            return
+        active.add(ident)
+        for dep in graph[ident]:
+            visit(dep)
+        active.remove(ident)
+        done.add(ident)
+    for ident in files:
+        visit(ident)
+    if done != set(graph):
+        fail("TOOLCHAIN_SUPPLY_DEPENDENCY", "unreachable component")
+    return doc
+
+
+def supply_chain_gate(manifest):
+    raw = _read_plain(Path(__file__).resolve().parents[1] / SUPPLY_CHAIN_PATH, MANIFEST_LIMIT)
+    if _sha256(raw) != SUPPLY_CHAIN_SHA256:
+        raise ToolchainError("TOOLCHAIN_SUPPLY_NOT_FIXED", "sidecar bytes need independent review and rebind")
+    return validate_supply_chain(parse_manifest(raw), manifest)
+
+
+def _bootstrap_suffix_units(entry, target):
+    """UTF-16 allowance beyond target for every owned bootstrap path."""
+    stage = Path(".7zip-stage-" + "0" * 32)
+    scratch = stage / ("work-" + _DefenderScratch.RUN_ID + "-" + "0" * 16)
+    relatives = [scratch / name for name, _ in _DefenderScratch.OUTPUTS]
+    relatives += [stage / (row["file"] + ".rejected") for row in entry["sources"]]
+    relatives += [stage / "work" / row["file"] for row in entry["outputs"]]
+    relatives += [stage / entry["receipt_file"], Path("work-" + "r" * 40 + "-" + "0" * 16) / WORK_MARKER]
+    units = lambda value: len(str(value).encode("utf-16-le")) // 2
+    # Sibling stage/workspace paths replace the target's final component.
+    sibling = max(units(path) for path in relatives) - units(Path(target).name)
+    published = max(units(row["file"]) + 1 for row in entry["sources"] + entry["outputs"])
+    return max(sibling, published, units(entry["receipt_file"]) + 1)
+
+
+def bootstrap_preflight(entry, target):
+    pp = _local_module("path_preflight")
+    source_bytes = sum(row["bytes"] for row in entry["sources"])
+    output_bytes = sum(row["bytes"] for row in entry["outputs"])
+    # Reserve the *enforced expansion ceiling*, not only the expected small outputs.
+    # Explicit zeros: baseline creates no mods, generated files or snapshots.
+    costs = dict(partial_downloads=source_bytes, quarantine=source_bytes,
+                 extraction=entry["limits"]["output_bytes"], tool_install=source_bytes + output_bytes,
+                 mo2_mods=0, generated_outputs=0, snapshots=0, rollback=16 << 20)
+    try:
+        allowance = _bootstrap_suffix_units(entry, target)
+        return pp.preflight([{"kind": kind, "path": str(target), "bytes": costs[kind]} for kind in pp.KINDS],
+                            probe=lambda path: pp.inspect_path(path, suffix_units=allowance))
+    except pp.PreflightError as exc:
+        raise ToolchainError("TOOLCHAIN_" + exc.code, exc.detail) from None
+
+
+def _scan_clean(record):
+    fields = {"exit_code", "reason", "root_exited", "tree_clean", "post_exit", "signature_before", "signature_after",
+              "threats", "stdout_sha256", "stdout_utf8_valid"}
+    return (isinstance(record, dict) and set(record) == fields
+            and type(record["exit_code"]) is int and record["exit_code"] == 0 and record["reason"] == "PASS"
+            and record["root_exited"] is True and record["tree_clean"] is True and record["post_exit"] == "POST_EXIT_EMPTY"
+            and record["stdout_utf8_valid"] is True and isinstance(record["stdout_sha256"], str)
+            and HEX64.fullmatch(record["stdout_sha256"]) is not None and record["threats"] == []
+            and isinstance(record["signature_before"], str) and re.fullmatch(r"[0-9]+(?:\.[0-9]+){1,5}", record["signature_before"]) is not None
+            and record["signature_before"] == record["signature_after"])
+
+
+def _file_inventory(rows, root):
+    root = _plain_dir(root)
+    names = {r["file"] for r in rows}
+    if {p.name for p in root.iterdir()} != names:
+        raise ToolchainError("TOOLCHAIN_SCAN_CONTENT", "scan root must contain exactly the pinned files")
+    out = []
+    for row in sorted(rows, key=lambda r: r["file"]):
+        if _hash_file(root / row["file"], row["bytes"]) != row["sha256"]:
+            raise ToolchainError("TOOLCHAIN_TOOL_HASH_MISMATCH", row["file"])
+        out.append({k: row[k] for k in ("file", "bytes", "sha256")})
+    return out
+
+
+def _defender_environment(scratch):
+    """Resolve machine locations through Windows, never inherited environment."""
+    import ctypes
+    from ctypes import wintypes as w
+    if os.name != "nt":
+        raise OSError("Windows system locations unavailable")
+    import winreg
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    locations = []
+    for name in ("GetWindowsDirectoryW", "GetSystemDirectoryW"):
+        query = getattr(kernel, name)
+        query.argtypes, query.restype = (w.LPWSTR, w.UINT), w.UINT
+        buffer = ctypes.create_unicode_buffer(32768)
+        length = query(buffer, len(buffer))
+        if not 0 < length < len(buffer):
+            raise OSError("Windows directory query failed")
+        locations.append(_plain_dir(Path(buffer.value)))
+    windows, system = locations
+    # Known-folder APIs expand some defaults through the caller's environment.
+    # Use the machine's literal 64-bit registry paths instead; never expand them.
+    folders = []
+    for suffix, name in (("", "ProgramFilesDir"), (r"\Explorer\Shell Folders", "Common AppData")):
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows\CurrentVersion" + suffix,
+                            0, winreg.KEY_READ | winreg.KEY_WOW64_64KEY) as key:
+            value, kind = winreg.QueryValueEx(key, name)
+        if (kind != winreg.REG_SZ or not isinstance(value, str) or "%" in value or
+                not Path(value).is_absolute() or len(Path(value).drive) != 2):
+            raise OSError("Windows machine directory is not a literal local path")
+        folders.append(_plain_dir(Path(value)))
+    program_files, program_data = folders
+    env = {"SystemRoot": str(windows), "windir": str(windows), "SystemDrive": windows.drive,
+           "ProgramFiles": str(program_files), "ProgramData": str(program_data), "ALLUSERSPROFILE": str(program_data),
+           "TEMP": str(scratch), "TMP": str(scratch), "USERPROFILE": str(scratch)}
+    return system / "WindowsPowerShell/v1.0/powershell.exe", env
+
+
+class _DefenderScratch(Workspace):
+    """Pre-create scanner/profile outputs; never adopt child-created files."""
+    RUN_ID = "defender-scan"
+    OUTPUTS = (("AppData", True), ("AppData/Local", True), ("AppData/Roaming", True),
+               ("AppData/Local/Microsoft", True), ("AppData/Local/Microsoft/Windows", True),
+               ("AppData/Local/Microsoft/Windows/PowerShell", True),
+               ("AppData/Local/Microsoft/Windows/PowerShell/StartupProfileData-NonInteractive", False),
+               ("MpCmdRun.log", False))
+
+    def __init__(self, parent):
+        super().__init__(parent, self.RUN_ID)
+        self.owned = []
+        # Observed Windows PowerShell startup-profile and MpCmdRun log paths.
+        for name, directory in self.OUTPUTS:
+            path = self.path / name
+            if directory:
+                os.mkdir(path)
+                identity = _identity(os.lstat(path))
+            else:
+                with open(path, "xb") as output:
+                    identity = _identity(os.fstat(output.fileno()))
+            if identity is None:
+                raise ToolchainError("TOOLCHAIN_ROLLBACK_RETAINED", "scanner output creation identity unavailable")
+            self.owned.append((path, identity, directory))
+
+    def discard(self):
+        self.check()
+        # Validate every ancestor before enumerating its children, and all
+        # identities before deleting anything. Unknown/replaced outputs stay.
+        children = {self.path: {WORK_MARKER}}
+        for path, identity, directory in self.owned:
+            st = os.lstat(path)
+            if (_reparse(st) or _identity(st) != identity or
+                    (directory and not stat.S_ISDIR(st.st_mode)) or
+                    (not directory and (not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or st.st_size > 1 << 20))):
+                raise ToolchainError("TOOLCHAIN_ROLLBACK_RETAINED", "scanner output identity or bound changed")
+            children.setdefault(path.parent, set()).add(path.name)
+            if directory:
+                children.setdefault(path, set())
+        for path, names in children.items():
+            if {p.name for p in path.iterdir()} != names:
+                raise ToolchainError("TOOLCHAIN_ROLLBACK_RETAINED", "undeclared scanner output retained")
+        for path, identity, directory in reversed(self.owned):
+            if _identity(os.lstat(path)) != identity:
+                raise ToolchainError("TOOLCHAIN_ROLLBACK_RETAINED", "scanner output changed before cleanup")
+            os.rmdir(path) if directory else os.unlink(path)
+        return super().discard()
+
+
+_DEFENDER_ENV_KEYS = sorted(("SystemRoot", "windir", "SystemDrive", "ProgramFiles", "ProgramData",
+                             "ALLUSERSPROFILE", "TEMP", "TMP", "USERPROFILE"))
+_DEFENDER_WRAPPER = "scripts/development/Defender-Scan.ps1"
+
+
+def _defender_wrapper_identity():
+    path = Path(__file__).resolve().parents[1] / _DEFENDER_WRAPPER
+    return {"path": _DEFENDER_WRAPPER, "sha256": _sha256(_read_plain(path, MANIFEST_LIMIT))}
+
+
+def _defender_argv(shell, root):
+    script = Path(__file__).resolve().parents[1] / _DEFENDER_WRAPPER
+    return [str(shell), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(script), "-Path", str(root)]
+
+
+def scan_tool_files(api, root, rows):
+    """Defender's one on-demand/no-remediation route; rehash both sides of scan."""
+    before = _file_inventory(rows, root)
+    code, raw, record, error_code = None, b"", None, None
+    argv, environment_keys = None, []
+    wrapper, error_details = None, None
+    phase = "SCRATCH_SETUP_FAILED"
+    try:
+        scratch = _DefenderScratch(Path(root).parent)
+        phase = "SYSTEM_ENVIRONMENT_UNAVAILABLE"
+        shell, env = _defender_environment(scratch.path)
+        argv = _defender_argv(shell, root)
+        wrapper = _defender_wrapper_identity()
+        environment_keys = sorted(env)
+        phase = "SCAN_START_FAILED"
+        code, raw = run_bounded(api, argv, scratch.path, env, 960, 1 << 16)
+        record = parse_manifest(raw)
+    except Exception as exc:
+        if phase == "SCRATCH_SETUP_FAILED":
+            error_code = phase
+            error_details = {"original_code": getattr(exc, "code", type(exc).__name__)}
+            record = {"reason": phase}
+        elif isinstance(exc, ToolchainError):
+            if exc.code == "TOOLCHAIN_CLEANUP_UNPROVEN":
+                raise
+            error_code = exc.code
+        elif isinstance(exc, OSError):
+            record = {"reason": phase}
+            error_code = phase
+        else:
+            raise
+    if code != 0 or not _scan_clean(record):
+        handoff = {"action": "STOP; owner/vendor must resolve Defender result; no retry, exclusion, policy change or hash-only override",
+                   "tool": "7zip", "version": "26.03", "publisher": "Igor Pavlov (ip7z/7zip)",
+                   "source": "https://github.com/ip7z/7zip/releases/tag/26.03", "files": before,
+                   "scan_exit_code": record.get("exit_code") if isinstance(record, dict) else None,
+                   "scan_reason": record.get("reason") if isinstance(record, dict) else "UNKNOWN",
+                   "wrapper_exit_code": code, "wrapper_stdout_sha256": _sha256(raw),
+                   "scan_error_code": error_code,
+                   "scan_error_details": error_details, "wrapper": wrapper,
+                   "argv": argv, "environment_keys": environment_keys,
+                   "scan_result": record}
+        raise ToolchainError("TOOLCHAIN_DEFENDER_REFUSED", "Defender scan is unknown, failed or detected content", handoff)
+    _file_inventory(rows, root)
+    scratch.discard()
+    return {"files": before, "result": record, "argv": argv, "environment_keys": environment_keys, "wrapper": wrapper}
+
+
+def scan_evidence_gate(entry, root):
+    """Offline reuse requires scans bound to every presently rehashed tool byte."""
+    try:
+        root = _plain_dir(Path(root))
+        receipt = parse_manifest(_read_plain(Path(root) / entry["receipt_file"], MANIFEST_LIMIT))
+        evidence = receipt["supply_chain"]
+        if not isinstance(evidence, dict) or set(evidence) != {"sidecar_sha256", "sources", "outputs"} or evidence["sidecar_sha256"] != SUPPLY_CHAIN_SHA256:
+            raise ValueError()
+        wrapper = _defender_wrapper_identity()
+        for key in ("sources", "outputs"):
+            scan = evidence[key]
+            expected = [{k: row[k] for k in ("file", "bytes", "sha256")} for row in sorted(entry[key], key=lambda row: row["file"])]
+            if (not isinstance(scan, dict) or set(scan) != {"files", "result", "argv", "environment_keys", "wrapper"}
+                    or scan["files"] != expected or not _scan_clean(scan["result"])
+                    or scan["environment_keys"] != _DEFENDER_ENV_KEYS
+                    or scan["wrapper"] != wrapper
+                    or not isinstance(scan["argv"], list) or len(scan["argv"]) != 9
+                    or not all(isinstance(arg, str) and "\x00" not in arg for arg in scan["argv"])):
+                raise ValueError()
+        source = Path(evidence["sources"]["argv"][-1])
+        if (not source.is_absolute() or source.parent != root.parent
+                or not re.fullmatch(r"\.7zip-stage-[0-9a-f]{32}", source.name)):
+            raise ValueError()
+        shell, _ = _defender_environment(root)
+        for key, scanned_root in (("sources", source), ("outputs", source / "work")):
+            argv = evidence[key]["argv"]
+            script = Path(argv[6])
+            expected = _defender_argv(shell, scanned_root)
+            # Keep the original dispatch as evidence, but toolkit installation
+            # roots are not identity. Only the fixed relative wrapper and bytes are.
+            if (not script.is_absolute() or script.parts[-3:] != Path(_DEFENDER_WRAPPER).parts
+                    or argv[:6] != expected[:6] or argv[7:] != expected[7:]):
+                raise ValueError()
+    except (ToolchainError, OSError, ValueError, KeyError, TypeError):
+        raise ToolchainError("TOOLCHAIN_SCAN_EVIDENCE_INVALID", "baseline has no matching clean source/output scans; never adopt or execute it") from None
+    return evidence
+
+
+def bootstrap_scan_first(api, target):
+    """Internal bounded child: fixed downloads, source scan, extract, output scan.
+
+    Failed child stages stay as evidence. No stage from a prior attempt is adopted
+    or deleted; the parent's creation-identity cleanup remains the only rollback.
+    """
+    import base64
+    manifest = baseline_manifest(api)
+    supply_chain_gate(manifest)
+    entry = baseline_entry(manifest)
+    target = api._seven_zip_plain_root(Path(target))
+    parent = _plain_dir(target.parent)
+    cwd = _plain_dir(Path.cwd())
+    # The parent owns the lock and workspace. Direct CLI use cannot create them.
+    if (cwd.parent != parent or not re.fullmatch(r"work-[A-Za-z0-9_.-]{1,40}-[0-9a-f]{16}", cwd.name)
+            or not os.path.lexists(parent / LOCK_NAME) or not os.path.lexists(cwd / WORK_MARKER)
+            or os.path.lexists(target)):
+        raise ToolchainError("TOOLCHAIN_CHILD_CONTEXT", "fresh parent-owned lock/workspace required")
+    lock = parse_manifest(_read_plain(parent / LOCK_NAME, 4096))
+    marker = _read_plain(cwd / WORK_MARKER, 4096)
+    if (not isinstance(lock, dict) or set(lock) != {"run_id", "manifest_sha256"}
+            or lock["manifest_sha256"] != BASELINE_MANIFEST_SHA256
+            or not isinstance(lock["run_id"], str) or not RUN_ID.fullmatch(lock["run_id"])
+            or marker != WORK_MARKER_BYTES + lock["run_id"].encode("ascii") + b"\n"):
+        raise ToolchainError("TOOLCHAIN_CHILD_CONTEXT", "lock/workspace run identity mismatch")
+    bootstrap_preflight(entry, target)
+    stage = parent / (".7zip-stage-" + secrets.token_hex(16))
+    os.mkdir(stage)
+    for row in entry["sources"]:
+        api._seven_zip_download(row["url"], stage / row["file"], row["bytes"], row["sha256"])
+    source_scan = scan_tool_files(api, stage, entry["sources"])
+    work = stage / "work"
+    os.mkdir(work)
+    argv = [str(stage / "7zr.exe"), "x", str(stage / "7z2603-x64.exe"),
+            "-o" + str(work), "-y", "7z.exe", "7z.dll", "License.txt"]
+    # Rehash immediately before dispatch; the preceding scanner is not identity.
+    for row in entry["sources"]:
+        if _hash_file(stage / row["file"], row["bytes"]) != row["sha256"]:
+            raise ToolchainError("TOOLCHAIN_TOOL_HASH_MISMATCH", row["file"])
+    code, stdout = api.newinstall_native(argv, entry["limits"]["seconds"], stage)
+    if code != 0:
+        raise ToolchainError("TOOLCHAIN_PROVISION_FAILED", "pinned extraction failed; installer was never executed")
+    output_scan = scan_tool_files(api, work, entry["outputs"])
+    for row in entry["outputs"]:
+        os.rename(work / row["file"], stage / row["file"])
+    os.rmdir(work)
+    # Source files may have changed while extraction ran, so rehash the whole set.
+    files = _file_inventory(entry["sources"] + entry["outputs"], stage)
+    pins = {r["file"]: [r["url"], r["bytes"], r["sha256"]] for r in entry["sources"]}
+    pins["tag"] = entry["version"]
+    receipt = {"schema": "modops.seven-zip-bootstrap.v1", "pins": pins,
+               "sources": {r["file"]: {"bytes": r["bytes"], "sha256": r["sha256"]} for r in entry["sources"]},
+               "outputs": {r["file"]: {"bytes": r["bytes"], "sha256": r["sha256"]} for r in files},
+               "native_extraction": {"argv": argv, "exit_code": code, "stdout_bytes": len(stdout),
+                                     "stdout_base64": base64.b64encode(stdout).decode("ascii")},
+               "supply_chain": {"sidecar_sha256": SUPPLY_CHAIN_SHA256, "sources": source_scan, "outputs": output_scan}}
+    with open(stage / entry["receipt_file"], "xb") as fh:
+        fh.write(_canonical(receipt))
+        fh.flush()
+        os.fsync(fh.fileno())
+    verify_tool(entry, stage)
+    scan_evidence_gate(entry, stage)
+    if api._seven_zip_managed_valid(stage) is None:
+        raise ToolchainError("TOOLCHAIN_PROVISION_FAILED", "staged receipt does not match the original pinned contract")
+    _plain_dir(parent)
+    if os.path.lexists(target):
+        raise ToolchainError("TOOLCHAIN_ROOT_DRIFT", "destination appeared; preserve both paths")
+    os.rename(stage, target)
+    verify_tool(entry, target)
+    scan_evidence_gate(entry, target)
+    return {"status": "PROVISIONED", "sidecar_sha256": SUPPLY_CHAIN_SHA256, "files": files}
+
+
+def _main():
+    import argparse
+    parser = argparse.ArgumentParser(description="Internal scan-first baseline child; not a pipeline enablement route")
+    parser.add_argument("command", choices=("ensure-tools",))
+    parser.add_argument("--root", required=True)
+    args = parser.parse_args()
+    try:
+        print(json.dumps(bootstrap_scan_first(_local_module("modops"), args.root), sort_keys=True))
+        return 0
+    except Exception as exc:
+        # No raw exception/path text. Preserve the exact structured scan handoff.
+        print(json.dumps({"status": "REFUSED", "code": getattr(exc, "code", type(exc).__name__),
+                          "handoff": exc.record if isinstance(exc, ToolchainError) else None}, sort_keys=True))
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(_main())

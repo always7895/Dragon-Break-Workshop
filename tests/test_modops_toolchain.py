@@ -77,7 +77,7 @@ def tree(path):
 
 class StandIn:
     """What modops.py is to toolchain.py, with synthetic pins and a synthetic bootstrap: no network, no native process. `run_cli` also stands in for the child that
-    provision_baseline starts (`python -I -B modops.py ensure-tools --root R`): it records what the child would have been given and runs `bootstrap(R)` in this process."""
+    provision_baseline starts (`python -I -B toolchain.py ensure-tools --root R`): it records what the child would have been given and runs `bootstrap(R)` in this process."""
     __file__ = str(ROOT / "tools" / "modops.py")
     ModopsError = modops.ModopsError
     seven_zip_root = staticmethod(modops.seven_zip_root)
@@ -134,6 +134,12 @@ class Fixture(unittest.TestCase):
         self.api = StandIn(self.manifest)
         self.tools = self.tmp / "tools"
         self.target = self.tools / "7zip"
+        # S2a fixtures contain synthetic native bytes, never a real supply-chain
+        # admission. S2b tests separately exercise each gate without these mocks.
+        for name in ("supply_chain_gate", "bootstrap_preflight", "scan_evidence_gate"):
+            patcher = mock.patch.object(tc, name, return_value={})
+            patcher.start()
+            self.addCleanup(patcher.stop)
 
     def provision(self, guard=None, **kw):
         with mock.patch.object(tc, "load_baseline", return_value=self.manifest):
@@ -903,10 +909,10 @@ class ProvisionTests(Fixture):
         self.assertEqual(self.api.SEVEN_ZIP, str(configured))
         self.assertEqual((self.target / "7z.exe").read_bytes(), SYN["7z.exe"])
         # the child: exact argv, a minimal environment, the working directory, the runner's bounds
-        self.assertEqual(call["argv"], [sys.executable, "-I", "-B", str(Path(StandIn.__file__).resolve()), "ensure-tools", "--root", str(self.target)])
+        self.assertEqual(call["argv"], [sys.executable, "-I", "-B", str(Path(tc.__file__).resolve()), "ensure-tools", "--root", str(self.target)])
         self.assertEqual(set(call["env"]), {"SystemRoot", "TEMP", "TMP", "USERPROFILE", "MODOPS_7Z"})
         self.assertEqual({call["env"][k] for k in ("TEMP", "TMP", "USERPROFILE")}, {str(work)})
-        self.assertEqual((call["tag"], call["timeout"], call["limit"]), ("TOOLCHAIN", 900, 1 << 16))
+        self.assertEqual((call["tag"], call["timeout"], call["limit"]), ("TOOLCHAIN", 3000, 1 << 16))
         self.assertEqual(work.parent, self.tools)
         self.assertFalse(work.exists(), "the working directory is gone after a success")
         # the original argv, exit code and output are kept in the record
@@ -1730,7 +1736,8 @@ class BoundaryRegressionTests(Fixture):
 
 
 class ShippingTests(Fixture):
-    paths = ("tools/toolchain.py", "config/tool-manifests/baseline.json")
+    paths = ("tools/toolchain.py", "config/tool-manifests/baseline.json", "tools/path_preflight.py",
+             "config/tool-manifests/baseline-supply-chain.json", "config/tool-manifests/baseline-supply-chain.schema.json")
 
     def test_export_materializes_both_baseline_files(self):
         script = ROOT / "scripts/export_public.py"
