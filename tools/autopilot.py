@@ -1560,6 +1560,14 @@ class DownloadsPreflight:
             local = autonomy._local_appdata()
             if local is None or not local.is_absolute():
                 raise Stop("AUTOPILOT_STOP_UNREADABLE")
+            self.font_row = None
+            if autonomy.font_rows(self.policy[1]):
+                # Local selection is never a policy amendment: invalid/unknown rows refuse
+                # before the first run or target write, without changing consent bindings.
+                try:
+                    self.font_row = api.toolkit_sibling("font_store").selected_id(self.policy[1])
+                except api.ModopsError as exc:
+                    raise Stop(exc.code) from None
             self.launcher_stop = checked_path(Path(local) / "SkyrimModOps", absent=True) / "autopilot.stop"
             self.deadline = time.monotonic() + self.caps["stage_wall_seconds"]
             self.tick()
@@ -1777,8 +1785,19 @@ class DownloadsPreflight:
             raise Stop("NO_OBSERVATION_OWNER_ACTIVE", "DEFER", 4)
         return raw
 
+    def bound_font_row(self):
+        try:
+            selected = api.toolkit_sibling("font_store").selected_id(self.policy[1])
+        except api.ModopsError as exc:
+            raise Stop(exc.code) from None
+        if selected != self.font_row:
+            raise Stop("FONT_SELECTION_CHANGED")
+        return self.font_row
+
     def check(self):
         self.tick()
+        if self.font_row is not None:
+            self.bound_font_row()
         self.root_check()
         if self.read_ini() != self.ini:
             self.ini_changed()
@@ -6043,7 +6062,8 @@ class ResumeInspection:
 SUMMARY_CODES = frozenset(TERMINAL_EXITS) | frozenset(SAFETY_FACTS) | frozenset({
     "HARD_STOP_INTERRUPTED", "FORMAL_BASELINE_INVALID", "FORMAL_BASELINE_SOURCE_MISMATCH", "ARCHIVE_CHANGED",
     "POLICY_ATTEMPTS_TOO_LOW", "LOOKUP_FAILED", "NO_OBSERVATION_OWNER_ACTIVE", "STAGE_DEFER", "TOOLS_RUNNING",
-    "INSTALL_PLAN_STALE", "INSTALL_TARGET_CHANGED", "LOCALIZE_OWNER_ACTIVE", "FORMAL_BASELINE_MISMATCH", "FONT_ROW_MISMATCH"}) | frozenset(TABLE_P.values()) | RUNTIME_CODES | RUNTIME_DEFER_CODES | frozenset("AUTOPILOT_" + name for name in (
+    "INSTALL_PLAN_STALE", "INSTALL_TARGET_CHANGED", "LOCALIZE_OWNER_ACTIVE", "FORMAL_BASELINE_MISMATCH", "FONT_ROW_MISMATCH",
+    "FONT_SELECTION_CHANGED", "FONT_SELECTION_UNKNOWN", "FONT_STORE_UNAVAILABLE", "FONT_PATH_UNSAFE"}) | frozenset(TABLE_P.values()) | RUNTIME_CODES | RUNTIME_DEFER_CODES | frozenset("AUTOPILOT_" + name for name in (
     "ACCOUNTING_INVALID ACTIVITY_UNKNOWN ARGS_CONFLICT ARTIFACT_MISSING BASE_PLUGINS_UNKNOWN CLOSE_CHANGED CLOSE_EXCEPTION "
     "CLOSE_INCOMPLETE CLOSE_INVALID CLOSE_UNCONFIGURED COMMAND_EXIT_INVALID COMMAND_INVALID COMMAND_OUTPUT_LIMIT "
     "EVIDENCE_INVALID FACTS_INVALID FILE_CHANGED FILE_UNSAFE FINAL GAME_UNKNOWN GATE_INVALID GUARD_MISSING "
@@ -6164,6 +6184,25 @@ def summary_destination(preflight, text, *, series=False):
     return publish
 
 
+def refusal_guidance(stop, run, *, prerun, series_spent, nothing_written):
+    """One reuse and next-action rule for preflight and pre-run staging refusals."""
+    exhausted = (series_spent is not None and stop.terminal == stop.code == "CAP_REACHED"
+                 and stop.details is not None and stop.details.get("bound") in SUMMARY_COUNTERS
+                 and stop.details.get("limit") == 0)
+    reusable = (prerun and (stop.terminal in ("DEFER", "STOPPED") or exhausted) and stop.code not in SAFETY_FACTS
+                and stop.code != "AUTOPILOT_RUN_LOCKED" and not _baseline_retained(stop.details) and _empty_run(run))
+    advice = TerminalReport.NEW_RUN if stop.terminal in ("DEFER", "STOPPED") else None
+    if prerun:
+        start = "Nothing was written" if nothing_written else "No run was started"
+        ending = ("the same empty --run may be reused."
+                  if reusable and series_spent is None else "use a new empty --run.")
+        advice = {"DEFER": start + "; resolve the refusal (close MO2, the game and tools), then run again; " + ending,
+                  "STOPPED": start + "; clear the requested STOP (<run>/STOP or the launcher's autopilot.stop), then run again; " + ending}.get(stop.terminal)
+    if stop.code == "AUTOPILOT_RUN_LOCKED":
+        advice = "another autopilot may be running this run; wait for it, or use a new empty --run."
+    return reusable, advice
+
+
 def run_downloads(run, downloads, target, trial, runtime, *, report=None, series_spent=None, observed_launch=False, **test_seams):
     """Fresh execution or read-only status of an existing marked run. No resume.
 
@@ -6268,21 +6307,8 @@ def run_downloads(run, downloads, target, trial, runtime, *, report=None, series
                         details = {**(details or {}), "after": stop.code}
                     stop = Stop(kept["code"], kept["terminal"], kept["exit"], details=details)
             prerun = not existing and (owned is None or owned.j is None)
-            exhausted = (series_spent is not None and stop.terminal == stop.code == "CAP_REACHED"
-                         and stop.details is not None and stop.details.get("bound") in SUMMARY_COUNTERS
-                         and stop.details.get("limit") == 0)
-            reusable = (prerun and (stop.terminal in ("DEFER", "STOPPED") or exhausted) and stop.code not in SAFETY_FACTS
-                        and stop.code != "AUTOPILOT_RUN_LOCKED" and not _baseline_retained(stop.details) and _empty_run(run))
-            advice = TerminalReport.NEW_RUN if stop.terminal in ("DEFER", "STOPPED") else None
-            if prerun:
-                start = "Nothing was written" if owned is None or owned.run_lease.phase == "new" else "No run was started"
-                # The flags refuse every existing run directory, so a flagged run is never reused.
-                ending = ("the same empty --run may be reused."
-                          if reusable and series_spent is None else "use a new empty --run.")
-                advice = {"DEFER": start + "; resolve the refusal (close MO2, the game and tools), then run again; " + ending,
-                          "STOPPED": start + "; clear the requested STOP (<run>/STOP or the launcher's autopilot.stop), then run again; " + ending}.get(stop.terminal)
-            if stop.code == "AUTOPILOT_RUN_LOCKED":
-                advice = "another autopilot may be running this run; wait for it, or use a new empty --run."
+            reusable, advice = refusal_guidance(stop, run, prerun=prerun, series_spent=series_spent,
+                                                nothing_written=prerun and (owned is None or owned.run_lease.phase == "new"))
             result = {"finalized": False, "phase": "REFUSED", "terminal": stop.terminal, "exit": stop.exit_code,
                       "code": stop.code, "runtime": "NOT_RUN", "details": stop.details, "next_action": advice,
                       "run_reusable": reusable, **({"classification": kept["classification"]} if kept is not None else {})}
@@ -6819,7 +6845,11 @@ class DownloadsDriver:
         admitted = isinstance(o, OwnedSession) and (launch or getattr(o, "localize", False))
         launch_trial = self._font_launch_trial() if admitted and launch else False
         open_ = (admitted and autonomy.font_gate_open(o.p.snapshot, *o.p.policy, launch=launch, launch_trial=launch_trial))
-        return api.toolkit_sibling("autonomy_supply").font_context(self.policy, open_)
+        ctx = api.toolkit_sibling("autonomy_supply").font_context(self.policy, open_)
+        if ctx is not None:
+            chosen = o.p.bound_font_row()
+            ctx["rows"] = [r for r in ctx["rows"] if r.get("kind") == "local" and r.get("id") == chosen]
+        return ctx
 
     def _font_launch_trial(self):
         """Check the existing ownership/preflight proof, not a new authority flag. Installation still binds a fresh
@@ -6895,7 +6925,8 @@ LOCALIZE_KEYS = {
     "localize-close": ("schema", "state", "reason", "audit_terminal", "gaps")}
 LOCALIZE_SIDECAR_KEYS = ("url", "model_path", "build_info", "n_ctx", "weights_sha256", "chat_config_sha256")
 # Every HARD_STOP code a localization stage can raise itself; each must be a listed summary code (a code outside SUMMARY_CODES leaves the run without a summary).
-LOCALIZE_HARD_STOP_CODES = frozenset({"FORMAL_BASELINE_MISMATCH", "FONT_ROW_MISMATCH", "AUTOPILOT_OUTCOME_UNLISTED", "AUTOPILOT_EVIDENCE_INVALID", "AUTOPILOT_REPORT_STACK_CHANGED",
+LOCALIZE_HARD_STOP_CODES = frozenset({"FORMAL_BASELINE_MISMATCH", "FONT_ROW_MISMATCH", "FONT_SELECTION_CHANGED", "FONT_SELECTION_UNKNOWN",
+                                      "FONT_STORE_UNAVAILABLE", "FONT_PATH_UNSAFE", "AUTOPILOT_OUTCOME_UNLISTED", "AUTOPILOT_EVIDENCE_INVALID", "AUTOPILOT_REPORT_STACK_CHANGED",
                                       "AUTOPILOT_COMMAND_EXIT_INVALID", "AUTOPILOT_REPORT_MISSING", "AUTOPILOT_UNLISTED_FILE", "AUTOPILOT_COMMAND_OUTPUT_LIMIT",
                                       "AUTOPILOT_FILE_CHANGED", "AUTOPILOT_GUARD_MISSING", "AUTOPILOT_INTENT_AMBIGUOUS", "AUTOPILOT_RUN_CHANGED", "AUTOPILOT_ROOT_OVERLAP",
                                       "AUTOPILOT_REPORT_INVALID"})
@@ -7387,6 +7418,10 @@ class LocalizeStages:
             selection = policy[1].get("localization_font")
             if selection is None:
                 raise LocalizeAbort("FONT_SELECTION_MISSING")
+            selection = copy.deepcopy(selection)
+            if api.toolkit_sibling("autonomy").font_rows(policy[1]):
+                selected = api.toolkit_sibling("font_store").rows(policy[1])[p.bound_font_row()]
+                selection["config"] = selected["fontconfig"]["path"]
             selection_rel = prefix + "/font-selection.json"
             a.json(selection_rel, selection, "localize-queue")
             common["font_selection_sha256"] = a.record(selection_rel)["sha256"]

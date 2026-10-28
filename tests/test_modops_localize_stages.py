@@ -486,6 +486,26 @@ class QueueTests(StageUnit):
         self.assertEqual(self.commands[0][2]["sidecar"], doc["sidecar"], "the token carries the sidecar identity")
         self.assertEqual(self.commands[0][2]["parts"], [])
 
+    def test_queue_refuses_changed_or_corrupt_bound_font_selection(self):
+        from test_modops_font_route import config_for, local_row, policy_with
+        store = modops.toolkit_sibling("font_store")
+        first = local_row({"Interface/a.swf": "a" * 64}, config_for("a.swf"), ident="first")
+        second = local_row({"Interface/b.swf": "b" * 64}, config_for("b.swf"), ident="second")
+        policy = policy_with([first, second])
+        policy["localization_font"] = dict(FONT)
+        self.s.p.policy = (b"synthetic", policy)
+        self.s.p.font_row = "first"
+        self.s.p.bound_font_row = lambda: ap.DownloadsPreflight.bound_font_row(self.s.p)
+        with mock.patch.object(store, "store_root", return_value=self.root), mock.patch.object(modops, "AUTOPILOT_MO2_ROOT", None):
+            store.select(policy, "second")
+            with self.assertRaises(ap.Stop) as changed:
+                self.s.queue("s/font-changed")
+            self.assertEqual(changed.exception.code, "FONT_SELECTION_CHANGED")
+            (self.root / store.SELECTION).write_bytes(b"{")
+            with self.assertRaises(ap.Stop) as corrupt:
+                self.s.queue("s/font-corrupt")
+            self.assertEqual(corrupt.exception.code, "FONT_SELECTION_UNKNOWN")
+
     def test_l2f2_a_stop_comes_before_the_font_policy_check_and_the_check_before_the_owner_observation(self):
         self.s.p.policy = (b"{}", {})
         self.stop.append(1)

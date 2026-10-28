@@ -31,7 +31,7 @@ REPO = Path(__file__).resolve().parents[1]
 # fails when a tracked tools/ file is in neither. The Autonomy amendment (docs/AUTONOMY-AMENDMENT.md) is not shipped, so the
 # automatic pipeline cannot bind there and stays inert; the launcher build still needs the policy and the exemption rule document.
 INCLUDE = ("tools/modops.py", "tools/nexus_mcp.py", "tools/trial_localization.py", "tools/localization_binary.py",
-           "tools/container_layer.py", "tools/localization_inline.py", "tools/font_coverage.py", "tools/font_inspect.py",
+           "tools/container_layer.py", "tools/localization_inline.py", "tools/font_coverage.py", "tools/font_store.py", "tools/font_inspect.py",
            "tools/autonomy.py", "tools/autonomy_supply.py", "tools/autonomy_synth.py", "tools/toolchain.py", "tools/autopilot.py", "tools/trial_qa_native.py",
            "tools/mod_catalog.py", "config/modlist-catalog.schema.json",
            "tools/path_preflight.py", "config/tool-manifests/baseline-supply-chain.json", "config/tool-manifests/baseline-supply-chain.schema.json",
@@ -53,7 +53,7 @@ DEPENDENT_TESTS = (
     "tests/test_modops_autonomy_pipeline.py", "tests/test_modops_autonomy_synth_clashes.py", "tests/test_modops_autonomy_synth_rules.py",
     "tests/test_modops_autopilot_recovery.py", "tests/test_modops_newaudit.py", "tests/test_modops_packed_e2e.py", "tests/test_modops_qa_trial.py",
     "tests/test_modops_owner_supplied.py", "tests/test_modops_records.py", "tests/test_modops_rootdown.py", "tests/test_modops_localize.py", "tests/test_modops_localize_stages.py",
-    "tests/test_modops_font_route.py", "tests/test_modops_supported_runtime.py",
+    "tests/test_modops_font_route.py", "tests/test_modops_font_store.py", "tests/test_modops_supported_runtime.py",
 )
 EXCLUDE = ("tests/test_modops_chatgpt_review.py", "tests/test_modops_export_public.py",
            "tools/Launcher/Test-Launcher.ps1", "tools/Launcher/tests/CoreTests.cs", "tools/Launcher/tests/ObservedTests.cs") + HARNESS_TESTS + DEPENDENT_TESTS

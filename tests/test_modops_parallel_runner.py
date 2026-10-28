@@ -1269,7 +1269,7 @@ class ModuleUnitTests(unittest.TestCase):
             path.write_text(json.dumps(shard_file("a", schema="x")), encoding="utf-8")
             self.assertEqual(runner.load_shard_classes(path), set())
         committed = Path(__file__).resolve().parent / "test-shard-classes.json"
-        self.assertEqual(runner.load_shard_classes(committed), {"test_modops_autopilot"})
+        self.assertEqual(runner.load_shard_classes(committed), {"test_modops_autopilot", "test_modops_autopilot_runtime", "test_modops_autopilot_recovery", "test_modops_localize"})
 
     def test_unit_planning_by_module_and_split(self):
         class A(unittest.TestCase):

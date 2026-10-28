@@ -6,6 +6,8 @@ codeql-results/
 __pycache__/
 
 # Local-only runtime evidence, stray binaries and tool installs; never commit.
+/font-store/
+/local-data/font-store/
 /config/local-settings.json
 /private-evidence/
 /project-final/

@@ -1,5 +1,5 @@
 {
  "schema": "modops.test-shard-classes.v1",
- "modules": ["test_modops_autopilot"],
- "reason": "classes use per-test temporary folders and patched environments and share no module-level mutable state; reviewed 2026-10-09"
+ "modules": ["test_modops_autopilot", "test_modops_autopilot_runtime", "test_modops_autopilot_recovery", "test_modops_localize"],
+ "reason": "classes use per-test temporary folders and patched environments and share no module-level mutable state; reviewed 2026-10-09. test_modops_autopilot_runtime and test_modops_autopilot_recovery have no module fixtures; their shared FakeGuard.held and FakeGuard.log are reset in RuntimeFixture.setUp before every test; class units of one module may share a worker process, so that per-test reset is the isolation guarantee. test_modops_localize has no module fixtures; its FONT template is deep-copied into per-test state and patches are cleaned up."
 }

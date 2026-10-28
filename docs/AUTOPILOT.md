@@ -228,6 +228,43 @@ Owner decision 2026-10-18 (「開放GitHub 來源、各大網站的MOD都開放�
 - **Dependency basis `DEPENDENCIES_MASTERS_ONLY`.** There is no author-declared list, so only the plugin masters are checked: each master must be the base game, a plugin that another selected candidate installs in the Data root under the bound installer answers, or the candidate is excluded (`DEPENDENCIES_UNKNOWN`). Every other dependency is unknown and not verified. The same basis applies to a Nexus archive whose capture holds no requirement list at all; a list that is there but incomplete (another page, truncated, a count that differs, too many nodes) is not an absent list, so its dependencies stay unknown and the candidate is excluded (`DEPENDENCIES_UNKNOWN`). Such a candidate ranks below one with a declared list; where they conflict it is the one excluded (`RANKED_BELOW_DECLARED_DEPENDENCIES`), and equal ranks are still ties that only an owner pin resolves (`autopilot.conflict.owner.<16 hex>` pins a candidate).
 - **Reports.** The report and the plan gaps name the route and the labels: `ROUTE_OWNER_SUPPLIED`, `SOURCE_UNVERIFIED` (when no usable source was named) and `DEPENDENCIES_MASTERS_ONLY`. No terminal and no PASS meaning changes.
 
+### Private font library
+
+The default local font row is `cht-university-base` (大學漢化). Original members are
+kept, without modification, in the Windows Local AppData `SkyrimModOps/font-store`
+folder, outside the checkout and launcher payload. They are never exported.
+
+```powershell
+python -B tools/modops.py font-store import --from "<original folder or archive>"
+python -B tools/modops.py font-store list
+python -B tools/modops.py font-store select <admitted-local-row-id>
+python -B tools/modops.py font-store inspect --from "<candidate folder or archive>"
+```
+
+Import verifies the fontconfig and every SWF against the selected policy row,
+preserves their exact bytes, and publishes the private library once. Unknown or
+malformed selections refuse with `FONT_SELECTION_UNKNOWN`. The choice is a local setting;
+it does not change policy or consent (a launcher control is deferred to S14).
+Selection refuses `FONT_SELECTION_ACTIVE` while the configured dedicated instance's
+installer lease exists or cannot be inspected. A run binds its selection at
+preflight; a later change stops it with `FONT_SELECTION_CHANGED`, rather than
+adopting the new row.
+Inspection writes an **unadmitted proposal** for review, never a new admission.
+A replacement row still requires a reviewed policy commit before selection.
+
+Before a fresh dedicated-instance run whose admitted localization or launch trial
+needs the library, the toolkit copies the selected private ZIP into that instance's
+downloads folder. This is a pre-run owner-supplied-file action,
+not a pipeline stage. The dedicated marker/path/program identity must pass; existing
+run claims, installer leases and pending launch-restore markers refuse. The copy
+holds the existing installer lease and uses Windows create-only publication.
+Identical existing bytes return `FONT_STAGE_PRESENT`; differing bytes return
+`FONT_STAGE_CONFLICT` without replacement. The normal pipeline then performs its
+unchanged SHA256, quarantine, scan and font-admission checks via `owner_supplied`.
+Pre-run staging refusals use the pipeline's same STOP/DEFER guidance and empty-run
+reuse rules; if a requested summary cannot be safely written, the CLI warns that it
+was not written.
+
 ## Localization stages (G4a)
 
 Enabled in the committed policy since 2026-10-20 (the owner's personal-use clause is admitted), and run only after the user's consent for `localization_admission`; the committed policy carries the `localization_font` key (without it the first stage would end `FONT_SELECTION_MISSING` and produce no artifact); with a font selection and no qualified library a build ends `NOT_ADMITTED:FONT_NOT_QUALIFIED`; any artifact is `QUALITY_UNVERIFIED`. When the clause is admitted and consented, a run that is not a launch run adds four stages after a clean or incomplete audit and scrubs the model environment variables once at run start (`MODOPS_LLM_*`, `MODOPS_SYSTEM_ONE_URL` and `_DIR` are removed, `MODOPS_NO_MODEL_CONFIG=1`, `MODOPS_LOCAL_SETTINGS` kept). The `localization_admission` consent statement changed; a grant under the earlier text reads `CONSENT_STATEMENT_CHANGED`. The stages never install anything. When a localization stage saw the game (`localize-close` recorded `GAME_RUNNING`) and the owner is still active at the closure, the run ends `DEFER` with the code `LOCALIZE_OWNER_ACTIVE`, which the launcher does not retry; owner activity that appears only later keeps the usual retryable `NO_OBSERVATION_OWNER_ACTIVE`. Details: [TRIAL-LOCALIZATION.md](TRIAL-LOCALIZATION.md).

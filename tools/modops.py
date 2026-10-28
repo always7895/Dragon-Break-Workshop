@@ -99,7 +99,7 @@ def toolkit_sibling(name):
     """Load only a named bundled sibling, even under embedded Python's isolated ._pth."""
     import importlib.util
     if name not in ("nexus_mcp", "trial_localization", "hardware_inventory",
-                    "container_layer", "localization_binary", "localization_inline", "font_coverage", "trial_qa_native", "autonomy", "autonomy_supply", "autonomy_synth", "autopilot", "system_one_client"):
+                    "container_layer", "localization_binary", "localization_inline", "font_coverage", "trial_qa_native", "autonomy", "autonomy_supply", "autonomy_synth", "autopilot", "system_one_client", "font_store"):
         raise ValueError("unsupported toolkit sibling")
     path = Path(__file__).resolve().with_name(name + ".py")
     module_key = "_modops_bundled_" + name
@@ -22739,6 +22739,23 @@ def utf8_streams() -> None:
             pass
 
 
+def cmd_font_store(args):
+    """Private font source import/selection/proposal; never a policy or consent write."""
+    policy_path = Path(__file__).resolve().parents[1] / "config" / "autonomy-policy.json"
+    policy = toolkit_sibling("autonomy").load_policy(policy_path)[1]
+    store = toolkit_sibling("font_store")
+    if args.font_action == "import":
+        value = store.import_font(policy, args.from_path)
+    elif args.font_action == "select":
+        value = {"selected": store.select(policy, args.row_id)}
+    elif args.font_action == "inspect":
+        value = {"proposal": store.inspect(policy, args.from_path), "admitted": False}
+    else:
+        value = {"selected": store.selected_id(policy), "admitted": sorted(store.rows(policy))}
+    print(json.dumps(value, ensure_ascii=False, sort_keys=True))
+    return 0
+
+
 SERIES_SPENT_KEYS = ("network_requests", "network_bytes", "nexus_requests", "disk_bytes")
 SERIES_SPENT_EXTRA = ("download_bytes", "attempts", "exclusions", "stage_seconds")   # AUTO-S0 repair (D8): the other shared budget items; optional, never without the four
 
@@ -22780,9 +22797,38 @@ def cmd_autopilot(args):
     if not re.fullmatch(NEW_PLAN_RUNTIME, args.runtime):
         print("autopilot: --runtime must be a dotted game version", file=sys.stderr)
         return 2
-    result = toolkit_sibling("autopilot").run_downloads(
-        args.run, args.downloads, args.target_mo2, args.trial, args.runtime, report=args.report,
-        **({"series_spent": spent} if all(v is not None for v in spent.values()) else {}), **({"observed_launch": True} if observed else {}))
+    # AUTO-FONT: only a fresh dedicated-instance run gets a private pinned archive,
+    # before the normal preflight snapshots the downloads folder. Existing runs,
+    # marker inspection, recovery and every non-dedicated target stay read-only.
+    dedicated = AUTOPILOT_MO2_ROOT
+    result = None
+    if (isinstance(dedicated, str) and dedicated and
+            os.path.normcase(os.path.abspath(dedicated)) == os.path.normcase(os.path.abspath(args.target_mo2)) and
+            not Path(args.run, toolkit_sibling("autopilot").RUN_MARKER).exists()):
+        try:
+            staged = toolkit_sibling("font_store").stage_for_run(
+                args.run, args.downloads, args.target_mo2, args.trial, args.runtime,
+                series_spent=spent if all(v is not None for v in spent.values()) else None, observed_launch=observed)
+        except Exception as exc:
+            ap = toolkit_sibling("autopilot")
+            stop = exc if isinstance(exc, ap.Stop) else ap.Stop(getattr(exc, "code", "AUTOPILOT_STAGE_EXCEPTION"))
+            reusable, advice = ap.refusal_guidance(
+                stop, args.run, prerun=True, nothing_written=True,
+                series_spent=spent if all(v is not None for v in spent.values()) else None)
+            result = {"finalized": False, "phase": "REFUSED", "terminal": stop.terminal, "exit": stop.exit_code,
+                      "code": stop.code, "runtime": "NOT_RUN", "details": stop.details,
+                      "next_action": advice, "run_reusable": reusable}
+            if ap._baseline_retained(stop.details):
+                result["next_action"] = ap.TerminalReport.advice(result)
+            if args.report is not None:
+                result.update(summary="NOT_WRITTEN", summary_error="AUTOPILOT_SUMMARY_UNGUARDED")
+        else:
+            if staged is not None:
+                print(f"{staged['code']} {staged['row']} sha256={staged['sha256']}")
+    if result is None:
+        result = toolkit_sibling("autopilot").run_downloads(
+            args.run, args.downloads, args.target_mo2, args.trial, args.runtime, report=args.report,
+            **({"series_spent": spent} if all(v is not None for v in spent.values()) else {}), **({"observed_launch": True} if observed else {}))
     print(f"{result['terminal']}: {result['code']}; report: {result.get('report_path', 'not written')}")
     if result.get("summary") == "NOT_WRITTEN":
         print(f"warning: summary NOT_WRITTEN: {result['summary_error']}")
@@ -23114,6 +23160,12 @@ def main(argv=None):
     p.add_argument("--only", nargs="*", help="restore only these mods"); p.add_argument("--force", action="store_true")
     p.add_argument("--allow-incomplete", action="store_true", help="restore a mod even when its backup lacks some files")
     p.add_argument("--apply", action="store_true"); p.set_defaults(func=cmd_restore_local)
+    p = sub.add_parser("font-store", help="private exact-byte font import, local row selection and unadmitted inspection proposal")
+    actions = p.add_subparsers(dest="font_action", required=True)
+    q = actions.add_parser("import"); q.add_argument("--from", dest="from_path", required=True); q.set_defaults(func=cmd_font_store)
+    q = actions.add_parser("select"); q.add_argument("row_id"); q.set_defaults(func=cmd_font_store)
+    q = actions.add_parser("inspect"); q.add_argument("--from", dest="from_path", required=True); q.set_defaults(func=cmd_font_store)
+    q = actions.add_parser("list"); q.set_defaults(func=cmd_font_store)
     p = sub.add_parser("autonomy-inspect", help="diagnostic only; not admission evidence"); p.add_argument("--archive", required=True)
     p.add_argument("--nexus-mod", type=int); p.add_argument("--nexus-file", type=int); p.add_argument("--scan", action="store_true"); p.add_argument("--json"); p.set_defaults(func=cmd_autonomy_inspect)
     p = sub.add_parser("autopilot", allow_abbrev=False, help="downloads-only trial autopilot; off until the owner enables it in the policy and the user consents; no resume")

@@ -1418,6 +1418,17 @@ class DriverTests(unittest.TestCase):
         self.raw = json.dumps(self.policy).encode("utf-8")
         self.snapshot = {"amendment_bound": True, "amendment_section_sha256": self.section, "policy_sha256": sha(self.raw),
                          "code_paths": {"localization_admission": {"configured": True, "honoured": True, "reason": "ENABLED"}}}
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        store = modops.toolkit_sibling("font_store")
+        patch = mock.patch.object(store, "store_root", return_value=Path(folder.name))
+        patch.start()
+        self.addCleanup(patch.stop)
+        target_patch = mock.patch.object(modops, "AUTOPILOT_MO2_ROOT", None)
+        target_patch.start()
+        self.addCleanup(target_patch.stop)
+        store.select(self.policy, self.row["id"])
+        self.bound_row = self.row["id"]
 
     def driver(self, *, owned=True, localize=True, schema="modops.autopilot-run.v2", runtime_request=None, font_section=True):
         drv = object.__new__(ap.DownloadsDriver)
@@ -1426,7 +1437,9 @@ class DriverTests(unittest.TestCase):
         if owned:
             o = object.__new__(ap.OwnedSession)
             o.localize = localize
-            o.p = types.SimpleNamespace(snapshot=self.snapshot, policy=(self.raw, self.policy), runtime_request=runtime_request)
+            o.p = object.__new__(ap.DownloadsPreflight)
+            o.p.snapshot, o.p.policy, o.p.runtime_request = self.snapshot, (self.raw, self.policy), runtime_request
+            o.p.font_row = self.bound_row
             drv.bootstrap = o
         else:
             drv.bootstrap = None
@@ -1459,6 +1472,13 @@ class LaunchAdmissionTests(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name)
+        store = modops.toolkit_sibling("font_store")
+        patch = mock.patch.object(store, "store_root", return_value=self.root)
+        patch.start()
+        self.addCleanup(patch.stop)
+        target_patch = mock.patch.object(modops, "AUTOPILOT_MO2_ROOT", None)
+        target_patch.start()
+        self.addCleanup(target_patch.stop)
         for name in ("dedicated", "real", "formal", "downloads"):
             (self.root / name).mkdir()
         self.policy = copy.deepcopy(SHIPPED)
@@ -1479,6 +1499,8 @@ class LaunchAdmissionTests(unittest.TestCase):
                                        target=self.root / "dedicated", toolkit=ROOT,
                                        runtime_request={"observed_launch": True}, runtime_refusal=None,
                                        formal=types.SimpleNamespace(configured=True, roots=[self.root / "formal"]))
+        self.p.font_row = "cht-university-base"
+        self.p.bound_font_row = lambda: ap.DownloadsPreflight.bound_font_row(self.p)
         self.p.runtime_plan = {"requested": True, "launch_follows": True, "coverage": "OK", "rule_sha256": modops.EXEMPTION_RULE_SHA256,
                                "dedicated": {"root": str(self.p.target), "root_id": ["1", "2"], "marker_sha256": "a" * 64,
                                              "portable_sha256": "b" * 64, "program_sha256": "d" * 64, "real_instance": str(self.root / "real")},
@@ -1584,6 +1606,8 @@ class LaunchAdmissionTests(unittest.TestCase):
         row = local_row({"Interface/x.swf": sha(swf_bytes)}, config)
         self.policy["acquisition"]["font_swf_allowlist"] = [row]
         self.rebind()
+        modops.toolkit_sibling("font_store").select(self.policy, row["id"])
+        self.p.font_row = row["id"]
         folder = self.p.target / "mods" / "Lib" / "Interface"
         folder.mkdir(parents=True)
         (folder / "x.swf").write_bytes(swf_bytes)
