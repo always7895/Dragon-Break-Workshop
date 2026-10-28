@@ -41,7 +41,7 @@ class CapacityTests(unittest.TestCase):
             self.assertEqual(caught.exception.code, "PATH_REQUEST_INVALID")
 
     def test_insufficient_volume_fails_before_any_write(self):
-        with tempfile.TemporaryDirectory(dir=os.environ.get("TEST_TMP")) as folder:
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TEST_TMP") or os.environ.get("RUNNER_TEMP")) as folder:
             target = Path(folder) / "not-created"
             for free, expected in ((32767, "PATH_CAPACITY_INSUFFICIENT"), (32768, None)):
                 if expected:
@@ -94,7 +94,8 @@ class CapacityTests(unittest.TestCase):
 @unittest.skipUnless(os.name == "nt", "Windows path semantics")
 class WindowsPathTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = Path(tempfile.mkdtemp(prefix="s2b-path-", dir=os.environ.get("TEST_TMP"))).resolve()
+        # Real paths: the runner service's default temp lies under %SystemRoot% (OS-managed, refused), so prefer the runner's own temp.
+        self.tmp = Path(tempfile.mkdtemp(prefix="s2b-path-", dir=os.environ.get("TEST_TMP") or os.environ.get("RUNNER_TEMP"))).resolve()
         self.addCleanup(shutil.rmtree, self.tmp, True)
 
     def test_cloud_os_managed_or_reparse_path_is_refused(self):

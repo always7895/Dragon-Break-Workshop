@@ -103,7 +103,7 @@ class SupplyTests(unittest.TestCase):
         self.assertEqual(caught.exception.code, "TOOLCHAIN_MODULE_INVALID")
 
     def test_license_refusal_precedes_parent_creation_or_child(self):
-        with tempfile.TemporaryDirectory(dir=os.environ.get("TEST_TMP")) as folder:
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TEST_TMP") or os.environ.get("RUNNER_TEMP")) as folder:
             target = Path(folder) / "tools" / "7zip"
             self.doc["components"][-1]["license"]["local_use"] = "UNKNOWN"
             with mock.patch.object(tc, "supply_chain_gate", side_effect=lambda m: tc.validate_supply_chain(self.doc, m)):
@@ -116,7 +116,7 @@ class SupplyTests(unittest.TestCase):
     def test_capacity_refusal_precedes_parent_creation_or_child(self):
         pp = tc._local_module("path_preflight")
         from test_modops_path_preflight import facts
-        with tempfile.TemporaryDirectory(dir=os.environ.get("TEST_TMP")) as folder:
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TEST_TMP") or os.environ.get("RUNNER_TEMP")) as folder:
             target = Path(folder) / "tools" / "7zip"
             with mock.patch.object(pp, "inspect_path", return_value=facts(free=1)), mock.patch.object(modops, "run_cli") as child:
                 with self.assertRaises(tc.ToolchainError) as caught:
@@ -128,7 +128,7 @@ class SupplyTests(unittest.TestCase):
 
 class ScanTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = Path(tempfile.mkdtemp(prefix="s2b-scan-", dir=os.environ.get("TEST_TMP"))).resolve()
+        self.tmp = Path(tempfile.mkdtemp(prefix="s2b-scan-", dir=os.environ.get("TEST_TMP") or os.environ.get("RUNNER_TEMP"))).resolve()
         self.addCleanup(shutil.rmtree, self.tmp, True)
         self.manifest = synthetic_manifest()
         self.entry = self.manifest["tools"][0]
@@ -383,7 +383,7 @@ class ScanTests(unittest.TestCase):
 
 class ChildTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = Path(tempfile.mkdtemp(prefix="s2b-child-", dir=os.environ.get("TEST_TMP"))).resolve()
+        self.tmp = Path(tempfile.mkdtemp(prefix="s2b-child-", dir=os.environ.get("TEST_TMP") or os.environ.get("RUNNER_TEMP"))).resolve()
         self.addCleanup(shutil.rmtree, self.tmp, True)
         self.manifest = synthetic_manifest()
         self.api = StandIn(self.manifest)
@@ -497,7 +497,7 @@ class AdmissionBoundaryTests(unittest.TestCase):
     """Real admission gates; only already-verified native byte identity is synthetic."""
     def setUp(self):
         # Short owned roots let these tests exercise real legacy-length admission.
-        self.tmp = Path(tempfile.mkdtemp(prefix="s2b-r2-", dir=os.environ.get("TEST_TMP"))).resolve()
+        self.tmp = Path(tempfile.mkdtemp(prefix="s2b-r2-", dir=os.environ.get("TEST_TMP") or os.environ.get("RUNNER_TEMP"))).resolve()
         self.addCleanup(shutil.rmtree, self.tmp, True)
         self.tools = self.tmp / "tools"
         self.tools.mkdir()
