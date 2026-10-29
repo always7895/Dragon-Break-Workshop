@@ -335,3 +335,332 @@ def deduplicate(candidates):
                     "reasons": ["MIRROR_EVIDENCE_CONFLICT"] if conflict else [],
                     "observations": reports})
     return out
+
+
+# S4 is a separate, pure proposal contract. It never converts intake eligibility
+# into permission, and it never produces an installable/sealed plan.
+SELECTION_SCHEMA = "modops.selection.v1"
+POLICY_ORDER = ("quality", "stability", "compatibility", "performance", "maintenance",
+                "patch_complexity", "zh_tw", "coherence")
+PEAK_KINDS = ("partial_downloads", "quarantine", "extraction", "tool_install",
+              "mo2_mods", "generated_outputs", "snapshots", "rollback")
+SELECTION_RIGHTS = ("retrieve", "install", "modify", "translate", "patch",
+                    "generate", "repack", "redistribute")
+
+
+def _selection_number(value):
+    return type(value) in (int, float) and 0 <= value <= 2**50
+
+
+def _selection_resources(value, volumes):
+    _object(value, "frame_ms ram_bytes vram_bytes pagefile_bytes volumes")
+    _need(type(value["volumes"]) is dict, "RESOURCE_VOLUMES_SHAPE_INVALID")
+    _need(all(_selection_number(value[k]) for k in
+              ("frame_ms", "ram_bytes", "vram_bytes", "pagefile_bytes")), "RESOURCE_UNKNOWN")
+    _need(set(value["volumes"]) == set(volumes),
+          "VOLUME_COST_UNKNOWN")
+    for costs in value["volumes"].values():
+        _object(costs, " ".join(PEAK_KINDS))
+        _need(all(type(n) is int and 0 <= n <= 2**50 for n in costs.values()),
+              "PEAK_COST_UNKNOWN")
+
+
+def _selection_inventory_shape(inventory):
+    """Check containers before S1/S1b helpers call .get or index nested fields."""
+    fields = {
+        "objective": "status owner_pin_ms",
+        "memory": "ram_bytes",
+        "storage": "free_bytes_min",
+        "primary_gpu": "name vram_bytes driver_version",
+        "primary_display": "width height refresh_hz",
+        "cpu": "name logical_cores",
+        "fingerprint": "complete sha256",
+        "tier": "value",
+    }
+    _need(type(inventory) is dict and set(fields) <= inventory.keys(), "INVENTORY_SHAPE_INVALID")
+    for name, required in fields.items():
+        value = inventory[name]
+        _need(type(value) is dict and set(required.split()) <= value.keys(), "INVENTORY_SHAPE_INVALID")
+
+
+def _selection_context(api, request):
+    _object(request, "schema inventory supported matrix baseline variants categories pins search_limit")
+    _need(request["schema"] == "modops.selection-request.v1", "SELECTION_SCHEMA_INVALID")
+    inventory, supported, matrix = (request[k] for k in ("inventory", "supported", "matrix"))
+    _selection_inventory_shape(inventory)
+    hw = api.toolkit_sibling("hardware_inventory")
+    _need(type(supported) is dict, "SUPPORTED_SHAPE_INVALID")
+    _need(hw.valid_binding(supported), "MACHINE_NOT_QUALIFIED")
+    binding = supported["binding"]
+    try:
+        hw.validate_matrix(matrix)
+    except (ValueError, TypeError):
+        raise CatalogError("MATRIX_SHAPE_INVALID") from None
+    _need(hw.digest(matrix) == binding["matrix_sha256"], "MACHINE_BINDING_MISMATCH")
+    qualified = hw.qualify(binding["runtime"], matrix)
+    _need(qualified["status"] != "NOT_QUALIFIED", "RUNTIME_NOT_QUALIFIED")
+    _need(supported["status"] == "QUALIFIED", "MACHINE_NOT_QUALIFIED")
+    gpu, display, cpu = (inventory[k] for k in ("primary_gpu", "primary_display", "cpu"))
+    fingerprint = api.machine_fingerprint({
+        "gpu_name": gpu["name"], "gpu_vram_bytes": gpu["vram_bytes"], "gpu_driver_version": gpu["driver_version"],
+        "ram_bytes": inventory["memory"]["ram_bytes"], "cpu_name": cpu["name"], "cpu_logical_cores": cpu["logical_cores"],
+        "display_width": display["width"], "display_height": display["height"], "display_refresh_hz": display["refresh_hz"]})
+    _need(fingerprint["complete"] and fingerprint == inventory["fingerprint"], "FINGERPRINT_MISMATCH")
+    _need(hw.supported_inventory(inventory, binding["runtime"], matrix) == supported,
+          "MACHINE_BINDING_MISMATCH")
+    expected = api.default_objective(display["refresh_hz"], gpu["vram_bytes"], inventory["memory"]["ram_bytes"],
+                                     inventory["storage"]["free_bytes_min"], inventory["tier"]["value"],
+                                     inventory["objective"]["owner_pin_ms"])
+    _need(expected["status"] == "DERIVED" and expected == inventory["objective"], "OBJECTIVE_MISMATCH")
+    row = next(row for row in matrix["games"] if row["id"] == qualified["row"])
+    baseline = request["baseline"]
+    _object(baseline, "machine_sha256 runtime_row_sha256 evidence_sha256 status resources volumes pagefile")
+    _need(type(baseline["volumes"]) is dict, "BASELINE_VOLUMES_SHAPE_INVALID")
+    _need(baseline["status"] == "measured" and _digest(baseline["evidence_sha256"])
+          and baseline["machine_sha256"] == fingerprint["sha256"]
+          and baseline["runtime_row_sha256"] == digest(row), "BASELINE_UNBOUND")
+    _need(1 <= len(baseline["volumes"]) <= 16, "VOLUMES_UNKNOWN")
+    for volume, facts in baseline["volumes"].items():
+        _need(_digest(volume), "VOLUME_ID_INVALID")
+        _object(facts, "free_bytes evidence_sha256")
+        _need(type(facts["free_bytes"]) is int and 0 <= facts["free_bytes"] <= 2**50
+              and _digest(facts["evidence_sha256"]), "VOLUME_FREE_UNKNOWN")
+    page = baseline["pagefile"]
+    _object(page, "configuration_sha256 available_bytes evidence_sha256")
+    _need(page["configuration_sha256"] == digest(binding["runtime"]["pagefile"])
+          and type(page["available_bytes"]) is int and 0 <= page["available_bytes"] <= 2**50
+          and _digest(page["evidence_sha256"]), "PAGEFILE_UNKNOWN")
+    _selection_resources(baseline["resources"], baseline["volumes"])
+    categories, pins = request["categories"], request["pins"]
+    _need(type(categories) is list and 1 <= len(categories) <= 32
+          and all(_match(c, r"[a-z0-9][a-z0-9._-]*", 64) for c in categories)
+          and len(set(categories)) == len(categories), "CATEGORIES_INVALID")
+    _need(type(pins) is dict, "SHAPE_INVALID")
+    _need(set(pins) <= set(categories)
+          and all(_digest(v) for v in pins.values()), "PINS_INVALID")
+    _need(type(request["search_limit"]) is int and 1 <= request["search_limit"] <= 100000,
+          "SEARCH_LIMIT_INVALID")
+    _need(type(request["variants"]) is list and len(request["variants"]) <= 5000, "VARIANTS_INVALID")
+    return row, baseline, expected
+
+
+def _selection_variant(value, row, baseline):
+    _object(value, "source category family options compatibility rights operations safety ranking costs dependencies conflicts sha256")
+    body = {k: v for k, v in value.items() if k != "sha256"}
+    _need(_digest(value["sha256"]) and digest(body) == value["sha256"], "VARIANT_HASH_MISMATCH")
+    source = validate(value["source"])
+    _need(report(source)["status"] == "ELIGIBLE", "SOURCE_NOT_ELIGIBLE")
+    for key in ("category", "family"):
+        _need(_match(value[key], r"[a-z0-9][a-z0-9._-]*", 64), "VARIANT_ID_INVALID")
+    options = value["options"]
+    _object(options, "texture language animation physics configuration_sha256 content_sha256")
+    _need(type(options["texture"]) is int and options["texture"] in (0, 1024, 2048, 4096, 8192)
+          and all(_match(options[k], r"[a-z0-9][a-z0-9._-]*", 64) for k in ("language", "animation", "physics"))
+          and all(_digest(options[k]) for k in ("configuration_sha256", "content_sha256")), "OPTIONS_UNKNOWN")
+    compat = value["compatibility"]
+    _object(compat, "status basis runtime_row_sha256 evidence_sha256 native_mappings")
+    _need(compat["status"] == "qualified" and compat["basis"] in ("publisher", "measured")
+          and compat["runtime_row_sha256"] == digest(row) and _digest(compat["evidence_sha256"]),
+          "COMPATIBILITY_UNKNOWN")
+    _need(type(compat["native_mappings"]) is list and len(compat["native_mappings"]) <= 256,
+          "NATIVE_MAPPING_UNKNOWN")
+    mappings = [row["skse"], row["crash_logger"], *(row["required_plugin_abis"] or [])]
+    _need(all(_digest(h) and h in {digest(m) for m in mappings if m is not None}
+              for h in compat["native_mappings"]), "NATIVE_MAPPING_UNQUALIFIED")
+    rights = value["rights"]
+    _object(rights, "source_sha256 evidence decisions")
+    _object(rights["decisions"], " ".join(SELECTION_RIGHTS))
+    _evidence(rights["evidence"])
+    publishers = {_publisher(source["source"]["origin"]), _publisher(source["author"]["page"])} - {None}
+    _need(rights["source_sha256"] == digest(source)
+          and _rights_evidence_bound(rights["evidence"]["url"], source["source"]["origin"], publishers),
+          "OPERATION_RIGHTS_UNBOUND")
+    operations = value["operations"]
+    _need(type(operations) is list and set(operations) <= set(SELECTION_RIGHTS)
+          and {"retrieve", "install"} <= set(operations) and len(set(operations)) == len(operations)
+          and "redistribute" not in operations
+          and all(v in STATES for v in rights["decisions"].values())
+          and all(rights["decisions"][op] == "allowed" for op in operations), "OPERATION_RIGHT_NOT_ALLOWED")
+    for op in ("modify", "translate"):
+        _need(op not in operations or source["rights"][op] == "allowed", "SOURCE_OPERATION_NOT_ALLOWED")
+    safety = value["safety"]
+    _object(safety, "status evidence_sha256 cost")
+    _need(safety["status"] == "qualified" and _digest(safety["evidence_sha256"])
+          and safety["cost"] == "free", "INSTALLATION_UNSAFE")
+    ranking = value["ranking"]
+    _object(ranking, "scores reviewed_on evidence_sha256")
+    _object(ranking["scores"], " ".join(POLICY_ORDER))
+    _date(ranking["reviewed_on"])
+    _need(_digest(ranking["evidence_sha256"])
+          and all(type(n) is int and 0 <= n <= 100 for n in ranking["scores"].values()), "RANKING_UNKNOWN")
+    costs = value["costs"]
+    _need(type(costs) is list and 1 <= len(costs) <= 64, "COST_UNKNOWN")
+    seen, matching = set(), []
+    for cost in costs:
+        _object(cost, "machine_sha256 runtime_row_sha256 options_sha256 baseline_sha256 evidence_sha256 status resources")
+        _need(_digest(cost["machine_sha256"]) and cost["machine_sha256"] not in seen, "COST_IDENTITY_INVALID")
+        seen.add(cost["machine_sha256"])
+        if cost["machine_sha256"] == baseline["machine_sha256"]:
+            matching.append(cost)
+    _need(len(matching) == 1, "COST_UNKNOWN")
+    cost = matching[0]
+    _need(cost["status"] == "measured" and _digest(cost["evidence_sha256"])
+          and cost["runtime_row_sha256"] == digest(row) and cost["options_sha256"] == digest(options)
+          and cost["baseline_sha256"] == digest(baseline), "COST_UNBOUND")
+    _selection_resources(cost["resources"], baseline["volumes"])
+    deps = value["dependencies"]
+    _need(type(deps) is list and len(deps) <= 256, "DEPENDENCY_UNKNOWN")
+    for dep in deps:
+        _object(dep, "requirement variant_sha256")
+        _need(_digest(dep["variant_sha256"]) and dep["requirement"] in source["dependencies"]["requirements"],
+              "DEPENDENCY_UNBOUND")
+    _need(sorted((canonical(d["requirement"]) for d in deps)) ==
+          sorted(canonical(d) for d in source["dependencies"]["requirements"]), "DEPENDENCY_UNMATCHED")
+    conflicts = value["conflicts"]
+    _need(type(conflicts) is list and len(conflicts) <= 5000
+          and all(_digest(h) for h in conflicts), "CONFLICTS_UNKNOWN")
+    return cost["resources"]
+
+
+def _selection_projection(baseline, selected, costs):
+    total = {k: baseline["resources"][k] for k in ("frame_ms", "ram_bytes", "vram_bytes", "pagefile_bytes")}
+    volumes = {v: dict(c) for v, c in baseline["resources"]["volumes"].items()}
+    for key in sorted(selected):
+        for name in total:
+            total[name] += costs[key][name]
+        for volume in volumes:
+            for kind in PEAK_KINDS:
+                volumes[volume][kind] += costs[key]["volumes"][volume][kind]
+    total["volumes"] = {v: {"components": c, "peak_bytes": sum(c.values())} for v, c in sorted(volumes.items())}
+    return total
+
+
+def _selection_fits(projection, baseline, objective):
+    return (projection["frame_ms"] <= objective["effective_budget_ms"]
+            and projection["ram_bytes"] <= objective["limits"]["ram_mib"] * 2**20
+            and projection["vram_bytes"] <= objective["limits"]["vram_mib"] * 2**20
+            and projection["pagefile_bytes"] <= baseline["pagefile"]["available_bytes"]
+            and all(p["peak_bytes"] <= baseline["volumes"][v]["free_bytes"]
+                    for v, p in projection["volumes"].items()))
+
+
+def _selection_closure(key, variants, cache, visiting):
+    """Memoize shared subgraphs; a diamond must not cause exponential traversal."""
+    _need(key not in visiting, "DEPENDENCY_CYCLE")
+    if key in cache:
+        return cache[key]
+    chosen = {key}
+    for dep in variants[key]["dependencies"]:
+        target = variants.get(dep["variant_sha256"])
+        requirement = dep["requirement"]
+        _need(target is not None and target["source"]["file"]["id"] == requirement["id"]
+              and target["source"]["release"]["id"] == requirement["release"]
+              and target["source"]["release"]["version"] == requirement["version"], "DEPENDENCY_UNMATCHED")
+        chosen.update(_selection_closure(dep["variant_sha256"], variants, cache, visiting | {key}))
+    cache[key] = chosen
+    return chosen
+
+
+def select(api, request):
+    """Deterministic bounded search over explicit, evidence-bound S3 variants.
+
+    Scores sum across the required categories in policy order, never weighted by
+    popularity. Costs are conservative additive peaks above a measured baseline.
+    All evidence is a retained claim, not runtime acceptance or verified rights.
+    """
+    result = {"schema": SELECTION_SCHEMA, "status": "UNKNOWN", "reasons": [], "selected": [],
+              "excluded": [], "alternatives": [], "projection": None, "authority": "NONE",
+              "runtime_accepted": False, "tool_manifests_bound": False}
+    try:
+        row, baseline, objective = _selection_context(api, request)
+        variants, costs, rejected, sources = {}, {}, {}, []
+        for value in request["variants"]:
+            key = digest(value)
+            try:
+                sources.append(validate(value["source"]))
+            except (CatalogError, ValueError, TypeError, KeyError):
+                pass
+            try:
+                resources = _selection_variant(value, row, baseline)
+                key = value["sha256"]
+                variants[key], costs[key] = value, resources
+            except CatalogError as exc:
+                if str(exc) in {"SHAPE_INVALID", "RESOURCE_VOLUMES_SHAPE_INVALID"}:
+                    raise
+                # Source handoffs are exclusions, not implicit adapter admission.
+                rejected[key] = "SOURCE_NOT_ELIGIBLE" if str(exc) == "SOURCE_NOT_ELIGIBLE" else "VARIANT_INELIGIBLE"
+        groups = deduplicate(sources)
+        bad_sources = {g["identity_sha256"] for g in groups if g["status"] == "EXCLUDE"}
+        for key, value in list(variants.items()):
+            if identity(value["source"]) in bad_sources:
+                rejected[key] = "MIRROR_EVIDENCE_CONFLICT"
+                del variants[key]
+        # A dependency must match the exact S3 file/release/version and explicit
+        # variant, not another release with the same label. Cycles exclude callers.
+        closures, cache = {}, {}
+        for key in sorted(variants):
+            try:
+                closures[key] = _selection_closure(key, variants, cache, set())
+            except CatalogError:
+                rejected[key] = "DEPENDENCY_CYCLE_OR_UNMATCHED"
+        eligible = set(variants) - set(rejected)
+        categories = sorted(request["categories"])
+        _need(all(pin in eligible and variants[pin]["category"] == category
+                  and _selection_fits(_selection_projection(baseline, closures[pin], costs), baseline, objective)
+                  for category, pin in request["pins"].items()), "PIN_INELIGIBLE")
+        options = [[request["pins"][c]] if c in request["pins"] else
+                   sorted(k for k in eligible if variants[k]["category"] == c) for c in categories]
+        result["excluded"] = [{"sha256": k, "reason": v} for k, v in sorted(rejected.items())]
+        result["binding"] = {"supported_sha256": request["supported"]["binding_sha256"],
+                             "runtime_row_sha256": digest(row), "baseline_sha256": digest(baseline),
+                             "objective_sha256": objective["objective_sha256"],
+                             "variants_sha256": digest(sorted(digest(v) for v in request["variants"])),
+                             "categories": categories, "pins": request["pins"], "search_limit": request["search_limit"]}
+        best, best_score, ties, attempts = None, None, set(), 0
+        def search(index, chosen):
+            nonlocal best, best_score, ties, attempts
+            attempts += 1
+            _need(attempts <= request["search_limit"], "SEARCH_LIMIT_EXCEEDED")
+            if index < len(categories):
+                for key in options[index]:
+                    expanded = chosen | closures[key]
+                    values = [variants[k] for k in expanded]
+                    if (len({v["family"] for v in values}) != len(values)
+                            or len({v["category"] for v in values}) != len(values)
+                            or any(set(v["conflicts"]) & expanded for v in values)):
+                        continue
+                    if not _selection_fits(_selection_projection(baseline, expanded, costs), baseline, objective):
+                        continue
+                    search(index + 1, expanded)
+                return
+            if any(variants[k]["category"] not in categories for k in chosen):
+                return
+            score = tuple(sum(variants[k]["ranking"]["scores"][name] for k in chosen) for name in POLICY_ORDER)
+            frozen = tuple(sorted(chosen))
+            if best_score is None or score > best_score:
+                best, best_score, ties = frozen, score, set()
+            elif score == best_score and frozen != best:
+                ties.update(set(frozen) ^ set(best))
+        search(0, set())
+        _need(best is not None, "NO_FEASIBLE_SELECTION")
+        if ties:
+            result["excluded"].extend({"sha256": k, "reason": "EXACT_TIE_REQUIRES_PIN"} for k in sorted(ties))
+        _need(not ties, "EXACT_TIE_REQUIRES_PIN")
+        result["selected"] = list(best)
+        result["projection"] = _selection_projection(baseline, best, costs)
+        result["alternatives"] = [{"sha256": k, "scores": variants[k]["ranking"]["scores"],
+                                   "resources": costs[k], "reason": "NOT_IN_HIGHEST_FEASIBLE_SET"}
+                                  for k in sorted(eligible - set(best))]
+        result["status"] = "SELECTED_UNSEALED"
+    except CatalogError as exc:
+        if str(exc) in {"SHAPE_INVALID", "INVENTORY_SHAPE_INVALID", "SELECTION_SCHEMA_INVALID",
+                        "SUPPORTED_SHAPE_INVALID", "MATRIX_SHAPE_INVALID",
+                        "BASELINE_VOLUMES_SHAPE_INVALID", "RESOURCE_VOLUMES_SHAPE_INVALID",
+                        "CATEGORIES_INVALID", "SEARCH_LIMIT_INVALID", "VARIANTS_INVALID", "VOLUME_ID_INVALID"}:
+            raise
+        result["reasons"] = [str(exc)]
+        result["status"] = "NOT_QUALIFIED" if str(exc) == "RUNTIME_NOT_QUALIFIED" else "UNKNOWN"
+    except (KeyError, TypeError, ValueError, RecursionError, api.ModopsError):
+        raise CatalogError("SELECTION_INPUT_INVALID") from None
+    result["sha256"] = digest(result)
+    return result

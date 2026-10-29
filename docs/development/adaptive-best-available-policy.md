@@ -29,6 +29,8 @@
 
 `plan-new-modlist` 依此順序逐項比較候選的審查分數，不看名稱、框架或人氣；分數完全相同時不自動決定，須以 pin、排除或有證據的審查差異處理。
 
+S4 `select-candidates` applies the same lexicographic order to summed evidence scores across required categories, subject to exact S1/S1b binding and measured baseline/variant resource ceilings. Missing compatibility, operation rights, installation safety, pagefile or per-volume peak costs excludes; an exact feasible-set tie selects neither without an eligible owner pin. Its `SELECTED_UNSEALED` proposal binds options and projections, not tool manifests, installation permission or runtime acceptance. See the [S4 request contract](../NEW-MODLIST-PLANNER.md#hardware-bound-selection-proposal-s4).
+
 ## 重大替換前的必要評估
 
 - **Dependency**：列出直接／間接相依、版本要求、被替換元件的所有消費者及必須同時遷移的項目。

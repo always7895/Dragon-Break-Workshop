@@ -272,6 +272,12 @@ class UnchangedCodeTests(unittest.TestCase):
         '    q = actions.add_parser("inspect"); q.add_argument("--from", dest="from_path", required=True); q.set_defaults(func=cmd_font_store)\n',
         '    q = actions.add_parser("list"); q.set_defaults(func=cmd_font_store)\n',
     )
+    # AUTO-S4 (private-evidence/reviews/auto-all-20261024/TASK-S4.md): the read-only select-candidates command; exactly these parser bytes.
+    ADDED_SELECT_CANDIDATES = (
+        '    p = sub.add_parser("select-candidates", help="read-only hardware-bound S3 proposal; stdout only, never a sealed plan")\n',
+        '    p.add_argument("--input", required=True, help="selection request JSON with immutable machine, runtime and measured cost evidence")\n',
+        '    p.set_defaults(func=cmd_select_candidates, guard=selection_destinations)\n',
+    )
     # private-evidence/reviews/autonomy-s2-20261007/IMPLEMENT-TASK.md + PLAN-R3 P2-2:
     # Only these two diagnostic parser lines; retain every existing main/helper pin.
     ADDED_AUTONOMY_INSPECT = (
@@ -379,7 +385,7 @@ class UnchangedCodeTests(unittest.TestCase):
         stripped = main.replace(self.ADDED_MAIN, "", 1).replace(self.ADDED_MAIN_2, "", 1)
         self.assertEqual(stripped.count(self.ADDED_RECORDS), 1)
         stripped = stripped.replace(self.ADDED_RECORDS, "", 1)
-        for declaration in self.ADDED_AUTO_FRAMES + self.ADDED_ZHTW_PACKED + self.ADDED_AUTONOMY_STATUS + self.ADDED_AUTONOMY_INSPECT + self.ADDED_AUTOPILOT + self.ADDED_VERIFY_LAUNCH_MARKER + self.ADDED_RECOVER_LAUNCH + self.ADDED_OBSERVED_LAUNCH + self.ADDED_DEDICATED_INSTANCE + self.ADDED_ROUTE_STATE + self.ADDED_LOCALIZE_AUTOMATED + self.ADDED_AUTOMATED_PLAN + self.ADDED_AUTOMATED_ACQUIRE + self.ADDED_AUTOMATED_INSTALL_AUDIT + self.ADDED_HARDWARE_INVENTORY + self.ADDED_SUPPORTED_RUNTIME + self.ADDED_FONT_STORE:
+        for declaration in self.ADDED_AUTO_FRAMES + self.ADDED_ZHTW_PACKED + self.ADDED_AUTONOMY_STATUS + self.ADDED_AUTONOMY_INSPECT + self.ADDED_AUTOPILOT + self.ADDED_VERIFY_LAUNCH_MARKER + self.ADDED_RECOVER_LAUNCH + self.ADDED_OBSERVED_LAUNCH + self.ADDED_DEDICATED_INSTANCE + self.ADDED_ROUTE_STATE + self.ADDED_LOCALIZE_AUTOMATED + self.ADDED_AUTOMATED_PLAN + self.ADDED_AUTOMATED_ACQUIRE + self.ADDED_AUTOMATED_INSTALL_AUDIT + self.ADDED_HARDWARE_INVENTORY + self.ADDED_SUPPORTED_RUNTIME + self.ADDED_FONT_STORE + self.ADDED_SELECT_CANDIDATES:
             self.assertEqual(stripped.splitlines(keepends=True).count(declaration), 1)
             stripped = stripped.replace(declaration, "", 1)
         guard = '    p.set_defaults(func=cmd_plan_new_modlist, guard=new_plan_destinations)\n'
@@ -401,7 +407,7 @@ class UnchangedCodeTests(unittest.TestCase):
                          *((line, line.replace('diagnostic only', 'admission', 1)) for line in self.ADDED_AUTONOMY_INSPECT[:1]),
                          *((line, line + '    p.add_argument("--enable", action="store_true")\n') for line in self.ADDED_AUTONOMY_INSPECT[1:]),
                          *((line, line + '    p.add_argument("--unbound-facts", action="store_true")\n') for line in self.ADDED_AUTOMATED_PLAN + self.ADDED_AUTOMATED_ACQUIRE + self.ADDED_AUTOMATED_INSTALL_AUDIT),
-                         *((line, line + '    p.add_argument("--enable", action="store_true")\n') for line in self.ADDED_DEDICATED_INSTANCE + self.ADDED_VERIFY_LAUNCH_MARKER + self.ADDED_RECOVER_LAUNCH + self.ADDED_OBSERVED_LAUNCH + self.ADDED_ROUTE_STATE + self.ADDED_LOCALIZE_AUTOMATED + self.ADDED_HARDWARE_INVENTORY + self.ADDED_SUPPORTED_RUNTIME + self.ADDED_FONT_STORE),
+                         *((line, line + '    p.add_argument("--enable", action="store_true")\n') for line in self.ADDED_DEDICATED_INSTANCE + self.ADDED_VERIFY_LAUNCH_MARKER + self.ADDED_RECOVER_LAUNCH + self.ADDED_OBSERVED_LAUNCH + self.ADDED_ROUTE_STATE + self.ADDED_LOCALIZE_AUTOMATED + self.ADDED_HARDWARE_INVENTORY + self.ADDED_SUPPORTED_RUNTIME + self.ADDED_FONT_STORE + self.ADDED_SELECT_CANDIDATES),
                          ('guard=catalog_export_destinations', 'guard=plan_destinations'),
                          ('guard=new_plan_destinations', 'guard=plan_destinations'),
                          ('            pd_marker_guard(args.report, "PANDORA_REPORT_IN_TOOL_ROOT", "--report")\n', ""),

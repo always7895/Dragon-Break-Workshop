@@ -21628,6 +21628,44 @@ def cmd_supported_runtime(args):
                           "FAIL" if value["status"] == "HARD_STOP" else "NEEDS_HUMAN")
 
 
+def selection_destinations(args):
+    """S4 has no output writer; even the generic stage report is disabled."""
+    args.write_report = None
+    supplied = args.report is not None
+    args.report = None
+    if supplied:
+        raise ModopsError("SELECTION_STDOUT_ONLY", "selection writes stdout only; --report is not supported")
+
+
+def cmd_select_candidates(args):
+    """Read one bounded local proposal request; never discover or mutate a target."""
+    catalog = toolkit_sibling("autonomy_supply")._catalog()
+    def unique(pairs):
+        value = {}
+        for key, item in pairs:
+            if key in value:
+                raise ValueError("duplicate key")
+            value[key] = item
+        return value
+    def finite_float(text):
+        value = float(text)
+        if not math.isfinite(value):
+            raise ValueError("nonfinite")
+        return value
+    try:
+        with Path(args.input).open("rb") as stream:
+            raw = stream.read((16 << 20) + 1)
+        if len(raw) > 16 << 20:
+            raise ValueError("input size")
+        request = json.loads(raw.decode("utf-8"), object_pairs_hook=unique, parse_float=finite_float,
+                             parse_constant=lambda value: (_ for _ in ()).throw(ValueError("nonfinite")))
+        proposal = catalog.select(sys.modules[__name__], request)
+    except (OSError, ValueError, TypeError, RecursionError):
+        raise ModopsError("SELECTION_INPUT_INVALID", "selection input is unreadable or malformed; no path is shown") from None
+    print(catalog.canonical(proposal).decode("utf-8"))
+    return 0 if proposal["status"] == "SELECTED_UNSEALED" else 3
+
+
 DT_BASE, DT_CUSTOM = "SKSE/Plugins/SSEDisplayTweaks.ini", "SKSE/Plugins/SSEDisplayTweaks_Custom.ini"
 GENERATED_SETTINGS_MOD = "ModOps Generated Settings"
 
@@ -23146,6 +23184,9 @@ def main(argv=None):
     p.set_defaults(func=cmd_hardware_inventory, guard=inventory_destinations)
     p = sub.add_parser("supported-runtime", help="read-only exact OS/game qualification and machine-bound configuration alternatives")
     p.set_defaults(func=cmd_supported_runtime, guard=inventory_destinations, out=None)
+    p = sub.add_parser("select-candidates", help="read-only hardware-bound S3 proposal; stdout only, never a sealed plan")
+    p.add_argument("--input", required=True, help="selection request JSON with immutable machine, runtime and measured cost evidence")
+    p.set_defaults(func=cmd_select_candidates, guard=selection_destinations)
     p = sub.add_parser("settings-check"); p.add_argument("--profile", required=True); p.add_argument("--hardware", help="hardware JSON (default: detect now)")
     p.add_argument("--apply", action="store_true"); p.set_defaults(func=cmd_settings_check)
     p = sub.add_parser("open-downloads"); p.add_argument("--cycle", help="cycle.json (default: the open auto cycle)")
