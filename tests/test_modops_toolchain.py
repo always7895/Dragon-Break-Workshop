@@ -1953,5 +1953,62 @@ class RoundThreeTests(Fixture):
                     self.assertTrue(os.path.lexists(path))
 
 
+class SelectedBoundaryTests(unittest.TestCase):
+    def test_selected_tool_does_not_widen_baseline_listing_adapter(self):
+        from test_modops_plan_seal import fixture_tool, H
+        selected = fixture_tool(H)
+        baseline = tc.load_baseline()
+        self.assertEqual([e["name"] for e in baseline["tools"]], ["7zip"])
+        with self.assertRaises(tc.ToolchainError):
+            tc.validate_tool(selected)
+        with self.assertRaises(tc.ToolchainError):
+            tc.validate_selected_manifest(baseline)
+
+    def test_selected_preflight_capacity_failure_is_nonmutating(self):
+        pp = tc._local_module("path_preflight")
+        with tempfile.TemporaryDirectory() as temp:
+            target = Path(temp) / "never"
+            with mock.patch.object(pp, "preflight", side_effect=pp.PreflightError("PATH_SPACE", "synthetic")), self.assertRaises(tc.ToolchainError) as caught:
+                tc._selected_preflight(target, [])
+            self.assertEqual(caught.exception.code, "SELECTED_PREFLIGHT")
+            self.assertFalse(target.exists())
+
+    def test_selected_process_cap_prevents_descendant_start(self):
+        if os.name != "nt":
+            self.skipTest("Windows active-process cap")
+        with tempfile.TemporaryDirectory() as temp:
+            marker = Path(temp) / "forbidden-child"
+            script = ("# S5_CHILD_LIMIT\nimport pathlib,subprocess,sys\n"
+                      "try:\n p=subprocess.Popen([sys.executable,'-I','-B','-c',"
+                      "'import pathlib,sys; pathlib.Path(sys.argv[1]).write_bytes(b\"child\")',sys.argv[1]])\n"
+                      "except OSError:\n print('CHILD_BLOCKED')\n"
+                      "else:\n p.wait(); print('CHILD_STARTED')\n")
+            code, raw = tc.run_bounded(modops, [sys.executable, "-I", "-B", "-c", script, str(marker)],
+                                      temp, dict(os.environ, TEMP=temp, TMP=temp), 10, 4096, process_limit=1)
+            self.assertEqual((code, raw.strip()), (0, b"CHILD_BLOCKED"))
+            self.assertFalse(marker.exists())
+
+    def test_invalid_process_cap_refuses_before_process_creation(self):
+        for bound in (0, True, 65):
+            with self.subTest(bound=bound), mock.patch.object(modops.subprocess, "Popen", side_effect=AssertionError("dispatch")):
+                with self.assertRaises(tc.ToolchainError) as caught:
+                    tc.run_bounded(modops, [], self, {}, 10, 4096, process_limit=bound)
+                self.assertEqual(caught.exception.code, "TOOLCHAIN_LIMITS_INVALID")
+
+
+    def test_selected_version_recipe_retains_native_cleanup_evidence(self):
+        if os.name != "nt":
+            self.skipTest("Windows bounded native recipe")
+        with tempfile.TemporaryDirectory() as temp:
+            # Existing interpreter is a harness probe, not a qualified candidate.
+            try:
+                result = tc._selected_native(modops, Path(sys.executable), Path(temp),
+                                             {"seconds":30, "stdout_bytes":4096, "processes":3})
+            except tc.ToolchainError as exc:
+                self.fail(repr(exc.record))
+            self.assertEqual(result["result"]["Stdout"].strip(), "Python " + sys.version.split()[0])
+            self.assertEqual(result["result"]["PostExitAccounting"], "POST_EXIT_EMPTY")
+            self.assertEqual(result["result"]["FinalCleanupAccounting"], "FINAL_CLEANUP_EMPTY")
+
 if __name__ == "__main__":
     unittest.main()

@@ -1,5 +1,13 @@
 ﻿#Requires -Version 5.1
 # Development-only child ownership. Never invoke historical runtime wrappers here.
+[CmdletBinding(DefaultParameterSetName='Library')]
+param(
+ [Parameter(Mandatory=$true,ParameterSetName='SelectedProbe')][switch]$SelectedVersionProbe,
+ [Parameter(Mandatory=$true,ParameterSetName='SelectedProbe')][string]$SelectedExecutable,
+ [Parameter(Mandatory=$true,ParameterSetName='SelectedProbe')][string]$SelectedWorkspace,
+ [Parameter(Mandatory=$true,ParameterSetName='SelectedProbe')][ValidateRange(1,120)][int]$SelectedTimeoutSeconds,
+ [Parameter(Mandatory=$true,ParameterSetName='SelectedProbe')][ValidateRange(1,1048576)][int]$SelectedMaxOutputBytes
+)
 Set-StrictMode -Version Latest
 if (-not ('ModOps.Development.BoundedNative' -as [type])) {
 Add-Type -TypeDefinition @'
@@ -179,4 +187,15 @@ function Invoke-BoundedNative {
  try { $application = Resolve-BoundedApplication -FilePath $FilePath }
  catch { return [pscustomobject]@{Reason='START_FAILED';ExitCode=-1;RootProcessId=-1;RootProcessExited=$false;PostExitAccounting='NOT_STARTED';FinalCleanupAccounting='NOT_OBSERVED';Stdout='';Stderr='';ElapsedMilliseconds=0;ProcessTreeClean=$false;StdoutUTF8Valid=$false;StderrUTF8Valid=$false} }
  return [ModOps.Development.BoundedNative]::Run($application,$ArgumentList,$WorkingDirectory,$TimeoutSeconds,$MaxOutputBytes)
+}
+
+if ($SelectedVersionProbe) {
+ $ErrorActionPreference = 'Stop'
+ try {
+  $result = Invoke-BoundedNative -FilePath $SelectedExecutable -ArgumentList @('--version') -WorkingDirectory $SelectedWorkspace -TimeoutSeconds $SelectedTimeoutSeconds -MaxOutputBytes $SelectedMaxOutputBytes
+  $result | ConvertTo-Json -Compress -Depth 4
+ } catch {
+  [Console]::WriteLine($_.Exception.ToString())
+  exit 1
+ }
 }

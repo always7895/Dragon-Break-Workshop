@@ -30,6 +30,29 @@ Variant rights bind `source_sha256`, publisher-scoped `evidence` (`url`, `sha256
 
 Evidence digests bind claims, not their truth. Retain and verify the underlying measurements, source permissions and safety reviews separately. Reordering candidate/category inputs preserves proposal bytes; changing a variant, runtime row, machine, baseline or owner pin invalidates the proposal digest. S4 is not consumed by legacy acquisition/installation, never emits `PLAN_SEALED`, and does not enable any automatic-pipeline capability.
 
+## Standalone post-selection seal (S5)
+
+The [selected-tool route](TOOL-PROVISIONING.md#selected-tools-and-standalone-plan-sealing-s5)
+stores and recomputes the S4 request/proposal; it does not convert or overwrite the
+legacy planner format below. Only exact selected variants and their operation
+mappings determine tools. Unselected alternatives cannot add tools, and an absent
+mapping or unqualified platform/tool dependency blocks admission rather than
+becoming an empty requirement.
+
+The full `modops.plan-seal.v1` evidence binds the proposal, ready baseline,
+runtime-specific tool/component closure, manifests and schemas, scans, installed
+hashes and identities, process adapter, executor/wrapper bytes and current
+policy/amendment/consent/formal-protection bindings. Ordered lifecycle receipts
+bind the provision evidence and the full seal, not a summary. Detected tool drift
+durably invalidates the seal even if the bytes are restored; explicit invalidation
+can list dependent receipt digests. Verification therefore requires a fresh write guard.
+
+The shipped selected manifest/map are empty and the capability is disabled.
+S5 does not alter legacy acquisition/installation; S6 owns that consumer cutover.
+A `PLAN_SEALED` record is local toolchain evidence, never download/install consent,
+generation readiness, runtime PASS or FINAL_ACCEPT.
+
+
 ## Legacy planner invocation
 ```powershell
 python tools/modops.py --report plan-report.json plan-new-modlist --candidates candidates.json --request request.json --hardware hardware.json --out plan.json [--target-mo2 <empty MO2 instance>]

@@ -3423,7 +3423,7 @@ def claude_attestation():
 class WinJob:
     """A kill-on-close Windows job holding a process started suspended, so none of its descendants can start outside it."""
 
-    def __init__(self, proc):
+    def __init__(self, proc, max_processes=None):
         import ctypes
         from ctypes import wintypes
         self.ctypes, self.k32 = ctypes, ctypes.WinDLL("kernel32", use_last_error=True)
@@ -3449,6 +3449,9 @@ class WinJob:
         self.proc, self.handle = proc, k32.CreateJobObjectW(None, None)
         limits = Extended()
         limits.basic.flags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        if max_processes is not None:
+            limits.basic.flags |= 0x8  # JOB_OBJECT_LIMIT_ACTIVE_PROCESS, armed before resume
+            limits.basic.active_limit = max_processes
         if not self.handle or not k32.SetInformationJobObject(self.handle, 9, ctypes.byref(limits), ctypes.sizeof(limits)) \
                 or not k32.AssignProcessToJobObject(self.handle, int(proc._handle)):
             self.close()
@@ -3492,7 +3495,7 @@ def run_claude(argv: list, stdin: bytes, cwd: str, env: dict, timeout: float, on
 
 
 def run_cli(tag: str, argv: list, stdin: bytes, cwd: str, env: dict, timeout: float, on_event=None,
-            limit: int = CLAUDE_OUTPUT_LIMIT) -> tuple[int, bytes]:
+            limit: int = CLAUDE_OUTPUT_LIMIT, *, max_processes=None) -> tuple[int, bytes]:
     """Run a subscription CLI (or install-new-modlist's 7-Zip) in a kill-on-close job with a hard deadline; error codes start
     with tag. With on_event, every stdout line must be a JSON object and goes to on_event, which raises to stop the run;
     otherwise stdout (at most limit bytes) is returned.
@@ -3500,10 +3503,12 @@ def run_cli(tag: str, argv: list, stdin: bytes, cwd: str, env: dict, timeout: fl
     an error. stderr is counted, never kept or shown: it can name the account."""
     if os.name != "nt":
         raise ModopsError(tag + "_UNSUPPORTED", "the subscription translators run on Windows only")
+    if max_processes is not None and (type(max_processes) is not int or not 1 <= max_processes <= 64):
+        raise ModopsError(tag + "_LIMITS_INVALID", "invalid active-process bound")
     proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=cwd, env=env,
                             creationflags=0x08000000 | 0x00000004)  # CREATE_NO_WINDOW | CREATE_SUSPENDED
     try:
-        job = WinJob(proc)
+        job = WinJob(proc) if max_processes is None else WinJob(proc, max_processes)
     except OSError:
         proc.kill()
         proc.wait()
@@ -21666,6 +21671,19 @@ def cmd_select_candidates(args):
     return 0 if proposal["status"] == "SELECTED_UNSEALED" else 3
 
 
+def cmd_selected_tools(args):
+    """Standalone S5 records; stdout is a redacted result, never tool authority."""
+    tc = toolkit_sibling("autopilot").toolchain_module()
+    try:
+        result = tc.selected_command(sys.modules[__name__], args.run_root, args.action)
+    except (tc.ToolchainError, OSError, ValueError, KeyError, TypeError) as exc:
+        code = exc.code if isinstance(exc, tc.ToolchainError) else "SELECTED_INPUT_INVALID"
+        print(json.dumps({"status": "REFUSED", "code": code}, sort_keys=True))
+        return 4 if code == "SELECTED_DEFER" else 5 if code == "SELECTED_HARD_STOP" else 3
+    print(json.dumps(result, sort_keys=True))
+    return 0
+
+
 DT_BASE, DT_CUSTOM = "SKSE/Plugins/SSEDisplayTweaks.ini", "SKSE/Plugins/SSEDisplayTweaks_Custom.ini"
 GENERATED_SETTINGS_MOD = "ModOps Generated Settings"
 
@@ -23187,6 +23205,10 @@ def main(argv=None):
     p = sub.add_parser("select-candidates", help="read-only hardware-bound S3 proposal; stdout only, never a sealed plan")
     p.add_argument("--input", required=True, help="selection request JSON with immutable machine, runtime and measured cost evidence")
     p.set_defaults(func=cmd_select_candidates, guard=selection_destinations)
+    p = sub.add_parser("selected-tools", allow_abbrev=False, help="standalone selected-tool admission and seal; no autopilot cutover")
+    p.add_argument("--run-root", required=True, help="existing toolkit-owned selected run; fixed stored S4 artifacts only")
+    p.add_argument("--action", required=True, choices=("validate", "provision", "seal", "verify"))
+    p.set_defaults(func=cmd_selected_tools, guard=selection_destinations)
     p = sub.add_parser("settings-check"); p.add_argument("--profile", required=True); p.add_argument("--hardware", help="hardware JSON (default: detect now)")
     p.add_argument("--apply", action="store_true"); p.set_defaults(func=cmd_settings_check)
     p = sub.add_parser("open-downloads"); p.add_argument("--cycle", help="cycle.json (default: the open auto cycle)")

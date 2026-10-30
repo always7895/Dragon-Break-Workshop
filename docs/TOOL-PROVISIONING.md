@@ -34,6 +34,90 @@ Bounds: pinned download sizes, 600 s / 32 MiB per native extraction, exactly thr
 - Receipts bind both clean scans to the sidecar, every source/output hash, the exact scanner argv and the closed environment-key list. The wrapper is identified by the fixed repository-relative `scripts/development/Defender-Scan.ps1` name and its SHA256, not the toolkit's absolute installation directory. A relocated or versioned toolkit with identical wrapper bytes admits the receipt while retaining the original argv as evidence; different wrapper bytes refuse. Admission still checks the exact executable/switches and related source/output scan roots. `PRESENT`, offline lookup and the closed listing adapter require these receipts. Older receipts lacking the wrapper identity or dispatch metadata are preserved and refused, not upgraded or adopted silently. No successful runtime qualification is implied by static inventory or synthetic tests.
 
 
+## Selected tools and standalone plan sealing (S5)
+
+S5 is separate from the legacy autopilot plan/acquire path. `selected_tools`
+remains disabled; this change creates no consent and enables no native generation.
+The shipped `selected-tools.json` and `selected-requirements.json` contain no
+qualified tools or requirement mappings. A missing row is unknown, not tool-free.
+No production candidate-tool provision or positive candidate runtime is claimed.
+
+```powershell
+python -B tools/modops.py selected-tools --run-root "<existing owned selected run>" --action validate
+python -B tools/modops.py selected-tools --run-root "<existing owned selected run>" --action provision
+python -B tools/modops.py selected-tools --run-root "<existing owned selected run>" --action seal
+python -B tools/modops.py selected-tools --run-root "<existing owned selected run>" --action verify
+```
+
+- The CLI accepts only those actions and fixed stored artifact names, not arbitrary
+  executables, switches, input/output paths or `--report`. Output is redacted JSON.
+  `validate` is read-only. Other actions require fresh capability/consent, Stop,
+  owner-activity and formal-protection checks. A caller must first use
+  `create_selected_run` with the verified S4 request/proposal, five complete
+  predecessor lifecycle receipts, current bindings, optional extra protected roots and
+  an already admitted `baseline_root`. Creation derives the configured MO2/game roots
+  and formal-save roots itself, using the configured formal-baseline source shared
+  with the CLI guard. Caller extras only extend protection; labels from the configured
+  root list are not paths. Non-ASCII owned roots refuse. Hand-created or copied run
+  folders are not adopted.
+- The two manifests and their closed schemas are independently code-pinned.
+  Resolution recomputes S4, then includes only exact selected-variant/operation
+  mappings and the exact runtime's platform prerequisites. Explicit `NONE` needs
+  evidence. The fixed baseline's receipt, root identity, files and clean scans are
+  reverified; selection never widens its manifest or listing adapter.
+- Each selected file and embedded component has release-scoped identity, a closed
+  dependency graph, applicable local-use terms, separate binary-redistribution
+  status and exact runtime-row binding. Signing is explicitly `NOT_VERIFIED`.
+  Official HTTPS and SHA256 do not establish authenticity or redistribution rights.
+  Normalized tool/component ids, publishers and release/source identities exclude
+  ENB/enbdev/Boris Vorontsov and Root Builder aliases. Unknown license/provenance/runtime
+  evidence and `UNLICENSED`, `NOASSERTION`, `NONE`, `PROPRIETARY-UNKNOWN` licences refuse.
+  `AUTHORIZED` redistribution additionally requires `redistribution_evidence` with a
+  separate inventory `file`/`sha256`, exact `release`, and sorted `binaries` rows naming
+  every `.exe`/`.dll` and its SHA256. Its canonical JSON must contain exactly `schema:
+  modops.binary-redistribution.v1`, that release and binaries list, and `permission:
+  ALLOW_BINARY_REDISTRIBUTION`. The local-use licence file/digest never substitutes
+  for it. Reviewed evidence remains necessary; a digest does not prove a permission's truth.
+- The only adapter admits final portable release files, with identical source and
+  output inventories. It does not extract archives or execute installers.
+  Each exact file set is scanned before publication; those same bytes are both
+  the downloaded inputs and installed outputs. Existing Defender no-remediation,
+  signature-stability, process-cleanup and wrapper-identity checks are retained.
+- Before writes, per-volume preflight accounts for every reservation kind:
+  partial downloads, quarantine and installation use exact file bounds; extraction,
+  mods, generation and snapshots are zero because this adapter performs none;
+  rollback/metadata reserves 128 MiB. Capacity observations are not a disk lease.
+  Seal, run and invalidation each repeat path/metadata preflight before their first write.
+  Downloads have pinned public release URLs, size/hash caps and no retry.
+- Publication is one rename from a unique owned stage into an absent `toolchain`.
+  Files, root identities, graph, scans and preflight are bound by the receipt.
+  Replay is verification only. Failed/unknown attempts retain a durable intent;
+  rollback deletes only unchanged files and empty directories whose creation
+  identities and ancestors still match. Nothing adopts or repairs foreign bytes.
+- A sealed tool can run only its fixed `--version` probe in an owned empty workspace.
+  A fixed `Bounded-Native.ps1 -File -SelectedVersionProbe` entry passes paths as argv,
+  never PowerShell source text. The existing `Invoke-BoundedNative` supplies timeout/output/process-tree evidence;
+  the outer Windows job caps the complete tree at three active processes, including
+  PowerShell and the CLR/resource compilers needed to load the wrapper. The same
+  bound remains armed during the payload probe. Every executable/library/script
+  is rehashed before and after. Deny-write/deny-delete handles remain open on every
+  inventoried file and its path ancestors through process exit; pre-dispatch hashes
+  are computed on those held file handles.
+  Unexpected outputs, failed cleanup or ambiguous execution retain the intent and
+  invalidate use. This is neither a generator adapter nor MO2 execution permission.
+  The owned-output API rejects external paths and retains unexpected links/outputs
+  without following or deleting them. This is not an OS sandbox against arbitrary
+  native writes outside that API; no unqualified executable is admitted.
+- `seal_selected_plan` emits `TOOLCHAIN_READY` then `PLAN_SEALED`, binding the full
+  proposal, baseline, manifests, runtime, component inventories, scan/provision
+  evidence, executor/wrapper hashes, policy/amendment/consent/formal-baseline
+  bindings and ownership. Verification requires `before_mutation`: detected tool
+  drift appends `invalidation.json` with `TOOL_DRIFT` and the sealed digest before
+  refusal. Restoring bytes does not revive the seal. Explicit invalidation can also
+  bind dependent receipt digests. Old evidence is preserved; no automatic reseal
+  or replay. Provisioning or sealing does not establish runtime acceptance.
+
+
 ## Official Pandora Behaviour Engine archive (`ensure-pandora`)
 
 `python tools/modops.py ensure-pandora [--root <folder>] [--archive <file>] [--execute] [--deadline-s 1800] [--min-free-mib 2048]` provisions the pinned official `Pandora_Behaviour_Engine_v4.4.0-beta_win-x64_net.zip` (53,458,080 bytes, SHA256 `bf7c5ae96482908c5b78c2b0558d37dbf956229e77aa8f91ae557e541b966c13`) into a private, toolkit-owned root (`MODOPS_PANDORA_ROOT`, default `%LOCALAPPDATA%\SkyrimModOps\tools\pandora`).

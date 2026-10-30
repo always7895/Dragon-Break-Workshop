@@ -28,6 +28,8 @@ import secrets
 import stat
 import sys
 import importlib.util
+import unicodedata
+from contextlib import ExitStack, contextmanager
 
 MANIFEST_SCHEMA = "modops.tool-manifest.v1"
 PROVISION_SCHEMA = "modops.baseline-provision.v1"
@@ -388,11 +390,14 @@ def require_baseline(api, root=None, *, toolkit=None):
 
 
 # ---------------------------------------------------------------------------------------------------------------- bounded runs
-def run_bounded(api, argv, cwd, env, seconds, limit):
+def run_bounded(api, argv, cwd, env, seconds, limit, *, process_limit=None):
     """(exit code, stdout) of `argv` in a kill-on-close job object with a hard deadline: when the run stops, times out or finishes, the whole process tree is ended, and a tree
     that cannot be proven gone is an error. This is the existing bounded runner of `modops.py` (run_cli); only its errors are renamed to fixed toolchain codes."""
+    options = {"limit": limit}
+    if process_limit is not None:
+        options["max_processes"] = process_limit
     try:
-        return api.run_cli("TOOLCHAIN", argv, b"", str(cwd), env, seconds, limit=limit)
+        return api.run_cli("TOOLCHAIN", argv, b"", str(cwd), env, seconds, **options)
     except api.ModopsError as exc:
         code = exc.code if isinstance(exc.code, str) and exc.code.startswith("TOOLCHAIN_") else "TOOLCHAIN_RUN_FAILED"
         raise ToolchainError(code, "the bounded run ended without a result") from None
@@ -778,7 +783,7 @@ def provision_baseline(api, manifest, root=None, *, before_mutation, run_id, gua
 
 def _local_module(name):
     """Load one fixed sibling under isolated/embedded Python, never from PATH."""
-    if name not in ("path_preflight", "modops"):
+    if name not in ("path_preflight", "modops", "autonomy"):
         raise ToolchainError("TOOLCHAIN_MODULE_INVALID")
     key = "_modops_s2b_" + name
     if key not in sys.modules:
@@ -1198,6 +1203,950 @@ def bootstrap_scan_first(api, target):
     verify_tool(entry, target)
     scan_evidence_gate(entry, target)
     return {"status": "PROVISIONED", "sidecar_sha256": SUPPLY_CHAIN_SHA256, "files": files}
+
+
+# ------------------------------------------------------------------------------------------------ standalone selected tools (AUTO-S5)
+# These pins are independent of the accepted baseline. No candidate tool is shipped.
+SELECTED_PATH = "config/tool-manifests/selected-tools.json"
+SELECTED_SCHEMA_PATH = "config/tool-manifests/selected-tools.schema.json"
+REQUIREMENTS_PATH = "config/tool-manifests/selected-requirements.json"
+SELECTED_SHA256 = "d000b5c3a3aa9c3276429900cd0c8e46505e6603a4da983f634a713b797f20a3"
+SELECTED_SCHEMA_SHA256 = "ea5fba2013f0383b3bc040aad8eaebd6a19ea5a36e688150e4b81009373e12c5"
+REQUIREMENTS_SHA256 = "e859bdab1dfe4b15e9fc4d78fc654b78335f3bcf789cf3380460f387b64efec4"
+REQUIREMENTS_SCHEMA_SHA256 = "908f9d9452af41acd387f42993c2760f5e8c93c5a30652816c4acc92ccefa3a4"
+SELECTED_RECEIPT = "selected-receipt.json"
+SELECTED_OWNER = "selected-owner.json"
+SELECTED_LOCK = ".selected-intent"
+
+
+def _selected_need(condition, code):
+    if not condition:
+        raise ToolchainError("SELECTED_" + code)
+
+
+def _selected_object(value, keys):
+    _selected_need(type(value) is dict and set(value) == set(keys.split()), "SHAPE")
+
+
+def _selected_digest(value):
+    return _sha256(_canonical(value))
+
+
+def _selected_seal(body):
+    return dict(body, sha256=_selected_digest(body))
+
+
+def _selected_record(value, keys):
+    _selected_object(value, keys + " sha256")
+    _selected_need(value["sha256"] == _selected_digest({k: v for k, v in value.items() if k != "sha256"}), "RECORD_DIGEST")
+
+
+def _selected_rows(rows, *, empty=False):
+    _selected_need(type(rows) is list and (0 if empty else 1) <= len(rows) <= 64, "INVENTORY")
+    return rows
+
+
+def _selected_files(rows, *, source=False):
+    names = set()
+    for row in _selected_rows(rows):
+        _selected_object(row, "file bytes sha256" + (" url" if source else ""))
+        _file(row["file"], "selected file")
+        _hex(row["sha256"], "selected hash")
+        _int(row["bytes"], "selected bytes", 1, 32 << 20)
+        _selected_need(row["file"].casefold() not in names and row["file"] != SELECTED_RECEIPT, "INVENTORY")
+        names.add(row["file"].casefold())
+        if source:
+            _url(row["url"], "selected URL")
+            _selected_need(re.fullmatch(r"https://github.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/releases/download/[A-Za-z0-9_.+-]+/[A-Za-z0-9_.+-]+",
+                                       row["url"]) is not None, "SOURCE")
+    _selected_need(sum(r["bytes"] for r in rows) <= 128 << 20, "INVENTORY")
+
+
+def _selected_normalize(value):
+    return "".join(c for c in unicodedata.normalize("NFKC", value).casefold() if c.isalnum())
+
+
+def _selected_rights(*identities):
+    for value in identities:
+        _str(value, "rights identity")
+        normalized = _selected_normalize(value)
+        _selected_need(not any(alias in normalized for alias in
+                              ("enbseries", "enbdev", "borisvorontsov", "rootbuilder"))
+                       and normalized != "enb", "RIGHTS_EXCLUDED")
+
+
+def _selected_license(row, files, release):
+    authorized = isinstance(row, dict) and row.get("binary_redistribution") == "AUTHORIZED"
+    _selected_need(not authorized or "redistribution_evidence" in row, "REDISTRIBUTION")
+    _selected_object(row, "id evidence_file evidence_sha256 applicability local_use terms binary_redistribution"
+                     + (" redistribution_evidence" if authorized else ""))
+    _selected_need(isinstance(row["id"], str) and _selected_normalize(row["id"]) not in
+                   ("", "unknown", "unresolved", "unlicensed", "noassertion", "none", "proprietaryunknown")
+                   and row["applicability"] == "EXACT_RELEASE_FILES"
+                   and row["local_use"] == "ALLOW_UNMODIFIED_LOCAL_USE"
+                   and isinstance(row["terms"], str) and 1 <= len(row["terms"]) <= 1000
+                   and row["terms"].lower() not in ("unknown", "unresolved"), "LICENSE")
+    _selected_need(row["binary_redistribution"] in ("AUTHORIZED", "NOT_AUTHORIZED"), "REDISTRIBUTION")
+    _selected_need(row["evidence_file"] in files and files[row["evidence_file"]]["sha256"] == row["evidence_sha256"], "LICENSE")
+    if authorized:
+        evidence = row["redistribution_evidence"]
+        _selected_object(evidence, "file sha256 release binaries")
+        binaries = [{"file": name, "sha256": item["sha256"]} for name, item in sorted(files.items())
+                    if name.lower().endswith((".exe", ".dll"))]
+        _selected_need(evidence["file"] in files and evidence["file"] != row["evidence_file"]
+                       and evidence["sha256"] == files[evidence["file"]]["sha256"]
+                       and evidence["sha256"] != row["evidence_sha256"]
+                       and evidence["release"] == release and evidence["binaries"] == binaries
+                       and bool(binaries), "REDISTRIBUTION")
+
+
+def _selected_redistribution(entry, folder):
+    for license_ in [entry["license"], *(c["license"] for c in entry["components"])]:
+        if license_["binary_redistribution"] == "AUTHORIZED":
+            evidence = license_["redistribution_evidence"]
+            expected = {"schema": "modops.binary-redistribution.v1", "release": entry["release"],
+                        "binaries": evidence["binaries"], "permission": "ALLOW_BINARY_REDISTRIBUTION"}
+            _selected_need(_selected_read(folder / evidence["file"]) == expected, "REDISTRIBUTION")
+
+
+def validate_selected_manifest(doc):
+    """Closed portable-file adapter: no archive, installer, generation or MO2 execution.
+
+    Every source is already a final portable file. There is deliberately no guessed
+    extractor or arbitrary argv. A future archive/generator adapter is a code review.
+    """
+    _selected_object(doc, "schema revision baseline_sha256 tools platform")
+    _selected_need(doc["schema"] == "modops.selected-tools.v1" and type(doc["revision"]) is int and doc["revision"] == 1
+                   and doc["baseline_sha256"] == BASELINE_MANIFEST_SHA256, "MANIFEST")
+    ids = set()
+    for entry in _selected_rows(doc["tools"], empty=True):
+        _selected_object(entry, "tool_id version publisher release sources outputs supported_runtime license provenance signing components roots adapter limits cleanup rollback")
+        name = entry["tool_id"]
+        _file(name, "selected tool")
+        _selected_rights(name, entry["publisher"], entry["release"])
+        _selected_need(name.casefold() not in ids, "DUPLICATE")
+        ids.add(name.casefold())
+        for key in ("version", "publisher"):
+            _str(entry[key], key)
+            _selected_need(entry[key].lower() not in ("unknown", "unresolved"), "IDENTITY")
+        _url(entry["release"], "release")
+        _selected_files(entry["sources"], source=True)
+        _selected_rights(*(r["url"] for r in entry["sources"]))
+        _selected_files(entry["outputs"])
+        files = {r["file"]: r for r in entry["outputs"]}
+        _selected_need(entry["outputs"] == [{k: r[k] for k in ("file", "bytes", "sha256")} for r in entry["sources"]], "ADAPTER")
+        runtime = entry["supported_runtime"]
+        _selected_object(runtime, "os architecture runtime_rows")
+        _selected_need(runtime["os"] == "Windows" and runtime["architecture"] == "x64", "RUNTIME")
+        for value in _selected_rows(runtime["runtime_rows"]):
+            _hex(value, "runtime row")
+        _selected_need(len(set(runtime["runtime_rows"])) == len(runtime["runtime_rows"]), "RUNTIME")
+        _selected_license(entry["license"], files, entry["release"])
+        _selected_need(entry["provenance"] == "PINNED_OFFICIAL_HTTPS" and entry["signing"] == "NOT_VERIFIED", "PROVENANCE")
+        graph, whole = {}, set()
+        for component in _selected_rows(entry["components"]):
+            _selected_object(component, "component_id file sha256 version publisher source identity_scope dependencies license supported_runtime provenance signing")
+            cid = component["component_id"]
+            _file(cid, "component")
+            _selected_rights(cid, component["publisher"], component["source"])
+            _selected_need(cid not in graph and component["file"] in files
+                           and component["sha256"] == files[component["file"]]["sha256"]
+                           and component["identity_scope"] in ("whole_file", "containing_binary"), "COMPONENT")
+            for key in ("version", "publisher"):
+                _str(component[key], key)
+                _selected_need(component[key].lower() not in ("unknown", "unresolved"), "COMPONENT")
+            _selected_need(component["source"] in {entry["release"], *(r["url"] for r in entry["sources"])}
+                           and component["provenance"] == entry["provenance"] and component["signing"] == entry["signing"], "PROVENANCE")
+            _selected_need(component["supported_runtime"] == runtime, "RUNTIME")
+            _selected_license(component["license"], files, entry["release"])
+            deps = _selected_rows(component["dependencies"], empty=True)
+            _selected_need(all(type(v) is str for v in deps) and len(deps) == len(set(deps)), "DEPENDENCY")
+            graph[cid] = deps
+            if component["identity_scope"] == "whole_file":
+                _selected_need(component["file"] not in whole, "COMPONENT")
+                whole.add(component["file"])
+        _selected_need(whole == set(files), "COMPONENT")
+        roots = _selected_rows(entry["roots"])
+        _selected_need(all(type(v) is str for v in roots) and len(roots) == len(set(roots)), "DEPENDENCY")
+        _selected_need(set(_selected_order(graph, roots)) == set(graph), "DEPENDENCY")
+        adapter = entry["adapter"]
+        _selected_object(adapter, "provision execute executable argv input_root output_root")
+        _selected_need(adapter["provision"] == "portable_files_v1" and adapter["execute"] == "version_probe_v1"
+                       and adapter["executable"] in files and adapter["executable"].lower().endswith(".exe")
+                       and adapter["argv"] == ["--version"] and adapter["input_root"] == "published"
+                       and adapter["output_root"] == "owned_empty_workspace", "ADAPTER")
+        _selected_object(entry["limits"], "seconds stdout_bytes processes files bytes")
+        for key, low, high in (("seconds", 1, 120), ("stdout_bytes", 1, 1 << 20), ("processes", 1, 64), ("files", 1, 64), ("bytes", 1, 128 << 20)):
+            _int(entry["limits"][key], key, low, high)
+        _selected_need(entry["limits"]["files"] == len(files) and entry["limits"]["bytes"] == sum(r["bytes"] for r in files.values())
+                       and entry["limits"]["processes"] == 3, "LIMITS")
+        _selected_need(entry["cleanup"] == "REMOVE_EMPTY_OWNED_WORKSPACE"
+                       and entry["rollback"] == "CREATION_IDENTITY_ONLY_OR_RETAIN", "ROLLBACK")
+    for row in _selected_rows(doc["platform"], empty=True):
+        _selected_object(row, "runtime_row_sha256 tool_ids")
+        _hex(row["runtime_row_sha256"], "platform runtime")
+        _selected_need(type(row["tool_ids"]) is list and all(type(x) is str for x in row["tool_ids"]), "DEPENDENCY")
+        _selected_need(len(row["tool_ids"]) == len(set(row["tool_ids"])), "DEPENDENCY")
+    _selected_need(len({r["runtime_row_sha256"] for r in doc["platform"]}) == len(doc["platform"]), "DUPLICATE")
+    return doc
+
+
+def _selected_order(graph, roots):
+    active, done, order = set(), set(), []
+    def visit(key):
+        _selected_need(key in graph and key not in active, "DEPENDENCY")
+        if key in done:
+            return
+        active.add(key)
+        for dep in sorted(graph[key]):
+            visit(dep)
+        active.remove(key)
+        done.add(key)
+        order.append(key)
+    for key in sorted(roots):
+        visit(key)
+    return order
+
+
+def selected_manifest():
+    root = Path(__file__).resolve().parents[1]
+    for path, pin in ((SELECTED_SCHEMA_PATH, SELECTED_SCHEMA_SHA256), (SELECTED_PATH, SELECTED_SHA256)):
+        raw = _read_plain(root / path, MANIFEST_LIMIT)
+        _selected_need(_sha256(raw) == pin, "MANIFEST_NOT_FIXED")
+    return validate_selected_manifest(parse_manifest(raw))
+
+
+def selected_requirements():
+    schema = _read_plain(Path(__file__).resolve().parents[1] / "config/tool-manifests/selected-requirements.schema.json", MANIFEST_LIMIT)
+    _selected_need(_sha256(schema) == REQUIREMENTS_SCHEMA_SHA256, "REQUIREMENTS_NOT_FIXED")
+    raw = _read_plain(Path(__file__).resolve().parents[1] / REQUIREMENTS_PATH, MANIFEST_LIMIT)
+    _selected_need(_sha256(raw) == REQUIREMENTS_SHA256, "REQUIREMENTS_NOT_FIXED")
+    doc = parse_manifest(raw)
+    _selected_object(doc, "schema manifest_sha256 requirements")
+    _selected_need(doc["schema"] == "modops.selected-requirements.v1" and doc["manifest_sha256"] == SELECTED_SHA256, "REQUIREMENTS")
+    seen = set()
+    for row in _selected_rows(doc["requirements"], empty=True):
+        _selected_object(row, "requirement_id selected_variant_sha256 source_candidate_sha256 operation tool_ids none_evidence_sha256")
+        _file(row["requirement_id"], "requirement")
+        for key in ("selected_variant_sha256", "source_candidate_sha256"):
+            _hex(row[key], key)
+        _selected_need(row["operation"] in ("retrieve", "install", "modify", "translate", "patch", "generate", "repack", "redistribute"), "REQUIREMENTS")
+        pair = (row["selected_variant_sha256"], row["operation"])
+        _selected_need(pair not in seen, "DUPLICATE")
+        seen.add(pair)
+        tools = _selected_rows(row["tool_ids"], empty=True)
+        _selected_need(all(type(x) is str and FILE_NAME.fullmatch(x) for x in tools) and len(tools) == len(set(tools)), "REQUIREMENTS")
+        if not tools:
+            _hex(row["none_evidence_sha256"], "explicit NONE evidence")
+        else:
+            _selected_need(row["none_evidence_sha256"] is None, "REQUIREMENTS")
+    _selected_need(len({r["requirement_id"] for r in doc["requirements"]}) == len(doc["requirements"]), "DUPLICATE")
+    return doc
+
+
+def validate_selected_requirements(api, request, proposal):
+    """Recompute S4 before consulting any candidate-tool map."""
+    catalog = api.toolkit_sibling("autonomy_supply")._catalog()
+    try:
+        _selected_need(type(proposal) is dict and proposal.get("status") == "SELECTED_UNSEALED", "PROPOSAL")
+        rebuilt = catalog.select(api, request)
+        _selected_need(rebuilt == proposal and rebuilt["status"] == "SELECTED_UNSEALED", "PROPOSAL")
+        chosen = []
+        for key in proposal["selected"]:
+            values = [v for v in request["variants"] if v["sha256"] == key]
+            _selected_need(len(values) == 1, "PROPOSAL")
+            chosen.append(values[0])
+    except (ValueError, KeyError, TypeError, RecursionError):
+        raise ToolchainError("SELECTED_PROPOSAL") from None
+    return chosen
+
+
+def resolve_selected_closure(api, request, proposal):
+    chosen = validate_selected_requirements(api, request, proposal)
+    manifest, requirements = selected_manifest(), selected_requirements()
+    catalog = api.toolkit_sibling("autonomy_supply")._catalog()
+    rows, wanted = [], set()
+    for value in chosen:
+        for operation in value["operations"]:
+            matches = [r for r in requirements["requirements"] if
+                       (r["selected_variant_sha256"], r["operation"]) == (value["sha256"], operation)]
+            _selected_need(len(matches) == 1, "REQUIREMENT_UNRESOLVED")
+            row = matches[0]
+            _selected_need(row["source_candidate_sha256"] == catalog.digest(value["source"]), "REQUIREMENTS")
+            rows.append(row)
+            wanted.update(row["tool_ids"])
+    runtime = proposal["binding"]["runtime_row_sha256"]
+    platforms = [r for r in manifest["platform"] if r["runtime_row_sha256"] == runtime]
+    _selected_need(len(platforms) == 1, "PLATFORM_UNRESOLVED")
+    wanted.update(platforms[0]["tool_ids"])
+    entries = {r["tool_id"]: r for r in manifest["tools"]}
+    for name in wanted:
+        _selected_rights(name)
+    _selected_need(wanted <= entries.keys(), "TOOL_UNPINNED")
+    selected = [entries[key] for key in sorted(wanted)]
+    _selected_need(all(runtime in e["supported_runtime"]["runtime_rows"] for e in selected), "RUNTIME")
+    return {"manifest_sha256": SELECTED_SHA256, "schema_sha256": SELECTED_SCHEMA_SHA256,
+            "requirements_sha256": REQUIREMENTS_SHA256, "requirements_schema_sha256": REQUIREMENTS_SCHEMA_SHA256,
+            "bounded_wrapper_sha256": _sha256(_read_plain(Path(__file__).resolve().parents[1] / "scripts/development/Bounded-Native.ps1", MANIFEST_LIMIT)),
+            "executor_sha256": _sha256(_read_plain(Path(__file__), 16 << 20)),
+            "runner_sha256": _sha256(_read_plain(Path(api.__file__), 16 << 20)),
+            "requirements": sorted(rows, key=lambda r: r["requirement_id"]), "platform": platforms[0], "tools": selected}
+
+
+def selected_supply_chain_gate(api, request, proposal):
+    return resolve_selected_closure(api, request, proposal)
+
+
+def _selected_root(api, root, protected):
+    _selected_need(str(root).isascii(), "ROOT_UNSAFE")
+    _selected_need(type(protected) in (list, tuple) and len(protected) >= 3, "PROTECTION_MISSING")
+    try:
+        root = api._seven_zip_plain_root(Path(root))
+        for item in protected:
+            other = api._seven_zip_plain_root(Path(item))
+            _selected_need(not (root == other or root in other.parents or other in root.parents), "ROOT_PROTECTED")
+        for parent in (root, *root.parents):
+            _selected_need(not any(os.path.lexists(parent / n) for n in ("ModOrganizer.ini", "SkyrimSE.exe", "Skyrim.ini")), "ROOT_PROTECTED")
+    except api.ModopsError:
+        raise ToolchainError("SELECTED_ROOT_UNSAFE") from None
+    return root
+
+
+def _selected_read(path, limit=16 << 20):
+    raw = _read_plain(path, limit)
+    _selected_need(_hash_file(path, len(raw)) == _sha256(raw), "INPUT_CHANGED")
+    value = parse_manifest(raw)
+    _selected_need(raw == _canonical(value), "INPUT_CHANGED")
+    return value
+
+
+def _selected_write(path, value):
+    raw = _canonical(value)
+    with open(path, "xb") as stream:
+        ident = _identity(os.fstat(stream.fileno()))
+        _selected_need(ident is not None, "IDENTITY")
+        stream.write(raw)
+        stream.flush()
+        os.fsync(stream.fileno())
+    _selected_need(_hash_file(path, len(raw)) == _sha256(raw), "INPUT_CHANGED")
+    return ident
+
+
+def _selected_bindings(value):
+    _selected_object(value, "policy_sha256 amendment_sha256 consent_sha256 consent_revision formal_baseline_sha256")
+    for key in ("policy_sha256", "amendment_sha256", "consent_sha256", "formal_baseline_sha256"):
+        _hex(value[key], key)
+    _int(value["consent_revision"], "consent revision", 1, 10000)
+
+
+def _selected_chain(chain, proposal):
+    autonomy = _local_module("autonomy")
+    _selected_need(autonomy.lifecycle_problem(chain) is None and len(chain) == 5
+                   and all(r["status"] == "COMPLETE" for r in chain)
+                   and chain[-1]["state"] == "SELECTED_UNSEALED"
+                   and chain[-1]["evidence_sha256"] == _selected_digest(proposal), "LIFECYCLE")
+
+
+def _selected_baseline(api, root):
+    root = Path(api._seven_zip_plain_root(str(root)))
+    require_baseline(api, root)
+    entry = baseline_entry(baseline_manifest(api))
+    raw = _read_plain(root / entry["receipt_file"], MANIFEST_LIMIT)
+    return {"root": str(root), "root_identity": list(_identity(os.lstat(root)) or ()),
+            "manifest_sha256": BASELINE_MANIFEST_SHA256, "receipt_sha256": _sha256(raw)}
+
+
+def _selected_protected_roots(api, extras, bindings, before_mutation):
+    """Read baseline metadata only; the fresh guard owns verification of saves."""
+    _selected_need(type(extras) in (list, tuple), "PROTECTION_MISSING")
+    ap = api.toolkit_sibling("autopilot")
+    try:
+        _, path, configured, _ = ap.FormalSaves.baseline_source(Path(api.__file__).resolve().parents[1], api.FORMAL_BASELINE)
+        _selected_need(configured, "PROTECTION_MISSING")
+        reader = api._TfRun()
+        reader.tick = lambda: _selected_need(before_mutation() == bindings, "AUTHORIZATION")
+        formal, raw = ap.FormalSaves.baseline_read(reader, path)
+        _selected_need(bool(formal) and _sha256(raw) == bindings["formal_baseline_sha256"], "PROTECTION_MISSING")
+        roots = [*(path for _, path in api.pd_protected_roots()), *formal, *extras]
+        return list(dict.fromkeys(str(p) for p in roots))
+    except (ap.Stop, api.ModopsError, OSError, ValueError, TypeError):
+        raise ToolchainError("SELECTED_PROTECTION_MISSING") from None
+
+
+def create_selected_run(api, parent, request, proposal, chain, bindings, *, trial_id, protected_roots, baseline_root, before_mutation):
+    """Create-only storage for a caller's verified S4 artifacts; never create consent.
+
+    before_mutation must reobserve the selected_tools capability, Stop, activity and
+    formal protection and return the current closed bindings. S6 supplies its owned
+    entry route; this standalone API never treats a record as fresh authorization.
+    """
+    validate_selected_requirements(api, request, proposal)
+    _selected_chain(chain, proposal)
+    _selected_bindings(bindings)
+    _file(trial_id, "trial")
+    _selected_need(callable(before_mutation) and before_mutation() == bindings, "AUTHORIZATION")
+    protected_roots = _selected_protected_roots(api, protected_roots, bindings, before_mutation)
+    baseline = _selected_baseline(api, baseline_root)
+    parent = _selected_root(api, parent, protected_roots)
+    _plain_dir(parent)
+    root = parent / ("selected-" + secrets.token_hex(16))
+    _selected_root(api, root, [*protected_roots, baseline["root"]])
+    _selected_preflight(root, [])
+    os.mkdir(root)
+    identity = _identity(os.lstat(root))
+    _selected_need(identity is not None, "IDENTITY")
+    try:
+        for name, value in (("request.json", request), ("proposal.json", proposal), ("chain.json", chain)):
+            _selected_write(root / name, value)
+        owner = _selected_seal({"schema": "modops.selected-run.v1", "run_id": chain[-1]["run_id"], "trial_id": trial_id,
+            "root_identity": list(identity), "request_sha256": _selected_digest(request), "proposal_sha256": _selected_digest(proposal),
+            "chain_sha256": _selected_digest(chain), "bindings": bindings, "baseline": baseline,
+            "protected_roots": [str(p) for p in protected_roots]})
+        _selected_write(root / SELECTED_OWNER, owner)
+    except Exception as exc:
+        raise ToolchainError("SELECTED_HARD_STOP", "incomplete owned run retained") from exc
+    return root
+
+
+def _selected_context(api, root):
+    root = _plain_dir(Path(root))
+    owner = _selected_read(root / SELECTED_OWNER)
+    _selected_record(owner, "schema run_id trial_id root_identity request_sha256 proposal_sha256 chain_sha256 bindings baseline protected_roots")
+    _selected_need(owner["schema"] == "modops.selected-run.v1"
+                   and owner["root_identity"] == list(_identity(os.lstat(root)) or ()), "OWNER")
+    _selected_object(owner["baseline"], "root root_identity manifest_sha256 receipt_sha256")
+    _selected_root(api, root, [*owner["protected_roots"], owner["baseline"]["root"]])
+    _selected_need(_selected_baseline(api, owner["baseline"]["root"]) == owner["baseline"], "BASELINE_DRIFT")
+    _selected_bindings(owner["bindings"])
+    request, proposal, chain = [_selected_read(root / n) for n in ("request.json", "proposal.json", "chain.json")]
+    _selected_need([_selected_digest(v) for v in (request, proposal, chain)] ==
+                   [owner[k] for k in ("request_sha256", "proposal_sha256", "chain_sha256")], "INPUT_CHANGED")
+    validate_selected_requirements(api, request, proposal)
+    _selected_chain(chain, proposal)
+    _selected_need(chain[-1]["run_id"] == owner["run_id"], "LIFECYCLE")
+    _selected_need(not os.path.lexists(root / "invalidation.json"), "INVALIDATED")
+    return root, owner, request, proposal, chain
+
+
+def _selected_preflight(target, tools):
+    pp = _local_module("path_preflight")
+    size = sum(e["limits"]["bytes"] for e in tools)
+    # Portable files do not extract, modify mods, generate, or replace old files.
+    costs = dict(partial_downloads=size, quarantine=size, extraction=0, tool_install=size,
+                 mo2_mods=0, generated_outputs=0, snapshots=0, rollback=128 << 20)
+    try:
+        return pp.preflight([{"kind": k, "path": str(target), "bytes": costs[k]} for k in pp.KINDS],
+                            probe=lambda p: pp.inspect_path(p, suffix_units=180))
+    except pp.PreflightError as exc:
+        raise ToolchainError("SELECTED_PREFLIGHT", exc.code) from None
+
+
+def _selected_guard(owner, before_mutation):
+    _selected_need(callable(before_mutation) and before_mutation() == owner["bindings"], "AUTHORIZATION")
+
+
+class _SelectedAttempt:
+    """Creation identities, not matching hashes, authorize deletion. Unknown bytes stay."""
+    def __init__(self, root):
+        self.root = _plain_dir(root)
+        self.root_id = _identity(os.lstat(root))
+        _selected_need(self.root_id is not None, "IDENTITY")
+        self.created = []
+
+    def parent(self, path):
+        path = Path(path)
+        _selected_need(path.is_absolute() and self.root in path.parents, "ROOT_PROTECTED")
+        _plain_dir(path.parent)
+        _selected_need(_identity(os.lstat(self.root)) == self.root_id, "OWNER")
+        for parent in path.parents:
+            if parent == self.root:
+                break
+            ident = next((identity for created, identity, _ in self.created if created == parent), None)
+            _selected_need(ident is not None and _identity(os.lstat(parent)) == ident, "OWNER")
+        return path
+
+    def directory(self, path):
+        path = self.parent(path)
+        os.mkdir(path)
+        ident = _identity(os.lstat(path))
+        _selected_need(ident is not None, "IDENTITY")
+        self.created.append((Path(path), ident, None))
+
+    def file(self, path):
+        path = self.parent(path)
+        stream = open(path, "xb")
+        ident = _identity(os.fstat(stream.fileno()))
+        if ident is None:
+            stream.close()
+            raise ToolchainError("SELECTED_IDENTITY")
+        self.created.append((Path(path), ident, None))
+        return stream
+
+    def finish(self, path):
+        path = Path(path)
+        st = os.lstat(path)
+        for i, (p, ident, _) in enumerate(self.created):
+            if p == path:
+                _selected_need(_identity(st) == ident and not _reparse(st), "IDENTITY")
+                self.created[i] = (p, ident, (st.st_size, st.st_mtime_ns, _hash_file(p, st.st_size)))
+                return
+        raise ToolchainError("SELECTED_IDENTITY")
+
+    def verify(self):
+        for path, ident, stamp in self.created:
+            self.parent(path)
+            st = os.lstat(path)
+            _selected_need(not _reparse(st) and _identity(st) == ident, "OWNER")
+            if stat.S_ISDIR(st.st_mode):
+                expected = {p.name for p, _, _ in self.created if p.parent == path}
+                _selected_need({p.name for p in path.iterdir()} == expected, "OWNER")
+            else:
+                _selected_need(stamp is not None and st.st_nlink == 1
+                               and (st.st_size, st.st_mtime_ns, _hash_file(path, st.st_size)) == stamp, "TOOL_DRIFT")
+
+    def rollback(self):
+        _selected_need(_identity(os.lstat(_plain_dir(self.root))) == self.root_id, "HARD_STOP")
+        removed, retained = [], []
+        for path, ident, stamp in reversed(self.created):
+            try:
+                _plain_dir(path.parent)
+                for ancestor, ancestor_id, _ in self.created:
+                    if ancestor in path.parents and _identity(os.lstat(ancestor)) != ancestor_id:
+                        raise OSError("foreign ancestor identity")
+                st = os.lstat(path)
+                if _reparse(st) or _identity(st) != ident:
+                    raise OSError("foreign identity")
+                if stat.S_ISDIR(st.st_mode):
+                    os.rmdir(path)
+                else:
+                    if stamp is None or st.st_nlink != 1 or (st.st_size, st.st_mtime_ns, _hash_file(path, st.st_size)) != stamp:
+                        raise OSError("changed bytes")
+                    os.unlink(path)
+                removed.append(path.name)
+            except (OSError, ToolchainError):
+                retained.append(path.name)
+        result = {"removed": removed, "retained": retained}
+        if retained:
+            raise ToolchainError("SELECTED_HARD_STOP", "rollback retained uncertain bytes", result)
+        return result
+
+
+def _selected_download(api, row, path, attempt, guard):
+    """One bounded public request, no retry, cookies, credentials or adoption."""
+    guard()
+    budget = api._AcqBudget(90, "selected portable file")
+    response = None
+    try:
+        response, host = api.acquire_get(row["url"], budget=budget)
+        api._acq_answer(response, host, "selected portable file")
+        length = response.header("Content-Length")
+        _selected_need(length is None or length == str(row["bytes"]), "DOWNLOAD")
+        count, digest = 0, hashlib.sha256()
+        with attempt.file(path) as stream:
+            while True:
+                budget.left()
+                block = response.read(min(65536, row["bytes"] + 1 - count))
+                if not block:
+                    break
+                count += len(block)
+                _selected_need(count <= row["bytes"], "DOWNLOAD")
+                digest.update(block)
+                stream.write(block)
+            stream.flush()
+            os.fsync(stream.fileno())
+        attempt.finish(path)
+        _selected_need(count == row["bytes"] and digest.hexdigest() == row["sha256"], "DOWNLOAD")
+    finally:
+        if response is not None:
+            response.close()
+
+
+def _selected_scan(api, root, rows):
+    # Shared Defender recipe, with selected-tool diagnostics (the baseline helper's
+    # failure handoff is baseline-specific and is not exposed as selected evidence).
+    try:
+        scan = scan_tool_files(api, root, rows)
+    except ToolchainError as exc:
+        evidence = {k: v for k, v in (exc.record or {}).items() if k not in ("tool", "version", "publisher", "source")}
+        raise ToolchainError("SELECTED_SCAN_REFUSED", record={"cause": exc.code, "scan": evidence}) from exc
+    _selected_scan_check(scan, rows)
+    return scan
+
+
+def _selected_scan_check(scan, rows):
+    _selected_object(scan, "files result argv environment_keys wrapper")
+    expected = [{k: r[k] for k in ("file", "bytes", "sha256")} for r in sorted(rows, key=lambda r: r["file"])]
+    _selected_need(scan["files"] == expected and _scan_clean(scan["result"])
+                   and scan["wrapper"] == _defender_wrapper_identity()
+                   and scan["environment_keys"] == _DEFENDER_ENV_KEYS, "SCAN_REFUSED")
+    argv = scan["argv"]
+    _selected_need(type(argv) is list and len(argv) == 9 and all(type(a) is str for a in argv), "SCAN_REFUSED")
+    shell, _ = _defender_environment(Path(argv[-1]))
+    _selected_need(argv == _defender_argv(shell, Path(argv[-1])), "SCAN_REFUSED")
+
+
+def provision_selected_tools(api, root, *, before_mutation):
+    root, owner, request, proposal, chain = _selected_context(api, root)
+    graph = selected_supply_chain_gate(api, request, proposal)
+    _selected_need(not any(os.path.lexists(root / n) for n in (SELECTED_LOCK, ".seal-intent", ".execution-intent")), "PENDING_INTENT")
+    allowed = {SELECTED_OWNER, "request.json", "proposal.json", "chain.json", "toolchain", "plan-seal.json", "sealed-chain.json", "STOP"}
+    _selected_need({p.name for p in root.iterdir()} <= allowed, "PENDING_INTENT")
+    target = root / "toolchain"
+    if os.path.lexists(target):
+        return _selected_verify_inventory(api, root, graph)
+    _selected_guard(owner, before_mutation)
+    preflight = _selected_preflight(target, graph["tools"])
+    lock = _selected_write(root / SELECTED_LOCK, {"run_id": owner["run_id"], "graph_sha256": _selected_digest(graph)})
+    attempt = _SelectedAttempt(root)
+    stage = root / ("stage-" + secrets.token_hex(16))
+    published = False
+    try:
+        attempt.directory(stage)
+        scans = {}
+        for entry in graph["tools"]:
+            _selected_guard(owner, before_mutation)
+            _selected_preflight(target, graph["tools"])
+            folder = stage / entry["tool_id"]
+            attempt.directory(folder)
+            for row in entry["sources"]:
+                _selected_download(api, row, folder / row["file"], attempt, lambda: _selected_guard(owner, before_mutation))
+            _selected_guard(owner, before_mutation)
+            scans[entry["tool_id"]] = _selected_scan(api, folder, entry["outputs"])
+            _file_inventory(entry["outputs"], folder)
+            _selected_redistribution(entry, folder)
+        _selected_guard(owner, before_mutation)
+        _selected_need(_selected_context(api, root)[1] == owner
+                       and selected_supply_chain_gate(api, request, proposal) == graph, "INPUT_CHANGED")
+        attempt.verify()
+        inventory = []
+        for entry in graph["tools"]:
+            folder = stage / entry["tool_id"]
+            inventory.append({"tool_id": entry["tool_id"], "root_identity": list(_identity(os.lstat(folder))),
+                              "files": _file_inventory(entry["outputs"], folder), "scan": scans[entry["tool_id"]],
+                              "file_identities": {r["file"]: list(_identity(os.lstat(folder / r["file"]))) for r in entry["outputs"]}})
+        receipt = _selected_seal({"schema": "modops.selected-provision.v1", "run_id": owner["run_id"],
+            "owner_sha256": owner["sha256"], "graph": graph, "inventory": inventory, "preflight": preflight,
+            "root_identity": list(_identity(os.lstat(stage))), "cleanup": "COMPLETE", "rollback": "NOT_REQUIRED"})
+        receipt_path = attempt.parent(stage / SELECTED_RECEIPT)
+        receipt_identity = _selected_write(receipt_path, receipt)
+        attempt.created.append((receipt_path, receipt_identity, None))
+        attempt.finish(receipt_path)
+        attempt.verify()
+        _selected_need(not os.path.lexists(target) and _identity(os.lstat(root / SELECTED_LOCK)) == lock, "PENDING_INTENT")
+        os.rename(stage, target)
+        published = True
+        _selected_guard(owner, before_mutation)
+        _selected_verify_inventory(api, root, graph, pending=True)
+        _selected_need(_identity(os.lstat(root / SELECTED_LOCK)) == lock, "PENDING_INTENT")
+        os.unlink(root / SELECTED_LOCK)
+        return receipt
+    except Exception as exc:
+        # Scanner failures, unknown child cleanup and publication ambiguity retain
+        # everything. Never retry or reinterpret a detection as a hash-only success.
+        if published or not isinstance(exc, ToolchainError) or exc.code in (
+                "SELECTED_SCAN_REFUSED", "SELECTED_AUTHORIZATION", "SELECTED_DEFER", "SELECTED_STOPPED",
+                "SELECTED_AUTONOMY_DISABLED", "SELECTED_PROTECTION_MISSING"):
+            raise ToolchainError("SELECTED_HARD_STOP", "attempt and lock retained", {"cause": getattr(exc, "code", type(exc).__name__)}) from exc
+        try:
+            _selected_guard(owner, before_mutation)
+        except Exception as guard_error:
+            raise ToolchainError("SELECTED_HARD_STOP", "authorization lost; attempt retained") from guard_error
+        result = attempt.rollback()
+        # The intent remains even after a complete rollback: this run cannot replay.
+        raise ToolchainError(exc.code, record=result) from exc
+
+
+def _selected_verify_inventory(api, root, graph, *, pending=False):
+    root, owner, _, _, _ = _selected_context(api, root)
+    _selected_need(pending or not os.path.lexists(root / SELECTED_LOCK), "PENDING_INTENT")
+    target = _plain_dir(root / "toolchain")
+    receipt = _selected_read(target / SELECTED_RECEIPT)
+    _selected_record(receipt, "schema run_id owner_sha256 graph inventory preflight root_identity cleanup rollback")
+    _selected_need(receipt["schema"] == "modops.selected-provision.v1" and receipt["run_id"] == owner["run_id"]
+                   and receipt["owner_sha256"] == owner["sha256"] and receipt["graph"] == graph
+                   and receipt["root_identity"] == list(_identity(os.lstat(target)) or ())
+                   and receipt["cleanup"] == "COMPLETE" and receipt["rollback"] == "NOT_REQUIRED", "RECEIPT")
+    _selected_need({p.name for p in target.iterdir()} == {SELECTED_RECEIPT, *(e["tool_id"] for e in graph["tools"])}, "INVENTORY")
+    _selected_need(type(receipt["inventory"]) is list and len(receipt["inventory"]) == len(graph["tools"]), "INVENTORY")
+    for entry, item in zip(graph["tools"], receipt["inventory"]):
+        _selected_object(item, "tool_id root_identity files file_identities scan")
+        folder = _plain_dir(target / entry["tool_id"])
+        _selected_need(item["tool_id"] == entry["tool_id"] and item["root_identity"] == list(_identity(os.lstat(folder)) or ())
+                       and item["files"] == _file_inventory(entry["outputs"], folder)
+                       and item["file_identities"] == {r["file"]: list(_identity(os.lstat(folder / r["file"]))) for r in entry["outputs"]}, "TOOL_DRIFT")
+        _selected_redistribution(entry, folder)
+        _selected_scan_check(item["scan"], entry["outputs"])
+        _selected_need(Path(item["scan"]["argv"][-1]).name == entry["tool_id"]
+                       and Path(item["scan"]["argv"][-1]).parent.parent == root, "SCAN_REFUSED")
+    _selected_need(type(receipt["preflight"]) is dict and receipt["preflight"].get("status") == "PASS", "PREFLIGHT")
+    _selected_preflight(target, graph["tools"])
+    return receipt
+
+
+def seal_selected_plan(api, root, *, before_mutation):
+    root, owner, request, proposal, chain = _selected_context(api, root)
+    graph = resolve_selected_closure(api, request, proposal)
+    receipt = _selected_verify_inventory(api, root, graph)
+    _selected_guard(owner, before_mutation)
+    _selected_need(not any(os.path.lexists(root / n) for n in ("plan-seal.json", "sealed-chain.json", ".seal-intent", ".execution-intent")), "PENDING_INTENT")
+    autonomy = _local_module("autonomy")
+    ready = autonomy.lifecycle_receipt("TOOLCHAIN_READY", owner["run_id"], chain[-1]["sha256"], _selected_digest(receipt))
+    document = {"schema": "modops.plan-seal.v1", "run_id": owner["run_id"], "trial_id": owner["trial_id"],
+                "owner_sha256": owner["sha256"], "predecessor_sha256": ready["sha256"], "request_sha256": owner["request_sha256"],
+                "proposal": proposal, "bindings": owner["bindings"], "graph": graph, "provision": receipt,
+                "runtime_accepted": False, "authority": "LOCAL_TOOLCHAIN_ONLY"}
+    sealed = autonomy.lifecycle_receipt("PLAN_SEALED", owner["run_id"], ready["sha256"], _selected_digest(document))
+    completed = [*chain, ready, sealed]
+    _selected_need(autonomy.lifecycle_problem(completed) is None, "LIFECYCLE")
+    _selected_preflight(root, [])
+    intent = _selected_write(root / ".seal-intent", {"evidence_sha256": _selected_digest(document)})
+    try:
+        _selected_write(root / "plan-seal.json", document)
+        _selected_guard(owner, before_mutation)
+        _selected_need(_selected_verify_inventory(api, root, graph) == receipt, "TOOL_DRIFT")
+        _selected_write(root / "sealed-chain.json", completed)
+        _selected_need(_identity(os.lstat(root / ".seal-intent")) == intent, "PENDING_INTENT")
+        os.unlink(root / ".seal-intent")
+    except Exception as exc:
+        raise ToolchainError("SELECTED_HARD_STOP", "seal intent retained") from exc
+    return document
+
+
+@contextmanager
+def _selected_drift(api, root, sealed, before_mutation):
+    try:
+        yield
+    except (ToolchainError, OSError) as exc:
+        if getattr(exc, "code", None) not in ("SELECTED_PREFLIGHT", "SELECTED_AUTHORIZATION"):
+            invalidate_selected_plan(api, root, sealed_sha256=_selected_digest(sealed), downstream=[],
+                                     reason="TOOL_DRIFT", before_mutation=before_mutation)
+        raise
+
+
+def verify_selected_plan(api, root, *, bindings, before_mutation):
+    root, owner, request, proposal, chain = _selected_context(api, root)
+    _selected_need(not any(os.path.lexists(root / n) for n in (".seal-intent", ".execution-intent")), "PENDING_INTENT")
+    _selected_need(bindings == owner["bindings"], "BINDING_DRIFT")
+    graph = resolve_selected_closure(api, request, proposal)
+    sealed = _selected_read(root / "plan-seal.json")
+    with _selected_drift(api, root, sealed, before_mutation):
+        receipt = _selected_verify_inventory(api, root, graph)
+    completed = _selected_read(root / "sealed-chain.json")
+    _selected_object(sealed, "schema run_id trial_id owner_sha256 predecessor_sha256 request_sha256 proposal bindings graph provision runtime_accepted authority")
+    autonomy = _local_module("autonomy")
+    _selected_need(autonomy.lifecycle_problem(completed) is None and len(completed) == 7 and completed[:5] == chain
+                   and completed[5]["evidence_sha256"] == _selected_digest(receipt)
+                   and completed[6]["evidence_sha256"] == _selected_digest(sealed)
+                   and all(r["status"] == "COMPLETE" for r in completed), "LIFECYCLE")
+    expected = {"schema": "modops.plan-seal.v1", "run_id": owner["run_id"], "trial_id": owner["trial_id"], "owner_sha256": owner["sha256"],
+                "predecessor_sha256": completed[5]["sha256"], "request_sha256": owner["request_sha256"],
+                "proposal": proposal, "bindings": bindings, "graph": graph, "provision": receipt,
+                "runtime_accepted": False, "authority": "LOCAL_TOOLCHAIN_ONLY"}
+    _selected_need(sealed == expected, "SEAL_DRIFT")
+    return sealed
+
+
+def invalidate_selected_plan(api, root, *, sealed_sha256, downstream, reason, before_mutation):
+    """Append invalidation, preserve all old evidence; no reseal or automatic replay."""
+    root = _plain_dir(Path(root))
+    owner = _selected_read(root / SELECTED_OWNER)
+    _selected_record(owner, "schema run_id trial_id root_identity request_sha256 proposal_sha256 chain_sha256 bindings baseline protected_roots")
+    _selected_need(owner.get("root_identity") == list(_identity(os.lstat(root)) or ()), "OWNER")
+    _selected_root(api, root, owner["protected_roots"])
+    _selected_guard(owner, before_mutation)
+    _hex(sealed_sha256, "seal")
+    _selected_need(_selected_digest(_selected_read(root / "plan-seal.json")) == sealed_sha256, "INVALIDATION")
+    _selected_need(reason in ("TOOL_DRIFT", "BINDING_DRIFT", "MANIFEST_DRIFT", "ROOT_DRIFT", "EXECUTION_UNKNOWN"), "INVALIDATION")
+    _selected_need(type(downstream) is list and len(downstream) <= 10000, "INVALIDATION")
+    for value in downstream:
+        _hex(value, "dependent receipt")
+    record = _selected_seal({"schema": "modops.plan-invalidation.v1", "run_id": owner["run_id"],
+        "sealed_sha256": sealed_sha256, "downstream": sorted(set(downstream)), "reason": reason, "status": "HARD_STOP"})
+    _selected_preflight(root, [])
+    _selected_write(root / "invalidation.json", record)
+    return record
+
+
+def verify_selected_tool(api, root, tool_id, *, bindings, before_mutation):
+    sealed = verify_selected_plan(api, root, bindings=bindings, before_mutation=before_mutation)
+    matches = [e for e in sealed["graph"]["tools"] if e["tool_id"] == tool_id]
+    _selected_need(len(matches) == 1, "TOOL_UNPINNED")
+    return matches[0]
+
+
+def _selected_native(api, executable, workspace, limits):
+    """Fixed version recipe through the existing structured process-tree wrapper."""
+    shell, env = _defender_environment(workspace)
+    wrapper = Path(__file__).resolve().parents[1] / "scripts/development/Bounded-Native.ps1"
+    argv = [str(shell), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(wrapper),
+            "-SelectedVersionProbe", "-SelectedExecutable", str(executable), "-SelectedWorkspace", str(workspace),
+            "-SelectedTimeoutSeconds", str(limits["seconds"]), "-SelectedMaxOutputBytes", str(limits["stdout_bytes"])]
+    # Three total active processes: PowerShell plus the CLR compiler and resource
+    # compiler during wrapper setup. The same cap remains armed for the payload.
+    code, raw = run_bounded(api, argv, workspace, env, limits["seconds"] + 30,
+                            8 * limits["stdout_bytes"] + 65536, process_limit=limits["processes"])
+    evidence = {"argv": argv, "environment_keys": sorted(env), "exit_code": code,
+                "stdout_sha256": _sha256(raw), "stdout_hex": raw.hex()}
+    try:
+        result = parse_manifest(raw)
+        evidence["result"] = result
+        _selected_object(result, "Reason Stdout Stderr PostExitAccounting FinalCleanupAccounting ExitCode RootProcessId ElapsedMilliseconds RootProcessExited ProcessTreeClean StdoutUTF8Valid StderrUTF8Valid")
+        _selected_need(code == 0 and result["Reason"] == "PASS" and type(result["ExitCode"]) is int and result["ExitCode"] == 0
+                       and result["RootProcessExited"] is True and result["ProcessTreeClean"] is True
+                       and result["PostExitAccounting"] == "POST_EXIT_EMPTY" and result["FinalCleanupAccounting"] == "FINAL_CLEANUP_EMPTY"
+                       and result["StdoutUTF8Valid"] is True and result["StderrUTF8Valid"] is True
+                       and type(result["RootProcessId"]) is int and result["RootProcessId"] > 0
+                       and type(result["ElapsedMilliseconds"]) is int and result["ElapsedMilliseconds"] >= 0
+                       and type(result["Stdout"]) is str and type(result["Stderr"]) is str, "EXECUTION")
+    except ToolchainError as exc:
+        raise ToolchainError("SELECTED_EXECUTION", "bounded native result refused", evidence) from exc
+    return evidence
+
+
+@contextmanager
+def _selected_execution_handles(root, sealed):
+    """Keep paths nonreplaceable and hash the very handles held during dispatch."""
+    _selected_need(os.name == "nt", "EXECUTION_LOCK")
+    import ctypes
+    from ctypes import wintypes
+    import msvcrt
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
+                                  wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+    kernel.CreateFileW.restype = wintypes.HANDLE
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel.CloseHandle.restype = wintypes.BOOL
+    with ExitStack() as stack:
+        def lock(path, directory=False):
+            # FILE_SHARE_READ only: no writer, rename, deletion or replacement.
+            flags = 0x00200000 | (0x02000000 if directory else 0)
+            handle = kernel.CreateFileW(str(path), 0x80000000, 1, None, 3, flags, None)
+            _selected_need(handle not in (None, ctypes.c_void_p(-1).value), "EXECUTION_LOCK")
+            if directory:
+                stack.callback(kernel.CloseHandle, handle)
+                _plain_dir(path)
+                return None
+            try:
+                fd = msvcrt.open_osfhandle(handle, os.O_RDONLY | os.O_BINARY)
+            except OSError:
+                kernel.CloseHandle(handle)
+                raise
+            return stack.enter_context(os.fdopen(fd, "rb"))
+        # Lock ancestors too: replacing a parent cannot redirect CreateProcess.
+        for parent in reversed((root, *root.parents)):
+            lock(parent, True)
+        target = root / "toolchain"
+        lock(target, True)
+        for entry, item in zip(sealed["graph"]["tools"], sealed["provision"]["inventory"]):
+            folder = target / entry["tool_id"]
+            lock(folder, True)
+            _selected_need(list(_identity(os.lstat(folder)) or ()) == item["root_identity"], "TOOL_DRIFT")
+            for row in entry["outputs"]:
+                path = folder / row["file"]
+                stream = lock(path)
+                st = os.fstat(stream.fileno())
+                _selected_need(stat.S_ISREG(st.st_mode) and not _reparse(st) and st.st_nlink == 1
+                               and st.st_size == row["bytes"]
+                               and list(_identity(st) or ()) == item["file_identities"][row["file"]]
+                               and _identity(os.lstat(path)) == _identity(st), "TOOL_DRIFT")
+                digest = hashlib.sha256()
+                for block in iter(lambda: stream.read(HASH_BLOCK), b""):
+                    digest.update(block)
+                _selected_need(digest.hexdigest() == row["sha256"], "TOOL_DRIFT")
+        yield
+
+
+def run_selected_tool(api, root, tool_id, *, bindings, before_mutation):
+    """Only a sealed portable tool's fixed version probe; never generator/MO2 argv."""
+    entry = verify_selected_tool(api, root, tool_id, bindings=bindings, before_mutation=before_mutation)
+    root, owner, request, proposal, _ = _selected_context(api, root)
+    _selected_guard(owner, before_mutation)
+    _selected_need(not os.path.lexists(root / ".execution-intent"), "PENDING_INTENT")
+    sealed = _selected_read(root / "plan-seal.json")
+    seal_sha = _selected_digest(sealed)
+    _selected_preflight(root, [])
+    intent = _selected_write(root / ".execution-intent", {"tool_id": tool_id, "seal_sha256": seal_sha})
+    workspace = Workspace(root, owner["run_id"])
+    executable = root / "toolchain" / tool_id / entry["adapter"]["executable"]
+    argv = [str(executable), "--version"]
+    def recheck():
+        with _selected_drift(api, root, sealed, before_mutation):
+            graph = resolve_selected_closure(api, request, proposal)
+            receipt = _selected_verify_inventory(api, root, graph)
+            _selected_need(graph == sealed["graph"] and receipt == sealed["provision"]
+                           and _selected_read(root / "plan-seal.json") == sealed, "TOOL_DRIFT")
+    try:
+        _selected_guard(owner, before_mutation)
+        with ExitStack() as handles:
+            try:
+                handles.enter_context(_selected_execution_handles(root, sealed))
+            except ToolchainError as exc:
+                if exc.code == "SELECTED_TOOL_DRIFT":
+                    invalidate_selected_plan(api, root, sealed_sha256=seal_sha, downstream=[],
+                                             reason="TOOL_DRIFT", before_mutation=before_mutation)
+                raise
+            recheck()
+            workspace.check()
+            native = _selected_native(api, executable, workspace.path, entry["limits"])
+            recheck()
+        workspace.collect({})
+        _selected_guard(owner, before_mutation)
+        _selected_need(_identity(os.lstat(root / ".execution-intent")) == intent, "PENDING_INTENT")
+        workspace.discard()
+        os.unlink(root / ".execution-intent")
+        return {"tool_id": tool_id, "seal_sha256": seal_sha, "argv": argv, "native": native, "cleanup": "COMPLETE"}
+    except Exception as exc:
+        # The durable intent blocks any subsequent dispatch, including when the
+        # fresh guard refuses the invalidation write. It is never auto-cleared.
+        try:
+            invalidate_selected_plan(api, root, sealed_sha256=seal_sha, downstream=[],
+                                     reason="EXECUTION_UNKNOWN", before_mutation=before_mutation)
+        except Exception:
+            pass
+        raise ToolchainError("SELECTED_HARD_STOP", "execution intent and outputs retained",
+                            {"cause": getattr(exc, "code", type(exc).__name__), "native": getattr(exc, "record", None)}) from exc
+
+
+def selected_cli_guard(api, root):
+    """Live standalone entry: policy/consent first, then Stop, activity and saves."""
+    autonomy = api.toolkit_sibling("autonomy")
+    snapshot = autonomy.status()
+    _selected_need(snapshot["code_paths"]["selected_tools"]["honoured"] is True, "AUTONOMY_DISABLED")
+    ap = api.toolkit_sibling("autopilot")
+    _selected_need(api.ni_lookup(Path(root) / "STOP") == "absent", "STOPPED")
+    # The global launcher Stop remains authoritative even for the standalone route.
+    appdata = autonomy._local_appdata()
+    _selected_need(appdata is not None, "STOPPED")
+    _selected_need(api.ni_lookup(appdata / "SkyrimModOps" / "autopilot.stop") == "absent", "STOPPED")
+    _selected_need(not ap.owner_processes(), "DEFER")
+    protection = ap.FormalSaves(Path(__file__).resolve().parents[1], api.FORMAL_BASELINE, check=lambda: None)
+    _selected_need(protection.configured and protection.verify()["status"] == "PASS", "PROTECTION_MISSING")
+    _selected_root(api, root, [p for _, p in api.pd_protected_roots()] + protection.roots)
+    bindings = {"policy_sha256": snapshot["policy_sha256"], "amendment_sha256": snapshot["amendment_section_sha256"],
+                "consent_sha256": snapshot["consent_sha256"], "consent_revision": snapshot["consent_revision"],
+                "formal_baseline_sha256": _sha256(protection.raw)}
+    _selected_bindings(bindings)
+    return bindings
+
+
+def selected_command(api, root, action):
+    """Fixed artifact names only; no arbitrary input, executable, argv or report."""
+    _selected_need(action in ("validate", "provision", "seal", "verify"), "COMMAND")
+    root, owner, request, proposal, _ = _selected_context(api, root)
+    if action == "validate":
+        graph = resolve_selected_closure(api, request, proposal)
+        return {"status": "SELECTED_UNSEALED", "graph_sha256": _selected_digest(graph), "tool_ids": [e["tool_id"] for e in graph["tools"]]}
+    guard = lambda: selected_cli_guard(api, root)
+    bindings = guard()
+    _selected_need(bindings == owner["bindings"], "BINDING_DRIFT")
+    if action == "provision":
+        result = provision_selected_tools(api, root, before_mutation=guard)
+    elif action == "seal":
+        result = seal_selected_plan(api, root, before_mutation=guard)
+    else:
+        result = verify_selected_plan(api, root, bindings=bindings, before_mutation=guard)
+    return {"status": {"provision": "TOOLCHAIN_READY", "seal": "PLAN_SEALED", "verify": "PLAN_SEALED"}[action],
+            "evidence_sha256": _selected_digest(result), "runtime_accepted": False}
 
 
 def _main():

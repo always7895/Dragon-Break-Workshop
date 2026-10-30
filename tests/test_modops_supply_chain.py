@@ -597,5 +597,24 @@ class AdmissionBoundaryTests(unittest.TestCase):
         scratch.discard()
 
 
+class SelectedSupplyTests(unittest.TestCase):
+    def test_selected_binary_rights_and_component_provenance_are_independent(self):
+        from test_modops_plan_seal import fixture_tool, H
+        original = {"schema": "modops.selected-tools.v1", "revision": 1, "baseline_sha256": tc.BASELINE_MANIFEST_SHA256,
+                    "tools": [fixture_tool(H)], "platform": []}
+        cases = (("license", "binary_redistribution", "UNKNOWN", "SELECTED_REDISTRIBUTION"),
+                 ("license", "applicability", "SOURCE_ONLY", "SELECTED_LICENSE"),
+                 (None, "provenance", "UNKNOWN", "SELECTED_PROVENANCE"),
+                 (None, "signing", "HASH_AUTHENTICATED", "SELECTED_PROVENANCE"),
+                 (None, "supported_runtime", {}, "SELECTED_RUNTIME"))
+        for group, key, value, code in cases:
+            doc = copy.deepcopy(original)
+            component = doc["tools"][0]["components"][1]
+            (component[group] if group else component)[key] = value
+            with self.subTest(key=key), self.assertRaises(tc.ToolchainError) as caught:
+                tc.validate_selected_manifest(doc)
+            self.assertEqual(caught.exception.code, code)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -51,6 +51,24 @@ python -B tools/modops.py autopilot --run <new-dir> --downloads <dir> --target-m
 - `provision_baseline` is the only pipeline route that creates baseline bytes. It runs under `fixed_baseline` (disabled; matching consent is still required). S0 checks run before setup, child launch, rollback and cleanup. Initial owner/modlist activity returns non-mutating `DEFER`. After setup, guard refusals retain state and the lock: safety-fact codes and `STOPPED` preserve their original exception; other guard Stops become `HARD_STOP`, retaining their original code and details. Retained-lock advice requires inspection and does not declare the run reusable. An unresolved toolchain lock blocks even read-only use; a bare forensic stage blocks new provisioning, not `PRESENT` confirmation or offline use. Bootstrap refusals use the existing `HARD_STOP` or `TOOL_MISSING` summary code without changing the launcher contract; private details retain the cause and cleanup record described in the [fixed-baseline contract](TOOL-PROVISIONING.md#fixed-baseline). There is no idle wait, repair or retry.
 - S2b adds the separately versioned [supply-chain and per-volume/path gates](TOOL-PROVISIONING.md#supply-chain-and-path-admission) without rewriting the accepted baseline manifest. Its internal `toolchain.py` child scans downloaded code before execution and extracted code before publication; the existing standalone `modops.py ensure-tools` is not that route. Scan errors, unknowns and detections stop with a vendor/owner handoff, never an exclusion or policy change. Offline use also requires source/output scan receipts bound to the sidecar and current hashes. This does not enable `fixed_baseline` or establish runtime acceptance.
 
+## Standalone selected-tool seal (S5)
+
+The [selected-tool route](TOOL-PROVISIONING.md#selected-tools-and-standalone-plan-sealing-s5)
+consumes a stored, recomputed S4 `SELECTED_UNSEALED` proposal and can produce
+`TOOLCHAIN_READY` followed by `PLAN_SEALED`. It is standalone machinery, not a
+cutover of this document's legacy `autopilot` plan/acquire path. S6 owns integration
+and the acquisition/downstream write gates; S5 does not claim those consumers
+already enforce the seal.
+
+`selected_tools` remains disabled, with no consent or amendment change. Its shipped
+tool list and requirement map are empty, so an unqualified required tool refuses
+before candidate download or dispatch. Tool, manifest, ownership or authorization
+drift makes a standalone seal unusable. Detected tool drift durably invalidates it;
+restoring bytes cannot revive it. Invalidation preserves old records and can name
+dependent receipt digests. No seal authorizes MO2 mutation, generation,
+launch, runtime acceptance or promotion.
+
+
 ## Target observation
 
 - Do not change the target MO2 instance during a run, except its downloads folder.
