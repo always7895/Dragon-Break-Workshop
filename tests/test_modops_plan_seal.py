@@ -994,7 +994,8 @@ class SyntheticSeal:
     def __init__(self, case, parent):
         self.case = case
         Path(parent).mkdir(parents=True, exist_ok=True)
-        self.fixture_root = Path(tempfile.mkdtemp(prefix="s6-", dir=parent))
+        # Resolved like the production parent (Artifacts.root): CI's temp has 8.3 short names that the run journal expands.
+        self.fixture_root = Path(tempfile.mkdtemp(prefix="s6-", dir=parent)).resolve()
         self.parent = self.fixture_root
         self.run_id = self.parent.name
         self.bindings = copy.deepcopy(BINDINGS)

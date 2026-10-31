@@ -954,7 +954,7 @@ class AcquireTests(unittest.TestCase):
             for over, why in cases:
                 with self.subTest(invalid=invalid, over=over):
                     report.unlink(missing_ok=True)
-                    invalidation = (self.seal.root / "invalidation.json").relative_to(self.dir).as_posix()
+                    invalidation = (self.seal.root / "invalidation.json").relative_to(self.dir.resolve()).as_posix()
                     ignored = {"acq-report.json", invalidation} if invalid else {"acq-report.json"}
                     snapshot = [p for p in tree(self.dir) if p[0] not in ignored]
                     kwargs = {"report": over.get("report", "acq-report.json"), "manifest": over.get("manifest", "acquisition.json"),
@@ -1047,7 +1047,7 @@ class AcquireTests(unittest.TestCase):
                                        (True, {"manifest": target}, "--manifest must not be inside a --local folder")):
                 with self.subTest(invalid=invalid, execute=execute, over=over):
                     (self.dir / "acq-report.json").unlink(missing_ok=True)
-                    invalidation = (self.seal.root / "invalidation.json").relative_to(self.dir).as_posix()
+                    invalidation = (self.seal.root / "invalidation.json").relative_to(self.dir.resolve()).as_posix()
                     ignored = {"acq-report.json", invalidation} if invalid else {"acq-report.json"}
                     before = [p for p in tree(self.dir) if p[0] not in ignored]
                     self.net.calls.clear()
