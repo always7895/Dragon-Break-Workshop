@@ -51,22 +51,77 @@ python -B tools/modops.py autopilot --run <new-dir> --downloads <dir> --target-m
 - `provision_baseline` is the only pipeline route that creates baseline bytes. It runs under `fixed_baseline` (disabled; matching consent is still required). S0 checks run before setup, child launch, rollback and cleanup. Initial owner/modlist activity returns non-mutating `DEFER`. After setup, guard refusals retain state and the lock: safety-fact codes and `STOPPED` preserve their original exception; other guard Stops become `HARD_STOP`, retaining their original code and details. Retained-lock advice requires inspection and does not declare the run reusable. An unresolved toolchain lock blocks even read-only use; a bare forensic stage blocks new provisioning, not `PRESENT` confirmation or offline use. Bootstrap refusals use the existing `HARD_STOP` or `TOOL_MISSING` summary code without changing the launcher contract; private details retain the cause and cleanup record described in the [fixed-baseline contract](TOOL-PROVISIONING.md#fixed-baseline). There is no idle wait, repair or retry.
 - S2b adds the separately versioned [supply-chain and per-volume/path gates](TOOL-PROVISIONING.md#supply-chain-and-path-admission) without rewriting the accepted baseline manifest. Its internal `toolchain.py` child scans downloaded code before execution and extracted code before publication; the existing standalone `modops.py ensure-tools` is not that route. Scan errors, unknowns and detections stop with a vendor/owner handoff, never an exclusion or policy change. Offline use also requires source/output scan receipts bound to the sidecar and current hashes. This does not enable `fixed_baseline` or establish runtime acceptance.
 
-## Standalone selected-tool seal (S5)
+## Sealed selection and downstream cutover (S6a)
 
-The [selected-tool route](TOOL-PROVISIONING.md#selected-tools-and-standalone-plan-sealing-s5)
-consumes a stored, recomputed S4 `SELECTED_UNSEALED` proposal and can produce
-`TOOLCHAIN_READY` followed by `PLAN_SEALED`. It is standalone machinery, not a
-cutover of this document's legacy `autopilot` plan/acquire path. S6 owns integration
-and the acquisition/downstream write gates; S5 does not claim those consumers
-already enforce the seal.
+The owned run no longer authorizes acquisition from a legacy `plan-new-modlist`
+`SELECTED` document. Its order is:
 
-`selected_tools` remains disabled, with no consent or amendment change. Its shipped
-tool list and requirement map are empty, so an unqualified required tool refuses
-before candidate download or dispatch. Tool, manifest, ownership or authorization
-drift makes a standalone seal unusable. Detected tool drift durably invalidates it;
-restoring bytes cannot revive it. Invalidation preserves old records and can name
-dependent receipt digests. No seal authorizes MO2 mutation, generation,
-launch, runtime acceptance or promotion.
+1. Read the parent-indexed S4 inputs and run the actual selector. Missing resource,
+   runtime, rights or quality evidence remains unknown; no qualification is inferred
+   from S3's conservative catalogue.
+2. Bind the five predecessor lifecycle receipts, through `PLAN_SELECTED_UNSEALED`,
+   to the actual indexed evidence and selected proposal.
+3. Create a nested selected root owned and indexed by the parent run. Call S5's
+   existing `validate`, `provision`, `seal` and `verify` actions under the existing
+   mutation, activity, STOP and formal-save guards. No second sealing implementation
+   or unindexed temporary authorization is used.
+4. Project the exact selected variants, options, dependency order and source
+   identities into the immutable install-plan shape. Bind the proposal, request,
+   run, opaque trial identity, target baseline and S5 seal digest.
+5. Require a fresh seal before and after every dependent stage: projection,
+   acquisition, target ownership, install/probe, audit, localization and runtime.
+   Claim the target install lock only after sealing and immediately before install.
+
+`require_current_seal(stage)` verifies the current parent index, exact seal bytes,
+S5 proof, policy/consent/formal-baseline bindings and run/trial identity. The owned
+runtime guard remains authoritative after launch; an expected owned process is
+not mistaken for unrelated owner activity. Cached contexts do not authorize work.
+Acquisition/install enforce the same proof internally, before ordinary writers;
+their CLI inputs include `--sealed-root` and `--seal-sha256`. Manifest and install
+receipt bindings retain that digest. Drift refuses downstream work and attempts
+guarded invalidation without a fallback writer; old evidence is retained.
+
+Malformed selector refusals are hard failures, not `NOTHING_ELIGIBLE`. A
+non-selected result must match the existing S4 selector's recomputed result.
+Refusing ordinary report publication also does not erase an observed install
+exit 5: the coordinator validates and bounds the retained rollback diagnostics
+before writing them only to its precharged owned failure journal. This does not
+restore seal authority, re-enable the ordinary writer, or permit replay.
+
+Acquisition uses `automated_acquisition`; preselection capture/quarantine retain
+their existing gates. `selected_tools` and `automated_acquisition` remain disabled,
+with no policy, consent or amendment enablement. The shipped tool list and mapping
+are empty, and current S3 observations do not provide qualified S4 evidence.
+The current owned driver has no production producer for its indexed S4 input
+descriptor; absent input ends as `NOTHING_ELIGIBLE` with private reason
+`S4_EVIDENCE_UNAVAILABLE`. Synthetic descriptor injection does not establish that
+production integration.
+Consequently production evidence gaps stop before acquisition; synthetic positive
+tests are not production qualification. A seal alone grants no generation, launch,
+runtime acceptance or promotion.
+
+S6a emits sealed plan projections as `modops.new-modlist-plan.v3`, acquisition
+manifests as `modops.new-modlist-acquisition.v3`, and install receipts as
+`modops.new-modlist-install.v3`. The legacy v1 planner, manifest and historical
+v1/v2 receipts have only bounded historical/read-only audit compatibility, not
+current seal authority, install, launch or retry eligibility.
+
+Run-journal records follow the same split. The ownership claim and the command record carry the seal digest under new names,
+`modops.autopilot-owned.v2` and `modops.autopilot-command.v2`; the claim is written only after the plan projection. A pre-S6a run (its
+ownership claim `modops.autopilot-owned.v1` is the second outcome, its command records `modops.autopilot-command.v1`) still validates and
+recovers read-only, and a v1 record can never satisfy a current seal check. A sealed projection that names a manual-route source is refused
+with `PLAN_SEAL_MANUAL_SOURCE` at acquire and install, and `runtime-feedback` is a sealed stage like the runtime stages.
+
+The launcher's **New modlist** legacy coordinator now ends after read-only planning,
+retaining its plan and reports, and advises the owner to use the separate
+**Full automatic** owned S4/S5 route. Preparing any historical acquire/install,
+audit or localization stage refuses before an attempt, report, cache or target
+write. New-list localization options cannot be silently transferred to the
+automated route; S6b will define any new handoff. No legacy-plan-to-acquire
+exception or fake seal is provided.
+
+S6b's shared acquisition-spend ledger, quota/reset semantics, typed external-file
+handoff and local-source re-entry are separate work, not features of this cutover.
 
 
 ## Target observation
@@ -188,6 +243,7 @@ launch, runtime acceptance or promotion.
 ### Run claim and the install lock
 
 - A present run claim cannot distinguish a live process from an interruption: if another autopilot process is still running that run, wait for it to finish; otherwise the run was interrupted and is final.
+- The target lease is not acquired during bootstrap. An existing target lock is detected read-only, without creating or adopting it. An unqualified selection or seal refusal leaves the target unclaimed; a valid sealed projection is required before the ownership stage immediately preceding installation.
 - An interrupted run or another installer may retain the target-relative `modops/new-installs/.install-new-modlist.lock`; autopilot never removes that retained lock.
 - While it remains, new runs on the same target will DEFER with `AUTOPILOT_TARGET_LOCKED` until the user clears it after confirming no autopilot or installer is running.
 - Status omits that lock advice when closure records its release.
@@ -237,7 +293,7 @@ launch, runtime acceptance or promotion.
 
 ## Owner-supplied archives
 
-Owner decision 2026-10-18 (「開放GitHub 來源、各大網站的MOD都開放權限」): an archive you placed in the downloads folder from GitHub, Nexus or any other mod site can be selected and installed into a disposable trial profile, identified by its content hash.
+Owner decision 2026-10-18 (「開放GitHub 來源、各大網站的MOD都開放權限」) admits owner-supplied archives to the preselection inspection route. Content-hash identity and those existing inspection gates do not constitute S4 eligibility or an S5 seal. Selection and installation additionally require the sealed route above; unsupported manual sources have no automatic re-entry in S6a.
 
 - **Route.** The policy lists `owner_supplied` in `acquisition.routes` (the committed policy does since 2026-10-18). Each archive directly in `--downloads` is first offered to the Nexus MD5 identification, with the same network budget as before. An archive that Nexus does not identify unambiguously (`NOT_FOUND` or `AMBIGUOUS`) becomes `OWNER_SUPPLIED`; an archive that Nexus identified but that fails later (`CAPTURE_INVALID`, `FILE_NOT_MAIN`, a name collision) stays excluded as before. Without the route in the policy the archive is excluded as an unidentified archive, exactly as before.
 - **Identity is the SHA256 and nothing else.** The archive is hashed, copied into the run's quarantine and bound by that SHA256 into the plan before any extraction or installation (the gate compares the hash first; a changed byte stops with `HASH_MISMATCH` or `ARCHIVE_CHANGED`). Its candidate id is `owner.<first 16 hex of the SHA256>`, its name the archive's file name without the extension, its version the label `0.<first 12 hex>`, and its hash trust `content-hash`. This never claims authenticity, authorship or the integrity of a publisher's release.

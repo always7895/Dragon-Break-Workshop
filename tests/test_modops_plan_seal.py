@@ -975,5 +975,453 @@ class SelectedPlanTests(unittest.TestCase):
         self.assertEqual(self.requests, [])
         self.assertEqual(list(self.parent.iterdir()), [])
 
+class SyntheticSeal:
+    """Shared S6 fixture: real S4/S5 validation, temporary manifests, no native tool."""
+    @staticmethod
+    def supported_sources(candidates, keep_manual=False):
+        from urllib.parse import urlsplit, urlunsplit
+        for candidate in candidates:
+            source = candidate["source"]
+            page = urlsplit(source["page_url"])
+            host = (page.hostname or "example.org").replace(".invalid", ".org")
+            source["page_url"] = urlunsplit(("https", host, page.path, "", ""))
+            if source.get("retrieval", {}).get("route") == "github-release":
+                source["release"] = source["retrieval"]["tag"]
+            if source.get("retrieval", {"route": "manual"})["route"] == "manual" and not keep_manual:
+                source["retrieval"] = {"route": "https", "url": "https://files.example.org/releases/" + source["file_name"]}
+        return candidates
+
+    def __init__(self, case, parent):
+        self.case = case
+        Path(parent).mkdir(parents=True, exist_ok=True)
+        self.fixture_root = Path(tempfile.mkdtemp(prefix="s6-", dir=parent))
+        self.parent = self.fixture_root
+        self.run_id = self.parent.name
+        self.bindings = copy.deepcopy(BINDINGS)
+        self.stack = contextlib.ExitStack()
+        self.patch_specs = []
+        case.addCleanup(self.stack.close)
+        self.ap = modops.toolkit_sibling("autopilot")
+        self.baseline = {"root": str(self.parent / "baseline"), "root_identity": [1, 2],
+                         "manifest_sha256": tc.BASELINE_MANIFEST_SHA256, "receipt_sha256": H}
+        self.patch(tc, "_selected_baseline", return_value=self.baseline)
+        self.patch(tc, "_selected_preflight", return_value={"status": "PASS", "volumes": [{"identity": H, "reserved_bytes": 16 << 20}]})
+        self.protected = [self.parent.parent / name for name in ("real-mo2-s6", "game-s6", "formal-s6")]
+        self.formal = self.parent.parent / "formal-s6"
+        protected_roots = tc._selected_protected_roots
+        def selected_protection(*args):
+            with mock.patch.object(modops, "pd_protected_roots", return_value=[("MO2", self.protected[0]), ("game", self.protected[1])]), \
+                    mock.patch.object(self.ap.FormalSaves, "baseline_source", return_value=(self.fixture_root, self.fixture_root / "formal.json", True, "fixture")), \
+                    mock.patch.object(self.ap.FormalSaves, "baseline_read", return_value=([self.formal], b"synthetic S5 binding")):
+                return protected_roots(*args)
+        self.patch(tc, "_selected_protected_roots", side_effect=selected_protection)
+        self.patch(tc, "selected_cli_guard", side_effect=lambda *args: copy.deepcopy(self.bindings))
+        self.patch(self.ap, "selected_stage_bindings", side_effect=lambda *args, **kwargs: copy.deepcopy(self.bindings))
+
+    def patch(self, obj, name, **kwargs):
+        result = self.stack.enter_context(mock.patch.object(obj, name, **kwargs))
+        self.patch_specs.append((obj, name, kwargs))
+        return result
+
+    @contextlib.contextmanager
+    def activate(self):
+        """Rebind a retained fixture to its own manifests; never recreate its seal."""
+        with contextlib.ExitStack() as stack:
+            for obj, name, kwargs in self.patch_specs:
+                stack.enter_context(mock.patch.object(obj, name, **kwargs))
+            yield self
+
+    @staticmethod
+    def automated_context(paths):
+        from types import SimpleNamespace
+        args = SimpleNamespace(**{key: str(value) for key, value in paths.items()})
+        raw = paths["candidates"].read_bytes()
+        data, binding = modops.plan_input(paths["candidates"], "candidates", allow_null=True, data=raw)
+        return modops.automated_plan_context(args, raw, data, binding)[0]
+
+    def selection_inputs(self, artifacts, *, policy, target, trial):
+        catalogue_rel = [r["path"] for r in artifacts.files if r["stage"] == "synthesize" and r["path"].endswith("/catalogue.json")][-1]
+        prefix = catalogue_rel.rsplit("/", 1)[0]
+        hardware_rel = [r["path"] for r in artifacts.files if r["stage"] == "hardware" and r["path"].endswith("hardware.json")][-1]
+        paths = {"candidates": artifacts.path(catalogue_rel), "request": artifacts.path(prefix + "/request.json"),
+                 "hardware": artifacts.path(hardware_rel), "facts": artifacts.path(prefix + "/facts.json"),
+                 "sources": artifacts.path(prefix + "/sources/anchor").parent, "plan": self.fixture_root / "not-a-plan.json"}
+        request = self.create(paths, target=target, trial=trial, context=self.automated_context(paths),
+                              artifacts=artifacts, policy=policy, request_only=True)
+        refs = {"search_limit": request["search_limit"], "evidence": {}}
+        for key in ("inventory", "supported", "matrix", "baseline", "variants", "categories", "pins"):
+            refs[key] = "synthetic-selection/" + key + ".json"
+            artifacts.json(refs[key], request[key], "selection")
+        for state, value in (("PREFLIGHTED", {"synthetic": True}), ("MACHINE_BOUND", request["supported"]),
+                             ("BASELINE_READY", self.baseline)):
+            rel = "synthetic-selection/" + state + ".json"
+            artifacts.json(rel, value, "selection")
+            refs["evidence"][state] = rel
+        artifacts.json(self.ap.SELECTION_INPUTS, refs, "selection")
+        return request
+
+    def create(self, paths, *, target=None, trial="Trial A", context=None, artifacts=None, policy=None, request_only=False):
+        """Called only while constructing a fresh fixture, never on acquisition retry."""
+        paths = {key: Path(value) for key, value in paths.items()}
+        if context is None:
+            loaded, bindings = {}, {}
+            for key in ("candidates", "request", "hardware"):
+                loaded[key], bindings[key] = modops.plan_input(paths[key], key)
+            catalogue, cands = modops.plan_candidates(loaded["candidates"])
+            req, hw = modops.plan_request(loaded["request"]), modops.plan_hardware(loaded["hardware"])
+        else:
+            catalogue, cands, req, hw, bindings = context
+        target_summary = modops.plan_target(target) if target is not None else None
+        if paths["plan"].is_file():
+            legacy = json.loads(paths["plan"].read_bytes())
+        else:
+            ids = set(req["exact_selection"])
+            _, obligations, _ = modops.plan_eligibility(catalogue, cands, req, details=True)
+            edges = []
+            for cid in sorted(ids):
+                for obligation in obligations[cid]:
+                    alternatives = ids.intersection(obligation["alts"])
+                    if alternatives:
+                        self.case.assertEqual(len(alternatives), 1)
+                        edges.append({"from": cid, "to": next(iter(alternatives))})
+            remaining, order = set(ids), []
+            while remaining:
+                ready = sorted(cid for cid in remaining if not any(e["from"] == cid and e["to"] in remaining for e in edges))
+                self.case.assertTrue(ready, "synthetic fixture dependency cycle")
+                order.append(ready[0])
+                remaining.remove(ready[0])
+            legacy = {"status": "SELECTED", "install_order": order, "dependencies": edges}
+        if legacy["status"] != "SELECTED":
+            self.argv = []
+            return
+        request = selection.context()
+        request["categories"] = list(legacy["install_order"])
+        request["variants"] = []
+        config = modops.selection_configuration(catalogue, cands, req, hw, bindings, target_summary, target)
+        variants = {}
+        for cid in legacy["install_order"]:
+            candidate = cands[cid]
+            value = selection.variant([request], name=cid, category=cid, vram=1 << 20)
+            source = value["source"]
+            origin = candidate["source"]["page_url"]
+            retrieval = candidate["source"]["retrieval"]
+            if retrieval["route"] == "github-release":
+                origin = "https://github.com/" + retrieval["repo"] + "/releases/tag/" + retrieval["tag"]
+            elif retrieval["route"] == "nexus":
+                origin = "https://www.nexusmods.com/" + retrieval["game"] + "/mods/" + str(retrieval["mod_id"])
+            source["author"]["page"] = origin
+            source["source"] = {"community": candidate["source"]["community"], "page": candidate["source"]["page_url"],
+                                "origin": origin, "retrieval": copy.deepcopy(retrieval)}
+            source["release"].update(id=candidate["source"]["release"], version=candidate["version"])
+            source["file"] = {"id": candidate["source"]["file_id"], "name": candidate["source"]["file_name"],
+                              "sha256": candidate["source"]["sha256"], "hash_basis": "owner-verified"}
+            evidence = {"url": origin + "/license", "sha256": H}
+            source["rights"].update(release=source["release"]["id"], files=[{"id": source["file"]["id"], "sha256": source["file"]["sha256"]}],
+                                    evidence=[evidence], license_evidence=[evidence])
+            source["scan"]["sha256"] = source["file"]["sha256"]
+            source["dependencies"].update(release=source["release"]["id"], evidence=evidence, requirements=[])
+            value["dependencies"] = []
+            for edge in legacy["dependencies"]:
+                if edge["from"] != cid:
+                    continue
+                dependency = variants[edge["to"]]
+                need = {"id": dependency["source"]["file"]["id"], "release": dependency["source"]["release"]["id"],
+                        "version": dependency["source"]["release"]["version"], "evidence": evidence}
+                source["dependencies"]["requirements"].append(need)
+                value["dependencies"].append({"requirement": need, "variant_sha256": dependency["sha256"]})
+            value["rights"].update(source_sha256=selection.catalog.digest(source), evidence=evidence)
+            value["options"].update(configuration_sha256=config, content_sha256=source["file"]["sha256"])
+            value["costs"][0]["resources"] = selection.resources(frame=0.1, ram=1 << 20, vram=1 << 20, page=1 << 20, disk=100)
+            selection.rebind_cost(value, request)
+            variants[cid] = value
+            request["variants"].append(value)
+        proposal = selection.catalog.select(modops, request)
+        import test_modops_autonomy_pipeline as pipeline
+        policy = copy.deepcopy(policy if policy is not None else pipeline.POLICY)
+        snapshot = {"policy_sha256": self.ap.digest(self.ap.canonical(policy)), "consent_sha256": H,
+                    "code_paths": {key: {"honoured": True, "reason": "synthetic"}
+                                   for key in ("autopilot", "automated_review", "network_capture")}}
+        self.bindings["policy_sha256"] = snapshot["policy_sha256"]
+        inputs = {"downloads": str(self.parent.parent / "downloads"), "target": str(target or self.parent.parent / "target"),
+                  "trial": trial, "runtime": req["game_runtime"]}
+        if artifacts is None:
+            self.journal = self.ap.RunJournal.create(self.parent, snapshot, policy, inputs, preflight=lambda: None, check=lambda: None)
+        else:
+            self.parent, self.run_id = artifacts.root, artifacts.root.name
+            if not (self.parent / "run.json").is_file():
+                seed = self.fixture_root / "journal-seed"
+                journal = self.ap.RunJournal.create(seed, snapshot, policy, inputs, preflight=lambda: None, check=lambda: None)
+                for key in self.ap.COUNTERS:
+                    artifacts.counters.setdefault(key, 0)
+                artifacts.counters["disk_bytes"] += journal.state["counters"]["disk_bytes"]
+                journal.state.update(files=artifacts.files, counters=artifacts.counters, attempt=artifacts.counters["attempts"])
+                journal.root, journal._head, journal._check = artifacts.root, None, artifacts.check
+                journal.artifacts, artifacts.checkpoint = artifacts, journal.checkpoint
+                (artifacts.root / self.ap.RUN_MARKER).write_bytes(self.ap.RUN_MARKER_BYTES)
+                journal.checkpoint()
+                self.journal = journal
+            else:
+                from types import SimpleNamespace
+                self.journal = SimpleNamespace(artifacts=artifacts)
+            parent_doc = json.loads((self.parent / "run.json").read_bytes())
+            self.bindings.update({key: parent_doc[key] for key in ("policy_sha256", "consent_sha256")})
+        if request_only and proposal["status"] != "SELECTED_UNSEALED":
+            return request
+        self.case.assertEqual(proposal["status"], "SELECTED_UNSEALED", proposal)
+        manifest = {"schema": "modops.selected-tools.v1", "revision": 1, "baseline_sha256": tc.BASELINE_MANIFEST_SHA256,
+                    "tools": [], "platform": [{"runtime_row_sha256": proposal["binding"]["runtime_row_sha256"], "tool_ids": []}]}
+        manifest_path = self.fixture_root / "fixture-manifest.json"
+        manifest_path.write_bytes(tc._canonical(manifest))
+        rows = [{"requirement_id": value["sha256"][:12] + "-" + op, "selected_variant_sha256": value["sha256"],
+                 "source_candidate_sha256": selection.catalog.digest(value["source"]), "operation": op,
+                 "tool_ids": [], "none_evidence_sha256": H} for value in request["variants"] for op in value["operations"]]
+        mapping = {"schema": "modops.selected-requirements.v1", "manifest_sha256": hashlib.sha256(manifest_path.read_bytes()).hexdigest(),
+                   "requirements": rows}
+        mapping_path = self.fixture_root / "fixture-requirements.json"
+        mapping_path.write_bytes(tc._canonical(mapping))
+        for key, value in (("SELECTED_PATH", str(manifest_path)), ("SELECTED_SHA256", mapping["manifest_sha256"]),
+                           ("REQUIREMENTS_PATH", str(mapping_path)), ("REQUIREMENTS_SHA256", hashlib.sha256(mapping_path.read_bytes()).hexdigest())):
+            self.patch(tc, key, new=value)
+        if request_only:
+            return request
+        chain = []
+        autonomy = modops.toolkit_sibling("autonomy")
+        for state in autonomy.LIFECYCLE_STATES[:5]:
+            chain.append(autonomy.lifecycle_receipt(state, self.run_id, chain[-1]["sha256"] if chain else None,
+                         tc._selected_digest(proposal) if state == "SELECTED_UNSEALED" else H))
+        self.root = tc.create_selected_run(modops, self.parent, request, proposal, chain, self.bindings, trial_id=modops.sealed_trial_id(trial),
+                                          protected_roots=self.protected, baseline_root=self.parent / "baseline",
+                                          before_mutation=lambda: copy.deepcopy(self.bindings))
+        for action in ("validate", "provision", "seal", "verify"):
+            tc.selected_command(modops, self.root, action)
+        self.sealed = tc.verify_selected_plan(modops, self.root, bindings=self.bindings, before_mutation=lambda: copy.deepcopy(self.bindings))
+        self.sha256 = tc._selected_digest(self.sealed)
+        self.request = request
+        plan = modops.project_selected_plan(request, self.sealed, catalogue, cands, req, hw, bindings, target_summary, target)
+        if artifacts is None:
+            paths["plan"].write_bytes(modops.plan_json_bytes(plan))
+            self.plan_rel = "synthetic/plan.json"
+        else:
+            self.plan_rel = "sealed-projection/plan.json"
+            for key, name in (("candidates", "catalogue.json"), ("request", "request.json"), ("facts", "facts.json")):
+                artifacts.put("sealed-projection/" + name, paths[key].read_bytes(), "projection")
+            for source in json.loads(paths["facts"].read_bytes())["sources"]:
+                artifacts.put("sealed-projection/sources/" + source["file"], (paths["sources"] / source["file"]).read_bytes(), "projection")
+        self.argv = ["--sealed-root", str(self.root), "--seal-sha256", self.sha256]
+        store = self.journal.artifacts
+        store.put(self.plan_rel, modops.plan_json_bytes(plan), "projection")
+        self.ap.index_selected_files(store, self.root, "selected-tools")
+        relative = self.root.relative_to(store.root).as_posix()
+        binding_rel = "synthetic/binding.json"
+        store.json(binding_rel, {"schema": "modops.autopilot-seal-binding.v1", "root": relative, "sha256": self.sha256,
+                   "file_sha256": self.ap.digest(store.read(relative + "/plan-seal.json")), "run_id": self.run_id,
+                   "trial_id": self.sealed["trial_id"], "parent_identity": modops.ni_file_id(store.root)}, "selected-tools")
+        self.current = self.ap.CurrentSeal(self.root, self.sha256, artifacts=store, binding_rel=binding_rel)
+        store.current_seal = self.current
+        return plan
+
+class CurrentSealMutations(unittest.TestCase):
+    def setUp(self):
+        from test_modops_acquire import AcquireTests, tree
+        self.tree = tree
+        self.fixture = AcquireTests()
+        self.addCleanup(self.fixture.doCleanups)
+        self.fixture.setUp()
+        self.assertEqual(self.fixture.make_plan(), 0)
+        self.seal = self.fixture.seal
+        self.ap = self.seal.ap
+        self.current = self.seal.current
+        self.current.require_current_seal('acquire')
+
+    def refused(self, code, operation):
+        with self.assertRaises(self.ap.Stop) as raised:
+            operation()
+        self.assertEqual(raised.exception.code, code)
+
+    def test_journal_owner_and_cap_stops_pass_through_without_invalidating_the_seal(self):
+        # S6a repair S2: a deadline or ownership Stop of the run is not seal drift.
+        before = self.tree(self.fixture.dir)
+        for stop in (self.ap.Stop('CAP_REACHED', 'CAP_REACHED', 3), self.ap.Stop('AUTOPILOT_OWNERSHIP_LOST')):
+            with self.subTest(code=stop.code):
+                with mock.patch.object(self.current.artifacts, 'check', side_effect=stop):
+                    self.refused(stop.code, lambda: self.current.require_current_seal('acquire'))
+                self.assertFalse(self.current.failed)
+                self.assertFalse((self.seal.root / 'invalidation.json').exists())
+                self.assertEqual(self.tree(self.fixture.dir), before)
+        self.current.require_current_seal('acquire')
+
+    def test_the_run_check_runs_once_and_never_inside_the_invalidating_try(self):
+        # R2-S2: a Stop of the run's own check raised only on a SECOND call (the old inner parent_store check) must never be reached,
+        # relabelled PLAN_SEAL_INVALID or recorded as BINDING_DRIFT.
+        before = self.tree(self.fixture.dir)
+        stop = self.ap.Stop('CAP_REACHED', 'CAP_REACHED', 3)
+        with mock.patch.object(self.current.artifacts, 'check', side_effect=[None, stop, stop]) as check:
+            self.current.require_current_seal('acquire')
+        self.assertEqual(check.call_count, 1)
+        self.assertFalse(self.current.failed)
+        self.assertFalse((self.seal.root / 'invalidation.json').exists())
+        self.assertEqual(self.tree(self.fixture.dir), before)
+        with mock.patch.object(self.current.artifacts, 'check', side_effect=[stop]):
+            self.refused('CAP_REACHED', lambda: self.current.require_current_seal('acquire'))
+        self.assertFalse(self.current.failed)
+
+    def test_the_s4_recompute_is_shared_inside_one_verification_and_never_across_calls(self):
+        # R5-P2: verify_selected_plan reads the same request and proposal three times; the recompute runs once per call (a per-call cache keyed
+        # by the digests of the exact inputs) and again in the next call, so drift between two calls is never hidden.
+        catalog = modops.toolkit_sibling('autonomy_supply')._catalog()
+        real = catalog.select
+        def verify():
+            return tc.verify_selected_plan(modops, self.seal.root, bindings=self.current.bindings('acquire'),
+                                           before_mutation=lambda: self.current.bindings('acquire'))
+        with mock.patch.object(catalog, 'select', wraps=real) as spy:
+            first = verify()
+            self.assertEqual(spy.call_count, 1, 'one recompute inside one verification')
+            second = verify()
+            self.assertEqual(spy.call_count, 2, 'the next call recomputes again')
+        self.assertEqual(first, second)
+        # a recompute whose answer changed between two calls (code or catalogue drift that no stored digest sees) refuses on the second call
+        with mock.patch.object(catalog, 'select', side_effect=[real(modops, tc._selected_read(self.seal.root / 'request.json')),
+                                                               dict(real(modops, tc._selected_read(self.seal.root / 'request.json')), reasons=['DRIFT'])]):
+            verify()
+            with self.assertRaises(tc.ToolchainError) as raised:
+                verify()
+        self.assertEqual(raised.exception.code, 'SELECTED_PROPOSAL')
+        # the cache key is the exact content of BOTH inputs: the same cache object with a changed request or a changed proposal recomputes
+        request = tc._selected_read(self.seal.root / 'request.json')
+        proposal = tc._selected_read(self.seal.root / 'proposal.json')
+        cache = {}
+        with mock.patch.object(catalog, 'select', wraps=real) as spy:
+            tc.validate_selected_requirements(modops, request, proposal, cache)
+            tc.validate_selected_requirements(modops, request, proposal, cache)
+            self.assertEqual(spy.call_count, 1)
+            changed_request = dict(request, search_limit=request['search_limit'] - 1)
+            with self.assertRaises(tc.ToolchainError):
+                tc.validate_selected_requirements(modops, changed_request, proposal, cache)
+            self.assertEqual(spy.call_count, 2)
+            changed_proposal = dict(proposal, reasons=['DRIFT'])
+            with self.assertRaises(tc.ToolchainError):
+                tc.validate_selected_requirements(modops, request, changed_proposal, cache)
+            self.assertEqual(spy.call_count, 3)
+
+    def test_parent_marker_is_required(self):
+        marker = self.current.artifacts.root / self.ap.RUN_MARKER
+        marker.write_bytes(b'x' * len(marker.read_bytes()))
+        self.refused('PLAN_SEAL_PARENT_INVALID', lambda: self.current.require_current_seal('acquire'))
+
+    def test_live_index_must_equal_durable_parent_index(self):
+        self.current.artifacts.files.append({'path': 'synthetic/unlisted-index-entry.json',
+            'sha256': '0' * 64, 'bytes': 0, 'stage': 'projection'})
+        self.refused('PLAN_SEAL_PARENT_INVALID', lambda: self.current.require_current_seal('acquire'))
+
+    def test_standalone_unresolved_intent_refuses(self):
+        def interrupted(prefix):
+            raise KeyboardInterrupt()
+        with self.assertRaises(KeyboardInterrupt):
+            self.seal.journal.perform('acquire', interrupted)
+        standalone = self.ap.CurrentSeal(self.seal.root, self.seal.sha256)
+        self.refused('PLAN_SEAL_INTENT_UNRESOLVED', lambda: standalone.require_current_seal('acquire'))
+
+    def test_terminal_parent_refuses_even_with_live_artifacts(self):
+        self.seal.journal.seal(self.ap.Stop('STOPPED', 'STOPPED', 3))
+        self.refused('PLAN_SEAL_INTENT_UNRESOLVED', lambda: self.current.require_current_seal('acquire'))
+
+    def test_indexed_trial_binding_cannot_name_another_trial(self):
+        store = self.current.artifacts
+        record = next(row for row in store.files if row['path'] == self.current.binding_rel)
+        path = store.root / record['path']
+        document = json.loads(path.read_bytes())
+        document['trial_id'] = '0' * 64
+        raw = self.ap.canonical(document)
+        path.write_bytes(raw)
+        record.update(sha256=self.ap.digest(raw), bytes=len(raw))
+        journal_path = store.root / 'run.json'
+        journal = json.loads(journal_path.read_bytes())
+        journal['files'] = store.files
+        journal.pop('self_sha256')
+        journal['self_sha256'] = self.ap.digest(self.ap.canonical(journal))
+        journal_path.write_bytes(self.ap.canonical(journal))
+        self.refused('PLAN_SEAL_PROJECTION_MISMATCH', lambda: self.current.require_current_seal('acquire'))
+
+    def test_nested_context_refuses_without_poisoning_outer_context(self):
+        before = self.tree(self.fixture.dir)
+        other = self.ap.CurrentSeal(self.seal.root, self.seal.sha256)
+        with self.current.command_scope():
+            with self.assertRaises(self.ap.Stop) as raised:
+                with other.command_scope():
+                    self.fail('A conflicting command must not dispatch')
+            self.assertEqual(raised.exception.code, 'PLAN_SEAL_CONTEXT_CONFLICT')
+            self.current.require_current_seal('acquire')
+            self.assertIs(self.ap.COMMAND_SEAL, self.current)
+        self.assertIsNone(self.ap.COMMAND_SEAL)
+        self.assertEqual(self.tree(self.fixture.dir), before)
+
+    def test_refused_invalidation_has_no_fallback_or_in_memory_revival(self):
+        before = self.tree(self.fixture.dir)
+        with mock.patch.object(self.current, 'bindings', side_effect=self.ap.Stop('OWNER_ACTIVE', 'DEFER', 4)):
+            self.assertFalse(self.current.invalidate())
+        self.assertEqual(self.tree(self.fixture.dir), before)
+        self.refused('PLAN_SEAL_INVALIDATED', lambda: self.current.require_current_seal('acquire'))
+        self.assertEqual(self.tree(self.fixture.dir), before)
+
+
+class RetainedPlanFindings(unittest.TestCase):
+    def setUp(self):
+        from test_modops_acquire import AcquireTests, tree, make_mo2
+        self.tree = tree
+        self.fixture = AcquireTests()
+        self.addCleanup(self.fixture.doCleanups)
+        self.fixture.setUp()
+        self.target = make_mo2(self.fixture.dir / 'target')
+        self.assertEqual(self.fixture.make_plan(target=self.target), 0)
+        self.args = SimpleNamespace(plan=str(self.fixture.dir / 'plan.json'), candidates=str(self.fixture.dir / 'c.json'),
+            request=str(self.fixture.dir / 'r.json'), hardware=str(self.fixture.dir / 'h.json'), target_mo2=str(self.target),
+            trial='Trial A', execute=True, sealed_root=str(self.fixture.seal.root), seal_sha256=self.fixture.seal.sha256,
+            write_report=None)
+        modops.require_plan_seal(self.args, 'install')
+        self.before = tree(self.target), tree(self.fixture.dir / 'downloads')
+
+    def refused(self, code, operation):
+        with self.assertRaises(modops.ModopsError) as raised:
+            operation()
+        self.assertEqual((raised.exception.code, raised.exception.status), (code, 'FAIL'))
+        self.assertEqual((self.tree(self.target), self.tree(self.fixture.dir / 'downloads')), self.before)
+        self.assertEqual(self.fixture.net.calls, [])
+        self.assertFalse((self.fixture.dir / 'cache').exists())
+
+    def cached_tamper(self, prefix, field=None):
+        plan = json.loads(Path(self.args.plan).read_bytes())
+        changed = copy.deepcopy(plan)
+        if field is None:
+            changed['gaps'].append('unbound caller snapshot')
+        else:
+            changed[field] = 'invalid planner' if field == 'planner' else ['invalid inputs']
+        raw = modops.plan_json_bytes(changed)
+        binding = {'bytes': len(raw), 'sha256': hashlib.sha256(raw).hexdigest()}
+        self.refused(prefix + '_PLAN_TAMPERED', lambda: modops.verified_new_plan(self.args, changed, binding,
+            modops.plan_target(self.target), prefix, 'acquired' if prefix == 'ACQUIRE' else 'installed'))
+        self.assertTrue((self.fixture.seal.root / 'invalidation.json').is_file())
+
+    def test_cached_acquire_planner_type_retains_original_finding(self):
+        self.cached_tamper('ACQUIRE', 'planner')
+
+    def test_cached_acquire_inputs_type_retains_original_finding(self):
+        self.cached_tamper('ACQUIRE', 'inputs')
+
+    def test_cached_install_plan_tamper_retains_original_finding(self):
+        self.cached_tamper('INSTALL')
+
+    def test_install_preflight_retains_no_target_after_input_race(self):
+        plan = json.loads(Path(self.args.plan).read_bytes())
+        plan['target']['inspected'] = False
+        Path(self.args.plan).write_bytes(modops.plan_json_bytes(plan))
+        self.refused('INSTALL_PLAN_NO_TARGET', lambda: modops.ni_verify_inputs(self.args))
+
+    def test_install_preflight_retains_malformed_order_after_input_race(self):
+        plan = json.loads(Path(self.args.plan).read_bytes())
+        plan['install_order'] = []
+        Path(self.args.plan).write_bytes(modops.plan_json_bytes(plan))
+        self.refused('INSTALL_PLAN_TAMPERED', lambda: modops.ni_verify_inputs(self.args))
+
+
 if __name__=='__main__':
     unittest.main()

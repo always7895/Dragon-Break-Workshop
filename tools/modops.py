@@ -101,10 +101,10 @@ def toolkit_sibling(name):
     if name not in ("nexus_mcp", "trial_localization", "hardware_inventory",
                     "container_layer", "localization_binary", "localization_inline", "font_coverage", "trial_qa_native", "autonomy", "autonomy_supply", "autonomy_synth", "autopilot", "system_one_client", "font_store"):
         raise ValueError("unsupported toolkit sibling")
-    path = Path(__file__).resolve().with_name(name + ".py")
     module_key = "_modops_bundled_" + name
-    if module_key in sys.modules:
+    if module_key in sys.modules:  # before the path work: this runs thousands of times per run
         return sys.modules[module_key]
+    path = Path(__file__).resolve().with_name(name + ".py")
     spec = importlib.util.spec_from_file_location(module_key, path)
     module = importlib.util.module_from_spec(spec)
     module._modops_api = sys.modules[__name__]
@@ -7273,6 +7273,21 @@ def _root_down_rewritten(name):
     return bool(name[-1:] in (".", " ") or NEW_PLAN_RESERVED.fullmatch(name) or re.fullmatch(r"(?i)(conin\$|conout\$|clock\$) *(\..*)?", name))
 
 
+_ROOT_DOWN_NORMCASE = {}
+
+
+def _root_down_normcase(name):
+    """os.path.normcase(name), memoized: a root-down walk compares every listed entry name of every ancestor folder, so the same
+    names are folded thousands of times per run. Pure function of the text; the comparison it feeds is unchanged."""
+    folded = _ROOT_DOWN_NORMCASE.get(name)
+    if folded is None:
+        folded = os.path.normcase(name)
+        if len(_ROOT_DOWN_NORMCASE) >= 1 << 17:
+            _ROOT_DOWN_NORMCASE.clear()
+        _ROOT_DOWN_NORMCASE[name] = folded
+    return folded
+
+
 def _root_down_entry(parent, name):
     """(DirEntry metadata (never following a link), long name) of the exactly one entry of the admitted folder `parent` named `name`
     (case-insensitive), or None when the entry is absent. Absent is decided positively only: the listing of `parent` succeeded, no entry
@@ -7289,13 +7304,13 @@ def _root_down_entry(parent, name):
         raise _RootDownStop("UNREADABLE")
 
     def lookup(wanted):
-        found, key = None, os.path.normcase(wanted)
+        found, key = None, _root_down_normcase(wanted)
         try:
             with os.scandir(str(parent)) as entries:
                 for i, entry in enumerate(entries):
                     if i >= ROOT_DOWN_ENTRY_LIMIT:
                         raise _RootDownStop("TOO_MANY")
-                    if os.path.normcase(entry.name) == key:
+                    if _root_down_normcase(entry.name) == key:
                         if os.name == "nt" and _root_down_rewritten(entry.name):
                             raise _RootDownStop("UNREADABLE")
                         if found is not None:
@@ -11505,7 +11520,8 @@ def cmd_plan_modlist(args):
 # it downloads, installs and writes nothing but the plan, and a plan authorizes no download or install. Contract:
 # docs/NEW-MODLIST-PLANNER.md.
 
-NEW_PLAN_SCHEMA = "modops.new-modlist-plan.v1"
+NEW_PLAN_LEGACY_SCHEMA = "modops.new-modlist-plan.v1"  # read-only historical planner output, never acquisition authority
+NEW_PLAN_SCHEMA = "modops.new-modlist-plan.v3"  # mandatory current S4/S5 projection
 NEW_PLAN_CANDIDATES = "modops.new-modlist-candidates.v1"
 NEW_PLAN_AUTOMATED = "modops.new-modlist-candidates.automated-policy.v1"
 NEW_PLAN_AUTOMATED_RANK = ("compatibility_recorded", "recorded_conflicts", "zh_tw_evidence")
@@ -12463,7 +12479,6 @@ def plan_new_modlist(catalogue: dict, cands: dict, req: dict, hw: dict, bindings
             if text not in why[dep]:
                 why[dep].append(text)
 
-    status = "BLOCKED" if blocked else "SELECTED"
     chosen_ids = set() if blocked else set(search["order"])
     order = []
     edges = [] if blocked else search["edges"]
@@ -12486,6 +12501,16 @@ def plan_new_modlist(catalogue: dict, cands: dict, req: dict, hw: dict, bindings
             found = ["EQUAL_RANK_NOT_NEEDED: an equally ranked complete plan with it also has every candidate of this plan"]
         rejected.append({"id": cid, "reasons": found or ["NOT_NEEDED: no requested category or selected dependency uses it"]})
 
+    return _plan_document(catalogue, cands, req, hw, bindings, target, order, edges, why,
+                          categories, slot_pick, optional_skipped, blocked, search, slots, ranking_order, rejected)
+
+
+def _plan_document(catalogue, cands, req, hw, bindings, target, order, edges, why,
+                   categories, slot_pick, optional_skipped, blocked, search, slots, ranking_order, rejected):
+    """Serialize an already determined selection; no search or authority is granted."""
+    automated = catalogue["qualification"] == "automated-policy"
+    budgets = req["budgets"]
+    status = "BLOCKED" if blocked else "SELECTED"
     def res(cid):
         return cands[cid]["resources"]
     totals = {key: sum(res(cid)[key] for cid in order) for key in NEW_PLAN_BUDGETS}
@@ -12581,8 +12606,8 @@ def plan_new_modlist(catalogue: dict, cands: dict, req: dict, hw: dict, bindings
         gaps.insert(0, "PLAN_BLOCKED: nothing was selected; see blocked")
 
     planner_sha = sha256_file(Path(__file__))
-    identity = json.dumps([NEW_PLAN_SCHEMA, planner_sha, bindings, target_out], sort_keys=True).encode("utf-8")
-    result = {"schema": NEW_PLAN_SCHEMA, "plan_id": hashlib.sha256(identity).hexdigest(), "status": status,
+    identity = json.dumps([NEW_PLAN_LEGACY_SCHEMA, planner_sha, bindings, target_out], sort_keys=True).encode("utf-8")
+    result = {"schema": NEW_PLAN_LEGACY_SCHEMA, "plan_id": hashlib.sha256(identity).hexdigest(), "status": status,
             "authorizes_download_or_install": False, "planner": {"command": "plan-new-modlist", "sha256": planner_sha},
             "inputs": bindings, "catalogue": {k: catalogue[k] for k in ("id", "qualification", "generated_on" if automated else "reviewed_on")},
             "assumptions": {"game_runtime": req["game_runtime"], "target_resolution": req["target_resolution"], "hardware": hw,
@@ -12602,6 +12627,155 @@ def plan_new_modlist(catalogue: dict, cands: dict, req: dict, hw: dict, bindings
                             "sources_sha256": bindings["sources"]["sha256"]}
         result["resource_totals"]["basis"] = "sum of installed-set content-byte accounting; not a runtime memory measurement"
     return result
+
+
+def sealed_trial_id(label):
+    """Opaque S5 identity; display/profile labels may contain spaces."""
+    return hashlib.sha256(label.encode("utf-8")).hexdigest()
+
+
+def selection_configuration(catalogue, cands, req, hw, bindings, target, target_root):
+    """S4 configuration identity includes the complete install inputs and target namespace."""
+    catalog = toolkit_sibling("autonomy_supply")._catalog()
+    return catalog.digest({"catalogue": catalogue, "candidates": cands, "request": req,
+                           "hardware": hw, "inputs": bindings, "target": target,
+                           "target_root": _acq_key(target_root) if target_root else None})
+
+
+def project_selected_plan(request, sealed, catalogue, cands, req, hw, bindings, target, target_root):
+    """Project the exact S4 set; the legacy planner's search is never consulted."""
+    ap = toolkit_sibling("autopilot")
+    tc, catalog = ap.toolchain_module(), toolkit_sibling("autonomy_supply")._catalog()
+    chosen = tc.validate_selected_requirements(sys.modules[__name__], request, sealed["proposal"])
+    config = selection_configuration(catalogue, cands, req, hw, bindings, target, target_root)
+    mapping = {}
+    def refuse():
+        raise ModopsError("PLAN_SEAL_PROJECTION_MISMATCH", "PLAN_SEAL_PROJECTION_MISMATCH: the plan inputs are not the current sealed selection")
+    for variant in chosen:
+        source = variant["source"]
+        matches = [cid for cid, c in cands.items() if c["source"]["sha256"] == source["file"]["sha256"]
+                   and c["source"]["file_name"] == source["file"]["name"]
+                   and c["source"]["file_id"] == source["file"]["id"]]
+        if len(matches) != 1 or variant["options"]["configuration_sha256"] != config:
+            refuse()
+        cid = matches[0]
+        c, source = cands[cid], variant["source"]
+        if (cid in mapping.values() or source["file"]["sha256"] != c["source"]["sha256"]
+                or source["file"]["name"] != c["source"]["file_name"]
+                or source["file"]["id"] != c["source"]["file_id"]
+                or source["release"]["id"] != c["source"]["release"]
+                or source["release"]["version"] != c["version"]
+                or source["source"]["community"] != c["source"]["community"]
+                or source["source"]["page"] != c["source"]["page_url"]
+                or source["source"]["retrieval"] != c["source"].get("retrieval", {"route": "manual"})):
+            refuse()
+        mapping[variant["sha256"]] = cid
+    edges = sorted({(mapping[v["sha256"]], mapping[d["variant_sha256"]])
+                    for v in chosen for d in v["dependencies"]})
+    reasons, obligations, optional_skipped = plan_eligibility(catalogue, cands, req, details=True)
+    ids = set(mapping.values())
+    for cid in ids:
+        if reasons[cid]:
+            refuse()
+        dependencies = {dep for owner, dep in edges if owner == cid}
+        required = [o for o in obligations[cid] if o["kind"] == "required"]
+        if any(len(dependencies.intersection(o["alts"])) != 1 for o in required):
+            refuse()
+    remaining, order = set(ids), []
+    while remaining:
+        ready = sorted(cid for cid in remaining if not any(a == cid and b in remaining for a, b in edges))
+        if not ready:
+            refuse()
+        order.append(ready[0])
+        remaining.remove(ready[0])
+    search = {"status": "SEALED_PROJECTION", "nodes": 0, "tie_check": {"complete_plans": 0, "candidate_sets": 0}}
+    result = _plan_document(catalogue, cands, req, hw, bindings, target, order, edges,
+        {cid: ["exact S4 selected variant"] for cid in ids}, [], {}, optional_skipped, [], search, [],
+        catalog.POLICY_ORDER, [{"id": cid, "reasons": ["NOT_SELECTED_BY_S4"]} for cid in sorted(set(cands) - ids)])
+    result["schema"] = NEW_PLAN_SCHEMA  # no longer the legacy v1 planner document
+    result["seal"] = {"schema": "modops.plan-projection.v1", "run_id": sealed["run_id"], "trial_id": sealed["trial_id"],
+                      "sha256": tc._selected_digest(sealed), "request_sha256": tc._selected_digest(request),
+                      "proposal_sha256": tc._selected_digest(sealed["proposal"]), "variants": mapping,
+                      "target_root": _acq_key(target_root) if target_root else None, "target_summary": target}
+    variants = {mapping[v["sha256"]]: v for v in chosen}
+    for row in result["selected"]:
+        row["variant_sha256"] = variants[row["id"]]["sha256"]
+        row["options"] = dict(sorted(variants[row["id"]]["options"].items()))
+    result["plan_id"] = catalog.digest([result["plan_id"], result["seal"]])
+    result["planner"]["command"] = "sealed-selection-projection"
+    return result
+
+
+def require_seal_arguments(args):
+    """Syntactic seal check that precedes every read or path inspection of acquire/install; the verified check is require_plan_seal."""
+    digest = getattr(args, "seal_sha256", None)
+    if not getattr(args, "sealed_root", None) or not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+        if hasattr(args, "write_report"):
+            args.write_report = None
+        raise ModopsError("PLAN_SEAL_REQUIRED", "PLAN_SEAL_REQUIRED: a current owned sealed root and exact seal digest are required")
+
+
+def require_plan_seal(args, stage):
+    """Internal CLI/API boundary, including calls that arrive with prepared writers."""
+    # A previous successful destination check is never a cached authorization.
+    report_writer = getattr(args, "write_report", None)
+    args.write_report = None
+    root, sha = getattr(args, "sealed_root", None), getattr(args, "seal_sha256", None)
+    if not root or not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{64}", sha):
+        args.write_report = None
+        raise ModopsError("PLAN_SEAL_REQUIRED", "PLAN_SEAL_REQUIRED: a current owned sealed root and exact seal digest are required")
+    ap = toolkit_sibling("autopilot")
+    try:
+        seal = ap.COMMAND_SEAL
+        if seal is None:
+            seal = ap.CurrentSeal(root, sha)
+        elif _acq_key(seal.root) != _acq_key(root) or seal.sha256 != sha:
+            raise ModopsError("PLAN_SEAL_PROJECTION_MISMATCH", "the command names another owned seal")
+        document = seal.require_current_seal(stage)
+        raw = automated_input_bytes(args.plan, "plan")
+        parent = seal.parent_store()
+        projections = [r for r in parent.files if r["stage"] == "projection" and r["path"].endswith("/plan.json")]
+        if len(projections) != 1 or parent.read(projections[0]["path"]) != raw:
+            seal.invalidate()
+            raise ModopsError("PLAN_SEAL_PROJECTION_MISMATCH", "the plan is not the owned immutable projection")
+        plan, _ = plan_input(args.plan, "plan", allow_null=True, data=raw)
+        for key in ("candidates", "request", "hardware", "facts"):
+            expected = plan.get("inputs", {}).get(key)
+            if expected is None:
+                continue
+            current = automated_input_bytes(getattr(args, key, None), key)
+            if len(current) != expected["bytes"] or hashlib.sha256(current).hexdigest() != expected["sha256"]:
+                seal.invalidate()
+                raise ModopsError("PLAN_SEAL_PROJECTION_MISMATCH", "a bound projection input changed")
+        for source in plan.get("inputs", {}).get("sources", {}).get("files", []):
+            current = automated_input_bytes(Path(args.sources).joinpath(*source["file"].split("/")), "source")
+            if hashlib.sha256(current).hexdigest() != source["sha256"]:
+                seal.invalidate()
+                raise ModopsError("PLAN_SEAL_PROJECTION_MISMATCH", "a bound source capture changed")
+        binding = plan.get("seal") if isinstance(plan, dict) else None
+        if (not isinstance(binding, dict) or binding.get("sha256") != sha
+                or binding.get("request_sha256") != document["request_sha256"]
+                or binding.get("proposal_sha256") != seal.tc._selected_digest(document["proposal"])
+                or binding.get("run_id") != document["run_id"] or binding.get("trial_id") != document["trial_id"]
+                or binding.get("target_root") != (_acq_key(args.target_mo2) if args.target_mo2 else None)
+                or hasattr(args, "trial") and sealed_trial_id(args.trial) != document["trial_id"]):
+            seal.invalidate()
+            raise ModopsError("PLAN_SEAL_PROJECTION_MISMATCH", "the plan is not projected from this run and trial's seal")
+        # S4 never rates a manual-route source selectable, so a sealed projection naming one is defective evidence: refuse it
+        # (a bespoke code, not a download hint) and invalidate the seal before any acquisition or installation can use it.
+        if any(isinstance(row, dict) and isinstance(row.get("retrieval"), dict) and row["retrieval"].get("route") == "manual"
+               for row in plan.get("acquisition", []) if isinstance(plan.get("acquisition"), list)):
+            seal.invalidate()
+            raise ModopsError("PLAN_SEAL_MANUAL_SOURCE", "a manual-route source can never be selected, sealed, acquired or installed; "
+                              "it is an owner handoff only")
+        args.write_report = report_writer
+        return seal, document
+    except (ap.Stop, ModopsError) as exc:
+        args.write_report = None
+        if isinstance(exc, ModopsError):
+            raise ModopsError(exc.code, f"{exc.code}: {exc}", exc.status) from None
+        status = "DEFER" if exc.terminal == "DEFER" else "NEEDS_HUMAN" if exc.terminal == "AUTONOMY_DISABLED" else "FAIL"
+        raise ModopsError(exc.code, f"{exc.code}: the current plan seal refused this operation", status) from None
 
 
 def _plan_path_key(path) -> str:
@@ -13127,7 +13301,8 @@ def cmd_prepare_lifecycle_trial(args):
 # Fetches the exact archives of a re-verified plan into an owned cache: docs/NEW-MODLIST-ACQUISITION.md. It installs,
 # extracts and enables nothing, and it reads a target MO2 instance only to recompute the plan.
 
-ACQ_SCHEMA = "modops.new-modlist-acquisition.v1"
+ACQ_LEGACY_SCHEMA = "modops.new-modlist-acquisition.v1"  # historical bytes remain evidence only
+ACQ_SCHEMA = "modops.new-modlist-acquisition.v3"  # current seal-bearing acquisition manifest
 ACQ_CACHE_MARKER = ".modops-acquisition-cache"
 ACQ_CACHE_ID = b'{"schema": "modops.acquisition-cache.v1"}\n'
 ACQ_AGENT = "skyrim-modops/1"
@@ -13591,6 +13766,13 @@ def acquire_destinations(args):
     cache outside the target MO2 instance, its game folder, the configured MO2/game, the inputs, the outputs and the
     --local folders, and --manifest / --report outside the target and the cache, never an input, never each other and
     never a link or hard-linked file. main() gets the report writer only once the report destination has passed."""
+    for name in ("write_report", "write_manifest"):
+        if hasattr(args, name):
+            setattr(args, name, None)
+    # The CLI destination preflight runs before the command. Reject a legacy plan
+    # with no S5 proof before even reading its schema, inputs or cache locations;
+    # actual current proof is still reverified by require_plan_seal at dispatch.
+    require_seal_arguments(args)
     ni_named_roots([(f"--{label.replace('_', '-')}", text) for label in
                     ("report", "manifest", "cache", "target_mo2", "plan", "candidates", "request", "hardware", "facts", "sources")
                     if (text := getattr(args, label, None))] + [("--local", text) for text in args.local])
@@ -13671,7 +13853,11 @@ def acquire_destinations(args):
             raise ModopsError("ACQUIRE_OUTPUT_UNSAFE", f"{what} {Path(path).name} {problem}")
 
     def writer(path):
-        return lambda data: plan_write(Path(path), plan_json_bytes(data), input_ids)
+        def publish(data):
+            require_plan_seal(args, "acquire")
+            plan_write(Path(path), plan_json_bytes(data), input_ids)
+            require_plan_seal(args, "acquire")
+        return publish
     if args.report:  # first, so a refused cache or manifest is still reported
         check(args.report, "--report", inputs + [("--manifest", args.manifest)])
         args.write_report = writer(args.report)
@@ -13691,6 +13877,7 @@ def acquire_destinations(args):
         if _acq_within(path, cache):
             raise ModopsError("ACQUIRE_CACHE_UNSAFE", f"{label} is inside --cache; the cache holds only acquired archives")
     check(args.manifest, "--manifest", inputs)
+    acquire_verified_plan(args)
     args.write_manifest = writer(args.manifest)
 
 
@@ -13698,18 +13885,26 @@ def acquire_verified_plan(args) -> tuple[dict, dict, dict, dict]:
     """(plan, candidates by id, catalogue, input bindings) once the supplied plan is byte-identical to the plan this planner
     computes now from the exact current candidate, request and hardware bytes (and the target, when the plan named one).
     Tampered, stale, blocked, incomplete or unsupported plans are refused before anything is fetched or written."""
-    plan, plan_binding = plan_input(args.plan, "plan", allow_null=True)
+    report_writer = getattr(args, "write_report", None)
+    args.write_report = None
+    try:
+        plan, plan_binding = plan_input(args.plan, "plan", allow_null=True)
+    except ModopsError as exc:
+        raise ModopsError(exc.code, f"{exc.code}: {exc}", exc.status) from None
     report().inputs[str(args.plan)] = plan_binding["sha256"]
     if not isinstance(plan, dict) or plan.get("schema") != NEW_PLAN_SCHEMA:
-        raise ModopsError("ACQUIRE_PLAN_UNSUPPORTED", f"--plan is not a {NEW_PLAN_SCHEMA} document")
+        raise ModopsError("ACQUIRE_PLAN_UNSUPPORTED", f"ACQUIRE_PLAN_UNSUPPORTED: --plan is not a {NEW_PLAN_SCHEMA} document")
     target = plan_target(Path(args.target_mo2).resolve()) if args.target_mo2 else None
-    return verified_new_plan(args, plan, plan_binding, target, "ACQUIRE", "acquired")[:4]
+    result = verified_new_plan(args, plan, plan_binding, target, "ACQUIRE", "acquired")[:4]
+    args.write_report = report_writer
+    return result
 
 
 def verified_new_plan(args, plan, plan_binding, target, prefix: str, what: str) -> tuple[dict, dict, dict, dict]:
     """The check behind acquire_verified_plan for a plan already read: recompute it from the current inputs and `target`
     (a plan_target() summary, or None) and require the exact bytes. install-new-modlist passes a target summary without its
     own verified folders; error codes start with prefix."""
+    seal, sealed = require_plan_seal(args, prefix.lower())
     if hasattr(args, "automated_plan_context"):
         catalogue, cands, req, hw, bindings = args.automated_plan_context
         for label in ("candidates", "request", "hardware", "facts"):
@@ -13723,12 +13918,25 @@ def verified_new_plan(args, plan, plan_binding, target, prefix: str, what: str) 
         catalogue, cands = plan_candidates(loaded["candidates"])
         req = plan_request(loaded["request"])
         hw = plan_hardware(loaded["hardware"])
-    fresh = plan_new_modlist(catalogue, cands, req, hw, bindings, target)
+    try:
+        request = seal.tc._selected_read(seal.root / "request.json")
+        fresh = project_selected_plan(request, sealed, catalogue, cands, req, hw, bindings, target, args.target_mo2)
+    except ModopsError:
+        args.write_report = None
+        seal.invalidate()
+        raise
+    except (seal.tc.ToolchainError, OSError, ValueError) as exc:
+        # A changed sealed request is seal drift, never an unhandled error: structured refusal, no writer, seal invalidated.
+        args.write_report = None
+        seal.invalidate()
+        raise ModopsError("PLAN_SEAL_INVALID", f"PLAN_SEAL_INVALID: the sealed request could not be revalidated ({getattr(exc, 'code', type(exc).__name__)})") from None
     fresh_bytes = plan_json_bytes(fresh)
     if (len(fresh_bytes), hashlib.sha256(fresh_bytes).hexdigest()) != (plan_binding["bytes"], plan_binding["sha256"]):
+        args.write_report = None
+        seal.invalidate()
         planner, inputs = plan.get("planner"), plan.get("inputs")
         if not isinstance(planner, dict) or not isinstance(inputs, dict):  # never written by any planner build
-            raise ModopsError(f"{prefix}_PLAN_TAMPERED", "--plan has a planner or inputs field of the wrong type; it was edited, "
+            raise ModopsError(f"{prefix}_PLAN_TAMPERED", f"{prefix}_PLAN_TAMPERED: --plan has a planner or inputs field of the wrong type; it was edited, "
                               "so it is not used")
         why = []
         if planner != fresh["planner"]:
@@ -13740,12 +13948,9 @@ def verified_new_plan(args, plan, plan_binding, target, prefix: str, what: str) 
         if plan.get("target") != fresh["target"]:
             why.append("its target MO2 summary differs (give the same --target-mo2, whose mod folders must be unchanged)")
         if why:
-            raise ModopsError(f"{prefix}_PLAN_STALE", "--plan is stale: " + "; ".join(why) + "; make a new plan")
-        raise ModopsError(f"{prefix}_PLAN_TAMPERED", "--plan differs from the plan its bound inputs give; it was edited, so it "
+            raise ModopsError(f"{prefix}_PLAN_STALE", f"{prefix}_PLAN_STALE: --plan is stale: " + "; ".join(why) + "; make a new plan")
+        raise ModopsError(f"{prefix}_PLAN_TAMPERED", f"{prefix}_PLAN_TAMPERED: --plan differs from the plan its bound inputs give; it was edited, so it "
                           "is not used")
-    if fresh["status"] != "SELECTED":
-        raise ModopsError(f"{prefix}_PLAN_BLOCKED", f"the plan is {fresh['status']}: " + "; ".join(
-            b["code"] for b in fresh["blocked"]) + f"; nothing is {what}", "NEEDS_HUMAN")
     automated = catalogue["qualification"] == "automated-policy"
     def trusted(a):
         if not automated:
@@ -13834,6 +14039,7 @@ class _Acquirer:
     """Resolves each archive in plan order: the owned cache, then --local copies, then its declared retrieval route."""
 
     def __init__(self, cache: Path, args, local: dict):
+        self.args = args
         self.cache, self.execute, self.local = cache, args.execute, local
         self.max_bytes, self.deadline, self.reserve = args.max_mib << 20, args.deadline_s, args.min_free_mib << 20
         self.halted, self.nexus_state = {}, None
@@ -13855,7 +14061,11 @@ class _Acquirer:
             raise _AcqStop("BLOCKED", "ACQUIRE_ROUTE_NOT_ALLOWED", "automated-policy does not permit this acquisition "
                            "route/operation; nexus_present permits only an existing exact local/cache copy", "NEEDS_HUMAN")
 
+    def guard(self):
+        require_plan_seal(self.args, "acquire")
+
     def folder(self, *parts) -> Path:
+        self.guard()
         path = self.cache
         for part in parts:
             path = path / part
@@ -13937,8 +14147,10 @@ class _Acquirer:
             if h.hexdigest() != item["sha256"]:
                 raise _AcqStop("HASH_MISMATCH", "ACQUIRE_HASH_MISMATCH", f"{size} bytes with SHA256 {h.hexdigest()}, not the "
                                f"expected {item['sha256']}; nothing was kept", "FAIL")
+            self.guard()
             try:
                 _acq_publish(part, final)
+                self.guard()
             except FileExistsError:
                 raise _AcqStop("CACHE_CONFLICT", "ACQUIRE_CACHE_CONFLICT", f"{final.relative_to(self.cache).as_posix()} appeared "
                                "while fetching; it is kept and not replaced", "FAIL") from None
@@ -13995,6 +14207,7 @@ class _Acquirer:
                           within=budget)
 
     def https(self, item, r, budget):
+        self.guard()
         resp, host = acquire_get(r["url"], budget=budget)
         return self.download(resp, host, item, None, item["page_url"], budget)
 
@@ -14005,6 +14218,7 @@ class _Acquirer:
         if re.fullmatch(r"[\x21-\x7e]{1,1024}", token):  # api.github.com only, redirects refused: never reaches a download host
             headers["Authorization"] = "Bearer " + token
         api = self.api(budget)
+        self.guard()
         resp, host = acquire_get(f"{GITHUB_API_BASE}/repos/{r['repo']}/releases/tags/{urllib.parse.quote(r['tag'], safe='')}",
                                  headers, redirects=False, budget=api)
         if resp.status == 404:
@@ -14030,11 +14244,13 @@ class _Acquirer:
             raise _AcqStop("BLOCKED", "ACQUIRE_ASSET_URL", f"{item['file_name']}: the release names no download on github.com "
                            f"for {r['repo']}", "FAIL")
         size = asset.get("size")
+        self.guard()
         resp, host = acquire_get(url, budget=budget)
         return self.download(resp, host, item, size if type(size) is int and size >= 0 else None, item["page_url"], budget)
 
     def nexus(self, item, r, budget):
         self.automated_route(item, fetching=True)
+        self.guard()
         game, mid, fid = r["game"], r["mod_id"], r["file_id"]
         page = f"https://www.nexusmods.com/{game}/mods/{mid}?tab=files&file_id={fid}"
         if self.nexus_state is None:
@@ -14051,6 +14267,7 @@ class _Acquirer:
         headers = {"apikey": key, "Accept": "application/json"}
         base = f"{NEXUS_API_BASE}/games/{game}/mods/{mid}/files/{fid}"
         api = self.api(budget)
+        self.guard()
         resp, host = acquire_get(base + ".json", headers, redirects=False, budget=api)
         _acq_answer(resp, host, "the file record", page)
         info = _acq_json(resp, host, "the file record", api)
@@ -14059,16 +14276,19 @@ class _Acquirer:
                            f"{item['file_name']}; the catalogue and Nexus disagree", "FAIL")
         size = info.get("size_in_bytes")
         api = self.api(budget)
+        self.guard()
         resp, host = acquire_get(base + "/download_link.json", headers, redirects=False, budget=api)
         _acq_answer(resp, host, "a download link", page)
         links = _acq_json(resp, host, "the download links", api)
         uris = [x["URI"] for x in links if isinstance(x, dict) and isinstance(x.get("URI"), str)] if isinstance(links, list) else []
         if not uris:
             raise _AcqStop("BLOCKED", "ACQUIRE_API_INVALID", f"Nexus gave no download link for file {fid}", "FAIL")
+        self.guard()
         resp, host = acquire_get(uris[0], budget=budget)  # the signed link lives only here; the key is not sent to it
         return self.download(resp, host, item, size if type(size) is int and size >= 0 else None, page, budget)
 
     def item(self, item) -> dict:
+        self.guard()
         r = item["retrieval"]
         base = {k: item[k] for k in ("id", "name", "version", "file_name", "sha256", "hash_trust")} | {"route": r["route"]}
         try:
@@ -14120,12 +14340,14 @@ class _Acquirer:
 def cmd_acquire_new_modlist(args):
     """Check (default) or, with --execute, acquire the archives of a re-verified new-modlist plan. Writes only the cache,
     --manifest (with --execute) and --report, to destinations acquire_destinations() has checked."""
+    require_plan_seal(args, "acquire")
     if not hasattr(args, "write_manifest"):
         acquire_destinations(args)
     plan, cands, catalogue, bindings = acquire_verified_plan(args)
     if args.execute and catalogue["qualification"] == "synthetic":
         raise ModopsError("ACQUIRE_CATALOGUE_SYNTHETIC", "the plan comes from a synthetic catalogue (example data); it never "
                           "authorizes a real download. Nothing was requested or written")
+    require_plan_seal(args, "acquire")
     local = acquire_local_index(args.local)
     cache = Path(args.cache).resolve()
     stale = acquire_cache_root(cache, args.execute)
@@ -14135,7 +14357,11 @@ def cmd_acquire_new_modlist(args):
     items = [{k: a[k] for k in ("id", "file_name", "sha256", "hash_trust", "community", "page_url", "retrieval")}
              | {"name": cands[a["id"]]["name"], "version": cands[a["id"]]["version"]} for a in plan["acquisition"]]
     run = _Acquirer(cache, args, local)
-    results = [run.item(i) for i in items]
+    results = []
+    for item in items:
+        require_plan_seal(args, "acquire")
+        results.append(run.item(item))
+        require_plan_seal(args, "acquire")
     complete = all(r["state"] == "ACQUIRED" for r in results)
     for r in results:
         if r["status"] == "FAIL":
@@ -14181,6 +14407,8 @@ def cmd_acquire_new_modlist(args):
                 if complete else [], "gaps": gaps}
     if catalogue["qualification"] == "automated-policy":
         manifest["review_kind"] = "automated-policy"
+    require_plan_seal(args, "acquire")
+    manifest["seal_sha256"] = plan["seal"]["sha256"]
     args.write_manifest(manifest)
     print(f"{args.manifest}: {manifest['status']}, {sum(r['state'] == 'ACQUIRED' for r in results)} of {len(results)} archives "
           "verified in the cache; nothing was installed")
@@ -14191,7 +14419,9 @@ def cmd_acquire_new_modlist(args):
 # trial profile of one explicitly named MO2 instance: docs/NEW-MODLIST-INSTALL.md. It never replaces or adopts an existing mod
 # folder or profile, never copies or touches saves, runs no generator and never launches MO2 or the game.
 
-NI_RECEIPT = "modops.new-modlist-install.v1"
+NI_RECEIPT = "modops.new-modlist-install.v3"  # only new writes, resumes and automated runtime
+NI_RECEIPT_HISTORICAL = frozenset({"modops.new-modlist-install.v1", "modops.new-modlist-install.v2"})
+NI_RECEIPT_READABLE = NI_RECEIPT_HISTORICAL | {NI_RECEIPT}  # read-only audit validation only
 NI_JOURNAL = "modops.new-modlist-install-journal.v1"
 NI_LOCK = ".install-new-modlist.lock"
 NI_LABEL = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9 ._-]{0,38}[A-Za-z0-9])?")
@@ -14209,7 +14439,8 @@ NI_WIN_ATTRS = set("RHSDANTsCI")  # 7-Zip's attribute letters without 8 (volume)
 NI_ORIGINS = ("cache", "local", "https", "github-release", "nexus")
 NI_ITEM_KEYS = {"id", "name", "version", "file_name", "sha256", "hash_trust", "route", "state", "status", "code", "origin", "bytes",
                 "path", "detail"}
-NI_MANIFEST_KEYS = {"schema", "status", "plan", "inputs", "acquirer", "catalogue", "cache", "items", "install_inputs", "gaps"}
+NI_MANIFEST_KEYS = {"schema", "status", "plan", "inputs", "acquirer", "catalogue", "cache", "items", "install_inputs", "gaps",
+                    "seal_sha256"}
 
 
 class _NiForeign(Exception):
@@ -15011,6 +15242,9 @@ def install_destinations(args):
     ranges, the trial label, ordinary spellings in one namespace (the implicit MO2, game and saves roots included), and a
     --report that is none of the inputs, is outside the target MO2 instance, every configured or inferred MO2 instance, game
     folder, saves folder and acquisition cache, and is no link or hard-linked file."""
+    if hasattr(args, "write_report"):
+        args.write_report = None
+    require_seal_arguments(args)  # S6a: no input or target inspection before a seal is even named
     require_no_launch_restore_pending(Path(os.path.abspath(str(args.target_mo2))), "--target-mo2")  # U1 (S5a-0a): before anything is read
     automated_inputs = automated_install_context(args)
     for key, lo, hi in (("max_extract_mib", 1, 1 << 22), ("max_files", 1, 1_000_000), ("max_ratio", 1, 100_000),
@@ -15112,6 +15346,8 @@ def ni_report_guard(args, prefix: str, roots: set, protected: list, inputs: list
                     "cross-namespace aliases cannot be verified, so nothing is written")
     input_ids = {fid for _, p in inputs if (fid := _plan_file_id(p))}
     if not args.report:
+        if prefix == "INSTALL":
+            require_plan_seal(args, "install")
         return
     rp = Path(args.report)
     if rp.suffix.lower() != ".json":
@@ -15139,7 +15375,15 @@ def ni_report_guard(args, prefix: str, roots: set, protected: list, inputs: list
     problem = _plan_dest_problem(rp, input_ids)
     if problem:
         ni_fail(f"{prefix}_OUTPUT_UNSAFE", f"--report {rp.name} {problem}")
-    args.write_report = lambda data: plan_write(rp, plan_json_bytes(data), input_ids)
+    def publish(data):
+        if prefix == "INSTALL":
+            require_plan_seal(args, "install")
+        plan_write(rp, plan_json_bytes(data), input_ids)
+        if prefix == "INSTALL":
+            require_plan_seal(args, "install")
+    if prefix == "INSTALL":
+        require_plan_seal(args, "install")
+    args.write_report = publish
 
 
 def ni_protected_ancestry_guard(ancestors, prefix: str, label: str) -> None:
@@ -15613,6 +15857,8 @@ def ni_manifest(man, plan: dict, plan_binding: dict, bindings: dict, cands: dict
         bad("has unknown or missing fields")
     if automated and man["review_kind"] != "automated-policy":
         bad("has another review kind")
+    if man["seal_sha256"] != plan["seal"]["sha256"]:
+        ni_fail("INSTALL_MANIFEST_OTHER_SEAL", "--manifest binds another plan seal")
     if man["status"] != "COMPLETE":
         ni_fail("INSTALL_MANIFEST_INCOMPLETE", "--manifest is not COMPLETE: acquire every archive first")
     p = man["plan"]
@@ -15709,10 +15955,18 @@ def cmd_install_new_modlist(args):
     """Check (default) or, with --execute, install a COMPLETE acquisition into new plan-scoped mod folders and a new
     disposable trial profile of --target-mo2. Writes only the report outside the target and, with --execute, computed new
     paths inside it: mods/<name> -nm-<id>, profiles/<trial> -nm-<id> and modops/new-installs/."""
+    require_seal_arguments(args)
+    try:
+        require_no_launch_restore_pending(Path(os.path.abspath(str(args.target_mo2))), "--target-mo2")
+    except ModopsError:
+        args.write_report = None
+        raise
+    require_plan_seal(args, "install")
     if not getattr(args, "install_guarded", False):
         install_destinations(args)
     try:
         ni_command(args)
+        require_plan_seal(args, "install")
     except OSError as exc:
         raise ModopsError("INSTALL_IO_FAILED", f"a file-system operation failed ({type(exc).__name__}: "
                           f"{exc.strerror or exc}); see the report's rollback record") from None
@@ -15722,7 +15976,8 @@ def ni_command(args):
     # U1 (S5a-0a) at the common entry of every install invocation (fresh, check-only, already complete, admitted, continued), before any
     # return; ni_lock repeats it at the lease.
     require_no_launch_restore_pending(Path(os.path.abspath(str(args.target_mo2))), "--target-mo2")
-    ctx = args.automated_install_context if hasattr(args, "automated_install_context") else ni_verify_inputs(args)
+    require_plan_seal(args, "install")
+    ctx = ni_verify_inputs(args)
     lim = _NiLimits(args)
     report().add("INSTALL_ID", "info", ctx.install_id, f"trial profile {ctx.profile}; state under modops/new-installs/"
                  f"{ctx.install_id}")
@@ -15764,6 +16019,7 @@ def ni_command(args):
 
 
 def ni_execute(ctx, args, lim):
+    require_plan_seal(args, "install")
     require_tools_closed()
     lock = ni_lock(ctx)
     try:
@@ -15823,6 +16079,7 @@ def ni_transaction(ctx, args, lim):
         staged = []
         sel = {s["id"]: s for s in ctx.plan["selected"]}
         for n, entry in enumerate(ctx.plan["install_inputs"]):
+            require_plan_seal(args, "install")
             s = ni_stage(entry, ctx.cands[entry["id"]], sel[entry["id"]], ctx.archives[entry["id"]], work, n, lim,
                          ctx.plan["assumptions"]["game_runtime"], ctx.install_id)
             staged.append(s)
@@ -15847,6 +16104,7 @@ def ni_transaction(ctx, args, lim):
             ni_fail("INSTALL_TARGET_CHANGED", "the target's other mods, profiles or ModOrganizer.ini changed during the install; "
                     "nothing was published")
         for kind, name, src, inv in items:
+            require_plan_seal(args, "install")
             dest = ctx.mo2 / ("mods" if kind == "mod" else "profiles") / name
             dir_id = ni_file_id(src)
             journal.add("PUBLISH", kind=kind, name=name, dir_id=dir_id, inventory=inv)
@@ -15868,12 +16126,14 @@ def ni_transaction(ctx, args, lim):
             for p in s["plugins"]:
                 if ni_plugin(ctx.mo2 / "mods" / ctx.folders[s["id"]] / p["name"]) != {k: p[k] for k in ("masters", "esm", "light")}:
                     ni_fail("INSTALL_VERIFY_FAILED", f"{p['name']} reads differently after publishing")
+        require_plan_seal(args, "install")
         receipt = ni_receipt(ctx, attempt, staged, published, load_order, pre)
         data = plan_json_bytes(receipt)
         digest = hashlib.sha256(data).hexdigest()
         journal.add("VERIFIED", receipt_sha256=digest)  # binds the one receipt that may commit
         ni_write_new(ctx.root / "receipt.json", data)  # the commit point: once receipt.json holds these bytes, the install stands
         committed = True
+        require_plan_seal(args, "install")
         journal.add("COMMITTED", receipt_sha256=digest)
     except BaseException as exc:
         where = "ours" if committed else ni_receipt_state(ctx.root / "receipt.json", digest) if digest else "absent"
@@ -15881,8 +16141,8 @@ def ni_transaction(ctx, args, lim):
             ni_after_failure(ctx, journal, published, adir, exc)
             raise
         ni_after_commit(ctx, published, adir, exc, where)
-        if not isinstance(exc, Exception):
-            raise  # an interruption still stops the run; the published install and its receipt stay
+        if not isinstance(exc, Exception) or isinstance(exc, ModopsError) and exc.code.startswith("PLAN_SEAL_"):
+            raise  # a seal refusal or interruption stops the run; the committed receipt stays
     finally:
         journal.close()
     why = ni_remove_owned(work)
@@ -15972,7 +16232,8 @@ def ni_receipt(ctx, attempt, staged, published, load_order, pre) -> dict:
     return {"schema": NI_RECEIPT, "stage": "install", "status": "COMPLETE", "runtime_ready": False, "accepted": False,
             "install_id": ctx.install_id, "attempt": attempt, "trial": ctx.trial,
             "target": {"mo2": str(ctx.mo2), "prestate_mod_folders": pre["mods"]},
-            "plan": {"plan_id": ctx.plan["plan_id"]} | {k: ctx.plan_binding[k] for k in ("bytes", "sha256")},
+            "plan": {"plan_id": ctx.plan["plan_id"], "seal_sha256": ctx.plan["seal"]["sha256"]}
+                    | {k: ctx.plan_binding[k] for k in ("bytes", "sha256")},
             "manifest": {k: ctx.manifest_binding[k] for k in ("bytes", "sha256")}, "inputs": ctx.bindings,
             "installer": {"command": "install-new-modlist", "sha256": ctx.plan["planner"]["sha256"]},
             "catalogue": ctx.plan["catalogue"],
@@ -16397,10 +16658,16 @@ def automated_review_problem(r):
 
 
 def audit_receipt_problem(r, mo2: Path, iid: str, *, allow_automated=False) -> str | None:
-    """Why r is not a COMPLETE modops.new-modlist-install.v1 receipt of the installation iid in mo2, checked field by field
+    """Why r is not a COMPLETE historical v1/v2 or current sealed v3 receipt of the installation iid in mo2, checked field by field
     with exact key sets and types, or None. What the installer derives without a plan is derived again: the installation
     id, every folder name, dependencies before dependents, the MO2 priority and the load order's plugin set."""
+    schema = r.get("schema") if isinstance(r, dict) else None
+    if schema not in NI_RECEIPT_READABLE:
+        return "has an unsupported receipt schema"
+    historical = schema in NI_RECEIPT_HISTORICAL
     automated = isinstance(r, dict) and isinstance(r.get("catalogue"), dict) and r["catalogue"].get("qualification") == "automated-policy"
+    if historical and automated:
+        return "a historical receipt cannot acquire current automated-policy authority"
     if automated and not allow_automated:
         return "is automated-policy trial evidence; only an enabled automated audit may consume it"
     if not _audit_object(r, AUDIT_RECEIPT_KEYS | ({"review"} if automated else set())):
@@ -16418,7 +16685,8 @@ def audit_receipt_problem(r, mo2: Path, iid: str, *, allow_automated=False) -> s
     if os.path.normcase(t["mo2"]) != os.path.normcase(str(mo2)):
         return "was installed into another MO2 instance than --target-mo2"
     p, man, inp, cat = r["plan"], r["manifest"], r["inputs"], r["catalogue"]
-    if not _audit_object(p, ("plan_id", "bytes", "sha256")) or not _audit_hex(p["plan_id"]) or not _audit_count(p["bytes"]) \
+    expected_plan_fields = ("plan_id", "bytes", "sha256") if historical else ("plan_id", "bytes", "sha256", "seal_sha256")
+    if not _audit_object(p, expected_plan_fields) or (not historical and not _audit_hex(p["seal_sha256"])) or not _audit_hex(p["plan_id"]) or not _audit_count(p["bytes"]) \
             or not _audit_hex(p["sha256"]) or not _audit_object(man, ("bytes", "sha256")) or not _audit_count(man["bytes"]) \
             or not _audit_hex(man["sha256"]):
         return "has a malformed plan or manifest binding"
@@ -16435,7 +16703,7 @@ def audit_receipt_problem(r, mo2: Path, iid: str, *, allow_automated=False) -> s
     if not _audit_object(cat, ("id", "qualification", "generated_on" if automated else "reviewed_on")) or not all(isinstance(v, str) for v in cat.values()) \
             or cat["qualification"] != ("automated-policy" if automated else "owner-reviewed"):
         return "has a malformed catalogue, or one that is not owner-reviewed (a synthetic catalogue is never installed)"
-    identity = json.dumps([NI_RECEIPT, p["sha256"], r["trial"], os.path.normcase(str(mo2))]).encode("utf-8")
+    identity = json.dumps([schema, p["sha256"], r["trial"], os.path.normcase(str(mo2))]).encode("utf-8")
     if hashlib.sha256(identity).hexdigest()[:12] != iid:
         return "is not bound to its installation id (plan SHA256, trial label and target)"
     mods = r["mods"]
@@ -19805,8 +20073,8 @@ def audit_receipt_document(args, doc: dict, hashes: list) -> tuple:
     sha = binding["sha256"]
     report().inputs[str(rpath)] = sha
     doc["receipt"] = {"path": str(rpath), "bytes": binding["bytes"], "sha256": sha, "install_id": iid}
-    if not isinstance(receipt, dict) or receipt.get("schema") != NI_RECEIPT:
-        ni_fail("AUDIT_RECEIPT_UNSUPPORTED", f"receipt.json is not a {NI_RECEIPT} document; this auditor reads only that schema")
+    if not isinstance(receipt, dict) or receipt.get("schema") not in NI_RECEIPT_READABLE:
+        ni_fail("AUDIT_RECEIPT_UNSUPPORTED", "receipt.json is not a recognized historical v1/v2 or sealed v3 receipt")
     if hashlib.sha256(plan_json_bytes(receipt)).hexdigest() != sha:
         ni_fail("AUDIT_RECEIPT_INVALID", "receipt.json is not in the exact serialization install-new-modlist writes; it was edited")
     return mo2, receipt, sha, rpath, iid
@@ -20346,14 +20614,19 @@ def audit_plan(path: Path, r: dict, hashes: list) -> tuple:
     automated = r["catalogue"]["qualification"] == "automated-policy"
     if not isinstance(plan, dict) or (automated and (automated_review_problem(r) or plan.get("review") != r.get("review"))) or (not automated and "review" in plan):
         ni_fail("AUDIT_PLAN_MISMATCH", "--plan review must agree with the automated receipt and is forbidden with v1 catalogues")
+    historical = r["schema"] in NI_RECEIPT_HISTORICAL
     mods = r["mods"]
     inputs = [{"id": m["id"], "name": m["name"], "version": m["version"], "archive": m["archive"]["file_name"],
                "sha256": m["archive"]["sha256"], "fomod": m["fomod"], "choose": m["choices"], "state": "enable", "after": m["after"]}
               for m in mods]
     deps = plan.get("dependencies") if isinstance(plan, dict) else None
     sel = plan.get("selected") if isinstance(plan, dict) else None
-    ok = (isinstance(plan, dict) and plan.get("schema") == NEW_PLAN_SCHEMA and plan.get("plan_id") == r["plan"]["plan_id"]
-          and plan.get("status") == "SELECTED" and plan.get("planner") == {"command": "plan-new-modlist", "sha256": r["installer"]["sha256"]}
+    expected_schema = NEW_PLAN_LEGACY_SCHEMA if historical else NEW_PLAN_SCHEMA
+    expected_planner = "plan-new-modlist" if historical else "sealed-selection-projection"
+    ok = (isinstance(plan, dict) and plan.get("schema") == expected_schema and plan.get("plan_id") == r["plan"]["plan_id"]
+          and plan.get("status") == "SELECTED" and plan.get("planner") == {"command": expected_planner, "sha256": r["installer"]["sha256"]}
+          and (("seal" not in plan) if historical else
+               (isinstance(plan.get("seal"), dict) and plan["seal"].get("sha256") == r["plan"]["seal_sha256"]))
           and plan.get("inputs") == r["inputs"] and plan.get("catalogue") == r["catalogue"] and plan.get("gaps") == r["plan_gaps"]
           and plan.get("install_order") == [m["id"] for m in mods] and plan.get("install_inputs") == inputs
           and isinstance(plan.get("target"), dict) and plan["target"].get("inspected") is True
@@ -23112,6 +23385,8 @@ def main(argv=None):
     p.add_argument("--min-free-mib", type=int, default=2048, help="free space the cache drive keeps (default %(default)s MiB)")
     p.add_argument("--facts", help="bound facts bundle for automated acquisition only")
     p.add_argument("--sources", help="read-only capture directory for automated acquisition only")
+    p.add_argument("--sealed-root", help="owned selected-tool root containing the current immutable S5 seal")
+    p.add_argument("--seal-sha256", help="SHA256 of the full canonical S5 seal document")
     p.set_defaults(func=cmd_acquire_new_modlist, guard=acquire_destinations)
     p = sub.add_parser("install-new-modlist", help="install a COMPLETE acquisition into new mod folders and a new disposable trial profile")
     p.add_argument("--manifest", required=True, help="the COMPLETE modops.new-modlist-acquisition.v1 JSON")
@@ -23128,6 +23403,8 @@ def main(argv=None):
     p.add_argument("--min-free-mib", type=int, default=4096, help="free space the MO2 drive keeps (default %(default)s MiB)")
     p.add_argument("--facts", help="bound facts bundle for automated installation only")
     p.add_argument("--sources", help="read-only capture directory for automated installation only")
+    p.add_argument("--sealed-root", help="owned selected-tool root containing the current immutable S5 seal")
+    p.add_argument("--seal-sha256", help="SHA256 of the full canonical S5 seal document")
     p.set_defaults(func=cmd_install_new_modlist, guard=install_destinations)
     p = sub.add_parser("audit-new-trial", help="read-only audit of one install-new-modlist receipt: its journal, the installed bytes, the trial profile and loose-file overlaps")
     p.add_argument("--target-mo2", required=True, help="the MO2 instance the trial was installed into")
@@ -23304,7 +23581,14 @@ def main(argv=None):
             Path(args.report).parent.mkdir(parents=True, exist_ok=True)
             Path(args.report).write_text(json.dumps(stage.to_json(), ensure_ascii=False, indent=1) + "\n", encoding="utf-8", newline="\n")
     code = EXIT_CODES[stage.status]
-    sys.exit(code or legacy)
+    try:
+        sys.exit(code or legacy)
+    except SystemExit as exc:
+        if code == 5:
+            # Diagnostic data only: the owned coordinator may retain this in its
+            # reserved failure journal when a fresh guard refused the report.
+            exc.modops_failure_report = stage.to_json()
+        raise
 
 
 if __name__ == "__main__":

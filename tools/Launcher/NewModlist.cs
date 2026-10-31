@@ -22,6 +22,13 @@ namespace SkyrimModOps
     public sealed class NewModlistRun
     {
         const string Schema = "modops.launcher-new-modlist.v1";
+        // This coordinator retains read-only planning only. Ownership/sealing/acquisition belongs to Full automatic.
+        const string OwnedRouteGuidance = "Legacy planning is terminal and is NOT an install authorization. Start the owned Full automatic install route for S4 selection, S5 sealing, acquisition and guarded installation. This legacy run cannot continue or be retried into acquisition.";
+        static bool AfterLegacyPlan(string phase)
+        {
+            return phase == "acquire" || phase == "install" || phase == "audit" ||
+                   phase == "localization-export" || phase == "localization-translate" || phase == "localization-build";
+        }
         // Written only by a run that froze an explicit inline-plugin selection. An older launcher accepts exactly Schema (v1) and so refuses this
         // state instead of resuming it with every plugin; this launcher accepts v1 only without any selector field.
         const string SchemaSelected = "modops.launcher-new-modlist.v2";
@@ -44,8 +51,8 @@ namespace SkyrimModOps
         public string LastMessage { get { return GetString(state, "last_message"); } }
         public string PlanPath { get { return GetString(state, "plan_path"); } }
         public string ReceiptPath { get { return GetString(state, "receipt_path"); } }
-        public bool CanResumeAcquisition { get { return Phase == "acquire" && active == null; } }
-        public bool CanResumeCurrentStep { get { return Phase != "complete" && Phase != "blocked" && active == null; } }
+        public bool CanResumeAcquisition { get { return false; } } // Never resume unsealed legacy acquisition.
+        public bool CanResumeCurrentStep { get { return Phase != "complete" && Phase != "blocked" && !AfterLegacyPlan(Phase) && active == null; } }
         bool SchemaHasPackedLocalization(string schema)
         { return schema == SchemaPacked || (schema == SchemaPackedInterface && LocalizationPackedPrecedence); }
         string BaseSchema(bool inlineSelected)
@@ -349,7 +356,8 @@ namespace SkyrimModOps
 
         public NewModlistStep PrepareStep()
         {
-            if (Phase == "complete" || Phase == "blocked") { throw new InvalidOperationException("This run is terminal."); }
+            if (AfterLegacyPlan(Phase)) throw new InvalidOperationException(OwnedRouteGuidance);
+            if (Phase == "complete" || Phase == "blocked") { throw new InvalidOperationException("This run is terminal. " + LastMessage); }
             ValidateBindings(true);
             if (active != null) { return active; }
             int attempt = Convert.ToInt32(state["attempt"]) + 1;
@@ -380,62 +388,7 @@ namespace SkyrimModOps
                     args.Add("--candidates"); args.Add(candidates); args.Add("--request"); args.Add(PlannerRequest);
                     args.Add("--hardware"); args.Add(GetString(state, "hardware_path")); args.Add("--out"); args.Add(artifact);
                     args.Add("--target-mo2"); args.Add(targetMo2); break;
-                case "acquire":
-                    command = "acquire-new-modlist"; artifact = Path.Combine(artifactsDir, stem + "-acquisition.json");
-                    args.Add("--plan"); args.Add(PlanPath); args.Add("--candidates"); args.Add(candidates); args.Add("--request"); args.Add(PlannerRequest);
-                    args.Add("--hardware"); args.Add(GetString(state, "hardware_path")); args.Add("--target-mo2"); args.Add(targetMo2);
-                    string cacheDir = Path.Combine(runDir, "cache"); Directory.CreateDirectory(cacheDir); RejectReparse(cacheDir);
-                    args.Add("--cache"); args.Add(cacheDir); args.Add("--manifest"); args.Add(artifact);
-                    if (localDir.Length != 0) { args.Add("--local"); args.Add(localDir); }
-                    args.Add("--execute"); break;
-                case "install":
-                    command = "install-new-modlist";
-                    args.Add("--manifest"); args.Add(GetString(state, "manifest_path")); args.Add("--plan"); args.Add(PlanPath);
-                    args.Add("--candidates"); args.Add(candidates); args.Add("--request"); args.Add(PlannerRequest);
-                    args.Add("--hardware"); args.Add(GetString(state, "hardware_path")); args.Add("--target-mo2"); args.Add(targetMo2);
-                    args.Add("--trial"); args.Add(trial); args.Add("--execute"); break;
-                case "audit":
-                    command = "audit-new-trial"; args.Add("--target-mo2"); args.Add(targetMo2); args.Add("--receipt"); args.Add(ReceiptPath);
-                    args.Add("--plan"); args.Add(PlanPath); args.Add("--candidates"); args.Add(candidates); args.Add("--record-overrides"); args.Add("--container-layer"); break;
-                case "localization-export":
-                case "localization-build":
-                    if (LocalizationRules.Length == 0) throw new InvalidOperationException("No frozen localization rules.");
-                    command = Phase == "localization-export" ? "export-trial-localization" : "build-trial-localization";
-                    string localizationDir = Path.Combine(artifactsDir, stem + "-" + Phase);
-                    artifact = Path.Combine(localizationDir, "manifest.json");
-                    args.Add("--target-mo2"); args.Add(targetMo2); args.Add("--receipt"); args.Add(ReceiptPath);
-                    args.Add("--candidates"); args.Add(candidates); args.Add("--plan"); args.Add(PlanPath);
-                    args.Add("--translation-rules"); args.Add(LocalizationRules);
-                    args.Add("--out-root"); args.Add(localizationDir); args.Add("--execute");
-                    if (FontSelection.Length != 0) { args.Add("--font-selection"); args.Add(FontSelection); }  // the same frozen file for export and build
-                    if (LocalizationBinary)
-                    {
-                        args.Add("--binary-strings"); args.Add("--string-source-encoding"); args.Add(LocalizationEncoding);
-                        if (LocalizationPackedPrecedence) args.Add("--packed-precedence");
-                        if (LocalizationPackedInterface) args.Add("--packed-interface");
-                    }
-                    else if (LocalizationInline)
-                    {
-                        args.Add("--inline-plugin-text"); args.Add("--string-source-encoding"); args.Add(LocalizationEncoding);
-                        if (LocalizationPackedInterface) args.Add("--packed-interface");
-                        // The frozen canonical selection (validated by ValidateBindings above) for export AND build; the `=` form keeps a name that
-                        // begins with '-' from ever being read as another option.
-                        foreach (string selected in InlineSelection) args.Add("--inline-plugin=" + selected);
-                    }
-                    else if (LocalizationPackedInterface) args.Add("--packed-interface");
-                    if (Phase == "localization-build")
-                    {
-                        args.Add("--queue-root"); args.Add(Path.GetDirectoryName(GetString(state, "localization_queue_manifest_path")));
-                        args.Add("--translated"); args.Add(GetString(state, "localization_translated_path"));
-                        args.Add("--package");
-                    }
-                    break;
-                case "localization-translate":
-                    command = "zhtw-translate"; artifact = Path.Combine(artifactsDir, stem + "-translated.jsonl");
-                    args.Add("--in"); args.Add(GetString(state, "localization_queue_path")); args.Add("--out"); args.Add(artifact);
-                    args.Add("--translation-rules"); args.Add(LocalizationRules);
-                    args.Add("--input-sha256"); args.Add(GetString(state, "localization_queue_sha256"));
-                    args.Add("--rules-sha256"); args.Add(GetString(state, "localization_rules_sha256")); break;
+                // All legacy post-plan command dispatches were retired at the S6a seal cutover.
                 default: throw new InvalidOperationException("Unknown new-list phase: " + Phase);
             }
             RejectAttemptOverwrite(report, artifact);
@@ -678,7 +631,9 @@ namespace SkyrimModOps
                 {
                     Dictionary<string, object> plan = AcceptArtifact(report, step.ArtifactPath, "modops.new-modlist-plan.v1", "plan_path", "plan_sha256");
                     if (GetString(plan, "status") != "SELECTED") throw new InvalidOperationException("Plan is not SELECTED.");
-                    state["phase"] = "acquire";
+                    state["phase"] = "blocked";
+                    state["last_message"] = OwnedRouteGuidance;
+                    Save(); return false;  // successful planning, terminal read-only handoff
                 }
                 else if (completedPhase == "acquire")
                 {

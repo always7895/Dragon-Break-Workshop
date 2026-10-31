@@ -48,7 +48,8 @@ class PackedE2EFixture(AuditFixture):
 
     def install(self, *extra, **kwargs):
         # Bind a complete, explicitly empty archive-list INI through the real installer.
-        ini = self.dir / "Skyrim.ini"
+        ini = self.dir / "ini-source" / "Skyrim.ini"
+        ini.parent.mkdir(exist_ok=True)
         ini.write_bytes(COMPLETE_INI)
         return super().install("--ini-file", str(ini), *extra, **kwargs)
 

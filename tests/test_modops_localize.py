@@ -60,7 +60,7 @@ class LocalizeFixture(base.ProtectionFixture):
         self.policy["code_paths"]["localization_admission"] = True
         self.policy["localization_font"] = copy.deepcopy(FONT)
         def snapshot():
-            paths = {k: {"configured": True, "honoured": True, "reason": "ENABLED"} for k in ("autopilot", "automated_review", "network_capture")}
+            paths = {k: {"configured": True, "honoured": True, "reason": "ENABLED"} for k in ("autopilot", "automated_review", "network_capture", "selected_tools", "automated_acquisition")}
             paths["localization_admission"] = {"configured": True, "honoured": self.admitted, "reason": "ENABLED" if self.admitted else "CONSENT_NOT_GRANTED"}
             return {"policy_sha256": ap.digest(ap.canonical(self.policy)), "consent_sha256": self.consent, "amendment_bound": True,
                     "amendment_section_sha256": NEW_SECTION, "code_paths": paths}

@@ -679,19 +679,24 @@ class BoundaryIdentityTests(ap_fixtures.ProtectionFixture):
     def test_ownership_full_capture_catches_content_drift_with_unchanged_stats(self):
         owned = self.start()
         exe = self.game_data.parent / "SkyrimSE.exe"
-        acquire = owned.run_lease.acquire
-        def change_after_initial_capture():
-            acquire()
+        acquire = owned.acquire_target
+        def change_before_target_claim():
             stamp = exe.stat()
             exe.write_bytes(b"x" * stamp.st_size)
             runtime.os.utime(exe, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
-        # The initial binding is made on entry; tamper after it, before ownership recaptures.
-        with patch.object(owned.run_lease, "acquire", side_effect=change_after_initial_capture), self.assertRaises(self.ap.Stop) as caught:
+            return acquire()
+        # Keep the initial observation through real S4/S5 preparation; mutate
+        # immediately before deferred ownership performs its full recapture.
+        with patch.object(owned, "acquire_target", side_effect=change_before_target_claim), self.assertRaises(self.ap.Stop) as caught:
             with owned:
+                before = ap_fixtures.tree(self.mo2)
+                ap_fixtures.RunClosureTests.claim_target(self, owned)
                 self.fail("ownership must not admit changed executable content")
         self.assert_identity_stop(caught.exception, owned, "completion")
         self.assertEqual(owned.j.state["outcomes"][-1]["stage"], "ownership")
         self.assertEqual(caught.exception.details["supported_runtime"]["reasons"], ["GAME_IDENTITY_DRIFT"])
+        self.assertEqual(ap_fixtures.tree(self.mo2), before)
+        self.assertFalse(owned.lease.path.exists())
 
     def test_slow_stage_capture_is_not_a_formal_protection_failure(self):
         with self.start() as owned:

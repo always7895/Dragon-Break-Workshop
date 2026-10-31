@@ -10,6 +10,7 @@ namespace SkyrimModOps
     {
         static int failures;
         static void Check(bool ok, string note) { if (!ok) { failures++; Console.Error.WriteLine("FAIL " + note); } }
+        static string HashBytes(byte[] data) { using (SHA256 sha = SHA256.Create()) return BitConverter.ToString(sha.ComputeHash(data)).Replace("-", "").ToLowerInvariant(); }
         static void Main()
         {
             string temp = Path.Combine(Path.GetTempPath(), "modops-new-list-" + Guid.NewGuid().ToString("N"));
@@ -38,81 +39,65 @@ namespace SkyrimModOps
                 Check(plan.Command == "plan-new-modlist" && plan.Arguments.Contains("--target-mo2") && plan.Arguments.Contains("--out"), "plan uses fixed bound inputs and target");
                 Write(plan.ArtifactPath, "{\"schema\":\"modops.new-modlist-plan.v1\",\"status\":\"SELECTED\"}");
                 CompleteWithArtifact(run, plan, "plan-new-modlist", plan.ArtifactPath, 0, "PASS", "modops.new-modlist-plan.v1");
-                Check(run.Phase == "acquire" && run.PlanPath == plan.ArtifactPath, "plan output is hash-bound before acquisition");
-
-                NewModlistStep acquireWait = run.PrepareStep();
-                Check(acquireWait.Command == "acquire-new-modlist" && acquireWait.Arguments.Contains("--execute") && acquireWait.Arguments.Contains("--local"), "acquisition executes only existing command with optional local downloads");
-                Write(acquireWait.ArtifactPath, "{\"schema\":\"modops.new-modlist-acquisition.v1\",\"status\":\"INCOMPLETE\"}");
-                CompleteWithArtifact(run, acquireWait, "acquire-new-modlist", acquireWait.ArtifactPath, 4, "NEEDS_HUMAN", "modops.new-modlist-acquisition.v1");
-                Check(run.Phase == "acquire" && run.CanResumeAcquisition && run.LastMessage.Contains("Supply the exact archive locally"), "download wait shows the backend reason, halts progression, and allows explicit acquisition retry");
-                NewModlistStep acquire = run.PrepareStep();
-                Check(acquire.ReportPath != acquireWait.ReportPath && acquire.ArtifactPath != acquireWait.ArtifactPath, "retry has unique report and manifest; old attempt remains");
-                Write(acquire.ArtifactPath, "{\"schema\":\"modops.new-modlist-acquisition.v1\",\"status\":\"COMPLETE\"}");
-                CompleteWithArtifact(run, acquire, "acquire-new-modlist", acquire.ArtifactPath, 0, "PASS", "modops.new-modlist-acquisition.v1");
-                Check(run.Phase == "install", "only complete acquisition advances to install");
-
-                NewModlistStep installWait = run.PrepareStep();
-                Check(installWait.Command == "install-new-modlist" && installWait.Arguments.Contains("--execute") && installWait.Arguments.Contains("\"--trial\" \"Trial label\""), "install routes to guarded command and fixed trial");
-                WriteReport(installWait.ReportPath, "install-new-modlist", "ROLLBACK_FAILED", null, null);
-                Check(!run.CompleteStep(5, installWait.ReportPath) && run.Phase == "install" && run.CanResumeCurrentStep, "failed install halts progression but permits explicit replay-safe retry");
-                NewModlistRun resumed = NewModlistRun.Load(run.StatePath, target, game);
-                NewModlistStep install = resumed.PrepareStep();
-                Check(install.ReportPath != installWait.ReportPath && install.Arguments.Contains(run.PlanPath) && install.Arguments.Contains(acquire.ArtifactPath), "resumed install gets fresh evidence paths and reuses verified plan/manifest");
-                string installId = "0123456789ab";
-                string receipt = Path.Combine(target, "modops", "new-installs", installId, "receipt.json");
-                Directory.CreateDirectory(Path.GetDirectoryName(receipt));
-                Write(receipt, "{\"schema\":\"modops.new-modlist-install.v1\",\"status\":\"COMPLETE\",\"install_id\":\"" + installId + "\"}");
-                WriteReport(install.ReportPath, "install-new-modlist", "PASS", null, new Dictionary<string, string> { { receipt, Hash(receipt) } });
-                Check(resumed.CompleteStep(0, install.ReportPath) && resumed.Phase == "audit" && resumed.ReceiptPath == receipt, "install receipt is accepted only from exact target output + report hash");
-                run = resumed;
+                // S6a: the entire legacy post-plan route is now terminal, without a seal.
+                Check(run.Phase == "blocked" && run.PlanPath == plan.ArtifactPath &&
+                    !run.CanResumeAcquisition && !run.CanResumeCurrentStep &&
+                    run.LastMessage.Contains("Full automatic") && run.LastMessage.Contains("S5"),
+                    "Legacy planning binds its output but stops with owned S4/S5 route guidance.");
+                CheckNoAcceptance(run);
+                string rootDir = Path.GetDirectoryName(run.StatePath);
+                string cache = Path.Combine(rootDir, "cache");
+                Check(!Directory.Exists(cache) && !File.Exists(cache), "Planning never starts an acquisition cache.");
                 var saved = Json.ReadObject(run.StatePath);
+                Check(Convert.ToInt32(saved["attempt"]) == 2 && run.ReceiptPath.Length == 0,
+                    "Exactly the hardware and plan attempts exist; no installation receipt.");
                 HashSet<string> reports = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 foreach (object entry in (System.Collections.IEnumerable)saved["reports"])
                     reports.Add(Convert.ToString(((Dictionary<string, object>)entry)["path"]));
-                Check(reports.SetEquals(new[] { hw.ReportPath, plan.ReportPath, acquireWait.ReportPath, acquire.ReportPath, installWait.ReportPath, install.ReportPath }),
-                    "normal resume appends the new report without losing the five prior report bindings");
-
-                NewModlistStep audit = run.PrepareStep();
-                Check(audit.Command == "audit-new-trial" && audit.Arguments.Contains("--record-overrides") && audit.Arguments.Contains(receipt), "audit uses receipt and records raw overrides");
-                WriteReport(audit.ReportPath, "audit-new-trial", "FAIL", null, null);
-                // A failed audit stops progression and is not a completed run.
-                // Only an explicit retry with a receipt-bound PASS may finish this no-optional-stages pipeline.
-                Check(!run.CompleteStep(1, audit.ReportPath) && run.Phase == "audit" && run.LastMessage.Contains("FAIL") &&
-                    run.CanResumeCurrentStep && run.Phase != "complete", "failed audit stops progression and remains explicitly retryable, never completed");
-                CheckNoAcceptance(run);
+                Check(reports.SetEquals(new[] { hw.ReportPath, plan.ReportPath }),
+                    "The only bound reports are the hardware and planning reports.");
+                byte[] endState = File.ReadAllBytes(run.StatePath);
+                int endFiles = Directory.GetFiles(rootDir, "*", SearchOption.AllDirectories).Length;
+                bool blocked = false;
+                try { run.PrepareStep(); }
+                catch (InvalidOperationException ex) { blocked = ex.Message.Contains("terminal") && ex.Message.Contains("Full automatic"); }
+                Check(blocked && File.ReadAllBytes(run.StatePath).Length == endState.Length &&
+                    Hash(run.StatePath) == HashBytes(endState) &&
+                    Directory.GetFiles(rootDir, "*", SearchOption.AllDirectories).Length == endFiles &&
+                    !Directory.Exists(cache),
+                    "Terminal PrepareStep refuses before a new attempt, report, artifact, cache or state write.");
                 NewModlistRun loaded = NewModlistRun.Load(run.StatePath, target, game);
-                Check(loaded.Phase == "audit" && loaded.ReceiptPath == receipt && loaded.CanResumeCurrentStep,
-                    "Load preserves the failed audit stop and fixed receipt binding");
-                run = loaded;
+                Check(loaded.Phase == "blocked" && loaded.PlanPath == plan.ArtifactPath &&
+                    !loaded.CanResumeCurrentStep && loaded.LastMessage.Contains("Full automatic"),
+                    "Restart preserves terminal plan evidence and owned-route guidance.");
 
-                NewModlistStep bareAudit = run.PrepareStep();
-                Check(bareAudit.ReportPath != audit.ReportPath && Hash(audit.ReportPath) == BoundReportHash(run, audit.ReportPath),
-                    "explicit audit retry uses fresh evidence and preserves the failed report");
-                WriteReport(bareAudit.ReportPath, "audit-new-trial", "PASS", null, null);
-                Check(!run.CompleteStep(0, bareAudit.ReportPath) && run.Phase == "audit" && run.LastMessage.Contains("matching successful audit section"),
-                    "bare audit PASS cannot complete the pipeline");
+                // Older state files frozen in any unsealed post-plan phase are no longer dispatchable.
+                foreach (string phase in new[] { "acquire", "install", "audit",
+                    "localization-export", "localization-translate", "localization-build" })
+                {
+                    try
+                    {
+                        var historical = Json.ReadObject(run.StatePath);
+                        historical["phase"] = phase;
+                        Json.WriteObject(run.StatePath, historical);
+                        NewModlistRun stale = NewModlistRun.Load(run.StatePath, target, game);
+                        int attempts = Convert.ToInt32(Json.ReadObject(run.StatePath)["attempt"]);
+                        int count = Directory.GetFiles(rootDir, "*", SearchOption.AllDirectories).Length;
+                        byte[] before = File.ReadAllBytes(run.StatePath);
+                        bool refused = false;
+                        try { stale.PrepareStep(); }
+                        catch (InvalidOperationException ex) { refused = ex.Message.Contains("Full automatic"); }
+                        Check(refused && !stale.CanResumeCurrentStep && !stale.CanResumeAcquisition &&
+                            Hash(run.StatePath) == HashBytes(before) &&
+                            Convert.ToInt32(Json.ReadObject(run.StatePath)["attempt"]) == attempts &&
+                            Directory.GetFiles(rootDir, "*", SearchOption.AllDirectories).Length == count &&
+                            !Directory.Exists(cache),
+                            "Legacy " + phase + " refuses without any post-plan writes.");
+                    }
+                    finally { File.WriteAllBytes(run.StatePath, endState); }
+                }
 
-                NewModlistStep wrongReceiptAudit = run.PrepareStep();
-                WriteAuditReport(wrongReceiptAudit.ReportPath, Path.Combine(target, "other-receipt.json"), Hash(receipt));
-                Check(!run.CompleteStep(0, wrongReceiptAudit.ReportPath) && run.Phase == "audit" && run.LastMessage.Contains("does not bind"),
-                    "audit PASS for another receipt cannot complete the pipeline");
-                NewModlistStep wrongHashAudit = run.PrepareStep();
-                WriteAuditReport(wrongHashAudit.ReportPath, receipt, new string('0', 64));
-                Check(!run.CompleteStep(0, wrongHashAudit.ReportPath) && run.Phase == "audit" && run.LastMessage.Contains("does not bind"),
-                    "audit PASS with another receipt digest cannot complete the pipeline");
-                CheckNoAcceptance(run);
-
-                NewModlistStep passedAudit = run.PrepareStep();
-                WriteAuditReport(passedAudit.ReportPath, receipt, Hash(receipt));
-                Check(!run.CompleteStep(0, passedAudit.ReportPath) && run.Phase == "complete" && !run.CanResumeCurrentStep &&
-                    run.LastMessage.Contains("full automation is NOT established"), "receipt-bound audit PASS is terminal without optional stages and makes no acceptance claim");
-                CheckNoAcceptance(run);
-                loaded = NewModlistRun.Load(run.StatePath, target, game);
-                saved = Json.ReadObject(loaded.StatePath);
-                Check(loaded.Phase == "complete" && loaded.ReceiptPath == receipt &&
-                    object.Equals(saved["audit_report_path"], passedAudit.ReportPath) && object.Equals(saved["audit_report_sha256"], Hash(passedAudit.ReportPath)),
-                    "Load resumes fixed bindings and verifies accepted artifacts/reports");
-                foreach (string bound in new[] { plan.ArtifactPath, receipt, audit.ReportPath, passedAudit.ReportPath })
+                foreach (string bound in new[] { hw.ReportPath, plan.ArtifactPath, plan.ReportPath })
                 {
                     byte[] original = File.ReadAllBytes(bound);
                     try
@@ -121,11 +106,14 @@ namespace SkyrimModOps
                         bool refused = false;
                         try { NewModlistRun.Load(run.StatePath, target, game); }
                         catch (InvalidOperationException) { refused = true; }
-                        Check(refused, "Load refuses changed bound artifact/report: " + Path.GetFileName(bound));
+                        Check(refused, "Historical plan reader refuses changed bound artifact/report: " + Path.GetFileName(bound));
                     }
                     finally { File.WriteAllBytes(bound, original); }
                 }
-                Check(NewModlistRun.Load(run.StatePath, target, game).Phase == "complete", "byte-exact restored fixtures resume again");
+                Check(NewModlistRun.Load(run.StatePath, target, game).Phase == "blocked" &&
+                    Hash(run.StatePath) == HashBytes(endState), "Restored read-only plan evidence loads byte-exactly.");
+                Check(Directory.GetDirectories(target).Length == 0 && Directory.GetFiles(target).Length == 0,
+                    "No MO2 target mutation from the legacy coordinator.");
             }
             catch (Exception ex) { failures++; Console.Error.WriteLine("FAIL unexpected: " + ex); }
             finally
@@ -134,7 +122,7 @@ namespace SkyrimModOps
                 try { if (Directory.Exists(temp)) Directory.Delete(temp, true); } catch { }
             }
             if (failures != 0) { Environment.ExitCode = 1; Console.Error.WriteLine(failures + " new-list check(s) failed"); }
-            else Console.WriteLine("PASS normal new-list launcher flow, guarded command arguments, retry, receipt binding, audit terminal state, and resume bindings");
+            else Console.WriteLine("PASS S6a read-only legacy planning, terminal owned-route guidance, no cache or target writes, old-state refusals, binding checks");
         }
         static void CheckAutomatedRefusals(string temp, string target, string game, string cat, string req, string local)
         {

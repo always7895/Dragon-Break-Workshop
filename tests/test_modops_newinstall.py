@@ -161,7 +161,7 @@ class Fixture(unittest.TestCase):
             out.append(c)
         return out
 
-    def build(self, overrides=None, archives=None, acquire=True, qualification="owner-reviewed"):
+    def build(self, overrides=None, archives=None, acquire=True, qualification="owner-reviewed", trial="Trial A"):
         for cid, (name, files) in (archives or self.archives).items():
             path = self.dir / "downloads" / name
             path.unlink(missing_ok=True)
@@ -172,6 +172,8 @@ class Fixture(unittest.TestCase):
         cat = {"schema": modops.NEW_PLAN_CANDIDATES, "candidates": self.candidates(overrides),
                "catalogue": {"id": "test-only", "qualification": qualification, "reviewed_on": "2026-09-29",
                              "evidence": ["synthetic:test-only-review"] if qualification == "owner-reviewed" else []}}
+        from test_modops_plan_seal import SyntheticSeal
+        SyntheticSeal.supported_sources(cat["candidates"])
         (self.dir / "c.json").write_bytes(json.dumps(cat, indent=1).encode())
         (self.dir / "r.json").write_bytes(json.dumps(request(["framework", "interface", "tool"]), indent=1).encode())
         (self.dir / "h.json").write_bytes(json.dumps(hardware(), indent=1).encode())
@@ -179,11 +181,14 @@ class Fixture(unittest.TestCase):
             code = run(["plan-new-modlist", "--candidates", str(self.dir / "c.json"), "--request", str(self.dir / "r.json"),
                         "--hardware", str(self.dir / "h.json"), "--out", str(self.dir / "plan.json"), "--target-mo2", str(self.mo2)])
             self.assertEqual(code, 0)
+            self.seal = SyntheticSeal(self, self.dir / "sealed-run")
+            self.seal.create({"candidates": self.dir / "c.json", "request": self.dir / "r.json",
+                              "hardware": self.dir / "h.json", "plan": self.dir / "plan.json"}, target=self.mo2, trial=trial)
             if acquire:
                 code = run(["acquire-new-modlist", "--plan", str(self.dir / "plan.json"), "--candidates", str(self.dir / "c.json"),
                             "--request", str(self.dir / "r.json"), "--hardware", str(self.dir / "h.json"), "--target-mo2",
                             str(self.mo2), "--cache", str(self.dir / "cache"), "--manifest", str(self.dir / "acq.json"),
-                            "--local", str(self.dir / "downloads"), "--execute"])
+                            "--local", str(self.dir / "downloads"), "--execute", *self.seal.argv])
                 self.assertEqual(code, 0)
         self.plan = json.loads((self.dir / "plan.json").read_text(encoding="utf-8"))
 
@@ -191,7 +196,7 @@ class Fixture(unittest.TestCase):
         argv = (["--report", str(self.dir / report)] if report else []) + [
             "install-new-modlist", "--manifest", str(self.dir / manifest), "--plan", str(self.dir / "plan.json"),
             "--candidates", str(self.dir / "c.json"), "--request", str(self.dir / "r.json"), "--hardware", str(self.dir / "h.json"),
-            "--target-mo2", str(self.mo2), "--trial", trial] + (["--execute"] if execute else []) + list(extra)
+            "--target-mo2", str(self.mo2), "--trial", trial, *self.seal.argv] + (["--execute"] if execute else []) + list(extra)
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             code = run(argv)
@@ -331,9 +336,9 @@ class InstallTests(Fixture):
         self.assertEqual(self.install()[0], 0)
         (self.mo2 / "mods" / "Someone Else").mkdir()
         before = self.target_tree()
-        code, rep, _ = self.install()
-        self.assertEqual(code, 1)
-        self.assertIn("INSTALL_PLAN_STALE", self.codes(rep))
+        code, rep, text = self.install()
+        self.assertEqual((code, rep), (1, None))
+        self.assertIn("PLAN_SEAL_PROJECTION_MISMATCH:", text)
         self.assertEqual(self.target_tree(), before)
 
     def test_ini_files_seed_the_profile_with_bindings(self):
@@ -357,10 +362,12 @@ class InstallTests(Fixture):
         self.assertEqual(receipt["profile"]["ini_files"], [{"name": "SkyrimPrefs.ini", "source": "skyrimprefs.ini", "bytes": 25,
                                                             "sha256": hashlib.sha256(b"[Display]\r\niSize W=2560\r\n").hexdigest()}])
         self.assertFalse(any(g.startswith("PROFILE_INI_NOT_SEEDED") for g in receipt["gaps"]))
-        # another trial of the same plan: the plan bound the target's folder count, so it is stale now, never forced
-        code, rep, _ = self.install(trial="Trial B")
-        self.assertEqual(code, 1)
-        self.assertIn("INSTALL_PLAN_STALE", self.codes(rep))
+        # A seal binds one trial; changing its label never authorizes another installation.
+        before = self.target_tree()
+        code, rep, text = self.install(trial="Trial B")
+        self.assertEqual((code, rep), (1, None))
+        self.assertIn("PLAN_SEAL_PROJECTION_MISMATCH:", text)
+        self.assertEqual(self.target_tree(), before)
 
 
     def test_replay_binds_the_full_normalized_ini_inputs(self):
@@ -428,7 +435,11 @@ class RefusalTests(Fixture):
         before, prot = self.target_tree(), self.protected()
         got, rep, text = self.install(*extra, execute=execute, trial=trial, manifest=manifest)
         self.assertEqual(got, code, text)
-        self.assertIn(finding, self.codes(rep) if rep else [], text)
+        if finding.startswith("PLAN_SEAL_") or finding == "INSTALL_PLAN_STALE":
+            self.assertIsNone(rep)
+            self.assertIn(finding + ":", text)
+        else:
+            self.assertIn(finding, self.codes(rep) if rep else [], text)
         self.assert_untouched(before, prot)
         return rep, text
 
@@ -463,6 +474,7 @@ class RefusalTests(Fixture):
                  (edited(lambda m: m["install_inputs"][1].update(choose=["Main / Style / Light", "Main / Extras / (none)"])),
                   "INSTALL_MANIFEST_INVALID"),
                  (edited(lambda m: m["plan"].update(sha256="0" * 64)), "INSTALL_MANIFEST_OTHER_PLAN"),
+                 (edited(lambda m: m.update(seal_sha256="0" * 64)), "INSTALL_MANIFEST_OTHER_SEAL"),
                  (edited(lambda m: m["acquirer"].update(sha256="0" * 64)), "INSTALL_MANIFEST_STALE"),
                  (edited(lambda m: m["cache"].update(root=str(self.dir / "downloads"))), "INSTALL_MANIFEST_INVALID"),
                  (edited(lambda m: m["cache"].update(root=str(self.dir / "cache" / ".." / "cache"))), "INSTALL_MANIFEST_INVALID"),
@@ -477,32 +489,38 @@ class RefusalTests(Fixture):
         self.assertEqual(self.install(execute=False)[0], 0)
 
     def test_tampered_stale_or_synthetic_plans_are_refused(self):
+        for mutation in ("choice", "newline", "request"):
+            with self.subTest(mutation=mutation):
+                self.build()
+                good = (self.dir / "plan.json").read_bytes()
+                if mutation == "choice":
+                    plan = json.loads(good)
+                    plan["install_inputs"][1]["choose"] = ["Main / Style / Light", "Main / Extras / (none)"]
+                    (self.dir / "plan.json").write_bytes(modops.plan_json_bytes(plan))
+                elif mutation == "newline":
+                    (self.dir / "plan.json").write_bytes(good.replace(b"\n", b"\r\n"))
+                else:
+                    req = (self.dir / "r.json").read_bytes()
+                    (self.dir / "r.json").write_bytes(req + b"\n")
+                self.refused("PLAN_SEAL_PROJECTION_MISMATCH")
+                (self.dir / "plan.json").write_bytes(good)
+                if mutation == "request":
+                    (self.dir / "r.json").write_bytes(req)
+                self.refused("PLAN_SEAL_INVALIDATED")
         self.build()
-        good = (self.dir / "plan.json").read_bytes()
-        plan = json.loads(good)
-        plan["install_inputs"][1]["choose"] = ["Main / Style / Light", "Main / Extras / (none)"]
-        (self.dir / "plan.json").write_bytes(modops.plan_json_bytes(plan))
-        self.refused("INSTALL_PLAN_TAMPERED")
-        (self.dir / "plan.json").write_bytes(good.replace(b"\n", b"\r\n"))
-        self.refused("INSTALL_PLAN_TAMPERED")
-        (self.dir / "plan.json").write_bytes(good)
-        req = (self.dir / "r.json").read_bytes()
-        (self.dir / "r.json").write_bytes(req + b"\n")  # the request's bytes changed after planning
-        self.refused("INSTALL_PLAN_STALE")
-        (self.dir / "r.json").write_bytes(req)
         real = modops.sha256_file
         with mock.patch.object(modops, "sha256_file", lambda p: "f" * 64 if Path(p).name == "modops.py" else real(p)):
-            self.refused("INSTALL_PLAN_STALE")  # another tool build: make the plan and the acquisition again
-        (self.dir / "plan.json").write_bytes(b'{"schema": "modops.new-modlist-plan.v1", "target": {"inspected": false}}')
-        self.refused("INSTALL_PLAN_NO_TARGET")
-        for raw in (b"[", b'{"schema": "modops.new-modlist-plan.v1", "target": {"inspected": true}, "install_order": 5}',
+            _, text = self.refused("INSTALL_PLAN_STALE")
+        self.assertIn("another planner build", text)
+        for raw in (b'{"schema": "modops.new-modlist-plan.v1", "target": {"inspected": false}}', b"[",
+                    b'{"schema": "modops.new-modlist-plan.v1", "target": {"inspected": true}, "install_order": 5}',
                     b'{"schema": "modops.new-modlist-plan.v1", "target": {"inspected": true}, "install_order": ["a"], '
                     b'"install_inputs": [{"id": "a", "name": "../x"}]}'):
             with self.subTest(raw=raw):
+                self.build()
                 (self.dir / "plan.json").write_bytes(raw)
-                rep, text = self.refused("PLAN_INPUT_INVALID" if raw == b"[" else "INSTALL_PLAN_TAMPERED")
+                _, text = self.refused("PLAN_SEAL_PROJECTION_MISMATCH")
                 self.assertNotIn("Traceback", text)
-        (self.dir / "plan.json").write_bytes(good)
 
     def test_synthetic_catalogue_is_checked_but_never_installed(self):
         self.build()
@@ -512,7 +530,50 @@ class RefusalTests(Fixture):
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             run(["plan-new-modlist", "--candidates", str(self.dir / "c.json"), "--request", str(self.dir / "r.json"),
                  "--hardware", str(self.dir / "h.json"), "--out", str(self.dir / "plan.json"), "--target-mo2", str(self.mo2)])
+        self.refused("PLAN_SEAL_PROJECTION_MISMATCH")
+
+    def test_sealed_synthetic_catalogue_preserves_install_refusal(self):
+        self.build(qualification="synthetic", acquire=False)
         self.refused("INSTALL_CATALOGUE_SYNTHETIC")
+
+    def test_install_requires_current_seal_without_report_or_target_writes(self):
+        for mutation, expected in (
+                ("missing", "PLAN_SEAL_REQUIRED"), ("stale", "PLAN_SEAL_STALE"),
+                ("invalidated", "PLAN_SEAL_INVALIDATED"), ("proposal", "PLAN_SEAL_INVALID"),
+                ("manual", "PLAN_SEAL_PROJECTION_MISMATCH")):
+            with self.subTest(mutation=mutation):
+                self.build(acquire=False)
+                if mutation == "missing":
+                    self.seal.argv = []
+                elif mutation == "stale":
+                    self.seal.argv[-1] = "f" * 64
+                elif mutation == "invalidated":
+                    self.seal.current.invalidate()
+                elif mutation == "proposal":
+                    path = self.seal.root / "proposal.json"
+                    proposal = json.loads(path.read_bytes())
+                    proposal["status"] = "UNKNOWN"
+                    path.write_bytes(json.dumps(proposal).encode())
+                else:
+                    plan = json.loads((self.dir / "plan.json").read_bytes())
+                    plan["acquisition"][0]["retrieval"] = {"route": "manual"}
+                    (self.dir / "plan.json").write_bytes(json.dumps(plan).encode())
+                self.refused(expected)
+                self.assertFalse((self.dir / "acq.json").exists())
+
+    def test_internal_install_cannot_reuse_a_cached_context_without_a_seal(self):
+        from types import SimpleNamespace
+        self.build(acquire=False)
+        before, protected = self.target_tree(), self.protected()
+        writer = mock.Mock(side_effect=AssertionError("unsealed report write"))
+        args = SimpleNamespace(target_mo2=str(self.mo2), automated_install_context={"cached": True},
+                               _install_destinations_checked=True, write_report=writer)
+        with self.assertRaises(modops.ModopsError) as raised:
+            modops.ni_command(args)
+        self.assertEqual(raised.exception.code, "PLAN_SEAL_REQUIRED")
+        self.assertIsNone(args.write_report)
+        writer.assert_not_called()
+        self.assert_untouched(before, protected)
 
     def test_tampered_or_linked_cache_archives_are_refused(self):
         self.build()
@@ -552,7 +613,7 @@ class RefusalTests(Fixture):
             with self.subTest(report=report):
                 argv = ["--report", report, "install-new-modlist", "--manifest", str(self.dir / "acq.json"), "--plan",
                         str(self.dir / "plan.json"), "--candidates", str(self.dir / "c.json"), "--request", str(self.dir / "r.json"),
-                        "--hardware", str(self.dir / "h.json"), "--target-mo2", str(self.mo2), "--trial", "Trial A", "--execute"]
+                        "--hardware", str(self.dir / "h.json"), "--target-mo2", str(self.mo2), "--trial", "Trial A", "--execute", *self.seal.argv]
                 err = io.StringIO()
                 with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
                     code = run(argv)
@@ -591,7 +652,7 @@ class RefusalTests(Fixture):
                     argv = ["--report", str(rp), "install-new-modlist", "--manifest", str(self.dir / "acq.json"),
                             "--plan", str(self.dir / "plan.json"), "--candidates", str(self.dir / "c.json"),
                             "--request", str(self.dir / "r.json"), "--hardware", str(self.dir / "h.json"),
-                            "--target-mo2", str(self.mo2), "--trial", "Trial A"]  # check mode must not clobber either
+                            "--target-mo2", str(self.mo2), "--trial", "Trial A", *self.seal.argv]  # check mode must not clobber either
                     err = io.StringIO()
                     with mock.patch.object(os, "lstat", stat_probe(real_lstat)), mock.patch.object(os, "stat", stat_probe(real_stat)), \
                             contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
@@ -620,7 +681,7 @@ class RefusalTests(Fixture):
         argv = ["--report", str(rp), "install-new-modlist", "--manifest", str(self.dir / "acq.json"),
                 "--plan", str(self.dir / "plan.json"), "--candidates", str(self.dir / "c.json"),
                 "--request", str(self.dir / "r.json"), "--hardware", str(self.dir / "h.json"),
-                "--target-mo2", str(self.mo2), "--trial", "Trial A"]
+                "--target-mo2", str(self.mo2), "--trial", "Trial A", *self.seal.argv]
         err = io.StringIO()
         with mock.patch.object(Path, "resolve", resolve), contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
             code = run(argv)
@@ -651,25 +712,25 @@ class RefusalTests(Fixture):
 
 
     def test_malformed_plan_identifier_types_are_stable_refusals(self):
-        """Review finding 10: ids, names and install-order entries of the wrong JSON type refuse before any dictionary use."""
-        self.build()
-        good = (self.dir / "plan.json").read_bytes()
+        """Invalid identifiers are refused before dictionary use, in both execution modes."""
         head = '{"schema": "modops.new-modlist-plan.v1", "target": {"inspected": true}, '
-        for body in ('"install_order": ["X"], "install_inputs": [{"id": [], "name": "X"}]}',  # the review's example
-                     '"install_order": [{}], "install_inputs": [{"id": "a", "name": "A"}]}',  # and its second example
+        for body in ('"install_order": ["X"], "install_inputs": [{"id": [], "name": "X"}]}',
+                     '"install_order": [{}], "install_inputs": [{"id": "a", "name": "A"}]}',
                      '"install_order": [["a"]], "install_inputs": [{"id": "a", "name": "A"}]}',
                      '"install_order": [1], "install_inputs": [{"id": "a", "name": "A"}]}',
                      '"install_order": ["a"], "install_inputs": [{"id": {"k": 1}, "name": "A"}]}',
                      '"install_order": ["a"], "install_inputs": [{"id": "a", "name": ["A"]}]}',
                      '"install_order": ["a"], "install_inputs": ["a"]}',
                      '"install_order": ["a"], "install_inputs": {"a": "A"}}'):
-            with self.subTest(body=body):
-                (self.dir / "plan.json").write_bytes((head + body).encode())
-                for execute in (True, False):
-                    rep, text = self.refused("INSTALL_PLAN_TAMPERED", execute=execute)
+            for execute in (True, False):
+                with self.subTest(body=body, execute=execute):
+                    self.build()
+                    good = (self.dir / "plan.json").read_bytes()
+                    (self.dir / "plan.json").write_bytes((head + body).encode())
+                    _, text = self.refused("PLAN_SEAL_PROJECTION_MISMATCH", execute=execute)
                     self.assertNotIn("Traceback", text)
-        (self.dir / "plan.json").write_bytes(good)
-        self.assertEqual(self.install(execute=False)[0], 0)
+                    (self.dir / "plan.json").write_bytes(good)
+                    self.refused("PLAN_SEAL_INVALIDATED", execute=execute)
 
 
 class ArchiveSafetyTests(Fixture):
@@ -983,7 +1044,7 @@ class TransactionTests(Fixture):
                 contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             modops.main(["install-new-modlist", "--manifest", str(self.dir / "acq.json"), "--plan", str(self.dir / "plan.json"),
                          "--candidates", str(self.dir / "c.json"), "--request", str(self.dir / "r.json"), "--hardware",
-                         str(self.dir / "h.json"), "--target-mo2", str(self.mo2), "--trial", "Trial A", "--execute"])
+                         str(self.dir / "h.json"), "--target-mo2", str(self.mo2), "--trial", "Trial A", "--execute", *self.seal.argv])
         folders, _ = self.names()
         self.assertFalse(any((self.mo2 / "mods" / f).exists() for f in folders.values()))
         self.assertEqual(self.protected(), prot)
@@ -1006,7 +1067,7 @@ class TransactionTests(Fixture):
             modops.main(["--report", str(self.dir / "ev" / "report.json"), "install-new-modlist", "--manifest",
                          str(self.dir / "acq.json"), "--plan", str(self.dir / "plan.json"), "--candidates", str(self.dir / "c.json"),
                          "--request", str(self.dir / "r.json"), "--hardware", str(self.dir / "h.json"), "--target-mo2",
-                         str(self.mo2), "--trial", "Trial A", "--execute"])
+                         str(self.mo2), "--trial", "Trial A", "--execute", *self.seal.argv])
         rep = json.loads((self.dir / "ev" / "report.json").read_text(encoding="utf-8"))
         self.assertEqual(rep["status"], "FAIL")
         self.assertIn("INTERRUPTED", self.codes(rep))
@@ -1093,7 +1154,7 @@ class TransactionTests(Fixture):
                 contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             modops.main(["install-new-modlist", "--manifest", str(self.dir / "acq.json"), "--plan", str(self.dir / "plan.json"),
                          "--candidates", str(self.dir / "c.json"), "--request", str(self.dir / "r.json"), "--hardware",
-                         str(self.dir / "h.json"), "--target-mo2", str(self.mo2), "--trial", "Trial A", "--execute"])
+                         str(self.dir / "h.json"), "--target-mo2", str(self.mo2), "--trial", "Trial A", "--execute", *self.seal.argv])
 
     def test_hard_kill_is_recovered_only_from_proven_own_bytes(self):
         self.build()
@@ -1169,7 +1230,7 @@ class ReviewRepairTests(Fixture):
         return (["--report", str(self.dir / report)] if report else []) + [
             "install-new-modlist", "--manifest", str(self.dir / "acq.json"), "--plan", str(self.dir / "plan.json"),
             "--candidates", str(self.dir / "c.json"), "--request", str(self.dir / "r.json"), "--hardware", str(self.dir / "h.json"),
-            "--target-mo2", str(self.mo2), "--trial", trial, "--execute"]
+            "--target-mo2", str(self.mo2), "--trial", trial, "--execute", *self.seal.argv]
 
     def kill_at_rename(self, n, after_move=False, trial="Trial A"):
         """A process killed at its n-th folder move (right after it with after_move): no rollback, no terminal event. The
@@ -1375,7 +1436,7 @@ class ReviewRepairTests(Fixture):
         """Review finding 4: --trial "Example ex.ui" (the review's example) gives the profile and the UI mod one basename;
         the receipt, the journal claims and recovery keep them apart by (kind, name)."""
         trial = "Example ex.ui"
-        self.build()
+        self.build(trial=trial)
         folders, profile = self.names(trial)
         self.assertEqual(profile, folders["ex.ui"])
         code, rep, text = self.install(trial=trial)
@@ -1391,7 +1452,7 @@ class ReviewRepairTests(Fixture):
         self.assertEqual(self.target_tree(), after)
         # killed right after the profile (the last folder) was moved: both same-named folders are claimed and taken back
         self.setUp()
-        self.build()
+        self.build(trial=trial)
         folders, profile = self.names(trial)  # this new instance's names
         self.kill_at_rename(4, after_move=True, trial=trial)
         self.assertTrue((self.mo2 / "mods" / profile).is_dir() and (self.mo2 / "profiles" / profile).is_dir())

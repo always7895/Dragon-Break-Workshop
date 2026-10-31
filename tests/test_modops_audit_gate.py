@@ -502,8 +502,7 @@ class RealTrialTests(apt.ProtectionFixture):
                     rows = f.intake()
                     facts = [f.inspect(row) for row in rows]
                     planned = f.plan_downloads(facts, {r["intake"]["id"]: r["requirements"] for r in rows})
-                    f.trial = ap.TrialStages(f.store, planned["plan_path"], "hardware.json", f.mo2, "GateTrial", f.policy,
-                                            before_mutation=f.before, owner_active=f.active)
+                    planned = f.seal_trial(planned, trial="GateTrial")
                 else:
                     planned = f.prepare_trial()
                 f.acquired = f.trial.acquire("gate/acquire")

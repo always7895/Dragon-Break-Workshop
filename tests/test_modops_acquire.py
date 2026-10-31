@@ -83,7 +83,8 @@ def routes(premium=True):
                                                          "email": "secret@example.invalid", "key": KEY}).encode()),
          NX_FILE: ok(json.dumps({"file_id": 1001, "file_name": "ex.lib-1.0.0.7z", "size_in_bytes": len(BYTES["ex.lib"])}).encode()),
          NX_LINK: ok(json.dumps([{"name": "CDN", "short_name": "cdn", "URI": NX_CDN}]).encode()),
-         NX_CDN: lambda: Resp(302, headers={"Location": NX_CDN2}), NX_CDN2: ok(BYTES["ex.lib"]), WEB_URL: ok(BYTES["ex.web"])}
+         NX_CDN: lambda: Resp(302, headers={"Location": NX_CDN2}), NX_CDN2: ok(BYTES["ex.lib"]), WEB_URL: ok(BYTES["ex.web"]),
+         "https://files.example.org/releases/ex.local-1.0.0.7z": ok(BYTES["ex.local"])}
     for cid in ("ex.gh", "ex.gh2"):
         r[GH_URL[cid]] = (lambda u: lambda: Resp(302, headers={"Location": u}))(GH_BLOB[cid])
         r[GH_BLOB[cid]] = ok(BYTES[cid])
@@ -220,20 +221,29 @@ class AcquireTests(unittest.TestCase):
         self.local = self.dir / "downloads" / "ex.local-1.0.0 (1).7z"  # a browser's second copy of the file
         self.local.write_bytes(BYTES["ex.local"])
 
-    def make_plan(self, cands=None, req=None, target=None, qualification="owner-reviewed"):
-        (self.dir / "c.json").write_bytes(json.dumps(catalogue(cands or candidates(), qualification), indent=1).encode())
+    def make_plan(self, cands=None, req=None, target=None, qualification="owner-reviewed", keep_manual=False):
+        from test_modops_plan_seal import SyntheticSeal
+        selected = SyntheticSeal.supported_sources(cands or candidates(), keep_manual)
+        (self.dir / "c.json").write_bytes(json.dumps(catalogue(selected, qualification), indent=1).encode())
         (self.dir / "r.json").write_bytes(json.dumps(req or request(REQUIRED), indent=1).encode())
         (self.dir / "h.json").write_bytes(json.dumps(hardware(), indent=1).encode())
         argv = ["plan-new-modlist", "--candidates", str(self.dir / "c.json"), "--request", str(self.dir / "r.json"),
                 "--hardware", str(self.dir / "h.json"), "--out", str(self.dir / "plan.json")]
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-            return run(argv + (["--target-mo2", str(target)] if target else []))
+            code = run(argv + (["--target-mo2", str(target)] if target else []))
+        self.seal = SyntheticSeal(self, self.dir / "sealed-run")
+        if code == 0:
+            self.seal.create({"candidates": self.dir / "c.json", "request": self.dir / "r.json",
+                              "hardware": self.dir / "h.json", "plan": self.dir / "plan.json"}, target=target)
+        else:
+            self.seal.argv = []
+        return code
 
     def acquire(self, *extra, execute=True, report="acq-report.json", manifest="acquisition.json", cache="cache", local=True):
         argv = (["--report", str(self.dir / report)] if report else []) + [
             "acquire-new-modlist", "--plan", str(self.dir / "plan.json"), "--candidates", str(self.dir / "c.json"),
             "--request", str(self.dir / "r.json"), "--hardware", str(self.dir / "h.json"), "--cache", str(self.dir / cache),
-            "--manifest", str(self.dir / manifest)] + (["--local", str(self.dir / "downloads")] if local else []) + (
+            "--manifest", str(self.dir / manifest), *self.seal.argv] + (["--local", str(self.dir / "downloads")] if local else []) + (
             ["--execute"] if execute else []) + list(extra)
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
@@ -331,21 +341,259 @@ class AcquireTests(unittest.TestCase):
         self.assertEqual(states, {"ex.gh": "ACQUIRE_WOULD_FETCH", "ex.gh2": "ACQUIRE_WOULD_FETCH", "ex.lib": "ACQUIRE_WOULD_FETCH",
                                   "ex.local": "ACQUIRE_LOCAL_AVAILABLE", "ex.web": "ACQUIRE_WOULD_FETCH"})
         self.assertIn("check only", text)
-        # without the local copy the manual archive needs a person, still without any request
+        # Supported routes remain check-only without a local copy. Manual handoff
+        # coverage lives before selection; it cannot authorize a sealed plan.
         code, _, rep, _ = self.acquire(execute=False, local=False)
-        self.assertEqual((code, rep["status"], self.net.calls), (3, "NEEDS_HUMAN", []))
-        self.assertEqual(rep["human_actions"][0]["url"], "https://mods.example.invalid/ex.local?tab=files")
+        self.assertEqual((code, rep["status"], self.net.calls), (0, "SKIPPED", []))
+        self.assertEqual(rep["human_actions"], [])
         self.assertFalse((self.dir / "cache").exists())
 
     def test_manual_route_without_a_local_copy_is_a_human_action(self):
-        self.make_plan()
-        code, man, rep, _ = self.acquire(local=False)
-        self.assertEqual((code, man["status"], man["install_inputs"]), (3, "INCOMPLETE", []))
-        local = self.item(man, "ex.local")
-        self.assertEqual((local["state"], local["url"]), ("MANUAL_DOWNLOAD", "https://mods.example.invalid/ex.local?tab=files"))
-        self.assertIn(SHA["ex.local"], local["detail"])
-        self.assertEqual(rep["human_actions"][0]["code"], "ACQUIRE_MANUAL")
-        self.assertNotIn("mods.example.invalid", " ".join(self.net.urls()))
+        from test_modops_plan_seal import selection
+        request = selection.context()
+        source = selection.variant([request], name="ex.local", category="local")["source"]
+        source["source"].update(page="https://mods.example.org/ex.local", retrieval={"route": "manual"})
+        source["file"].update(id="file-ex.local", name="ex.local-1.0.0.7z", sha256=SHA["ex.local"])
+        source["release"]["version"] = "1.0.0"
+        source["rights"]["files"] = [{"id": source["file"]["id"], "sha256": source["file"]["sha256"]}]
+        source["scan"]["sha256"] = SHA["ex.local"]
+        before = tree(self.dir)
+        handoff = modops.toolkit_sibling("autonomy_supply").manual_source_handoff(source)
+        self.assertEqual(handoff["status"], "NEEDS_OWNER_ACTION")
+        self.assertEqual((handoff["state"], handoff["page"]), ("MANUAL_DOWNLOAD", "https://mods.example.org/ex.local"))
+        self.assertEqual((handoff["file_id"], handoff["file"], handoff["version"], handoff["expected_sha256"]),
+                         ("file-ex.local", "ex.local-1.0.0.7z", "1.0.0", SHA["ex.local"]))
+        self.assertEqual(handoff["code"], "ACQUIRE_MANUAL")
+        self.assertEqual((handoff["authority"], handoff["acquisition"]), ("NONE", "NOT_AUTHORIZED"))
+        self.assertEqual(self.net.urls(), [])
+        self.assertEqual(tree(self.dir), before)
+
+    def assert_seal_refused(self, expected, target, *, exit_code=1):
+        before = tree(target), tree(self.dir / "downloads")
+        code, manifest, report, text = self.acquire("--target-mo2", str(target))
+        self.assertEqual((code, manifest, report, self.net.calls), (exit_code, None, None, []), text)
+        self.assertIn(expected + ":", text)
+        self.assertFalse((self.dir / "cache").exists())
+        self.assertEqual((tree(target), tree(self.dir / "downloads")), before)
+
+    def test_unsealed_nexus_entitlement_makes_no_request(self):
+        candidate = next(c for c in candidates() if c["source"]["retrieval"]["route"] == "nexus")
+        item = dict(candidate["source"], id=candidate["id"], name=candidate["name"], version=candidate["version"])
+        args = modops.argparse.Namespace(execute=True, max_mib=1, deadline_s=30, min_free_mib=0)
+        acquirer = modops._Acquirer(self.dir / "cache", args, {})
+        before = tree(self.dir)
+        with self.assertRaises(modops.ModopsError) as raised:
+            acquirer.nexus(item, item["retrieval"], modops._AcqBudget(30))
+        self.assertEqual(raised.exception.code, "PLAN_SEAL_REQUIRED")
+        self.assertEqual(self.net.calls, [], "No entitlement or other HTTP request before seal admission")
+        self.assertEqual(tree(self.dir), before)
+
+    def test_acquisition_requires_current_seal_before_every_output(self):
+        target = make_mo2(self.dir / "target")
+        for mutation, expected in (
+                ("missing", "PLAN_SEAL_REQUIRED"), ("stale", "PLAN_SEAL_STALE"),
+                ("invalidated", "PLAN_SEAL_INVALIDATED"), ("proposal", "PLAN_SEAL_INVALID"),
+                ("projection", "PLAN_SEAL_PROJECTION_MISMATCH")):
+            with self.subTest(mutation=mutation):
+                self.make_plan(target=target)
+                if mutation == "missing":
+                    self.seal.argv = []
+                elif mutation == "stale":
+                    self.seal.argv[-1] = "f" * 64
+                elif mutation == "invalidated":
+                    self.seal.current.invalidate()
+                elif mutation == "proposal":
+                    path = self.seal.root / "proposal.json"
+                    proposal = json.loads(path.read_bytes())
+                    proposal["status"] = "UNKNOWN"
+                    path.write_bytes(json.dumps(proposal).encode())
+                else:
+                    path = self.dir / "plan.json"
+                    plan = json.loads(path.read_bytes())
+                    plan["seal"]["proposal_sha256"] = "0" * 64
+                    path.write_bytes(json.dumps(plan).encode())
+                self.assert_seal_refused(expected, target)
+
+    def test_current_records_use_distinct_v3_schemas_from_the_legacy_ones(self):
+        self.make_plan(target=make_mo2(self.dir / "target"))
+        self.assertEqual(json.loads((self.dir / "plan.json").read_bytes())["schema"], "modops.new-modlist-plan.v3")
+        self.assertEqual((modops.NEW_PLAN_SCHEMA, modops.ACQ_SCHEMA, modops.NI_RECEIPT),
+                         ("modops.new-modlist-plan.v3", "modops.new-modlist-acquisition.v3", "modops.new-modlist-install.v3"))
+        self.assertEqual((modops.NEW_PLAN_LEGACY_SCHEMA, modops.ACQ_LEGACY_SCHEMA),
+                         ("modops.new-modlist-plan.v1", "modops.new-modlist-acquisition.v1"))
+        self.assertTrue({"modops.new-modlist-install.v1", "modops.new-modlist-install.v2"} <= modops.NI_RECEIPT_HISTORICAL)
+        self.assertNotIn(modops.NI_RECEIPT, modops.NI_RECEIPT_HISTORICAL)
+
+    def test_each_plan_seal_binding_field_is_checked_independently(self):
+        # The immutable-projection byte comparison would catch an edited plan first; this isolates the binding
+        # fields by serving the edited bytes as the stored projection so only the field checks can refuse.
+        target = make_mo2(self.dir / "target")
+        self.make_plan(target=target)
+        current = self.seal.current
+        real_store = current.parent_store()
+        projection = next(r["path"] for r in real_store.files if r["stage"] == "projection" and r["path"].endswith("/plan.json"))
+        good = json.loads((self.dir / "plan.json").read_bytes())
+        for field, value, expected in (
+                (None, None, None), ("sha256", "0" * 64, "PLAN_SEAL_PROJECTION_MISMATCH"),
+                ("request_sha256", "0" * 64, "PLAN_SEAL_PROJECTION_MISMATCH"),
+                ("proposal_sha256", "0" * 64, "PLAN_SEAL_PROJECTION_MISMATCH"),
+                ("run_id", "other-run", "PLAN_SEAL_PROJECTION_MISMATCH"),
+                ("trial_id", "other-trial", "PLAN_SEAL_PROJECTION_MISMATCH"),
+                ("target_root", "elsewhere", "PLAN_SEAL_PROJECTION_MISMATCH")):
+            with self.subTest(field=field):
+                plan = json.loads(json.dumps(good))
+                if field:
+                    plan["seal"][field] = value
+                edited = modops.plan_json_bytes(plan)
+                path = self.dir / "edited-plan.json"
+                path.write_bytes(edited)
+                class Store:
+                    def __init__(self, real, data):
+                        self.real, self.data = real, data
+                    def __getattr__(self, name):
+                        return getattr(self.real, name)
+                    def read(self, rel):
+                        return self.data if rel == projection else self.real.read(rel)
+                args = modops.argparse.Namespace(
+                    plan=str(path), target_mo2=str(target), candidates=str(self.dir / "c.json"), request=str(self.dir / "r.json"),
+                    hardware=str(self.dir / "h.json"), facts=None, write_report=lambda *_: None,
+                    sealed_root=self.seal.argv[1], seal_sha256=self.seal.argv[3])
+                with mock.patch.object(current, "parent_store", return_value=Store(real_store, edited)), current.command_scope():
+                    if expected is None:
+                        modops.require_plan_seal(args, "acquire")
+                    else:
+                        with self.assertRaises(modops.ModopsError) as raised:
+                            modops.require_plan_seal(args, "acquire")
+                        self.assertEqual(raised.exception.code, expected)
+                        self.assertIsNone(args.write_report)
+                # S6a repair C1: a binding mismatch invalidates the seal like every other mismatch branch; a clean check does not.
+                self.assertEqual((self.seal.root / "invalidation.json").is_file(), field is not None)
+                current.failed = False  # a refusal invalidates the seal; the next subcase needs a fresh verdict
+                if field:
+                    self.make_plan(target=target)
+                    current = self.seal.current
+                    real_store = current.parent_store()
+                    projection = next(r["path"] for r in real_store.files if r["stage"] == "projection" and r["path"].endswith("/plan.json"))
+                    good = json.loads((self.dir / "plan.json").read_bytes())
+
+    @staticmethod
+    def manual_route_rated_eligible():
+        """Fixture override of S4's source rating only: a manual-route source normally never reaches selection (it is a pre-selection handoff)."""
+        catalog = modops.toolkit_sibling("autonomy_supply")._catalog()
+        real = catalog.report
+        def report(candidate, operation="acquire"):
+            body = real(candidate, operation)
+            if body["status"] == "NEEDS_OWNER_ACTION" and candidate["source"]["retrieval"]["route"] == "manual" and body["reasons"] == []:
+                body = dict({k: v for k, v in body.items() if k != "sha256"}, status="ELIGIBLE", adapter_support="supported")
+                body["sha256"] = catalog.digest(body)
+            return body
+        return mock.patch.object(catalog, "report", report)
+
+    def test_a_sealed_manual_route_source_is_refused_at_acquire_with_no_request_or_write(self):
+        target = make_mo2(self.dir / "target")
+        with self.manual_route_rated_eligible():
+            self.assertEqual(self.make_plan(target=target, keep_manual=True), 0)
+            plan = json.loads((self.dir / "plan.json").read_bytes())
+            self.assertIn("manual", [a["retrieval"]["route"] for a in plan["acquisition"]])
+            (self.dir / "downloads").mkdir(exist_ok=True)
+            (self.dir / "downloads" / "ex.local-1.0.0.7z").write_bytes(b"the exact owner copy")
+            self.assert_seal_refused("PLAN_SEAL_MANUAL_SOURCE", target)
+            self.assertTrue((self.seal.root / "invalidation.json").is_file(), "the defective seal is invalidated")
+            # the install boundary refuses the same projection with the same dedicated code, writer cleared
+            self.assertEqual(self.make_plan(target=target, keep_manual=True), 0)
+            args = modops.argparse.Namespace(
+                plan=str(self.dir / "plan.json"), target_mo2=str(target), candidates=str(self.dir / "c.json"),
+                request=str(self.dir / "r.json"), hardware=str(self.dir / "h.json"), facts=None,
+                write_report=lambda *_: None, sealed_root=self.seal.argv[1], seal_sha256=self.seal.argv[3])
+            before = tree(target), tree(self.dir / "downloads"), self.net.calls[:]
+            with self.seal.current.command_scope(), self.assertRaises(modops.ModopsError) as raised:
+                modops.require_plan_seal(args, "install")
+            self.assertEqual(raised.exception.code, "PLAN_SEAL_MANUAL_SOURCE")
+            self.assertIsNone(args.write_report)
+            self.assertEqual((tree(target), tree(self.dir / "downloads"), self.net.calls), before)
+
+    def test_a_sealed_request_that_cannot_be_revalidated_is_a_structured_refusal(self):
+        # S6a repair S3: ToolchainError, OSError and ValueError after the seal check are seal drift, never an unhandled error.
+        from test_modops_plan_seal import tc
+        target = make_mo2(self.dir / "target")
+        for label, error in (("toolchain", tc.ToolchainError("SELECTED_INPUT_CHANGED")), ("os", OSError("gone")), ("value", ValueError("bad"))):
+            with self.subTest(error=label):
+                self.make_plan(target=target)
+                with mock.patch.object(modops, "project_selected_plan", side_effect=error):
+                    code, manifest, report, text = self.acquire("--target-mo2", str(target))
+                    self.assertEqual((code, manifest, report, self.net.calls), (1, None, None, []), text)
+                    self.assertIn("PLAN_SEAL_INVALID:", text)
+                    self.assertNotIn("Traceback", text)
+                self.assertTrue((self.seal.root / "invalidation.json").is_file())
+
+    def test_the_sealed_request_read_inside_verified_new_plan_is_a_structured_refusal(self):
+        # R2-T2: the sealed request READ of verified_new_plan itself (not only its projection) is covered by the same mapping;
+        # the seal's own verification read is left alone so only the read under test fails.
+        from test_modops_plan_seal import tc
+        target = make_mo2(self.dir / "target")
+        real = tc._selected_read
+        for label, error in (("toolchain", tc.ToolchainError("SELECTED_INPUT_CHANGED")), ("os", OSError("gone")), ("value", ValueError("bad"))):
+            with self.subTest(error=label):
+                self.make_plan(target=target)
+                def read(path, *args, **kwargs):
+                    frame = sys._getframe(1)
+                    if Path(path).name == "request.json" and frame.f_code.co_name == "verified_new_plan":
+                        raise error
+                    return real(path, *args, **kwargs)
+                before = tree(target), tree(self.dir / "downloads")
+                with mock.patch.object(tc, "_selected_read", read):
+                    code, manifest, report, text = self.acquire("--target-mo2", str(target))
+                    self.assertEqual((code, manifest, report, self.net.calls), (1, None, None, []), text)
+                    self.assertIn("PLAN_SEAL_INVALID:", text)
+                    self.assertNotIn("Traceback", text)  # this refused invocation's own output, inside the mock
+                self.assertTrue((self.seal.root / "invalidation.json").is_file())
+                self.assertEqual((tree(target), tree(self.dir / "downloads")), before)
+
+    def test_nested_run_evidence_cache_paths_work_under_a_current_seal(self):
+        # The nested launcher-sized cache path scenario of test_modops_acquire_paths, with the real seal gate (R4 defect 1).
+        import shutil
+        self.assertEqual(self.make_plan(cands=[candidates()[0]], req=request(["tool"])), 0)
+        cache = self.dir / ("run-" + "x" * 125) / "cache"
+        try:
+            modops.acquire_cache_root(cache, create=True)
+            data = b"ordinary synthetic archive payload" * 100
+            item = {"sha256": hashlib.sha256(data).hexdigest(), "file_name": "Example-world-map-" + "a" * 70 + ".zip"}
+            args = modops.argparse.Namespace(execute=True, max_mib=8, deadline_s=60, min_free_mib=0,
+                plan=str(self.dir / "plan.json"), candidates=str(self.dir / "c.json"), request=str(self.dir / "r.json"),
+                hardware=str(self.dir / "h.json"), cache=str(cache), sealed_root=str(self.seal.root),
+                seal_sha256=self.seal.sha256, target_mo2=None)
+            runner = modops._Acquirer(cache, args, {})
+            path, size = runner.store(item, iter([data]), len(data))
+            self.assertGreater(len(str(path)), 260)
+            self.assertEqual((path, size), (cache / "archives" / item["sha256"] / item["file_name"], len(data)))
+            self.assertEqual(runner.cached(item), (path, size))
+            self.assertEqual(b"".join(modops._acq_file_chunks(path)), data)
+            self.assertEqual(modops.ni_archive(cache, item | {"id": "example.map", "bytes": size}).read_bytes(), data)
+            self.assertEqual(list((cache / "partial").iterdir()), [])
+            # the seal gate itself: an invalidated seal stops the next cache operation
+            self.assertTrue(self.seal.current.invalidate())
+            with self.assertRaises(modops.ModopsError) as raised:
+                runner.folder("partial")
+            self.assertEqual(raised.exception.code, "PLAN_SEAL_INVALIDATED")
+        finally:
+            if cache.exists():
+                shutil.rmtree(modops.win_long(cache))
+
+    def test_manual_plan_refuses_at_acquisition_boundary(self):
+        target = make_mo2(self.dir / "target")
+        self.make_plan(target=target)
+        path = self.dir / "plan.json"
+        plan = json.loads(path.read_bytes())
+        plan["acquisition"][0]["retrieval"] = {"route": "manual"}
+        path.write_bytes(json.dumps(plan).encode())
+        self.assert_seal_refused("PLAN_SEAL_PROJECTION_MISMATCH", target)
+
+    def test_activity_defers_before_acquisition_outputs(self):
+        target = make_mo2(self.dir / "target")
+        self.make_plan(target=target)
+        ap = modops.toolkit_sibling("autopilot")
+        with mock.patch.object(ap, "selected_stage_bindings", side_effect=ap.Stop("OWNER_ACTIVE", "DEFER", 4)):
+            self.assert_seal_refused("OWNER_ACTIVE", target, exit_code=4)
 
     # ------------------------------------------------------------ Nexus entitlement
 
@@ -389,37 +637,45 @@ class AcquireTests(unittest.TestCase):
         self.assertEqual(code, code_expected, text)
         self.assertEqual((man, self.net.calls), (None, []))
         self.assertFalse((self.dir / "cache").exists())
-        codes = [f["code"] for f in rep["findings"]] + [h["code"] for h in rep["human_actions"]]
-        self.assertIn(finding, codes)
+        if finding.startswith("PLAN_SEAL_") or finding in {"ACQUIRE_PLAN_TAMPERED", "ACQUIRE_PLAN_STALE", "ACQUIRE_PLAN_UNSUPPORTED", "PLAN_INPUT_INVALID"}:
+            self.assertIsNone(rep)
+            self.assertIn(finding + ":", text)
+        else:
+            codes = [f["code"] for f in rep["findings"]] + [h["code"] for h in rep["human_actions"]]
+            self.assertIn(finding, codes)
         self.assertEqual(self.local.read_bytes(), BYTES["ex.local"])
         return rep, text
 
     def test_tampered_stale_blocked_or_unsupported_plans_make_no_request(self):
-        self.make_plan()
-        good = (self.dir / "plan.json").read_bytes()
-        plan = json.loads(good)
         for field, value in (("sha256", "0" * 64), ("retrieval", {"route": "https", "url": "https://private.example.org/x.7z"})):
             with self.subTest(tamper=field):
-                edited = json.loads(good)
+                self.make_plan()
+                edited = json.loads((self.dir / "plan.json").read_bytes())
                 edited["acquisition"][0][field] = value
                 (self.dir / "plan.json").write_bytes(modops.plan_json_bytes(edited))
-                self.assert_refused(1, "ACQUIRE_PLAN_TAMPERED")
-        (self.dir / "plan.json").write_bytes(good.replace(b"\n", b"\r\n"))  # same data, other bytes
-        self.assert_refused(1, "ACQUIRE_PLAN_TAMPERED")
+                self.assert_refused(1, "PLAN_SEAL_PROJECTION_MISMATCH")
+        self.make_plan()
+        good = (self.dir / "plan.json").read_bytes()
+        (self.dir / "plan.json").write_bytes(good.replace(b"\n", b"\r\n"))
+        self.assert_refused(1, "PLAN_SEAL_PROJECTION_MISMATCH")
         (self.dir / "plan.json").write_bytes(good)
+        self.assert_refused(1, "PLAN_SEAL_INVALIDATED")  # restoring bytes never revives the seal
+        self.make_plan()
         req = json.loads((self.dir / "r.json").read_bytes())
-        (self.dir / "r.json").write_bytes(json.dumps(req, indent=4).encode())  # the request's bytes changed after planning
-        rep, _ = self.assert_refused(1, "ACQUIRE_PLAN_STALE")
-        self.assertIn("current request bytes", rep["findings"][0]["detail"])
+        (self.dir / "r.json").write_bytes(json.dumps(req, indent=4).encode())
+        self.assert_refused(1, "PLAN_SEAL_PROJECTION_MISMATCH")
         (self.dir / "r.json").write_bytes(json.dumps(req, indent=1).encode())
-        self.assertEqual(self.acquire(execute=False)[0], 0)  # restored bytes pass again
+        self.assert_refused(1, "PLAN_SEAL_INVALIDATED")
+        self.make_plan()
         real = modops.sha256_file
         with mock.patch.object(modops, "sha256_file", lambda p: "f" * 64 if Path(p).name == "modops.py" else real(p)):
-            rep, _ = self.assert_refused(1, "ACQUIRE_PLAN_STALE")
-        self.assertIn("another planner build", rep["findings"][0]["detail"])
-        for raw, finding in ((b'{"schema": "other"}', "ACQUIRE_PLAN_UNSUPPORTED"), (b'{"schema": ', "PLAN_INPUT_INVALID"),
-                             (json.dumps(plan | {"schema": modops.NEW_PLAN_SCHEMA, "x": 1}).encode(), "ACQUIRE_PLAN_TAMPERED")):
-            with self.subTest(raw=raw[:20]):
+            _, text = self.assert_refused(1, "ACQUIRE_PLAN_STALE")
+        self.assertIn("another planner build", text)
+        for kind, finding in (("schema", "ACQUIRE_PLAN_UNSUPPORTED"), ("json", "PLAN_INPUT_INVALID"), ("extra", "PLAN_SEAL_PROJECTION_MISMATCH")):
+            with self.subTest(kind=kind):
+                self.make_plan()
+                plan = json.loads((self.dir / "plan.json").read_bytes())
+                raw = b'{"schema": "other"}' if kind == "schema" else b'{"schema": ' if kind == "json" else json.dumps(plan | {"x": 1}).encode()
                 (self.dir / "plan.json").write_bytes(raw)
                 self.assert_refused(1, finding)
 
@@ -427,8 +683,8 @@ class AcquireTests(unittest.TestCase):
         cands = candidates()
         cands[4]["dependencies"] = [{"kind": "required", "any_of": [{"id": "ex.absent", "version": "1.0.0"}], "reason": "synthetic"}]
         self.assertEqual(self.make_plan(cands), 3)
-        rep, _ = self.assert_refused(3, "ACQUIRE_PLAN_BLOCKED")
-        self.assertEqual(rep["status"], "NEEDS_HUMAN")
+        self.assertEqual(json.loads((self.dir / "plan.json").read_bytes())["status"], "BLOCKED")
+        self.assert_refused(1, "PLAN_SEAL_REQUIRED")
 
     def test_synthetic_catalogue_never_authorizes_requests(self):
         self.make_plan(qualification="synthetic")
@@ -444,15 +700,21 @@ class AcquireTests(unittest.TestCase):
         mo2 = make_mo2(self.dir / "target", profiles={"Fresh": {"modlist": "# empty\r\n"}})
         self.make_plan(target=mo2)
         before = tree(mo2)
-        rep, _ = self.assert_refused(1, "ACQUIRE_PLAN_STALE")
-        self.assertIn("target MO2 summary", rep["findings"][0]["detail"])
+        self.assert_refused(1, "PLAN_SEAL_PROJECTION_MISMATCH")
+        # S6a repair C1: the mismatch invalidated the seal, so even the right target is refused until a new seal exists
+        code, man, _, _ = self.acquire("--target-mo2", str(mo2))
+        self.assertEqual((code, man), (1, None))
+        self.make_plan(target=mo2)
         code, man, _, _ = self.acquire("--target-mo2", str(mo2))
         self.assertEqual((code, man["status"]), (0, "COMPLETE"))
-        self.assertEqual(tree(mo2), before)  # read only
+        self.assertEqual(tree(mo2), before)
         (mo2 / "mods" / "Other").mkdir()
+        changed = tree(mo2)
         self.net.calls.clear()
-        code, man, rep, _ = self.acquire("--target-mo2", str(mo2), manifest="again.json")
-        self.assertEqual((code, man, self.net.calls, rep["findings"][0]["code"]), (1, None, [], "ACQUIRE_PLAN_STALE"))
+        code, man, rep, text = self.acquire("--target-mo2", str(mo2), manifest="again.json", report="again-report.json")
+        self.assertEqual((code, man, rep, self.net.calls), (1, None, None, []))
+        self.assertIn("PLAN_SEAL_PROJECTION_MISMATCH:", text)
+        self.assertEqual(tree(mo2), changed)
 
     # ------------------------------------------------------------ bytes that must not be accepted
 
@@ -532,11 +794,13 @@ class AcquireTests(unittest.TestCase):
         self.local.unlink()
         wrong = self.dir / "downloads" / "ex.local-1.0.0.7z"
         wrong.write_bytes(b"not the reviewed file")
+        self.net.routes["https://files.example.org/releases/ex.local-1.0.0.7z"] = ok(b"also not the reviewed file")
         code, man, rep, _ = self.acquire(execute=False)
-        self.assertEqual(code, 3)
+        self.assertEqual((code, rep["status"], man), (0, "SKIPPED", None))
+        self.assertFalse((self.dir / "cache").exists())
         self.assertIn("LOCAL_HASH_MISMATCH", [f["code"] for f in rep["findings"]])
         code, man, rep, _ = self.acquire()
-        self.assertEqual((code, self.item(man, "ex.local")["state"]), (3, "MANUAL_DOWNLOAD"))
+        self.assertEqual((code, self.item(man, "ex.local")["state"]), (1, "HASH_MISMATCH"))
         self.assertIn("LOCAL_HASH_MISMATCH", [f["code"] for f in rep["findings"]])
         self.assertEqual(wrong.read_bytes(), b"not the reviewed file")
         self.assertEqual(list((self.dir / "cache" / "partial").iterdir()), [])
@@ -690,7 +954,9 @@ class AcquireTests(unittest.TestCase):
             for over, why in cases:
                 with self.subTest(invalid=invalid, over=over):
                     report.unlink(missing_ok=True)
-                    snapshot = tree(self.dir)
+                    invalidation = (self.seal.root / "invalidation.json").relative_to(self.dir).as_posix()
+                    ignored = {"acq-report.json", invalidation} if invalid else {"acq-report.json"}
+                    snapshot = [p for p in tree(self.dir) if p[0] not in ignored]
                     kwargs = {"report": over.get("report", "acq-report.json"), "manifest": over.get("manifest", "acquisition.json"),
                               "cache": over.get("cache", "cache")}
                     self.net.calls.clear()
@@ -698,15 +964,18 @@ class AcquireTests(unittest.TestCase):
                     self.assertEqual(code, 1)
                     self.assertIn(why, text)
                     self.assertEqual(self.net.calls, [])
-                    # nothing is written but a report at an accepted destination, which records the refusal
-                    self.assertEqual([p for p in tree(self.dir) if p[0] != "acq-report.json"], snapshot)
-                    report_refused = "report" in over or kwargs["manifest"] == "acq-report.json" or kwargs["cache"] == "."
+                    # Only valid seals may publish ordinary reports; drift may add the owned invalidation record.
+                    self.assertEqual([p for p in tree(self.dir) if p[0] not in ignored], snapshot)
+                    report_refused = invalid or "report" in over or kwargs["manifest"] == "acq-report.json" or kwargs["cache"] == "."
                     self.assertEqual(report.exists(), not report_refused)
                     if not report_refused:
                         self.assertEqual((rep["status"], rep["findings"][0]["severity"], rep["outputs"]), ("FAIL", "error", {}))
-        # a malformed plan with safe destinations: the report says why, nothing else is written
-        code, man, rep, _ = self.acquire(*target)
-        self.assertEqual((code, man, rep["findings"][0]["code"]), (1, None, "PLAN_INPUT_INVALID"))
+        # Malformed input never authorizes a report, even at a safe destination.
+        before = tree(self.dir)
+        code, man, rep, text = self.acquire(*target)
+        self.assertEqual((code, man, rep), (1, None, None))
+        self.assertIn("PLAN_INPUT_INVALID:", text)
+        self.assertEqual(tree(self.dir), before)
         self.assertEqual((self.dir / "plan.json").read_bytes(), b'{"schema": ')
 
     @unittest.skipUnless(os.name == "nt", "Windows path spellings")
@@ -719,7 +988,7 @@ class AcquireTests(unittest.TestCase):
                 argv = ["--report", spelled if label == "report" else str(self.dir / "rep.json"), "acquire-new-modlist",
                         "--plan", str(self.dir / "plan.json"), "--candidates", str(self.dir / "c.json"), "--request", str(self.dir / "r.json"),
                         "--hardware", str(self.dir / "h.json"), "--cache", spelled if label == "cache" else str(self.dir / "cache"),
-                        "--manifest", spelled if label == "manifest" else str(self.dir / "m.json"), "--execute"]
+                        "--manifest", spelled if label == "manifest" else str(self.dir / "m.json"), "--execute", *self.seal.argv]
                 err = io.StringIO()
                 with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
                     self.assertEqual(run(argv), 1)
@@ -778,15 +1047,19 @@ class AcquireTests(unittest.TestCase):
                                        (True, {"manifest": target}, "--manifest must not be inside a --local folder")):
                 with self.subTest(invalid=invalid, execute=execute, over=over):
                     (self.dir / "acq-report.json").unlink(missing_ok=True)
-                    before = tree(self.dir)
+                    invalidation = (self.seal.root / "invalidation.json").relative_to(self.dir).as_posix()
+                    ignored = {"acq-report.json", invalidation} if invalid else {"acq-report.json"}
+                    before = [p for p in tree(self.dir) if p[0] not in ignored]
                     self.net.calls.clear()
                     code, _, rep, text = self.acquire(execute=execute, **over)
                     self.assertEqual(code, 1)
                     self.assertIn(why, text)
                     self.assertEqual((self.net.calls, self.local.read_bytes()), ([], BYTES["ex.local"]))
-                    self.assertEqual([p for p in tree(self.dir) if p[0] != "acq-report.json"], before)
+                    self.assertEqual([p for p in tree(self.dir) if p[0] not in ignored], before)
                     self.assertFalse((self.dir / "downloads" / "new-report.json").exists())
-                    if "manifest" in over:  # the report is at an accepted place and records the refusal
+                    if invalid:
+                        self.assertIsNone(rep)
+                    elif "manifest" in over:
                         self.assertEqual((rep["status"], rep["findings"][0]["code"]), ("FAIL", "ACQUIRE_OUTPUT_UNSAFE"))
 
     @unittest.skipUnless(os.name == "nt", "Windows namespace comparisons")
@@ -810,7 +1083,10 @@ class AcquireTests(unittest.TestCase):
             return lstat(path, *args, **kwargs)
         argv = ["--report", unc(mo2 / "profiles" / "Fresh" / "modlist.txt"), "acquire-new-modlist", "--plan", unc(self.dir / "plan.json"),
                 "--candidates", unc(self.dir / "c.json"), "--request", unc(self.dir / "r.json"), "--hardware", unc(self.dir / "h.json"),
-                "--cache", unc(self.dir / "cache"), "--manifest", unc(self.dir / "acquisition.json"), "--execute"]
+                "--cache", unc(self.dir / "cache"), "--manifest", unc(self.dir / "acquisition.json"),
+                # S6a: a syntactically complete but deliberately unverified seal lets
+                # namespace validation reject before any S5 proof or input reader.
+                "--sealed-root", unc(self.dir / "synthetic-seal"), "--seal-sha256", "0" * 64, "--execute"]
         game = self.dir / "game" / "Skyrim Special Edition"
         for label, patches in (("the configured MO2 instance", {"DEFAULT_MO2": str(mo2), "GAME_DATA": None}),
                                ("the configured game folder", {"DEFAULT_MO2": None, "GAME_DATA": str(game / "Data")})):
@@ -840,7 +1116,8 @@ class AcquireTests(unittest.TestCase):
             ns = argparse.Namespace(report=unc(self.dir / "r.json"), manifest=unc(self.dir / "m.json"), cache=unc(self.dir / "cache"),
                                     target_mo2=unc(mo2), plan=unc(self.dir / "plan.json"), candidates=unc(self.dir / "c.json"),
                                     request=unc(self.dir / "r.json"), hardware=unc(self.dir / "h.json"), local=[],
-                                    max_mib=1, deadline_s=1, min_free_mib=0)
+                                    max_mib=1, deadline_s=1, min_free_mib=0,
+                                    sealed_root=unc(self.dir / "synthetic-seal"), seal_sha256="0" * 64)
             with self.assertRaisesRegex(modops.ModopsError, "the target's game folder is in another namespace"):
                 modops.acquire_destinations(ns)
             self.assertFalse(hasattr(ns, "write_report") or hasattr(ns, "write_manifest"))
@@ -1166,18 +1443,15 @@ class AcquireTests(unittest.TestCase):
                 self.assertEqual(rep["human_actions"], [])
 
     def test_wrong_planner_or_inputs_types_are_a_stable_refusal(self):
-        # review 9: "planner": "x" or "inputs": [1] raised AttributeError while explaining the difference
-        self.make_plan()
-        good = json.loads((self.dir / "plan.json").read_bytes())
-        for field, value in (("planner", "x"), ("inputs", [1]), ("planner", None), ("inputs", "x")):
+        # Invalid identifiers never reach dictionary use or become a new projection.
+        for field, value in (("planner", "x"), ("inputs", [1]), ("planner", None), ("inputs", "x"), ("planner", {})):
             with self.subTest(field=field, value=value):
+                self.make_plan()
+                good = json.loads((self.dir / "plan.json").read_bytes())
                 (self.dir / "plan.json").write_bytes(modops.plan_json_bytes(good | {field: value}))
-                rep, text = self.assert_refused(1, "ACQUIRE_PLAN_TAMPERED")
-                self.assertNotIn("UNHANDLED", [f["code"] for f in rep["findings"]])
+                _, text = self.assert_refused(1, "PLAN_SEAL_PROJECTION_MISMATCH")
+                self.assertNotIn("UNHANDLED", text)
                 self.assertNotIn("Traceback", text)
-        (self.dir / "plan.json").write_bytes(modops.plan_json_bytes(good | {"planner": {}}))
-        rep, _ = self.assert_refused(1, "ACQUIRE_PLAN_STALE")
-        self.assertIn("another planner build", rep["findings"][0]["detail"])
 
 
 if __name__ == "__main__":

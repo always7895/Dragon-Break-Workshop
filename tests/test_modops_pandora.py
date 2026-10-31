@@ -319,6 +319,51 @@ class UnchangedCodeTests(unittest.TestCase):
     def segment(self, name):
         return sha(ast.get_source_segment(self.source, self.nodes[name]).encode("utf-8"))
 
+    # AUTO-S6a (private-evidence/reviews/auto-all-20261024/exec-s6/PIN-S6a-R4.md, review-s6a-pandora-pin): pin the
+    # plan-seal forms, then mechanically undo ONLY the seal checks to require the historical digests unchanged.
+    S6A_SEALED = {
+        "_Acquirer": "49706dc789abb43361b88ba1ed247e96be208be0ec0d4a615a250efde39fa358",
+        "ni_report_guard": "215272563bb2c7293b4bf2285efcbba1eb53976ac6e70c135bba8da0b2279696",
+    }
+    S6A_ACQUIRER_REMOVALS = (
+        ("        self.args = args\n", 1),
+        ('    def guard(self):\n        require_plan_seal(self.args, "acquire")\n\n', 1),
+        ("        self.guard()\n", 9),
+        ("            self.guard()\n", 1),
+        ("                self.guard()\n", 1),
+    )
+    S6A_REPORT_EARLY = '        if prefix == "INSTALL":\n            require_plan_seal(args, "install")\n        return\n'
+    S6A_REPORT_PUBLISH = ('    def publish(data):\n'
+                          '        if prefix == "INSTALL":\n'
+                          '            require_plan_seal(args, "install")\n'
+                          '        plan_write(rp, plan_json_bytes(data), input_ids)\n'
+                          '        if prefix == "INSTALL":\n'
+                          '            require_plan_seal(args, "install")\n'
+                          '    if prefix == "INSTALL":\n'
+                          '        require_plan_seal(args, "install")\n'
+                          '    args.write_report = publish')
+
+    def s6a_undo(self, name, text, *, sealed=True):
+        if sealed:
+            self.assertEqual(sha(text.encode("utf-8")), self.S6A_SEALED[name])
+        if name == "_Acquirer":
+            for addition, count in self.S6A_ACQUIRER_REMOVALS:
+                # Count complete lines: an 8-space call is not the suffix of a 12-space call.
+                self.assertEqual(("\n" + text).count("\n" + addition), count, addition)
+                text = ("\n" + text).replace("\n" + addition, "\n")[1:]
+        else:
+            self.assertEqual(text.count(self.S6A_REPORT_EARLY), 1)
+            text = text.replace(self.S6A_REPORT_EARLY, "        return\n", 1)
+            self.assertTrue(text.endswith(self.S6A_REPORT_PUBLISH))
+            self.assertEqual(text.count(self.S6A_REPORT_PUBLISH), 1)
+            text = text[:-len(self.S6A_REPORT_PUBLISH)] + "    args.write_report = lambda data: plan_write(rp, plan_json_bytes(data), input_ids)"
+        self.assertNotIn("require_plan_seal", text)
+        self.assertNotIn("self.guard()", text)
+        return text
+
+    def historical(self, name, *, sealed=True):
+        return sha(self.s6a_undo(name, ast.get_source_segment(self.source, self.nodes[name]), sealed=sealed).encode("utf-8"))
+
     def test_generic_guards_and_shared_primitives_are_byte_identical(self):
         self.assertEqual(len(UNCHANGED_SOURCE_SHA256), 30)
         # Fresh-list launcher integration exposed ordinary deep-cache Windows I/O failures. Admit ONLY these exact
@@ -342,6 +387,8 @@ class UnchangedCodeTests(unittest.TestCase):
         for name, digest in UNCHANGED_SOURCE_SHA256.items():
             with self.subTest(name):
                 text = ast.get_source_segment(self.source, self.nodes[name])
+                if name in self.S6A_SEALED:
+                    text = self.s6a_undo(name, text)
                 if name == "_Acquirer":
                     # private-evidence/reviews/autonomy-s3-20261007/IMPLEMENT-S3-1b-PART2-TASK.md:
                     # exact automated-only route/digest additions, then undo to the unchanged I/O-adapter pin below.
@@ -401,14 +448,48 @@ class UnchangedCodeTests(unittest.TestCase):
 
     def test_automated_acquisition_adapters_do_not_relax_the_historical_pin(self):
         pin = "3a910dd18cb274779e7aac01c8ad30e1121748d5e5b9882b409337be749051a4"  # the S3 route/digest additions plus the D4 owner_supplied clause
-        self.assertEqual(self.segment("_Acquirer"), pin, "the unmutated text is the pinned text")
+        self.assertEqual(self.historical("_Acquirer"), pin, "the unmutated text, without its S6a seal checks, is the pinned text")
         for old, new in (("self.automated_route(item)", "pass"),
                          ('"ACQUIRE_DIGEST_MISSING"', '"ACQUIRE_MANUAL"'),
                          ('{"nexus_premium"} if fetching', '{"nexus_present"} if fetching'),
                          ('and "owner_supplied" in routes and not fetching))', 'and "owner_supplied" in routes))')):
             with self.subTest(mutation=old), mock.patch.object(self, "source", self.source.replace(old, new, 1)):
+                with self.assertRaises(AssertionError):  # the historical pin itself breaks, not only the sealed digest
+                    self.assertEqual(self.historical("_Acquirer", sealed=False), pin)
+
+    def test_the_s6a_seal_undo_admits_only_the_reviewed_seal_checks(self):
+        # Each mutant drops, adds or alters one S6a seal check; the sealed digest and, without it, the count-asserted undo or
+        # the historical pin refuse it. A same-indentation move keeps every count, so only the sealed digest refuses it (below).
+        acquirer = ast.get_source_segment(self.source, self.nodes["_Acquirer"])
+        report = ast.get_source_segment(self.source, self.nodes["ni_report_guard"])
+        for name, old, new in (
+                ("_Acquirer", "            self.guard()\n            try:\n", "            try:\n"),
+                ("_Acquirer", "                self.guard()\n", ""),
+                ("_Acquirer", '        require_plan_seal(self.args, "acquire")', '        require_plan_seal(self.args, "install")'),
+                ("_Acquirer", "        self.guard()\n        r = item", "        r = item"),
+                ("_Acquirer", "                _acq_publish(part, final)\n", "                _acq_publish(part, final)\n                self.guard()\n"),
+                ("ni_report_guard", '            require_plan_seal(args, "install")\n        return', "            pass\n        return"),
+                ("ni_report_guard", "    args.write_report = publish", "    args.write_report = publish\n    require_plan_seal(args, \"install\")"),
+                ("ni_report_guard", '        if prefix == "INSTALL":\n            require_plan_seal(args, "install")\n        plan_write',
+                 "        plan_write")):
+            text = acquirer if name == "_Acquirer" else report
+            with self.subTest(name=name, mutation=old):
+                self.assertEqual(text.count(old), 1)
+                mutated = text.replace(old, new, 1)
                 with self.assertRaises(AssertionError):
-                    self.assertEqual(self.segment("_Acquirer"), pin)
+                    self.s6a_undo(name, mutated)
+                with self.assertRaises(AssertionError):  # without the sealed digest, the undo or the historical pin refuses
+                    self.assertEqual(sha(self.s6a_undo(name, mutated, sealed=False).encode("utf-8")),
+                                     "3a910dd18cb274779e7aac01c8ad30e1121748d5e5b9882b409337be749051a4" if name == "_Acquirer"
+                                     else UNCHANGED_SOURCE_SHA256["ni_report_guard"])
+        before = '        self.guard()\n        resp, host = acquire_get(base + ".json", headers, redirects=False, budget=api)\n'
+        after = '        resp, host = acquire_get(base + ".json", headers, redirects=False, budget=api)\n        self.guard()\n'
+        self.assertEqual(acquirer.count(before), 1)
+        moved = acquirer.replace(before, after, 1)
+        with self.assertRaises(AssertionError):  # the guard now runs after the request: only the sealed digest refuses it
+            self.s6a_undo("_Acquirer", moved)
+        self.assertEqual(sha(self.s6a_undo("_Acquirer", moved, sealed=False).encode("utf-8")),
+                         "3a910dd18cb274779e7aac01c8ad30e1121748d5e5b9882b409337be749051a4")
 
     def test_the_three_changed_functions_differ_from_their_pre_change_text(self):
         for name, digest in PRE_CHANGE_SOURCE_SHA256.items():

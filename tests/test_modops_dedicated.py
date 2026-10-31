@@ -1416,27 +1416,45 @@ class InstallEntryU1Tests(DedicatedFixture):
 
     def test_the_cli_entry_and_its_guard_refuse_before_reading_any_input(self):
         self.pending_path.write_text("{}", encoding="utf-8")
-        bare = types.SimpleNamespace(target_mo2=str(self.target))  # any other attribute read first would raise AttributeError
+        # S6a repair S4: the syntactic seal check (getattr with a default) now comes first; a well-formed seal keeps this pin on the
+        # pending-marker precedence, and any OTHER attribute read first would still raise AttributeError
+        bare = types.SimpleNamespace(target_mo2=str(self.target), sealed_root=str(self.target / "no-such-seal-root"), seal_sha256="a" * 64)
         for fn in (modops.install_destinations, modops.cmd_install_new_modlist):
             with self.subTest(fn=fn.__name__), self.assertRaises(modops.ModopsError) as caught:
                 fn(bare)
             self.assertEqual(caught.exception.code, "AUTOPILOT_LAUNCH_RESTORE_PENDING")
 
     def test_without_a_marker_the_check_only_and_already_complete_returns_are_unchanged(self):
-        report = mock.MagicMock()
-        with mock.patch.object(modops, "report", return_value=report), mock.patch.object(modops, "_NiLimits"), \
-                mock.patch.object(modops, "ni_verify_receipt", return_value={"mods": []}), \
-                mock.patch.object(modops, "ni_recovery_plan", return_value=[]), \
-                mock.patch.object(modops, "ni_execute", side_effect=AssertionError("must not install")):
-            for name, args in (("already complete", self.args(automated_install_context=self.complete, execute=True)),
-                               ("already complete check", self.args(automated_install_context=self.complete)),
-                               ("check-only", self.args(automated_install_context=self.check_only))):
-                with self.subTest(name), contextlib.redirect_stdout(io.StringIO()):
-                    self.assertIsNone(modops.ni_command(args))
-        with mock.patch.object(modops, "report", return_value=report), mock.patch.object(modops, "_NiLimits"), \
-                mock.patch.object(modops, "ni_recovery_plan", return_value=[]), mock.patch.object(modops, "ni_execute") as execute:
-            modops.ni_command(self.args(automated_install_context=self.check_only, execute=True))
-            execute.assert_called_once()
+        from test_modops_newinstall import Fixture
+        fixture = Fixture()
+        self.addCleanup(fixture.doCleanups)
+        fixture.setUp()
+        fixture.build()
+        protected, foreign = fixture.protected(), apt.tree(self.target)
+        original = modops.cmd_install_new_modlist
+
+        def cached_entry(args):
+            args.automated_install_context = self.complete
+            return original(args)
+
+        with mock.patch.object(modops, "cmd_install_new_modlist", side_effect=cached_entry):
+            before = fixture.target_tree()
+            code, report, text = fixture.install(execute=False)
+            self.assertEqual(code, 0, text)
+            self.assertIn("INSTALL_CHECK_ONLY", fixture.codes(report))
+            fixture.assert_untouched(before, protected)
+            code, report, text = fixture.install()
+            self.assertEqual((code, report["status"]), (0, "PASS"), text)
+            folders, _ = fixture.names()
+            self.assertEqual((fixture.mo2 / "mods" / folders["ex.ui"] / "interface/menu.swf").read_bytes(), b"dark menu")
+            installed = fixture.target_tree()
+            for execute in (True, False):
+                with self.subTest(execute=execute):
+                    code, report, text = fixture.install(execute=execute)
+                    self.assertEqual(code, 0, text)
+                    self.assertIn("INSTALL_ALREADY_COMPLETE", fixture.codes(report))
+                    fixture.assert_untouched(installed, protected)
+        self.assertEqual(apt.tree(self.target), foreign)
 
     def test_the_lease_still_rechecks(self):
         ctx = types.SimpleNamespace(mo2=self.target, root=self.target / "modops" / "new-installs" / "0123456789ab", install_id="0123456789ab")
@@ -2088,7 +2106,8 @@ class ObservedFixture(apt.ProtectionFixture):
 
     def setUp(self):
         super().setUp()
-        self.honoured = {k: {"honoured": True, "reason": "synthetic"} for k in ("autopilot", "automated_review", "network_capture", "observed_launch")}
+        self.honoured = {k: {"honoured": True, "reason": "synthetic"} for k in (
+            "autopilot", "automated_review", "network_capture", "observed_launch", "selected_tools", "automated_acquisition")}
         self.steam = True
         self.documents = self.root / "documents"
         self.games = self.documents / "My Games" / "Skyrim Special Edition"
@@ -2640,6 +2659,7 @@ class RunV3EndToEndTests(ObservedFixture):
         """S5a-4b replaced the temporary row P24 (HARD_STOP OBSERVED_LAUNCH_NOT_IMPLEMENTED): a run that passes Table P continues with the pipeline. These synthetic
         downloads hold no archive, so it ends at NOTHING_ELIGIBLE, exactly as an unflagged run does."""
         before = apt.tree(self.downloads), apt.tree(self.saves), apt.tree(self.game_data)
+        target_before = apt.tree(self.ded)
         summary = self.root / "summary.json"
         result = self.run_entry(report=summary)
         self.assertEqual((result["finalized"], result["terminal"], result["exit"], result["code"]), (True, "NOTHING_ELIGIBLE", 3, "NOTHING_ELIGIBLE"),
@@ -2653,7 +2673,7 @@ class RunV3EndToEndTests(ObservedFixture):
         self.assertEqual(run["runtime_request"], {"observed_launch": True})
         self.assertNotIn("series_spent", run)
         self.assertEqual([(r["stage"], r["terminal"], r["code"]) for r in run["outcomes"]],
-                         [("preflight", None, "PREFLIGHT_COMPLETE"), ("ownership", None, "OWNERSHIP_COMPLETE"), ("hardware", None, "HARDWARE_COMPLETE"),
+                         [("preflight", None, "PREFLIGHT_COMPLETE"), ("hardware", None, "HARDWARE_COMPLETE"),
                           ("identify", None, "IDENTIFY_COMPLETE"), ("intake", None, "INTAKE_COMPLETE"), ("synthesize", "NOTHING_ELIGIBLE", "NOTHING_ELIGIBLE")])
         evidence = self.read_evidence(run["outcomes"][0]["evidence"])
         self.assertEqual(evidence["schema"], "modops.autopilot-preflight.v3")
@@ -2663,6 +2683,8 @@ class RunV3EndToEndTests(ObservedFixture):
                          "no archive was eligible: nothing was acquired, installed, audited or launched")
         self.assertTrue((self.run / ap.RunClosure.RELEASE).exists(), "the closure released the run")
         self.assertEqual((apt.tree(self.downloads), apt.tree(self.saves), apt.tree(self.game_data)), before)
+        self.assertEqual(apt.tree(self.ded), target_before)
+        self.assertFalse((self.ded / "modops/new-installs" / modops.NI_LOCK).exists())
         # status without the flag reads the request from run.json, never from the command line
         for flag in (False, True):
             status = self.root / f"status-{flag}.json"

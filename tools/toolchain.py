@@ -19,6 +19,7 @@ CLI loads modops.py explicitly from its bundled path.
 """
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import os
@@ -1444,8 +1445,17 @@ def selected_requirements():
     return doc
 
 
-def validate_selected_requirements(api, request, proposal):
-    """Recompute S4 before consulting any candidate-tool map."""
+def validate_selected_requirements(api, request, proposal, cache=None):
+    """Recompute S4 before consulting any candidate-tool map.
+
+    `cache` is an explicit per-call object (one verify_selected_plan call creates it and passes it down, nothing keeps it afterwards): the
+    recompute is skipped only when the digest of the exact request and the exact proposal equals one already recomputed in the same call,
+    so a changed input between two reads always recomputes."""
+    memo_key = None
+    if cache is not None:
+        memo_key = (_selected_digest(request), _selected_digest(proposal))
+        if memo_key in cache:
+            return copy.deepcopy(cache[memo_key])
     catalog = api.toolkit_sibling("autonomy_supply")._catalog()
     try:
         _selected_need(type(proposal) is dict and proposal.get("status") == "SELECTED_UNSEALED", "PROPOSAL")
@@ -1458,11 +1468,13 @@ def validate_selected_requirements(api, request, proposal):
             chosen.append(values[0])
     except (ValueError, KeyError, TypeError, RecursionError):
         raise ToolchainError("SELECTED_PROPOSAL") from None
+    if memo_key is not None:
+        cache[memo_key] = copy.deepcopy(chosen)
     return chosen
 
 
-def resolve_selected_closure(api, request, proposal):
-    chosen = validate_selected_requirements(api, request, proposal)
+def resolve_selected_closure(api, request, proposal, cache=None):
+    chosen = validate_selected_requirements(api, request, proposal, cache)
     manifest, requirements = selected_manifest(), selected_requirements()
     catalog = api.toolkit_sibling("autonomy_supply")._catalog()
     rows, wanted = [], set()
@@ -1608,7 +1620,7 @@ def create_selected_run(api, parent, request, proposal, chain, bindings, *, tria
     return root
 
 
-def _selected_context(api, root):
+def _selected_context(api, root, cache=None):
     root = _plain_dir(Path(root))
     owner = _selected_read(root / SELECTED_OWNER)
     _selected_record(owner, "schema run_id trial_id root_identity request_sha256 proposal_sha256 chain_sha256 bindings baseline protected_roots")
@@ -1621,7 +1633,7 @@ def _selected_context(api, root):
     request, proposal, chain = [_selected_read(root / n) for n in ("request.json", "proposal.json", "chain.json")]
     _selected_need([_selected_digest(v) for v in (request, proposal, chain)] ==
                    [owner[k] for k in ("request_sha256", "proposal_sha256", "chain_sha256")], "INPUT_CHANGED")
-    validate_selected_requirements(api, request, proposal)
+    validate_selected_requirements(api, request, proposal, cache)
     _selected_chain(chain, proposal)
     _selected_need(chain[-1]["run_id"] == owner["run_id"], "LIFECYCLE")
     _selected_need(not os.path.lexists(root / "invalidation.json"), "INVALIDATED")
@@ -1856,8 +1868,8 @@ def provision_selected_tools(api, root, *, before_mutation):
         raise ToolchainError(exc.code, record=result) from exc
 
 
-def _selected_verify_inventory(api, root, graph, *, pending=False):
-    root, owner, _, _, _ = _selected_context(api, root)
+def _selected_verify_inventory(api, root, graph, *, pending=False, cache=None):
+    root, owner, _, _, _ = _selected_context(api, root, cache)
     _selected_need(pending or not os.path.lexists(root / SELECTED_LOCK), "PENDING_INTENT")
     target = _plain_dir(root / "toolchain")
     receipt = _selected_read(target / SELECTED_RECEIPT)
@@ -1924,13 +1936,14 @@ def _selected_drift(api, root, sealed, before_mutation):
 
 
 def verify_selected_plan(api, root, *, bindings, before_mutation):
-    root, owner, request, proposal, chain = _selected_context(api, root)
+    cache = {}  # one call only: shared by this call's three reads of the same request and proposal
+    root, owner, request, proposal, chain = _selected_context(api, root, cache)
     _selected_need(not any(os.path.lexists(root / n) for n in (".seal-intent", ".execution-intent")), "PENDING_INTENT")
     _selected_need(bindings == owner["bindings"], "BINDING_DRIFT")
-    graph = resolve_selected_closure(api, request, proposal)
+    graph = resolve_selected_closure(api, request, proposal, cache)
     sealed = _selected_read(root / "plan-seal.json")
     with _selected_drift(api, root, sealed, before_mutation):
-        receipt = _selected_verify_inventory(api, root, graph)
+        receipt = _selected_verify_inventory(api, root, graph, cache=cache)
     completed = _selected_read(root / "sealed-chain.json")
     _selected_object(sealed, "schema run_id trial_id owner_sha256 predecessor_sha256 request_sha256 proposal bindings graph provision runtime_accepted authority")
     autonomy = _local_module("autonomy")

@@ -496,7 +496,14 @@ class AuditTests(AuditFixture):
                                "--request", str(self.dir / "r.json"), "--hardware", str(self.dir / "h.json"), "--target-mo2",
                                str(self.mo2), "--trial", "Trial A"], capture_output=True, text=True, timeout=120)
         self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
-        self.assertIn("INSTALL_PLAN_STALE", [f["code"] for f in json.loads(rp2.read_text(encoding="utf-8"))["findings"]])
+        self.assertIn("PLAN_SEAL_REQUIRED:", done.stderr)
+        self.assertFalse(rp2.exists())
+        # Keep the original stale-build refusal on the current synthetic sealed path.
+        with mock.patch.object(modops, "sha256_file", return_value=hashlib.sha256(later.read_bytes()).hexdigest()):
+            code, report, text = self.install()
+        self.assertEqual(code, 1, text)
+        self.assertIsNone(report)
+        self.assertIn("INSTALL_PLAN_STALE:", text)
         self.assertEqual(tree(self.mo2), before)
 
     def test_invalid_edited_or_unsupported_receipts_are_refused(self):
@@ -512,7 +519,8 @@ class AuditTests(AuditFixture):
             ("a list", lambda: self.receipt.write_bytes(b"[]\n"), "AUDIT_RECEIPT_UNSUPPORTED"),
             ("other serialization", lambda: self.receipt.write_bytes(json.dumps(json.loads(original), indent=2).encode()),
              "AUDIT_RECEIPT_INVALID"),
-            ("unknown schema", edit(lambda r: r.update(schema="modops.new-modlist-install.v2")), "AUDIT_RECEIPT_UNSUPPORTED"),
+            ("unknown schema", edit(lambda r: r.update(schema="modops.new-modlist-install.v99")), "AUDIT_RECEIPT_UNSUPPORTED"),
+            ("historical v2 cannot adopt a sealed v3 receipt", edit(lambda r: r.update(schema="modops.new-modlist-install.v2")), "AUDIT_RECEIPT_INVALID"),
             ("runtime ready", edit(lambda r: r.update(runtime_ready=True)), "AUDIT_RECEIPT_INVALID"),
             ("accepted null", edit(lambda r: r.update(accepted=None)), "AUDIT_RECEIPT_INVALID"),
             ("extra field", edit(lambda r: r.update(promoted=False)), "AUDIT_RECEIPT_INVALID"),
@@ -1468,7 +1476,9 @@ class AuditReportGuardTests(AuditFixture):
                 rp = formal / "redirect" / "owner.json"
                 argv = ["--report", str(rp), "install-new-modlist", "--manifest", str(self.dir / "acq.json"), "--plan",
                         str(self.dir / "plan.json"), "--candidates", str(self.dir / "c.json"), "--request", str(self.dir / "r.json"),
-                        "--hardware", str(self.dir / "h.json"), "--target-mo2", str(self.mo2), "--trial", "Trial B"]
+                        "--hardware", str(self.dir / "h.json"), "--target-mo2", str(self.mo2), "--trial", "Trial B",
+                        # S6a: install names a seal before any path work; a well-formed (unverified) one lets this case keep pinning the report guard
+                        "--sealed-root", str(self.dir / "no-such-seal-root"), "--seal-sha256", "a" * 64]
                 self.refused(argv, {rp: outside, rp.parent: outside.parent}, "formal saves baseline folder")
         self.receipt.write_bytes(original)
         code, rep, text = self.audit()  # an ordinary report outside every root is still written

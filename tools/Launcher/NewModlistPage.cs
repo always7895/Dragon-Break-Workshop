@@ -58,8 +58,8 @@ namespace SkyrimModOps
         void NewModlistPage(FlowLayoutPanel root, int width)
         {
             root.Controls.Add(Theme.Muted(NewListText(
-                "偵測硬體 → 規劃 → 取得檔案 → 建立隔離試驗 → 稽核。只使用已審核的候選目錄，不會替你捏造評分或效能數據。",
-                "Detect hardware → plan → acquire files → create an isolated trial → audit. Supply a reviewed catalogue; this does not invent scores or performance evidence."), width));
+                "偵測硬體 → 舊版唯讀規劃 → 結束。此頁不下載、不安裝。要繼續，請使用「全自動」的 S4 選擇與 S5 封存安裝流程。",
+                "Detect hardware → legacy read-only planning → stop. This page does not acquire or install. Continue through Full automatic, which owns S4 selection and S5 sealing."), width));
             FlowLayoutPanel card = Theme.Card(root, NewListText("新配單輸入", "Fresh-list inputs"), width);
             NewListPath(card, width, NewListText("候選目錄", "Candidate catalogue"), newListCandidates, false,
                 delegate(string v) { newListCandidates = v; });
@@ -72,8 +72,8 @@ namespace SkyrimModOps
             trial.TextChanged += delegate { newListTrial = trial.Text; };
             card.Controls.Add(trial);
             card.Controls.Add(Theme.Muted(NewListText(
-                "目標使用「設定」頁的 MO2；不會改寫既有設定檔或交給舊清單更新流程。執行會下載可自動取得的檔案並安裝到新試驗。登入、權限或缺件仍會停下並保留原因。",
-                "Uses the MO2 target in Settings, never the legacy update cycle or an existing profile. This downloads available files and installs into a new trial. Login, entitlement or missing-file requirements remain visible stops."), width - Ui.S(28)));
+                "此舊版規劃器只寫入唯讀規劃證據，絕不取得檔案、建立快取或安裝。成功規劃後會顯示轉往「全自動」安裝流程的說明。",
+                "This legacy planner records planning evidence only; it never downloads, creates an acquisition cache or installs. After planning, use the separate owned Full automatic install route."), width - Ui.S(28)));
             NewListPath(card, width, NewListText("繁中規則（選填啟用自動翻譯；使用已設定提供者）", "Localization rules (optional; enables translation with configured provider)"), newListLocalizationRules, false,
                 delegate(string v) { newListLocalizationRules = v; });
             NewListPath(card, width, NewListText("字型選擇 JSON（選填；僅靜態字碼表檢查，不挑選、取得或安裝字型）", "Font selection JSON (optional; static code-table check only, never selects, acquires or installs a font)"), newListFontSelection, false,
@@ -143,7 +143,7 @@ namespace SkyrimModOps
                 "只處理收據範圍內、有效且未本地化的外掛，並且只讀取明確列入允許清單的記錄／子記錄（FULL、DESC 等名稱並非通配符，結構脈絡未證明者不處理）。多行文字逐行翻譯並保留原換行；譯文以『同名私有外掛覆蓋檔』輸出，絕不就地修改來源、也不新增補丁外掛，且此工具不會安裝或啟用它。其餘記錄位元組不變；未列入的欄位、本地化外掛、過大外掛、不支援的結構與權利未解決者會列為缺口。遊戲是否能正確顯示未本地化外掛中的 UTF-8 文字、字型、較晚載入而覆蓋已翻譯記錄的外掛與實機行為皆未驗證；單次佇列上限 10000 行，超過即停止。需實機審查，未經測試。",
                 "Only receipt-known, valid, non-localized plugins are read, and only the explicit record/subrecord allowlist (FULL, DESC and the like are not wildcards; text whose structural context is unproven is not touched). Multi-line values are translated line by line with their line breaks kept. A translated plugin is written as a same-name private plugin overlay, never an edit of the source and never a new patch plugin; this tool never installs or activates it. Every other record byte is unchanged; fields outside the allowlist, localized plugins, oversized plugins, unsupported structures and unresolved rights are listed as gaps. Whether the game renders UTF-8 text from a non-localized plugin, fonts, later plugins overriding a translated record and runtime behavior are not verified; one queue is capped at 10000 rows and stops beyond it. Needs real review; untested source."), width - Ui.S(28)));
             FlowLayoutPanel actions = Theme.Row();
-            actions.Controls.Add(NewListButton(NewListText("規劃並建立新試驗", "Plan and create new trial"), StartNewModlist, true));
+            actions.Controls.Add(NewListButton(NewListText("僅規劃（不安裝）", "Plan only (no install)"), StartNewModlist, true));
             actions.Controls.Add(NewListButton(NewListText("停止", "Stop"), StopAll, false));
             card.Controls.Add(actions);
 

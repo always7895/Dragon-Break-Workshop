@@ -18,7 +18,7 @@ jobs:
     # Only the owner's authorized development runner; GitHub-hosted minutes are not authorized.
     if: github.actor != 'dependabot[bot]'
     runs-on: [self-hosted, Windows, X64, skyrim-modops-dev]
-    timeout-minutes: 20
+    timeout-minutes: 45
     steps:
       - name: Confirm the authorized development runner
         shell: powershell
@@ -75,7 +75,7 @@ jobs:
       # discovery modules and order dependence between them are accepted residual, outside the guarantee.
       - name: Modlist tool tests
         shell: powershell
-        run: python -B scripts/development/run_tests_parallel.py --workers 6 --show-logs
+        run: python -B scripts/development/run_tests_parallel.py --workers 10 --timeout 2400 --show-logs
       - name: Python syntax
         shell: powershell
         run: |

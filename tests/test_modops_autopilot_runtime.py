@@ -1312,7 +1312,9 @@ DETAIL = {
 }
 
 
-class PipelineTests(RuntimeFixture):
+class PipelineBase(RuntimeFixture):
+    """The helpers, probes and assertions of the full-pipeline runtime tests (no test of its own). R5: the 37 tests are split over two
+    classes below so the parallel runner can place them on different workers; tests moved unchanged, only their class changed."""
     def hook(self, name, before=None, after=None):
         """Run `before(rt, *args)` ahead of (and `after(rt, *args, result)` behind) every stage-level call of the runtime method `name`; a probe that calls the method
         from inside `before` gets the real method."""
@@ -1366,56 +1368,6 @@ class PipelineTests(RuntimeFixture):
         for patch in patches:
             patch.start()
             self.addCleanup(patch.stop)
-
-    # ------------------------------------------------------------------------------------------------------------ the flag absent
-    def test_a_run_without_the_flag_is_unchanged_and_never_touches_the_runtime(self):
-        from test_modops_autonomy_supply import runner
-        self.add(1)
-        self.sync_policy()
-        self.watch_audit_rows()
-        with mock.patch.object(ap, "ObservedRuntime", side_effect=AssertionError("no runtime stage without the flag")):
-            result = ap.run_downloads(self.run, self.downloads, self.mo2, "Synthetic", "1.6.1170", query_once=self.durable_wire, wait=self.wait, runner=runner(),
-                                      main=modops.main, report=self.root / "flagless-summary.json")
-        self.assertEqual((result["finalized"], result["terminal"], result["exit"], result["code"]), (True, "TRIAL_INSTALLED_AUDITED", 0, "TRIAL_INSTALLED_AUDITED"))
-        # S5a-4c: a run without the flag keeps report v1 and summary v2, each saying NOT_RUN and nothing about a runtime reason
-        self.assertEqual(result["runtime"], "NOT_RUN")
-        self.assertNotIn("runtime_reason", result)
-        flagless = json.loads((self.run / "report.json").read_bytes())
-        self.assertEqual((flagless["schema"], flagless["runtime"]), ("modops.autopilot-report.v1", "NOT_RUN"))
-        self.assertFalse({"runtime_reason", "runtime_evidence", "runtime_disclosure", "audit_state"} & set(flagless))
-        self.assertIn("Runtime: NOT_RUN\n", (self.run / "REPORT.md").read_text(encoding="utf-8"))
-        self.assertNotIn("Runtime observation", (self.run / "REPORT.md").read_text(encoding="utf-8"))
-        flagless_summary = json.loads((self.root / "flagless-summary.json").read_bytes())
-        self.assertEqual((flagless_summary["schema"], flagless_summary["runtime"]), ("modops.autopilot-summary.v2", "NOT_RUN"))
-        self.assertNotIn("runtime_reason", flagless_summary)
-        run = self.journal_doc()
-        self.assertEqual(run["schema"], "modops.autopilot-run.v1")
-        self.assertEqual(self.audit_rows, [False, False], "the legacy audit row")
-        self.assertNotIn("runtime_request", run)
-        golden = [(1, 0, "PREFLIGHT_COMPLETE", "stages/00001-preflight/preflight.json", "preflight", None), (2, 0, "OWNERSHIP_COMPLETE", "stages/00002-ownership/ownership.json", "ownership", None),
-                  (3, 0, "HARDWARE_COMPLETE", "stages/00003-hardware/command.json", "hardware", None), (4, 0, "IDENTIFY_COMPLETE", "stages/00004-identify/identify.json", "identify", None),
-                  (5, 0, "CAPTURE_COMPLETE", "stages/00005-capture/captures/1.json", "capture", None), (6, 0, "INTAKE_COMPLETE", "stages/00006-intake/intake.json", "intake", None),
-                  (7, 0, "QUARANTINE_COMPLETE", "stages/00007-quarantine/quarantine.json", "quarantine", None),
-                  (8, 0, "GATE_COMPLETE", "stages/00008-gate/gates/nexus.1.10.1.json", "gate", None), (9, 0, "GATE_COMPLETE", "stages/00009-gate/gates/nexus.1.10.2.json", "gate", None),
-                  (10, 0, "FACTS_COMPLETE", "stages/00010-facts/archive-facts/nexus.1.10.json", "facts", None),
-                  (11, 1, "SYNTHESIS_COMPLETE", "stages/00011-synthesize/a1/catalogue.json", "synthesize", None), (12, 1, "RESOLUTION_COMPLETE", "stages/00012-resolve/resolution.json", "resolve", None),
-                  (13, 2, "SYNTHESIS_COMPLETE", "stages/00013-synthesize/a2/catalogue.json", "synthesize", None), (14, 2, "PLAN_SELECTED", "stages/00014-plan/command.json", "plan", None),
-                  (15, 2, "ACQUIRED", "stages/00015-acquire/command.json", "acquire", None), (16, 2, "INSTALL_COMPLETE", "stages/00016-install/command.json", "install", None),
-                  (17, 2, "TRIAL_INSTALLED_AUDITED", "stages/00017-audit/command.json", "audit", "TRIAL_INSTALLED_AUDITED")]
-        want = [{"attempt": attempt, "classification": {"kind": "PASS", "reason": "EXIT_0"}, "code": code, "evidence": evidence, "exit": 0, "sequence": sequence, "stage": stage, "terminal": terminal}
-                for sequence, attempt, code, evidence, stage, terminal in golden]
-        got = [{k: v for k, v in r.items() if k != "report_sha256"} for r in run["outcomes"]]
-        self.assertEqual(got, want, "the unflagged run's outcomes, exactly (the report digests, which follow the temp folders, are checked for their shape only)")
-        self.assertTrue(all(re.fullmatch("[0-9a-f]{64}", r["report_sha256"]) for r in run["outcomes"]))
-        self.assertEqual(got[-1], {"attempt": 2, "classification": {"kind": "PASS", "reason": "EXIT_0"}, "code": "TRIAL_INSTALLED_AUDITED", "evidence": "stages/00017-audit/command.json",
-                                   "exit": 0, "sequence": 17, "stage": "audit", "terminal": "TRIAL_INSTALLED_AUDITED"}, "the exact audit row: Table A's legacy row, no launch_gate")
-        self.assertEqual(sorted(run), ["active", "attempt", "captured_on", "consent_sha256", "counters", "files", "finalization", "inputs", "ledger", "outcomes", "policy_sha256",
-                                       "protections", "run_owner", "schema", "self_sha256", "stage", "started", "terminal"], "no runtime_request and no series_spent in a v1 run")
-        self.assertEqual((run["outcomes"][-1]["terminal"], run["outcomes"][-1]["exit"]), ("TRIAL_INSTALLED_AUDITED", 0))
-        self.assertFalse([f["path"] for f in run["files"] if "runtime" in f["path"] or f["path"].endswith(ap.AUDIT_TIMING_NAME)])
-        self.assertLessEqual({p["when"] for p in run["protections"]}, {"before_mutation", "completion"})
-        self.assertEqual(self.events, [])
-        self.assertFalse((self.mo2 / "modops" / "launch-restore-pending.json").exists())
 
     # ------------------------------------------------------------------------------------------------------------ probes of runtime-prepare (Table DG)
     def prepare_probes(self, rt, prefix):
@@ -1985,54 +1937,6 @@ class PipelineTests(RuntimeFixture):
         self.assertEqual(f["formal CHANGED"], ("S2", "FORMAL_SAVE_CHANGED", "HARD_STOP", "R1", True, "RETAINED", []))
         self.assertEqual(f["formal UNVERIFIED"], ("S2", "FORMAL_SAVE_PROTECTION_FAILED", "HARD_STOP", "R1", True, "RETAINED", []))
 
-    # ------------------------------------------------------------------------------------------------------------ the one clean launch
-    def test_a_clean_launch_end_to_end_with_every_probe(self):
-        self.found, self.main_behaviour = {}, {}
-        self.guard_watch()
-        self.watch_audit_rows()
-        self.original_ini = (self.ded / "ModOrganizer.ini").read_bytes()
-        self.hook("prepare", before=self.prepare_probes, after=lambda rt, prefix, rel: setattr(self, "counters_after", dict(rt.a.counters)))
-        self.hook("launch", before=self.launch_probes)
-        self.hook("feedback", before=self.feedback_probes)
-        restore_problems = self.watch_closure()
-        asked, real_decision = [], ap.stage_decision
-
-        def spy(owned, entry, **kwargs):   # AUTO-S0 repair D6: the launch step asks the entry contract, with the receipt of the released launch as its only way to a later rollback
-            decision, seen = real_decision(owned, entry, **kwargs)
-            asked.append((entry, decision.kind, decision.reason))
-            return decision, seen
-        with mock.patch.object(ap, "stage_decision", spy):
-            result = self.pipeline(self.native(self.main_behaviour))
-        self.assertIn(("launch", "PROCEED", "CLEAR"), asked)
-        self.assertEqual({entry for entry, _, _ in asked}, {"launch", "acquisition_cache_write", "install_publish"}, "every mutating boundary of the run asked the entry contract")
-        self.assertEqual([kind for entry, kind, _ in asked if entry == "launch" and kind == "DEFER"], ["DEFER"] * 3, "the three DG3 probes (a guarded process, an incomplete census, owner activity) are deferrals of the entry contract")
-        self.assertEqual({kind for entry, kind, _ in asked if entry != "launch"}, {"PROCEED"})
-        run = self.journal_doc()
-        self.assertEqual([(r["stage"], r["terminal"], r["code"], r["exit"]) for r in run["outcomes"][-4:]],
-                         [("audit", None, "TRIAL_INSTALLED_AUDITED", 0), ("runtime-prepare", None, "RUNTIME_PREPARED", 0), ("runtime", None, "LAUNCH_RECORDED", 0),
-                          ("runtime-feedback", "TRIAL_CODE_SIGNALS_ONLY", "TRIAL_CODE_SIGNALS_ONLY", 3)])
-        self.assertEqual(run["terminal"], "TRIAL_CODE_SIGNALS_ONLY")
-        self.assertEqual(run["outcomes"][-1]["classification"]["kind"], "FAIL", "exit 3 is a terminal observation, never a PASS")
-        self.assertTrue(result["finalized"], "the closure ran and released the run")
-        # S5a-4c (ASTRA-11): the closure is restore-aware. The restore probes of this test re-restore ModOrganizer.ini after the launch's own restore (a new file identity and a new
-        # stamp): exactly "a restored file replaced before closure", which the closure's metadata check against the frozen restore record refuses. The journal's last stage still
-        # ended TRIAL_CODE_SIGNALS_ONLY (checked above); a clean run that is left alone closes as TRIAL_CODE_SIGNALS_ONLY
-        # (test_a_clean_launch_closes_as_code_signals_only_with_report_v2_and_summary_v4).
-        self.assertEqual((result["terminal"], result["exit"], result["code"]), ("HARD_STOP", 1, "AUTOPILOT_TARGET_CHANGED"))
-        self.assertEqual(restore_problems, ["RESTORED_METADATA"], "the restore-aware check ran once, and the restored file's metadata is what differs from the frozen record")
-        self.assertEqual((result["runtime"], result["runtime_reason"]), ("RESTORE_FAILED", "RESTORE_NOT_VERIFIED"))
-        self.assert_guidance(json.loads((self.run / "report.json").read_bytes()), ap.RESTORE_NOT_VERIFIED_GUIDANCE)  # the marker was removed: Restore would refuse, so the owner is told to inspect
-        self.assertEqual(self.audit_rows and set(self.audit_rows), {True}, "a run that asked for a launch reads its audit row as Table A, in the stage and in the journal")
-        self.assertEqual(len(self.audit_rows), 2)
-        self.assert_prepare_probes()
-        self.assert_clean_flow(run)
-        self.assert_guard_mode()
-        self.assert_probe_results()
-        self.assert_feedback_probes()
-        self.assert_restore_probes()
-        self.assert_drive_failure_probes()
-        self.assert_stage_checks(run)
-
     def assert_prepare_probes(self):
         f = self.found
         expect = {"DG1": ("STOPPED", "STOPPED", 3, None), "DG2": ("AUTONOMY_DISABLED", "AUTONOMY_DISABLED", 3, {"observed_launch": "CONSENT_NOT_GRANTED"}),
@@ -2265,6 +2169,516 @@ class PipelineTests(RuntimeFixture):
         second = self.run_entry(run=self.root / "second-run")
         self.assertEqual((second["terminal"], second["code"]), ("HARD_STOP", "AUTOPILOT_LAUNCH_RESTORE_PENDING"), "U1: a pending marker refuses every new run")
 
+    # ------------------------------------------------------------------------------------------------------------ S5a-4c: the closure of a launched run, report v2 and summary v4
+    def watch_closure(self):
+        """What the closure observed: the returned list holds the result of every restore-aware check (None = it held), and self.closure_errors every (recorded code,
+        closure error code, resulting code, launched) of a RunClosure.outcome that was given an error."""
+        problems, self.closure_errors, self.launch_checked = [], [], []
+        real_problem, real_outcome, real_checks = ap.RunClosure.restore_problem, ap.RunClosure.outcome, ap.RunClosure.launch_checks
+
+        def restore_problem(closure, restore):
+            problems.append(real_problem(closure, restore))
+            return problems[-1]
+
+        def outcome(previous, error=None, **more):
+            result = real_outcome(previous, error, **more)
+            if error is not None:
+                self.closure_errors.append((previous["code"], getattr(error, "code", type(error).__name__), result["code"], more.get("launched")))
+            return result
+        def launch_checks(closure, run, result):
+            self.launch_checked.append((run["outcomes"][-1]["code"], closure.launched))
+            return real_checks(closure, run, result)
+        for patch in (mock.patch.object(ap.RunClosure, "restore_problem", restore_problem), mock.patch.object(ap.RunClosure, "outcome", staticmethod(outcome)),
+                      mock.patch.object(ap.RunClosure, "launch_checks", launch_checks)):
+            patch.start()
+            self.addCleanup(patch.stop)
+        return problems
+
+    def inputs_of(self):
+        return {"downloads": str(self.downloads), "target": str(self.ded.resolve()), "trial": "Synthetic", "runtime": "1.6.1170"}
+
+    def rebind(self, closure, run):
+        """The closure document and the run document of a forged run, sealed again so that only the forged fact can be what the validator refuses."""
+        run = dict(run)
+        run["self_sha256"] = ap.digest(ap.canonical({k: v for k, v in run.items() if k != "self_sha256"}))
+        closure = dict(closure, run_sha256=run["self_sha256"])
+        closure["self_sha256"] = ap.digest(ap.canonical({k: v for k, v in closure.items() if k != "self_sha256"}))
+        return closure, run
+
+    def edited_store(self, run, policy, edits):
+        """The run's store with some listed paths read as other bytes (what a tampered or inconsistent run would give), never written."""
+        store = ap.ResumeInspection.store(self.run, run, policy)
+        real = store.read
+        store.read = lambda rel: edits[rel] if rel in edits else real(rel)
+        return store
+
+    def check_the_finished_run_projections(self, run, policy, closure_doc, launched):
+        store = ap.ResumeInspection.store(self.run, run, policy)
+        # ASTRA-11: the evidence the closure checks the live instance against, from the listed bytes only
+        manifest, rows, record = ap.RunClosure.recorded_restore(run, store)
+        self.assertEqual((manifest["schema"], record["schema"], rows[0][0]), (ap.SNAPSHOT_SCHEMA, ap.RESTORE_RECORD_SCHEMA, "."))
+        outcome_path, record_path = launched + "/runtime-outcome.json", launched + "/restore-record.json"
+        outcome = json.loads((self.run / outcome_path).read_bytes())
+        kept = dict(outcome, marker_disposition="RETAINED", restore_record_sha256=None)
+        self.assertIsNone(ap.RunClosure.recorded_restore(run, self.edited_store(run, policy, {outcome_path: ap.canonical(kept)})), "a retained marker has no restore to check (C-3)")
+        for name, edits in {"a restore record that is not the one the outcome binds": {record_path: (self.run / record_path).read_bytes() + b" "},
+                            "an outcome document that is malformed": {outcome_path: ap.canonical(dict(outcome, surprise=1))}}.items():
+            with self.subTest(name), self.assertRaises((ap.Stop, ValueError)):
+                ap.RunClosure.recorded_restore(run, self.edited_store(run, policy, edits))
+        self.assertIsNone(ap.RunClosure.recorded_restore(dict(run, outcomes=run["outcomes"][:-3]), store), "no runtime row")
+        with self.assertRaises(ValueError):  # the outcome says the marker was removed after a restore, and the row that froze the snapshot is not there
+            ap.RunClosure.recorded_restore(dict(run, outcomes=[row for row in run["outcomes"] if row["stage"] != "runtime-prepare"]), store)
+        self.assertIsNone(ap.RunClosure.recorded_restore(dict(run, schema=ap.RUN_SCHEMA), store), "a run that never asked for a launch")
+        # the report beside a closure that changed the result: the state of the launch stays, the closure is the reason, and there is no signals statement (ASTRA-13)
+        events = closure_doc["events"]
+        unobserved = ap.RunClosure.outcome(run["outcomes"][-1], ap.Stop("NO_OBSERVATION_OWNER_ACTIVE", "DEFER", 4), launched=True)
+        projected = ap.TerminalReport.project(run, store, unobserved, [], final=unobserved)
+        self.assertEqual((projected["runtime"], projected["runtime_reason"], projected["runtime_disclosure"]), ("CODE_SIGNALS_ONLY", "CLOSURE_UNOBSERVED", PLAN_DISCLOSURE))
+        # repair 1 (L2F4, D1): each projection has its own guidance and every other has none
+        def next_action(changed_run, store_, result, final):
+            return ap.TerminalReport.project(changed_run, store_, result, [], final=final)["next_action"]
+        texts = (ap.RESTORE_PENDING_GUIDANCE, ap.RESTORE_UNKNOWN_GUIDANCE, ap.RESTORE_NOT_VERIFIED_GUIDANCE)
+
+        def only(action, want):
+            for text in texts:
+                (self.assertIn if text == want else self.assertNotIn)(text, action)
+        pending = ap.RunClosure.outcome(run["outcomes"][-1], ap.Stop("AUTOPILOT_LAUNCH_RESTORE_PENDING"), launched=True)
+        only(next_action(run, store, pending, pending), ap.RESTORE_PENDING_GUIDANCE)  # RESTORE_PENDING / MARKER_RETAINED
+        changed_target = ap.RunClosure.outcome(run["outcomes"][-1], ap.Stop("AUTOPILOT_TARGET_CHANGED"), launched=True)
+        only(next_action(run, store, changed_target, changed_target), ap.RESTORE_NOT_VERIFIED_GUIDANCE)  # RESTORE_FAILED / RESTORE_NOT_VERIFIED
+        only(next_action(run, store, unobserved, unobserved), None)  # CODE_SIGNALS_ONLY / CLOSURE_UNOBSERVED
+        failed_run = copy.deepcopy(run)
+        failed_run["outcomes"] = failed_run["outcomes"][:-1]
+        failed_run["outcomes"][-1].update(terminal="ROLLBACK_FAILED", code="RUNTIME_RESTORE_FAILED", exit=5)
+        failed_store = self.edited_store(run, policy, {outcome_path: ap.canonical(kept)})
+        failed = ap.RunClosure.outcome(failed_run["outcomes"][-1])
+        self.assertEqual(ap.runtime_projection(failed_run, failed_store), {"runtime": "RESTORE_FAILED", "runtime_reason": "RESTORE_FAILED"})
+        only(next_action(failed_run, failed_store, failed, None), ap.RESTORE_PENDING_GUIDANCE)  # RESTORE_FAILED / RESTORE_FAILED
+        unknown_run = copy.deepcopy(run)
+        unknown_run["outcomes"] = unknown_run["outcomes"][:-1]
+        unknown_run["outcomes"][-1].update(terminal="HARD_STOP", code="AUTOPILOT_SAFETY_FACT", exit=1, evidence=None, classification={"kind": "HARD_STOP", "reason": "FACT:protection_failed"})
+        unknown = ap.RunClosure.outcome(unknown_run["outcomes"][-1])
+        self.assertEqual(ap.runtime_projection(unknown_run, store), {"runtime": "RESTORE_PENDING", "runtime_reason": "MARKER_STATE_UNKNOWN"})
+        only(next_action(unknown_run, store, unknown, None), ap.RESTORE_UNKNOWN_GUIDANCE)  # RESTORE_PENDING / MARKER_STATE_UNKNOWN
+        # a report whose result is TRIAL_CODE_SIGNALS_ONLY while its rows do not derive it is refused
+        bad = copy.deepcopy(run)
+        bad["outcomes"][-1]["report_sha256"] = "0" * 64
+        self.stopped("AUTOPILOT_REPORT_INVALID", lambda: ap.TerminalReport.project(bad, store, events[3]["result"], [], final=events[3]["result"]))
+        # the audit state of the report: the row of the audit stage and the (e) codes of its report
+        audit_row = next(i for i, row in enumerate(run["outcomes"]) if row["stage"] == "audit")
+        for code, state in (("TRIAL_INSTALLED_AUDITED", "PASS"), ("TRIAL_INSTALLED_AUDIT_INCOMPLETE", "INCOMPLETE"), ("AUDIT_FINDINGS", "BLOCKED"), ("OTHER", "FAILED")):
+            changed = copy.deepcopy(run)
+            changed["outcomes"][audit_row]["code"] = code
+            self.assertEqual(ap.TerminalReport.project(changed, store, events[3]["result"], [], final=events[3]["result"])["audit_state"], {"state": state, "codes": []}, code)
+        audit_path = run["outcomes"][audit_row]["evidence"].rsplit("/", 1)[0] + "/report.json"
+        stage_report = json.loads((self.run / audit_path).read_bytes())
+        stage_report.update(status="NEEDS_HUMAN", human_actions=[{"code": "AUDIT_RECORD_SEMANTICS_NOT_ANALYSED", "text": "the record semantics were not analysed"}])
+        changed = copy.deepcopy(run)
+        changed["outcomes"][audit_row]["code"] = "TRIAL_INSTALLED_AUDIT_INCOMPLETE"
+        incomplete = ap.TerminalReport.project(changed, self.edited_store(run, policy, {audit_path: ap.canonical(stage_report)}), events[3]["result"], [], final=events[3]["result"])
+        self.assertEqual(incomplete["audit_state"], {"state": "INCOMPLETE", "codes": ["AUDIT_RECORD_SEMANTICS_NOT_ANALYSED"]}, "INCOMPLETE plus its (e) codes")
+
+    # ------------------------------------------------------------------------------------------------------------ S5a-3m: a launch that rewrites the trial profile as MO2 measurably does
+    def rewrite_profile(self, profile, *, lists=True):
+        """What MO2 and the game do to the trial profile of a launch (PLAN-S5a-3m section 1), applied to the fixture's own files: the append to Skyrim.ini, the local-save keys in the
+        empty SkyrimCustom.ini, the game's own SkyrimPrefs.ini rewrite, a metadata-only touch of settings.ini, the two added files and the foreign entries in the three lists."""
+        def put(name, change):
+            path = profile / name
+            path.write_bytes(change(path.read_bytes() if path.exists() else b""))
+        put("Skyrim.ini", lambda data: data + MO2_SUFFIX)
+        put("SkyrimCustom.ini", lambda data: MO2_CUSTOM)
+        put("SkyrimPrefs.ini", lambda data: data.replace(b"bBorderless=1", b"bBorderless=1.0000"))
+        put("settings.ini", lambda data: data)
+        put("initweaks.ini", lambda data: MO2_INITWEAKS)
+        put("lockedorder.txt", lambda data: MO2_HEADER)
+        if lists:
+            put("modlist.txt", lambda data: data + b"*Creation Club: ccBGSSSE001-Fish\r\n*DLC: Dawnguard\r\n*Unmanaged: ModOpsTestUnmanaged.esm\r\n")
+            put("plugins.txt", lambda data: data + b"ModOpsTestUnmanaged.esm.esp\r\n")
+            put("loadorder.txt", lambda data: data + b"ccBGSSSE001-Fish.esm\r\nModOpsTestUnmanaged.esm.esp\r\n")
+
+    def rewriting(self, *, lists=True, extra=None, **opts):
+        """A producer that rewrites the trial profile of the launch like MO2 does, then leaves the evidence `opts` describe (see RuntimeFixture.evidence)."""
+        inner = self.producer(**opts)
+
+        def run(session):
+            profile = self.ded / "profiles" / self.parse_argv(session.f.argv)["ProfileName"]
+            self.rewrite_profile(profile, lists=lists)
+            if extra is not None:
+                extra(profile)
+            return inner(session)
+        return run
+
+    LISTS_WARN = [("LISTS_CHANGED_SINCE_LAUNCH", "warn")]  # what qa-verdict records when MO2 rewrote the lists after the producer hashed them
+
+    def launched_documents(self):
+        """(journal, captured facts, Table F document, runtime outcome) of the run's runtime stage."""
+        run = self.journal_doc()
+        launched = next(r["evidence"] for r in run["outcomes"] if r["stage"] == "runtime").rsplit("/", 1)[0]
+        table = self.artifact(launched + "/table-f.json") if (self.run / launched / "table-f.json").exists() else None
+        return run, self.artifact(launched + "/captured.json"), table, self.artifact(launched + "/runtime-outcome.json")
+
+    # ------------------------------------------------------------------------------------------------------------ S5a-4c repair 1: the closure and the projection through finish()
+    def report_of(self):
+        return json.loads((self.run / "report.json").read_bytes())
+
+    def assert_summary(self, path, terminal, code, runtime, reason, phase="FINAL"):
+        doc = json.loads(Path(path).read_bytes())
+        self.assertEqual((doc["schema"], doc["phase"], doc["terminal"], doc["code"], doc["runtime"], doc["runtime_reason"]),
+                         ("modops.autopilot-summary.v4", phase, terminal, code, runtime, reason))
+
+    def assert_guidance(self, report, want):
+        """The next action of a report carries the guidance of its projection (want) and none of the others."""
+        for text in (ap.RESTORE_PENDING_GUIDANCE, ap.RESTORE_UNKNOWN_GUIDANCE, ap.RESTORE_NOT_VERIFIED_GUIDANCE):
+            (self.assertIn if text == want else self.assertNotIn)(text, report["next_action"])
+
+    def astra_11_with_the_owner_active(self, behaviour, recorded, problem, owner_from_the_start=False):
+        """ASTRA-11 through finish(): the restored ModOrganizer.ini is replaced after the launch's own restore (a new file identity and stamp, as the probes of the clean
+        launch do) and an owner process is active when the closure makes its restore-aware observation: only then (earlier observations of the closure meet no owner), or, with
+        owner_from_the_start, from before finish() through every observation of the closure (its first one is then C-4's unobserved boundary, which the failed restore-aware
+        check replaces). The failed restore-aware check is HARD_STOP AUTOPILOT_TARGET_CHANGED, never a DEFER and never hidden behind the unobserved boundary."""
+        self.guard_watch()
+        owner, real_observe = mock.patch.object(ap, "owner_processes", return_value=["ModOrganizer.exe"]), ap.RunClosure.observe_target
+
+        def replace_the_restored_ini():
+            ini, new = self.ded / "ModOrganizer.ini", self.ded / "ModOrganizer.ini.replaced"
+            new.write_bytes(ini.read_bytes())
+            os.replace(new, ini)
+            if owner_from_the_start:
+                owner.start()  # before finish(), and it stays through every observation of the closure
+
+        def observe_target(closure):
+            owner.start()
+            return real_observe(closure)
+        self.on_leave.append(replace_the_restored_ini)
+        if not owner_from_the_start:
+            patch = mock.patch.object(ap.RunClosure, "observe_target", observe_target)
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.addCleanup(owner.stop)
+        restore_problems, summary = self.watch_closure(), self.root / "summary.json"
+        result = self.pipeline(self.native(behaviour), report=summary)
+        owner.stop()
+        run = self.journal_doc()
+        self.assertEqual((run["outcomes"][-1]["terminal"], run["outcomes"][-1]["code"]), recorded, "the journal's last row")
+        self.assertEqual((result["finalized"], result["terminal"], result["exit"], result["code"]), (True, "HARD_STOP", 1, "AUTOPILOT_TARGET_CHANGED"))
+        self.assertEqual(restore_problems, [problem], "the restore-aware check ran once and refused")
+        self.assertEqual((result["runtime"], result["runtime_reason"]), ("RESTORE_FAILED", "RESTORE_NOT_VERIFIED"))
+        self.assert_summary(summary, "HARD_STOP", "AUTOPILOT_TARGET_CHANGED", "RESTORE_FAILED", "RESTORE_NOT_VERIFIED")
+        self.assert_guidance(self.report_of(), ap.RESTORE_NOT_VERIFIED_GUIDANCE)
+        self.assertFalse((self.ded / "modops" / "launch-restore-pending.json").exists())
+        return result, summary
+
+    def owner_defer_at_the_start_of_the_runtime_stage(self, closing):
+        """The owner becomes active between runtime-prepare and the runtime stage: the stage's own guard records DEFER NO_OBSERVATION_OWNER_ACTIVE before any marker. `closing`
+        says whether the owner is still active when the closure observes."""
+        self.guard_watch()
+        state = {"armed": False}
+        real_stage, real_boundary = ap.DownloadsDriver.stage, ap.OwnedSession.boundary
+
+        def stage(d, name, *args, **kwargs):
+            if name != "runtime":
+                return real_stage(d, name, *args, **kwargs)
+            state["armed"] = True
+            try:
+                return real_stage(d, name, *args, **kwargs)
+            finally:
+                state["armed"] = closing
+        def boundary(owned):
+            if state["armed"]:
+                raise ap.Stop("NO_OBSERVATION_OWNER_ACTIVE", "DEFER", 4)
+            return real_boundary(owned)
+        for patch in (mock.patch.object(ap.DownloadsDriver, "stage", stage), mock.patch.object(ap.OwnedSession, "boundary", boundary)):
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.watch_closure()
+        summary = self.root / "summary.json"
+        result = self.pipeline(report=summary)
+        run = self.journal_doc()
+        self.assertEqual([(r["stage"], r["terminal"], r["code"], r["exit"]) for r in run["outcomes"]][-1:], [("runtime", "DEFER", "NO_OBSERVATION_OWNER_ACTIVE", 4)], "recorded by the stage's own guard")
+        self.assertIsNone(run["outcomes"][-1]["evidence"])
+        self.assertEqual(self.events, [], "no job: the stage ended at its first guard")
+        return result, run, summary
+
+    def stop_at_the_start_of_the_runtime_stage(self, closing):
+        """A STOP request appears after runtime-prepare, before the runtime stage's first guard (D1: STOPPED without a proof says STOPPED, nothing about a launch)."""
+        self.guard_watch()
+        state = {"armed": False}
+        real_stage, real_boundary = ap.DownloadsDriver.stage, ap.OwnedSession.boundary
+
+        def stage(d, name, *args, **kwargs):
+            if name != "runtime":
+                return real_stage(d, name, *args, **kwargs)
+            state["armed"] = True
+            try:
+                return real_stage(d, name, *args, **kwargs)
+            finally:
+                state["armed"] = False
+                state["closing"] = closing
+        def boundary(owned):
+            if state.get("closing"):
+                raise ap.Stop("NO_OBSERVATION_OWNER_ACTIVE", "DEFER", 4)  # the owner is active when the closure looks
+            if state["armed"]:
+                (self.run / "STOP").write_bytes(b"")
+            return real_boundary(owned)
+        for patch in (mock.patch.object(ap.DownloadsDriver, "stage", stage), mock.patch.object(ap.OwnedSession, "boundary", boundary)):
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.watch_closure()
+        summary = self.root / "summary.json"
+        result = self.pipeline(report=summary)
+        run = self.journal_doc()
+        self.assertEqual([(r["stage"], r["terminal"], r["code"], r["exit"]) for r in run["outcomes"]][-1:], [("runtime", "STOPPED", "STOPPED", 3)])
+        self.assertIsNone(run["outcomes"][-1]["evidence"])
+        self.assertEqual(self.events, [])
+        return result, summary
+
+    def post_marker_failure(self, patch, row, want_code, bound=False, removed=False):
+        """A failure after the marker. Since F-xr-1 the stage binds a runtime-outcome.json to the row before it re-raises (bound=True) that records the marker's actual state: RETAINED
+        while the marker is there (the projection says so, with the Restore guidance, and Restore accepts the run: tests/test_modops_autopilot_recovery.py PostMarkerFailureTests),
+        or REMOVED after a verified restore when the exception came after the engine removed it (removed=True: the stage cannot be trusted, so the restore does not count as verified).
+        Only a document that cannot be bound at all (bound=False: the document builder itself is refused) leaves no outcome document: the projection says the marker's state is unknown
+        (fail closed), with its own guidance."""
+        self.guard_watch()
+        patch.start()
+        self.addCleanup(patch.stop)
+        summary = self.root / "summary.json"
+        result = self.pipeline(report=summary)
+        run = self.journal_doc()
+        self.assertEqual([(r["stage"], r["terminal"], r["code"], r["exit"]) for r in run["outcomes"]][-1:], [row])
+        last = run["outcomes"][-1]
+        if bound:
+            self.assertEqual(last["evidence"], f"stages/{last['sequence']:05d}-runtime/runtime-outcome.json", "the outcome document is bound to the row")
+            self.assertEqual(self.artifact(last["evidence"])["marker_disposition"], "REMOVED_AFTER_VERIFIED_RESTORE" if removed else "RETAINED")
+            self.assertEqual((self.ded / "modops" / "launch-restore-pending.json").exists(), not removed, "the document says what the marker's state really is")
+        else:
+            self.assertIsNone(last["evidence"], "no outcome document is bound to the row")
+        runtime, state, guidance = (("RESTORE_FAILED", "RESTORE_NOT_VERIFIED", ap.RESTORE_NOT_VERIFIED_GUIDANCE) if removed else
+                                    ("RESTORE_PENDING", "MARKER_RETAINED", ap.RESTORE_PENDING_GUIDANCE) if bound else ("RESTORE_PENDING", "MARKER_STATE_UNKNOWN", ap.RESTORE_UNKNOWN_GUIDANCE))
+        self.assertEqual((result["finalized"], result["terminal"], result["code"]), (True, "HARD_STOP", want_code))
+        self.assertEqual((result["runtime"], result["runtime_reason"]), (runtime, state))
+        self.assert_summary(summary, "HARD_STOP", want_code, runtime, state)
+        self.assert_guidance(self.report_of(), guidance)
+        return run
+
+    def failing_reason_writes(self):
+        real = ap.Artifacts.json
+
+        def json_(artifacts, rel, value, stage):
+            if rel.endswith("/runtime-reason.json"):
+                raise OSError("the disk is full")  # reason() then returns its Stop without evidence
+            return real(artifacts, rel, value, stage)
+        patch = mock.patch.object(ap.Artifacts, "json", json_)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    # ------------------------------------------------------------------------------------------------------------ the read-back of the three stages (internal_outcome)
+    def assert_stage_checks(self, run):
+        """The closed read-back of the three stages' evidence (runtime_prepared_check, runtime_outcome_check, runtime_feedback_check) over a clone of the finished run's
+        files with one edit at a time: the derived row is the one section 4.6 gives, and every deviation is AUTOPILOT_EVIDENCE_INVALID."""
+        rows = {r["stage"]: r for r in run["outcomes"]}
+        prepared_rel, launched_rel, feedback_rel = (rows[s]["evidence"] for s in ("runtime-prepare", "runtime", "runtime-feedback"))
+        caps, invalid = ap.effective_caps(self.policy["caps"], None), ("HARD_STOP", "AUTOPILOT_EVIDENCE_INVALID", 1, None)
+        launched_dir = launched_rel.rsplit("/", 1)[0]
+
+        def check(stage, rel, edit=None, files=None):
+            edits = {}
+            if edit is not None:
+                doc = copy.deepcopy(self.artifact(rel))
+                edit(doc)
+                edits[rel] = ap.canonical(doc)
+            for path, change in (files or {}).items():
+                edits[path] = change((self.run / path).read_bytes())
+            store = CloneStore(self.run, run["files"], caps, edits)
+            try:
+                out = ap.internal_outcome(store, stage, rel)
+            except ap.Stop as exc:
+                return exc.terminal, exc.code, exc.exit_code, exc.details
+            return out["terminal"], out["code"], out["exit"]
+
+        def edited(raw, edit):
+            doc = json.loads(raw)
+            edit(doc)
+            return ap.canonical(doc)
+        feedback = self.artifact(feedback_rel)
+        limit = caps["stage_wall_seconds"]
+        merged = lambda t, c, e, d=None: (lambda doc: doc.update(merged={"terminal": t, "code": c, "exit": e, "details": d}))
+
+        def facts(stop=False, owner=False, deadline=False):
+            return lambda doc: doc.update(facts={"stop_seen": stop, "owner_seen": owner, "deadline_exceeded": deadline})
+
+        def both(*edits):
+            return lambda doc: [edit(doc) for edit in edits]
+        outcome_sha = lambda change: sha(edited((self.run / launched_rel).read_bytes(), change))
+        cases = {  # runtime-feedback: STOP, the deadline and owner activity are merged over the clean row by section 4.6, and nothing else may differ
+            "feedback as written": (feedback_rel, "runtime-feedback", None, None, ("TRIAL_CODE_SIGNALS_ONLY", "TRIAL_CODE_SIGNALS_ONLY", 3)),
+            "STOP over F9": (feedback_rel, "runtime-feedback", both(facts(stop=True), merged("STOPPED", "STOPPED", 3)), None, ("STOPPED", "STOPPED", 3, None)),
+            "owner over F9": (feedback_rel, "runtime-feedback", both(facts(owner=True), merged("DEFER", "RUNTIME_OWNER_INTERFERED", 4)), None,
+                              ("DEFER", "RUNTIME_OWNER_INTERFERED", 4, None)),
+            "deadline over F9": (feedback_rel, "runtime-feedback", both(facts(deadline=True), merged("CAP_REACHED", "CAP_REACHED", 3, {"bound": "stage_wall_seconds", "limit": limit})),
+                                 None, ("CAP_REACHED", "CAP_REACHED", 3, {"bound": "stage_wall_seconds", "limit": limit})),
+            "STOP and deadline": (feedback_rel, "runtime-feedback", both(facts(stop=True, deadline=True), merged("CAP_REACHED", "CAP_REACHED", 3,
+                                                                                                                {"bound": "stage_wall_seconds", "limit": limit})),
+                                  None, ("CAP_REACHED", "CAP_REACHED", 3, {"bound": "stage_wall_seconds", "limit": limit})),
+            "STOP not merged": (feedback_rel, "runtime-feedback", facts(stop=True), None, invalid),
+            "merged without the fact": (feedback_rel, "runtime-feedback", merged("STOPPED", "STOPPED", 3), None, invalid),
+            "merged exit": (feedback_rel, "runtime-feedback", merged("TRIAL_CODE_SIGNALS_ONLY", "TRIAL_CODE_SIGNALS_ONLY", 4), None, invalid),
+            "merged details": (feedback_rel, "runtime-feedback", merged("TRIAL_CODE_SIGNALS_ONLY", "TRIAL_CODE_SIGNALS_ONLY", 3, {"x": 1}), None, invalid),
+            "facts that shrink": (feedback_rel, "runtime-feedback", lambda doc: doc["runtime_outcome"].update(sha256=outcome_sha(lambda o: o["facts"].update(stop_seen=True))),
+                                  {launched_rel: lambda raw: edited(raw, lambda o: o["facts"].update(stop_seen=True))}, invalid),
+            "facts not a bool": (feedback_rel, "runtime-feedback", lambda doc: doc["facts"].update(stop_seen=1), None, invalid),
+            "an extra key": (feedback_rel, "runtime-feedback", lambda doc: doc.update(extra=1), None, invalid),
+            "another schema": (feedback_rel, "runtime-feedback", lambda doc: doc.update(schema="modops.autopilot-runtime-feedback.v0"), None, invalid),
+            "table F again differs": (feedback_rel, "runtime-feedback", None, {feedback["table_f_again"]["path"]: lambda raw: raw + b" "}, invalid),
+            "table F again differs, with its binding updated": (feedback_rel, "runtime-feedback",
+                                                                lambda doc: doc["table_f_again"].update(sha256=sha((self.run / feedback["table_f_again"]["path"]).read_bytes() + b" ")),
+                                                                {feedback["table_f_again"]["path"]: lambda raw: raw + b" "}, invalid),
+            "table F differs from the outcome's row": (feedback_rel, "runtime-feedback", None,
+                                                       {launched_dir + "/table-f.json": lambda raw: edited(raw, lambda t: t.update(row="F6"))}, invalid),
+            # runtime: LAUNCH_RECORDED needs a clean launch row, the removed marker after a verified restore, the restore record and the plan it names
+            "outcome as written": (launched_rel, "runtime", None, None, (None, "LAUNCH_RECORDED", 0)),
+            "marker retained": (launched_rel, "runtime", lambda doc: doc.update(marker_disposition="RETAINED"), None, invalid),
+            "a crash row": (launched_rel, "runtime", lambda doc: doc["pre_restore"].update(row="F2", code="RUNTIME_CRASH"), None, invalid),
+            "a not-started row": (launched_rel, "runtime", lambda doc: doc["pre_restore"].update(table="R", row="R7", code="RUNTIME_OWNER_ACTIVE"), None, invalid),
+            "a forged crash that calls itself clean": (launched_rel, "runtime", lambda doc: doc["pre_restore"].update(row="F2", code="RUNTIME_CRASH"),
+                                                       {launched_dir + "/table-f.json": lambda raw: edited(raw, lambda t: t.update(row="F2", code="RUNTIME_CRASH"))}, invalid),
+            "another restore record": (launched_rel, "runtime", lambda doc: doc.update(restore_record_sha256="0" * 64), None, invalid),
+            "no restore record": (launched_rel, "runtime", lambda doc: doc.update(restore_record_sha256=None), None, invalid),
+            "another plan": (launched_rel, "runtime", lambda doc: doc.update(launch_plan_sha256="0" * 64), None, invalid),
+            "another descriptor": (launched_rel, "runtime", lambda doc: doc["marker_descriptor"].update(root_id=["1", "2"]), None, invalid),
+            "another session": (launched_rel, "runtime", lambda doc: doc.update(session="f" * 32), None, invalid),
+            "facts not a bool outcome": (launched_rel, "runtime", lambda doc: doc["facts"].update(owner_seen="no"), None, invalid),
+            "table F not clean": (launched_rel, "runtime", None, {launched_dir + "/table-f.json": lambda raw: edited(raw, lambda t: t.update(clean=False))}, invalid),
+            "table F another code": (launched_rel, "runtime", None, {launched_dir + "/table-f.json": lambda raw: edited(raw, lambda t: t.update(code="RUNTIME_CRASH"))}, invalid),
+            "an extra key outcome": (launched_rel, "runtime", lambda doc: doc.update(extra=1), None, invalid),
+            "an outcome without the alarm fields": (launched_rel, "runtime", lambda doc: (doc.pop("alarm"), doc.pop("alarm_codes")), None, invalid),
+            "an alarm on a clean launch row": (launched_rel, "runtime", lambda doc: doc.update(alarm=True), None, invalid),
+            "an alarm code on a clean launch row": (launched_rel, "runtime", lambda doc: doc.update(alarm=True, alarm_codes=["RUNTIME_CRASH"]), None, invalid),
+            "an alarm code that is none": (launched_rel, "runtime", lambda doc: doc.update(alarm=True, alarm_codes=["X"]), None, invalid),
+            # runtime-prepare: the plan, the snapshot, the rows and the launch inputs agree
+            "prepared as written": (prepared_rel, "runtime-prepare", None, None, (None, "RUNTIME_PREPARED", 0)),
+            "another prepared schema": (prepared_rel, "runtime-prepare", lambda doc: doc.update(schema="x"), None, invalid),
+            "no profile": (prepared_rel, "runtime-prepare", lambda doc: doc.update(profile=""), None, invalid),
+            "malformed iid": (prepared_rel, "runtime-prepare", lambda doc: doc.update(iid="xyz"), None, invalid),
+            "another prepared session": (prepared_rel, "runtime-prepare", lambda doc: doc.update(session="e" * 32), None, invalid),
+            "no reserve": (prepared_rel, "runtime-prepare", lambda doc: doc.update(reserve=0), None, invalid),
+            "an unbounded reserve": (prepared_rel, "runtime-prepare", lambda doc: doc.update(reserve=(1 << 34) + 1), None, invalid),
+            "a file elsewhere": (prepared_rel, "runtime-prepare", lambda doc: doc["files"].update(plan="stages/00001-preflight/launch-plan.json"), None, invalid),
+            "an extra prepared key": (prepared_rel, "runtime-prepare", lambda doc: doc.update(extra=1), None, invalid),
+        }
+        prepared = self.artifact(prepared_rel)
+        for name, key in (("plan", "plan"), ("rows", "rows"), ("manifest", "manifest"), ("launch inputs", "launch_inputs"), ("snapshot bundle", "bundle")):
+            change = (lambda raw: raw + b" ") if key == "bundle" else (lambda raw: edited(raw, lambda d: d.append("x") if isinstance(d, list) else d.update(x=1)))
+            cases[f"a changed {name}"] = (prepared_rel, "runtime-prepare", None, {prepared["files"][key]: change}, invalid)
+        for name, (rel, stage, edit, files, want) in cases.items():
+            with self.subTest(check=name):
+                self.assertEqual(check(stage, rel, edit, files), want)
+
+
+class PipelineTests(PipelineBase):
+
+    # ------------------------------------------------------------------------------------------------------------ the flag absent
+    def test_a_run_without_the_flag_is_unchanged_and_never_touches_the_runtime(self):
+        from test_modops_autonomy_supply import runner
+        self.add(1)
+        self.sync_policy()
+        self.watch_audit_rows()
+        with mock.patch.object(ap, "ObservedRuntime", side_effect=AssertionError("no runtime stage without the flag")):
+            result = ap.run_downloads(self.run, self.downloads, self.mo2, "Synthetic", "1.6.1170", query_once=self.durable_wire, wait=self.wait, runner=runner(),
+                                      main=modops.main, report=self.root / "flagless-summary.json")
+        self.assertEqual((result["finalized"], result["terminal"], result["exit"], result["code"]), (True, "TRIAL_INSTALLED_AUDITED", 0, "TRIAL_INSTALLED_AUDITED"))
+        # S5a-4c: a run without the flag keeps report v1 and summary v2, each saying NOT_RUN and nothing about a runtime reason
+        self.assertEqual(result["runtime"], "NOT_RUN")
+        self.assertNotIn("runtime_reason", result)
+        flagless = json.loads((self.run / "report.json").read_bytes())
+        self.assertEqual((flagless["schema"], flagless["runtime"]), ("modops.autopilot-report.v1", "NOT_RUN"))
+        self.assertFalse({"runtime_reason", "runtime_evidence", "runtime_disclosure", "audit_state"} & set(flagless))
+        self.assertIn("Runtime: NOT_RUN\n", (self.run / "REPORT.md").read_text(encoding="utf-8"))
+        self.assertNotIn("Runtime observation", (self.run / "REPORT.md").read_text(encoding="utf-8"))
+        flagless_summary = json.loads((self.root / "flagless-summary.json").read_bytes())
+        self.assertEqual((flagless_summary["schema"], flagless_summary["runtime"]), ("modops.autopilot-summary.v2", "NOT_RUN"))
+        self.assertNotIn("runtime_reason", flagless_summary)
+        run = self.journal_doc()
+        self.assertEqual(run["schema"], "modops.autopilot-run.v1")
+        self.assertEqual(self.audit_rows, [False, False], "the legacy audit row")
+        self.assertNotIn("runtime_request", run)
+        golden = [(1, 0, "PREFLIGHT_COMPLETE", "stages/00001-preflight/preflight.json", "preflight", None),
+                  (2, 0, "HARDWARE_COMPLETE", "stages/00002-hardware/command.json", "hardware", None), (3, 0, "IDENTIFY_COMPLETE", "stages/00003-identify/identify.json", "identify", None),
+                  (4, 0, "CAPTURE_COMPLETE", "stages/00004-capture/captures/1.json", "capture", None), (5, 0, "INTAKE_COMPLETE", "stages/00005-intake/intake.json", "intake", None),
+                  (6, 0, "QUARANTINE_COMPLETE", "stages/00006-quarantine/quarantine.json", "quarantine", None),
+                  (7, 0, "GATE_COMPLETE", "stages/00007-gate/gates/nexus.1.10.1.json", "gate", None), (8, 0, "GATE_COMPLETE", "stages/00008-gate/gates/nexus.1.10.2.json", "gate", None),
+                  (9, 0, "FACTS_COMPLETE", "stages/00009-facts/archive-facts/nexus.1.10.json", "facts", None),
+                  (10, 1, "SYNTHESIS_COMPLETE", "stages/00010-synthesize/a1/catalogue.json", "synthesize", None), (11, 1, "RESOLUTION_COMPLETE", "stages/00011-resolve/resolution.json", "resolve", None),
+                  (12, 2, "SYNTHESIS_COMPLETE", "stages/00012-synthesize/a2/catalogue.json", "synthesize", None),
+                  (13, 2, "SELECTION_COMPLETE", "stages/00013-selection/selection.json", "selection", None),
+                  (14, 2, "SELECTED_TOOLS_COMPLETE", "stages/00014-selected-tools/binding.json", "selected-tools", None),
+                  (15, 2, "PROJECTION_COMPLETE", "stages/00015-projection/projection.json", "projection", None),
+                  (16, 2, "ACQUIRED", "stages/00016-acquire/command.json", "acquire", None),
+                  (17, 2, "OWNERSHIP_COMPLETE", "stages/00017-ownership/ownership.json", "ownership", None),
+                  (18, 2, "INSTALL_COMPLETE", "stages/00018-install/command.json", "install", None),
+                  (19, 2, "TRIAL_INSTALLED_AUDITED", "stages/00019-audit/command.json", "audit", "TRIAL_INSTALLED_AUDITED")]
+        want = [{"attempt": attempt, "classification": {"kind": "PASS", "reason": "EXIT_0"}, "code": code, "evidence": evidence, "exit": 0, "sequence": sequence, "stage": stage, "terminal": terminal}
+                for sequence, attempt, code, evidence, stage, terminal in golden]
+        got = [{k: v for k, v in r.items() if k != "report_sha256"} for r in run["outcomes"]]
+        self.assertEqual(got, want, "the unflagged run's outcomes, exactly (the report digests, which follow the temp folders, are checked for their shape only)")
+        self.assertTrue(all(re.fullmatch("[0-9a-f]{64}", r["report_sha256"]) for r in run["outcomes"]))
+        self.assertEqual(got[-1], {"attempt": 2, "classification": {"kind": "PASS", "reason": "EXIT_0"}, "code": "TRIAL_INSTALLED_AUDITED", "evidence": "stages/00019-audit/command.json",
+                                   "exit": 0, "sequence": 19, "stage": "audit", "terminal": "TRIAL_INSTALLED_AUDITED"}, "the exact audit row: Table A's legacy row, no launch_gate")
+        self.assertEqual(sorted(run), ["active", "attempt", "captured_on", "consent_sha256", "counters", "files", "finalization", "inputs", "ledger", "outcomes", "policy_sha256",
+                                       "protections", "run_owner", "schema", "self_sha256", "stage", "started", "terminal"], "no runtime_request and no series_spent in a v1 run")
+        self.assertEqual((run["outcomes"][-1]["terminal"], run["outcomes"][-1]["exit"]), ("TRIAL_INSTALLED_AUDITED", 0))
+        self.assertFalse([f["path"] for f in run["files"] if "runtime" in f["path"] or f["path"].endswith(ap.AUDIT_TIMING_NAME)])
+        self.assertLessEqual({p["when"] for p in run["protections"]}, {"before_mutation", "completion"})
+        self.assertEqual(self.events, [])
+        self.assertFalse((self.mo2 / "modops" / "launch-restore-pending.json").exists())
+
+    # ------------------------------------------------------------------------------------------------------------ the one clean launch
+    def test_a_clean_launch_end_to_end_with_every_probe(self):
+        self.found, self.main_behaviour = {}, {}
+        self.guard_watch()
+        self.watch_audit_rows()
+        self.original_ini = (self.ded / "ModOrganizer.ini").read_bytes()
+        self.hook("prepare", before=self.prepare_probes, after=lambda rt, prefix, rel: setattr(self, "counters_after", dict(rt.a.counters)))
+        self.hook("launch", before=self.launch_probes)
+        self.hook("feedback", before=self.feedback_probes)
+        restore_problems = self.watch_closure()
+        asked, real_decision = [], ap.stage_decision
+
+        def spy(owned, entry, **kwargs):   # AUTO-S0 repair D6: the launch step asks the entry contract, with the receipt of the released launch as its only way to a later rollback
+            decision, seen = real_decision(owned, entry, **kwargs)
+            asked.append((entry, decision.kind, decision.reason))
+            return decision, seen
+        with mock.patch.object(ap, "stage_decision", spy):
+            result = self.pipeline(self.native(self.main_behaviour))
+        self.assertIn(("launch", "PROCEED", "CLEAR"), asked)
+        self.assertEqual({entry for entry, _, _ in asked}, {"launch", "acquisition_cache_write", "install_publish", "tool_provisioning"}, "every mutating boundary of the run asked the entry contract")
+        self.assertEqual([kind for entry, kind, _ in asked if entry == "launch" and kind == "DEFER"], ["DEFER"] * 3, "the three DG3 probes (a guarded process, an incomplete census, owner activity) are deferrals of the entry contract")
+        self.assertEqual({kind for entry, kind, _ in asked if entry != "launch"}, {"PROCEED"})
+        run = self.journal_doc()
+        self.assertEqual([(r["stage"], r["terminal"], r["code"], r["exit"]) for r in run["outcomes"][-4:]],
+                         [("audit", None, "TRIAL_INSTALLED_AUDITED", 0), ("runtime-prepare", None, "RUNTIME_PREPARED", 0), ("runtime", None, "LAUNCH_RECORDED", 0),
+                          ("runtime-feedback", "TRIAL_CODE_SIGNALS_ONLY", "TRIAL_CODE_SIGNALS_ONLY", 3)])
+        self.assertEqual(run["terminal"], "TRIAL_CODE_SIGNALS_ONLY")
+        self.assertEqual(run["outcomes"][-1]["classification"]["kind"], "FAIL", "exit 3 is a terminal observation, never a PASS")
+        self.assertTrue(result["finalized"], "the closure ran and released the run")
+        # S5a-4c (ASTRA-11): the closure is restore-aware. The restore probes of this test re-restore ModOrganizer.ini after the launch's own restore (a new file identity and a new
+        # stamp): exactly "a restored file replaced before closure", which the closure's metadata check against the frozen restore record refuses. The journal's last stage still
+        # ended TRIAL_CODE_SIGNALS_ONLY (checked above); a clean run that is left alone closes as TRIAL_CODE_SIGNALS_ONLY
+        # (test_a_clean_launch_closes_as_code_signals_only_with_report_v2_and_summary_v4).
+        self.assertEqual((result["terminal"], result["exit"], result["code"]), ("HARD_STOP", 1, "AUTOPILOT_TARGET_CHANGED"))
+        self.assertEqual(restore_problems, ["RESTORED_METADATA"], "the restore-aware check ran once, and the restored file's metadata is what differs from the frozen record")
+        self.assertEqual((result["runtime"], result["runtime_reason"]), ("RESTORE_FAILED", "RESTORE_NOT_VERIFIED"))
+        self.assert_guidance(json.loads((self.run / "report.json").read_bytes()), ap.RESTORE_NOT_VERIFIED_GUIDANCE)  # the marker was removed: Restore would refuse, so the owner is told to inspect
+        self.assertEqual(self.audit_rows and set(self.audit_rows), {True}, "a run that asked for a launch reads its audit row as Table A, in the stage and in the journal")
+        self.assertEqual(len(self.audit_rows), 2)
+        self.assert_prepare_probes()
+        self.assert_clean_flow(run)
+        self.assert_guard_mode()
+        self.assert_probe_results()
+        self.assert_feedback_probes()
+        self.assert_restore_probes()
+        self.assert_drive_failure_probes()
+        self.assert_stage_checks(run)
+
     def test_a_crash_with_a_stop_a_guarded_process_and_the_deadline_is_a_hard_stop_that_keeps_the_marker(self):
         self.guard_watch()
         stop, behaviour = self.run / "STOP", {}
@@ -2399,41 +2813,22 @@ class PipelineTests(RuntimeFixture):
         self.assertEqual(spy.writes, [])
         self.assert_marker_kept(result)
 
-    # ------------------------------------------------------------------------------------------------------------ S5a-4c: the closure of a launched run, report v2 and summary v4
-    def watch_closure(self):
-        """What the closure observed: the returned list holds the result of every restore-aware check (None = it held), and self.closure_errors every (recorded code,
-        closure error code, resulting code, launched) of a RunClosure.outcome that was given an error."""
-        problems, self.closure_errors, self.launch_checked = [], [], []
-        real_problem, real_outcome, real_checks = ap.RunClosure.restore_problem, ap.RunClosure.outcome, ap.RunClosure.launch_checks
+    def test_seal_drift_before_runtime_feedback_refuses_with_a_seal_code_and_no_feedback(self):
+        """runtime-feedback advances the lifecycle, so a seal invalidated after the launch stops it (S6a repair S5)."""
+        self.guard_watch()
+        real_stage, seen = ap.DownloadsDriver.stage, []
 
-        def restore_problem(closure, restore):
-            problems.append(real_problem(closure, restore))
-            return problems[-1]
-
-        def outcome(previous, error=None, **more):
-            result = real_outcome(previous, error, **more)
-            if error is not None:
-                self.closure_errors.append((previous["code"], getattr(error, "code", type(error).__name__), result["code"], more.get("launched")))
-            return result
-        def launch_checks(closure, run, result):
-            self.launch_checked.append((run["outcomes"][-1]["code"], closure.launched))
-            return real_checks(closure, run, result)
-        for patch in (mock.patch.object(ap.RunClosure, "restore_problem", restore_problem), mock.patch.object(ap.RunClosure, "outcome", staticmethod(outcome)),
-                      mock.patch.object(ap.RunClosure, "launch_checks", launch_checks)):
-            patch.start()
-            self.addCleanup(patch.stop)
-        return problems
-
-    def inputs_of(self):
-        return {"downloads": str(self.downloads), "target": str(self.ded.resolve()), "trial": "Synthetic", "runtime": "1.6.1170"}
-
-    def rebind(self, closure, run):
-        """The closure document and the run document of a forged run, sealed again so that only the forged fact can be what the validator refuses."""
-        run = dict(run)
-        run["self_sha256"] = ap.digest(ap.canonical({k: v for k, v in run.items() if k != "self_sha256"}))
-        closure = dict(closure, run_sha256=run["self_sha256"])
-        closure["self_sha256"] = ap.digest(ap.canonical({k: v for k, v in closure.items() if k != "self_sha256"}))
-        return closure, run
+        def stage(d, name, *args, **kwargs):
+            if name == "runtime-feedback":
+                seen.append(name)
+                self.assertTrue(d.a.current_seal.invalidate())
+            return real_stage(d, name, *args, **kwargs)
+        with mock.patch.object(ap.DownloadsDriver, "stage", stage):
+            result = self.pipeline(self.native({"producer": self.producer(result={"nxm_box": NXM_OK})}))
+        self.assertEqual(seen, ["runtime-feedback"])
+        self.assertEqual((result["terminal"], result["exit"], result["code"]), ("HARD_STOP", 1, "PLAN_SEAL_INVALIDATED"))
+        self.assertEqual(self.rows()[-3:], [("runtime-prepare", None, "RUNTIME_PREPARED"), ("runtime", None, "LAUNCH_RECORDED"),
+                                            ("runtime-feedback", "HARD_STOP", "PLAN_SEAL_INVALIDATED")])
 
     def test_a_clean_launch_closes_as_code_signals_only_with_report_v2_and_summary_v4(self):
         self.guard_watch()
@@ -2522,118 +2917,6 @@ class PipelineTests(RuntimeFixture):
                 self.assertIs(ap.runtime_nxm_closed(run, store2), want)
                 projected = ap.TerminalReport.project(run, store2, closure_doc["events"][3]["result"], [], final=closure_doc["events"][3]["result"])
                 self.assertEqual(projected["runtime_disclosure"], PLAN_DISCLOSURE + " " + PLAN_SIGNALS + (" " + PLAN_NXM if want else ""))
-
-    def edited_store(self, run, policy, edits):
-        """The run's store with some listed paths read as other bytes (what a tampered or inconsistent run would give), never written."""
-        store = ap.ResumeInspection.store(self.run, run, policy)
-        real = store.read
-        store.read = lambda rel: edits[rel] if rel in edits else real(rel)
-        return store
-
-    def check_the_finished_run_projections(self, run, policy, closure_doc, launched):
-        store = ap.ResumeInspection.store(self.run, run, policy)
-        # ASTRA-11: the evidence the closure checks the live instance against, from the listed bytes only
-        manifest, rows, record = ap.RunClosure.recorded_restore(run, store)
-        self.assertEqual((manifest["schema"], record["schema"], rows[0][0]), (ap.SNAPSHOT_SCHEMA, ap.RESTORE_RECORD_SCHEMA, "."))
-        outcome_path, record_path = launched + "/runtime-outcome.json", launched + "/restore-record.json"
-        outcome = json.loads((self.run / outcome_path).read_bytes())
-        kept = dict(outcome, marker_disposition="RETAINED", restore_record_sha256=None)
-        self.assertIsNone(ap.RunClosure.recorded_restore(run, self.edited_store(run, policy, {outcome_path: ap.canonical(kept)})), "a retained marker has no restore to check (C-3)")
-        for name, edits in {"a restore record that is not the one the outcome binds": {record_path: (self.run / record_path).read_bytes() + b" "},
-                            "an outcome document that is malformed": {outcome_path: ap.canonical(dict(outcome, surprise=1))}}.items():
-            with self.subTest(name), self.assertRaises((ap.Stop, ValueError)):
-                ap.RunClosure.recorded_restore(run, self.edited_store(run, policy, edits))
-        self.assertIsNone(ap.RunClosure.recorded_restore(dict(run, outcomes=run["outcomes"][:-3]), store), "no runtime row")
-        with self.assertRaises(ValueError):  # the outcome says the marker was removed after a restore, and the row that froze the snapshot is not there
-            ap.RunClosure.recorded_restore(dict(run, outcomes=[row for row in run["outcomes"] if row["stage"] != "runtime-prepare"]), store)
-        self.assertIsNone(ap.RunClosure.recorded_restore(dict(run, schema=ap.RUN_SCHEMA), store), "a run that never asked for a launch")
-        # the report beside a closure that changed the result: the state of the launch stays, the closure is the reason, and there is no signals statement (ASTRA-13)
-        events = closure_doc["events"]
-        unobserved = ap.RunClosure.outcome(run["outcomes"][-1], ap.Stop("NO_OBSERVATION_OWNER_ACTIVE", "DEFER", 4), launched=True)
-        projected = ap.TerminalReport.project(run, store, unobserved, [], final=unobserved)
-        self.assertEqual((projected["runtime"], projected["runtime_reason"], projected["runtime_disclosure"]), ("CODE_SIGNALS_ONLY", "CLOSURE_UNOBSERVED", PLAN_DISCLOSURE))
-        # repair 1 (L2F4, D1): each projection has its own guidance and every other has none
-        def next_action(changed_run, store_, result, final):
-            return ap.TerminalReport.project(changed_run, store_, result, [], final=final)["next_action"]
-        texts = (ap.RESTORE_PENDING_GUIDANCE, ap.RESTORE_UNKNOWN_GUIDANCE, ap.RESTORE_NOT_VERIFIED_GUIDANCE)
-
-        def only(action, want):
-            for text in texts:
-                (self.assertIn if text == want else self.assertNotIn)(text, action)
-        pending = ap.RunClosure.outcome(run["outcomes"][-1], ap.Stop("AUTOPILOT_LAUNCH_RESTORE_PENDING"), launched=True)
-        only(next_action(run, store, pending, pending), ap.RESTORE_PENDING_GUIDANCE)  # RESTORE_PENDING / MARKER_RETAINED
-        changed_target = ap.RunClosure.outcome(run["outcomes"][-1], ap.Stop("AUTOPILOT_TARGET_CHANGED"), launched=True)
-        only(next_action(run, store, changed_target, changed_target), ap.RESTORE_NOT_VERIFIED_GUIDANCE)  # RESTORE_FAILED / RESTORE_NOT_VERIFIED
-        only(next_action(run, store, unobserved, unobserved), None)  # CODE_SIGNALS_ONLY / CLOSURE_UNOBSERVED
-        failed_run = copy.deepcopy(run)
-        failed_run["outcomes"] = failed_run["outcomes"][:-1]
-        failed_run["outcomes"][-1].update(terminal="ROLLBACK_FAILED", code="RUNTIME_RESTORE_FAILED", exit=5)
-        failed_store = self.edited_store(run, policy, {outcome_path: ap.canonical(kept)})
-        failed = ap.RunClosure.outcome(failed_run["outcomes"][-1])
-        self.assertEqual(ap.runtime_projection(failed_run, failed_store), {"runtime": "RESTORE_FAILED", "runtime_reason": "RESTORE_FAILED"})
-        only(next_action(failed_run, failed_store, failed, None), ap.RESTORE_PENDING_GUIDANCE)  # RESTORE_FAILED / RESTORE_FAILED
-        unknown_run = copy.deepcopy(run)
-        unknown_run["outcomes"] = unknown_run["outcomes"][:-1]
-        unknown_run["outcomes"][-1].update(terminal="HARD_STOP", code="AUTOPILOT_SAFETY_FACT", exit=1, evidence=None, classification={"kind": "HARD_STOP", "reason": "FACT:protection_failed"})
-        unknown = ap.RunClosure.outcome(unknown_run["outcomes"][-1])
-        self.assertEqual(ap.runtime_projection(unknown_run, store), {"runtime": "RESTORE_PENDING", "runtime_reason": "MARKER_STATE_UNKNOWN"})
-        only(next_action(unknown_run, store, unknown, None), ap.RESTORE_UNKNOWN_GUIDANCE)  # RESTORE_PENDING / MARKER_STATE_UNKNOWN
-        # a report whose result is TRIAL_CODE_SIGNALS_ONLY while its rows do not derive it is refused
-        bad = copy.deepcopy(run)
-        bad["outcomes"][-1]["report_sha256"] = "0" * 64
-        self.stopped("AUTOPILOT_REPORT_INVALID", lambda: ap.TerminalReport.project(bad, store, events[3]["result"], [], final=events[3]["result"]))
-        # the audit state of the report: the row of the audit stage and the (e) codes of its report
-        audit_row = next(i for i, row in enumerate(run["outcomes"]) if row["stage"] == "audit")
-        for code, state in (("TRIAL_INSTALLED_AUDITED", "PASS"), ("TRIAL_INSTALLED_AUDIT_INCOMPLETE", "INCOMPLETE"), ("AUDIT_FINDINGS", "BLOCKED"), ("OTHER", "FAILED")):
-            changed = copy.deepcopy(run)
-            changed["outcomes"][audit_row]["code"] = code
-            self.assertEqual(ap.TerminalReport.project(changed, store, events[3]["result"], [], final=events[3]["result"])["audit_state"], {"state": state, "codes": []}, code)
-        audit_path = run["outcomes"][audit_row]["evidence"].rsplit("/", 1)[0] + "/report.json"
-        stage_report = json.loads((self.run / audit_path).read_bytes())
-        stage_report.update(status="NEEDS_HUMAN", human_actions=[{"code": "AUDIT_RECORD_SEMANTICS_NOT_ANALYSED", "text": "the record semantics were not analysed"}])
-        changed = copy.deepcopy(run)
-        changed["outcomes"][audit_row]["code"] = "TRIAL_INSTALLED_AUDIT_INCOMPLETE"
-        incomplete = ap.TerminalReport.project(changed, self.edited_store(run, policy, {audit_path: ap.canonical(stage_report)}), events[3]["result"], [], final=events[3]["result"])
-        self.assertEqual(incomplete["audit_state"], {"state": "INCOMPLETE", "codes": ["AUDIT_RECORD_SEMANTICS_NOT_ANALYSED"]}, "INCOMPLETE plus its (e) codes")
-
-    # ------------------------------------------------------------------------------------------------------------ S5a-3m: a launch that rewrites the trial profile as MO2 measurably does
-    def rewrite_profile(self, profile, *, lists=True):
-        """What MO2 and the game do to the trial profile of a launch (PLAN-S5a-3m section 1), applied to the fixture's own files: the append to Skyrim.ini, the local-save keys in the
-        empty SkyrimCustom.ini, the game's own SkyrimPrefs.ini rewrite, a metadata-only touch of settings.ini, the two added files and the foreign entries in the three lists."""
-        def put(name, change):
-            path = profile / name
-            path.write_bytes(change(path.read_bytes() if path.exists() else b""))
-        put("Skyrim.ini", lambda data: data + MO2_SUFFIX)
-        put("SkyrimCustom.ini", lambda data: MO2_CUSTOM)
-        put("SkyrimPrefs.ini", lambda data: data.replace(b"bBorderless=1", b"bBorderless=1.0000"))
-        put("settings.ini", lambda data: data)
-        put("initweaks.ini", lambda data: MO2_INITWEAKS)
-        put("lockedorder.txt", lambda data: MO2_HEADER)
-        if lists:
-            put("modlist.txt", lambda data: data + b"*Creation Club: ccBGSSSE001-Fish\r\n*DLC: Dawnguard\r\n*Unmanaged: ModOpsTestUnmanaged.esm\r\n")
-            put("plugins.txt", lambda data: data + b"ModOpsTestUnmanaged.esm.esp\r\n")
-            put("loadorder.txt", lambda data: data + b"ccBGSSSE001-Fish.esm\r\nModOpsTestUnmanaged.esm.esp\r\n")
-
-    def rewriting(self, *, lists=True, extra=None, **opts):
-        """A producer that rewrites the trial profile of the launch like MO2 does, then leaves the evidence `opts` describe (see RuntimeFixture.evidence)."""
-        inner = self.producer(**opts)
-
-        def run(session):
-            profile = self.ded / "profiles" / self.parse_argv(session.f.argv)["ProfileName"]
-            self.rewrite_profile(profile, lists=lists)
-            if extra is not None:
-                extra(profile)
-            return inner(session)
-        return run
-
-    LISTS_WARN = [("LISTS_CHANGED_SINCE_LAUNCH", "warn")]  # what qa-verdict records when MO2 rewrote the lists after the producer hashed them
-
-    def launched_documents(self):
-        """(journal, captured facts, Table F document, runtime outcome) of the run's runtime stage."""
-        run = self.journal_doc()
-        launched = next(r["evidence"] for r in run["outcomes"] if r["stage"] == "runtime").rsplit("/", 1)[0]
-        table = self.artifact(launched + "/table-f.json") if (self.run / launched / "table-f.json").exists() else None
-        return run, self.artifact(launched + "/captured.json"), table, self.artifact(launched + "/runtime-outcome.json")
 
     def test_a_launch_that_applies_only_the_measured_rewrite_ends_at_f9_alone_and_is_restored(self):
         result = self.pipeline(self.native({"producer": self.rewriting(orig_extra=self.LISTS_WARN)}))
@@ -2745,57 +3028,6 @@ class PipelineTests(RuntimeFixture):
         doc = json.loads(summary.read_bytes())
         self.assertEqual((doc["schema"], doc["phase"], doc["runtime"], doc["runtime_reason"], doc["code"]), ("modops.autopilot-summary.v4", "FINAL", "NOT_RUN", "TABLE_P_REFUSED", "RUNTIME_INSTANCE_NOT_CLEAN"))
 
-    # ------------------------------------------------------------------------------------------------------------ S5a-4c repair 1: the closure and the projection through finish()
-    def report_of(self):
-        return json.loads((self.run / "report.json").read_bytes())
-
-    def assert_summary(self, path, terminal, code, runtime, reason, phase="FINAL"):
-        doc = json.loads(Path(path).read_bytes())
-        self.assertEqual((doc["schema"], doc["phase"], doc["terminal"], doc["code"], doc["runtime"], doc["runtime_reason"]),
-                         ("modops.autopilot-summary.v4", phase, terminal, code, runtime, reason))
-
-    def assert_guidance(self, report, want):
-        """The next action of a report carries the guidance of its projection (want) and none of the others."""
-        for text in (ap.RESTORE_PENDING_GUIDANCE, ap.RESTORE_UNKNOWN_GUIDANCE, ap.RESTORE_NOT_VERIFIED_GUIDANCE):
-            (self.assertIn if text == want else self.assertNotIn)(text, report["next_action"])
-
-    def astra_11_with_the_owner_active(self, behaviour, recorded, problem, owner_from_the_start=False):
-        """ASTRA-11 through finish(): the restored ModOrganizer.ini is replaced after the launch's own restore (a new file identity and stamp, as the probes of the clean
-        launch do) and an owner process is active when the closure makes its restore-aware observation: only then (earlier observations of the closure meet no owner), or, with
-        owner_from_the_start, from before finish() through every observation of the closure (its first one is then C-4's unobserved boundary, which the failed restore-aware
-        check replaces). The failed restore-aware check is HARD_STOP AUTOPILOT_TARGET_CHANGED, never a DEFER and never hidden behind the unobserved boundary."""
-        self.guard_watch()
-        owner, real_observe = mock.patch.object(ap, "owner_processes", return_value=["ModOrganizer.exe"]), ap.RunClosure.observe_target
-
-        def replace_the_restored_ini():
-            ini, new = self.ded / "ModOrganizer.ini", self.ded / "ModOrganizer.ini.replaced"
-            new.write_bytes(ini.read_bytes())
-            os.replace(new, ini)
-            if owner_from_the_start:
-                owner.start()  # before finish(), and it stays through every observation of the closure
-
-        def observe_target(closure):
-            owner.start()
-            return real_observe(closure)
-        self.on_leave.append(replace_the_restored_ini)
-        if not owner_from_the_start:
-            patch = mock.patch.object(ap.RunClosure, "observe_target", observe_target)
-            patch.start()
-            self.addCleanup(patch.stop)
-        self.addCleanup(owner.stop)
-        restore_problems, summary = self.watch_closure(), self.root / "summary.json"
-        result = self.pipeline(self.native(behaviour), report=summary)
-        owner.stop()
-        run = self.journal_doc()
-        self.assertEqual((run["outcomes"][-1]["terminal"], run["outcomes"][-1]["code"]), recorded, "the journal's last row")
-        self.assertEqual((result["finalized"], result["terminal"], result["exit"], result["code"]), (True, "HARD_STOP", 1, "AUTOPILOT_TARGET_CHANGED"))
-        self.assertEqual(restore_problems, [problem], "the restore-aware check ran once and refused")
-        self.assertEqual((result["runtime"], result["runtime_reason"]), ("RESTORE_FAILED", "RESTORE_NOT_VERIFIED"))
-        self.assert_summary(summary, "HARD_STOP", "AUTOPILOT_TARGET_CHANGED", "RESTORE_FAILED", "RESTORE_NOT_VERIFIED")
-        self.assert_guidance(self.report_of(), ap.RESTORE_NOT_VERIFIED_GUIDANCE)
-        self.assertFalse((self.ded / "modops" / "launch-restore-pending.json").exists())
-        return result, summary
-
     def test_a_restore_that_does_not_hold_is_hard_stop_when_the_owner_is_active_from_the_first_closure_observation(self):
         """Repair 2 (L0F0): the owner is active before finish() and through every observation of the closure. The first observation is C-4's unobserved boundary (HARD_STOP
         RUNTIME_CLOSURE_UNOBSERVED, persisted as the first three closure events); the restore-aware check then fails, and not observed is weaker than observed broken: the last
@@ -2845,36 +3077,8 @@ class PipelineTests(RuntimeFixture):
             return self.producer(touch=False, variant="early-owner")(session)
         self.astra_11_with_the_owner_active({"producer": stopping}, ("STOPPED", "STOPPED"), "OBSERVATION")
 
-    def owner_defer_at_the_start_of_the_runtime_stage(self, closing):
-        """The owner becomes active between runtime-prepare and the runtime stage: the stage's own guard records DEFER NO_OBSERVATION_OWNER_ACTIVE before any marker. `closing`
-        says whether the owner is still active when the closure observes."""
-        self.guard_watch()
-        state = {"armed": False}
-        real_stage, real_boundary = ap.DownloadsDriver.stage, ap.OwnedSession.boundary
 
-        def stage(d, name, *args, **kwargs):
-            if name != "runtime":
-                return real_stage(d, name, *args, **kwargs)
-            state["armed"] = True
-            try:
-                return real_stage(d, name, *args, **kwargs)
-            finally:
-                state["armed"] = closing
-        def boundary(owned):
-            if state["armed"]:
-                raise ap.Stop("NO_OBSERVATION_OWNER_ACTIVE", "DEFER", 4)
-            return real_boundary(owned)
-        for patch in (mock.patch.object(ap.DownloadsDriver, "stage", stage), mock.patch.object(ap.OwnedSession, "boundary", boundary)):
-            patch.start()
-            self.addCleanup(patch.stop)
-        self.watch_closure()
-        summary = self.root / "summary.json"
-        result = self.pipeline(report=summary)
-        run = self.journal_doc()
-        self.assertEqual([(r["stage"], r["terminal"], r["code"], r["exit"]) for r in run["outcomes"]][-1:], [("runtime", "DEFER", "NO_OBSERVATION_OWNER_ACTIVE", 4)], "recorded by the stage's own guard")
-        self.assertIsNone(run["outcomes"][-1]["evidence"])
-        self.assertEqual(self.events, [], "no job: the stage ended at its first guard")
-        return result, run, summary
+class PipelineAfterLaunchTests(PipelineBase):
 
     def test_a_stop_and_an_owner_at_closure_over_a_recorded_dg2_leave_stopped_because_nothing_was_launched(self):
         """Repair 1 (C-4 on the recorded row, through finish): DG2 (consent changed after runtime-prepare) launched nothing. A STOP request that appears after the stage is merged
@@ -2932,39 +3136,6 @@ class PipelineTests(RuntimeFixture):
         decision = ap.ResumeInspection.inspect(self.run, autonomy.status(), policy, self.inputs_of())
         self.assertEqual((decision["action"], decision["eligible"]), ("FINAL", False))
 
-    def stop_at_the_start_of_the_runtime_stage(self, closing):
-        """A STOP request appears after runtime-prepare, before the runtime stage's first guard (D1: STOPPED without a proof says STOPPED, nothing about a launch)."""
-        self.guard_watch()
-        state = {"armed": False}
-        real_stage, real_boundary = ap.DownloadsDriver.stage, ap.OwnedSession.boundary
-
-        def stage(d, name, *args, **kwargs):
-            if name != "runtime":
-                return real_stage(d, name, *args, **kwargs)
-            state["armed"] = True
-            try:
-                return real_stage(d, name, *args, **kwargs)
-            finally:
-                state["armed"] = False
-                state["closing"] = closing
-        def boundary(owned):
-            if state.get("closing"):
-                raise ap.Stop("NO_OBSERVATION_OWNER_ACTIVE", "DEFER", 4)  # the owner is active when the closure looks
-            if state["armed"]:
-                (self.run / "STOP").write_bytes(b"")
-            return real_boundary(owned)
-        for patch in (mock.patch.object(ap.DownloadsDriver, "stage", stage), mock.patch.object(ap.OwnedSession, "boundary", boundary)):
-            patch.start()
-            self.addCleanup(patch.stop)
-        self.watch_closure()
-        summary = self.root / "summary.json"
-        result = self.pipeline(report=summary)
-        run = self.journal_doc()
-        self.assertEqual([(r["stage"], r["terminal"], r["code"], r["exit"]) for r in run["outcomes"]][-1:], [("runtime", "STOPPED", "STOPPED", 3)])
-        self.assertIsNone(run["outcomes"][-1]["evidence"])
-        self.assertEqual(self.events, [])
-        return result, summary
-
     def test_a_stop_at_the_start_of_the_runtime_stage_projects_stopped_and_nothing_about_a_launch(self):
         result, summary = self.stop_at_the_start_of_the_runtime_stage(closing=False)
         self.assertEqual((result["finalized"], result["terminal"], result["exit"], result["code"]), (True, "STOPPED", 3, "STOPPED"))
@@ -2979,34 +3150,6 @@ class PipelineTests(RuntimeFixture):
         self.assertEqual((result["runtime"], result["runtime_reason"]), ("STOPPED", "STOPPED"))
         self.assert_summary(summary, "HARD_STOP", "RUNTIME_CLOSURE_UNOBSERVED", "STOPPED", "STOPPED")
         self.assert_guidance(self.report_of(), None)
-
-    def post_marker_failure(self, patch, row, want_code, bound=False, removed=False):
-        """A failure after the marker. Since F-xr-1 the stage binds a runtime-outcome.json to the row before it re-raises (bound=True) that records the marker's actual state: RETAINED
-        while the marker is there (the projection says so, with the Restore guidance, and Restore accepts the run: tests/test_modops_autopilot_recovery.py PostMarkerFailureTests),
-        or REMOVED after a verified restore when the exception came after the engine removed it (removed=True: the stage cannot be trusted, so the restore does not count as verified).
-        Only a document that cannot be bound at all (bound=False: the document builder itself is refused) leaves no outcome document: the projection says the marker's state is unknown
-        (fail closed), with its own guidance."""
-        self.guard_watch()
-        patch.start()
-        self.addCleanup(patch.stop)
-        summary = self.root / "summary.json"
-        result = self.pipeline(report=summary)
-        run = self.journal_doc()
-        self.assertEqual([(r["stage"], r["terminal"], r["code"], r["exit"]) for r in run["outcomes"]][-1:], [row])
-        last = run["outcomes"][-1]
-        if bound:
-            self.assertEqual(last["evidence"], f"stages/{last['sequence']:05d}-runtime/runtime-outcome.json", "the outcome document is bound to the row")
-            self.assertEqual(self.artifact(last["evidence"])["marker_disposition"], "REMOVED_AFTER_VERIFIED_RESTORE" if removed else "RETAINED")
-            self.assertEqual((self.ded / "modops" / "launch-restore-pending.json").exists(), not removed, "the document says what the marker's state really is")
-        else:
-            self.assertIsNone(last["evidence"], "no outcome document is bound to the row")
-        runtime, state, guidance = (("RESTORE_FAILED", "RESTORE_NOT_VERIFIED", ap.RESTORE_NOT_VERIFIED_GUIDANCE) if removed else
-                                    ("RESTORE_PENDING", "MARKER_RETAINED", ap.RESTORE_PENDING_GUIDANCE) if bound else ("RESTORE_PENDING", "MARKER_STATE_UNKNOWN", ap.RESTORE_UNKNOWN_GUIDANCE))
-        self.assertEqual((result["finalized"], result["terminal"], result["code"]), (True, "HARD_STOP", want_code))
-        self.assertEqual((result["runtime"], result["runtime_reason"]), (runtime, state))
-        self.assert_summary(summary, "HARD_STOP", want_code, runtime, state)
-        self.assert_guidance(self.report_of(), guidance)
-        return run
 
     def test_a_fatal_stop_after_the_marker_recorded_as_a_safety_fact_binds_a_retained_outcome(self):
         def capture(lr, publish):
@@ -3079,17 +3222,6 @@ class PipelineTests(RuntimeFixture):
         self.assertEqual(self.report_of()["runtime_evidence"]["reason"]["document"]["row"], "N3")
         self.assert_guidance(self.report_of(), None)
         self.assertFalse((self.ded / "modops" / "launch-restore-pending.json").exists())
-
-    def failing_reason_writes(self):
-        real = ap.Artifacts.json
-
-        def json_(artifacts, rel, value, stage):
-            if rel.endswith("/runtime-reason.json"):
-                raise OSError("the disk is full")  # reason() then returns its Stop without evidence
-            return real(artifacts, rel, value, stage)
-        patch = mock.patch.object(ap.Artifacts, "json", json_)
-        patch.start()
-        self.addCleanup(patch.stop)
 
     def test_a_job_busy_defer_whose_reason_document_could_not_be_written_is_still_deferred(self):
         """Proof kind 3: a defer code of the runtime stage is raised before the marker only, with its reason document or without it."""
@@ -3258,108 +3390,6 @@ class PipelineTests(RuntimeFixture):
         self.assertEqual(evidence["feedback_reason"], {"path": rel, "sha256": listed["sha256"], "bytes": listed["bytes"], "document": self.artifact(rel)})
         self.assertEqual(self.artifact(rel)["row"], "R5b")
         self.assertEqual([k for k in ("reason", "prepare_reason") if evidence[k]], [])
-
-    # ------------------------------------------------------------------------------------------------------------ the read-back of the three stages (internal_outcome)
-    def assert_stage_checks(self, run):
-        """The closed read-back of the three stages' evidence (runtime_prepared_check, runtime_outcome_check, runtime_feedback_check) over a clone of the finished run's
-        files with one edit at a time: the derived row is the one section 4.6 gives, and every deviation is AUTOPILOT_EVIDENCE_INVALID."""
-        rows = {r["stage"]: r for r in run["outcomes"]}
-        prepared_rel, launched_rel, feedback_rel = (rows[s]["evidence"] for s in ("runtime-prepare", "runtime", "runtime-feedback"))
-        caps, invalid = ap.effective_caps(self.policy["caps"], None), ("HARD_STOP", "AUTOPILOT_EVIDENCE_INVALID", 1, None)
-        launched_dir = launched_rel.rsplit("/", 1)[0]
-
-        def check(stage, rel, edit=None, files=None):
-            edits = {}
-            if edit is not None:
-                doc = copy.deepcopy(self.artifact(rel))
-                edit(doc)
-                edits[rel] = ap.canonical(doc)
-            for path, change in (files or {}).items():
-                edits[path] = change((self.run / path).read_bytes())
-            store = CloneStore(self.run, run["files"], caps, edits)
-            try:
-                out = ap.internal_outcome(store, stage, rel)
-            except ap.Stop as exc:
-                return exc.terminal, exc.code, exc.exit_code, exc.details
-            return out["terminal"], out["code"], out["exit"]
-
-        def edited(raw, edit):
-            doc = json.loads(raw)
-            edit(doc)
-            return ap.canonical(doc)
-        feedback = self.artifact(feedback_rel)
-        limit = caps["stage_wall_seconds"]
-        merged = lambda t, c, e, d=None: (lambda doc: doc.update(merged={"terminal": t, "code": c, "exit": e, "details": d}))
-
-        def facts(stop=False, owner=False, deadline=False):
-            return lambda doc: doc.update(facts={"stop_seen": stop, "owner_seen": owner, "deadline_exceeded": deadline})
-
-        def both(*edits):
-            return lambda doc: [edit(doc) for edit in edits]
-        outcome_sha = lambda change: sha(edited((self.run / launched_rel).read_bytes(), change))
-        cases = {  # runtime-feedback: STOP, the deadline and owner activity are merged over the clean row by section 4.6, and nothing else may differ
-            "feedback as written": (feedback_rel, "runtime-feedback", None, None, ("TRIAL_CODE_SIGNALS_ONLY", "TRIAL_CODE_SIGNALS_ONLY", 3)),
-            "STOP over F9": (feedback_rel, "runtime-feedback", both(facts(stop=True), merged("STOPPED", "STOPPED", 3)), None, ("STOPPED", "STOPPED", 3, None)),
-            "owner over F9": (feedback_rel, "runtime-feedback", both(facts(owner=True), merged("DEFER", "RUNTIME_OWNER_INTERFERED", 4)), None,
-                              ("DEFER", "RUNTIME_OWNER_INTERFERED", 4, None)),
-            "deadline over F9": (feedback_rel, "runtime-feedback", both(facts(deadline=True), merged("CAP_REACHED", "CAP_REACHED", 3, {"bound": "stage_wall_seconds", "limit": limit})),
-                                 None, ("CAP_REACHED", "CAP_REACHED", 3, {"bound": "stage_wall_seconds", "limit": limit})),
-            "STOP and deadline": (feedback_rel, "runtime-feedback", both(facts(stop=True, deadline=True), merged("CAP_REACHED", "CAP_REACHED", 3,
-                                                                                                                {"bound": "stage_wall_seconds", "limit": limit})),
-                                  None, ("CAP_REACHED", "CAP_REACHED", 3, {"bound": "stage_wall_seconds", "limit": limit})),
-            "STOP not merged": (feedback_rel, "runtime-feedback", facts(stop=True), None, invalid),
-            "merged without the fact": (feedback_rel, "runtime-feedback", merged("STOPPED", "STOPPED", 3), None, invalid),
-            "merged exit": (feedback_rel, "runtime-feedback", merged("TRIAL_CODE_SIGNALS_ONLY", "TRIAL_CODE_SIGNALS_ONLY", 4), None, invalid),
-            "merged details": (feedback_rel, "runtime-feedback", merged("TRIAL_CODE_SIGNALS_ONLY", "TRIAL_CODE_SIGNALS_ONLY", 3, {"x": 1}), None, invalid),
-            "facts that shrink": (feedback_rel, "runtime-feedback", lambda doc: doc["runtime_outcome"].update(sha256=outcome_sha(lambda o: o["facts"].update(stop_seen=True))),
-                                  {launched_rel: lambda raw: edited(raw, lambda o: o["facts"].update(stop_seen=True))}, invalid),
-            "facts not a bool": (feedback_rel, "runtime-feedback", lambda doc: doc["facts"].update(stop_seen=1), None, invalid),
-            "an extra key": (feedback_rel, "runtime-feedback", lambda doc: doc.update(extra=1), None, invalid),
-            "another schema": (feedback_rel, "runtime-feedback", lambda doc: doc.update(schema="modops.autopilot-runtime-feedback.v0"), None, invalid),
-            "table F again differs": (feedback_rel, "runtime-feedback", None, {feedback["table_f_again"]["path"]: lambda raw: raw + b" "}, invalid),
-            "table F again differs, with its binding updated": (feedback_rel, "runtime-feedback",
-                                                                lambda doc: doc["table_f_again"].update(sha256=sha((self.run / feedback["table_f_again"]["path"]).read_bytes() + b" ")),
-                                                                {feedback["table_f_again"]["path"]: lambda raw: raw + b" "}, invalid),
-            "table F differs from the outcome's row": (feedback_rel, "runtime-feedback", None,
-                                                       {launched_dir + "/table-f.json": lambda raw: edited(raw, lambda t: t.update(row="F6"))}, invalid),
-            # runtime: LAUNCH_RECORDED needs a clean launch row, the removed marker after a verified restore, the restore record and the plan it names
-            "outcome as written": (launched_rel, "runtime", None, None, (None, "LAUNCH_RECORDED", 0)),
-            "marker retained": (launched_rel, "runtime", lambda doc: doc.update(marker_disposition="RETAINED"), None, invalid),
-            "a crash row": (launched_rel, "runtime", lambda doc: doc["pre_restore"].update(row="F2", code="RUNTIME_CRASH"), None, invalid),
-            "a not-started row": (launched_rel, "runtime", lambda doc: doc["pre_restore"].update(table="R", row="R7", code="RUNTIME_OWNER_ACTIVE"), None, invalid),
-            "a forged crash that calls itself clean": (launched_rel, "runtime", lambda doc: doc["pre_restore"].update(row="F2", code="RUNTIME_CRASH"),
-                                                       {launched_dir + "/table-f.json": lambda raw: edited(raw, lambda t: t.update(row="F2", code="RUNTIME_CRASH"))}, invalid),
-            "another restore record": (launched_rel, "runtime", lambda doc: doc.update(restore_record_sha256="0" * 64), None, invalid),
-            "no restore record": (launched_rel, "runtime", lambda doc: doc.update(restore_record_sha256=None), None, invalid),
-            "another plan": (launched_rel, "runtime", lambda doc: doc.update(launch_plan_sha256="0" * 64), None, invalid),
-            "another descriptor": (launched_rel, "runtime", lambda doc: doc["marker_descriptor"].update(root_id=["1", "2"]), None, invalid),
-            "another session": (launched_rel, "runtime", lambda doc: doc.update(session="f" * 32), None, invalid),
-            "facts not a bool outcome": (launched_rel, "runtime", lambda doc: doc["facts"].update(owner_seen="no"), None, invalid),
-            "table F not clean": (launched_rel, "runtime", None, {launched_dir + "/table-f.json": lambda raw: edited(raw, lambda t: t.update(clean=False))}, invalid),
-            "table F another code": (launched_rel, "runtime", None, {launched_dir + "/table-f.json": lambda raw: edited(raw, lambda t: t.update(code="RUNTIME_CRASH"))}, invalid),
-            "an extra key outcome": (launched_rel, "runtime", lambda doc: doc.update(extra=1), None, invalid),
-            "an outcome without the alarm fields": (launched_rel, "runtime", lambda doc: (doc.pop("alarm"), doc.pop("alarm_codes")), None, invalid),
-            "an alarm on a clean launch row": (launched_rel, "runtime", lambda doc: doc.update(alarm=True), None, invalid),
-            "an alarm code on a clean launch row": (launched_rel, "runtime", lambda doc: doc.update(alarm=True, alarm_codes=["RUNTIME_CRASH"]), None, invalid),
-            "an alarm code that is none": (launched_rel, "runtime", lambda doc: doc.update(alarm=True, alarm_codes=["X"]), None, invalid),
-            # runtime-prepare: the plan, the snapshot, the rows and the launch inputs agree
-            "prepared as written": (prepared_rel, "runtime-prepare", None, None, (None, "RUNTIME_PREPARED", 0)),
-            "another prepared schema": (prepared_rel, "runtime-prepare", lambda doc: doc.update(schema="x"), None, invalid),
-            "no profile": (prepared_rel, "runtime-prepare", lambda doc: doc.update(profile=""), None, invalid),
-            "malformed iid": (prepared_rel, "runtime-prepare", lambda doc: doc.update(iid="xyz"), None, invalid),
-            "another prepared session": (prepared_rel, "runtime-prepare", lambda doc: doc.update(session="e" * 32), None, invalid),
-            "no reserve": (prepared_rel, "runtime-prepare", lambda doc: doc.update(reserve=0), None, invalid),
-            "an unbounded reserve": (prepared_rel, "runtime-prepare", lambda doc: doc.update(reserve=(1 << 34) + 1), None, invalid),
-            "a file elsewhere": (prepared_rel, "runtime-prepare", lambda doc: doc["files"].update(plan="stages/00001-preflight/launch-plan.json"), None, invalid),
-            "an extra prepared key": (prepared_rel, "runtime-prepare", lambda doc: doc.update(extra=1), None, invalid),
-        }
-        prepared = self.artifact(prepared_rel)
-        for name, key in (("plan", "plan"), ("rows", "rows"), ("manifest", "manifest"), ("launch inputs", "launch_inputs"), ("snapshot bundle", "bundle")):
-            change = (lambda raw: raw + b" ") if key == "bundle" else (lambda raw: edited(raw, lambda d: d.append("x") if isinstance(d, list) else d.update(x=1)))
-            cases[f"a changed {name}"] = (prepared_rel, "runtime-prepare", None, {prepared["files"][key]: change}, invalid)
-        for name, (rel, stage, edit, files, want) in cases.items():
-            with self.subTest(check=name):
-                self.assertEqual(check(stage, rel, edit, files), want)
 
 
 # ---------------------------------------------------------------------------------------------------------------- the observed launch does not wait for the owner to be away

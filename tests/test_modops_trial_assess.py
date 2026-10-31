@@ -230,7 +230,7 @@ class AssessTests(apt.ProtectionFixture):
             f.add(1, members={"One.esp": apt.plugin(), "One.bsa": apt.s34n_bsa()})
             rows = f.intake()
             planned = f.plan_downloads([f.inspect(row) for row in rows], {r["intake"]["id"]: r["requirements"] for r in rows})
-            f.trial = ap.TrialStages(f.store, planned["plan_path"], "hardware.json", f.mo2, "AssessTrial", f.policy, before_mutation=f.before, owner_active=f.active)
+            f.seal_trial(planned, trial="AssessTrial")
             installed = f.trial.install_trial(f.trial.acquire("as/acquire")["manifest_path"], "as/install")
             audited = f.audit_trial(installed["receipt_path"], "as/audit")
             outcome = json.loads(f.store.read(audited["outcome"]))

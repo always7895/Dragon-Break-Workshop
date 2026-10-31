@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from mo2fixture import modops
@@ -13,7 +14,10 @@ from mo2fixture import modops
 
 class LauncherCachePaths(unittest.TestCase):
     def test_publish_and_reuse_archive_beneath_nested_run_evidence(self):
-        with tempfile.TemporaryDirectory() as root:
+        # S6a: every cache folder operation is sealed (_Acquirer.guard). This shipped test pins only the nested-path cache behaviour, so it
+        # stubs the seal gate; the same scenario under a real current seal is test_modops_acquire (an unshipped module the shipped tests
+        # may not import): test_nested_run_evidence_cache_paths_work_under_a_current_seal.
+        with mock.patch.object(modops, "require_plan_seal", lambda args, stage: None), tempfile.TemporaryDirectory() as root:
             cache = Path(root) / ("run-" + "x" * 125) / "cache"
             try:
                 modops.acquire_cache_root(cache, create=True)

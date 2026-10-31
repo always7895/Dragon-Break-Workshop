@@ -222,9 +222,7 @@ class RelaxedPipelineTests(unittest.TestCase):
         pipeline.PlannerCommandTests.write_inputs(self, doc, facts, sources, req)
 
     def test_relaxed_request_survives_plan_acquire_install_and_audit(self):
-        with mock.patch.object(modops, "plan_request", wraps=modops.plan_request) as validated, \
-                mock.patch.object(modops, "verified_new_plan", wraps=modops.verified_new_plan) as verified, \
-                mock.patch.object(modops, "acquire_get", side_effect=AssertionError("network forbidden")):
+        with mock.patch.object(modops, "plan_request", wraps=modops.plan_request) as validated,                 mock.patch.object(modops, "verified_new_plan", wraps=modops.verified_new_plan) as verified,                 mock.patch.object(modops, "acquire_get", side_effect=AssertionError("network forbidden")):
             self.prepare(required_only=True)
             before_profile = tree(self.mo2 / "profiles/Fresh")
             downloads_before = tree(self.root / "quarantine")
@@ -232,12 +230,14 @@ class RelaxedPipelineTests(unittest.TestCase):
             installed = tree(self.mo2)
             code, err = self.invoke(argv=self.audit_argv())
         self.assertEqual(code, 0, err)
-        self.assertEqual(validated.call_count, 4)  # plan, acquire, install, receipt-bound audit
+        # The relaxed request is revalidated automated=True at every plan consumer: the sealed projection and its fixture,
+        # acquire, install and the receipt-bound audit (observed: 5 calls, was 4).
+        self.assertEqual(validated.call_count, 5)
         for call in validated.call_args_list:
             self.assertEqual(call.kwargs, {"automated": True})
             self.assertEqual(call.args[0]["required_categories"], [])
             self.assertEqual(call.args[0]["exact_selection"], ["nexus.1.10"])
-        self.assertEqual(verified.call_count, 2)
+        self.assertEqual(verified.call_count, 4)  # observed on the sealed acquire and install paths (was 2)
         for call in verified.call_args_list:
             self.assertEqual(call.args[0].automated_plan_context[2]["required_categories"], [])
         p = json.loads((self.root / "plan.json").read_bytes())
@@ -1308,7 +1308,7 @@ class PlanningCommandTests(PlanningFixture):
                 rep.add("SYNTHETIC_ERROR", "error")
             else:
                 rep.add("PLAN_SELECTED")
-            body = raw(artifact or {"schema": modops.NEW_PLAN_SCHEMA, "status": "SELECTED", "blocked": []})
+            body = raw(artifact or {"schema": modops.NEW_PLAN_LEGACY_SCHEMA, "status": "SELECTED", "blocked": []})
             output_path.write_bytes(body)
             rep.outputs[str(output_path)] = ap.digest(body)
             doc = rep.to_json()
@@ -1326,7 +1326,7 @@ class PlanningCommandTests(PlanningFixture):
                                              main=self.synthetic_command(status=status, code=code))
                 self.stopped("AUTOPILOT_OUTCOME_UNLISTED", lambda: ap.planning_outcome(self.store, result))
         result = ap.planning_command(self.store, "plan", [], "blocked", "blocked/plan.json",
-                  main=self.synthetic_command(artifact={"schema": modops.NEW_PLAN_SCHEMA, "status": "BLOCKED",
+                  main=self.synthetic_command(artifact={"schema": modops.NEW_PLAN_LEGACY_SCHEMA, "status": "BLOCKED",
                                                          "blocked": [{"code": "BUDGET_EXCEEDS_HARDWARE"}]}))
         self.stopped("AUTOPILOT_OUTCOME_UNLISTED", lambda: ap.planning_outcome(self.store, result))
 
@@ -1346,7 +1346,7 @@ class PlanningCommandTests(PlanningFixture):
                 result = ap.planning_command(self.store, "plan", [], f"blocked{i}", f"blocked{i}/plan.json",
                             main=self.synthetic_command(status="NEEDS_HUMAN", code=3,
                                 change=lambda r: r.update(human_actions=[{"code": code, "text": "synthetic"}]),
-                                artifact={"schema": modops.NEW_PLAN_SCHEMA, "status": "BLOCKED", "blocked": [{"code": code}]}))
+                                artifact={"schema": modops.NEW_PLAN_LEGACY_SCHEMA, "status": "BLOCKED", "blocked": [{"code": code}]}))
                 exc = self.stopped("AUTOPILOT_OUTCOME_UNLISTED", lambda: ap.planning_outcome(self.store, result))
                 self.assertEqual(exc.terminal, "HARD_STOP")
 
@@ -1415,7 +1415,8 @@ class OutcomeTableTests(SourceFixture):
             artifact = prefix + "/artifact.json"
             self.store.put(artifact, raw(value), stage)
         result = {"schema": ap.COMMAND_SCHEMA, "stage": stage, "exit": exit_code, "report": prefix + "/report.json",
-                  "artifact": artifact, "output_key": key, "stdout": "", "stderr": ""}
+                  "artifact": artifact, "output_key": key, "stdout": "", "stderr": "",
+                  "seal_sha256": ap.digest(b"synthetic command seal identity") if stage in ap.PLAN_DEPENDENT_COMMANDS else None}
         rel = prefix + "/command.json"
         self.store.json(rel, result, stage)
         return rel, expected
@@ -1423,6 +1424,14 @@ class OutcomeTableTests(SourceFixture):
     def outcome(self, stage, status="PASS", exit_code=0, codes=(), *, doc=None, mutate=None, **kwargs):
         rel, expected = self.evidence(stage, status, exit_code, codes, doc=doc, mutate=mutate)
         return ap.autopilot_outcome(self.store, rel, expected_install=expected, **kwargs)
+
+    def test_new_internal_stages_reject_malformed_evidence(self):
+        for stage in ("selection", "selected-tools", "projection"):
+            for index, value in enumerate((None, [], {})):
+                with self.subTest(stage=stage, value=value):
+                    rel = f"invalid/{stage}/{index}.json"
+                    self.store.json(rel, value, stage)
+                    self.stopped("AUTOPILOT_EVIDENCE_INVALID", lambda: ap.internal_outcome(self.store, stage, rel))
 
     @staticmethod
     def manifest(origin="local"):
@@ -1445,7 +1454,7 @@ class OutcomeTableTests(SourceFixture):
                     "disks_free_gib": {"mo2": 100, "game": 100}, "tier": modops.VRAM_TIERS[0][1], "notes": [],
                     "recommended": {"texture_resolution": "2K", "frame_cap": 60, "max_refresh": 60, "vsync": True, "borderless": True}}
         calls = [("hardware", "PASS", (), detected),
-                 ("plan", "PASS", ("PLAN_SELECTED",), {"schema": modops.NEW_PLAN_SCHEMA, "status": "SELECTED", "blocked": []}),
+                 ("plan", "PASS", ("PLAN_SELECTED",), {"schema": modops.NEW_PLAN_LEGACY_SCHEMA, "status": "SELECTED", "blocked": []}),
                  ("acquire", "PASS", ("ACQUIRED",), self.manifest()),
                  ("acquire", "PASS", ("ACQUIRED",), self.manifest("cache")),
                  ("install", "PASS", ("INSTALL_COMPLETE",), self.receipt()),
@@ -1466,7 +1475,7 @@ class OutcomeTableTests(SourceFixture):
                     "cpu": {"name": "Synthetic", "logical_cores": 4}, "ram_gib": 16, "display": hardware()["display"],
                     "disks_free_gib": {"mo2": 100, "game": 100}, "tier": modops.VRAM_TIERS[0][1], "notes": [],
                     "recommended": {"texture_resolution": "2K", "frame_cap": 60, "max_refresh": 60, "vsync": True, "borderless": True}}
-        plan = {"schema": modops.NEW_PLAN_SCHEMA, "status": "SELECTED", "blocked": []}
+        plan = {"schema": modops.NEW_PLAN_LEGACY_SCHEMA, "status": "SELECTED", "blocked": []}
         cases = (("hardware", "PASS", (), detected, ()),
                  ("plan", "PASS", ("PLAN_SELECTED",), plan, ("ACQUISITION_NOT_AUTHORIZED", "TARGET_NOT_INSPECTED")),
                  ("acquire", "PASS", ("ACQUIRED",), self.manifest(), ("ACQUIRE_STALE_PARTIAL", "LOCAL_HASH_MISMATCH")),
@@ -1804,6 +1813,14 @@ def overlong_read():
 class TrialFixture(PlanningFixture):
     def setUp(self):
         super().setUp()
+        from test_modops_plan_seal import SyntheticSeal
+        self.seal_fixture = SyntheticSeal(self, self.root / "s6-fixture")
+        def selected_inputs(artifacts):
+            inputs = json.loads((artifacts.root / "run.json").read_bytes())["inputs"]
+            return self.seal_fixture.selection_inputs(artifacts, policy=self.policy, target=Path(inputs["target"]), trial=inputs["trial"])
+        selection_patch = mock.patch.object(ap, "selection_request", side_effect=selected_inputs)
+        selection_patch.start()
+        self.addCleanup(selection_patch.stop)
         self.before = mock.Mock()
         self.active = mock.Mock(return_value=False)
         policy_path = self.root / "policy.json"
@@ -1831,13 +1848,23 @@ class TrialFixture(PlanningFixture):
             patch.start()
             self.addCleanup(patch.stop)
 
-    def prepare_trial(self, *, plugins=False, my_games=None):
+    def prepare_trial(self, *, plugins=False, my_games=None, trial="Autopilot"):
         self.add(1, members={"One.esp": plugin()} if plugins else None)
         self.add(2)
         rows = self.intake()
         facts = [self.inspect(row) for row in rows]
         result = self.plan_downloads(facts, {r["intake"]["id"]: r["requirements"] for r in rows})
-        self.trial = ap.TrialStages(self.store, result["plan_path"], "hardware.json", self.mo2, "Autopilot", self.policy,
+        return self.seal_trial(result, trial=trial, my_games=my_games)
+
+    def seal_trial(self, result, *, trial, my_games=None):
+        prefix = result["plan_path"].rsplit("/", 1)[0]
+        paths = {"plan": self.store.path(result["plan_path"]), "candidates": self.store.path(prefix + "/catalogue.json"),
+                 "request": self.store.path(prefix + "/request.json"), "hardware": self.store.path("hardware.json"),
+                 "facts": self.store.path(prefix + "/facts.json"), "sources": self.store.path(prefix + "/sources/anchor").parent}
+        self.seal_fixture.create(paths, target=self.mo2, trial=trial, context=self.seal_fixture.automated_context(paths),
+                                 artifacts=self.store, policy=self.policy)
+        result["plan_path"] = self.seal_fixture.plan_rel
+        self.trial = ap.TrialStages(self.store, result["plan_path"], "hardware.json", self.mo2, trial, self.policy,
                                    before_mutation=self.before, owner_active=self.active, my_games=my_games)
         return result
 
@@ -2055,12 +2082,12 @@ class TrialStageTests(TrialFixture):
         self.assertEqual(tree(self.mo2), before)
 
 
-class JournalTests(PlanningFixture):
+class JournalTests(TrialFixture):
     def setUp(self):
         super().setUp()
         self.snapshot = {"policy_sha256": ap.digest(ap.canonical(self.policy)), "consent_sha256": "c" * 64,
                          "code_paths": {k: {"honoured": True, "reason": "synthetic"}
-                                        for k in ("autopilot", "automated_review", "network_capture")}}
+                                        for k in ("autopilot", "automated_review", "network_capture", "selected_tools", "automated_acquisition")}}
         self.inputs = {"downloads": str(self.downloads), "target": str(self.mo2), "trial": "Synthetic", "runtime": "1.6.1170"}
         self.preflight = mock.Mock()
 
@@ -2297,6 +2324,13 @@ class JournalTests(PlanningFixture):
 
     def test_command_refusal_keeps_report_exit_and_classification_not_pipeline_exit(self):
         journal = self.create()
+        def project(prefix):
+            prepared = self.prepare_trial(trial=self.inputs["trial"])
+            rel = prefix + "/projection.json"
+            self.store.json(rel, {"plan": prepared["plan_path"], "seal_sha256": self.seal_fixture.sha256,
+                                  "binding": self.seal_fixture.current.binding_rel}, "projection")
+            return rel
+        journal.perform("projection", project)
         def tools_open(argv):
             report_path = Path(argv[argv.index("--report") + 1])
             report = modops.StageReport("acquire-new-modlist")
@@ -2307,7 +2341,7 @@ class JournalTests(PlanningFixture):
                      ap._command(self.store, "acquire", [], prefix, prefix + "/manifest.json",
                                  main=tools_open, dispatch_check=self.check)))
         doc = self.inspect_journal()
-        row = doc["outcomes"][0]
+        row = doc["outcomes"][-1]
         self.assertEqual((row["exit"], row["terminal"], row["classification"]["kind"]), (1, "DEFER", "HARD_STOP"))
         command = json.loads(self.store.read(row["evidence"]))
         self.assertEqual(row["report_sha256"], ap.digest(self.store.read(command["report"])))
@@ -2447,7 +2481,7 @@ class DriverTests(TrialFixture):
         (self.root / "policy.json").write_bytes(ap.canonical(self.policy))
         self.snapshot = {"policy_sha256": ap.digest(ap.canonical(self.policy)), "consent_sha256": "c" * 64,
                          "code_paths": {k: {"honoured": True, "reason": "synthetic"}
-                                        for k in ("autopilot", "automated_review", "network_capture")}}
+                                        for k in ("autopilot", "automated_review", "network_capture", "selected_tools", "automated_acquisition")}}
         self.create()
         def main(argv):
             current = self.inspect_journal()
@@ -2466,15 +2500,15 @@ class DriverTests(TrialFixture):
         self.prepared_copy()
         before = f.protected_before
         driver, result = f.driver, f.result
-        # One planner command; acquire/install independently revalidate it.
-        self.assertEqual(f.planning_stages, ["plan", "acquire", "install"])
+        # S4/S5 authorize the exact projection; no legacy planner is called.
+        self.assertEqual(f.planning_stages, [])
         self.assertEqual((result["terminal"], result["exit"]), ("TRIAL_INSTALLED_AUDITED", 0))
         doc = self.inspect_journal()
         stages = [r["stage"] for r in doc["outcomes"]]
         self.assertEqual(stages, ["hardware", "identify", "capture", "capture", "intake"] +
                          ["quarantine", "gate", "gate", "facts"] * 2 +
-                         ["synthesize", "resolve", "synthesize", "plan", "acquire", "install", "audit"])
-        self.assertEqual([stage for stage, _ in f.dispatches], ["hardware", "plan", "acquire", "install", "audit"])
+                         ["synthesize", "resolve", "synthesize", "selection", "selected-tools", "projection", "acquire", "install", "audit"])
+        self.assertEqual([stage for stage, _ in f.dispatches], ["hardware", "selection", "acquire", "install", "audit"])
         self.assertEqual((doc["counters"]["attempts"], doc["counters"]["network_requests"]), (2, 6))
         self.assertEqual(doc["counters"]["download_bytes"], 0)
         self.assertIsNone(doc["active"])
@@ -2482,6 +2516,9 @@ class DriverTests(TrialFixture):
             self.assertEqual(row["classification"]["kind"], "PASS")
             self.assertTrue(row["evidence"].startswith(f"stages/{row['sequence']:05d}-{row['stage']}/"))
         plan, manifest, receipt = (driver.document(result[k]) for k in ("plan", "manifest", "receipt"))
+        self.assertEqual((manifest["seal_sha256"], receipt["plan"]["seal_sha256"]), (plan["seal"]["sha256"],) * 2)
+        seal_rel = next(r["path"] for r in doc["files"] if r["path"].endswith("/plan-seal.json"))
+        self.assertEqual(ap.toolchain_module()._selected_digest(json.loads(self.store.read(seal_rel))), plan["seal"]["sha256"])
         self.assertEqual(plan["install_order"], ["nexus.1.10", "nexus.2.20"])
         self.assertEqual(receipt["manifest"]["sha256"], ap.digest(self.store.read(result["manifest"])))
         self.assertEqual(receipt["plan"]["sha256"], ap.digest(self.store.read(result["plan"])))
@@ -2636,18 +2673,41 @@ class DriverTests(TrialFixture):
         self.assertEqual(self.inspect_journal()["terminal"], "HARD_STOP")
         self.assertEqual([s for s, _ in self.dispatches], ["hardware"])
 
+    def test_malformed_selector_refusal_is_not_nothing_eligible(self):
+        self.add()
+        driver = self.build()
+        main = driver.main
+        def malformed(argv):
+            if argv[0] == "select-candidates":
+                print(json.dumps({"status": "BLOCKED"}))
+                return 3
+            return main(argv)
+        driver.main = malformed
+        before = tree(self.mo2)
+        self.stopped("AUTOPILOT_EVIDENCE_INVALID", driver.run)
+        self.assertEqual(self.inspect_journal()["terminal"], "HARD_STOP")
+        self.assertFalse(any(row["stage"] in ("acquire", "ownership", "install") for row in self.inspect_journal()["outcomes"]))
+        self.assertEqual(tree(self.mo2), before)
+
     def test_selected_mismatch_rejected_before_acquire(self):
         self.add()
         driver = self.build()
-        original = modops.plan_new_modlist
+        before = tree(self.mo2)
+        original = modops.project_selected_plan
+        changed_once = False
         def changed(*args, **kwargs):
+            nonlocal changed_once
             doc = original(*args, **kwargs)
-            doc.update(install_order=[], selected=[])
+            if not changed_once:
+                doc.update(install_order=[], selected=[])
+                changed_once = True
             return doc
-        with mock.patch.object(modops, "plan_new_modlist", side_effect=changed):
+        with mock.patch.object(modops, "project_selected_plan", side_effect=changed):
             self.stopped("AUTOPILOT_SELECTION_CHANGED", driver.run)
         self.assertEqual(self.inspect_journal()["terminal"], "HARD_STOP")
-        self.assertEqual([s for s, _ in self.dispatches], ["hardware", "plan"])
+        self.assertEqual([s for s, _ in self.dispatches], ["hardware", "selection"])
+        self.assertTrue(self.store.current_seal.failed)
+        self.assertEqual(tree(self.mo2), before)
 
     def test_interrupted_install_retains_exact_original_inputs_no_automatic_replay(self):
         self.add()
@@ -2787,7 +2847,7 @@ class ProtectionFixture(TrialFixture):
         def snapshot():
             return {"policy_sha256": ap.digest(ap.canonical(self.policy)), "consent_sha256": "c" * 64,
                     "code_paths": {k: {"honoured": True, "reason": "synthetic"}
-                                   for k in ("autopilot", "automated_review", "network_capture")}}
+                                   for k in ("autopilot", "automated_review", "network_capture", "selected_tools", "automated_acquisition")}}
         for patch in (mock.patch.object(pipeline.autonomy, "status", side_effect=snapshot),
                       mock.patch.object(pipeline.autonomy, "__file__", str(self.toolkit / "tools/autonomy.py")),
                       mock.patch.object(modops, "FORMAL_BASELINE", self.baseline),
@@ -3762,10 +3822,7 @@ class PreflightEvidenceTests(ProtectionFixture):
 
 class OwnershipTests(ProtectionFixture):
     def prepare_trial(self, **kwargs):
-        result = super().prepare_trial(**kwargs)
-        self.trial = ap.TrialStages(self.store, result["plan_path"], "hardware.json", self.mo2, "Synthetic", self.policy,
-                                    before_mutation=self.before, owner_active=self.active)
-        return result
+        return super().prepare_trial(trial="Synthetic", **kwargs)
 
     def own(self, *, durable=False):
         self.p = self.inspect_preflight()
@@ -4195,6 +4252,15 @@ class OwnedSessionTests(ProtectionFixture):
             return modops.main(argv)
         return owned.driver(query_once=self.durable_wire, wait=self.wait, runner=runner(), main=options.get("main", main))
 
+    def observe_hardware(self, owned):
+        driver = self.driver_for(owned)
+        def hardware(prefix):
+            owned.before_mutation()
+            return ap.planning_command(owned.j.artifacts, "hardware", ["--mo2", str(self.mo2)],
+                                       prefix, prefix + "/hardware.json", main=driver.main)
+        driver.stage("hardware", hardware)
+        return self.observe(owned)
+
     def test_owned_check_runs_actual_preflight_once_with_or_without_target_lease(self):
         owned = self.session()
         with owned:
@@ -4204,7 +4270,9 @@ class OwnedSessionTests(ProtectionFixture):
                 owned.check()
             checked.assert_called_once_with()
             run_check.assert_called_once_with()
-            target_check.assert_called_once_with()
+            target_check.assert_not_called()
+            self.assertEqual(owned.lease.phase, "new")
+            self.assertFalse(owned.lease.path.exists())
             # A bootstrap without the target claim still performs the real
             # preflight check; skipping duplicate work is not skipping guards.
             lease = owned.lease
@@ -4219,13 +4287,87 @@ class OwnedSessionTests(ProtectionFixture):
                 owned.lease = lease
             self.stopped("STOPPED", owned.check)
 
+    def historical_run(self, owned, *, schema=None, sequence=2):
+        """A pre-S6a run on disk: preflight, then the target claim as the second outcome, in the v1 ownership shape."""
+        self.observe(owned)
+        path = self.run / "run.json"
+        doc = json.loads(path.read_bytes())
+        rel = f"stages/{sequence:05d}-ownership/ownership.json"
+        claim = {"schema": schema or ap.OwnedSession.SCHEMA_V1, "preflight": doc["outcomes"][0]["evidence"], "run_owner": doc["run_owner"],
+                 "target_lock": {"path": str(Path(self.mo2) / "modops/new-installs" / modops.NI_LOCK), "sha256": "a" * 64, "bytes": 8, "identity": [1, 2]},
+                 "target_containers": {}}
+        if schema == ap.OwnedSession.SCHEMA:
+            claim["seal_sha256"] = "b" * 64
+        data = ap.canonical(claim)
+        (self.run / rel).parent.mkdir(parents=True, exist_ok=True)
+        (self.run / rel).write_bytes(data)
+        doc["files"].append({"path": rel, "sha256": ap.digest(data), "bytes": len(data), "stage": "ownership"})
+        doc["counters"]["disk_bytes"] += len(data)
+        doc["outcomes"].append({"sequence": sequence, "stage": "ownership", "attempt": 0, "exit": 0, "code": "OWNERSHIP_COMPLETE", "report_sha256": ap.digest(data),
+                                "terminal": None, "classification": {"kind": "PASS", "reason": "INTERNAL"}, "evidence": rel})
+        doc["self_sha256"] = ap.digest(ap.canonical({k: v for k, v in doc.items() if k != "self_sha256"}))
+        path.write_bytes(ap.canonical(doc))
+        return doc, rel
+
+    def test_a_pre_s6a_run_stays_valid_read_only_and_a_v1_claim_never_authorizes(self):
+        # S6a repair S1: historical (v1) ownership claimed the target second; that run still validates and recovers read-only.
+        self.configure_baseline(bom=True)
+        with self.session() as owned:
+            doc, rel = self.historical_run(owned)
+            inspected = self.inspect_journal()
+            self.assertEqual([r["stage"] for r in inspected["outcomes"]], ["preflight", "ownership"])
+            self.assertEqual(ap.recovery_run(self.run)[1]["self_sha256"], doc["self_sha256"])
+            caps = ap.document_caps(ap.RunJournal.bindings(self.snapshot, self.policy, self.inputs), doc)
+            store = ap.Artifacts(Path(os.path.abspath(self.run)).resolve(), doc["files"], doc["counters"], caps,
+                                 checkpoint=lambda: self.fail("read-only"), check=lambda: None, series_spent=doc.get("series_spent"))
+            claim = ap.OwnedSession.read_ownership(store, rel, doc["schema"])
+            self.assertEqual(claim["schema"], ap.OwnedSession.SCHEMA_V1)
+            self.assertNotIn("seal_sha256", claim)
+            # no authority: the seal-bearing validation of a claim refuses the v1 document and a v1 command record
+            self.assertNotEqual(ap.OwnedSession.SCHEMA, ap.OwnedSession.SCHEMA_V1)
+            self.assertNotEqual(ap.COMMAND_SCHEMA, ap.COMMAND_SCHEMA_V1)
+
+    def test_a_current_ownership_claim_cannot_be_the_second_outcome_nor_a_v1_one_a_later_outcome(self):
+        self.configure_baseline(bom=True)
+        with self.session() as owned:
+            self.historical_run(owned, schema=ap.OwnedSession.SCHEMA)
+            self.stopped("AUTOPILOT_INPUTS_CHANGED", self.inspect_journal)
+        self.tearDown(), self.setUp()
+        self.configure_baseline(bom=True)
+        with self.session() as owned:
+            self.historical_run(owned, sequence=3)
+            with self.assertRaises(ap.Stop):
+                self.inspect_journal()
+            with self.assertRaises(ap.RecoveryRefusal) as refused:
+                ap.recovery_run(self.run)
+            self.assertEqual(refused.exception.code, "RECOVERY_BINDING_FAILED")
+
+    def test_a_v1_command_record_never_satisfies_a_plan_dependent_stage(self):
+        self.configure_baseline(bom=True)
+        with self.session() as owned:
+            store = self.observe(owned) and owned.j.artifacts
+            body = {"schema": ap.COMMAND_SCHEMA_V1, "stage": "acquire", "exit": 0, "report": None, "artifact": None,
+                    "output_key": "x", "stdout": "", "stderr": ""}
+            rel = "historical/acquire-command.json"
+            store.json(rel, body, "acquire")
+            self.stopped("PLAN_SEAL_PROJECTION_MISMATCH", lambda: ap.autopilot_outcome(store, rel))
+            hardware = dict(body, stage="hardware")
+            store.json("historical/hardware-command.json", hardware, "hardware")
+            self.stopped("AUTOPILOT_REPORT_MISSING", lambda: ap.autopilot_outcome(store, "historical/hardware-command.json"))
+            store.json("historical/mixed.json", dict(body, seal_sha256="a" * 64), "acquire")
+            self.stopped("AUTOPILOT_EVIDENCE_INVALID", lambda: ap.autopilot_outcome(store, "historical/mixed.json"))
+            store.json("historical/v2-unsealed.json", dict(body, schema=ap.COMMAND_SCHEMA), "acquire")
+            self.stopped("AUTOPILOT_EVIDENCE_INVALID", lambda: ap.autopilot_outcome(store, "historical/v2-unsealed.json"))
+
     def test_full_owned_bootstrap_real_trial_borrow_and_durable_protection(self):
         self.configure_baseline(bom=True)
         self.add()
         before = tree(self.downloads), tree(self.saves), tree(self.mo2 / "profiles/Existing"), tree(self.game_data)
         with self.session() as owned:
             boot = self.observe(owned)
-            self.assertEqual([r["stage"] for r in boot["outcomes"]], ["preflight", "ownership"])
+            self.assertEqual([r["stage"] for r in boot["outcomes"]], ["preflight"])
+            self.assertEqual(owned.lease.phase, "new")
+            self.assertFalse(owned.lease.path.exists())
             self.assertEqual(pipeline.autonomy.status.call_count, 1)
             driver = self.driver_for(owned)
             result = driver.run()
@@ -4233,6 +4375,9 @@ class OwnedSessionTests(ProtectionFixture):
             owned.run_lease.verify()
             owned.lease.check()
             self.assertEqual(owned.lease.phase, "installed")
+            claim = ap.OwnedSession.read_ownership(owned.j.artifacts, owned.ownership_rel)
+            self.assertEqual(set(claim["target_containers"]), {"modops", "modops/new-installs"})
+            self.assertEqual(claim["target_containers"], owned.target_containers())
             doc = self.inspect_journal()
             log = doc["protections"]
             for stage in ("ownership", "quarantine", "acquire", "install"):
@@ -4289,10 +4434,14 @@ class OwnedSessionTests(ProtectionFixture):
         lock = self.mo2 / "modops/new-installs" / modops.NI_LOCK
         lock.parent.mkdir(parents=True)
         lock.write_bytes(b"other controller")
+        before = tree(self.mo2)
         owned = self.session()
         self.stopped("AUTOPILOT_TARGET_LOCKED", owned.__enter__)
         doc = self.observe(owned)
-        self.assertEqual((doc["stage"], doc["terminal"]), ("ownership", "DEFER"))
+        self.assertEqual((doc["stage"], doc["terminal"]), ("guard", "DEFER"))
+        self.assertEqual(owned.lease.phase, "new")
+        self.assertEqual(doc["counters"]["network_requests"], 0)
+        self.assertEqual(tree(self.mo2), before)
         self.assertEqual(lock.read_bytes(), b"other controller")
         self.assertFalse(owned.run_lease.path.exists())
         self.assertEqual(doc["protections"][-1]["when"], "completion")
@@ -4358,7 +4507,7 @@ class OwnedSessionTests(ProtectionFixture):
 
     def test_protection_history_cannot_be_rewritten(self):
         with self.session() as owned:
-            self.observe(owned)
+            self.observe_hardware(owned)
             original = (self.run / "run.json").read_bytes()
             self.journal.state["protections"][0]["when"] = "completion"
             self.stopped("AUTOPILOT_RUN_CHANGED", self.journal.checkpoint)
@@ -4367,7 +4516,7 @@ class OwnedSessionTests(ProtectionFixture):
 
     def test_inspection_rejects_rehashed_protection_binding_drift(self):
         with self.session() as owned:
-            doc = self.observe(owned)
+            doc = self.observe_hardware(owned)
             for change in (lambda d: d["protections"][0].update(baseline_sha256="0" * 64, status="PASS"),
                            lambda d: d["protections"][0].update(intent=999),
                            lambda d: d["run_owner"].update(identity=[True, 1])):
@@ -4413,7 +4562,7 @@ class OwnedSessionTests(ProtectionFixture):
             path.write_bytes(path.read_bytes() + b" ")
             self.stopped("AUTOPILOT_INPUTS_CHANGED", driver.run)
             doc = self.inspect_journal()
-            self.assertEqual((doc["stage"], doc["terminal"]), ("hardware", "HARD_STOP"))
+            self.assertEqual((doc["stage"], doc["terminal"]), ("guard", "HARD_STOP"))
             self.assertEqual(self.dispatches, [])
 
     def test_missing_tool_after_bootstrap_never_bootstraps_or_dispatches(self):
@@ -4456,11 +4605,14 @@ class OwnedSessionTests(ProtectionFixture):
             self.assertEqual(tree(self.run), before)
 
     def test_owned_outcome_must_keep_namespace_code_and_digest(self):
+        self.add()
         with self.session() as owned:
+            self.driver_for(owned).run()
             doc = self.observe(owned)
-            for mutate in (lambda d: d["outcomes"][1].update(evidence=None),
-                           lambda d: d["outcomes"][1].update(report_sha256="0" * 64),
-                           lambda d: d["outcomes"][1].update(code="PREFLIGHT_COMPLETE")):
+            index = next(i for i, row in enumerate(doc["outcomes"]) if row["stage"] == "ownership")
+            for mutate in (lambda d: d["outcomes"][index].update(evidence=None),
+                           lambda d: d["outcomes"][index].update(report_sha256="0" * 64),
+                           lambda d: d["outcomes"][index].update(code="PREFLIGHT_COMPLETE")):
                 value = copy.deepcopy(doc)
                 mutate(value)
                 value["self_sha256"] = ap.digest(ap.canonical({k: v for k, v in value.items() if k != "self_sha256"}))
@@ -4497,10 +4649,84 @@ class RunClosureTests(ProtectionFixture):
     def inspect_close(self, owned):
         return ap.RunClosure.inspect(self.run, owned.p.snapshot, owned.p.policy, owned.p.inputs)
 
+    def claim_target(self, owned, claim=True):
+        """Prepare real synthetic seal evidence without changing protected downloads; claim=False stops before the ownership stage."""
+        from types import SimpleNamespace
+        self.observe(owned)
+        seed = Path(tempfile.mkdtemp(prefix="closure-seal-inputs-", dir=self.root))
+        paths = {key: seed / (name + ".json") for key, name in
+                 (("plan", "plan"), ("candidates", "catalogue"), ("request", "request"),
+                  ("hardware", "hardware"), ("facts", "facts"))}
+        paths["sources"] = seed / "sources"
+        paths["sources"].mkdir()
+        with mock.patch.object(pipeline, "POLICY_BYTES", ap.canonical(self.policy)):
+            source, request = pipeline.capture(), pipeline.request()
+            request["exact_selection"] = [source["intake"]["id"]]
+            values = pipeline.bundle(req=request, captures=[source])
+        fixture = SimpleNamespace(catalogue=paths["candidates"], req=paths["request"],
+                                  hw=paths["hardware"], facts=paths["facts"], sources=paths["sources"])
+        pipeline.PlannerCommandTests.write_inputs(fixture, *values)
+        def project(prefix):
+            owned.j.artifacts.put("hardware.json", paths["hardware"].read_bytes(), "hardware")
+            context = self.seal_fixture.automated_context(paths)
+            self.seal_fixture.create(paths, target=self.mo2, trial=owned.j.state["inputs"]["trial"],
+                                     context=context, artifacts=owned.j.artifacts, policy=self.policy)
+            rel = prefix + "/projection.json"
+            owned.j.artifacts.json(rel, {"plan": self.seal_fixture.plan_rel,
+                "seal_sha256": self.seal_fixture.sha256, "binding": self.seal_fixture.current.binding_rel}, "projection")
+            return rel
+        owned.j.perform("projection", project, completion_check=owned.completion, input_check=owned.input_completion)
+        if claim:
+            owned.acquire_target()
+
+    def test_a_v1_claim_after_a_real_projection_is_refused_by_the_second_outcome_rule(self):
+        # R2-T1: with a real projection outcome at sequence 2 the claim at sequence 3 is contiguous and journal-valid,
+        # so only the "v1 iff second outcome" rule of the inspection refuses it, with its own code.
+        self.configure_baseline(bom=True)
+        self.add()
+        with self.session() as owned:
+            RunClosureTests.claim_target(self, owned, claim=False)
+            doc = json.loads((self.run / "run.json").read_bytes())
+            stages = [r["stage"] for r in doc["outcomes"]]
+            self.assertIn("projection", stages)
+            sequence = len(stages) + 1
+            original = (self.run / "run.json").read_bytes()
+            try:
+                OwnedSessionTests.historical_run(self, owned, sequence=sequence)
+                ap.RunJournal._validate(json.loads((self.run / "run.json").read_bytes()), dict.fromkeys(ap.COUNTERS, 1 << 62))
+                self.stopped("AUTOPILOT_INPUTS_CHANGED", self.inspect_journal)
+            finally:
+                (self.run / "run.json").write_bytes(original)
+            (self.run / "STOP").write_bytes(b"")  # end the session through the ordinary STOP path
+            self.stopped("STOPPED", lambda: owned.j.perform("install", lambda prefix: self.fail("STOP must prevent installer dispatch"),
+                         completion_check=owned.completion, input_check=owned.input_completion))
+
+    def test_a_v1_ownership_claim_cannot_be_recorded_as_a_current_outcome(self):
+        # S6a repair S1: a seal-less historical claim passes the v1 reader but never the current ownership outcome check.
+        self.configure_baseline(bom=True)
+        self.add()
+        with self.session() as owned:
+            RunClosureTests.claim_target(self, owned, claim=False)
+            seal = self.seal_fixture.current
+            def claim_v1(prefix):
+                owned.before_mutation()
+                owned.lease.acquire()
+                rel = prefix + "/ownership.json"
+                owned.j.artifacts.json(rel, {"schema": ap.OwnedSession.SCHEMA_V1, "preflight": owned.preflight_rel,
+                    "run_owner": owned.run_lease.binding(), "target_containers": owned.target_containers(),
+                    "target_lock": {"path": str(owned.lease.path), "sha256": ap.digest(owned.lease.raw), "bytes": len(owned.lease.raw),
+                                    "identity": owned.lease.identity}}, "ownership")
+                return rel
+            self.stopped("AUTOPILOT_INPUTS_CHANGED", lambda: owned.j.perform("ownership", claim_v1, inputs=[owned.preflight_rel, seal.binding_rel],
+                         completion_check=owned.completion, input_check=owned.input_completion))
+
     def stopped_run(self, owned):
-        driver = self.driver_for(owned)
+        if owned.ownership_rel is None:
+            RunClosureTests.claim_target(self, owned)
         (self.run / "STOP").write_bytes(b"")
-        self.stopped("STOPPED", driver.run)
+        self.stopped("STOPPED", lambda: owned.j.perform("install",
+            lambda prefix: self.fail("STOP must prevent installer dispatch"),
+            completion_check=owned.completion, input_check=owned.input_completion))
 
     def closure(self):
         return json.loads((self.run / ap.RunClosure.NAME).read_bytes())
@@ -4592,8 +4818,11 @@ class RunClosureTests(ProtectionFixture):
                                       query_once=self.durable_wire, wait=self.wait, runner=runner())
         self.assertEqual((result["finalized"], result["terminal"], result["exit"]), (True, "TRIAL_INSTALLED_AUDITED", 0), result)
         self.assertEqual((tree(self.downloads), tree(self.game_data), tree(self.mo2 / "profiles/Existing")), before)
-        # One coordinator snapshot; the backend's mandatory independent checks remain.
-        self.assertEqual(stages, ["preflight", "plan", "acquire", "install", "audit"])
+        # Preflight and selection take the coordinator snapshot; since S6a every plan-bound command and stage re-derives its automated
+        # plan context from a FRESH authorization snapshot (projection x3, acquire x5, install x6, audit x2) and nothing else reads it.
+        self.assertEqual(stages, ["preflight", "selection", "projection", "projection", "projection",
+                                  "acquire", "acquire", "acquire", "acquire", "acquire",
+                                  "install", "install", "install", "install", "install", "install", "audit", "audit"])
         self.assertFalse((self.run / ap.RunOwnership.NAME).exists())
         self.assertTrue((self.run / ap.RunClosure.RELEASE).exists())
         self.assertFalse((self.mo2 / "modops/new-installs" / modops.NI_LOCK).exists())
@@ -4617,7 +4846,6 @@ class RunClosureTests(ProtectionFixture):
         self.assertIn("HARD_STOP", (self.run / "REPORT.md").read_text(encoding="utf-8"))
 
     def test_r7_plan_blocked_exit_three_is_durable_hard_stop(self):
-        from test_modops_autonomy_supply import runner
         self.add()
         (self.root / "policy.json").write_bytes(ap.canonical(self.policy))
         def blocked(argv):
@@ -4626,14 +4854,21 @@ class RunClosureTests(ProtectionFixture):
             report = modops.StageReport("plan-new-modlist")
             report.human("BUDGET_EXCEEDS_HARDWARE", "synthetic BLOCKED plan")
             output = Path(argv[argv.index("--out") + 1])
-            output.write_bytes(raw({"schema": modops.NEW_PLAN_SCHEMA, "status": "BLOCKED",
+            output.write_bytes(raw({"schema": modops.NEW_PLAN_LEGACY_SCHEMA, "status": "BLOCKED",
                                     "blocked": [{"code": "BUDGET_EXCEEDS_HARDWARE"}]}))
             report.outputs[str(output)] = ap.digest(output.read_bytes())
             Path(argv[argv.index("--report") + 1]).write_bytes(raw(report.to_json()))
             return 3
-        result = ap.run_downloads(self.run, self.downloads, self.mo2, "Synthetic", "1.6.1170",
-                                  query_once=self.durable_wire, wait=self.wait, runner=runner(), main=blocked)
-        self.assert_r7_durable_failure(result, "plan", 3)
+        # The legacy command remains read-only; it is never the owned driver's authorization path.
+        with ap.OwnedSession(self.run, self.downloads, self.mo2, "Synthetic", "1.6.1170",
+                             durable_close=True, reporting=True) as owned:
+            self.claim_target(owned)
+            owned.j.artifacts.current_seal.require_current_seal("projection")
+            def advisory(prefix):
+                return ap.planning_command(owned.j.artifacts, "plan", [], prefix, prefix + "/plan.json", main=blocked)
+            self.stopped("AUTOPILOT_OUTCOME_UNLISTED", lambda: owned.j.perform("plan", advisory,
+                completion_check=owned.completion, input_check=owned.input_completion))
+        self.assert_r7_durable_failure(owned.result, "plan", 3)
 
     def test_r7_nonlocal_acquire_exit_zero_is_durable_hard_stop(self):
         from test_modops_autonomy_supply import runner
@@ -5351,7 +5586,7 @@ class RunClosureTests(ProtectionFixture):
 
     def test_finalizer_never_closes_an_active_install_or_creates_replay_permission(self):
         owned = self.session().__enter__()
-        self.observe(owned)
+        self.claim_target(owned)
         owned.j.begin("install")
         before = tree(self.run), tree(self.mo2)
         self.stopped("AUTOPILOT_INTENT_AMBIGUOUS", owned.close)
@@ -5464,7 +5699,8 @@ class S33dPrecedenceTests(ProtectionFixture):
         self.assertEqual(len(hit), 1)
         doc = json.loads((self.run / "run.json").read_bytes())
         self.assertEqual(doc["active"]["stage"], "install")
-        self.assertEqual(doc["outcomes"][-1]["stage"], "acquire")
+        self.assertEqual(doc["outcomes"][-1]["stage"], "ownership")
+        self.assertFalse(any(row["stage"] == "install" for row in doc["outcomes"]))
         self.assertEqual((result["phase"], result["terminal"], result["exit"]), ("REFUSED", "ROLLBACK_FAILED", 5))
         self.assertEqual(result["code"], "AUTOPILOT_SAFETY_FACT")
         self.assertEqual(result["classification"]["reason"], "FACT:intent_ambiguous")
@@ -6022,14 +6258,14 @@ class TargetActivityTests(ProtectionFixture):
                 driver = self.driver_for(owned)
                 main = driver.main
                 def command(argv):
-                    dispatches.append(next(a for a in argv if a in ("hardware", "plan-new-modlist", "acquire-new-modlist",
+                    dispatches.append(next(a for a in argv if a in ("hardware", "select-candidates", "acquire-new-modlist",
                                                                    "install-new-modlist", "audit-new-trial")))
                     return main(argv)
                 driver.main = command
                 driver.run()
         self.assertEqual(owned.result["terminal"], "TRIAL_INSTALLED_AUDITED")
-        self.assertEqual(scans, [[], ["hardware", "plan-new-modlist", "acquire-new-modlist"],
-                                ["hardware", "plan-new-modlist", "acquire-new-modlist", "install-new-modlist", "audit-new-trial"]])
+        self.assertEqual(scans, [[], ["hardware", "select-candidates", "acquire-new-modlist"],
+                                ["hardware", "select-candidates", "acquire-new-modlist", "install-new-modlist", "audit-new-trial"]])
 
     def test_freshly_written_files_have_stable_read_observations(self):
         path = self.mo2 / "fresh.txt"
@@ -6153,9 +6389,9 @@ class TargetActivityTests(ProtectionFixture):
         with self.session() as owned:
             doc = ap.PreflightEvidence.read(owned.j.artifacts, owned.preflight_rel)
             self.assertEqual(doc["target_observation"], owned.p.target_observation)
-            claim = ap.OwnedSession.read_ownership(owned.j.artifacts, owned.ownership_rel)
-            self.assertEqual(set(claim["target_containers"]), {"modops", "modops/new-installs"})
-            self.assertEqual(claim["target_containers"], owned.target_containers())
+            self.assertIsNone(owned.ownership_rel)
+            self.assertEqual(owned.lease.phase, "new")
+            self.assertFalse(owned.lease.path.exists())
             self.assertEqual(owned.p.target_activity(owned.lease), doc["target_observation"])
             self.stopped("NOTHING_ELIGIBLE", self.driver_for(owned).run)
         self.assertTrue(owned.result["finalized"])
@@ -6235,8 +6471,7 @@ class TargetActivityTests(ProtectionFixture):
 
     def test_nonowned_addition_during_release_is_caught_even_after_stop(self):
         with self.session() as owned:
-            (self.run / "STOP").write_bytes(b"")
-            self.stopped("STOPPED", self.driver_for(owned).run)
+            RunClosureTests.stopped_run(self, owned)
             release = owned.lease.release
             def changed():
                 release()
@@ -6679,6 +6914,7 @@ class ResumeInspectionTests(ProtectionFixture):
 
     def test_r7_present_live_claim_status_has_wait_or_interrupted_caveat(self):
         with self.session() as owned:
+            RunClosureTests.claim_target(self, owned)
             before = tree(self.root)
             status = ap.run_downloads(self.run, self.downloads, self.mo2, "Synthetic", "1.6.1170")
             self.assertEqual((status["code"], status["exit"]), ("HARD_STOP_INTERRUPTED", 1))
@@ -6693,6 +6929,7 @@ class ResumeInspectionTests(ProtectionFixture):
     def test_r7_interrupted_lock_guidance_and_next_fresh_run_name_retained_lock(self):
         owned = self.session()
         with self.assertRaises(KeyboardInterrupt), owned:
+            RunClosureTests.claim_target(self, owned)
             raise KeyboardInterrupt()
         before = tree(self.root)
         status = ap.run_downloads(self.run, self.downloads, self.mo2, "Synthetic", "1.6.1170")
@@ -6976,8 +7213,12 @@ class ProductTests(ProtectionFixture):
             f.process.return_value.stdout = '"synthetic.exe","1","Console","1","0"\n'
             f.run = f.root / "new-run"
             entry = ap.run_downloads
+            def selected(argv):
+                if argv[0] == "select-candidates":
+                    f.summary_events.append("selection")
+                return modops.main(argv)
             def synthetic(*args, **kwargs):
-                return entry(*args, **kwargs, query_once=f.durable_wire, wait=f.wait, runner=runner())
+                return entry(*args, **kwargs, query_once=f.durable_wire, wait=f.wait, runner=runner(), main=selected)
             f.summary_reservations, f.summary_events = [], []
             charge, command = ap.Artifacts.charge, ap._command
             def charged(store, size):
@@ -7038,7 +7279,7 @@ class ProductTests(ProtectionFixture):
         self.assertEqual(after_charge - before_charge, 4096)
         self.assertEqual(persisted, after_charge)
         self.assertGreaterEqual(json.loads((f.run / "run.json").read_bytes())["counters"]["disk_bytes"], persisted)
-        self.assertEqual(f.summary_events, ["reserve", "hardware", "plan", "acquire", "install", "audit"])
+        self.assertEqual(f.summary_events, ["reserve", "hardware", "selection", "acquire", "install", "audit"])
         path = self.root / "existing.summary.json"
         before, prepared_before = tree(self.root), tree(f.root)
         with mock.patch.object(ap.OwnedSession, "__init__", side_effect=AssertionError("status cannot claim")):
@@ -8220,6 +8461,11 @@ class TrialIniReaderTests(SourceFixture):
 
 
 class TrialIniStagesTests(ProtectionFixture):
+    def prepared(self, state):
+        fixture = self.prepared_ini[state]
+        self.enterContext(fixture.seal_fixture.activate())
+        return fixture
+
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
@@ -8240,8 +8486,7 @@ class TrialIniStagesTests(ProtectionFixture):
                 facts = [f.inspect(row) for row in rows]
                 f.assertEqual(facts[0]["gate"]["verdict"], "PASS", facts)
                 planned = f.plan_downloads(facts, {r["intake"]["id"]: r["requirements"] for r in rows})
-                f.trial = ap.TrialStages(f.store, planned["plan_path"], "hardware.json", f.mo2, "IniTrial", f.policy,
-                                        before_mutation=f.before, owner_active=f.active)
+                f.seal_trial(planned, trial="IniTrial")
                 f.protected = tree(f.game_data.parent), tree(f.downloads), tree(f.mo2 / "profiles/Existing"), tree(f.saves)
                 f.acquired = f.trial.acquire("seed/acquire")
                 f.installed = f.trial.install_trial(f.acquired["manifest_path"], "seed/install")
@@ -8308,7 +8553,7 @@ class TrialIniStagesTests(ProtectionFixture):
                 self.assertIn("TRIAL_INI_NOT_SEEDED:PREFS_ABSENT", report["gaps"])
 
     def test_seed_reused_for_probe_even_if_source_disappears(self):
-        f = self.prepared_ini["seeded"]
+        f = self.prepared("seeded")
         source = f.game_data.parent / "Skyrim_Default.ini"
         source.unlink()
         before = tree(f.mo2)
@@ -8323,7 +8568,7 @@ class TrialIniStagesTests(ProtectionFixture):
         self.assertFalse((f.run / "seed/probe/ini-seed.json").exists())
 
     def test_changed_missing_or_extra_profile_ini_is_evidence_invalid(self):
-        f = self.prepared_ini["seeded"]
+        f = self.prepared("seeded")
         profile = f.mo2 / "profiles" / f.installed["document"]["profile"]["name"]
         for i, (name, data) in enumerate((("Skyrim.ini", S34N_INI + b"; changed\n"),
                                          ("SkyrimCustom.ini", b"[General]\nsLanguage=changed\n"),
@@ -8338,7 +8583,7 @@ class TrialIniStagesTests(ProtectionFixture):
             finally:
                 path.unlink(missing_ok=True) if old is None else path.write_bytes(old)
         # The old "extra SkyrimPrefs.ini" intent, kept: a prefs file the install never seeded (absent state) is CREATED_AFTER_INSTALL.
-        g = self.prepared_ini["absent"]
+        g = self.prepared("absent")
         self.assertEqual(g.installed["document"]["profile"]["ini_files"], [])
         extra = g.mo2 / "profiles" / g.installed["document"]["profile"]["name"] / "SkyrimPrefs.ini"
         self.assertFalse(extra.exists())
@@ -8350,7 +8595,7 @@ class TrialIniStagesTests(ProtectionFixture):
             extra.unlink(missing_ok=True)
 
     def test_adapter_rejects_install_and_audit_binding_disagreement(self):
-        f = self.prepared_ini["seeded"]
+        f = self.prepared("seeded")
         # Exercise the real adapter validators without rerunning the backend.
         # Listed evidence is left unchanged; finish's parsed result is perturbed.
         real_finish = ap.TrialStages.finish
@@ -8687,7 +8932,8 @@ class TrialPrefsSeedTests(TrialFixture):
 
     def test_an_explicit_folder_wins_and_construction_never_resolves_documents(self):
         with mock.patch.object(modops, "qa_documents_dir", side_effect=AssertionError("resolved in __init__")) as documents:
-            self.prepare_trial()
+            self.trial = ap.TrialStages(self.store, self.trial.paths["plan"], "hardware.json", self.mo2, "Autopilot", self.policy,
+                                        before_mutation=self.before, owner_active=self.active)
             documents.assert_not_called()
         elsewhere = self.root / "elsewhere"
         elsewhere.mkdir()
@@ -9583,10 +9829,12 @@ class RouteStateTests(unittest.TestCase):
 # and the budgets a new run takes over (the pure half is tests/test_modops_autonomy_s0.py; the launcher half is tools/Launcher/tests/CoreTests.cs)
 S0_AUTONOMY = modops.toolkit_sibling("autonomy")
 
-# The classification of every stage of the 2026-10-08 pipeline (a second copy, so that moving a stage from "mutation" to "read-only" is a visible, reviewed edit of two files):
+# The classification of every stage of the pipeline (a second copy, so that moving a stage from "mutation" to "read-only" is a visible, reviewed edit of two files):
 # the entry point whose activity deferral the stage runs behind, or None for a stage that reads, or writes only this run's own evidence folder.
+# S6a: selection and projection only write this run's own folder; selected-tools provisions pinned tools under its own owned root (tool_provisioning).
 EXPECTED_STAGE_ENTRY_POINTS = {
     "hardware": None, "plan": None, "install-probe": None, "audit": None,
+    "selection": None, "selected-tools": "tool_provisioning", "projection": None,
     "acquire": "acquisition_cache_write", "quarantine": "acquisition_cache_write",
     "install": "install_publish", "ownership": "install_publish",
     "preflight": None, "identify": None, "capture": None, "intake": None, "gate": None, "facts": None, "synthesize": None, "resolve": None, "report": None, "guard": None,
@@ -9602,7 +9850,10 @@ class StageTableTests(unittest.TestCase):
         for stage, entry in ap.STAGE_ENTRY_POINTS.items():
             with self.subTest(stage=stage):
                 self.assertTrue(entry is None or entry in S0_AUTONOMY.ENTRY_POINTS)
-                if entry is not None:
+                if entry == "tool_provisioning":
+                    # the one entry point governed by the selected_tools path alone, which stays disabled by policy
+                    self.assertEqual(S0_AUTONOMY.ENTRY_POINTS[entry], {"selected_tools"})
+                elif entry is not None:
                     # the capability paths that govern the stage today are the legacy ones; the entry point lists at least one of them
                     self.assertTrue(S0_AUTONOMY.ENTRY_POINTS[entry] & set(S0_AUTONOMY.LEGACY_CODE_PATHS), entry)
         # the rollback of a launch is not a journal stage: it runs in the closure (LaunchRestore) and in `autopilot --recover-launch`, which has its own owner-activity refusal
@@ -9610,7 +9861,12 @@ class StageTableTests(unittest.TestCase):
 
     def test_the_stages_that_write_outside_the_run_folder_name_an_entry_point(self):
         mutating = {stage for stage, entry in ap.STAGE_ENTRY_POINTS.items() if entry is not None}
-        self.assertEqual(mutating, {"acquire", "quarantine", "install", "ownership", "runtime", "localize-translate", "localize-build"})
+        self.assertEqual(mutating, {"acquire", "quarantine", "install", "ownership", "runtime", "localize-translate", "localize-build", "selected-tools"})
+
+    def test_the_acquire_stage_is_governed_by_automated_acquisition_and_every_plan_dependent_stage_is_sealed(self):
+        self.assertEqual(ap.STAGE_CAPABILITY, {"acquire": "automated_acquisition"})
+        self.assertTrue({"acquire", "install", "install-probe", "audit", "projection", "ownership", "runtime-feedback"} <= ap.PLAN_DEPENDENT_STAGES)
+        self.assertTrue(ap.PLAN_DEPENDENT_STAGES <= set(ap.RUN_STAGES))
 
 
 class JournalS0Tests(PlanningFixture):
@@ -9621,7 +9877,7 @@ class JournalS0Tests(PlanningFixture):
     def setUp(self):
         super().setUp()
         self.snapshot = {"policy_sha256": ap.digest(ap.canonical(self.policy)), "consent_sha256": "c" * 64,
-                         "code_paths": {k: {"honoured": True, "reason": "synthetic"} for k in ("autopilot", "automated_review", "network_capture")}}
+                         "code_paths": {k: {"honoured": True, "reason": "synthetic"} for k in ("autopilot", "automated_review", "network_capture", "selected_tools", "automated_acquisition")}}
         self.inputs = {"downloads": str(self.downloads), "target": str(self.mo2), "trial": "Synthetic", "runtime": "1.6.1170"}
         self.preflight = mock.Mock()
 
@@ -9778,6 +10034,7 @@ class BoundaryGuardTests(ProtectionFixture):
             where = (name, _sys._getframe(1).f_code.co_name)
             state["asked"].append(where)
             if where == (entry, caller) and state["asked"].count(where) == nth:
+                state["target_before"] = tree(self.mo2)
                 state["armed"] = True
             return real(owned, name, **kwargs)
         for patch in (mock.patch.object(ap, "stage_guard", guard),
@@ -9787,15 +10044,11 @@ class BoundaryGuardTests(ProtectionFixture):
         return state
 
     def test_activity_at_the_ownership_claim_defers_before_the_target_lock(self):
-        self.add()
-        state = self.arm_at("install_publish", "claim")
-        before = tree(self.mo2)
-        owned = self.session()
-        exc = self.stopped("NO_OBSERVATION_OWNER_ACTIVE", owned.__enter__)
+        state, owned, exc, before = self.deferred_driver("install_publish", "claim")
         self.assertEqual((exc.terminal, exc.exit_code), ("DEFER", 4))
         self.assertIn(("install_publish", "claim"), state["asked"])
         self.assertEqual((owned.result["terminal"], owned.result["exit"]), ("DEFER", 4))
-        self.assertEqual(self.dispatches, [])
+        self.assertEqual([stage for stage, _ in self.dispatches], ["hardware", "selection", "acquire"])
         self.assertEqual(tree(self.mo2), before, "no target lock, no write to the target")
 
 
@@ -9813,12 +10066,22 @@ class BoundaryGuardTests(ProtectionFixture):
             exc = self.stopped("NO_OBSERVATION_OWNER_ACTIVE", driver.run)
         return state, owned, exc, before
 
+    def test_activity_at_the_selected_tool_boundary_defers_before_provisioning(self):
+        state, owned, exc, before = self.deferred_driver("tool_provisioning", "selected_guard")
+        self.assertEqual((exc.terminal, exc.exit_code), ("DEFER", 4))
+        self.assertIn(("tool_provisioning", "selected_guard"), state["asked"])
+        self.assertEqual((owned.result["terminal"], owned.result["exit"]), ("DEFER", 4))
+        self.assertEqual([stage for stage, _ in self.dispatches], ["hardware", "selection"])
+        self.assertIsNone(getattr(owned.j.artifacts, "current_seal", None))
+        self.assertFalse({"ownership", "acquire", "install"} & {row["stage"] for row in owned.j.state["outcomes"]})
+        self.assertEqual(tree(self.mo2), before)
+
     def test_activity_at_the_acquisition_boundary_defers_before_the_command(self):
         state, owned, exc, before = self.deferred_driver("acquisition_cache_write", "guarded", nth=2)   # the quarantine of the one candidate asks first; the second is acquire
         self.assertEqual((exc.terminal, exc.exit_code), ("DEFER", 4))
         self.assertEqual(state["asked"].count(("acquisition_cache_write", "guarded")), 2)
         self.assertEqual((owned.result["terminal"], owned.result["exit"]), ("DEFER", 4))
-        self.assertEqual([stage for stage, _ in self.dispatches], ["hardware", "plan"], "the acquire command is never dispatched")
+        self.assertEqual([stage for stage, _ in self.dispatches], ["hardware", "selection"], "the acquire command is never dispatched")
         self.assertEqual(self.unlocked(tree(self.mo2)), self.unlocked(before))
 
     def test_activity_at_the_quarantine_boundary_defers_before_the_first_copy(self):
@@ -9833,8 +10096,8 @@ class BoundaryGuardTests(ProtectionFixture):
         state, owned, exc, before = self.deferred_driver("install_publish", "guarded")
         self.assertEqual((exc.terminal, exc.exit_code), ("DEFER", 4))
         self.assertEqual((owned.result["terminal"], owned.result["exit"]), ("DEFER", 4))
-        self.assertEqual([stage for stage, _ in self.dispatches], ["hardware", "plan", "acquire"], "the install command is never dispatched")
-        self.assertEqual(self.unlocked(tree(self.mo2)), self.unlocked(before), "no mod folder, journal or receipt is written to the target")
+        self.assertEqual([stage for stage, _ in self.dispatches], ["hardware", "selection", "acquire"], "the install command is never dispatched")
+        self.assertEqual(self.unlocked(tree(self.mo2)), self.unlocked(state["target_before"]), "no mod folder, journal or receipt is written to the target")
         self.assertFalse(list(self.mo2.glob("modops/new-installs/*/receipt.json")))
 
     def test_every_other_observation_is_idle_and_the_run_completes_with_no_activity(self):
@@ -9846,8 +10109,47 @@ class BoundaryGuardTests(ProtectionFixture):
             result = driver.run()
         self.assertEqual((result["terminal"], result["exit"]), ("TRIAL_INSTALLED_AUDITED", 0))
         self.assertIn(("install_publish", "claim"), state["asked"])
-        self.assertEqual({entry for entry, _ in state["asked"]}, {"install_publish", "acquisition_cache_write"})
+        self.assertEqual({entry for entry, _ in state["asked"]}, {"install_publish", "acquisition_cache_write", "tool_provisioning"})
         self.assertEqual(state["asked"].count(("install_publish", "guarded")), 1)
+
+
+class RollbackDiagnosticTests(unittest.TestCase):
+    def setUp(self):
+        from test_modops_acquire import AcquireTests
+        self.fixture = AcquireTests()
+        self.addCleanup(self.fixture.doCleanups)
+        self.fixture.setUp()
+        self.target = make_mo2(self.fixture.dir / "target")
+        self.assertEqual(self.fixture.make_plan(target=self.target), 0)
+        self.store = self.fixture.seal.journal.artifacts
+        self.before = tree(self.target), tree(self.fixture.dir / "downloads")
+
+    def reject(self, document):
+        def backend(argv):
+            failure = SystemExit(5)
+            failure.modops_failure_report = document
+            raise failure
+        with self.assertRaises(ap.Stop) as raised:
+            ap._command(self.store, "install", [], "probe/install", "probe/install/receipt.json",
+                main=backend, receipt_path=self.target / "unused-receipt.json", dispatch_check=lambda: None)
+        self.assertEqual((raised.exception.terminal, raised.exception.exit_code), ("ROLLBACK_FAILED", 5))
+        self.assertIsNone(self.store.record("probe/install/report.json"))
+        self.assertIsNone(self.store.record("probe/install/command.json"))
+        self.assertFalse((self.store.root / "work/probe/install/command/report.json").exists())
+        self.assertEqual((tree(self.target), tree(self.fixture.dir / "downloads")), self.before)
+        self.assertEqual(self.fixture.net.calls, [])
+        self.assertFalse((self.fixture.dir / "cache").exists())
+
+    def test_non_document_cannot_become_failure_evidence(self):
+        self.reject(["not a stage report"])
+
+    def test_success_report_cannot_replace_rollback_failure(self):
+        self.reject(modops.StageReport("install-new-modlist").to_json())
+
+    def test_oversized_diagnostic_cannot_consume_unbounded_failure_storage(self):
+        report = modops.StageReport("install-new-modlist").to_json()
+        report.update(status="ROLLBACK_FAILED", oversized="x" * ap.REPORT_LIMIT)
+        self.reject(report)
 
 
 if __name__ == "__main__":

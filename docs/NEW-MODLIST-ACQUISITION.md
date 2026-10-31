@@ -1,12 +1,14 @@
 # New modlist acquisition (`acquire-new-modlist`)
 
-`python tools/modops.py acquire-new-modlist` fetches a [planner](NEW-MODLIST-PLANNER.md) `SELECTED` plan's exact SHA256-bound archives into a dedicated cache. No extraction, installation, enablement, patching or launch. A `COMPLETE` result feeds the separate [trial installer](NEW-MODLIST-INSTALL.md); conflicts, generators, zh-TW and runtime qualification remain open.
+`python tools/modops.py acquire-new-modlist` accepts only the immutable install-plan projection of a current, parent-indexed S5 seal. A legacy [planner](NEW-MODLIST-PLANNER.md) `SELECTED` document is not acquisition authority. The command fetches exact SHA256-bound archives into a dedicated cache; it does not extract, install, enable, patch or launch. A `COMPLETE` manifest binds the seal digest and feeds the separate [trial installer](NEW-MODLIST-INSTALL.md).
 
-**No production catalogue exists.** `tests/test_modops_acquire.py` uses invented candidates, hosts, keys and archives with fake transport, never real-mod recommendations.
+**Production acquisition remains disabled.** `selected_tools` and `automated_acquisition` are not enabled by this cutover. Current S3 observations do not supply qualified S4 resource/quality evidence, and the shipped S5 tool mappings are empty. Missing evidence stays unknown; it is not replaced with synthetic qualification. Tests use temporary S4/S5 fixtures, invented hosts and archives, and fake transport.
+
+The owned driver currently has no production producer for the indexed S4 input descriptor. Missing input ends as `NOTHING_ELIGIBLE` / `S4_EVIDENCE_UNAVAILABLE`, before selection or acquisition; the CLI example below is not a route around that missing evidence.
 
 ```powershell
 # check (the default): nothing is requested, copied or written except the report
-python tools/modops.py --report acq-check.json acquire-new-modlist --plan plan.json --candidates candidates.json --request request.json --hardware hardware.json --cache <cache> --manifest acquisition.json [--local <folder> ...] [--target-mo2 <MO2>]
+python tools/modops.py --report acq-check.json acquire-new-modlist --sealed-root <owned-selected-root> --seal-sha256 <exact-digest> --plan <owned-projection> --candidates candidates.json --request request.json --hardware hardware.json --cache <cache> --manifest acquisition.json [--local <folder> ...] [--target-mo2 <MO2>]
 # acquire
 python tools/modops.py --report acq-report.json acquire-new-modlist ... --execute [--max-mib 8192] [--deadline-s 3600] [--min-free-mib 2048]
 ```
@@ -14,20 +16,25 @@ python tools/modops.py --report acq-report.json acquire-new-modlist ... --execut
 | Exit | Meaning |
 |---|---|
 | 0 | `--execute`: every archive is verified in the cache and the manifest is `COMPLETE`. Check mode: `SKIPPED`, nothing acquired, nothing needs a person |
-| 3 | NEEDS_HUMAN: a manual download or a Nexus entitlement is missing, or the plan is `BLOCKED` |
-| 4 | DEFER: a rate limit, network failure, truncation or deadline; rerun later |
+| 3 | NEEDS_HUMAN: an eligible sealed route lacks Nexus entitlement, or its current acquisition capability is disabled |
+| 4 | DEFER: owner activity, a rate limit, network failure, truncation or deadline; this is not permission to resume an owned pipeline run |
 | 1 | FAIL: a refused plan, input or path, a wrong hash, an oversize archive, a cache conflict or a refused destination |
 
-## The plan must still be the plan
+## Seal and immutable projection
 
-Before anything else, the acquirer reads the plan (strict JSON, 16 MiB) and the three planner inputs, and computes the plan again with the current `modops.py` (and `--target-mo2`, when the plan named a target: only its mod folder names are read). The supplied plan must be byte-identical to that result, as `plan-new-modlist` wrote it.
+The [owned pipeline](AUTOPILOT.md#sealed-selection-and-downstream-cutover-s6a) records S4 selection, the five predecessor lifecycle receipts, and S5 validation/provision/seal/verify before producing the plan. Projection does not rerun the legacy selector. Its exact variants, options, dependencies, source identities, request and target remain bound to the S4 proposal and seal.
 
-- `ACQUIRE_PLAN_STALE`: another planner build, changed input bytes (whitespace included) or a changed target made the plan. Make a new plan.
-- `ACQUIRE_PLAN_TAMPERED`: the plan's bytes were edited (line endings included).
-- `ACQUIRE_PLAN_BLOCKED` (exit 3), `ACQUIRE_PLAN_UNSUPPORTED`, `ACQUIRE_PLAN_INCOMPLETE`: nothing to acquire.
-- `ACQUIRE_CATALOGUE_SYNTHETIC`: a synthetic catalogue can be checked but never acquired. `owner-reviewed` is the catalogue's own claim; the acquirer does not verify it.
+Acquisition and installation check the current seal internally, including direct API calls with previously prepared writers. Verification checks the parent journal and indexed files, current policy/consent/formal baseline, S5 proof, exact plan bytes and bound inputs. Acquisition rechecks at requests and publication boundaries; the owned driver checks before and after dependent stages. A cached context is not authorization.
 
-The plan's `authorizes_download_or_install: false` stays true of the plan. Acquisition happens only with the separate `--execute`; without it the command is a check.
+The Nexus adapter also checks the seal before reading a key or querying account entitlement. Direct adapter calls without a current seal make no entitlement, metadata or download request and create no cache.
+
+- `PLAN_SEAL_REQUIRED`: no owned selected root or exact digest was supplied.
+- `PLAN_SEAL_STALE`, `PLAN_SEAL_INVALID`, `PLAN_SEAL_INVALIDATED`: the current binding or proof is no longer usable.
+- `PLAN_SEAL_PROJECTION_MISMATCH`: plan, run/trial, target, proposal binding or input bytes do not match.
+- These refusals publish no ordinary acquisition manifest or command report. Guarded invalidation preserves old seal records; restoring bytes does not authorize reuse.
+- A valid seal does not bypass the existing synthetic-catalogue, archive, cache, destination or installer checks.
+
+`--execute` remains necessary but is not sufficient. Neither that flag nor a legacy plan creates a seal or enables a capability.
 
 ## Retrieval routes
 
@@ -35,12 +42,12 @@ Each candidate may declare `source.retrieval` (see the planner contract). The ro
 
 | Route | What is fetched |
 |---|---|
-| `manual` (default) | Nothing. The archive must be in a `--local` folder; otherwise a human action names the page, file, version and SHA256 |
+| `manual` | Pre-selection information only: `ACQUIRE_MANUAL` / `MANUAL_DOWNLOAD`, with exact page, file, version and expected SHA256 and no website request. It is unsupported by S4 and cannot enter a sealed acquisition/install plan |
 | `https` | The reviewed public URL (a DNS host on port 443, no credentials, no signed-link parameters) |
 | `github-release` | The asset named `source.file_name` of `repo` at `tag`, via the GitHub API. A published asset digest must equal the expected SHA256. `GITHUB_TOKEN` (optional) goes only to `api.github.com` |
 | `nexus` | Only for a Premium account: the account check `users/validate.json` comes first; a non-Premium, unknown or missing entitlement (or no key) ends as `ENTITLEMENT_REQUIRED` with the exact file page and **no download-link request**. With Premium: the file record must name `source.file_name` for exactly `mod_id`/`file_id`, then one `download_link.json` request |
 
-The Nexus key is the one `nexus-check` uses (`NEXUS_API_KEY`, else MO2's saved login). It is sent only to `api.nexusmods.com`, whose requests never follow redirects, and it is never written to a report, manifest, error or log. Only `is_premium` of the account answer is read. Signed download links stay in memory. Login, CAPTCHA, payment and entitlement pages are never automated; a non-Premium account downloads by hand (Slow download is fine) and reruns with `--local`.
+The Nexus key is the one `nexus-check` uses (`NEXUS_API_KEY`, else MO2's saved login). It is sent only to `api.nexusmods.com`, whose requests never follow redirects, and it is never written to a report, manifest, error or log. Only `is_premium` of the account answer is read. Signed download links stay in memory. Login, CAPTCHA, payment and entitlement pages are never automated. An owner-supplied file does not convert a manual source into a qualified sealed route. Typed external-file handoff, local-source re-entry, quota/reset handling and shared acquisition-budget carry belong to the separate S6b contract; this cutover does not claim them.
 
 ## Order, cache and resume
 
@@ -50,7 +57,7 @@ Archives are handled in plan order. For each one: a verified copy in the cache, 
 - A cached file is hashed every run. The right bytes are `ACQUIRED` without any request; other bytes, a link or a hard-linked file are a `CACHE_CONFLICT`, kept for inspection and never replaced or deleted. A cached file larger than `--max-mib` is `OVERSIZE` before it is hashed, and is kept.
 - Downloads and local copies stream into a new, exclusively created `partial/<sha256>.<random>.part`, are checked for size, free space and SHA256, and are then moved to their final name without replacing anything. On any failure only that partial file is removed. Partial files of other runs are reported and kept.
 - Free space: a known size (a local copy, a `Content-Length`) must fit above `--min-free-mib` before the first byte. While writing, no block is written beyond the room measured above the reserve; the drive is measured again whenever a block does not fit and every 64 MiB, so an unknown length (chunked) never writes into the reserve. The count is in bytes; file-system allocation granularity can use slightly more.
-- Resume is file-granular: a rerun keeps every verified archive and requests only the missing ones. There are no byte-range resumes.
+- Verified-cache reuse is file-granular; there are no byte-range resumes. It does not authorize resuming a terminal owned run or reusing an invalidated seal. A new owned run needs fresh evidence and its own selection/seal.
 
 ## Network boundaries
 
@@ -64,19 +71,20 @@ Archives are handled in plan order. For each one: a verified copy in the cache, 
 
 ## Paths
 
-Every path is checked before any input is read, with the planner's rules: ordinary spellings (no device or extended-length prefix, stream colon or trailing dot or space), one local or UNC namespace.
+Seal verification precedes destination authorization. Existing spelling and namespace checks still apply before ordinary output writers are admitted: ordinary spellings only (no device or extended-length prefix, stream colon or trailing dot or space), one local or UNC namespace.
 - The implicit roots (the target's game folder and the configured MO2 instance and game) take part in the spelling and namespace checks too, before either writer exists: a configured MO2 on a local drive while the given paths go through a UNC share is refused, because the two spellings cannot be proven disjoint.
 - A configured root on a drive that does not resolve refuses the run as well.
 - The cache must not overlap the target MO2 instance, its game folder, the configured MO2 instance or game, the inputs or any `--local` folder.
 - `--manifest` and `--report` must be outside the target, those folders, the cache and every `--local` folder (read only: a report never replaces a downloaded archive), must not be an input or each other, and must not be a link or a hard-linked file.
-- A malformed plan changes nothing here: the destinations are checked before the plan is read.
-- A plan whose `planner` or `inputs` field has the wrong type is `ACQUIRE_PLAN_TAMPERED`.
+- A malformed or edited projection is refused without an ordinary manifest or report.
 - A refused `--report` is never written, not even by the final report.
 - Outputs are written through a new, exclusively created temporary file.
 - The checks cannot close every race with another process changing folders between the check and the write.
 
-## The manifest (`modops.new-modlist-acquisition.v1`, `--execute` only)
+## The manifest (`modops.new-modlist-acquisition.v3`, `--execute` only)
 
-`status` (`COMPLETE` or `INCOMPLETE`), the plan's file, `plan_id`, bytes and SHA256, the input bindings, the acquirer's SHA256, the catalogue, the cache root, and one item per archive: `state`, `status`, `code`, `detail`, and for `ACQUIRED` its `origin` (`cache`, `local`, `https`, `github-release`, `nexus`), `bytes` and cache-relative `path`. States: `ACQUIRED`, `MANUAL_DOWNLOAD`, `ENTITLEMENT_REQUIRED`, `HASH_MISMATCH`, `CACHE_CONFLICT`, `OVERSIZE`, `INSUFFICIENT_SPACE`, `NETWORK_FAILED`, `RATE_LIMITED`, `NOT_ATTEMPTED`, `BLOCKED`; check mode also reports `LOCAL_AVAILABLE` and `WOULD_FETCH`.
+The owned S6a projection is `modops.new-modlist-plan.v3`, acquisition manifests are v3, and newly emitted install receipts are `modops.new-modlist-install.v3`; each binds the current S5 seal. Historical v1 planner/manifest and historical v1/v2 install receipts remain readable by the bounded, read-only audit validator only. That compatibility is **not** authorization to acquire, install, resume, or launch, and a historical receipt cannot impersonate current automated-policy evidence. The legacy `plan-new-modlist` command still produces v1 planning evidence without a seal; it is never an acquisition authority.
+
+`status` (`COMPLETE` or `INCOMPLETE`), `seal_sha256`, the plan's file, `plan_id`, bytes and SHA256, the input bindings, the acquirer's SHA256, the catalogue, the cache root, and one item per archive: `state`, `status`, `code`, `detail`, and for `ACQUIRED` its `origin` (`cache`, `local`, `https`, `github-release`, `nexus`), `bytes` and cache-relative `path`. A manual source has no ordinary acquisition manifest because it cannot be selected and sealed. The installer rejects a manifest from another seal.
 
 `install_inputs` (the plan's, with `archive_path`) is filled only when every archive is `ACQUIRED`; otherwise it is empty. `gaps` always lists what acquisition does not establish: the catalogue's claims, that a matching hash is not authenticity or safety, uninspected archive contents, that acquisition installs nothing (`INSTALL_NOT_RUN`), and the missing conflict, generator, zh-TW and runtime stages.

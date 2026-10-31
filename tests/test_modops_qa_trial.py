@@ -2447,7 +2447,7 @@ class DefaultInstanceAuditTests(apt.ProtectionFixture):
         self.add(1, members={"One.esp": apt.plugin(), "One.bsa": apt.s34n_bsa()})
         rows = self.intake()
         planned = self.plan_downloads([self.inspect(row) for row in rows], {r["intake"]["id"]: r["requirements"] for r in rows})
-        self.trial = apt.ap.TrialStages(self.store, planned["plan_path"], "hardware.json", self.mo2, "Equality", self.policy, before_mutation=self.before, owner_active=self.active)
+        self.seal_trial(planned, trial="Equality")
         acquired = self.trial.acquire("eq/acquire")
         installed = self.trial.install_trial(acquired["manifest_path"], "eq/install")
         real = self.root / "real-instance"

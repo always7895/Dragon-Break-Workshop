@@ -2370,6 +2370,21 @@ class RunOwnership:
             raise Stop("AUTOPILOT_OWNERSHIP_LOST")
 
 
+_ARTIFACT_KEYS = {}
+
+
+def _artifact_key(rel):
+    """api.ni_key(api.ni_member(rel, "artifact")): a pure function of the path text, memoized because Artifacts.record scans every
+    indexed file for every lookup (a sealed run lists hundreds of files); a refusal (ModopsError) is never memoized."""
+    key = _ARTIFACT_KEYS.get(rel)
+    if key is None:
+        key = api.ni_key(api.ni_member(rel, "artifact"))
+        if len(_ARTIFACT_KEYS) >= 65536:
+            _ARTIFACT_KEYS.clear()
+        _ARTIFACT_KEYS[rel] = key
+    return key
+
+
 class Artifacts:
     """Immutable artifacts and conservative disk accounting, optionally bound by RunJournal.
 
@@ -2407,8 +2422,8 @@ class Artifacts:
         return parent / parts[-1]
 
     def record(self, rel):
-        key = api.ni_key(api.ni_member(rel, "artifact"))
-        found = [r for r in self.files if api.ni_key(api.ni_member(r["path"], "artifact")) == key]
+        key = _artifact_key(rel)
+        found = [r for r in self.files if _artifact_key(r["path"]) == key]
         if found and found[0]["path"] != rel:
             raise Stop("AUTOPILOT_FILE_CHANGED")
         return found[0] if found else None
@@ -3161,7 +3176,7 @@ def synthesize_attempt(artifacts, attempt, request, candidates, requirements, po
 # from listed inputs, with mandatory mutation/protection callbacks.
 PLANNING_COMMANDS = {
     "hardware": ("hardware", "--json", "modops.hardware.v1"),
-    "plan": ("plan-new-modlist", "--out", api.NEW_PLAN_SCHEMA),
+    "plan": ("plan-new-modlist", "--out", api.NEW_PLAN_LEGACY_SCHEMA),
 }
 COMMANDS = dict(PLANNING_COMMANDS, acquire=("acquire-new-modlist", "--manifest", api.ACQ_SCHEMA),
                 install=("install-new-modlist", None, api.NI_RECEIPT),
@@ -3169,7 +3184,8 @@ COMMANDS = dict(PLANNING_COMMANDS, acquire=("acquire-new-modlist", "--manifest",
                    "audit": ("audit-new-trial", None, api.AUDIT_SCHEMA)})
 AUDIT_INCOMPLETE_CODES = api.AUDIT_LAUNCH_PASSABLE  # one shared object: the (e) classes (modops.audit_launch_gate)
 FINAL_FAILURES = frozenset({"FAIL", "HARD_STOP", "ROLLBACK_FAILED"})
-COMMAND_SCHEMA = "modops.autopilot-command.v1"
+COMMAND_SCHEMA = "modops.autopilot-command.v2"  # carries the seal digest of a plan-dependent command
+COMMAND_SCHEMA_V1 = "modops.autopilot-command.v1"  # historical (pre-S6a) records: no seal digest, never plan-dependent authority
 COMMAND_LIMIT = 16 << 20
 REPORT_LIMIT = 1 << 20
 
@@ -3322,6 +3338,11 @@ def _command(artifacts, stage, args, prefix, artifact_rel, *, main=None, receipt
     Wall time is checked at return (in-process Python cannot safely be killed).
     """
     artifacts.check()
+    seal = getattr(artifacts, "current_seal", None) if stage in PLAN_DEPENDENT_COMMANDS else None
+    if stage in PLAN_DEPENDENT_COMMANDS:
+        if seal is None:
+            raise Stop("PLAN_SEAL_REQUIRED")
+        seal.require_current_seal(stage)
     if stage not in COMMANDS:
         raise Stop("AUTOPILOT_COMMAND_INVALID")
     command, flag, _ = COMMANDS[stage]
@@ -3360,6 +3381,8 @@ def _command(artifacts, stage, args, prefix, artifact_rel, *, main=None, receipt
     artifacts.check()
     if dispatch_check is not None:
         dispatch_check()
+    if seal is not None:
+        seal.require_current_seal(stage)
     stack = list(api._REPORTS)
     # main removes its stage before plan_write emits the report. That final
     # output() would otherwise leak into the outer autopilot report.
@@ -3368,8 +3391,9 @@ def _command(artifacts, stage, args, prefix, artifact_rel, *, main=None, receipt
     started = time.monotonic()
     stdout, stderr = _BoundedText(), _BoundedText()
     code = None
+    failure_report = None
     try:
-        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr), (seal.command_scope() if seal else contextlib.nullcontext()):
             try:
                 # --mo2 is global, not a hardware subparser option.
                 argv = ([*map(str, args), command] if stage == "hardware" else [command, *map(str, args)])
@@ -3377,6 +3401,8 @@ def _command(artifacts, stage, args, prefix, artifact_rel, *, main=None, receipt
                 code = (main or api.main)(["--report", str(report_path), *argv, *tail])
             except SystemExit as exc:
                 code = exc.code
+                if stage == "install" and type(code) is int and code == 5:
+                    failure_report = getattr(exc, "modops_failure_report", None)
                 if isinstance(code, str):  # local_setting's malformed-config exit has normal process status 1
                     stderr.write(code[:65536])
                     code = 1
@@ -3402,12 +3428,15 @@ def _command(artifacts, stage, args, prefix, artifact_rel, *, main=None, receipt
         on_exit_five()
     if not rollback_failed:
         postflight()
+        if seal is not None:
+            seal.require_current_seal(stage)
     try:
         writer = artifacts.failure_writer(reservation=artifacts._rollback_reserve) if rollback_failed else artifacts
         # local_setting/argparse can exit before a report exists. Preserve the
         # exit, never invent a PASS or let an absent report authorize progress.
         result = {"schema": COMMAND_SCHEMA, "stage": stage, "exit": code, "report": None, "artifact": None,
-                  "output_key": str(output), "stdout": stdout.getvalue(), "stderr": stderr.getvalue()}
+                  "output_key": str(output), "stdout": stdout.getvalue(), "stderr": stderr.getvalue(),
+                  "seal_sha256": seal.sha256 if seal is not None else None}
         for path, rel, key, limit in ((report_path, report_rel, "report", report_limit),
                                        (output, artifact_rel, "artifact", COMMAND_LIMIT)):
             if key == "artifact" and stage in ("install", "install-probe"):
@@ -3419,6 +3448,16 @@ def _command(artifacts, stage, args, prefix, artifact_rel, *, main=None, receipt
                     continue
             if api.ni_lookup(path) != "absent":
                 writer.put(rel, _read_created(path, limit), stage)
+                result[key] = rel
+            elif key == "report" and rollback_failed and failure_report is not None:
+                # Never revive the ordinary report writer after a lost seal.
+                # Exit 5 diagnostics use only the precharged owned failure journal.
+                raw_report = canonical(failure_report)
+                if len(raw_report) > limit:
+                    raise Stop("AUTOPILOT_COMMAND_OUTPUT_LIMIT")
+                if _stage_report(raw_report, command)["status"] != "ROLLBACK_FAILED":
+                    raise Stop("AUTOPILOT_EVIDENCE_INVALID")
+                writer.put(rel, raw_report, stage)
                 result[key] = rel
         writer.json(result_rel, result, stage)
         if rollback_failed:
@@ -3489,13 +3528,19 @@ def autopilot_outcome(artifacts, result_rel, *, facts=frozenset(), owner_active=
     audit is NOT terminal (the run goes on to the runtime stages) and a run that asked for a launch never ends 0.
     """
     result = _decode(artifacts.read(result_rel))
-    if (not isinstance(result, dict) or set(result) != {"schema", "stage", "exit", "report", "artifact", "output_key", "stdout", "stderr"}
-            or result["schema"] != COMMAND_SCHEMA or not isinstance(result["stage"], str) or result["stage"] not in COMMANDS
+    historical = isinstance(result, dict) and result.get("schema") == COMMAND_SCHEMA_V1
+    keys = {"schema", "stage", "exit", "report", "artifact", "output_key", "stdout", "stderr"}
+    if (not isinstance(result, dict) or set(result) != (keys if historical else keys | {"seal_sha256"})
+            or result["schema"] not in (COMMAND_SCHEMA, COMMAND_SCHEMA_V1) or not isinstance(result["stage"], str) or result["stage"] not in COMMANDS
             or not (result["artifact"] is None or isinstance(result["artifact"], str))
             or type(result["exit"]) is not int or result["exit"] not in (0, 1, 2, 3, 4, 5)
             or not all(isinstance(result[k], str) for k in ("output_key", "stdout", "stderr"))):
         raise Stop("AUTOPILOT_EVIDENCE_INVALID")
     stage, exit_code = result["stage"], result["exit"]
+    seal = getattr(artifacts, "current_seal", None)
+    if stage in PLAN_DEPENDENT_COMMANDS and (historical or not api.toolkit_sibling("autonomy")._hex(result["seal_sha256"])
+            or seal is not None and result["seal_sha256"] != seal.sha256):
+        raise Stop("PLAN_SEAL_PROJECTION_MISMATCH")
     command, _, schema = COMMANDS[stage]
     if not isinstance(result["report"], str):
         raise Stop("AUTOPILOT_REPORT_MISSING", details={"stage": stage, "exit": exit_code})
@@ -3509,7 +3554,7 @@ def autopilot_outcome(artifacts, result_rel, *, facts=frozenset(), owner_active=
     # them is HARD_STOP before classify. A result that falls in no listed row is classified for the report only and ends at AUTOPILOT_OUTCOME_UNLISTED below, after the
     # evidence checks, as it always did.
     row = _command_row(stage, exit_code, rep["status"], causal, codes)
-    verdict = autonomy.adjudicate_stage_result(stage, {"schema": result["schema"], "exit_code": exit_code, "mods": (), "facts": facts, "code": row})
+    verdict = autonomy.adjudicate_stage_result(stage, {"schema": autonomy.COMMAND_RESULT_SCHEMA, "exit_code": exit_code, "mods": (), "facts": facts, "code": row})
     listed = verdict.reason != "UNKNOWN_RESULT_SCHEMA"
     if not listed:
         if row is not None:
@@ -4023,6 +4068,212 @@ def ini_seed_record(raw):
     return doc
 
 
+SELECTION_INPUTS = "selection-inputs.json"
+COMMAND_SEAL = None
+
+
+def selected_stage_bindings(root, stage, *, owned=None):
+    tc = toolchain_module()
+    if owned is None:
+        bindings = tc.selected_cli_guard(api, root)
+        snapshot = api.toolkit_sibling("autonomy").status()
+    else:
+        owned.boundary()
+        owned.p._formal_verify(final=owned.guard is not None)
+        snapshot = api.toolkit_sibling("autonomy").status()
+        if snapshot.get("code_paths", {}).get("selected_tools", {}).get("honoured") is not True:
+            raise Stop("AUTONOMY_DISABLED", "AUTONOMY_DISABLED", 3)
+        tc._selected_root(api, root, [path for _, path in api.pd_protected_roots()] + owned.p.formal.roots)
+        bindings = {"policy_sha256": snapshot["policy_sha256"], "amendment_sha256": snapshot["amendment_section_sha256"],
+                    "consent_sha256": snapshot["consent_sha256"], "consent_revision": snapshot["consent_revision"],
+                    "formal_baseline_sha256": digest(owned.p.formal.raw)}
+        tc._selected_bindings(bindings)
+    if stage == "acquire":
+        if snapshot.get("code_paths", {}).get("automated_acquisition", {}).get("honoured") is not True:
+            raise Stop("AUTONOMY_DISABLED", "AUTONOMY_DISABLED", 3)
+    return bindings
+
+
+def selection_request(artifacts):
+    """Assemble S4 only from indexed upstream evidence; absence never becomes qualification."""
+    if artifacts.record(SELECTION_INPUTS) is None:
+        raise Stop("NOTHING_ELIGIBLE", "NOTHING_ELIGIBLE", 3, details={"reason": "S4_EVIDENCE_UNAVAILABLE"})
+    refs = _decode(artifacts.read(SELECTION_INPUTS))
+    keys = ("inventory", "supported", "matrix", "baseline", "variants", "categories", "pins")
+    if not isinstance(refs, dict) or set(refs) != {*keys, "search_limit", "evidence"}:
+        raise Stop("AUTOPILOT_EVIDENCE_INVALID")
+    request = {"schema": "modops.selection-request.v1", "search_limit": refs["search_limit"]}
+    for key in keys:
+        if not isinstance(refs[key], str):
+            raise Stop("AUTOPILOT_EVIDENCE_INVALID")
+        request[key] = _decode(artifacts.read(refs[key]))
+    return request
+
+
+def index_selected_files(artifacts, root, stage):
+    """Index only the new root just created by S5, never an external/adopted tree."""
+    root = Path(root)
+    root.relative_to(artifacts.root)
+    for folder, directories, files in os.walk(root, followlinks=False):
+        plain_chain(Path(folder))
+        for name in directories:
+            plain_chain(Path(folder) / name)
+        for name in files:
+            path = Path(folder) / name
+            st = plain_file(path)
+            rel = path.relative_to(artifacts.root).as_posix()
+            if artifacts.record(rel) is not None:
+                artifacts.read(rel)
+                continue
+            artifacts.check()
+            artifacts.charge(st.st_size)
+            artifacts.files.append({"path": rel, "sha256": api.sha256_file(path), "bytes": st.st_size, "stage": stage})
+            artifacts.checkpoint()
+
+
+def prepare_selected_run(artifacts, prefix, request_rel, proposal_rel, evidence, *, trial, baseline_root, protected_roots, guard):
+    """S4 -> five actual evidence receipts -> fixed S5 actions -> parent-bound seal."""
+    tc = toolchain_module()
+    request, proposal = _decode(artifacts.read(request_rel)), _decode(artifacts.read(proposal_rel))
+    tc.validate_selected_requirements(api, request, proposal)
+    autonomy = api.toolkit_sibling("autonomy")
+    if set(evidence) != set(autonomy.LIFECYCLE_STATES[:4]):
+        raise Stop("AUTOPILOT_EVIDENCE_INVALID")
+    run_id = artifacts.root.name
+    chain = []
+    for state in autonomy.LIFECYCLE_STATES[:5]:
+        observed = digest(canonical(proposal)) if state == "SELECTED_UNSEALED" else digest(artifacts.read(evidence[state]))
+        chain.append(autonomy.lifecycle_receipt(state, run_id, chain[-1]["sha256"] if chain else None, observed))
+    if autonomy.lifecycle_problem(chain) is not None:
+        raise Stop("AUTOPILOT_EVIDENCE_INVALID")
+    artifacts.json(prefix + "/lifecycle.json", chain, "selected-tools")
+    bindings = guard()
+    root = tc.create_selected_run(api, artifacts.root, request, proposal, chain, bindings,
+        trial_id=api.sealed_trial_id(trial), protected_roots=protected_roots, baseline_root=baseline_root, before_mutation=guard)
+    index_selected_files(artifacts, root, "selected-tools")
+    for action in ("validate", "provision", "seal", "verify"):
+        guard()
+        result = tc.selected_command(api, root, action)
+        guard()
+        index_selected_files(artifacts, root, "selected-tools")
+        artifacts.json(prefix + "/" + action + ".json", result, "selected-tools")
+    sealed = tc.verify_selected_plan(api, root, bindings=guard(), before_mutation=guard)
+    relative = root.relative_to(artifacts.root).as_posix()
+    bound = {"schema": "modops.autopilot-seal-binding.v1", "root": relative, "sha256": tc._selected_digest(sealed),
+             "file_sha256": digest(artifacts.read(relative + "/plan-seal.json")),
+             "run_id": sealed["run_id"], "trial_id": sealed["trial_id"], "parent_identity": api.ni_file_id(artifacts.root)}
+    rel = prefix + "/binding.json"
+    artifacts.json(rel, bound, "selected-tools")
+    artifacts.current_seal = CurrentSeal(root, bound["sha256"], guard=guard, artifacts=artifacts, binding_rel=rel)
+    artifacts.current_seal.require_current_seal("selected-tools")
+    return rel
+
+
+class CurrentSeal:
+    """Fresh S5 proof tied to an indexed parent journal; never a cached authorization."""
+    def __init__(self, root, sha256, *, guard=None, artifacts=None, binding_rel=None):
+        self.tc = toolchain_module()
+        self.root, self.sha256 = Path(root), sha256
+        self.guard = guard
+        self.artifacts, self.binding_rel = artifacts, binding_rel
+        self.failed = False
+
+    def bindings(self, stage):
+        return self.guard(stage) if self.guard is not None else selected_stage_bindings(self.root, stage)
+
+    @contextlib.contextmanager
+    def command_scope(self):
+        global COMMAND_SEAL
+        previous = COMMAND_SEAL
+        if previous is not None and previous is not self:
+            raise Stop("PLAN_SEAL_CONTEXT_CONFLICT")
+        COMMAND_SEAL = self
+        try:
+            yield
+        finally:
+            COMMAND_SEAL = previous
+
+    def parent_store(self, *, check=True):
+        if check and self.artifacts is not None:
+            self.artifacts.check()
+        parent = self.root.parent
+        if _read_created(parent / RUN_MARKER, len(RUN_MARKER_BYTES)) != RUN_MARKER_BYTES:
+            raise Stop("PLAN_SEAL_PARENT_INVALID")
+        doc = _decode(_read_created(parent / "run.json", RUN_LIMIT))
+        caps = dict.fromkeys(COUNTERS, 1 << 62)
+        RunJournal._validate(doc, caps)
+        if doc["terminal"] is not None or self.artifacts is None and doc["active"] is not None:
+            raise Stop("PLAN_SEAL_INTENT_UNRESOLVED")
+        self.parent_document = doc
+        if self.artifacts is not None:
+            if self.artifacts.root != parent or self.artifacts.files != doc["files"]:
+                raise Stop("PLAN_SEAL_PARENT_INVALID")
+            return self.artifacts
+        def refuse_write():
+            raise Stop("AUTOPILOT_INSPECTION_ONLY")
+        return Artifacts(parent, doc["files"], doc["counters"], caps, checkpoint=refuse_write, check=lambda: None)
+
+    def invalidate(self, reason="BINDING_DRIFT"):
+        self.failed = True
+        downstream = [] if self.artifacts is None else [r["sha256"] for r in self.artifacts.files
+            if r["stage"] in ("acquire", "install", "install-probe", "audit", *LOCALIZE_STAGES, *RUNTIME_GATED)]
+        if api.ni_lookup(self.root / "invalidation.json") == "absent":
+            try:
+                self.tc.invalidate_selected_plan(api, self.root, sealed_sha256=self.sha256,
+                    downstream=downstream, reason=reason, before_mutation=lambda: self.bindings("invalidate"))
+            except (self.tc.ToolchainError, Stop, OSError, ValueError):
+                # Never bypass a lost owner/activity/formal-save guard with a fallback writer.
+                return False
+        return True
+
+    def require_current_seal(self, stage):
+        if self.failed:
+            raise Stop("PLAN_SEAL_INVALIDATED")
+        if not isinstance(self.sha256, str) or not re.fullmatch(r"[0-9a-f]{64}", self.sha256):
+            raise Stop("PLAN_SEAL_REQUIRED")
+        try:
+            bindings = self.bindings(stage)
+        except self.tc.ToolchainError as exc:
+            self.failed = True
+            if exc.code == "SELECTED_DEFER":
+                raise Stop("OWNER_ACTIVE", "DEFER", 4) from exc
+            raise Stop(exc.code) from exc
+        # Journal, owner and cap Stops of the run itself are not seal drift: they pass through unchanged and never invalidate.
+        if self.artifacts is not None:
+            self.artifacts.check()
+        try:
+            a = self.parent_store(check=False)  # the run's own check already ran above, outside the invalidating try
+            if any(self.parent_document[key] != bindings[key] for key in ("policy_sha256", "consent_sha256")):
+                raise Stop("PLAN_SEAL_STALE")
+            relative = self.root.relative_to(a.root).as_posix()
+            matches = [r["path"] for r in a.files if r["stage"] == "selected-tools" and r["path"].endswith("/binding.json")]
+            if len(matches) != 1 or self.binding_rel is not None and matches[0] != self.binding_rel:
+                raise Stop("PLAN_SEAL_PARENT_INVALID")
+            bound = _decode(a.read(matches[0]))
+            if (bound["schema"] != "modops.autopilot-seal-binding.v1" or bound["root"] != relative
+                    or bound["sha256"] != self.sha256 or bound["parent_identity"] != api.ni_file_id(a.root)
+                    or bound["file_sha256"] != digest(a.read(relative + "/plan-seal.json"))):
+                raise Stop("PLAN_SEAL_STALE")
+            for rec in a.files:
+                if rec["path"].startswith(relative + "/") or rec["stage"] in ("selection", "projection", "hardware"):
+                    a.read(rec["path"])
+            sealed = self.tc.verify_selected_plan(api, self.root, bindings=bindings,
+                before_mutation=lambda: self.bindings(stage))
+            if self.tc._selected_digest(sealed) != self.sha256:
+                raise Stop("PLAN_SEAL_STALE")
+            if bound["run_id"] != sealed["run_id"] or bound["trial_id"] != sealed["trial_id"]:
+                raise Stop("PLAN_SEAL_PROJECTION_MISMATCH")
+            return sealed
+        except (self.tc.ToolchainError, Stop, OSError, ValueError, KeyError, TypeError) as exc:
+            self.invalidate()
+            code = exc.code if isinstance(exc, Stop) and exc.code.startswith("PLAN_SEAL_") else ("PLAN_SEAL_INVALIDATED" if getattr(exc, "code", None) == "SELECTED_INVALIDATED" else "PLAN_SEAL_INVALID")
+            raise Stop(code, details={"stage": stage, "sealed_sha256": self.sha256,
+                       "cause": getattr(exc, "code", type(exc).__name__)}) from exc
+
+
+PLAN_DEPENDENT_COMMANDS = frozenset({"acquire", "install", "install-probe", "audit"})
+
+
 class TrialStages:
     """Offline trial composition, NOT a run/resume controller or an authorization.
 
@@ -4059,7 +4310,12 @@ class TrialStages:
 
     def recheck(self):
         a = self.a
+        self.before_mutation()
         a.check()
+        self.seal = getattr(a, "current_seal", None)
+        if self.seal is None:
+            raise Stop("PLAN_SEAL_REQUIRED")
+        sealed = self.seal.require_current_seal("plan")
         if policy_caps(self.policy, a.series_spent) != a.caps:
             raise Stop("AUTOPILOT_POLICY_MISMATCH")
         routes = self.policy[1]["acquisition"]["routes"]
@@ -4079,6 +4335,16 @@ class TrialStages:
             body = a.read(self.sources + "/" + source["file"])
             if digest(body) != source["sha256"]:
                 raise Stop("AUTOPILOT_EVIDENCE_INVALID")
+        args = api.argparse.Namespace(**{k: str(a.path(v)) for k, v in self.paths.items()},
+                                      sources=str(a.path(self.sources + "/anchor").parent))
+        _, binding = api.plan_input(args.candidates, "candidates", allow_null=True, data=raw["candidates"])
+        context, _ = api.automated_plan_context(args, raw["candidates"], cat, binding)
+        request = _decode(_read_created(self.seal.root / "request.json", COMMAND_LIMIT))
+        expected = api.project_selected_plan(request, sealed, *context, plan["seal"]["target_summary"], self.target)
+        if (api.plan_json_bytes(expected) != raw["plan"]
+                or sealed["trial_id"] != api.sealed_trial_id(self.trial)):
+            self.seal.invalidate()
+            raise Stop("PLAN_SEAL_PROJECTION_MISMATCH")
         rows = {c["id"]: c for c in facts["candidates"]}
         items = plan.get("acquisition")
         if (not isinstance(items, list) or not items or [i.get("id") for i in items] != plan.get("install_order")
@@ -4100,7 +4366,8 @@ class TrialStages:
     def args(self, *, audit=False):
         self.recheck()
         pairs = [("--" + k, str(self.a.path(v))) for k, v in self.paths.items() if not (audit and k == "hardware")]
-        return [v for pair in pairs for v in pair] + ["--sources", str(self.a.path(self.sources + "/anchor").parent),
+        seal_args = [] if audit else ["--sealed-root", str(self.seal.root), "--seal-sha256", self.seal.sha256]
+        return [v for pair in pairs for v in pair] + seal_args + ["--sources", str(self.a.path(self.sources + "/anchor").parent),
                                                        "--target-mo2", str(self.target)]
 
     def mutation_check(self):
@@ -4339,11 +4606,14 @@ INTAKE_CODES = IDENTIFY_CODES | frozenset({"CAPTURE_INVALID", "FILE_NOT_MAIN", "
 INTERNAL_CODES = {"ownership": "OWNERSHIP_COMPLETE", "preflight": "PREFLIGHT_COMPLETE", "identify": "IDENTIFY_COMPLETE", "capture": "CAPTURE_COMPLETE", "intake": "INTAKE_COMPLETE",
                   "quarantine": "QUARANTINE_COMPLETE", "gate": "GATE_COMPLETE", "facts": "FACTS_COMPLETE",
                   "synthesize": "SYNTHESIS_COMPLETE", "resolve": "RESOLUTION_COMPLETE",
+                  "selection": "SELECTION_COMPLETE", "selected-tools": "SELECTED_TOOLS_COMPLETE", "projection": "PROJECTION_COMPLETE",
                   # S5a-4b: the observed-launch stages (only a run that asked for a launch, run schema v3, ever reaches them)
                   "runtime-prepare": "RUNTIME_PREPARED", "runtime": "LAUNCH_RECORDED", "runtime-feedback": "FEEDBACK_ASSESSED",
                   # G4a (DESIGN-G4 r5 4.1): exactly these four localization stages; COMMANDS is not extended (the commands run inside the adapter)
                   "localize-queue": "LOCALIZE_QUEUED", "localize-translate": "LOCALIZE_TRANSLATED", "localize-build": "LOCALIZE_BUILT", "localize-close": "LOCALIZE_CLOSED"}
 LOCALIZE_STAGES = ("localize-queue", "localize-translate", "localize-build", "localize-close")
+PLAN_DEPENDENT_STAGES = frozenset({*PLAN_DEPENDENT_COMMANDS, "projection", "ownership", "runtime-feedback", *LOCALIZE_STAGES, *RUNTIME_GATED})
+STAGE_CAPABILITY = {"acquire": "automated_acquisition"}
 RUN_STAGES = frozenset(COMMANDS) | frozenset(INTERNAL_CODES) | {"quarantine", "resolve", "report", "guard"}
 # AUTO-S0 (amendment 2026-10-24, "Owner-activity deferral"): every stage is classified once against the entry points of tools/autonomy.py ENTRY_POINTS. A stage that mutates the
 # target, writes the cache or quarantine, launches or restores names its entry point; a stage that only reads, or writes only this run's own evidence folder, names None. The
@@ -4351,6 +4621,7 @@ RUN_STAGES = frozenset(COMMANDS) | frozenset(INTERNAL_CODES) | {"quarantine", "r
 # checks the mapping against RUN_STAGES and against the entry-point table). The activity DEFER itself is raised by RunJournal.begin through its check, immediately before the dispatch.
 STAGE_ENTRY_POINTS = {
     "hardware": None, "plan": None, "install-probe": None, "audit": None,
+    "selection": None, "selected-tools": "tool_provisioning", "projection": None,
     "acquire": "acquisition_cache_write", "quarantine": "acquisition_cache_write",
     "install": "install_publish", "ownership": "install_publish",
     "preflight": None, "identify": None, "capture": None, "intake": None, "gate": None, "facts": None, "synthesize": None, "resolve": None, "report": None, "guard": None,
@@ -4362,7 +4633,7 @@ STAGE_ENTRY_POINTS = {
 # the ownership claim, the localization stages (translate, build), the launch (the step before the marker) and the rollback (LaunchRestore.settle, before the first write).
 # AUTO-S2a: the baseline bootstrap is not a journal stage (STAGE_ENTRY_POINTS is unchanged); provision_baseline calls the same entry contract with its own capability path.
 ENTRY_CAPABILITY = {"acquisition_cache_write": "autopilot", "install_publish": "autopilot", "localization_write": "localization_admission", "launch": "observed_launch",
-                    "rollback": "observed_launch", "baseline_provisioning": "fixed_baseline"}
+                    "rollback": "observed_launch", "baseline_provisioning": "fixed_baseline", "tool_provisioning": "selected_tools"}
 
 
 def stage_decision(owned, entry, *, activity=None, run_id=None, receipt=None):
@@ -4397,7 +4668,8 @@ def stage_decision(owned, entry, *, activity=None, run_id=None, receipt=None):
             if exc.code == "FORMAL_SAVE_CHANGED":
                 return "CHANGED"
             raise
-    decision, _ = autonomy.guarded_entry(entry, ENTRY_CAPABILITY[entry], p.snapshot, lambda: None, activity=observed(activity or p.owner_active),
+    capability = STAGE_CAPABILITY.get(owned.j.state["stage"], ENTRY_CAPABILITY[entry]) if getattr(owned, "j", None) is not None else ENTRY_CAPABILITY[entry]
+    decision, _ = autonomy.guarded_entry(entry, capability, p.snapshot, lambda: None, activity=observed(activity or p.owner_active),
                                          formal_save=observed(formal), stop=observed(stop), run_id=run_id, receipt=receipt)
     return decision, seen
 
@@ -4517,6 +4789,52 @@ def internal_outcome(artifacts, stage, evidence_rel, run_schema=None):
             doc = OwnedSession.read_ownership(artifacts, evidence_rel, run_schema)
         elif stage == "preflight":
             doc = PreflightEvidence.read(artifacts, evidence_rel, run_schema)
+        elif stage == "selection":
+            syn.obj(doc, ("request", "proposal"))
+            prefix = evidence_rel.rsplit("/", 1)[0] + "/"
+            if any(not isinstance(rel, str) or not rel.startswith(prefix)
+                   or artifacts.record(rel)["stage"] != stage for rel in doc.values()):
+                raise ValueError("selection evidence references")
+            tc = toolchain_module()
+            try:
+                tc.validate_selected_requirements(api, _decode(artifacts.read(doc["request"])),
+                                                   _decode(artifacts.read(doc["proposal"])))
+            except tc.ToolchainError:
+                raise ValueError("selection proposal") from None
+        elif stage in ("selected-tools", "projection"):
+            syn.obj(doc, ("schema", "root", "sha256", "file_sha256", "run_id", "trial_id", "parent_identity")
+                    if stage == "selected-tools" else ("plan", "seal_sha256", "binding"))
+            seal = getattr(artifacts, "current_seal", None)
+            if seal is None:
+                raise Stop("PLAN_SEAL_REQUIRED")
+            sealed = seal.require_current_seal(stage)
+            if stage == "selected-tools":
+                if evidence_rel != seal.binding_rel:
+                    raise ValueError("selected-tool binding reference")
+            else:
+                plans = [r["path"] for r in artifacts.files if r["stage"] == "projection" and r["path"].endswith("/plan.json")]
+                hardware = [r["path"] for r in artifacts.files if r["stage"] == "hardware" and r["path"].rsplit("/", 1)[-1] == "hardware.json"]
+                if (plans != [doc["plan"]] or len(hardware) != 1 or doc["binding"] != seal.binding_rel
+                        or doc["seal_sha256"] != seal.sha256):
+                    raise ValueError("projection binding")
+                plan_raw = artifacts.read(doc["plan"])
+                plan = _decode(plan_raw)
+                prefix = doc["plan"].rsplit("/", 1)[0]
+                args = api.argparse.Namespace(**{key: str(artifacts.path(prefix + "/" + name + ".json"))
+                    for key, name in (("candidates", "catalogue"), ("request", "request"), ("facts", "facts"))},
+                    hardware=str(artifacts.path(hardware[0])), sources=str(artifacts.path(prefix + "/sources/anchor").parent))
+                catalogue_raw = artifacts.read(prefix + "/catalogue.json")
+                catalogue, binding = api.plan_input(args.candidates, "candidates", allow_null=True, data=catalogue_raw)
+                context, _ = api.automated_plan_context(args, catalogue_raw, catalogue, binding)
+                request = _decode(_read_created(seal.root / "request.json", COMMAND_LIMIT))
+                inputs = seal.parent_document["inputs"]
+                expected = api.project_selected_plan(request, sealed, *context, plan["seal"]["target_summary"], Path(inputs["target"]))
+                if plan.get("install_order") != expected["install_order"] or plan.get("selected") != expected["selected"]:
+                    seal.invalidate()
+                    raise Stop("AUTOPILOT_SELECTION_CHANGED")
+                if api.plan_json_bytes(expected) != plan_raw or sealed["trial_id"] != api.sealed_trial_id(inputs["trial"]):
+                    seal.invalidate()
+                    raise Stop("PLAN_SEAL_PROJECTION_MISMATCH")
         elif stage in ("identify", "intake"):
             allowed = IDENTIFY_CODES if stage == "identify" else INTAKE_CODES
             if not isinstance(doc, list) or len(doc) > MAX_ARCHIVES:
@@ -4939,8 +5257,12 @@ class RunJournal:
                         or row["report_sha256"] != records[row["evidence"]]["sha256"]):
                     raise ValueError("preflight/ownership outcome")
                 if row["stage"] == "ownership" and row["terminal"] is None and (
-                        seq != 2 or doc["run_owner"] is None or doc["outcomes"][0]["stage"] != "preflight"
-                        or doc["outcomes"][0]["terminal"] is not None):
+                        doc["run_owner"] is None or doc["outcomes"][0]["stage"] != "preflight"
+                        or doc["outcomes"][0]["terminal"] is not None
+                        # current runs claim the target after the projection; a historical (pre-S6a) run
+                        # claimed it second, which stays valid read-only and carries no seal or authority
+                        or seq != 2 and not any(previous["stage"] == "projection" and previous["terminal"] is None
+                                                for previous in doc["outcomes"][:seq - 1])):
                     raise ValueError("ownership bootstrap")
             active = doc["active"]
             if active is not None:
@@ -5045,7 +5367,11 @@ class RunJournal:
                 owned = OwnedSession.read_ownership(store, row["evidence"], doc["schema"])
                 if (row["code"] != "OWNERSHIP_COMPLETE" or row["exit"] != 0
                         or row["report_sha256"] != digest(store.read(row["evidence"]))
-                        or owned["run_owner"] != doc["run_owner"] or owned["preflight"] != doc["outcomes"][0]["evidence"]):
+                        or owned["run_owner"] != doc["run_owner"] or owned["preflight"] != doc["outcomes"][0]["evidence"]
+                        # a seal-bearing (v2) claim follows a projection; a historical (v1) one is the second outcome and has no seal
+                        or (owned["schema"] == OwnedSession.SCHEMA_V1) != (row["sequence"] == 2)
+                        or owned["schema"] == OwnedSession.SCHEMA and not any(
+                            earlier["stage"] == "projection" and earlier["terminal"] is None for earlier in doc["outcomes"][:row["sequence"] - 1])):
                     raise Stop("AUTOPILOT_INPUTS_CHANGED")
         for row in doc["protections"]:
             preimage = PreflightEvidence.read(store, row["preflight"], doc["schema"])
@@ -5262,7 +5588,11 @@ class RunJournal:
             if stage == "preflight" and any(out["document"][k] != self.state[k] for k in ("inputs", "policy_sha256", "consent_sha256")):
                 raise Stop("AUTOPILOT_INPUTS_CHANGED")
             if stage == "ownership" and (out["document"]["run_owner"] != self.state["run_owner"]
-                    or len(self.state["outcomes"]) != 1 or self.state["outcomes"][0]["stage"] != "preflight"
+                    or not self.state["outcomes"] or self.state["outcomes"][0]["stage"] != "preflight"
+                    or not any(row["stage"] == "projection" and row["terminal"] is None for row in self.state["outcomes"])
+                    or getattr(self.artifacts, "current_seal", None) is None
+                    or out["document"].get("schema") != OwnedSession.SCHEMA  # a historical v1 claim never satisfies a current seal
+                    or out["document"].get("seal_sha256") != self.artifacts.current_seal.sha256
                     or out["document"]["preflight"] != self.state["outcomes"][0]["evidence"]):
                 raise Stop("AUTOPILOT_INPUTS_CHANGED")
             if validate is not None:
@@ -6063,6 +6393,8 @@ SUMMARY_CODES = frozenset(TERMINAL_EXITS) | frozenset(SAFETY_FACTS) | frozenset(
     "HARD_STOP_INTERRUPTED", "FORMAL_BASELINE_INVALID", "FORMAL_BASELINE_SOURCE_MISMATCH", "ARCHIVE_CHANGED",
     "POLICY_ATTEMPTS_TOO_LOW", "LOOKUP_FAILED", "NO_OBSERVATION_OWNER_ACTIVE", "STAGE_DEFER", "TOOLS_RUNNING",
     "INSTALL_PLAN_STALE", "INSTALL_TARGET_CHANGED", "LOCALIZE_OWNER_ACTIVE", "FORMAL_BASELINE_MISMATCH", "FONT_ROW_MISMATCH",
+    "PLAN_SEAL_REQUIRED", "PLAN_SEAL_STALE", "PLAN_SEAL_INVALID", "PLAN_SEAL_INVALIDATED", "PLAN_SEAL_MANUAL_SOURCE",
+    "PLAN_SEAL_PROJECTION_MISMATCH", "PLAN_SEAL_PARENT_INVALID", "PLAN_SEAL_INTENT_UNRESOLVED", "PLAN_SEAL_CONTEXT_CONFLICT", "OWNER_ACTIVE",
     "FONT_SELECTION_CHANGED", "FONT_SELECTION_UNKNOWN", "FONT_STORE_UNAVAILABLE", "FONT_PATH_UNSAFE"}) | frozenset(TABLE_P.values()) | RUNTIME_CODES | RUNTIME_DEFER_CODES | frozenset("AUTOPILOT_" + name for name in (
     "ACCOUNTING_INVALID ACTIVITY_UNKNOWN ARGS_CONFLICT ARTIFACT_MISSING BASE_PLUGINS_UNKNOWN CLOSE_CHANGED CLOSE_EXCEPTION "
     "CLOSE_INCOMPLETE CLOSE_INVALID CLOSE_UNCONFIGURED COMMAND_EXIT_INVALID COMMAND_INVALID COMMAND_OUTPUT_LIMIT "
@@ -6349,7 +6681,8 @@ class OwnedSession:
     recovery or execution resume exists. BaseException retains both claims and
     the active intent; R5 forbids replay and reports a final interrupted refusal.
     """
-    SCHEMA = "modops.autopilot-owned.v1"
+    SCHEMA = "modops.autopilot-owned.v2"  # seal-bearing: written only after the projection of a current S5 seal
+    SCHEMA_V1 = "modops.autopilot-owned.v1"  # historical (pre-S6a) runs: read-only validation, never a seal or authority
 
     def __init__(self, run, downloads, target, trial, runtime, *, durable_close=False, reporting=False, series_spent=None, runtime_request=None):
         # Exactly one real snapshot, with no caller-supplied authorization/guards.
@@ -6400,19 +6733,10 @@ class OwnedSession:
                            completion_check=self.p.completion, input_check=self.input_completion)
             self.preflight_rel = self.j.state["outcomes"][-1]["evidence"]
             self.lease = TargetOwnership(self.p, self.j.artifacts)
-            def claim(prefix):
-                observe_supported_machine(self.p, self.p.supported_machine)
-                self.before_mutation()
-                stage_guard(self, "install_publish")   # AUTO-S0 repair (D6): the target lock is the first write of the install
-                self.lease.acquire()
-                rel = prefix + "/ownership.json"
-                self.j.artifacts.json(rel, {"schema": self.SCHEMA, "preflight": self.preflight_rel,
-                    "run_owner": self.run_lease.binding(), "target_containers": self.target_containers(),
-                    "target_lock": {"path": str(self.lease.path),
-                        "sha256": digest(self.lease.raw), "bytes": len(self.lease.raw), "identity": self.lease.identity}}, "ownership")
-                return rel
-            self.j.perform("ownership", claim, inputs=[self.preflight_rel], completion_check=self.completion, input_check=self.input_completion)
-            self.ownership_rel = self.j.state["outcomes"][-1]["evidence"]
+            # Detect contention read-only; only the sealed ownership stage may create a target lock.
+            if api.ni_lookup(self.lease.path) != "absent":
+                raise self.j.seal(Stop("AUTOPILOT_TARGET_LOCKED", "DEFER", 4),
+                                  completion_check=self.completion, input_check=self.input_completion)
             self.bootstrap_files = copy.deepcopy(self.j.state["files"])
             return self
         except Exception as exc:
@@ -6421,13 +6745,39 @@ class OwnedSession:
             self.close(error=exc)
             raise
 
+    def acquire_target(self):
+        if self.ownership_rel is not None or self.lease is None or self.lease.phase != "new":
+            raise Stop("AUTOPILOT_OWNERSHIP_INVALID")
+        seal = getattr(self.j.artifacts, "current_seal", None)
+        if seal is None:
+            raise Stop("PLAN_SEAL_REQUIRED")
+        def claim(prefix):
+            observe_supported_machine(self.p, self.p.supported_machine)
+            self.before_mutation()
+            stage_guard(self, "install_publish")
+            seal.require_current_seal("ownership")
+            self.lease.acquire()
+            seal.require_current_seal("ownership")
+            rel = prefix + "/ownership.json"
+            self.j.artifacts.json(rel, {"schema": self.SCHEMA, "preflight": self.preflight_rel,
+                "seal_sha256": seal.sha256, "run_owner": self.run_lease.binding(), "target_containers": self.target_containers(),
+                "target_lock": {"path": str(self.lease.path), "sha256": digest(self.lease.raw),
+                                "bytes": len(self.lease.raw), "identity": self.lease.identity}}, "ownership")
+            return rel
+        self.j.perform("ownership", claim, inputs=[self.preflight_rel, seal.binding_rel],
+                       completion_check=self.completion, input_check=self.input_completion)
+        self.ownership_rel = self.j.state["outcomes"][-1]["evidence"]
+        self.bootstrap_files = copy.deepcopy(self.j.state["files"])
+
     @classmethod
     def read_ownership(cls, artifacts, rel, run_schema=None):
         doc = _decode(artifacts.read(rel))
         syn = api.toolkit_sibling("autonomy_synth")
         try:
-            syn.obj(doc, ("schema", "preflight", "run_owner", "target_lock", "target_containers"))
-            if doc["schema"] != cls.SCHEMA:
+            historical = isinstance(doc, dict) and doc.get("schema") == cls.SCHEMA_V1
+            syn.obj(doc, ("schema", "preflight", "run_owner", "target_lock", "target_containers")
+                    + (() if historical else ("seal_sha256",)))
+            if not historical and (doc["schema"] != cls.SCHEMA or not api.toolkit_sibling("autonomy")._hex(doc["seal_sha256"])):
                 raise ValueError("owned schema")
             preflight = PreflightEvidence.read(artifacts, doc["preflight"], run_schema)
             owner, lock = doc["run_owner"], doc["target_lock"]
@@ -6497,7 +6847,7 @@ class OwnedSession:
         check_supported_machine(self.p, final=True)
 
     def driver(self, *, query_once=None, wait=None, runner=None, main=None, native=None, producer_script=None):
-        if self.j is None or self.ownership_rel is None or self.closed:
+        if self.j is None or self.preflight_rel is None or self.closed:
             raise Stop("AUTOPILOT_GUARD_MISSING")
         return DownloadsDriver(self.j, self.p.policy, self.p.game_data, before_mutation=self.before_mutation,
             owner_active=self.p.owner_active, completion_check=self.completion, bootstrap=self,
@@ -6538,14 +6888,13 @@ class OwnedSession:
                 or driver.game_data != self.p.game_data or self.j.state["active"] is not None
                 or self.j.state["terminal"] is not None or self.j.state["files"] != self.bootstrap_files
                 or [(r["stage"], r["evidence"], r["terminal"]) for r in self.j.state["outcomes"]] !=
-                   [("preflight", self.preflight_rel, None), ("ownership", self.ownership_rel, None)]):
+                   [("preflight", self.preflight_rel, None)]):
             raise Stop("AUTOPILOT_INTENT_AMBIGUOUS")
     def verify_bootstrap(self):
-        doc = self.read_ownership(self.j.artifacts, self.ownership_rel, self.j.state["schema"])
-        self.check()
-        if (doc["run_owner"] != self.run_lease.binding() or doc["target_containers"] != self.target_containers()
-                or doc["target_lock"]["sha256"] != digest(self.lease.raw)
-                or doc["target_lock"]["identity"] != self.lease.identity or self.lease.phase != "held"):
+        doc = PreflightEvidence.read(self.j.artifacts, self.preflight_rel, self.j.state["schema"])
+        self.boundary()
+        if (self.j.state["run_owner"] != self.run_lease.binding() or doc["inputs"] != self.p.inputs
+                or self.ownership_rel is not None or self.lease.phase != "new"):
             raise Stop("AUTOPILOT_OWNERSHIP_LOST")
 
     def installer_scope(self, trial, prefix):
@@ -6633,7 +6982,18 @@ class DownloadsDriver:
                                           final=self.bootstrap.guard is not None)
             if self.bootstrap is not None and STAGE_ENTRY_POINTS.get(name) in ("acquisition_cache_write", "install_publish"):
                 stage_guard(self.bootstrap, STAGE_ENTRY_POINTS[name], activity=self.owner_active)   # AUTO-S0 repair (D6)
+            seal = getattr(self.a, "current_seal", None)
+            if name in PLAN_DEPENDENT_STAGES:
+                # Active runtime/localization guards own activity and deadline handling.
+                # Their boundary ran above; seal bindings still verify formal saves.
+                if self.bootstrap is None or self.bootstrap.guard is None:
+                    self.before_mutation()
+                if seal is None:
+                    raise Stop("PLAN_SEAL_REQUIRED")
+                seal.require_current_seal(name)
             evidence = operation(prefix)
+            if name in PLAN_DEPENDENT_STAGES:
+                seal.require_current_seal(name)
             if self.bootstrap is not None:
                 self.bootstrap.boundary()
                 check_supported_machine(self.bootstrap.p, final=self.bootstrap.guard is not None)
@@ -6776,38 +7136,81 @@ class DownloadsDriver:
         _, second_rel = self.stage("synthesize", synthesize_second,
                                    inputs=[*synth_inputs, first_rel, request_rel, resolution_rel], validate=stable)
         second_prefix = second_rel.rsplit("/", 1)[0]
-        # The plan keeps the established sibling layout required by TrialStages.
-        # Copy exact listed input bytes INTO its new intent namespace, rather
-        # than allowing a command to publish outside its active stage prefix.
         plan_sources = self.document(second_prefix + "/facts.json")["sources"]
         plan_inputs = [second_prefix + "/" + n for n in ("request.json", "facts.json", "catalogue.json")]
         plan_inputs += [second_prefix + "/sources/" + s["file"] for s in plan_sources]
+        def select(prefix):
+            request = selection_request(a)
+            rel = prefix + "/request.json"
+            a.json(rel, request, "selection")
+            stdout, stderr = _BoundedText(), _BoundedText()
+            self.before_mutation()
+            with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                try:
+                    code = (self.main or api.main)(["select-candidates", "--input", str(a.path(rel))])
+                except SystemExit as exc:
+                    code = exc.code
+            a.check()
+            proposal = _decode(stdout.getvalue().encode("utf-8"))
+            proposal_rel = prefix + "/proposal.json"
+            a.put(proposal_rel, stdout.getvalue().encode("utf-8"), "selection")
+            if not isinstance(proposal, dict) or type(code) is not int:
+                raise Stop("AUTOPILOT_EVIDENCE_INVALID")
+            if code != 0 or proposal.get("status") != "SELECTED_UNSEALED":
+                catalog = api.toolkit_sibling("autonomy_supply")._catalog()
+                if (code != 3 or proposal.get("status") not in ("UNKNOWN", "NOT_QUALIFIED")
+                        or proposal != catalog.select(api, request)):
+                    raise Stop("AUTOPILOT_EVIDENCE_INVALID")
+                raise Stop("NOTHING_ELIGIBLE", "NOTHING_ELIGIBLE", 3, details={"selection_status": proposal["status"]})
+            return a.json(prefix + "/selection.json", {"request": rel, "proposal": proposal_rel}, "selection").relative_to(a.root).as_posix()
+        _, selection_rel = self.stage("selection", select, inputs=[hardware_rel, *plan_inputs])
+        selected = self.document(selection_rel)
+        def selected_guard(stage="selected-tools"):
+            if stage == "selected-tools" or self.bootstrap is None:
+                self.before_mutation()
+            if stage == "selected-tools" and self.bootstrap is not None:
+                stage_guard(self.bootstrap, "tool_provisioning", activity=self.owner_active)
+            return selected_stage_bindings(a.root, stage, owned=self.bootstrap)
+        def seal(prefix):
+            refs = self.document(SELECTION_INPUTS).get("evidence")
+            if not isinstance(refs, dict) or set(refs) != {"PREFLIGHTED", "MACHINE_BOUND", "BASELINE_READY"}:
+                raise Stop("AUTOPILOT_EVIDENCE_INVALID")
+            evidence = dict(refs, CANDIDATES_REVIEWED=second_rel)
+            return prepare_selected_run(a, prefix, selected["request"], selected["proposal"], evidence,
+                trial=self.inputs["trial"], baseline_root=api.seven_zip_root(), protected_roots=[target], guard=selected_guard)
+        _, seal_rel = self.stage("selected-tools", seal, inputs=[selection_rel, selected["request"], selected["proposal"]])
         trial = None
-        def plan(prefix):
+        def project(prefix):
             for rel in plan_inputs:
-                a.put(prefix + rel[len(second_prefix):], a.read(rel), "plan")
-            args = ["--candidates", str(a.path(prefix + "/catalogue.json")),
-                    "--request", str(a.path(prefix + "/request.json")), "--hardware", str(a.path(hardware_rel)),
-                    "--facts", str(a.path(prefix + "/facts.json")), "--sources", str(a.path(prefix + "/sources/anchor").parent),
-                    "--target-mo2", target]
-            return planning_command(a, "plan", args, prefix, prefix + "/plan.json", main=self.main)
-        def selected(out):
+                a.put(prefix + rel[len(second_prefix):], a.read(rel), "projection")
+            args = api.argparse.Namespace(candidates=str(a.path(prefix + "/catalogue.json")),
+                request=str(a.path(prefix + "/request.json")), hardware=str(a.path(hardware_rel)),
+                facts=str(a.path(prefix + "/facts.json")), sources=str(a.path(prefix + "/sources/anchor").parent))
+            raw = a.read(prefix + "/catalogue.json")
+            cat, binding = api.plan_input(args.candidates, "candidates", allow_null=True, data=raw)
+            context, _ = api.automated_plan_context(args, raw, cat, binding)
+            document = api.project_selected_plan(self.document(selected["request"]),
+                a.current_seal.require_current_seal("projection"), *context, api.plan_target(target), target)
+            a.put(prefix + "/plan.json", api.plan_json_bytes(document), "projection")
+            return a.json(prefix + "/projection.json", {"plan": prefix + "/plan.json",
+                "seal_sha256": a.current_seal.sha256, "binding": seal_rel}, "projection").relative_to(a.root).as_posix()
+        def projected(out):
             nonlocal trial
-            doc, wanted = out["document"], self.document(resolution_rel)["selected"]
-            order, chosen = doc.get("install_order"), doc.get("selected")
-            if (not isinstance(order, list) or len(order) != len(set(order)) or set(order) != set(wanted)
-                    or not isinstance(chosen, list) or [r.get("id") for r in chosen] != order):
-                raise Stop("AUTOPILOT_SELECTION_CHANGED")
-            trial = TrialStages(a, self.document(out["evidence"])["artifact"], hardware_rel, target, self.inputs["trial"],
+            artifact = self.document(out["evidence"])
+            doc = self.document(artifact["plan"])
+            trial = TrialStages(a, artifact["plan"], hardware_rel, target, self.inputs["trial"],
                                 self.policy, before_mutation=self.before_mutation, owner_active=self.owner_active,
                                 game=self.game_data.parent)
             trial.launch_follows = launch
-            if self.localize_possible(doc):  # G4a: the localization stages may follow a clean or incomplete audit (r5 4.1)
+            if self.localize_possible(doc):
                 trial.localize_follows = j.localize_follows = True
-        self.stage("plan", plan, inputs=[hardware_rel, resolution_rel, *plan_inputs], validate=selected)
-        bound_inputs = [*trial.paths.values(), *[trial.sources + "/" + s["file"] for s in plan_sources]]
+        self.stage("projection", project, inputs=[seal_rel, selected["request"], selected["proposal"], hardware_rel, *plan_inputs],
+                   validate=projected)
+        bound_inputs = [seal_rel, *trial.paths.values(), *[trial.sources + "/" + s["file"] for s in plan_sources]]
         _, acquired = self.stage("acquire", lambda prefix: trial.acquire(prefix, main=self.main)["outcome"], inputs=bound_inputs)
         manifest_rel = self.document(acquired)["artifact"]
+        if self.bootstrap is not None:
+            self.bootstrap.acquire_target()
         def install(prefix):
             scope = self.bootstrap.installer_scope(trial, prefix) if self.bootstrap is not None else contextlib.nullcontext()
             with scope:

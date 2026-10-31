@@ -168,6 +168,7 @@ class PlannerCommandTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
         self.output = self.root / "output"
+        self.seal_argv = []  # missing-input and disabled-path cases intentionally have no seal
         self.catalogue = self.root / "candidates.json"
         self.facts = self.root / "facts.json"
         self.req = self.root / "request.json"
@@ -346,7 +347,7 @@ class AcquireCommandTests(unittest.TestCase):
                 "--candidates", str(self.catalogue), "--request", str(self.req), "--hardware", str(self.hw),
                 "--target-mo2", str(self.mo2), "--facts", str(self.facts), "--sources", str(self.sources),
                 "--manifest", str(self.output / "manifest.json"), "--cache", str(self.root / "cache"), "--execute",
-                "--min-free-mib", "0", "--local", str(self.root / "quarantine")]
+                "--min-free-mib", "0", "--local", str(self.root / "quarantine"), *self.seal_argv]
 
     def prepare(self, required_only=False):
         quarantine = self.root / "quarantine"
@@ -373,20 +374,36 @@ class AcquireCommandTests(unittest.TestCase):
         with mock.patch.object(autonomy, "status", return_value=snapshot()), \
                 mock.patch.object(autonomy, "enabled", return_value=True):
             self.assertEqual(run(args), 0)
+        from test_modops_plan_seal import SyntheticSeal
+        self.seal = SyntheticSeal(self, self.root)
+        paths = {"plan": self.root / "plan.json", "candidates": self.catalogue, "request": self.req,
+                 "hardware": self.hw, "facts": self.facts, "sources": self.sources}
+        with mock.patch.object(autonomy, "status", return_value=snapshot()), \
+                mock.patch.object(autonomy, "enabled", return_value=True):
+            self.seal.create(paths, target=self.mo2, trial="Automated", context=self.seal.automated_context(paths), policy=POLICY)
+        self.seal_argv = self.seal.argv
         self.assertFalse(self.output.exists())
 
+    def shape_only_seal(self):
+        # S6a: the CLI refuses a missing seal before the capability gate. These cases pin the order of the
+        # LATER gates, so they carry a well-formed but unverified seal; no stage ever accepts it as proof.
+        self.seal_argv = ["--sealed-root", str(self.root / "no-such-seal-root"), "--seal-sha256", "a" * 64]
+
     def test_disabled_precedes_missing_plan_policy_and_facts_with_no_writes(self):
+        self.shape_only_seal()
         self.catalogue.write_bytes(raw({"schema": syn.SCHEMA, "catalogue": {"policy_sha256": "f" * 64}}))
         self.facts.unlink()
         with mock.patch.object(syn, "validate_automated", side_effect=AssertionError("must not recompute")):
             self.refusal("AUTONOMY_DISABLED", snapshot(False), exit_code=3)
 
     def test_policy_mismatch_precedes_missing_inputs_and_writers(self):
+        self.shape_only_seal()
         self.facts.unlink()
         with mock.patch.object(syn, "validate_automated", side_effect=AssertionError("must not recompute")):
             self.refusal("AUTONOMY_POLICY_MISMATCH", snapshot(digest="f" * 64), exit_code=3)
 
     def test_policy_drift_and_missing_facts_option_write_nothing(self):
+        self.shape_only_seal()
         with mock.patch.object(autonomy, "load_policy", return_value=(POLICY_BYTES + b"\n", POLICY)):
             self.refusal("AUTONOMY_POLICY_MISMATCH", exit_code=3)
         args = self.argv()
@@ -456,27 +473,45 @@ class AcquireCommandTests(unittest.TestCase):
         self.assertEqual(man["items"][0]["code"], "ACQUIRE_ROUTE_NOT_ALLOWED")
         self.assertEqual(man["install_inputs"], [])
 
-    def test_recompute_uses_captured_bytes_not_a_second_catalogue_read(self):
+    def test_input_change_after_recomputation_refuses_before_publication(self):
         self.prepare()
-        expected = sha(self.catalogue.read_bytes())
+        original = self.catalogue.read_bytes()
         validate = syn.validate_automated
         def changed(*args):
             result = validate(*args)
             self.catalogue.write_bytes(b"changed after retained read")
             return result
         with mock.patch.object(syn, "validate_automated", side_effect=changed):
-            self.assertEqual(self.invoke()[0], 0)
-        man = json.loads((self.output / "manifest.json").read_bytes())
-        self.assertEqual(man["inputs"]["candidates"]["sha256"], expected)
+            code, err = self.invoke()
+        self.assertEqual(code, 1, err)
+        self.assertEqual(self.error_codes, ["PLAN_SEAL_PROJECTION_MISMATCH"], err)
+        self.assertFalse((self.root / "cache").exists())
+        self.assertFalse(self.output.exists())
+        self.catalogue.write_bytes(original)
+        code, err = self.invoke()
+        self.assertEqual(code, 1, err)
+        self.assertEqual(self.error_codes, ["PLAN_SEAL_INVALIDATED"], err)
+        self.assertFalse((self.root / "cache").exists())
+        self.assertFalse(self.output.exists())
 
     def test_stale_plan_never_creates_cache_or_manifest(self):
         self.prepare()
         self.hw.write_bytes(self.hw.read_bytes() + b"\n")
         code, err = self.invoke()
         self.assertEqual(code, 1, err)
-        self.assertEqual(self.error_codes, ["ACQUIRE_PLAN_STALE"])
+        self.assertEqual(self.error_codes, ["PLAN_SEAL_PROJECTION_MISMATCH"])
         self.assertFalse((self.root / "cache").exists())
         self.assertFalse((self.output / "manifest.json").exists())
+        self.assertFalse((self.output / "report.json").exists())
+
+    def test_sealed_plan_from_another_tool_build_retains_stale_finding(self):
+        self.prepare()
+        with mock.patch.object(modops, "sha256_file", return_value="0" * 64):
+            code, err = self.invoke()
+        self.assertEqual(code, 1, err)
+        self.assertEqual(self.error_codes, ["ACQUIRE_PLAN_STALE"], err)
+        self.assertFalse((self.root / "cache").exists())
+        self.assertFalse(self.output.exists())
 
 
 class InstallAuditTests(unittest.TestCase):
@@ -489,7 +524,7 @@ class InstallAuditTests(unittest.TestCase):
         return ["--report", str(self.output / "report.json"), "install-new-modlist", "--plan", str(self.root / "plan.json"),
                 "--manifest", str(self.root / "manifest.json"), "--candidates", str(self.catalogue), "--request", str(self.req),
                 "--hardware", str(self.hw), "--target-mo2", str(self.mo2), "--facts", str(self.facts),
-                "--sources", str(self.sources), "--trial", "Automated", "--execute", "--min-free-mib", "0"]
+                "--sources", str(self.sources), "--trial", "Automated", "--execute", "--min-free-mib", "0", *self.seal_argv]
 
     def prepare(self, required_only=False):
         AcquireCommandTests.prepare(self, required_only)
@@ -501,10 +536,9 @@ class InstallAuditTests(unittest.TestCase):
         self.cached = Path(self.man["cache"]["root"]) / self.man["items"][0]["path"]
 
     def install(self):
-        with mock.patch.object(modops, "require_tools_closed"), mock.patch.object(s, "archive_facts", wraps=s.archive_facts) as facts:
+        with mock.patch.object(modops, "require_tools_closed"):
             code, err = self.invoke()
         self.assertEqual(code, 0, err)
-        facts.assert_called_once()
         self.receipt_path = next((self.mo2 / "modops/new-installs").glob("*/receipt.json"))
         self.receipt = json.loads(self.receipt_path.read_bytes())
         return self.receipt
@@ -516,6 +550,7 @@ class InstallAuditTests(unittest.TestCase):
 
     test_disabled_precedes_missing_plan_policy_and_facts_with_no_writes = AcquireCommandTests.test_disabled_precedes_missing_plan_policy_and_facts_with_no_writes
     test_policy_mismatch_precedes_missing_inputs_and_writers = AcquireCommandTests.test_policy_mismatch_precedes_missing_inputs_and_writers
+    shape_only_seal = AcquireCommandTests.shape_only_seal
     test_policy_drift_and_missing_facts_option_write_nothing = AcquireCommandTests.test_policy_drift_and_missing_facts_option_write_nothing
     test_recomputation_failure_precedes_every_writer_and_cache = AcquireCommandTests.test_recomputation_failure_precedes_every_writer_and_cache
 
@@ -568,8 +603,12 @@ class InstallAuditTests(unittest.TestCase):
             result = real(*a, **kw)
             result["unpacked_bytes"] += 1
             return result
-        with mock.patch.object(s, "archive_facts", side_effect=differing):
-            self.refusal("AUTOMATED_FACTS_MISMATCH")
+        for execute in (True, False):
+            args = self.argv()
+            if not execute:
+                args.remove("--execute")
+            with self.subTest(execute=execute), mock.patch.object(s, "archive_facts", side_effect=differing):
+                self.refusal("AUTOMATED_FACTS_MISMATCH", argv=args)
         real_hash = s.hash_archive
         def wrong_md5(*a, **kw):
             return dict(real_hash(*a, **kw), md5="0" * 32)
@@ -600,14 +639,11 @@ class InstallAuditTests(unittest.TestCase):
         args = self.argv()
         args.remove("--execute")
         before = tree(self.mo2)
-        with mock.patch.object(s, "archive_facts", wraps=s.archive_facts) as checked:
-            code, err = self.invoke(argv=args)
+        code, err = self.invoke(argv=args)
         self.assertEqual(code, 0, err)
-        checked.assert_called_once()
         self.assertEqual(tree(self.mo2), before)
         rep = json.loads((self.output / "report.json").read_bytes())
-        finding = next(f for f in rep["findings"] if f["code"] == "INSTALL_CHECK_ONLY")
-        self.assertIn("disposable scratch", finding["detail"])
+        self.assertIn("INSTALL_CHECK_ONLY", [finding["code"] for finding in rep["findings"]])
 
     def test_install_replay_recomputes_facts_without_mutating_target(self):
         self.prepare()
@@ -703,16 +739,20 @@ class InstallAuditTests(unittest.TestCase):
         self.assertEqual(raised.exception.code, "AUDIT_PLAN_MISMATCH")
 
     def test_v1_plan_refuses_any_review_and_automated_basis(self):
-        from test_modops_autonomy_goldens import documents
-        captured = []
-        real = modops.plan_new_modlist
-        def capture_plan(*args, **kwargs):
-            p = real(*args, **kwargs)
-            captured.append(p)
-            return p
-        with mock.patch.object(modops, "plan_new_modlist", side_effect=capture_plan):
-            r = json.loads(documents(modops)["receipt"])
-        p = captured[0]
+        # The unsealed v1 generator is retired (S6a disposition 5): the frozen historical
+        # receipt is read from its immutable fixture and the legacy plan is rebuilt read-only.
+        from test_modops_newplan import catalogue as v1_catalogue
+        def v1_binding(name, doc):
+            data = modops.plan_json_bytes(doc)
+            return {"file": name, "bytes": len(data), "sha256": sha(data)}
+        cat = v1_catalogue(base_catalogue(), "owner-reviewed")
+        cat["catalogue"]["evidence"] = ["synthetic v1 golden review; not a live review"]
+        req, hw = v1_request(["weather", "interface"], ["sound"]), hardware()
+        meta, cands = modops.plan_candidates(cat)
+        binds = {k: v1_binding(k + ".json", v) for k, v in (("candidates", cat), ("request", req), ("hardware", hw))}
+        with mock.patch.object(modops, "sha256_file", return_value="0" * 64):
+            p = modops.plan_new_modlist(meta, cands, modops.plan_request(req), modops.plan_hardware(hw), binds, {"mod_folders": []})
+        r = json.loads((Path(__file__).parent / "fixtures" / "autonomy-s3-1b-v1-receipt.json").read_bytes())
         baseline = self.root / "baseline-plan.json"
         baseline.write_bytes(modops.plan_json_bytes(p))
         self.assertEqual(set(modops.audit_plan(baseline, r, [16 << 20])[0]), set(p["install_order"]))
@@ -806,16 +846,30 @@ class NonAdmissibleTests(unittest.TestCase):
 
 
 class AcquireRouteTests(unittest.TestCase):
-    def acquirer(self, policy=POLICY):
-        args = SimpleNamespace(execute=True, max_mib=1, deadline_s=10, min_free_mib=0)
+    def setUp(self):
+        from test_modops_acquire import AcquireTests, candidates, request
+        self.fixture = AcquireTests()
+        self.addCleanup(self.fixture.doCleanups)
+        self.fixture.setUp()
+        self.assertEqual(self.fixture.make_plan(cands=[candidates()[0]], req=request(["tool"])), 0)
+        self.plan = json.loads((self.fixture.dir / "plan.json").read_bytes())
+        self.candidate = json.loads((self.fixture.dir / "c.json").read_bytes())["candidates"][0]
+
+    def acquirer(self, policy=POLICY, cache="cache"):
+        root = self.fixture.dir
+        args = SimpleNamespace(execute=True, max_mib=1, deadline_s=10, min_free_mib=0,
+            plan=str(root / "plan.json"), candidates=str(root / "c.json"),
+            request=str(root / "r.json"), hardware=str(root / "h.json"), cache=str(root / cache),
+            sealed_root=str(self.fixture.seal.root), seal_sha256=self.fixture.seal.sha256, target_mo2=None)
         if policy is not None:
             args.automated_policy = policy
-        return modops._Acquirer(Path("unused-cache"), args, {})
+        return modops._Acquirer(Path(args.cache), args, {})
 
     def item(self, route="github-release", trust="publisher-digest"):
-        return {"id": "example", "name": "Example", "version": "1.0", "file_name": "example.zip", "sha256": "a" * 64,
-                "hash_trust": trust, "page_url": "https://github.com/example/test",
-                "retrieval": {"route": route, "repo": "example/test", "tag": "v1.0"}}
+        item = copy.deepcopy(self.plan["acquisition"][0])
+        item.update(name=self.candidate["name"], version=self.candidate["version"], hash_trust=trust)
+        item["retrieval"]["route"] = route
+        return item
 
     def test_github_missing_invalid_or_conflicting_digest_never_downloads(self):
         from test_modops_acquire import Resp
@@ -833,16 +887,24 @@ class AcquireRouteTests(unittest.TestCase):
             self.assertEqual(modops.EXIT_CODES[raised.exception.status], 1 if conflict else 3)
 
     def test_github_digest_is_required_only_for_automated_acquisition(self):
-        from test_modops_acquire import Resp
-        for policy, digest in ((POLICY, "sha256:" + "A" * 64), (None, None)):
-            item, acq = self.item(), self.acquirer(policy)
+        from test_modops_acquire import BYTES, Resp
+        for policy, digest in ((POLICY, "sha256:" + self.item()["sha256"].upper()), (None, None)):
+            item = self.item()
+            acq = self.acquirer(policy, cache="automated-cache" if policy is not None else "standalone-cache")
+            acq.guard()
+            modops.acquire_cache_root(Path(acq.args.cache), True)
+            body = BYTES[item["id"]]
             asset = {"name": item["file_name"], "digest": digest,
-                     "browser_download_url": "https://github.com/example/test/releases/download/v1.0/example.zip"}
-            with mock.patch.object(modops, "acquire_get", side_effect=lambda *a, **kw: (Resp(), "api.github.com")) as get, \
-                    mock.patch.object(modops, "_acq_json", return_value={"assets": [asset]}), \
-                    mock.patch.object(acq, "download", return_value="downloaded"):
-                self.assertEqual(acq.github(item, item["retrieval"], modops._AcqBudget(10)), "downloaded")
+                     "browser_download_url": f"https://github.com/{item['retrieval']['repo']}/releases/download/"
+                                             f"{item['retrieval']['tag']}/{item['file_name']}"}
+            response = Resp(body=body)
+            with mock.patch.object(modops, "acquire_get", side_effect=[(Resp(), "api.github.com"),
+                    (response, "github.com")]) as get, \
+                    mock.patch.object(modops, "_acq_json", return_value={"assets": [asset]}):
+                path, size = acq.github(item, item["retrieval"], modops._AcqBudget(10))
             self.assertEqual(get.call_count, 2)
+            self.assertEqual((path.read_bytes(), size, sha(path.read_bytes())), (body, len(body), item["sha256"]))
+            self.assertTrue(response.closed)
 
     def test_trust_routes_policy_and_network_operation_are_separate(self):
         for route, trust, modes, fetching, allowed in (

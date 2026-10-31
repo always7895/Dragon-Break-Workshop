@@ -986,8 +986,11 @@ class ResultSchemaTests(unittest.TestCase):
             scan(funcs[command], set(), codes)
             for stage in stages:
                 found.setdefault(stage, set()).update(codes)
-        found["plan"] |= gap_codes(funcs["plan_new_modlist"]) - {"PLAN_BLOCKED"}
-        found["plan"] |= {n.value for n in ast.walk(funcs["plan_new_modlist"]) if isinstance(n, ast.Constant) and isinstance(n.value, str) and code.fullmatch(n.value)
+        # S6a moved the plan document (its open-gap list and the codes it builds) out of plan_new_modlist into _plan_document so the legacy
+        # planner and the sealed projection (project_selected_plan) share it: both functions together are the planner's scope.
+        planner_scope = (funcs["plan_new_modlist"], funcs["_plan_document"])
+        found["plan"] |= {c for fn in planner_scope for c in gap_codes(fn)} - {"PLAN_BLOCKED"}
+        found["plan"] |= {n.value for fn in planner_scope for n in ast.walk(fn) if isinstance(n, ast.Constant) and isinstance(n.value, str) and code.fullmatch(n.value)
                           and n.value in ("CATALOGUE_AUTOMATED_POLICY", "QUALITY_UNASSESSED", "RUNTIME_HEADER_CHECKED_ONLY", "RESOURCES_CONTENT_BYTES", "DEPENDENCIES_AUTHOR_DECLARED",
                                           "DEPENDENCIES_MASTERS_ONLY", "ROUTE_OWNER_SUPPLIED", "SOURCE_UNVERIFIED", "LOD_GRASS_UNMODELLED")}
         synth = ast.parse((ROOT / "tools" / "autonomy_synth.py").read_text(encoding="utf-8"))

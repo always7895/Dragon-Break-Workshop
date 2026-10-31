@@ -207,6 +207,10 @@ REVIEWED_SOURCE_SHA256 = {
     # 11fa3e1272a4dadc3a2966376d8097d6650f0e38e31b822f98cc8b994bbf2b87 and differed from this one by exactly those 117 deleted lines (no line was added or
     # changed), which is also why the strip of the prepare-generation-context parser below no longer exists.
     "main@WORKTREE-20261006": "82281cf13d05524b0c10e6bb21d2e548d001119f10ac71ddc3b4f8f7c161fb72",
+    # AUTO-S6a (private-evidence/reviews/auto-all-20261024/review-s6a-1..3, review-s6a-pin): for INSTALL the report guard requires the current
+    # plan seal before its no-report return and before installing the writer, and the lambda report writer was replaced by a publish() wrapper
+    # that requires the seal before and after plan_write; no other line changed.
+    "ni_report_guard": "215272563bb2c7293b4bf2285efcbba1eb53976ac6e70c135bba8da0b2279696",
     # audit-ancestry-20261006/RESULT.md: check target MO2 ancestry before the INI read.
     "audit_protected_roots": "1ab01aab7af6181fbcbbc9ac3a98bf26e66bd0b9067f9a6db499880bc770bd5d",
 }
@@ -284,6 +288,28 @@ class UnchangedCodeTests(unittest.TestCase):
         '    p.add_argument("--run-root", required=True, help="existing toolkit-owned selected run; fixed stored S4 artifacts only")\n',
         '    p.add_argument("--action", required=True, choices=("validate", "provision", "seal", "verify"))\n',
         '    p.set_defaults(func=cmd_selected_tools, guard=selection_destinations)\n',
+    )
+    # AUTO-S6a (private-evidence/reviews/auto-all-20261024/review-s6a-1..3): the two plan-seal options, added once each to acquire-new-modlist and
+    # install-new-modlist; exactly these bytes, each occurring exactly twice.
+    ADDED_PLAN_SEAL = (
+        '    p.add_argument("--sealed-root", help="owned selected-tool root containing the current immutable S5 seal")\n',
+        '    p.add_argument("--seal-sha256", help="SHA256 of the full canonical S5 seal document")\n',
+    )
+    PLAN_SEAL_REGISTRATIONS = (
+        '    p.set_defaults(func=cmd_acquire_new_modlist, guard=acquire_destinations)\n',
+        '    p.set_defaults(func=cmd_install_new_modlist, guard=install_destinations)\n',
+    )
+    # AUTO-S6a: a refused report (exit 5) carries its diagnostic stage document to the owned coordinator; exactly these bytes replace the exit
+    # (the main segment ends without a newline).
+    ADDED_FAILURE_REPORT = (
+        '    try:\n'
+        '        sys.exit(code or legacy)\n'
+        '    except SystemExit as exc:\n'
+        '        if code == 5:\n'
+        '            # Diagnostic data only: the owned coordinator may retain this in its\n'
+        '            # reserved failure journal when a fresh guard refused the report.\n'
+        '            exc.modops_failure_report = stage.to_json()\n'
+        '        raise'
     )
     # private-evidence/reviews/autonomy-s2-20261007/IMPLEMENT-TASK.md + PLAN-R3 P2-2:
     # Only these two diagnostic parser lines; retain every existing main/helper pin.
@@ -395,6 +421,14 @@ class UnchangedCodeTests(unittest.TestCase):
         for declaration in self.ADDED_AUTO_FRAMES + self.ADDED_ZHTW_PACKED + self.ADDED_AUTONOMY_STATUS + self.ADDED_AUTONOMY_INSPECT + self.ADDED_AUTOPILOT + self.ADDED_VERIFY_LAUNCH_MARKER + self.ADDED_RECOVER_LAUNCH + self.ADDED_OBSERVED_LAUNCH + self.ADDED_DEDICATED_INSTANCE + self.ADDED_ROUTE_STATE + self.ADDED_LOCALIZE_AUTOMATED + self.ADDED_AUTOMATED_PLAN + self.ADDED_AUTOMATED_ACQUIRE + self.ADDED_AUTOMATED_INSTALL_AUDIT + self.ADDED_HARDWARE_INVENTORY + self.ADDED_SUPPORTED_RUNTIME + self.ADDED_FONT_STORE + self.ADDED_SELECT_CANDIDATES + self.ADDED_SELECTED_TOOLS:
             self.assertEqual(stripped.splitlines(keepends=True).count(declaration), 1)
             stripped = stripped.replace(declaration, "", 1)
+        for declaration in self.ADDED_PLAN_SEAL:
+            self.assertEqual(stripped.splitlines(keepends=True).count(declaration), 2)
+        seal_pair = "".join(self.ADDED_PLAN_SEAL)
+        for registration in self.PLAN_SEAL_REGISTRATIONS:  # each pair stays directly before its own command's registration
+            self.assertEqual(stripped.count(seal_pair + registration), 1, registration)
+            stripped = stripped.replace(seal_pair + registration, registration, 1)
+        self.assertEqual(stripped.count(self.ADDED_FAILURE_REPORT), 1)
+        stripped = stripped.replace(self.ADDED_FAILURE_REPORT, "    sys.exit(code or legacy)", 1)
         guard = '    p.set_defaults(func=cmd_plan_new_modlist, guard=new_plan_destinations)\n'
         self.assertEqual(stripped.count(guard), 1)
         stripped = stripped.replace(guard, guard.replace("new_plan_destinations", "plan_destinations"), 1)
@@ -415,6 +449,10 @@ class UnchangedCodeTests(unittest.TestCase):
                          *((line, line + '    p.add_argument("--enable", action="store_true")\n') for line in self.ADDED_AUTONOMY_INSPECT[1:]),
                          *((line, line + '    p.add_argument("--unbound-facts", action="store_true")\n') for line in self.ADDED_AUTOMATED_PLAN + self.ADDED_AUTOMATED_ACQUIRE + self.ADDED_AUTOMATED_INSTALL_AUDIT),
                          *((line, line + '    p.add_argument("--enable", action="store_true")\n') for line in self.ADDED_DEDICATED_INSTANCE + self.ADDED_VERIFY_LAUNCH_MARKER + self.ADDED_RECOVER_LAUNCH + self.ADDED_OBSERVED_LAUNCH + self.ADDED_ROUTE_STATE + self.ADDED_LOCALIZE_AUTOMATED + self.ADDED_HARDWARE_INVENTORY + self.ADDED_SUPPORTED_RUNTIME + self.ADDED_FONT_STORE + self.ADDED_SELECT_CANDIDATES + self.ADDED_SELECTED_TOOLS),
+                         *((line, line + '    p.add_argument("--enable", action="store_true")\n') for line in self.ADDED_PLAN_SEAL),
+                         *((line, "") for line in self.ADDED_PLAN_SEAL),
+                         *(("".join(self.ADDED_PLAN_SEAL) + line, line + "".join(self.ADDED_PLAN_SEAL)) for line in self.PLAN_SEAL_REGISTRATIONS),
+                         ('            exc.modops_failure_report = stage.to_json()\n', '            exc.modops_failure_report = stage.to_json()\n            code = 0\n'),
                          ('guard=catalog_export_destinations', 'guard=plan_destinations'),
                          ('guard=new_plan_destinations', 'guard=plan_destinations'),
                          ('            pd_marker_guard(args.report, "PANDORA_REPORT_IN_TOOL_ROOT", "--report")\n', ""),

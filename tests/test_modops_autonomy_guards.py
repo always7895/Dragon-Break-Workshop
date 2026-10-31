@@ -14,6 +14,7 @@ from unittest import mock
 from mo2fixture import make_mo2, modops, run
 import test_modops_newaudit as audit_fixture
 from test_modops_newplan import tree
+from test_modops_plan_seal import SyntheticSeal
 
 
 class ExportGuardTests(unittest.TestCase):
@@ -127,6 +128,9 @@ class InputPathTests(unittest.TestCase):
         args = SimpleNamespace(**{label: str(local / (label + ".json")) for label in
                                ("report", "out", "target_mo2", "candidates", "request", "hardware", "facts", "sources",
                                 "plan", "manifest", "cache", "receipt")},
+                               # S6a: acquire/install refuse a missing seal before any path work; a well-formed
+                               # (unverified) seal lets this test keep pinning the path-spelling guards.
+                               sealed_root=str(local / "seal"), seal_sha256="a" * 64,
                                admission=None, local=[], ini_file=[], max_files=1000, max_hash_mib=1,
                                max_container_compare_mib=256)
         guards = (modops.new_plan_destinations, modops.acquire_destinations,
@@ -150,6 +154,36 @@ class InputPathTests(unittest.TestCase):
                         for operation in (opened, read_bytes, audit_read, schema_read):
                             operation.assert_not_called()
                         self.assertFalse(getattr(changed, "write_report", None))
+
+    def test_acquire_preflight_refuses_a_missing_seal_before_any_path_work(self):
+        # S6a: a legacy plan alone is refused first, even when another argument is also unusable.
+        local = Path.cwd() / "synthetic-autonomy-seal-order"
+        args = SimpleNamespace(report=str(local / "r.json"), manifest=str(local / "m.json"), cache=str(local / "c"),
+                               plan=r"\otherhost\share\plan.json", candidates=str(local / "c.json"), local=[],
+                               write_report=lambda *_: None, write_manifest=lambda *_: None)
+        for sealed_root, digest in ((None, None), (str(local), None), (None, "a" * 64), (str(local), "A" * 64), (str(local), "a" * 63)):
+            with self.subTest(root=sealed_root, digest=digest):
+                changed = SimpleNamespace(**(vars(args) | {"sealed_root": sealed_root, "seal_sha256": digest}))
+                with mock.patch.object(modops, "ni_named_roots", side_effect=AssertionError("path work before seal")),                         self.assertRaises(modops.ModopsError) as raised:
+                    modops.acquire_destinations(changed)
+                self.assertEqual(raised.exception.code, "PLAN_SEAL_REQUIRED")
+                self.assertIsNone(changed.write_report)
+                self.assertIsNone(changed.write_manifest)
+
+    def test_install_refuses_a_missing_seal_before_any_input_or_target_inspection(self):
+        # S6a repair S4: install_destinations and cmd_install_new_modlist name the seal before any read or target inspection.
+        local = Path.cwd() / "synthetic-autonomy-install-seal-order"
+        base = dict(report=str(local / "r.json"), plan=str(local / "plan.json"), manifest=str(local / "m.json"), target_mo2=str(local / "mo2"),
+                    candidates=None, request=None, hardware=None, facts=None, sources=None, trial="T", ini_file=[], local=[],
+                    write_report=lambda *_: None)
+        for sealed_root, digest in ((None, None), (str(local), None), (None, "a" * 64), (str(local), "A" * 64), (str(local), "a" * 63)):
+            for function in (modops.install_destinations, modops.cmd_install_new_modlist):
+                with self.subTest(function=function.__name__, root=sealed_root, digest=digest):
+                    changed = SimpleNamespace(**(base | {"sealed_root": sealed_root, "seal_sha256": digest}))
+                    with mock.patch.object(modops, "require_no_launch_restore_pending", side_effect=AssertionError("target inspected")),                             mock.patch.object(modops, "automated_install_context", side_effect=AssertionError("input read")),                             mock.patch.object(modops, "ni_named_roots", side_effect=AssertionError("path work")),                             mock.patch.object(modops, "open", create=True, side_effect=AssertionError("input opened")),                             self.assertRaises(modops.ModopsError) as raised:
+                        function(changed)
+                    self.assertEqual(raised.exception.code, "PLAN_SEAL_REQUIRED")
+                    self.assertIsNone(changed.write_report)
 
     def test_all_consumer_paths_are_checked_before_automated_refusal_reads(self):
         local = Path.cwd() / "synthetic-autonomy-consumer-path-check"
@@ -247,13 +281,16 @@ class AuditBudgetTests(audit_fixture.AuditFixture):
         raw = candidates.read_bytes()
         # audit_run intentionally reads each original twice: 300 KiB yields 600 KiB charged.
         candidates.write_bytes(raw + b" " * ((300 << 10) - len(raw)))
+        self.seal = SyntheticSeal(self, self.dir)
+        self.seal.create({"candidates": candidates, "request": self.dir / "r.json",
+                          "hardware": self.dir / "h.json", "plan": self.dir / "plan.json"}, target=self.mo2)
+        self.plan = json.loads((self.dir / "plan.json").read_bytes())
         inputs = ["--candidates", str(candidates), "--request", str(self.dir / "r.json"),
                   "--hardware", str(self.dir / "h.json"), "--target-mo2", str(self.mo2)]
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-            self.assertEqual(run(["plan-new-modlist", *inputs, "--out", str(self.dir / "plan.json")]), 0)
             self.assertEqual(run(["acquire-new-modlist", *inputs, "--plan", str(self.dir / "plan.json"),
                                   "--cache", str(self.dir / "cache"), "--manifest", str(self.dir / "acq.json"),
-                                  "--local", str(self.dir / "downloads"), "--execute"]), 0)
+                                  "--local", str(self.dir / "downloads"), "--execute", *self.seal.argv]), 0)
         code, _, text = self.install()
         self.assertEqual(code, 0, text)
         self.receipt = self.mo2 / "modops/new-installs" / self.install_id() / "receipt.json"

@@ -122,6 +122,18 @@ def rights(row, research, policy):
     return out
 
 
+def manual_source_handoff(candidate):
+    """Pre-selection information only; an unsupported manual source never enters S4."""
+    catalog = _catalog()
+    observation = catalog.report(candidate)
+    if (observation["status"] != "NEEDS_OWNER_ACTION"
+            or candidate["source"]["retrieval"]["route"] != "manual"):
+        return None
+    return {"code": "ACQUIRE_MANUAL", "state": "MANUAL_DOWNLOAD", "status": "NEEDS_OWNER_ACTION",
+            "candidate_sha256": observation["candidate_sha256"], **observation["handoff"],
+            "authority": "NONE", "acquisition": "NOT_AUTHORIZED"}
+
+
 def catalog_intake(candidates, *, root=None, consent_path=None):
     """Read-only S3 intake through S0's source_adapters gate; never fetch/install.
 
@@ -144,7 +156,8 @@ def catalog_intake(candidates, *, root=None, consent_path=None):
         return {"schema": "modops.catalog-intake.v1", "status": "EXCLUDE",
                 "reason": "CANDIDATE_INVALID", "candidates": []}
     body = {"schema": "modops.catalog-intake.v1", "status": "REVIEWED",
-            "candidates": groups, "acquisition": "NOT_AUTHORIZED", "authority": "NONE"}
+            "candidates": groups, "acquisition": "NOT_AUTHORIZED", "authority": "NONE",
+            "handoffs": [handoff for candidate in candidates if (handoff := manual_source_handoff(candidate)) is not None]}
     body["sha256"] = catalog.digest(body)
     return body
 

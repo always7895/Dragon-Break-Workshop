@@ -1,18 +1,12 @@
-"""Normalized v1 serialization fixtures. No acquisition, extraction or live MO2 I/O.
+"""Immutable S3-1b historical v1 golden records remain readable, not current write authority.
 
-Synthetic inputs exercise the actual planner, manifest command and receipt builder.
-Only the planner/toolkit hash is stubbed before deriving dependent bindings. Cache
-paths are normalized at named path fields; filesystem IDs/time are fixture inputs.
-Captured on Windows from git show 290ff393:tools/modops.py, source SHA256
-528fc5e63c2ec40e48291c1bcd2c86c66271c78d5852a02bd97453cd63e07dc4.
-The capture test also compared both baseline documents to current output before
-writing the fixtures. This permanent test has no update-golden/write mode.
+The previously unsealed legacy generator is retired under S6a disposition 5. Do not
+update the frozen fixture bytes or grant v1/v2 acquisition, install or resume authority.
 """
-import contextlib
 import hashlib
-import io
 import json
 import os
+import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -30,70 +24,76 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def documents(api):
-    def binding(name, doc):
-        data = api.plan_json_bytes(doc)
-        return {"file": name, "bytes": len(data), "sha256": sha(data)}
-    cat = catalogue(base_catalogue(), "owner-reviewed")
-    cat["catalogue"]["evidence"] = ["synthetic v1 golden review; not a live review"]
-    req, hw = request(["weather", "interface"], ["sound"]), hardware()
-    meta, cands = api.plan_candidates(cat)
-    bindings = {k: binding(k + ".json", v) for k, v in (("candidates", cat), ("request", req), ("hardware", hw))}
-    with mock.patch.object(api, "sha256_file", return_value="0" * 64):
-        plan = api.plan_new_modlist(meta, cands, api.plan_request(req), api.plan_hardware(hw), bindings,
-                                    {"mod_folders": []})
-    cache = Path("GOLDEN-CACHE").resolve()
-    manifests = []
-    args = SimpleNamespace(plan="plan.json", execute=True, local=[], cache=str(cache), max_mib=1,
-                           deadline_s=10, min_free_mib=0, manifest="manifest.json", write_manifest=manifests.append)
-    def cached(acquirer, item):
-        return acquirer.cache / "archives" / item["sha256"] / item["file_name"], 123
-    with mock.patch.object(api, "acquire_verified_plan", return_value=(plan, cands, meta, bindings)), \
-            mock.patch.object(api, "acquire_local_index", return_value={}), \
-            mock.patch.object(api, "acquire_cache_root", return_value=[]), \
-            mock.patch.object(api._Acquirer, "cached", cached), \
-            mock.patch.object(api, "report", return_value=api.StageReport("golden")), contextlib.redirect_stdout(io.StringIO()):
-        api.cmd_acquire_new_modlist(args)
-    manifest = manifests[0]
-    plan_binding = binding("plan.json", plan)
-    if api.ni_manifest(manifest, plan, plan_binding, bindings, cands) != cache:
-        raise AssertionError("generated v1 manifest invalid")
-    # Normalize only machine-specific path fields, before hashing the manifest for the receipt.
-    manifest["cache"]["root"] = "$CACHE"
-    for item, acquired in zip(manifest["install_inputs"], manifest["items"]):
-        item["archive_path"] = "$CACHE/" + acquired["path"]
-    manifest_binding = binding("manifest.json", manifest)
-    mo2, trial = Path("MO2"), "Golden Trial"
-    iid = sha(json.dumps([api.NI_RECEIPT, plan_binding["sha256"], trial, os.path.normcase(str(mo2))]).encode())[:12]
-    folders, profile = api.ni_names(plan, cands, iid, trial)
-    ctx = SimpleNamespace(mo2=mo2, trial=trial, install_id=iid, plan=plan, plan_binding=plan_binding,
-                          manifest_binding=manifest_binding, bindings=bindings, folders=folders, profile=profile,
-                          ini=[], inline=None)
-    staged, published = [], []
-    for n, item in enumerate(plan["install_inputs"]):
-        cid = item["id"]
-        content = {"meta.ini": b"synthetic golden metadata", "textures/fixture.dds": cid.encode()}
-        inv = {"dirs": ["textures"], "files": {p: [len(b), sha(b)] for p, b in sorted(content.items())}}
-        staged.append({"id": cid, "plugins": [], "skse": [], "inventory": inv})
-        published.append(("mod", folders[cid], [0, n + 1], inv))
-    profile_files = api.ni_profile_files([folders[cid] for cid in plan["install_order"]], [], [], [])
-    profile_inv = {"dirs": ["saves"], "files": {p: [len(b), sha(b)] for p, b in sorted(profile_files.items())}}
-    published.append(("profile", profile, [0, 99], profile_inv))
-    receipt = api.ni_receipt(ctx, "attempt-20261007T000000Z-00000000", staged, published, [], {"mods": []})
-    why = api.audit_receipt_problem(receipt, mo2, iid)
-    if why:
-        raise AssertionError("generated v1 receipt invalid: " + why)
-    return {"manifest": api.plan_json_bytes(manifest), "receipt": api.plan_json_bytes(receipt)}
+def binding(name, api, doc):
+    data = api.plan_json_bytes(doc)
+    return {"file": name, "bytes": len(data), "sha256": sha(data)}
 
 
 class V1GoldenTests(unittest.TestCase):
-    def test_manifest_and_receipt_match_base_bytes(self):
-        for kind, data in documents(modops).items():
+    def test_historical_manifest_and_receipt_bytes_are_immutable_and_read_only(self):
+        for kind in ("manifest", "receipt"):
             with self.subTest(kind=kind):
                 golden = (FIXTURES / ("autonomy-s3-1b-v1-" + kind + ".json")).read_bytes()
                 self.assertEqual(sha(golden), DIGESTS[kind])
-                self.assertEqual(data, golden)
-                document = json.loads(data)
-                self.assertNotIn("review", document)
-                self.assertNotIn("review_kind", document)
-                self.assertEqual(set(document["inputs"]), {"candidates", "request", "hardware"})
+                doc = json.loads(golden)
+                self.assertNotIn("review", doc)
+                self.assertNotIn("review_kind", doc)
+                self.assertEqual(set(doc["inputs"]), {"candidates", "request", "hardware"})
+                if kind == "manifest":
+                    self.assertEqual(doc["schema"], modops.ACQ_LEGACY_SCHEMA)
+                    self.assertNotIn("seal_sha256", doc)
+                    self.assertNotEqual(doc["schema"], modops.ACQ_SCHEMA)
+                else:
+                    self.assertEqual(doc["schema"], "modops.new-modlist-install.v1")
+                    self.assertNotIn("seal_sha256", doc["plan"])
+                    self.assertNotEqual(doc["schema"], modops.NI_RECEIPT)
+                    self.assertIsNone(modops.audit_receipt_problem(
+                        doc, Path("MO2"), doc["install_id"]))
+                    bad = json.loads(golden)
+                    bad["plan"]["sha256"] = "0" * 64
+                    self.assertIsNotNone(modops.audit_receipt_problem(
+                        bad, Path("MO2"), doc["install_id"]))
+                    for schema in ("modops.new-modlist-install.v1", "modops.new-modlist-install.v2"):
+                        claim = json.loads(golden)
+                        claim["schema"] = schema
+                        claim["catalogue"]["qualification"] = "automated-policy"
+                        why = modops.audit_receipt_problem(claim, Path("MO2"), doc["install_id"])
+                        self.assertIn("historical receipt cannot acquire current automated-policy authority", why or "")
+                    # The current writer/replay verifier, unlike the historical reader,
+                    # must never treat historical receipts as a current install.
+                    fake = SimpleNamespace(install_id=doc["install_id"])
+                    self.assertFalse(modops.ni_valid_receipt(fake, doc))
+
+    def test_old_planner_and_v1_manifest_generation_have_no_acquisition_authority(self):
+        cat = catalogue(base_catalogue(), "owner-reviewed")
+        cat["catalogue"]["evidence"] = ["synthetic v1 golden review; not a live review"]
+        req, hw = request(["weather", "interface"], ["sound"]), hardware()
+        meta, cands = modops.plan_candidates(cat)
+        binds = {k: binding(k + ".json", modops, v) for k,v in (
+            ("candidates",cat),("request",req),("hardware",hw))}
+        with mock.patch.object(modops, "sha256_file", return_value="0"*64):
+            plan = modops.plan_new_modlist(meta,cands,modops.plan_request(req),
+                                         modops.plan_hardware(hw),binds,{"mod_folders":[]})
+        self.assertEqual(plan["schema"],modops.NEW_PLAN_LEGACY_SCHEMA)
+        self.assertNotIn("seal",plan)
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TEST_TMP")) as temp:
+            root=Path(temp)
+            manifest_writer, report_writer = mock.Mock(),mock.Mock()
+            args=SimpleNamespace(plan=str(root/"plan.json"), execute=True, local=[],
+                cache=str(root/"cache"), max_mib=1, deadline_s=10, min_free_mib=0,
+                manifest=str(root/"manifest.json"),write_manifest=manifest_writer,
+                write_report=report_writer)
+            (root/"plan.json").write_bytes(modops.plan_json_bytes(plan))
+            with self.assertRaises(modops.ModopsError) as raised:
+                modops.cmd_acquire_new_modlist(args)
+            self.assertEqual(raised.exception.code,"PLAN_SEAL_REQUIRED")
+            manifest_writer.assert_not_called()
+            report_writer.assert_not_called()
+            self.assertFalse((root/"cache").exists())
+            self.assertFalse((root/"manifest.json").exists())
+            self.assertEqual(list(root.iterdir()),[root/"plan.json"])
+            # A reader accepting the historical fixture cannot make its legacy
+            # plan executable: direct installation also requires current S5 proof.
+            with self.assertRaises(modops.ModopsError) as denied:
+                modops.require_plan_seal(SimpleNamespace(write_report=mock.Mock()),"install")
+            self.assertEqual(denied.exception.code,"PLAN_SEAL_REQUIRED")

@@ -702,7 +702,7 @@ class ResolutionTests(PlanningFixture):
 
 
 class OwnerRunTests(ProtectionFixture):
-    """The real DownloadsDriver, the real planner, acquirer, installer and audit, on one Nexus archive and one nobody identifies."""
+    """Real preselection retains owner-source evidence, never manual install authority."""
     observe = apt.OwnedSessionTests.observe
     driver_for = apt.OwnedSessionTests.driver_for
 
@@ -720,32 +720,40 @@ class OwnerRunTests(ProtectionFixture):
     def report(self):
         return json.loads((self.run / "report.json").read_bytes())
 
-    def test_a_full_run_installs_the_owner_archive_and_reports_the_route(self):
+    def test_owner_archive_retains_source_evidence_without_install_authority(self):
         self.configure_baseline()
         self.add(1)
         unknown = IntakeTests.unknown(self, "Hand Picked Mod.zip", {"textures/hand.dds": b"hand"})
         digest = hashlib.sha256(unknown.read_bytes()).hexdigest()
         cid = "owner." + digest[:16]
-        before = self.downloads.joinpath("Hand Picked Mod.zip").read_bytes(), sorted(p.name for p in self.downloads.iterdir())
+        before = apt.tree(self.mo2), apt.tree(self.downloads)
         with self.session() as owned:
             driver = self.driver_for(owned)
-            result = driver.run()
-        self.assertEqual((result["terminal"], result["exit"]), ("TRIAL_INSTALLED_AUDITED", 0))
-        plan = driver.document(result["plan"])
-        self.assertEqual(plan["install_order"], sorted(["nexus.1.10", cid]))
-        item = next(i for i in plan["acquisition"] if i["id"] == cid)
+            stopped = self.stopped("NOTHING_ELIGIBLE", driver.run)
+        self.assertEqual((stopped.terminal, stopped.exit_code), ("NOTHING_ELIGIBLE", 3))
+        catalogues = [r["path"] for r in owned.j.state["files"]
+                      if r["stage"] == "synthesize" and r["path"].endswith("/catalogue.json")]
+        catalogue = driver.document(catalogues[-1])
+        self.assertEqual(sorted(c["id"] for c in catalogue["candidates"]), sorted(["nexus.1.10", cid]))
+        item = next(c["source"] for c in catalogue["candidates"] if c["id"] == cid)
         self.assertEqual((item["community"], item["retrieval"], item["hash_trust"], item["sha256"]),
                          ("owner-supplied", {"route": "manual"}, "content-hash", digest))
-        manifest = driver.document(result["manifest"])
-        self.assertEqual(sorted(i["origin"] for i in manifest["items"]), ["local", "local"])
+        self.assertEqual(item["file_name"], unknown.name)
+        proposal = driver.document(next(r["path"] for r in owned.j.state["files"]
+            if r["stage"] == "selection" and r["path"].endswith("/proposal.json")))
+        self.assertEqual((proposal["status"], proposal["authority"], proposal["selected"]), ("UNKNOWN", "NONE", []))
+        self.assertIn("NO_FEASIBLE_SELECTION", proposal["reasons"])
+        self.assertFalse({"selected-tools", "projection", "acquire", "ownership", "install"} &
+                         {row["stage"] for row in owned.j.state["outcomes"]})
         self.assertEqual(owned.j.state["counters"]["network_requests"], 4)  # identify x2 and the Nexus capture x2; nothing for the owner archive
         report = self.report()
+        # The report retains S3 resolution evidence; only S4/S5 can grant execution authority.
         self.assertEqual(report["selected"], sorted(["nexus.1.10", cid]))
         self.assertEqual(report["excluded_archives"], [])
-        gaps = " ".join(report["gaps"])
+        gaps = " ".join(catalogue["catalogue"]["gaps"])
         for code in ("DEPENDENCIES_MASTERS_ONLY", "ROUTE_OWNER_SUPPLIED", "SOURCE_UNVERIFIED"):
             self.assertIn(code, gaps)
-        self.assertEqual((self.downloads.joinpath("Hand Picked Mod.zip").read_bytes(), sorted(p.name for p in self.downloads.iterdir())), before)
+        self.assertEqual((apt.tree(self.mo2), apt.tree(self.downloads)), before)
 
     def test_without_the_route_the_same_archive_is_an_excluded_unidentified_archive(self):
         self.policy["acquisition"]["routes"] = ["github_digest", "nexus_present"]
@@ -760,7 +768,7 @@ class OwnerRunTests(ProtectionFixture):
         self.assertEqual([(r["file"], r["code"]) for r in report["excluded_archives"]], [("Hand Picked Mod.zip", "NOT_FOUND")])
         self.assertNotIn("ROUTE_OWNER_SUPPLIED", " ".join(report["gaps"]))
 
-    def test_the_trial_stages_accept_the_owner_item_only_while_the_policy_lists_the_route(self):
+    def test_owner_preselection_never_authorizes_unsealed_trial_stages(self):
         self.add(1)
         unknown = IntakeTests.unknown(self, "Hand Picked Mod.zip", {"textures/hand.dds": b"hand"})
         ids = ap.identify_downloads(self.downloads, self.adapter, self.store, "s1")
@@ -768,17 +776,17 @@ class OwnerRunTests(ProtectionFixture):
         taken = [r for r in rows if r["status"] in ("IDENTIFIED", "OWNER_SUPPLIED")]
         facts = [self.inspect(r) | ({"owner_source": r["owner_source"]} if r["status"] == "OWNER_SUPPLIED" else {}) for r in taken]
         result = self.plan_downloads(facts, {r["intake"]["id"]: r["requirements"] for r in taken})
-        trial = ap.TrialStages(self.store, result["plan_path"], "hardware.json", self.mo2, "Autopilot", self.policy,
-                               before_mutation=self.before, owner_active=self.active)
-        self.assertEqual(sorted(trial.plan["install_order"]), sorted(f["id"] for f in facts))
+        plan = json.loads(self.store.read(result["plan_path"]))
+        self.assertEqual(sorted(plan["install_order"]), sorted(f["id"] for f in facts))
+        before = apt.tree(self.mo2), apt.tree(self.downloads)
+        for routes in (ROUTES, ["github_digest", "nexus_present"]):
+            policy = dict(self.policy, acquisition=dict(self.policy["acquisition"], routes=list(routes)))
+            exc = self.stopped("PLAN_SEAL_REQUIRED", lambda: ap.TrialStages(
+                self.store, result["plan_path"], "hardware.json", self.mo2, "Autopilot", policy,
+                before_mutation=self.before, owner_active=self.active))
+            self.assertEqual((exc.terminal, exc.exit_code), ("HARD_STOP", 1))
+            self.assertEqual((apt.tree(self.mo2), apt.tree(self.downloads)), before)
         self.assertTrue(unknown.is_file())
-        # the plan stays bound to the policy bytes; only the route list the stages read is withdrawn
-        routes = [r for r in self.policy["acquisition"]["routes"] if r != "owner_supplied"]
-        trial.policy = (trial.policy[0], dict(trial.policy[1], acquisition=dict(trial.policy[1]["acquisition"], routes=routes)))
-        exc = self.stopped("ROUTE_WOULD_FETCH", trial.recheck)
-        self.assertEqual((exc.terminal, exc.exit_code), ("ROUTE_WOULD_FETCH", 3))
-        trial.policy = (trial.policy[0], dict(trial.policy[1], acquisition=dict(trial.policy[1]["acquisition"], routes=list(ROUTES))))
-        trial.recheck()
 
 
 class AcquirerRouteTests(unittest.TestCase):
@@ -812,9 +820,9 @@ class AcquirerRouteTests(unittest.TestCase):
 
 
 class VerifiedPlanRouteTests(unittest.TestCase):
-    """verified_new_plan trusts an owner-supplied acquisition only while the policy it is given lists the route."""
+    """A route allowlist and cached legacy context never replace a current seal."""
 
-    def verify(self, routes):
+    def verify(self, routes, root):
         data, facts, *_ = synth([owner_source(1)], [archive(1)])
         doc = json.loads(data)
         by_id = {c["id"]: c for c in doc["candidates"]}
@@ -823,17 +831,29 @@ class VerifiedPlanRouteTests(unittest.TestCase):
         bindings = {"sources": digest, "candidates": digest, "request": digest, "hardware": digest, "facts": digest}
         fresh = modops.plan_new_modlist(doc["catalogue"], by_id, req, hw, bindings)
         blob = modops.plan_json_bytes(fresh)
-        args = types.SimpleNamespace(automated_plan_context=(doc["catalogue"], by_id, req, hw, bindings), candidates="c", request="r", hardware="h", facts="f",
-                                     automated_policy={"acquisition": {"routes": list(routes)}})
-        return modops.verified_new_plan(args, json.loads(blob), {"bytes": len(blob), "sha256": sha(blob)}, None, "ACQUIRE", "acquired")
+        args = types.SimpleNamespace(automated_plan_context=(doc["catalogue"], by_id, req, hw, bindings),
+            candidates=str(root / "c.json"), request=str(root / "r.json"), hardware=str(root / "h.json"), facts=str(root / "f.json"),
+            target_mo2=str(root / "target"), local=[str(root / "downloads")], cache=str(root / "cache"), manifest=str(root / "manifest.json"),
+            write_report=mock.Mock(side_effect=AssertionError("unsealed report write")),
+            automated_policy={"acquisition": {"routes": list(routes)}})
+        try:
+            return modops.verified_new_plan(args, json.loads(blob), {"bytes": len(blob), "sha256": sha(blob)}, None, "ACQUIRE", "acquired")
+        finally:
+            self.assertIsNone(args.write_report)
 
-    def test_the_route_must_be_listed(self):
-        plan, cands, catalogue, bindings = self.verify(ROUTES)
-        self.assertEqual(plan["status"], "SELECTED")
-        self.assertEqual([a["community"] for a in plan["acquisition"]], ["owner-supplied"])
-        with self.assertRaises(modops.ModopsError) as caught:
-            self.verify(["github_digest", "nexus_present"])
-        self.assertEqual(caught.exception.code, "ACQUIRE_PLAN_INCOMPLETE")
+    def test_owner_route_and_cached_context_never_authorize_an_unsealed_plan(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            target, downloads = root / "target", root / "downloads"
+            target.mkdir()
+            downloads.mkdir()
+            (downloads / "owner.zip").write_bytes(b"unchanged owner archive")
+            before = apt.tree(root)
+            for routes in (ROUTES, ["github_digest", "nexus_present"]):
+                with self.subTest(routes=routes), self.assertRaises(modops.ModopsError) as caught:
+                    self.verify(routes, root)
+                self.assertEqual((caught.exception.code, caught.exception.status), ("PLAN_SEAL_REQUIRED", "FAIL"))
+                self.assertEqual(apt.tree(root), before)
 
 
 if __name__ == "__main__":
