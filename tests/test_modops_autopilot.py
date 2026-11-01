@@ -1549,7 +1549,11 @@ class OutcomeTableTests(SourceFixture):
                 self.stopped("AUTOPILOT_OUTCOME_UNLISTED", lambda: self.outcome(stage, "DEFER", 4, ["ACQUIRE_NETWORK", "BRAND_NEW_DEFER"]))
             for code in sorted(pipeline.autonomy.COMMAND_ROW_CAUSAL[(stage, "STAGE_DEFER")]):
                 with self.subTest(row="STAGE_DEFER", stage=stage, listed_causal=code):
-                    self.stopped("STAGE_DEFER", lambda: self.outcome(stage, "DEFER", 4, [code]))
+                    if stage == "acquire" and code == "ACQUIRE_RATE_LIMITED":  # S6b: a provider's rate limit is the RATE_LIMITED terminal of an acquisition, never a plain deferral
+                        exc = self.stopped("RATE_LIMITED", lambda: self.outcome(stage, "DEFER", 4, [code]))
+                        self.assertEqual((exc.terminal, exc.exit_code), ("RATE_LIMITED", 4))
+                    else:
+                        self.stopped("STAGE_DEFER", lambda: self.outcome(stage, "DEFER", 4, [code]))
         # only an acquisition has a provider that an earlier refusal halted
         self.assertIn("ACQUIRE_PROVIDER_HALTED", pipeline.autonomy.COMMAND_ROW_CAUSAL[("acquire", "STAGE_DEFER")])
         self.assertNotIn("ACQUIRE_PROVIDER_HALTED", pipeline.autonomy.COMMAND_ROW_CAUSAL[("install", "STAGE_DEFER")])
@@ -2442,7 +2446,13 @@ class DriverTests(TrialFixture):
             def planned(*args, **kwargs):
                 f.planning_stages.append(f.inspect_journal()["active"]["stage"])
                 return original(*args, **kwargs)
-            with mock.patch.object(modops, "plan_new_modlist", side_effect=planned):
+            tool_module = ap.toolchain_module()
+            f.selected_calls = []
+            real_selected = tool_module.selected_command
+            def selected(api, root, action, ledger=None):  # S6b: what the pipeline hands to every selected-tool action
+                f.selected_calls.append((action, ledger))
+                return real_selected(api, root, action, ledger)
+            with mock.patch.object(modops, "plan_new_modlist", side_effect=planned), mock.patch.object(tool_module, "selected_command", selected):
                 f.result = driver.run()
             f.prepared_tree = tree(f.run), tree(f.mo2)
             cls.prepared = f
@@ -2511,6 +2521,24 @@ class DriverTests(TrialFixture):
         self.assertEqual([stage for stage, _ in f.dispatches], ["hardware", "selection", "acquire", "install", "audit"])
         self.assertEqual((doc["counters"]["attempts"], doc["counters"]["network_requests"]), (2, 6))
         self.assertEqual(doc["counters"]["download_bytes"], 0)
+        # S6b: the run owns one durable acquisition ledger, bound by a listed journal artifact; the selected-tool and acquisition operations charged it (local copies: no request)
+        supply = ap.api.toolkit_sibling("autonomy_supply")
+        binding_rel = next(r["path"] for r in doc["files"] if r["path"].endswith("/ledger-binding.json"))
+        binding = json.loads(self.store.read(binding_rel))
+        ledger = supply.AcqLedger.load(f.run / ap.LEDGER_REL)
+        self.assertEqual((binding["series"], binding["policy_sha256"], binding["carried_from"]), (ledger.series, ledger.policy_sha256, ledger.carried_from))
+        self.assertEqual((ledger.counters["network_requests"], ledger.counters["attempts"], ledger.stop), (doc["counters"]["network_requests"], doc["counters"]["attempts"], None),
+                         "capture requests and resolution attempts share the ledger; local acquisition added no request")
+        self.assertEqual(ledger.counters["download_bytes"], 0, "the local archives were materialized through the shared ledger as disk spend, not as downloads")
+        self.assertGreater(ledger.counters["disk_bytes"], 0)
+        acquire_argv = next(argv for stage, argv in f.dispatches if stage == "acquire")
+        flag = lambda name: acquire_argv[acquire_argv.index(name) + 1]  # the acquire command is handed the ledger, its exact digest and the bound predecessor
+        self.assertEqual(flag("--budget-ledger"), str(f.run / ap.LEDGER_REL))
+        self.assertRegex(flag("--budget-ledger-sha256"), r"[0-9a-f]{64}")
+        self.assertEqual(flag("--budget-carried-from"), "none")
+        self.assertEqual([a for a, _ in f.selected_calls], ["validate", "provision", "seal", "verify"])
+        self.assertTrue(all(isinstance(passed, supply.AcqLedger) and passed.series == ledger.series for _, passed in f.selected_calls),
+                        "every selected-tool action runs under the run's one ledger")
         self.assertIsNone(doc["active"])
         for row in doc["outcomes"]:
             self.assertEqual(row["classification"]["kind"], "PASS")
@@ -5150,6 +5178,159 @@ class RunClosureTests(ProtectionFixture):
     def test_r8_inrun_disk_cap_details_reach_journal_closure_reports_cli(self):
         self.r8_durable_cap("disk_bytes")
 
+    def s6b_final_run(self, wrap_command=None, selected=None, limited=False, defer_mid_loop=False, omit_ledger=False, child_exclusions=0):
+        """One full owned run through cmd_autopilot with a seam; returns its final result."""
+        from test_modops_autonomy_supply import runner
+        self.add()
+        (self.root / "policy.json").write_bytes(ap.canonical(self.policy))
+        results, run_downloads, command = [], ap.run_downloads, ap._command
+        tool_module = ap.toolchain_module()
+        real_selected = tool_module.selected_command
+
+        def run(*args, **kwargs):
+            result = run_downloads(*args, **kwargs, query_once=self.durable_wire, wait=self.wait, runner=runner(), main=modops.main)
+            results.append(result)
+            return result
+
+        def dispatch(artifacts, stage, *args, **kwargs):
+            supply = modops.toolkit_sibling("autonomy_supply")
+            before = supply.AcqLedger.load(artifacts.root / ap.LEDGER_REL) if stage == "acquire" else None
+            out = command(artifacts, stage, *args, **kwargs)
+            if wrap_command is not None and stage == "acquire":
+                wrap_command(artifacts, before)
+            return out
+
+        def rate_limited(acquirer, item):  # the child meets a provider rate limit: its ledger records the stop and an attempt
+            modops.acq_ledger().charge(attempts=1, exclusions=child_exclusions)
+            modops.acq_ledger().stop_global({"provider": "api.example.invalid", "status": 429, "reset_epoch": 2000, "recorded_epoch": 1000, "headers": {}})
+            if defer_mid_loop:
+                raise modops.ModopsError("OWNER_ACTIVE", "synthetic mid-loop deferral", "DEFER")
+            base = {k: item[k] for k in ("id", "name", "version", "file_name", "sha256", "hash_trust")} | {"route": item["retrieval"]["route"]}
+            return base | {"state": "RATE_LIMITED", "status": "DEFER", "code": "ACQUIRE_RATE_LIMITED", "detail": "synthetic provider rate limit"}
+
+        def selected_command(api, root, action, ledger=None):
+            if selected is not None and action == "provision":
+                raise tool_module.ToolchainError(selected, "synthetic transfer stop")
+            return real_selected(api, root, action, ledger)
+        real_acquire = modops.cmd_acquire_new_modlist
+        def acquire_command(args):
+            try:
+                return real_acquire(args)
+            finally:
+                if omit_ledger:
+                    modops.report().sections.pop("acquisition_evidence", None)
+        args = mock.Mock(run=self.run, downloads=self.downloads, target_mo2=self.mo2, trial="Synthetic", runtime="1.6.1170", report=None)
+        item_patch = mock.patch.object(modops._Acquirer, "item", rate_limited) if limited else contextlib.nullcontext()
+        with mock.patch.object(ap, "_command", side_effect=dispatch), mock.patch.object(tool_module, "selected_command", selected_command), item_patch, \
+                mock.patch.object(ap, "run_downloads", side_effect=run), mock.patch.object(modops, "cmd_acquire_new_modlist", acquire_command), contextlib.redirect_stdout(io.StringIO()):
+            modops.cmd_autopilot(args)
+        return results[0]
+
+    def test_s6b_child_error_syncs_attempt_and_exclusion_deltas_once(self):
+        result = self.s6b_final_run(limited=True, defer_mid_loop=True, child_exclusions=1)
+        self.assertTrue(result["finalized"], result)
+        self.assertNotEqual(result["exit"], 0)
+        ledger = modops.toolkit_sibling("autonomy_supply").AcqLedger.load(self.run / ap.LEDGER_REL)
+        journal = ap.RunJournal.inspect(self.run, pipeline.autonomy.status(), self.policy, self.inputs)
+        self.assertGreaterEqual(ledger.counters["attempts"], 1)
+        self.assertEqual(ledger.counters["exclusions"], 1)
+        for key in ("network_requests", "nexus_requests", "network_bytes", "download_bytes", "attempts", "exclusions"):
+            self.assertEqual(journal["counters"][key], ledger.counters[key], key)
+
+
+    def test_s6b_a_ledger_swapped_after_the_child_is_a_hard_stop(self):
+        supply = modops.toolkit_sibling("autonomy_supply")
+
+        def swap(artifacts, before):
+            path = artifacts.root / ap.LEDGER_REL
+            old = supply.AcqLedger.load(path)
+            forged = supply.AcqLedger(old.caps, None, series=old.series, carried_from=old.carried_from, sequence=old.sequence + 9)  # zero spend, a higher sequence
+            path.write_bytes(ap.canonical(forged.document()) + bytes([10]))
+        result = self.s6b_final_run(wrap_command=swap)
+        self.assertEqual((result["finalized"], result["terminal"], result["exit"], result["code"]), (True, "HARD_STOP", 1, "AUTOPILOT_SERIES_LEDGER_INVALID"), result)
+
+    def test_s6b_the_childs_stop_and_spend_cannot_vanish_from_the_reloaded_ledger(self):
+        """R5 item 3: the child recorded a stop and an attempt; a ledger put back to the pre-child counters, without the stop, with a higher sequence is refused."""
+        supply = modops.toolkit_sibling("autonomy_supply")
+
+        def swap(artifacts, before):
+            forged = supply.AcqLedger(before.caps, before.counters, series=before.series, carried_from=before.carried_from, sequence=before.sequence + 9, lowered=before.lowered)
+            (artifacts.root / ap.LEDGER_REL).write_bytes(ap.canonical(forged.document()) + bytes([10]))
+        result = self.s6b_final_run(wrap_command=swap, limited=True)
+        self.assertEqual((result["terminal"], result["exit"], result["code"]), ("HARD_STOP", 1, "AUTOPILOT_SERIES_LEDGER_INVALID"), result)
+
+    def test_s6b_a_stop_the_child_recorded_cannot_vanish_even_with_the_childs_counters(self):
+        supply = modops.toolkit_sibling("autonomy_supply")
+
+        def swap(artifacts, before):
+            ended = supply.AcqLedger.load(artifacts.root / ap.LEDGER_REL)
+            self.assertIsNotNone(ended.stop)
+            forged = supply.AcqLedger(ended.caps, ended.counters, series=ended.series, carried_from=ended.carried_from, sequence=ended.sequence + 9, lowered=ended.lowered)
+            (artifacts.root / ap.LEDGER_REL).write_bytes(ap.canonical(forged.document()) + bytes([10]))  # the child's own counters, the stop dropped
+        result = self.s6b_final_run(wrap_command=swap, limited=True)
+        self.assertEqual((result["terminal"], result["exit"], result["code"]), ("HARD_STOP", 1, "AUTOPILOT_SERIES_LEDGER_INVALID"), result)
+
+    def test_s6b_defer_mid_loop_cannot_hide_a_swapped_ledger_without_child_evidence(self):
+        supply = modops.toolkit_sibling("autonomy_supply")
+        def swap(artifacts, before):
+            forged = supply.AcqLedger(before.caps, before.counters, series=before.series, carried_from=before.carried_from,
+                                      sequence=before.sequence + 9, lowered=before.lowered)
+            (artifacts.root / ap.LEDGER_REL).write_bytes(ap.canonical(forged.document()) + b"\n")
+        result = self.s6b_final_run(wrap_command=swap, limited=True, defer_mid_loop=True, omit_ledger=True)
+        self.assertEqual((result["terminal"], result["exit"], result["code"]), ("HARD_STOP", 1, "AUTOPILOT_SERIES_LEDGER_INVALID"), result)
+
+
+    def test_s6b_a_provisioning_rate_limit_is_the_rate_limited_terminal(self):
+        result = self.s6b_final_run(selected="SELECTED_RATE_LIMITED")
+        self.assertEqual((result["finalized"], result["terminal"], result["exit"], result["code"]), (True, "RATE_LIMITED", 4, "RATE_LIMITED"), result)
+        self.assertEqual(result["next_action"], ap.TerminalReport.NEW_RUN)
+
+    def test_s6b_a_provisioning_budget_or_ledger_stop_has_its_own_code(self):
+        for selected, code in (("SELECTED_BUDGET_EXCEEDED", "ACQUIRE_BUDGET_EXCEEDED"),):
+            with self.subTest(selected=selected):
+                result = self.s6b_final_run(selected=selected)
+                self.assertEqual((result["terminal"], result["exit"], result["code"]), ("HARD_STOP", 1, code), result)
+                self.assertNotEqual(result["code"], "SELECTED_HARD_STOP")
+
+    def test_s6b_a_provisioning_ledger_invalid_stop_has_its_own_code(self):
+        result = self.s6b_final_run(selected="SELECTED_LEDGER_INVALID")
+        self.assertEqual((result["terminal"], result["exit"], result["code"]), ("HARD_STOP", 1, "ACQUIRE_LEDGER_INVALID"), result)
+
+    def test_s6b_an_acquisition_rate_limit_is_the_final_rate_limited_terminal(self):
+        """R4 item 6: an acquire that exits 4 DEFER with ACQUIRE_RATE_LIMITED is recorded, closed and reported as the RATE_LIMITED terminal (exit 4), with the new-run advice and a valid report."""
+        from test_modops_autonomy_supply import runner
+        self.add()
+        (self.root / "policy.json").write_bytes(ap.canonical(self.policy))
+        real_item, dispatched, results, run_downloads = modops._Acquirer.item, [], [], ap.run_downloads
+
+        def limited(acquirer, item):
+            base = {k: item[k] for k in ("id", "name", "version", "file_name", "sha256", "hash_trust")} | {"route": item["retrieval"]["route"]}
+            return base | {"state": "RATE_LIMITED", "status": "DEFER", "code": "ACQUIRE_RATE_LIMITED", "detail": "synthetic provider rate limit"}
+
+        def backend(argv):
+            dispatched.append(argv[0])
+            return modops.main(argv)
+
+        def run(*args, **kwargs):
+            result = run_downloads(*args, **kwargs, query_once=self.durable_wire, wait=self.wait, runner=runner(), main=backend)
+            results.append(result)
+            return result
+        output = io.StringIO()
+        args = mock.Mock(run=self.run, downloads=self.downloads, target_mo2=self.mo2, trial="Synthetic", runtime="1.6.1170", report=None)
+        with mock.patch.object(modops._Acquirer, "item", limited), mock.patch.object(ap, "run_downloads", side_effect=run), contextlib.redirect_stdout(output):
+            self.assertEqual(modops.cmd_autopilot(args), 4)
+        result = results[0]
+        self.assertEqual((result["finalized"], result["terminal"], result["exit"], result["code"]), (True, "RATE_LIMITED", 4, "RATE_LIMITED"), result)
+        self.assertEqual(result["next_action"], ap.TerminalReport.NEW_RUN)
+        self.assertNotIn("install-new-modlist", dispatched)
+        journal = ap.RunJournal.inspect(self.run, pipeline.autonomy.status(), self.policy, self.inputs)
+        self.assertEqual((journal["outcomes"][-1]["terminal"], journal["outcomes"][-1]["exit"], journal["outcomes"][-1]["code"]), ("RATE_LIMITED", 4, "RATE_LIMITED"))
+        report = json.loads((self.run / "report.json").read_bytes())
+        self.assertEqual((report["result"]["terminal"], report["result"]["exit"]), ("RATE_LIMITED", 4))
+        for event in self.closure()["events"]:
+            self.assertEqual((event["result"]["terminal"], event["result"]["exit"]), ("RATE_LIMITED", 4))
+        self.assertIn("RATE_LIMITED", (self.run / "REPORT.md").read_text(encoding="utf-8"))
+
     def test_r7_failure_writer_retains_ownership_journal_and_budget_guards(self):
         with self.session() as owned:
             self.observe(owned)
@@ -7782,6 +7963,7 @@ class LauncherSummaryDriftPinTests(unittest.TestCase):
         self.assertEqual(strings("SERIES_EXTRA"), set(ap.SERIES_EXTRA))
         extra = re.search(r"\bSERIES_EXTRA\s*=\s*\{(.*?)\};", source, re.S)
         self.assertEqual(re.findall(r'"([^"\\]*)"', extra[1]), list(ap.SERIES_EXTRA))
+        self.assertEqual(set(ap.LEDGER_SYNC), (strings("SUMMARY_COUNTERS") | strings("SERIES_EXTRA")) - {"disk_bytes", "stage_seconds"})
         self.assertEqual(strings("SAFETY"), set(ap.SAFETY_FACTS))
         body = re.search(r"TERMINAL_EXITS = .*?\{(.*?)\};", source, re.S)[1]
         rows = re.findall(r'\{\s*"([A-Z_]+)",\s*(\d+)\s*\}', body)

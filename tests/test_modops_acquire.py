@@ -7,10 +7,12 @@ import io
 import json
 import os
 import socket
+import subprocess
 import sys
 import tempfile
 import threading
 import time
+import types
 import unittest
 import urllib.parse
 from pathlib import Path
@@ -892,19 +894,30 @@ class AcquireTests(unittest.TestCase):
         self.net.routes[NX_LINK] = lambda: Resp(429, headers={"Retry-After": "120"})
         code, man, rep, _ = self.acquire()
         self.assertEqual((code, rep["status"], man["status"]), (4, "DEFER", "INCOMPLETE"))
+        # S6b: the first rate-limited answer is a global stop of the series: no provider, not only the limited one, is asked afterwards
         self.assertEqual({i["id"]: i["state"] for i in man["items"]},
                          {"ex.gh": "RATE_LIMITED", "ex.gh2": "NOT_ATTEMPTED", "ex.lib": "RATE_LIMITED", "ex.local": "ACQUIRED",
-                          "ex.web": "ACQUIRED"})
-        self.assertEqual(self.net.urls(GH_API), [GH_API])  # asked once, not again for the second asset
-        self.assertEqual(self.net.urls("download_link"), [NX_LINK])
+                          "ex.web": "RATE_LIMITED"})
+        self.assertEqual(self.net.urls(), [GH_API])  # asked once, not again for the second asset, and nothing else is asked after it
+        self.assertEqual(self.net.urls("download_link"), [])
+        self.assertIn("rate limited this series", self.item(man, "ex.lib")["detail"])
+        self.assertEqual(rep["acquisition_evidence"]["quota"][0]["headers"], {"X-RateLimit-Remaining": "0"})  # the quota evidence of the one limited answer is retained
+        # a Nexus-only limit keeps its provider's retry-after and ends the archives after it the same way
+        self.net.routes.update(routes())
+        self.net.routes[NX_LINK] = lambda: Resp(429, headers={"Retry-After": "120"})
+        self.net.calls.clear()
+        code, man, _, _ = self.acquire(cache="cache-nx", manifest="nx-limited.json")
+        self.assertEqual((code, self.item(man, "ex.lib")["state"], self.item(man, "ex.web")["state"]), (4, "RATE_LIMITED", "RATE_LIMITED"))
         self.assertIn("retry after 120 s", self.item(man, "ex.lib")["detail"])
+        self.assertEqual(self.net.urls("download_link"), [NX_LINK])
+        self.assertNotIn(WEB_URL, self.net.urls())
         self.net.routes.update(routes())
         self.net.calls.clear()
-        code, man, _, _ = self.acquire()  # resume: only what is missing is requested
+        code, man, _, _ = self.acquire()  # a new run with a new (ephemeral) ledger: only what is missing is requested
         self.assertEqual((code, man["status"]), (0, "COMPLETE"))
-        self.assertNotIn(WEB_URL, self.net.urls())
+        self.assertIn(WEB_URL, self.net.urls())
         self.assertEqual(sorted({urllib.parse.urlsplit(u).hostname for u in self.net.urls()}),
-                         ["api.github.com", "api.nexusmods.com", "cdn.example.net", "cdn2.example.net", "github.com", "objects.example.net"])
+                         ["api.github.com", "api.nexusmods.com", "cdn.example.net", "cdn2.example.net", "files.example.org", "github.com", "objects.example.net"])
 
     def test_disk_space_timeouts_and_deadline_remove_only_own_partials(self):
         self.make_plan()
@@ -1452,6 +1465,1437 @@ class AcquireTests(unittest.TestCase):
                 _, text = self.assert_refused(1, "PLAN_SEAL_PROJECTION_MISMATCH")
                 self.assertNotIn("UNHANDLED", text)
                 self.assertNotIn("Traceback", text)
+
+
+# ---------------------------------------------------------------- AUTO-S6b: shared acquisition budget ledger, Nexus order, quota evidence, typed handoff
+# These classes live here (an unshipped harness module that already holds the acquisition fixtures) because a new shipped test file could not import them.
+import datetime  # noqa: E402
+import stat  # noqa: E402
+
+supply = modops.toolkit_sibling("autonomy_supply")
+auto = modops.toolkit_sibling("autonomy")
+ap = modops.toolkit_sibling("autopilot")
+CATEGORY = {"ex.gh": "tool", "ex.gh2": "tool2", "ex.lib": "framework", "ex.local": "local", "ex.web": "web"}
+BIG = 10 ** 12
+
+
+def s6b_harness():
+    class Harness(AcquireTests):  # built here, not at module level, so the loader never collects its inherited tests
+        def runTest(self):
+            pass
+    return Harness()
+
+
+def s6b_scan_record(**updates):
+    return dict(exit_code=0, reason="PASS", root_exited=True, tree_clean=True, post_exit="POST_EXIT_EMPTY", signature_before="1.2.3", signature_after="1.2.3",
+                threats=[], stdout_sha256=hashlib.sha256(b"").hexdigest(), stdout_utf8_valid=True) | updates
+
+
+def s6b_runner(record=None):
+    return mock.Mock(return_value=(0, json.dumps(record or s6b_scan_record()).encode() + b"\n"))
+
+
+class S6bBase(unittest.TestCase):
+    def setUp(self):
+        self.h = s6b_harness()
+        self.h.setUp()
+        self.addCleanup(self.h.doCleanups)
+        self.dir, self.net = self.h.dir, self.h.net
+        self.stops = self.dir / "provider-stops"  # never the owner's real per-user folder
+        patcher = mock.patch.dict(os.environ, {"MODOPS_PROVIDER_STOP_DIR": str(self.stops)})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def plan(self, *ids, hash_trust=None):
+        cands = [c for c in candidates() if c["id"] in ids]
+        if hash_trust:
+            for c in cands:
+                c["source"]["hash_trust"] = hash_trust
+        self.assertEqual(self.h.make_plan(cands, request([CATEGORY[i] for i in ids])), 0)
+
+    def ledger(self, name="ledger.json", **caps):
+        return supply.AcqLedger.create(self.dir / name, dict.fromkeys(supply.LEDGER_COUNTERS, BIG) | caps)
+
+    def acquire(self, ledger=None, *extra, **kw):
+        return self.h.acquire(*((["--budget-ledger", str(ledger.path)] if ledger else []) + list(extra)), **kw)
+
+    def evidence(self, rep):
+        return rep["acquisition_evidence"]
+
+    def nexus_urls(self):
+        return [u for u in self.net.urls() if "api.nexusmods.com" in u]
+
+
+class S6bPublicRouteTests(S6bBase):
+    def test_public_route_hash_or_size_mismatch_quarantines(self):
+        self.plan("ex.web")
+        for n, body in enumerate((b"x" * len(BYTES["ex.web"]), b"a different, shorter body")):  # wrong digest at the right length, and at another length
+            with self.subTest(length=len(body)):
+                self.net.routes[WEB_URL] = lambda body=body: Resp(body=body)
+                code, man, rep, text = self.h.acquire(cache=f"cache{n}", manifest=f"m{n}.json")
+                item = self.h.item(man, "ex.web")
+                self.assertEqual((code, item["state"], item["code"], man["status"], man["install_inputs"]), (1, "HASH_MISMATCH", "ACQUIRE_HASH_MISMATCH", "INCOMPLETE", []))
+                cache = self.dir / f"cache{n}"
+                self.assertFalse((cache / "archives" / SHA["ex.web"] / "ex.web-1.0.0.7z").exists(), "never published to the cache")
+                self.assertEqual(list((cache / "partial").iterdir()), [])
+                kept = sorted(p.name for p in (cache / "quarantine").iterdir())
+                rejected = f"{SHA['ex.web']}.{hashlib.sha256(body).hexdigest()}.rejected"
+                self.assertEqual(kept, [rejected, rejected + ".json"])
+                self.assertEqual((cache / "quarantine" / rejected).read_bytes(), body)
+                note = json.loads((cache / "quarantine" / (rejected + ".json")).read_text(encoding="utf-8"))
+                self.assertEqual((note["expected_sha256"], note["observed_sha256"], note["bytes"]), (SHA["ex.web"], hashlib.sha256(body).hexdigest(), len(body)))
+                self.assertIn("kept for inspection", item["detail"])
+        # the same bytes in the cache are never a hit: the next run asks again
+        self.net.routes[WEB_URL] = ok(BYTES["ex.web"])
+        self.net.calls.clear()
+        code, man, _, _ = self.h.acquire(cache="cache0", manifest="again.json")
+        self.assertEqual((code, man["status"], self.net.urls()), (0, "COMPLETE", [WEB_URL]))
+
+
+class S6bNexusTests(S6bBase):
+    def test_nexus_app_registration_is_not_automated(self):
+        self.plan("ex.lib")
+        forbidden = ("register", "oauth", "login", "signin", "sign-in", "sso", "consent", "apps")
+        code, man, rep, _ = self.h.acquire()
+        self.assertEqual((code, man["status"]), (0, "COMPLETE"))
+        self.assertEqual(self.nexus_urls(), [VALIDATE, NX_FILE, NX_LINK])
+        self.assertFalse([u for u in self.net.urls() if any(word in u.lower() for word in forbidden)])
+        # without an approved key nothing is registered or signed in: zero Nexus requests and the exact owner action
+        self.net.calls.clear()
+        self.h.key.return_value = None
+        code, man, rep, _ = self.h.acquire(cache="cache2", manifest="m2.json")
+        item = self.h.item(man, "ex.lib")
+        self.assertEqual((code, item["state"], item["status"], item["code"]), (3, "ENTITLEMENT_REQUIRED", "NEEDS_HUMAN", "ACQUIRE_NEXUS_MANUAL"))
+        self.assertEqual(self.net.calls, [])
+        (written,) = self.evidence(rep)["handoffs"]
+        doc = supply.read_handoff(written["path"], written["sha256"])
+        self.assertIsNone(auto.owner_action_problem(supply.owner_action_of(doc)))
+        self.assertEqual((doc["page_url"], doc["reason"], doc["authority"], doc["acquisition"]), (NX_PAGE, "ACQUIRE_NEXUS_MANUAL", "NONE", "NOT_AUTHORIZED"))
+
+    def test_nexus_request_has_required_identifying_headers(self):
+        self.plan("ex.lib")
+        code, man, rep, text = self.h.acquire()
+        self.assertEqual((code, man["status"]), (0, "COMPLETE"))
+        api_calls = [(u, h) for u, h in self.net.calls if "api.nexusmods.com" in u]
+        self.assertEqual([u for u, _ in api_calls], [VALIDATE, NX_FILE, NX_LINK])
+        for url, headers in api_calls:
+            self.assertEqual(headers, {"User-Agent": modops.ACQ_AGENT, "apikey": KEY, "Application-Name": modops.ACQ_AGENT.split("/")[0],
+                                       "Application-Version": modops.ACQ_AGENT.split("/")[1], "Accept": "application/json"}, url)
+        for url, headers in self.net.calls:  # the key and the app headers go to the API host and nowhere else
+            if "api.nexusmods.com" not in url:
+                self.assertEqual(headers, {"User-Agent": modops.ACQ_AGENT}, url)
+        blob = text + "".join(p.read_text(encoding="utf-8") for p in self.dir.glob("*.json"))
+        self.assertNotIn(KEY, blob)
+        # an API answer that redirects is never followed: the key could not follow it, and the target is never asked
+        self.net.routes[NX_LINK] = lambda: Resp(302, headers={"Location": "https://cdn.example.net/elsewhere?sig=SIGNED"})
+        self.net.calls.clear()
+        code, man, _, text = self.h.acquire(cache="cache2", manifest="m2.json")
+        self.assertEqual((code, self.h.item(man, "ex.lib")["code"]), (1, "ACQUIRE_REDIRECT_REFUSED"))
+        self.assertEqual([u for u in self.net.urls() if "elsewhere" in u], [])
+        self.assertNotIn("SIGNED", text)
+
+    def test_nexus_entitlement_is_read_only_and_bound_to_exact_file(self):
+        self.plan("ex.lib")
+        code, man, _, _ = self.h.acquire()
+        self.assertEqual(self.nexus_urls(), [VALIDATE, NX_FILE, NX_LINK], "entitlement first, then the exact file, then one link request")
+        self.assertTrue(all(u.endswith(".json") for u in self.nexus_urls()))
+        for n, wrong in enumerate(({"file_id": 1002}, {"mod_id": 101}, {"version": "9.9.9"}, {"file_name": "other.7z"})):
+            with self.subTest(wrong=wrong):
+                body = {"file_id": 1001, "file_name": "ex.lib-1.0.0.7z", "size_in_bytes": len(BYTES["ex.lib"])} | wrong
+                self.net.routes[NX_FILE] = ok(json.dumps(body).encode())
+                self.net.calls.clear()
+                code, man, _, _ = self.h.acquire(cache=f"c{n}", manifest=f"m{n}.json")
+                self.assertEqual((code, self.h.item(man, "ex.lib")["code"]), (1, "ACQUIRE_NEXUS_IDENTITY"))
+                self.assertEqual(self.nexus_urls(), [VALIDATE, NX_FILE], "no download link for a file that is not the exact one")
+
+    def test_nexus_missing_entitlement_emits_handoff_without_download_request(self):
+        self.plan("ex.lib", hash_trust="owner-verified")
+        for n, answer in enumerate((ok(json.dumps({"name": "n"}).encode()), lambda: Resp(401), lambda: Resp(200, b"not json"))):
+            with self.subTest(case=n):
+                self.net.routes[VALIDATE] = answer
+                self.net.calls.clear()
+                code, man, rep, _ = self.h.acquire(cache=f"c{n}", manifest=f"m{n}.json")
+                item = self.h.item(man, "ex.lib")
+                self.assertEqual((code, item["state"], item["code"], item["status"]), (3, "ENTITLEMENT_REQUIRED", "ACQUIRE_NEXUS_MANUAL", "NEEDS_HUMAN"))
+                self.assertEqual(self.nexus_urls(), [VALIDATE], "no metadata or link request")
+                self.assertEqual(self.net.urls("cdn"), [])
+                (written,) = self.evidence(rep)["handoffs"]
+                doc = supply.read_handoff(written["path"], written["sha256"])
+                self.assertEqual(rep["human_actions"][0]["url"], NX_PAGE)
+                self.assertIn(written["sha256"], rep["human_actions"][0]["text"], "the report carries the handoff's digest")
+                self.assertIn(written["path"], rep["human_actions"][0]["text"])
+                self.assertEqual({k: doc[k] for k in ("community", "mod_id", "mod_name", "file_id", "file_name", "file_version", "archive_name", "destination")},
+                                 {"community": "forum.example", "mod_id": "100", "mod_name": "Example ex.lib", "file_id": "1001", "file_name": "ex.lib-1.0.0.7z",
+                                  "file_version": "1.0.0", "archive_name": "ex.lib-1.0.0.7z", "destination": str(self.dir / "downloads")})
+                self.assertEqual(doc["rights"], {"retrieval": "allowed", "install": "unknown", "other": "modify=allowed;translate=allowed;redistribute=restricted"},
+                                 "the install right comes from its own catalogue field, never from acquire")
+                self.assertEqual((doc["expected"], doc["observed"]), ({"type": "SHA256", "value": SHA["ex.lib"]}, "NOT_OBSERVED"))
+                self.assertEqual(doc["integrity"]["publisher_integrity"], "NOT_ESTABLISHED")
+
+    def test_nexus_nonpremium_emits_exact_handoff_without_link_request(self):
+        self.plan("ex.lib", hash_trust="owner-verified")
+        self.net.routes.update(routes(premium=False))
+        code, man, rep, _ = self.h.acquire()
+        item = self.h.item(man, "ex.lib")
+        self.assertEqual((code, item["state"], item["status"]), (3, "ENTITLEMENT_REQUIRED", "NEEDS_HUMAN"))
+        self.assertEqual(self.nexus_urls(), [VALIDATE])
+        self.assertIn("not Premium", item["detail"])
+        (written,) = self.evidence(rep)["handoffs"]
+        doc = supply.read_handoff(written["path"], written["sha256"])
+        self.assertEqual(sorted(doc), sorted(supply.HANDOFF_KEYS))
+        self.assertEqual(doc["schema"], "modops.external-file-handoff.v1")
+        self.assertEqual((doc["page_url"], doc["mod_id"], doc["file_id"], doc["archive_name"], doc["file_version"]),
+                         (NX_PAGE, "100", "1001", "ex.lib-1.0.0.7z", "1.0.0"))
+        self.assertIsNone(auto.owner_action_problem(supply.owner_action_of(doc)))
+        self.assertEqual(Path(written["path"]).name, f"external-file-handoff-{written['sha256']}.json")
+        # immutable: the same bytes are accepted again, other bytes under the same name are refused
+        self.assertEqual(supply.write_handoff(Path(written["path"]).parent, doc), {k: written[k] for k in ("path", "sha256")})
+        Path(written["path"]).write_bytes(b"{}")
+        with self.assertRaises(supply.LedgerError) as raised:
+            supply.write_handoff(Path(written["path"]).parent, doc)
+        self.assertEqual(raised.exception.code, "HANDOFF_EXISTS")
+
+    def test_nexus_429_records_quota_and_stops_without_retry_or_wait(self):
+        self.plan("ex.lib")
+        body = b"too many requests"
+        self.net.routes[VALIDATE] = lambda: Resp(429, body, headers={"Retry-After": "120", "Date": "Sun, 01 Nov 2026 12:00:00 GMT"})
+        ledger = self.ledger()
+        with mock.patch.object(modops.time, "sleep", side_effect=AssertionError("no wait")):
+            code, man, rep, _ = self.acquire(ledger)
+        item = self.h.item(man, "ex.lib")
+        self.assertEqual((code, item["state"], item["status"], item["code"], man["status"]), (4, "RATE_LIMITED", "DEFER", "ACQUIRE_RATE_LIMITED", "INCOMPLETE"))
+        self.assertEqual(self.net.urls(), [VALIDATE], "one request, no retry, no other adapter")
+        (quota,) = self.evidence(rep)["quota"]
+        self.assertEqual((quota["provider"], quota["status"], quota["body_sha256"], quota["body_bytes"]), ("api.nexusmods.com", 429, hashlib.sha256(body).hexdigest(), len(body)))
+        reset = int(datetime.datetime(2026, 11, 1, 12, 2, tzinfo=datetime.UTC).timestamp())
+        self.assertEqual(quota["reset_epoch"], reset)
+        # the stop is durable and global: the next explicit run, by carry, asks nobody before the reset
+        stored = supply.AcqLedger.load(ledger.path)
+        self.assertEqual((stored.stop["provider"], stored.stop["status"], stored.stop["reset_epoch"]), ("api.nexusmods.com", 429, reset))
+        carried = stored.carry(self.dir / "ledger2.json")
+        self.net.calls.clear()
+        code, man, rep, _ = self.acquire(carried, cache="cache2", manifest="m2.json")
+        self.assertEqual((code, self.h.item(man, "ex.lib")["code"], self.net.calls), (4, "ACQUIRE_RATE_LIMITED", []))
+        carried = supply.AcqLedger.load(carried.path)  # the run charged its saturating wall time
+        with self.assertRaises(supply.LedgerError) as early:
+            carried.release_stop(reset - 1)
+        self.assertEqual(early.exception.code, "RATE_LIMIT_NOT_RESET")
+        carried.release_stop(reset)
+        self.assertIsNone(carried.stop)
+        self.assertIsNone(supply.AcqLedger.load(carried.path).stop)
+        # a 429 that names no reset is never read as passed
+        self.net.routes[VALIDATE] = lambda: Resp(429)
+        silent = self.ledger("silent.json")
+        self.acquire(silent, cache="cache3", manifest="m3.json")
+        stop = supply.AcqLedger.load(silent.path)
+        self.assertIsNone(stop.stop["reset_epoch"])
+        with self.assertRaises(supply.LedgerError) as missing:
+            stop.release_stop(10 ** 10)
+        self.assertEqual(missing.exception.code, "RATE_LIMIT_RESET_MISSING")
+
+    def test_global_stop_covers_every_adapter(self):
+        self.plan("ex.gh", "ex.lib", "ex.web")
+        self.net.routes[GH_API] = lambda: Resp(403, headers={"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "1793538000"})
+        code, man, rep, _ = self.h.acquire()
+        self.assertEqual(code, 4)
+        self.assertEqual(self.net.urls(), [GH_API], "after the first limited answer no provider is asked")
+        self.assertEqual({i["id"]: i["state"] for i in man["items"]}, {"ex.gh": "RATE_LIMITED", "ex.lib": "RATE_LIMITED", "ex.web": "RATE_LIMITED"})
+        self.assertEqual(self.evidence(rep)["quota"][0]["reset_epoch"], 1793538000)
+
+    def test_quota_headers_and_reset_are_retained(self):
+        self.plan("ex.lib")
+        headers = {"X-RL-Hourly-Limit": "100", "X-RL-Hourly-Remaining": "0", "X-RL-Hourly-Reset": "2026-11-01T13:00:00+00:00", "X-RL-Daily-Limit": "2500",
+                   "X-RL-Daily-Remaining": "2400", "X-RL-Daily-Reset": "2026-11-02 00:00:00 +0000", "Retry-After": "120", "Date": "Sun, 01 Nov 2026 12:00:00 GMT",
+                   "X-RateLimit-Resource": "core?apikey=SENTINEL-KEY",
+                   "Set-Cookie": "session=SENTINEL-COOKIE", "Location": "https://cdn.example.net/x?sig=SENTINEL-SIGNED", "Authorization": "Bearer SENTINEL-AUTH"}
+        self.net.routes[VALIDATE] = lambda: Resp(429, b"", headers=headers)
+        code, man, rep, text = self.h.acquire()
+        (quota,) = self.evidence(rep)["quota"]
+        expected = {k: v for k, v in headers.items() if k in supply.QUOTA_HEADERS} | {"X-RateLimit-Resource": "[redacted]"}
+        self.assertEqual(quota["headers"], expected, "exactly the allow-listed names, the credential-like value redacted")
+        self.assertEqual(quota["status"], 429)
+        self.assertEqual(quota["reset_epoch"], int(datetime.datetime(2026, 11, 1, 13, 0, tzinfo=datetime.UTC).timestamp()), "the exhausted hourly reset decides")
+        blob = text + (self.dir / "acq-report.json").read_text(encoding="utf-8") + (self.dir / "acquisition.json").read_text(encoding="utf-8")
+        for secret in ("SENTINEL", "Set-Cookie", "Authorization", "sig="):
+            self.assertNotIn(secret, blob)
+        self.assertEqual(self.h.item(man, "ex.lib")["state"], "RATE_LIMITED")
+        self.assertIn("reset at epoch", self.h.item(man, "ex.lib")["detail"])
+
+
+class S6bLedgerTests(S6bBase):
+    def test_series_allowance_attempts_and_exclusions_across_fresh_runs(self):
+        policy = auto.load_policy(Path(__file__).resolve().parents[1] / auto.POLICY_PATH)
+        dimensions = ("network_requests", "nexus_requests", "network_bytes", "download_bytes", "attempts", "exclusions")
+        cap = 8
+        policy[1]["caps"].update(dict.fromkeys(dimensions, cap))
+        for key in dimensions:
+            with self.subTest(counter=key):
+                prior = dict.fromkeys(supply.LEDGER_COUNTERS, 0)
+                prior[key] = cap - 3
+                first = FakeArtifacts(self.dir / (key + "-first"))
+                first.counters[key] = 1
+                ledger = ap.acq_ledger_open(first, policy, prior)
+                self.assertEqual(ledger.counters[key], cap - 2)
+                self.assertIs(ap.acq_ledger_open(first, policy, prior), ledger)
+                self.assertEqual(ledger.counters[key], cap - 2, "opening again never absorbs twice")
+                ledger.charge(**{key: 1})
+                ap.sync_acq_ledger(first)
+                ap.sync_acq_ledger(first)
+                baseline = {k: prior[k] + first.counters.get(k, 0) for k in prior}
+                self.assertEqual((first.counters[key], baseline[key]), (2, cap - 1))
+                for carry in (False, True):
+                    second = FakeArtifacts(self.dir / f"{key}-next-{carry}")
+                    next_ledger = ap.acq_ledger_open(second, policy, baseline, ledger.path if carry else None)
+                    self.assertEqual(next_ledger.counters[key], cap - 1)
+                    dispatched = []
+                    def dispatch():
+                        next_ledger.charge(**{key: 1})
+                        dispatched.append(key)
+                    dispatch()
+                    with self.assertRaises(supply.LedgerError) as refused:
+                        dispatch()
+                    self.assertEqual((refused.exception.code, refused.exception.bound, dispatched), ("ACQ_BUDGET_EXCEEDED", key, [key]))
+                    ap.sync_acq_ledger(second)
+                    self.assertEqual(second.counters[key], 1)
+                    for exhausted in (cap, cap + 1):
+                        full = dict(baseline, **{key: exhausted})
+                        pred = supply.AcqLedger.create(self.dir / f"{key}-pred-{carry}-{exhausted}.json", ledger.caps, full)
+                        fresh = FakeArtifacts(self.dir / f"{key}-full-{carry}-{exhausted}")
+                        next_ledger = ap.acq_ledger_open(fresh, policy, full, pred.path if carry else None)
+                        dispatched.clear()
+                        with self.assertRaises(supply.LedgerError):
+                            dispatch()
+                        self.assertEqual(dispatched, [], "an exhausted series refuses before its first effect")
+
+    def test_predecessor_totals_caps_and_accounting_version_refuse_before_run_creation(self):
+        policy = auto.load_policy(Path(__file__).resolve().parents[1] / auto.POLICY_PATH)
+        ledger = ap.acq_ledger_open(FakeArtifacts(self.dir / "prior"), policy, None)
+        spent = dict.fromkeys(supply.LEDGER_COUNTERS, 0)
+        for key in ("network_requests", "nexus_requests", "network_bytes", "download_bytes", "attempts", "exclusions", "caps", "schema", "series"):
+            with self.subTest(field=key):
+                doc = json.loads(ap.canonical(ledger.document()))
+                if key in spent:
+                    doc["counters"][key] = 1
+                elif key == "caps":
+                    doc["caps"]["attempts"] -= 1
+                    doc["policy_sha256"] = ap.digest(ap.canonical(doc["caps"]))
+                elif key == "schema":
+                    doc["schema"] = "modops.acquisition-ledger.v1"
+                else:
+                    doc["series"] = "not-a-series-digest"
+                doc["sha256"] = ap.digest(ap.canonical({k: v for k, v in doc.items() if k != "sha256"}))
+                pred = self.dir / (key + ".json")
+                pred.write_bytes(ap.canonical(doc))
+                run_path = self.dir / (key + "-refused")
+                with mock.patch.object(ap, "OwnedSession", side_effect=AssertionError("must refuse before ownership")):
+                    result = ap.run_downloads(run_path, self.dir / "downloads", self.dir / "target", "QA", "runtime",
+                                              series_spent=spent, series_ledger=pred)
+                self.assertEqual((result["code"], result["terminal"]), ("AUTOPILOT_SERIES_LEDGER_INVALID", "HARD_STOP"))
+                self.assertFalse(run_path.exists())
+
+    def test_predecessor_replacement_after_gate_is_not_a_new_series(self):
+        policy = auto.load_policy(Path(__file__).resolve().parents[1] / auto.POLICY_PATH)
+        prior = ap.acq_ledger_open(FakeArtifacts(self.dir / "prior"), policy, None)
+        validated = ap.series_ledger_gate(prior.path, {}, policy)
+        replacement = supply.AcqLedger(prior.caps, prior.counters, series="f" * 64)
+        prior.path.write_bytes(ap.canonical(replacement.document()))
+        next_run = FakeArtifacts(self.dir / "next")
+        with self.assertRaises(ap.Stop) as refused:
+            ap.acq_ledger_open(next_run, policy, {}, validated)
+        self.assertEqual(refused.exception.code, "AUTOPILOT_SERIES_LEDGER_INVALID")
+        self.assertFalse(next_run.root.exists())
+
+    def test_request_byte_disk_time_attempt_budgets_are_shared_and_persistent(self):
+        # one successful run: every provider and the redirects charge the one ledger, and the file holds what the run holds
+        self.plan(*CATEGORY)
+        ledger = self.ledger()
+        code, man, rep, _ = self.acquire(ledger)
+        self.assertEqual((code, man["status"]), (0, "COMPLETE"))
+        stored = supply.AcqLedger.load(ledger.path)
+        self.assertEqual(stored.counters["network_requests"], len(self.net.calls))
+        self.assertEqual(stored.counters["nexus_requests"], 3)
+        self.assertEqual(stored.counters["attempts"], 4, "the four fetched archives; the local copy is no dispatch attempt")
+        archive_bytes = sum(len(b) for b in BYTES.values())
+        self.assertEqual(stored.counters["download_bytes"], archive_bytes - len(BYTES["ex.local"]), "network archives only: the local copy is disk spend, not a download")
+        self.assertEqual(stored.counters["disk_bytes"], archive_bytes, "every archive is reserved on disk before it is written")
+        self.assertGreater(stored.counters["network_bytes"], archive_bytes - len(BYTES["ex.local"]))
+        self.assertEqual(self.evidence(rep)["ledger"]["counters"], stored.counters)
+        # a selected-tool transfer charges the same ledger through the same callback
+        tc = ap.toolchain_module()
+        data = BYTES["ex.web"]
+        row = {"url": WEB_URL, "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest(), "file": "tool.7z"}
+
+        class Attempt:
+            @contextlib.contextmanager
+            def file(self, path):
+                with open(path, "xb") as fh:
+                    yield fh
+
+            def finish(self, path):
+                pass
+        before = dict(stored.counters)
+        with modops.acq_ledger_scope(stored):
+            tc._selected_download(modops, row, self.dir / "tool.7z", Attempt(), lambda: None)
+        self.assertEqual((stored.counters["network_requests"], stored.counters["attempts"]), (before["network_requests"] + 1, before["attempts"] + 1))
+        self.assertEqual(stored.counters["disk_bytes"], before["disk_bytes"] + len(data))
+        self.assertEqual(supply.AcqLedger.load(ledger.path).counters, stored.counters)
+        # each dimension, exhausted on its own across two explicit runs
+        cases = {"network_requests": 3, "nexus_requests": 1, "network_bytes": 1500, "download_bytes": 2000, "disk_bytes": 2000, "attempts": 2, "stage_seconds": 0}
+        for bound, cap in cases.items():
+            with self.subTest(bound=bound):
+                self.net.calls.clear()
+                low = self.ledger(f"low-{bound}.json", **{bound: cap})
+                code, man, rep, _ = self.acquire(low, cache=f"c-{bound}", manifest=f"m-{bound}.json")
+                items = [i for i in man["items"] if i["code"] == "ACQUIRE_BUDGET_EXCEEDED"]
+                self.assertEqual(code, 1)
+                self.assertTrue(items and all(bound in i["detail"] for i in items), man["items"])
+                first = supply.AcqLedger.load(low.path)
+                self.assertLessEqual(first.counters[bound], cap, "nothing is charged past the cap")
+                self.assertLessEqual(len(self.net.calls), first.counters["network_requests"], "no request without a charge")
+                if bound == "nexus_requests":
+                    self.assertEqual(self.nexus_urls(), [VALIDATE], "the file request is refused before it is dispatched")
+                if bound == "disk_bytes":
+                    self.assertEqual(list((self.dir / f"c-{bound}" / "partial").iterdir()), [], "the disk reservation is refused before a partial file exists")
+                # the explicit next run starts from every spent value and cannot reset them
+                carried = first.carry(self.dir / f"carried-{bound}.json")
+                self.assertEqual(carried.counters, first.counters)
+                self.net.calls.clear()
+                code, man, _, _ = self.acquire(carried, cache=f"d-{bound}", manifest=f"n-{bound}.json")
+                again = supply.AcqLedger.load(carried.path)
+                self.assertTrue(all(again.counters[k] >= first.counters[k] for k in supply.LEDGER_COUNTERS), "monotonic")
+                self.assertLessEqual(again.counters[bound], cap)
+                if bound in ("network_requests", "attempts", "stage_seconds"):
+                    self.assertEqual(self.net.calls, [], "an exhausted request, attempt or time budget dispatches nothing in the next run")
+
+    def test_retries_redirects_and_replans_share_budget(self):
+        self.plan("ex.gh")
+        # GitHub's API answer, the download address and its redirect are three requests; the third is refused before it is dispatched
+        ledger = self.ledger(network_requests=2)
+        code, man, _, _ = self.acquire(ledger)
+        self.assertEqual(self.net.urls(), [GH_API, GH_URL[ "ex.gh"]])
+        self.assertEqual((code, self.h.item(man, "ex.gh")["code"]), (1, "ACQUIRE_BUDGET_EXCEEDED"))
+        self.assertEqual(supply.AcqLedger.load(ledger.path).counters["network_requests"], 2)
+        # a retry is another attempt and another request: one attempt allowed, the failure is never refunded
+        self.net.calls.clear()
+        self.net.routes[GH_API] = lambda: Resp(503)
+        once = self.ledger("once.json", attempts=1)
+        self.acquire(once, cache="cache2", manifest="m2.json")
+        self.assertEqual(supply.AcqLedger.load(once.path).counters["attempts"], 1)
+        self.net.calls.clear()
+        code, man, _, _ = self.acquire(supply.AcqLedger.load(once.path).carry(self.dir / "once2.json"), cache="cache3", manifest="m3.json")
+        self.assertEqual((self.net.calls, self.h.item(man, "ex.gh")["code"]), ([], "ACQUIRE_BUDGET_EXCEEDED"))
+        # a replan (an exclusion) is charged too, and neither a new file, a carried file nor a doctored or restored file resets anything
+        led = self.ledger("replan.json", exclusions=2)
+        led.charge(exclusions=1)
+        nxt = led.carry(self.dir / "replan2.json")
+        self.assertEqual(nxt.counters["exclusions"], 1)
+        nxt.charge(exclusions=1)
+        with self.assertRaises(supply.LedgerError) as raised:
+            nxt.charge(exclusions=1)
+        self.assertEqual((raised.exception.code, raised.exception.bound), ("ACQ_BUDGET_EXCEEDED", "exclusions"))
+        doctored = json.loads(nxt.path.read_text(encoding="utf-8"))
+        doctored["counters"]["exclusions"] = 0
+        (self.dir / "doctored.json").write_text(json.dumps(doctored), encoding="utf-8")
+        with self.assertRaises(supply.LedgerError) as bad:
+            supply.AcqLedger.load(self.dir / "doctored.json")
+        self.assertEqual(bad.exception.code, "LEDGER_INVALID")
+        old = nxt.path.read_bytes()
+        newer = supply.AcqLedger.load(nxt.path)
+        newer.charge(network_requests=1)
+        nxt.path.write_bytes(old)  # a rolled-back file
+        with self.assertRaises(supply.LedgerError) as diverged:
+            newer.charge(network_requests=1)
+        self.assertEqual(diverged.exception.code, "LEDGER_DIVERGED")
+        with self.assertRaises(supply.LedgerError):
+            led.charge(nothing=1)
+        with self.assertRaises(supply.LedgerError):
+            led.charge(attempts=-1)
+
+    def test_a_standing_stop_refuses_every_request_charge_without_a_dispatch(self):
+        ledger = self.ledger()
+        ledger.stop_global({"provider": "api.example.invalid", "status": 429, "reset_epoch": 2000, "recorded_epoch": 1000, "headers": {}})
+        before = dict(ledger.counters)
+        with self.assertRaises(supply.LedgerError) as raised:
+            ledger.charge_request("files.example.org")
+        self.assertEqual(raised.exception.code, "ACQ_GLOBAL_STOP")
+        self.assertEqual(ledger.counters, before, "a refused request charges nothing")
+        # the transport itself (any adapter, any host) is never reached while the stop stands
+        with modops.acq_ledger_scope(ledger):
+            with self.assertRaises(modops._AcqStop) as stop:
+                modops.acquire_get(WEB_URL)
+        self.assertEqual((stop.exception.code, stop.exception.status, stop.exception.halt), ("ACQUIRE_RATE_LIMITED", "DEFER", True))
+        self.assertEqual(self.net.calls, [])
+        # the stop is the first one recorded: a later answer does not replace its evidence
+        ledger.stop_global({"provider": "other.example.invalid", "status": 403, "reset_epoch": 9, "recorded_epoch": 9, "headers": {}})
+        self.assertEqual(supply.AcqLedger.load(ledger.path).stop["provider"], "api.example.invalid")
+
+    def test_a_failed_ledger_write_never_lowers_the_count(self):
+        ledger = self.ledger()
+        with mock.patch.object(modops, "atomic_write", side_effect=OSError("disk")):  # the write is refused: the file keeps its old bytes
+            with self.assertRaises(supply.LedgerError) as raised:
+                ledger.charge(attempts=1)
+        self.assertEqual(raised.exception.code, "LEDGER_WRITE")
+        self.assertEqual(ledger.counters["attempts"], 1, "the uncertain charge is kept, never refunded")
+        with self.assertRaises(supply.LedgerError) as diverged:  # and the run cannot go on against a file that no longer matches it
+            ledger.charge(attempts=1)
+        self.assertEqual(diverged.exception.code, "LEDGER_DIVERGED")
+
+    def test_charge_is_made_before_the_request_is_dispatched(self):
+        self.plan("ex.web")
+        ledger = self.ledger()
+        seen = []
+        original = self.net.transport
+
+        def transport(url, headers, addresses, timeout):
+            seen.append(supply.AcqLedger.load(ledger.path).counters["network_requests"])
+            return original(url, headers, addresses, timeout)
+        with mock.patch.object(modops, "acquire_transport", transport):
+            self.acquire(ledger)
+        self.assertEqual(seen, [1], "the durable ledger already held the request when the transport was called")
+
+    def test_credentials_never_enter_report_or_child_environment(self):
+        self.plan(*CATEGORY)
+        ledger = self.ledger()
+        code, man, rep, text = self.acquire(ledger)
+        self.assertEqual(code, 0)
+        written = self.evidence(rep)["handoffs"]
+        blob = text + "".join(p.read_text(encoding="utf-8") for p in self.dir.glob("*.json")) + ledger.path.read_text(encoding="utf-8")
+        for secret in (KEY, TOKEN, "SIGNED", "secret-account-name", "secret@example.invalid"):
+            self.assertNotIn(secret, blob)
+        keyed = [h for u, h in self.net.calls if "api.nexusmods.com" in u]
+        self.assertEqual({h["apikey"] for h in keyed}, {KEY}, "the approved header still reaches the transport")
+        self.assertEqual(written, [])
+        env = {"PATH": "p", "NEXUS_API_KEY": KEY, "GITHUB_TOKEN": TOKEN, "GH_TOKEN": "t", "MY_APIKEY": "k", "SECRET_THING": "s", "PSModulePath": "x", "Cookie": "c",
+               "SystemRoot": "r"}
+        self.assertEqual(supply.child_env(env), {"PATH": "p", "SystemRoot": "r"})
+        captured = {}
+
+        def fake(tag, argv, stdin, cwd, env, timeout, **kw):
+            captured.update(argv=argv, env=env)
+            return 0, b"{}"
+        with mock.patch.dict(os.environ, {"NEXUS_API_KEY": KEY, "GITHUB_TOKEN": TOKEN}), mock.patch.object(modops, "run_cli", fake):
+            supply._scan_runner(["pwsh", "-Path", str(self.dir / "a.bin")], timeout=1)
+        flat = json.dumps([captured["argv"], captured["env"]])
+        self.assertNotIn(KEY, flat)
+        self.assertNotIn(TOKEN, flat)
+
+    def test_linked_or_outside_download_path_refuses(self):
+        self.plan("ex.web")
+        ledger = self.ledger()
+        alias = self.dir / "alias.json"
+        os.link(ledger.path, alias)  # a second name for the ledger file
+        before = list(self.net.calls)
+        code, man, rep, text = self.acquire(supply.AcqLedger(ledger.caps, path=alias))
+        self.assertEqual((code, man, self.net.calls), (1, None, before))
+        self.assertIn("not a usable acquisition ledger", text)
+        self.assertFalse((self.dir / "cache").exists())
+        code, *_ = self.h.acquire("--budget-ledger", str(self.dir / "missing.json"))
+        self.assertEqual((code, self.net.calls), (1, before))
+        # the external file: a hard link (a second name) and a link are never admitted
+        data = b"owner supplied bytes"
+        doc, written = self.handoff(("SHA256", hashlib.sha256(data).hexdigest()), data)
+        outside = self.dir / "elsewhere"
+        outside.mkdir()
+        original = self.dir / "downloads" / doc["archive_name"]
+        os.link(original, outside / doc["archive_name"])
+        for source in (original, outside / doc["archive_name"]):
+            with self.assertRaises(supply.LedgerError) as raised:
+                self.admit(written, source, self.dir / "q-hard")
+            self.assertEqual(raised.exception.code, "EXTERNAL_FILE_UNSAFE")
+        self.assertFalse((self.dir / "q-hard").exists())
+        # a cache that is a directory junction (no privilege needed) is refused before any request or write; --local is a read-only source and is not a write destination
+        real = self.dir / "real-cache"
+        real.mkdir()
+        self.junction(self.dir / "junction-cache", real)
+        code, man, *_ = self.h.acquire(cache="junction-cache", manifest="junction.json")
+        self.assertNotEqual(code, 0)
+        self.assertEqual((man, self.net.calls, list(real.iterdir())), (None, before, []))
+        # the owner-handoff destination inside an owned cache that is a junction: refused, nothing written through it, no handoff reported
+        self.plan("ex.lib")
+        self.h.owned_cache("cache-handoff")
+        redirected = self.dir / "redirected-handoffs"
+        redirected.mkdir()
+        self.junction(self.dir / "cache-handoff" / "handoffs", redirected)
+        self.net.routes.update(routes(premium=False))
+        code, man, rep, _ = self.h.acquire(cache="cache-handoff", manifest="handoff.json")
+        item = self.h.item(man, "ex.lib")
+        self.assertEqual((code, item["status"], item["code"], list(redirected.iterdir()), self.evidence(rep)["handoffs"], rep["human_actions"]),
+                         (1, "FAIL", "ACQUIRE_CACHE_UNSAFE", [], [], []), "an unsafe cache is never an owner action")
+        # a hard-linked archive in the cache is never a cache hit: kept, refused, nothing requested
+        self.net.routes.update(routes())
+        self.plan("ex.web")
+        self.assertEqual(self.h.acquire(cache="cache-hard", manifest="hard.json")[0], 0)
+        archive = self.dir / "cache-hard" / "archives" / SHA["ex.web"] / "ex.web-1.0.0.7z"
+        os.link(archive, self.dir / "alias-of-archive.7z")
+        self.net.calls.clear()
+        code, man, *_ = self.h.acquire(cache="cache-hard", manifest="hard2.json", local=False)
+        self.assertEqual((code, self.h.item(man, "ex.web")["code"], self.net.calls), (1, "ACQUIRE_CACHE_UNSAFE", []))
+        self.assertEqual(archive.read_bytes(), BYTES["ex.web"])
+
+    def junction(self, link, target):
+        if os.name != "nt":
+            self.skipTest("directory junctions are a Windows facility")
+        done = subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(target)], capture_output=True, text=True)
+        if done.returncode != 0:
+            self.skipTest("this account cannot create a directory junction: " + done.stdout.strip()[:80])
+
+    def test_interrupted_fetch_never_replays_partial_archive(self):
+        self.plan("ex.web")
+        self.net.routes[WEB_URL] = lambda: Resp(body=BYTES["ex.web"], fail_after=100)
+        ledger = self.ledger()
+        code, man, _, _ = self.acquire(ledger)
+        item = self.h.item(man, "ex.web")
+        self.assertEqual((code, item["state"], man["install_inputs"]), (4, "NETWORK_FAILED", []))
+        cache = self.dir / "cache"
+        self.assertEqual(list((cache / "partial").iterdir()), [])
+        self.assertFalse((cache / "archives" / SHA["ex.web"] / "ex.web-1.0.0.7z").exists())
+        spent = supply.AcqLedger.load(ledger.path).counters
+        self.assertEqual(spent["attempts"], 1, "the interrupted attempt is charged and never refunded")
+        self.assertGreater(spent["network_bytes"], 0)
+        # a complete-looking partial that a dead run left is not adopted on the next run: it stays where it was, and the archive is fetched afresh
+        stale = cache / "partial" / f"{SHA['ex.web']}.deadbeef.part"
+        stale.write_bytes(BYTES["ex.web"])
+        self.net.routes[WEB_URL] = ok(BYTES["ex.web"])
+        self.net.calls.clear()
+        code, man, _, _ = self.acquire(supply.AcqLedger.load(ledger.path).carry(self.dir / "next.json"), cache="cache", manifest="again.json")
+        self.assertEqual((code, self.h.item(man, "ex.web")["origin"], self.net.urls()), (0, "https", [WEB_URL]))
+        self.assertEqual(stale.read_bytes(), BYTES["ex.web"])
+
+    def test_activity_active_defers_before_any_cache_quarantine_or_request(self):
+        self.plan("ex.web")
+        calls, written = [], []
+
+        def count(args):
+            calls.append(1)
+            if not written and (self.dir / "acquisition.json").exists():
+                written.append(len(calls))  # the first entry after the manifest exists: everything before it precedes the last write
+        with mock.patch.object(modops, "acq_mutation_check", side_effect=count):
+            self.h.acquire()
+        entries = written[0] - 1
+        self.assertGreaterEqual(entries, 6, "every sealed operation of the acquisition is an entry: the command, the item, each folder, the request, the publish")
+        for n in sorted({1, 2, 3, entries // 2, entries - 1, entries}):  # the first entries, a middle one and the last ones: each run is a full acquisition
+            with self.subTest(entry=n):
+                state = {"seen": 0, "snapshot": None}
+                cache = self.dir / f"c{n}"
+
+                def listing():
+                    return sorted(p.relative_to(self.dir).as_posix() for p in cache.rglob("*")) if cache.exists() else None
+
+                def check(args, n=n, state=state):
+                    state["seen"] += 1
+                    if state["seen"] == n:
+                        state["snapshot"] = (len(self.net.calls), listing())
+                        raise modops.ModopsError("OWNER_ACTIVE", "the owner is active", "DEFER")
+                self.net.calls.clear()
+                (self.dir / "acq-report.json").unlink(missing_ok=True)
+                with mock.patch.object(modops, "acq_mutation_check", side_effect=check):
+                    code, man, rep, _ = self.h.acquire(cache=f"c{n}", manifest=f"m{n}.json")
+                self.assertEqual((code, man), (4, None), "a deferral, and no manifest")
+                if rep is not None:  # the first entry precedes the report writer, which a refused destination check never creates
+                    self.assertEqual(rep["status"], "DEFER")
+                requests, tree_then = state["snapshot"]
+                self.assertEqual(len(self.net.calls), requests, "no request after the activity")
+                self.assertLessEqual(set(listing() or []), set(tree_then or []), "no cache, quarantine or handoff file is created after the activity (an own partial may be cleaned)")
+                if n == 1:
+                    self.assertFalse(cache.exists(), "the first entry is before the cache root exists")
+                self.assertFalse((cache / "quarantine").exists())
+                self.assertFalse((cache / "handoffs").exists())
+
+    # ---------------------------------------------------------------- the external file of a handoff
+    def handoff(self, expected, data, name="ex.local-1.0.0.7z", rights=None, sealed=None):
+        folder = self.dir / "handoffs"
+        folder.mkdir(exist_ok=True)
+        (self.dir / "downloads").mkdir(exist_ok=True)
+        (self.dir / "downloads" / name).write_bytes(data)
+        doc = supply.external_file_handoff(
+            reason="ACQUIRE_MANUAL", community="forum.example", author="An Author", page_url="https://mods.example.org/ex.local", mod_id="7", mod_name="Example",
+            file_id="file-ex.local", file_name=name, file_version="1.0.0", archive_name=name, destination=str(self.dir / "downloads"),
+            rights=rights or {"retrieval": "allowed", "install": "allowed", "other": "modify=unknown"}, expected=expected, sealed_sha256=sealed)
+        return doc, supply.write_handoff(folder, doc)
+
+    def admit(self, written, source, quarantine, **over):
+        kw = dict(ids=("run-2", "trial-2", "file-ex.local"), previous=("run-1", "trial-1"), rights_state={"retrieval": "allowed", "install": "allowed"}, scan_runner=s6b_runner())
+        kw.update(over)
+        return supply.admit_external_file(written["path"], written["sha256"], source, quarantine, **kw)
+
+    def test_manual_continue_accepts_only_named_hash_in_new_run(self):
+        data = b"owner supplied bytes" * 50
+        doc, written = self.handoff(("SHA256", hashlib.sha256(data).hexdigest()), data)
+        source = self.dir / "downloads" / doc["archive_name"]
+        result = self.admit(written, source, self.dir / "q1")
+        self.assertEqual((result["status"], result["observed"], result["scan"]), ("IDENTITY_MATCHED", {"type": "SHA256", "value": hashlib.sha256(data).hexdigest()}, "CLEAN"))
+        self.assertEqual((self.dir / "q1" / doc["archive_name"]).read_bytes(), data)
+        self.assertEqual(source.read_bytes(), data, "the owner's file is copied, never moved")
+
+        def refused(code, name=None, **over):
+            with self.subTest(code=code, over=sorted(over)):
+                with self.assertRaises(supply.LedgerError) as raised:
+                    self.admit(written, name or source, self.dir / f"q-{code}-{len(over)}", **over)
+                self.assertEqual(raised.exception.code, code)
+        refused("SAME_RUN_RETRY", ids=("run-1", "trial-2", "file-ex.local"))
+        refused("SAME_RUN_RETRY", ids=("run-2", "trial-1", "file-ex.local"))
+        refused("EXTERNAL_FILE_ID", ids=("run-2", "trial-2", "file-other"))
+        renamed = self.dir / "downloads" / "ex.local-1.0.0 (1).7z"
+        renamed.write_bytes(data)
+        refused("EXTERNAL_FILE_NAME", renamed)
+        modified = self.dir / "other"
+        modified.mkdir()
+        (modified / doc["archive_name"]).write_bytes(data + b"!")
+        refused("EXTERNAL_FILE_IDENTITY", modified / doc["archive_name"])
+        with self.assertRaises(supply.LedgerError) as tampered:
+            supply.admit_external_file(written["path"], "0" * 64, source, self.dir / "q-t", ids=("run-2", "trial-2", "file-ex.local"), previous=("run-1", "trial-1"),
+                                       rights_state={"retrieval": "allowed", "install": "allowed"}, scan_runner=s6b_runner())
+        self.assertEqual(tampered.exception.code, "HANDOFF_DIGEST")
+
+    def test_nexus_md5_is_not_treated_as_sha256_integrity(self):
+        data = b"nexus identified bytes" * 30
+        md5 = hashlib.md5(data, usedforsecurity=False).hexdigest()
+        sha = hashlib.sha256(data).hexdigest()
+        doc, written = self.handoff(("NEXUS_MD5", md5), data, sealed=sha)
+        # the plan's sealed SHA256 stays the integrity expectation; the MD5 is only additional provider identity
+        self.assertEqual(doc["integrity"], {"expected_sha256": sha, "nexus_md5": md5, "publisher_integrity": "NOT_ESTABLISHED"})
+        self.assertEqual(doc["expected"], {"type": "NEXUS_MD5", "value": md5})
+        for forged in ({"expected_sha256": md5, "nexus_md5": md5, "publisher_integrity": "NOT_ESTABLISHED"},
+                       {"expected_sha256": sha, "nexus_md5": md5, "publisher_integrity": "ESTABLISHED"},
+                       {"expected_sha256": sha, "nexus_md5": None, "publisher_integrity": "NOT_ESTABLISHED"}):
+            self.assertEqual(supply.handoff_problem(dict(doc, integrity=forged)), "HANDOFF_INTEGRITY")
+        with self.assertRaises(supply.LedgerError):  # a 32-digit MD5 is not a SHA256
+            supply.external_file_handoff(**{k: v for k, v in doc.items() if k in ("reason", "community", "author", "mod_id", "mod_name", "file_id", "file_name", "archive_name",
+                                                                                 "destination", "rights")}, page_url=doc["page_url"], file_version="1", expected=("SHA256", md5))
+        with self.assertRaises(supply.LedgerError):  # nor may it sit in the sealed SHA256 field
+            supply.external_file_handoff(**{k: doc[k] for k in ("reason", "community", "author", "page_url", "mod_id", "mod_name", "file_id", "file_name", "file_version",
+                                                               "archive_name", "destination", "rights")}, expected=("NEXUS_MD5", md5), sealed_sha256=md5)
+        result = self.admit(written, self.dir / "downloads" / doc["archive_name"], self.dir / "q-md5")
+        self.assertEqual(result["observed"], {"type": "NEXUS_MD5", "value": md5})
+        self.assertEqual((result["expected_sha256"], result["publisher_integrity"]), (sha, "NOT_ESTABLISHED"))
+        self.assertEqual(result["observed_sha256"], sha)
+        # a file whose MD5 matches but whose SHA256 is not the sealed one is refused: the SHA256 must match whenever it is known
+        other = hashlib.sha256(b"another sealed archive").hexdigest()
+        doc2, written2 = self.handoff(("NEXUS_MD5", md5), data, sealed=other)
+        with self.assertRaises(supply.LedgerError) as raised:
+            self.admit(written2, self.dir / "downloads" / doc2["archive_name"], self.dir / "q-md5-sha")
+        self.assertEqual(raised.exception.code, "EXTERNAL_FILE_IDENTITY")
+        # only a publisher digest states publisher integrity
+        published = supply.external_file_handoff(**{k: doc[k] for k in ("reason", "community", "author", "page_url", "mod_id", "mod_name", "file_id", "file_name",
+                                                                       "file_version", "archive_name", "destination", "rights")}, expected=("PUBLISHER_DIGEST", sha))
+        self.assertEqual(published["integrity"], {"expected_sha256": sha, "nexus_md5": None, "publisher_integrity": "ESTABLISHED"})
+        # and a catalogue item whose trust is Nexus identity never becomes a publisher digest in the handoff the acquirer writes; an MD5 keeps the item's sealed SHA256
+        item = {"sha256": sha, "hash_trust": "nexus-identity", "retrieval": {"route": "nexus", "mod_id": 1}, "community": "c", "name": "n", "version": "1", "file_name": "a.7z",
+                "page_url": "https://p.example.org/x", "file_id": "9"}
+        self.assertEqual(self.handoff_doc(item)["expected"]["type"], "SHA256")
+        with_md5 = self.handoff_doc(dict(item, nexus_md5=md5))
+        self.assertEqual((with_md5["expected"]["type"], with_md5["integrity"]["expected_sha256"], with_md5["integrity"]["nexus_md5"]), ("NEXUS_MD5", sha, md5))
+        self.assertEqual(self.handoff_doc(dict(item, hash_trust="publisher-digest"))["expected"]["type"], "PUBLISHER_DIGEST")
+        # the install right is the catalogue's own field: a value that differs from acquire is carried, and an absent one is unknown, never copied from acquire
+        rights = {"acquire": "allowed", "install": "restricted", "modify": "allowed", "translate": "unknown", "redistribute": "restricted"}
+        self.assertEqual(self.handoff_doc(dict(item, rights=rights))["rights"], {"retrieval": "allowed", "install": "restricted",
+                                                                                  "other": "modify=allowed;translate=unknown;redistribute=restricted"})
+        self.assertEqual(self.handoff_doc(dict(item, rights={"acquire": "allowed"}))["rights"]["install"], "unknown")
+
+    def handoff_doc(self, item):
+        args = modops.argparse.Namespace(execute=True, max_mib=1, deadline_s=30, min_free_mib=0, local=[str(self.dir / "downloads")])
+        run = modops._Acquirer(self.dir / "cache-type", args, {})
+        run.folder = lambda *parts: self.dir / "handoffs-type"
+        (self.dir / "handoffs-type").mkdir(exist_ok=True)
+        written = run.handoff(item, modops._AcqStop("X", "ACQUIRE_NEXUS_MANUAL", "d", "NEEDS_HUMAN", url="https://p.example.org/x"))
+        return supply.read_handoff(written["path"], written["sha256"])
+
+    def test_external_file_requires_scan_hash_rights_and_exact_identity(self):
+        data = b"owner supplied bytes" * 20
+        doc, written = self.handoff(("SHA256", hashlib.sha256(data).hexdigest()), data)
+        source = self.dir / "downloads" / doc["archive_name"]
+        # rights first, before any byte is copied
+        for rights in ({"retrieval": "unknown", "install": "allowed"}, {"retrieval": "allowed", "install": "restricted"}, {"retrieval": "allowed"}, None):
+            with self.assertRaises(supply.LedgerError) as raised:
+                self.admit(written, source, self.dir / "q-rights", rights_state=rights)
+            self.assertEqual(raised.exception.code, "EXTERNAL_FILE_RIGHTS", rights)
+            self.assertFalse((self.dir / "q-rights").exists(), "nothing is quarantined for an unestablished right")
+        # a scan that found a threat, or that did not run, is a refusal; the quarantined copy stays as evidence
+        threat = s6b_scan_record(exit_code=2, reason="NONZERO_EXIT", threats=["Test.Threat"])
+        for n, bad in enumerate((s6b_runner(threat), mock.Mock(side_effect=ValueError("no scan")))):
+            (self.dir / f"q-scan{n}").mkdir()
+            with self.assertRaises(supply.LedgerError) as raised:
+                self.admit(written, source, self.dir / f"q-scan{n}", scan_runner=bad)
+            self.assertEqual(raised.exception.code, "EXTERNAL_FILE_SCAN")
+            self.assertEqual((self.dir / f"q-scan{n}" / doc["archive_name"]).read_bytes(), data)
+        # identity: another file with the right name and the wrong bytes
+        other = self.dir / "other"
+        other.mkdir()
+        (other / doc["archive_name"]).write_bytes(data[:-1] + b"?")
+        with self.assertRaises(supply.LedgerError) as raised:
+            self.admit(written, other / doc["archive_name"], self.dir / "q-id")
+        self.assertEqual(raised.exception.code, "EXTERNAL_FILE_IDENTITY")
+        # all four hold: the file is quarantined under its marker, hashed with both digests, scanned clean and named exactly
+        clean = s6b_runner()
+        result = self.admit(written, source, self.dir / "q-ok", scan_runner=clean)
+        self.assertTrue((self.dir / "q-ok" / supply.MARKER).is_file())
+        self.assertEqual((result["observed_sha256"], result["observed_md5"], result["size"], result["scan"]),
+                         (hashlib.sha256(data).hexdigest(), hashlib.md5(data, usedforsecurity=False).hexdigest(), len(data), "CLEAN"))
+        clean.assert_called_once()
+        self.assertEqual(clean.call_args.args[0][-1], str(self.dir / "q-ok" / doc["archive_name"]), "the scan reads the quarantined copy, not the owner's file")
+
+
+
+class FakeArtifacts:
+    """The part of the run's artifact store that the ledger helpers of tools/autopilot.py use."""
+
+    def __init__(self, root):
+        self.root, self.counters, self.checkpoints = Path(root), {}, 0
+
+    def path(self, rel, mkdir=False):
+        path = self.root / rel
+        if mkdir:
+            path.parent.mkdir(parents=True, exist_ok=True)
+        return path
+
+    def checkpoint(self):
+        self.checkpoints += 1
+
+    files = {}
+
+    def json(self, rel, value, stage):  # the part of Artifacts.json that the binding check reads back
+        self.files[rel] = ap.canonical(value)
+        return self.root / rel
+
+    def read(self, rel):
+        return self.files[rel]
+
+
+class S6bRepairTests(S6bBase):
+    def test_ledger_stops_are_never_an_entitlement_answer(self):
+        self.plan("ex.lib")
+        for bound in ("network_requests", "nexus_requests"):
+            with self.subTest(bound=bound):
+                self.net.calls.clear()
+                code, man, rep, _ = self.acquire(self.ledger(f"zero-{bound}.json", **{bound: 0}), cache=f"c-{bound}", manifest=f"m-{bound}.json")
+                item = self.h.item(man, "ex.lib")
+                self.assertEqual((code, item["state"], item["code"], item["status"]), (1, "BUDGET_EXCEEDED", "ACQUIRE_BUDGET_EXCEEDED", "FAIL"))
+                self.assertIn(bound, item["detail"])
+                self.assertEqual((self.net.calls, self.evidence(rep)["handoffs"], rep["human_actions"]), ([], [], []), "no request, no handoff, no owner action")
+        # a standing provider stop is a rate limit, not a missing entitlement
+        stopped = self.ledger("stopped.json")
+        stopped.stop_global({"provider": "api.example.invalid", "status": 429, "reset_epoch": 2000, "recorded_epoch": 1000, "headers": {}})
+        code, man, rep, _ = self.acquire(supply.AcqLedger.load(stopped.path), cache="c-stop", manifest="m-stop.json")
+        self.assertEqual((code, self.h.item(man, "ex.lib")["code"], self.evidence(rep)["handoffs"], self.net.calls), (4, "ACQUIRE_RATE_LIMITED", [], []))
+        # and an unusable ledger fails the archive the same way
+        with mock.patch.object(supply.AcqLedger, "charge_request", side_effect=supply.LedgerError("LEDGER_DIVERGED", "x")):
+            entitlement = modops.nexus_entitlement
+            with modops.acq_ledger_scope(self.ledger("broken.json")):
+                with self.assertRaises(modops._AcqStop) as raised:
+                    entitlement(KEY)
+        self.assertEqual((raised.exception.code, raised.exception.status), ("ACQUIRE_LEDGER_INVALID", "FAIL"))
+
+    def test_carry_never_raises_the_series_policy_and_acquire_checks_the_bound_predecessor(self):
+        first = self.ledger("first.json", attempts=5)
+        first.charge(attempts=1)
+        caps = dict(first.caps)
+        with self.assertRaises(supply.LedgerError) as raised:
+            first.carry(self.dir / "raised.json", dict(caps, attempts=6))
+        self.assertEqual(raised.exception.code, "LEDGER_POLICY_RAISED")
+        self.assertFalse((self.dir / "raised.json").exists())
+        lowered = first.carry(self.dir / "lowered.json", dict(caps, attempts=3, network_bytes=caps["network_bytes"] - 1))
+        self.assertEqual((lowered.lowered, lowered.counters["attempts"], lowered.carried_from), (["attempts", "network_bytes"], 1, first.document()["sha256"]))
+        again = lowered.carry(self.dir / "again.json")
+        self.assertEqual(again.lowered, ["attempts", "network_bytes"], "what was lowered stays recorded")
+        with self.assertRaises(supply.LedgerError):
+            again.carry(self.dir / "again-raised.json", dict(lowered.caps, attempts=4))
+        self.assertEqual(supply.AcqLedger.load(again.path).lowered, ["attempts", "network_bytes"])
+        # acquire refuses a ledger that is not the bound one, and a fresh zero-spend ledger in a series that has a predecessor
+        self.plan("ex.web")
+        bound = supply.AcqLedger.load(lowered.path).document()["carried_from"]
+        fresh = self.ledger("fresh.json")
+        for ledger, wanted in ((fresh, bound), (supply.AcqLedger.load(lowered.path), "f" * 64), (supply.AcqLedger.load(lowered.path), "none")):
+            with self.subTest(ledger=ledger.path.name, wanted=wanted[:6]):
+                self.net.calls.clear()
+                code, man, _, text = self.acquire(ledger, "--budget-carried-from", wanted, cache=f"c-{wanted[:4]}-{ledger.path.name}", manifest=f"m-{wanted[:4]}-{ledger.path.name}.json")
+                self.assertEqual((code, man, self.net.calls), (1, None, []))
+                self.assertIn("not the ledger the run is bound to", text)
+        code, man, _, _ = self.acquire(supply.AcqLedger.load(lowered.path), "--budget-carried-from", bound, cache="c-ok", manifest="m-ok.json")
+        self.assertEqual(code, 0)
+        code, man, _, _ = self.acquire(fresh, "--budget-carried-from", "none", cache="c-none", manifest="m-none.json")
+        self.assertEqual(code, 0, "a series-first ledger is bound by none")
+
+    def test_tool_transfer_budget_exhaustion_makes_no_call_and_no_file(self):
+        tc = ap.toolchain_module()
+        data = BYTES["ex.web"]
+        row = {"url": WEB_URL, "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest(), "file": "tool.7z"}
+
+        class Attempt:
+            opened = []
+
+            @contextlib.contextmanager
+            def file(self, path):
+                self.opened.append(path)
+                with open(path, "xb") as fh:
+                    yield fh
+
+            def finish(self, path):
+                pass
+        for bound in ("network_requests", "disk_bytes", "attempts", "download_bytes", "network_bytes"):
+            with self.subTest(bound=bound):
+                ledger = self.ledger(f"tool-{bound}.json", **{bound: 0 if bound in ("network_requests", "disk_bytes", "attempts") else len(data) // 2})
+                self.net.calls.clear()
+                Attempt.opened.clear()
+                target = self.dir / f"tool-{bound}.7z"
+                with modops.acq_ledger_scope(supply.AcqLedger.load(ledger.path)):
+                    with self.assertRaises(tc.ToolchainError) as raised:
+                        tc._selected_download(modops, row, target, Attempt(), lambda: None)
+                if bound in ("network_requests", "disk_bytes", "attempts"):
+                    self.assertEqual((self.net.calls, Attempt.opened, target.exists()), ([], [], False), "refused before any request and before any file exists")
+                self.assertEqual(raised.exception.code, "SELECTED_BUDGET_EXCEEDED")  # the ledger stop of a transfer, never a selected hard stop
+                self.assertIn(f"stops {bound}:", raised.exception.detail, "the exhausted counter is the named cause")
+                self.assertLessEqual(supply.AcqLedger.load(ledger.path).counters[bound], max(0, ledger.caps[bound]))
+
+    def test_pinned_downloads_charge_the_same_ledger(self):
+        data = b"pinned seven zip bytes" * 40
+        url = "https://github.com/example-owner/example-repo/releases/download/v1/7z.zip"
+        digest = hashlib.sha256(data).hexdigest()
+        self.net.routes[url] = lambda: Resp(body=data)
+        # inside a ledger scope the shared ledger pays: attempt, exact disk reservation, request and every block
+        ledger = self.ledger("pinned.json")
+        with modops.acq_ledger_scope(supply.AcqLedger.load(ledger.path)) as active:
+            modops._seven_zip_download(url, self.dir / "seven.zip", len(data), digest)
+        counters = supply.AcqLedger.load(ledger.path).counters
+        self.assertEqual((counters["attempts"], counters["disk_bytes"], counters["download_bytes"], counters["network_requests"]), (1, len(data), len(data), 1))
+        self.assertGreaterEqual(counters["network_bytes"], len(data))
+        # an exhausted ledger refuses before any request
+        low = self.ledger("pinned-low.json", disk_bytes=len(data) - 1)
+        self.net.calls.clear()
+        with modops.acq_ledger_scope(supply.AcqLedger.load(low.path)):
+            with self.assertRaises(modops.ModopsError) as raised:
+                modops._seven_zip_download(url, self.dir / "seven2.zip", len(data), digest)
+        self.assertEqual((raised.exception.code, self.net.calls, (self.dir / "seven2.zip.part").exists()), ("ACQUIRE_BUDGET_EXCEEDED", [], False))
+        # outside any scope the download is bounded by its own exact pins, never uncapped
+        seen = {}
+        original = self.net.transport
+
+        def transport(url_, headers, addresses, timeout):
+            seen["caps"] = dict(modops.acq_ledger().caps)
+            return original(url_, headers, addresses, timeout)
+        self.assertIsNone(modops.acq_ledger())
+        (self.dir / "stage").mkdir()
+        with mock.patch.object(modops, "acquire_transport", transport):
+            modops._seven_zip_download(url, self.dir / "stage" / "seven3.zip", len(data), digest)
+        self.assertEqual((seen["caps"]["attempts"], seen["caps"]["download_bytes"], seen["caps"]["disk_bytes"]), (1, len(data), len(data)), "bounded by its own pins")
+        self.assertLess(seen["caps"]["network_requests"], 20)
+        self.assertIsNone(modops.acq_ledger())
+        self.assertEqual(sorted(p.name for p in self.dir.glob(".*ledger*")) + (list(self.stops.iterdir()) if self.stops.exists() else []), [], "no counter file, and no stop without a rate limit")
+        # the Pandora download is charged the same way
+        recipe = {"asset": {"url": url, "size": len(data)}}
+        stop = self.ledger("pandora-stop.json", disk_bytes=0)
+        self.net.calls.clear()
+        with modops.acq_ledger_scope(supply.AcqLedger.load(stop.path)):
+            with self.assertRaises(modops.ModopsError) as raised:
+                modops.pd_download(recipe, self.dir / "pandora.zip", {}, [], [10 ** 9], 5)
+        self.assertEqual((raised.exception.code, self.net.calls, (self.dir / "pandora.zip").exists()), ("ACQUIRE_BUDGET_EXCEEDED", [], False))
+        self.assertTrue(hasattr(modops.pd_download, "__wrapped__") and hasattr(modops._seven_zip_download, "__wrapped__"))
+
+    def policy(self):
+        return auto.load_policy(Path(__file__).resolve().parents[1] / auto.POLICY_PATH)
+
+    def test_autopilot_opens_the_one_ledger_from_policy_and_series(self):
+        policy = self.policy()
+        spent = {"network_requests": 7, "network_bytes": 70, "nexus_requests": 2, "disk_bytes": 5, "download_bytes": 9, "attempts": 1, "exclusions": 0, "stage_seconds": 30}
+        artifacts = FakeArtifacts(self.dir / "run1")
+        ledger = ap.acq_ledger_open(artifacts, policy, spent)
+        caps = policy[1]["caps"]
+        self.assertEqual(ledger.caps, {k: caps["stage_wall_seconds" if k == "stage_seconds" else k] for k in supply.LEDGER_COUNTERS})
+        self.assertEqual(ledger.counters, spent, "all eight dimensions retain their prior series spend")
+        self.assertEqual(ledger.carried_from, ap.digest(ap.canonical(spent)))
+        self.assertTrue((self.dir / "run1" / ap.LEDGER_REL).is_file())
+        binding = artifacts.acq_ledger_binding
+        self.assertEqual((binding["series"], binding["policy_sha256"], binding["carried_from"], binding["ledger_sha256"]),
+                         (ledger.series, ledger.policy_sha256, ledger.carried_from, ledger.document()["sha256"]))
+        self.assertIs(ap.acq_ledger_open(artifacts, policy, spent), ledger, "one ledger per run")
+        first = ap.acq_ledger_open(FakeArtifacts(self.dir / "run0"), policy, None)
+        self.assertEqual((first.carried_from, sum(first.counters.values())), (None, 0))
+        # the run's own summary counters mirror what the ledger spent, once
+        ledger.charge(network_requests=3, network_bytes=11, download_bytes=4)  # a local copy is ledger spend but not a network download of the run
+        ap.sync_acq_ledger(artifacts)
+        ap.sync_acq_ledger(artifacts)
+        self.assertEqual((artifacts.counters["network_requests"], artifacts.counters["network_bytes"], artifacts.counters.get("download_bytes", 0)), (3, 11, 4))  # download_bytes of the ledger reach the run counters (a local copy never charges it)
+        self.assertEqual(artifacts.checkpoints, 2)
+        # the next explicit run carries the predecessor ledger: same series, every counter, and caps that may not be raised
+        successor = ap.acq_ledger_open(FakeArtifacts(self.dir / "run2"), policy, ledger.counters, ledger.path)
+        self.assertEqual((successor.series, successor.counters, successor.carried_from), (ledger.series, ledger.counters, supply.AcqLedger.load(ledger.path).document()["sha256"]))
+        lowered = ledger.carry(self.dir / "lowered-pred.json", dict(ledger.caps, attempts=ledger.caps["attempts"] - 1))
+        with self.assertRaises(ap.Stop) as raised:
+            ap.acq_ledger_open(FakeArtifacts(self.dir / "run3"), policy, spent, lowered.path)
+        self.assertEqual(raised.exception.code, "AUTOPILOT_SERIES_LEDGER_INVALID")
+
+    def test_a_following_run_waits_for_the_recorded_reset(self):
+        policy = self.policy()
+        ledger = ap.acq_ledger_open(FakeArtifacts(self.dir / "run1"), policy, None)
+        now = 10 ** 9 + 5
+        for reset, ok in ((now + 100, False), (None, False), (now - 1, True)):
+            with self.subTest(reset=reset):
+                path = self.dir / f"pred-{reset}.json"
+                led = supply.AcqLedger.create(path, ledger.caps, ledger.counters, series=ledger.series)
+                led.stop_global({"provider": "api.example.invalid", "status": 429, "reset_epoch": reset, "recorded_epoch": 1, "headers": {}})
+                with mock.patch.object(ap.time, "time", return_value=now):
+                    if ok:
+                        self.assertIsNotNone(ap.series_ledger_gate(path, {}, policy))
+                        successor = ap.acq_ledger_open(FakeArtifacts(self.dir / f"run-{reset}"), policy, {}, path)
+                        self.assertIsNone(successor.stop, "the passed stop is released in the carried copy")
+                        self.assertIsNotNone(supply.AcqLedger.load(path).stop, "the predecessor file is never rewritten")
+                    else:
+                        with self.assertRaises(ap.Stop) as raised:
+                            ap.series_ledger_gate(path, {}, policy)
+                        self.assertEqual((raised.exception.code, raised.exception.terminal, raised.exception.exit_code), ("RATE_LIMITED", "RATE_LIMITED", 4))
+                        with self.assertRaises(ap.Stop) as opened:
+                            ap.acq_ledger_open(FakeArtifacts(self.dir / f"run-{reset}"), policy, {}, path)
+                        self.assertEqual(opened.exception.terminal, "RATE_LIMITED")
+        with self.assertRaises(ap.Stop) as bad:
+            ap.series_ledger_gate(self.dir / "missing-ledger.json", {}, policy)
+        self.assertEqual(bad.exception.code, "AUTOPILOT_SERIES_LEDGER_INVALID")
+
+
+    def test_capture_spend_and_ledger_spend_share_one_cap(self):
+        policy = self.policy()
+        for key in ("network_requests", "attempts", "exclusions"):
+            cap = policy[1]["caps"][key]
+            for carry in (False, True):
+                with self.subTest(counter=key, predecessor=carry):
+                    prior = dict.fromkeys(supply.LEDGER_COUNTERS, 0)
+                    prior[key] = cap - 2
+                    pred = ap.acq_ledger_open(FakeArtifacts(self.dir / f"{key}-pred-{carry}"), policy, prior)
+                    art = FakeArtifacts(self.dir / f"{key}-run-{carry}")
+                    art.counters[key] = 1
+                    ledger = ap.acq_ledger_open(art, policy, prior, pred.path if carry else None)
+                    self.assertEqual(ledger.counters[key], cap - 1)
+                    ledger.charge(**{key: 1})
+                    with self.assertRaises(supply.LedgerError) as raised:
+                        ledger.charge(**{key: 1})
+                    self.assertEqual((raised.exception.code, raised.exception.bound), ("ACQ_BUDGET_EXCEEDED", key))
+                    ap.sync_acq_ledger(art)
+                    self.assertEqual(art.counters[key], 2)
+                    full = FakeArtifacts(self.dir / f"{key}-full-{carry}")
+                    full.counters[key] = 2
+                    spent = ap.acq_ledger_open(full, policy, prior, pred.path if carry else None)
+                    with self.assertRaises(supply.LedgerError):
+                        spent.charge(**{key: 1})
+
+    def test_the_ledger_download_bytes_reach_the_next_series_baseline(self):
+        policy = self.policy()
+        first = FakeArtifacts(self.dir / "first")
+        ledger = ap.acq_ledger_open(first, policy, None)
+        ledger.charge(download_bytes=7, network_bytes=9, network_requests=2, nexus_requests=1, disk_bytes=3)
+        ap.sync_acq_ledger(first)
+        self.assertEqual(first.counters, {"network_requests": 2, "nexus_requests": 1, "network_bytes": 9, "download_bytes": 7})
+        self.assertNotIn("disk_bytes", first.counters, "child disk is never mirrored into Artifacts")
+        total = 3
+        reservation = total + len(modops.ACQ_CACHE_ID)
+        first.caps = ap.policy_caps(policy)
+        first._reservation = None
+        ap.Artifacts.charge(first, reservation)
+        ap.sync_acq_ledger(first)
+        self.assertEqual(first.counters["disk_bytes"], reservation, "the actual archive-plus-marker reservation is counted exactly once")
+        baseline = {k: first.counters.get(k, 0) for k in ap.COUNTERS}
+        self.assertTrue(ap.valid_series_spent(baseline))
+        second = ap.acq_ledger_open(FakeArtifacts(self.dir / "second"), policy, baseline)
+        self.assertEqual((second.counters["download_bytes"], second.counters["disk_bytes"]), (7, reservation))
+        third = ap.acq_ledger_open(FakeArtifacts(self.dir / "third"), policy, baseline, ledger.path)
+        self.assertEqual((third.counters["download_bytes"], third.counters["disk_bytes"]), (7, total))
+        # a local copy is ledger disk spend only: it is no download of the run
+        self.plan("ex.local")
+        code, man, *_ = self.acquire(self.ledger("local.json"), cache="c-local", manifest="m-local.json")
+        self.assertEqual(code, 0)
+        self.assertEqual(supply.AcqLedger.load(self.dir / "local.json").counters["download_bytes"], 0)
+
+    def test_acquire_refuses_any_ledger_file_but_the_bound_one(self):
+        self.plan("ex.web")
+        bound = self.ledger("bound.json")
+        bound.charge(attempts=1)  # the bound ledger has spent something, so a zero-spend replacement differs
+        genuine = supply.AcqLedger.load(bound.path)
+        digest = genuine.document()["sha256"]
+        forged = supply.AcqLedger.create(self.dir / "forged.json", genuine.caps, None, series=genuine.series, carried_from=genuine.carried_from)
+        self.assertEqual(forged.counters, dict.fromkeys(supply.LEDGER_COUNTERS, 0))
+        for ledger, wanted in ((forged, digest), (genuine, "0" * 64)):
+            with self.subTest(ledger=ledger.path.name):
+                self.net.calls.clear()
+                code, man, _, text = self.acquire(supply.AcqLedger.load(ledger.path), "--budget-ledger-sha256", wanted, cache=f"c-{ledger.path.stem}", manifest=f"m-{ledger.path.stem}.json")
+                self.assertEqual((code, man, self.net.calls), (1, None, []))
+                self.assertIn("not the exact ledger file", text)
+        code, man, *_ = self.acquire(genuine, "--budget-ledger-sha256", digest, cache="c-ok", manifest="m-ok.json")
+        self.assertEqual(code, 0)
+
+    def test_autopilot_checks_the_ledger_the_child_handed_back(self):
+        policy = self.policy()
+        art = FakeArtifacts(self.dir / "run")
+        ledger = ap.acq_ledger_open(art, policy, {"network_requests": 5, "network_bytes": 1, "nexus_requests": 0, "disk_bytes": 0})
+        ledger.charge(attempts=1)
+        before = supply.AcqLedger.load(ledger.path)
+        ap.acq_reload_check(before, supply.AcqLedger.load(ledger.path))  # unchanged: fine
+        grown = supply.AcqLedger.load(ledger.path)
+        grown.charge(network_requests=1)
+        ap.acq_reload_check(before, grown, {"series": grown.series, "counters": grown.counters, "stop": None})
+        with self.assertRaises(ap.Stop) as missing:
+            ap.acq_reload_check(before, grown)
+        self.assertEqual(missing.exception.code, "AUTOPILOT_SERIES_LEDGER_INVALID")
+        forged = supply.AcqLedger(before.caps, None, series=before.series, carried_from=before.carried_from, sequence=before.sequence + 5)  # zero spend, higher sequence
+        other_caps = supply.AcqLedger(dict(before.caps, attempts=before.caps["attempts"] - 1), before.counters, series=before.series, carried_from=before.carried_from,
+                                      sequence=before.sequence + 1)
+        stale = supply.AcqLedger(before.caps, before.counters, series=before.series, carried_from=before.carried_from, sequence=before.sequence - 1)
+        foreign = supply.AcqLedger(before.caps, before.counters, series="a" * 64, carried_from=before.carried_from, sequence=before.sequence + 1)
+        for name, bad in (("zero-spend swap", forged), ("other caps", other_caps), ("rolled-back sequence", stale), ("other series", foreign)):
+            with self.subTest(name):
+                with self.assertRaises(ap.Stop) as raised:
+                    ap.acq_reload_check(before, bad, {"series": bad.series, "counters": bad.counters, "stop": None})
+                self.assertEqual((raised.exception.code, raised.exception.terminal), ("AUTOPILOT_SERIES_LEDGER_INVALID", "HARD_STOP"))
+        # the binding artifact must be the one on record and must match the ledger
+        art.acq_ledger_binding_rel = "selected/ledger-binding.json"
+        art.json(art.acq_ledger_binding_rel, art.acq_ledger_binding, "selected-tools")
+        ap.acq_binding_check(art, before)
+        for bad in (forged, foreign):
+            if bad.series != before.series:
+                with self.assertRaises(ap.Stop):
+                    ap.acq_binding_check(art, bad)
+        art.files[art.acq_ledger_binding_rel] = ap.canonical(dict(art.acq_ledger_binding, series="b" * 64))
+        with self.assertRaises(ap.Stop):
+            ap.acq_binding_check(art, before)
+
+    def test_a_selected_tool_ledger_stop_maps_to_its_own_terminal_or_code(self):
+        self.assertEqual(ap.SELECTED_ACQ_STOPS["SELECTED_RATE_LIMITED"], ("RATE_LIMITED", "RATE_LIMITED", 4))
+        self.assertEqual(ap.SELECTED_ACQ_STOPS["SELECTED_BUDGET_EXCEEDED"][0:2], ("ACQUIRE_BUDGET_EXCEEDED", "HARD_STOP"))
+        self.assertEqual(ap.SELECTED_ACQ_STOPS["SELECTED_LEDGER_INVALID"][0:2], ("ACQUIRE_LEDGER_INVALID", "HARD_STOP"))
+        tc = ap.toolchain_module()
+        row = {"url": WEB_URL, "bytes": 10, "sha256": "0" * 64, "file": "t.7z"}
+        ledger = self.ledger("stopped-tool.json")
+        ledger.stop_global({"provider": "api.example.invalid", "status": 429, "reset_epoch": 2000, "recorded_epoch": 1000, "headers": {}})
+        with modops.acq_ledger_scope(supply.AcqLedger.load(ledger.path)):
+            with self.assertRaises(tc.ToolchainError) as raised:
+                tc._selected_download(modops, row, self.dir / "t.7z", mock.Mock(), lambda: None)
+        self.assertEqual(raised.exception.code, "SELECTED_RATE_LIMITED")
+        self.assertEqual(self.net.calls, [])
+        with mock.patch.object(supply.AcqLedger, "charge", side_effect=supply.LedgerError("LEDGER_DIVERGED", "x")):
+            with modops.acq_ledger_scope(self.ledger("bad-tool.json")):
+                with self.assertRaises(tc.ToolchainError) as raised:
+                    tc._selected_download(modops, row, self.dir / "t2.7z", mock.Mock(), lambda: None)
+        self.assertEqual(raised.exception.code, "SELECTED_LEDGER_INVALID")
+
+    PIN_URL = "https://github.com/example-owner/example-repo/releases/download/v1/7z.zip"
+    PIN_DATA = b"pinned seven zip bytes" * 40
+
+    def pinned(self, root, name, **kw):
+        folder = self.dir / root / "stage"
+        folder.mkdir(parents=True, exist_ok=True)
+        return modops._seven_zip_download(self.PIN_URL, folder / name, len(self.PIN_DATA), hashlib.sha256(self.PIN_DATA).hexdigest())
+
+    def limited(self):
+        self.net.routes[self.PIN_URL] = lambda: Resp(429, b"slow down", headers={"Retry-After": "120", "Date": "Sun, 01 Nov 2026 12:00:00 GMT"})
+        with self.assertRaises(modops.ModopsError) as first:
+            self.pinned("root-a", "a.zip")
+        self.assertEqual(first.exception.code, "ACQUIRE_RATE_LIMITED")
+        self.net.routes[self.PIN_URL] = lambda: Resp(body=self.PIN_DATA)
+        return int(datetime.datetime(2026, 11, 1, 12, 2, tzinfo=datetime.UTC).timestamp())
+
+    def test_a_recorded_rate_limit_is_met_by_the_next_invocation_with_another_root(self):
+        reset = self.limited()
+        (record,) = list(self.stops.iterdir())
+        self.assertRegex(record.name, r"stop-github\.com-[0-9a-f]{32}\.json")
+        doc = json.loads(record.read_text(encoding="utf-8"))
+        self.assertEqual((doc["schema"], doc["provider"], doc["status"], doc["reset_epoch"]), ("modops.provider-stop.v1", "github.com", 429, reset))
+        self.assertNotIn("apikey", record.read_text(encoding="utf-8"))
+        self.assertEqual(self.net.urls(), [self.PIN_URL])
+        self.net.calls.clear()
+        with mock.patch.object(modops.time, "time", return_value=reset - 1):
+            with self.assertRaises(modops.ModopsError) as second:
+                self.pinned("root-b", "b.zip")  # another root: the record is per user, not per owned tree
+        self.assertEqual((second.exception.code, second.exception.status, self.net.calls), ("ACQUIRE_RATE_LIMITED", "DEFER", []))
+        self.assertEqual([p.name for p in (self.dir / "root-a").rglob("*") if p.name.startswith(".")], [], "nothing is written inside an owned root")
+        self.assertEqual(list((self.dir / "root-a" / "stage").iterdir()), [])
+
+    def test_an_expired_stop_is_retired_by_rename_and_the_request_goes_ahead(self):
+        reset = self.limited()
+        (record,) = list(self.stops.iterdir())
+        original = record.read_bytes()
+        with mock.patch.object(modops.time, "time", return_value=reset + 1):
+            self.pinned("root-b", "b.zip")
+        self.assertEqual(self.net.urls(), [self.PIN_URL, self.PIN_URL])
+        names = sorted(p.name for p in self.stops.iterdir())
+        self.assertEqual(len(names), 1)
+        self.assertRegex(names[0], r"stop-github\.com-[0-9a-f]{32}\.released-[0-9a-f]{32}")
+        self.assertEqual((self.stops / names[0]).read_bytes(), original, "retired, never deleted or rewritten")
+        self.assertFalse(record.exists())
+
+    def test_provider_stop_records_that_are_unsafe_malformed_or_without_a_reset_refuse(self):
+        reset = self.limited()
+        (record,) = list(self.stops.iterdir())
+        good = record.read_bytes()
+        now = reset + 10 ** 6
+        alias = self.dir / "alias-of-record"
+        os.link(record, alias)  # a second name: nlink 2
+        with mock.patch.object(modops.time, "time", return_value=now):
+            with self.assertRaises(modops.ModopsError) as linked:
+                self.pinned("root-b", "b.zip")
+        self.assertEqual(linked.exception.code, "ACQUIRE_PROVIDER_STOP_INVALID")
+        alias.unlink()
+        for label, content in (("not json", b"{ not json"), ("wrong provider", good.replace(b"github.com", b"example.org")), ("missing field", b'{"schema": "modops.provider-stop.v1"}'),
+                               ("string reset", good.replace(str(reset).encode(), b'"soon"'))):
+            with self.subTest(label):
+                record.write_bytes(content)
+                with mock.patch.object(modops.time, "time", return_value=now):
+                    with self.assertRaises(modops.ModopsError) as bad:
+                        self.pinned("root-b", "b.zip")
+                self.assertEqual((bad.exception.code, self.net.urls()[1:]), ("ACQUIRE_PROVIDER_STOP_INVALID", []))
+        # a record that names no reset never passes, whatever the clock says
+        doc = json.loads(good)
+        record.write_bytes(json.dumps(dict(doc, reset_epoch=None)).encode("utf-8"))
+        with mock.patch.object(modops.time, "time", return_value=now):
+            with self.assertRaises(modops.ModopsError) as missing:
+                self.pinned("root-b", "b.zip")
+        self.assertEqual((missing.exception.code, self.net.urls()[1:]), ("ACQUIRE_RATE_LIMITED", []))
+        self.assertIn(record.name, [p.name for p in self.stops.iterdir()], "still there: never retired by passing time")
+        # Model a reparse-tagged regular file so the link guard, not the file-type guard, must refuse.
+        record.write_bytes(good)
+        real_lstat = os.lstat
+        def linked_stat(path, *args, **kwargs):
+            st = real_lstat(path, *args, **kwargs)
+            if Path(path) == record:
+                return types.SimpleNamespace(st_mode=st.st_mode, st_nlink=st.st_nlink, st_size=st.st_size, st_file_attributes=modops.stat.FILE_ATTRIBUTE_REPARSE_POINT)
+            return st
+        with mock.patch.object(supply.os, "lstat", side_effect=linked_stat), mock.patch.object(modops.time, "time", return_value=now):
+            with self.assertRaises(modops.ModopsError) as symlinked:
+                self.pinned("root-b", "b.zip")
+        self.assertEqual((symlinked.exception.code, self.net.urls()[1:]), ("ACQUIRE_PROVIDER_STOP_INVALID", []))
+
+    def test_provider_stop_folder_survives_production_model_environment_scrub(self):
+        env = {k: v for k, v in os.environ.items() if k not in ("MODOPS_PROVIDER_STOP_DIR", "MODOPS_NO_MODEL_CONFIG")}
+        with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(auto, "_local_appdata", return_value=self.dir):
+            self.assertEqual(supply.provider_stop_dir(), self.dir / "SkyrimModOps" / "provider-stops")
+            previous = ap.scrub_model_environment()
+            try:
+                self.assertEqual(os.environ["MODOPS_NO_MODEL_CONFIG"], "1")
+                self.assertEqual(supply.provider_stop_dir(), self.dir / "SkyrimModOps" / "provider-stops")
+            finally:
+                ap.restore_model_environment(previous)
+
+    def test_invalid_provider_stop_folder_or_provider_refuses_before_request_and_record(self):
+        stop = {"status": 429, "reset_epoch": 2000, "recorded_epoch": 1000, "evidence": {}}
+        for case in ("relative", "unresolved", "provider"):
+            with self.subTest(case=case), mock.patch.dict(os.environ, dict(os.environ), clear=True):
+                if case == "relative":
+                    os.environ["MODOPS_PROVIDER_STOP_DIR"] = "relative-stops"
+                elif case == "unresolved":
+                    os.environ.pop("MODOPS_PROVIDER_STOP_DIR", None)
+                provider = "invalid/provider" if case == "provider" else "github.com"
+                with mock.patch.object(auto, "_local_appdata", return_value=None):
+                    self.assertEqual(supply.provider_stop_problem(provider, 1)[0], "ACQUIRE_PROVIDER_STOP_INVALID")
+                    with self.assertRaises(supply.LedgerError) as record:
+                        supply.record_provider_stop(provider, stop)
+                    self.assertEqual(record.exception.code, "ACQUIRE_PROVIDER_STOP_UNRECORDED")
+                    with self.assertRaises(modops.ModopsError) as transfer:
+                        with modops.acq_download_scope(10, provider):
+                            modops.acquire_get(self.PIN_URL, budget=modops._AcqBudget(30, "invalid folder"))
+                    self.assertEqual(transfer.exception.code, "ACQUIRE_PROVIDER_STOP_INVALID")
+        self.assertEqual(self.net.calls, [])
+        self.assertFalse(self.stops.exists())
+
+    def test_provider_stop_folder_failures_refuse_without_requests(self):
+        stop = {"status": 429, "reset_epoch": 2**39, "recorded_epoch": 1000, "evidence": {}}
+        self.stops.write_bytes(b"not a directory")
+        with self.assertRaises(modops.ModopsError) as transfer:
+            self.pinned("file-folder", "pin.zip")
+        self.assertEqual(transfer.exception.code, "ACQUIRE_PROVIDER_STOP_INVALID")
+        with self.assertRaises(supply.LedgerError) as record:
+            supply.record_provider_stop("github.com", stop)
+        self.assertEqual(record.exception.code, "ACQUIRE_PROVIDER_STOP_UNRECORDED")
+        self.stops.unlink()
+
+        target = self.dir / "target-stops"
+        target.mkdir()
+        with mock.patch.dict(os.environ, {"MODOPS_PROVIDER_STOP_DIR": str(target)}):
+            supply.record_provider_stop("github.com", stop)
+        try:
+            self.stops.symlink_to(target, target_is_directory=True)
+        except OSError as exc:
+            self.skipTest("directory symlinks unavailable: " + str(exc))
+        for label in ("linked", "dangling"):
+            with self.subTest(label=label):
+                if label == "dangling":
+                    self.stops.unlink()
+                    self.stops.symlink_to(self.dir / "missing-target", target_is_directory=True)
+                with self.assertRaises(modops.ModopsError) as transfer:
+                    self.pinned(label, "pin.zip")
+                self.assertEqual(transfer.exception.code, "ACQUIRE_PROVIDER_STOP_INVALID")
+                with self.assertRaises(supply.LedgerError) as record:
+                    supply.record_provider_stop("github.com", stop)
+                self.assertEqual(record.exception.code, "ACQUIRE_PROVIDER_STOP_UNRECORDED")
+        self.assertEqual(self.net.calls, [])
+
+    def test_provider_stop_reparse_directory_is_not_followed(self):
+        stop = {"status": 429, "reset_epoch": 2**39, "recorded_epoch": 1000, "evidence": {}}
+        self.stops.mkdir()
+        supply.record_provider_stop("github.com", stop)
+        real_lstat = os.lstat
+        def linked_stat(path, *args, **kwargs):
+            st = real_lstat(path, *args, **kwargs)
+            if Path(path) == self.stops:
+                return types.SimpleNamespace(st_mode=st.st_mode, st_file_attributes=modops.stat.FILE_ATTRIBUTE_REPARSE_POINT)
+            return st
+        with mock.patch.object(supply.os, "lstat", side_effect=linked_stat):
+            with self.assertRaises(modops.ModopsError) as transfer:
+                self.pinned("reparse", "pin.zip")
+            self.assertEqual(transfer.exception.code, "ACQUIRE_PROVIDER_STOP_INVALID")
+            with self.assertRaises(supply.LedgerError) as record:
+                supply.record_provider_stop("github.com", stop)
+            self.assertEqual(record.exception.code, "ACQUIRE_PROVIDER_STOP_UNRECORDED")
+        self.assertEqual(self.net.calls, [])
+
+    def test_dangling_provider_stop_link_refuses_without_requests(self):
+        stop = {"status": 429, "reset_epoch": 2000, "recorded_epoch": 1000, "evidence": {}}
+        real_lstat = os.lstat
+        def dangling(path, *args, **kwargs):
+            if Path(path) == self.stops:
+                return types.SimpleNamespace(st_mode=stat.S_IFLNK | 0o777)
+            return real_lstat(path, *args, **kwargs)
+        with mock.patch.object(supply.os, "lstat", side_effect=dangling):
+            with self.assertRaises(modops.ModopsError) as transfer:
+                self.pinned("dangling", "pin.zip")
+            self.assertEqual(transfer.exception.code, "ACQUIRE_PROVIDER_STOP_INVALID")
+            with self.assertRaises(supply.LedgerError) as record:
+                supply.record_provider_stop("github.com", stop)
+            self.assertEqual(record.exception.code, "ACQUIRE_PROVIDER_STOP_UNRECORDED")
+        self.assertEqual(self.net.calls, [])
+
+    def test_provider_stop_folder_io_errors_refuse_without_requests(self):
+        stop = {"status": 429, "reset_epoch": 2000, "recorded_epoch": 1000, "evidence": {}}
+        self.stops.mkdir()
+        real_lstat = os.lstat
+        def inaccessible(path, *args, **kwargs):
+            if Path(path) == self.stops:
+                raise PermissionError("denied")
+            return real_lstat(path, *args, **kwargs)
+        for operation in ("lstat", "listdir"):
+            with self.subTest(operation=operation), mock.patch.object(supply.os, operation, side_effect=inaccessible if operation == "lstat" else PermissionError("denied")):
+                with self.assertRaises(modops.ModopsError) as transfer:
+                    self.pinned("io-" + operation, "pin.zip")
+                self.assertEqual(transfer.exception.code, "ACQUIRE_PROVIDER_STOP_INVALID")
+        with mock.patch.object(supply.os, "lstat", side_effect=inaccessible):
+            with self.assertRaises(supply.LedgerError) as record:
+                supply.record_provider_stop("github.com", stop)
+            self.assertEqual(record.exception.code, "ACQUIRE_PROVIDER_STOP_UNRECORDED")
+        self.assertEqual(self.net.calls, [])
+
+    def test_standalone_stop_blocks_scoped_selected_and_pinned_transfers(self):
+        reset = self.limited()
+        self.net.calls.clear()
+        tc = ap.toolchain_module()
+        row = {"url": self.PIN_URL, "bytes": len(self.PIN_DATA), "sha256": hashlib.sha256(self.PIN_DATA).hexdigest()}
+        ledger = self.ledger()
+        before = ledger.document()
+        with mock.patch.object(modops.time, "time", return_value=reset - 1), modops.acq_ledger_scope(ledger):
+            with self.assertRaises(tc.ToolchainError) as selected:
+                tc._selected_download(modops, row, self.dir / "selected.zip", mock.Mock(), lambda: None)
+            self.assertEqual(selected.exception.code, "SELECTED_RATE_LIMITED")
+            with self.assertRaises(modops.ModopsError) as pinned:
+                self.pinned("scoped", "pin.zip")
+            self.assertEqual(pinned.exception.code, "ACQUIRE_RATE_LIMITED")
+            self.assertIs(modops.acq_ledger(), ledger)
+        self.assertEqual((self.net.calls, ledger.document()), ([], before))
+        self.assertFalse((self.dir / "selected.zip").exists())
+
+    def test_scoped_selected_rate_limit_blocks_later_standalone_transfer(self):
+        tc = ap.toolchain_module()
+        row = {"url": self.PIN_URL, "bytes": len(self.PIN_DATA), "sha256": hashlib.sha256(self.PIN_DATA).hexdigest()}
+        self.net.routes[self.PIN_URL] = lambda: Resp(302, headers={"Location": GH_BLOB["ex.gh"]})
+        self.net.routes[GH_BLOB["ex.gh"]] = lambda: Resp(429, b"slow down", headers={"Retry-After": "120", "Date": "Sun, 01 Nov 2026 12:00:00 GMT"})
+        ledger = self.ledger()
+        with modops.acq_ledger_scope(ledger):
+            with self.assertRaises(tc.ToolchainError) as selected:
+                tc._selected_download(modops, row, self.dir / "selected.zip", mock.Mock(), lambda: None)
+            self.assertEqual(selected.exception.code, "SELECTED_RATE_LIMITED")
+            self.assertIs(modops.acq_ledger(), ledger)
+        (record,) = list(self.stops.iterdir())
+        doc = json.loads(record.read_bytes())
+        self.assertEqual((doc["provider"], doc["status"]), ("github.com", 429))
+        self.assertEqual(ledger.stop["provider"], "objects.example.net", "the ledger retains the answering host; the per-user stop covers the original transfer route")
+        self.net.calls.clear()
+        with mock.patch.object(modops.time, "time", return_value=doc["reset_epoch"] - 1):
+            with self.assertRaises(modops.ModopsError) as later:
+                self.pinned("later", "pin.zip")
+        self.assertEqual((later.exception.code, self.net.calls), ("ACQUIRE_RATE_LIMITED", []))
+
+    def test_provider_stop_failures_are_selected_hard_stops(self):
+        tc = ap.toolchain_module()
+        row = {"url": self.PIN_URL, "bytes": len(self.PIN_DATA), "sha256": hashlib.sha256(self.PIN_DATA).hexdigest()}
+        for code in ("ACQUIRE_PROVIDER_STOP_INVALID", "ACQUIRE_PROVIDER_STOP_UNRECORDED"):
+            with self.subTest(code=code), mock.patch.object(modops, "acq_download_scope", side_effect=modops.ModopsError(code, "refused")):
+                with self.assertRaises(tc.ToolchainError) as raised:
+                    tc._selected_download(modops, row, self.dir / "refused.zip", mock.Mock(), lambda: None)
+                self.assertEqual(ap.SELECTED_ACQ_STOPS[raised.exception.code], (code, "HARD_STOP", 1))
+        self.assertEqual(self.net.calls, [])
+
+    def test_failed_provider_stop_recording_is_a_hard_failure(self):
+        self.net.routes[self.PIN_URL] = lambda: Resp(429, b"slow down", headers={"Retry-After": "120"})
+        with mock.patch.object(supply, "record_provider_stop", side_effect=supply.LedgerError("ACQUIRE_PROVIDER_STOP_UNRECORDED", "unresolved")):
+            with self.assertRaises(modops.ModopsError) as raised:
+                self.pinned("record-failed", "pin.zip")
+        self.assertEqual((raised.exception.code, raised.exception.status), ("ACQUIRE_PROVIDER_STOP_UNRECORDED", "FAIL"))
+        self.assertEqual(self.net.urls(), [self.PIN_URL])
+
+    def test_acquire_defer_mid_loop_still_reports_final_ledger(self):
+        self.plan("ex.web")
+        ledger = self.ledger()
+        def defer(acquirer, item):
+            modops.acq_ledger().charge(attempts=1)
+            modops.acq_ledger().stop_global({"provider": "example.org", "status": 429, "reset_epoch": 2000, "recorded_epoch": 1000, "headers": {}})
+            raise modops.ModopsError("OWNER_ACTIVE", "synthetic mid-loop deferral", "DEFER")
+        with mock.patch.object(modops._Acquirer, "item", defer):
+            code, man, rep, _ = self.acquire(ledger)
+        ended = supply.AcqLedger.load(ledger.path)
+        self.assertEqual((code, man), (4, None))
+        evidence = self.evidence(rep)["ledger"]
+        self.assertEqual(evidence["counters"], ended.counters)
+        self.assertEqual(evidence["counters"]["attempts"], 1)
+        self.assertEqual(evidence["stop"], {k: ended.stop[k] for k in ("provider", "status", "reset_epoch", "recorded_epoch")})
+
+    def test_two_recorders_both_leave_a_stop(self):
+        stop = {"provider": "github.com", "status": 429, "reset_epoch": 2000, "recorded_epoch": 1000, "evidence": {"headers": {}}}
+        # two invocations that both passed the pre-check before either recorded: each leaves its own record, none is lost or overwritten
+        self.assertIsNone(supply.provider_stop_problem("github.com", 1500))
+        self.assertIsNone(supply.provider_stop_problem("github.com", 1500))
+        first, second = supply.record_provider_stop("github.com", stop), supply.record_provider_stop("github.com", stop)
+        self.assertNotEqual(first, second)
+        self.assertEqual(len(list(self.stops.iterdir())), 2)
+        # and truly concurrent recorders
+        errors = []
+
+        def record():
+            try:
+                for _ in range(25):
+                    supply.record_provider_stop("github.com", stop)
+            except Exception as exc:  # pragma: no cover
+                errors.append(exc)
+        threads = [threading.Thread(target=record) for _ in range(2)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertEqual((errors, len(list(self.stops.iterdir()))), ([], 52))
+        self.assertEqual(supply.provider_stop_problem("github.com", 1500)[0], "ACQUIRE_RATE_LIMITED")
+        self.assertIsNone(supply.provider_stop_problem("example.org", 1500), "another provider is not stopped")
+        self.assertIsNone(supply.provider_stop_problem("github.com", 2000))  # all expired: each is retired by rename
+        self.assertEqual(sum(".released-" in p.name for p in self.stops.iterdir()), 52)
+
+    def test_ledger_attempts_and_exclusions_share_the_series_allowance(self):
+        policy = self.policy()
+        spent = {"network_requests": 7, "network_bytes": 70, "nexus_requests": 2, "disk_bytes": 5, "download_bytes": 9, "attempts": 4, "exclusions": 3, "stage_seconds": 30}
+        first = FakeArtifacts(self.dir / "run1")
+        first.counters = {"attempts": 1, "exclusions": 1}
+        ledger = ap.acq_ledger_open(first, policy, spent)
+        self.assertEqual((ledger.counters["attempts"], ledger.counters["exclusions"]), (5, 4))
+        self.assertEqual(ledger.caps["attempts"], policy[1]["caps"]["attempts"])
+        ledger.charge(attempts=2, exclusions=1, download_bytes=6)
+        ap.sync_acq_ledger(first)
+        ap.sync_acq_ledger(first)
+        self.assertEqual(first.counters, {"attempts": 3, "exclusions": 2, "download_bytes": 6})
+        baseline = {k: spent[k] + first.counters.get(k, 0) for k in spent}
+        successor = ap.acq_ledger_open(FakeArtifacts(self.dir / "run2"), policy, baseline, ledger.path)
+        self.assertEqual((successor.counters["attempts"], successor.counters["exclusions"], successor.counters["download_bytes"]), (7, 5, 15))
+        self.assertEqual(supply.AcqLedger.load(ledger.path).counters["attempts"], 7, "the predecessor file is never rewritten")
+        kept = supply.AcqLedger.load(ledger.path).carry(self.dir / "kept.json")
+        self.assertEqual(kept.counters, ledger.counters)
 
 
 if __name__ == "__main__":

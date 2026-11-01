@@ -343,7 +343,147 @@ class UnchangedCodeTests(unittest.TestCase):
                           '        require_plan_seal(args, "install")\n'
                           '    args.write_report = publish')
 
+    # PIN-S6b-1-R7.md and review-s6b-1-7: exact S6b bytes and their mechanical reversal.
+    S6B1_SEALED = {'_Acquirer': 'd083f9f0f14c51bf863b1a86cc18e5f918741e5a38074cfc1573453847a9ccb9',
+     'acquire_get': 'f70eaaff2787d9d6b95acff01c4c51a8a8ae21d5e05c14c780ef69b1a61f1c8d',
+     '_acq_answer': 'b3448fd234cd52f23a1b29aab8bbfdae5c6a17f9d24709b913b860edf4ef4edf',
+     '_seven_zip_download': 'f707f297a4556bf243de141aa7c2c5e26b7f0b14f13250395d8dbeb07ebb59b4'}
+    S6B1_CHANGES = {'_Acquirer': [('        self.quota, self.handoffs = [], []\n', '', 1),
+                   ('        acq_charge(download_bytes=st.st_size)  # a cache hit is still verified: its bytes are charged before they are read\n',
+                    '',
+                    1),
+                   ('    def quarantine_rejected(self, part: Path, item, observed: str, size: int) -> str:\n'
+                    '        """Keep the bytes of a network archive whose SHA256 is not the plan\'s, with their evidence, in cache/quarantine: never in '
+                    'archives/, never a cache hit."""\n'
+                    '        folder = self.folder("quarantine")\n'
+                    '        target = folder / f"{item[\'sha256\']}.{observed}.rejected"\n'
+                    '        try:\n'
+                    '            _acq_publish(part, target)\n'
+                    '        except FileExistsError:\n'
+                    '            pass  # the same rejected bytes are already held; the partial copy is removed by the caller\n'
+                    '        note = json.dumps({"schema": "modops.acquisition-rejected.v1", "id": item["id"], "file_name": item["file_name"], '
+                    '"expected_sha256": item["sha256"],\n'
+                    '                           "observed_sha256": observed, "bytes": size, "route": item["retrieval"]["route"]}, '
+                    'sort_keys=True).encode() + b"\\n"\n'
+                    '        try:\n'
+                    '            fd = os.open(_acq_io(target.with_name(target.name + ".json")), os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, '
+                    '"O_BINARY", 0), 0o600)\n'
+                    '            with os.fdopen(fd, "wb") as fh:\n'
+                    '                fh.write(note)\n'
+                    '        except FileExistsError:\n'
+                    '            pass\n'
+                    '        return target.relative_to(self.cache).as_posix()\n'
+                    '\n'
+                    '    def store(self, item, chunks, total: int | None, *, reject=False) -> tuple[Path, int]:\n',
+                    '    def store(self, item, chunks, total: int | None) -> tuple[Path, int]:\n',
+                    1),
+                   ('        if total is not None:\n'
+                    '            acq_charge(disk_bytes=total)  # the disk reservation, charged before the partial file exists\n',
+                    '',
+                    1),
+                   ('                    per_block = ({"download_bytes": len(block)} if reject else {}) | ({"disk_bytes": len(block)} if total is None '
+                    'else {})\n'
+                    '                    if per_block:  # before the block is written; a local copy of a known size was reserved up front and is disk, '
+                    'not a download\n'
+                    '                        acq_charge(**per_block)\n',
+                    '',
+                    1),
+                   ('                kept = self.quarantine_rejected(part, item, h.hexdigest(), size) if reject else None\n', '', 1),
+                   ('                               f"expected {item[\'sha256\']}; " + (f"the rejected bytes are kept for inspection in {kept} and '
+                    'nothing was published"\n'
+                    '                                                                  if kept else "nothing was kept"), "FAIL")\n',
+                    '                               f"expected {item[\'sha256\']}; nothing was kept", "FAIL")\n',
+                    1),
+                   ('                    acq_charge(network_bytes=len(block))\n', '', 1),
+                   ('            return self.store(item, chunks(), total, reject=True)\n', '            return self.store(item, chunks(), total)\n', 1),
+                   ('        headers = nexus_headers(key)\n', '        headers = {"apikey": key, "Accept": "application/json"}\n', 1),
+                   ('        if (not isinstance(info, dict) or info.get("file_id") != fid or info.get("file_name") != item["file_name"]\n'
+                    '                or ("mod_id" in info and info["mod_id"] != mid) or ("version" in info and info["version"] != item["version"])):\n',
+                    '        if not isinstance(info, dict) or info.get("file_id") != fid or info.get("file_name") != item["file_name"]:\n',
+                    1),
+                   ('            acq_check_stop()  # a standing global stop is met before an attempt is charged\n'
+                    '            acq_require_time()\n'
+                    '            acq_charge(attempts=1)  # every dispatch attempt is charged first and never refunded, whatever its outcome\n',
+                    '',
+                    1),
+                   ('            detail = str(stop)\n'
+                    '            if stop.evidence:\n'
+                    '                self.quota.append({"id": item["id"]} | stop.evidence)\n'
+                    '            if self.execute and stop.status == "NEEDS_HUMAN" and stop.code in ("ACQUIRE_MANUAL", "ACQUIRE_NEXUS_MANUAL", '
+                    '"ACQUIRE_ACCESS_REFUSED"):\n'
+                    '                try:\n'
+                    '                    written = self.handoff(item, stop)\n'
+                    '                    self.handoffs.append({"id": item["id"], "code": stop.code} | written)\n'
+                    '                    detail += f"; typed handoff {written[\'path\']} (sha256 {written[\'sha256\']})"\n'
+                    '                except (OSError, toolkit_sibling("autonomy_supply").LedgerError) as exc:  # the handoff\'s own refusals only\n'
+                    '                    detail += f"; the typed handoff could not be written ({getattr(exc, \'code\', type(exc).__name__)})"\n'
+                    '                except _AcqStop as inner:  # an unsafe cache or a ledger stop is never an owner action: the item fails (a deferral '
+                    "of the owner's activity, a ModopsError, propagates)\n"
+                    '                    return base | {"state": inner.state, "status": inner.status, "code": inner.code, "detail": f"{detail}; '
+                    '{inner}"}\n'
+                    '            return base | {"state": stop.state, "status": stop.status, "code": stop.code, "detail": detail} | (\n',
+                    '            return base | {"state": stop.state, "status": stop.status, "code": stop.code, "detail": str(stop)} | (\n',
+                    1),
+                   ('\n'
+                    '    def handoff(self, item, stop) -> dict:\n'
+                    '        """Write the immutable modops.external-file-handoff.v1 of an owner-only route (the owner downloads; nothing here requests a '
+                    'site). The expected identity is typed: a\n'
+                    '        publisher digest is PUBLISHER_DIGEST, a catalogue hash SHA256, and only an explicit Nexus MD5 is NEXUS_MD5, which never '
+                    'becomes a SHA256."""\n'
+                    '        r, rights = item["retrieval"], item.get("rights") or {}\n'
+                    '        expected = ("NEXUS_MD5", item["nexus_md5"]) if item.get("nexus_md5") else (\n'
+                    '            "PUBLISHER_DIGEST" if item["hash_trust"] == "publisher-digest" else "SHA256", item["sha256"])\n'
+                    '        local = getattr(self.args, "local", None)\n'
+                    '        doc = toolkit_sibling("autonomy_supply").external_file_handoff(\n'
+                    '            reason=stop.code, community=item["community"], author=item.get("author") or "NOT_RECORDED", page_url=stop.url or '
+                    'item["page_url"],\n'
+                    '            mod_id=r.get("mod_id") or "NOT_RECORDED", mod_name=item["name"], file_id=item.get("file_id") or r.get("file_id") or '
+                    '"NOT_RECORDED",\n'
+                    '            file_name=item["file_name"], file_version=item["version"], archive_name=item["file_name"],\n'
+                    '            destination=str(local[0]) if local else "the --local folder of the next explicit run",\n'
+                    '            rights={"retrieval": rights.get("acquire", "unknown"), "install": rights.get("install", "unknown"),  # installation has '
+                    'its own catalogue field; absent is unknown, never copied from acquire\n'
+                    '                    "other": f"modify={rights.get(\'modify\', \'unknown\')};translate={rights.get(\'translate\', '
+                    '\'unknown\')};redistribute={rights.get(\'redistribute\', \'unknown\')}"},\n'
+                    '            expected=expected, sealed_sha256=item["sha256"] if expected[0] == "NEXUS_MD5" else None)\n'
+                    '        return toolkit_sibling("autonomy_supply").write_handoff(self.folder("handoffs"), doc)\n',
+                    '',
+                    1)],
+     'acquire_get': [('        acq_charge_request(_acq_host(current))  # AUTO-S6b: each hop, the first request included, is charged before its lookup\n',
+                      '',
+                      1)],
+     '_acq_answer': [('    evidence = _acq_quota(resp, host) if limited else None\n', '', 1),
+                     ('        reset = f", reset at epoch {evidence[\'reset_epoch\']}" if evidence["reset_epoch"] else ""\n'
+                      '        ledger = acq_ledger()\n'
+                      '        if ledger is not None:\n'
+                      '            try:\n'
+                      '                ledger.stop_global(evidence)\n'
+                      '            except toolkit_sibling("autonomy_supply").LedgerError as exc:\n'
+                      '                raise _acq_ledger_stop(exc) from None\n'
+                      '        raise _AcqStop("RATE_LIMITED", "ACQUIRE_RATE_LIMITED", f"{host}: HTTP {status} for {what}, rate limited{wait}{reset}; '
+                      'nothing "\n'
+                      '                       "more is asked of any provider in this run, rerun later", "DEFER", halt=True, evidence=evidence)\n',
+                      '        raise _AcqStop("RATE_LIMITED", "ACQUIRE_RATE_LIMITED", f"{host}: HTTP {status} for {what}, rate limited{wait}; nothing "\n'
+                      '                       "more is asked of it in this run, rerun later", "DEFER", halt=True)\n',
+                      1)],
+     '_seven_zip_download': [('        acq_check_stop()\n'
+                              '        acq_charge(attempts=1, disk_bytes=size)  # the shared ledger first: this attempt and its exact disk reservation\n',
+                              '',
+                              1),
+                             ('                acq_charge(network_bytes=len(block), download_bytes=len(block))\n', '', 1)]}
+
+    def s6b1_undo(self, name, text, *, sealed=True):
+        if sealed:
+            self.assertEqual(sha(text.encode("utf-8")), self.S6B1_SEALED[name])
+        for addition, previous, count in self.S6B1_CHANGES[name]:
+            self.assertEqual(sum(text.startswith(addition, pos) for pos in range(len(text))
+                                 if pos == 0 or text[pos - 1] == "\n"), count, addition)
+            text = ("\n" + text).replace("\n" + addition, "\n" + previous)[1:]
+        return text
+
     def s6a_undo(self, name, text, *, sealed=True):
+        if name == "_Acquirer":
+            text = self.s6b1_undo(name, text, sealed=sealed)
         if sealed:
             self.assertEqual(sha(text.encode("utf-8")), self.S6A_SEALED[name])
         if name == "_Acquirer":
@@ -387,6 +527,8 @@ class UnchangedCodeTests(unittest.TestCase):
         for name, digest in UNCHANGED_SOURCE_SHA256.items():
             with self.subTest(name):
                 text = ast.get_source_segment(self.source, self.nodes[name])
+                if name in self.S6B1_SEALED and name != "_Acquirer":
+                    text = self.s6b1_undo(name, text)
                 if name in self.S6A_SEALED:
                     text = self.s6a_undo(name, text)
                 if name == "_Acquirer":
@@ -445,6 +587,23 @@ class UnchangedCodeTests(unittest.TestCase):
                         self.assertEqual(text.count(call), 1)
                         text = text.replace(call, inline)
                 self.assertEqual(sha(text.encode("utf-8")), digest)
+
+    def test_s6b1_undo_refuses_extra_lines_and_changed_or_duplicate_additions(self):
+        for name, changes in self.S6B1_CHANGES.items():
+            text = ast.get_source_segment(self.source, self.nodes[name])
+            previous = self.S6A_SEALED[name] if name == "_Acquirer" else UNCHANGED_SOURCE_SHA256[name]
+            self.assertEqual(sha(self.s6b1_undo(name, text).encode("utf-8")), previous)
+            with self.subTest(name=name, mutation="extra line"):
+                mutated = text + "\n    # unreviewed"
+                with self.assertRaises(AssertionError):
+                    self.s6b1_undo(name, mutated)
+                self.assertNotEqual(sha(self.s6b1_undo(name, mutated, sealed=False).encode("utf-8")), previous)
+            for addition, _, count in changes:
+                with self.subTest(name=name, addition=addition):
+                    self.assertEqual(("\n" + text).count("\n" + addition), count)
+                    for mutated in (text.replace(addition, "", 1), text.replace(addition, addition + addition, 1)):
+                        with self.assertRaises(AssertionError):
+                            self.s6b1_undo(name, mutated, sealed=False)
 
     def test_automated_acquisition_adapters_do_not_relax_the_historical_pin(self):
         pin = "3a910dd18cb274779e7aac01c8ad30e1121748d5e5b9882b409337be749051a4"  # the S3 route/digest additions plus the D4 owner_supplied clause
@@ -785,6 +944,32 @@ class HappyPathTests(ProvisionBase):
         self.refused(self.provision, "PANDORA_INTERRUPTED", "ROLLBACK_FAILED")
 
 
+class LedgerTests(ProvisionBase):
+    """S6b: the pinned Pandora download is charged to the shared acquisition ledger, block by block, after the size check."""
+
+    def ledger(self, **caps):
+        supply = modops.toolkit_sibling("autonomy_supply")
+        return supply.AcqLedger(dict.fromkeys(supply.LEDGER_COUNTERS, 10 ** 12) | caps)
+
+    def test_a_download_in_a_ledger_scope_charges_exactly_its_size(self):
+        size = self.recipe["asset"]["size"]
+        ledger = self.ledger()
+        with modops.acq_ledger_scope(ledger):
+            self.provision()
+        self.assertEqual((ledger.counters["download_bytes"], ledger.counters["disk_bytes"], ledger.counters["attempts"]), (size, size, 1))
+        self.assertGreaterEqual(ledger.counters["network_bytes"], size)
+
+    def test_a_small_download_cap_refuses_mid_body_and_leaves_no_archive(self):
+        size = self.recipe["asset"]["size"]
+        ledger = self.ledger(download_bytes=size // 2)
+        with modops.acq_ledger_scope(ledger):
+            self.refused(self.provision, "ACQUIRE_BUDGET_EXCEEDED", "FAIL")
+        self.assertLessEqual(ledger.counters["download_bytes"], size // 2)
+        (latest,) = [a for a in self.attempts()][-1:]
+        self.assertEqual(self.events(latest), ["BEGIN", "ROLLED_BACK"])
+        self.assertEqual([p.name for p in latest.iterdir()], ["journal.jsonl"])
+
+
 class CliTests(ProvisionBase):
     def cli(self, *args):
         out, err = io.StringIO(), io.StringIO()
@@ -821,18 +1006,28 @@ class CliTests(ProvisionBase):
             response.status = status
             return mock.patch.object(modops, "acquire_get", lambda *a, **k: (response, "github.com"))
         args = ("ensure-pandora", "--root", str(self.root), "--execute", "--min-free-mib", "1")
+        stops = mock.patch.dict(os.environ, {"MODOPS_PROVIDER_STOP_DIR": str(self.tmp / "provider-stops")})  # never the owner's per-user folder
+        stops.start()
+        self.addCleanup(stops.stop)
         with serve(429, {"Retry-After": "5"}):
             self.assertEqual(self.cli(*args)[0], 4)
         self.assertEqual(self.events(self.attempts()[0]), ["BEGIN", "ROLLED_BACK"])
-        with serve(403, {"X-RateLimit-Remaining": "5"}):
-            self.assertEqual(self.cli(*args)[0], 3)
-        with serve(404):
-            self.assertEqual(self.cli(*args)[0], 1)
-        with serve(200, {}, b"not the archive"):
+        # S6b: the provider stop that answer recorded (one create-only record in the per-user folder) is honoured by the next invocation before its reset: refused, no request
+        asked = []
+        with mock.patch.object(modops, "acquire_get", lambda *a, **k: asked.append(a) or self.fail("a request while the recorded stop stands")):
             self.assertEqual(self.cli(*args)[0], 4)
-        with serve(200, {}, b"x" * self.recipe["asset"]["size"]):
-            self.assertEqual(self.cli(*args)[0], 1)
-        self.assertEqual([self.events(a)[-1] for a in self.attempts()], ["ROLLED_BACK"] * 5)
+        self.assertEqual((asked, [self.events(a) for a in self.attempts()]), ([], [["BEGIN", "ROLLED_BACK"]] * 2), "refused inside the attempt, which rolls back like any other")
+        # the other answers are met after the recorded reset (a later clock), as separate invocations always were
+        with mock.patch.object(modops.time, "time", return_value=modops.time.time() + 3600):
+            with serve(403, {"X-RateLimit-Remaining": "5"}):
+                self.assertEqual(self.cli(*args)[0], 3)
+            with serve(404):
+                self.assertEqual(self.cli(*args)[0], 1)
+            with serve(200, {}, b"not the archive"):
+                self.assertEqual(self.cli(*args)[0], 4)
+            with serve(200, {}, b"x" * self.recipe["asset"]["size"]):
+                self.assertEqual(self.cli(*args)[0], 1)
+        self.assertEqual([self.events(a)[-1] for a in self.attempts()], ["ROLLED_BACK"] * 6)
         for attempt in self.attempts():
             self.assertEqual([p.name for p in attempt.iterdir()], ["journal.jsonl"])
         self.assertFalse((self.root / self.h8).exists())

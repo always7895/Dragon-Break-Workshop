@@ -371,13 +371,13 @@ namespace SkyrimModOps
             first.Finished = true; first.ExitCode = 4; first.Outcome = ParseSummary(final, 4);
             object ticket = new object();
             AutopilotSeries series = new AutopilotSeries(ticket, first);
-            Check(series.Account(first), "S6b finalized counters accepted");
-            Check(!series.Account(first), "S6b cannot account a member twice");
+            Check(series.Account(first, first.StartedUtc.AddSeconds(1)), "S6b finalized counters accepted");
+            Check(!series.Account(first, first.StartedUtc.AddSeconds(1)), "S6b cannot account a member twice");
             Check(Is(series.Total, 1, 20, 300, 4000), "S6b first member's counters are the total");
             // Review S0-1 D7: a series member that ends at DEFER ends there. The series type only accounts spending; it has no Next, no wait and no timer, and nothing here starts a run.
             Check(series.Runs == 1 && series.First.RunId == first.RunId && series.RunId == first.RunId, "S6b D7 series holds exactly its first member");
             AutopilotSeries failed = new AutopilotSeries(ticket, first);
-            Check(failed.Account(first) && failed.Runs == 1, "S6b other window series has its own user budget");
+            Check(failed.Account(first, first.StartedUtc.AddSeconds(1)) && failed.Runs == 1, "S6b other window series has its own user budget");
             foreach (bool orphan in new[] { false, true })
             foreach (int exit in new[] { -1, 0, 1, 2, 3, 4, 5 })
             {
@@ -922,7 +922,7 @@ namespace SkyrimModOps
 
             // ---- the names every child loses from its inherited environment
             string[] removed = { "MODOPS_MO2_ROOT", "MODOPS_GAME_DATA", "MODOPS_BACKUP_DIR", "MODOPS_SYSTEM_ONE_URL", "MODOPS_SYSTEM_ONE_DIR", "MODOPS_DECIDER_DIR",
-                                 "MODOPS_DECIDER_PYTHON", "MODOPS_DECIDER_VISION", "MODOPS_LOCAL_SETTINGS", "MODOPS_RULES", "MODOPS_EVIDENCE", "MODOPS_AUTOPILOT_MO2_ROOT" };
+                                 "MODOPS_DECIDER_PYTHON", "MODOPS_DECIDER_VISION", "MODOPS_LOCAL_SETTINGS", "MODOPS_RULES", "MODOPS_EVIDENCE", "MODOPS_AUTOPILOT_MO2_ROOT", "MODOPS_PROVIDER_STOP_DIR" };
             Check(ChildEnvironment.Removed.Length == removed.Length && new HashSet<string>(ChildEnvironment.Removed, StringComparer.Ordinal).SetEquals(removed),
                   "the children lose exactly the path overrides: the System One URL and folder next to the old ones, and the three retired decider names");
             foreach (string name in removed)
@@ -1506,7 +1506,7 @@ namespace SkyrimModOps
             AutopilotSeries series = new AutopilotSeries(new object(), first);
             AutopilotRun.Session done = first.Snapshot();
             done.Finished = true; done.ExitCode = 4; done.Outcome = AutopilotRun.ParseSummary(Encoding.UTF8.GetBytes(SeriesSummaryJson("FINAL", "DEFER", 4, "TOOLS_RUNNING")), 4);
-            Check(series.Account(done), "a retryable DEFER run is accounted by its series");
+            Check(series.Account(done, done.StartedUtc.AddSeconds(1)), "a retryable DEFER run is accounted by its series");
             AutopilotRun.Session next = AutopilotRun.NewSession(e.Data, root, root, DateTime.UtcNow);
             next.StartedBy = AutopilotRun.SeriesStart;   // review S0-1 D7: no code path creates a series start any more; the record vocabulary stays readable
             Check(next.StartedBy == AutopilotRun.SeriesStart && first.StartedBy == AutopilotRun.ClickStart, "the start kinds stay distinct: a session that says SeriesStart is not a click start (the review-11 L0F4 scenario)");
@@ -2251,14 +2251,38 @@ namespace SkyrimModOps
                   "E5 the exact parser reads the eight counters back");
 
             // the series only accounts: baseline, members' counters, the time they were alive
-            AutopilotRun.Session first = AutopilotRun.NewSession(dir, "target", "downloads", DateTime.UtcNow.AddSeconds(-120));
+            DateTime began = new DateTime(2026, 11, 1, 0, 0, 0, DateTimeKind.Utc);
+            AutopilotRun.Session first = AutopilotRun.NewSession(dir, "target", "downloads", began);
             first.SeriesSpent = all;
             first.Finished = true; first.ExitCode = 4; first.Outcome = ParseSummary(SeriesSummaryJson("FINAL", "DEFER", 4, "TOOLS_RUNNING"), 4);
             AutopilotSeries series = new AutopilotSeries(new object(), first);
             Check(IsAll(series.Total, 11, 22, 33, 44, 55, 66, 77, 88) && series.Runs == 1, "D8 a series that starts from a carried budget holds it as its baseline");
-            Check(series.Account(first) && Is(series.Total, 12, 42, 333, 4044) && series.Total.DownloadBytes == 55 && series.Total.Attempts == 66 && series.Total.Exclusions == 77 &&
-                  series.Total.StageSeconds >= 88 + 120 && series.Total.StageSeconds <= 88 + 130, "D8 accounting adds the member's counters and the whole seconds it was alive");
-            Check(!series.Account(first), "D8 a member is accounted once");
+            Check(series.Account(first, began.AddMilliseconds(1)) && IsAll(series.Total, 12, 42, 333, 4044, 55, 66, 77, 89),
+                  "D8 accounting adds exact counters and rounds a positive fractional second upward");
+            Check(!series.Account(first, began.AddMilliseconds(1)), "D8 a member is accounted once");
+            foreach (int milliseconds in new int[] { 1, 1000, 1001 })
+            {
+                AutopilotSeries exact = new AutopilotSeries(new object(), first);
+                Check(exact.Account(first, began.AddMilliseconds(milliseconds)) && exact.Total.StageSeconds == 88 + (milliseconds == 1001 ? 2 : 1),
+                      "elapsed ceiling preserves exact whole seconds and never loses a fraction");
+            }
+            AutopilotRun.WriteTransfer(dir, first);
+            byte[] retainedTransfer = File.ReadAllBytes(AutopilotRun.TransferPath(dir));
+            foreach (DateTime? end in new DateTime?[] { null, began.AddTicks(-1) })
+            {
+                AutopilotSeries refused = new AutopilotSeries(new object(), first);
+                Check(!refused.Account(first, end) && IsAll(refused.Total, 11, 22, 33, 44, 55, 66, 77, 88) &&
+                      SameBytes(retainedTransfer, File.ReadAllBytes(AutopilotRun.TransferPath(dir))),
+                      "missing or negative duration refuses without changing spend or the pending transfer");
+            }
+            AutopilotRun.Session noStart = first.Snapshot();
+            noStart.StartedUtc = default(DateTime);
+            Check(!new AutopilotSeries(new object(), noStart).Account(noStart, began), "missing start never becomes zero elapsed time");
+            AutopilotRun.Session timeLimit = first.Snapshot();
+            timeLimit.SeriesSpent = new AutopilotRun.Spend(0, 0, 0, 0, 0, 0, 0, AutopilotRun.Spend.Limit);
+            AutopilotSeries timeOverflow = new AutopilotSeries(new object(), timeLimit);
+            Check(!timeOverflow.Account(timeLimit, began.AddMilliseconds(1)) && IsAll(timeOverflow.Total, 0, 0, 0, 0, 0, 0, 0, AutopilotRun.Spend.Limit),
+                  "checked cumulative time overflow refuses without partially committing member counters");
             // a stop is never carried: every terminal but a DEFER, and an interrupted run, end the series
             foreach (KeyValuePair<string, int> terminal in AutopilotRun.TERMINAL_EXITS)
             {
@@ -2266,18 +2290,18 @@ namespace SkyrimModOps
                 AutopilotRun.Session s = AutopilotRun.NewSession(dir, "target", "downloads", DateTime.UtcNow);
                 s.SeriesSpent = AutopilotRun.Spend.Zero;
                 s.Finished = true; s.ExitCode = terminal.Value; s.Outcome = ParseSummary(SeriesSummaryJson("FINAL", terminal.Key, terminal.Value, "TOOLS_RUNNING"), terminal.Value);
-                Check(!new AutopilotSeries(new object(), s).Account(s), "a " + terminal.Key + " run is not carried to a new run");
+                Check(!new AutopilotSeries(new object(), s).Account(s, s.StartedUtc.AddSeconds(1)), "a " + terminal.Key + " run is not carried to a new run");
             }
             AutopilotRun.Session interrupted = AutopilotRun.NewSession(dir, "target", "downloads", DateTime.UtcNow);
             interrupted.SeriesSpent = AutopilotRun.Spend.Zero;
             interrupted.Finished = true; interrupted.ExitCode = 1; interrupted.Outcome = ParseSummary(SeriesSummaryJson("INTERRUPTED", null, 1, "HARD_STOP_INTERRUPTED"), 1);
-            Check(!new AutopilotSeries(new object(), interrupted).Account(interrupted), "an interrupted run (an active intent without an outcome) is final: never resumed, never carried");
+            Check(!new AutopilotSeries(new object(), interrupted).Account(interrupted, interrupted.StartedUtc.AddSeconds(1)), "an interrupted run (an active intent without an outcome) is final: never resumed, never carried");
             // boundary: a budget that would pass its bound is not carried, it is refused (the series ends instead of widening)
             AutopilotRun.Session edge = AutopilotRun.NewSession(dir, "target", "downloads", DateTime.UtcNow);
             edge.SeriesSpent = new AutopilotRun.Spend(AutopilotRun.Spend.Limit, 0, 0, 0);
             edge.Finished = true; edge.ExitCode = 4; edge.Outcome = ParseSummary(SeriesSummaryJson("FINAL", "DEFER", 4, "TOOLS_RUNNING"), 4);
             AutopilotSeries atLimit = new AutopilotSeries(new object(), edge);
-            Check(!atLimit.Account(edge) && atLimit.Total.NetworkRequests == AutopilotRun.Spend.Limit, "D8 spending past the bound is refused and the total stays at the bound");
+            Check(!atLimit.Account(edge, edge.StartedUtc.AddSeconds(1)) && atLimit.Total.NetworkRequests == AutopilotRun.Spend.Limit, "D8 spending past the bound is refused and the total stays at the bound");
             Check(Throws(() => AutopilotRun.Arguments(new AutopilotRun.Session { RunDir = dir, Downloads = "d", Target = "t", Label = "l", SummaryPath = dir + ".json", ObservedLaunch = true, SeriesSpent = AutopilotRun.Spend.Zero })),
                   "a run that asks for a launch never carries a series budget");
             Check(AutopilotRun.Arguments(first).EndsWith(all.Arguments(), StringComparison.Ordinal) && AutopilotRun.Fresh(first), "D8 the next run's argv carries all eight items under its own fresh run");
@@ -2601,19 +2625,24 @@ namespace SkyrimModOps
                       IsAll(got, 1, 20, 300, 4000, 0, 0, 0, 90) && RtTransferRun(dl) == null,
                       "K2 a " + (live ? "live" : "restored") + " member's end is the 90 seconds up to the write of its summary, whatever the time of the observation");
             }
-            // the bounds of that end: never later than it is observed, never before the run started
+            // Bound the end by observation, but refuse a timestamp before the run started.
             string d19c = Path.Combine(root, "s0t-end-observed");
             AutopilotRun.Session u19c = RtGateSession(d19c, true, 400);
             DelegatedRoute.StartGate(d19c, u19c);
             File.SetLastWriteTimeUtc(RtSummaryFile(d19c, u19c.RunId, RtDefer()), u19c.StartedUtc.AddSeconds(90));
             Check(AutopilotRun.SettleTransfer(d19c, null, false, true, u19c.StartedUtc.AddSeconds(30)) == null && AutopilotRun.ReadContinuation(d19c, "target", "downloads", out got) == null && IsAll(got, 1, 20, 300, 4000, 0, 0, 0, 30),
                   "K2 a summary dated after the moment it is observed ends the run at that moment, not later");
-            string d19d = Path.Combine(root, "s0t-end-before-start");
-            AutopilotRun.Session u19d = RtGateSession(d19d, true, 400);
-            DelegatedRoute.StartGate(d19d, u19d);
-            File.SetLastWriteTimeUtc(RtSummaryFile(d19d, u19d.RunId, RtDefer()), u19d.StartedUtc.AddSeconds(-50));
-            Check(AutopilotRun.SettleTransfer(d19d, null, false, true, u19d.StartedUtc.AddSeconds(3000)) == null && AutopilotRun.ReadContinuation(d19d, "target", "downloads", out got) == null && IsAll(got, 1, 20, 300, 4000, 0, 0, 0, 0),
-                  "K2 a summary dated before the run started ends the run at its start: no negative or invented time");
+            foreach (bool live in new[] { true, false })
+            {
+                string d19d = Path.Combine(root, "s0t-end-before-start-" + (live ? "live" : "restored"));
+                AutopilotRun.Session u19d = RtGateSession(d19d, true, 400);
+                DelegatedRoute.StartGate(d19d, u19d);
+                byte[] transfer19d = File.ReadAllBytes(AutopilotRun.TransferPath(d19d));
+                File.SetLastWriteTimeUtc(RtSummaryFile(d19d, u19d.RunId, RtDefer()), u19d.StartedUtc.AddSeconds(-50));
+                Check(AutopilotRun.SettleTransfer(d19d, live ? RtEnded(u19d, 4, RtDefer()) : null, false, true, u19d.StartedUtc.AddSeconds(3000)) == "TRANSFER_ACCOUNTING" &&
+                      SameBytes(transfer19d, File.ReadAllBytes(AutopilotRun.TransferPath(d19d))) && !File.Exists(AutopilotRun.ContinuationPath(d19d)),
+                      "K2 a pre-start timestamp refuses " + (live ? "live" : "restored") + " settlement without changing the transfer or creating a continuation");
+            }
             // a member without a summary file of its own has no end: unresolved, nothing written, the transfer stays (the production launcher reads the result from that very file)
             string d19e = Path.Combine(root, "s0t-end-no-summary");
             AutopilotRun.Session u19e = RtGateSession(d19e, true, 60);

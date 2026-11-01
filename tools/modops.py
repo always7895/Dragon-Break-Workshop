@@ -1653,6 +1653,8 @@ def _seven_zip_download(url: str, destination: Path, size: int, digest: str):
     h, count = hashlib.sha256(), 0
     response = None
     try:
+        acq_check_stop()
+        acq_charge(attempts=1, disk_bytes=size)  # the shared ledger first: this attempt and its exact disk reservation
         response, host = acquire_get(url, budget=budget)
         _acq_answer(response, host, "pinned 7-Zip bootstrap download")
         length = response.header("Content-Length")
@@ -1672,6 +1674,7 @@ def _seven_zip_download(url: str, destination: Path, size: int, digest: str):
                 count += len(block)
                 if count > size:
                     raise _AcqStop("BLOCKED", "ACQUIRE_SIZE_LIMIT", f"{host}: pinned download exceeds {size} bytes", "FAIL")
+                acq_charge(network_bytes=len(block), download_bytes=len(block))
                 h.update(block)
                 out.write(block)
             out.flush()
@@ -12769,13 +12772,15 @@ def require_plan_seal(args, stage):
             raise ModopsError("PLAN_SEAL_MANUAL_SOURCE", "a manual-route source can never be selected, sealed, acquired or installed; "
                               "it is an owner handoff only")
         args.write_report = report_writer
-        return seal, document
+        admitted = seal, document
     except (ap.Stop, ModopsError) as exc:
         args.write_report = None
         if isinstance(exc, ModopsError):
             raise ModopsError(exc.code, f"{exc.code}: {exc}", exc.status) from None
         status = "DEFER" if exc.terminal == "DEFER" else "NEEDS_HUMAN" if exc.terminal == "AUTONOMY_DISABLED" else "FAIL"
         raise ModopsError(exc.code, f"{exc.code}: the current plan seal refused this operation", status) from None
+    acq_mutation_check(args)  # S6b: the mutation-entry check (owner activity) of every sealed operation, after the seal admitted it and with the report writer kept, so a deferral is reported
+    return admitted
 
 
 def _plan_path_key(path) -> str:
@@ -13314,15 +13319,186 @@ ACQ_BLOCK = 1 << 20
 ACQ_FREE_EVERY = 64 << 20
 NEXUS_API_BASE = "https://api.nexusmods.com/v1"
 GITHUB_API_BASE = "https://api.github.com"
+# The approved identifying headers of every Nexus API request (the owner-registered app, named by ACQ_AGENT); the personal API key is the only credential and goes to the API host alone.
+NEXUS_APP_HEADERS = {"Application-Name": ACQ_AGENT.split("/")[0], "Application-Version": ACQ_AGENT.split("/")[1], "Accept": "application/json"}
+ACQ_QUOTA_READ = 4096  # bytes of a provider's refusal body read for its digest and length
+ACQ_LEDGER_STOP_CODES = frozenset({"ACQUIRE_BUDGET_EXCEEDED", "ACQUIRE_LEDGER_INVALID", "ACQUIRE_RATE_LIMITED",
+                                  "ACQUIRE_PROVIDER_STOP_INVALID", "ACQUIRE_PROVIDER_STOP_UNRECORDED"})
+
+
+def nexus_headers(key: str) -> dict:
+    return {"apikey": key} | NEXUS_APP_HEADERS
 
 
 class _AcqStop(Exception):
     """One archive ends in `state` with a stable code; status is FAIL, DEFER or NEEDS_HUMAN. halt stops every further request
-    to the same provider in this run (rate limit, refused access), so one refusal never becomes a retry storm."""
+    to the same provider in this run (rate limit, refused access), so one refusal never becomes a retry storm. evidence is the
+    allow-listed quota record of a rate-limit answer (status, body digest, quota headers, reset), never a credential."""
 
-    def __init__(self, state, code, detail, status, halt=False, url=None):
+    def __init__(self, state, code, detail, status, halt=False, url=None, evidence=None):
         super().__init__(detail)
-        self.state, self.code, self.status, self.halt, self.url = state, code, status, halt, url
+        self.state, self.code, self.status, self.halt, self.url, self.evidence = state, code, status, halt, url, evidence
+
+
+# AUTO-S6b: the shared acquisition budget ledger (tools/autonomy_supply.py AcqLedger) of the running acquisition, innermost last. Every adapter request, redirect,
+# Nexus request, transfer and materialization charges it BEFORE it is dispatched; a refusal ends the archive, a rate limit sets its global stop.
+_ACQ_LEDGERS: list = []
+
+
+def acq_ledger():
+    return _ACQ_LEDGERS[-1] if _ACQ_LEDGERS else None
+
+
+class acq_ledger_scope:
+    def __init__(self, ledger):
+        self.ledger = ledger
+
+    def __enter__(self):
+        if self.ledger is not None:  # no ledger given: the enclosing one, if any, stays in force
+            _ACQ_LEDGERS.append(self.ledger)
+        return acq_ledger()
+
+    def __exit__(self, *exc):
+        if self.ledger is not None:
+            _ACQ_LEDGERS.pop()
+        return False
+
+
+def _acq_ledger_stop(exc) -> "_AcqStop":
+    """The archive stop a ledger refusal becomes: the global rate-limit stop defers (nothing is asked of any provider), a cap or an unusable ledger fails the archive."""
+    if exc.code == "ACQ_GLOBAL_STOP":
+        return _AcqStop("RATE_LIMITED", "ACQUIRE_RATE_LIMITED", str(exc), "DEFER", halt=True)
+    if exc.code == "ACQ_BUDGET_EXCEEDED":
+        return _AcqStop("BUDGET_EXCEEDED", "ACQUIRE_BUDGET_EXCEEDED", f"the shared acquisition budget stops {exc.bound}: {exc}; nothing more was requested or written", "FAIL", halt=True)
+    return _AcqStop("BLOCKED", "ACQUIRE_LEDGER_INVALID", f"the acquisition ledger is unusable ({exc.code}); nothing more was requested or written", "FAIL", halt=True)
+
+
+def acq_charge(**amounts):
+    """Charge the active ledger (a no-op without one) before the operation the amounts pay for; refuses with an _AcqStop."""
+    ledger = acq_ledger()
+    if ledger is not None:
+        try:
+            ledger.charge(**amounts)
+        except toolkit_sibling("autonomy_supply").LedgerError as exc:
+            raise _acq_ledger_stop(exc) from None
+
+
+def acq_charge_request(host: str):
+    """One adapter request or redirect hop: the global stop first, then the request (and Nexus request) counters, before any lookup or connection."""
+    ledger = acq_ledger()
+    if ledger is not None:
+        try:
+            ledger.charge_request(host)
+        except toolkit_sibling("autonomy_supply").LedgerError as exc:
+            raise _acq_ledger_stop(exc) from None
+
+
+def acq_mutation_check(args):
+    """The mutation-entry check of the caller (args.mutation_check, e.g. owner activity): it raises, normally ModopsError with the status DEFER, before the entry writes a cache,
+    quarantine or handoff folder or file, makes a request or starts a child process. Tests patch this function to inject activity at each entry."""
+    check = getattr(args, "mutation_check", None)
+    if callable(check):
+        check()
+
+
+def acq_check_stop():
+    """The global stop, before an attempt is even charged."""
+    ledger = acq_ledger()
+    if ledger is not None:
+        try:
+            ledger.check_stop()
+        except toolkit_sibling("autonomy_supply").LedgerError as exc:
+            raise _acq_ledger_stop(exc) from None
+
+
+def acq_require_time():
+    """Wall time spent by earlier archives and runs is a counter of the ledger: with none left, no further archive is dispatched."""
+    ledger = acq_ledger()
+    if ledger is not None and ledger.remaining("stage_seconds") <= 0:
+        raise _acq_ledger_stop(toolkit_sibling("autonomy_supply").LedgerError("ACQ_BUDGET_EXCEEDED", "stage_seconds: no time is left in the shared budget", bound="stage_seconds"))
+
+
+def acq_ledger_for(args):
+    """The ledger of one acquire command: the durable, carried one named by --budget-ledger (a plain file the run's owner created; a check-only run uses an in-memory copy
+    and writes nothing), else an ephemeral uncapped one. The ledger is the only allowance: no per-file byte or request allowance exists beside it."""
+    supply = toolkit_sibling("autonomy_supply")
+    path = getattr(args, "budget_ledger", None)
+    if not path:
+        return supply.AcqLedger(default_acq_caps())
+    try:
+        st = os.lstat(path)
+        if _acq_is_link(st) or not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
+            raise supply.LedgerError("LEDGER_UNSAFE", "the ledger is a link or not a plain single-link file")
+        ledger = supply.AcqLedger.load(path)
+    except (OSError, supply.LedgerError) as exc:
+        raise ModopsError("ACQUIRE_LEDGER_INVALID", f"--budget-ledger is not a usable acquisition ledger ({getattr(exc, 'code', type(exc).__name__)}); nothing was requested or written") from None
+    expected = getattr(args, "budget_ledger_sha256", None)
+    if expected is not None and ledger.document()["sha256"] != expected:
+        raise ModopsError("ACQUIRE_LEDGER_INVALID", "--budget-ledger is not the exact ledger file (SHA256) the run is bound to; nothing was requested or written")
+    wanted = getattr(args, "budget_carried_from", None)
+    if wanted is not None and ledger.carried_from != (None if wanted == "none" else wanted):
+        raise ModopsError("ACQUIRE_LEDGER_INVALID", "--budget-ledger is not the ledger the run is bound to (its predecessor differs, or it is a fresh ledger in a series that has one); nothing was requested or written")
+    if not args.execute:
+        ledger.path = None
+    return ledger
+
+
+class acq_download_scope:
+    """The ledger of a pinned tool download: the active one (shared with the command that runs it) or, outside any ledger scope, an in-memory ledger bounded by the download's own
+    exact pins (a handful of requests, its size, one attempt). The only thing persisted across invocations is a provider stop: before any request the per-user provider-stop
+    records are met (an unexpired one refuses with ACQUIRE_RATE_LIMITED), and a rate limit this download met is recorded as a new create-only record on exit."""
+
+    def __init__(self, size: int, provider: str):
+        self.size, self.provider, self.ledger = size, provider, None
+        self.owned, self.previous_stop = False, None
+
+    def __enter__(self):
+        supply = toolkit_sibling("autonomy_supply")
+        problem = supply.provider_stop_problem(self.provider, int(time.time()))
+        if problem is not None:
+            raise ModopsError(problem[0], f"{'DEFER' if problem[0] == 'ACQUIRE_RATE_LIMITED' else 'FAIL'}: {problem[1]}", "DEFER" if problem[0] == "ACQUIRE_RATE_LIMITED" else "FAIL")
+        self.ledger = acq_ledger()
+        if self.ledger is not None:
+            self.previous_stop = self.ledger.stop
+            return self.ledger
+        caps = dict.fromkeys(supply.LEDGER_COUNTERS, 0) | {
+            "network_requests": ACQ_REDIRECTS + 2, "network_bytes": self.size + ACQ_JSON_LIMIT, "download_bytes": self.size, "disk_bytes": self.size, "attempts": 1,
+            "stage_seconds": 1 << 30}
+        self.ledger = supply.AcqLedger(caps)
+        self.owned = True
+        _ACQ_LEDGERS.append(self.ledger)
+        return self.ledger
+
+    def __exit__(self, *exc):
+        if self.ledger is None:
+            return False
+        if self.owned:
+            _ACQ_LEDGERS.pop()
+        if self.ledger.stop is not None and self.ledger.stop != self.previous_stop:
+            try:
+                toolkit_sibling("autonomy_supply").record_provider_stop(self.provider, self.ledger.stop)
+            except (OSError, toolkit_sibling("autonomy_supply").LedgerError) as error:
+                raise ModopsError("ACQUIRE_PROVIDER_STOP_UNRECORDED", f"FAIL: the rate limit of {self.provider} could not be recorded ({type(error).__name__}); the next invocation would ask it again") from None
+        return False
+
+
+def acq_bounded(size_of):
+    """size_of(*args) is (size, provider host): the exact pinned size and the provider whose recorded stop the download meets before any request."""
+    def decorate(fn):
+        @functools.wraps(fn)
+        def run(*args, **kwargs):
+            with acq_download_scope(*size_of(*args, **kwargs)):
+                return fn(*args, **kwargs)
+        return run
+    return decorate
+
+
+_seven_zip_download = acq_bounded(lambda url, destination, size, digest: (size, _acq_host(url)))(_seven_zip_download)  # AUTO-S6b: shared ledger or its own exact bound
+
+
+def default_acq_caps() -> dict:
+    """The caps of an ephemeral (not durable) ledger: only a durable, policy-capped ledger passed with --budget-ledger bounds a series."""
+    return dict.fromkeys(toolkit_sibling("autonomy_supply").LEDGER_COUNTERS, 1 << 42)
 
 
 class _AcqResponse:
@@ -13612,6 +13788,7 @@ def acquire_get(url: str, headers: dict | None = None, redirects: bool = True, b
     budget = _acq_budget(budget)
     current, sent, hops = url, dict(headers or {}), 0
     while True:
+        acq_charge_request(_acq_host(current))  # AUTO-S6b: each hop, the first request included, is charged before its lookup
         host, addresses = acquire_destination(current, budget)
         try:
             budget.left()
@@ -13642,6 +13819,18 @@ def _acq_limited(resp: _AcqResponse) -> bool:
                                                               "X-RL-Daily-Remaining")))
 
 
+def _acq_quota(resp: _AcqResponse, host: str) -> dict:
+    """Status, body digest and length (at most ACQ_QUOTA_READ bytes of a refusal body, charged as wire bytes) and the allow-listed quota headers of a rate-limited answer."""
+    body = b""
+    try:
+        body = resp.read(ACQ_QUOTA_READ) or b""
+        if body:
+            acq_charge(network_bytes=len(body))
+    except (OSError, http.client.HTTPException, ValueError, _AcqStop):
+        body = b""
+    return toolkit_sibling("autonomy_supply").quota_evidence(host, resp.status, resp.header, body)
+
+
 def _acq_answer(resp: _AcqResponse, host: str, what: str, page: str | None = None):
     """Accept HTTP 200. 429, or 403 with an exhausted rate limit, defers and halts the provider (no retry here); another
     401/403 needs a person at the page; 5xx defers; any other status fails the item. The body of a refusal is not read."""
@@ -13649,11 +13838,19 @@ def _acq_answer(resp: _AcqResponse, host: str, what: str, page: str | None = Non
         return
     status, retry = resp.status, (resp.header("Retry-After") or "").strip()
     limited = _acq_limited(resp)
+    evidence = _acq_quota(resp, host) if limited else None
     resp.close()
     if limited:
         wait = f", retry after {retry} s" if re.fullmatch(r"\d{1,9}", retry) else ""
-        raise _AcqStop("RATE_LIMITED", "ACQUIRE_RATE_LIMITED", f"{host}: HTTP {status} for {what}, rate limited{wait}; nothing "
-                       "more is asked of it in this run, rerun later", "DEFER", halt=True)
+        reset = f", reset at epoch {evidence['reset_epoch']}" if evidence["reset_epoch"] else ""
+        ledger = acq_ledger()
+        if ledger is not None:
+            try:
+                ledger.stop_global(evidence)
+            except toolkit_sibling("autonomy_supply").LedgerError as exc:
+                raise _acq_ledger_stop(exc) from None
+        raise _AcqStop("RATE_LIMITED", "ACQUIRE_RATE_LIMITED", f"{host}: HTTP {status} for {what}, rate limited{wait}{reset}; nothing "
+                       "more is asked of any provider in this run, rerun later", "DEFER", halt=True, evidence=evidence)
     if status in (401, 403):
         raise _AcqStop("ENTITLEMENT_REQUIRED", "ACQUIRE_ACCESS_REFUSED", f"{host} refused {what} (HTTP {status}); a login, "
                        "entitlement or permission is missing, get the file by hand from its page", "NEEDS_HUMAN", halt=True, url=page)
@@ -13682,6 +13879,7 @@ def _acq_json(resp: _AcqResponse, host: str, what: str, budget=None):
             block = resp.read(65536)
             if not block:
                 break
+            acq_charge(network_bytes=len(block))
             size += len(block)
             if size > ACQ_JSON_LIMIT:
                 raise _AcqStop("BLOCKED", "ACQUIRE_API_INVALID", f"{host}: {what} is larger than {ACQ_JSON_LIMIT} bytes", "FAIL")
@@ -13705,8 +13903,7 @@ def nexus_entitlement(key: str, budget=None) -> tuple[str, str]:
     classified first: it defers and halts Nexus for the run, it is not a refused key."""
     budget = _AcqBudget(ACQ_API_DEADLINE, f"{ACQ_API_DEADLINE} s per API answer", within=budget) if budget else None
     try:
-        resp, host = acquire_get(f"{NEXUS_API_BASE}/users/validate.json", {"apikey": key, "Accept": "application/json"}, False,
-                                 budget)
+        resp, host = acquire_get(f"{NEXUS_API_BASE}/users/validate.json", nexus_headers(key), False, budget)
         if resp.status in (401, 403) and not _acq_limited(resp):
             status = resp.status
             resp.close()
@@ -13714,7 +13911,7 @@ def nexus_entitlement(key: str, budget=None) -> tuple[str, str]:
         _acq_answer(resp, host, "the account check")
         data = _acq_json(resp, host, "the account check", budget)
     except _AcqStop as stop:
-        if stop.status == "DEFER":
+        if stop.status == "DEFER" or stop.code in ACQ_LEDGER_STOP_CODES:  # a rate limit, a spent cap or an unusable ledger is never read as an entitlement answer
             stop.halt = True
             raise
         return "unknown", f"the account check failed ({stop})"
@@ -14043,6 +14240,7 @@ class _Acquirer:
         self.cache, self.execute, self.local = cache, args.execute, local
         self.max_bytes, self.deadline, self.reserve = args.max_mib << 20, args.deadline_s, args.min_free_mib << 20
         self.halted, self.nexus_state = {}, None
+        self.quota, self.handoffs = [], []
         self.automated_policy = getattr(args, "automated_policy", None)
 
     def automated_route(self, item, *, fetching=False):
@@ -14101,13 +14299,32 @@ class _Acquirer:
         if st.st_size > self.max_bytes:  # before hashing: the same limit as for local and network bytes
             raise _AcqStop("OVERSIZE", "ACQUIRE_OVERSIZE", f"{rel} is {st.st_size} bytes, more than --max-mib allows; it is kept "
                            "and not used", "FAIL")
+        acq_charge(download_bytes=st.st_size)  # a cache hit is still verified: its bytes are charged before they are read
         actual = sha256_file(_acq_io(final))
         if actual != item["sha256"]:
             raise _AcqStop("CACHE_CONFLICT", "ACQUIRE_CACHE_CONFLICT", f"{rel} holds other bytes (SHA256 {actual}); it is kept for "
                            "inspection and nothing replaces it", "FAIL")
         return final, st.st_size
 
-    def store(self, item, chunks, total: int | None) -> tuple[Path, int]:
+    def quarantine_rejected(self, part: Path, item, observed: str, size: int) -> str:
+        """Keep the bytes of a network archive whose SHA256 is not the plan's, with their evidence, in cache/quarantine: never in archives/, never a cache hit."""
+        folder = self.folder("quarantine")
+        target = folder / f"{item['sha256']}.{observed}.rejected"
+        try:
+            _acq_publish(part, target)
+        except FileExistsError:
+            pass  # the same rejected bytes are already held; the partial copy is removed by the caller
+        note = json.dumps({"schema": "modops.acquisition-rejected.v1", "id": item["id"], "file_name": item["file_name"], "expected_sha256": item["sha256"],
+                           "observed_sha256": observed, "bytes": size, "route": item["retrieval"]["route"]}, sort_keys=True).encode() + b"\n"
+        try:
+            fd = os.open(_acq_io(target.with_name(target.name + ".json")), os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
+            with os.fdopen(fd, "wb") as fh:
+                fh.write(note)
+        except FileExistsError:
+            pass
+        return target.relative_to(self.cache).as_posix()
+
+    def store(self, item, chunks, total: int | None, *, reject=False) -> tuple[Path, int]:
         """Stream chunks into a new, exclusively created partial file, check size, free space and SHA256, then publish it
         under archives/<sha256>/<file name>. On any failure only that partial file is removed. room is what may still be
         written above the --min-free-mib reserve: no block is written beyond it, and free space is measured again whenever a
@@ -14121,6 +14338,8 @@ class _Acquirer:
                            "is free for the cache", "FAIL")
         final = final_dir / item["file_name"]
         part = part_dir / f"{item['sha256']}.{uuid.uuid4().hex}.part"
+        if total is not None:
+            acq_charge(disk_bytes=total)  # the disk reservation, charged before the partial file exists
         fd = os.open(_acq_io(part), os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
         h, size, since = hashlib.sha256(), 0, 0
         try:
@@ -14130,6 +14349,9 @@ class _Acquirer:
                     if size > self.max_bytes:
                         raise _AcqStop("OVERSIZE", "ACQUIRE_OVERSIZE", f"more than --max-mib ({self.max_bytes} bytes) arrived",
                                        "FAIL")
+                    per_block = ({"download_bytes": len(block)} if reject else {}) | ({"disk_bytes": len(block)} if total is None else {})
+                    if per_block:  # before the block is written; a local copy of a known size was reserved up front and is disk, not a download
+                        acq_charge(**per_block)
                     if len(block) > room or since >= ACQ_FREE_EVERY:
                         fh.flush()
                         room, since = _acq_free(_acq_io(part_dir)) - self.reserve, 0
@@ -14145,8 +14367,10 @@ class _Acquirer:
                 raise _AcqStop("NETWORK_FAILED", "ACQUIRE_TRUNCATED", f"{size} of {total} announced bytes arrived; rerun later",
                                "DEFER")
             if h.hexdigest() != item["sha256"]:
+                kept = self.quarantine_rejected(part, item, h.hexdigest(), size) if reject else None
                 raise _AcqStop("HASH_MISMATCH", "ACQUIRE_HASH_MISMATCH", f"{size} bytes with SHA256 {h.hexdigest()}, not the "
-                               f"expected {item['sha256']}; nothing was kept", "FAIL")
+                               f"expected {item['sha256']}; " + (f"the rejected bytes are kept for inspection in {kept} and nothing was published"
+                                                                  if kept else "nothing was kept"), "FAIL")
             self.guard()
             try:
                 _acq_publish(part, final)
@@ -14196,8 +14420,9 @@ class _Acquirer:
                         raise _acq_net_stop(exc, host, "while reading the archive", budget) from None
                     if not block:
                         return
+                    acq_charge(network_bytes=len(block))
                     yield block
-            return self.store(item, chunks(), total)
+            return self.store(item, chunks(), total, reject=True)
         finally:
             resp.close()
 
@@ -14264,14 +14489,15 @@ class _Acquirer:
             raise _AcqStop("ENTITLEMENT_REQUIRED", "ACQUIRE_NEXUS_MANUAL", f"{why}; no download link was requested. Download "
                            f"{item['file_name']} (file {fid}) from its Nexus page by hand and rerun with --local <folder>",
                            "NEEDS_HUMAN", url=page)
-        headers = {"apikey": key, "Accept": "application/json"}
+        headers = nexus_headers(key)
         base = f"{NEXUS_API_BASE}/games/{game}/mods/{mid}/files/{fid}"
         api = self.api(budget)
         self.guard()
         resp, host = acquire_get(base + ".json", headers, redirects=False, budget=api)
         _acq_answer(resp, host, "the file record", page)
         info = _acq_json(resp, host, "the file record", api)
-        if not isinstance(info, dict) or info.get("file_id") != fid or info.get("file_name") != item["file_name"]:
+        if (not isinstance(info, dict) or info.get("file_id") != fid or info.get("file_name") != item["file_name"]
+                or ("mod_id" in info and info["mod_id"] != mid) or ("version" in info and info["version"] != item["version"])):
             raise _AcqStop("BLOCKED", "ACQUIRE_NEXUS_IDENTITY", f"Nexus file {fid} of mod {mid} is not recorded as "
                            f"{item['file_name']}; the catalogue and Nexus disagree", "FAIL")
         size = info.get("size_in_bytes")
@@ -14316,6 +14542,9 @@ class _Acquirer:
                 return base | {"state": "WOULD_FETCH", "status": "PASS", "code": "ACQUIRE_WOULD_FETCH",
                                "detail": f"--execute fetches it through the {r['route']} route" + (
                                    "; the Nexus Premium entitlement is checked first" if r["route"] == "nexus" else "")}
+            acq_check_stop()  # a standing global stop is met before an attempt is charged
+            acq_require_time()
+            acq_charge(attempts=1)  # every dispatch attempt is charged first and never refunded, whatever its outcome
             # one wall-clock budget per archive, started before its first name lookup: API answers, redirects and body
             budget = _AcqBudget(self.deadline, f"--deadline-s {self.deadline}")
             try:
@@ -14326,8 +14555,37 @@ class _Acquirer:
                 raise
             return self.acquired(base, item, found, r["route"])
         except _AcqStop as stop:
-            return base | {"state": stop.state, "status": stop.status, "code": stop.code, "detail": str(stop)} | (
+            detail = str(stop)
+            if stop.evidence:
+                self.quota.append({"id": item["id"]} | stop.evidence)
+            if self.execute and stop.status == "NEEDS_HUMAN" and stop.code in ("ACQUIRE_MANUAL", "ACQUIRE_NEXUS_MANUAL", "ACQUIRE_ACCESS_REFUSED"):
+                try:
+                    written = self.handoff(item, stop)
+                    self.handoffs.append({"id": item["id"], "code": stop.code} | written)
+                    detail += f"; typed handoff {written['path']} (sha256 {written['sha256']})"
+                except (OSError, toolkit_sibling("autonomy_supply").LedgerError) as exc:  # the handoff's own refusals only
+                    detail += f"; the typed handoff could not be written ({getattr(exc, 'code', type(exc).__name__)})"
+                except _AcqStop as inner:  # an unsafe cache or a ledger stop is never an owner action: the item fails (a deferral of the owner's activity, a ModopsError, propagates)
+                    return base | {"state": inner.state, "status": inner.status, "code": inner.code, "detail": f"{detail}; {inner}"}
+            return base | {"state": stop.state, "status": stop.status, "code": stop.code, "detail": detail} | (
                 {"url": stop.url} if stop.url else {})
+
+    def handoff(self, item, stop) -> dict:
+        """Write the immutable modops.external-file-handoff.v1 of an owner-only route (the owner downloads; nothing here requests a site). The expected identity is typed: a
+        publisher digest is PUBLISHER_DIGEST, a catalogue hash SHA256, and only an explicit Nexus MD5 is NEXUS_MD5, which never becomes a SHA256."""
+        r, rights = item["retrieval"], item.get("rights") or {}
+        expected = ("NEXUS_MD5", item["nexus_md5"]) if item.get("nexus_md5") else (
+            "PUBLISHER_DIGEST" if item["hash_trust"] == "publisher-digest" else "SHA256", item["sha256"])
+        local = getattr(self.args, "local", None)
+        doc = toolkit_sibling("autonomy_supply").external_file_handoff(
+            reason=stop.code, community=item["community"], author=item.get("author") or "NOT_RECORDED", page_url=stop.url or item["page_url"],
+            mod_id=r.get("mod_id") or "NOT_RECORDED", mod_name=item["name"], file_id=item.get("file_id") or r.get("file_id") or "NOT_RECORDED",
+            file_name=item["file_name"], file_version=item["version"], archive_name=item["file_name"],
+            destination=str(local[0]) if local else "the --local folder of the next explicit run",
+            rights={"retrieval": rights.get("acquire", "unknown"), "install": rights.get("install", "unknown"),  # installation has its own catalogue field; absent is unknown, never copied from acquire
+                    "other": f"modify={rights.get('modify', 'unknown')};translate={rights.get('translate', 'unknown')};redistribute={rights.get('redistribute', 'unknown')}"},
+            expected=expected, sealed_sha256=item["sha256"] if expected[0] == "NEXUS_MD5" else None)
+        return toolkit_sibling("autonomy_supply").write_handoff(self.folder("handoffs"), doc)
 
     def acquired(self, base, item, found, origin) -> dict:
         path, size = found
@@ -14339,7 +14597,23 @@ class _Acquirer:
 
 def cmd_acquire_new_modlist(args):
     """Check (default) or, with --execute, acquire the archives of a re-verified new-modlist plan. Writes only the cache,
-    --manifest (with --execute) and --report, to destinations acquire_destinations() has checked."""
+    --manifest (with --execute), --report and the --budget-ledger the run's owner created, to destinations
+    acquire_destinations() has checked. Every request, redirect, transfer and materialization is charged to the one shared
+    ledger before it is dispatched."""
+    require_plan_seal(args, "acquire")
+    ledger = acq_ledger_for(args)
+    try:
+        with acq_ledger_scope(ledger):
+            return _cmd_acquire_new_modlist(args, ledger)
+    finally:
+        evidence = report().sections.setdefault("acquisition_evidence", {"quota": [], "handoffs": []})
+        evidence["ledger"] = {
+            "schema": toolkit_sibling("autonomy_supply").LEDGER_SCHEMA, "series": ledger.series,
+            "policy_sha256": ledger.policy_sha256, "counters": dict(ledger.counters),
+            "stop": ledger.stop and {k: ledger.stop[k] for k in ("provider", "status", "reset_epoch", "recorded_epoch")}}
+
+
+def _cmd_acquire_new_modlist(args, ledger):
     require_plan_seal(args, "acquire")
     if not hasattr(args, "write_manifest"):
         acquire_destinations(args)
@@ -14355,13 +14629,19 @@ def cmd_acquire_new_modlist(args):
         report().add("ACQUIRE_STALE_PARTIAL", "info", str(cache / "partial"), f"{len(stale)} partial files of earlier runs are "
                      "kept; this run removes only its own")
     items = [{k: a[k] for k in ("id", "file_name", "sha256", "hash_trust", "community", "page_url", "retrieval")}
-             | {"name": cands[a["id"]]["name"], "version": cands[a["id"]]["version"]} for a in plan["acquisition"]]
+             | {"name": cands[a["id"]]["name"], "version": cands[a["id"]]["version"],
+                "author": cands[a["id"]]["source"].get("author"), "file_id": cands[a["id"]]["source"].get("file_id"),
+                "rights": cands[a["id"]].get("rights"), "nexus_md5": cands[a["id"]]["source"].get("nexus_md5")} for a in plan["acquisition"]]
     run = _Acquirer(cache, args, local)
     results = []
     for item in items:
         require_plan_seal(args, "acquire")
+        began = time.monotonic()
         results.append(run.item(item))
+        if args.execute:  # wall time is charged after the fact and saturates: nothing is refunded, and an exhausted budget refuses the next archive
+            ledger.charge_saturating(stage_seconds=math.ceil(time.monotonic() - began))
         require_plan_seal(args, "acquire")
+    report().sections["acquisition_evidence"] = {"quota": run.quota, "handoffs": run.handoffs}
     complete = all(r["state"] == "ACQUIRED" for r in results)
     for r in results:
         if r["status"] == "FAIL":
@@ -19021,6 +19301,8 @@ def pd_download(recipe: dict, dest: Path, ledger: dict, pins: list, hashes: list
     response = None
     try:
         try:
+            acq_check_stop()
+            acq_charge(attempts=1, disk_bytes=size)  # the shared ledger first: this attempt and its exact disk reservation
             response, host = acquire_get(url, budget=budget)
             _acq_answer(response, host, "the pinned Pandora download")
         except _AcqStop as exc:
@@ -19056,6 +19338,10 @@ def pd_download(recipe: dict, dest: Path, ledger: dict, pins: list, hashes: list
                 count += len(block)
                 if count > size:
                     raise ModopsError("ACQUIRE_SIZE_LIMIT", f"{host}: the download exceeds {size} bytes", "FAIL")
+                try:
+                    acq_charge(network_bytes=len(block), download_bytes=len(block))
+                except _AcqStop as exc:
+                    raise ModopsError(exc.code, f"{exc.status}: {exc}", exc.status) from None
                 h.update(block)
                 if out.write(block) != len(block):
                     raise ModopsError("PANDORA_WRITE_FAILED", "short archive write")
@@ -19192,6 +19478,9 @@ class _PdWin:
 
 
 pd_win = _PdWin()
+
+
+pd_download = acq_bounded(lambda recipe, dest, *rest, **kw: (recipe["asset"]["size"], _acq_host(recipe["asset"]["url"])))(pd_download)  # AUTO-S6b: shared ledger or its own exact bound
 
 
 def pd_alias_proof(root: Path, recipe: dict, identities: dict, deadline=None) -> dict:
@@ -23385,6 +23674,9 @@ def main(argv=None):
     p.add_argument("--min-free-mib", type=int, default=2048, help="free space the cache drive keeps (default %(default)s MiB)")
     p.add_argument("--facts", help="bound facts bundle for automated acquisition only")
     p.add_argument("--sources", help="read-only capture directory for automated acquisition only")
+    p.add_argument("--budget-ledger", help="the durable acquisition budget ledger of this series (created with a carried baseline by the run's owner); without it an ephemeral uncapped ledger is used")
+    p.add_argument("--budget-ledger-sha256", help="the exact current SHA256 of --budget-ledger's document that the run is bound to; any other ledger file is refused")
+    p.add_argument("--budget-carried-from", help="the predecessor digest the run's journal binds to --budget-ledger, or none for a series-first ledger; any other ledger is refused")
     p.add_argument("--sealed-root", help="owned selected-tool root containing the current immutable S5 seal")
     p.add_argument("--seal-sha256", help="SHA256 of the full canonical S5 seal document")
     p.set_defaults(func=cmd_acquire_new_modlist, guard=acquire_destinations)

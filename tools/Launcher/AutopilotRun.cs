@@ -251,7 +251,7 @@ namespace SkyrimModOps
         // These closed Python-contract copies are drift-pinned by test_modops_autopilot.py.
         public const string HONESTY = "automated-policy trial install; not a human review, not runtime QA, not FINAL_ACCEPT; quality unassessed";
         public static readonly Dictionary<string, int> TERMINAL_EXITS = new Dictionary<string, int>(StringComparer.Ordinal) {
-            { "HARD_STOP", 1 }, { "FAIL", 1 }, { "ROLLBACK_FAILED", 5 }, { "DEFER", 4 }, { "TRIAL_INSTALLED_AUDITED", 0 },
+            { "HARD_STOP", 1 }, { "FAIL", 1 }, { "ROLLBACK_FAILED", 5 }, { "DEFER", 4 }, { "RATE_LIMITED", 4 }, { "TRIAL_INSTALLED_AUDITED", 0 },
             { "TRIAL_INSTALLED_AUDIT_INCOMPLETE", 3 }, { "AUDIT_FINDINGS", 3 }, { "NOTHING_ELIGIBLE", 3 }, { "OVER_BUDGET", 3 },
             { "PINS_CONTRADICT", 3 }, { "PIN_INVALID", 3 }, { "ROUTE_WOULD_FETCH", 3 }, { "TOOL_MISSING", 3 },
             { "STOPPED", 3 }, { "CAP_REACHED", 3 }, { "AUTONOMY_DISABLED", 3 }, { "TRIAL_CODE_SIGNALS_ONLY", 3 }
@@ -265,7 +265,7 @@ namespace SkyrimModOps
         public static readonly string[] SERIES_RETRYABLE = { "NO_OBSERVATION_OWNER_ACTIVE", "TOOLS_RUNNING" };
         public static readonly string[] FORMAL_STATUSES = { "PASS", "NOT_CONFIGURED", "CHANGED", "UNVERIFIED" };
         public static readonly string[] SUMMARY_CODES = {
-            "HARD_STOP", "FAIL", "ROLLBACK_FAILED", "DEFER", "TRIAL_INSTALLED_AUDITED", "TRIAL_INSTALLED_AUDIT_INCOMPLETE",
+            "HARD_STOP", "FAIL", "ROLLBACK_FAILED", "DEFER", "RATE_LIMITED", "TRIAL_INSTALLED_AUDITED", "TRIAL_INSTALLED_AUDIT_INCOMPLETE",
             "AUDIT_FINDINGS", "NOTHING_ELIGIBLE", "OVER_BUDGET", "PINS_CONTRADICT", "PIN_INVALID", "ROUTE_WOULD_FETCH", "TOOL_MISSING", "STOPPED", "CAP_REACHED", "AUTONOMY_DISABLED",
             "FORMAL_SAVE_CHANGED", "FORMAL_SAVE_PROTECTION_FAILED", "AUTOPILOT_FILE_CHANGED", "AUTOPILOT_INTENT_AMBIGUOUS",
             "PLAN_SEAL_REQUIRED", "PLAN_SEAL_STALE", "PLAN_SEAL_INVALID", "PLAN_SEAL_INVALIDATED", "PLAN_SEAL_MANUAL_SOURCE",
@@ -542,6 +542,7 @@ namespace SkyrimModOps
             string text;
             if (phase == "FINAL" && code == "TRIAL_INSTALLED_AUDITED" && exit == 0) { text = Lang.T("ap.result.TRIAL_INSTALLED_AUDITED"); }
             else if (code == "AUTOPILOT_TARGET_LOCKED") { text = Lang.T("ap.lock"); }
+            else if (code == "RATE_LIMITED" && exit == 4) { text = Lang.T("ap.result.RATE_LIMITED"); }
             else if (exit == 4) { text = (IsObserved(d) ? DeferText(d) : null) ?? Lang.T(carried ? "ap.result.DEFER.series" : "ap.result.DEFER"); }
             else if (TERMINAL_EXITS.ContainsKey(code) && code != "TRIAL_INSTALLED_AUDITED") { text = Lang.T("ap.result." + code); }
             else if (IsObserved(d) && TERMINAL_EXITS.ContainsKey(Str(d, "terminal")) && Str(d, "terminal") != "TRIAL_INSTALLED_AUDITED") { text = Lang.T("ap.result." + Str(d, "terminal")); }
@@ -816,9 +817,9 @@ namespace SkyrimModOps
             return ClearTransfer(dataRoot) ? null : "TRANSFER_UNCLEARED";
         }
 
-        // Review S0-4 K2: when a run ended is one durable fact, the last write of its own summary (the file the launcher read its result from), never before the run started and never
-        // later than the moment it is observed. It is the same value for a member the launcher held live and for one it restored after a restart, and it is never the time of the
-        // settlement itself, so a settlement that is repeated cannot charge the retry as run time. A summary that is not a plain file has no end: false.
+        // Review S0-4 K2: when a run ended is one durable fact, the last write of its own summary (the file the launcher read its result from), bounded above by observation.
+        // Live and restored members use the same value, never settlement time, so a retry cannot add run time. Preserve a pre-start timestamp for Account to refuse;
+        // clamping it to the start would hide a negative duration. A summary that is not a plain file has no end: false.
         static bool TryRunEnded(Session run, DateTime observedUtc, out DateTime ended)
         {
             ended = default(DateTime);
@@ -828,7 +829,7 @@ namespace SkyrimModOps
                 if (!entry.Pending || !entry.PlainFile || entry.Error != null) { return false; }
                 DateTime written = File.GetLastWriteTimeUtc(run.SummaryPath);
                 DateTime bounded = written > observedUtc ? observedUtc : written;
-                ended = bounded < run.StartedUtc ? run.StartedUtc : bounded;
+                ended = bounded;
                 return true;
             }
             catch (Exception) { return false; }
@@ -927,8 +928,10 @@ namespace SkyrimModOps
             AutopilotRun.Spend used;
             if (AutopilotRun.Object(s.Outcome, "counters") == null) { used = AutopilotRun.Spend.Zero; }
             else if (!AutopilotRun.Spend.TryRead(AutopilotRun.Object(s.Outcome, "counters"), out used)) { return false; }
-            long seconds = s.StartedUtc == default(DateTime) ? 0 : (long)((endedUtc.HasValue ? endedUtc.Value : DateTime.UtcNow) - s.StartedUtc).TotalSeconds;   // the time this run was alive; whole seconds
-            try { Total = Total.Add(used).Add(new AutopilotRun.Spend(0, 0, 0, 0, 0, 0, 0, Math.Max(0, Math.Min(seconds, AutopilotRun.Spend.Limit)))); } catch (ArgumentOutOfRangeException) { return false; } catch (OverflowException) { return false; }
+            if (s.StartedUtc == default(DateTime) || !endedUtc.HasValue || endedUtc.Value < s.StartedUtc) { return false; }
+            long ticks = (endedUtc.Value - s.StartedUtc).Ticks;
+            long seconds = ticks / TimeSpan.TicksPerSecond + (ticks % TimeSpan.TicksPerSecond == 0 ? 0 : 1);
+            try { Total = Total.Add(used).Add(new AutopilotRun.Spend(0, 0, 0, 0, 0, 0, 0, seconds)); } catch (ArgumentOutOfRangeException) { return false; } catch (OverflowException) { return false; }
             accounted = true;
             return true;
         }

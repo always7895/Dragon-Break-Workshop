@@ -390,6 +390,34 @@ class UnchangedCodeTests(unittest.TestCase):
         '        p.add_argument("--formal-baseline-sha256", help="SHA256 of that baseline; a different file is refused (G4a)")\n',
     )
 
+    # PIN-S6b-1-R7.md and review-s6b-1-7: admit only the exact S6b segment bytes.
+    S6B1_SEALED = {'main': 'cfb5a6343fc94adcc4e76c80c43b702cb4e5cdec1b03ea4cb7656d5c8cfcaf08',
+     'pd_download': '3be0b1e3e4aedf9c33d28bedcce4152d354c101651260961ff4479e4e79bc77e'}
+    S6B1_PD_CHANGES = [('            acq_check_stop()\n'
+      '            acq_charge(attempts=1, disk_bytes=size)  # the shared ledger first: this attempt and its exact disk reservation\n',
+      '',
+      1),
+     ('                try:\n'
+      '                    acq_charge(network_bytes=len(block), download_bytes=len(block))\n'
+      '                except _AcqStop as exc:\n'
+      '                    raise ModopsError(exc.code, f"{exc.status}: {exc}", exc.status) from None\n',
+      '',
+      1)]
+    ADDED_S6B1_ACQUIRE = (
+        '    p.add_argument("--budget-ledger", help="the durable acquisition budget ledger of this series (created with a carried baseline by the run\'s owner); without it an ephemeral uncapped ledger is used")\n',
+        '    p.add_argument("--budget-ledger-sha256", help="the exact current SHA256 of --budget-ledger\'s document that the run is bound to; any other ledger file is refused")\n',
+        '    p.add_argument("--budget-carried-from", help="the predecessor digest the run\'s journal binds to --budget-ledger, or none for a series-first ledger; any other ledger is refused")\n',
+    )
+
+    def s6b1_pd_undo(self, text, *, sealed=True):
+        if sealed:
+            self.assertEqual(sha(text.encode("utf-8")), self.S6B1_SEALED["pd_download"])
+        for addition, previous, count in self.S6B1_PD_CHANGES:
+            self.assertEqual(sum(text.startswith(addition, pos) for pos in range(len(text))
+                                 if pos == 0 or text[pos - 1] == "\n"), count, addition)
+            text = ("\n" + text).replace("\n" + addition, "\n" + previous)[1:]
+        return text
+
     @classmethod
     def setUpClass(cls):
         text = Path(modops.__file__).read_text("utf-8")
@@ -405,20 +433,24 @@ class UnchangedCodeTests(unittest.TestCase):
             if name.endswith("@HEAD"):
                 continue
             with self.subTest(name):
-                self.assertEqual(sha(self.segment(name).encode("utf-8")), REVIEWED_SOURCE_SHA256.get(name, digest))
+                text = self.segment(name)
+                if name == "pd_download":
+                    text = self.s6b1_pd_undo(text)
+                self.assertEqual(sha(text.encode("utf-8")), REVIEWED_SOURCE_SHA256.get(name, digest))
 
     def test_the_two_shared_guards_changed_only_by_their_added_marker_lines(self):
         guard = self.segment("ni_protected_ancestry_guard")
         self.assertIn(self.ADDED_GUARD, guard)
         self.assertEqual(sha(guard.replace(self.ADDED_GUARD, "", 1).encode("utf-8")), BASELINE_SOURCE_SHA256["ni_protected_ancestry_guard@HEAD"])
         main = self.segment("main")
+        self.assertEqual(sha(main.encode("utf-8")), self.S6B1_SEALED["main"])
         for guard_line in self.REPORT_GUARD_LINES:
             self.assertEqual(main.splitlines(keepends=True).count(guard_line), 1, guard_line)
         self.assertEqual(main.count("gx_marker_guard("), 2)
         stripped = main.replace(self.ADDED_MAIN, "", 1).replace(self.ADDED_MAIN_2, "", 1)
         self.assertEqual(stripped.count(self.ADDED_RECORDS), 1)
         stripped = stripped.replace(self.ADDED_RECORDS, "", 1)
-        for declaration in self.ADDED_AUTO_FRAMES + self.ADDED_ZHTW_PACKED + self.ADDED_AUTONOMY_STATUS + self.ADDED_AUTONOMY_INSPECT + self.ADDED_AUTOPILOT + self.ADDED_VERIFY_LAUNCH_MARKER + self.ADDED_RECOVER_LAUNCH + self.ADDED_OBSERVED_LAUNCH + self.ADDED_DEDICATED_INSTANCE + self.ADDED_ROUTE_STATE + self.ADDED_LOCALIZE_AUTOMATED + self.ADDED_AUTOMATED_PLAN + self.ADDED_AUTOMATED_ACQUIRE + self.ADDED_AUTOMATED_INSTALL_AUDIT + self.ADDED_HARDWARE_INVENTORY + self.ADDED_SUPPORTED_RUNTIME + self.ADDED_FONT_STORE + self.ADDED_SELECT_CANDIDATES + self.ADDED_SELECTED_TOOLS:
+        for declaration in self.ADDED_S6B1_ACQUIRE + self.ADDED_AUTO_FRAMES + self.ADDED_ZHTW_PACKED + self.ADDED_AUTONOMY_STATUS + self.ADDED_AUTONOMY_INSPECT + self.ADDED_AUTOPILOT + self.ADDED_VERIFY_LAUNCH_MARKER + self.ADDED_RECOVER_LAUNCH + self.ADDED_OBSERVED_LAUNCH + self.ADDED_DEDICATED_INSTANCE + self.ADDED_ROUTE_STATE + self.ADDED_LOCALIZE_AUTOMATED + self.ADDED_AUTOMATED_PLAN + self.ADDED_AUTOMATED_ACQUIRE + self.ADDED_AUTOMATED_INSTALL_AUDIT + self.ADDED_HARDWARE_INVENTORY + self.ADDED_SUPPORTED_RUNTIME + self.ADDED_FONT_STORE + self.ADDED_SELECT_CANDIDATES + self.ADDED_SELECTED_TOOLS:
             self.assertEqual(stripped.splitlines(keepends=True).count(declaration), 1)
             stripped = stripped.replace(declaration, "", 1)
         for declaration in self.ADDED_PLAN_SEAL:
@@ -436,6 +468,32 @@ class UnchangedCodeTests(unittest.TestCase):
         self.assertEqual(stripped.count(export_guard), 1)
         stripped = stripped.replace(export_guard, 'p.set_defaults(func=cmd_catalog_export)', 1)
         self.assertEqual(sha(stripped.encode("utf-8")), REVIEWED_SOURCE_SHA256["main@WORKTREE-20261006"])
+
+    def test_s6b1_allowance_refuses_extra_and_altered_lines(self):
+        pd = self.segment("pd_download")
+        self.assertEqual(sha(self.s6b1_pd_undo(pd).encode("utf-8")), BASELINE_SOURCE_SHA256["pd_download"])
+        with self.assertRaises(AssertionError):
+            self.s6b1_pd_undo(pd + "\n    # unreviewed")
+        self.assertNotEqual(sha(self.s6b1_pd_undo(pd + "\n    # unreviewed", sealed=False).encode("utf-8")),
+                            BASELINE_SOURCE_SHA256["pd_download"])
+        for addition, _, count in self.S6B1_PD_CHANGES:
+            self.assertEqual(("\n" + pd).count("\n" + addition), count)
+            for mutated in (pd.replace(addition, "", 1), pd.replace(addition, addition + addition, 1)):
+                with self.assertRaises(AssertionError):
+                    self.s6b1_pd_undo(mutated, sealed=False)
+        original = self.segment
+        main = original("main")
+        for line in self.ADDED_S6B1_ACQUIRE:
+            self.assertEqual(main.splitlines(keepends=True).count(line), 1)
+            for changed in (line.replace("help=", "help_changed=", 1), line + line, line + "    # unreviewed\n"):
+                mutated = main.replace(line, changed, 1)
+                with mock.patch.object(self, "segment", side_effect=lambda name: mutated if name == "main" else original(name)):
+                    with self.assertRaises(AssertionError):
+                        self.test_the_two_shared_guards_changed_only_by_their_added_marker_lines()
+                    # Bypass only the new outer digest: exact counts and the older digest must still refuse.
+                    with mock.patch.dict(self.S6B1_SEALED, {"main": sha(mutated.encode("utf-8"))}):
+                        with self.assertRaises(AssertionError):
+                            self.test_the_two_shared_guards_changed_only_by_their_added_marker_lines()
 
     def test_later_registrations_do_not_relax_guard_or_main_protection(self):
         original = self.segment

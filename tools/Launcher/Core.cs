@@ -94,6 +94,7 @@ namespace SkyrimModOps
             { "ap.result.FAIL", new[] { "失敗：請查看紀錄。", "Failed: see the log." } },
             { "ap.result.DEFER", new[] { "已延後：請處理紀錄中的原因，再開始新的執行。", "Deferred: resolve the logged reason and start a new run." } },
             { "ap.result.DEFER.series", new[] { "已延後：這次執行在此結束；按「開始」會是沿用共用預算的全新執行。", "Deferred: this run ends here; Start begins a fresh run that carries the shared budget." } },
+            { "ap.result.RATE_LIMITED", new[] { "已達提供者的速率上限，這次執行已停止；之後的執行要等到紀錄的重置時間才會開始，不會自動重試。", "The provider rate limit was reached and the run stopped; a later run waits for the recorded reset and nothing is retried automatically." } },
             { "ap.result.STOPPED", new[] { "已停止：若要繼續，請自行清除停止要求後開始新的執行。", "Stopped: to continue, clear the stop request yourself and start a new run." } },
             { "ap.result.AUDIT_FINDINGS", new[] { "靜態稽核發現問題，請查看報告。", "Static audit findings: inspect the report." } },
             { "ap.result.NOTHING_ELIGIBLE", new[] { "沒有符合資格的候選。", "Nothing eligible." } },
@@ -1475,7 +1476,7 @@ namespace SkyrimModOps
     {
         public static readonly string[] Removed = { "MODOPS_MO2_ROOT", "MODOPS_GAME_DATA", "MODOPS_BACKUP_DIR", "MODOPS_SYSTEM_ONE_URL", "MODOPS_SYSTEM_ONE_DIR",
                                                     "MODOPS_DECIDER_DIR", "MODOPS_DECIDER_PYTHON", "MODOPS_DECIDER_VISION", "MODOPS_LOCAL_SETTINGS", "MODOPS_RULES",
-                                                    "MODOPS_EVIDENCE", "MODOPS_AUTOPILOT_MO2_ROOT" };
+                                                    "MODOPS_EVIDENCE", "MODOPS_AUTOPILOT_MO2_ROOT", "MODOPS_PROVIDER_STOP_DIR" };
 
         public static void Scrub(System.Collections.Specialized.StringDictionary environment)
         {

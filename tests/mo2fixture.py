@@ -5,6 +5,7 @@ import hashlib
 import os
 import struct
 import sys
+import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
@@ -22,6 +23,9 @@ def _bytes(value) -> bytes:
 os.environ["MODOPS_NO_MODEL_CONFIG"] = "1"
 os.environ["MODOPS_NO_NEXUS_KEY"] = "1"
 os.environ["MODOPS_NEXUS_OFFLINE"] = "1"
+# Each test process owns its provider-stop namespace; TemporaryDirectory removes it at exit.
+_provider_stops = tempfile.TemporaryDirectory(prefix="modops-provider-stops-")
+os.environ["MODOPS_PROVIDER_STOP_DIR"] = str(Path(_provider_stops.name).resolve())
 
 
 def make_mo2(tmp, mods=None, meta=None, profiles=None, ini=None) -> Path:

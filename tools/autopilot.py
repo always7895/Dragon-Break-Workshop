@@ -3293,8 +3293,9 @@ def _decode(raw):
 def _stage_report(raw, command):
     rep = _decode(raw)
     required = {"schema", "stage", "status", "started", "finished", "inputs", "outputs", "findings", "human_actions", "rollback"}
-    allowed = required | ({"audit"} if command == "audit-new-trial" else set())
+    allowed = required | ({"audit"} if command == "audit-new-trial" else {"acquisition_evidence"} if command == "acquire-new-modlist" else set())
     if (not isinstance(rep, dict) or not required <= set(rep) <= allowed or rep["schema"] != "modops.stage-report.v1"
+            or not isinstance(rep.get("acquisition_evidence", {}), dict)
             or rep["stage"] != command or not isinstance(rep["findings"], list) or not isinstance(rep["human_actions"], list)
             or not all(isinstance(rep[k], dict) for k in ("inputs", "outputs", "rollback"))
             or not all(isinstance(rep[k], str) and rep[k] for k in ("started", "finished"))):
@@ -3588,6 +3589,8 @@ def autopilot_outcome(artifacts, result_rel, *, facts=frozenset(), owner_active=
             raise Stop("AUTOPILOT_EVIDENCE_INVALID")
 
     if stage in ("acquire", "install"):
+        if stage == "acquire" and (exit_code, rep["status"]) == (4, "DEFER") and "ACQUIRE_RATE_LIMITED" in causal:
+            raise Stop("RATE_LIMITED", "RATE_LIMITED", 4, details=detail)  # a provider's rate limit is its own terminal, never a plain deferral
         if (exit_code, rep["status"]) == (4, "DEFER"):
             raise Stop("STAGE_DEFER", "DEFER", 4, details=detail)
         if (exit_code, rep["status"]) == (1, "FAIL") and causal == {"TOOLS_RUNNING"}:
@@ -4131,7 +4134,102 @@ def index_selected_files(artifacts, root, stage):
             artifacts.checkpoint()
 
 
-def prepare_selected_run(artifacts, prefix, request_rel, proposal_rel, evidence, *, trial, baseline_root, protected_roots, guard):
+LEDGER_REL = "work/acq-ledger/ledger.json"
+LEDGER_BINDING_SCHEMA = "modops.autopilot-ledger-binding.v1"
+LEDGER_SYNC = ("network_requests", "nexus_requests", "network_bytes", "download_bytes", "attempts", "exclusions")  # disk belongs to Artifacts; whole-run time belongs to the launcher
+SELECTED_ACQ_STOPS = {"SELECTED_RATE_LIMITED": ("RATE_LIMITED", "RATE_LIMITED", 4), "SELECTED_BUDGET_EXCEEDED": ("ACQUIRE_BUDGET_EXCEEDED", "HARD_STOP", 1),
+                      "SELECTED_LEDGER_INVALID": ("ACQUIRE_LEDGER_INVALID", "HARD_STOP", 1),
+                      "SELECTED_PROVIDER_STOP_INVALID": ("ACQUIRE_PROVIDER_STOP_INVALID", "HARD_STOP", 1),
+                      "SELECTED_PROVIDER_STOP_UNRECORDED": ("ACQUIRE_PROVIDER_STOP_UNRECORDED", "HARD_STOP", 1)}
+
+
+def series_ledger_gate(path, series_spent, policy):
+    """Validate the cumulative predecessor before writes; old reset semantics and mismatched totals are never guessed or merged."""
+    supply, autonomy = api.toolkit_sibling("autonomy_supply"), api.toolkit_sibling("autonomy")
+    try:
+        ledger = path if isinstance(path, supply.AcqLedger) else supply.AcqLedger.load(path)
+        ledger._unchanged()
+        base = policy_caps(policy)
+        caps = {k: base[{"stage_seconds": "stage_wall_seconds"}.get(k, k)] for k in supply.LEDGER_COUNTERS}
+        if ledger.caps != caps or any(ledger.counters[k] != (series_spent or {}).get(k, 0) for k in LEDGER_SYNC):
+            raise Stop("AUTOPILOT_SERIES_LEDGER_INVALID")
+    except (supply.LedgerError, OSError):
+        raise Stop("AUTOPILOT_SERIES_LEDGER_INVALID") from None
+    if ledger.stop is not None:
+        problem = autonomy.rate_limit_reset_problem({k: ledger.stop[k] for k in autonomy.RATE_LIMIT_FIELDS}, int(time.time()))
+        if problem is not None:
+            raise Stop("RATE_LIMITED", "RATE_LIMITED", 4, details={"reason": problem})
+    return ledger
+
+
+def acq_ledger_open(artifacts, policy, series_spent, predecessor=None):
+    """The one durable acquisition ledger of this run (modops.acquisition-ledger.v2, inside the owned run): caps from the bound policy, spend carried from the series baseline or
+    the predecessor ledger (same series, caps never raised, a passed provider stop released). Acquisition and the selected-tool transfers charge it and nothing else."""
+    existing = getattr(artifacts, "acq_ledger", None)
+    if existing is not None:
+        return existing
+    supply = api.toolkit_sibling("autonomy_supply")
+    prior = series_ledger_gate(predecessor, series_spent, policy) if predecessor is not None else None
+    path = artifacts.path(LEDGER_REL, mkdir=True)
+    base = policy_caps(policy)  # the single policy caps constructor
+    caps = {k: base[{"stage_seconds": "stage_wall_seconds"}.get(k, k)] for k in supply.LEDGER_COUNTERS}
+    try:
+        if predecessor is not None:
+            ledger = prior.carry(path, caps)
+            ledger.release_stop(int(time.time()))
+        else:
+            spent = {k: (series_spent or {}).get(k, 0) for k in supply.LEDGER_COUNTERS}
+            ledger = supply.AcqLedger.create(path, caps, spent, carried_from=digest(canonical(series_spent)) if series_spent is not None else None)
+    except supply.LedgerError as exc:
+        if exc.code in ("RATE_LIMIT_NOT_RESET", "RATE_LIMIT_RESET_MISSING"):
+            raise Stop("RATE_LIMITED", "RATE_LIMITED", 4, details={"reason": exc.code}) from None
+        raise Stop("AUTOPILOT_SERIES_LEDGER_INVALID") from None
+    try:  # one run, one allowance: what this run already charged (capture, resolution) is part of the ledger's spend, so both together never pass the policy cap
+        ledger.absorb(**{k: artifacts.counters.get(k, 0) for k in LEDGER_SYNC if artifacts.counters.get(k, 0)})
+    except supply.LedgerError:
+        raise Stop("AUTOPILOT_SERIES_LEDGER_INVALID") from None
+    artifacts.acq_ledger, artifacts.acq_synced = ledger, dict.fromkeys(LEDGER_SYNC, 0)
+    artifacts.acq_ledger_base = {k: ledger.counters[k] for k in LEDGER_SYNC}
+    artifacts.acq_ledger_binding = {"schema": LEDGER_BINDING_SCHEMA, "path": LEDGER_REL, "series": ledger.series, "policy_sha256": ledger.policy_sha256,
+                                    "carried_from": ledger.carried_from, "lowered": ledger.lowered, "ledger_sha256": ledger.document()["sha256"]}
+    return ledger
+
+
+def acq_binding_check(artifacts, ledger):
+    """The journal's ledger-binding artifact is the listed evidence of this run's ledger: it must be the artifact on record and match the ledger wherever the ledger is used."""
+    binding, rel = getattr(artifacts, "acq_ledger_binding", None), getattr(artifacts, "acq_ledger_binding_rel", None)
+    if (binding is None or rel is None or _decode(artifacts.read(rel)) != binding or ledger.series != binding["series"] or ledger.policy_sha256 != binding["policy_sha256"]
+            or ledger.carried_from != binding["carried_from"] or ledger.lowered != binding["lowered"]):
+        raise Stop("AUTOPILOT_SERIES_LEDGER_INVALID")
+
+
+def acq_reload_check(before, after, evidence=None):
+    """Require monotonic bound state and equality with child evidence. Without evidence, only an exactly unchanged ledger is admissible."""
+    if (after.series != before.series or after.caps != before.caps or after.carried_from != before.carried_from or after.policy_sha256 != before.policy_sha256
+            or after.lowered != before.lowered or after.sequence < before.sequence or any(after.counters[k] < before.counters[k] for k in before.counters)):
+        raise Stop("AUTOPILOT_SERIES_LEDGER_INVALID")
+    if evidence is not None:
+        stop = after.stop and {k: after.stop[k] for k in ("provider", "status", "reset_epoch", "recorded_epoch")}
+        if not isinstance(evidence, dict) or evidence.get("counters") != after.counters or evidence.get("stop") != stop or evidence.get("series") != after.series:
+            raise Stop("AUTOPILOT_SERIES_LEDGER_INVALID")
+    elif after.document() != before.document():
+        raise Stop("AUTOPILOT_SERIES_LEDGER_INVALID")
+
+
+def sync_acq_ledger(artifacts):
+    """Mirror what the ledger spent since this run opened it into the run's own counters (the summary and the next series baseline); never lowers a counter."""
+    ledger = getattr(artifacts, "acq_ledger", None)
+    if ledger is None:
+        return
+    for k in LEDGER_SYNC:
+        delta = ledger.counters[k] - artifacts.acq_ledger_base[k]
+        if delta > artifacts.acq_synced[k]:
+            artifacts.counters[k] = artifacts.counters.get(k, 0) + delta - artifacts.acq_synced[k]
+            artifacts.acq_synced[k] = delta
+    artifacts.checkpoint()
+
+
+def prepare_selected_run(artifacts, prefix, request_rel, proposal_rel, evidence, *, trial, baseline_root, protected_roots, guard, ledger=None):
     """S4 -> five actual evidence receipts -> fixed S5 actions -> parent-bound seal."""
     tc = toolchain_module()
     request, proposal = _decode(artifacts.read(request_rel)), _decode(artifacts.read(proposal_rel))
@@ -4153,7 +4251,15 @@ def prepare_selected_run(artifacts, prefix, request_rel, proposal_rel, evidence,
     index_selected_files(artifacts, root, "selected-tools")
     for action in ("validate", "provision", "seal", "verify"):
         guard()
-        result = tc.selected_command(api, root, action)
+        try:
+            result = tc.selected_command(api, root, action, ledger)
+        except tc.ToolchainError as exc:
+            if exc.code in SELECTED_ACQ_STOPS:  # a transfer's ledger stop, after the toolchain's own rollback decision: its own terminal or code, never a selected hard stop
+                code, terminal, exit_code = SELECTED_ACQ_STOPS[exc.code]
+                raise Stop(code, terminal, exit_code, details={"stage": "selected-tools", "action": action}) from exc
+            raise
+        finally:
+            sync_acq_ledger(artifacts)
         guard()
         index_selected_files(artifacts, root, "selected-tools")
         artifacts.json(prefix + "/" + action + ".json", result, "selected-tools")
@@ -4162,6 +4268,8 @@ def prepare_selected_run(artifacts, prefix, request_rel, proposal_rel, evidence,
     bound = {"schema": "modops.autopilot-seal-binding.v1", "root": relative, "sha256": tc._selected_digest(sealed),
              "file_sha256": digest(artifacts.read(relative + "/plan-seal.json")),
              "run_id": sealed["run_id"], "trial_id": sealed["trial_id"], "parent_identity": api.ni_file_id(artifacts.root)}
+    if ledger is not None:  # the owning run journal binds the ledger digest, its series and its predecessor
+        artifacts.acq_ledger_binding_rel = artifacts.json(prefix + "/ledger-binding.json", artifacts.acq_ledger_binding, "selected-tools").relative_to(artifacts.root).as_posix()
     rel = prefix + "/binding.json"
     artifacts.json(rel, bound, "selected-tools")
     artifacts.current_seal = CurrentSeal(root, bound["sha256"], guard=guard, artifacts=artifacts, binding_rel=rel)
@@ -4457,8 +4565,38 @@ class TrialStages:
         cache = a.path("cache")
         args = self.args() + ["--cache", str(cache), "--execute", "--max-mib", str(max(1, (largest + (1 << 20) - 1) >> 20)),
                               "--deadline-s", str(min(86400, a.caps["stage_wall_seconds"])), "--local", *local]
-        with self.scope(prefix):
-            result = _command(a, "acquire", args, prefix, prefix + "/manifest.json", main=main, dispatch_check=self.mutation_check)
+        ledger = getattr(a, "acq_ledger", None)
+        supply_module = api.toolkit_sibling("autonomy_supply")
+        if ledger is not None:  # the one acquisition ledger of this run, bound by the journal's binding artifact and by its exact current digest
+            try:
+                current = supply_module.AcqLedger.load(ledger.path)
+            except (supply_module.LedgerError, OSError):
+                raise Stop("AUTOPILOT_SERIES_LEDGER_INVALID") from None
+            if current.document() != ledger.document():
+                raise Stop("AUTOPILOT_SERIES_LEDGER_INVALID")
+            acq_binding_check(a, current)
+            binding = a.acq_ledger_binding
+            args += ["--budget-ledger", str(ledger.path), "--budget-ledger-sha256", current.document()["sha256"], "--budget-carried-from", binding["carried_from"] or "none"]
+        result = None
+        try:
+            with self.scope(prefix):
+                result = _command(a, "acquire", args, prefix, prefix + "/manifest.json", main=main, dispatch_check=self.mutation_check)
+        finally:
+            if ledger is not None:
+                try:
+                    reloaded = supply_module.AcqLedger.load(ledger.path)
+                except (supply_module.LedgerError, OSError):
+                    raise Stop("AUTOPILOT_SERIES_LEDGER_INVALID") from None
+                child = None
+                if result is not None:  # the ledger section of the child's own report, when it wrote one
+                    try:
+                        child = _decode(a.read(_decode(a.read(result))["report"])).get("acquisition_evidence", {}).get("ledger")
+                    except (Stop, KeyError, TypeError, AttributeError):
+                        child = None
+                acq_reload_check(ledger, reloaded, child)
+                acq_binding_check(a, reloaded)
+                a.acq_ledger = reloaded
+                sync_acq_ledger(a)
         out = self.finish(result, prefix, validate=lambda out: self.verify_manifest(prefix + "/manifest.json"))
         return dict(out, manifest_path=prefix + "/manifest.json", outcome=result)
 
@@ -4738,7 +4876,7 @@ def provision_baseline(owned, *, root=None, activity=None, run_id=None):
                    details={"toolchain_code": exc.code, "toolchain_record": exc.record}) from exc
 
 
-TERMINAL_EXITS = {"HARD_STOP": 1, "FAIL": 1, "ROLLBACK_FAILED": 5, "DEFER": 4,
+TERMINAL_EXITS = {"HARD_STOP": 1, "FAIL": 1, "ROLLBACK_FAILED": 5, "DEFER": 4, "RATE_LIMITED": 4,
                   "TRIAL_INSTALLED_AUDITED": 0, **dict.fromkeys(("TRIAL_INSTALLED_AUDIT_INCOMPLETE", "AUDIT_FINDINGS",
                   "NOTHING_ELIGIBLE", "OVER_BUDGET", "PINS_CONTRADICT", "PIN_INVALID", "ROUTE_WOULD_FETCH",
                   "TOOL_MISSING", "STOPPED", "CAP_REACHED", "AUTONOMY_DISABLED", "TRIAL_CODE_SIGNALS_ONLY"), 3)}
@@ -5540,7 +5678,7 @@ class RunJournal:
         stage = self.state["active"]["stage"]
         allowed = (stop.terminal in FINAL_FAILURES or stop.code == stop.terminal and stop.terminal in
                    ("STOPPED", "CAP_REACHED", "TOOL_MISSING", "NOTHING_ELIGIBLE", "OVER_BUDGET",
-                    "PINS_CONTRADICT", "PIN_INVALID", "ROUTE_WOULD_FETCH", "AUTONOMY_DISABLED")
+                    "PINS_CONTRADICT", "PIN_INVALID", "ROUTE_WOULD_FETCH", "AUTONOMY_DISABLED", "RATE_LIMITED")
                    or stop.terminal == "DEFER" and (stop.code in ("LOOKUP_FAILED", "STAGE_DEFER", "TOOLS_RUNNING", "AUTOPILOT_TARGET_LOCKED", "AUTOPILOT_RUN_LOCKED",
                        "NO_OBSERVATION_OWNER_ACTIVE", "INSTALL_PLAN_STALE", "INSTALL_TARGET_CHANGED") or stop.code in RUNTIME_DEFER_CODES or (stop.terminal, stop.code) == RESTORE_DEFER)
                    or stop.code == "POLICY_ATTEMPTS_TOO_LOW" and stop.terminal == "CAP_REACHED")
@@ -5647,7 +5785,7 @@ class TerminalReport:
             text = ("Baseline provisioning is unresolved; inspect .toolchain-baseline.lock and retained setup paths "
                     "before any new run. Do not remove the lock automatically. No runtime QA or acceptance is implied.")
         else:
-            text = cls.NEW_RUN if interrupted or result["terminal"] in ("DEFER", "STOPPED") else "No runtime QA or acceptance is implied."
+            text = cls.NEW_RUN if interrupted or result["terminal"] in ("DEFER", "STOPPED", "RATE_LIMITED") else "No runtime QA or acceptance is implied."
         if result["code"] == "AUTOPILOT_TARGET_LOCKED" or interrupted and target_claim:
             text += " " + TargetOwnership.LOCK_GUIDANCE
         return text
@@ -6535,7 +6673,7 @@ def refusal_guidance(stop, run, *, prerun, series_spent, nothing_written):
     return reusable, advice
 
 
-def run_downloads(run, downloads, target, trial, runtime, *, report=None, series_spent=None, observed_launch=False, **test_seams):
+def run_downloads(run, downloads, target, trial, runtime, *, report=None, series_spent=None, observed_launch=False, series_ledger=None, **test_seams):
     """Fresh execution or read-only status of an existing marked run. No resume.
 
     Fresh reports are closure-bound; no finalized result precedes verified release.
@@ -6566,6 +6704,12 @@ def run_downloads(run, downloads, target, trial, runtime, *, report=None, series
         root = checked_path(run, absent=True)
         if series_spent is not None and (not valid_series_spent(series_spent) or api.ni_lookup(root) != "absent"):
             raise Stop("AUTOPILOT_SERIES_SPENT_INVALID")
+        if series_ledger is not None:  # the predecessor ledger of the series: only a series member has one, and a standing provider stop gates this run before anything is written
+            if series_spent is None or observed_launch:
+                raise Stop("AUTOPILOT_ARGS_CONFLICT")
+            autonomy = api.toolkit_sibling("autonomy")
+            policy = autonomy.load_policy(Path(autonomy.__file__).resolve().parents[1] / autonomy.POLICY_PATH)
+            series_ledger = series_ledger_gate(series_ledger, series_spent, policy)
         if api.ni_lookup(root / RUN_MARKER) != "absent":
             existing = True
             autonomy = api.toolkit_sibling("autonomy")
@@ -6608,6 +6752,7 @@ def run_downloads(run, downloads, target, trial, runtime, *, report=None, series
             except Exception as exc:
                 summary_error = getattr(exc, "code", "AUTOPILOT_REPORT_WRITE_FAILED")
                 raise
+        owned.series_ledger = series_ledger
         with owned:
             if summary is not None:
                 try:
@@ -6666,7 +6811,7 @@ def run_downloads(run, downloads, target, trial, runtime, *, report=None, series
             # canonical_only is kept: the closure already published report.json.
             summary = None
             summary_error = getattr(exc, "code", "AUTOPILOT_RUN_INVALID")
-    if result["terminal"] in ("DEFER", "STOPPED"):
+    if result["terminal"] in ("DEFER", "STOPPED", "RATE_LIMITED"):
         result["next_action"] = TerminalReport.advice(result)
     return reported(result)
 
@@ -6849,9 +6994,11 @@ class OwnedSession:
     def driver(self, *, query_once=None, wait=None, runner=None, main=None, native=None, producer_script=None):
         if self.j is None or self.preflight_rel is None or self.closed:
             raise Stop("AUTOPILOT_GUARD_MISSING")
-        return DownloadsDriver(self.j, self.p.policy, self.p.game_data, before_mutation=self.before_mutation,
+        driver = DownloadsDriver(self.j, self.p.policy, self.p.game_data, before_mutation=self.before_mutation,
             owner_active=self.p.owner_active, completion_check=self.completion, bootstrap=self,
             query_once=query_once, wait=wait, runner=runner, main=main, native=native, producer_script=producer_script)
+        driver.a.series_ledger = getattr(self, "series_ledger", None)
+        return driver
 
     def enter_guard(self, root, marker):
         """Post-launch guard mode (ASTRA-7) from the pending marker's write until the outcome is assessed: every cooperative guard of the journal, the stage wrapper,
@@ -7176,8 +7323,9 @@ class DownloadsDriver:
             if not isinstance(refs, dict) or set(refs) != {"PREFLIGHTED", "MACHINE_BOUND", "BASELINE_READY"}:
                 raise Stop("AUTOPILOT_EVIDENCE_INVALID")
             evidence = dict(refs, CANDIDATES_REVIEWED=second_rel)
+            ledger = acq_ledger_open(a, self.policy, a.series_spent, getattr(a, "series_ledger", None))
             return prepare_selected_run(a, prefix, selected["request"], selected["proposal"], evidence,
-                trial=self.inputs["trial"], baseline_root=api.seven_zip_root(), protected_roots=[target], guard=selected_guard)
+                trial=self.inputs["trial"], baseline_root=api.seven_zip_root(), protected_roots=[target], guard=selected_guard, ledger=ledger)
         _, seal_rel = self.stage("selected-tools", seal, inputs=[selection_rel, selected["request"], selected["proposal"]])
         trial = None
         def project(prefix):

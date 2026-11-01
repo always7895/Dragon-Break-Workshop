@@ -315,6 +315,33 @@ class SelectedPlanTests(unittest.TestCase):
         self.assertEqual((folder/'changed').read_bytes(),b'foreign replacement')
         self.assertEqual((folder/'unowned').read_bytes(),b'unowned')
 
+    def ledger_stop(self, code, ledger):
+        """A selected-tool transfer that the shared ledger stops: its own code after the toolchain's rollback decision, nothing requested, nothing staged left behind."""
+        with modops.acq_ledger_scope(ledger):
+            error = self.refusal(code, self.provision)
+        self.assertEqual(self.requests, [])
+        self.assertEqual(list(self.root.glob('stage-*')), [])
+        self.assertNotEqual(error.code, 'SELECTED_HARD_STOP')
+        return error
+
+    def test_a_spent_ledger_cap_stops_a_tool_transfer_with_its_own_code(self):
+        supply = modops.toolkit_sibling('autonomy_supply')
+        caps = dict.fromkeys(supply.LEDGER_COUNTERS, 10**9) | {'attempts': 0}
+        error = self.ledger_stop('SELECTED_BUDGET_EXCEEDED', supply.AcqLedger(caps))
+        self.assertEqual(error.record['retained'], [], 'the toolchain rollback decision ran and kept nothing')
+
+    def test_a_provider_rate_limit_stops_a_tool_transfer_with_its_own_code(self):
+        supply = modops.toolkit_sibling('autonomy_supply')
+        ledger = supply.AcqLedger(dict.fromkeys(supply.LEDGER_COUNTERS, 10**9))
+        ledger.stop_global({'provider': 'github.com', 'status': 429, 'reset_epoch': 2000, 'recorded_epoch': 1000, 'headers': {}})
+        self.ledger_stop('SELECTED_RATE_LIMITED', ledger)
+
+    def test_an_unusable_ledger_stops_a_tool_transfer_with_its_own_code(self):
+        supply = modops.toolkit_sibling('autonomy_supply')
+        ledger = supply.AcqLedger(dict.fromkeys(supply.LEDGER_COUNTERS, 10**9))
+        with mock.patch.object(supply.AcqLedger, 'charge', side_effect=supply.LedgerError('LEDGER_DIVERGED', 'x')):
+            self.ledger_stop('SELECTED_LEDGER_INVALID', ledger)
+
     def test_tool_drift_invalidates_plan_and_downstream_receipts(self):
         sealed=self.seal()
         old=(self.root/'plan-seal.json').read_bytes()

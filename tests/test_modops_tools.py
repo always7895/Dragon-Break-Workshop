@@ -34,6 +34,7 @@ class ProvisionTests(unittest.TestCase):
                   len(b), hashlib.sha256(b).hexdigest()) for n, b in self.payloads.items()}}
         self.output_pins = {n: (len(b), hashlib.sha256(b).hexdigest()) for n, b in self.outputs.items()}
         self.patchers = [mock.patch.object(modops, "SEVEN_ZIP_BOOTSTRAP", self.pins),
+                         mock.patch.dict(os.environ, {"MODOPS_PROVIDER_STOP_DIR": str(self.base.resolve() / "provider-stops")}),
                          mock.patch.object(modops, "SEVEN_ZIP_OUTPUT_PINS", self.output_pins),
                          mock.patch.object(modops, "SEVEN_ZIP", str(self.base / "absent" / "7z.exe")),
                          mock.patch.object(modops, "SEVEN_ZIP_WINDOWS", True),

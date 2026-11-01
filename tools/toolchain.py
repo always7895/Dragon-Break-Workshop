@@ -1743,12 +1743,32 @@ class _SelectedAttempt:
         return result
 
 
+SELECTED_ACQ_CODES = {"ACQUIRE_RATE_LIMITED": "SELECTED_RATE_LIMITED", "ACQUIRE_BUDGET_EXCEEDED": "SELECTED_BUDGET_EXCEEDED", "ACQUIRE_LEDGER_INVALID": "SELECTED_LEDGER_INVALID",
+                      "ACQUIRE_PROVIDER_STOP_INVALID": "SELECTED_PROVIDER_STOP_INVALID", "ACQUIRE_PROVIDER_STOP_UNRECORDED": "SELECTED_PROVIDER_STOP_UNRECORDED"}
+
+
 def _selected_download(api, row, path, attempt, guard):
-    """One bounded public request, no retry, cookies, credentials or adoption."""
+    """A ledger stop of one transfer (a provider rate limit, a spent cap, an unusable ledger) becomes its own selected-tool code, so the rollback decision runs and the caller can
+    tell it from a hard stop; any other transport stop is unchanged."""
     guard()
+    try:
+        with api.acq_download_scope(row["bytes"], api._acq_host(row["url"])):
+            return _selected_download_once(api, row, path, attempt, guard)
+    except (api._AcqStop, api.ModopsError) as stop:
+        code = SELECTED_ACQ_CODES.get(stop.code)
+        if code is None:
+            raise
+        raise ToolchainError(code, str(stop)) from stop
+
+
+def _selected_download_once(api, row, path, attempt, guard):
+    """One bounded public request, no retry, cookies, credentials or adoption. Every request, redirect and byte is charged to the shared acquisition ledger (S6b) before it
+    is dispatched or written, so a selected tool never has an allowance of its own."""
     budget = api._AcqBudget(90, "selected portable file")
     response = None
     try:
+        api.acq_check_stop()
+        api.acq_charge(attempts=1, disk_bytes=row["bytes"])  # the attempt and the exact disk reservation, before any request or file
         response, host = api.acquire_get(row["url"], budget=budget)
         api._acq_answer(response, host, "selected portable file")
         length = response.header("Content-Length")
@@ -1762,6 +1782,7 @@ def _selected_download(api, row, path, attempt, guard):
                     break
                 count += len(block)
                 _selected_need(count <= row["bytes"], "DOWNLOAD")
+                api.acq_charge(network_bytes=len(block), download_bytes=len(block))
                 digest.update(block)
                 stream.write(block)
             stream.flush()
@@ -1797,7 +1818,13 @@ def _selected_scan_check(scan, rows):
     _selected_need(argv == _defender_argv(shell, Path(argv[-1])), "SCAN_REFUSED")
 
 
-def provision_selected_tools(api, root, *, before_mutation):
+def provision_selected_tools(api, root, *, before_mutation, ledger=None):
+    """The selected-tool transfers run under the parent run's acquisition ledger when one is given; the sealed plan digest is not touched by it."""
+    with api.acq_ledger_scope(ledger):
+        return _provision_selected_tools(api, root, before_mutation=before_mutation)
+
+
+def _provision_selected_tools(api, root, *, before_mutation):
     root, owner, request, proposal, chain = _selected_context(api, root)
     graph = selected_supply_chain_gate(api, request, proposal)
     _selected_need(not any(os.path.lexists(root / n) for n in (SELECTED_LOCK, ".seal-intent", ".execution-intent")), "PENDING_INTENT")
@@ -2142,8 +2169,13 @@ def selected_cli_guard(api, root):
     return bindings
 
 
-def selected_command(api, root, action):
-    """Fixed artifact names only; no arbitrary input, executable, argv or report."""
+def selected_command(api, root, action, ledger=None):
+    """Fixed artifact names only; no arbitrary input, executable, argv or report. validate, provision, seal and verify all run under the parent run's acquisition ledger."""
+    with api.acq_ledger_scope(ledger):
+        return _selected_command(api, root, action, ledger)
+
+
+def _selected_command(api, root, action, ledger=None):
     _selected_need(action in ("validate", "provision", "seal", "verify"), "COMMAND")
     root, owner, request, proposal, _ = _selected_context(api, root)
     if action == "validate":
@@ -2153,7 +2185,7 @@ def selected_command(api, root, action):
     bindings = guard()
     _selected_need(bindings == owner["bindings"], "BINDING_DRIFT")
     if action == "provision":
-        result = provision_selected_tools(api, root, before_mutation=guard)
+        result = provision_selected_tools(api, root, before_mutation=guard, ledger=ledger)
     elif action == "seal":
         result = seal_selected_plan(api, root, before_mutation=guard)
     else:

@@ -1211,14 +1211,19 @@ def guarded_entry(entry, capability, snapshot, dispatch, *, activity, formal_sav
 
 # ---------------------------------------------------------------- AUTO-S0: the shared lifecycle (PROGRAM.r2.md "Shared lifecycle, authority, and stop semantics")
 # Every stage ends in an immutable, hash-bound receipt; a state is entered only from its predecessor, and the receipt names that predecessor's digest. DEFER,
-# NEEDS_OWNER_ACTION and HARD_STOP end a run: none has a successor inside it. A fresh run may follow a DEFER or a NEEDS_OWNER_ACTION (and revalidates everything); it
-# never follows a HARD_STOP. Unknown is never encoded as zero, false or PASS: a state name, a status or a field that is not listed is refused.
+# NEEDS_OWNER_ACTION, RATE_LIMITED, NOT_QUALIFIED, UNKNOWN and HARD_STOP end a run: none has a successor inside it (S6b: the three S6 terminals). A fresh run may follow a
+# DEFER or a NEEDS_OWNER_ACTION, a RATE_LIMITED one only after the recorded provider reset, a NOT_QUALIFIED or UNKNOWN one only after the evidence changed (and revalidates
+# everything); it never follows a HARD_STOP and never reuses the identity of the run it follows. Unknown is never encoded as zero, false or PASS: a state name, a status or a
+# field that is not listed is refused.
 LIFECYCLE_STATES = ("PREFLIGHTED", "MACHINE_BOUND", "BASELINE_READY", "CANDIDATES_REVIEWED", "SELECTED_UNSEALED", "TOOLCHAIN_READY", "PLAN_SEALED", "ACQUIRED",
                     "INSTALLED", "ANALYSED", "PATCHED", "GENERATED", "LOCALIZED", "RUNTIME_ACCEPTED", "PROMOTED")
-LIFECYCLE_TERMINALS = ("NEEDS_OWNER_ACTION", "DEFER", "HARD_STOP")
+LIFECYCLE_TERMINALS = ("NEEDS_OWNER_ACTION", "DEFER", "RATE_LIMITED", "NOT_QUALIFIED", "UNKNOWN", "HARD_STOP")
 LIFECYCLE_RECEIPT_SCHEMA = "modops.lifecycle-receipt.v1"
 LIFECYCLE_STATUSES = ("COMPLETE", "NOT_REQUIRED")
-OWNER_ACTION_FIELDS = ("page", "file", "version", "folder", "expected_sha256")
+OWNER_ACTION_FIELDS = ("page", "file", "version", "folder", "expected", "observed")
+IDENTITY_TYPES = {"SHA256": 64, "PUBLISHER_DIGEST": 64, "NEXUS_MD5": 32}  # the typed identities of an owner action; a Nexus MD5 is provider identity, never a SHA256
+RATE_LIMIT_FIELDS = ("provider", "status", "reset_epoch", "recorded_epoch")
+NOT_OBSERVED = "NOT_OBSERVED"
 
 
 def lifecycle_transition_allowed(current, target):
@@ -1231,20 +1236,66 @@ def lifecycle_transition_allowed(current, target):
     return False
 
 
-def fresh_run_may_follow(terminal):
-    """A new run (new run and trial identity, everything revalidated, the shared budgets carried) may follow a DEFER or a NEEDS_OWNER_ACTION; a HARD_STOP, an unknown
-    result and anything else bypass nothing: they allow none."""
-    return isinstance(terminal, str) and terminal in ("DEFER", "NEEDS_OWNER_ACTION")
+def rate_limit_reset_problem(evidence, now):
+    """None when `evidence` is a complete provider rate-limit record whose recorded reset has passed at `now` (epoch seconds); else a fixed reason. A missing or malformed
+    reset is never read as passed: the provider's own reset time is the only thing that allows a fresh run after RATE_LIMITED."""
+    if (not isinstance(evidence, dict) or set(evidence) != set(RATE_LIMIT_FIELDS) or not _text(evidence["provider"], 1, 256)
+            or not _integer(evidence["status"], 100, 599) or not _integer(now, 0, 2**40)):
+        return "RATE_LIMIT_EVIDENCE"
+    if evidence["reset_epoch"] is None:
+        return "RATE_LIMIT_RESET_MISSING"
+    if not _integer(evidence["reset_epoch"], 1, 2**40) or not _integer(evidence["recorded_epoch"], 0, 2**40):
+        return "RATE_LIMIT_EVIDENCE"
+    return None if now >= evidence["reset_epoch"] else "RATE_LIMIT_NOT_RESET"
+
+
+def evidence_change_problem(previous, current):
+    """None when two evidence digests are both valid and differ (new bytes, a new dependency or a new finding); else a fixed reason. NOT_QUALIFIED and UNKNOWN reopen only
+    on changed evidence, never on the passage of time or a repeated request."""
+    if not _hex(previous) or not _hex(current):
+        return "EVIDENCE_DIGEST"
+    return "EVIDENCE_UNCHANGED" if previous == current else None
+
+
+def fresh_run_identity_problem(previous_run_id, previous_trial_id, run_id, trial_id):
+    """None when the next run has its own run and trial identity; else SAME_RUN_RETRY. A retry inside the run that ended is never a fresh run."""
+    if not all(_text(v, 1, 128) for v in (previous_run_id, previous_trial_id, run_id, trial_id)):
+        return "RUN_IDENTITY"
+    return "SAME_RUN_RETRY" if run_id == previous_run_id or trial_id == previous_trial_id else None
+
+
+def fresh_run_may_follow(terminal, *, evidence=None, previous=None, current=None, now=None):
+    """A new run (new run and trial identity, everything revalidated, the shared budgets carried) may follow a DEFER or a NEEDS_OWNER_ACTION; a RATE_LIMITED only when
+    `evidence` (the provider record) names a reset that has passed at `now`; a NOT_QUALIFIED or UNKNOWN only when the evidence digest `current` differs from `previous`. A
+    HARD_STOP, an unknown result and anything else bypass nothing: they allow none."""
+    if not isinstance(terminal, str):
+        return False
+    if terminal in ("DEFER", "NEEDS_OWNER_ACTION"):
+        return True
+    if terminal == "RATE_LIMITED":
+        return rate_limit_reset_problem(evidence, now) is None
+    if terminal in ("NOT_QUALIFIED", "UNKNOWN"):
+        return evidence_change_problem(previous, current) is None
+    return False
+
+
+def _identity_problem(value, allow_not_observed):
+    if allow_not_observed and value == NOT_OBSERVED:
+        return None
+    if not isinstance(value, dict) or set(value) != {"type", "value"} or not isinstance(value["type"], str) or value["type"] not in IDENTITY_TYPES:
+        return "OWNER_ACTION_IDENTITY"
+    return None if _match(r"[0-9a-f]{%d}" % IDENTITY_TYPES[value["type"]], value["value"]) else "OWNER_ACTION_IDENTITY"
 
 
 def owner_action_problem(action):
-    """None when `action` names the exact page, file, version, folder and expected SHA256 of an owner action (credentials, a challenge, a payment, the Nexus free-account
-    download click, unresolved third-party rights); else a fixed reason. The owner's action is the only thing a NEEDS_OWNER_ACTION asks for."""
+    """None when `action` names the exact page, file, version and folder of an owner action (credentials, a challenge, a payment, the Nexus free-account download click,
+    unresolved third-party rights) with a typed expected identity (SHA256, PUBLISHER_DIGEST or NEXUS_MD5, each of its own exact length: an MD5 is never a SHA256) and a
+    typed observed identity or NOT_OBSERVED; else a fixed reason. The owner's action is the only thing a NEEDS_OWNER_ACTION asks for."""
     if not isinstance(action, dict) or set(action) != set(OWNER_ACTION_FIELDS):
         return "OWNER_ACTION_FIELDS"
-    if any(not _text(action[name], 1, 2048) for name in OWNER_ACTION_FIELDS[:4]) or not _hex(action["expected_sha256"]):
+    if any(not _text(action[name], 1, 2048) for name in OWNER_ACTION_FIELDS[:4]):
         return "OWNER_ACTION_VALUES"
-    return None
+    return _identity_problem(action["expected"], False) or _identity_problem(action["observed"], True)
 
 
 def lifecycle_receipt(state, run_id, predecessor_sha256, evidence_sha256, status="COMPLETE"):

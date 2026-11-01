@@ -16,6 +16,7 @@ import stat
 import struct
 import subprocess
 import tempfile
+import time
 import zipfile
 import zlib
 
@@ -609,10 +610,18 @@ def inspect_archive(path, policy, *, lister=None, bsa_reader=None, limits=None, 
     return out
 
 
+CREDENTIAL_NAME = re.compile(r"(?i)(^|_)(nexus|github|gh)_|token|api_?key|secret|passw|cookie|credential|authorization")
+
+
+def child_env(environ):
+    """The environment of an acquisition child process: a credential-bearing name (Nexus, GitHub, token, key, secret, cookie ...) is never inherited; PSModulePath never was."""
+    return {k: v for k, v in environ.items() if k.upper() != "PSMODULEPATH" and not CREDENTIAL_NAME.search(k)}
+
+
 def _scan_runner(argv, *, timeout):
     # Existing subprocess adapter owns a kill-on-close job, deadline and bounded
     # stdout. Stderr is drained, never retained (it may contain private paths).
-    env = {k: v for k, v in os.environ.items() if k.upper() != "PSMODULEPATH"}
+    env = child_env(os.environ)
     return api.run_cli("AUTONOMY_SCAN", argv, b"", str(Path(argv[-1]).parent), env, timeout, limit=OUTPUT_LIMIT)
 
 
@@ -1259,3 +1268,516 @@ def diagnostic(args):
         print("CLEANUP_FAILED=true")
     print("INSPECT=" + result["inspection"]["verdict"])
     return code
+
+
+# ---------------------------------------------------------------- AUTO-S6b: acquisition budget ledger, quota evidence and the external-file handoff
+# One durable, monotonic ledger per series of explicit runs: the acquisition adapters in tools/modops.py charge it BEFORE they dispatch (every request, redirect, Nexus
+# entitlement, metadata or link request, tool or archive transfer, cache or local materialization), never refund an attempt whose outcome is unknown, and refuse before
+# any write or request when a cap would be exceeded. It is not the archive-content Budget above and it is not a second per-file allowance: the per-answer deadline of
+# modops._AcqBudget is only a time bound inside it. A provider rate limit sets a global stop here, which later requests (and the next explicit run, by carry) meet first.
+LEDGER_SCHEMA = "modops.acquisition-ledger.v2"  # cumulative attempts/exclusions; v1 reset history cannot be reconstructed
+LEDGER_COUNTERS = ("network_requests", "nexus_requests", "network_bytes", "download_bytes", "disk_bytes", "attempts", "exclusions", "stage_seconds")
+LEDGER_LIMIT = 1 << 42
+LEDGER_FILE_LIMIT = 1 << 20
+NEXUS_HOST = "api.nexusmods.com"
+QUOTA_HEADERS = ("X-RateLimit-Limit", "X-RateLimit-Remaining", "X-RateLimit-Reset", "X-RateLimit-Used", "X-RateLimit-Resource",
+                 "X-RL-Hourly-Limit", "X-RL-Hourly-Remaining", "X-RL-Hourly-Reset", "X-RL-Daily-Limit", "X-RL-Daily-Remaining", "X-RL-Daily-Reset",
+                 "Retry-After", "Date")
+QUOTA_BODY_LIMIT = 4096
+REDACTED = "[redacted]"
+
+
+class LedgerError(Exception):
+    """A budget refusal or an unusable ledger; code is stable, bound names the counter of an exceeded cap."""
+
+    def __init__(self, code, detail="", bound=None):
+        super().__init__(detail or code)
+        self.code, self.bound = code, bound
+
+
+def _canon(value):
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode("utf-8")
+
+
+def _count(value):
+    return type(value) is int and 0 <= value <= LEDGER_LIMIT
+
+
+def _counters(value, what):
+    if not isinstance(value, dict) or set(value) != set(LEDGER_COUNTERS) or not all(_count(v) for v in value.values()):
+        raise LedgerError("LEDGER_INVALID", f"{what} must hold exactly the counters {', '.join(LEDGER_COUNTERS)}")
+    return dict(value)
+
+
+class AcqLedger:
+    """The shared acquisition ledger. charge() persists before it returns, so a request is never dispatched on an unrecorded charge; there is no refund."""
+
+    def __init__(self, caps, spent=None, *, path=None, stop=None, series=None, carried_from=None, sequence=0, lowered=()):
+        self.caps = _counters(caps, "caps")
+        self.lowered = sorted(lowered)  # the counters whose cap a carry lowered below the series policy; a cap is never raised
+        self.counters = _counters(spent, "spent") if spent is not None else dict.fromkeys(LEDGER_COUNTERS, 0)
+        self.path = Path(path) if path is not None else None
+        self.stop, self.sequence, self.carried_from = stop, sequence, carried_from
+        self.series = series or hashlib.sha256(os.urandom(32)).hexdigest()
+        self.policy_sha256 = hashlib.sha256(_canon(self.caps)).hexdigest()
+
+    # -- durable form
+    def document(self):
+        body = {"schema": LEDGER_SCHEMA, "series": self.series, "policy_sha256": self.policy_sha256, "caps": self.caps, "counters": self.counters,
+                "stop": self.stop, "sequence": self.sequence, "carried_from": self.carried_from, "lowered": self.lowered}
+        return dict(body, sha256=hashlib.sha256(_canon(body)).hexdigest())
+
+    @classmethod
+    def from_document(cls, doc, path=None):
+        keys = {"schema", "series", "policy_sha256", "caps", "counters", "stop", "sequence", "carried_from", "lowered", "sha256"}
+        if not isinstance(doc, dict) or set(doc) != keys or doc["schema"] != LEDGER_SCHEMA or not _hex(doc["series"]) or not _count(doc["sequence"]):
+            raise LedgerError("LEDGER_INVALID", "the ledger document has another shape")
+        if doc["carried_from"] is not None and not _hex(doc["carried_from"]):
+            raise LedgerError("LEDGER_INVALID", "carried_from is not a digest")
+        stop = doc["stop"]
+        if stop is not None:
+            a = api.toolkit_sibling("autonomy")
+            if (not isinstance(stop, dict) or set(stop) != set(a.RATE_LIMIT_FIELDS) | {"evidence"} or not isinstance(stop["evidence"], dict)
+                    or not a._text(stop["provider"], 1, 256)):
+                raise LedgerError("LEDGER_INVALID", "the stop record has another shape")
+        if not isinstance(doc["lowered"], list) or any(k not in LEDGER_COUNTERS for k in doc["lowered"]):
+            raise LedgerError("LEDGER_INVALID", "lowered names an unknown counter")
+        ledger = cls(doc["caps"], doc["counters"], path=path, stop=stop, series=doc["series"], carried_from=doc["carried_from"], sequence=doc["sequence"],
+                     lowered=doc["lowered"])
+        if ledger.document() != doc:
+            raise LedgerError("LEDGER_INVALID", "the ledger digest or policy digest does not match its content")
+        return ledger
+
+    @classmethod
+    def create(cls, path, caps, spent=None, *, stop=None, series=None, carried_from=None, lowered=()):
+        """A new durable ledger at path; never replaces a file. spent is the carried series baseline."""
+        ledger = cls(caps, spent, path=path, stop=stop, series=series, carried_from=carried_from, lowered=lowered)
+        raw = _canon(ledger.document()) + b"\n"
+        try:
+            with open(path, "xb") as fh:
+                fh.write(raw)
+                fh.flush()
+                os.fsync(fh.fileno())
+        except OSError as exc:
+            raise LedgerError("LEDGER_WRITE", f"the ledger could not be created ({type(exc).__name__})") from None
+        return ledger
+
+    @classmethod
+    def load(cls, path):
+        try:
+            with open(path, "rb") as fh:
+                raw = fh.read(LEDGER_FILE_LIMIT + 1)
+        except OSError as exc:
+            raise LedgerError("LEDGER_UNREADABLE", f"the ledger could not be read ({type(exc).__name__})") from None
+        if len(raw) > LEDGER_FILE_LIMIT:
+            raise LedgerError("LEDGER_INVALID", "the ledger is too large")
+        try:
+            doc = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError, RecursionError):
+            raise LedgerError("LEDGER_INVALID", "the ledger is not JSON") from None
+        return cls.from_document(doc, path)
+
+    def carry(self, path, caps=None):
+        """The ledger of the next explicit run: the same series, every counter and a standing stop carried, never reset. The budget policy is immutable: a cap may stay the same or
+        be lowered (recorded in `lowered`), never raised (LEDGER_POLICY_RAISED)."""
+        new = _counters(caps, "caps") if caps is not None else dict(self.caps)
+        if any(new[k] > self.caps[k] for k in LEDGER_COUNTERS):
+            raise LedgerError("LEDGER_POLICY_RAISED", "a carried ledger never raises a cap of the series policy")
+        lowered = set(self.lowered) | {k for k in LEDGER_COUNTERS if new[k] < self.caps[k]}
+        self._unchanged()
+        return type(self).create(path, new, self.counters, stop=self.stop, series=self.series, carried_from=self.document()["sha256"], lowered=lowered)
+
+    def _persist(self):
+        if self.path is None:
+            return
+        self.sequence += 1
+        try:
+            api.atomic_write(self.path, _canon(self.document()) + b"\n")
+        except OSError as exc:
+            raise LedgerError("LEDGER_WRITE", f"the ledger could not be written ({type(exc).__name__})") from None
+
+    def _unchanged(self):
+        """Another writer, a rolled-back file or tampering is detected before every charge: the file must still be exactly this ledger."""
+        if self.path is None:
+            return
+        if type(self).load(self.path).document() != self.document():
+            raise LedgerError("LEDGER_DIVERGED", "the ledger file no longer matches the run's ledger")
+
+    # -- charging
+    def remaining(self, bound):
+        return self.caps[bound] - self.counters[bound]
+
+    def charge(self, **amounts):
+        """Charge every amount before the operation it pays for is dispatched. Refuses (LedgerError ACQ_BUDGET_EXCEEDED, nothing charged) when any cap would be exceeded."""
+        if not amounts:
+            raise LedgerError("LEDGER_CHARGE_INVALID", "nothing to charge")
+        for key, value in amounts.items():
+            if key not in self.caps or type(value) is not int or value < 0 or value > LEDGER_LIMIT:
+                raise LedgerError("LEDGER_CHARGE_INVALID", f"{key} is not a chargeable amount")
+        self._unchanged()
+        for key, value in amounts.items():
+            if self.counters[key] + value > self.caps[key]:
+                raise LedgerError("ACQ_BUDGET_EXCEEDED", f"{key}: {self.counters[key]} spent + {value} would pass the cap {self.caps[key]}", bound=key)
+        self.counters = {k: v + amounts.get(k, 0) for k, v in self.counters.items()}  # memory first: a failed write may never leave the count lower than the truth
+        self._persist()
+
+    def absorb(self, **amounts):
+        """Record spend that already happened (the run's own charges before this ledger opened): added and persisted without a cap check, so a spent cap refuses every later
+        charge. Never lowers a counter."""
+        for key, value in amounts.items():
+            if key not in self.caps or type(value) is not int or value < 0 or value > LEDGER_LIMIT:
+                raise LedgerError("LEDGER_CHARGE_INVALID", f"{key} is not an amount to absorb")
+        if amounts:
+            self._unchanged()
+            self.counters = {k: min(LEDGER_LIMIT, v + amounts.get(k, 0)) for k, v in self.counters.items()}
+            self._persist()
+
+    def charge_saturating(self, **amounts):
+        """Charge what already happened (wall time after an archive): the counter is raised by the amount, at most to its cap, so the truth is never undercounted below the cap and an
+        exhausted budget refuses the next dispatch. Never a refund."""
+        clipped = {k: min(v, max(0, self.remaining(k))) for k, v in amounts.items() if k in self.caps and type(v) is int and v > 0}
+        if clipped:
+            self.charge(**clipped)
+
+    def charge_request(self, host):
+        """One adapter request (a lookup-and-connect, a redirect hop included): the global stop is met first, then the request and, for Nexus, the Nexus counter."""
+        self.check_stop()
+        self.charge(network_requests=1, **({"nexus_requests": 1} if host == NEXUS_HOST else {}))
+
+    # -- the global rate-limit stop
+    def check_stop(self):
+        if self.stop is not None:
+            raise LedgerError("ACQ_GLOBAL_STOP", f"{self.stop['provider']} rate limited this series (HTTP {self.stop['status']}); no adapter request is made before its recorded reset")
+
+    def stop_global(self, evidence):
+        """Record a provider stop (the first one stays); persisted before the caller reports it."""
+        if self.stop is None:
+            self._unchanged()
+            self.stop = {"provider": evidence["provider"], "status": evidence["status"], "reset_epoch": evidence.get("reset_epoch"),
+                         "recorded_epoch": int(evidence.get("recorded_epoch", time.time())), "evidence": evidence}
+            self._persist()
+
+    def release_stop(self, now):
+        """Clear a standing stop in a new run, only after the recorded provider reset; a missing reset never clears it."""
+        if self.stop is None:
+            return
+        a = api.toolkit_sibling("autonomy")
+        problem = a.rate_limit_reset_problem({k: self.stop[k] for k in a.RATE_LIMIT_FIELDS}, int(now))
+        if problem is not None:
+            raise LedgerError(problem, "the standing provider stop cannot be cleared")
+        self._unchanged()
+        self.stop = None
+        self._persist()
+
+
+def quota_reset(headers, recorded):
+    """The provider's reset time (epoch seconds) from allow-listed headers, or None; never guessed. X-RateLimit-Reset is epoch seconds, Retry-After seconds from the Date
+    header (else from recorded), X-RL-*-Reset an ISO time; the exhausted dimension (Remaining 0) decides, else the latest stated reset."""
+    import datetime
+    import email.utils
+
+    def clean(name):
+        value = headers.get(name)
+        return value.strip() if isinstance(value, str) and value != REDACTED else None
+    base = recorded
+    if clean("Date"):
+        try:
+            base = int(email.utils.parsedate_to_datetime(clean("Date")).timestamp())
+        except (TypeError, ValueError, OverflowError):
+            pass
+    found = {}
+    if clean("X-RateLimit-Reset") and re.fullmatch(r"\d{9,12}", clean("X-RateLimit-Reset")):
+        found["X-RateLimit"] = int(clean("X-RateLimit-Reset"))
+    if clean("Retry-After") and re.fullmatch(r"\d{1,9}", clean("Retry-After")):
+        found["Retry-After"] = base + int(clean("Retry-After"))
+    for dim in ("Hourly", "Daily"):
+        text = clean(f"X-RL-{dim}-Reset")
+        if text:
+            try:
+                parsed = datetime.datetime.fromisoformat(text.replace("Z", "+00:00").replace(" +0000", "+00:00"))
+                found[dim] = int(parsed.replace(tzinfo=parsed.tzinfo or datetime.timezone.utc).timestamp())
+            except (ValueError, OverflowError):
+                pass
+    remaining = {"X-RateLimit": "X-RateLimit-Remaining", "Hourly": "X-RL-Hourly-Remaining", "Daily": "X-RL-Daily-Remaining"}
+    exhausted = [found[k] for k in remaining if k in found and clean(remaining[k]) == "0"] + ([found["Retry-After"]] if "Retry-After" in found else [])
+    candidates = exhausted or list(found.values())
+    return max(candidates) if candidates else None
+
+
+def quota_evidence(provider, status, header, body=b"", *, recorded=None):
+    """Status, body digest and length, and only the allow-listed quota headers of one provider answer; a header value that could carry a credential, cookie or signed URL is
+    redacted, and no other header (Set-Cookie, Authorization, Location) is ever read."""
+    recorded = int(time.time()) if recorded is None else int(recorded)
+    headers = {}
+    for name in QUOTA_HEADERS:
+        value = header(name)
+        if value is None:
+            continue
+        value = value.strip() if isinstance(value, str) else ""
+        suspicious = re.search(r"https?:|[?&=;]|sig|key|token|cookie|auth", value, re.I)
+        headers[name] = value if re.fullmatch(r"[\x20-\x7e]{1,64}", value) and not suspicious else REDACTED
+    body = bytes(body)[:QUOTA_BODY_LIMIT]
+    return {"provider": provider, "status": status, "body_sha256": hashlib.sha256(body).hexdigest(), "body_bytes": len(body), "headers": headers,
+            "reset_epoch": quota_reset(headers, recorded), "recorded_epoch": recorded}
+
+
+HANDOFF_SCHEMA = "modops.external-file-handoff.v1"
+HANDOFF_KEYS = ("schema", "reason", "community", "author", "page_url", "mod_id", "mod_name", "file_id", "file_name", "file_version", "archive_name", "destination",
+                "rights", "expected", "observed", "integrity", "authority", "acquisition")
+HANDOFF_TEXT = ("reason", "community", "author", "page_url", "mod_id", "mod_name", "file_id", "file_name", "file_version", "archive_name", "destination")
+HANDOFF_RIGHTS = ("retrieval", "install", "other")
+
+
+def _typed(kind, value):
+    return {"type": kind, "value": value}
+
+
+def external_file_handoff(*, reason, community, author, page_url, mod_id, mod_name, file_id, file_name, file_version, archive_name, destination, rights, expected,
+                          observed=None, sealed_sha256=None):
+    """The immutable typed record of an owner-only retrieval (the owner performs any website click or download; nothing here requests a site). expected is
+    (type, value) with type SHA256, PUBLISHER_DIGEST or NEXUS_MD5; observed is None (NOT_OBSERVED) or such a pair. A Nexus MD5 is provider identity only: it never fills
+    expected_sha256 and never states publisher integrity; a plan's sealed SHA256 (sealed_sha256) stays in integrity.expected_sha256 beside it."""
+    kind, value = expected
+    doc = {"schema": HANDOFF_SCHEMA, "reason": reason, "community": community, "author": author, "page_url": page_url, "mod_id": str(mod_id), "mod_name": mod_name,
+           "file_id": str(file_id), "file_name": file_name, "file_version": file_version, "archive_name": archive_name, "destination": str(destination),
+           "rights": dict(rights), "expected": _typed(kind, value),
+           "observed": _typed(*observed) if observed else api.toolkit_sibling("autonomy").NOT_OBSERVED,
+           "integrity": {"expected_sha256": value if kind in ("SHA256", "PUBLISHER_DIGEST") else sealed_sha256,
+                         "nexus_md5": value if kind == "NEXUS_MD5" else None,
+                         "publisher_integrity": "ESTABLISHED" if kind == "PUBLISHER_DIGEST" else "NOT_ESTABLISHED"},
+           "authority": "NONE", "acquisition": "NOT_AUTHORIZED"}
+    problem = handoff_problem(doc)
+    if problem:
+        raise LedgerError(problem, "the handoff is not a valid typed record")
+    return doc
+
+
+def handoff_problem(doc):
+    """None when doc is exactly a modops.external-file-handoff.v1 record; else a fixed reason."""
+    a = api.toolkit_sibling("autonomy")
+    if not isinstance(doc, dict) or set(doc) != set(HANDOFF_KEYS) or doc["schema"] != HANDOFF_SCHEMA:
+        return "HANDOFF_FIELDS"
+    if any(not a._text(doc[k], 1, 2048) for k in HANDOFF_TEXT):
+        return "HANDOFF_VALUES"
+    if not isinstance(doc["rights"], dict) or set(doc["rights"]) != set(HANDOFF_RIGHTS) or any(not a._text(v, 1, 256) for v in doc["rights"].values()):
+        return "HANDOFF_RIGHTS"
+    problem = a.owner_action_problem({"page": doc["page_url"], "file": doc["archive_name"], "version": doc["file_version"], "folder": doc["destination"],
+                                      "expected": doc["expected"], "observed": doc["observed"]})
+    if problem:
+        return "HANDOFF_" + problem
+    kind, value = doc["expected"]["type"], doc["expected"]["value"]
+    integrity = doc["integrity"]
+    if not isinstance(integrity, dict) or set(integrity) != {"expected_sha256", "nexus_md5", "publisher_integrity"}:
+        return "HANDOFF_INTEGRITY"
+    sealed = integrity["expected_sha256"]
+    if kind in ("SHA256", "PUBLISHER_DIGEST"):
+        want_sha = value
+    else:  # a Nexus MD5 is never the SHA256; only a real 64-digit sealed SHA256 (or none) sits beside it
+        want_sha = sealed if sealed is None or _hex(sealed) else "INVALID"
+    if integrity != {"expected_sha256": want_sha, "nexus_md5": value if kind == "NEXUS_MD5" else None,
+                     "publisher_integrity": "ESTABLISHED" if kind == "PUBLISHER_DIGEST" else "NOT_ESTABLISHED"}:
+        return "HANDOFF_INTEGRITY"
+    if doc["authority"] != "NONE" or doc["acquisition"] != "NOT_AUTHORIZED":
+        return "HANDOFF_AUTHORITY"
+    return None
+
+
+def handoff_bytes(doc):
+    problem = handoff_problem(doc)
+    if problem:
+        raise LedgerError(problem, "the handoff is not a valid typed record")
+    return _canon(doc) + b"\n"
+
+
+def write_handoff(directory, doc):
+    """Create-only: external-file-handoff-<sha256>.json under directory (an owned, plain folder the caller checked). Returns {"path", "sha256"}; the same bytes are
+    idempotent, an existing file with other bytes is refused. The report carries this path and digest."""
+    raw = handoff_bytes(doc)
+    digest = hashlib.sha256(raw).hexdigest()
+    path = Path(directory) / f"external-file-handoff-{digest}.json"
+    try:
+        with open(api._acq_io(path), "xb") as fh:
+            fh.write(raw)
+            fh.flush()
+            os.fsync(fh.fileno())
+    except FileExistsError:
+        with open(api._acq_io(path), "rb") as fh:
+            if fh.read(len(raw) + 1) != raw:
+                raise LedgerError("HANDOFF_EXISTS", "a handoff file with another content has this name") from None
+    return {"path": str(path), "sha256": digest}
+
+
+def read_handoff(path, sha256):
+    """The handoff at path, only when its bytes hash to sha256 and equal the canonical form of a valid record."""
+    with open(path, "rb") as fh:
+        raw = fh.read((1 << 20) + 1)
+    if not _hex(sha256) or hashlib.sha256(raw).hexdigest() != sha256:
+        raise LedgerError("HANDOFF_DIGEST", "the handoff file does not match its recorded digest")
+    try:
+        doc = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError, RecursionError):
+        raise LedgerError("HANDOFF_FIELDS", "the handoff is not JSON") from None
+    if handoff_bytes(doc) != raw:
+        raise LedgerError("HANDOFF_FIELDS", "the handoff is not in canonical form")
+    return doc
+
+
+def owner_action_of(doc):
+    """The typed owner action (tools/autonomy.py OWNER_ACTION_FIELDS) of a handoff."""
+    return {"page": doc["page_url"], "file": doc["archive_name"], "version": doc["file_version"], "folder": doc["destination"],
+            "expected": doc["expected"], "observed": doc["observed"]}
+
+
+def admit_external_file(handoff_path, handoff_sha256, path, quarantine_dir, *, ids, previous, rights_state, scan_runner=None):
+    """The owner-supplied file of a handoff, admitted only in a NEW run: ids is (run_id, trial_id, claimed file id) and previous is (run_id, trial_id) of the run that ended
+    with the handoff. The file keeps its exact name, is copied into the marked quarantine folder (the source is never moved), hashed (SHA256 and MD5), Defender-scanned and
+    checked against the typed expected identity and the operation-specific rights (rights_state names retrieval and install, both must be allowed). Returns the evidence; a
+    refusal is a LedgerError and nothing enters a manifest. A Nexus MD5 match is provider identity only: the measured SHA256 is recorded as observed, never as the expected
+    or publisher-integrity value."""
+    a = api.toolkit_sibling("autonomy")
+    run_id, trial_id, claimed_file = ids
+    if a.fresh_run_identity_problem(previous[0], previous[1], run_id, trial_id):
+        raise LedgerError("SAME_RUN_RETRY", "a supplied file continues only in a new run and trial")
+    doc = read_handoff(handoff_path, handoff_sha256)
+    if str(claimed_file) != doc["file_id"]:
+        raise LedgerError("EXTERNAL_FILE_ID", "the file id is not the handoff's")
+    src = Path(os.path.abspath(path))
+    if src.name != doc["archive_name"]:
+        raise LedgerError("EXTERNAL_FILE_NAME", "the supplied file is not named exactly as the handoff names it")
+    st = src.lstat()
+    if api._acq_is_link(st) or not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
+        raise LedgerError("EXTERNAL_FILE_UNSAFE", "the supplied file is a link or not a plain single-link file")
+    if not isinstance(rights_state, dict) or rights_state.get("retrieval") != "allowed" or rights_state.get("install") != "allowed":
+        raise LedgerError("EXTERNAL_FILE_RIGHTS", "retrieval and installation rights are not established as allowed")
+    qdir = Path(quarantine_dir)
+    qdir.mkdir(exist_ok=True)
+    qst = qdir.lstat()
+    if api._acq_is_link(qst) or not stat.S_ISDIR(qst.st_mode):
+        raise LedgerError("EXTERNAL_FILE_UNSAFE", "the quarantine folder is a link or not a folder")
+    marker = qdir / MARKER
+    if not marker.exists():
+        with open(marker, "xb") as fh:
+            fh.write(b"S6b external-file quarantine\n")
+    copy = qdir / doc["archive_name"]
+    with open(src, "rb") as source, open(copy, "xb") as target:
+        size = 0
+        while block := source.read(min(1 << 20, MAX_ARCHIVE - size + 1)):
+            size += len(block)
+            if size > MAX_ARCHIVE:
+                raise LedgerError("EXTERNAL_FILE_SIZE", "the supplied file exceeds the byte cap")
+            target.write(block)
+    quarantine(copy)
+    observed = hash_archive(copy)
+    kind, value = doc["expected"]["type"], doc["expected"]["value"]
+    measured = observed["md5"] if kind == "NEXUS_MD5" else observed["sha256"]
+    if measured != value:
+        raise LedgerError("EXTERNAL_FILE_IDENTITY", f"the supplied file's {kind} is not the handoff's expected one")
+    if doc["integrity"]["expected_sha256"] is not None and observed["sha256"] != doc["integrity"]["expected_sha256"]:
+        raise LedgerError("EXTERNAL_FILE_IDENTITY", "the supplied file's SHA256 is not the sealed one; a matching Nexus MD5 is only additional provider identity")
+    scan = defender_scan(copy, runner=scan_runner)
+    if scan["verdict"] != "PASS":
+        raise LedgerError("EXTERNAL_FILE_SCAN", f"the Defender scan did not pass ({scan['status']})")
+    return {"status": "IDENTITY_MATCHED", "file": doc["archive_name"], "observed": _typed(kind, measured),
+            "observed_sha256": observed["sha256"], "observed_md5": observed["md5"], "size": observed["size"], "scan": scan["status"],
+            "expected_sha256": doc["integrity"]["expected_sha256"], "publisher_integrity": doc["integrity"]["publisher_integrity"],
+            "quarantine": str(copy)}
+
+
+# Provider stops are shared by standalone and scoped tool transfers in the per-user state folder.
+# MODOPS_PROVIDER_STOP_DIR may name an absolute test folder; production never disables stop persistence.
+STOP_SCHEMA = "modops.provider-stop.v1"
+STOP_FIELDS = ("schema", "provider", "status", "reset_epoch", "recorded_epoch", "evidence")
+STOP_PROVIDER = re.compile(r"[a-z0-9][a-z0-9.-]{0,252}")
+STOP_LIMIT = 64 << 10
+
+
+def provider_stop_dir():
+    """Resolve the provider-stop folder; an invalid override or unresolved base returns None and callers refuse."""
+    override = os.environ.get("MODOPS_PROVIDER_STOP_DIR")
+    if override is not None:
+        return Path(override) if Path(override).is_absolute() else None
+    base = api.toolkit_sibling("autonomy")._local_appdata()
+    return Path(base) / "SkyrimModOps" / "provider-stops" if base is not None and Path(base).is_absolute() else None
+
+
+def _stop_names(provider):
+    return (re.compile("stop-" + re.escape(provider) + r"-[0-9a-f]{32}\.json"), re.compile("stop-" + re.escape(provider) + r"-[0-9a-f]{32}\.released-[0-9a-f]{32}"))
+
+
+def record_provider_stop(provider, stop):
+    """Persist a ledger stop (provider, status, reset_epoch, recorded_epoch, redacted evidence) as a new file, O_CREAT|O_EXCL, fsync'd, never overwriting: concurrent recorders each
+    leave their own record. An unresolved folder or invalid provider refuses before any write."""
+    folder = provider_stop_dir()
+    if folder is None or not isinstance(provider, str) or not STOP_PROVIDER.fullmatch(provider):
+        raise LedgerError("ACQUIRE_PROVIDER_STOP_UNRECORDED", "the provider-stop folder or provider cannot be resolved")
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        st = os.lstat(folder)
+    except OSError:
+        raise LedgerError("ACQUIRE_PROVIDER_STOP_UNRECORDED", "the provider-stop folder cannot be created or inspected") from None
+    if api._acq_is_link(st) or not stat.S_ISDIR(st.st_mode):
+        raise LedgerError("ACQUIRE_PROVIDER_STOP_UNRECORDED", "the provider-stop folder is a link or not a folder")
+    doc = {"schema": STOP_SCHEMA, "provider": provider, "status": stop["status"], "reset_epoch": stop["reset_epoch"], "recorded_epoch": stop["recorded_epoch"],
+           "evidence": stop["evidence"]}
+    path = folder / f"stop-{provider}-{os.urandom(16).hex()}.json"
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
+    with os.fdopen(fd, "wb") as fh:
+        fh.write(_canon(doc) + b"\n")
+        fh.flush()
+        os.fsync(fh.fileno())
+    return path
+
+
+def provider_stop_problem(provider, now):
+    """None when no unexpired stop of `provider` stands; else (code, detail). Every record of the provider is loaded: a link, a non-regular or multiply linked file, or a malformed
+    record refuses; an unexpired stop (or one without a reset, which never passes) refuses with ACQUIRE_RATE_LIMITED; a record whose reset has passed is retired by an atomic rename
+    to a unique .released-<uuid> name (never deleted, never overwritten) and no longer counts."""
+    folder = provider_stop_dir()
+    if folder is None or not isinstance(provider, str) or not STOP_PROVIDER.fullmatch(provider):
+        return "ACQUIRE_PROVIDER_STOP_INVALID", "the provider-stop folder or provider cannot be resolved"
+    try:
+        st = os.lstat(folder)
+    except FileNotFoundError:
+        return None
+    except OSError:
+        return "ACQUIRE_PROVIDER_STOP_INVALID", "the provider-stop folder cannot be inspected"
+    if api._acq_is_link(st) or not stat.S_ISDIR(st.st_mode):
+        return "ACQUIRE_PROVIDER_STOP_INVALID", "the provider-stop folder is a link or not a folder"
+    try:
+        entries = os.listdir(folder)
+    except OSError:
+        return "ACQUIRE_PROVIDER_STOP_INVALID", "the provider-stop folder cannot be listed"
+    live, retired = _stop_names(provider)
+    autonomy = api.toolkit_sibling("autonomy")
+    prefix, standing = "stop-" + provider + "-", None
+    for entry in sorted(entries):
+        if not entry.startswith(prefix) or retired.fullmatch(entry):
+            continue
+        path = folder / entry
+        try:
+            st = os.lstat(path)
+            if not live.fullmatch(entry) or api._acq_is_link(st) or not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or st.st_size > STOP_LIMIT:
+                return "ACQUIRE_PROVIDER_STOP_INVALID", f"the provider-stop record {entry} is not a plain single-link record of this provider"
+            with open(path, "rb") as fh:
+                doc = json.loads(fh.read(STOP_LIMIT + 1).decode("utf-8"))
+        except FileNotFoundError:
+            continue  # retired by another invocation meanwhile
+        except (OSError, UnicodeDecodeError, ValueError, RecursionError):
+            return "ACQUIRE_PROVIDER_STOP_INVALID", f"the provider-stop record {entry} cannot be read"
+        if (not isinstance(doc, dict) or set(doc) != set(STOP_FIELDS) or doc["schema"] != STOP_SCHEMA or doc["provider"] != provider or not isinstance(doc["evidence"], dict)
+                or not autonomy._integer(doc["status"], 100, 599) or not autonomy._integer(doc["recorded_epoch"], 0, 2**40)
+                or not (doc["reset_epoch"] is None or autonomy._integer(doc["reset_epoch"], 1, 2**40))):
+            return "ACQUIRE_PROVIDER_STOP_INVALID", f"the provider-stop record {entry} is malformed"
+        if doc["reset_epoch"] is not None and now >= doc["reset_epoch"]:
+            try:
+                os.rename(path, folder / (entry[:-len(".json")] + ".released-" + os.urandom(16).hex()))
+            except FileNotFoundError:
+                pass
+            except OSError:
+                return "ACQUIRE_PROVIDER_STOP_INVALID", f"the expired provider-stop record {entry} could not be retired"
+            continue
+        standing = standing or (doc["status"], doc["reset_epoch"])
+    if standing is not None:
+        return "ACQUIRE_RATE_LIMITED", f"{provider} rate limited an earlier invocation (HTTP {standing[0]}); no request is made before its recorded reset" + (
+            "" if standing[1] is not None else " (the record names no reset and stays until it is retired by hand)")
+    return None

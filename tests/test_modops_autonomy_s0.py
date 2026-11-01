@@ -655,8 +655,8 @@ class LifecycleTests(unittest.TestCase):
     def test_the_states_and_the_terminals_are_closed(self):
         self.assertEqual(a.LIFECYCLE_STATES, ("PREFLIGHTED", "MACHINE_BOUND", "BASELINE_READY", "CANDIDATES_REVIEWED", "SELECTED_UNSEALED", "TOOLCHAIN_READY", "PLAN_SEALED", "ACQUIRED",
                                               "INSTALLED", "ANALYSED", "PATCHED", "GENERATED", "LOCALIZED", "RUNTIME_ACCEPTED", "PROMOTED"))
-        self.assertEqual(a.LIFECYCLE_TERMINALS, ("NEEDS_OWNER_ACTION", "DEFER", "HARD_STOP"))
-        self.assertEqual(len(set(a.LIFECYCLE_STATES) | set(a.LIFECYCLE_TERMINALS)), 18)
+        self.assertEqual(a.LIFECYCLE_TERMINALS, ("NEEDS_OWNER_ACTION", "DEFER", "RATE_LIMITED", "NOT_QUALIFIED", "UNKNOWN", "HARD_STOP"))
+        self.assertEqual(len(set(a.LIFECYCLE_STATES) | set(a.LIFECYCLE_TERMINALS)), 21)
 
     def test_a_state_is_entered_only_from_its_predecessor_and_a_terminal_has_no_successor(self):
         states = a.LIFECYCLE_STATES
@@ -671,12 +671,55 @@ class LifecycleTests(unittest.TestCase):
             self.assertFalse(a.lifecycle_transition_allowed(current, target), (current, target))
         self.assertFalse(a.lifecycle_transition_allowed("PREFLIGHTED", "BASELINE_READY"), "no skipped state")
         self.assertFalse(a.lifecycle_transition_allowed("INSTALLED", "ACQUIRED"), "no step back")
+        for terminal in ("RATE_LIMITED", "NOT_QUALIFIED", "UNKNOWN"):  # S6b: each may end a run from any state, none has a successor inside it
+            self.assertTrue(a.lifecycle_transition_allowed("PLAN_SEALED", terminal), terminal)
+            self.assertFalse(a.lifecycle_transition_allowed(terminal, "ACQUIRED"), terminal)
+            self.assertFalse(a.lifecycle_transition_allowed(terminal, "HARD_STOP"), terminal)
 
     def test_a_fresh_run_follows_only_a_deferral_or_an_owner_action(self):
         self.assertTrue(a.fresh_run_may_follow("DEFER"))
         self.assertTrue(a.fresh_run_may_follow("NEEDS_OWNER_ACTION"))
         for other in ("HARD_STOP", "PROMOTED", "PREFLIGHTED", "STOPPED", "AUTONOMY_DISABLED", "", None, 4, ["DEFER"], "defer"):
             self.assertFalse(a.fresh_run_may_follow(other), repr(other))
+        # S6b: the other terminals reopen only on their own predicate; with none given they allow nothing
+        for terminal in ("RATE_LIMITED", "NOT_QUALIFIED", "UNKNOWN"):
+            self.assertFalse(a.fresh_run_may_follow(terminal), terminal)
+
+    def limit(self, **over):
+        return dict({"provider": "api.example.invalid", "status": 429, "reset_epoch": 2000, "recorded_epoch": 1000}, **over)
+
+    def test_a_rate_limit_allows_a_fresh_run_only_after_the_recorded_reset(self):
+        self.assertIsNone(a.rate_limit_reset_problem(self.limit(), 2000))
+        self.assertTrue(a.fresh_run_may_follow("RATE_LIMITED", evidence=self.limit(), now=2000))
+        self.assertTrue(a.fresh_run_may_follow("RATE_LIMITED", evidence=self.limit(), now=99999))
+        self.assertEqual(a.rate_limit_reset_problem(self.limit(), 1999), "RATE_LIMIT_NOT_RESET")
+        self.assertFalse(a.fresh_run_may_follow("RATE_LIMITED", evidence=self.limit(), now=1999))
+        # a missing reset is never read as passed, whatever the clock says
+        self.assertEqual(a.rate_limit_reset_problem(self.limit(reset_epoch=None), 10**9), "RATE_LIMIT_RESET_MISSING")
+        self.assertFalse(a.fresh_run_may_follow("RATE_LIMITED", evidence=self.limit(reset_epoch=None), now=10**9))
+        for bad in (None, {}, "reset", self.limit(provider=""), self.limit(status="429"), self.limit(reset_epoch=0), self.limit(reset_epoch=True), dict(self.limit(), extra=1),
+                    {k: v for k, v in self.limit().items() if k != "recorded_epoch"}):
+            self.assertIsNotNone(a.rate_limit_reset_problem(bad, 10**9), repr(bad))
+            self.assertFalse(a.fresh_run_may_follow("RATE_LIMITED", evidence=bad, now=10**9), repr(bad))
+        self.assertIsNotNone(a.rate_limit_reset_problem(self.limit(), None))
+
+    def test_not_qualified_and_unknown_reopen_only_on_changed_evidence(self):
+        old, new = "a" * 64, "b" * 64
+        for terminal in ("NOT_QUALIFIED", "UNKNOWN"):
+            self.assertTrue(a.fresh_run_may_follow(terminal, previous=old, current=new), terminal)
+            self.assertFalse(a.fresh_run_may_follow(terminal, previous=old, current=old), terminal)
+            self.assertFalse(a.fresh_run_may_follow(terminal, previous=None, current=new), terminal)
+            self.assertFalse(a.fresh_run_may_follow(terminal, previous=old, current="xyz"), terminal)
+        self.assertEqual(a.evidence_change_problem(old, old), "EVIDENCE_UNCHANGED")
+        self.assertEqual(a.evidence_change_problem(old, "A" * 64), "EVIDENCE_DIGEST")
+        self.assertFalse(a.fresh_run_may_follow("HARD_STOP", evidence=self.limit(), now=10**9, previous=old, current=new), "a hard stop never reopens")
+
+    def test_a_same_run_retry_is_refused(self):
+        self.assertIsNone(a.fresh_run_identity_problem("run-1", "trial-1", "run-2", "trial-2"))
+        self.assertEqual(a.fresh_run_identity_problem("run-1", "trial-1", "run-1", "trial-2"), "SAME_RUN_RETRY")
+        self.assertEqual(a.fresh_run_identity_problem("run-1", "trial-1", "run-2", "trial-1"), "SAME_RUN_RETRY")
+        for bad in ("", None, 3):
+            self.assertEqual(a.fresh_run_identity_problem(bad, "trial-1", "run-2", "trial-2"), "RUN_IDENTITY", repr(bad))
 
     def test_a_complete_chain_from_the_first_state_is_legal_and_may_end_anywhere(self):
         for count in range(1, len(a.LIFECYCLE_STATES) + 1):
@@ -741,18 +784,35 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(receipt["sha256"], sha(json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")))
         self.assertEqual(a.LIFECYCLE_STATUSES, ("COMPLETE", "NOT_REQUIRED"))
 
-    def test_an_owner_action_names_the_exact_page_file_version_folder_and_digest(self):
-        good = {"page": "https://example.invalid/mod/1", "file": "Mod Main-1-0.7z", "version": "1.0", "folder": "downloads-folder", "expected_sha256": "a" * 64}
-        self.assertEqual(a.OWNER_ACTION_FIELDS, ("page", "file", "version", "folder", "expected_sha256"))
+    def test_an_owner_action_names_the_exact_page_file_version_folder_and_typed_identity(self):
+        good = {"page": "https://example.invalid/mod/1", "file": "Mod Main-1-0.7z", "version": "1.0", "folder": "downloads-folder",
+                "expected": {"type": "SHA256", "value": "a" * 64}, "observed": "NOT_OBSERVED"}
+        self.assertEqual(a.OWNER_ACTION_FIELDS, ("page", "file", "version", "folder", "expected", "observed"))
         self.assertIsNone(a.owner_action_problem(good))
         for field in a.OWNER_ACTION_FIELDS:
             self.assertEqual(a.owner_action_problem({k: v for k, v in good.items() if k != field}), "OWNER_ACTION_FIELDS", field)
+        for field in a.OWNER_ACTION_FIELDS[:4]:
             self.assertEqual(a.owner_action_problem(dict(good, **{field: ""})), "OWNER_ACTION_VALUES", field)
             self.assertEqual(a.owner_action_problem(dict(good, **{field: None})), "OWNER_ACTION_VALUES", field)
         self.assertEqual(a.owner_action_problem(dict(good, extra="x")), "OWNER_ACTION_FIELDS")
-        self.assertEqual(a.owner_action_problem(dict(good, expected_sha256="xyz")), "OWNER_ACTION_VALUES")
+        self.assertEqual(a.owner_action_problem(dict(good, expected={"type": "SHA256", "value": "xyz"})), "OWNER_ACTION_IDENTITY")
+        self.assertEqual(a.owner_action_problem(dict(good, expected="NOT_OBSERVED")), "OWNER_ACTION_IDENTITY", "the expected identity is never optional")
+        self.assertEqual(a.owner_action_problem(dict(good, expected=None)), "OWNER_ACTION_IDENTITY")
+        self.assertEqual(a.owner_action_problem(dict(good, observed=None)), "OWNER_ACTION_IDENTITY")
         self.assertEqual(a.owner_action_problem(None), "OWNER_ACTION_FIELDS")
         self.assertEqual(a.owner_action_problem("do it"), "OWNER_ACTION_FIELDS")
+        # the legacy five-field shape (a bare expected_sha256) is not an owner action any more
+        legacy = {k: v for k, v in good.items() if k not in ("expected", "observed")} | {"expected_sha256": "a" * 64}
+        self.assertEqual(a.owner_action_problem(legacy), "OWNER_ACTION_FIELDS")
+
+    def test_a_nexus_md5_is_typed_and_never_a_sha256(self):
+        good = {"page": "https://example.invalid/mod/1", "file": "Mod Main-1-0.7z", "version": "1.0", "folder": "downloads-folder",
+                "expected": {"type": "NEXUS_MD5", "value": "c" * 32}, "observed": {"type": "NEXUS_MD5", "value": "c" * 32}}
+        self.assertIsNone(a.owner_action_problem(good))
+        for kind, value in (("SHA256", "c" * 32), ("PUBLISHER_DIGEST", "c" * 32), ("NEXUS_MD5", "c" * 64), ("NEXUS_MD5", "C" * 32), ("MD5", "c" * 32), ("sha256", "c" * 64)):
+            self.assertEqual(a.owner_action_problem(dict(good, expected={"type": kind, "value": value})), "OWNER_ACTION_IDENTITY", (kind, len(value)))
+            self.assertEqual(a.owner_action_problem(dict(good, observed={"type": kind, "value": value})), "OWNER_ACTION_IDENTITY", (kind, len(value)))
+        self.assertEqual(a.owner_action_problem(dict(good, expected={"type": "NEXUS_MD5", "value": "c" * 32, "sha256": "c" * 64})), "OWNER_ACTION_IDENTITY")
 
 
 def audit_human_producers(sources, root="cmd_audit_new_trial", notes_function=("container_layer.py", "_notes")):
