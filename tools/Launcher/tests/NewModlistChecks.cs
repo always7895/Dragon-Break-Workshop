@@ -10,6 +10,8 @@ namespace SkyrimModOps
     {
         static int failures;
         static void Check(bool ok, string note) { if (!ok) { failures++; Console.Error.WriteLine("FAIL " + note); } }
+        [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode, SetLastError = true)]
+        static extern bool CreateDirectory(string path, IntPtr securityAttributes);
         static string HashBytes(byte[] data) { using (SHA256 sha = SHA256.Create()) return BitConverter.ToString(sha.ComputeHash(data)).Replace("-", "").ToLowerInvariant(); }
         static void Main()
         {
@@ -253,7 +255,14 @@ namespace SkyrimModOps
             Check(first.RunId != next.RunId && first.Label != next.Label && !Directory.Exists(first.RunDir) &&
                   !Directory.Exists(next.RunDir) && !first.ObservedLaunch && !next.ObservedLaunch,
                   "Owner continuations allocate fresh run/trial identities, not legacy acquisition or launch.");
-            string boundRoot = Path.Combine(root, "bound-owner-continuation");
+            string boundRoot = Path.Combine(Path.GetTempPath(), "mn" + Guid.NewGuid().ToString("N").Substring(0, 8));
+            if (!CreateDirectory(boundRoot, IntPtr.Zero))
+                throw new System.ComponentModel.Win32Exception(System.Runtime.InteropServices.Marshal.GetLastWin32Error());
+            try { CheckBoundOwnerContinuation(boundRoot, legacy, target, downloads, before); }
+            finally { try { Directory.Delete(boundRoot, true); } catch { } }
+        }
+        static void CheckBoundOwnerContinuation(string boundRoot, NewModlistRun legacy, string target, string downloads, byte[] before)
+        {
             var predecessor = AutopilotRun.NewSession(boundRoot, target, downloads, DateTime.UtcNow);
             predecessor.SeriesRunId = predecessor.RunId;
             string ledgerPath = AutopilotRun.LedgerPath(boundRoot, predecessor.RunId);
