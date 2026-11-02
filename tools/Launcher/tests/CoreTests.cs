@@ -147,6 +147,7 @@ namespace SkyrimModOps
                 if (wanted("SYSTEMONE")) { SystemOne(root, self); }
                 if (wanted("ROUTEREC")) { RtGroup("ROUTEREC", delegate { RouteRecords(root, args[0]); }); RtGroup("ROUTEREC gaps", delegate { RouteRecordGaps(root); }); }
                 if (wanted("ROUTESTOP")) { RtGroup("ROUTESTOP", delegate { RouteStop(root); }); RtGroup("ROUTESTOP actions", delegate { RouteStopActions(root); }); RtGroup("ROUTESTOP gaps", delegate { RouteStopGaps(root); }); RtGroup("ROUTESTOP repair", delegate { RouteRepairStop(root); }); RtGroup("ROUTESTOP ownership", delegate { RouteStopOwnership(root); }); }
+                if (wanted("S6BBOUND")) { RtGroup("S6BBOUND", delegate { AutopilotSeriesLedgerChecks(root); }); }
                 if (wanted("S0CARRY")) { RtGroup("S0CARRY", delegate { S0BudgetCarry(root); }); }
                 if (wanted("S0TRANSFER")) { RtGroup("S0TRANSFER", delegate { S0Transfer(root); }); }
                 if (wanted("S0LAUNCH")) { RtGroup("S0LAUNCH start", delegate { S0LaunchStart(root); }); RtGroup("S0LAUNCH restore", delegate { S0LaunchRestore(root); }); }
@@ -298,7 +299,7 @@ namespace SkyrimModOps
             return "{\"schema\":\"modops.autopilot-summary.v2\",\"honesty\":\"" + AutopilotRun.HONESTY + "\",\"phase\":\"" + phase +
                 "\",\"terminal\":" + (terminal == null ? "null" : "\"" + terminal + "\"") + ",\"recorded_terminal\":" + earlier +
                 ",\"exit\":" + exit + ",\"code\":\"" + code + "\",\"runtime\":\"NOT_RUN\",\"finalized\":" + (phase == "FINAL" ? "true" : "false") +
-                ",\"run_reusable\":false,\"details\":" + (code == "CAP_REACHED" ? "{\"bound\":\"attempts\",\"limit\":10}" : "null") +
+                ",\"run_reusable\":false,\"details\":" + (code == "CAP_REACHED" ? "{\"bound\":\"attempts\",\"limit\":10}" : (terminal == "NOT_QUALIFIED" || terminal == "UNKNOWN") ? "{\"qualification_sha256\":\"" + new string('a', 64) + "\"}" : "null") +
                 ",\"formal_saves\":{\"status\":\"PASS\"},\"formal_baseline_source\":\"checkout\"}";
         }
 
@@ -309,10 +310,11 @@ namespace SkyrimModOps
         static bool Is(AutopilotRun.Spend spend, long requests, long bytes, long nexus, long disk)
         { return spend != null && spend.NetworkRequests == requests && spend.NetworkBytes == bytes && spend.NexusRequests == nexus && spend.DiskBytes == disk; }
 
-        static string SpendArgv(long requests, long bytes, long nexus, long disk)
+        static string SpendArgv(long requests, long bytes, long nexus, long disk, long download = 0, long attempts = 0, long exclusions = 0, long seconds = 0)
         {
             return " --series-spent-network-requests " + requests + " --series-spent-network-bytes " + bytes +
-                " --series-spent-nexus-requests " + nexus + " --series-spent-disk-bytes " + disk;
+                " --series-spent-nexus-requests " + nexus + " --series-spent-disk-bytes " + disk +
+                " --series-spent-download-bytes " + download + " --series-spent-attempts " + attempts + " --series-spent-exclusions " + exclusions + " --series-spent-stage-seconds " + seconds;
         }
 
         static string ExhaustedJson(string bound, string limit, bool reusable, bool final)
@@ -366,7 +368,7 @@ namespace SkyrimModOps
             first.SeriesSpent = AutopilotRun.Spend.Zero;
             string legacy = "autopilot --run " + CommandLine.Quote(first.RunDir) + " --downloads \"downloads\" --target-mo2 \"target\" --trial " +
                 CommandLine.Quote(first.Label) + " --report " + CommandLine.Quote(first.SummaryPath);
-            string zeros = " --series-spent-network-requests 0 --series-spent-network-bytes 0 --series-spent-nexus-requests 0 --series-spent-disk-bytes 0";
+            string zeros = SpendArgv(0, 0, 0, 0);
             Check(AutopilotRun.Arguments(first) == legacy + zeros, "S6b first argv exact zero spend");
             first.Finished = true; first.ExitCode = 4; first.Outcome = ParseSummary(final, 4);
             object ticket = new object();
@@ -487,7 +489,7 @@ namespace SkyrimModOps
                 valid.Replace("\"exit\":0", "\"exit\":false"), valid.Replace("\"exit\":0", "\"exit\":\"0\""),
                 valid.Replace("modops.autopilot-summary.v3", "modops.autopilot-summary.v1"), valid.Replace(AutopilotRun.HONESTY, "audited"),
                 valid.Replace("NOT_RUN", "PASS"), valid.Replace("\"phase\":\"FINAL\"", "\"phase\":\"UNKNOWN\""),
-                valid.Replace("\"code\":\"TRIAL_INSTALLED_AUDITED\"", "\"code\":\"UNKNOWN\""),
+                valid.Replace("\"code\":\"TRIAL_INSTALLED_AUDITED\"", "\"code\":\"UNLISTED_CODE\""),
                 valid.Replace("\"terminal\":\"TRIAL_INSTALLED_AUDITED\"", "\"terminal\":\"DEFER\""),
                 valid.Replace("\"terminal\":\"TRIAL_INSTALLED_AUDITED\"", "\"terminal\":null"),
                 valid.Replace("\"recorded_terminal\":null", "\"recorded_terminal\":\"DEFER\""),
@@ -1929,7 +1931,7 @@ namespace SkyrimModOps
         static AutopilotRun.Session RtGateSession(string data, bool click, int startedSecondsAgo = 0)
         {
             DateTime at = DateTime.UtcNow.AddSeconds(-startedSecondsAgo);
-            AutopilotRun.Session g = click ? AutopilotRun.NewSession(data, "target", "downloads", at) : AutopilotRun.NewObservedSession(data, "target", "downloads", at);
+            AutopilotRun.Session g = click ? AutopilotRun.NewSession(data, BudgetInput("target"), BudgetInput("downloads"), at) : AutopilotRun.NewObservedSession(data, BudgetInput("target"), BudgetInput("downloads"), at);
             if (click) { g.SeriesSpent = AutopilotRun.Spend.Zero; }
             return g;
         }
@@ -2178,40 +2180,381 @@ namespace SkyrimModOps
         static bool IsAll(AutopilotRun.Spend v, long a, long b, long c, long d, long e, long f, long g, long h)
         { return v != null && Is(v, a, b, c, d) && v.DownloadBytes == e && v.Attempts == f && v.Exclusions == g && v.StageSeconds == h; }
 
+
+        static string BudgetInput(string value)
+        { return string.IsNullOrEmpty(value) || Path.IsPathRooted(value) ? value : Path.Combine(Path.GetTempPath(), "s6b-synthetic-inputs", value); }
+
+        static Dictionary<string, object> QualificationPrior(string run, string trial)
+        {
+            return new Dictionary<string, object> { { "last_run_id", run }, { "last_trial_id", trial }, { "last_terminal", "NOT_QUALIFIED" },
+                { "evidence_sha256", new string('a', 64) }, { "ledger", null }, { "handoff_sha256", null } };
+        }
+
+        static void WriteBudgetFixture(string data, string target, string downloads, string run, AutopilotRun.Spend spent)
+        {
+            AutopilotRun.Session held;
+            AutopilotRun.ReadTransfer(data, out held);
+            AutopilotRun.Session s = held != null && held.RunId == run ? held : new AutopilotRun.Session {
+                RunId = run, SeriesRunId = run, Label = "Synthetic-" + run };
+            s.Target = BudgetInput(target); s.Downloads = BudgetInput(downloads);
+            Dictionary<string, object> prior = QualificationPrior(run, s.Label);
+            if (File.Exists(AutopilotRun.LedgerPath(data, run)))
+            {
+                byte[] ledger = File.ReadAllBytes(AutopilotRun.LedgerPath(data, run));
+                byte[] index = File.ReadAllBytes(AutopilotRun.IndexPath(data, run));
+                prior["ledger"] = new Dictionary<string, object> { { "run_id", run }, { "series", Json.Str(Json.ParseStrictObject(ledger, 1 << 20, 16, 8192), "series") },
+                    { "sha256", DelegatedRoute.Sha(ledger) }, { "index_sha256", DelegatedRoute.Sha(index) } };
+            }
+            AutopilotRun.WriteContinuation(data, s, spent, prior);
+        }
+
+        static string ReadBudgetFixture(string data, string target, string downloads, out AutopilotRun.Spend spent)
+        {
+            AutopilotRun.Binding binding;
+            string problem = AutopilotRun.ReadContinuation(data, BudgetInput(target), BudgetInput(downloads), out binding);
+            spent = binding == null ? null : binding.Spent;
+            return problem;
+        }
+
+        static Dictionary<string, object> BudgetLedgerFixture(string data, string run)
+        {
+            string path = AutopilotRun.LedgerPath(data, run);
+            Directory.CreateDirectory(Path.GetDirectoryName(path));
+            Dictionary<string, object> caps = new AutopilotRun.Spend(10000, 1000000000, 10000, 1000000000, 1000000000, 10000, 10000, 100000).ToObject();
+            Dictionary<string, object> ledger = new Dictionary<string, object> {
+                { "schema", "modops.acquisition-ledger.v2" }, { "series", new string('b', 64) },
+                { "policy_sha256", DelegatedRoute.Sha(DelegatedRoute.Canon(caps)) }, { "caps", caps },
+                { "counters", AutopilotRun.Spend.Zero.ToObject() }, { "stop", null }, { "sequence", 0 }, { "carried_from", null }, { "lowered", new object[0] } };
+            ledger["sha256"] = DelegatedRoute.Sha(DelegatedRoute.Canon(ledger));
+            byte[] raw = DelegatedRoute.Utf8(DelegatedRoute.Canon(ledger) + "\n");
+            File.WriteAllBytes(path, raw);
+            string sha = DelegatedRoute.Sha(raw);
+            Dictionary<string, object> index = new Dictionary<string, object> {
+                { "schema", "modops.acquisition-evidence-index.v1" }, { "run_id", run }, { "series", new string('b', 64) },
+                { "ledger", new Dictionary<string, object> { { "path", "work/acq-ledger/ledger.json" }, { "sha256", sha } } },
+                { "handoffs", new object[0] }, { "quota", new object[0] } };
+            byte[] indexRaw = DelegatedRoute.Utf8(DelegatedRoute.Canon(index) + "\n");
+            File.WriteAllBytes(AutopilotRun.IndexPath(data, run), indexRaw);
+            return new Dictionary<string, object> { { "run_id", run }, { "series", new string('b', 64) }, { "sha256", sha }, { "index_sha256", DelegatedRoute.Sha(indexRaw) } };
+        }
+
+
+        static void AutopilotSeriesLedgerChecks(string root)
+        {
+            foreach (string terminal in new[] { "DEFER", "NEEDS_OWNER_ACTION", "RATE_LIMITED", "NOT_QUALIFIED", "UNKNOWN" })
+            {
+                string data = Path.Combine(root, "s6b-bound-" + terminal);
+                AutopilotRun.Session first = RtGateSession(data, true, 10);
+                string activeLedgerRun = first.RunId;
+                Check(DelegatedRoute.StartGate(data, first) == null, "S6b first member dispatch gate " + terminal);
+                first.SummaryAbsent = true;
+                AutopilotRun.Session restored = LauncherState.AutopilotSession(LauncherState.AutopilotRecord(first, 7, first.StartedUtc), data);
+                Check(restored.Label == first.Label && restored.SeriesRunId == first.RunId && restored.SeriesSpent != null,
+                    "S6b saved state restores complete transfer identity " + terminal);
+                int exit = AutopilotRun.TERMINAL_EXITS[terminal];
+                string summary = SeriesSummaryJson("FINAL", terminal, exit, terminal == "DEFER" ? "TOOLS_RUNNING" : terminal);
+                File.SetLastWriteTimeUtc(RtSummaryFile(data, first.RunId, summary), first.StartedUtc.AddSeconds(5));
+                AutopilotRun.Session ended = RtEnded(first, exit, summary);
+                Check(AutopilotRun.CarriesBudget(ended), "S6b carry terminal " + terminal);
+                Check(AutopilotRun.CanRetry(ended) == (terminal == "DEFER"), "S6b accounting never broadens retry " + terminal);
+                AutopilotRun.Session wrong = ended.Snapshot(); wrong.Label += "-tampered";
+                Check(AutopilotRun.SettleTransfer(data, wrong, false, true) == "TRANSFER_MEMBER_MISMATCH" && RtTransferRun(data) == first.RunId,
+                    "Q1 live trial mismatch retains transfer " + terminal);
+                // Launcher state is gone: only the exact transfer trial can settle this crash window.
+                Check(AutopilotRun.SettleTransfer(data, null, false, true) == null, "Q1 restored settlement uses actual exit " + terminal);
+                AutopilotRun.Binding bound;
+                Check(AutopilotRun.ReadContinuation(data, first.Target, first.Downloads, out bound) == null && bound != null &&
+                    Json.Str(bound.Prior, "last_trial_id") == first.Label && Json.Str(bound.Prior, "last_terminal") == terminal &&
+                    IsAll(bound.Spent, 1, 20, 300, 4000, 0, 0, 0, 5), "S6b exact terminal and counters survive crash " + terminal);
+                byte[] saved = File.ReadAllBytes(AutopilotRun.ContinuationPath(data));
+                Check(AutopilotRun.SettleTransfer(data, null, false, true) == null && SameBytes(saved, File.ReadAllBytes(AutopilotRun.ContinuationPath(data))),
+                    "S6b repeated settlement is byte-idempotent " + terminal);
+                AutopilotRun.Session injected = RtGateSession(data, true);
+                injected.Predecessor = new Dictionary<string, object>(bound.Prior);
+                injected.Predecessor["evidence_sha256"] = new string('f', 64);
+                Check(DelegatedRoute.StartGate(data, injected) == "CONTINUATION_INVALID" && !File.Exists(AutopilotRun.TransferPath(data)),
+                    "Q2 Start rejects caller supplied digest before transfer " + terminal);
+                AutopilotRun.Session next = RtGateSession(data, true);
+                string gate = DelegatedRoute.StartGate(data, next);
+                if (terminal == "RATE_LIMITED")
+                {
+                    Check(gate == "CONTINUATION_INVALID" && !File.Exists(AutopilotRun.TransferPath(data)), "S6b rate limit without reset proof cannot dispatch");
+                }
+                else
+                {
+                    Check(gate == null && next.Predecessor != null && next.SeriesRunId == first.RunId && next.Label != first.Label && next.RunId != first.RunId,
+                        "S6b explicit Start carries whole predecessor " + terminal);
+                    string args = AutopilotRun.Arguments(next);
+                    Check(args.Contains("--series-ledger-sha256 ") && args.Contains("--series-ledger-series "), "S6b predecessor CLI binds exact ledger " + terminal);
+                    if (terminal == "NOT_QUALIFIED" || terminal == "UNKNOWN")
+                    { Check(args.Contains("--prior-qualification-sha256 " + new string('a', 64)), "Q2 S4 receives prior digest only " + terminal); }
+                    File.SetLastWriteTimeUtc(RtSummaryFile(data, next.RunId, summary), next.StartedUtc.AddSeconds(5));
+                    Check(AutopilotRun.SettleTransfer(data, null, false, true) == null, "Q1 second member crash settlement " + terminal);
+                    AutopilotRun.Binding following;
+                    Check(AutopilotRun.ReadContinuation(data, next.Target, next.Downloads, out following) == null && following != null &&
+                        Json.Str(following.Prior, "last_trial_id") == next.Label && next.Label != first.Label,
+                        "Q1 current trial never becomes predecessor trial " + terminal);
+                    activeLedgerRun = next.RunId;
+                }
+                // Drift cannot turn a persisted binding into zero or an unbound Start.
+                string ledgerPath = AutopilotRun.LedgerPath(data, activeLedgerRun);
+                File.AppendAllText(ledgerPath, " ");
+                Check(AutopilotRun.ReadContinuation(data, first.Target, first.Downloads, out bound) == "CONTINUATION_INVALID", "S6b stale ledger blocks restart " + terminal);
+                Check(AutopilotRun.ClearContinuation(data), "S6b owner explicit budget clear " + terminal);
+            }
+            foreach (string terminal in new[] { "NOT_QUALIFIED", "UNKNOWN", "RATE_LIMITED" })
+            {
+                string data = Path.Combine(root, "s6b-no-ledger-" + terminal);
+                AutopilotRun.Session first = RtGateSession(data, true, 10);
+                DelegatedRoute.StartGate(data, first);
+                Dictionary<string, object> prior = QualificationPrior(first.RunId, first.Label);
+                prior["last_terminal"] = terminal;
+                if (terminal == "RATE_LIMITED") { prior["evidence_sha256"] = null; }
+                if (terminal == "RATE_LIMITED")
+                { Check(Throws(() => AutopilotRun.WriteContinuation(data, first, AutopilotRun.Spend.Zero, prior)), "Q2 ledger null refused for RATE_LIMITED"); }
+                else
+                {
+                    AutopilotRun.WriteContinuation(data, first, AutopilotRun.Spend.Zero, prior);
+                    AutopilotRun.ClearTransfer(data);
+                    AutopilotRun.Session next = RtGateSession(data, true);
+                    Check(DelegatedRoute.StartGate(data, next) == null && AutopilotRun.Arguments(next).Contains("--prior-qualification-sha256") &&
+                        !AutopilotRun.Arguments(next).Contains("--series-ledger"), "Q2 ledgerless qualification predecessor dispatches only digest bridge " + terminal);
+                }
+            }
+
+            // A first member can defer before opening its ledger: spend still survives the next Start.
+            string noLedgerData = Path.Combine(root, "s6b-defer-before-ledger");
+            AutopilotRun.Session noLedgerFirst = RtGateSession(noLedgerData, true, 10);
+            Check(DelegatedRoute.StartGate(noLedgerData, noLedgerFirst) == null, "R4 ledgerless DEFER first Start");
+            string noLedgerSummary = Path.Combine(noLedgerData, "autopilot", noLedgerFirst.RunId + ".summary.json");
+            Directory.CreateDirectory(Path.GetDirectoryName(noLedgerSummary));
+            File.WriteAllText(noLedgerSummary, RtDefer(), new UTF8Encoding(false));
+            File.SetLastWriteTimeUtc(noLedgerSummary, noLedgerFirst.StartedUtc.AddSeconds(5));
+            Check(AutopilotRun.SettleTransfer(noLedgerData, null, false, true) == null &&
+                  !File.Exists(AutopilotRun.LedgerPath(noLedgerData, noLedgerFirst.RunId)), "R4 ledgerless DEFER settles");
+            AutopilotRun.Session noLedgerNext = RtGateSession(noLedgerData, true);
+            Check(DelegatedRoute.StartGate(noLedgerData, noLedgerNext) == null && noLedgerNext.Predecessor != null &&
+                  noLedgerNext.Predecessor["ledger"] == null && IsAll(noLedgerNext.SeriesSpent, 1, 20, 300, 4000, 0, 0, 0, 5) &&
+                  !AutopilotRun.Arguments(noLedgerNext).Contains("--series-ledger"), "R4 ledgerless DEFER carries spend without triplet");
+
+            foreach (string scenario in new[] { "RATE_LIMITED", "RATE_LIMITED_FUTURE", "DEFER" })
+            {
+                string terminal = scenario == "RATE_LIMITED_FUTURE" ? "RATE_LIMITED" : scenario;
+                string data = Path.Combine(root, "s6b-no-index-" + scenario);
+                AutopilotRun.Session first = RtGateSession(data, true, 10);
+                Check(DelegatedRoute.StartGate(data, first) == null, "R4c indexless member starts " + scenario);
+                string summary = SeriesSummaryJson("FINAL", terminal, 4, terminal == "DEFER" ? "TOOLS_RUNNING" : terminal);
+                File.SetLastWriteTimeUtc(RtSummaryFile(data, first.RunId, summary), first.StartedUtc.AddSeconds(5));
+                string indexPath = AutopilotRun.IndexPath(data, first.RunId), ledgerPath = AutopilotRun.LedgerPath(data, first.RunId);
+                if (terminal == "RATE_LIMITED")
+                {
+                    Dictionary<string, object> doc = Json.ParseStrictObject(File.ReadAllBytes(ledgerPath), 1 << 20, 16, 8192);
+                    long epoch = (long)(DateTime.UtcNow - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalSeconds;
+                    doc["stop"] = new Dictionary<string, object> { { "provider", "api.github.com" }, { "status", 429 },
+                        { "reset_epoch", epoch + (scenario == "RATE_LIMITED_FUTURE" ? 3600 : -3600) }, { "recorded_epoch", epoch - 7200 }, { "evidence", new Dictionary<string, object>() } };
+                    doc.Remove("sha256"); doc["sha256"] = DelegatedRoute.Sha(DelegatedRoute.Canon(doc));
+                    File.WriteAllText(ledgerPath, DelegatedRoute.Canon(doc) + "\n", new UTF8Encoding(false));
+                }
+                File.Delete(indexPath);
+                byte[] ledgerBytes = File.ReadAllBytes(ledgerPath);
+                Check(AutopilotRun.SettleTransfer(data, null, false, true) == null &&
+                      !File.Exists(indexPath) && SameBytes(ledgerBytes, File.ReadAllBytes(ledgerPath)), "R4c indexless settlement reads ledger without writing it " + terminal);
+                AutopilotRun.Binding binding;
+                Check(AutopilotRun.ReadContinuation(data, first.Target, first.Downloads, out binding) == null && binding != null &&
+                      AutopilotRun.Object(binding.Prior, "ledger")["index_sha256"] == null &&
+                      Json.Str(AutopilotRun.Object(binding.Prior, "ledger"), "sha256") == DelegatedRoute.Sha(ledgerBytes),
+                      "R4c continuation binds exact indexless ledger " + terminal);
+                AutopilotRun.Session next = RtGateSession(data, true);
+                string gate = DelegatedRoute.StartGate(data, next);
+                if (scenario == "RATE_LIMITED_FUTURE")
+                { Check(gate == "RATE_LIMITED" && !File.Exists(AutopilotRun.TransferPath(data)), "R4c indexless future stop blocks Start"); }
+                else
+                { Check(gate == null && AutopilotRun.Arguments(next).Contains("--series-ledger-sha256 " + DelegatedRoute.Sha(ledgerBytes)),
+                        "R4c next Start dispatches indexless bound ledger " + terminal); }
+                if (scenario == "DEFER" && gate == null)
+                {
+                    string nextSummary = Path.Combine(data, "autopilot", next.RunId + ".summary.json");
+                    File.WriteAllText(nextSummary, RtDefer(), new UTF8Encoding(false));
+                    Check(AutopilotRun.SettleTransfer(data, null, false, true) == null &&
+                          !File.Exists(AutopilotRun.LedgerPath(data, next.RunId)),
+                          "R5 a member without a ledger settles with the carried indexless reference");
+                    AutopilotRun.Session after = RtGateSession(data, true);
+                    Check(DelegatedRoute.StartGate(data, after) == null &&
+                          AutopilotRun.Arguments(after).Contains("--series-ledger-sha256 " + DelegatedRoute.Sha(ledgerBytes)),
+                          "R5 the next Start binds the earlier indexless ledger");
+                    Dictionary<string, object> invalidPrior = new Dictionary<string, object>(after.Predecessor);
+                    string conflicting = AutopilotRun.LedgerPath(data, next.RunId);
+                    Directory.CreateDirectory(Path.GetDirectoryName(conflicting));
+                    File.WriteAllText(conflicting, "{}", new UTF8Encoding(false));
+                    Check(Throws(() => AutopilotRun.WriteContinuation(data, next, AutopilotRun.Spend.Zero, invalidPrior)),
+                          "R5 an older indexless reference conflicts with the settled member's own ledger");
+                }
+            }
+
+            foreach (string damage in new[] { "invalid", "stale", "ledger" })
+            {
+                string damagedData = Path.Combine(root, "s6b-index-" + damage);
+                AutopilotRun.Session damaged = RtGateSession(damagedData, true, 10);
+                Check(DelegatedRoute.StartGate(damagedData, damaged) == null, "R4c index fixture starts " + damage);
+                File.SetLastWriteTimeUtc(RtSummaryFile(damagedData, damaged.RunId, RtDefer()), damaged.StartedUtc.AddSeconds(5));
+                string indexPath = AutopilotRun.IndexPath(damagedData, damaged.RunId), ledgerPath = AutopilotRun.LedgerPath(damagedData, damaged.RunId);
+                if (damage == "invalid") { File.WriteAllText(indexPath, "{}", new UTF8Encoding(false)); }
+                else if (damage == "stale")
+                {
+                    Dictionary<string, object> idx = Json.ParseStrictObject(File.ReadAllBytes(indexPath), 65536, 16, 8192);
+                    AutopilotRun.Object(idx, "ledger")["sha256"] = new string('a', 64);
+                    File.WriteAllText(indexPath, DelegatedRoute.Canon(idx) + "\n", new UTF8Encoding(false));
+                }
+                else { File.Delete(indexPath); File.WriteAllText(ledgerPath, "{}", new UTF8Encoding(false)); }
+                Check(AutopilotRun.SettleTransfer(damagedData, null, false, true) == "TRANSFER_CONTINUATION_UNWRITTEN" &&
+                      RtTransferRun(damagedData) == damaged.RunId && !File.Exists(AutopilotRun.ContinuationPath(damagedData)),
+                      "R4c " + damage + " evidence retains transfer and writes no continuation");
+            }
+
+            string noHandoffData = Path.Combine(root, "s6b-indexless-handoff");
+            AutopilotRun.Session noHandoffOwner = RtGateSession(noHandoffData, true, 10);
+            noHandoffOwner.SeriesRunId = noHandoffOwner.RunId;
+            Dictionary<string, object> noHandoffRef = BudgetLedgerFixture(noHandoffData, noHandoffOwner.RunId);
+            File.Delete(AutopilotRun.IndexPath(noHandoffData, noHandoffOwner.RunId));
+            noHandoffRef["index_sha256"] = null;
+            Dictionary<string, object> noHandoffPrior = QualificationPrior(noHandoffOwner.RunId, noHandoffOwner.Label);
+            noHandoffPrior["last_terminal"] = "NEEDS_OWNER_ACTION"; noHandoffPrior["evidence_sha256"] = null;
+            noHandoffPrior["ledger"] = noHandoffRef;
+            AutopilotRun.WriteContinuation(noHandoffData, noHandoffOwner, AutopilotRun.Spend.Zero, noHandoffPrior);
+            byte[] noHandoffBefore = File.ReadAllBytes(AutopilotRun.ContinuationPath(noHandoffData));
+            noHandoffPrior["handoff_sha256"] = new string('c', 64);
+            Check(Throws(() => AutopilotRun.WriteContinuation(noHandoffData, noHandoffOwner, AutopilotRun.Spend.Zero, noHandoffPrior)) &&
+                  SameBytes(noHandoffBefore, File.ReadAllBytes(AutopilotRun.ContinuationPath(noHandoffData))),
+                  "R4c an indexless ledger cannot select a handoff or replace the valid binding");
+
+            foreach (string stopCase in new[] { "global", "future", "passed" })
+            {
+                string stoppedData = Path.Combine(root, "s6b-provider-" + stopCase);
+                AutopilotRun.Session previous = RtGateSession(stoppedData, true, 10);
+                previous.SeriesRunId = previous.RunId;
+                Dictionary<string, object> refLedger = BudgetLedgerFixture(stoppedData, previous.RunId);
+                long nowEpoch = (long)(DateTime.UtcNow - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalSeconds;
+                if (stopCase != "global")
+                {
+                    string ledgerPath = AutopilotRun.LedgerPath(stoppedData, previous.RunId);
+                    Dictionary<string, object> document = Json.ParseStrictObject(File.ReadAllBytes(ledgerPath), 1 << 20, 16, 8192);
+                    document["stop"] = new Dictionary<string, object> { { "provider", "api.github.com" }, { "status", 429 },
+                        { "reset_epoch", nowEpoch + (stopCase == "future" ? 3600 : -3600) }, { "recorded_epoch", nowEpoch - 7200 },
+                        { "evidence", new Dictionary<string, object>() } };
+                    document.Remove("sha256"); document["sha256"] = DelegatedRoute.Sha(DelegatedRoute.Canon(document));
+                    byte[] ledgerBytes = DelegatedRoute.Utf8(DelegatedRoute.Canon(document) + "\n");
+                    File.WriteAllBytes(ledgerPath, ledgerBytes); refLedger["sha256"] = DelegatedRoute.Sha(ledgerBytes);
+                    string indexPath = AutopilotRun.IndexPath(stoppedData, previous.RunId);
+                    Dictionary<string, object> stopIndex = Json.ParseStrictObject(File.ReadAllBytes(indexPath), 65536, 16, 8192);
+                    AutopilotRun.Object(stopIndex, "ledger")["sha256"] = refLedger["sha256"];
+                    byte[] indexBytes = DelegatedRoute.Utf8(DelegatedRoute.Canon(stopIndex) + "\n");
+                    File.WriteAllBytes(indexPath, indexBytes); refLedger["index_sha256"] = DelegatedRoute.Sha(indexBytes);
+                }
+                Dictionary<string, object> previousPrior = QualificationPrior(previous.RunId, previous.Label);
+                previousPrior["last_terminal"] = stopCase == "global" ? "DEFER" : "RATE_LIMITED";
+                previousPrior["evidence_sha256"] = null; previousPrior["ledger"] = refLedger;
+                AutopilotRun.WriteContinuation(stoppedData, previous, AutopilotRun.Spend.Zero, previousPrior);
+                if (stopCase == "global")
+                {
+                    string folder = Path.Combine(stoppedData, "provider-stops");
+                    Directory.CreateDirectory(folder);
+                    var stop = new Dictionary<string, object> { { "schema", "modops.provider-stop.v1" }, { "provider", "api.github.com" },
+                        { "status", 429 }, { "reset_epoch", nowEpoch + 3600 }, { "recorded_epoch", nowEpoch },
+                        { "evidence", new Dictionary<string, object>() } };
+                    File.WriteAllText(Path.Combine(folder, "stop-api.github.com-" + new string('a', 32) + ".json"), DelegatedRoute.Canon(stop) + "\n", new UTF8Encoding(false));
+                }
+                AutopilotRun.Session afterStop = RtGateSession(stoppedData, true);
+                string stoppedGate = DelegatedRoute.StartGate(stoppedData, afterStop);
+                if (stopCase == "passed")
+                { Check(stoppedGate == null && afterStop.Predecessor != null && AutopilotRun.Arguments(afterStop).Contains("--series-ledger-sha256 "), "R4 passed reset dispatches full binding"); }
+                else
+                { Check(stoppedGate == "RATE_LIMITED" && !File.Exists(AutopilotRun.TransferPath(stoppedData)), "R4 " + stopCase + " provider stop refuses without transfer"); }
+            }
+
+            string selectedData = Path.Combine(root, "s6b-selected-handoff");
+            AutopilotRun.Session owner = RtGateSession(selectedData, true, 10);
+            owner.SeriesRunId = owner.RunId;
+            Dictionary<string, object> reference = BudgetLedgerFixture(selectedData, owner.RunId);
+            Dictionary<string, object> handoff = new Dictionary<string, object> {
+                { "schema", "modops.external-file-handoff.v1" }, { "reason", "SYNTHETIC" }, { "community", "synthetic" }, { "author", "Synthetic Author" },
+                { "page_url", "https://example.org/mod" }, { "mod_id", "1" }, { "mod_name", "Synthetic Mod" }, { "file_id", "2" }, { "file_name", "Synthetic" },
+                { "file_version", "1" }, { "archive_name", "Synthetic.zip" }, { "destination", BudgetInput("downloads") },
+                { "rights", new Dictionary<string, object> { { "retrieval", "allowed" }, { "install", "allowed" }, { "other", "unknown" } } },
+                { "expected", new Dictionary<string, object> { { "type", "SHA256" }, { "value", new string('c', 64) } } }, { "observed", "NOT_OBSERVED" },
+                { "integrity", new Dictionary<string, object> { { "expected_sha256", new string('c', 64) }, { "nexus_md5", null }, { "publisher_integrity", "NOT_ESTABLISHED" } } },
+                { "authority", "NONE" }, { "acquisition", "NOT_AUTHORIZED" } };
+            byte[] handoffRaw = DelegatedRoute.Utf8(DelegatedRoute.Canon(handoff) + "\n");
+            string handoffSha = DelegatedRoute.Sha(handoffRaw), handoffRel = "cache/handoffs/external-file-handoff-" + handoffSha + ".json";
+            string handoffPath = Path.Combine(owner.RunDir, handoffRel.Replace('/', Path.DirectorySeparatorChar));
+            Directory.CreateDirectory(Path.GetDirectoryName(handoffPath)); File.WriteAllBytes(handoffPath, handoffRaw);
+            string ip = AutopilotRun.IndexPath(selectedData, owner.RunId);
+            Dictionary<string, object> index = Json.ParseStrictObject(File.ReadAllBytes(ip), 65536, 16, 8192);
+            index["handoffs"] = new object[] { new Dictionary<string, object> { { "path", handoffRel }, { "sha256", handoffSha } } };
+            byte[] indexRaw = DelegatedRoute.Utf8(DelegatedRoute.Canon(index) + "\n"); File.WriteAllBytes(ip, indexRaw);
+            reference["index_sha256"] = DelegatedRoute.Sha(indexRaw);
+            Dictionary<string, object> selectedPrior = QualificationPrior(owner.RunId, owner.Label);
+            selectedPrior["last_terminal"] = "NEEDS_OWNER_ACTION"; selectedPrior["evidence_sha256"] = null;
+            selectedPrior["ledger"] = reference; selectedPrior["handoff_sha256"] = handoffSha;
+            AutopilotRun.WriteContinuation(selectedData, owner, AutopilotRun.Spend.Zero, selectedPrior);
+            AutopilotRun.Session selected = RtGateSession(selectedData, true);
+            Check(DelegatedRoute.StartGate(selectedData, selected) == null, "S6b selected handoff starts with complete binding");
+            AutopilotRun.Session selectedRestored;
+            Check(AutopilotRun.ReadTransfer(selectedData, out selectedRestored) == null && selectedRestored != null &&
+                Json.Str(selectedRestored.Predecessor, "handoff_sha256") == handoffSha &&
+                Json.Str(AutopilotRun.Object(selectedRestored.Predecessor, "ledger"), "index_sha256") == DelegatedRoute.Sha(indexRaw),
+                "S6b restart preserves ledger index and selected handoff");
+            File.AppendAllText(handoffPath, " ");
+            Check(AutopilotRun.ReadTransfer(selectedData, out selectedRestored) == "TRANSFER_INVALID", "S6b selected handoff drift blocks restart");
+
+            string malformed = Path.Combine(root, "s6b-transfer-trial");
+            AutopilotRun.Session session = RtGateSession(malformed, true);
+            DelegatedRoute.StartGate(malformed, session);
+            string transfer = File.ReadAllText(AutopilotRun.TransferPath(malformed));
+            foreach (string trial in new[] { "null", "7", "\"\"" })
+            {
+                string damaged = transfer.Replace("\"trial_id\":" + DelegatedRoute.Canon(session.Label), "\"trial_id\":" + trial);
+                File.WriteAllText(AutopilotRun.TransferPath(malformed), damaged, new UTF8Encoding(false));
+                AutopilotRun.Session held;
+                Check(AutopilotRun.ReadTransfer(malformed, out held) == "TRANSFER_INVALID" && held == null, "Q1 invalid transfer trial refuses " + trial);
+            }
+            File.WriteAllText(AutopilotRun.TransferPath(malformed), transfer.Replace("\"trial_id\":" + DelegatedRoute.Canon(session.Label) + ",", ""), new UTF8Encoding(false));
+            AutopilotRun.Session missing;
+            Check(AutopilotRun.ReadTransfer(malformed, out missing) == "TRANSFER_INVALID", "Q1 missing transfer trial refuses");
+        }
+
         static void S0BudgetCarry(string root)
         {
             string dir = Path.Combine(root, "s0-carry");
             Directory.CreateDirectory(dir);
             string runId = AutopilotRun.NewSession(dir, "target", "downloads", DateTime.UtcNow).RunId;
             AutopilotRun.Spend all = new AutopilotRun.Spend(11, 22, 33, 44, 55, 66, 77, 88);
-            Check(IsAll(all, 11, 22, 33, 44, 55, 66, 77, 88) && all.Arguments() == SpendArgv(11, 22, 33, 44) +
-                  " --series-spent-download-bytes 55 --series-spent-attempts 66 --series-spent-exclusions 77 --series-spent-stage-seconds 88",
+            Check(IsAll(all, 11, 22, 33, 44, 55, 66, 77, 88) && all.Arguments() == SpendArgv(11, 22, 33, 44, 55, 66, 77, 88),
                   "D8 every one of the eight budget items has its own argv flag, the extras in a fixed order");
-            Check(AutopilotRun.Spend.Zero.Arguments() == SpendArgv(0, 0, 0, 0) && new AutopilotRun.Spend(1, 2, 3, 4, 0, 5, 0, 0).Arguments() == SpendArgv(1, 2, 3, 4) + " --series-spent-attempts 5",
-                  "D8 an extra that is zero never appears in the argv (the legacy four-counter argv is unchanged)");
+            Check(AutopilotRun.Spend.Zero.Arguments() == SpendArgv(0, 0, 0, 0) && new AutopilotRun.Spend(1, 2, 3, 4, 0, 5, 0, 0).Arguments() == SpendArgv(1, 2, 3, 4, 0, 5, 0, 0),
+                  "S6b all eight counters are explicit, including zero extras");
             Check(IsAll(all.Add(new AutopilotRun.Spend(1, 1, 1, 1, 1, 1, 1, 1)), 12, 23, 34, 45, 56, 67, 78, 89) && Throws(() => new AutopilotRun.Spend(0, 0, 0, 0, 0, 0, 0, 1L << 42).Add(new AutopilotRun.Spend(0, 0, 0, 0, 0, 0, 0, 1))),
                   "D8 componentwise addition covers every item and never wraps past the bound");
 
             // the durable binding: write, read for the same inputs, every item back
             AutopilotRun.Spend got;
-            Check(AutopilotRun.ReadContinuation(dir, "target", "downloads", out got) == null && got == null, "D8 no binding carries nothing and is no problem");
-            AutopilotRun.WriteContinuation(dir, "target", "downloads", runId, all);
-            Check(AutopilotRun.ReadContinuation(dir, "target", "downloads", out got) == null && IsAll(got, 11, 22, 33, 44, 55, 66, 77, 88), "D8 the binding carries all eight items back for the same inputs");
-            Check(AutopilotRun.ReadContinuation(dir, "TARGET", "Downloads", out got) == null && got != null, "D8 inputs compare as Windows paths do (case-insensitive)");
-            Check(AutopilotRun.ReadContinuation(dir, "other", "downloads", out got) == null && got == null && AutopilotRun.ReadContinuation(dir, "target", "other", out got) == null && got == null,
+            Check(ReadBudgetFixture(dir, "target", "downloads", out got) == null && got == null, "D8 no binding carries nothing and is no problem");
+            WriteBudgetFixture(dir, "target", "downloads", runId, all);
+            Check(ReadBudgetFixture(dir, "target", "downloads", out got) == null && IsAll(got, 11, 22, 33, 44, 55, 66, 77, 88), "D8 the binding carries all eight items back for the same inputs");
+            Check(ReadBudgetFixture(dir, "TARGET", "Downloads", out got) == null && got != null, "D8 inputs compare as Windows paths do (case-insensitive)");
+            Check(ReadBudgetFixture(dir, "other", "downloads", out got) == null && got == null && ReadBudgetFixture(dir, "target", "other", out got) == null && got == null,
                   "D8 a binding for other inputs carries nothing into this run");
             Dictionary<string, object> doc = Json.ParseStrictObject(File.ReadAllBytes(AutopilotRun.ContinuationPath(dir)), 4096, 4, 64);
-            Check(Json.Str(doc, "schema") == AutopilotRun.ContinuationSchema && Json.Str(doc, "run_id") == runId && doc.Count == 5, "D8 the binding names its schema, inputs, run and spend");
+            Check(Json.Str(doc, "schema") == AutopilotRun.ContinuationSchema && Json.Str(doc, "last_run_id") == runId && doc.Count == 11, "D8 the binding names its schema, inputs, run and spend");
 
             // a binding that cannot be trusted refuses, it never reads as a budget of zero
             string valid = File.ReadAllText(AutopilotRun.ContinuationPath(dir), Encoding.UTF8);
             foreach (string bad in new[] { "", "{", "[]", "null", valid.Replace("\"schema\"", "\"schemx\""), valid.Replace(AutopilotRun.ContinuationSchema, "modops.autopilot-continuation.v0"),
-                valid.Replace("\"run_id\"", "\"extra\":1,\"run_id\""), valid.Replace(runId, "run-1"), valid.Replace("\"attempts\":66", "\"attempts\":-1"), valid.Replace("\"attempts\":66", "\"attempts\":66.0"),
+                valid.Replace("\"last_run_id\"", "\"extra\":1,\"last_run_id\""), valid.Replace(runId, "run-1"), valid.Replace("\"attempts\":66", "\"attempts\":-1"), valid.Replace("\"attempts\":66", "\"attempts\":66.0"),
                 valid.Replace("\"attempts\":66", "\"attempts\":\"66\""), valid.Replace("\"attempts\":66", "\"attempts\":4398046511105"), valid.Replace("\"attempts\":66", "\"attempts\":66,\"surprise\":1"),
-                valid.Replace("\"network_requests\":11,", ""), valid.Replace("\"target\":\"target\"", "\"target\":\"\"") })
+                valid.Replace("\"network_requests\":11,", ""), valid.Replace("\"target\":" + DelegatedRoute.Canon(BudgetInput("target")), "\"target\":\"\"") })
             {
                 File.WriteAllText(AutopilotRun.ContinuationPath(dir), bad, new UTF8Encoding(false));
-                Check(AutopilotRun.ReadContinuation(dir, "target", "downloads", out got) == "CONTINUATION_INVALID" && got == null, "D8 a damaged binding refuses: " + (bad.Length > 40 ? bad.Substring(0, 40) : bad));
+                Check(ReadBudgetFixture(dir, "target", "downloads", out got) == "CONTINUATION_INVALID" && got == null, "D8 a damaged binding refuses: " + (bad.Length > 40 ? bad.Substring(0, 40) : bad));
             }
             // review S0-2 E5: a binding that omits any one of the eight counters (the four extras included) is invalid, never a budget with a zero there; an unknown key is invalid too
             File.WriteAllText(AutopilotRun.ContinuationPath(dir), valid, new UTF8Encoding(false));
@@ -2219,22 +2562,22 @@ namespace SkyrimModOps
             {
                 string without = System.Text.RegularExpressions.Regex.Replace(valid, "\"" + counter + "\":[0-9]+,?", "").Replace(",}", "}");
                 File.WriteAllText(AutopilotRun.ContinuationPath(dir), without, new UTF8Encoding(false));
-                Check(without != valid && AutopilotRun.ReadContinuation(dir, "target", "downloads", out got) == "CONTINUATION_INVALID" && got == null, "E5 a binding without " + counter + " refuses with CONTINUATION_INVALID");
+                Check(without != valid && ReadBudgetFixture(dir, "target", "downloads", out got) == "CONTINUATION_INVALID" && got == null, "E5 a binding without " + counter + " refuses with CONTINUATION_INVALID");
             }
             File.WriteAllText(AutopilotRun.ContinuationPath(dir), valid.Replace("\"stage_seconds\":88", "\"stage_seconds\":88,\"surprise\":1"), new UTF8Encoding(false));
-            Check(AutopilotRun.ReadContinuation(dir, "target", "downloads", out got) == "CONTINUATION_INVALID" && got == null, "E5 a binding with an unknown counter key refuses");
+            Check(ReadBudgetFixture(dir, "target", "downloads", out got) == "CONTINUATION_INVALID" && got == null, "E5 a binding with an unknown counter key refuses");
             File.WriteAllText(AutopilotRun.ContinuationPath(dir), valid.Replace("\"download_bytes\":55,\"attempts\":66,\"exclusions\":77,\"stage_seconds\":88", "").Replace(",}", "}"), new UTF8Encoding(false));
-            Check(AutopilotRun.ReadContinuation(dir, "target", "downloads", out got) == "CONTINUATION_INVALID" && got == null, "E5 a binding of the earlier four-counter form refuses (it would read as zero extras)");
+            Check(ReadBudgetFixture(dir, "target", "downloads", out got) == "CONTINUATION_INVALID" && got == null, "E5 a binding of the earlier four-counter form refuses (it would read as zero extras)");
             File.WriteAllText(AutopilotRun.ContinuationPath(dir), valid, new UTF8Encoding(false));
-            Check(AutopilotRun.ReadContinuation(dir, "target", "downloads", out got) == null && IsAll(got, 11, 22, 33, 44, 55, 66, 77, 88), "E5 control: the intact binding still reads");
+            Check(ReadBudgetFixture(dir, "target", "downloads", out got) == null && IsAll(got, 11, 22, 33, 44, 55, 66, 77, 88), "E5 control: the intact binding still reads");
             File.Delete(AutopilotRun.ContinuationPath(dir));
             Directory.CreateDirectory(AutopilotRun.ContinuationPath(dir));
-            Check(AutopilotRun.ReadContinuation(dir, "target", "downloads", out got) == "CONTINUATION_UNREADABLE" && got == null, "D8 a binding that is not a plain file refuses");
+            Check(ReadBudgetFixture(dir, "target", "downloads", out got) == "CONTINUATION_UNREADABLE" && got == null, "D8 a binding that is not a plain file refuses");
             Directory.Delete(AutopilotRun.ContinuationPath(dir));
             Check(AutopilotRun.ClearContinuation(dir), "D8 clearing an absent binding succeeds");
-            AutopilotRun.WriteContinuation(dir, "target", "downloads", runId, all);
-            Check(AutopilotRun.ClearContinuation(dir) && !File.Exists(AutopilotRun.ContinuationPath(dir)), "D8 clearing removes the binding (a non-DEFER end, the owner's Cancel)");
-            Check(Throws(() => AutopilotRun.WriteContinuation(dir, "", "downloads", runId, all)) && Throws(() => AutopilotRun.WriteContinuation(dir, "target", "downloads", runId, null)),
+            WriteBudgetFixture(dir, "target", "downloads", runId, all);
+            Check(AutopilotRun.ClearContinuation(dir) && !File.Exists(AutopilotRun.ContinuationPath(dir)), "D8 clearing removes the binding (a non-carry end or the owner's Cancel)");
+            Check(Throws(() => WriteBudgetFixture(dir, "", "downloads", runId, all)) && Throws(() => WriteBudgetFixture(dir, "target", "downloads", runId, null)),
                   "D8 a binding needs inputs, a run and a spend");
 
             // Spend.TryRead: the four counters are required, the extras optional, nothing else exists
@@ -2266,6 +2609,7 @@ namespace SkyrimModOps
                 Check(exact.Account(first, began.AddMilliseconds(milliseconds)) && exact.Total.StageSeconds == 88 + (milliseconds == 1001 ? 2 : 1),
                       "elapsed ceiling preserves exact whole seconds and never loses a fraction");
             }
+            first.Target = BudgetInput(first.Target); first.Downloads = BudgetInput(first.Downloads);
             AutopilotRun.WriteTransfer(dir, first);
             byte[] retainedTransfer = File.ReadAllBytes(AutopilotRun.TransferPath(dir));
             foreach (DateTime? end in new DateTime?[] { null, began.AddTicks(-1) })
@@ -2283,10 +2627,10 @@ namespace SkyrimModOps
             AutopilotSeries timeOverflow = new AutopilotSeries(new object(), timeLimit);
             Check(!timeOverflow.Account(timeLimit, began.AddMilliseconds(1)) && IsAll(timeOverflow.Total, 0, 0, 0, 0, 0, 0, 0, AutopilotRun.Spend.Limit),
                   "checked cumulative time overflow refuses without partially committing member counters");
-            // a stop is never carried: every terminal but a DEFER, and an interrupted run, end the series
+            // A stop or an interrupted run is never carried; only the designated carry terminals preserve spend.
             foreach (KeyValuePair<string, int> terminal in AutopilotRun.TERMINAL_EXITS)
             {
-                if (terminal.Key == "DEFER") { continue; }
+                if (Array.IndexOf(AutopilotRun.CarryTerminals, terminal.Key) >= 0) { continue; }
                 AutopilotRun.Session s = AutopilotRun.NewSession(dir, "target", "downloads", DateTime.UtcNow);
                 s.SeriesSpent = AutopilotRun.Spend.Zero;
                 s.Finished = true; s.ExitCode = terminal.Value; s.Outcome = ParseSummary(SeriesSummaryJson("FINAL", terminal.Key, terminal.Value, "TOOLS_RUNNING"), terminal.Value);
@@ -2314,6 +2658,7 @@ namespace SkyrimModOps
             string path = Path.Combine(data, "autopilot", runId + ".summary.json");
             Directory.CreateDirectory(Path.GetDirectoryName(path));
             File.WriteAllText(path, json, new UTF8Encoding(false));
+            BudgetLedgerFixture(data, runId);
             return path;
         }
 
@@ -2352,7 +2697,7 @@ namespace SkyrimModOps
                   !Directory.Exists(s1.RunDir) && !File.Exists(s1.SummaryPath) && RtFiles(DelegatedRoute.StartsFolder(d1)) == 0,
                   "E6 the first click start: baseline zero, a transfer bound to the new run, and nothing else written (no run folder, no start record)");
             Dictionary<string, object> tdoc = Json.ParseStrictObject(File.ReadAllBytes(AutopilotRun.TransferPath(d1)), 4096, 4, 64);
-            Check(tdoc.Count == 6 && Json.Str(tdoc, "schema") == "modops.autopilot-transfer.v1" && Json.Str(tdoc, "run_id") == s1.RunId && Json.Str(tdoc, "target") == "target" && Json.Str(tdoc, "downloads") == "downloads" &&
+            Check(tdoc.Count == 9 && Json.Str(tdoc, "schema") == "modops.autopilot-transfer.v2" && Json.Str(tdoc, "run_id") == s1.RunId && Json.Str(tdoc, "target") == BudgetInput("target") && Json.Str(tdoc, "downloads") == BudgetInput("downloads") &&
                   Json.Str(tdoc, "started_utc") == s1.StartedUtc.ToString("o", CultureInfo.InvariantCulture) && tdoc["spent"] is Dictionary<string, object> && ((Dictionary<string, object>)tdoc["spent"]).Count == 8,
                   "E6 the transfer names its schema, inputs, run, start time and all eight baseline counters");
 
@@ -2364,7 +2709,7 @@ namespace SkyrimModOps
             // ---- launcher failure after dispatch followed by a clean DEFER (review S0-2 E6): the next start recovers the spending from the run's own summary
             string d2 = Path.Combine(root, "s0t-restart");
             string runA = AutopilotRun.NewSession(d2, "target", "downloads", DateTime.UtcNow.AddMinutes(-9)).RunId;
-            AutopilotRun.WriteContinuation(d2, "target", "downloads", runA, all);
+            WriteBudgetFixture(d2, "target", "downloads", runA, all);
             AutopilotRun.Session b = RtGateSession(d2, true, 200);
             Check(DelegatedRoute.StartGate(d2, b) == null && IsAll(b.SeriesSpent, 11, 22, 33, 44, 55, 66, 77, 88) && RtTransferRun(d2) == b.RunId, "E6 run B takes over A's budget as its baseline and writes its transfer");
             Check(File.Exists(AutopilotRun.ContinuationPath(d2)), "E6 the binding is not consumed in one step: it stays until B's end is settled");
@@ -2375,8 +2720,8 @@ namespace SkyrimModOps
             Check(DelegatedRoute.StartGate(d2, c) == null && IsAll(c.SeriesSpent, 12, 42, 333, 4044, 55, 66, 77, 88 + 90) && RtTransferRun(d2) == c.RunId,
                   "E6 the replacement launcher's next start recovers A+B from B's summary (counters and the 90 seconds B was alive): never a series of zero; and the transfer now names C");
             AutopilotRun.Spend settled;
-            Check(AutopilotRun.ReadContinuation(d2, "target", "downloads", out settled) == null && IsAll(settled, 12, 42, 333, 4044, 55, 66, 77, 88 + 90) &&
-                  Json.Str(Json.ParseStrictObject(File.ReadAllBytes(AutopilotRun.ContinuationPath(d2)), 4096, 4, 64), "run_id") == b.RunId, "E6 the binding of the settled run B holds the carried total");
+            Check(ReadBudgetFixture(d2, "target", "downloads", out settled) == null && IsAll(settled, 12, 42, 333, 4044, 55, 66, 77, 88 + 90) &&
+                  Json.Str(Json.ParseStrictObject(File.ReadAllBytes(AutopilotRun.ContinuationPath(d2)), 4096, 4, 64), "last_run_id") == b.RunId, "E6 the binding of the settled run B holds the carried total");
 
             // ---- a failed write (review S0-2 E6): the transfer stays, the next start refuses until the write can be made, then carries
             string d3 = Path.Combine(root, "s0t-failed-write");
@@ -2406,7 +2751,7 @@ namespace SkyrimModOps
             DelegatedRoute.StartGate(d4, l1);
             File.SetLastWriteTimeUtc(RtSummaryFile(d4, l1.RunId, RtDefer()), l1.StartedUtc.AddSeconds(30));   // review S0-4 K2: the run ended 30 seconds after it began
             Check(AutopilotRun.SettleTransfer(d4, RtEnded(l1, 4, RtDefer()), false, true) == null && RtTransferRun(d4) == null && File.Exists(AutopilotRun.ContinuationPath(d4)) &&
-                  AutopilotRun.ReadContinuation(d4, "target", "downloads", out got) == null && IsAll(got, 1, 20, 300, 4000, 0, 0, 0, 30),
+                  ReadBudgetFixture(d4, "target", "downloads", out got) == null && IsAll(got, 1, 20, 300, 4000, 0, 0, 0, 30),
                   "E6 a retryable DEFER writes the binding (counters and whole seconds) and then removes the transfer");
             AutopilotRun.Session l2 = RtGateSession(d4, true);
             DelegatedRoute.StartGate(d4, l2);
@@ -2415,7 +2760,7 @@ namespace SkyrimModOps
             foreach (string how in new[] { "stopped", "owner" })
             {
                 string dx = Path.Combine(root, "s0t-drop-" + how);
-                AutopilotRun.WriteContinuation(dx, "target", "downloads", runA, all);
+                WriteBudgetFixture(dx, "target", "downloads", runA, all);
                 AutopilotRun.Session m = RtGateSession(dx, true);
                 DelegatedRoute.StartGate(dx, m);
                 AutopilotRun.Session ended = how == "stopped" ? RtEnded(m, 3, SeriesSummaryJson("REFUSED", "STOPPED", 3, "STOPPED")) : RtEnded(m, 4, RtDefer());
@@ -2439,7 +2784,7 @@ namespace SkyrimModOps
             Check(AutopilotRun.SettleTransfer(d6, orphan, false, true) == "TRANSFER_RUN_UNRESOLVED" && RtTransferRun(d6) == o.RunId && !File.Exists(AutopilotRun.ContinuationPath(d6)),
                   "K2 a restored run whose summary file is absent has no end either: unresolved, the transfer stays and no binding is written");
             File.SetLastWriteTimeUtc(RtSummaryFile(d6, o.RunId, RtDefer()), o.StartedUtc.AddSeconds(50));   // review S0-4 K2: the run ended 50 seconds after it began
-            Check(AutopilotRun.SettleTransfer(d6, orphan, false, true) == null && RtTransferRun(d6) == null && AutopilotRun.ReadContinuation(d6, "target", "downloads", out got) == null && IsAll(got, 1, 20, 300, 4000, 0, 0, 0, 50),
+            Check(AutopilotRun.SettleTransfer(d6, orphan, false, true) == null && RtTransferRun(d6) == null && ReadBudgetFixture(d6, "target", "downloads", out got) == null && IsAll(got, 1, 20, 300, 4000, 0, 0, 0, 50),
                   "E6 a restored run with a retryable DEFER summary carries its spending");
             AutopilotRun.Session o2 = RtGateSession(d6, true);
             DelegatedRoute.StartGate(d6, o2);
@@ -2454,8 +2799,8 @@ namespace SkyrimModOps
             AutopilotRun.Session stranger = RtGateSession(d7, true);
             Check(AutopilotRun.SettleTransfer(d7, RtEnded(stranger, 4, RtDefer()), false, true) == "TRANSFER_OTHER_RUN" && RtTransferRun(d7) == x.RunId, "E6 the end of another run does not settle a transfer");
             string goodTransfer = File.ReadAllText(AutopilotRun.TransferPath(d7));
-            foreach (string bad in new[] { "", "{", "[]", "null", goodTransfer.Replace("\"schema\"", "\"schemx\""), goodTransfer.Replace("modops.autopilot-transfer.v1", "modops.autopilot-transfer.v0"),
-                goodTransfer.Replace("\"run_id\"", "\"extra\":1,\"run_id\""), goodTransfer.Replace(x.RunId, "run-1"), goodTransfer.Replace("\"target\":\"target\"", "\"target\":\"\""),
+            foreach (string bad in new[] { "", "{", "[]", "null", goodTransfer.Replace("\"schema\"", "\"schemx\""), goodTransfer.Replace("modops.autopilot-transfer.v2", "modops.autopilot-transfer.v0"),
+                goodTransfer.Replace("\"run_id\"", "\"extra\":1,\"run_id\""), goodTransfer.Replace(x.RunId, "run-1"), goodTransfer.Replace("\"target\":" + DelegatedRoute.Canon(BudgetInput("target")), "\"target\":\"\""),
                 goodTransfer.Replace("\"started_utc\":\"" + x.StartedUtc.ToString("o", CultureInfo.InvariantCulture) + "\"", "\"started_utc\":\"yesterday\""),
                 goodTransfer.Replace("\"attempts\":0,", ""), goodTransfer.Replace("\"stage_seconds\":0", "\"stage_seconds\":-1"), goodTransfer.Replace("\"stage_seconds\":0", "\"stage_seconds\":0,\"surprise\":1") })
             {
@@ -2477,21 +2822,21 @@ namespace SkyrimModOps
             AutopilotRun.Session blocked = RtGateSession(d8, true);
             Check(DelegatedRoute.StartGate(d8, blocked) == "TRANSFER_UNWRITTEN" && !File.Exists(AutopilotRun.TransferPath(d8)), "E6 a start that cannot write its transfer is refused");
             string d9 = Path.Combine(root, "s0t-release");
-            AutopilotRun.WriteContinuation(d9, "target", "downloads", runA, all);
+            WriteBudgetFixture(d9, "target", "downloads", runA, all);
             AutopilotRun.Session r1 = RtGateSession(d9, true);
             DelegatedRoute.StartGate(d9, r1);
-            Check(AutopilotRun.ClearTransfer(d9) && AutopilotRun.ReadContinuation(d9, "target", "downloads", out got) == null && IsAll(got, 11, 22, 33, 44, 55, 66, 77, 88),
+            Check(AutopilotRun.ClearTransfer(d9) && ReadBudgetFixture(d9, "target", "downloads", out got) == null && IsAll(got, 11, 22, 33, 44, 55, 66, 77, 88),
                   "E6 a start that did not dispatch releases its transfer and leaves the carried binding as it was");
             AutopilotRun.Session r2 = RtGateSession(d9, true);
             Check(DelegatedRoute.StartGate(d9, r2) == null && IsAll(r2.SeriesSpent, 11, 22, 33, 44, 55, 66, 77, 88), "E6 and the next start carries it again, not a budget of zero");
 
             // ---- a binding for other inputs carries nothing into this run and is replaced or dropped when this run ends
             string d10 = Path.Combine(root, "s0t-foreign");
-            AutopilotRun.WriteContinuation(d10, "other-target", "downloads", runA, all);
+            WriteBudgetFixture(d10, "other-target", "downloads", runA, all);
             AutopilotRun.Session f = RtGateSession(d10, true);
             Check(DelegatedRoute.StartGate(d10, f) == null && IsAll(f.SeriesSpent, 0, 0, 0, 0, 0, 0, 0, 0) && RtTransferRun(d10) == f.RunId, "E6 a binding for other inputs carries nothing: the baseline is zero");
             string d10b = Path.Combine(root, "s0t-foreign-downloads");
-            AutopilotRun.WriteContinuation(d10b, "target", "other-downloads", runA, all);
+            WriteBudgetFixture(d10b, "target", "other-downloads", runA, all);
             AutopilotRun.Session fb = RtGateSession(d10b, true);
             Check(DelegatedRoute.StartGate(d10b, fb) == null && IsAll(fb.SeriesSpent, 0, 0, 0, 0, 0, 0, 0, 0) && RtTransferRun(d10b) == fb.RunId, "K1 a binding for other downloads carries nothing either: the baseline is zero");
 
@@ -2526,7 +2871,7 @@ namespace SkyrimModOps
 
             // ---- H2 sequence 1: a live run that exits with no readable summary has an unknown result. The budget is kept (never a budget of zero) and every start is refused
             string d14 = Path.Combine(root, "s0t-unknown-live");
-            AutopilotRun.WriteContinuation(d14, "target", "downloads", runA, all);
+            WriteBudgetFixture(d14, "target", "downloads", runA, all);
             AutopilotRun.Session u14 = RtGateSession(d14, true);
             DelegatedRoute.StartGate(d14, u14);
             AutopilotRun.Session ended14 = u14.Snapshot();
@@ -2558,7 +2903,7 @@ namespace SkyrimModOps
 
             // ---- H2 sequence 2: a launcher-state failure ends the in-memory series object but is not the owner's cancel. The host passes the owner's explicit end on its own
             string d16 = Path.Combine(root, "s0t-state-failure");
-            AutopilotRun.WriteContinuation(d16, "target", "downloads", runA, all);
+            WriteBudgetFixture(d16, "target", "downloads", runA, all);
             AutopilotRun.Session u16 = RtGateSession(d16, true);
             DelegatedRoute.StartGate(d16, u16);
             Check(AutopilotRun.SettleEnd(d16, RtEnded(u16, 4, RtDefer()), false, false) == "TRANSFER_END_UNRECORDED" && RtTransferRun(d16) == u16.RunId && File.Exists(AutopilotRun.ContinuationPath(d16)),
@@ -2592,7 +2937,7 @@ namespace SkyrimModOps
             {
                 Check(AutopilotRun.SettleTransfer(d19, RtEnded(u19, 4, RtDefer()), false, true, u19.StartedUtc.AddSeconds(300)) == "TRANSFER_UNCLEARED" && RtTransferRun(d19) == u19.RunId,
                       "K2 the live settlement wrote the binding but could not remove the transfer");
-                Check(AutopilotRun.ReadContinuation(d19, "target", "downloads", out first19) == null && first19 != null && IsAll(first19, 1, 20, 300, 4000, 0, 0, 0, 90),
+                Check(ReadBudgetFixture(d19, "target", "downloads", out first19) == null && first19 != null && IsAll(first19, 1, 20, 300, 4000, 0, 0, 0, 90),
                       "K2 the binding holds the 90 seconds up to the write of the run's summary: not the 300 of the observation, not the 120 since the run began (" + (first19 == null ? "none" : first19.StageSeconds.ToString()) + ")");
                 bytes19 = File.ReadAllBytes(AutopilotRun.ContinuationPath(d19));
                 foreach (int secondsAfterStart in new[] { 5000, 10, 90, 300 })
@@ -2611,7 +2956,7 @@ namespace SkyrimModOps
             }
             AutopilotRun.Session replay19 = RtGateSession(d19, true);
             AutopilotRun.Spend again19;
-            Check(DelegatedRoute.StartGate(d19, replay19) == null && AutopilotRun.ReadContinuation(d19, "target", "downloads", out again19) == null && again19 != null && IsAll(again19, 1, 20, 300, 4000, 0, 0, 0, 90) &&
+            Check(DelegatedRoute.StartGate(d19, replay19) == null && ReadBudgetFixture(d19, "target", "downloads", out again19) == null && again19 != null && IsAll(again19, 1, 20, 300, 4000, 0, 0, 0, 90) &&
                   SameBytes(File.ReadAllBytes(AutopilotRun.ContinuationPath(d19)), bytes19) && IsAll(replay19.SeriesSpent, 1, 20, 300, 4000, 0, 0, 0, 90) && RtTransferRun(d19) == replay19.RunId,
                   "K2 once the transfer can be removed the next start ends the settlement from the same binding: byte for byte, 90 seconds carried; the transfer is then the new run's");
             // one end value, whichever route settles it and whenever it is observed (the summary was written 90 seconds after the start)
@@ -2621,7 +2966,7 @@ namespace SkyrimModOps
                 AutopilotRun.Session ul = RtGateSession(dl, true, 400);
                 DelegatedRoute.StartGate(dl, ul);
                 File.SetLastWriteTimeUtc(RtSummaryFile(dl, ul.RunId, RtDefer()), ul.StartedUtc.AddSeconds(90));
-                Check(AutopilotRun.SettleTransfer(dl, live ? RtEnded(ul, 4, RtDefer()) : null, false, true, ul.StartedUtc.AddSeconds(live ? 350 : 3000)) == null && AutopilotRun.ReadContinuation(dl, "target", "downloads", out got) == null &&
+                Check(AutopilotRun.SettleTransfer(dl, live ? RtEnded(ul, 4, RtDefer()) : null, false, true, ul.StartedUtc.AddSeconds(live ? 350 : 3000)) == null && ReadBudgetFixture(dl, "target", "downloads", out got) == null &&
                       IsAll(got, 1, 20, 300, 4000, 0, 0, 0, 90) && RtTransferRun(dl) == null,
                       "K2 a " + (live ? "live" : "restored") + " member's end is the 90 seconds up to the write of its summary, whatever the time of the observation");
             }
@@ -2630,7 +2975,7 @@ namespace SkyrimModOps
             AutopilotRun.Session u19c = RtGateSession(d19c, true, 400);
             DelegatedRoute.StartGate(d19c, u19c);
             File.SetLastWriteTimeUtc(RtSummaryFile(d19c, u19c.RunId, RtDefer()), u19c.StartedUtc.AddSeconds(90));
-            Check(AutopilotRun.SettleTransfer(d19c, null, false, true, u19c.StartedUtc.AddSeconds(30)) == null && AutopilotRun.ReadContinuation(d19c, "target", "downloads", out got) == null && IsAll(got, 1, 20, 300, 4000, 0, 0, 0, 30),
+            Check(AutopilotRun.SettleTransfer(d19c, null, false, true, u19c.StartedUtc.AddSeconds(30)) == null && ReadBudgetFixture(d19c, "target", "downloads", out got) == null && IsAll(got, 1, 20, 300, 4000, 0, 0, 0, 30),
                   "K2 a summary dated after the moment it is observed ends the run at that moment, not later");
             foreach (bool live in new[] { true, false })
             {
@@ -2654,9 +2999,9 @@ namespace SkyrimModOps
             AutopilotRun.Session u20 = RtGateSession(d20, true, 30);
             DelegatedRoute.StartGate(d20, u20);
             RtSummaryFile(d20, u20.RunId, RtDefer());
-            AutopilotRun.WriteContinuation(d20, "target", "downloads", u20.RunId, new AutopilotRun.Spend(9, 99, 999, 9999, 7, 8, 9, 5000));
+            WriteBudgetFixture(d20, "target", "downloads", u20.RunId, new AutopilotRun.Spend(9, 99, 999, 9999, 7, 8, 9, 5000));
             byte[] bytes20 = File.ReadAllBytes(AutopilotRun.ContinuationPath(d20));
-            Check(AutopilotRun.SettleTransfer(d20, null, false, true) == null && AutopilotRun.ReadContinuation(d20, "target", "downloads", out got) == null && got.NetworkRequests == 9 && got.NetworkBytes == 99 && got.NexusRequests == 999 &&
+            Check(AutopilotRun.SettleTransfer(d20, null, false, true) == null && ReadBudgetFixture(d20, "target", "downloads", out got) == null && got.NetworkRequests == 9 && got.NetworkBytes == 99 && got.NexusRequests == 999 &&
                   got.DiskBytes == 9999 && got.DownloadBytes == 7 && got.Attempts == 8 && got.Exclusions == 9 && got.StageSeconds == 5000 && SameBytes(File.ReadAllBytes(AutopilotRun.ContinuationPath(d20)), bytes20) && RtTransferRun(d20) == null,
                   "K2 a binding of the same run with larger counters is kept byte for byte; the transfer is then removed");
             // a binding that is there but cannot be trusted stops the settlement instead of being overwritten
@@ -2672,9 +3017,9 @@ namespace SkyrimModOps
             AutopilotRun.Session u22 = RtGateSession(d22, true, 30);
             DelegatedRoute.StartGate(d22, u22);
             RtSummaryFile(d22, u22.RunId, RtDefer());
-            AutopilotRun.WriteContinuation(d22, "target", "downloads", u22.RunId, new AutopilotRun.Spend(0, 0, 0, 0, 0, 0, 0, 1));
+            WriteBudgetFixture(d22, "target", "downloads", u22.RunId, new AutopilotRun.Spend(0, 0, 0, 0, 0, 0, 0, 1));
             byte[] bytes22 = File.ReadAllBytes(AutopilotRun.ContinuationPath(d22));
-            Check(AutopilotRun.SettleTransfer(d22, null, false, true) == null && AutopilotRun.ReadContinuation(d22, "target", "downloads", out got) == null && IsAll(got, 0, 0, 0, 0, 0, 0, 0, 1) &&
+            Check(AutopilotRun.SettleTransfer(d22, null, false, true) == null && ReadBudgetFixture(d22, "target", "downloads", out got) == null && IsAll(got, 0, 0, 0, 0, 0, 0, 0, 1) &&
                   SameBytes(File.ReadAllBytes(AutopilotRun.ContinuationPath(d22)), bytes22) && RtTransferRun(d22) == null,
                   "K2 a persisted binding of the same run with smaller counters is neither lowered nor raised by a settlement: it stays as persisted");
             // and only a binding of THIS run counts as persisted: another run's binding, even with larger counters, is replaced like any earlier baseline
@@ -2682,17 +3027,17 @@ namespace SkyrimModOps
             AutopilotRun.Session u23 = RtGateSession(d23, true, 30);
             DelegatedRoute.StartGate(d23, u23);
             RtSummaryFile(d23, u23.RunId, RtDefer());
-            AutopilotRun.WriteContinuation(d23, "target", "downloads", runA, new AutopilotRun.Spend(9, 99, 999, 9999, 7, 8, 9, 5000));
-            Check(AutopilotRun.SettleTransfer(d23, null, false, true) == null && AutopilotRun.ReadContinuation(d23, "target", "downloads", out got) == null && Is(got, 1, 20, 300, 4000) && got.StageSeconds < 5000 &&
+            WriteBudgetFixture(d23, "target", "downloads", runA, new AutopilotRun.Spend(9, 99, 999, 9999, 7, 8, 9, 5000));
+            Check(AutopilotRun.SettleTransfer(d23, null, false, true) == null && ReadBudgetFixture(d23, "target", "downloads", out got) == null && Is(got, 1, 20, 300, 4000) && got.StageSeconds < 5000 &&
                   RtTransferRun(d23) == null, "H2 a binding that names another run is not this run's persisted value");
 
             // ---- review S0-4 K1: one validator for the continuation binding. A binding that is there with a null, non-string, empty or malformed identity (or a wrong schema, key set or
             // counter) is neither this run's nor another run's: a settlement does not repair it, both files are kept and every later start is refused
             string k1Spent = "{\"network_requests\":9,\"network_bytes\":99,\"nexus_requests\":999,\"disk_bytes\":9999,\"download_bytes\":7,\"attempts\":8,\"exclusions\":9,\"stage_seconds\":5000}";
             Func<string, string, string, string, string> k1Binding = delegate(string schema, string target, string downloads, string run)
-            { return "{\"schema\":" + schema + ",\"target\":" + target + ",\"downloads\":" + downloads + ",\"run_id\":" + run + ",\"spent\":" + k1Spent + "}"; };
+            { return "{\"schema\":" + schema + ",\"target\":" + target + ",\"downloads\":" + downloads + ",\"series_run_id\":" + run + ",\"last_run_id\":" + run + ",\"last_trial_id\":\"Synthetic-prior\",\"last_terminal\":\"NOT_QUALIFIED\",\"evidence_sha256\":\"" + new string('a', 64) + "\",\"ledger\":null,\"handoff_sha256\":null,\"spent\":" + k1Spent + "}"; };
             // every case is a text with the placeholder @RUN@ for the run whose settlement it meets: the identity under test is the only thing wrong with the document
-            string okSchema = "\"modops.autopilot-continuation.v1\"", okTarget = "\"target\"", okDownloads = "\"downloads\"", okRun = "\"@RUN@\"";
+            string okSchema = "\"modops.autopilot-continuation.v2\"", okTarget = DelegatedRoute.Canon(BudgetInput("target")), okDownloads = DelegatedRoute.Canon(BudgetInput("downloads")), okRun = "\"@RUN@\"";
             List<string> k1Labels = new List<string>(), k1Texts = new List<string>();
             foreach (string field in new[] { "schema", "target", "downloads", "run_id" })
             {
@@ -2707,8 +3052,8 @@ namespace SkyrimModOps
             }
             string k1Ok = k1Binding(okSchema, okTarget, okDownloads, okRun);
             k1Labels.Add("an unknown extra key"); k1Texts.Add(k1Ok.Replace("\"spent\":", "\"extra\":1,\"spent\":"));
-            k1Labels.Add("no target key"); k1Texts.Add(k1Ok.Replace("\"target\":\"target\",", ""));
-            k1Labels.Add("no run_id key"); k1Texts.Add(k1Ok.Replace("\"run_id\":\"@RUN@\",", ""));
+            k1Labels.Add("no target key"); k1Texts.Add(k1Ok.Replace("\"target\":" + okTarget + ",", ""));
+            k1Labels.Add("no run_id key"); k1Texts.Add(k1Ok.Replace("\"last_run_id\":\"@RUN@\",", ""));
             k1Labels.Add("seven counters"); k1Texts.Add(k1Ok.Replace("\"attempts\":8,", ""));
             k1Labels.Add("a negative counter"); k1Texts.Add(k1Ok.Replace("\"stage_seconds\":5000", "\"stage_seconds\":-1"));
             k1Labels.Add("a fractional counter"); k1Texts.Add(k1Ok.Replace("\"stage_seconds\":5000", "\"stage_seconds\":5.5"));
@@ -2728,7 +3073,7 @@ namespace SkyrimModOps
                 AutopilotRun.Session nextk = RtGateSession(dk, true);
                 string viaGate = DelegatedRoute.StartGate(dk, nextk);
                 AutopilotRun.Spend ofRun, carriedK;
-                string viaOfRun = AutopilotRun.ReadContinuationOfRun(dk, uk.RunId, out ofRun), viaCarried = AutopilotRun.ReadContinuation(dk, "target", "downloads", out carriedK);
+                string viaOfRun = AutopilotRun.ReadContinuationOfRun(dk, uk.RunId, out ofRun), viaCarried = ReadBudgetFixture(dk, "target", "downloads", out carriedK);
                 Check(viaEnd == "CONTINUATION_INVALID" && viaRestart == "CONTINUATION_INVALID" && viaGate == "CONTINUATION_INVALID" && viaOfRun == "CONTINUATION_INVALID" && viaCarried == "CONTINUATION_INVALID" && ofRun == null && carriedK == null &&
                       SameBytes(File.ReadAllBytes(AutopilotRun.ContinuationPath(dk)), k1Binding0) && SameBytes(File.ReadAllBytes(AutopilotRun.TransferPath(dk)), k1Transfer0) && RtTransferRun(dk) == uk.RunId && !Directory.Exists(nextk.RunDir),
                       "K1 a binding with " + k1Labels[k1i] + ": the live end, the restart settlement, the next start and both readers refuse it (" + viaEnd + "," + viaRestart + "," + viaGate + "," + viaOfRun + "," + viaCarried + "); both files are as they were");
@@ -2743,8 +3088,8 @@ namespace SkyrimModOps
             DelegatedRoute.StartGate(dkc, ukc);
             RtSummaryFile(dkc, ukc.RunId, RtDefer());
             File.WriteAllText(AutopilotRun.ContinuationPath(dkc), k1Binding(okSchema, okTarget, okDownloads, "\"" + runA + "\""), new UTF8Encoding(false));
-            Check(AutopilotRun.SettleEnd(dkc, RtEnded(ukc, 4, RtDefer()), false, true) == null && RtTransferRun(dkc) == null && AutopilotRun.ReadContinuation(dkc, "target", "downloads", out got) == null && Is(got, 1, 20, 300, 4000) &&
-                  Json.Str(Json.ParseStrictObject(File.ReadAllBytes(AutopilotRun.ContinuationPath(dkc)), 4096, 4, 64), "run_id") == ukc.RunId,
+            Check(AutopilotRun.SettleEnd(dkc, RtEnded(ukc, 4, RtDefer()), false, true) == null && RtTransferRun(dkc) == null && ReadBudgetFixture(dkc, "target", "downloads", out got) == null && Is(got, 1, 20, 300, 4000) &&
+                  Json.Str(Json.ParseStrictObject(File.ReadAllBytes(AutopilotRun.ContinuationPath(dkc)), 4096, 4, 64), "last_run_id") == ukc.RunId,
                   "K1 control: a well-formed binding of another run is replaced by this run's settlement");
 
             // ---- review S0-5 L1: an automatic end that is not the owner's explicit Stop or Cancel validates the binding before it drops it. A run that ends in any way but a retryable DEFER
@@ -2771,14 +3116,14 @@ namespace SkyrimModOps
             }
             // controls: a well-formed binding (of another run) and no binding at all are dropped by a non-retryable end, as before
             string dl1c = Path.Combine(root, "s0t-l1-control");
-            AutopilotRun.WriteContinuation(dl1c, "target", "downloads", runA, all);
+            WriteBudgetFixture(dl1c, "target", "downloads", runA, all);
             AutopilotRun.Session ul1c = RtGateSession(dl1c, true, 30);
             DelegatedRoute.StartGate(dl1c, ul1c);
             RtSummaryFile(dl1c, ul1c.RunId, l1Stopped);
             Check(AutopilotRun.SettleEnd(dl1c, RtEnded(ul1c, 3, l1Stopped), false, true) == null && !File.Exists(AutopilotRun.ContinuationPath(dl1c)) && RtTransferRun(dl1c) == null,
                   "L1 control: a well-formed binding is dropped by a non-retryable live end");
             string dl1d = Path.Combine(root, "s0t-l1-control-restored");
-            AutopilotRun.WriteContinuation(dl1d, "target", "downloads", runA, all);
+            WriteBudgetFixture(dl1d, "target", "downloads", runA, all);
             AutopilotRun.Session ul1d = RtGateSession(dl1d, true, 30);
             DelegatedRoute.StartGate(dl1d, ul1d);
             RtSummaryFile(dl1d, ul1d.RunId, l1Stopped);
@@ -2806,7 +3151,7 @@ namespace SkyrimModOps
                 AutopilotRun.Session ul2 = RtGateSession(dl2, true, 30);
                 DelegatedRoute.StartGate(dl2, ul2);
                 RtSummaryFile(dl2, ul2.RunId, RtDefer());
-                AutopilotRun.WriteContinuation(dl2, l2Field == "target" ? "other-target" : "target", l2Field == "downloads" ? "other-downloads" : "downloads", ul2.RunId, new AutopilotRun.Spend(9, 99, 999, 9999, 7, 8, 9, 5000));
+                WriteBudgetFixture(dl2, l2Field == "target" ? "other-target" : "target", l2Field == "downloads" ? "other-downloads" : "downloads", ul2.RunId, new AutopilotRun.Spend(9, 99, 999, 9999, 7, 8, 9, 5000));
                 byte[] l2Binding0 = File.ReadAllBytes(AutopilotRun.ContinuationPath(dl2)), l2Transfer0 = File.ReadAllBytes(AutopilotRun.TransferPath(dl2));
                 string l2Live = AutopilotRun.SettleEnd(dl2, RtEnded(ul2, 4, RtDefer()), false, true);
                 string l2Restored = AutopilotRun.SettleTransfer(dl2, null, false, true);
@@ -2820,7 +3165,7 @@ namespace SkyrimModOps
                 AutopilotRun.Session ul2c = RtGateSession(dl2c, true, 30);
                 DelegatedRoute.StartGate(dl2c, ul2c);
                 RtSummaryFile(dl2c, ul2c.RunId, RtDefer());
-                AutopilotRun.WriteContinuation(dl2c, l2Field == "target" ? "TARGET" : "target", l2Field == "downloads" ? "DOWNLOADS" : "downloads", ul2c.RunId, new AutopilotRun.Spend(9, 99, 999, 9999, 7, 8, 9, 5000));
+                WriteBudgetFixture(dl2c, l2Field == "target" ? "TARGET" : "target", l2Field == "downloads" ? "DOWNLOADS" : "downloads", ul2c.RunId, new AutopilotRun.Spend(9, 99, 999, 9999, 7, 8, 9, 5000));
                 byte[] l2cBinding0 = File.ReadAllBytes(AutopilotRun.ContinuationPath(dl2c));
                 AutopilotRun.Session l2cNext = RtGateSession(dl2c, true);
                 Check(AutopilotRun.SettleEnd(dl2c, RtEnded(ul2c, 4, RtDefer()), false, true) == null && RtTransferRun(dl2c) == null && SameBytes(File.ReadAllBytes(AutopilotRun.ContinuationPath(dl2c)), l2cBinding0) &&

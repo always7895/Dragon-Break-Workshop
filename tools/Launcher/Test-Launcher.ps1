@@ -318,30 +318,30 @@ foreach ($forbidden in @('KillRunning', 'ClearStop', 'RequestStop(', 'ReadAutopi
 # AutopilotRun.cs and the page: the continuation binding exists, the wait and the guarded-process list do not (review S0-1 D7, D8).
 function Get-RunFlat([string]$source) { [regex]::Replace([regex]::Replace($source, '//[^\r\n]*', ''), '\s+', ' ') }
 $deferForbidden = @('enum WaitResult', 'WaitResult Wait(', 'GUARDED_TOOLS', 'bool Guarded(', 'SERIES_MAX_RUNS', 'public AutopilotRun.Session Next(', 'SeriesNext', 'SeriesWaiting', 'ap.series.wait')
-$deferRequired = @('public const string ContinuationSchema = "modops.autopilot-continuation.v1";', 'public static string ReadContinuation(string dataRoot, string target, string downloads, out Spend carried)',
-  'public static void WriteContinuation(string dataRoot, string target, string downloads, string runId, Spend spent)', 'public static bool ClearContinuation(string dataRoot)',
+$deferRequired = @('public const string ContinuationSchema = "modops.autopilot-continuation.v2";', 'public static string ReadContinuation(string dataRoot, string target, string downloads, out Binding carried)',
+  'public static void WriteContinuation(string dataRoot, Session session, Spend spent, Dictionary<string, object> prior)', 'public static bool ClearContinuation(string dataRoot)',
   'public static readonly string[] SERIES_EXTRA = { "download_bytes", "attempts", "exclusions", "stage_seconds" };',
   'public static string ContinuationPath(string dataRoot) { return Path.Combine(Path.Combine(dataRoot, "autopilot"), "continuation.json"); }',
   'Ticket = ticket; first = session.Snapshot(); RunId = first.RunId; Runs = 1; Total = session.SeriesSpent;',
-  'public const string TransferSchema = "modops.autopilot-transfer.v1";', 'public static string SettleTransfer(string dataRoot, Session ended, bool ownerEnded, bool endRecorded)',
+  'public const string TransferSchema = "modops.autopilot-transfer.v2";', 'public static string SettleTransfer(string dataRoot, Session ended, bool ownerEnded, bool endRecorded)',
   'public static bool TryReadExact(Dictionary<string, object> d, out Spend value)',
   'if (!Spend.TryReadExact(Object(d, "spent"), out spent)) { return "CONTINUATION_INVALID"; }', '!Spend.TryReadExact(Object(d, "spent"), out baseline)) { return "TRANSFER_INVALID"; }',
-  'try { WriteContinuation(dataRoot, baseline.Target, baseline.Downloads, baseline.RunId, tally.Total); } catch (Exception) { return "TRANSFER_CONTINUATION_UNWRITTEN"; }',
+  'WriteContinuation(dataRoot, baseline, tally.Total, prior);',
   # review S0-3 H2: only a validated outcome settles a transfer, and the owner's end is told to the settle explicitly
   'if (member.Outcome == null) { return "TRANSFER_RUN_UNRESOLVED"; }',
   # review S0-4 K1 and K2: one validator for both binding readers (every identity a nonempty string, the run id in its syntax), the replay keeps this run's own binding unchanged
   # and only retries the removal of the transfer, and the run's end is the one durable value of its summary for live and restored members, never the time of the settlement
-  'static string ReadBinding(string dataRoot, out Binding binding)', 'string schema = d["schema"] as string, target = d["target"] as string, downloads = d["downloads"] as string, run = d["run_id"] as string;',
-  'if (schema != ContinuationSchema || string.IsNullOrEmpty(target) || string.IsNullOrEmpty(downloads) || run == null ||',
-  'if (binding != null && string.Equals(binding.Target, target, StringComparison.OrdinalIgnoreCase) && string.Equals(binding.Downloads, downloads, StringComparison.OrdinalIgnoreCase)) { carried = binding.Spent; }',
+  'static string ReadBinding(string dataRoot, out Binding binding)', 'Str(d, "schema") != ContinuationSchema || !Absolute(Str(d, "target")) || !Absolute(Str(d, "downloads")) || !RunId(Str(d, "series_run_id"))',
+  'ValidatePrior(dataRoot, prior);',
+  'if (binding != null && string.Equals(binding.Target, target, StringComparison.OrdinalIgnoreCase) && string.Equals(binding.Downloads, downloads, StringComparison.OrdinalIgnoreCase)) { carried = binding; }',
   'if (binding != null && string.Equals(binding.RunId, runId, StringComparison.Ordinal))',
   # review S0-5 L2: this run's completed settlement is a binding whose run id, target and downloads all name the transfer; review S0-5 L1: an automatic end that drops the binding
   # validates it first
   '(target != null && !string.Equals(binding.Target, target, StringComparison.OrdinalIgnoreCase)) ||',
   '(downloads != null && !string.Equals(binding.Downloads, downloads, StringComparison.OrdinalIgnoreCase))) { return "CONTINUATION_INVALID"; }',
-  'ReadContinuationOfRun(dataRoot, baseline.RunId, baseline.Target, baseline.Downloads, out persisted);',
+  'string persistedProblem = ReadBinding(dataRoot, out persisted);',
   'string existingProblem = ReadBinding(dataRoot, out existing);', 'if (existingProblem != null) { return existingProblem; }',
-  'if (persisted != null) { return ClearTransfer(dataRoot) ? null : "TRANSFER_UNCLEARED"; }', 'if (!TryRunEnded(baseline, observedUtc, out runEnded)) { return "TRANSFER_RUN_UNRESOLVED"; }',
+  'if (persisted != null && persisted.RunId == baseline.RunId)', 'if (!TryRunEnded(baseline, observedUtc, out runEnded)) { return "TRANSFER_RUN_UNRESOLVED"; }',
   'if (!tally.Account(counted, runEnded)) { return "TRANSFER_ACCOUNTING"; }',
   'public static string ReadContinuationOfRun(string dataRoot, string runId, out Spend spent)', 'public static string SettleEnd(string dataRoot, Session ended, bool ownerCancelled, bool stateSaved)',
   'return SettleTransfer(dataRoot, ended, ownerCancelled || PendingStop(dataRoot).Pending, stateSaved);')
@@ -812,7 +812,7 @@ $routePins = @(
     'string unsettled = AutopilotRun.SettleTransfer(dataRoot, null, false, true); if (unsettled != null) { return unsettled; }',
     'if (s.ObservedLaunch || s.StartedBy != AutopilotRun.ClickStart) { return null; }',
     'string unreadable = AutopilotRun.ReadContinuation(dataRoot, s.Target, s.Downloads, out carried); if (unreadable != null) { return unreadable; }',
-    's.SeriesSpent = carried != null ? carried : AutopilotRun.Spend.Zero;',
+    'string bindingProblem = AutopilotRun.AdoptBinding(dataRoot, s, carried); if (bindingProblem != null) { return bindingProblem; }',
     'try { AutopilotRun.WriteTransfer(dataRoot, s); } catch (Exception) { return "TRANSFER_UNWRITTEN"; }') }
   @{ File = 'DelegatedRoute.cs'; Name = 'ClearStopAction (review S0-2 E1): the same state checks as before, then a refusal; it deletes, audits and binds nothing'; Region = '(?s)public static string ClearStopAction\(.*?(?=public static string ResumeAction)'; Texts = @(
     'public static string ClearStopAction(Context c, ActionSpec a) { string late = c.LateCheck(); if (late != null) { return late; }',
@@ -1166,7 +1166,7 @@ try {
   # Normal-path state-machine checks use a fresh synthetic evidence root; no MO2/game files are touched.
   $newListOut = Join-Path ([IO.Path]::GetTempPath()) ('modops-new-list-tests-' + [guid]::NewGuid().ToString('N') + '.exe')
   $newListArgs = @('/nologo', '/target:exe', '/codepage:65001', '/main:SkyrimModOps.NewModlistChecks', "/out:$newListOut") +
-                 ($refs | ForEach-Object { "/reference:$_" }) + @((Join-Path $PSScriptRoot 'Core.cs'), (Join-Path $PSScriptRoot 'AutopilotRun.cs'), (Join-Path $PSScriptRoot 'NewModlist.cs'), (Join-Path $PSScriptRoot 'tests\NewModlistChecks.cs'))
+                 ($refs | ForEach-Object { "/reference:$_" }) + @((Join-Path $PSScriptRoot 'Core.cs'), (Join-Path $PSScriptRoot 'AutopilotRun.cs'), (Join-Path $PSScriptRoot 'NewModlist.cs'), (Join-Path $PSScriptRoot 'DelegatedRoute.cs'), (Join-Path $PSScriptRoot 'ObservedLaunch.cs'), (Join-Path $PSScriptRoot 'tests\NewModlistChecks.cs'))
   try {
     & $csc @newListArgs
     if ($LASTEXITCODE -ne 0) { throw "new-list launcher checks failed to compile (exit $LASTEXITCODE)" }

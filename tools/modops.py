@@ -23380,6 +23380,20 @@ SERIES_SPENT_EXTRA = ("download_bytes", "attempts", "exclusions", "stage_seconds
 
 def cmd_autopilot(args):
     given = vars(args).get  # a hand-built namespace (as tests build it) simply lacks the options it does not set
+    ledger_keys = ("series_ledger", "series_ledger_sha256", "series_ledger_series")
+    ledger_args = {k: given(k) for k in ledger_keys}
+    has_ledger = any(v is not None for v in ledger_args.values())
+    prior_qualification = given("prior_qualification_sha256")
+    if prior_qualification is not None:
+        if not isinstance(prior_qualification, str) or not re.fullmatch(r"[0-9a-f]{64}", prior_qualification):
+            args.series_spent_error("--prior-qualification-sha256 must be 64 lowercase hexadecimal characters")
+        if (given("recover_launch") is not None or given("verify_launch_marker") is not None
+                or given("observed_launch") or given("owner_handoff_sha256") is not None):
+            args.series_spent_error("--prior-qualification-sha256 conflicts with recovery, inspection, launch or handoff selection")
+    if has_ledger and (given("recover_launch") is not None or given("verify_launch_marker") is not None):
+        args.series_spent_error("--series-ledger-* cannot be combined with recovery or marker verification")
+    if has_ledger and not all(v is not None for v in ledger_args.values()):
+        args.series_spent_error("--series-ledger, --series-ledger-sha256 and --series-ledger-series must be given together")
     if given("recover_launch") is not None:  # S5a-3b: the owner-started rollback of a dead observed-launch run; no run, no other option
         if (given("verify_launch_marker") is not None or any(given(k) is not None for k in ("run", "downloads", "target_mo2", "trial", "report", "session", "json"))
                 or given("observed_launch") is True or any(vars(args).get("series_spent_" + k) is not None for k in SERIES_SPENT_KEYS + SERIES_SPENT_EXTRA)):
@@ -23402,7 +23416,7 @@ def cmd_autopilot(args):
     spent = {k: vars(args).get("series_spent_" + k) for k in keys}
     extra = {k: vars(args).get("series_spent_" + k) for k in SERIES_SPENT_EXTRA if vars(args).get("series_spent_" + k) is not None}   # AUTO-S0 repair (D8)
     observed = given("observed_launch") is True
-    if observed and (any(v is not None for v in spent.values()) or extra):  # S5a-0b P0: a launch run is a separate single run, before any run exists
+    if observed and (has_ledger or any(v is not None for v in spent.values()) or extra):  # a launch run is never a series member
         print("HARD_STOP: AUTOPILOT_ARGS_CONFLICT; report: not written")
         print("--observed-launch cannot be combined with --series-spent-*: a run that requests a launch is never a series member.")
         return 1
@@ -23415,6 +23429,28 @@ def cmd_autopilot(args):
     if not re.fullmatch(NEW_PLAN_RUNTIME, args.runtime):
         print("autopilot: --runtime must be a dotted game version", file=sys.stderr)
         return 2
+    if has_ledger:
+        if any(v is None for v in spent.values()) or set(spent) != set(SERIES_SPENT_KEYS + SERIES_SPENT_EXTRA):
+            args.series_spent_error("--series-ledger-* requires all eight series-spent counters")
+        ap, autonomy = toolkit_sibling("autopilot"), toolkit_sibling("autonomy")
+        try:
+            policy = autonomy.load_policy(Path(autonomy.__file__).resolve().parents[1] / autonomy.POLICY_PATH)
+            bound = ap.series_ledger_gate(ledger_args["series_ledger"], spent, policy,
+                sha256=ledger_args["series_ledger_sha256"], series=ledger_args["series_ledger_series"],
+                runs_root=Path(args.run).parent, run=args.run, downloads=args.downloads, target=args.target_mo2, trial=args.trial)
+            ledger_args["series_ledger"] = bound
+        except Exception as exc:
+            stop = exc if isinstance(exc, ap.Stop) else ap.Stop("AUTOPILOT_SERIES_LEDGER_INVALID")
+            print(f"{stop.terminal}: {stop.code}; report: not written")
+            return stop.exit_code
+    if prior_qualification is not None:
+        ap = toolkit_sibling("autopilot")
+        try:
+            ap.prior_qualification_gate(args.run, args.downloads, args.target_mo2, args.trial, spent, prior_qualification,
+                ledger=args.series_ledger, ledger_sha256=args.series_ledger_sha256, ledger_series=args.series_ledger_series)
+        except ap.Stop as stop:
+            print(f"{stop.terminal}: {stop.code}; report: not written")
+            return stop.exit_code
     # AUTO-FONT: only a fresh dedicated-instance run gets a private pinned archive,
     # before the normal preflight snapshots the downloads folder. Existing runs,
     # marker inspection, recovery and every non-dedicated target stay read-only.
@@ -23446,7 +23482,8 @@ def cmd_autopilot(args):
     if result is None:
         result = toolkit_sibling("autopilot").run_downloads(
             args.run, args.downloads, args.target_mo2, args.trial, args.runtime, report=args.report,
-            **({"series_spent": spent} if all(v is not None for v in spent.values()) else {}), **({"observed_launch": True} if observed else {}))
+            **({"series_spent": spent} if all(v is not None for v in spent.values()) else {}), **({"observed_launch": True} if observed else {}),
+            **(ledger_args if has_ledger else {}), **({"prior_qualification_sha256": prior_qualification} if prior_qualification is not None else {}))
     print(f"{result['terminal']}: {result['code']}; report: {result.get('report_path', 'not written')}")
     if result.get("summary") == "NOT_WRITTEN":
         print(f"warning: summary NOT_WRITTEN: {result['summary_error']}")
@@ -23817,6 +23854,10 @@ def main(argv=None):
         p.add_argument("--series-spent-" + counter, type=series_spent_integer, help="spend by earlier launcher series members; all four or none")
     for counter in ("download-bytes", "attempts", "exclusions", "stage-seconds"):
         p.add_argument("--series-spent-" + counter, type=series_spent_integer, help="optional further spend carried to a new run (only with all four counters)")
+    p.add_argument("--series-ledger", help="exact ledger file of the preceding owned run; requires all eight spend counters")
+    p.add_argument("--series-ledger-sha256", help="SHA256 of the exact predecessor ledger file bytes")
+    p.add_argument("--series-ledger-series", help="canonical predecessor ledger series SHA256")
+    p.add_argument("--prior-qualification-sha256", help="prior qualification digest from the validated launcher transfer; checked again at S4")
     p.set_defaults(func=cmd_autopilot, guard=lambda args: setattr(args, "write_report", None), series_spent_error=p.error)
     p = sub.add_parser("autonomy-status", help="read-only autonomy policy, unsigned-HEAD binding and consent status")
     p.add_argument("--json", help="also write the status JSON here"); p.set_defaults(func=cmd_autonomy_status)

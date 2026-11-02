@@ -98,6 +98,9 @@ namespace SkyrimModOps
             { "ap.result.STOPPED", new[] { "已停止：若要繼續，請自行清除停止要求後開始新的執行。", "Stopped: to continue, clear the stop request yourself and start a new run." } },
             { "ap.result.AUDIT_FINDINGS", new[] { "靜態稽核發現問題，請查看報告。", "Static audit findings: inspect the report." } },
             { "ap.result.NOTHING_ELIGIBLE", new[] { "沒有符合資格的候選。", "Nothing eligible." } },
+            { "ap.result.NEEDS_OWNER_ACTION", new[] { "需要人工處理；共用預算已保留，不會自動重試。", "Owner action is required; shared spend is retained, with no automatic retry." } },
+            { "ap.result.NOT_QUALIFIED", new[] { "資格未通過；新執行必須提供已變更的資格證據。", "Not qualified; a fresh run requires changed qualification evidence." } },
+            { "ap.result.UNKNOWN", new[] { "資格證據不足；共用預算已保留，不能以重複開始代替證據更新。", "Qualification is unknown; spend is retained and another Start cannot substitute for changed evidence." } },
             { "ap.result.OVER_BUDGET", new[] { "超出預算，沒有完成試用安裝。", "Over budget; trial install not completed." } },
             { "ap.result.PINS_CONTRADICT", new[] { "固定候選互相矛盾，請查看紀錄。", "Candidate pins contradict; see the log." } },
             { "ap.result.PIN_INVALID", new[] { "固定候選無效，請查看紀錄。", "Invalid candidate pin; see the log." } },
@@ -1644,6 +1647,7 @@ namespace SkyrimModOps
                 { "started_utc", s.StartedUtc.ToString("o", CultureInfo.InvariantCulture) },
                 { "label", s.Label }, { "target", s.Target }, { "downloads", s.Downloads }, { "summary_absent", s.SummaryAbsent } };
             if (s.ObservedLaunch) { record["observed_launch"] = true; }  // written only for an observed run, so every other record keeps its bytes
+            if (s.SeriesSpent != null) { record["series_member"] = true; }
             return record;
         }
 
@@ -1662,6 +1666,17 @@ namespace SkyrimModOps
             {
                 if (!(observed is bool)) { throw new InvalidDataException("Invalid saved observed-launch flag."); }
                 observedLaunch = (bool)observed;
+            }
+            object seriesMember;
+            if (record.TryGetValue("series_member", out seriesMember))
+            {
+                if (!(seriesMember is bool) || !(bool)seriesMember || observedLaunch) { throw new InvalidDataException("Invalid saved series flag."); }
+                AutopilotRun.Session transfer;
+                if (AutopilotRun.ReadTransfer(dataRoot, out transfer) != null || transfer == null || transfer.RunId != id ||
+                    transfer.Label != Json.Str(record, "label") || transfer.Target != Json.Str(record, "target") ||
+                    transfer.Downloads != Json.Str(record, "downloads") || transfer.StartedUtc != started)
+                { throw new InvalidDataException("Saved session does not match its durable transfer."); }
+                return transfer;
             }
             return new AutopilotRun.Session { ObservedLaunch = observedLaunch, RunId = id, RunDir = Path.Combine(dataRoot, "autopilot", id),
                 SummaryPath = Path.Combine(dataRoot, "autopilot", id + ".summary.json"), StartedUtc = started,

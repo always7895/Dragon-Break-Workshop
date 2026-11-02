@@ -35,6 +35,8 @@ namespace SkyrimModOps
             public string RunId, RunDir, SummaryPath, Label, Target, Downloads;
             public DateTime StartedUtc;
             public Spend SeriesSpent;
+            public string SeriesRunId;
+            public Dictionary<string, object> Predecessor;
             public bool SummaryAbsent;
             public int ExitCode;
             public Dictionary<string, object> Outcome;
@@ -48,6 +50,7 @@ namespace SkyrimModOps
             {
                 Session copy = (Session)MemberwiseClone();
                 copy.Outcome = Clone(Outcome);
+                copy.Predecessor = Clone(Predecessor);
                 return copy;
             }
             static Dictionary<string, object> Clone(Dictionary<string, object> source)
@@ -227,12 +230,13 @@ namespace SkyrimModOps
             catch (Exception) { return ""; }
         }
 
-        public static byte[] ReadPlain(string path, int limit, FileShare share = FileShare.Read)
+        public static byte[] ReadPlain(string path, int limit, FileShare share = FileShare.Read, bool singleLink = false)
         {
             Entry entry = Inspect(path);
             if (!entry.PlainFile || entry.Error != null) { throw new IOException("Not a readable plain file."); }
             using (FileStream f = new FileStream(path, FileMode.Open, FileAccess.Read, share))
             {
+                if (singleLink) { DelegatedRoute.RequireSingleLink(f.SafeFileHandle); }
                 if (f.Length > limit) { throw new IOException("File exceeds limit."); }
                 using (MemoryStream output = new MemoryStream())
                 {
@@ -243,6 +247,7 @@ namespace SkyrimModOps
                         if (output.Length + n > limit) { throw new IOException("File exceeds limit."); }
                         output.Write(buffer, 0, n);
                     }
+                    if (singleLink) { DelegatedRoute.RequireSingleLink(f.SafeFileHandle); }
                     return output.ToArray();
                 }
             }
@@ -252,6 +257,7 @@ namespace SkyrimModOps
         public const string HONESTY = "automated-policy trial install; not a human review, not runtime QA, not FINAL_ACCEPT; quality unassessed";
         public static readonly Dictionary<string, int> TERMINAL_EXITS = new Dictionary<string, int>(StringComparer.Ordinal) {
             { "HARD_STOP", 1 }, { "FAIL", 1 }, { "ROLLBACK_FAILED", 5 }, { "DEFER", 4 }, { "RATE_LIMITED", 4 }, { "TRIAL_INSTALLED_AUDITED", 0 },
+            { "NEEDS_OWNER_ACTION", 3 }, { "NOT_QUALIFIED", 3 }, { "UNKNOWN", 3 },
             { "TRIAL_INSTALLED_AUDIT_INCOMPLETE", 3 }, { "AUDIT_FINDINGS", 3 }, { "NOTHING_ELIGIBLE", 3 }, { "OVER_BUDGET", 3 },
             { "PINS_CONTRADICT", 3 }, { "PIN_INVALID", 3 }, { "ROUTE_WOULD_FETCH", 3 }, { "TOOL_MISSING", 3 },
             { "STOPPED", 3 }, { "CAP_REACHED", 3 }, { "AUTONOMY_DISABLED", 3 }, { "TRIAL_CODE_SIGNALS_ONLY", 3 }
@@ -266,6 +272,7 @@ namespace SkyrimModOps
         public static readonly string[] FORMAL_STATUSES = { "PASS", "NOT_CONFIGURED", "CHANGED", "UNVERIFIED" };
         public static readonly string[] SUMMARY_CODES = {
             "HARD_STOP", "FAIL", "ROLLBACK_FAILED", "DEFER", "RATE_LIMITED", "TRIAL_INSTALLED_AUDITED", "TRIAL_INSTALLED_AUDIT_INCOMPLETE",
+            "NEEDS_OWNER_ACTION", "NOT_QUALIFIED", "UNKNOWN",
             "AUDIT_FINDINGS", "NOTHING_ELIGIBLE", "OVER_BUDGET", "PINS_CONTRADICT", "PIN_INVALID", "ROUTE_WOULD_FETCH", "TOOL_MISSING", "STOPPED", "CAP_REACHED", "AUTONOMY_DISABLED",
             "FORMAL_SAVE_CHANGED", "FORMAL_SAVE_PROTECTION_FAILED", "AUTOPILOT_FILE_CHANGED", "AUTOPILOT_INTENT_AMBIGUOUS",
             "PLAN_SEAL_REQUIRED", "PLAN_SEAL_STALE", "PLAN_SEAL_INVALID", "PLAN_SEAL_INVALIDATED", "PLAN_SEAL_MANUAL_SOURCE",
@@ -281,6 +288,7 @@ namespace SkyrimModOps
             "AUTOPILOT_POLICY_MISMATCH", "AUTOPILOT_PREFLIGHT_INVALID", "AUTOPILOT_PROCESS_CHECK_FAILED", "AUTOPILOT_REBIND_INVALID", "AUTOPILOT_RELEASE_FAILED", "AUTOPILOT_REPORT_EXISTS",
             "AUTOPILOT_REPORT_INVALID", "AUTOPILOT_REPORT_LIMIT", "AUTOPILOT_REPORT_MISSING", "AUTOPILOT_REPORT_STACK_CHANGED", "AUTOPILOT_REPORT_WRITE_FAILED", "AUTOPILOT_RESOLUTION_INVALID",
             "AUTOPILOT_ROOT_OVERLAP", "AUTOPILOT_RUN_CHANGED", "AUTOPILOT_RUN_EXISTS", "AUTOPILOT_RUN_INVALID", "AUTOPILOT_RUN_LOCKED", "AUTOPILOT_RUN_NOT_EMPTY", "AUTOPILOT_SAFETY_FACT", "AUTOPILOT_SELECTION_CHANGED",
+            "AUTOPILOT_SERIES_LEDGER_INVALID", "AUTOPILOT_SERIES_BINDING_INVALID",
             "AUTOPILOT_STAGE_EXCEPTION", "AUTOPILOT_STOP_UNREADABLE", "AUTOPILOT_SYNTHESIS_CHANGED", "AUTOPILOT_TARGET_CHANGED", "AUTOPILOT_TARGET_LOCKED", "AUTOPILOT_TARGET_PROTECTED", "AUTOPILOT_UNLISTED_FILE",
             "AUTOPILOT_ARGS_CONFLICT", "STEAM_NOT_RUNNING", "RUNTIME_PLATFORM_UNSUPPORTED", "RUNTIME_DEDICATED_NOT_CONFIGURED",
             "RUNTIME_TARGET_NOT_DEDICATED", "RUNTIME_SETTING_MISSING", "RUNTIME_TARGET_IS_REAL_INSTANCE", "RUNTIME_DEDICATED_MARKER_INVALID", "RUNTIME_PORTABLE_UNPROVEN",
@@ -410,6 +418,12 @@ namespace SkyrimModOps
                     if (!Keys(details, "bound", "limit") || !Has(CAP_BOUNDS, Str(details, "bound"))) { return null; }
                     Json.StrictNumber limit = details["limit"] as Json.StrictNumber;
                     if (limit == null || !Regex.IsMatch(limit.Text, @"\A(?:0|[1-9][0-9]*)\z")) { return null; }
+                }
+                else if (terminal == "NOT_QUALIFIED" || terminal == "UNKNOWN")
+                {
+                    Dictionary<string, object> details = Object(d, "details");
+                    if (code != terminal || !Hex(Str(details, "qualification_sha256")) ||
+                        !(Keys(details, "qualification_sha256") || Keys(details, "reason", "qualification_sha256") && Str(details, "reason") == "EVIDENCE_UNCHANGED")) { return null; }
                 }
                 else if (d["details"] != null) { return null; }
                 if (d["formal_saves"] != null && (!Keys(Object(d, "formal_saves"), "status") || !Has(FORMAL_STATUSES, Str(Object(d, "formal_saves"), "status")))) { return null; }
@@ -549,7 +563,7 @@ namespace SkyrimModOps
             else { text = Lang.T("ap.seelog"); }
             text = phase + " / " + code + " (" + exit.ToString(CultureInfo.InvariantCulture) + ")\n" + text;
             Dictionary<string, object> details = Object(d, "details");
-            if (details != null) { text += "\n" + Str(details, "bound") + " = " + ((Json.StrictNumber)details["limit"]).Text; }
+            if (details != null && details.ContainsKey("limit")) { text += "\n" + Str(details, "bound") + " = " + ((Json.StrictNumber)details["limit"]).Text; }
             return text;
         }
 
@@ -608,10 +622,10 @@ namespace SkyrimModOps
                     " --series-spent-network-bytes " + NetworkBytes.ToString(CultureInfo.InvariantCulture) +
                     " --series-spent-nexus-requests " + NexusRequests.ToString(CultureInfo.InvariantCulture) +
                     " --series-spent-disk-bytes " + DiskBytes.ToString(CultureInfo.InvariantCulture) +
-                    (DownloadBytes == 0 ? "" : " --series-spent-download-bytes " + DownloadBytes.ToString(CultureInfo.InvariantCulture)) +
-                    (Attempts == 0 ? "" : " --series-spent-attempts " + Attempts.ToString(CultureInfo.InvariantCulture)) +
-                    (Exclusions == 0 ? "" : " --series-spent-exclusions " + Exclusions.ToString(CultureInfo.InvariantCulture)) +
-                    (StageSeconds == 0 ? "" : " --series-spent-stage-seconds " + StageSeconds.ToString(CultureInfo.InvariantCulture));
+                    " --series-spent-download-bytes " + DownloadBytes.ToString(CultureInfo.InvariantCulture) +
+                    " --series-spent-attempts " + Attempts.ToString(CultureInfo.InvariantCulture) +
+                    " --series-spent-exclusions " + Exclusions.ToString(CultureInfo.InvariantCulture) +
+                    " --series-spent-stage-seconds " + StageSeconds.ToString(CultureInfo.InvariantCulture);
             }
             public Dictionary<string, object> ToObject()
             {
@@ -640,6 +654,20 @@ namespace SkyrimModOps
                 d.ContainsKey("counters") && d["counters"] == null;
         }
 
+        public static bool CarriesBudget(Session s)
+        {
+            if (s == null || !s.Finished || s.ObservedLaunch || s.Outcome == null) { return false; }
+            long recorded;
+            if (!Number(s.Outcome.ContainsKey("exit") ? s.Outcome["exit"] : null, 0, 5, out recorded)) { return false; }
+            int exit = s.Orphan ? (int)recorded : s.ExitCode;
+            Dictionary<string, object> d = ParseSummary(DelegatedRoute.Utf8(DelegatedRoute.Canon(s.Outcome)), exit);
+            if (d == null || !Has(CarryTerminals, Str(d, "terminal")) || Alarm(d, exit) ||
+                !Has(new[] { "PASS", "NOT_CONFIGURED" }, FormalStatus(d))) { return false; }
+            Spend used;
+            return Str(d, "phase") == "FINAL" ? Spend.TryRead(Object(d, "counters"), out used) :
+                Str(d, "phase") == "REFUSED" && d["run_reusable"] is bool && (bool)d["run_reusable"] && d["counters"] == null;
+        }
+
         // The observed-launch policy path alone (the three required paths stay StartAllowed's business).
         public static bool ObservedHonoured(Dictionary<string, object> status)
         {
@@ -661,30 +689,279 @@ namespace SkyrimModOps
             return null;
         }
 
-        // ---- the durable continuation binding (review S0-1 D7 and D8). A series member that ends at DEFER ends there, visibly: the launcher waits for nothing and starts nothing.
-        // What a later run may take over is the shared budget, carried in this binding: <data>\autopilot\continuation.json, the trial inputs it belongs to and the spending of every
-        // item of amendment item (b). The owner's next explicit start of the same inputs is the explicit Continue; it revalidates everything as a fresh run and carries the spending.
-        // A binding that is present but unreadable or malformed refuses the start (a budget that cannot be read is not a budget of zero). A run that ends in any other way, and the
-        // owner's Cancel, remove it. Review S0-2 E6: the binding is never consumed in one step. The run that takes it over is named by a durable transfer record (below) that is
-        // written first and settled from that run's own summary, so a launcher failure at any point never reads as a new series of zero spending.
-        public const string ContinuationSchema = "modops.autopilot-continuation.v1";
-
+        // Durable accounting is independent of retry eligibility. Only an explicit Start consumes a validated binding.
+        public const string ContinuationSchema = "modops.autopilot-continuation.v2";
+        public static readonly string[] CarryTerminals = { "DEFER", "NEEDS_OWNER_ACTION", "RATE_LIMITED", "NOT_QUALIFIED", "UNKNOWN" };
         public static string ContinuationPath(string dataRoot) { return Path.Combine(Path.Combine(dataRoot, "autopilot"), "continuation.json"); }
 
-        public static void WriteContinuation(string dataRoot, string target, string downloads, string runId, Spend spent)
+        public sealed class Binding
         {
-            if (string.IsNullOrEmpty(target) || string.IsNullOrEmpty(downloads) || string.IsNullOrEmpty(runId) || spent == null) { throw new ArgumentException("A continuation binds inputs, a run and a spend."); }
-            Json.WriteObject(ContinuationPath(dataRoot), new Dictionary<string, object> { { "schema", ContinuationSchema }, { "target", target }, { "downloads", downloads },
-                { "run_id", runId }, { "spent", spent.ToObject() } });
+            public string Target, Downloads, SeriesRunId;
+            public Spend Spent;
+            public Dictionary<string, object> Prior;
+            public string RunId { get { return Str(Prior, "last_run_id"); } }
         }
 
-        // Review S0-4 K1: the one validator of the continuation document. Both readers below go through it, so a binding is trusted by the same rules whichever question is asked of it:
-        // exactly the five keys, the schema, the two input identities and the run identity each a nonempty string (a null, a number or any other type is invalid, never an empty
-        // value read as "another run"), the run identity in the syntax of a run id, and exactly the eight counters.
-        sealed class Binding { public string Target, Downloads, RunId; public Spend Spent; }
+        static bool RunId(string value) { return value != null && DelegatedRoute.RunIdPattern.IsMatch(value); }
+        static bool Hex(string value) { return value != null && Regex.IsMatch(value, @"\A[0-9a-f]{64}\z"); }
+        static bool Trial(string value) { return !string.IsNullOrWhiteSpace(value) && value.Length <= 256 && value.IndexOf('\0') < 0; }
+        static bool Absolute(string value)
+        {
+            return !string.IsNullOrEmpty(value) && Path.IsPathRooted(value) && Path.GetFullPath(value) == value &&
+                !value.StartsWith(@"\\", StringComparison.Ordinal) && value.IndexOf(':', 2) < 0;
+        }
+        static Dictionary<string, object> Strict(byte[] raw, int limit)
+        { return Json.ParseStrictObject(raw, limit, 16, 8192); }
+        static Dictionary<string, object> CanonicalFile(string path, string sha, int limit)
+        {
+            byte[] raw = ReadPlain(path, limit, FileShare.Read, true);
+            if (!Hex(sha) || DelegatedRoute.Sha(raw) != sha) { throw new IOException("Evidence digest mismatch."); }
+            Dictionary<string, object> doc = Strict(raw, limit);
+            if (Encoding.UTF8.GetString(raw) != DelegatedRoute.Canon(doc) + "\n") { throw new IOException("Noncanonical evidence."); }
+            return doc;
+        }
+        public static string LedgerPath(string dataRoot, string runId)
+        {
+            if (!RunId(runId)) { throw new IOException("Invalid ledger run."); }
+            return Path.Combine(dataRoot, "autopilot", runId, "work", "acq-ledger", "ledger.json");
+        }
+        public static string IndexPath(string dataRoot, string runId)
+        { return Path.Combine(Path.GetDirectoryName(LedgerPath(dataRoot, runId)), "evidence-index.json"); }
 
-        // null: no binding (`binding` stays null) or one that is the exact shape (`binding`). Otherwise a fixed code: CONTINUATION_UNREADABLE (not a plain file, over its limit) or
-        // CONTINUATION_INVALID (not the exact shape).
+        static Dictionary<string, object> ReadLedger(string dataRoot, Dictionary<string, object> reference)
+        {
+            if (!Keys(reference, "run_id", "series", "sha256", "index_sha256") || !RunId(Str(reference, "run_id")) ||
+                !Hex(Str(reference, "series")) || !Hex(Str(reference, "sha256")) ||
+                reference["index_sha256"] != null && !Hex(Str(reference, "index_sha256")))
+            { throw new IOException("Invalid ledger binding."); }
+            Dictionary<string, object> ledger = CanonicalFile(LedgerPath(dataRoot, Str(reference, "run_id")), Str(reference, "sha256"), 1 << 20);
+            Spend caps, counters;
+            if (!Keys(ledger, "schema", "series", "policy_sha256", "caps", "counters", "stop", "sequence", "carried_from", "lowered", "sha256") ||
+                Str(ledger, "schema") != "modops.acquisition-ledger.v2" || Str(ledger, "series") != Str(reference, "series") ||
+                !Spend.TryReadExact(Object(ledger, "caps"), out caps) || !Spend.TryReadExact(Object(ledger, "counters"), out counters) ||
+                Str(ledger, "policy_sha256") != DelegatedRoute.Sha(DelegatedRoute.Canon(ledger["caps"])))
+            { throw new IOException("Invalid cumulative ledger."); }
+            Dictionary<string, object> body = new Dictionary<string, object>(ledger);
+            body.Remove("sha256");
+            if (Str(ledger, "sha256") != DelegatedRoute.Sha(DelegatedRoute.Canon(body))) { throw new IOException("Ledger self digest mismatch."); }
+            long sequence;
+            System.Collections.IList lowered = ledger["lowered"] as System.Collections.IList;
+            if (!Number(ledger["sequence"], 0, Spend.Limit, out sequence) ||
+                ledger["carried_from"] != null && !Hex(Str(ledger, "carried_from")) || lowered == null)
+            { throw new IOException("Invalid ledger metadata."); }
+            string previous = null;
+            foreach (object item in lowered)
+            {
+                string name = item as string;
+                if (name == null || !Has(SUMMARY_COUNTERS, name) && !Has(SERIES_EXTRA, name) || previous != null && string.CompareOrdinal(previous, name) > 0)
+                { throw new IOException("Invalid lowered cap."); }
+                previous = name;
+            }
+            Dictionary<string, object> stop = Object(ledger, "stop");
+            if (ledger["stop"] != null && (!Keys(stop, "provider", "status", "reset_epoch", "recorded_epoch", "evidence") ||
+                !Trial(Str(stop, "provider")) || Object(stop, "evidence") == null))
+            { throw new IOException("Invalid provider stop."); }
+            return ledger;
+        }
+
+        public static Dictionary<string, object> ReadAcquisitionIndex(string dataRoot, Dictionary<string, object> reference)
+        {
+            Dictionary<string, object> ledger = ReadLedger(dataRoot, reference);
+            string run = Str(reference, "run_id"), root = Path.Combine(dataRoot, "autopilot", run);
+            if (reference["index_sha256"] == null)
+            {
+                if (Inspect(IndexPath(dataRoot, run)).Pending) { throw new IOException("Unbound acquisition index."); }
+                return null;
+            }
+            Dictionary<string, object> doc = CanonicalFile(IndexPath(dataRoot, run), Str(reference, "index_sha256"), 65536);
+            Dictionary<string, object> lr = Object(doc, "ledger");
+            if (!Keys(doc, "schema", "run_id", "series", "ledger", "handoffs", "quota") || Str(doc, "schema") != "modops.acquisition-evidence-index.v1" ||
+                Str(doc, "run_id") != run || Str(doc, "series") != Str(ledger, "series") || !Keys(lr, "path", "sha256") ||
+                Str(lr, "path") != "work/acq-ledger/ledger.json" || Str(lr, "sha256") != Str(reference, "sha256"))
+            { throw new IOException("Invalid acquisition index."); }
+            foreach (string key in new[] { "handoffs", "quota" })
+            {
+                System.Collections.IList rows = doc[key] as System.Collections.IList;
+                if (rows == null || rows.Count > 64) { throw new IOException("Invalid evidence references."); }
+                string previous = null, prefix = key == "handoffs" ? "cache/handoffs/external-file-handoff-" : "work/acq-ledger/quota/quota-";
+                foreach (object item in rows)
+                {
+                    Dictionary<string, object> row = item as Dictionary<string, object>;
+                    string path = Str(row, "path"), sha = Str(row, "sha256");
+                    if (!Keys(row, "path", "sha256") || !Hex(sha) || path != prefix + sha + ".json" ||
+                        previous != null && string.CompareOrdinal(previous, path) >= 0) { throw new IOException("Invalid evidence reference."); }
+                    previous = path;
+                    Dictionary<string, object> value = CanonicalFile(Path.Combine(root, path.Replace('/', Path.DirectorySeparatorChar)), sha, key == "handoffs" ? 1 << 20 : 65536);
+                    if (key == "quota")
+                    {
+                        long status, bytes, recorded, reset;
+                        Dictionary<string, object> headers = Object(value, "headers");
+                        if (!Keys(value, "schema", "run_id", "series", "item_id", "provider", "status", "body_sha256", "body_bytes", "headers", "reset_epoch", "recorded_epoch") ||
+                            Str(value, "schema") != "modops.acquisition-quota.v1" || Str(value, "run_id") != run || Str(value, "series") != Str(reference, "series") ||
+                            !Trial(Str(value, "item_id")) || !Has(new[] { "api.nexusmods.com", "api.github.com" }, Str(value, "provider")) ||
+                            !Number(value["status"], 100, 599, out status) || !Number(value["body_bytes"], 0, 4096, out bytes) ||
+                            !Number(value["recorded_epoch"], 0, 1L << 40, out recorded) || !Hex(Str(value, "body_sha256")) ||
+                            value["reset_epoch"] != null && !Number(value["reset_epoch"], 1, 1L << 40, out reset) || headers == null)
+                        { throw new IOException("Invalid quota record."); }
+                        foreach (KeyValuePair<string, object> header in headers)
+                        {
+                            string text = header.Value as string;
+                            if (!Has(QuotaHeaders, header.Key) || text == null || !Regex.IsMatch(text, @"\A[\x20-\x7e]{1,64}\z") ||
+                                Regex.IsMatch(text, @"https?:|[?&=;]|sig|key|token|cookie|auth", RegexOptions.IgnoreCase))
+                            { throw new IOException("Unsafe quota header."); }
+                        }
+                    }
+                    else { ValidateHandoff(value); }
+                }
+            }
+            return doc;
+        }
+
+        static bool TypedIdentity(object value, bool observed)
+        {
+            if (observed && value is string && (string)value == "NOT_OBSERVED") { return true; }
+            Dictionary<string, object> typed = value as Dictionary<string, object>;
+            if (!Keys(typed, "type", "value")) { return false; }
+            string kind = Str(typed, "type"), text = Str(typed, "value");
+            return kind == "NEXUS_MD5" ? Regex.IsMatch(text, @"\A[0-9a-f]{32}\z") :
+                Has(new[] { "SHA256", "PUBLISHER_DIGEST" }, kind) && Hex(text);
+        }
+
+        static void ValidateHandoff(Dictionary<string, object> value)
+        {
+            if (!Keys(value, "schema", "reason", "community", "author", "page_url", "mod_id", "mod_name", "file_id", "file_name", "file_version",
+                "archive_name", "destination", "rights", "expected", "observed", "integrity", "authority", "acquisition") ||
+                Str(value, "schema") != "modops.external-file-handoff.v1" || Str(value, "authority") != "NONE" || Str(value, "acquisition") != "NOT_AUTHORIZED")
+            { throw new IOException("Invalid handoff."); }
+            foreach (string key in new[] { "reason", "community", "author", "page_url", "mod_id", "mod_name", "file_id", "file_name", "file_version", "archive_name", "destination" })
+            { string text = value[key] as string; if (text == null || text.Length < 1 || text.Length > 2048) { throw new IOException("Invalid handoff value."); } }
+            Dictionary<string, object> rights = Object(value, "rights"), expected = Object(value, "expected"), integrity = Object(value, "integrity");
+            if (!Keys(rights, "retrieval", "install", "other") || !TypedIdentity(value["expected"], false) || !TypedIdentity(value["observed"], true) ||
+                !Keys(integrity, "expected_sha256", "nexus_md5", "publisher_integrity")) { throw new IOException("Invalid typed handoff."); }
+            foreach (object field in rights.Values)
+            { string text = field as string; if (text == null || text.Length < 1 || text.Length > 256) { throw new IOException("Invalid handoff rights."); } }
+            string kind = Str(expected, "type"), hash = Str(expected, "value");
+            if ((kind == "NEXUS_MD5" ? integrity["expected_sha256"] != null && !Hex(Str(integrity, "expected_sha256")) : Str(integrity, "expected_sha256") != hash) ||
+                (kind == "NEXUS_MD5" ? Str(integrity, "nexus_md5") != hash : integrity["nexus_md5"] != null) ||
+                Str(integrity, "publisher_integrity") != (kind == "PUBLISHER_DIGEST" ? "ESTABLISHED" : "NOT_ESTABLISHED"))
+            { throw new IOException("Invalid handoff integrity binding."); }
+        }
+
+        static readonly string[] QuotaHeaders = { "X-RateLimit-Limit", "X-RateLimit-Remaining", "X-RateLimit-Reset", "X-RateLimit-Used", "X-RateLimit-Resource",
+            "X-RL-Hourly-Limit", "X-RL-Hourly-Remaining", "X-RL-Hourly-Reset", "X-RL-Daily-Limit", "X-RL-Daily-Remaining", "X-RL-Daily-Reset", "Retry-After", "Date" };
+        static bool Number(object value, long min, long max, out long number)
+        {
+            number = 0;
+            Json.StrictNumber strict = value as Json.StrictNumber;
+            return strict != null && strict.TryGetInt64(out number) && strict.Text == number.ToString(CultureInfo.InvariantCulture) && number >= min && number <= max;
+        }
+        static void ValidatePrior(string dataRoot, Dictionary<string, object> prior)
+        {
+            if (!Keys(prior, "last_run_id", "last_trial_id", "last_terminal", "evidence_sha256", "ledger", "handoff_sha256") ||
+                !RunId(Str(prior, "last_run_id")) || !Trial(Str(prior, "last_trial_id")) || !Has(CarryTerminals, Str(prior, "last_terminal")) ||
+                (Has(new[] { "NOT_QUALIFIED", "UNKNOWN" }, Str(prior, "last_terminal")) ? !Hex(Str(prior, "evidence_sha256")) : prior["evidence_sha256"] != null))
+            { throw new IOException("Invalid predecessor."); }
+            Dictionary<string, object> lr = Object(prior, "ledger");
+            if (prior["ledger"] == null && (Str(prior, "last_terminal") == "RATE_LIMITED" ||
+                    Inspect(LedgerPath(dataRoot, Str(prior, "last_run_id"))).Pending) ||
+                prior["ledger"] != null && lr == null || prior["handoff_sha256"] != null && (!Hex(Str(prior, "handoff_sha256")) || lr == null))
+            { throw new IOException("Invalid predecessor evidence."); }
+            if (lr != null)
+            {
+                Dictionary<string, object> index = ReadAcquisitionIndex(dataRoot, lr);
+                if (lr["index_sha256"] == null && Str(lr, "run_id") != Str(prior, "last_run_id") &&
+                    Inspect(LedgerPath(dataRoot, Str(prior, "last_run_id"))).Pending)
+                { throw new IOException("Indexless ledger conflicts with the settled run's ledger."); }
+                if (prior["handoff_sha256"] != null)
+                {
+                    if (index == null) { throw new IOException("Selected handoff requires an index."); }
+                    int count = 0;
+                    foreach (object row in (System.Collections.IList)index["handoffs"])
+                    { if (Str(row as Dictionary<string, object>, "sha256") == Str(prior, "handoff_sha256")) { count++; } }
+                    if (count != 1) { throw new IOException("Selected handoff is not unique."); }
+                }
+            }
+        }
+
+
+        static string GlobalProviderProblem(string dataRoot)
+        {
+            string folder = Path.Combine(dataRoot, "provider-stops");
+            try
+            {
+                try { File.GetAttributes(folder); }
+                catch (FileNotFoundException) { return null; }
+                catch (DirectoryNotFoundException) { return null; }
+                PlainFolders(folder, false);
+                string[] files = Directory.GetFileSystemEntries(folder);
+                if (files.Length > 4096) { return "CONTINUATION_INVALID"; }
+                long now = (long)(DateTime.UtcNow - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalSeconds;
+                foreach (string file in files)
+                {
+                    string name = Path.GetFileName(file);
+                    if (!name.StartsWith("stop-", StringComparison.Ordinal) || Regex.IsMatch(name, @"\Astop-[a-z0-9][a-z0-9.-]{0,252}-[0-9a-f]{32}\.released-[0-9a-f]{32}\z")) { continue; }
+                    Match match = Regex.Match(name, @"\Astop-([a-z0-9][a-z0-9.-]{0,252})-[0-9a-f]{32}\.json\z");
+                    if (!match.Success) { return "CONTINUATION_INVALID"; }
+                    Dictionary<string, object> doc = Strict(ReadPlain(file, 65536, FileShare.Read, true), 65536);
+                    long status, recorded, reset;
+                    if (!Keys(doc, "schema", "provider", "status", "reset_epoch", "recorded_epoch", "evidence") ||
+                        Str(doc, "schema") != "modops.provider-stop.v1" || Str(doc, "provider") != match.Groups[1].Value || Object(doc, "evidence") == null ||
+                        !Number(doc["status"], 100, 599, out status) || !Number(doc["recorded_epoch"], 0, 1L << 40, out recorded)) { return "CONTINUATION_INVALID"; }
+                    if (doc["reset_epoch"] == null) { return "RATE_LIMITED"; }
+                    if (!Number(doc["reset_epoch"], 1, 1L << 40, out reset)) { return "CONTINUATION_INVALID"; }
+                    if (now < reset) { return "RATE_LIMITED"; }
+                }
+                return null;
+            }
+            catch (Exception) { return "CONTINUATION_INVALID"; }
+        }
+
+        public static string AdoptBinding(string dataRoot, Session session, Binding binding)
+        {
+            try
+            {
+                if (session.Predecessor != null || session.SeriesRunId != null) { return "CONTINUATION_INVALID"; }
+                if (binding == null) { session.SeriesSpent = Spend.Zero; session.SeriesRunId = session.RunId; return null; }
+                ValidatePrior(dataRoot, binding.Prior);
+                string providerProblem = GlobalProviderProblem(dataRoot);
+                if (providerProblem != null) { return providerProblem; }
+                if (Str(binding.Prior, "last_run_id") == session.RunId || Str(binding.Prior, "last_trial_id") == session.Label) { return "CONTINUATION_INVALID"; }
+                Dictionary<string, object> lr = Object(binding.Prior, "ledger");
+                if (lr != null)
+                {
+                    Dictionary<string, object> ledger = ReadLedger(dataRoot, lr);
+                    Dictionary<string, object> stop = Object(ledger, "stop");
+                    if (Str(binding.Prior, "last_terminal") == "RATE_LIMITED" && stop == null) { return "CONTINUATION_INVALID"; }
+                    if (stop != null)
+                    {
+                        long reset, recorded, status;
+                        if (!Keys(stop, "provider", "status", "reset_epoch", "recorded_epoch", "evidence") ||
+                            !Number(stop["status"], 100, 599, out status) || !Number(stop["recorded_epoch"], 0, 1L << 40, out recorded) ||
+                            !Number(stop["reset_epoch"], 1, 1L << 40, out reset)) { return "RATE_LIMITED"; }
+                        long now = (long)(DateTime.UtcNow - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalSeconds;
+                        if (now < reset) { return "RATE_LIMITED"; }
+                    }
+                }
+                // Q2: no caller-supplied current digest. The child compares the exact stored request at S4.
+                session.SeriesSpent = binding.Spent; session.SeriesRunId = binding.SeriesRunId; session.Predecessor = binding.Prior;
+                session.Predecessor = session.Snapshot().Predecessor;
+                return null;
+            }
+            catch (Exception) { return "CONTINUATION_INVALID"; }
+        }
+
+        public static void WriteContinuation(string dataRoot, Session session, Spend spent, Dictionary<string, object> prior)
+        {
+            ValidatePrior(dataRoot, prior);
+            if (!Absolute(session.Target) || !Absolute(session.Downloads) || !RunId(session.SeriesRunId) || spent == null ||
+                Str(prior, "last_run_id") != session.RunId || Str(prior, "last_trial_id") != session.Label)
+            { throw new ArgumentException("A continuation binds exact inputs, series, run, trial and spend."); }
+            Dictionary<string, object> doc = new Dictionary<string, object>(prior);
+            doc["schema"] = ContinuationSchema; doc["target"] = session.Target; doc["downloads"] = session.Downloads;
+            doc["series_run_id"] = session.SeriesRunId; doc["spent"] = spent.ToObject();
+            Json.WriteObject(ContinuationPath(dataRoot), doc);
+        }
+
         static string ReadBinding(string dataRoot, out Binding binding)
         {
             binding = null;
@@ -694,14 +971,16 @@ namespace SkyrimModOps
             if (!entry.PlainFile || entry.Error != null) { return "CONTINUATION_UNREADABLE"; }
             try
             {
-                Dictionary<string, object> d = Json.ParseStrictObject(ReadPlain(path, 4096), 4096, 4, 64);
-                if (!Keys(d, "schema", "target", "downloads", "run_id", "spent")) { return "CONTINUATION_INVALID"; }
-                string schema = d["schema"] as string, target = d["target"] as string, downloads = d["downloads"] as string, run = d["run_id"] as string;
-                if (schema != ContinuationSchema || string.IsNullOrEmpty(target) || string.IsNullOrEmpty(downloads) || run == null ||
-                    !Regex.IsMatch(run, @"\Arun-[0-9]{8}T[0-9]{9}Z-[0-9a-f]{8}\z")) { return "CONTINUATION_INVALID"; }
+                Dictionary<string, object> d = Strict(ReadPlain(path, 4096, FileShare.Read, true), 4096);
+                if (!Keys(d, "schema", "target", "downloads", "series_run_id", "last_run_id", "last_trial_id", "last_terminal", "evidence_sha256", "spent", "ledger", "handoff_sha256") ||
+                    Str(d, "schema") != ContinuationSchema || !Absolute(Str(d, "target")) || !Absolute(Str(d, "downloads")) || !RunId(Str(d, "series_run_id")))
+                { return "CONTINUATION_INVALID"; }
                 Spend spent;
                 if (!Spend.TryReadExact(Object(d, "spent"), out spent)) { return "CONTINUATION_INVALID"; }
-                binding = new Binding { Target = target, Downloads = downloads, RunId = run, Spent = spent };
+                Dictionary<string, object> prior = new Dictionary<string, object>();
+                foreach (string key in new[] { "last_run_id", "last_trial_id", "last_terminal", "evidence_sha256", "ledger", "handoff_sha256" }) { prior[key] = d[key]; }
+                ValidatePrior(dataRoot, prior);
+                binding = new Binding { Target = Str(d, "target"), Downloads = Str(d, "downloads"), SeriesRunId = Str(d, "series_run_id"), Prior = prior, Spent = spent };
                 return null;
             }
             catch (Exception) { return "CONTINUATION_INVALID"; }
@@ -709,13 +988,13 @@ namespace SkyrimModOps
 
         // null: nothing is carried (no binding, or one for other inputs; `carried` stays null) or the spend of the binding for exactly these inputs (`carried`). A fixed code when the
         // binding cannot be trusted (ReadBinding).
-        public static string ReadContinuation(string dataRoot, string target, string downloads, out Spend carried)
+        public static string ReadContinuation(string dataRoot, string target, string downloads, out Binding carried)
         {
             carried = null;
             Binding binding;
             string problem = ReadBinding(dataRoot, out binding);
             if (problem != null) { return problem; }
-            if (binding != null && string.Equals(binding.Target, target, StringComparison.OrdinalIgnoreCase) && string.Equals(binding.Downloads, downloads, StringComparison.OrdinalIgnoreCase)) { carried = binding.Spent; }
+            if (binding != null && string.Equals(binding.Target, target, StringComparison.OrdinalIgnoreCase) && string.Equals(binding.Downloads, downloads, StringComparison.OrdinalIgnoreCase)) { carried = binding; }
             return null;
         }
 
@@ -755,20 +1034,25 @@ namespace SkyrimModOps
             catch (Exception) { return false; }
         }
 
-        // ---- the durable transfer of the shared budget (review S0-2 E6). A click Start writes <data>\autopilot\transfer.json, bound to the new run and holding the baseline that run
-        // starts with, BEFORE anything else of the start is done. It stays until the end of that run is settled from facts that outlive the launcher: the run's own validated
-        // summary. A retryable DEFER writes the continuation binding (baseline + what the run spent) and then removes the transfer; every other observed end, and the owner's Stop or
-        // Cancel, remove the binding and then the transfer; an end that was not observed, a summary that cannot be read for a restored run and every failed write leave the
-        // transfer in place. While one is in place a Start settles it first and refuses (a fixed TRANSFER_* code) when it cannot: a failed handoff is never a budget of zero.
-        public const string TransferSchema = "modops.autopilot-transfer.v1";
+        // A transfer is durable before dispatch. Only explicit owner cancellation or durable validated settlement removes it.
+        public const string TransferSchema = "modops.autopilot-transfer.v2";
 
         public static string TransferPath(string dataRoot) { return Path.Combine(Path.Combine(dataRoot, "autopilot"), "transfer.json"); }
 
         public static void WriteTransfer(string dataRoot, Session s)
         {
-            if (s == null || s.SeriesSpent == null || s.ObservedLaunch || string.IsNullOrEmpty(s.RunId) || string.IsNullOrEmpty(s.Target) || string.IsNullOrEmpty(s.Downloads))
-            { throw new ArgumentException("A transfer binds inputs, a series run and its baseline."); }
+            if (s == null || s.SeriesSpent == null || s.ObservedLaunch || !RunId(s.RunId) || !Trial(s.Label) || !Absolute(s.Target) || !Absolute(s.Downloads) ||
+                s.StartedUtc.Kind != DateTimeKind.Utc) { throw new ArgumentException("A transfer binds inputs, a series run, its trial and baseline."); }
+            if (s.SeriesRunId == null && s.Predecessor == null) { s.SeriesRunId = s.RunId; }
+            if (!RunId(s.SeriesRunId) || (s.Predecessor == null ? s.SeriesRunId != s.RunId : s.SeriesRunId == s.RunId))
+            { throw new ArgumentException("Invalid series predecessor."); }
+            if (s.Predecessor != null)
+            {
+                ValidatePrior(dataRoot, s.Predecessor);
+                if (Str(s.Predecessor, "last_run_id") == s.RunId || Str(s.Predecessor, "last_trial_id") == s.Label) { throw new IOException("A new member requires fresh identities."); }
+            }
             Json.WriteObject(TransferPath(dataRoot), new Dictionary<string, object> { { "schema", TransferSchema }, { "target", s.Target }, { "downloads", s.Downloads }, { "run_id", s.RunId },
+                { "series_run_id", s.SeriesRunId }, { "trial_id", s.Label }, { "predecessor", s.Predecessor },
                 { "started_utc", s.StartedUtc.ToString("o", CultureInfo.InvariantCulture) }, { "spent", s.SeriesSpent.ToObject() } });
         }
 
@@ -782,17 +1066,24 @@ namespace SkyrimModOps
             if (!entry.PlainFile || entry.Error != null) { return "TRANSFER_UNREADABLE"; }
             try
             {
-                Dictionary<string, object> d = Json.ParseStrictObject(ReadPlain(path, 4096), 4096, 4, 64);
-                string run = Str(d, "run_id");
+                Dictionary<string, object> d = Strict(ReadPlain(path, 4096, FileShare.Read, true), 4096);
+                string run = Str(d, "run_id"), seriesRun = Str(d, "series_run_id"), label = Str(d, "trial_id");
                 DateTime started;
                 Spend baseline;
-                if (!Keys(d, "schema", "target", "downloads", "run_id", "started_utc", "spent") || Str(d, "schema") != TransferSchema || Str(d, "target").Length == 0 || Str(d, "downloads").Length == 0 ||
-                    !Regex.IsMatch(run, @"\Arun-[0-9]{8}T[0-9]{9}Z-[0-9a-f]{8}\z") ||
+                if (!Keys(d, "schema", "target", "downloads", "run_id", "series_run_id", "trial_id", "started_utc", "spent", "predecessor") ||
+                    Str(d, "schema") != TransferSchema || !Absolute(Str(d, "target")) || !Absolute(Str(d, "downloads")) || !RunId(run) || !RunId(seriesRun) || !Trial(label) ||
                     !DateTime.TryParseExact(Str(d, "started_utc"), "o", CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out started) || started.Kind != DateTimeKind.Utc ||
                     !Spend.TryReadExact(Object(d, "spent"), out baseline)) { return "TRANSFER_INVALID"; }
+                Dictionary<string, object> prior = Object(d, "predecessor");
+                if (d["predecessor"] == null ? run != seriesRun : prior == null || run == seriesRun) { return "TRANSFER_INVALID"; }
+                if (prior != null)
+                {
+                    ValidatePrior(dataRoot, prior);
+                    if (Str(prior, "last_run_id") == run || Str(prior, "last_trial_id") == label) { return "TRANSFER_INVALID"; }
+                }
                 string root = Path.Combine(dataRoot, "autopilot");
-                session = new Session { RunId = run, RunDir = Path.Combine(root, run), SummaryPath = Path.Combine(root, run + ".summary.json"), Label = "", Target = Str(d, "target"),
-                    Downloads = Str(d, "downloads"), StartedUtc = started, SeriesSpent = baseline, SummaryAbsent = true, Orphan = true };
+                session = new Session { RunId = run, RunDir = Path.Combine(root, run), SummaryPath = Path.Combine(root, run + ".summary.json"), Label = label, Target = Str(d, "target"),
+                    Downloads = Str(d, "downloads"), StartedUtc = started, SeriesSpent = baseline, SummaryAbsent = true, Orphan = true, SeriesRunId = seriesRun, Predecessor = prior };
                 return null;
             }
             catch (Exception) { return "TRANSFER_INVALID"; }
@@ -850,6 +1141,8 @@ namespace SkyrimModOps
             if (baseline == null) { return null; }
             if (ended != null && ended.RunId != baseline.RunId) { return "TRANSFER_OTHER_RUN"; }
             if (ownerEnded) { return DropBudget(dataRoot); }
+            if (ended != null && (ended.Label != baseline.Label || ended.Target != baseline.Target || ended.Downloads != baseline.Downloads))
+            { return "TRANSFER_MEMBER_MISMATCH"; }
             if (!endRecorded) { return "TRANSFER_END_UNRECORDED"; }
             Session member = ended;
             if (member == null)
@@ -862,12 +1155,14 @@ namespace SkyrimModOps
             // Review S0-3 H2: a transfer is discarded only by a validated, resolved outcome (here) or by the owner's explicit Stop or Cancel (above). A run, live or restored, whose
             // summary is absent or malformed has no result: its spending is unknown, so the transfer stays and every new start is refused until the owner resolves it.
             if (member.Outcome == null) { return "TRANSFER_RUN_UNRESOLVED"; }
-            // a restored run: its summary carries the result (the exit code of its process was not observed)
-            bool retry = member.Orphan ? RetryableOutcome(member.Outcome) : CanRetry(member);
-            if (!retry)
+            if (!CarriesBudget(member))
             {
-                // Review S0-5 L1: an automatic end that is not the owner's explicit Stop or Cancel (above) removes the binding only after it has been validated: a binding that is there and cannot
-                // be trusted (review S0-4 K1) is CONTINUATION_INVALID with both files kept, never silently deleted so that the next start begins at zero.
+                long resolvedExit;
+                if (!Number(member.Outcome.ContainsKey("exit") ? member.Outcome["exit"] : null, 0, 5, out resolvedExit) ||
+                    ParseSummary(DelegatedRoute.Utf8(DelegatedRoute.Canon(member.Outcome)), member.Orphan ? (int)resolvedExit : member.ExitCode) == null ||
+                    Alarm(member.Outcome, (int)resolvedExit) || Has(CarryTerminals, Str(member.Outcome, "terminal")) ||
+                    Has(new[] { "HARD_STOP", "FAIL", "ROLLBACK_FAILED" }, Str(member.Outcome, "terminal")) ||
+                    !Has(new[] { "FINAL", "REFUSED" }, Str(member.Outcome, "phase"))) { return "TRANSFER_RUN_UNRESOLVED"; }
                 Binding existing;
                 string existingProblem = ReadBinding(dataRoot, out existing);
                 if (existingProblem != null) { return existingProblem; }
@@ -876,17 +1171,47 @@ namespace SkyrimModOps
             // Review S0-4 K2: idempotent. A retained transfer whose first settlement already wrote this run's binding (and then failed to remove the transfer) finds that binding here and
             // keeps it exactly as it is: nothing is recomputed, raised or lowered, and only the removal of the transfer is retried. A binding that is there and cannot be trusted
             // (review S0-4 K1), or that names this run but other inputs than the transfer (review S0-5 L2), stops the settlement and is not overwritten.
-            Spend persisted;
-            string persistedProblem = ReadContinuationOfRun(dataRoot, baseline.RunId, baseline.Target, baseline.Downloads, out persisted);
+            Binding persisted;
+            string persistedProblem = ReadBinding(dataRoot, out persisted);
             if (persistedProblem != null) { return persistedProblem; }
-            if (persisted != null) { return ClearTransfer(dataRoot) ? null : "TRANSFER_UNCLEARED"; }
+            if (persisted != null && persisted.RunId == baseline.RunId)
+            {
+                if (!string.Equals(persisted.Target, baseline.Target, StringComparison.OrdinalIgnoreCase) ||
+                    !string.Equals(persisted.Downloads, baseline.Downloads, StringComparison.OrdinalIgnoreCase) ||
+                    persisted.SeriesRunId != baseline.SeriesRunId || Str(persisted.Prior, "last_trial_id") != baseline.Label)
+                { return "CONTINUATION_INVALID"; }
+                return ClearTransfer(dataRoot) ? null : "TRANSFER_UNCLEARED";
+            }
             DateTime runEnded;
             if (!TryRunEnded(baseline, observedUtc, out runEnded)) { return "TRANSFER_RUN_UNRESOLVED"; }
             Session counted = member.Snapshot();
-            counted.Orphan = false; counted.Finished = true; counted.ExitCode = 4; counted.SeriesSpent = baseline.SeriesSpent; counted.StartedUtc = baseline.StartedUtc;
+            long actualExit;
+            if (!Number(member.Outcome["exit"], 0, 5, out actualExit)) { return "TRANSFER_RUN_UNRESOLVED"; }
+            counted.Orphan = false; counted.Finished = true; counted.ExitCode = (int)actualExit; counted.SeriesSpent = baseline.SeriesSpent; counted.StartedUtc = baseline.StartedUtc;
             AutopilotSeries tally = new AutopilotSeries(new object(), counted);
             if (!tally.Account(counted, runEnded)) { return "TRANSFER_ACCOUNTING"; }
-            try { WriteContinuation(dataRoot, baseline.Target, baseline.Downloads, baseline.RunId, tally.Total); } catch (Exception) { return "TRANSFER_CONTINUATION_UNWRITTEN"; }
+            try
+            {
+                Dictionary<string, object> latest = Object(baseline.Predecessor, "ledger");
+                string lp = LedgerPath(dataRoot, baseline.RunId);
+                if (Inspect(lp).Pending)
+                {
+                    byte[] raw = ReadPlain(lp, 1 << 20);
+                    string series = Str(Strict(raw, 1 << 20), "series");
+                    if (latest != null && Str(latest, "series") != series) { throw new IOException("Ledger series changed."); }
+                    string indexPath = IndexPath(dataRoot, baseline.RunId);
+                    object indexSha = Inspect(indexPath).Pending ? DelegatedRoute.Sha(ReadPlain(indexPath, 65536)) : null;
+                    latest = new Dictionary<string, object> { { "run_id", baseline.RunId }, { "series", series },
+                        { "sha256", DelegatedRoute.Sha(raw) }, { "index_sha256", indexSha } };
+                    ReadAcquisitionIndex(dataRoot, latest);
+                }
+                Dictionary<string, object> prior = new Dictionary<string, object> {
+                    { "last_run_id", baseline.RunId }, { "last_trial_id", baseline.Label }, { "last_terminal", Str(member.Outcome, "terminal") },
+                    { "evidence_sha256", Has(new[] { "NOT_QUALIFIED", "UNKNOWN" }, Str(member.Outcome, "terminal")) ? Object(member.Outcome, "details")["qualification_sha256"] : null },
+                    { "ledger", latest }, { "handoff_sha256", baseline.Predecessor == null ? null : baseline.Predecessor["handoff_sha256"] } };
+                WriteContinuation(dataRoot, baseline, tally.Total, prior);
+            }
+            catch (Exception) { return "TRANSFER_CONTINUATION_UNWRITTEN"; }
             return ClearTransfer(dataRoot) ? null : "TRANSFER_UNCLEARED";
         }
 
@@ -899,9 +1224,19 @@ namespace SkyrimModOps
         public static string Arguments(Session s)
         {
             if (s.ObservedLaunch && s.SeriesSpent != null) { throw new ArgumentException("A run that requests a launch is never a series member."); }
+            Dictionary<string, object> ledger = Object(s.Predecessor, "ledger");
+            string ledgerArgs = "";
+            if (ledger != null)
+            {
+                string dataRoot = Directory.GetParent(Directory.GetParent(s.RunDir).FullName).FullName;
+                ledgerArgs = " --series-ledger " + CommandLine.Quote(LedgerPath(dataRoot, Str(ledger, "run_id"))) +
+                    " --series-ledger-sha256 " + Str(ledger, "sha256") + " --series-ledger-series " + Str(ledger, "series");
+            }
+            if (s.Predecessor != null && Has(new[] { "NOT_QUALIFIED", "UNKNOWN" }, Str(s.Predecessor, "last_terminal")))
+            { ledgerArgs += " --prior-qualification-sha256 " + Str(s.Predecessor, "evidence_sha256"); }
             return "autopilot --run " + CommandLine.Quote(s.RunDir) + " --downloads " + CommandLine.Quote(s.Downloads) +
                 " --target-mo2 " + CommandLine.Quote(s.Target) + " --trial " + CommandLine.Quote(s.Label) + " --report " + CommandLine.Quote(s.SummaryPath) +
-                (s.SeriesSpent == null ? "" : s.SeriesSpent.Arguments()) + (s.ObservedLaunch ? " --observed-launch" : "");
+                (s.SeriesSpent == null ? "" : s.SeriesSpent.Arguments()) + ledgerArgs + (s.ObservedLaunch ? " --observed-launch" : "");
         }
     }
 
@@ -924,7 +1259,7 @@ namespace SkyrimModOps
         public AutopilotRun.Session First { get { return first; } }
         public bool Account(AutopilotRun.Session s, DateTime? endedUtc = null)
         {
-            if (accounted || s == null || s.RunId != RunId || !AutopilotRun.CanRetry(s)) { return false; }
+            if (accounted || s == null || s.RunId != RunId || !AutopilotRun.CarriesBudget(s)) { return false; }
             AutopilotRun.Spend used;
             if (AutopilotRun.Object(s.Outcome, "counters") == null) { used = AutopilotRun.Spend.Zero; }
             else if (!AutopilotRun.Spend.TryRead(AutopilotRun.Object(s.Outcome, "counters"), out used)) { return false; }

@@ -729,8 +729,8 @@ class OwnerRunTests(ProtectionFixture):
         before = apt.tree(self.mo2), apt.tree(self.downloads)
         with self.session() as owned:
             driver = self.driver_for(owned)
-            stopped = self.stopped("NOTHING_ELIGIBLE", driver.run)
-        self.assertEqual((stopped.terminal, stopped.exit_code), ("NOTHING_ELIGIBLE", 3))
+            stopped = self.stopped("UNKNOWN", driver.run)
+        self.assertEqual((stopped.terminal, stopped.exit_code), ("UNKNOWN", 3))
         catalogues = [r["path"] for r in owned.j.state["files"]
                       if r["stage"] == "synthesize" and r["path"].endswith("/catalogue.json")]
         catalogue = driver.document(catalogues[-1])
@@ -741,10 +741,14 @@ class OwnerRunTests(ProtectionFixture):
         self.assertEqual(item["file_name"], unknown.name)
         proposal = driver.document(next(r["path"] for r in owned.j.state["files"]
             if r["stage"] == "selection" and r["path"].endswith("/proposal.json")))
+        selection_request = driver.document(next(r["path"] for r in owned.j.state["files"]
+            if r["stage"] == "selection" and r["path"].endswith("/request.json")))
+        self.assertEqual(stopped.details, {"qualification_sha256": ap.qualification_digest(selection_request)})
         self.assertEqual((proposal["status"], proposal["authority"], proposal["selected"]), ("UNKNOWN", "NONE", []))
         self.assertIn("NO_FEASIBLE_SELECTION", proposal["reasons"])
         self.assertFalse({"selected-tools", "projection", "acquire", "ownership", "install"} &
                          {row["stage"] for row in owned.j.state["outcomes"]})
+        self.assertFalse((self.run / ap.LEDGER_REL).exists())
         self.assertEqual(owned.j.state["counters"]["network_requests"], 4)  # identify x2 and the Nexus capture x2; nothing for the owner archive
         report = self.report()
         # The report retains S3 resolution evidence; only S4/S5 can grant execution authority.

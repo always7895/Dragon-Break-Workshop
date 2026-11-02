@@ -2505,6 +2505,26 @@ class DriverTests(TrialFixture):
         self.driver = ap.DownloadsDriver(self.journal, self.policy, self.game_data, **options)
         return self.driver
 
+    def test_qualification_unchanged_stops_before_selection_dispatch_and_ledger(self):
+        self.add(1)
+        driver = self.build()
+        compare = ap.qualification_reentry
+        def unchanged(request, prior):
+            return compare(request, {"terminal": "NOT_QUALIFIED", "sha256": ap.qualification_digest(request)})
+        with mock.patch.object(ap, "qualification_reentry", side_effect=unchanged), self.assertRaises(ap.Stop) as refused:
+            driver.run()
+        self.assertEqual((refused.exception.terminal, refused.exception.exit_code), ("NOT_QUALIFIED", 3))
+        self.assertFalse(any(argv[0] == "select-candidates" for _, argv in self.dispatches))
+        self.assertFalse((self.run / "work/acq-ledger/ledger.json").exists())
+
+    def test_qualification_changed_proceeds_through_real_selection(self):
+        self.add(1)
+        driver = self.build()
+        driver.a.prior_qualification = {"terminal": "UNKNOWN", "sha256": "0" * 64}
+        result = driver.run()
+        self.assertTrue(any(argv[0] == "select-candidates" for _, argv in self.dispatches))
+        self.assertEqual(result["terminal"], "TRIAL_INSTALLED_AUDITED")
+
     def test_full_fresh_driver_durable_edges_exact_plan_manifest_receipt_and_protection(self):
         f = self.prepared
         self.prepared_copy()
@@ -2526,6 +2546,11 @@ class DriverTests(TrialFixture):
         binding_rel = next(r["path"] for r in doc["files"] if r["path"].endswith("/ledger-binding.json"))
         binding = json.loads(self.store.read(binding_rel))
         ledger = supply.AcqLedger.load(f.run / ap.LEDGER_REL)
+        index_raw = self.store.read(supply.EVIDENCE_INDEX_REL)
+        index = supply.read_acquisition_evidence_index(f.run, ap.digest(index_raw))
+        self.assertEqual(index["ledger"]["sha256"], ap.digest((f.run / ap.LEDGER_REL).read_bytes()))
+        self.assertEqual(self.store.record(supply.EVIDENCE_INDEX_REL)["sha256"], ap.digest(index_raw))
+        self.assertEqual(self.store.record(supply.EVIDENCE_LEDGER_REL)["sha256"], index["ledger"]["sha256"])
         self.assertEqual((binding["series"], binding["policy_sha256"], binding["carried_from"]), (ledger.series, ledger.policy_sha256, ledger.carried_from))
         self.assertEqual((ledger.counters["network_requests"], ledger.counters["attempts"], ledger.stop), (doc["counters"]["network_requests"], doc["counters"]["attempts"], None),
                          "capture requests and resolution attempts share the ledger; local acquisition added no request")
@@ -5278,12 +5303,17 @@ class RunClosureTests(ProtectionFixture):
             (artifacts.root / ap.LEDGER_REL).write_bytes(ap.canonical(forged.document()) + b"\n")
         result = self.s6b_final_run(wrap_command=swap, limited=True, defer_mid_loop=True, omit_ledger=True)
         self.assertEqual((result["terminal"], result["exit"], result["code"]), ("HARD_STOP", 1, "AUTOPILOT_SERIES_LEDGER_INVALID"), result)
+        self.assertFalse((self.run / supply.EVIDENCE_INDEX_REL).exists())
 
 
     def test_s6b_a_provisioning_rate_limit_is_the_rate_limited_terminal(self):
         result = self.s6b_final_run(selected="SELECTED_RATE_LIMITED")
         self.assertEqual((result["finalized"], result["terminal"], result["exit"], result["code"]), (True, "RATE_LIMITED", 4, "RATE_LIMITED"), result)
         self.assertEqual(result["next_action"], ap.TerminalReport.NEW_RUN)
+        supply = modops.toolkit_sibling("autonomy_supply")
+        ledger = supply.AcqLedger.load(self.run / ap.LEDGER_REL)
+        self.assertTrue(ledger.series)
+        self.assertFalse((self.run / supply.EVIDENCE_INDEX_REL).exists())
 
     def test_s6b_a_provisioning_budget_or_ledger_stop_has_its_own_code(self):
         for selected, code in (("SELECTED_BUDGET_EXCEEDED", "ACQUIRE_BUDGET_EXCEEDED"),):
@@ -7427,6 +7457,76 @@ class ProductTests(ProtectionFixture):
                 if not f.doCleanups():
                     raise AssertionError("prepared product fixture cleanup failed")
 
+    def test_run_downloads_unchanged_bound_qualification_stops_before_selector(self):
+        from test_modops_autonomy_supply import runner
+        supply = modops.toolkit_sibling("autonomy_supply")
+        self.add()
+        self.configure_baseline()
+        self.process.return_value.stdout = '"synthetic.exe","1","Console","1","0"\n'
+        first = self.root.resolve() / "run-20261102T010203000Z-aaaaaaaa"
+        second = self.root.resolve() / "run-20261102T010204000Z-bbbbbbbb"
+        spent = dict.fromkeys(supply.LEDGER_COUNTERS, 0)
+        selected = []
+        def dispatch(argv):
+            if argv[0] == "select-candidates":
+                selected.append(argv)
+            return modops.main(argv)
+        def refuse_first(request, prior):
+            sha = ap.qualification_digest(request)
+            raise ap.Stop("NOT_QUALIFIED", "NOT_QUALIFIED", 3, details={"qualification_sha256": sha})
+        self.run = first
+        with mock.patch.object(ap, "qualification_reentry", side_effect=refuse_first):
+            initial = ap.run_downloads(first, self.downloads, self.mo2, "Previous", "1.6.1170", series_spent=spent,
+                query_once=self.durable_wire, wait=self.wait, runner=runner(), main=dispatch)
+        self.assertEqual((initial["terminal"], initial["exit"]), ("NOT_QUALIFIED", 3), initial)
+        sha = initial["details"]["qualification_sha256"]
+        transfer = {"schema": "modops.autopilot-transfer.v2", "target": str(self.mo2.resolve()), "downloads": str(self.downloads.resolve()),
+                    "run_id": second.name, "series_run_id": first.name, "trial_id": "Fresh",
+                    "started_utc": "2026-11-02T01:02:03.0000000Z", "spent": spent,
+                    "predecessor": {"last_run_id": first.name, "last_trial_id": "Previous", "last_terminal": "NOT_QUALIFIED",
+                                    "evidence_sha256": sha, "ledger": None, "handoff_sha256": None}}
+        (second.parent / "transfer.json").write_bytes(ap.canonical(transfer))
+        self.run = second
+        result = ap.run_downloads(second, self.downloads, self.mo2, "Fresh", "1.6.1170", series_spent=spent,
+            prior_qualification_sha256=sha, query_once=self.durable_wire, wait=self.wait, runner=runner(), main=dispatch)
+        self.assertEqual((result["terminal"], result["exit"], result["details"]["reason"]), ("NOT_QUALIFIED", 3, "EVIDENCE_UNCHANGED"), result)
+        self.assertEqual(selected, [])
+        self.assertFalse((second / ap.LEDGER_REL).exists())
+
+    def test_cli_bound_predecessor_carries_ledger_through_owned_run(self):
+        from test_modops_autonomy_supply import runner
+        from test_modops_acquire import FakeArtifacts
+        supply = modops.toolkit_sibling("autonomy_supply")
+        self.add()
+        self.configure_baseline()
+        self.process.return_value.stdout = '"synthetic.exe","1","Console","1","0"\n'
+        self.run = self.root.resolve() / "run-20261102T010205000Z-cccccccc"
+        previous = self.run.parent / "run-20261102T010204000Z-bbbbbbbb"
+        spent = dict.fromkeys(supply.LEDGER_COUNTERS, 0)
+        spent.update(attempts=2, exclusions=1)
+        policy = modops.toolkit_sibling("autonomy").load_policy(self.root / "policy.json")
+        ledger = ap.acq_ledger_open(FakeArtifacts(previous), policy, spent)
+        old = ledger.path.read_bytes()
+        flags = [word for key, value in spent.items() for word in ("--series-spent-" + key.replace("_", "-"), str(value))]
+        triplet = ["--series-ledger", str(ledger.path), "--series-ledger-sha256", ap.digest(old), "--series-ledger-series", ledger.series]
+        prior = {"last_run_id": previous.name, "last_trial_id": "Previous", "last_terminal": "DEFER", "evidence_sha256": None,
+                 "ledger": {"run_id": previous.name, "series": ledger.series, "sha256": ap.digest(old), "index_sha256": None},
+                 "handoff_sha256": None}
+        transfer = {"schema": "modops.autopilot-transfer.v2", "target": str(self.mo2.resolve()), "downloads": str(self.downloads.resolve()),
+                    "run_id": self.run.name, "series_run_id": previous.name, "trial_id": "FreshBound",
+                    "started_utc": "2026-11-02T01:02:03.0000000Z", "spent": spent, "predecessor": prior}
+        (self.run.parent / "transfer.json").write_bytes(ap.canonical(transfer))
+        entry = ap.run_downloads
+        def synthetic(*args, **kwargs):
+            return entry(*args, **kwargs, query_once=self.durable_wire, wait=self.wait, runner=runner(), main=modops.main)
+        with mock.patch.object(ap, "run_downloads", side_effect=synthetic):
+            code, stdout, stderr = self.cli(self.argv(trial="FreshBound") + flags + triplet)
+        self.assertEqual(code, 0, (stdout, stderr))
+        carried = supply.AcqLedger.load(self.run / ap.LEDGER_REL)
+        self.assertEqual(carried.series, ledger.series)
+        self.assertEqual((carried.counters["attempts"], carried.counters["exclusions"]), (4, 1))
+        self.assertEqual(ledger.path.read_bytes(), old)
+
     def test_mo2_defer_then_second_fresh_run_completes_without_touching_first(self):
         f = self.prepared
         self.assertIn("NO_OBSERVATION_OWNER_ACTIVE", f.deferred[1])
@@ -9342,51 +9442,63 @@ class SeriesSpentTests(ProtectionFixture):
         self.assertEqual(ap.canonical(self.policy), before)
 
     def test_cli_all_four_canonical_or_usage_error(self):
-        flags = [word for key in S6B_COUNTERS for word in ("--series-spent-" + key.replace("_", "-"), str(S6B_DISTINCT[key]))]
-        zeros = [word if word.startswith("--") else "0" for word in flags]
-        result = {"terminal": "DEFER", "code": "TOOLS_RUNNING", "exit": 4}
-        with mock.patch.object(ap, "run_downloads", return_value=result) as run:
-            self.assertEqual(self.cli(self.argv() + flags)[0], 4)
-            # Distinct values: each flag must reach exactly its own key.
-            self.assertEqual(run.call_args.kwargs["series_spent"], S6B_DISTINCT)
-            self.assertEqual(self.cli(self.argv() + zeros)[0], 4)
-            self.assertEqual(run.call_args.kwargs["series_spent"], dict.fromkeys(S6B_COUNTERS, 0))
-            for bad in ("-0", "+1", "01", "1.0", "1e2", "-1", " 1", str((1 << 42) + 1)):
-                with self.subTest(value=bad):
-                    run.reset_mock()
-                    self.assertEqual(self.cli(self.argv() + flags[:-1] + [bad])[0], 2)
-                    run.assert_not_called()
-            for count in (2, 4, 6):
-                run.reset_mock()
-                self.assertEqual(self.cli(self.argv() + flags[:count])[0], 2)
-                run.assert_not_called()
-            self.assertEqual(self.cli(self.argv() + flags[:-1] + [str(1 << 42)])[0], 4)
+        self.run = self.root / "fresh-series-cli"
+        flags = [word for key in S6B_COUNTERS for word in ("--series-spent-" + key.replace("_", "-"), "0")]
+        before = tree(self.mo2)
+        for bad in ("-0", "+1", "01", "1.0", "1e2", "-1", " 1", str((1 << 42) + 1)):
+            with self.subTest(value=bad):
+                self.assertEqual(self.cli(self.argv() + flags[:-1] + [bad])[0], 2)
+                self.assertFalse(self.run.exists())
+        for count in (2, 4, 6):
+            self.assertEqual(self.cli(self.argv() + flags[:count])[0], 2)
+            self.assertFalse(self.run.exists())
+        for key in S6B_COUNTERS:
+            for limit in (self.policy["caps"][key], 1 << 42):
+                options = dict.fromkeys(S6B_COUNTERS, 0) | {key: limit}
+                argv = [word for name, value in options.items() for word in ("--series-spent-" + name.replace("_", "-"), str(value))]
+                code, stdout, _ = self.cli(self.argv() + argv)
+                self.assertEqual(code, 3)
+                self.assertIn("CAP_REACHED", stdout)
+                self.assertFalse(self.run.exists())
+        self.assertEqual(tree(self.mo2), before)
 
     def test_cli_the_further_budget_items_reach_exactly_their_own_keys_and_need_all_four_counters(self):
-        """AUTO-S0 repair D8: --series-spent-download-bytes, -attempts, -exclusions and -stage-seconds carry the other shared budget items to a fresh run."""
-        extra = {"download_bytes": 5, "attempts": 6, "exclusions": 7, "stage_seconds": 8}
-        four = [word for key in S6B_COUNTERS for word in ("--series-spent-" + key.replace("_", "-"), str(S6B_DISTINCT[key]))]
+        self.run = self.root / "fresh-extra-cli"
+        four = [word for key in S6B_COUNTERS for word in ("--series-spent-" + key.replace("_", "-"), "0")]
+        extra = {"download_bytes": 4, "attempts": 1, "exclusions": 2, "stage_seconds": 3}
         more = [word for key, value in extra.items() for word in ("--series-spent-" + key.replace("_", "-"), str(value))]
-        result = {"terminal": "DEFER", "code": "TOOLS_RUNNING", "exit": 4}
-        with mock.patch.object(ap, "run_downloads", return_value=result) as run:
-            self.assertEqual(self.cli(self.argv() + four + more)[0], 4)
-            self.assertEqual(run.call_args.kwargs["series_spent"], {**S6B_DISTINCT, **extra})
-            for key, value in extra.items():   # one at a time, each to its own key
-                run.reset_mock()
-                self.assertEqual(self.cli(self.argv() + four + ["--series-spent-" + key.replace("_", "-"), str(value)])[0], 4)
-                self.assertEqual(run.call_args.kwargs["series_spent"], {**S6B_DISTINCT, key: value})
-            run.reset_mock()
-            self.assertEqual(self.cli(self.argv() + four)[0], 4)
-            self.assertEqual(run.call_args.kwargs["series_spent"], S6B_DISTINCT, "without the further items the baseline is the earlier four-counter baseline")
-            run.reset_mock()
-            for refused in (more, four[:-2] + more, more[:2]):   # the further items are never valid without all four counters
-                self.assertEqual(self.cli(self.argv() + refused)[0], 2)
-            for bad in ("-1", "-0", "01", "1.0", "1e2", " 1", str((1 << 42) + 1)):
-                with self.subTest(value=bad):
-                    self.assertEqual(self.cli(self.argv() + four + ["--series-spent-attempts", bad])[0], 2)
-            run.assert_not_called()
-        # the effective caps narrow by the carried items (the pure half is test_modops_autonomy_s0.py and JournalS0Tests)
-        self.assertEqual(ap.effective_caps(self.policy["caps"], {**S6B_DISTINCT, **extra})["attempts"], self.policy["caps"]["attempts"] - 6)
+        for refused in (more, four[:-2] + more, more[:2]):
+            self.assertEqual(self.cli(self.argv() + refused)[0], 2)
+        for bad in ("-1", "-0", "01", "1.0", "1e2", " 1", str((1 << 42) + 1)):
+            self.assertEqual(self.cli(self.argv() + four + ["--series-spent-attempts", bad])[0], 2)
+        # Execute the real CLI and owned pipeline using only the fixture's local transport.
+        from test_modops_autonomy_supply import runner
+        self.add()
+        self.configure_baseline()
+        entry = ap.run_downloads
+        def synthetic(*args, **kwargs):
+            return entry(*args, **kwargs, query_once=self.durable_wire, wait=self.wait, runner=runner(), main=modops.main)
+        with mock.patch.object(ap, "run_downloads", side_effect=synthetic):
+            code, stdout, stderr = self.cli(self.argv() + four + more)
+        self.assertEqual(code, 0, (stdout, stderr))
+        supply = modops.toolkit_sibling("autonomy_supply")
+        final = supply.AcqLedger.load(self.run / ap.LEDGER_REL)
+        doc = json.loads((self.run / "run.json").read_bytes())
+        for key in ap.SERIES_REPORTED:
+            self.assertEqual(final.counters[key], extra[key] + doc["counters"].get(key, 0))
+        self.assertEqual(ap.document_caps((ap.canonical(self.policy), self.policy), doc)["stage_wall_seconds"],
+                         self.policy["caps"]["stage_wall_seconds"] - extra["stage_seconds"])
+        # A fresh carried ledger admits only the remaining allowance; a failed charge changes no bytes.
+        carried = final.carry(self.root / "budget-consumption.json")
+        for key in extra:
+            remaining = carried.caps[key] - carried.counters[key]
+            if remaining:
+                carried.charge(**{key: remaining})
+            before = carried.path.read_bytes()
+            with self.assertRaises(supply.LedgerError) as exhausted:
+                carried.charge(**{key: 1})
+            self.assertEqual(exhausted.exception.bound, key)
+            self.assertEqual(carried.path.read_bytes(), before)
 
     def test_exhaustion_is_guarded_reusable_refusal_before_claim(self):
         self.run = self.root / "new-series-run"
@@ -10217,6 +10329,8 @@ class BoundaryGuardTests(ProtectionFixture):
             state["asked"].append(where)
             if where == (entry, caller) and state["asked"].count(where) == nth:
                 state["target_before"] = tree(self.mo2)
+                ledger_dir = self.run / ap.LEDGER_REL
+                state["ledger_before"] = tree(ledger_dir.parent) if ledger_dir.parent.exists() else None
                 state["armed"] = True
             return real(owned, name, **kwargs)
         for patch in (mock.patch.object(ap, "stage_guard", guard),
@@ -10265,6 +10379,11 @@ class BoundaryGuardTests(ProtectionFixture):
         self.assertEqual((owned.result["terminal"], owned.result["exit"]), ("DEFER", 4))
         self.assertEqual([stage for stage, _ in self.dispatches], ["hardware", "selection"], "the acquire command is never dispatched")
         self.assertEqual(self.unlocked(tree(self.mo2)), self.unlocked(before))
+        ledger_dir = self.run / ap.LEDGER_REL
+        self.assertIsNotNone(getattr(owned.j.artifacts, "current_seal", None))
+        self.assertIsNotNone(state["ledger_before"])
+        self.assertEqual(tree(ledger_dir.parent), state["ledger_before"], "owner deferral begins no ledger or index write")
+        self.assertFalse((self.run / modops.toolkit_sibling("autonomy_supply").EVIDENCE_INDEX_REL).exists())
 
     def test_activity_at_the_quarantine_boundary_defers_before_the_first_copy(self):
         state, owned, exc, before = self.deferred_driver("acquisition_cache_write", "guarded", nth=1)

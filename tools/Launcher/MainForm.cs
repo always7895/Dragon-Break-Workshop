@@ -876,8 +876,8 @@ namespace SkyrimModOps
 
         // review S0-1 D7: a series member that ends at DEFER ends there, visibly. The launcher waits for nothing and starts nothing: no quiet interval, no timer, no automatic dispatch.
         // Review S0-2 E6: the shared budget it spent goes into the durable continuation binding, which the owner's next explicit start of the same inputs takes over, and that is
-        // settled from the transfer record the member's start wrote (AutopilotRun.SettleTransfer): a retryable DEFER carries, any other observed end drops the budget, the owner's
-        // Stop or Cancel drops it, and an end that was not recorded or a write that failed leaves the transfer in place, which blocks the next start instead of resetting it.
+        // settled from the transfer record the member's start wrote (AutopilotRun.SettleTransfer): all validated carry terminals preserve the budget independently of retry eligibility.
+        // Explicit owner Stop/Cancel clears it; unresolved outcomes or failed writes retain the transfer and block a reset.
         void ContinueSeries(int code, bool stateSaved)
         {
             if (autopilotSession != null && !autopilotSession.ObservedLaunch)

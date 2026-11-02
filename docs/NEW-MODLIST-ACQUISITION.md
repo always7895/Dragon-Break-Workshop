@@ -103,6 +103,13 @@ Seal verification precedes destination authorization. Existing spelling and name
 
 **Owner activity.** An active owner defers (`mutation_check`, exit 4) at every mutation entry before the cache root, a quarantine or handoff folder, a request or a child process exists.
 
+**Owned-run evidence index.** After reconciling the child report with the durable ledger, the parent publishes `work/acq-ledger/evidence-index.json` (`modops.acquisition-evidence-index.v1`). It binds the owned run and ledger series, exact ledger bytes, and path-sorted unique handoff/quota references. Each list is limited to 64 entries; the canonical index is at most 64 KiB. Readers reject unknown/duplicate keys, stale digests, aliases, escapes, links and multiply linked files. Missing or inconsistent child evidence never becomes an empty successful index.
+
+Quota rows are materialized as create-only `modops.acquisition-quota.v1` files under `work/acq-ledger/quota/`, named by their exact-byte digest. They contain only the bound run, series and item, pinned API host, status, bounded body digest/length, redacted allowlisted headers and recorded/reset epochs. No body text, signed URL, credentials or extra provider request is introduced. Parent artifact accounting reserves publication bytes and records the final referenced files.
+
+The launcher's v2 continuation preserves this index and ledger binding across explicit fresh Starts, including owner-action and rate-limit terminals. It is not an authorization to install a supplied file: the producer's `install=unknown` remains unknown, and exact owner-file admission, rights, scan and S4/S5 checks are separate from this accounting bridge.
+
+
 ## The manifest (`modops.new-modlist-acquisition.v3`, `--execute` only)
 
 The owned S6a projection is `modops.new-modlist-plan.v3`, acquisition manifests are v3, and newly emitted install receipts are `modops.new-modlist-install.v3`; each binds the current S5 seal. Historical v1 planner/manifest and historical v1/v2 install receipts remain readable by the bounded, read-only audit validator only. That compatibility is **not** authorization to acquire, install, resume, or launch, and a historical receipt cannot impersonate current automated-policy evidence. The legacy `plan-new-modlist` command still produces v1 planning evidence without a seal; it is never an acquisition authority.

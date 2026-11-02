@@ -660,6 +660,14 @@ namespace SkyrimModOps
         [DllImport("kernel32.dll", SetLastError = true)]
         static extern bool GetFileInformationByHandle(Microsoft.Win32.SafeHandles.SafeFileHandle handle, out FileInformation info);
 
+        public static void RequireSingleLink(Microsoft.Win32.SafeHandles.SafeFileHandle handle)
+        {
+            FileInformation info;
+            if (!GetFileInformationByHandle(handle, out info) || info.Links != 1 ||
+                (info.Attributes & (uint)(FileAttributes.ReparsePoint | FileAttributes.Directory | FileAttributes.Device)) != 0)
+            { throw new IOException("Evidence must be a plain single-link file."); }
+        }
+
         // "<8 hex volume serial>-<16 hex file index>" of an existing file: it changes when the entry is deleted and created again, even when NTFS tunnelling gives the new file the old
         // creation time. Throws when the file cannot be opened or asked.
         public static string FileIdentity(string path)
@@ -1845,10 +1853,11 @@ namespace SkyrimModOps
             string unsettled = AutopilotRun.SettleTransfer(dataRoot, null, false, true);
             if (unsettled != null) { return unsettled; }
             if (s.ObservedLaunch || s.StartedBy != AutopilotRun.ClickStart) { return null; }
-            AutopilotRun.Spend carried;
+            AutopilotRun.Binding carried;
             string unreadable = AutopilotRun.ReadContinuation(dataRoot, s.Target, s.Downloads, out carried);
             if (unreadable != null) { return unreadable; }
-            s.SeriesSpent = carried != null ? carried : AutopilotRun.Spend.Zero;
+            string bindingProblem = AutopilotRun.AdoptBinding(dataRoot, s, carried);
+            if (bindingProblem != null) { return bindingProblem; }
             try { AutopilotRun.WriteTransfer(dataRoot, s); } catch (Exception) { return "TRANSFER_UNWRITTEN"; }
             return null;
         }

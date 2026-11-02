@@ -1622,6 +1622,163 @@ def read_handoff(path, sha256):
     return doc
 
 
+EVIDENCE_INDEX_SCHEMA = "modops.acquisition-evidence-index.v1"
+EVIDENCE_INDEX_REL = "work/acq-ledger/evidence-index.json"
+EVIDENCE_LEDGER_REL = "work/acq-ledger/ledger.json"
+QUOTA_SCHEMA = "modops.acquisition-quota.v1"
+EVIDENCE_LIMIT = 64 << 10
+EVIDENCE_RUN = re.compile(r"run-[0-9]{8}T[0-9]{9}Z-[0-9a-f]{8}")
+EVIDENCE_HOSTS = frozenset({"api.nexusmods.com", "api.github.com"})
+
+
+def evidence_file(path, limit):
+    """Bounded read of plain, single-link bytes; check ancestry before opening and identity again afterwards."""
+    path = Path(path)
+    if not path.is_absolute():
+        raise LedgerError("ACQUISITION_EVIDENCE_INVALID")
+    for parent in reversed(path.parents):
+        api.ni_plain_dir(parent, "acquisition evidence", "ACQUISITION_EVIDENCE_INVALID")
+    before = os.lstat(path)
+    if api._acq_is_link(before) or not stat.S_ISREG(before.st_mode) or before.st_nlink != 1 or before.st_size > limit:
+        raise LedgerError("ACQUISITION_EVIDENCE_INVALID")
+    with open(path, "rb") as stream:
+        opened = os.fstat(stream.fileno())
+        raw = stream.read(limit + 1)
+        after = os.fstat(stream.fileno())
+    identity = lambda st: (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_nlink)
+    if len(raw) > limit or any(identity(st) != identity(before) for st in (opened, after, os.lstat(path))):
+        raise LedgerError("ACQUISITION_EVIDENCE_INVALID")
+    return raw
+
+
+def evidence_document(raw):
+    """Canonical JSON also excludes duplicate keys, alternate numbers, encodings and whitespace."""
+    try:
+        doc = json.loads(raw.decode("utf-8"))
+        if _canon(doc) + b"\n" != raw:
+            raise ValueError()
+        return doc
+    except (UnicodeError, ValueError, TypeError, RecursionError):
+        raise LedgerError("ACQUISITION_EVIDENCE_INVALID") from None
+
+
+def acquisition_quota(doc, run_id, series):
+    keys = {"schema", "run_id", "series", "item_id", "provider", "status", "body_sha256", "body_bytes", "headers", "reset_epoch", "recorded_epoch"}
+    a = api.toolkit_sibling("autonomy")
+    if (not isinstance(doc, dict) or set(doc) != keys or doc["schema"] != QUOTA_SCHEMA or doc["run_id"] != run_id or doc["series"] != series
+            or not a._text(doc["item_id"], 1, 256) or doc["provider"] not in EVIDENCE_HOSTS
+            or not a._integer(doc["status"], 100, 599) or not _hex(doc["body_sha256"])
+            or not a._integer(doc["body_bytes"], 0, QUOTA_BODY_LIMIT) or not a._integer(doc["recorded_epoch"], 0, 2**40)
+            or not (doc["reset_epoch"] is None or a._integer(doc["reset_epoch"], 1, 2**40))):
+        raise LedgerError("ACQUISITION_EVIDENCE_INVALID")
+    headers = doc["headers"]
+    if not isinstance(headers, dict) or not set(headers) <= set(QUOTA_HEADERS):
+        raise LedgerError("ACQUISITION_EVIDENCE_INVALID")
+    for value in headers.values():
+        if (not isinstance(value, str) or not re.fullmatch(r"[\x20-\x7e]{1,64}", value)
+                or re.search(r"https?:|[?&=;]|sig|key|token|cookie|auth", value, re.I)):
+            raise LedgerError("ACQUISITION_EVIDENCE_INVALID")
+    if doc["reset_epoch"] != quota_reset(headers, doc["recorded_epoch"]):
+        raise LedgerError("ACQUISITION_EVIDENCE_INVALID")
+    return doc
+
+
+def acquisition_evidence_index(root, ledger, handoffs, quota):
+    """Build and revalidate the closed index from references, never by scanning a cache."""
+    root = Path(root)
+    doc = {"schema": EVIDENCE_INDEX_SCHEMA, "run_id": root.name, "series": ledger.series,
+           "ledger": {"path": EVIDENCE_LEDGER_REL, "sha256": hashlib.sha256(evidence_file(root / EVIDENCE_LEDGER_REL, LEDGER_FILE_LIMIT)).hexdigest()},
+           "handoffs": handoffs, "quota": quota}
+    _check_acquisition_index(root, doc)
+    return doc
+
+
+def _check_acquisition_index(root, doc):
+    root = Path(root)
+    if (not isinstance(doc, dict) or set(doc) != {"schema", "run_id", "series", "ledger", "handoffs", "quota"}
+            or doc["schema"] != EVIDENCE_INDEX_SCHEMA or not root.name or doc["run_id"] != root.name
+            or not _hex(doc["series"]) or len(_canon(doc)) + 1 > EVIDENCE_LIMIT):
+        raise LedgerError("ACQUISITION_EVIDENCE_INVALID")
+    def reference(row, pattern, limit):
+        if (not isinstance(row, dict) or set(row) != {"path", "sha256"} or not isinstance(row["path"], str)
+                or not re.fullmatch(pattern, row["path"]) or not _hex(row["sha256"])):
+            raise LedgerError("ACQUISITION_EVIDENCE_INVALID")
+        raw = evidence_file(root / row["path"], limit)
+        if hashlib.sha256(raw).hexdigest() != row["sha256"]:
+            raise LedgerError("ACQUISITION_EVIDENCE_INVALID")
+        return raw
+    raw = reference(doc["ledger"], re.escape(EVIDENCE_LEDGER_REL), LEDGER_FILE_LIMIT)
+    ledger = AcqLedger.from_document(evidence_document(raw), root / EVIDENCE_LEDGER_REL)
+    if ledger.series != doc["series"]:
+        raise LedgerError("ACQUISITION_EVIDENCE_INVALID")
+    for key, prefix in (("handoffs", "cache/handoffs/external-file-handoff-"), ("quota", "work/acq-ledger/quota/quota-")):
+        rows = doc[key]
+        if not isinstance(rows, list) or len(rows) > 64:
+            raise LedgerError("ACQUISITION_EVIDENCE_INVALID")
+        paths = []
+        for row in rows:
+            raw = reference(row, re.escape(prefix) + r"[0-9a-f]{64}\.json", (1 << 20) if key == "handoffs" else EVIDENCE_LIMIT)
+            if row["path"] != prefix + row["sha256"] + ".json":
+                raise LedgerError("ACQUISITION_EVIDENCE_INVALID")
+            paths.append(row["path"])
+            if key == "handoffs":
+                read_handoff(root / row["path"], row["sha256"])
+            else:
+                acquisition_quota(evidence_document(raw), root.name, ledger.series)
+        if paths != sorted(set(paths)):
+            raise LedgerError("ACQUISITION_EVIDENCE_INVALID")
+    return doc
+
+
+def read_acquisition_evidence_index(root, sha256):
+    raw = evidence_file(Path(root) / EVIDENCE_INDEX_REL, EVIDENCE_LIMIT)
+    if not _hex(sha256) or hashlib.sha256(raw).hexdigest() != sha256:
+        raise LedgerError("ACQUISITION_EVIDENCE_INVALID")
+    return _check_acquisition_index(root, evidence_document(raw))
+
+
+def write_acquisition_evidence_index(root, ledger, child, item_ids, *, publish, retain):
+    """Reconciled child evidence only. publish reserves disk before creating bytes; retain indexes existing child bytes."""
+    root = Path(root)
+    if not isinstance(child, dict) or set(child) != {"ledger", "handoffs", "quota"}:
+        raise LedgerError("ACQUISITION_EVIDENCE_INVALID")
+    reported = child["ledger"]
+    stop = ledger.stop and {k: ledger.stop[k] for k in ("provider", "status", "reset_epoch", "recorded_epoch")}
+    expected = {"schema": LEDGER_SCHEMA, "series": ledger.series, "policy_sha256": ledger.policy_sha256, "counters": ledger.counters, "stop": stop}
+    if reported != expected:
+        raise LedgerError("ACQUISITION_EVIDENCE_INVALID")
+    refs, quotas = [], []
+    for key in ("handoffs", "quota"):
+        if not isinstance(child[key], list) or len(child[key]) > 64:
+            raise LedgerError("ACQUISITION_EVIDENCE_INVALID")
+    for row in child["handoffs"]:
+        if not isinstance(row, dict) or set(row) != {"id", "code", "path", "sha256"} or row["id"] not in item_ids or not _hex(row["sha256"]):
+            raise LedgerError("ACQUISITION_EVIDENCE_INVALID")
+        rel = "cache/handoffs/external-file-handoff-" + row["sha256"] + ".json"
+        if row["path"] != str(root / rel):
+            raise LedgerError("ACQUISITION_EVIDENCE_INVALID")
+        raw = evidence_file(root / rel, 1 << 20)
+        read_handoff(root / rel, row["sha256"])
+        refs.append({"path": rel, "sha256": row["sha256"]})
+        retain(rel, raw)
+    for row in child["quota"]:
+        if not isinstance(row, dict) or row.get("id") not in item_ids:
+            raise LedgerError("ACQUISITION_EVIDENCE_INVALID")
+        doc = {k: v for k, v in row.items() if k != "id"}
+        doc.update(schema=QUOTA_SCHEMA, run_id=root.name, series=ledger.series, item_id=row["id"])
+        acquisition_quota(doc, root.name, ledger.series)
+        raw = _canon(doc) + b"\n"
+        sha = hashlib.sha256(raw).hexdigest()
+        rel = "work/acq-ledger/quota/quota-" + sha + ".json"
+        quotas.append({"path": rel, "sha256": sha})
+        publish(rel, raw)
+    doc = acquisition_evidence_index(root, ledger, sorted(refs, key=lambda r: r["path"]), sorted(quotas, key=lambda r: r["path"]))
+    retain(EVIDENCE_LEDGER_REL, evidence_file(root / EVIDENCE_LEDGER_REL, LEDGER_FILE_LIMIT))
+    raw = _canon(doc) + b"\n"
+    publish(EVIDENCE_INDEX_REL, raw)
+    return read_acquisition_evidence_index(root, hashlib.sha256(raw).hexdigest())
+
+
 def owner_action_of(doc):
     """The typed owner action (tools/autonomy.py OWNER_ACTION_FIELDS) of a handoff."""
     return {"page": doc["page_url"], "file": doc["archive_name"], "version": doc["file_version"], "folder": doc["destination"],
@@ -1728,7 +1885,7 @@ def record_provider_stop(provider, stop):
     return path
 
 
-def provider_stop_problem(provider, now):
+def provider_stop_problem(provider, now, *, read_only=False):
     """None when no unexpired stop of `provider` stands; else (code, detail). Every record of the provider is loaded: a link, a non-regular or multiply linked file, or a malformed
     record refuses; an unexpired stop (or one without a reset, which never passes) refuses with ACQUIRE_RATE_LIMITED; a record whose reset has passed is retired by an atomic rename
     to a unique .released-<uuid> name (never deleted, never overwritten) and no longer counts."""
@@ -1769,6 +1926,8 @@ def provider_stop_problem(provider, now):
                 or not (doc["reset_epoch"] is None or autonomy._integer(doc["reset_epoch"], 1, 2**40))):
             return "ACQUIRE_PROVIDER_STOP_INVALID", f"the provider-stop record {entry} is malformed"
         if doc["reset_epoch"] is not None and now >= doc["reset_epoch"]:
+            if read_only:
+                continue
             try:
                 os.rename(path, folder / (entry[:-len(".json")] + ".released-" + os.urandom(16).hex()))
             except FileNotFoundError:

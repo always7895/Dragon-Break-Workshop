@@ -1371,7 +1371,25 @@ class DriftPinTests(unittest.TestCase):
         for name in ap.SERIES_EXTRA:
             self.assertIn("--series-spent-" + name.replace("_", "-"), run, name)
         match = re.search(r'ContinuationSchema = "([^"]+)"', run)
-        self.assertEqual(match.group(1), "modops.autopilot-continuation.v1")
+        self.assertEqual(match.group(1), "modops.autopilot-continuation.v2")
+        self.assertEqual(re.search(r'TransferSchema = "([^"]+)"', run).group(1), "modops.autopilot-transfer.v2")
+
+        def keys(method, argument):
+            pattern = r"\b(?:static|public)\s+[^\n]*\b" + method + r"\(.*?\bKeys\(" + argument + r", ([^)]*)\)"
+            match = re.search(pattern, run, re.DOTALL)
+            self.assertIsNotNone(match, method)
+            self.assertRegex(match.group(1), r'^"[a-z0-9_]+"(?:, "[a-z0-9_]+")*$')
+            fields = re.findall(r'"([a-z0-9_]+)"', match.group(1))
+            self.assertEqual(len(fields), len(set(fields)), method)
+            return set(fields)
+        self.assertEqual(keys("ReadBinding", "d"), {
+            "schema", "target", "downloads", "series_run_id", "last_run_id", "last_trial_id",
+            "last_terminal", "evidence_sha256", "spent", "ledger", "handoff_sha256"})
+        self.assertEqual(keys("ReadTransfer", "d"), {
+            "schema", "target", "downloads", "run_id", "series_run_id", "trial_id", "started_utc", "spent", "predecessor"})
+        self.assertEqual(keys("ValidatePrior", "prior"), {
+            "last_run_id", "last_trial_id", "last_terminal", "evidence_sha256", "ledger", "handoff_sha256"})
+        self.assertEqual(keys("ReadLedger", "reference"), {"run_id", "series", "sha256", "index_sha256"})
 
     def test_the_consent_binding_literal_is_the_same_in_python_and_in_the_launcher_tests(self):
         private_only.require("tools/Launcher/tests/CoreTests.cs")

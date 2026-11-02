@@ -2,6 +2,7 @@
 here is invented test data served by a local fake transport and name table; no test reaches a real service, account or MO2
 instance, and real sockets are patched to fail."""
 import contextlib
+import copy
 import hashlib
 import io
 import json
@@ -2896,6 +2897,357 @@ class S6bRepairTests(S6bBase):
         self.assertEqual(supply.AcqLedger.load(ledger.path).counters["attempts"], 7, "the predecessor file is never rewritten")
         kept = supply.AcqLedger.load(ledger.path).carry(self.dir / "kept.json")
         self.assertEqual(kept.counters, ledger.counters)
+
+
+class S6bBoundEvidenceTests(S6bBase):
+    policy = S6bRepairTests.policy
+
+    def bound(self):
+        policy = self.policy()
+        parent = self.dir.resolve() / "runs"
+        prior = parent / "run-20261102T010203000Z-aaaaaaaa"
+        ledger = ap.acq_ledger_open(FakeArtifacts(prior), policy, None)
+        spent = dict.fromkeys(supply.LEDGER_COUNTERS, 0)
+        return policy, parent, ledger, spent
+
+    def test_cli_bound_predecessor_refuses_before_font_staging_and_run_claim(self):
+        policy, parent, ledger, spent = self.bound()
+        fresh = parent / "run-20261102T010204000Z-bbbbbbbb"
+        target, downloads = self.dir / "target", self.dir / "downloads"
+        flags = [word for k, v in spent.items() for word in ("--series-spent-" + k.replace("_", "-"), str(v))]
+        triplet = ["--series-ledger", str(ledger.path), "--series-ledger-sha256", ap.digest(ledger.path.read_bytes()),
+                   "--series-ledger-series", ledger.series]
+        argv = ["autopilot", "--run", str(fresh), "--downloads", str(downloads), "--target-mo2", str(target), "--trial", "Fresh"]
+        font = modops.toolkit_sibling("font_store")
+        before = tree(self.dir)
+        invalid = [(triplet[:2], 2), (triplet[2:], 2),
+                   (triplet[:3] + ["A" * 64] + triplet[4:], 1),
+                   (triplet[:3] + ["0" * 64] + triplet[4:], 1),
+                   (triplet[:-1] + ["f" * 64], 1),
+                   (["--series-ledger", str(ledger.path.parent / ".." / "acq-ledger" / "ledger.json")] + triplet[2:], 1)]
+        with mock.patch.object(modops, "AUTOPILOT_MO2_ROOT", str(target)), \
+                mock.patch.object(font, "stage_for_run", side_effect=AssertionError("staged invalid predecessor")) as staged:
+            for options, expected in invalid:
+                with self.subTest(options=options), contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                    with self.assertRaises(SystemExit) as stopped:
+                        modops.main(argv + flags + options)
+                    self.assertEqual(stopped.exception.code, expected)
+                    self.assertFalse(fresh.exists())
+                    self.assertEqual(tree(self.dir), before)
+            for conflict in (["--recover-launch", "x", "--out", "y"], ["--verify-launch-marker", "x"], ["--observed-launch"]):
+                with self.subTest(conflict=conflict), contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                    with self.assertRaises(SystemExit) as stopped:
+                        modops.main(argv + ([] if conflict == ["--observed-launch"] else flags) + triplet + conflict)
+                    self.assertEqual(stopped.exception.code, 1 if conflict == ["--observed-launch"] else 2)
+            staged.assert_not_called()
+
+    def test_cli_rejects_foreign_root_and_hardlinked_predecessor(self):
+        policy, parent, ledger, spent = self.bound()
+        foreign = ap.acq_ledger_open(FakeArtifacts(self.dir.resolve() / "foreign" /
+            "run-20261102T010205000Z-cccccccc"), policy, None)
+        foreign_root = foreign.path.parents[2]
+        foreign_index = supply.acquisition_evidence_index(foreign_root, foreign, [], [])
+        (foreign_root / supply.EVIDENCE_INDEX_REL).write_bytes(supply._canon(foreign_index) + b"\n")
+        fresh = parent / "run-20261102T010204000Z-bbbbbbbb"
+        target, downloads = self.dir / "target", self.dir / "downloads"
+        flags = [word for k, v in spent.items() for word in ("--series-spent-" + k.replace("_", "-"), str(v))]
+        argv = ["autopilot", "--run", str(fresh), "--downloads", str(downloads), "--target-mo2", str(target), "--trial", "Fresh"]
+        link = self.dir / "linked-ledger.json"
+        os.link(ledger.path, link)
+        before = tree(self.dir)
+        font = modops.toolkit_sibling("font_store")
+        with mock.patch.object(modops, "AUTOPILOT_MO2_ROOT", str(target)), \
+                mock.patch.object(font, "stage_for_run", side_effect=AssertionError("staged invalid predecessor")) as staged:
+            for invalid in (foreign, ledger):
+                triplet = ["--series-ledger", str(invalid.path), "--series-ledger-sha256", ap.digest(invalid.path.read_bytes()),
+                           "--series-ledger-series", invalid.series]
+                with self.subTest(path=invalid.path), contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                    with self.assertRaises(SystemExit) as stopped:
+                        modops.main(argv + flags + triplet)
+                    self.assertEqual(stopped.exception.code, 1)
+                self.assertFalse(fresh.exists())
+                self.assertEqual(tree(self.dir), before)
+            staged.assert_not_called()
+
+    def test_series_ledger_cli_predecessor_preserves_r7_allowance_once(self):
+        policy, parent, ledger, spent = self.bound()
+        ledger.charge(attempts=3)
+        ledger.charge(exclusions=2)
+        spent.update(attempts=3, exclusions=2)
+        old = ledger.path.read_bytes()
+        index = supply.acquisition_evidence_index(ledger.path.parents[2], ledger, [], [])
+        (ledger.path.parents[2] / supply.EVIDENCE_INDEX_REL).write_bytes(supply._canon(index) + b"\n")
+        bound = ap.series_ledger_gate(ledger.path, spent, policy, sha256=ap.digest(old), series=ledger.series, runs_root=parent)
+        fresh = FakeArtifacts(parent / "run-20261102T010204000Z-bbbbbbbb")
+        carried = ap.acq_ledger_open(fresh, policy, spent, bound)
+        self.assertEqual((carried.counters["attempts"], carried.counters["exclusions"]), (3, 2))
+        carried.charge(attempts=1)
+        self.assertEqual(carried.counters["attempts"], 4)
+        self.assertEqual(ledger.path.read_bytes(), old)
+        seeded = ap.acq_ledger_open(FakeArtifacts(parent / "run-20261102T010205000Z-cccccccc"), policy, spent)
+        self.assertEqual((seeded.counters["attempts"], seeded.counters["exclusions"]), (3, 2))
+        ledger.charge(attempts=1)
+        result = ap.run_downloads(parent / "run-20261102T010206000Z-dddddddd", self.dir / "downloads", self.dir / "target", "Fresh", "1.7.104",
+            series_spent=spent, series_ledger=bound, series_ledger_sha256=ap.digest(old), series_ledger_series=ledger.series)
+        self.assertEqual((result["terminal"], result["exit"]), ("HARD_STOP", 1))
+        self.assertFalse((parent / "run-20261102T010206000Z-dddddddd").exists())
+
+    def test_cli_indexless_ledger_requires_matching_launcher_transfer(self):
+        policy, parent, ledger, spent = self.bound()
+        fresh = parent / "run-20261102T010204000Z-bbbbbbbb"
+        target, downloads = self.dir.resolve() / "target", self.dir.resolve() / "downloads"
+        target.mkdir()
+        sha = ap.digest(ledger.path.read_bytes())
+        ref = {"run_id": ledger.path.parents[2].name, "series": ledger.series, "sha256": sha, "index_sha256": None}
+        prior = {"last_run_id": ref["run_id"], "last_trial_id": "Previous", "last_terminal": "DEFER",
+                 "evidence_sha256": None, "ledger": ref, "handoff_sha256": None}
+        transfer = {"schema": "modops.autopilot-transfer.v2", "target": str(target), "downloads": str(downloads),
+                    "run_id": fresh.name, "series_run_id": ref["run_id"], "trial_id": "Fresh",
+                    "started_utc": "2026-11-02T01:02:03.0000000Z", "spent": spent, "predecessor": prior}
+        flags = [word for k, v in spent.items() for word in ("--series-spent-" + k.replace("_", "-"), str(v))]
+        triplet = ["--series-ledger", str(ledger.path), "--series-ledger-sha256", sha, "--series-ledger-series", ledger.series]
+        argv = ["autopilot", "--run", str(fresh), "--downloads", str(downloads), "--target-mo2", str(target), "--trial", "Fresh"] + flags + triplet
+        path = parent / "transfer.json"
+        wrong = []
+        for key, value in (("run_id", "run-20261102T010205000Z-cccccccc"), ("target", str(downloads)), ("trial_id", "Other"), ("extra", 1)):
+            item = copy.deepcopy(transfer); item[key] = value; wrong.append(item)
+        for key, value in (("handoff_sha256", "a" * 64), ("ledger", dict(ref, sha256="f" * 64)),
+                           ("ledger", dict(ref, index_sha256="b" * 64))):
+            item = copy.deepcopy(transfer); item["predecessor"][key] = value; wrong.append(item)
+        settled = "run-20261102T010206000Z-dddddddd"
+        settled_ledger = parent / settled / ap.LEDGER_REL
+        settled_ledger.parent.mkdir(parents=True)
+        settled_ledger.write_bytes(b"{}\n")
+        older = copy.deepcopy(transfer); older["predecessor"]["last_run_id"] = settled; wrong.append(older)
+        font = modops.toolkit_sibling("font_store")
+        with mock.patch.object(modops, "AUTOPILOT_MO2_ROOT", str(target)), \
+                mock.patch.object(font, "stage_for_run", side_effect=AssertionError("invalid transfer reached staging")) as staged:
+            for item in [None, b"{"] + wrong:
+                if item is None:
+                    path.unlink(missing_ok=True)
+                else:
+                    path.write_bytes(item if isinstance(item, bytes) else ap.canonical(item))
+                before = tree(self.dir)
+                output = io.StringIO()
+                with contextlib.redirect_stdout(output), contextlib.redirect_stderr(io.StringIO()):
+                    with self.assertRaises(SystemExit) as refused:
+                        modops.main(argv)
+                self.assertEqual(refused.exception.code, 1)
+                self.assertIn("AUTOPILOT_SERIES_LEDGER_INVALID", output.getvalue())
+                self.assertEqual(tree(self.dir), before)
+                staged.assert_not_called()
+        path.write_bytes(ap.canonical(transfer))
+        bound = ap.series_ledger_gate(ledger.path, spent, policy, sha256=sha, series=ledger.series, runs_root=parent,
+                                      run=fresh, downloads=downloads, target=target, trial="Fresh")
+        self.assertEqual((bound.series, bound.path.read_bytes()), (ledger.series, ledger.path.read_bytes()))
+        ledger.sequence += 1
+        ledger.path.write_bytes(supply._canon(ledger.document()) + b"\n")
+        before = tree(self.dir)
+        with mock.patch.object(modops, "AUTOPILOT_MO2_ROOT", str(target)), \
+                mock.patch.object(font, "stage_for_run", side_effect=AssertionError("changed ledger reached staging")) as staged, \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit) as refused:
+                modops.main(argv)
+            self.assertEqual(refused.exception.code, 1)
+            staged.assert_not_called()
+        self.assertEqual(tree(self.dir), before)
+
+    def test_bound_ledger_standing_global_stop_is_read_only(self):
+        policy, parent, ledger, spent = self.bound()
+        index = supply.acquisition_evidence_index(ledger.path.parents[2], ledger, [], [])
+        (ledger.path.parents[2] / supply.EVIDENCE_INDEX_REL).write_bytes(supply._canon(index) + b"\n")
+        stop = {"provider": "api.nexusmods.com", "status": 429, "reset_epoch": None, "recorded_epoch": 1, "evidence": {}}
+        supply.record_provider_stop(stop["provider"], stop)
+        before = tree(self.stops)
+        with self.assertRaises(ap.Stop) as blocked:
+            ap.series_ledger_gate(ledger.path, spent, policy, sha256=ap.digest(ledger.path.read_bytes()), series=ledger.series, runs_root=parent)
+        self.assertEqual((blocked.exception.terminal, blocked.exception.exit_code), ("RATE_LIMITED", 4))
+        self.assertEqual(tree(self.stops), before)
+
+    def test_qualification_transfer_is_closed_and_bound_before_staging(self):
+        import contextlib
+        import io
+        _, parent, ledger, spent = self.bound()
+        run = parent / "run-20261102T010204000Z-bbbbbbbb"
+        target, downloads = self.dir.resolve() / "target", self.dir.resolve() / "downloads"
+        target.mkdir(); self.assertTrue(downloads.is_dir())
+        prior = {"last_run_id": ledger.path.parents[2].name, "last_trial_id": "Previous", "last_terminal": "NOT_QUALIFIED",
+                 "evidence_sha256": "a" * 64, "ledger": None, "handoff_sha256": None}
+        transfer = {"schema": "modops.autopilot-transfer.v2", "target": str(target), "downloads": str(downloads),
+                    "run_id": run.name, "series_run_id": prior["last_run_id"], "trial_id": "Current", "started_utc": "2026-11-02T01:02:03.0000000Z",
+                    "spent": spent, "predecessor": prior}
+        path = parent / "transfer.json"
+        path.write_bytes(ap.canonical(transfer))
+        proof = ap.prior_qualification_gate(run, downloads, target, "Current", spent, "a" * 64)
+        self.assertEqual((proof["terminal"], proof["sha256"]), ("NOT_QUALIFIED", "a" * 64))
+        flags = [word for k, v in spent.items() for word in ("--series-spent-" + k.replace("_", "-"), str(v))]
+        argv = ["autopilot", "--run", str(run), "--downloads", str(downloads), "--target-mo2", str(target), "--trial", "Current"] + flags
+        cases = []
+        for key, value in (("trial_id", None), ("trial_id", "Previous"), ("started_utc", "2026-99-02T01:02:03.0000000Z"),
+                           ("started_utc", "2026-11-02T01:02:03Z"), ("run_id", prior["last_run_id"]), ("extra", 1)):
+            doc = copy.deepcopy(transfer); doc[key] = value; cases.append(doc)
+        for key, value in (("last_terminal", "DEFER"), ("last_terminal", "RATE_LIMITED"), ("last_trial_id", "Current"),
+                           ("evidence_sha256", "b" * 64), ("ledger", {})):
+            doc = copy.deepcopy(transfer); doc["predecessor"][key] = value; cases.append(doc)
+        stage = modops.toolkit_sibling("font_store")
+        with mock.patch.object(modops, "AUTOPILOT_MO2_ROOT", str(target)), mock.patch.object(stage, "stage_for_run") as staging, \
+                mock.patch.object(ap, "run_downloads") as owned:
+            for doc in cases:
+                path.write_bytes(ap.canonical(doc))
+                before = tree(self.dir)
+                with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                    with self.assertRaises(SystemExit) as refused:
+                        modops.main(argv + ["--prior-qualification-sha256", "a" * 64])
+                    self.assertEqual(refused.exception.code, 1)
+                self.assertEqual(tree(self.dir), before)
+            for bad in ("A" * 64, "a" * 63, "g" * 64):
+                with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                    with self.assertRaises(SystemExit) as usage:
+                        modops.main(argv + ["--prior-qualification-sha256", bad])
+                    self.assertEqual(usage.exception.code, 2)
+            staging.assert_not_called(); owned.assert_not_called()
+        self.assertFalse(run.exists())
+
+    def test_qualification_bound_ledger_without_index_and_present_index_refusal(self):
+        policy, parent, ledger, spent = self.bound()
+        root, run = ledger.path.parents[2], parent / "run-20261102T010204000Z-bbbbbbbb"
+        target, downloads = self.dir.resolve() / "target", self.dir.resolve() / "downloads"
+        target.mkdir()
+        sha = ap.digest(ledger.path.read_bytes())
+        ref = {"run_id": root.name, "series": ledger.series, "sha256": sha, "index_sha256": None}
+        prior = {"last_run_id": root.name, "last_trial_id": "Previous", "last_terminal": "NOT_QUALIFIED",
+                 "evidence_sha256": "a" * 64, "ledger": ref, "handoff_sha256": None}
+        transfer = {"schema": "modops.autopilot-transfer.v2", "target": str(target), "downloads": str(downloads),
+                    "run_id": run.name, "series_run_id": root.name, "trial_id": "Current",
+                    "started_utc": "2026-11-02T01:02:03.0000000Z", "spent": spent, "predecessor": prior}
+        (parent / "transfer.json").write_bytes(ap.canonical(transfer))
+        def qualify():
+            return ap.prior_qualification_gate(run, downloads, target, "Current", spent, "a" * 64,
+                                               ledger=ledger.path, ledger_sha256=sha, ledger_series=ledger.series)
+        self.assertEqual(qualify()["terminal"], "NOT_QUALIFIED")
+        context = {"run": run, "downloads": downloads, "target": target, "trial": "Current"}
+        self.assertEqual(ap.series_ledger_gate(ledger.path, spent, policy, sha256=sha, series=ledger.series, runs_root=parent, **context).series, ledger.series)
+        earlier = copy.deepcopy(transfer)
+        earlier["predecessor"]["last_run_id"] = "run-20261102T010205000Z-cccccccc"
+        (parent / "transfer.json").write_bytes(ap.canonical(earlier))
+        self.assertEqual(qualify()["terminal"], "NOT_QUALIFIED")
+        conflicting = parent / earlier["predecessor"]["last_run_id"] / ap.LEDGER_REL
+        conflicting.parent.mkdir(parents=True)
+        conflicting.write_bytes(b"{}\n")
+        with self.assertRaises(ap.Stop):
+            qualify()
+        with self.assertRaises(ap.Stop):
+            ap.series_ledger_gate(ledger.path, spent, policy, sha256=sha, series=ledger.series, runs_root=parent, **context)
+        conflicting.unlink()
+        (parent / "transfer.json").write_bytes(ap.canonical(transfer))
+        index = supply.acquisition_evidence_index(root, ledger, [], [])
+        index["ledger"]["sha256"] = "0" * 64
+        (root / supply.EVIDENCE_INDEX_REL).write_bytes(supply._canon(index) + b"\n")
+        with self.assertRaises(ap.Stop):
+            qualify()
+        with self.assertRaises(ap.Stop):
+            ap.series_ledger_gate(ledger.path, spent, policy, sha256=sha, series=ledger.series, runs_root=parent, **context)
+        (root / supply.EVIDENCE_INDEX_REL).unlink()
+        ledger.path.write_bytes(b"{}\n")
+        with self.assertRaises(ap.Stop):
+            qualify()
+
+    def test_acquisition_evidence_index_is_closed_run_bound_and_digest_verified(self):
+        _, parent, ledger, _ = self.bound()
+        root = ledger.path.parents[2]
+        doc = supply.acquisition_evidence_index(root, ledger, [], [])
+        raw = supply._canon(doc) + b"\n"
+        path = root / supply.EVIDENCE_INDEX_REL
+        path.write_bytes(raw)
+        self.assertEqual(supply.read_acquisition_evidence_index(root, ap.digest(raw)), doc)
+        for wrong in (dict(doc, extra=True), dict(doc, run_id="run-20261102T010204000Z-bbbbbbbb"),
+                      dict(doc, series="f" * 64), dict(doc, quota=[{"path": "../outside", "sha256": "a" * 64}]),
+                      dict(doc, ledger={"path": "work/acq-ledger/ledger.json", "sha256": "f" * 64})):
+            changed = supply._canon(wrong) + b"\n"
+            path.write_bytes(changed)
+            with self.subTest(wrong=wrong), self.assertRaises(supply.LedgerError):
+                supply.read_acquisition_evidence_index(root, ap.digest(changed))
+        for changed in (raw.replace(b'"schema":', b'"schema":"duplicate","schema":'), raw + b" ", raw.replace(b'":', b'": ')):
+            path.write_bytes(changed)
+            with self.assertRaises(supply.LedgerError):
+                supply.read_acquisition_evidence_index(root, ap.digest(changed))
+        path.write_bytes(raw)
+        linked = parent / "linked-index.json"
+        os.link(path, linked)
+        with self.assertRaises(supply.LedgerError):
+            supply.read_acquisition_evidence_index(root, ap.digest(raw))
+        linked.unlink()
+        ledger.charge(attempts=1)
+        with self.assertRaises(supply.LedgerError):
+            supply.read_acquisition_evidence_index(root, ap.digest(raw))
+
+    def test_nonempty_index_preserves_handoff_rights_and_redacted_quota(self):
+        _, _, ledger, _ = self.bound()
+        root = ledger.path.parents[2]
+        handoff = supply.external_file_handoff(reason="ACQUIRE_MANUAL", community="synthetic", author="Synthetic Author",
+            page_url="https://example.org/mod", mod_id="1", mod_name="Synthetic", file_id="2", file_name="Synthetic.zip", file_version="1",
+            archive_name="Synthetic.zip", destination=str(self.dir / "downloads"), rights={"retrieval": "allowed", "install": "unknown", "other": "unknown"},
+            expected=("SHA256", "c" * 64))
+        folder = root / "cache/handoffs"
+        folder.mkdir(parents=True)
+        ref = supply.write_handoff(folder, handoff)
+        header = {"Retry-After": "30", "Authorization": "NEVER_PERSIST", "Set-Cookie": "NEVER_PERSIST", "X-RateLimit-Resource": "https://example.org/?token=secret"}
+        quota = supply.quota_evidence("api.github.com", 429, header.get, b"bounded", recorded=1700000000)
+        child = {"ledger": {"schema": supply.LEDGER_SCHEMA, "series": ledger.series, "policy_sha256": ledger.policy_sha256, "counters": ledger.counters, "stop": None},
+                 "handoffs": [dict(ref, id="synthetic", code="ACQUIRE_MANUAL")], "quota": [dict(quota, id="synthetic")]}
+        def publish(rel, raw):
+            path = root / rel; path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("xb") as out:
+                out.write(raw)
+        doc = supply.write_acquisition_evidence_index(root, ledger, child, {"synthetic"}, publish=publish, retain=lambda *args: None)
+        saved_handoff = supply.read_handoff(root / doc["handoffs"][0]["path"], ref["sha256"])
+        self.assertEqual(saved_handoff["rights"]["install"], "unknown")
+        saved_quota = json.loads((root / doc["quota"][0]["path"]).read_bytes())
+        self.assertEqual(saved_quota["headers"], {"Retry-After": "30", "X-RateLimit-Resource": supply.REDACTED})
+        self.assertEqual((saved_quota["reset_epoch"], saved_quota["body_sha256"]), (1700000030, ap.digest(b"bounded")))
+        original = (root / supply.EVIDENCE_INDEX_REL).read_bytes()
+        for key in ("handoffs", "quota"):
+            bad = copy.deepcopy(doc); bad[key] *= 2
+            raw = supply._canon(bad) + b"\n"
+            (root / supply.EVIDENCE_INDEX_REL).write_bytes(raw)
+            with self.assertRaises(supply.LedgerError):
+                supply.read_acquisition_evidence_index(root, ap.digest(raw))
+        (root / supply.EVIDENCE_INDEX_REL).write_bytes(original)
+
+    def test_index_publication_requires_reconciled_child(self):
+        _, _, ledger, _ = self.bound()
+        root = ledger.path.parents[2]
+        child = {"ledger": {"schema": supply.LEDGER_SCHEMA, "series": ledger.series, "policy_sha256": ledger.policy_sha256,
+                           "counters": ledger.counters, "stop": None}, "handoffs": [], "quota": []}
+        writes = []
+        def publish(rel, raw):
+            writes.append(rel)
+            path = root / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("xb") as stream:
+                stream.write(raw)
+        with self.assertRaises(supply.LedgerError):
+            supply.write_acquisition_evidence_index(root, ledger, dict(child, ledger=None), set(), publish=publish, retain=lambda *args: None)
+        self.assertEqual(writes, [])
+        doc = supply.write_acquisition_evidence_index(root, ledger, child, set(), publish=publish, retain=lambda *args: None)
+        self.assertEqual(doc["ledger"]["sha256"], ap.digest(ledger.path.read_bytes()))
+        self.assertEqual(writes, [supply.EVIDENCE_INDEX_REL])
+
+    def test_qualification_reentry_preserves_stored_dates_and_refuses_unchanged(self):
+        import test_modops_selection as selection
+        request, _ = selection.fixture()
+        first = ap.qualification_digest(request)
+        second = ap.qualification_digest(json.loads(json.dumps(request)))
+        self.assertEqual(first, second, "two Starts over the same stored inputs have identical evidence")
+        prior = {"terminal": "NOT_QUALIFIED", "sha256": first}
+        with self.assertRaises(ap.Stop) as refused:
+            ap.qualification_reentry(request, prior)
+        self.assertEqual((refused.exception.terminal, refused.exception.exit_code, refused.exception.details),
+                         ("NOT_QUALIFIED", 3, {"reason": "EVIDENCE_UNCHANGED", "qualification_sha256": first}))
+        request["variants"][0]["source"]["scan"]["scanned_on"] = "2026-01-04"
+        changed = ap.qualification_reentry(request, prior)
+        self.assertNotEqual(first, changed)
+        self.assertEqual(changed, ap.qualification_digest(request))
 
 
 if __name__ == "__main__":

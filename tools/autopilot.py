@@ -3205,6 +3205,11 @@ def _cap_fields(code, details):
             and isinstance(details["bound"], str) and details["bound"] in CAP_BOUNDS
             and type(details["limit"]) is int and details["limit"] >= 0):
         return {"details": dict(details)}
+    if (code in ("NOT_QUALIFIED", "UNKNOWN") and isinstance(details, dict)
+            and set(details) in ({"qualification_sha256"}, {"reason", "qualification_sha256"})
+            and api.toolkit_sibling("autonomy")._hex(details.get("qualification_sha256"))
+            and ("reason" not in details or details["reason"] == "EVIDENCE_UNCHANGED")):
+        return {"details": dict(details)}
     return {}
 
 
@@ -3591,6 +3596,9 @@ def autopilot_outcome(artifacts, result_rel, *, facts=frozenset(), owner_active=
     if stage in ("acquire", "install"):
         if stage == "acquire" and (exit_code, rep["status"]) == (4, "DEFER") and "ACQUIRE_RATE_LIMITED" in causal:
             raise Stop("RATE_LIMITED", "RATE_LIMITED", 4, details=detail)  # a provider's rate limit is its own terminal, never a plain deferral
+        if (stage == "acquire" and (exit_code, rep["status"]) == (3, "NEEDS_HUMAN") and causal
+                and causal <= {"ACQUIRE_MANUAL", "ACQUIRE_NEXUS_MANUAL", "ACQUIRE_ACCESS_REFUSED"}):
+            raise Stop("NEEDS_OWNER_ACTION", "NEEDS_OWNER_ACTION", 3, details=detail)
         if (exit_code, rep["status"]) == (4, "DEFER"):
             raise Stop("STAGE_DEFER", "DEFER", 4, details=detail)
         if (exit_code, rep["status"]) == (1, "FAIL") and causal == {"TOOLS_RUNNING"}:
@@ -4143,23 +4151,165 @@ SELECTED_ACQ_STOPS = {"SELECTED_RATE_LIMITED": ("RATE_LIMITED", "RATE_LIMITED", 
                       "SELECTED_PROVIDER_STOP_UNRECORDED": ("ACQUIRE_PROVIDER_STOP_UNRECORDED", "HARD_STOP", 1)}
 
 
-def series_ledger_gate(path, series_spent, policy):
-    """Validate the cumulative predecessor before writes; old reset semantics and mismatched totals are never guessed or merged."""
+def indexless_transfer_gate(binding, spent, context):
+    """Bind an indexless ledger to the launcher's current, closed transfer without writing."""
+    supply, autonomy = api.toolkit_sibling("autonomy_supply"), api.toolkit_sibling("autonomy")
+    if context is None:
+        raise ValueError()
+    run, downloads, target, trial = context
+    root = checked_path(run, absent=True)
+    ledger_run = Path(binding[0]).parents[2]
+    if root.parent != ledger_run.parent:
+        raise ValueError()
+    transfer = _decode(supply.evidence_file(root.parent / "transfer.json", 4096))
+    if (not isinstance(transfer, dict) or set(transfer) != {"schema", "target", "downloads", "run_id", "series_run_id", "trial_id", "started_utc", "spent", "predecessor"}
+            or transfer["schema"] != "modops.autopilot-transfer.v2" or transfer["run_id"] != root.name
+            or not supply.EVIDENCE_RUN.fullmatch(root.name) or not isinstance(transfer["started_utc"], str)
+            or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{7}Z", transfer["started_utc"])
+            or transfer["target"] != str(checked_path(target)) or transfer["downloads"] != str(checked_path(downloads))
+            or transfer["trial_id"] != trial or transfer["spent"] != spent
+            or not supply.EVIDENCE_RUN.fullmatch(transfer["series_run_id"]) or transfer["series_run_id"] == root.name):
+        raise ValueError()
+    datetime.datetime.fromisoformat(transfer["started_utc"].replace("Z", "+00:00"))
+    prior = transfer["predecessor"]
+    if (not isinstance(prior, dict) or set(prior) != {"last_run_id", "last_trial_id", "last_terminal", "evidence_sha256", "ledger", "handoff_sha256"}
+            or not isinstance(prior["last_run_id"], str) or not supply.EVIDENCE_RUN.fullmatch(prior["last_run_id"])
+            or prior["last_terminal"] not in ("DEFER", "NEEDS_OWNER_ACTION", "RATE_LIMITED", "NOT_QUALIFIED", "UNKNOWN")
+            or (not supply._hex(prior["evidence_sha256"]) if prior["last_terminal"] in ("NOT_QUALIFIED", "UNKNOWN") else prior["evidence_sha256"] is not None)
+            or prior["handoff_sha256"] is not None
+            or prior["ledger"] != {"run_id": ledger_run.name, "series": binding[2], "sha256": binding[1], "index_sha256": None}
+            or autonomy.fresh_run_identity_problem(prior["last_run_id"], prior["last_trial_id"], root.name, trial) is not None
+            or ledger_run.name != prior["last_run_id"] and api.ni_lookup(root.parent / prior["last_run_id"] / LEDGER_REL) != "absent"):
+        raise ValueError()
+
+
+def series_ledger_gate(path, series_spent, policy, *, sha256=None, series=None, runs_root=None, run=None, downloads=None, target=None, trial=None):
+    """Validate exact predecessor bytes before staging, then retain that binding through run creation."""
     supply, autonomy = api.toolkit_sibling("autonomy_supply"), api.toolkit_sibling("autonomy")
     try:
-        ledger = path if isinstance(path, supply.AcqLedger) else supply.AcqLedger.load(path)
+        ledger = path if isinstance(path, supply.AcqLedger) else None
+        binding = getattr(ledger, "series_binding", None)
+        context = getattr(ledger, "series_context", None)
+        if run is not None or downloads is not None or target is not None or trial is not None:
+            context = (run, downloads, target, trial)
+        if sha256 is not None or series is not None or runs_root is not None:
+            if (not supply._hex(sha256) or not supply._hex(series) or not valid_series_spent(series_spent)
+                    or set(series_spent) != set(supply.LEDGER_COUNTERS)):
+                raise Stop("AUTOPILOT_SERIES_LEDGER_INVALID")
+            original = Path(path.path if ledger is not None else path)
+            checked = checked_path(original, directory=False)
+            if (not original.is_absolute() or str(original) != str(checked) or checked.parts[-3:] != ("work", "acq-ledger", "ledger.json")
+                    or not supply.EVIDENCE_RUN.fullmatch(checked.parents[2].name)
+                    or checked.parents[3] != checked_path(runs_root)):
+                raise Stop("AUTOPILOT_SERIES_LEDGER_INVALID")
+            binding = (str(checked), sha256, series)
+        if binding is not None:
+            raw = supply.evidence_file(binding[0], supply.LEDGER_FILE_LIMIT)
+            if digest(raw) != binding[1]:
+                raise Stop("AUTOPILOT_SERIES_LEDGER_INVALID")
+            loaded = supply.AcqLedger.from_document(supply.evidence_document(raw), binding[0])
+            if loaded.series != binding[2] or ledger is not None and loaded.document() != ledger.document():
+                raise Stop("AUTOPILOT_SERIES_LEDGER_INVALID")
+            index_path = Path(binding[0]).parent / "evidence-index.json"
+            if api.ni_lookup(index_path) != "absent":
+                index_raw = supply.evidence_file(index_path, supply.EVIDENCE_LIMIT)
+                index = supply.read_acquisition_evidence_index(Path(binding[0]).parents[2], digest(index_raw))
+                if index["series"] != binding[2] or index["ledger"]["sha256"] != binding[1]:
+                    raise Stop("AUTOPILOT_SERIES_LEDGER_INVALID")
+            else:
+                try:
+                    indexless_transfer_gate(binding, series_spent, context)
+                except (Stop, api.ModopsError):
+                    raise Stop("AUTOPILOT_SERIES_LEDGER_INVALID") from None
+            ledger = loaded
+            ledger.series_binding = binding
+            ledger.series_context = context
+        elif ledger is None:
+            ledger = supply.AcqLedger.load(path)
         ledger._unchanged()
         base = policy_caps(policy)
         caps = {k: base[{"stage_seconds": "stage_wall_seconds"}.get(k, k)] for k in supply.LEDGER_COUNTERS}
         if ledger.caps != caps or any(ledger.counters[k] != (series_spent or {}).get(k, 0) for k in LEDGER_SYNC):
             raise Stop("AUTOPILOT_SERIES_LEDGER_INVALID")
-    except (supply.LedgerError, OSError):
+    except (supply.LedgerError, OSError, ValueError, TypeError):
         raise Stop("AUTOPILOT_SERIES_LEDGER_INVALID") from None
     if ledger.stop is not None:
         problem = autonomy.rate_limit_reset_problem({k: ledger.stop[k] for k in autonomy.RATE_LIMIT_FIELDS}, int(time.time()))
         if problem is not None:
             raise Stop("RATE_LIMITED", "RATE_LIMITED", 4, details={"reason": problem})
+    if binding is not None:
+        providers = supply.EVIDENCE_HOSTS | ({ledger.stop["provider"]} if ledger.stop is not None else set())
+        for provider in sorted(providers):
+            problem = supply.provider_stop_problem(provider, int(time.time()), read_only=True)
+            if problem is not None:
+                if problem[0] == "ACQUIRE_RATE_LIMITED":
+                    raise Stop("RATE_LIMITED", "RATE_LIMITED", 4)
+                raise Stop("AUTOPILOT_SERIES_LEDGER_INVALID")
     return ledger
+
+
+def prior_qualification_gate(run, downloads, target, trial, spent, sha256, *, ledger=None, ledger_sha256=None, ledger_series=None):
+    """Read the launcher's exact transfer; a caller digest alone never names a predecessor."""
+    supply = api.toolkit_sibling("autonomy_supply")
+    try:
+        if not supply._hex(sha256) or not valid_series_spent(spent) or set(spent) != set(supply.LEDGER_COUNTERS):
+            raise ValueError()
+        root = checked_path(run, absent=True)
+        raw = supply.evidence_file(root.parent / "transfer.json", 4096)
+        transfer = _decode(raw)
+        if (not isinstance(transfer, dict) or set(transfer) != {"schema", "target", "downloads", "run_id", "series_run_id", "trial_id", "started_utc", "spent", "predecessor"}
+                or transfer["schema"] != "modops.autopilot-transfer.v2" or transfer["run_id"] != root.name
+                or not supply.EVIDENCE_RUN.fullmatch(root.name) or not isinstance(transfer["started_utc"], str)
+                or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{7}Z", transfer["started_utc"])
+                or transfer["target"] != str(checked_path(target)) or transfer["downloads"] != str(checked_path(downloads))
+                or transfer["trial_id"] != trial or transfer["spent"] != spent
+                or not supply.EVIDENCE_RUN.fullmatch(transfer["series_run_id"])
+                or transfer["series_run_id"] == root.name):
+            raise ValueError()
+        datetime.datetime.fromisoformat(transfer["started_utc"].replace("Z", "+00:00"))
+        prior = transfer["predecessor"]
+        if (not isinstance(prior, dict) or set(prior) != {"last_run_id", "last_trial_id", "last_terminal", "evidence_sha256", "ledger", "handoff_sha256"}
+                or prior["last_terminal"] not in ("NOT_QUALIFIED", "UNKNOWN") or prior["evidence_sha256"] != sha256
+                or prior["handoff_sha256"] is not None or not supply.EVIDENCE_RUN.fullmatch(prior["last_run_id"])
+                or api.toolkit_sibling("autonomy").fresh_run_identity_problem(prior["last_run_id"], prior["last_trial_id"], root.name, trial) is not None):
+            raise ValueError()
+        if prior["ledger"] is not None:
+            ref = prior["ledger"]
+            if not isinstance(ref, dict) or set(ref) != {"run_id", "series", "sha256", "index_sha256"} or not supply.EVIDENCE_RUN.fullmatch(ref["run_id"]):
+                raise ValueError()
+            if (ledger is None or str(checked_path(getattr(ledger, "path", ledger), directory=False)) != str(root.parent / ref["run_id"] / LEDGER_REL)
+                    or ledger_sha256 != ref["sha256"] or ledger_series != ref["series"]):
+                raise ValueError()
+            if ref["index_sha256"] is None:
+                if (ref["run_id"] != prior["last_run_id"] and api.ni_lookup(root.parent / prior["last_run_id"] / LEDGER_REL) != "absent"
+                        or api.ni_lookup(root.parent / ref["run_id"] / supply.EVIDENCE_INDEX_REL) != "absent"):
+                    raise ValueError()
+                raw_ledger = supply.evidence_file(root.parent / ref["run_id"] / LEDGER_REL, supply.LEDGER_FILE_LIMIT)
+                parsed = supply.AcqLedger.from_document(supply.evidence_document(raw_ledger), root.parent / ref["run_id"] / LEDGER_REL)
+                if digest(raw_ledger) != ref["sha256"] or parsed.series != ref["series"]:
+                    raise ValueError()
+            else:
+                index = supply.read_acquisition_evidence_index(root.parent / ref["run_id"], ref["index_sha256"])
+                if index["series"] != ref["series"] or index["ledger"]["sha256"] != ref["sha256"]:
+                    raise ValueError()
+        elif any(value is not None for value in (ledger, ledger_sha256, ledger_series)):
+            raise ValueError()
+        return {"terminal": prior["last_terminal"], "sha256": sha256, "transfer_sha256": digest(raw)}
+    except (Stop, supply.LedgerError, api.ModopsError, OSError, ValueError, TypeError, KeyError):
+        raise Stop("AUTOPILOT_SERIES_BINDING_INVALID") from None
+
+
+def qualification_digest(request):
+    """Exact stored S4 inputs, including retained provenance dates; no run-generated fields."""
+    return digest(json.dumps(request, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode("utf-8"))
+
+
+def qualification_reentry(request, prior):
+    current = qualification_digest(request)
+    if prior is not None and not api.toolkit_sibling("autonomy").fresh_run_may_follow(
+            prior["terminal"], previous=prior["sha256"], current=current):
+        raise Stop(prior["terminal"], prior["terminal"], 3, details={"reason": "EVIDENCE_UNCHANGED", "qualification_sha256": current})
+    return current
 
 
 def acq_ledger_open(artifacts, policy, series_spent, predecessor=None):
@@ -4587,17 +4737,42 @@ class TrialStages:
                     reloaded = supply_module.AcqLedger.load(ledger.path)
                 except (supply_module.LedgerError, OSError):
                     raise Stop("AUTOPILOT_SERIES_LEDGER_INVALID") from None
-                child = None
-                if result is not None:  # the ledger section of the child's own report, when it wrote one
+                child, child_evidence = None, None
+                if result is not None:
                     try:
-                        child = _decode(a.read(_decode(a.read(result))["report"])).get("acquisition_evidence", {}).get("ledger")
+                        child_evidence = _decode(a.read(_decode(a.read(result))["report"])).get("acquisition_evidence")
+                        child = child_evidence.get("ledger") if isinstance(child_evidence, dict) else None
                     except (Stop, KeyError, TypeError, AttributeError):
                         child = None
                 acq_reload_check(ledger, reloaded, child)
                 acq_binding_check(a, reloaded)
                 a.acq_ledger = reloaded
                 sync_acq_ledger(a)
-        out = self.finish(result, prefix, validate=lambda out: self.verify_manifest(prefix + "/manifest.json"))
+        def publish_evidence():
+            if ledger is None:
+                return
+            def retain(rel, raw):
+                a.check()
+                if a.record(rel) is not None:
+                    if a.read(rel) != raw:
+                        raise Stop("AUTOPILOT_FILE_CHANGED")
+                    return
+                a.charge(len(raw))
+                a.files.append({"path": rel, "sha256": digest(raw), "bytes": len(raw), "stage": "acquire"})
+                a.checkpoint()
+            try:
+                supply_module.write_acquisition_evidence_index(a.root, a.acq_ledger, child_evidence,
+                    {item["id"] for item in self.plan["acquisition"]},
+                    publish=lambda rel, raw: a.put(rel, raw, "acquire"), retain=retain)
+            except (supply_module.LedgerError, OSError, ValueError, TypeError) as exc:
+                raise Stop("AUTOPILOT_EVIDENCE_INVALID") from exc
+        try:
+            out = self.finish(result, prefix, validate=lambda out: self.verify_manifest(prefix + "/manifest.json"))
+        except Stop as exc:
+            if exc.terminal in ("DEFER", "RATE_LIMITED", "NEEDS_OWNER_ACTION", "NOT_QUALIFIED", "UNKNOWN"):
+                publish_evidence()
+            raise
+        publish_evidence()
         return dict(out, manifest_path=prefix + "/manifest.json", outcome=result)
 
     def verify_manifest(self, manifest_rel):
@@ -4879,7 +5054,8 @@ def provision_baseline(owned, *, root=None, activity=None, run_id=None):
 TERMINAL_EXITS = {"HARD_STOP": 1, "FAIL": 1, "ROLLBACK_FAILED": 5, "DEFER": 4, "RATE_LIMITED": 4,
                   "TRIAL_INSTALLED_AUDITED": 0, **dict.fromkeys(("TRIAL_INSTALLED_AUDIT_INCOMPLETE", "AUDIT_FINDINGS",
                   "NOTHING_ELIGIBLE", "OVER_BUDGET", "PINS_CONTRADICT", "PIN_INVALID", "ROUTE_WOULD_FETCH",
-                  "TOOL_MISSING", "STOPPED", "CAP_REACHED", "AUTONOMY_DISABLED", "TRIAL_CODE_SIGNALS_ONLY"), 3)}
+                  "TOOL_MISSING", "STOPPED", "CAP_REACHED", "AUTONOMY_DISABLED", "TRIAL_CODE_SIGNALS_ONLY",
+                  "NEEDS_OWNER_ACTION", "NOT_QUALIFIED", "UNKNOWN"), 3)}
 
 
 def _quarantine_document(artifacts, doc):
@@ -5678,7 +5854,8 @@ class RunJournal:
         stage = self.state["active"]["stage"]
         allowed = (stop.terminal in FINAL_FAILURES or stop.code == stop.terminal and stop.terminal in
                    ("STOPPED", "CAP_REACHED", "TOOL_MISSING", "NOTHING_ELIGIBLE", "OVER_BUDGET",
-                    "PINS_CONTRADICT", "PIN_INVALID", "ROUTE_WOULD_FETCH", "AUTONOMY_DISABLED", "RATE_LIMITED")
+                    "PINS_CONTRADICT", "PIN_INVALID", "ROUTE_WOULD_FETCH", "AUTONOMY_DISABLED", "RATE_LIMITED",
+                    "NEEDS_OWNER_ACTION", "NOT_QUALIFIED", "UNKNOWN")
                    or stop.terminal == "DEFER" and (stop.code in ("LOOKUP_FAILED", "STAGE_DEFER", "TOOLS_RUNNING", "AUTOPILOT_TARGET_LOCKED", "AUTOPILOT_RUN_LOCKED",
                        "NO_OBSERVATION_OWNER_ACTIVE", "INSTALL_PLAN_STALE", "INSTALL_TARGET_CHANGED") or stop.code in RUNTIME_DEFER_CODES or (stop.terminal, stop.code) == RESTORE_DEFER)
                    or stop.code == "POLICY_ATTEMPTS_TOO_LOW" and stop.terminal == "CAP_REACHED")
@@ -6542,7 +6719,7 @@ SUMMARY_CODES = frozenset(TERMINAL_EXITS) | frozenset(SAFETY_FACTS) | frozenset(
     "POLICY_MISMATCH PREFLIGHT_INVALID PROCESS_CHECK_FAILED REBIND_INVALID RELEASE_FAILED REPORT_EXISTS "
     "REPORT_INVALID REPORT_LIMIT REPORT_MISSING REPORT_STACK_CHANGED REPORT_WRITE_FAILED RESOLUTION_INVALID "
     "ROOT_OVERLAP RUN_CHANGED RUN_EXISTS RUN_INVALID RUN_LOCKED RUN_NOT_EMPTY SAFETY_FACT SELECTION_CHANGED "
-    "STAGE_EXCEPTION STOP_UNREADABLE SYNTHESIS_CHANGED TARGET_CHANGED TARGET_LOCKED TARGET_PROTECTED UNLISTED_FILE"
+    "SERIES_LEDGER_INVALID SERIES_BINDING_INVALID STAGE_EXCEPTION STOP_UNREADABLE SYNTHESIS_CHANGED TARGET_CHANGED TARGET_LOCKED TARGET_PROTECTED UNLISTED_FILE"
 ).split())
 
 
@@ -6556,6 +6733,8 @@ def summary_document(result, *, series=False, observed=False):
     formal = result.get("formal_saves")
     source, reusable = result.get("formal_baseline_source"), result.get("run_reusable", False)
     details = _cap_fields(code, result.get("details")).get("details")
+    if terminal in ("NOT_QUALIFIED", "UNKNOWN") and (code != terminal or details is None):
+        raise Stop("AUTOPILOT_SUMMARY_INVALID")
     runtime, reason = result.get("runtime"), result.get("runtime_reason")
     bad_runtime = (runtime != "NOT_RUN" or reason is not None) if not observed else (
         series or runtime not in RUNTIME_STATES or not isinstance(reason, str) or reason not in RUNTIME_REASONS or runtime not in RUNTIME_REASONS[reason]
@@ -6673,7 +6852,8 @@ def refusal_guidance(stop, run, *, prerun, series_spent, nothing_written):
     return reusable, advice
 
 
-def run_downloads(run, downloads, target, trial, runtime, *, report=None, series_spent=None, observed_launch=False, series_ledger=None, **test_seams):
+def run_downloads(run, downloads, target, trial, runtime, *, report=None, series_spent=None, observed_launch=False, series_ledger=None,
+                  series_ledger_sha256=None, series_ledger_series=None, prior_qualification_sha256=None, **test_seams):
     """Fresh execution or read-only status of an existing marked run. No resume.
 
     Fresh reports are closure-bound; no finalized result precedes verified release.
@@ -6704,12 +6884,23 @@ def run_downloads(run, downloads, target, trial, runtime, *, report=None, series
         root = checked_path(run, absent=True)
         if series_spent is not None and (not valid_series_spent(series_spent) or api.ni_lookup(root) != "absent"):
             raise Stop("AUTOPILOT_SERIES_SPENT_INVALID")
+        prior_qualification = None
+        if prior_qualification_sha256 is not None:
+            if observed_launch:
+                raise Stop("AUTOPILOT_ARGS_CONFLICT")
+            prior_qualification = prior_qualification_gate(run, downloads, target, trial, series_spent, prior_qualification_sha256,
+                ledger=series_ledger, ledger_sha256=series_ledger_sha256, ledger_series=series_ledger_series)
+        triplet = (series_ledger, series_ledger_sha256, series_ledger_series)
+        if any(v is not None for v in triplet) and not all(v is not None for v in triplet):
+            raise Stop("AUTOPILOT_SERIES_LEDGER_INVALID")
         if series_ledger is not None:  # the predecessor ledger of the series: only a series member has one, and a standing provider stop gates this run before anything is written
             if series_spent is None or observed_launch:
                 raise Stop("AUTOPILOT_ARGS_CONFLICT")
             autonomy = api.toolkit_sibling("autonomy")
             policy = autonomy.load_policy(Path(autonomy.__file__).resolve().parents[1] / autonomy.POLICY_PATH)
-            series_ledger = series_ledger_gate(series_ledger, series_spent, policy)
+            series_ledger = series_ledger_gate(series_ledger, series_spent, policy, sha256=series_ledger_sha256,
+                                              series=series_ledger_series, runs_root=root.parent, run=root,
+                                              downloads=downloads, target=target, trial=trial)
         if api.ni_lookup(root / RUN_MARKER) != "absent":
             existing = True
             autonomy = api.toolkit_sibling("autonomy")
@@ -6753,6 +6944,7 @@ def run_downloads(run, downloads, target, trial, runtime, *, report=None, series
                 summary_error = getattr(exc, "code", "AUTOPILOT_REPORT_WRITE_FAILED")
                 raise
         owned.series_ledger = series_ledger
+        owned.prior_qualification = prior_qualification
         with owned:
             if summary is not None:
                 try:
@@ -6998,6 +7190,7 @@ class OwnedSession:
             owner_active=self.p.owner_active, completion_check=self.completion, bootstrap=self,
             query_once=query_once, wait=wait, runner=runner, main=main, native=native, producer_script=producer_script)
         driver.a.series_ledger = getattr(self, "series_ledger", None)
+        driver.a.prior_qualification = getattr(self, "prior_qualification", None)
         return driver
 
     def enter_guard(self, root, marker):
@@ -7288,6 +7481,7 @@ class DownloadsDriver:
         plan_inputs += [second_prefix + "/sources/" + s["file"] for s in plan_sources]
         def select(prefix):
             request = selection_request(a)
+            qualification_sha = qualification_reentry(request, getattr(a, "prior_qualification", None))
             rel = prefix + "/request.json"
             a.json(rel, request, "selection")
             stdout, stderr = _BoundedText(), _BoundedText()
@@ -7308,7 +7502,7 @@ class DownloadsDriver:
                 if (code != 3 or proposal.get("status") not in ("UNKNOWN", "NOT_QUALIFIED")
                         or proposal != catalog.select(api, request)):
                     raise Stop("AUTOPILOT_EVIDENCE_INVALID")
-                raise Stop("NOTHING_ELIGIBLE", "NOTHING_ELIGIBLE", 3, details={"selection_status": proposal["status"]})
+                raise Stop(proposal["status"], proposal["status"], 3, details={"qualification_sha256": qualification_sha})
             return a.json(prefix + "/selection.json", {"request": rel, "proposal": proposal_rel}, "selection").relative_to(a.root).as_posix()
         _, selection_rel = self.stage("selection", select, inputs=[hardware_rel, *plan_inputs])
         selected = self.document(selection_rel)
