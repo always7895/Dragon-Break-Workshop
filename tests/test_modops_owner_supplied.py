@@ -860,5 +860,408 @@ class VerifiedPlanRouteTests(unittest.TestCase):
                 self.assertEqual(apt.tree(root), before)
 
 
+class OwnerHandoffIntegrationTests(unittest.TestCase):
+    """Real prior journal/S4/S5/hand-off producers and fresh local consumers."""
+
+    def setUp(self):
+        self.real_selection = ap.selection_request
+        self.f = apt.DriverTests()
+        apt.DriverTests.archive_bytes = {}
+        self.f.setUp()
+        self.addCleanup(self.f.doCleanups)
+        f = self.f
+        f.run = f.root / "autopilot" / "run-20261102T010203000Z-aaaaaaaa"
+        f.run.mkdir(parents=True)
+        f.policy["acquisition"]["routes"].append("owner_supplied")
+        f.add(1)
+        self.supply = modops.toolkit_sibling("autonomy_supply")
+        self.prior_driver = f.build()
+        handoff_writer = modops._Acquirer.handoff
+        def handoff(acquirer, item, stop):
+            item = copy.deepcopy(item)
+            item["rights"]["install"] = "allowed"  # separate explicit synthetic grant, never a product default
+            seal = ap.COMMAND_SEAL
+            item["author"] = seal.tc._selected_read(seal.root / "request.json")["variants"][0]["source"]["author"]["id"]
+            return handoff_writer(acquirer, item, stop)
+        with mock.patch.object(modops._Acquirer, "from_local", side_effect=modops._AcqStop(
+                "ENTITLEMENT_REQUIRED", "ACQUIRE_NEXUS_MANUAL", "synthetic manual stop", "NEEDS_HUMAN")), \
+                mock.patch.object(modops._Acquirer, "handoff", handoff), self.assertRaises(ap.Stop) as caught:
+            self.prior_driver.run()
+        self.assertEqual((caught.exception.code, caught.exception.exit_code), ("NEEDS_OWNER_ACTION", 3))
+        self.oldrun = f.run
+        index_path = f.run / self.supply.EVIDENCE_INDEX_REL
+        self.index = self.supply.read_acquisition_evidence_index(f.run, sha(index_path.read_bytes()))
+        self.prior = {"last_run_id": f.run.name, "last_trial_id": "Synthetic", "last_terminal": "NEEDS_OWNER_ACTION",
+                      "ledger": {"run_id": f.run.name, "series": self.index["series"], "sha256": self.index["ledger"]["sha256"],
+                                 "index_sha256": sha(index_path.read_bytes())},
+                      "handoff_sha256": self.index["handoffs"][0]["sha256"], "evidence_sha256": None}
+        self.selection = {"transfer": {"predecessor": self.prior, "downloads": str(f.downloads), "target": str(f.mo2), "trial_id": "Fresh"},
+                          "handoff": self.index["handoffs"][0]}
+        self.expected = ap.sealed_external_expectation(f.run.parent, self.selection, self.prior_driver.policy)
+        self.old_tree = apt.tree(self.oldrun)
+        self.source = f.downloads / self.expected["handoff"]["archive_name"]
+        self.source_bytes = self.source.read_bytes()
+
+    def prepare_current(self):
+        f = self.f
+        f.run = self.oldrun.parent / "run-20261102T010204000Z-bbbbbbbb"
+        f.run.mkdir()
+        f.inputs["trial"] = "Fresh"
+        spent = dict.fromkeys(self.supply.LEDGER_COUNTERS, 0)
+        transfer = {"schema": "modops.autopilot-transfer.v2", "target": str(f.mo2), "downloads": str(f.downloads),
+                    "run_id": f.run.name, "trial_id": "Fresh", "series_run_id": self.oldrun.name,
+                    "started_utc": "2026-11-02T01:02:04.0000000Z", "spent": spent, "predecessor": self.prior}
+        (self.oldrun.parent / "transfer.json").write_bytes(ap.canonical(transfer))
+        self.selection = ap.owner_handoff_gate(f.run, f.downloads, f.mo2, "Fresh", spent, self.prior["handoff_sha256"],
+            ledger=self.oldrun / ap.LEDGER_REL, ledger_sha256=self.prior["ledger"]["sha256"], ledger_series=self.prior["ledger"]["series"])
+        self.current = f.build()
+        self.current.a.owner_handoff = self.selection
+        original_create, upstream = f.seal_fixture.create, ap.selection_request
+        def create(paths, **kwargs):
+            import test_modops_selection as selection
+            req = original_create(paths, **kwargs)
+            if kwargs.get("request_only"):
+                variant = req["variants"][0]
+                variant["source"] = copy.deepcopy(self.expected["source"])
+                variant["rights"]["source_sha256"] = selection.catalog.digest(variant["source"])
+                variant["rights"]["evidence"] = variant["source"]["rights"]["evidence"][0]
+                selection.rebind_cost(variant, req)
+            return req
+        def selected(a):
+            import test_modops_selection as selection
+            from test_modops_plan_seal import H
+            upstream(a)
+            req = self.real_selection(a)
+            tc = ap.toolchain_module()
+            rows = [{"requirement_id": v["sha256"][:12] + "-" + op, "selected_variant_sha256": v["sha256"],
+                     "source_candidate_sha256": selection.catalog.digest(v["source"]), "operation": op, "tool_ids": [],
+                     "none_evidence_sha256": H} for v in req["variants"] for op in v["operations"]]
+            mapping = {"schema": "modops.selected-requirements.v1", "manifest_sha256": sha(Path(tc.SELECTED_PATH).read_bytes()),
+                       "requirements": rows}
+            path = f.root / "current-requirements.json"
+            path.write_bytes(tc._canonical(mapping))
+            f.seal_fixture.patch(tc, "REQUIREMENTS_PATH", new=str(path))
+            f.seal_fixture.patch(tc, "REQUIREMENTS_SHA256", new=sha(path.read_bytes()))
+            return req
+        for patch in (mock.patch.object(f.seal_fixture, "create", side_effect=create),
+                      mock.patch.object(ap, "selection_request", side_effect=selected)):
+            patch.start()
+            self.addCleanup(patch.stop)
+        return self.current
+
+    def exercise(self):
+        current = self.prepare_current()
+        with mock.patch.object(modops, "acquire_local_index", side_effect=AssertionError("local search forbidden")), \
+                mock.patch.object(modops._Acquirer, "from_local", side_effect=AssertionError("downloads fallback forbidden")), \
+                mock.patch.object(modops._Acquirer, "nexus", side_effect=AssertionError("network forbidden")), \
+                mock.patch.object(modops._Acquirer, "https", side_effect=AssertionError("page request forbidden")):
+            result = current.run()
+        self.assertEqual(result["terminal"], "TRIAL_INSTALLED_AUDITED")
+        a = current.a
+        plan = json.loads(a.read(result["plan"]))
+        row = plan["acquisition"][0]
+        self.assertEqual(row["retrieval"], {"route": "owner_supplied"})
+        self.assertEqual((row["id"], row["file_id"], row["release"], row["community"], row["size_bytes"]),
+                         ("owner." + self.expected["sha256"][:16], self.expected["handoff"]["file_id"],
+                          self.expected["source"]["release"]["id"], self.expected["source"]["source"]["community"], len(self.source_bytes)))
+        manifest = json.loads(a.read(result["manifest"]))
+        self.assertEqual((manifest["status"], manifest["items"][0]["name"], manifest["items"][0]["version"]),
+                         ("COMPLETE", self.expected["handoff"]["mod_name"], self.expected["handoff"]["file_version"]))
+        self.assertEqual((a.root / "cache" / manifest["items"][0]["path"]).read_bytes(), self.source_bytes)
+        self.assertEqual(self.source.read_bytes(), self.source_bytes)
+        self.assertEqual(apt.tree(self.oldrun), self.old_tree)
+        self.assertEqual(current.a.owner_source["owner_source"]["current"], {"run_id": a.root.name, "trial_id": "Fresh"})
+        return result
+
+    def test_owner_supplied_projection_acquires_only_the_sealed_quarantine_copy(self):
+        self.exercise()
+
+    def test_owner_handoff_retry_uses_carried_producer_and_refuses_newer_ledger(self):
+        failed = self.oldrun.parent / "run-20261102T010203500Z-cccccccc"
+        failed.mkdir()
+        self.prior["last_run_id"] = failed.name
+        self.prior["last_trial_id"] = "Failed owner member"
+        current = self.prepare_current()
+        selection = current.a.owner_handoff
+        expectation = ap.sealed_external_expectation(self.oldrun.parent, selection, self.prior_driver.policy)
+        self.assertEqual(expectation["previous"], {"run_id": self.oldrun.name, "trial_id": "Synthetic"})
+        spent = selection["transfer"]["spent"]
+        ledger = self.oldrun / ap.LEDGER_REL
+        def select():
+            return ap.owner_handoff_gate(current.a.root, self.f.downloads, self.f.mo2, "Fresh", spent,
+                self.prior["handoff_sha256"], ledger=ledger, ledger_sha256=self.prior["ledger"]["sha256"],
+                ledger_series=self.prior["ledger"]["series"])
+        self.assertEqual(select()["handoff"], self.index["handoffs"][0])
+        conflict = failed / ap.LEDGER_REL
+        conflict.parent.mkdir(parents=True)
+        conflict.write_bytes(b"{}")
+        with self.assertRaises(ap.Stop) as caught:
+            select()
+        self.assertEqual(caught.exception.code, "AUTOPILOT_OWNER_HANDOFF_INVALID")
+        conflict.unlink()
+        with mock.patch.object(modops, "acquire_local_index", side_effect=AssertionError("local search forbidden")), \
+                mock.patch.object(modops._Acquirer, "from_local", side_effect=AssertionError("downloads fallback forbidden")), \
+                mock.patch.object(modops._Acquirer, "nexus", side_effect=AssertionError("network forbidden")), \
+                mock.patch.object(modops._Acquirer, "https", side_effect=AssertionError("page request forbidden")):
+            result = current.run()
+        self.assertEqual(result["terminal"], "TRIAL_INSTALLED_AUDITED")
+        self.assertEqual(current.a.owner_source["owner_source"]["previous"], expectation["previous"])
+        self.assertEqual(apt.tree(self.oldrun), self.old_tree)
+
+    def test_carried_owner_handoff_refuses_producer_trial_before_any_write(self):
+        failed = self.oldrun.parent / "run-20261102T010203500Z-cccccccc"
+        failed.mkdir()
+        self.prior["last_run_id"] = failed.name
+        self.prior["last_trial_id"] = "Failed owner member"
+        fresh = self.oldrun.parent / "run-20261102T010204000Z-bbbbbbbb"
+        spent = dict.fromkeys(self.supply.LEDGER_COUNTERS, 0)
+        transfer = {"schema": "modops.autopilot-transfer.v2", "target": str(self.f.mo2),
+                    "downloads": str(self.f.downloads), "run_id": fresh.name, "trial_id": "Synthetic",
+                    "series_run_id": self.oldrun.name, "started_utc": "2026-11-02T01:02:04.0000000Z",
+                    "spent": spent, "predecessor": self.prior}
+        (self.oldrun.parent / "transfer.json").write_bytes(ap.canonical(transfer))
+        before = apt.tree(self.f.root)
+        with self.assertRaises(ap.Stop) as caught:
+            ap.owner_handoff_gate(fresh, self.f.downloads, self.f.mo2, "Synthetic", spent,
+                self.prior["handoff_sha256"], ledger=self.oldrun / ap.LEDGER_REL,
+                ledger_sha256=self.prior["ledger"]["sha256"], ledger_series=self.prior["ledger"]["series"])
+        self.assertEqual(caught.exception.code, "AUTOPILOT_OWNER_HANDOFF_INVALID")
+        ledger = self.oldrun / ap.LEDGER_REL
+        with mock.patch.object(ap, "series_ledger_gate", return_value=ledger), \
+                mock.patch.object(ap, "OwnedSession") as owned:
+            result = ap.run_downloads(fresh, self.f.downloads, self.f.mo2, "Synthetic", "1.6.1170",
+                report=self.f.root / "never-written.summary.json", series_spent=spent, series_ledger=ledger,
+                series_ledger_sha256=self.prior["ledger"]["sha256"], series_ledger_series=self.prior["ledger"]["series"],
+                owner_handoff_sha256=self.prior["handoff_sha256"])
+        self.assertEqual(result["code"], "AUTOPILOT_OWNER_HANDOFF_INVALID")
+        owned.assert_not_called()
+        self.assertFalse(fresh.exists())
+        self.assertEqual(apt.tree(self.f.root), before)
+
+    def test_carried_owner_handoff_refuses_missing_or_corrupt_producer_journal_before_write(self):
+        failed = self.oldrun.parent / "run-20261102T010203500Z-cccccccc"
+        failed.mkdir()
+        self.prior["last_run_id"] = failed.name
+        self.prior["last_trial_id"] = "Failed owner member"
+        fresh = self.oldrun.parent / "run-20261102T010204000Z-bbbbbbbb"
+        spent = dict.fromkeys(self.supply.LEDGER_COUNTERS, 0)
+        ledger = self.oldrun / ap.LEDGER_REL
+        transfer = {"schema": "modops.autopilot-transfer.v2", "target": str(self.f.mo2),
+                    "downloads": str(self.f.downloads), "run_id": fresh.name, "trial_id": "Fresh",
+                    "series_run_id": self.oldrun.name, "started_utc": "2026-11-02T01:02:04.0000000Z",
+                    "spent": spent, "predecessor": self.prior}
+        (self.oldrun.parent / "transfer.json").write_bytes(ap.canonical(transfer))
+        journal = self.oldrun / "run.json"
+        original = journal.read_bytes()
+        before_original = apt.tree(self.f.root)
+        self.assertEqual(ap.owner_handoff_gate(fresh, self.f.downloads, self.f.mo2, "Fresh", spent,
+            self.prior["handoff_sha256"], ledger=ledger, ledger_sha256=self.prior["ledger"]["sha256"],
+            ledger_series=self.prior["ledger"]["series"])["handoff"], self.index["handoffs"][0])
+        for damage in ("missing", "corrupt"):
+            with self.subTest(damage=damage):
+                try:
+                    if damage == "missing":
+                        journal.unlink()
+                    else:
+                        journal.write_bytes(b"{not valid json")
+                    before = apt.tree(self.f.root)
+                    with self.assertRaises(ap.Stop) as caught:
+                        ap.owner_handoff_gate(fresh, self.f.downloads, self.f.mo2, "Fresh", spent,
+                            self.prior["handoff_sha256"], ledger=ledger, ledger_sha256=self.prior["ledger"]["sha256"],
+                            ledger_series=self.prior["ledger"]["series"])
+                    self.assertEqual(caught.exception.code, "AUTOPILOT_OWNER_HANDOFF_INVALID")
+                    with mock.patch.object(ap, "series_ledger_gate", return_value=ledger), \
+                            mock.patch.object(ap, "OwnedSession") as owned:
+                        result = ap.run_downloads(fresh, self.f.downloads, self.f.mo2, "Fresh", "1.6.1170",
+                            report=self.f.root / "never-written.summary.json", series_spent=spent, series_ledger=ledger,
+                            series_ledger_sha256=self.prior["ledger"]["sha256"], series_ledger_series=self.prior["ledger"]["series"],
+                            owner_handoff_sha256=self.prior["handoff_sha256"])
+                    self.assertEqual(result["code"], "AUTOPILOT_OWNER_HANDOFF_INVALID")
+                    owned.assert_not_called()
+                    self.assertFalse(fresh.exists())
+                    self.assertEqual(apt.tree(self.f.root), before)
+                finally:
+                    journal.write_bytes(original)
+                self.assertEqual(apt.tree(self.f.root), before_original)
+
+    def test_owner_handoff_binding_refuses_foreign_inputs_before_copy(self):
+        current = self.prepare_current()
+        f = self.f
+        spent = dict.fromkeys(self.supply.LEDGER_COUNTERS, 0)
+        before = apt.tree(f.root)
+        for downloads, target, trial in ((f.root, f.mo2, "Fresh"), (f.downloads, f.root, "Fresh"),
+                                         (f.downloads, f.mo2, "Synthetic")):
+            with self.subTest(downloads=downloads, target=target, trial=trial), self.assertRaises(ap.Stop) as caught:
+                ap.owner_handoff_gate(current.a.root, downloads, target, trial, spent, self.prior["handoff_sha256"],
+                    ledger=self.oldrun / ap.LEDGER_REL, ledger_sha256=self.prior["ledger"]["sha256"],
+                    ledger_series=self.prior["ledger"]["series"])
+            self.assertEqual(caught.exception.code, "AUTOPILOT_OWNER_HANDOFF_INVALID")
+            self.assertEqual(apt.tree(f.root), before)
+
+    def test_owner_supplied_route_never_requests_a_page_or_download_host(self):
+        current = self.prepare_current()
+        original = modops._Acquirer.from_owner_source
+        def missing(acquirer, item):
+            path = current.a.root / current.a.owner_source["owner_source"]["quarantine"]["path"]
+            path.unlink()
+            return original(acquirer, item)
+        with mock.patch.object(modops._Acquirer, "from_owner_source", missing), \
+                mock.patch.object(modops._Acquirer, "from_local", side_effect=AssertionError("local fallback")) as local, \
+                mock.patch.object(modops._Acquirer, "cached", side_effect=AssertionError("cache fallback")) as cache, \
+                mock.patch.object(modops._Acquirer, "nexus", side_effect=AssertionError("network fallback")) as network, self.assertRaises(ap.Stop):
+            current.run()
+        self.assertFalse(list((current.a.root / "cache").glob("archives/*/*")))
+        self.assertEqual(self.source.read_bytes(), self.source_bytes)
+        local.assert_not_called()
+        cache.assert_not_called()
+        network.assert_not_called()
+
+    def test_missing_sealed_external_expectation_remains_owner_action(self):
+        qref = self.expected["expectation"]["quarantine"]
+        path = self.oldrun / qref["path"]
+        original = path.read_bytes()
+        # The disposable payload is not the immutable anchor (controller Q1).
+        qdoc = json.loads(original)
+        (self.oldrun / qdoc["archive"]).unlink()
+        self.assertEqual(ap.sealed_external_expectation(self.oldrun.parent, self.selection, self.prior_driver.policy), self.expected)
+        for key, value in (("size", qdoc["size"] + 1), ("sha256", "0" * 64)):
+            changed = dict(qdoc, **{key: value})
+            path.write_bytes(ap.canonical(changed))
+            with self.subTest(field=key), self.assertRaises(ap.Stop) as caught:
+                ap.sealed_external_expectation(self.oldrun.parent, self.selection, self.prior_driver.policy)
+            self.assertEqual((caught.exception.code, caught.exception.terminal, caught.exception.exit_code),
+                             ("EXTERNAL_EXPECTATION_MISSING", "NEEDS_OWNER_ACTION", 3))
+            path.write_bytes(original)
+        path.unlink()
+        with self.assertRaises(ap.Stop) as caught:
+            ap.sealed_external_expectation(self.oldrun.parent, self.selection, self.prior_driver.policy)
+        self.assertEqual(caught.exception.code, "EXTERNAL_EXPECTATION_MISSING")
+
+    def test_digest_valid_quarantine_record_mismatches_independent_expectation(self):
+        for field in ("size", "sha256"):
+            with self.subTest(field=field):
+                nested = OwnerHandoffIntegrationTests("test_owner_supplied_projection_acquires_only_the_sealed_quarantine_copy")
+                publish = ap.Artifacts.json
+                outcome = ap.internal_outcome
+                changed = {}
+                def publish_mismatch(a, rel, value, stage):
+                    if stage == "quarantine" and rel.endswith("/quarantine.json"):
+                        value = copy.deepcopy(value)
+                        if field == "size":
+                            value["size"] += 1
+                        else:
+                            original = a.root / value["archive"]
+                            value["sha256"] = "0" * 64
+                            value["archive"] = "q/" + value["sha256"] + "/" + original.name
+                            value["marker"] = "q/" + value["sha256"] + "/" + nested.supply.MARKER
+                            a.put(value["marker"], b"modops autopilot quarantine\n", "quarantine")
+                            (a.root / value["archive"]).write_bytes(original.read_bytes())
+                        changed.update(value)
+                    return publish(a, rel, value, stage)
+                def validate_synthetic_record(a, stage, rel, *args, **kwargs):
+                    if stage == "quarantine":
+                        measured = {k: changed[k] for k in ("sha256", "md5", "size")}
+                        with mock.patch.object(ap, "hash_download", return_value=measured):
+                            return outcome(a, stage, rel, *args, **kwargs)
+                    return outcome(a, stage, rel, *args, **kwargs)
+                try:
+                    with mock.patch.object(ap.Artifacts, "json", publish_mismatch), \
+                            mock.patch.object(ap, "internal_outcome", validate_synthetic_record), \
+                            self.assertRaises(ap.Stop) as caught:
+                        nested.setUp()
+                    self.assertEqual((caught.exception.code, caught.exception.terminal, caught.exception.exit_code),
+                                     ("EXTERNAL_EXPECTATION_MISSING", "NEEDS_OWNER_ACTION", 3))
+                    journal = json.loads((nested.oldrun / "run.json").read_bytes())
+                    row = next(r for r in journal["outcomes"] if r["stage"] == "quarantine" and r["terminal"] is None)
+                    listing = next(r for r in journal["files"] if r["path"] == row["evidence"])
+                    record = (nested.oldrun / row["evidence"]).read_bytes()
+                    self.assertEqual(sha(record), listing["sha256"])
+                    self.assertEqual(ap._quarantine_document(nested.prior_driver.a, json.loads(record)), changed)
+                finally:
+                    nested.doCleanups()
+
+    def test_owner_supplied_s5_seal_binds_the_same_quarantine_bytes_and_fresh_ids(self):
+        current = self.prepare_current()
+        tc = ap.toolchain_module()
+        original = tc.seal_selected_plan
+        def drift(*args, **kwargs):
+            path = current.a.root / current.a.owner_source["owner_source"]["quarantine"]["path"]
+            path.write_bytes(b"x" * len(self.source_bytes))
+            return original(*args, **kwargs)
+        with mock.patch.object(tc, "seal_selected_plan", side_effect=drift), self.assertRaises(ap.Stop):
+            current.run()
+        self.assertFalse(list(current.a.root.glob("selected-*/plan-seal.json")))
+        self.assertEqual(apt.tree(self.oldrun), self.old_tree)
+
+    def test_owner_supplied_source_changed_after_seal_invalidates_current_only(self):
+        current = self.prepare_current()
+        tc = ap.toolchain_module()
+        original = tc.seal_selected_plan
+        rejected = []
+        def drift(api, root, *, before_mutation):
+            sealed = original(api, root, before_mutation=before_mutation)
+            path = current.a.root / current.a.owner_source["owner_source"]["quarantine"]["path"]
+            path.write_bytes(b"x" * len(self.source_bytes))
+            with self.assertRaises(tc.ToolchainError) as caught:
+                tc.verify_selected_plan(api, root, bindings=sealed["bindings"], before_mutation=before_mutation)
+            self.assertEqual(caught.exception.code, "SELECTED_OWNER_SOURCE_INVALID")
+            invalidated = json.loads((Path(root) / "invalidation.json").read_bytes())
+            self.assertEqual((invalidated["status"], invalidated["sealed_sha256"]),
+                             ("HARD_STOP", tc._selected_digest(sealed)))
+            rejected.append(True)
+            raise caught.exception
+        with mock.patch.object(tc, "seal_selected_plan", side_effect=drift), self.assertRaises(ap.Stop):
+            current.run()
+        self.assertEqual(rejected, [True])
+        self.assertEqual(apt.tree(self.oldrun), self.old_tree)
+        self.assertEqual(self.source.read_bytes(), self.source_bytes)
+
+    def test_owner_activity_after_source_verification_writes_no_seal_intent(self):
+        current = self.prepare_current()
+        tc = ap.toolchain_module()
+        seal, verify = tc.seal_selected_plan, tc.verify_selected_owner_sources
+        state = {"active": False}
+        def verified(api, root, request, proposal, owner, cache=None):
+            result = verify(api, root, request, proposal, owner, cache)
+            state.update(active=True, root=Path(root), before=apt.tree(Path(root)))
+            return result
+        def guarded(api, root, *, before_mutation):
+            def gate():
+                if state["active"]:
+                    raise api.ModopsError("OWNER_ACTIVE", "synthetic activity after the quarantine hash pass", "DEFER")
+                return before_mutation()
+            return seal(api, root, before_mutation=gate)
+        with mock.patch.object(tc, "verify_selected_owner_sources", side_effect=verified), \
+                mock.patch.object(tc, "seal_selected_plan", side_effect=guarded), self.assertRaises(ap.Stop):
+            current.run()
+        self.assertTrue(state["active"])
+        self.assertEqual(apt.tree(state["root"]), state["before"])
+        self.assertEqual(apt.tree(self.oldrun), self.old_tree)
+        self.assertEqual(self.source.read_bytes(), self.source_bytes)
+
+    def test_owner_supplied_source_is_eligible_only_after_exact_handoff_size_hash_rights_and_scan(self):
+        result = self.exercise()
+        catalog = self.supply._catalog()
+        source = copy.deepcopy(self.current.a.owner_source)
+        self.assertTrue(catalog.assess(source)["eligible"])
+        for field in ("schema", "file", "scan", "rights", "owner_source"):
+            changed = copy.deepcopy(source)
+            if field == "schema":
+                changed[field] = catalog.SCHEMA
+            elif field == "file":
+                changed[field]["size_bytes"] += 1
+            elif field == "scan":
+                changed[field]["evidence_sha256"] = "0" * 64
+            elif field == "rights":
+                changed[field]["acquire"] = "unknown"
+            else:
+                changed[field]["rights"]["install"] = "unknown"
+            with self.subTest(field=field):
+                try:
+                    self.assertFalse(catalog.assess(changed)["eligible"])
+                except catalog.CatalogError:
+                    pass
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -223,7 +223,7 @@ namespace SkyrimModOps
             });
         }
 
-        void Start()
+        void Start(string handoffSha = null)
         {
             if (!Visible || host.AutopilotOccupied || checking) { return; }
             if (host.NewRunsBlocked) { return; }
@@ -232,22 +232,34 @@ namespace SkyrimModOps
             try
             {
                 // Capture once at the click, then carry the unchanged inputs through the asynchronous status check.
-                bool observedRun = observed.Checked;
+                bool observedRun = handoffSha == null && observed.Checked;
                 Settings clicked = Settings.Load();
-                string target = observedRun ? clicked.AutopilotMo2Root : clicked.Mo2Root;
+                AutopilotRun.Session ownerSession = handoffSha == null ? null : AutopilotRun.NewOwnerContinuation(Places.Data, handoffSha, DateTime.UtcNow);
+                string target = ownerSession != null ? ownerSession.Target : observedRun ? clicked.AutopilotMo2Root : clicked.Mo2Root;
+                string sourceDownloads = ownerSession == null ? downloads.Text : ownerSession.Downloads;
                 if (!Path.IsPathRooted(target) || !Settings.IsMo2(target)) { throw new IOException(Lang.T("settings.mo2bad")); }
-                if (!Path.IsPathRooted(downloads.Text) || !Directory.Exists(downloads.Text)) { throw new IOException(Lang.T("ap.downloads.invalid")); }
+                if (!Path.IsPathRooted(sourceDownloads) || !Directory.Exists(sourceDownloads)) { throw new IOException(Lang.T("ap.downloads.invalid")); }
+                if (ownerSession != null && !SavedRootIs(target)) { throw new IOException(Lang.T("ap.owner.invalid")); }
                 string seven = Environment.GetEnvironmentVariable("MODOPS_7Z_ROOT");
                 if (string.IsNullOrEmpty(seven)) { seven = Path.Combine(Places.Data, "tools", "7zip"); }
                 if (!Directory.Exists(seven)) { throw new IOException(Lang.T("ap.tools")); }
-                AutopilotRun.Session s = observedRun ? AutopilotRun.NewObservedSession(Places.Data, target, downloads.Text, DateTime.UtcNow) : AutopilotRun.NewSession(Places.Data, target, downloads.Text, DateTime.UtcNow);
+                AutopilotRun.Session s = ownerSession ?? (observedRun ? AutopilotRun.NewObservedSession(Places.Data, target, sourceDownloads, DateTime.UtcNow) : AutopilotRun.NewSession(Places.Data, target, sourceDownloads, DateTime.UtcNow));
                 if (!observedRun) { s.SeriesSpent = AutopilotRun.Spend.Zero; }
                 if (AutopilotRun.PendingStop(Places.Data).Pending) { throw new IOException(Lang.T("ap.pending")); }
                 if (!AutopilotRun.Fresh(s)) { throw new IOException(Lang.F("qa.folderexists", s.RunDir)); }
-                if (s.ObservedLaunch) { starting = true; startingSession = s; ApplyObservedView(); }
+                if (s.ObservedLaunch || s.OwnerHandoffSha256 != null) { starting = true; startingSession = s; ApplyObservedView(); }
                 Refresh(delegate(int exit, Dictionary<string, object> result) {
                     if (!host.AutopilotTokenValid(token) || exit != 0 || !AutopilotRun.StartAllowed(result) || host.AutopilotOccupied ||
                         AutopilotRun.PendingStop(Places.Data).Pending || !AutopilotRun.Fresh(s)) { EndStart(false); return; }
+                    if (s.OwnerHandoffSha256 != null)
+                    {
+                        CheckDedicated(s.Target, delegate(bool? ok) {
+                            if (ok != true || !SavedRootIs(s.Target) || !host.AutopilotTokenValid(token) || host.NewRunsBlocked ||
+                                host.AutopilotOccupied || AutopilotRun.PendingStop(Places.Data).Pending || !AutopilotRun.Fresh(s)) { EndStart(false); return; }
+                            Dispatch(token, s);
+                        });
+                        return;
+                    }
                     if (!s.ObservedLaunch) { Dispatch(token, s); return; }
                     // An observed run re-checks the captured dedicated instance and every enable guard here, the saved root once more, and the token once more afterwards.
                     CheckDedicated(s.Target, delegate(bool? ok) {
@@ -293,7 +305,7 @@ namespace SkyrimModOps
         {
             bool started = host.StartAutopilot(s);
             EndStart(started);
-            if (started) { if (!s.ObservedLaunch) { host.BeginSeries(token, s); } host.ShowPage("autopilot"); }
+            if (started) { if (!s.ObservedLaunch && s.OwnerHandoffSha256 == null) { host.BeginSeries(token, s); } host.ShowPage("autopilot"); }
         }
 
         void ShowResult(FlowLayoutPanel flow, int width, AutopilotRun.Session s)
@@ -310,6 +322,26 @@ namespace SkyrimModOps
                 if (Json.Str(d, "code") == "AUTOPILOT_TARGET_LOCKED")
                 { card.Controls.Add(Theme.Muted(Path.Combine(s.Target, "modops", "new-installs", ".install-new-modlist.lock"), inner)); }
             }
+            try
+            {
+                AutopilotRun.Binding binding;
+                string problem = AutopilotRun.ReadContinuation(Places.Data, s.Target, s.Downloads, out binding);
+                if (problem == null && binding != null && binding.RunId == s.RunId)
+                {
+                    AutopilotRun.AcquisitionEvidence evidence = AutopilotRun.ReadAcquisitionEvidence(Places.Data, binding);
+                    card.Controls.Add(Theme.Muted(Lang.T("ap.owner.guidance"), inner));
+                    foreach (KeyValuePair<string, string> handoff in evidence.Handoffs)
+                    {
+                        card.Controls.Add(Theme.Muted(handoff.Value, inner));
+                        string selected = handoff.Key;
+                        Button supplied = Theme.Secondary(Lang.T("ap.owner.continue"));
+                        supplied.Click += delegate { if (Visible) { Start(selected); } };
+                        card.Controls.Add(supplied);
+                    }
+                    if (!string.IsNullOrEmpty(evidence.QuotaText)) { card.Controls.Add(Theme.Muted(evidence.QuotaText, inner)); }
+                }
+            }
+            catch (Exception) { card.Controls.Add(Theme.Line(Lang.T("ap.owner.invalid"), Theme.Bad, inner)); }
             if ((d == null || Json.Str(d, "phase") == "REFUSED") && AutopilotRun.Inspect(Path.Combine(s.RunDir, ".modops-autopilot")).Pending)
             { card.Controls.Add(Theme.Line(Lang.T("ap.marker"), Theme.Text, inner)); }
             string report = Path.Combine(s.RunDir, "REPORT.md");

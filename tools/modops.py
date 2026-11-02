@@ -12645,6 +12645,25 @@ def selection_configuration(catalogue, cands, req, hw, bindings, target, target_
                            "target_root": _acq_key(target_root) if target_root else None})
 
 
+def project_owner_supplied_row(source, cands):
+    catalog = toolkit_sibling("autonomy_supply")._catalog()
+    catalog.validate(source)
+    record = source["owner_source"]
+    cid, sha = record["local_candidate_id"], source["file"]["sha256"]
+    c = cands.get(cid)
+    if (c is None or c["source"]["sha256"] != sha or c["source"]["file_name"] != source["file"]["name"]
+            or c["source"]["community"] != "owner-supplied" or c["source"]["retrieval"] != {"route": "manual"}
+            or c["source"]["hash_trust"] != "content-hash" or c["source"]["file_id"] != sha
+            or [k for k, v in cands.items() if v["source"]["sha256"] == sha and v["source"]["file_name"] == source["file"]["name"]] != [cid]):
+        raise ModopsError("PLAN_SEAL_PROJECTION_MISMATCH", "typed owner source has no unique local content row")
+    return {"id": cid, "status": "NOT_ACQUIRED", "community": source["source"]["community"],
+            "page_url": source["source"]["page"], "release": source["release"]["id"], "file_id": source["file"]["id"],
+            "file_name": source["file"]["name"], "sha256": sha, "hash_trust": "content-hash",
+            "retrieval": {"route": "owner_supplied"}, "size_bytes": source["file"]["size_bytes"],
+            "owner_source": {"path": f"work/acq-ledger/owner-sources/{sha}.json",
+                             "sha256": toolkit_sibling("autopilot").digest(toolkit_sibling("autopilot").canonical(record))}}
+
+
 def project_selected_plan(request, sealed, catalogue, cands, req, hw, bindings, target, target_root):
     """Project the exact S4 set; the legacy planner's search is never consulted."""
     ap = toolkit_sibling("autopilot")
@@ -12656,6 +12675,12 @@ def project_selected_plan(request, sealed, catalogue, cands, req, hw, bindings, 
         raise ModopsError("PLAN_SEAL_PROJECTION_MISMATCH", "PLAN_SEAL_PROJECTION_MISMATCH: the plan inputs are not the current sealed selection")
     for variant in chosen:
         source = variant["source"]
+        if source["schema"] == catalog.OWNER_SCHEMA:
+            row = project_owner_supplied_row(source, cands)
+            if row["id"] in mapping.values() or variant["options"]["configuration_sha256"] != config:
+                refuse()
+            mapping[variant["sha256"]] = row["id"]
+            continue
         matches = [cid for cid, c in cands.items() if c["source"]["sha256"] == source["file"]["sha256"]
                    and c["source"]["file_name"] == source["file"]["name"]
                    and c["source"]["file_id"] == source["file"]["id"]]
@@ -12704,6 +12729,9 @@ def project_selected_plan(request, sealed, catalogue, cands, req, hw, bindings, 
     for row in result["selected"]:
         row["variant_sha256"] = variants[row["id"]]["sha256"]
         row["options"] = dict(sorted(variants[row["id"]]["options"].items()))
+    result["acquisition"] = [project_owner_supplied_row(variants[row["id"]]["source"], cands)
+                             if variants[row["id"]]["source"]["schema"] == catalog.OWNER_SCHEMA else row
+                             for row in result["acquisition"]]
     result["plan_id"] = catalog.digest([result["plan_id"], result["seal"]])
     result["planner"]["command"] = "sealed-selection-projection"
     return result
@@ -14158,7 +14186,9 @@ def verified_new_plan(args, plan, plan_binding, target, prefix: str, what: str) 
                 or (route == "nexus" and bool({"nexus_present", "nexus_premium"} & set(routes))
                     and a["hash_trust"] == "nexus-identity")
                 or (route == "manual" and a["community"] == "owner-supplied" and "owner_supplied" in routes
-                    and a["hash_trust"] == "content-hash"))
+                    and a["hash_trust"] == "content-hash")
+                or (route == "owner_supplied" and "owner_supplied" in routes and a["hash_trust"] == "content-hash"
+                    and isinstance(a.get("owner_source"), dict)))
     ids = [a["id"] for a in fresh["acquisition"]]
     if not ids or ids != fresh["install_order"] or any(
             not re.fullmatch(r"[0-9a-f]{64}", a["sha256"]) or not trusted(a)
@@ -14252,6 +14282,8 @@ class _Acquirer:
         allowed = ((route == "github-release" and "github_digest" in routes and item["hash_trust"] == "publisher-digest")
                    or (route == "nexus" and item["hash_trust"] == "nexus-identity"
                        and bool(routes & ({"nexus_premium"} if fetching else {"nexus_present", "nexus_premium"})))
+                   or (route == "owner_supplied" and item["hash_trust"] == "content-hash"
+                       and "owner_supplied" in routes and not fetching and isinstance(item.get("owner_source"), dict))
                    # an owner-supplied archive is only ever an existing exact local/cache copy; nothing is fetched for it
                    or (route == "manual" and item.get("community") == "owner-supplied" and item["hash_trust"] == "content-hash"
                        and "owner_supplied" in routes and not fetching))
@@ -14513,12 +14545,44 @@ class _Acquirer:
         resp, host = acquire_get(uris[0], budget=budget)  # the signed link lives only here; the key is not sent to it
         return self.download(resp, host, item, size if type(size) is int and size >= 0 else None, page, budget)
 
+    def from_owner_source(self, item):
+        """The verified run quarantine is the sole source; cache is output only."""
+        path, source, handoff = owner_source_materialization(self.args, item)
+        if (item["name"] != handoff["mod_name"] or item["version"] != source["release"]["version"]
+                or item["file_id"] != source["file"]["id"] or item["rights"] != source["rights"]):
+            raise _AcqStop("BLOCKED", "ACQUIRE_OWNER_SOURCE_INVALID", "typed item identity changed", "FAIL")
+        size = source["file"]["size_bytes"]
+        if not self.execute:
+            return path, size
+        cached = self.cached(item)
+        if cached is not None:
+            return cached
+        def chunks():
+            with open(path, "rb") as fh:
+                seen = 0
+                while seen < size:
+                    self.guard()
+                    block = fh.read(min(1 << 20, size - seen))
+                    if not block:
+                        raise _AcqStop("BLOCKED", "ACQUIRE_OWNER_SOURCE_INVALID", "quarantine became short", "FAIL")
+                    seen += len(block)
+                    yield block
+                if fh.read(1):
+                    raise _AcqStop("BLOCKED", "ACQUIRE_OWNER_SOURCE_INVALID", "quarantine grew", "FAIL")
+        return self.store(item, chunks(), size)
+
     def item(self, item) -> dict:
         self.guard()
         r = item["retrieval"]
         base = {k: item[k] for k in ("id", "name", "version", "file_name", "sha256", "hash_trust")} | {"route": r["route"]}
         try:
             self.automated_route(item)
+            if r["route"] == "owner_supplied":
+                found = self.from_owner_source(item)
+                if not self.execute:
+                    return base | {"state": "LOCAL_AVAILABLE", "status": "PASS", "code": "ACQUIRE_LOCAL_AVAILABLE",
+                                   "detail": "the sealed quarantine copy is available; no provider was requested"}
+                return self.acquired(base, item, found, "local")
             found, origin = self.cached(item), "cache"
             if found is None:
                 found, origin = self.from_local(item), "local"
@@ -14613,6 +14677,30 @@ def cmd_acquire_new_modlist(args):
             "stop": ledger.stop and {k: ledger.stop[k] for k in ("provider", "status", "reset_epoch", "recorded_epoch")}}
 
 
+def owner_source_materialization(args, item):
+    seal, sealed = require_plan_seal(args, "acquire")
+    request = seal.tc._selected_read(seal.root / "request.json")
+    selected = seal.tc.validate_selected_requirements(sys.modules[__name__], request, sealed["proposal"])
+    sources = [v["source"] for v in selected if v["source"]["schema"] == "modops.source-candidate.v2"
+               and v["source"]["owner_source"]["local_candidate_id"] == item["id"]]
+    if len(sources) != 1:
+        raise ModopsError("ACQUIRE_OWNER_SOURCE_INVALID", "the selected source is not unique")
+    source = sources[0]
+    ap, supply = toolkit_sibling("autopilot"), toolkit_sibling("autonomy_supply")
+    a = seal.parent_store()
+    autonomy = toolkit_sibling("autonomy")
+    policy = autonomy.load_policy(Path(autonomy.__file__).resolve().parents[1] / autonomy.POLICY_PATH)
+    path, reference = ap.verify_owner_source(a, source, policy, seal.parent_document["inputs"]["trial"])
+    if (item.get("owner_source") != reference or item["sha256"] != source["file"]["sha256"]
+            or item.get("size_bytes") != source["file"]["size_bytes"] or item["file_name"] != source["file"]["name"]
+            or item["community"] != source["source"]["community"] or item["page_url"] != source["source"]["page"]
+            or item["retrieval"] != {"route": "owner_supplied"}):
+        raise ModopsError("ACQUIRE_OWNER_SOURCE_INVALID", "the acquisition row differs from the selected source")
+    h = source["owner_source"]["handoff"]
+    handoff = supply.read_handoff(a.root.parent / h["run_id"] / h["path"], h["sha256"])
+    return path, source, handoff
+
+
 def _cmd_acquire_new_modlist(args, ledger):
     require_plan_seal(args, "acquire")
     if not hasattr(args, "write_manifest"):
@@ -14622,7 +14710,7 @@ def _cmd_acquire_new_modlist(args, ledger):
         raise ModopsError("ACQUIRE_CATALOGUE_SYNTHETIC", "the plan comes from a synthetic catalogue (example data); it never "
                           "authorizes a real download. Nothing was requested or written")
     require_plan_seal(args, "acquire")
-    local = acquire_local_index(args.local)
+    local = acquire_local_index(args.local) if any(a["retrieval"]["route"] != "owner_supplied" for a in plan["acquisition"]) else {}
     cache = Path(args.cache).resolve()
     stale = acquire_cache_root(cache, args.execute)
     if stale:
@@ -14632,6 +14720,12 @@ def _cmd_acquire_new_modlist(args, ledger):
              | {"name": cands[a["id"]]["name"], "version": cands[a["id"]]["version"],
                 "author": cands[a["id"]]["source"].get("author"), "file_id": cands[a["id"]]["source"].get("file_id"),
                 "rights": cands[a["id"]].get("rights"), "nexus_md5": cands[a["id"]]["source"].get("nexus_md5")} for a in plan["acquisition"]]
+    for item, row in zip(items, plan["acquisition"]):
+        if row["retrieval"]["route"] == "owner_supplied":
+            item.update(owner_source=row["owner_source"], size_bytes=row["size_bytes"], file_id=row["file_id"])
+            _, source, handoff = owner_source_materialization(args, item)
+            item.update(name=handoff["mod_name"], version=source["release"]["version"], author=source["author"]["id"],
+                        rights=source["rights"], nexus_md5=source["owner_source"]["file"]["observed_md5"])
     run = _Acquirer(cache, args, local)
     results = []
     for item in items:
@@ -16166,6 +16260,24 @@ def ni_manifest(man, plan: dict, plan_binding: dict, bindings: dict, cands: dict
         expect = {"id": a["id"], "file_name": a["file_name"], "sha256": a["sha256"], "hash_trust": a["hash_trust"],
                   "route": a["retrieval"]["route"], "name": cands[a["id"]]["name"], "version": cands[a["id"]]["version"],
                   "state": "ACQUIRED", "status": "PASS", "code": "ACQUIRED", "path": f"archives/{a['sha256']}/{a['file_name']}"}
+        if a["retrieval"]["route"] == "owner_supplied":
+            supply = toolkit_sibling("autonomy_supply")
+            try:
+                ref = a["owner_source"]
+                if ref["path"] != f"work/acq-ledger/owner-sources/{a['sha256']}.json":
+                    raise ValueError()
+                raw = supply.evidence_file(root.parent / ref["path"], 65536)
+                if hashlib.sha256(raw).hexdigest() != ref["sha256"]:
+                    raise ValueError()
+                ap = toolkit_sibling("autopilot")
+                owned = supply._catalog().validate_owner_source(ap._decode(raw))
+                if ap.canonical(owned) != raw or owned["current"]["run_id"] != root.parent.name or owned["local_candidate_id"] != a["id"]:
+                    raise ValueError()
+                h = owned["handoff"]
+                handoff = supply.read_handoff(root.parent.parent / h["run_id"] / h["path"], h["sha256"])
+                expect.update(name=handoff["mod_name"], version=handoff["file_version"])
+            except (supply.LedgerError, ValueError, OSError, TypeError, KeyError):
+                bad("has an invalid owner source identity")
         if any(item[k] != v for k, v in expect.items()) or item["origin"] not in NI_ORIGINS or type(item["bytes"]) is not int \
                 or item["bytes"] < 0 or item["detail"] != f"{item['bytes']} bytes, SHA256 verified ({item['origin']})":
             bad(f"item {str(item.get('id'))[:64]!r} is not the acquired archive the plan names")
@@ -23384,6 +23496,13 @@ def cmd_autopilot(args):
     ledger_args = {k: given(k) for k in ledger_keys}
     has_ledger = any(v is not None for v in ledger_args.values())
     prior_qualification = given("prior_qualification_sha256")
+    owner_handoff = given("owner_handoff_sha256")
+    if owner_handoff is not None:
+        if not isinstance(owner_handoff, str) or not re.fullmatch(r"[0-9a-f]{64}", owner_handoff):
+            args.series_spent_error("--owner-handoff-sha256 must be 64 lowercase hexadecimal characters")
+        if (not has_ledger or prior_qualification is not None or given("observed_launch")
+                or given("recover_launch") is not None or given("verify_launch_marker") is not None):
+            args.series_spent_error("--owner-handoff-sha256 requires a bound predecessor and conflicts with qualification, recovery, inspection and launch")
     if prior_qualification is not None:
         if not isinstance(prior_qualification, str) or not re.fullmatch(r"[0-9a-f]{64}", prior_qualification):
             args.series_spent_error("--prior-qualification-sha256 must be 64 lowercase hexadecimal characters")
@@ -23451,6 +23570,14 @@ def cmd_autopilot(args):
         except ap.Stop as stop:
             print(f"{stop.terminal}: {stop.code}; report: not written")
             return stop.exit_code
+    if owner_handoff is not None:
+        ap = toolkit_sibling("autopilot")
+        try:
+            ap.owner_handoff_gate(args.run, args.downloads, args.target_mo2, args.trial, spent, owner_handoff,
+                ledger=ledger_args["series_ledger"], ledger_sha256=args.series_ledger_sha256, ledger_series=args.series_ledger_series)
+        except ap.Stop as stop:
+            print(f"{stop.terminal}: {stop.code}; report: not written")
+            return stop.exit_code
     # AUTO-FONT: only a fresh dedicated-instance run gets a private pinned archive,
     # before the normal preflight snapshots the downloads folder. Existing runs,
     # marker inspection, recovery and every non-dedicated target stay read-only.
@@ -23483,7 +23610,8 @@ def cmd_autopilot(args):
         result = toolkit_sibling("autopilot").run_downloads(
             args.run, args.downloads, args.target_mo2, args.trial, args.runtime, report=args.report,
             **({"series_spent": spent} if all(v is not None for v in spent.values()) else {}), **({"observed_launch": True} if observed else {}),
-            **(ledger_args if has_ledger else {}), **({"prior_qualification_sha256": prior_qualification} if prior_qualification is not None else {}))
+            **(ledger_args if has_ledger else {}), **({"prior_qualification_sha256": prior_qualification} if prior_qualification is not None else {}),
+            **({"owner_handoff_sha256": owner_handoff} if owner_handoff is not None else {}))
     print(f"{result['terminal']}: {result['code']}; report: {result.get('report_path', 'not written')}")
     if result.get("summary") == "NOT_WRITTEN":
         print(f"warning: summary NOT_WRITTEN: {result['summary_error']}")
@@ -23858,6 +23986,7 @@ def main(argv=None):
     p.add_argument("--series-ledger-sha256", help="SHA256 of the exact predecessor ledger file bytes")
     p.add_argument("--series-ledger-series", help="canonical predecessor ledger series SHA256")
     p.add_argument("--prior-qualification-sha256", help="prior qualification digest from the validated launcher transfer; checked again at S4")
+    p.add_argument("--owner-handoff-sha256", help="exact handoff digest selected from the bound predecessor index; fresh run and trial only")
     p.set_defaults(func=cmd_autopilot, guard=lambda args: setattr(args, "write_report", None), series_spent_error=p.error)
     p = sub.add_parser("autonomy-status", help="read-only autonomy policy, unsigned-HEAD binding and consent status")
     p.add_argument("--json", help="also write the status JSON here"); p.set_defaults(func=cmd_autonomy_status)

@@ -37,6 +37,7 @@ namespace SkyrimModOps
             public Spend SeriesSpent;
             public string SeriesRunId;
             public Dictionary<string, object> Predecessor;
+            public string OwnerHandoffSha256; // explicit click selection; persisted only in the existing v2 predecessor
             public bool SummaryAbsent;
             public int ExitCode;
             public Dictionary<string, object> Outcome;
@@ -289,6 +290,9 @@ namespace SkyrimModOps
             "AUTOPILOT_REPORT_INVALID", "AUTOPILOT_REPORT_LIMIT", "AUTOPILOT_REPORT_MISSING", "AUTOPILOT_REPORT_STACK_CHANGED", "AUTOPILOT_REPORT_WRITE_FAILED", "AUTOPILOT_RESOLUTION_INVALID",
             "AUTOPILOT_ROOT_OVERLAP", "AUTOPILOT_RUN_CHANGED", "AUTOPILOT_RUN_EXISTS", "AUTOPILOT_RUN_INVALID", "AUTOPILOT_RUN_LOCKED", "AUTOPILOT_RUN_NOT_EMPTY", "AUTOPILOT_SAFETY_FACT", "AUTOPILOT_SELECTION_CHANGED",
             "AUTOPILOT_SERIES_LEDGER_INVALID", "AUTOPILOT_SERIES_BINDING_INVALID",
+            "EXTERNAL_EXPECTATION_MISSING", "EXTERNAL_FILE_RIGHTS", "EXTERNAL_FILE_SIZE", "EXTERNAL_FILE_IDENTITY",
+            "EXTERNAL_FILE_SCAN", "EXTERNAL_FILE_NAME",
+            "AUTOPILOT_OWNER_HANDOFF_INVALID", "AUTOPILOT_OWNER_SOURCE_INVALID",
             "AUTOPILOT_STAGE_EXCEPTION", "AUTOPILOT_STOP_UNREADABLE", "AUTOPILOT_SYNTHESIS_CHANGED", "AUTOPILOT_TARGET_CHANGED", "AUTOPILOT_TARGET_LOCKED", "AUTOPILOT_TARGET_PROTECTED", "AUTOPILOT_UNLISTED_FILE",
             "AUTOPILOT_ARGS_CONFLICT", "STEAM_NOT_RUNNING", "RUNTIME_PLATFORM_UNSUPPORTED", "RUNTIME_DEDICATED_NOT_CONFIGURED",
             "RUNTIME_TARGET_NOT_DEDICATED", "RUNTIME_SETTING_MISSING", "RUNTIME_TARGET_IS_REAL_INSTANCE", "RUNTIME_DEDICATED_MARKER_INVALID", "RUNTIME_PORTABLE_UNPROVEN",
@@ -875,6 +879,10 @@ namespace SkyrimModOps
                 if (prior["handoff_sha256"] != null)
                 {
                     if (index == null) { throw new IOException("Selected handoff requires an index."); }
+                    if (Str(lr, "run_id") != Str(prior, "last_run_id") &&
+                        (Str(prior, "last_terminal") != "NEEDS_OWNER_ACTION" ||
+                         Inspect(LedgerPath(dataRoot, Str(prior, "last_run_id"))).Pending))
+                    { throw new IOException("Carried handoff conflicts with the settled run."); }
                     int count = 0;
                     foreach (object row in (System.Collections.IList)index["handoffs"])
                     { if (Str(row as Dictionary<string, object>, "sha256") == Str(prior, "handoff_sha256")) { count++; } }
@@ -916,12 +924,124 @@ namespace SkyrimModOps
             catch (Exception) { return "CONTINUATION_INVALID"; }
         }
 
+        public sealed class AcquisitionEvidence
+        {
+            public readonly List<KeyValuePair<string, string>> Handoffs = new List<KeyValuePair<string, string>>();
+            public string QuotaText;
+        }
+
+        static string DisplayValue(Dictionary<string, object> doc, string key)
+        {
+            string value = Str(doc, key);
+            if (string.IsNullOrEmpty(value) || value.Length > 2048 || Regex.IsMatch(value, @"[\x00-\x1f\x7f]") ||
+                Regex.IsMatch(value, @"authorization|bearer|api[-_]?key|cookie|token|signature|location:", RegexOptions.IgnoreCase))
+            { throw new IOException("Unsafe acquisition display value."); }
+            return value;
+        }
+
+        public static Dictionary<string, object> ReadOwnerHandoff(string dataRoot, Binding binding, string sha)
+        {
+            if (binding == null || !Hex(sha)) { throw new IOException("A bound handoff is required."); }
+            ValidatePrior(dataRoot, binding.Prior);
+            Dictionary<string, object> reference = Object(binding.Prior, "ledger");
+            if (reference == null || reference["index_sha256"] == null) { throw new IOException("A bound index is required."); }
+            Dictionary<string, object> index = ReadAcquisitionIndex(dataRoot, reference), selected = null;
+            foreach (object item in (System.Collections.IList)index["handoffs"])
+            {
+                Dictionary<string, object> row = item as Dictionary<string, object>;
+                if (Str(row, "sha256") == sha) { if (selected != null) { throw new IOException("Ambiguous handoff."); } selected = row; }
+            }
+            if (selected == null) { throw new IOException("Handoff is absent."); }
+            string root = Path.Combine(dataRoot, "autopilot", Str(reference, "run_id"));
+            return ReadOwnerHandoffDocument(root, selected);
+        }
+
+        static Dictionary<string, object> ReadOwnerHandoffDocument(string root, Dictionary<string, object> selected)
+        {
+            string sha = Str(selected, "sha256");
+            Dictionary<string, object> doc = CanonicalFile(Path.Combine(root, Str(selected, "path").Replace('/', Path.DirectorySeparatorChar)), sha, 1 << 20);
+            ValidateHandoff(doc);
+            foreach (string key in new[] { "community", "author", "page_url", "mod_id", "mod_name", "file_id", "file_name", "file_version", "archive_name", "destination" })
+            { DisplayValue(doc, key); }
+            Uri page;
+            if (!Uri.TryCreate(Str(doc, "page_url"), UriKind.Absolute, out page) || page.Scheme != "https" ||
+                page.UserInfo.Length != 0 || page.Query.Length != 0 || page.Fragment.Length != 0 ||
+                !Regex.IsMatch(Str(doc, "page_url"), @"\Ahttps://[a-z0-9.-]+(/[A-Za-z0-9._~+/@-]*)?\z") ||
+                Path.GetFileName(Str(doc, "archive_name")) != Str(doc, "archive_name") ||
+                Str(doc, "archive_name").IndexOfAny(new[] { ':', '\\', '/' }) >= 0)
+            { throw new IOException("Unsafe handoff locator."); }
+            foreach (string key in new[] { "retrieval", "install", "other" }) { DisplayValue(Object(doc, "rights"), key); }
+            return doc;
+        }
+
+        public static AcquisitionEvidence ReadAcquisitionEvidence(string dataRoot, Binding binding)
+        {
+            AcquisitionEvidence result = new AcquisitionEvidence();
+            if (binding == null) { return result; }
+            ValidatePrior(dataRoot, binding.Prior);
+            Dictionary<string, object> reference = Object(binding.Prior, "ledger");
+            if (reference == null) { return result; }
+            Dictionary<string, object> index = ReadAcquisitionIndex(dataRoot, reference);
+            if (index == null) { return result; }
+            string root = Path.Combine(dataRoot, "autopilot", Str(reference, "run_id"));
+            foreach (object item in (System.Collections.IList)index["handoffs"])
+            {
+                string sha = Str(item as Dictionary<string, object>, "sha256");
+                Dictionary<string, object> h = ReadOwnerHandoffDocument(root, item as Dictionary<string, object>);
+                StringBuilder text = new StringBuilder();
+                foreach (string key in new[] { "community", "author", "page_url", "mod_id", "mod_name", "file_id", "file_name", "file_version", "archive_name", "destination" })
+                { text.Append(key).Append(": ").Append(Str(h, key)).AppendLine(); }
+                foreach (string key in new[] { "expected", "observed", "integrity", "rights" })
+                { text.Append(key).Append(": ").Append(DelegatedRoute.Canon(h[key])).AppendLine(); }
+                text.Append("SHA256: ").Append(sha).AppendLine().Append("index SHA256: ").Append(Str(reference, "index_sha256"));
+                result.Handoffs.Add(new KeyValuePair<string, string>(sha, text.ToString()));
+            }
+            StringBuilder quota = new StringBuilder();
+            foreach (object item in (System.Collections.IList)index["quota"])
+            {
+                Dictionary<string, object> row = item as Dictionary<string, object>;
+                Dictionary<string, object> q = CanonicalFile(Path.Combine(root, Str(row, "path").Replace('/', Path.DirectorySeparatorChar)), Str(row, "sha256"), 65536);
+                quota.Append(Str(q, "provider")).Append(" status: ").Append(DelegatedRoute.Canon(q["status"])).Append(" reset_epoch: ")
+                    .Append(q["reset_epoch"] == null ? "UNKNOWN" : DelegatedRoute.Canon(q["reset_epoch"])).AppendLine();
+                quota.Append("headers: ").Append(DelegatedRoute.Canon(q["headers"])).AppendLine()
+                    .Append("SHA256: ").Append(Str(row, "sha256")).AppendLine();
+            }
+            result.QuotaText = quota.ToString();
+            return result;
+        }
+
+        static void RequireFreshOwnerTrial(string dataRoot, Dictionary<string, object> reference, string trial)
+        {
+            string path = Path.Combine(dataRoot, "autopilot", Str(reference, "run_id"), "run.json");
+            Dictionary<string, object> journal = Json.ParseStrictObject(ReadPlain(path, 8 << 20, FileShare.Read, true), 8 << 20, 64, 1000000);
+            string producerTrial = Str(Object(journal, "inputs"), "trial");
+            if (!Trial(producerTrial) || producerTrial == trial) { throw new IOException("A handoff requires a fresh trial."); }
+        }
+
+        public static Session NewOwnerContinuation(string dataRoot, string sha, DateTime utc)
+        {
+            Binding binding;
+            if (ReadBinding(dataRoot, out binding) != null || binding == null || Str(binding.Prior, "last_terminal") != "NEEDS_OWNER_ACTION")
+            { throw new IOException("No settled owner continuation."); }
+            ReadOwnerHandoff(dataRoot, binding, sha);
+            Dictionary<string, object> selectedPrior = new Dictionary<string, object>(binding.Prior);
+            selectedPrior["handoff_sha256"] = sha;
+            ValidatePrior(dataRoot, selectedPrior);
+            Session session = NewSession(dataRoot, binding.Target, binding.Downloads, utc);
+            if (session.RunId == Str(binding.Prior, "last_run_id") || session.Label == Str(binding.Prior, "last_trial_id") ||
+                session.RunId == Str(Object(binding.Prior, "ledger"), "run_id"))
+            { throw new IOException("A handoff requires fresh identities."); }
+            RequireFreshOwnerTrial(dataRoot, Object(binding.Prior, "ledger"), session.Label);
+            session.OwnerHandoffSha256 = sha;
+            return session;
+        }
+
         public static string AdoptBinding(string dataRoot, Session session, Binding binding)
         {
             try
             {
                 if (session.Predecessor != null || session.SeriesRunId != null) { return "CONTINUATION_INVALID"; }
-                if (binding == null) { session.SeriesSpent = Spend.Zero; session.SeriesRunId = session.RunId; return null; }
+                if (binding == null) { if (session.OwnerHandoffSha256 != null) { return "CONTINUATION_INVALID"; } session.SeriesSpent = Spend.Zero; session.SeriesRunId = session.RunId; return null; }
                 ValidatePrior(dataRoot, binding.Prior);
                 string providerProblem = GlobalProviderProblem(dataRoot);
                 if (providerProblem != null) { return providerProblem; }
@@ -945,6 +1065,17 @@ namespace SkyrimModOps
                 // Q2: no caller-supplied current digest. The child compares the exact stored request at S4.
                 session.SeriesSpent = binding.Spent; session.SeriesRunId = binding.SeriesRunId; session.Predecessor = binding.Prior;
                 session.Predecessor = session.Snapshot().Predecessor;
+                session.Predecessor["handoff_sha256"] = null;
+                if (session.OwnerHandoffSha256 != null)
+                {
+                    if (session.ObservedLaunch || session.StartedBy != ClickStart || Str(binding.Prior, "last_terminal") != "NEEDS_OWNER_ACTION")
+                    { return "CONTINUATION_INVALID"; }
+                    if (session.RunId == Str(lr, "run_id")) { return "CONTINUATION_INVALID"; }
+                    RequireFreshOwnerTrial(dataRoot, lr, session.Label);
+                    ReadOwnerHandoff(dataRoot, binding, session.OwnerHandoffSha256);
+                    session.Predecessor["handoff_sha256"] = session.OwnerHandoffSha256;
+                    ValidatePrior(dataRoot, session.Predecessor);
+                }
                 return null;
             }
             catch (Exception) { return "CONTINUATION_INVALID"; }
@@ -1208,7 +1339,7 @@ namespace SkyrimModOps
                 Dictionary<string, object> prior = new Dictionary<string, object> {
                     { "last_run_id", baseline.RunId }, { "last_trial_id", baseline.Label }, { "last_terminal", Str(member.Outcome, "terminal") },
                     { "evidence_sha256", Has(new[] { "NOT_QUALIFIED", "UNKNOWN" }, Str(member.Outcome, "terminal")) ? Object(member.Outcome, "details")["qualification_sha256"] : null },
-                    { "ledger", latest }, { "handoff_sha256", baseline.Predecessor == null ? null : baseline.Predecessor["handoff_sha256"] } };
+                    { "ledger", latest }, { "handoff_sha256", null } };
                 WriteContinuation(dataRoot, baseline, tally.Total, prior);
             }
             catch (Exception) { return "TRANSFER_CONTINUATION_UNWRITTEN"; }
@@ -1234,6 +1365,12 @@ namespace SkyrimModOps
             }
             if (s.Predecessor != null && Has(new[] { "NOT_QUALIFIED", "UNKNOWN" }, Str(s.Predecessor, "last_terminal")))
             { ledgerArgs += " --prior-qualification-sha256 " + Str(s.Predecessor, "evidence_sha256"); }
+            if (s.Predecessor != null && s.Predecessor["handoff_sha256"] != null)
+            {
+                if (s.ObservedLaunch || ledger == null || ledger["index_sha256"] == null || !Hex(Str(s.Predecessor, "handoff_sha256")))
+                { throw new ArgumentException("An owner handoff needs a bound index and a non-launch member."); }
+                ledgerArgs += " --owner-handoff-sha256 " + Str(s.Predecessor, "handoff_sha256");
+            }
             return "autopilot --run " + CommandLine.Quote(s.RunDir) + " --downloads " + CommandLine.Quote(s.Downloads) +
                 " --target-mo2 " + CommandLine.Quote(s.Target) + " --trial " + CommandLine.Quote(s.Label) + " --report " + CommandLine.Quote(s.SummaryPath) +
                 (s.SeriesSpent == null ? "" : s.SeriesSpent.Arguments()) + ledgerArgs + (s.ObservedLaunch ? " --observed-launch" : "");

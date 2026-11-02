@@ -1922,10 +1922,39 @@ def _selected_verify_inventory(api, root, graph, *, pending=False, cache=None):
     return receipt
 
 
+def verify_selected_owner_sources(api, root, request, proposal, owner, cache=None):
+    """Typed local sources must still bind the fresh owned parent's exact bytes."""
+    selected = validate_selected_requirements(api, request, proposal, cache)
+    sources = [v["source"] for v in selected if v["source"]["schema"] == "modops.source-candidate.v2"]
+    if not sources:
+        return
+    ap, autonomy = api.toolkit_sibling("autopilot"), api.toolkit_sibling("autonomy")
+    try:
+        parent = Path(root).parent
+        _selected_need(ap._read_created(parent / ap.RUN_MARKER, len(ap.RUN_MARKER_BYTES)) == ap.RUN_MARKER_BYTES, "OWNER_SOURCE")
+        raw = ap._read_created(parent / "run.json", ap.RUN_LIMIT)
+        run = ap._decode(raw)
+        policy = autonomy.load_policy(Path(autonomy.__file__).resolve().parents[1] / autonomy.POLICY_PATH)
+        caps = ap.document_caps(policy, run)
+        ap.RunJournal._validate(run, caps)
+        _selected_need(run["terminal"] is None and run["policy_sha256"] == owner["bindings"]["policy_sha256"]
+                       and api.sealed_trial_id(run["inputs"]["trial"]) == owner["trial_id"], "OWNER_SOURCE")
+        def no_write():
+            raise ap.Stop("AUTOPILOT_INSPECTION_ONLY")
+        store = ap.Artifacts(parent, run["files"], run["counters"], caps, checkpoint=no_write, check=lambda: None)
+        for source in sources:
+            ap.verify_owner_source(store, source, policy, run["inputs"]["trial"])
+        _selected_need(ap._read_created(parent / "run.json", ap.RUN_LIMIT) == raw, "OWNER_SOURCE")
+    except (ap.Stop, api.ModopsError, OSError, ValueError, KeyError, TypeError) as exc:
+        raise ToolchainError("SELECTED_OWNER_SOURCE_INVALID", "owner-supplied evidence changed") from exc
+
+
 def seal_selected_plan(api, root, *, before_mutation):
     root, owner, request, proposal, chain = _selected_context(api, root)
     graph = resolve_selected_closure(api, request, proposal)
     receipt = _selected_verify_inventory(api, root, graph)
+    _selected_guard(owner, before_mutation)
+    verify_selected_owner_sources(api, root, request, proposal, owner)
     _selected_guard(owner, before_mutation)
     _selected_need(not any(os.path.lexists(root / n) for n in ("plan-seal.json", "sealed-chain.json", ".seal-intent", ".execution-intent")), "PENDING_INTENT")
     autonomy = _local_module("autonomy")
@@ -1970,6 +1999,8 @@ def verify_selected_plan(api, root, *, bindings, before_mutation):
     graph = resolve_selected_closure(api, request, proposal, cache)
     sealed = _selected_read(root / "plan-seal.json")
     with _selected_drift(api, root, sealed, before_mutation):
+        _selected_guard(owner, before_mutation)
+        verify_selected_owner_sources(api, root, request, proposal, owner, cache)
         receipt = _selected_verify_inventory(api, root, graph, cache=cache)
     completed = _selected_read(root / "sealed-chain.json")
     _selected_object(sealed, "schema run_id trial_id owner_sha256 predecessor_sha256 request_sha256 proposal bindings graph provision runtime_accepted authority")

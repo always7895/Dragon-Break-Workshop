@@ -60,6 +60,7 @@ namespace SkyrimModOps
             root.Controls.Add(Theme.Muted(NewListText(
                 "偵測硬體 → 舊版唯讀規劃 → 結束。此頁不下載、不安裝。要繼續，請使用「全自動」的 S4 選擇與 S5 封存安裝流程。",
                 "Detect hardware → legacy read-only planning → stop. This page does not acquire or install. Continue through Full automatic, which owns S4 selection and S5 sealing."), width));
+            root.Controls.Add(Theme.Muted(Lang.T("ap.owner.guidance"), width));
             FlowLayoutPanel card = Theme.Card(root, NewListText("新配單輸入", "Fresh-list inputs"), width);
             NewListPath(card, width, NewListText("候選目錄", "Candidate catalogue"), newListCandidates, false,
                 delegate(string v) { newListCandidates = v; });

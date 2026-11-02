@@ -13,6 +13,8 @@ import re
 from urllib.parse import urlsplit
 
 SCHEMA = "modops.source-candidate.v1"
+OWNER_SCHEMA = "modops.source-candidate.v2"
+OWNER_SOURCE_SCHEMA = "modops.owner-supplied-source.v1"
 REPORT_SCHEMA = "modops.source-intake.v1"
 RIGHTS = ("acquire", "modify", "translate", "redistribute")
 STATES = ("allowed", "restricted", "unknown")
@@ -111,11 +113,62 @@ def _file(value):
           and not re.match(r"(?i)(con|prn|aux|nul|com[0-9]|lpt[0-9])\.", value), "FILE_INVALID")
 
 
+def validate_owner_source(value):
+    """Closed claims only; filesystem consumers must revalidate every binding."""
+    v = value
+    _object(v, "schema handoff previous current local_candidate_id expectation file quarantine scan rights")
+    _need(v["schema"] == OWNER_SOURCE_SCHEMA and len(canonical(v)) <= 65536, "OWNER_SOURCE_INVALID")
+    for key in ("previous", "current"):
+        _object(v[key], "run_id trial_id")
+        _need(_match(v[key]["run_id"], r"run-[0-9]{8}T[0-9]{9}Z-[0-9a-f]{8}", 128), "OWNER_RUN_INVALID")
+        _need(_match(v[key]["trial_id"], r"[A-Za-z0-9][A-Za-z0-9 _.-]*", 128), "OWNER_TRIAL_INVALID")
+    _need(all(v["previous"][k] != v["current"][k] for k in ("run_id", "trial_id")), "OWNER_RUN_REUSED")
+    h = v["handoff"]
+    _object(h, "run_id path sha256")
+    _need(h["run_id"] == v["previous"]["run_id"] and _digest(h["sha256"])
+          and h["path"] == "cache/handoffs/external-file-handoff-" + h["sha256"] + ".json", "OWNER_HANDOFF_INVALID")
+    e = v["expectation"]
+    _object(e, "request_sha256 variant_sha256 facts quarantine")
+    _need(_digest(e["request_sha256"]) and _digest(e["variant_sha256"]), "OWNER_EXPECTATION_INVALID")
+    for key in ("facts", "quarantine"):
+        ref = e[key]
+        _object(ref, "path sha256")
+        _need(_digest(ref["sha256"]) and isinstance(ref["path"], str) and len(ref["path"]) <= 1024
+              and all(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", p) and p not in (".", "..")
+                      for p in ref["path"].split("/")), "OWNER_REFERENCE_INVALID")
+    f = v["file"]
+    _object(f, "id name expected_bytes observed_bytes expected expected_sha256 observed_sha256 observed_md5")
+    _token(f["id"])
+    _file(f["name"])
+    _need(type(f["expected_bytes"]) is int and 1 <= f["expected_bytes"] <= 8192 << 20
+          and type(f["observed_bytes"]) is int and f["observed_bytes"] == f["expected_bytes"],
+          "OWNER_SIZE_INVALID")
+    _need(_digest(f["expected_sha256"]) and f["expected_sha256"] == f["observed_sha256"]
+          and _match(f["observed_md5"], r"[0-9a-f]{32}", 32), "OWNER_HASH_INVALID")
+    _object(f["expected"], "type value")
+    kind = f["expected"]["type"]
+    _need(kind in ("SHA256", "PUBLISHER_DIGEST", "NEXUS_MD5")
+          and f["expected"]["value"] == (f["observed_md5"] if kind == "NEXUS_MD5" else f["expected_sha256"]),
+          "OWNER_IDENTITY_INVALID")
+    _need(v["local_candidate_id"] == "owner." + f["observed_sha256"][:16], "OWNER_LOCAL_ID_INVALID")
+    _object(v["quarantine"], "path sha256")
+    _need(v["quarantine"] == {"path": "q/" + f["observed_sha256"] + "/" + f["name"],
+                             "sha256": f["observed_sha256"]}, "OWNER_QUARANTINE_INVALID")
+    _object(v["scan"], "status scanned_on evidence_sha256")
+    _date(v["scan"]["scanned_on"])
+    _need(v["scan"]["status"] == "PASS" and _digest(v["scan"]["evidence_sha256"]), "OWNER_SCAN_INVALID")
+    _object(v["rights"], "retrieval install other")
+    _need(v["rights"]["retrieval"] == v["rights"]["install"] == "allowed"
+          and isinstance(v["rights"]["other"], str) and 1 <= len(v["rights"]["other"]) <= 256, "OWNER_RIGHTS_INVALID")
+    return v
+
+
 def validate(candidate):
     """Validate structure; unknown facts are representable but never eligible."""
     c = candidate
-    _object(c, "schema author source release file discovery dependencies scan rights")
-    _need(c["schema"] == SCHEMA, "SCHEMA_INVALID")
+    owner = isinstance(c, dict) and c.get("schema") == OWNER_SCHEMA
+    _object(c, "schema author source release file discovery dependencies scan rights" + (" owner_source" if owner else ""))
+    _need(c["schema"] in (SCHEMA, OWNER_SCHEMA), "SCHEMA_INVALID")
     a, s, r, f = (c[k] for k in ("author", "source", "release", "file"))
     _object(a, "id page")
     # Author labels are opaque source identities, not filenames or release tags.
@@ -130,11 +183,17 @@ def validate(candidate):
     _token(r["version"])
     _need(any(ch.isdigit() for ch in r["version"]), "VERSION_INVALID")
     _date(r["published_on"])
-    _object(f, "id name sha256 hash_basis")
+    _object(f, "id name sha256 hash_basis" + (" size_bytes" if owner else ""))
     _token(f["id"])
     _file(f["name"])
     _need(f["sha256"] == "unknown" or _digest(f["sha256"]), "HASH_INVALID")
     _need(f["hash_basis"] in ("publisher-digest", "owner-verified", "unknown"), "HASH_INVALID")
+    if owner:
+        record = validate_owner_source(c["owner_source"])
+        _need(type(f["size_bytes"]) is int and f["size_bytes"] == record["file"]["expected_bytes"]
+              and f["sha256"] == record["file"]["expected_sha256"] and f["id"] == record["file"]["id"]
+              and f["name"] == record["file"]["name"] and s["retrieval"] == {"route": "owner_supplied"},
+              "OWNER_SOURCE_MISMATCH")
     retrieval = s["retrieval"]
     _need(type(retrieval) is dict and isinstance(retrieval.get("route"), str), "ADAPTER_INVALID")
     route = retrieval["route"]
@@ -205,7 +264,8 @@ def validate(candidate):
 def identity(candidate):
     """Canonical origin and author distinguish unrelated reuploads of equal bytes."""
     c = validate(candidate)
-    return digest([c["author"], c["source"]["origin"], c["release"], c["file"]])
+    return digest([c["author"], c["source"]["origin"], c["release"], c["file"]]
+                  + ([c["owner_source"]] if c["schema"] == OWNER_SCHEMA else []))
 
 
 def _publisher(value):
@@ -280,8 +340,14 @@ def assess(candidate, operation="acquire"):
     scan = c["scan"]
     if (scan["status"] != "clean" or scan["sha256"] != c["file"]["sha256"]
             or not _digest(scan["evidence_sha256"]) or scan["scanned_on"] == "unknown"
-            or scan["scanned_on"] < c["release"]["published_on"] or scan["scanned_on"] > c["discovery"]["checked_on"]):
+            or scan["scanned_on"] < c["release"]["published_on"]
+            or c["schema"] == SCHEMA and scan["scanned_on"] > c["discovery"]["checked_on"]):
         reasons.append("SCAN_UNQUALIFIED")
+    if c["schema"] == OWNER_SCHEMA:
+        owned_scan = c["owner_source"]["scan"]
+        if (scan["evidence_sha256"] != owned_scan["evidence_sha256"]
+                or scan["scanned_on"] != owned_scan["scanned_on"]):
+            reasons.append("SCAN_UNQUALIFIED")
     return {"eligible": not reasons, "reasons": reasons}
 
 
@@ -293,7 +359,7 @@ def report(candidate, operation="acquire"):
     except (CatalogError, TypeError, ValueError):
         return {"schema": REPORT_SCHEMA, "status": "EXCLUDE", "reasons": ["CANDIDATE_INVALID"]}
     route = c["source"]["retrieval"]["route"]
-    supported = route in ROUTES and route != "manual"
+    supported = route in ROUTES and route != "manual" or c["schema"] == OWNER_SCHEMA and route == "owner_supplied"
     status = "ELIGIBLE" if assessment["eligible"] else "EXCLUDE"
     if (assessment["eligible"] and not supported) or assessment["reasons"] == ["RIGHTS_EVIDENCE_UNBOUND"]:
         status = "NEEDS_OWNER_ACTION"

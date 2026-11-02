@@ -70,6 +70,7 @@ namespace SkyrimModOps
                 Check(loaded.Phase == "blocked" && loaded.PlanPath == plan.ArtifactPath &&
                     !loaded.CanResumeCurrentStep && loaded.LastMessage.Contains("Full automatic"),
                     "Restart preserves terminal plan evidence and owned-route guidance.");
+                CheckFreshOwnerContinuation(temp, loaded, target, local);
 
                 // Older state files frozen in any unsealed post-plan phase are no longer dispatchable.
                 foreach (string phase in new[] { "acquire", "install", "audit",
@@ -239,6 +240,76 @@ namespace SkyrimModOps
             };
             Json.WriteObject(path, report);
         }
+        static void CheckFreshOwnerContinuation(string root, NewModlistRun legacy, string target, string downloads)
+        {
+            byte[] before = File.ReadAllBytes(legacy.StatePath);
+            bool refused = false;
+            try { AutopilotRun.NewOwnerContinuation(root, new string('a', 64), DateTime.UtcNow); }
+            catch (IOException) { refused = true; }
+            Check(refused && !legacy.CanResumeAcquisition && Hash(legacy.StatePath) == HashBytes(before),
+                  "Fresh owner continuation requires a bound index; legacy state never resumes or changes.");
+            var first = AutopilotRun.NewSession(root, target, downloads, DateTime.UtcNow);
+            var next = AutopilotRun.NewSession(root, target, downloads, DateTime.UtcNow);
+            Check(first.RunId != next.RunId && first.Label != next.Label && !Directory.Exists(first.RunDir) &&
+                  !Directory.Exists(next.RunDir) && !first.ObservedLaunch && !next.ObservedLaunch,
+                  "Owner continuations allocate fresh run/trial identities, not legacy acquisition or launch.");
+            string boundRoot = Path.Combine(root, "bound-owner-continuation");
+            var predecessor = AutopilotRun.NewSession(boundRoot, target, downloads, DateTime.UtcNow);
+            predecessor.SeriesRunId = predecessor.RunId;
+            string ledgerPath = AutopilotRun.LedgerPath(boundRoot, predecessor.RunId);
+            Directory.CreateDirectory(Path.GetDirectoryName(ledgerPath));
+            var caps = new AutopilotRun.Spend(10000, 1000000000, 10000, 1000000000, 1000000000, 10000, 10000, 100000).ToObject();
+            var ledger = new Dictionary<string, object> {
+                { "schema", "modops.acquisition-ledger.v2" }, { "series", new string('b', 64) },
+                { "policy_sha256", DelegatedRoute.Sha(DelegatedRoute.Canon(caps)) }, { "caps", caps },
+                { "counters", AutopilotRun.Spend.Zero.ToObject() }, { "stop", null }, { "sequence", 0 },
+                { "carried_from", null }, { "lowered", new object[0] } };
+            ledger["sha256"] = DelegatedRoute.Sha(DelegatedRoute.Canon(ledger));
+            byte[] ledgerBytes = DelegatedRoute.Utf8(DelegatedRoute.Canon(ledger) + "\n");
+            File.WriteAllBytes(ledgerPath, ledgerBytes);
+            var handoff = new Dictionary<string, object> {
+                { "schema", "modops.external-file-handoff.v1" }, { "reason", "SYNTHETIC" }, { "community", "synthetic" },
+                { "author", "Synthetic Author" }, { "page_url", "https://example.org/mod" }, { "mod_id", "1" },
+                { "mod_name", "Synthetic Mod" }, { "file_id", "2" }, { "file_name", "Synthetic" }, { "file_version", "1" },
+                { "archive_name", "Synthetic.zip" }, { "destination", downloads },
+                { "rights", new Dictionary<string, object> { { "retrieval", "allowed" }, { "install", "allowed" }, { "other", "unknown" } } },
+                { "expected", new Dictionary<string, object> { { "type", "SHA256" }, { "value", new string('c', 64) } } },
+                { "observed", "NOT_OBSERVED" }, { "integrity", new Dictionary<string, object> {
+                    { "expected_sha256", new string('c', 64) }, { "nexus_md5", null }, { "publisher_integrity", "NOT_ESTABLISHED" } } },
+                { "authority", "NONE" }, { "acquisition", "NOT_AUTHORIZED" } };
+            byte[] handoffBytes = DelegatedRoute.Utf8(DelegatedRoute.Canon(handoff) + "\n");
+            string handoffSha = DelegatedRoute.Sha(handoffBytes);
+            string relative = "cache/handoffs/external-file-handoff-" + handoffSha + ".json";
+            string handoffPath = Path.Combine(predecessor.RunDir, relative.Replace('/', Path.DirectorySeparatorChar));
+            Directory.CreateDirectory(Path.GetDirectoryName(handoffPath)); File.WriteAllBytes(handoffPath, handoffBytes);
+            var index = new Dictionary<string, object> {
+                { "schema", "modops.acquisition-evidence-index.v1" }, { "run_id", predecessor.RunId }, { "series", new string('b', 64) },
+                { "ledger", new Dictionary<string, object> { { "path", "work/acq-ledger/ledger.json" }, { "sha256", DelegatedRoute.Sha(ledgerBytes) } } },
+                { "handoffs", new object[] { new Dictionary<string, object> { { "path", relative }, { "sha256", handoffSha } } } },
+                { "quota", new object[0] } };
+            byte[] indexBytes = DelegatedRoute.Utf8(DelegatedRoute.Canon(index) + "\n");
+            File.WriteAllBytes(AutopilotRun.IndexPath(boundRoot, predecessor.RunId), indexBytes);
+            var reference = new Dictionary<string, object> { { "run_id", predecessor.RunId }, { "series", new string('b', 64) },
+                { "sha256", DelegatedRoute.Sha(ledgerBytes) }, { "index_sha256", DelegatedRoute.Sha(indexBytes) } };
+            var prior = new Dictionary<string, object> { { "last_run_id", predecessor.RunId }, { "last_trial_id", predecessor.Label },
+                { "last_terminal", "NEEDS_OWNER_ACTION" }, { "evidence_sha256", null }, { "ledger", reference }, { "handoff_sha256", null } };
+            AutopilotRun.WriteContinuation(boundRoot, predecessor, AutopilotRun.Spend.Zero, prior);
+            File.WriteAllText(Path.Combine(predecessor.RunDir, "run.json"),
+                "{\"inputs\":{\"trial\":" + DelegatedRoute.Canon(predecessor.Label) + "}}", new UTF8Encoding(false));
+            var ownerFirst = AutopilotRun.NewOwnerContinuation(boundRoot, handoffSha, DateTime.UtcNow);
+            var ownerNext = AutopilotRun.NewOwnerContinuation(boundRoot, handoffSha, DateTime.UtcNow);
+            string legacyRun = Path.GetFileName(Path.GetDirectoryName(legacy.StatePath));
+            string legacyTrial = Convert.ToString(Json.ReadObject(legacy.StatePath)["trial"]);
+            Check(ownerFirst.RunId != ownerNext.RunId && ownerFirst.Label != ownerNext.Label &&
+                  ownerFirst.RunId != predecessor.RunId && ownerNext.RunId != predecessor.RunId &&
+                  ownerFirst.Label != predecessor.Label && ownerNext.Label != predecessor.Label &&
+                  ownerFirst.RunId != legacyRun && ownerNext.RunId != legacyRun &&
+                  ownerFirst.Label != legacyTrial && ownerNext.Label != legacyTrial &&
+                  !Directory.Exists(ownerFirst.RunDir) && !Directory.Exists(ownerNext.RunDir) &&
+                  !ownerFirst.ObservedLaunch && !ownerNext.ObservedLaunch && Hash(legacy.StatePath) == HashBytes(before),
+                  "Bound owner continuations allocate fresh identities without a run directory or launch.");
+        }
+
         static void CompleteWithArtifact(NewModlistRun run, NewModlistStep step, string stage, string artifact, int code, string status, string schema)
         {
             if (code == 0) Write(artifact, "{\"schema\":\"" + schema + "\"" + (schema == "modops.new-modlist-acquisition.v1" ? ",\"status\":\"COMPLETE\"" : schema == "modops.new-modlist-plan.v1" ? ",\"status\":\"SELECTED\"" : "") + "}");

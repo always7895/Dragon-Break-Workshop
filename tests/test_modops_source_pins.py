@@ -344,6 +344,9 @@ class UnchangedCodeTests(unittest.TestCase):
     ADDED_S6B_PRIOR_QUALIFICATION = (
         '    p.add_argument("--prior-qualification-sha256", help="prior qualification digest from the validated launcher transfer; checked again at S4")\n',
     )
+    ADDED_S6B_OWNER_HANDOFF = (
+        '    p.add_argument("--owner-handoff-sha256", help="exact handoff digest selected from the bound predecessor index; fresh run and trial only")\n',
+    )
     # S5a-0a (private-evidence/reviews/autonomy-s5a-20261009): the read-only dedicated-instance parser; exactly these bytes.
     ADDED_DEDICATED_INSTANCE = (
         '    p = sub.add_parser("dedicated-instance", help="read-only check of the dedicated MO2 instance for observed launches, or a manifest of its tree; writes no marker")\n',
@@ -451,7 +454,7 @@ class UnchangedCodeTests(unittest.TestCase):
         self.assertIn(self.ADDED_GUARD, guard)
         self.assertEqual(sha(guard.replace(self.ADDED_GUARD, "", 1).encode("utf-8")), BASELINE_SOURCE_SHA256["ni_protected_ancestry_guard@HEAD"])
         main = self.segment("main")
-        for declaration in self.ADDED_S6B_SERIES_LEDGER + self.ADDED_S6B_PRIOR_QUALIFICATION:
+        for declaration in self.ADDED_S6B_SERIES_LEDGER + self.ADDED_S6B_PRIOR_QUALIFICATION + self.ADDED_S6B_OWNER_HANDOFF:
             self.assertEqual(main.splitlines(keepends=True).count(declaration), 1)
             main = main.replace(declaration, "", 1)
         self.assertEqual(sha(main.encode("utf-8")), self.S6B1_SEALED["main"])
@@ -510,7 +513,7 @@ class UnchangedCodeTests(unittest.TestCase):
         original = self.segment
         main = original("main")
         for old, new in ((self.ADDED_MAIN, ""),
-                         *((line, replacement) for line in self.ADDED_S6B_SERIES_LEDGER + self.ADDED_S6B_PRIOR_QUALIFICATION
+                         *((line, replacement) for line in self.ADDED_S6B_SERIES_LEDGER + self.ADDED_S6B_PRIOR_QUALIFICATION + self.ADDED_S6B_OWNER_HANDOFF
                            for replacement in ("", line + line, line + '    p.add_argument("--enable", action="store_true")\n')),
                          *((line, line + '    p.add_argument("--unreviewed-packed-option", action="store_true")\n')
                            for line in self.ADDED_ZHTW_PACKED),

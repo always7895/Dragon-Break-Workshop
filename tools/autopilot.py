@@ -4118,6 +4118,41 @@ def selection_request(artifacts):
         if not isinstance(refs[key], str):
             raise Stop("AUTOPILOT_EVIDENCE_INVALID")
         request[key] = _decode(artifacts.read(refs[key]))
+    owned = getattr(artifacts, "owner_source", None)
+    if owned is not None:
+        matches = [v for v in request["variants"] if v["source"]["file"]["id"] == owned["file"]["id"]
+                   and v["source"]["file"]["name"] == owned["file"]["name"]
+                   and v["source"]["file"]["sha256"] == owned["file"]["sha256"]]
+        if len(matches) != 1:
+            raise Stop("NOTHING_ELIGIBLE", "NOTHING_ELIGIBLE", 3, details={"reason": "OWNER_S4_EVIDENCE_UNAVAILABLE"})
+        selected = matches[0]
+        old = copy.deepcopy(selected["source"])
+        for key in ("schema", "scan", "owner_source"):
+            old.pop(key, None)
+        supplied = copy.deepcopy(owned)
+        for key in ("schema", "scan", "owner_source"):
+            supplied.pop(key, None)
+        supplied["file"].pop("size_bytes")
+        supplied["source"]["retrieval"] = old["source"]["retrieval"]
+        if old != supplied:
+            raise Stop("AUTOPILOT_OWNER_SOURCE_INVALID")
+        selected["source"] = copy.deepcopy(owned)
+        selected["rights"]["source_sha256"] = api.toolkit_sibling("autonomy_supply")._catalog().digest(owned)
+        # Rebind dependency digests in dependency order; cycles remain unqualified.
+        pending = list(request["variants"])
+        replacements = {}
+        while pending:
+            ready = [v for v in pending if all(d["variant_sha256"] not in {p["sha256"] for p in pending}
+                                               for d in v["dependencies"])]
+            if not ready:
+                raise Stop("AUTOPILOT_SELECTION_CHANGED")
+            for v in ready:
+                old_sha = v["sha256"]
+                for dep in v["dependencies"]:
+                    dep["variant_sha256"] = replacements.get(dep["variant_sha256"], dep["variant_sha256"])
+                v["sha256"] = api.toolkit_sibling("autonomy_supply")._catalog().digest({k: x for k, x in v.items() if k != "sha256"})
+                replacements[old_sha] = v["sha256"]
+                pending.remove(v)
     return request
 
 
@@ -4297,6 +4332,253 @@ def prior_qualification_gate(run, downloads, target, trial, spent, sha256, *, le
         return {"terminal": prior["last_terminal"], "sha256": sha256, "transfer_sha256": digest(raw)}
     except (Stop, supply.LedgerError, api.ModopsError, OSError, ValueError, TypeError, KeyError):
         raise Stop("AUTOPILOT_SERIES_BINDING_INVALID") from None
+
+
+def owner_handoff_gate(run, downloads, target, trial, spent, sha256, *, ledger, ledger_sha256, ledger_series):
+    """Validate the launcher's selected predecessor before any fresh-run write."""
+    supply = api.toolkit_sibling("autonomy_supply")
+    try:
+        root = Path(os.path.abspath(run))
+        if not supply._hex(sha256) or not valid_series_spent(spent) or set(spent) != set(supply.LEDGER_COUNTERS):
+            raise ValueError()
+        raw = supply.evidence_file(root.parent / "transfer.json", 4096)
+        t = _decode(raw)
+        if (set(t) != {"schema", "target", "downloads", "run_id", "series_run_id", "trial_id", "started_utc", "spent", "predecessor"}
+                or t["schema"] != "modops.autopilot-transfer.v2" or t["run_id"] != root.name
+                or not supply.EVIDENCE_RUN.fullmatch(root.name) or t["trial_id"] != trial or t["spent"] != spent
+                or t["downloads"] != str(checked_path(downloads)) or t["target"] != str(checked_path(target))
+                or not supply.EVIDENCE_RUN.fullmatch(t["series_run_id"]) or t["series_run_id"] == root.name
+                or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{7}Z", t["started_utc"])):
+            raise ValueError()
+        datetime.datetime.fromisoformat(t["started_utc"].replace("Z", "+00:00"))
+        p = t["predecessor"]
+        if (set(p) != {"last_run_id", "last_trial_id", "last_terminal", "evidence_sha256", "ledger", "handoff_sha256"}
+                or p["last_terminal"] != "NEEDS_OWNER_ACTION" or p["evidence_sha256"] is not None
+                or p["handoff_sha256"] != sha256 or not supply.EVIDENCE_RUN.fullmatch(p["last_run_id"])
+                or api.toolkit_sibling("autonomy").fresh_run_identity_problem(p["last_run_id"], p["last_trial_id"], root.name, trial)):
+            raise ValueError()
+        ref = p["ledger"]
+        if (not isinstance(ref, dict) or set(ref) != {"run_id", "series", "sha256", "index_sha256"}
+                or root.name == ref["run_id"] or not supply._hex(ref["index_sha256"])
+                or ref["run_id"] != p["last_run_id"]
+                   and api.ni_lookup(root.parent / p["last_run_id"] / LEDGER_REL) != "absent"
+                or ref["sha256"] != ledger_sha256 or ref["series"] != ledger_series
+                or str(checked_path(getattr(ledger, "path", ledger), directory=False)) != str(root.parent / ref["run_id"] / LEDGER_REL)):
+            raise ValueError()
+        index = supply.read_acquisition_evidence_index(root.parent / ref["run_id"], ref["index_sha256"])
+        if index["series"] != ledger_series or index["ledger"]["sha256"] != ledger_sha256:
+            raise ValueError()
+        producer = _decode(supply.evidence_file(root.parent / ref["run_id"] / "run.json", RUN_LIMIT))
+        if api.toolkit_sibling("autonomy").fresh_run_identity_problem(
+                ref["run_id"], producer["inputs"]["trial"], root.name, trial):
+            raise ValueError()
+        matches = [r for r in index["handoffs"] if r["sha256"] == sha256]
+        if len(matches) != 1:
+            raise ValueError()
+        supply.read_handoff(root.parent / ref["run_id"] / matches[0]["path"], sha256)
+        return {"transfer": t, "transfer_sha256": digest(raw), "handoff": matches[0]}
+    except (Stop, supply.LedgerError, api.ModopsError, OSError, ValueError, TypeError, KeyError, AttributeError):
+        raise Stop("AUTOPILOT_OWNER_HANDOFF_INVALID") from None
+
+
+def sealed_external_expectation(runs_root, selection, policy):
+    """Read prior immutable evidence; disposable prior archive bytes are not needed."""
+    supply, tc = api.toolkit_sibling("autonomy_supply"), toolchain_module()
+    try:
+        prior = selection["transfer"]["predecessor"]
+        ref = prior["ledger"]
+        root = checked_path(Path(runs_root) / ref["run_id"])
+        index = supply.read_acquisition_evidence_index(root, ref["index_sha256"])
+        if (index["ledger"]["sha256"] != ref["sha256"] or index["series"] != ref["series"]
+                or [r for r in index["handoffs"] if r["sha256"] == prior["handoff_sha256"]] != [selection["handoff"]]):
+            raise ValueError()
+        handoff = supply.read_handoff(root / selection["handoff"]["path"], prior["handoff_sha256"])
+        run = _decode(supply.evidence_file(root / "run.json", RUN_LIMIT))
+        snapshot = {"policy_sha256": run["policy_sha256"], "consent_sha256": run["consent_sha256"],
+                    "code_paths": {k: {"honoured": True} for k in ("autopilot", "automated_review", "network_capture")}}
+        run = RunJournal.inspect(root, snapshot, policy, run["inputs"])
+        if (run["active"] is not None or run["terminal"] != "NEEDS_OWNER_ACTION"
+                or ref["run_id"] == prior["last_run_id"] and run["inputs"]["trial"] != prior["last_trial_id"]
+                or run["inputs"]["trial"] == selection["transfer"]["trial_id"]
+                or any(run["inputs"][k] != selection["transfer"][k] for k in ("target", "downloads"))):
+            raise ValueError()
+        def no_write():
+            raise Stop("AUTOPILOT_INSPECTION_ONLY")
+        a = Artifacts(root, run["files"], run["counters"], document_caps(policy, run), checkpoint=no_write, check=lambda: None)
+        bindings = [r for r in a.files if r["stage"] == "selected-tools" and r["path"].endswith("/binding.json")]
+        projections = [r for r in a.files if r["stage"] == "projection" and r["path"].endswith("/plan.json")]
+        if len(bindings) != 1 or len(projections) != 1:
+            raise ValueError()
+        binding = _decode(a.read(bindings[0]["path"]))
+        sealed_root = checked_path(root / binding["root"])
+        # This is deliberately read-only: verify_selected_plan's drift handler may
+        # invalidate a live seal, which must never happen to this predecessor.
+        _, owner, request, proposal, chain = tc._selected_context(api, sealed_root)
+        sealed = tc._selected_read(sealed_root / "plan-seal.json")
+        completed = tc._selected_read(sealed_root / "sealed-chain.json")
+        if (binding["file_sha256"] != digest(a.read(binding["root"] + "/plan-seal.json"))
+                or binding["sha256"] != tc._selected_digest(sealed) or binding["parent_identity"] != api.ni_file_id(root)
+                or sealed["request_sha256"] != tc._selected_digest(request) or sealed["proposal"] != proposal
+                or sealed["owner_sha256"] != owner["sha256"] or sealed["bindings"] != owner["bindings"]
+                or api.toolkit_sibling("autonomy").lifecycle_problem(completed) is not None
+                or len(completed) != 7 or completed[:5] != chain
+                or completed[5]["evidence_sha256"] != tc._selected_digest(sealed["provision"])
+                or completed[6]["evidence_sha256"] != tc._selected_digest(sealed)
+                or sealed["predecessor_sha256"] != completed[5]["sha256"]
+                or sealed["run_id"] != binding["run_id"] or sealed["trial_id"] != api.sealed_trial_id(run["inputs"]["trial"])):
+            raise ValueError()
+        chosen = tc.validate_selected_requirements(api, request, proposal)
+        matches = [v for v in chosen if v["source"]["file"]["id"] == handoff["file_id"]
+                   and v["source"]["file"]["name"] == handoff["archive_name"]
+                   and v["source"]["release"]["version"] == handoff["file_version"]
+                   and v["source"]["source"]["community"] == handoff["community"]
+                   and v["source"]["source"]["page"] == handoff["page_url"]
+                   and v["source"]["author"]["id"] == handoff["author"]]
+        if len(matches) != 1:
+            raise ValueError()
+        variant = matches[0]
+        sha = variant["source"]["file"]["sha256"]
+        if not supply._hex(sha) or sha != handoff["integrity"]["expected_sha256"]:
+            raise ValueError()
+        plan = _decode(a.read(projections[0]["path"]))
+        if (plan["seal"]["sha256"] != binding["sha256"] or plan["seal"]["request_sha256"] != tc._selected_digest(request)
+                or plan["seal"]["proposal_sha256"] != tc._selected_digest(proposal)):
+            raise ValueError()
+        cid = plan["seal"]["variants"][variant["sha256"]]
+        items = [i for i in plan["acquisition"] if i["id"] == cid]
+        source_route = variant["source"]["source"]["retrieval"]["route"]
+        trust = {"nexus": "nexus-identity", "github-release": "publisher-digest", "https": "publisher-digest",
+                 "owner_supplied": "content-hash"}.get(source_route)
+        if (len(items) != 1 or items[0]["sha256"] != sha or items[0]["hash_trust"] != trust
+                or items[0]["file_name"] != handoff["archive_name"] or items[0]["file_id"] != handoff["file_id"]):
+            raise ValueError()
+        facts_rel = projections[0]["path"].rsplit("/", 1)[0] + "/facts.json"
+        facts_raw = a.read(facts_rel)
+        if plan["inputs"]["facts"]["sha256"] != digest(facts_raw) or plan["inputs"]["facts"]["bytes"] != len(facts_raw):
+            raise ValueError()
+        facts = [r for r in _decode(facts_raw)["candidates"] if r["id"] == cid]
+        if len(facts) != 1:
+            raise ValueError()
+        gate = facts[0]["gate"]
+        size = gate["facts"]["size"]
+        if (gate["verdict"] != "PASS" or gate["facts"]["sha256"] != sha
+                or type(size) is not int or not 1 <= size <= supply.MAX_ARCHIVE):
+            raise ValueError()
+        quarantines = []
+        for row in run["outcomes"]:
+            if row["stage"] == "quarantine" and row["terminal"] is None:
+                q = _quarantine_document(a, _decode(a.read(row["evidence"])))
+                if q["candidate"] == cid:
+                    quarantines.append((row["evidence"], q))
+        if (len(quarantines) != 1 or quarantines[0][1]["size"] != size or quarantines[0][1]["sha256"] != sha
+                or quarantines[0][1]["archive"] != f"q/{sha}/{handoff['archive_name']}"):
+            raise ValueError()
+        return {"source": copy.deepcopy(variant["source"]), "variant": copy.deepcopy(variant), "handoff": handoff,
+                "previous": {"run_id": ref["run_id"], "trial_id": run["inputs"]["trial"]},
+                "size": size, "sha256": sha, "expectation": {"request_sha256": tc._selected_digest(request),
+                "variant_sha256": variant["sha256"], "facts": {"path": facts_rel, "sha256": digest(facts_raw)},
+                "quarantine": {"path": quarantines[0][0], "sha256": digest(a.read(quarantines[0][0]))}}}
+    except (Stop, supply.LedgerError, tc.ToolchainError, api.ModopsError, OSError, ValueError, TypeError, KeyError, IndexError):
+        raise Stop("EXTERNAL_EXPECTATION_MISSING", "NEEDS_OWNER_ACTION", 3) from None
+
+
+def admit_handoff_source(artifacts, selection, policy, trial, captured_on, *, before_mutation, runner=None):
+    supply = api.toolkit_sibling("autonomy_supply")
+    expected = sealed_external_expectation(artifacts.root.parent, selection, policy)
+    h, prior = expected["handoff"], selection["transfer"]["predecessor"]
+    if h["rights"]["retrieval"] != "allowed" or h["rights"]["install"] != "allowed":
+        raise Stop("EXTERNAL_FILE_RIGHTS", "NEEDS_OWNER_ACTION", 3)
+    if "owner_supplied" not in policy[1]["acquisition"]["routes"]:
+        raise Stop("ROUTE_WOULD_FETCH", "ROUTE_WOULD_FETCH", 3)
+    source = checked_path(Path(selection["transfer"]["downloads"]) / h["archive_name"], directory=False)
+    sha, size = expected["sha256"], expected["size"]
+    qrel = f"q/{sha}/{h['archive_name']}"
+    def reserve(n):
+        before_mutation()
+        artifacts.charge(n)
+        before_mutation()
+        artifacts.put(f"q/{sha}/{supply.MARKER}", b"modops autopilot quarantine\n", "quarantine")
+    try:
+        admitted = supply.admit_external_file(artifacts.root.parent / expected["previous"]["run_id"] / selection["handoff"]["path"],
+            selection["handoff"]["sha256"], source, artifacts.root / "q" / sha,
+            ids=(artifacts.root.name, trial, h["file_id"]), previous=(expected["previous"]["run_id"], expected["previous"]["trial_id"]),
+            expected_size=size, before_copy=reserve, before_mutation=before_mutation, scan_runner=runner)
+    except supply.LedgerError as exc:
+        if exc.code not in ("EXTERNAL_FILE_RIGHTS", "EXTERNAL_FILE_SIZE", "EXTERNAL_FILE_IDENTITY",
+                            "EXTERNAL_FILE_SCAN", "EXTERNAL_FILE_NAME", "EXTERNAL_EXPECTATION_MISSING"):
+            raise Stop("AUTOPILOT_OWNER_SOURCE_INVALID") from exc
+        raise Stop(exc.code, "NEEDS_OWNER_ACTION", 3) from exc
+    scan_rel = f"work/acq-ledger/owner-sources/{sha}.scan.json"
+    before_mutation()
+    artifacts.json(scan_rel, admitted["scan_evidence"], "quarantine")
+    record = {"schema": "modops.owner-supplied-source.v1",
+        "handoff": {"run_id": expected["previous"]["run_id"], **selection["handoff"]},
+        "previous": expected["previous"],
+        "current": {"run_id": artifacts.root.name, "trial_id": trial}, "local_candidate_id": "owner." + sha[:16],
+        "expectation": expected["expectation"],
+        "file": {"id": h["file_id"], "name": h["archive_name"], "expected_bytes": size, "observed_bytes": admitted["size"],
+                 "expected": h["expected"], "expected_sha256": sha, "observed_sha256": admitted["observed_sha256"],
+                 "observed_md5": admitted["observed_md5"]},
+        "quarantine": {"path": qrel, "sha256": sha},
+        "scan": {"status": "PASS", "scanned_on": captured_on, "evidence_sha256": digest(artifacts.read(scan_rel))},
+        "rights": dict(h["rights"])}
+    supply._catalog().validate_owner_source(record)
+    before_mutation()
+    artifacts.json(f"work/acq-ledger/owner-sources/{sha}.json", record, "quarantine")
+    original = copy.deepcopy(expected["source"])
+    original.update(schema="modops.source-candidate.v2", owner_source=record)
+    original["file"]["size_bytes"] = size
+    original["source"]["retrieval"] = {"route": "owner_supplied"}
+    original["scan"] = {"status": "clean", "sha256": sha, "evidence_sha256": record["scan"]["evidence_sha256"], "scanned_on": captured_on}
+    return original
+
+
+def verify_owner_source(artifacts, source, policy, trial):
+    """Re-read prior expectation, source record, marker, scan and current payload."""
+    supply = api.toolkit_sibling("autonomy_supply")
+    catalog = supply._catalog()
+    catalog.validate(source)
+    record = source["owner_source"]
+    catalog.validate_owner_source(record)
+    sha, h = source["file"]["sha256"], record["handoff"]
+    if record["current"] != {"run_id": artifacts.root.name, "trial_id": trial}:
+        raise Stop("AUTOPILOT_OWNER_SOURCE_INVALID")
+    transfer = _decode(supply.evidence_file(artifacts.root.parent / "transfer.json", 4096))
+    ref = transfer["predecessor"]["ledger"]
+    selection = owner_handoff_gate(artifacts.root, transfer["downloads"], transfer["target"], trial, transfer["spent"], h["sha256"],
+        ledger=artifacts.root.parent / ref["run_id"] / LEDGER_REL, ledger_sha256=ref["sha256"], ledger_series=ref["series"])
+    expected = sealed_external_expectation(artifacts.root.parent, selection, policy)
+    if (record["expectation"] != expected["expectation"] or record["rights"] != expected["handoff"]["rights"]
+            or record["file"]["expected"] != expected["handoff"]["expected"] or record["file"]["expected_bytes"] != expected["size"]
+            or record["previous"] != expected["previous"]
+            or h != {"run_id": expected["previous"]["run_id"], **selection["handoff"]}):
+        raise Stop("AUTOPILOT_OWNER_SOURCE_INVALID")
+    wanted = copy.deepcopy(expected["source"])
+    wanted.update(schema=catalog.OWNER_SCHEMA, owner_source=record)
+    wanted["file"]["size_bytes"] = expected["size"]
+    wanted["source"]["retrieval"] = {"route": "owner_supplied"}
+    wanted["scan"] = {"status": "clean", "sha256": sha, "evidence_sha256": record["scan"]["evidence_sha256"],
+                      "scanned_on": record["scan"]["scanned_on"]}
+    if wanted != source:
+        raise Stop("AUTOPILOT_OWNER_SOURCE_INVALID")
+    raw = artifacts.read(f"work/acq-ledger/owner-sources/{sha}.json")
+    if _decode(raw) != record:
+        raise Stop("AUTOPILOT_OWNER_SOURCE_INVALID")
+    scan_raw = artifacts.read(f"work/acq-ledger/owner-sources/{sha}.scan.json")
+    scan = _decode(scan_raw)
+    if (digest(scan_raw) != record["scan"]["evidence_sha256"] or scan.get("status") != "CLEAN" or scan.get("verdict") != "PASS"
+            or scan.get("sha256") != sha or scan.get("exit_code") != 0 or scan.get("root_exited") is not True
+            or scan.get("tree_clean") is not True or scan.get("post_exit") != "POST_EXIT_EMPTY"
+            or scan.get("reason") not in ("PASS", "STDOUT_INVALID_UTF8") or not scan.get("signature_before")
+            or scan.get("signature_before") != scan.get("signature_after") or scan.get("deleted") is not False):
+        raise Stop("AUTOPILOT_OWNER_SOURCE_INVALID")
+    if artifacts.read(f"q/{sha}/{supply.MARKER}") != b"modops autopilot quarantine\n":
+        raise Stop("AUTOPILOT_OWNER_SOURCE_INVALID")
+    path = supply.quarantine(artifacts.path(record["quarantine"]["path"]))
+    if hash_download(path, supply.MAX_ARCHIVE, artifacts.check) != {
+            "sha256": sha, "md5": record["file"]["observed_md5"], "size": record["file"]["expected_bytes"]}:
+        raise Stop("ARCHIVE_CHANGED")
+    return path, {"path": f"work/acq-ledger/owner-sources/{sha}.json", "sha256": digest(raw)}
 
 
 def qualification_digest(request):
@@ -4616,6 +4898,14 @@ class TrialStages:
             # an owner-supplied archive is a local copy bound by its SHA256 (retrieval manual, nothing fetched), and only while the policy lists the route
             owner_item = (item.get("community") == OWNER_COMMUNITY and item.get("retrieval", {}).get("route") == "manual"
                           and item.get("hash_trust") == "content-hash" and taken == "owner_supplied" and "owner_supplied" in routes)
+            if item.get("retrieval") == {"route": "owner_supplied"}:
+                sources = [v["source"] for v in request["variants"] if v["source"].get("owner_source", {}).get("local_candidate_id") == item["id"]]
+                if len(sources) != 1:
+                    raise Stop("AUTOPILOT_OWNER_SOURCE_INVALID")
+                _, reference = verify_owner_source(a, sources[0], self.policy, self.trial)
+                owner_item = (reference == item["owner_source"] and item["hash_trust"] == "content-hash"
+                              and taken == "owner_supplied" and "owner_supplied" in routes
+                              and gate["facts"]["size"] == item["size_bytes"])
             if (not (nexus_item or owner_item) or gate.get("verdict") != "PASS"
                     or gate.get("facts", {}).get("sha256") != item["sha256"]):
                 raise Stop("ROUTE_WOULD_FETCH", "ROUTE_WOULD_FETCH", 3)
@@ -4708,7 +4998,8 @@ class TrialStages:
                 raise Stop("ARCHIVE_CHANGED")
             total += observed["size"]
             largest = max(largest, observed["size"])
-            local.append(str(path.parent))
+            if item["retrieval"]["route"] != "owner_supplied":
+                local.append(str(path.parent))
         # One copy, atomic rename (not a second copy), plus cache marker. Charge
         # conservatively again on replay, even when an identical cache hit wins.
         a.charge(total + len(api.ACQ_CACHE_ID))
@@ -6710,6 +7001,9 @@ SUMMARY_CODES = frozenset(TERMINAL_EXITS) | frozenset(SAFETY_FACTS) | frozenset(
     "INSTALL_PLAN_STALE", "INSTALL_TARGET_CHANGED", "LOCALIZE_OWNER_ACTIVE", "FORMAL_BASELINE_MISMATCH", "FONT_ROW_MISMATCH",
     "PLAN_SEAL_REQUIRED", "PLAN_SEAL_STALE", "PLAN_SEAL_INVALID", "PLAN_SEAL_INVALIDATED", "PLAN_SEAL_MANUAL_SOURCE",
     "PLAN_SEAL_PROJECTION_MISMATCH", "PLAN_SEAL_PARENT_INVALID", "PLAN_SEAL_INTENT_UNRESOLVED", "PLAN_SEAL_CONTEXT_CONFLICT", "OWNER_ACTIVE",
+    "EXTERNAL_EXPECTATION_MISSING", "EXTERNAL_FILE_RIGHTS", "EXTERNAL_FILE_SIZE", "EXTERNAL_FILE_IDENTITY",
+    "EXTERNAL_FILE_SCAN", "EXTERNAL_FILE_NAME",
+    "AUTOPILOT_OWNER_HANDOFF_INVALID", "AUTOPILOT_OWNER_SOURCE_INVALID",
     "FONT_SELECTION_CHANGED", "FONT_SELECTION_UNKNOWN", "FONT_STORE_UNAVAILABLE", "FONT_PATH_UNSAFE"}) | frozenset(TABLE_P.values()) | RUNTIME_CODES | RUNTIME_DEFER_CODES | frozenset("AUTOPILOT_" + name for name in (
     "ACCOUNTING_INVALID ACTIVITY_UNKNOWN ARGS_CONFLICT ARTIFACT_MISSING BASE_PLUGINS_UNKNOWN CLOSE_CHANGED CLOSE_EXCEPTION "
     "CLOSE_INCOMPLETE CLOSE_INVALID CLOSE_UNCONFIGURED COMMAND_EXIT_INVALID COMMAND_INVALID COMMAND_OUTPUT_LIMIT "
@@ -6853,7 +7147,7 @@ def refusal_guidance(stop, run, *, prerun, series_spent, nothing_written):
 
 
 def run_downloads(run, downloads, target, trial, runtime, *, report=None, series_spent=None, observed_launch=False, series_ledger=None,
-                  series_ledger_sha256=None, series_ledger_series=None, prior_qualification_sha256=None, **test_seams):
+                  series_ledger_sha256=None, series_ledger_series=None, prior_qualification_sha256=None, owner_handoff_sha256=None, **test_seams):
     """Fresh execution or read-only status of an existing marked run. No resume.
 
     Fresh reports are closure-bound; no finalized result precedes verified release.
@@ -6901,6 +7195,12 @@ def run_downloads(run, downloads, target, trial, runtime, *, report=None, series
             series_ledger = series_ledger_gate(series_ledger, series_spent, policy, sha256=series_ledger_sha256,
                                               series=series_ledger_series, runs_root=root.parent, run=root,
                                               downloads=downloads, target=target, trial=trial)
+        owner_handoff = None
+        if owner_handoff_sha256 is not None:
+            if observed_launch or prior_qualification_sha256 is not None or series_ledger is None:
+                raise Stop("AUTOPILOT_ARGS_CONFLICT")
+            owner_handoff = owner_handoff_gate(run, downloads, target, trial, series_spent, owner_handoff_sha256,
+                ledger=series_ledger, ledger_sha256=series_ledger_sha256, ledger_series=series_ledger_series)
         if api.ni_lookup(root / RUN_MARKER) != "absent":
             existing = True
             autonomy = api.toolkit_sibling("autonomy")
@@ -6945,6 +7245,7 @@ def run_downloads(run, downloads, target, trial, runtime, *, report=None, series
                 raise
         owned.series_ledger = series_ledger
         owned.prior_qualification = prior_qualification
+        owned.owner_handoff = owner_handoff
         with owned:
             if summary is not None:
                 try:
@@ -7191,6 +7492,7 @@ class OwnedSession:
             query_once=query_once, wait=wait, runner=runner, main=main, native=native, producer_script=producer_script)
         driver.a.series_ledger = getattr(self, "series_ledger", None)
         driver.a.prior_qualification = getattr(self, "prior_qualification", None)
+        driver.a.owner_handoff = getattr(self, "owner_handoff", None)
         return driver
 
     def enter_guard(self, root, marker):
@@ -7385,7 +7687,18 @@ class DownloadsDriver:
 
         def identify(prefix):
             owner_pins(pins)
-            identify_downloads(self.inputs["downloads"], self.adapter, a, prefix)
+            selection = getattr(a, "owner_handoff", None)
+            if selection is None:
+                identify_downloads(self.inputs["downloads"], self.adapter, a, prefix)
+            else:
+                expected = sealed_external_expectation(a.root.parent, selection, self.policy)
+                path = checked_path(Path(self.inputs["downloads"]) / expected["handoff"]["archive_name"], directory=False)
+                if plain_file(path).st_size != expected["size"]:
+                    raise Stop("EXTERNAL_FILE_SIZE", "NEEDS_OWNER_ACTION", 3)
+                observed = hash_download(path, expected["size"], a.check)
+                if observed["sha256"] != expected["sha256"]:
+                    raise Stop("EXTERNAL_FILE_IDENTITY", "NEEDS_OWNER_ACTION", 3)
+                a.json(prefix + "/identify.json", [{"file": path.name, "path": str(path), "status": "NOT_FOUND", **observed}], "identify")
             return prefix + "/identify.json"
         _, identified_rel = self.stage("identify", identify)
         capture_paths = {}
@@ -7408,7 +7721,13 @@ class DownloadsDriver:
             owner = row["status"] == "OWNER_SUPPLIED"
             cid = row["intake"]["id"]
             def quarantine(prefix):
-                qpath = quarantine_copy(row, a, before_mutation=self.before_mutation)
+                selection = getattr(a, "owner_handoff", None)
+                if selection is None:
+                    qpath = quarantine_copy(row, a, before_mutation=self.before_mutation)
+                else:
+                    a.owner_source = admit_handoff_source(a, selection, self.policy, self.inputs["trial"], captured_on,
+                        before_mutation=self.before_mutation, runner=self.runner)
+                    qpath = a.path(a.owner_source["owner_source"]["quarantine"]["path"])
                 rel = prefix + "/quarantine.json"
                 marker = qpath.parent / api.toolkit_sibling("autonomy_supply").MARKER
                 a.json(rel, {"schema": "modops.autopilot-quarantine.v1", "candidate": cid,

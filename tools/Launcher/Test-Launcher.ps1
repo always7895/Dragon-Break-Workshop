@@ -391,11 +391,11 @@ function Get-Flat([string]$source) { [regex]::Replace([regex]::Replace($source, 
 function Test-ObservedPagePins([string]$source) {
   $f = Get-Flat $source
   foreach ($required in @(
-    'AutopilotRun.Session s = observedRun ? AutopilotRun.NewObservedSession(Places.Data, target, downloads.Text, DateTime.UtcNow) : AutopilotRun.NewSession(Places.Data, target, downloads.Text, DateTime.UtcNow); if (!observedRun) { s.SeriesSpent = AutopilotRun.Spend.Zero; }',
-    'void Dispatch(object token, AutopilotRun.Session s) { bool started = host.StartAutopilot(s); EndStart(started); if (started) { if (!s.ObservedLaunch) { host.BeginSeries(token, s); } host.ShowPage("autopilot"); } }',
+    'AutopilotRun.Session s = ownerSession ?? (observedRun ? AutopilotRun.NewObservedSession(Places.Data, target, sourceDownloads, DateTime.UtcNow) : AutopilotRun.NewSession(Places.Data, target, sourceDownloads, DateTime.UtcNow)); if (!observedRun) { s.SeriesSpent = AutopilotRun.Spend.Zero; }',
+    'void Dispatch(object token, AutopilotRun.Session s) { bool started = host.StartAutopilot(s); EndStart(started); if (started) { if (!s.ObservedLaunch && s.OwnerHandoffSha256 == null) { host.BeginSeries(token, s); } host.ShowPage("autopilot"); } }',
     'if (!s.ObservedLaunch) { Dispatch(token, s); return; }',
     'CheckDedicated(s.Target, delegate(bool? ok) { if (!host.AutopilotTokenValid(token) || host.NewRunsBlocked || AutopilotRun.PendingStop(Places.Data).Pending || !AutopilotRun.Fresh(s) || AutopilotRun.ObservedGuard(result, ok, File.Exists(Places.Baseline), host.AutopilotOccupied, host.HasAutopilotSeries) != null || !SavedRootIs(s.Target)) { EndStart(false); return; } Dispatch(token, s); });',
-    'if (s.ObservedLaunch) { starting = true; startingSession = s; ApplyObservedView(); } Refresh(delegate(int exit, Dictionary<string, object> result) {',
+    'if (s.ObservedLaunch || s.OwnerHandoffSha256 != null) { starting = true; startingSession = s; ApplyObservedView(); } Refresh(delegate(int exit, Dictionary<string, object> result) {',
     '|| host.AutopilotOccupied || AutopilotRun.PendingStop(Places.Data).Pending || !AutopilotRun.Fresh(s)) { EndStart(false); return; }',
     'catch (Exception ex) { EndStart(false); inputError.Text',
     'static bool SavedRootIs(string target) { try { string saved = Settings.Load().AutopilotMo2Root; return !string.IsNullOrEmpty(saved) && Settings.Relation(saved, target) == 1; } catch (Exception) { return false; } }',
@@ -432,8 +432,8 @@ $pageFlat = Get-Flat $pageSource
 foreach ($row in @(
   @('series budget on the observed branch', 'if (!observedRun) { s.SeriesSpent = AutopilotRun.Spend.Zero; }', 's.SeriesSpent = AutopilotRun.Spend.Zero;'),
   @('series budget deleted', 'if (!observedRun) { s.SeriesSpent = AutopilotRun.Spend.Zero; }', ''),
-  @('BeginSeries guard', 'if (!s.ObservedLaunch) { host.BeginSeries(token, s); }', 'host.BeginSeries(token, s);'),
-  @('observed session factory', 'observedRun ? AutopilotRun.NewObservedSession(Places.Data, target, downloads.Text, DateTime.UtcNow) : ', ''),
+  @('BeginSeries guard', 'if (!s.ObservedLaunch && s.OwnerHandoffSha256 == null) { host.BeginSeries(token, s); }', 'host.BeginSeries(token, s);'),
+  @('observed session factory', 'observedRun ? AutopilotRun.NewObservedSession(Places.Data, target, sourceDownloads, DateTime.UtcNow) : ', ''),
   @('observed dispatch', 'if (!s.ObservedLaunch) { Dispatch(token, s); return; }', 'Dispatch(token, s); return;'),
   @('enable guard re-check', ' || AutopilotRun.ObservedGuard(result, ok, File.Exists(Places.Baseline), host.AutopilotOccupied, host.HasAutopilotSeries) != null', ''),
   @('token re-check after the dedicated check', '!host.AutopilotTokenValid(token) || host.NewRunsBlocked || ', ''),
@@ -1145,6 +1145,42 @@ foreach ($row in @(
   if (Test-ConsentSites $mutant) { throw "S1b mutation survived: $($row[1])" }
 }
 'PASS autonomy consent writes only inside the two user click handlers and, behind its gate, the delegated route (three production sites), with deletion mutations'
+# The owner-result surface may only render inert evidence and dispatch the existing fresh Start.
+function Test-OwnerContinuationSurface([string]$source) {
+  $flat = Get-Flat $source
+  $reportStart = 'Process.Start(new ProcessStartInfo(report) { UseShellExecute = true });'
+  if ([regex]::Matches($flat, 'Process\s*\.\s*Start\s*\(').Count -ne 1 -or
+      [regex]::Matches($flat, [regex]::Escape($reportStart)).Count -ne 1 -or
+      -not $flat.Contains('string report = Path.Combine(s.RunDir, "REPORT.md");')) { return $false }
+  $begin = $flat.IndexOf('AutopilotRun.AcquisitionEvidence evidence =')
+  $end = $flat.IndexOf('if ((d == null || Json.Str(d, "phase") == "REFUSED")')
+  if ($begin -lt 0 -or $end -le $begin) { return $false }
+  $display = $flat.Substring($begin, $end - $begin)
+  if ($display -match 'LinkLabel|Process\.Start|Location|[?&]token=|Resume') { return $false }
+  foreach ($required in @(
+    'AutopilotRun.ReadAcquisitionEvidence(Places.Data, binding)',
+    'Theme.Muted(handoff.Value, inner)',
+    'supplied.Click += delegate { if (Visible) { Start(selected); } };',
+    'Theme.Muted(evidence.QuotaText, inner)')) {
+    if (-not $display.Contains($required)) { return $false }
+  }
+  return $flat.Contains('if (ok != true || !SavedRootIs(s.Target) || !host.AutopilotTokenValid(token) || host.NewRunsBlocked || host.AutopilotOccupied || AutopilotRun.PendingStop(Places.Data).Pending || !AutopilotRun.Fresh(s)) { EndStart(false); return; }')
+}
+if (-not (Test-OwnerContinuationSurface $pageSource)) { throw 'S6b-2 owner continuation surface permits an unsafe action or loses its guard' }
+foreach ($row in @(
+  @('render-secret-location', 'Theme.Muted(handoff.Value, inner)', 'Theme.Muted(handoff.Value + "Location: https://example.org/file?token=SECRET_SENTINEL", inner)'),
+  @('open-page-url', 'string selected = handoff.Key;', 'string selected = handoff.Key; Process.Start(handoff.Value);'),
+  @('open-page-url-indirect', 'void ShowResult(FlowLayoutPanel flow, int width, AutopilotRun.Session s)', 'void UnsafeOpen(string url) { Process.Start(url); } void ShowResult(FlowLayoutPanel flow, int width, AutopilotRun.Session s)'),
+  @('legacy-resume', 'Start(selected);', 'ResumeAcquisition(selected);'),
+  @('drop-owner-target-guard', 'if (ok != true || !SavedRootIs(s.Target) ||', 'if ('))) {
+  $original = Get-Flat $pageSource
+  $count = [regex]::Matches($original, [regex]::Escape($row[1])).Count
+  if ($count -ne 1) { throw "S6b-2 owner UI mutation site count: $($row[0])=$count" }
+  if (Test-OwnerContinuationSurface ($original.Replace($row[1], $row[2]))) { throw "S6b-2 owner UI mutation survived: $($row[0])" }
+  $record = [ordered]@{ file = 'tools/Launcher/AutopilotPage.cs'; id = $row[0]; search = $row[1]; replacement = $row[2]; occurrence_count = $count; control = 'PASS'; mutant = 'KILLED'; killing_test = 'Test-OwnerContinuationSurface'; mode = 'in-memory source safety boundary; unsafe action not executed' }
+  'S6B2_MUTATION ' + ($record | ConvertTo-Json -Compress)
+}
+'PASS S6b-2 inert owner evidence, explicit fresh dispatch and target guards'
 if ($PinsOnly) { 'PASS source pins only (compile and runtime tests skipped)'; return }
 $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 if (-not (Test-Path -LiteralPath $csc)) { throw "csc.exe not found at $csc" }

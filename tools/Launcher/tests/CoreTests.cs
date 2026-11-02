@@ -2239,6 +2239,86 @@ namespace SkyrimModOps
         }
 
 
+        static void S6bHandoffAndQuotaDisplay(string data, AutopilotRun.Session owner,
+            Dictionary<string, object> reference, Dictionary<string, object> handoff, string handoffSha)
+        {
+            AutopilotRun.Binding binding;
+            Check(AutopilotRun.ReadContinuation(data, owner.Target, owner.Downloads, out binding) == null, "S6b display reads bound continuation");
+            var display = AutopilotRun.ReadAcquisitionEvidence(data, binding);
+            Check(display.Handoffs.Count == 1 && display.Handoffs[0].Key == handoffSha &&
+                  display.Handoffs[0].Value.Contains("Synthetic Mod") && display.Handoffs[0].Value.Contains("Synthetic.zip") &&
+                  display.Handoffs[0].Value.Contains("NOT_OBSERVED") && display.Handoffs[0].Value.Contains("NOT_ESTABLISHED") &&
+                  display.Handoffs[0].Value.Contains("install") && display.Handoffs[0].Value.Contains(Json.Str(reference, "index_sha256")),
+                  "S6bHandoffAndQuotaDisplay exact identity rights typed integrity and digests");
+            var fresh = AutopilotRun.NewOwnerContinuation(data, handoffSha, DateTime.UtcNow);
+            var second = AutopilotRun.NewOwnerContinuation(data, handoffSha, DateTime.UtcNow);
+            Check(fresh.RunId != owner.RunId && fresh.Label != owner.Label && fresh.RunId != second.RunId && fresh.Label != second.Label &&
+                  !fresh.ObservedLaunch && fresh.OwnerHandoffSha256 == handoffSha && !Directory.Exists(fresh.RunDir),
+                  "S6b explicit owner action allocates distinct fresh ids without writes or launch");
+            Check(AutopilotRun.AdoptBinding(data, fresh, binding) == null &&
+                  AutopilotRun.Arguments(fresh).Contains("--owner-handoff-sha256 " + handoffSha) &&
+                  !AutopilotRun.Arguments(fresh).Contains("--observed-launch"), "S6b owner argv carries exact selection without launch");
+            Check(Throws(() => AutopilotRun.NewOwnerContinuation(data, new string('f', 64), DateTime.UtcNow)),
+                  "S6b unlisted owner selection refuses before a fresh run write");
+            test_acquisition_index_handoff_and_quota_display_is_digest_bound_and_redacted(data, owner, reference, handoff, binding);
+        }
+
+        static void test_acquisition_index_handoff_and_quota_display_is_digest_bound_and_redacted(string data,
+            AutopilotRun.Session owner, Dictionary<string, object> reference,
+            Dictionary<string, object> handoff, AutopilotRun.Binding binding)
+        {
+            string ip = AutopilotRun.IndexPath(data, owner.RunId);
+            byte[] originalIndex = File.ReadAllBytes(ip);
+            string originalSha = Json.Str(reference, "index_sha256");
+            var index = Json.ParseStrictObject(originalIndex, 65536, 16, 8192);
+            foreach (string unsafePage in new[] { "https://example.org/mod?token=" + "SECRET_SENTINEL", "https://user:SECRET_SENTINEL@example.org/mod", "https://example.org/mod#SECRET_SENTINEL" })
+            {
+                var changed = new Dictionary<string, object>(handoff); changed["page_url"] = unsafePage;
+                byte[] bytes = DelegatedRoute.Utf8(DelegatedRoute.Canon(changed) + "\n");
+                string digest = DelegatedRoute.Sha(bytes), relative = "cache/handoffs/external-file-handoff-" + digest + ".json";
+                File.WriteAllBytes(Path.Combine(owner.RunDir, relative.Replace('/', Path.DirectorySeparatorChar)), bytes);
+                index["handoffs"] = new object[] { new Dictionary<string, object> { { "path", relative }, { "sha256", digest } } };
+                byte[] newIndex = DelegatedRoute.Utf8(DelegatedRoute.Canon(index) + "\n"); File.WriteAllBytes(ip, newIndex);
+                var prior = new Dictionary<string, object>(binding.Prior);
+                var changedRef = new Dictionary<string, object>(reference); changedRef["index_sha256"] = DelegatedRoute.Sha(newIndex);
+                prior["ledger"] = changedRef; prior["handoff_sha256"] = digest;
+                var bad = new AutopilotRun.Binding { Target = binding.Target, Downloads = binding.Downloads, SeriesRunId = binding.SeriesRunId, Spent = binding.Spent, Prior = prior };
+                Check(Throws(() => AutopilotRun.ReadAcquisitionEvidence(data, bad)), "S6b signed credential or fragment URL is never rendered");
+            }
+            File.WriteAllBytes(ip, originalIndex);
+            index = Json.ParseStrictObject(originalIndex, 65536, 16, 8192);
+            var quota = new Dictionary<string, object> { { "schema", "modops.acquisition-quota.v1" }, { "run_id", owner.RunId },
+                { "series", reference["series"] }, { "item_id", "synthetic" }, { "provider", "api.nexusmods.com" }, { "status", 429 },
+                { "body_sha256", new string('a', 64) }, { "body_bytes", 0 }, { "headers", new Dictionary<string, object> { { "Retry-After", "60" } } },
+                { "reset_epoch", 1793581200L }, { "recorded_epoch", 1793581140L } };
+            byte[] quotaRaw = DelegatedRoute.Utf8(DelegatedRoute.Canon(quota) + "\n");
+            string quotaSha = DelegatedRoute.Sha(quotaRaw), quotaRel = "work/acq-ledger/quota/quota-" + quotaSha + ".json";
+            string quotaPath = Path.Combine(owner.RunDir, quotaRel.Replace('/', Path.DirectorySeparatorChar));
+            Directory.CreateDirectory(Path.GetDirectoryName(quotaPath)); File.WriteAllBytes(quotaPath, quotaRaw);
+            index["quota"] = new object[] { new Dictionary<string, object> { { "path", quotaRel }, { "sha256", quotaSha } } };
+            byte[] quotaIndex = DelegatedRoute.Utf8(DelegatedRoute.Canon(index) + "\n"); File.WriteAllBytes(ip, quotaIndex);
+            AutopilotRun.Object(binding.Prior, "ledger")["index_sha256"] = DelegatedRoute.Sha(quotaIndex);
+            var display = AutopilotRun.ReadAcquisitionEvidence(data, binding);
+            Check(display.QuotaText.Contains("429") && display.QuotaText.Contains("1793581200") &&
+                  display.QuotaText.Contains("Retry-After") && display.QuotaText.Contains(quotaSha), "S6b quota reset and digest render without guessing");
+            var unsafeQuota = new Dictionary<string, object>(quota);
+            unsafeQuota["headers"] = new Dictionary<string, object> { { "Location", "https://example.org/file?token=" + "SECRET_SENTINEL" } };
+            byte[] unsafeRaw = DelegatedRoute.Utf8(DelegatedRoute.Canon(unsafeQuota) + "\n");
+            string unsafeSha = DelegatedRoute.Sha(unsafeRaw), unsafeRel = "work/acq-ledger/quota/quota-" + unsafeSha + ".json";
+            File.WriteAllBytes(Path.Combine(owner.RunDir, unsafeRel.Replace('/', Path.DirectorySeparatorChar)), unsafeRaw);
+            index["quota"] = new object[] { new Dictionary<string, object> { { "path", unsafeRel }, { "sha256", unsafeSha } } };
+            byte[] unsafeIndex = DelegatedRoute.Utf8(DelegatedRoute.Canon(index) + "\n"); File.WriteAllBytes(ip, unsafeIndex);
+            AutopilotRun.Object(binding.Prior, "ledger")["index_sha256"] = DelegatedRoute.Sha(unsafeIndex);
+            Check(Throws(() => AutopilotRun.ReadAcquisitionEvidence(data, binding)),
+                  "S6b Location and signed credential sentinel refuse even with valid artifact and index digests");
+            File.WriteAllBytes(ip, quotaIndex);
+            AutopilotRun.Object(binding.Prior, "ledger")["index_sha256"] = DelegatedRoute.Sha(quotaIndex);
+            File.AppendAllText(quotaPath, "SECRET_SENTINEL");
+            Check(Throws(() => AutopilotRun.ReadAcquisitionEvidence(data, binding)), "S6b drift refuses before quota rendering");
+            File.WriteAllBytes(ip, originalIndex);
+            AutopilotRun.Object(binding.Prior, "ledger")["index_sha256"] = originalSha;
+        }
+
         static void AutopilotSeriesLedgerChecks(string root)
         {
             foreach (string terminal in new[] { "DEFER", "NEEDS_OWNER_ACTION", "RATE_LIMITED", "NOT_QUALIFIED", "UNKNOWN" })
@@ -2496,13 +2576,54 @@ namespace SkyrimModOps
             selectedPrior["last_terminal"] = "NEEDS_OWNER_ACTION"; selectedPrior["evidence_sha256"] = null;
             selectedPrior["ledger"] = reference; selectedPrior["handoff_sha256"] = handoffSha;
             AutopilotRun.WriteContinuation(selectedData, owner, AutopilotRun.Spend.Zero, selectedPrior);
-            AutopilotRun.Session selected = RtGateSession(selectedData, true);
+            Check(Throws(() => AutopilotRun.NewOwnerContinuation(selectedData, handoffSha, DateTime.UtcNow)),
+                  "R4 owner continuation refuses a missing producing journal");
+            string producerJournal = Path.Combine(owner.RunDir, "run.json");
+            File.WriteAllText(producerJournal, "{\"inputs\":{\"trial\":" + DelegatedRoute.Canon(owner.Label) + "}}", new UTF8Encoding(false));
+            S6bHandoffAndQuotaDisplay(selectedData, owner, reference, handoff, handoffSha);
+            AutopilotRun.Session selected = AutopilotRun.NewOwnerContinuation(selectedData, handoffSha, DateTime.UtcNow);
             Check(DelegatedRoute.StartGate(selectedData, selected) == null, "S6b selected handoff starts with complete binding");
             AutopilotRun.Session selectedRestored;
             Check(AutopilotRun.ReadTransfer(selectedData, out selectedRestored) == null && selectedRestored != null &&
                 Json.Str(selectedRestored.Predecessor, "handoff_sha256") == handoffSha &&
                 Json.Str(AutopilotRun.Object(selectedRestored.Predecessor, "ledger"), "index_sha256") == DelegatedRoute.Sha(indexRaw),
                 "S6b restart preserves ledger index and selected handoff");
+            string failedSummary = SeriesSummaryJson("FINAL", "NEEDS_OWNER_ACTION", 3, "NEEDS_OWNER_ACTION");
+            string failedSummaryPath = Path.Combine(selectedData, "autopilot", selected.RunId + ".summary.json");
+            File.WriteAllText(failedSummaryPath, failedSummary, new UTF8Encoding(false));
+            File.SetLastWriteTimeUtc(failedSummaryPath, selected.StartedUtc.AddSeconds(5));
+            Check(AutopilotRun.SettleTransfer(selectedData, null, false, true) == null, "S6b failed owner member settles");
+            AutopilotRun.Binding carried;
+            Check(AutopilotRun.ReadContinuation(selectedData, owner.Target, owner.Downloads, out carried) == null &&
+                  carried != null && carried.Prior["handoff_sha256"] == null &&
+                  Json.Str(AutopilotRun.Object(carried.Prior, "ledger"), "run_id") == owner.RunId,
+                  "S6b settlement clears per-click selection but carries indexed ledger");
+            var plain = RtGateSession(selectedData, true);
+            Check(DelegatedRoute.StartGate(selectedData, plain) == null &&
+                  !AutopilotRun.Arguments(plain).Contains("--owner-handoff-sha256"),
+                  "S6b plain Start never repeats the owner selection");
+            AutopilotRun.ClearTransfer(selectedData);
+            var collision = AutopilotRun.NewOwnerContinuation(selectedData, handoffSha, DateTime.UtcNow);
+            collision.Label = owner.Label;
+            byte[] carriedBytes = File.ReadAllBytes(AutopilotRun.ContinuationPath(selectedData));
+            Check(DelegatedRoute.StartGate(selectedData, collision) == "CONTINUATION_INVALID" &&
+                  !Directory.Exists(collision.RunDir) && !File.Exists(collision.SummaryPath) &&
+                  !File.Exists(AutopilotRun.TransferPath(selectedData)) &&
+                  SameBytes(carriedBytes, File.ReadAllBytes(AutopilotRun.ContinuationPath(selectedData))),
+                  "R4 carried producer trial collision refuses before any continuation write");
+            var retry = AutopilotRun.NewOwnerContinuation(selectedData, handoffSha, DateTime.UtcNow);
+            Check(DelegatedRoute.StartGate(selectedData, retry) == null &&
+                  AutopilotRun.Arguments(retry).Contains("--owner-handoff-sha256 " + handoffSha) &&
+                  retry.RunId != selected.RunId && retry.Label != selected.Label && retry.RunId != owner.RunId,
+                  "S6b owner explicitly retries the carried indexed handoff with fresh identities");
+            AutopilotRun.ClearTransfer(selectedData);
+            string conflictingLedger = AutopilotRun.LedgerPath(selectedData, selected.RunId);
+            Directory.CreateDirectory(Path.GetDirectoryName(conflictingLedger)); File.WriteAllText(conflictingLedger, "{}");
+            Check(Throws(() => AutopilotRun.NewOwnerContinuation(selectedData, handoffSha, DateTime.UtcNow)),
+                  "S6b carried handoff refuses when settled member has its own ledger");
+            File.Delete(conflictingLedger);
+            Check(DelegatedRoute.StartGate(selectedData, retry = AutopilotRun.NewOwnerContinuation(selectedData, handoffSha, DateTime.UtcNow)) == null,
+                  "S6b selected handoff still starts after removing synthetic conflict");
             File.AppendAllText(handoffPath, " ");
             Check(AutopilotRun.ReadTransfer(selectedData, out selectedRestored) == "TRANSFER_INVALID", "S6b selected handoff drift blocks restart");
 

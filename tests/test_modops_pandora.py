@@ -7,6 +7,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import shutil
 import stat
 import struct
@@ -472,7 +473,72 @@ class UnchangedCodeTests(unittest.TestCase):
                               1),
                              ('                acq_charge(network_bytes=len(block), download_bytes=len(block))\n', '', 1)]}
 
+    # AUTO-S6b-2 Slice 2: exact quarantine-only insertions; historical pins stay unchanged.
+    S6B2_SEALED = "ec3aecd9ed95d8bbad236583ad5ea5e550b1529ad32a23d8de45d80283544423"
+    S6B2_ADDITIONS = (
+        '                   or (route == "owner_supplied" and item["hash_trust"] == "content-hash"\n'
+        '                       and "owner_supplied" in routes and not fetching and isinstance(item.get("owner_source"), dict))\n',
+        '''    def from_owner_source(self, item):
+        """The verified run quarantine is the sole source; cache is output only."""
+        path, source, handoff = owner_source_materialization(self.args, item)
+        if (item["name"] != handoff["mod_name"] or item["version"] != source["release"]["version"]
+                or item["file_id"] != source["file"]["id"] or item["rights"] != source["rights"]):
+            raise _AcqStop("BLOCKED", "ACQUIRE_OWNER_SOURCE_INVALID", "typed item identity changed", "FAIL")
+        size = source["file"]["size_bytes"]
+        if not self.execute:
+            return path, size
+        cached = self.cached(item)
+        if cached is not None:
+            return cached
+        def chunks():
+            with open(path, "rb") as fh:
+                seen = 0
+                while seen < size:
+                    self.guard()
+                    block = fh.read(min(1 << 20, size - seen))
+                    if not block:
+                        raise _AcqStop("BLOCKED", "ACQUIRE_OWNER_SOURCE_INVALID", "quarantine became short", "FAIL")
+                    seen += len(block)
+                    yield block
+                if fh.read(1):
+                    raise _AcqStop("BLOCKED", "ACQUIRE_OWNER_SOURCE_INVALID", "quarantine grew", "FAIL")
+        return self.store(item, chunks(), size)
+
+''',
+        '''            if r["route"] == "owner_supplied":
+                found = self.from_owner_source(item)
+                if not self.execute:
+                    return base | {"state": "LOCAL_AVAILABLE", "status": "PASS", "code": "ACQUIRE_LOCAL_AVAILABLE",
+                                   "detail": "the sealed quarantine copy is available; no provider was requested"}
+                return self.acquired(base, item, found, "local")
+''')
+
+    def s6b2_undo(self, text, *, sealed=True):
+        if sealed:
+            self.assertEqual(sha(text.encode("utf-8")), self.S6B2_SEALED)
+        for addition in self.S6B2_ADDITIONS:
+            self.assertEqual(len(re.findall("(?=" + re.escape("\n" + addition) + ")", "\n" + text)), 1)
+            text = ("\n" + text).replace("\n" + addition, "\n", 1)[1:]
+        return text
+
+    def test_s6b2_undo_rejects_owner_fallback_and_binding_relaxation(self):
+        text = ast.get_source_segment(self.source, self.nodes["_Acquirer"])
+        self.assertEqual(sha(self.s6b2_undo(text).encode("utf-8")), self.S6B1_SEALED["_Acquirer"])
+        for old, new in (("owner_source_materialization(self.args, item)", "self.from_local(item)"),
+                         ("found = self.from_owner_source(item)", "found = self.cached(item)"),
+                         ('return self.acquired(base, item, found, "local")', "return self.nexus(item, r, None)"),
+                         ('item["rights"] != source["rights"]', "False")):
+            self.assertEqual(text.count(old), 1)
+            with self.subTest(mutation=old), self.assertRaises(AssertionError):
+                self.s6b2_undo(text.replace(old, new, 1), sealed=False)
+        for addition in self.S6B2_ADDITIONS:
+            for replacement in ("", addition + addition):
+                with self.assertRaises(AssertionError):
+                    self.s6b2_undo(text.replace(addition, replacement, 1), sealed=False)
+
     def s6b1_undo(self, name, text, *, sealed=True):
+        if name == "_Acquirer":
+            text = self.s6b2_undo(text, sealed=sealed)
         if sealed:
             self.assertEqual(sha(text.encode("utf-8")), self.S6B1_SEALED[name])
         for addition, previous, count in self.S6B1_CHANGES[name]:
@@ -623,7 +689,7 @@ class UnchangedCodeTests(unittest.TestCase):
         report = ast.get_source_segment(self.source, self.nodes["ni_report_guard"])
         for name, old, new in (
                 ("_Acquirer", "            self.guard()\n            try:\n", "            try:\n"),
-                ("_Acquirer", "                self.guard()\n", ""),
+                ("_Acquirer", "                self.guard()\n            except FileExistsError:", "            except FileExistsError:"),
                 ("_Acquirer", '        require_plan_seal(self.args, "acquire")', '        require_plan_seal(self.args, "install")'),
                 ("_Acquirer", "        self.guard()\n        r = item", "        r = item"),
                 ("_Acquirer", "                _acq_publish(part, final)\n", "                _acq_publish(part, final)\n                self.guard()\n"),

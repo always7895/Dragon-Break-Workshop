@@ -124,6 +124,8 @@ An `owner-reviewed` catalogue must name its review evidence. The planner records
 
 `source.retrieval` says how [`acquire-new-modlist`](NEW-MODLIST-ACQUISITION.md) may fetch the archive; without it the route is `manual`. It is one of `{"route": "manual"}`, `{"route": "https", "url": ...}` (a reviewed public https URL on a DNS host and the default port, without credentials, fragment or signed-link parameters), `{"route": "github-release", "repo": "owner/name", "tag": ...}` (the asset named `file_name`) or `{"route": "nexus", "game": ..., "mod_id": N, "file_id": N}` (then `file_id` must be that Nexus file id). It is a locator, not a platform whitelist: any community can use `manual`.
 
+Typed owner-file re-entry is separate from this legacy candidate schema. Only the owned S4/S5 path accepts the closed `modops.source-candidate.v2`, with its complete `modops.owner-supplied-source.v1` record and exact file size. Its sealed v3 projection emits an `owner_supplied` acquisition row while retaining the original provenance and the separate local content identity. Generic manual candidates and this legacy planner gain no acquisition authority. See [Fresh owner-file continuation](NEW-MODLIST-ACQUISITION.md#fresh-owner-file-continuation).
+
 `dependencies`, `conflicts` and `generators` may each be `"unknown"` instead of a list; that independently prevents selection, including pins. An empty list declares none and is not equivalent to unknown. An unknown archive name likewise prevents selection.
 
 Duplicate candidate ids, folder names, known archive names, known archive hashes or retrieval locators (https URL, Nexus game and file id) refuse the whole file. Repeated `unknown` archive names/hashes are not duplicate identities.

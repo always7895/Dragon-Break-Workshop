@@ -1785,57 +1785,91 @@ def owner_action_of(doc):
             "expected": doc["expected"], "observed": doc["observed"]}
 
 
-def admit_external_file(handoff_path, handoff_sha256, path, quarantine_dir, *, ids, previous, rights_state, scan_runner=None):
-    """The owner-supplied file of a handoff, admitted only in a NEW run: ids is (run_id, trial_id, claimed file id) and previous is (run_id, trial_id) of the run that ended
-    with the handoff. The file keeps its exact name, is copied into the marked quarantine folder (the source is never moved), hashed (SHA256 and MD5), Defender-scanned and
-    checked against the typed expected identity and the operation-specific rights (rights_state names retrieval and install, both must be allowed). Returns the evidence; a
-    refusal is a LedgerError and nothing enters a manifest. A Nexus MD5 match is provider identity only: the measured SHA256 is recorded as observed, never as the expected
-    or publisher-integrity value."""
+def admit_external_file(handoff_path, handoff_sha256, path, quarantine_dir, *, ids, previous,
+                        expected_size=None, before_copy=None, before_mutation=None, rights_state=None, scan_runner=None):
+    """Copy only a fresh handoff's exact bytes after a guarded durable reservation.
+
+    The caller owns and charges the quarantine marker in before_copy(size).
+    Missing size/reservation/guard refuses; caller rights never supply authority.
+    """
     a = api.toolkit_sibling("autonomy")
     run_id, trial_id, claimed_file = ids
     if a.fresh_run_identity_problem(previous[0], previous[1], run_id, trial_id):
         raise LedgerError("SAME_RUN_RETRY", "a supplied file continues only in a new run and trial")
     doc = read_handoff(handoff_path, handoff_sha256)
+    rights = {k: doc["rights"][k] for k in ("retrieval", "install")}
+    if (any(value != "allowed" for value in rights.values())
+            or rights_state is not None and rights_state != rights):
+        raise LedgerError("EXTERNAL_FILE_RIGHTS", "handoff retrieval and installation rights must both be allowed")
     if str(claimed_file) != doc["file_id"]:
         raise LedgerError("EXTERNAL_FILE_ID", "the file id is not the handoff's")
-    src = Path(os.path.abspath(path))
+    if type(expected_size) is not int or not 1 <= expected_size <= MAX_ARCHIVE:
+        raise LedgerError("EXTERNAL_EXPECTATION_MISSING", "an independently retained size is required")
+    if not _hex(doc["integrity"]["expected_sha256"]):
+        raise LedgerError("EXTERNAL_EXPECTATION_MISSING", "an independently sealed SHA256 is required")
+    if not callable(before_copy) or not callable(before_mutation):
+        raise LedgerError("EXTERNAL_FILE_RESERVATION", "guarded reservation and mutation checks are required")
+    ap = api.toolkit_sibling("autopilot")
+    try:
+        src = ap.checked_path(path, directory=False)
+    except (ap.Stop, OSError) as exc:
+        raise LedgerError("EXTERNAL_FILE_UNSAFE", "the exact source is absent or unsafe") from exc
     if src.name != doc["archive_name"]:
         raise LedgerError("EXTERNAL_FILE_NAME", "the supplied file is not named exactly as the handoff names it")
     st = src.lstat()
     if api._acq_is_link(st) or not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
-        raise LedgerError("EXTERNAL_FILE_UNSAFE", "the supplied file is a link or not a plain single-link file")
-    if not isinstance(rights_state, dict) or rights_state.get("retrieval") != "allowed" or rights_state.get("install") != "allowed":
-        raise LedgerError("EXTERNAL_FILE_RIGHTS", "retrieval and installation rights are not established as allowed")
-    qdir = Path(quarantine_dir)
-    qdir.mkdir(exist_ok=True)
-    qst = qdir.lstat()
-    if api._acq_is_link(qst) or not stat.S_ISDIR(qst.st_mode):
-        raise LedgerError("EXTERNAL_FILE_UNSAFE", "the quarantine folder is a link or not a folder")
-    marker = qdir / MARKER
-    if not marker.exists():
-        with open(marker, "xb") as fh:
-            fh.write(b"S6b external-file quarantine\n")
+        raise LedgerError("EXTERNAL_FILE_UNSAFE", "the supplied file is not a plain single-link file")
+    if st.st_size != expected_size:
+        raise LedgerError("EXTERNAL_FILE_SIZE", "the supplied size differs from the sealed expectation")
+    identity = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
+    before_mutation()
+    before_copy(expected_size)  # charge/checkpoint BEFORE mkdir, marker or payload
+    qdir = ap.checked_path(quarantine_dir)
+    marker = ap.checked_path(qdir / MARKER, directory=False)
+    if marker.read_bytes() != b"modops autopilot quarantine\n":
+        raise LedgerError("EXTERNAL_FILE_UNSAFE", "the guarded caller must publish the charged quarantine marker")
     copy = qdir / doc["archive_name"]
-    with open(src, "rb") as source, open(copy, "xb") as target:
-        size = 0
-        while block := source.read(min(1 << 20, MAX_ARCHIVE - size + 1)):
-            size += len(block)
-            if size > MAX_ARCHIVE:
-                raise LedgerError("EXTERNAL_FILE_SIZE", "the supplied file exceeds the byte cap")
-            target.write(block)
-    quarantine(copy)
-    observed = hash_archive(copy)
+    before_mutation()
+    with open(src, "rb") as source:
+        opened = os.fstat(source.fileno())
+        if (opened.st_dev, opened.st_ino, opened.st_size, opened.st_mtime_ns) != identity or opened.st_nlink != 1:
+            raise LedgerError("EXTERNAL_FILE_UNSAFE", "the source changed before copying")
+        before_mutation()
+        with open(copy, "xb", buffering=0) as target:
+            size = 0
+            while size < expected_size:
+                before_mutation()
+                block = source.read(min(1 << 20, expected_size - size))
+                if not block:
+                    raise LedgerError("EXTERNAL_FILE_SIZE", "the supplied file became short")
+                before_mutation()
+                target.write(block)
+                size += len(block)
+            if source.read(1):
+                raise LedgerError("EXTERNAL_FILE_SIZE", "the supplied file grew")
+            before_mutation()
+            target.flush()
+            os.fsync(target.fileno())
+        after = os.fstat(source.fileno())
+        if (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns) != identity or after.st_nlink != 1:
+            raise LedgerError("EXTERNAL_FILE_UNSAFE", "the source changed during copying")
+    ap.plain_file(src)
+    before_mutation()
+    observed = hash_archive(quarantine(copy))
     kind, value = doc["expected"]["type"], doc["expected"]["value"]
     measured = observed["md5"] if kind == "NEXUS_MD5" else observed["sha256"]
-    if measured != value:
-        raise LedgerError("EXTERNAL_FILE_IDENTITY", f"the supplied file's {kind} is not the handoff's expected one")
-    if doc["integrity"]["expected_sha256"] is not None and observed["sha256"] != doc["integrity"]["expected_sha256"]:
-        raise LedgerError("EXTERNAL_FILE_IDENTITY", "the supplied file's SHA256 is not the sealed one; a matching Nexus MD5 is only additional provider identity")
+    if (observed["size"] != expected_size or measured != value
+            or observed["sha256"] != doc["integrity"]["expected_sha256"]):
+        raise LedgerError("EXTERNAL_FILE_IDENTITY", "copied bytes differ from the sealed and typed expectations")
+    before_mutation()
     scan = defender_scan(copy, runner=scan_runner)
-    if scan["verdict"] != "PASS":
-        raise LedgerError("EXTERNAL_FILE_SCAN", f"the Defender scan did not pass ({scan['status']})")
+    if scan["verdict"] != "PASS" or scan["status"] != "CLEAN":
+        raise LedgerError("EXTERNAL_FILE_SCAN", "Defender did not establish CLEAN/PASS")
+    if hash_archive(quarantine(copy)) != observed:
+        raise LedgerError("EXTERNAL_FILE_IDENTITY", "quarantine changed during inspection")
     return {"status": "IDENTITY_MATCHED", "file": doc["archive_name"], "observed": _typed(kind, measured),
-            "observed_sha256": observed["sha256"], "observed_md5": observed["md5"], "size": observed["size"], "scan": scan["status"],
+            "observed_sha256": observed["sha256"], "observed_md5": observed["md5"], "size": observed["size"],
+            "scan": scan["status"], "scan_evidence": scan, "rights": dict(doc["rights"]),
             "expected_sha256": doc["integrity"]["expected_sha256"], "publisher_integrity": doc["integrity"]["publisher_integrity"],
             "quarantine": str(copy)}
 

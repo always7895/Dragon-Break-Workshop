@@ -1649,6 +1649,21 @@ class S6bNexusTests(S6bBase):
                          (NX_PAGE, "100", "1001", "ex.lib-1.0.0.7z", "1.0.0"))
         self.assertIsNone(auto.owner_action_problem(supply.owner_action_of(doc)))
         self.assertEqual(Path(written["path"]).name, f"external-file-handoff-{written['sha256']}.json")
+        reserve, guard, scan = mock.Mock(), mock.Mock(), mock.Mock()
+        quarantine = self.dir / "real-producer-admission"
+        with self.assertRaises(supply.LedgerError) as refused:
+            supply.admit_external_file(written["path"], written["sha256"],
+                self.dir / "downloads" / doc["archive_name"], quarantine,
+                ids=("run-20261102T010204000Z-bbbbbbbb", "Fresh", doc["file_id"]),
+                previous=("run-20261102T010203000Z-aaaaaaaa", "Prior"), expected_size=1,
+                before_copy=reserve, before_mutation=guard, scan_runner=scan,
+                rights_state={"retrieval": "allowed", "install": "allowed"})
+        self.assertEqual(refused.exception.code, "EXTERNAL_FILE_RIGHTS")
+        self.assertFalse(quarantine.exists())
+        reserve.assert_not_called()
+        guard.assert_not_called()
+        scan.assert_not_called()
+        self.assertEqual(supply.read_handoff(written["path"], written["sha256"]), doc)
         # immutable: the same bytes are accepted again, other bytes under the same name are refused
         self.assertEqual(supply.write_handoff(Path(written["path"]).parent, doc), {k: written[k] for k in ("path", "sha256")})
         Path(written["path"]).write_bytes(b"{}")
@@ -2112,10 +2127,22 @@ class S6bLedgerTests(S6bBase):
             reason="ACQUIRE_MANUAL", community="forum.example", author="An Author", page_url="https://mods.example.org/ex.local", mod_id="7", mod_name="Example",
             file_id="file-ex.local", file_name=name, file_version="1.0.0", archive_name=name, destination=str(self.dir / "downloads"),
             rights=rights or {"retrieval": "allowed", "install": "allowed", "other": "modify=unknown"}, expected=expected, sealed_sha256=sealed)
-        return doc, supply.write_handoff(folder, doc)
+        written = supply.write_handoff(folder, doc)
+        if not hasattr(self, "handoff_sizes"):
+            self.handoff_sizes = {}
+        self.handoff_sizes[written["sha256"]] = len(data)
+        return doc, written
 
     def admit(self, written, source, quarantine, **over):
-        kw = dict(ids=("run-2", "trial-2", "file-ex.local"), previous=("run-1", "trial-1"), rights_state={"retrieval": "allowed", "install": "allowed"}, scan_runner=s6b_runner())
+        ap = modops.toolkit_sibling("autopilot")
+        store = ap.Artifacts(self.dir, [], {}, {"disk_bytes": 1 << 20}, checkpoint=lambda: None, check=lambda: None)
+        def reserve(size):
+            store.charge(size)
+            store.put(Path(quarantine).relative_to(self.dir).as_posix() + "/" + supply.MARKER,
+                      b"modops autopilot quarantine\n", "quarantine")
+        kw = dict(ids=("run-2", "trial-2", "file-ex.local"), previous=("run-1", "trial-1"),
+                  expected_size=self.handoff_sizes[written["sha256"]], before_copy=reserve, before_mutation=lambda: None,
+                  rights_state={"retrieval": "allowed", "install": "allowed"}, scan_runner=s6b_runner())
         kw.update(over)
         return supply.admit_external_file(written["path"], written["sha256"], source, quarantine, **kw)
 
@@ -2127,6 +2154,13 @@ class S6bLedgerTests(S6bBase):
         self.assertEqual((result["status"], result["observed"], result["scan"]), ("IDENTITY_MATCHED", {"type": "SHA256", "value": hashlib.sha256(data).hexdigest()}, "CLEAN"))
         self.assertEqual((self.dir / "q1" / doc["archive_name"]).read_bytes(), data)
         self.assertEqual(source.read_bytes(), data, "the owner's file is copied, never moved")
+        from test_modops_owner_supplied import OwnerHandoffIntegrationTests
+        integration = OwnerHandoffIntegrationTests()
+        integration.setUp()
+        try:
+            integration.exercise()
+        finally:
+            integration.doCleanups()
 
         def refused(code, name=None, **over):
             with self.subTest(code=code, over=sorted(over)):
@@ -2142,7 +2176,7 @@ class S6bLedgerTests(S6bBase):
         modified = self.dir / "other"
         modified.mkdir()
         (modified / doc["archive_name"]).write_bytes(data + b"!")
-        refused("EXTERNAL_FILE_IDENTITY", modified / doc["archive_name"])
+        refused("EXTERNAL_FILE_SIZE", modified / doc["archive_name"])
         with self.assertRaises(supply.LedgerError) as tampered:
             supply.admit_external_file(written["path"], "0" * 64, source, self.dir / "q-t", ids=("run-2", "trial-2", "file-ex.local"), previous=("run-1", "trial-1"),
                                        rights_state={"retrieval": "allowed", "install": "allowed"}, scan_runner=s6b_runner())
@@ -2206,7 +2240,7 @@ class S6bLedgerTests(S6bBase):
         doc, written = self.handoff(("SHA256", hashlib.sha256(data).hexdigest()), data)
         source = self.dir / "downloads" / doc["archive_name"]
         # rights first, before any byte is copied
-        for rights in ({"retrieval": "unknown", "install": "allowed"}, {"retrieval": "allowed", "install": "restricted"}, {"retrieval": "allowed"}, None):
+        for rights in ({"retrieval": "unknown", "install": "allowed"}, {"retrieval": "allowed", "install": "restricted"}, {"retrieval": "allowed"}):
             with self.assertRaises(supply.LedgerError) as raised:
                 self.admit(written, source, self.dir / "q-rights", rights_state=rights)
             self.assertEqual(raised.exception.code, "EXTERNAL_FILE_RIGHTS", rights)
@@ -2233,7 +2267,63 @@ class S6bLedgerTests(S6bBase):
         self.assertEqual((result["observed_sha256"], result["observed_md5"], result["size"], result["scan"]),
                          (hashlib.sha256(data).hexdigest(), hashlib.md5(data, usedforsecurity=False).hexdigest(), len(data), "CLEAN"))
         clean.assert_called_once()
-        self.assertEqual(clean.call_args.args[0][-1], str(self.dir / "q-ok" / doc["archive_name"]), "the scan reads the quarantined copy, not the owner's file")
+        self.assertTrue(os.path.samefile(clean.call_args.args[0][-1], self.dir / "q-ok" / doc["archive_name"]),
+                        "Defender must read the quarantine copy, not the original")
+
+    def test_unknown_handoff_rights_cannot_be_overridden_by_allowed_rights_state(self):
+        data = b"separate install grant"
+        for n, rights in enumerate(({"retrieval": "allowed", "install": "unknown", "other": "unknown"},
+                                    {"retrieval": "unknown", "install": "allowed", "other": "unknown"},
+                                    {"retrieval": "allowed", "install": "restricted", "other": "unknown"})):
+            doc, written = self.handoff(("SHA256", hashlib.sha256(data).hexdigest()), data, rights=rights)
+            q = self.dir / f"rights-{n}"
+            with self.assertRaises(supply.LedgerError) as caught:
+                self.admit(written, self.dir / "downloads" / doc["archive_name"], q,
+                           rights_state={"retrieval": "allowed", "install": "allowed"})
+            self.assertEqual(caught.exception.code, "EXTERNAL_FILE_RIGHTS")
+            self.assertFalse(q.exists())
+
+    def test_owner_supplied_disk_cap_refuses_before_quarantine_copy(self):
+        data = b"charge before copy" * 100
+        doc, written = self.handoff(("SHA256", hashlib.sha256(data).hexdigest()), data)
+        source, q = self.dir / "downloads" / doc["archive_name"], self.dir / "capped"
+        ap = modops.toolkit_sibling("autopilot")
+        a = ap.Artifacts(self.dir, [], {}, {"disk_bytes": len(data) - 1}, checkpoint=lambda: None, check=lambda: None)
+        with self.assertRaises(ap.Stop) as caught:
+            self.admit(written, source, q, before_copy=a.charge)
+        self.assertEqual(caught.exception.terminal, "CAP_REACHED")
+        self.assertFalse(q.exists())
+        self.assertEqual(source.read_bytes(), data)
+        for over, code in (({"expected_size": None}, "EXTERNAL_EXPECTATION_MISSING"),
+                           ({"expected_size": len(data) + 1}, "EXTERNAL_FILE_SIZE"),
+                           ({"before_copy": None}, "EXTERNAL_FILE_RESERVATION"),
+                           ({"before_mutation": None}, "EXTERNAL_FILE_RESERVATION")):
+            with self.subTest(over=over), self.assertRaises(supply.LedgerError) as caught:
+                self.admit(written, source, q, **over)
+            self.assertEqual(caught.exception.code, code)
+            self.assertFalse(q.exists())
+
+    def test_owner_admission_links_partials_and_activity_never_start_a_copy(self):
+        data = b"exact archive"
+        doc, written = self.handoff(("SHA256", hashlib.sha256(data).hexdigest()), data)
+        source, q = self.dir / "downloads" / doc["archive_name"], self.dir / "unsafe"
+        link = source.with_name("hardlink.zip")
+        os.link(source, link)
+        with self.assertRaises(supply.LedgerError) as caught:
+            self.admit(written, source, q)
+        self.assertEqual(caught.exception.code, "EXTERNAL_FILE_UNSAFE")
+        link.unlink()
+        partial = source.with_name(source.name + ".part")
+        partial.write_bytes(data)
+        with self.assertRaises(supply.LedgerError) as caught:
+            self.admit(written, partial, q)
+        self.assertEqual(caught.exception.code, "EXTERNAL_FILE_NAME")
+        def active():
+            raise modops.ModopsError("OWNER_ACTIVE", "synthetic activity", "DEFER")
+        with self.assertRaises(modops.ModopsError):
+            self.admit(written, source, q, before_mutation=active)
+        self.assertFalse(q.exists())
+        self.assertEqual(source.read_bytes(), data)
 
 
 
@@ -2924,7 +3014,12 @@ class S6bBoundEvidenceTests(S6bBase):
                    (triplet[:3] + ["A" * 64] + triplet[4:], 1),
                    (triplet[:3] + ["0" * 64] + triplet[4:], 1),
                    (triplet[:-1] + ["f" * 64], 1),
-                   (["--series-ledger", str(ledger.path.parent / ".." / "acq-ledger" / "ledger.json")] + triplet[2:], 1)]
+                   (["--series-ledger", str(ledger.path.parent / ".." / "acq-ledger" / "ledger.json")] + triplet[2:], 1),
+                   (["--owner-handoff-sha256", "A" * 64], 2),
+                   (["--owner-handoff-sha256", "a" * 64], 2),
+                   (triplet + ["--owner-handoff-sha256", "a" * 64], 1),
+                   (triplet + ["--owner-handoff-sha256", "a" * 64, "--observed-launch"], 2),
+                   (triplet + ["--owner-handoff-sha256", "a" * 64, "--prior-qualification-sha256", "b" * 64], 2)]
         with mock.patch.object(modops, "AUTOPILOT_MO2_ROOT", str(target)), \
                 mock.patch.object(font, "stage_for_run", side_effect=AssertionError("staged invalid predecessor")) as staged:
             for options, expected in invalid:

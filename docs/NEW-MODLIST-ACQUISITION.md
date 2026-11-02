@@ -110,6 +110,25 @@ Quota rows are materialized as create-only `modops.acquisition-quota.v1` files u
 The launcher's v2 continuation preserves this index and ledger binding across explicit fresh Starts, including owner-action and rate-limit terminals. It is not an authorization to install a supplied file: the producer's `install=unknown` remains unknown, and exact owner-file admission, rights, scan and S4/S5 checks are separate from this accounting bridge.
 
 
+## Fresh owner-file continuation
+
+The launcher's explicit **Supplied exact file** action selects one digest from the validated predecessor index. It creates new run and trial identities, carries the existing eight-counter budget and passes `--owner-handoff-sha256` with the bound predecessor ledger. It never resumes acquisition, opens a page, follows a signed URL or requests an observed launch. Displayed handoff and quota fields are inert, digest-verified text; unsafe or changed evidence refuses display and continuation.
+
+The selection belongs to that explicit click only; settlement clears it, so an ordinary Start never repeats it. After a `NEEDS_OWNER_ACTION` member that did not create a ledger, the owner may explicitly select the same handoff again: the earlier indexed ledger and its producing run's sealed evidence must still verify unchanged. Before writing a new run, both the launcher and Python check that the fresh trial differs from the producing run's journal trial; a missing or unreadable journal refuses the continuation. A ledger in the settled member, a different terminal, stale evidence or reused identities refuses that carried selection.
+
+Admission resolves only the exact archive name in the bound downloads folder. The expected SHA256 comes from the predecessor's sealed S4 source and must agree with its projection and typed handoff. Expected size comes from the same source's retained gate facts and listed quarantine **JSON record**. The previous disposable quarantine payload need not remain. Missing, unlisted or inconsistent anchors end as `NEEDS_OWNER_ACTION / EXTERNAL_EXPECTATION_MISSING` (exit 3), without copying or qualifying the new file. The supplied file never supplies its own expectation, and no provider lookup repairs missing evidence.
+
+Both handoff rights, `retrieval` and `install`, must already be exactly `allowed`; `other` is retained verbatim. An unknown install right is not inferred from acquisition permission. In particular, ordinary catalogue-produced handoffs lack an installation grant and remain `EXTERNAL_FILE_RIGHTS`. A separately validated fresh handoff is required for new rights evidence; historical handoffs are not rewritten.
+
+After exact plain-file/name/size checks, the current run reserves the entire payload through `Artifacts` before creating its quarantine marker or copy. Copying is exclusive, bounded and guarded; failures never refund the reservation. SHA256, typed identity (including a separate Nexus MD5 where present), and Defender CLEAN/PASS must agree. Admission does not move the original.
+
+The create-only `modops.owner-supplied-source.v1` record under `work/acq-ledger/owner-sources/<sha256>.json` binds both run/trial identities, the exact handoff and retained expectation, current size/hashes, quarantine and scan evidence, and rights. Only this complete record permits `modops.source-candidate.v2` with `retrieval: {"route":"owner_supplied"}`. Original author, provenance, release, file ID, dependencies and publisher-rights evidence remain intact; the separate local S3 identity is `owner.<first 16 SHA256 hex>`.
+
+S4 still requires qualified evidence and tool mappings. S5 revalidates the source record, predecessor, scan, marker and quarantine bytes when sealing and consuming the seal. The v3 projection maps the original source to its unique local S3 row; acquisition retains the original handoff name/version and source rights. Its sole source is the current run's exact quarantine file: no downloads reread, local-index search, cache fallback or remote adapter. An existing current-run cache output is usable only after the quarantine source is reverified. Generic v1/manual sources remain unqualified; these checks do not establish runtime acceptance.
+
+S5 rechecks the existing mutation authorization after hashing the owner source and before creating any seal intent. Activity arriving during that read-only verification leaves the selected root unchanged; an earlier idle check is not permission to publish later.
+
+
 ## The manifest (`modops.new-modlist-acquisition.v3`, `--execute` only)
 
 The owned S6a projection is `modops.new-modlist-plan.v3`, acquisition manifests are v3, and newly emitted install receipts are `modops.new-modlist-install.v3`; each binds the current S5 seal. Historical v1 planner/manifest and historical v1/v2 install receipts remain readable by the bounded, read-only audit validator only. That compatibility is **not** authorization to acquire, install, resume, or launch, and a historical receipt cannot impersonate current automated-policy evidence. The legacy `plan-new-modlist` command still produces v1 planning evidence without a seal; it is never an acquisition authority.

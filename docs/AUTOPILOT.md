@@ -210,6 +210,8 @@ For `NOT_QUALIFIED`/`UNKNOWN`, the summary's `details.qualification_sha256` bind
 
 An indexless reference may name an earlier series member only when the settled member has no ledger file; its ledger is revalidated and its index must still be absent. For an indexless CLI binding, the current launcher's v2 transfer must bind the same ledger reference, inputs and spend with no handoff. An absent, malformed or mismatched transfer refuses before staging.
 
+`--owner-handoff-sha256` selects one exact indexed predecessor handoff for a fresh run and trial. It requires the complete ledger triplet and all eight counters, and conflicts with prior-qualification selection, recovery, marker inspection and observed launch. Invalid transfer/index/selection bindings refuse before font staging. The owner-file path, retained expectation, rights, pre-copy reservation and quarantine-only S4/S5 consumption are specified in [Fresh owner-file continuation](NEW-MODLIST-ACQUISITION.md#fresh-owner-file-continuation); merely placing a file in downloads is not typed re-entry authority.
+
 
 ### Summary contracts and series flags
 
