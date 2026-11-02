@@ -2214,13 +2214,103 @@ try {
 # D: a job that does not exist refuses the arm
 try { [void][ModOps.SkyrimQaLineage]::Arm('Local\ModOpsLineageTest-missing-' + [guid]::NewGuid().ToString('N'), 8); $out.missing = 'ARMED' } catch { $out.missing = $_.Exception.Message }
 
-# E: a job that never becomes quiet (a process starts all the time) refuses the arm instead of taking an ambiguous baseline
-$e = New-TestRoot 'cmd.exe /c "for /l %i in (1,1,100000) do @cmd /c exit"'
+# E: terminate pre-assigned suspended processes at regular intervals, changing the job's active count throughout the quiet window.
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+using System.Threading;
+namespace ModOpsTest {
+  public sealed class BusyJob {
+    [DllImport("kernel32.dll", SetLastError = true)] public static extern uint WaitForSingleObject(IntPtr handle, uint milliseconds);
+    [DllImport("kernel32.dll", SetLastError = true)] public static extern bool TerminateProcess(IntPtr process, uint code);
+    [DllImport("kernel32.dll", SetLastError = true)] private static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
+    private readonly IntPtr[] processes;
+    private readonly IntPtr outer, inner;
+    private readonly Thread thread;
+    private volatile bool stop;
+    public int Completed;
+    public int Failed;
+    public BusyJob(IntPtr[] processes) {
+      this.processes = processes;
+      thread = new Thread(Run);
+      thread.IsBackground = true;
+    }
+    public BusyJob(IntPtr[] processes, IntPtr outer, IntPtr inner) : this(processes) {
+      this.outer = outer;
+      this.inner = inner;
+    }
+    private void Run() {
+      foreach (IntPtr process in processes) {
+        if (stop) break;
+        if (outer != IntPtr.Zero && (!AssignProcessToJobObject(outer, process) || !AssignProcessToJobObject(inner, process))) Failed++;
+        if (!TerminateProcess(process, 1)) Failed++;
+        if (outer != IntPtr.Zero && WaitForSingleObject(process, 5000) != 0) Failed++;
+        Completed++;
+        Thread.Sleep(25);
+      }
+    }
+    public void Start() { thread.Start(); }
+    public void Stop() { stop = true; thread.Join(); }
+  }
+}
+'@
+$e = New-TestRoot 'cmd.exe /c exit'
+$busyRoots = @()
+$ticker = $null
 try {
-  Resume-TestRoot $e
-  Start-Sleep -Milliseconds 300
+  for ($i = 0; $i -lt 200; $i++) {
+    $p = [ModOpsTest.Jobs]::Suspended('cmd.exe /c exit')
+    $busyRoots += $p
+    if (-not [ModOpsTest.Jobs]::AssignProcessToJobObject($e.Outer, $p.hProcess)) { throw 'assign busy outer' }
+    if (-not [ModOpsTest.Jobs]::AssignProcessToJobObject($e.Inner, $p.hProcess)) { throw 'assign busy inner' }
+  }
+  $handles = [IntPtr[]]@($busyRoots | ForEach-Object { $_.hProcess })
+  $ticker = [ModOpsTest.BusyJob]::new($handles)
+  $ticker.Start()
   try { [void][ModOps.SkyrimQaLineage]::Arm($e.Name, 8); $out.busy = 'ARMED' } catch { $out.busy = $_.Exception.Message }
-} finally { Stop-TestRoot $e }
+} finally {
+  if ($null -ne $ticker) { $ticker.Stop() }
+  [void][ModOpsTest.Jobs]::TerminateJobObject($e.Outer, 1)
+  $rootExited = [ModOpsTest.BusyJob]::WaitForSingleObject($e.Pi.hProcess, 5000) -eq 0
+  Stop-TestRoot $e
+  $notExited = 0
+  foreach ($p in $busyRoots) {
+    [void][ModOpsTest.BusyJob]::TerminateProcess($p.hProcess, 1)
+    if ([ModOpsTest.BusyJob]::WaitForSingleObject($p.hProcess, 5000) -ne 0) { $notExited++ }
+    [void][ModOpsTest.Jobs]::CloseHandle($p.hProcess)
+    [void][ModOpsTest.Jobs]::CloseHandle($p.hThread)
+  }
+  if (-not $rootExited -or $notExited -ne 0) { throw 'busy job process cleanup failed' }
+  if ($null -ne $ticker -and ($ticker.Failed -ne 0 -or $ticker.Completed -ge $busyRoots.Count)) { throw 'busy job process ticker failed or exhausted' }
+}
+
+# E2: assign and terminate each suspended process in one tick, so total rises while active returns to the root-only baseline.
+$e2 = New-TestRoot 'cmd.exe /c exit'
+$totalRoots = @()
+$ticker2 = $null
+try {
+  for ($i = 0; $i -lt 200; $i++) {
+    $totalRoots += [ModOpsTest.Jobs]::Suspended('cmd.exe /c exit')
+  }
+  $handles2 = [IntPtr[]]@($totalRoots | ForEach-Object { $_.hProcess })
+  $ticker2 = [ModOpsTest.BusyJob]::new($handles2, $e2.Outer, $e2.Inner)
+  $ticker2.Start()
+  try { [void][ModOps.SkyrimQaLineage]::Arm($e2.Name, 8); $out.busy_total = 'ARMED' } catch { $out.busy_total = $_.Exception.Message }
+} finally {
+  if ($null -ne $ticker2) { $ticker2.Stop() }
+  [void][ModOpsTest.Jobs]::TerminateJobObject($e2.Outer, 1)
+  $root2Exited = [ModOpsTest.BusyJob]::WaitForSingleObject($e2.Pi.hProcess, 5000) -eq 0
+  Stop-TestRoot $e2
+  $notExited2 = 0
+  foreach ($p in $totalRoots) {
+    [void][ModOpsTest.BusyJob]::TerminateProcess($p.hProcess, 1)
+    if ([ModOpsTest.BusyJob]::WaitForSingleObject($p.hProcess, 5000) -ne 0) { $notExited2++ }
+    [void][ModOpsTest.Jobs]::CloseHandle($p.hProcess)
+    [void][ModOpsTest.Jobs]::CloseHandle($p.hThread)
+  }
+  if (-not $root2Exited -or $notExited2 -ne 0) { throw 'total busy job process cleanup failed' }
+  if ($null -ne $ticker2 -and ($ticker2.Failed -ne 0 -or $ticker2.Completed -ge $totalRoots.Count)) { throw 'total busy job process ticker failed or exhausted' }
+}
 
 # F: outside owned mode nothing is armed and nothing is published
 $script:QaOwnedMode = $null
@@ -2605,6 +2695,7 @@ $out | ConvertTo-Json -Compress -Depth 4
         # D, E, F: the refusals
         self.assertIn("could not be opened", out["missing"])
         self.assertIn("did not become quiet", out["busy"])
+        self.assertIn("did not become quiet", out["busy_total"])
         self.assertIn("needs owned mode", out["unowned"])
         self.assertIsNone(out["unarmed_record"])
 
