@@ -2911,7 +2911,8 @@ class OutputSiteAuditTests(unittest.TestCase):
     same review before this list is changed."""
 
     SITES = {"autopilot.py": {"verify_launch_marker_command", "_recovery_steps", "recover_launch"},
-             "modops.py": {"dedicated_publish", "dedicated_tree", "dedicated_instance_guard", "cmd_dedicated_instance"}}
+             "modops.py": {"dedicated_publish", "dedicated_tree", "dedicated_instance_guard", "cmd_dedicated_instance"},
+             "mo2_instance_qualification.py": {"publish"}}
 
     def test_the_callers_of_the_dedicated_output_guard_are_the_audited_ones(self):
         found = {}

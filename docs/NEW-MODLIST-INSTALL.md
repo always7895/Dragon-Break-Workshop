@@ -49,6 +49,31 @@ Everything below is read-only and happens before the first write to the target, 
   - `ModOrganizer.ini` (and its `selected_profile`) is not changed.
 - **State** lives in `modops/new-installs/<id>/`. Each attempt gets its own folder with `prestate.json` (the protection record below) and an append-only `journal.jsonl`. `receipt.json` is written once, never replaced. The instance-wide cooperative lock is `modops/new-installs/.install-new-modlist.lock`.
 
+### S5a first-run inspection is a separate contract
+
+The installer is unchanged. The [S5a inspector](TOOL-PROVISIONING.md#dedicated-instance-inspection-and-evidence-qualification-s5a)
+accepts only a separately provisioned, marker-bound portable instance with the
+complete existing dedicated-instance check. Its roots are the fixed existing
+portable children, not custom `*_directory` settings or host defaults (controller
+decision `DECISION-S5a-A-Q1.md`).
+
+S5a's profile name is the installer's `<trial_id> -nm-<12 lowercase hex>` form,
+using a separate `profile_name` schema definition. Its trial part must match
+`trial_id`, pass Windows-component checks and be proved by the genuine current
+installer receipt through unchanged P16. This is the correction authorized by
+`DECISION-S5a-A-Q2.md`; both decisions are retained in the private
+`auto-all-20261024/exec-s5a` evidence set. The generic run/trial/operation `id`
+grammar does not change. An arbitrary existing profile, a plausible suffix, or
+a second profile sharing this instance's mods is not proof of ownership or
+isolation.
+
+The inspector does not install, seed missing local INIs/lists, create a saves
+directory or repair an existing instance. A successful read-only `inspect`
+returns `NOT_QUALIFIED / INSPECTION_ONLY`, not runtime readiness. Complete
+externally observed VFS and synthetic stage/restore evidence are separate
+qualification prerequisites; neither installation nor inspection permits live
+game-root staging.
+
 ## Install
 
 In install order, each archive is unpacked into the attempt's private work folder.

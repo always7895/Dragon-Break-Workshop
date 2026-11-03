@@ -118,6 +118,90 @@ python -B tools/modops.py selected-tools --run-root "<existing owned selected ru
   or replay. Provisioning or sealing does not establish runtime acceptance.
 
 
+## Dedicated-instance inspection and evidence qualification (S5a)
+
+`tools/mo2_instance_qualification.py` is a separate read-only first-run inspector
+and closed evidence validator. It does not provision MO2, mark an existing
+directory, create profiles, change consent, launch a probe, or stage SKSE files.
+The executable probe and synthetic staging adapters belong to Slice B; a
+successful inspection is **not** qualification or runtime acceptance.
+
+```powershell
+python -B tools/mo2_instance_qualification.py inspect --instance instance.json --context inspection-context.json
+python -B tools/mo2_instance_qualification.py qualify --instance instance.json --context inspection-context.json --receipt observed-qualification.json --evidence evidence-index.json --out qualification.json
+```
+
+The input and receipt contracts are in
+[`config/mo2-instance.schema.json`](../config/mo2-instance.schema.json). The
+standard-library validator rejects additional fields, duplicate JSON keys,
+floats, boolean integers, malformed paths and inconsistent terminal combinations.
+Inspection context contains `provisioning`, `copy_inventory` and
+`original_marker` references (each an exact `path`/raw-file `sha256` pair),
+`selected_run` and `formal_baseline`. Those references must resolve to the original
+copy/marker evidence, never replacement receipts made to adopt an existing root.
+
+First-run requirements:
+
+- The complete existing `dedicated_check`, including P13 and P16, must pass.
+  Portable mode has a readable strict `ModOrganizer.ini` and an original
+  identity-bound marker. `base` is the instance itself; downloads, mods, profiles
+  and overwrite are its fixed, existing children. No explicit custom
+  `*_directory` keys, registry lookup or host-default fallback is admitted.
+- Those roots have distinct identities. The sole profile is a child of profiles;
+  `profile_ini` is that profile and `saves` is its existing `saves` child. Evidence
+  is outside the instance, game, real MO2 and protected-save roots. Managed/cloud
+  folders, aliases, reparse points, unreadable ancestry and unproven ownership
+  refuse. Several profiles do not isolate shared mods/downloads/overwrite.
+- The profile name is `<trial_id> -nm-<12 lowercase hex>`, at most 160 characters.
+  Its trial part must equal the input's `trial_id`. The separate `profile_name`
+  grammar leaves run/trial/operation `id` unchanged. Name/component checks alone
+  are insufficient: unchanged P16 must prove the exact installer receipt, profile
+  name, root and identity. Profile-local settings/INIs and all four profile lists
+  are observed, not seeded or repaired.
+- Program/dependency/USVFS/extension bytes must match original provisioning and
+  the sealed S5 admission for MO2 2.5.2. S1b runtime/executable, schema,
+  policy/amendment/consent and formal-baseline bindings must agree. A version
+  string or a marker by itself is not admission.
+
+The portable-root and profile-name readings are controller decisions
+`DECISION-S5a-A-Q1.md` and `DECISION-S5a-A-Q2.md`, retained under the private
+`auto-all-20261024/exec-s5a` evidence set. Q2's acceptance fixture uses the real
+automated installer and unchanged ownership validator, not a fabricated proof.
+
+`inspect` writes only its JSON result to stdout and exits 2 with
+`NOT_QUALIFIED`, code `S5A_NOT_QUALIFIED`, reason `INSPECTION_ONLY` on success.
+`qualify` consumes complete external evidence; it does not manufacture missing
+observations. `evidence-index.json` maps each digest to an existing absolute
+file path. Canonical receipt references use their self-hash (the canonical object
+without its own `sha256`); raw payload references use the raw-byte SHA256. Each
+reference is re-read and checked.
+
+Publication uses the existing `launch` / `observed_launch` guard, checking policy,
+Stop, owner activity and formal saves before qualification and again immediately
+before exclusive creation. A destination collision never overwrites or selects
+another destination. `DEFER`, `NEEDS_OWNER_ACTION`, `HARD_STOP`, `STOPPED` and
+`AUTONOMY_DISABLED` do not publish a receipt; the result is returned on stdout.
+Guard refusals preserve their original reason. Missing external pre-dispatch
+evidence is `UNKNOWN`; an unknown outcome after a dispatched operation is
+`HARD_STOP`, not retryable `UNKNOWN`.
+Inspection also checks owner activity before reading formal saves: active or
+unobservable activity defers without writing. A detected save delta is a
+`HARD_STOP`. After exclusive receipt creation, any write or read-back failure
+is a `HARD_STOP`; a possibly unverified receipt is retained, not retried.
+Once VFS has run, only `QUALIFIED`, clean `NOT_QUALIFIED`, or `HARD_STOP`
+is admitted; pre-dispatch terminal states cannot describe a dispatched run.
+Owner activity discovered during read-only re-inspection also returns `DEFER`
+without publication, including when the receipt records earlier dispatch.
+A validated `HARD_STOP` receipt can record pending rollback or a protection
+delta and retains its own reason; it never authorizes continuation.
+
+Only complete matching VFS evidence, an exactly restored **synthetic** staging
+journal, checked-tree/test-run evidence and a complete read-only real-game
+snapshot can produce `QUALIFIED`. Protection pairs must be non-null/equal and
+pending rollback must be `CLEAR`; `NOT_RUN`, failed staging and live-stage claims
+never qualify. Even `QUALIFIED` is only an S5a sidecar: it does not grant policy
+enablement, consent, live S12 staging, T1-T6 acceptance, promotion or release.
+
 ## Official Pandora Behaviour Engine archive (`ensure-pandora`)
 
 `python tools/modops.py ensure-pandora [--root <folder>] [--archive <file>] [--execute] [--deadline-s 1800] [--min-free-mib 2048]` provisions the pinned official `Pandora_Behaviour_Engine_v4.4.0-beta_win-x64_net.zip` (53,458,080 bytes, SHA256 `bf7c5ae96482908c5b78c2b0558d37dbf956229e77aa8f91ae557e541b966c13`) into a private, toolkit-owned root (`MODOPS_PANDORA_ROOT`, default `%LOCALAPPDATA%\SkyrimModOps\tools\pandora`).
