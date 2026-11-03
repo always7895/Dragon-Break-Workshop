@@ -42,8 +42,10 @@ def sha(data: bytes) -> str:
 class DedicatedFixture(unittest.TestCase):
     """tmp/MO2-Autopilot (dedicated), tmp/MO2 (the 'real' instance, a prefix sibling), tmp/Game, tmp/baseline."""
 
+    TMP_PARENT = None  # the default temp; a subclass that meets the real path preflight names its own parent
+
     def setUp(self):
-        self.tmp = Path(tempfile.mkdtemp()).resolve()
+        self.tmp = Path(tempfile.mkdtemp(dir=self.TMP_PARENT)).resolve()
         self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
         self.real, self.game, self.saves = self.tmp / "MO2", self.tmp / "Game", self.tmp / "saves"
         for folder in (self.real / "mods", self.real / "profiles", self.game / "Data", self.saves):

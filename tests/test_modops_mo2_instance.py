@@ -23,6 +23,9 @@ _spec.loader.exec_module(q)
 
 
 class InstanceContracts(DedicatedFixture):
+    # Real path preflight: the runner service's default temp lies under %SystemRoot% (OS-managed, refused), so prefer the runner's own temp.
+    TMP_PARENT = os.environ.get("TEST_TMP") or os.environ.get("RUNNER_TEMP")
+
     def setUp(self):
         super().setUp()
         owner_patch = mock.patch.object(modops.toolkit_sibling("autopilot"), "owner_processes", return_value=[])
