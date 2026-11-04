@@ -188,3 +188,35 @@ The receipt has the following fields:
 - Conflict and patch analysis between the installed mods (records, scripts, archives), generators, zh-TW, runtime QA, and promotion to the QA or formal profile. [`audit-new-trial`](NEW-MODLIST-AUDIT.md) reads a published trial read-only and lists its loose-file overlaps; it resolves none of them.
 - A live install into a real MO2 instance: that needs a reviewed operation plan first. Tests use synthetic instances and an offline fake 7-Zip; the real 7-Zip binary was exercised only on a synthetic archive outside the suite.
 - The launcher's [New modlist page](NEW-MODLIST-LAUNCHER.md) now connects hardware, planning, acquisition, this installer and audit. It does not add runtime readiness or promotion.
+
+## S5a B1 pending-staging interlock (synthetic-only)
+
+This installation workflow does not stage an SKSE DLL into the real Skyrim
+folder. S5a B1 adds a separate, guarded transaction for a toolkit-owned
+synthetic TEMP fixture; real game-root staging needs a newly reviewed S12 plan,
+exact fresh admission and full verified rollback before any trial result counts.
+
+A durable pending SKSE obligation is keyed by the identity of the bound game root
+(not its path spelling, the modlist run or the selected profile), in one fixed
+per-user ledger (`<local app-data known folder>\Skyrim-ModOps\state\skse-stage-ledger`). The existing autopilot and direct
+acquisition/launch routes consult that shared ledger independently of their
+launch-restore marker. A `STAGED_AWAITING_ROLLBACK` record is not general
+permission to start: it is limited to one claimed launch of the same
+run/trial/operation/`R_stage`. After rollback DEFER, the pre-armed record
+remains and every new run, acquisition, stage or launch refuses. Missing,
+modified or incorrectly bound ledger/journal/resolution evidence is never
+treated as restored.
+
+Only the explicitly invoked `mo2_instance_qualification.py recover` CLI can
+attempt a protective, exact-receipt synthetic rollback. It repeats the owner
+activity/formal-save gate, rechecks all recorded node identities and compares
+the complete pre/post snapshots before publishing a create-only `resolved`
+companion. Recovery does not restart an installation, clear a game crash or
+protection stop, grant a consent, modify the real MO2 or game, or override the
+separate launch-restore marker. Do not use a generic launcher Restore button for
+an SKSE pending ledger.
+
+A legacy non-launch startup or offline cache acquisition without a provable
+MO2 gamePath checks the *entire* B1 ledger: it may proceed only when no operation has ever been
+recorded; an unreadable or nonempty ledger refuses even after a resolved
+operation. This conservative compatibility branch grants no staging or launch.

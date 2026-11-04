@@ -1583,6 +1583,7 @@ class DownloadsPreflight:
             if game is None or not game.is_absolute():
                 raise Stop("AUTOPILOT_GAME_UNKNOWN")
             self.game = checked_path(game)
+            require_no_stage_pending(self, action="startup")  # before any run/target ownership
             self.game_data = checked_path(self.game / "Data")
             if self.read_ini() != self.ini:
                 self.ini_changed()
@@ -2531,10 +2532,11 @@ class NexusAdapter:
     lower bounds and interrupted response bytes remain unknown. An in-memory
     object or a test callback is not a durable run on its own.
     """
-    def __init__(self, artifacts, *, query_once=None, wait=None):
+    def __init__(self, artifacts, *, query_once=None, wait=None, pending_check=None):
         self.artifacts = artifacts
         self.query_once = query_once or api.nexus_query_once
         self.wait = wait or time.sleep
+        self.pending_check = pending_check or (lambda: None)
         self.mcp = api.toolkit_sibling("nexus_mcp")
         self.pending_stop = None  # S2 catches Exception; restore a budget/STOP refusal after its call.
 
@@ -2567,6 +2569,7 @@ class NexusAdapter:
                 c[k] = c.get(k, 0) + 1
             a.checkpoint()
             limit = min(left, MAX_ANSWER)
+            self.pending_check()  # last read before each acquisition attempt
             try:
                 raw, value = self.query_once(query, variables, timeout=60, max_bytes=limit)
             except api.ModopsError as exc:
@@ -5240,6 +5243,14 @@ ENTRY_CAPABILITY = {"acquisition_cache_write": "autopilot", "install_publish": "
                     "rollback": "observed_launch", "baseline_provisioning": "fixed_baseline", "tool_provisioning": "selected_tools"}
 
 
+def require_no_stage_pending(preflight, *, action):
+    """Recheck the global S5a obligation independently of launch Restore."""
+    try:
+        return api.skse_require_no_pending(preflight.game, action=action)
+    except api.ModopsError as exc:
+        raise Stop(exc.code) from exc
+
+
 def stage_decision(owned, entry, *, activity=None, run_id=None, receipt=None):
     """(decision, seen). The entry decision of tools/autonomy.py with this run's observers: owner and modlist activity (`activity`, the preflight's by default), the STOP
     controls of the run, and the formal saves read from the baseline (read-only). `seen` holds the Stop an observer raised, so a refusal can keep the code it always had."""
@@ -7363,6 +7374,7 @@ class OwnedSession:
             # NOT_QUALIFIED/UNKNOWN may still do non-launch work; launch qualification is a separate gate.
             self.p.supported_machine = observe_supported_machine(self.p)
             self.run_lease.acquire()
+            require_no_stage_pending(self.p, action="startup")  # re-read after run ownership
             self.j = RunJournal.create(self.p.run, self.p.snapshot, self.p.policy, self.p.inputs,
                                        preflight=self.p.before_mutation, check=self.check, ownership=self.run_lease,
                                        finalization=self.durable_close, reporting=self.reporting, series_spent=self.p.series_spent,
@@ -7394,7 +7406,9 @@ class OwnedSession:
             self.before_mutation()
             stage_guard(self, "install_publish")
             seal.require_current_seal("ownership")
+            require_no_stage_pending(self.p, action="acquisition")
             self.lease.acquire()
+            require_no_stage_pending(self.p, action="acquisition")  # re-read after target ownership
             seal.require_current_seal("ownership")
             rel = prefix + "/ownership.json"
             self.j.artifacts.json(rel, {"schema": self.SCHEMA, "preflight": self.preflight_rel,
@@ -7600,7 +7614,10 @@ class DownloadsDriver:
         self.inputs = copy.deepcopy(journal.state["inputs"])
         self.game_data = Path(game_data)
         self.before_mutation, self.owner_active = before_mutation, owner_active
-        self.adapter = NexusAdapter(self.a, query_once=query_once, wait=wait)
+        self.adapter = NexusAdapter(
+            self.a, query_once=query_once, wait=wait,
+            pending_check=lambda: require_no_stage_pending(self.bootstrap.p, action="acquisition")
+            if self.bootstrap is not None else None)
         self.runner, self.main, self.completion_check = runner, main, completion_check
         self.bootstrap = bootstrap
         self.native, self.producer_script = native, producer_script  # S5a-4b test seams: the native session module, and the script a test substitutes for the producer
@@ -7622,6 +7639,8 @@ class DownloadsDriver:
                 self.bootstrap.boundary()
                 observe_supported_machine(self.bootstrap.p, self.bootstrap.p.supported_machine,
                                           final=self.bootstrap.guard is not None)
+            if self.bootstrap is not None and name in ("acquire", "quarantine", "runtime"):
+                require_no_stage_pending(self.bootstrap.p, action="launch" if name == "runtime" else "acquisition")
             if self.bootstrap is not None and STAGE_ENTRY_POINTS.get(name) in ("acquisition_cache_write", "install_publish"):
                 stage_guard(self.bootstrap, STAGE_ENTRY_POINTS[name], activity=self.owner_active)   # AUTO-S0 repair (D6)
             seal = getattr(self.a, "current_seal", None)
@@ -7633,6 +7652,8 @@ class DownloadsDriver:
                 if seal is None:
                     raise Stop("PLAN_SEAL_REQUIRED")
                 seal.require_current_seal(name)
+            if self.bootstrap is not None and name in ("acquire", "quarantine", "runtime"):
+                require_no_stage_pending(self.bootstrap.p, action="launch" if name == "runtime" else "acquisition")
             evidence = operation(prefix)
             if name in PLAN_DEPENDENT_STAGES:
                 seal.require_current_seal(name)
@@ -10402,6 +10423,7 @@ class ObservedRuntime:
         c = self.context(prefix)
         self.fresh_status()  # step 1 (INTEG-8): no job and no marker when the authorization went away between prepare and now
         self.font_check()  # AMEND-2 admission first; both font and machine gates precede every native session.
+        require_no_stage_pending(p, action="launch")
         o.j.protect(p, o.preflight_rel, final=True, when="before_launch")  # step 2, a safety fact on failure
         require_supported_machine(p)  # S1b: qualification is a launch prerequisite, not a planning/install gate.
         native = self.native
@@ -10448,6 +10470,7 @@ class ObservedRuntime:
             raise self.reason(c.prefix, "N1", reasons=["RECOVERY_GUARD_HELD"])
         o.recovery_guard = guard
         try:
+            require_no_stage_pending(p, action="launch")  # after ownership, before marker/child dispatch
             LaunchRestore.write_marker(p.target, c.marker)  # step 6: the first mutation
         except BaseException:
             o.release_runtime()

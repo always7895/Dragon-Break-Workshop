@@ -1070,6 +1070,52 @@ class OutputGuardTests(DedicatedFixture):
         self.assertEqual(caught.exception.code, "DEDICATED_OUTPUT_UNSAFE")
         self.assertEqual(out.read_bytes(), b"raced")
 
+    def test_b1_ads_destination_refuses_check_and_publish(self):
+        # B-req-3: NTFS streams are not separate create-only evidence files.
+        import ctypes
+        from ctypes import wintypes
+
+        class StreamInfo(ctypes.Structure):
+            _fields_ = [("size", ctypes.c_int64), ("name", ctypes.c_wchar * 296)]
+
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        first = kernel.FindFirstStreamW
+        first.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, ctypes.POINTER(StreamInfo), wintypes.DWORD]
+        first.restype = wintypes.HANDLE
+        next_stream = kernel.FindNextStreamW
+        next_stream.argtypes = [wintypes.HANDLE, ctypes.POINTER(StreamInfo)]
+        next_stream.restype = wintypes.BOOL
+        close = kernel.FindClose
+        close.argtypes = [wintypes.HANDLE]
+        def streams(path):
+            item = StreamInfo()
+            handle = first(str(path), 0, ctypes.byref(item), 0)
+            if handle == ctypes.c_void_p(-1).value:
+                raise OSError(ctypes.get_last_error(), "unable to enumerate streams")
+            result = [item.name]
+            try:
+                while next_stream(handle, ctypes.byref(item)):
+                    result.append(item.name)
+            finally:
+                close(handle)
+            return sorted(result)
+
+        self.pending_path.unlink()
+        self.evidence.mkdir(parents=True, exist_ok=True)
+        victim = self.evidence / "existing.json"
+        victim.write_bytes(b"do-not-replace")
+        stream_path = str(victim) + ":r"
+        before_streams, before_bytes = streams(victim), victim.read_bytes()
+        with self.assertRaises(modops.ModopsError) as checked:
+            modops.dedicated_output_check(stream_path, self.target)
+        self.assertEqual(checked.exception.code, "DEDICATED_OUTPUT_UNSAFE")
+        with self.assertRaises(modops.ModopsError) as published:
+            modops.dedicated_publish(stream_path, self.target, b"wrong")
+        self.assertEqual(published.exception.code, "DEDICATED_OUTPUT_UNSAFE")
+        self.assertEqual(victim.read_bytes(), before_bytes)
+        self.assertEqual(streams(victim), before_streams)
+        self.assertFalse(os.path.exists(stream_path))
+
     def test_a_junction_in_the_destination_ancestry_refuses(self):
         self.pending_path.unlink()
         alias = self.tmp / "Alias"

@@ -247,3 +247,88 @@ enablement, consent, live S12 staging, T1-T6 acceptance, promotion or release.
 - Redistribution of the payload is not cleared and is out of scope.
 - The [fresh-list launcher](NEW-MODLIST-LAUNCHER.md) now has a source-only provisioning entry that invokes `ensure-pandora --execute`; that entry has not been built, tested or run, and is not a qualified binary feature.
 - Provisioning still does not invoke Pandora or establish generation readiness.
+
+## S5a B1 — Synthetic SKSE staging and pending rollback
+
+S5a B1 contains **no live game-root staging adapter**. The staging transaction
+in `tools/skse_root_staging.py` accepts only a marker-owned synthetic root under
+TEMP, with an S5-bound file plan and separate verified install-rights, Defender
+CLEAN and native-admission receipts per file. It refuses occupied destinations
+(including identical bytes), ambiguous paths or root identities, aliases,
+unknown inventory entries and all target/protected-root overlap. The read-only
+snapshot walker has fixed entry, byte and time caps and cannot claim a partial
+snapshot was complete.
+
+The dedicated `guard_skse_staging` requests
+`autonomy.guarded_entry("launch", "observed_launch", ...)`. A distinct immutable
+`R_stage` binds the staging intent, run, trial, operation, target identity,
+snapshot and complete file plan. On PROCEED only, it writes a create-only
+hash-chained journal and pre-arms the game-wide pending ledger **before the first
+target write**. The journal records exact directory and file identities.
+Rollback/recovery accepts only that `R_stage`, checks the full current
+inventory, removes recorded exact-hash files and then only its own empty
+identity-matched directories in reverse order. A missing event, a foreign child
+or a changed identity leaves everything unproven and stops; no broad cleanup.
+
+An outstanding stage cannot be bypassed by choosing a new trial, run or MO2
+instance. `STAGED_AWAITING_ROLLBACK` can issue one durable, create-only trial
+launch claim **only** for the same in-process run/trial/operation/`R_stage`.
+`ROLLBACK_DEFERRED`, a used claim or any corrupt or ambiguous ledger blocks
+all new acquisition, staging and launch. The generic launch-restore marker is a
+separate guard and is never used to settle SKSE staging. An initial S5a
+installation with no ledger container has no S5a live-staging capability;
+once the stable ledger exists, the consumers require its exact marker and
+resolved companions. S12 must provision and pin that same ledger before its
+first separately reviewed live write.
+
+The game-wide ledger has exactly one location,
+`<local app-data known folder>\Skyrim-ModOps\state\skse-stage-ledger`, resolved
+through the known-folder API (as the STOP file is), never an environment variable
+(an unresolved or relative folder refuses with `S5A_INTERLOCK_UNKNOWN`). It does not depend on the
+checkout, and staging, recovery and every interlock require that exact home; a
+test redirects it only through a module-level hook that production never sets.
+Operations are grouped by the game root's `[st_dev, st_ino]` identity, recorded
+in each operation's `game.json`, never by path spelling. A resolved operation is
+settled from ledger evidence alone: the snapshot, restored journal, recovery
+receipt and post-snapshot are copied into its ledger folder before
+`resolved.json`, so neither the TEMP journal nor the current target is read again.
+`journal_dir` and the ledger home may not overlap the game root, real MO2,
+instance, saves or profile roots, nor the formal-save baseline and the save
+folders it names (unresolvable formal roots refuse), and the journal lies
+strictly inside TEMP. Stage and the explicit recovery apply the same checks.
+A game root replaced by a new inode cannot hide an unresolved operation: when the
+identity group is clear, every other group is scanned for an unresolved operation
+that recorded this very path (`STAGE_GAME_ROOT_REPLACED`). A settled row compares
+its recorded paths lexically only.
+Every refusal of a pending obligation surfaces as `S5A_PENDING_ROLLBACK` with the
+underlying cause as its detail. An explicit `recover` also finishes a `RESTORED`
+journal that has no companion yet (re-snapshot, equality with the pre-snapshot,
+create-only writes, no deletion).
+
+The legacy `update-cycle` route is covered too: `cmd_update_cycle` checks at
+startup and `CycleRun.stage_runtime` checks immediately before its
+Invoke-QaLaunch dispatch (a legacy MO2 with no bound game gets the strict
+acquisition reading). `run_mo2_tool` starts generator tools, not the game, and
+is not a launch. The launcher payload and required-module lists carry
+`tools/mo2_instance_qualification.py`, `config/mo2-instance.schema.json` and
+`tools/skse_root_staging.py`.
+
+The qualification CLI has an explicit protective `recover` route, with
+`--instance`, `--context`, exact `--receipt` (the staging entry receipt),
+`--journal` and `--state-root`. It accepts only the configured toolkit-private
+ledger and the synthetically owned root. A proven recovery prints
+`modops.skse-recovery-result.v1` with `RECOVERED`; a DEFER returns a receipt
+without a new journal write. An unproven input refuses without inventing a
+recovery receipt. Neither a synthetic journal nor a recovery terminal grants
+S5a QUALIFIED, a live staging claim, runtime acceptance or consent.
+
+The B1 consumer additions in `modops.py` and `autopilot.py` re-read the
+game-wide pending state at run startup, ownership handoffs, acquisition
+dispatches and observed-launch boundaries. S5 runner and S5a checked-tree
+bindings must be renewed on the final reviewed commit before any live plan.
+
+For a legacy **non-launch startup or offline acquisition** whose MO2 has no observed gamePath,
+B1 permits only a globally empty staging ledger (absent before the first
+S5a operation, or present with exactly its original ownership marker).
+Any ledger operation, including a resolved one, or any unreadable entry
+refuses the acquisition. Missing game identity never admits staging or launch.

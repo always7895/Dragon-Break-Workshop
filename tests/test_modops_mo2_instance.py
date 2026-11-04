@@ -444,6 +444,134 @@ class InstanceContracts(DedicatedFixture):
         self.assertEqual(caught.exception.code, "REFERENCE_DRIFT")
         self.assertEqual(self.tree_snapshot(), before)
 
+    def test_b1_protection_and_pending_override_nonqualifying_receipts(self):
+        # B-req-1: every nonqualifying terminal fails closed on a protection
+        # delta or a pending obligation, before publication.
+        for status in ("NOT_QUALIFIED", "UNKNOWN", "DEFER"):
+            for kind in ("delta", "pending", "unknown"):
+                with self.subTest(status=status, kind=kind):
+                    observations = self.qualification(status)
+                    receipt = copy.deepcopy(observations["receipt"])
+                    if kind == "delta":
+                        receipt["protection"]["game_before"] = "a" * 64
+                        receipt["protection"]["game_after"] = "b" * 64
+                        reason = "PROTECTION_DELTA"
+                    else:
+                        receipt["pending_rollback_state"] = "PENDING" if kind == "pending" else "UNKNOWN"
+                        reason = "PENDING_ROLLBACK"
+                    observations["receipt"] = q.seal(receipt)
+                    before = self.tree_snapshot()
+                    with self.assertRaises(q.Mo2QualificationError) as caught:
+                        q.qualify_instance(self.doc, self.doc["bindings"], observations)
+                    self.assertEqual((caught.exception.status, caught.exception.code),
+                                     ("HARD_STOP", reason))
+                    self.assertEqual(q.TERMINALS[caught.exception.status][0], 1)
+                    self.assertEqual(before, self.tree_snapshot())
+                    self.assertFalse((self.evidence / "qualification.json").exists())
+
+    def test_b1_publication_formal_failure_is_hard_stop(self):
+        # B-req-2: the fourth formal observation is inside the actual
+        # publication guard, after both initial and fresh inspections.
+        observations = self.qualification()
+        out = self.evidence / "qualification.json"
+        au = modops.toolkit_sibling("autonomy")
+        ap = modops.toolkit_sibling("autopilot")
+        local = self.tmp / "local"
+        local.mkdir()
+        snapshot = {"code_paths": {"observed_launch": {"honoured": True, "reason": "CLEAR"}},
+                    "policy_sha256": self.doc["bindings"]["policy_sha256"],
+                    "amendment_section_sha256": self.doc["bindings"]["amendment_sha256"],
+                    "consent_sha256": self.doc["bindings"]["consent_sha256"]}
+        actual, calls = self.observers.formal, []
+        def formal():
+            calls.append(len(calls) + 1)
+            if len(calls) == 4:
+                raise ap.Stop("FORMAL_SAVE_PROTECTION_FAILED")
+            return actual()
+        with mock.patch.object(au, "status", return_value=snapshot), \
+             mock.patch.object(au, "_local_appdata", return_value=local), \
+             mock.patch.object(ap, "owner_processes", return_value=[]), \
+             mock.patch.object(self.observers, "formal", side_effect=formal):
+            before = self.tree_snapshot()
+            with self.assertRaises(q.Mo2QualificationError) as caught:
+                q.create_qualification_receipt(out, self.doc, self.doc["bindings"], observations)
+            self.assertEqual((caught.exception.status, caught.exception.code),
+                             ("HARD_STOP", "FORMAL_SAVE_PROTECTION_FAILED"))
+            self.assertEqual(calls, [1, 2, 3, 4])
+            self.assertFalse(out.exists())
+            self.assertEqual(before, self.tree_snapshot())
+
+    def test_b1_qualify_cli_refuses_alternate_data_stream(self):
+        # B-req-3: an ADS named on an existing file must never be published.
+        observations = self.qualification()
+        instance = self.evidence / "instance.json"
+        context = self.evidence / "context.json"
+        receipt = self.evidence / "input-receipt.json"
+        index = self.evidence / "index.json"
+        for path, value in ((instance, self.doc), (context, self.context),
+                            (receipt, observations["receipt"]), (index, observations["evidence"])):
+            path.write_bytes(q.canonical(value))
+        victim = self.evidence / "protected.json"
+        victim.write_bytes(b"preserve original bytes")
+        target_stream = str(victim) + ":r"
+        import ctypes
+        from ctypes import wintypes
+
+        class StreamInfo(ctypes.Structure):
+            _fields_ = [("size", ctypes.c_int64),
+                        ("name", ctypes.c_wchar * 296)]
+
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        first = kernel.FindFirstStreamW
+        first.argtypes = [wintypes.LPCWSTR, wintypes.DWORD,
+                          ctypes.POINTER(StreamInfo), wintypes.DWORD]
+        first.restype = wintypes.HANDLE
+        next_stream = kernel.FindNextStreamW
+        next_stream.argtypes = [wintypes.HANDLE, ctypes.POINTER(StreamInfo)]
+        next_stream.restype = wintypes.BOOL
+        close = kernel.FindClose
+        close.argtypes = [wintypes.HANDLE]
+
+        def stream_names(path):
+            item = StreamInfo()
+            handle = first(str(path), 0, ctypes.byref(item), 0)
+            if handle == ctypes.c_void_p(-1).value:
+                raise OSError(ctypes.get_last_error(),
+                              "failed to list NTFS streams")
+            names = [item.name]
+            try:
+                while next_stream(handle, ctypes.byref(item)):
+                    names.append(item.name)
+            finally:
+                close(handle)
+            return sorted(names)
+
+        before_streams = stream_names(victim)
+        au = modops.toolkit_sibling("autonomy")
+        ap = modops.toolkit_sibling("autopilot")
+        local = self.tmp / "local"
+        local.mkdir()
+        snapshot = {"code_paths": {"observed_launch": {"honoured": True, "reason": "CLEAR"}},
+                    "policy_sha256": self.doc["bindings"]["policy_sha256"],
+                    "amendment_section_sha256": self.doc["bindings"]["amendment_sha256"],
+                    "consent_sha256": self.doc["bindings"]["consent_sha256"]}
+        before, original = self.tree_snapshot(), victim.read_bytes()
+        with mock.patch.object(q, "Observers", return_value=self.observers), \
+             mock.patch.object(au, "status", return_value=snapshot), \
+             mock.patch.object(au, "_local_appdata", return_value=local), \
+             mock.patch.object(ap, "owner_processes", return_value=[]), \
+             contextlib.redirect_stdout(io.StringIO()) as output:
+            code = q.main(["qualify", "--instance", str(instance), "--context", str(context),
+                           "--receipt", str(receipt), "--evidence", str(index), "--out", target_stream])
+        response = json.loads(output.getvalue())
+        self.assertNotEqual(code, 0)
+        self.assertEqual(response["status"], "NOT_QUALIFIED")
+        self.assertEqual(response["reason"], "PATH_MEMBER")
+        self.assertEqual(victim.read_bytes(), original)
+        self.assertEqual(stream_names(victim), before_streams)
+        self.assertFalse(os.path.exists(target_stream))
+        self.assertEqual(before, self.tree_snapshot())
+
     def test_publication_defer_and_create_only(self):
         observations = self.qualification("DEFER")
         out = self.evidence / "receipt.json"

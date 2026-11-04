@@ -117,6 +117,44 @@ def toolkit_sibling(name):
     return module
 
 
+def skse_stage_module():
+    """Load the two S5a files privately, without expanding toolkit_sibling.
+
+    The module names are internal; no caller may supply an import name or path.
+    Both modules receive this exact modops API so an embedded/isolated launch does
+    not silently import another checkout. The S5 admission must be renewed for
+    changed tools/modops.py bytes before any qualified live invocation.
+    """
+    import importlib.util
+    base = Path(__file__).resolve().parent
+    keys = (("_modops_s5a_qualification", "mo2_instance_qualification.py"),
+            ("_modops_s5a_stage", "skse_root_staging.py"))
+    loaded = []
+    for key, name in keys:
+        path = base / name
+        existing = sys.modules.get(key)
+        if existing is not None:
+            if Path(existing.__file__).resolve() != path.resolve():
+                raise ImportError("S5a module identity changed")
+            loaded.append(existing)
+            continue
+        try:
+            spec = importlib.util.spec_from_file_location(key, path)
+            if spec is None or spec.loader is None:
+                raise ImportError("S5a module unavailable")
+            module = importlib.util.module_from_spec(spec)
+            module._modops_api = sys.modules[__name__]
+            if name == "skse_root_staging.py":
+                module._s5a_qualification = loaded[0]
+            sys.modules[key] = module
+            spec.loader.exec_module(module)
+        except BaseException:
+            sys.modules.pop(key, None)
+            raise
+        loaded.append(module)
+    return loaded[1]
+
+
 LOCAL_SETTINGS = Path(os.environ.get("MODOPS_LOCAL_SETTINGS") or Path(__file__).resolve().parents[1] / "config" / "local-settings.json")
 
 
@@ -9148,6 +9186,103 @@ def require_no_launch_restore_pending(root, what: str):
                           "recovery clears it; nothing was changed")
 
 
+def skse_stage_ledger_root() -> Path:
+    """The one fixed per-user game-wide staging ledger: <local app-data known folder>\\Skyrim-ModOps\\state\\skse-stage-ledger.
+
+    The base comes from the known-folder API (as the STOP file's does), never from an
+    environment variable. Never a per-run or per-checkout root and never derived from
+    __file__. An unresolved or relative known folder refuses with S5A_INTERLOCK_UNKNOWN.
+    Only the staging module's test hook (never set by production code) can redirect it.
+    """
+    try:
+        return skse_stage_module().ledger_root()
+    except Exception as exc:
+        raise ModopsError("S5A_INTERLOCK_UNKNOWN", "the staging ledger location is unknown") from exc
+
+
+def skse_require_no_pending(game_root, *, action, run_id=None, trial_id=None,
+                            operation_id=None, entry_receipt_sha256=None,
+                            consume_launch=False):
+    """Read the S5a obligation before startup, acquisition, staging or launch.
+
+    S5a B1 has no live stager. An uninitialized toolkit state directory has
+    no B1 operation; once initialized, marker/ledger/journal uncertainty
+    refuses. The later S12 live adapter must require a provisioned ledger
+    before its first write and keep this state root unchanged.
+    """
+    if action not in ("startup", "acquisition", "staging", "launch"):
+        raise ModopsError("S5A_INTERLOCK_INVALID", "unknown SKSE interlock entry")
+    # A legacy offline non-launch run can have no MO2 gamePath yet. It gets
+    # neither a staging nor a launch exception: only a *globally empty*
+    # toolkit ledger can admit startup and acquisition. If any operation was
+    # ever recorded, lack of a game binding prevents proving separation.
+    if game_root is None and action in ("startup", "acquisition"):
+        game = None
+    else:
+        if not isinstance(game_root, (str, os.PathLike)) or not Path(str(game_root)).is_absolute():
+            raise ModopsError("S5A_INTERLOCK_UNKNOWN", "game-root identity is unavailable or relative")
+        game = Path(os.path.abspath(str(game_root)))
+        if not game.is_absolute() or _dedicated_chain(game) is None:
+            raise ModopsError("S5A_INTERLOCK_UNKNOWN", "game-root identity cannot be inspected")
+    home = skse_stage_ledger_root()
+    status = ni_lookup(home)
+    if status == "absent":
+        if _dedicated_chain(home.parent) is None:
+            raise ModopsError("S5A_INTERLOCK_UNKNOWN", "toolkit ledger ancestry cannot be proven")
+        return {"state": "CLEAR", "reason": "S5A_LEDGER_NOT_INITIALIZED",
+                "pending_sha256": None}
+    if status != "present":
+        raise ModopsError("S5A_PENDING_ROLLBACK", "toolkit staging ledger unreadable")
+    if game is None:
+        # Unknown game identity cannot select a ledger group. Scan the
+        # toolkit-owned home, and refuse when *any* game history exists,
+        # even if it appears resolved; never assume an unmatched group
+        # belongs to another game or accept an unreadable marker.
+        try:
+            stage = skse_stage_module()
+            stage._ledger_home(home)
+            with os.scandir(win_long(home)) as entries:
+                names = [entry.name for entry in entries]
+            if names != [".modops-s5a-ledger"]:
+                raise ValueError("unbound acquisition cannot exclude ledger history")
+        except Exception as exc:
+            raise ModopsError("S5A_PENDING_ROLLBACK",
+                              "unbound acquisition: game-wide staging history "
+                              "is present or unreadable; no dispatch") from exc
+        return {"state": "CLEAR", "reason": "S5A_GLOBAL_LEDGER_EMPTY",
+                "pending_sha256": None}
+    try:
+        return skse_stage_module().require_no_pending_rollback(
+            game, home, action=action, run_id=run_id, trial_id=trial_id,
+            operation_id=operation_id, entry_receipt_sha256=entry_receipt_sha256,
+            consume_launch=consume_launch)
+    except Exception as exc:
+        raise ModopsError("S5A_PENDING_ROLLBACK",
+                          f"{action}: staged rollback obligation or unverifiable ledger "
+                          f"({getattr(exc, 'code', type(exc).__name__)}); protective "
+                          "receipt-bound recover required, no new dispatch") from exc
+
+
+def skse_cli_game_root(target, *, acquisition_only=False):
+    """Read the actual game binding, never a registry or configured fallback.
+
+    A legacy offline cache acquisition may have no bound game yet; its
+    consumer must then check the *whole* empty ledger and cannot launch.
+    """
+    try:
+        if isinstance(target, (str, os.PathLike)) and str(target):
+            game = mo2_game_dir(Path(target))
+        else:
+            game = Path(GAME_DATA).parent if isinstance(GAME_DATA, str) and GAME_DATA else None
+    except (OSError, TypeError, ValueError, ModopsError):
+        game = None
+    if game is None or not Path(game).is_absolute():
+        if acquisition_only:
+            return None  # the global-empty-ledger-only acquisition branch
+        raise ModopsError("S5A_INTERLOCK_UNKNOWN", "target game root is not bound; no staging or launch")
+    return Path(game)
+
+
 def _dedicated_chain(path):
     """[(node, (dev, ino))] of the existing nodes of `path`, from its root down to the last one that exists (an absent tail is
     supported). None when the ancestry cannot be proven plain: a link, junction or other reparse point, a node without a file
@@ -9807,6 +9942,10 @@ def dedicated_output_check(out_arg, target) -> Path:
     if not text.strip() or "\x00" in text:
         refuse("not a usable path")
     out = Path(os.path.abspath(text))
+    # NTFS alternate-data-stream names can look absent to ni_lookup while writing
+    # into an existing file's stream. Refuse them before checking any destination.
+    if ":" in str(out)[2:]:
+        refuse("an alternate data stream is not a new evidence file")
     if ni_lookup(out) != "absent":
         refuse("it exists or cannot be inspected; only a new file is written")
     target = Path(os.path.abspath(str(target)))
@@ -10865,6 +11004,10 @@ class CycleRun:
                 "-FormalSavesBaseline", self.opts.get("formal_baseline") or ""]
         argv += ["-InstallReport", str(self.install_report)] if self.install_report.is_file() else []
         argv += ["-Pilot", "|".join(pilots)] if pilots else []
+        # S5a KK-5: immediately before the Invoke-QaLaunch dispatch. A legacy MO2 with no bound game gets the strict
+        # reading: only a globally empty staging ledger admits it (never a ledger group chosen by guesswork).
+        game = skse_cli_game_root(self.mo2, acquisition_only=True)
+        skse_require_no_pending(game, action="launch" if game is not None else "acquisition")
         code = self.run(e, argv)
         try:
             v = json.loads(verdict.read_bytes().decode("utf-8-sig")) if verdict.is_file() else None
@@ -10956,6 +11099,8 @@ def cmd_update_cycle(args):
     if unknown:
         raise ModopsError("USAGE", f"--stages: {unknown} are not in rules.update_cycle {opts['order']}")
     opts["git_head"] = git_head()
+    # S5a KK-5: an unresolved staged rollback blocks the cycle before any stage or child (acquisition-only reading when no game is bound)
+    skse_require_no_pending(skse_cli_game_root(opts["mo2"], acquisition_only=True), action="startup")
     run = CycleRun(opts, previous)
     run.evidence.mkdir(parents=True, exist_ok=True)
     cycle_path = run.evidence / "cycle.json"
@@ -14665,6 +14810,10 @@ def cmd_acquire_new_modlist(args):
     acquire_destinations() has checked. Every request, redirect, transfer and materialization is charged to the one shared
     ledger before it is dispatched."""
     require_plan_seal(args, "acquire")
+    if args.execute:
+        skse_require_no_pending(skse_cli_game_root(
+            getattr(args, "target_mo2", None), acquisition_only=True),
+            action="acquisition")  # direct CLI before budget/cache writes
     ledger = acq_ledger_for(args)
     try:
         with acq_ledger_scope(ledger):
@@ -14727,6 +14876,18 @@ def _cmd_acquire_new_modlist(args, ledger):
             item.update(name=handoff["mod_name"], version=source["release"]["version"], author=source["author"]["id"],
                         rights=source["rights"], nexus_md5=source["owner_source"]["file"]["observed_md5"])
     run = _Acquirer(cache, args, local)
+    if args.execute:
+        # S5a B1: wrap this one owned acquisition call, not the historically
+        # pinned _Acquirer class. Its original guard still runs byte-exact;
+        # all the guard calls before cache/network dispatch now recheck the
+        # global staging obligation as well.
+        original_guard = run.guard
+        def s5a_acquisition_guard():
+            skse_require_no_pending(skse_cli_game_root(
+                getattr(args, "target_mo2", None), acquisition_only=True),
+                action="acquisition")
+            return original_guard()
+        run.guard = s5a_acquisition_guard
     results = []
     for item in items:
         require_plan_seal(args, "acquire")
@@ -23578,6 +23739,9 @@ def cmd_autopilot(args):
         except ap.Stop as stop:
             print(f"{stop.terminal}: {stop.code}; report: not written")
             return stop.exit_code
+    # Direct CLI route: re-read the game-wide obligation before the optional
+    # font staging and before run_downloads constructs any run ownership.
+    skse_require_no_pending(skse_cli_game_root(args.target_mo2, acquisition_only=not observed), action="startup")
     # AUTO-FONT: only a fresh dedicated-instance run gets a private pinned archive,
     # before the normal preflight snapshots the downloads folder. Existing runs,
     # marker inspection, recovery and every non-dedicated target stay read-only.
@@ -23607,6 +23771,8 @@ def cmd_autopilot(args):
             if staged is not None:
                 print(f"{staged['code']} {staged['row']} sha256={staged['sha256']}")
     if result is None:
+        skse_require_no_pending(skse_cli_game_root(args.target_mo2, acquisition_only=not observed),
+                                action="launch" if observed else "acquisition")
         result = toolkit_sibling("autopilot").run_downloads(
             args.run, args.downloads, args.target_mo2, args.trial, args.runtime, report=args.report,
             **({"series_spent": spent} if all(v is not None for v in spent.values()) else {}), **({"observed_launch": True} if observed else {}),

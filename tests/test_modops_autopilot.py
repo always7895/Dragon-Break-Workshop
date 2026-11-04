@@ -467,6 +467,24 @@ class ArtifactTests(SourceFixture):
 
 
 class NetworkTests(SourceFixture):
+    def test_b1_pending_before_each_network_attempt_has_no_transport(self):
+        store = mock.Mock()
+        store.record.return_value = None
+        store.counters = {"network_bytes": 0, "network_requests": 0,
+                          "nexus_requests": 0}
+        store.caps = {"network_bytes": 1 << 20, "network_requests": 2,
+                      "nexus_requests": 2}
+        sender = mock.Mock(side_effect=AssertionError("network must not start"))
+        def deferred():
+            raise ap.Stop("S5A_PENDING_ROLLBACK")
+        adapter = ap.NexusAdapter(store, query_once=sender,
+                                  pending_check=deferred)
+        with self.assertRaises(ap.Stop) as caught:
+            adapter.query("synthetic bounded query")
+        self.assertEqual(caught.exception.code, "S5A_PENDING_ROLLBACK")
+        sender.assert_not_called()
+        store.put.assert_not_called()
+
     def test_cache_stable_in_run_and_new_adapter_with_only_listed_answers(self):
         self.add()
         md5 = next(iter(self.hits))
@@ -2937,6 +2955,120 @@ class ProtectionFixture(TrialFixture):
 
 
 class PreflightTests(ProtectionFixture):
+    def test_b1_global_pending_blocks_at_startup_before_any_run_claim(self):
+        before_run, before_mo2 = tree(self.run), tree(self.mo2)
+        with mock.patch.object(modops, "skse_require_no_pending",
+                               side_effect=modops.ModopsError(
+                                   "S5A_PENDING_ROLLBACK", "synthetic pending")) as gate:
+            with self.assertRaises(ap.Stop) as caught:
+                self.inspect_preflight()
+        self.assertEqual(caught.exception.code, "S5A_PENDING_ROLLBACK")
+        self.assertTrue(any(c.kwargs.get("action") == "startup" for c in gate.call_args_list))
+        self.assertEqual(tree(self.run), before_run)
+        self.assertEqual(tree(self.mo2), before_mo2)
+
+    def test_b1_direct_autopilot_cli_refuses_pending_before_font_stage(self):
+        from types import SimpleNamespace
+        args = SimpleNamespace(
+            run=str(self.run), downloads=str(self.downloads),
+            target_mo2=str(self.mo2), trial="Synthetic", runtime="1.6.1170",
+            report=None, observed_launch=False,
+            series_spent_error=lambda message: self.fail(message))
+        blocked = modops.ModopsError("S5A_PENDING_ROLLBACK", "synthetic pending")
+        original = tree(self.root)
+        with mock.patch.object(modops, "skse_cli_game_root",
+                               return_value=self.game_data.parent), \
+             mock.patch.object(modops, "skse_require_no_pending",
+                               side_effect=blocked) as checked, \
+             mock.patch.object(modops, "toolkit_sibling",
+                               wraps=modops.toolkit_sibling) as loader:
+            with self.assertRaises(modops.ModopsError) as caught:
+                modops.cmd_autopilot(args)
+        self.assertEqual(caught.exception.code, "S5A_PENDING_ROLLBACK")
+        self.assertEqual(checked.call_args.kwargs["action"], "startup")
+        self.assertEqual(tree(self.root), original)
+        self.assertFalse(any(c.args == ("font_store",) for c in loader.call_args_list))
+
+    def test_b1_direct_acquire_cli_refuses_pending_before_budget_ledger(self):
+        from types import SimpleNamespace
+        args = SimpleNamespace(execute=True, target_mo2=str(self.mo2))
+        blocked = modops.ModopsError("S5A_PENDING_ROLLBACK", "synthetic pending")
+        original = tree(self.root)
+        with mock.patch.object(modops, "require_plan_seal", return_value=None), \
+             mock.patch.object(modops, "skse_cli_game_root",
+                               return_value=self.game_data.parent), \
+             mock.patch.object(modops, "skse_require_no_pending",
+                               side_effect=blocked) as checked, \
+             mock.patch.object(modops, "acq_ledger_for",
+                               side_effect=AssertionError("budget writer must not start")):
+            with self.assertRaises(modops.ModopsError) as caught:
+                modops.cmd_acquire_new_modlist(args)
+        self.assertEqual(caught.exception.code, "S5A_PENDING_ROLLBACK")
+        self.assertEqual(checked.call_args.kwargs["action"], "acquisition")
+        self.assertEqual(tree(self.root), original)
+
+    def test_t3_direct_autopilot_cli_rechecks_pending_before_run_downloads(self):
+        from types import SimpleNamespace
+        for observed, action in ((False, "acquisition"), (True, "launch")):
+            with self.subTest(observed=observed):
+                args = SimpleNamespace(
+                    run=str(self.run), downloads=str(self.downloads),
+                    target_mo2=str(self.mo2), trial="Synthetic", runtime="1.6.1170",
+                    report=None, observed_launch=observed,
+                    series_spent_error=lambda message: self.fail(message))
+                seen = []
+                def gate(game, *, action, **kwargs):
+                    seen.append(action)
+                    if action != "startup":
+                        raise modops.ModopsError("S5A_PENDING_ROLLBACK", "synthetic pending")
+                before = tree(self.root)
+                with mock.patch.object(modops, "skse_cli_game_root", return_value=self.game_data.parent), \
+                     mock.patch.object(modops, "skse_require_no_pending", side_effect=gate), \
+                     mock.patch.object(ap, "run_downloads",
+                                       side_effect=AssertionError("no run may start under a pending stage")) as started:
+                    with self.assertRaises(modops.ModopsError) as caught:
+                        modops.cmd_autopilot(args)
+                self.assertEqual(caught.exception.code, "S5A_PENDING_ROLLBACK")
+                self.assertEqual(seen, ["startup", action])
+                started.assert_not_called()
+                self.assertEqual(tree(self.root), before)
+
+    def test_t3_acquire_guard_wrapper_rechecks_pending_before_every_original_guard(self):
+        from types import SimpleNamespace
+        args = SimpleNamespace(execute=True, target_mo2=str(self.mo2), local=None, cache=str(self.root / "cache"),
+                               plan=str(self.root / "plan.json"))
+        row = {"id": "one", "file_name": "one.7z", "sha256": "a" * 64, "hash_trust": "x", "community": "x",
+               "page_url": "x", "retrieval": {"route": "nexus"}}
+        plan = {"acquisition": [row], "plan_id": "p", "planner": {"sha256": "b" * 64}, "catalogue": {}}
+        cands = {"one": {"name": "One", "version": "1", "source": {}, "rights": None}}
+        trace = []
+        class Fake:
+            def __init__(self, cache, args, local):
+                self.quota, self.handoffs = {}, {}
+            def guard(self):
+                trace.append("original-guard")
+            def item(self, item):
+                self.guard()
+                trace.append("network")
+                return {"state": "ACQUIRED", "status": "PASS", "code": "OK", "detail": "", "id": item["id"]}
+        def gate(game, *, action, **kwargs):
+            trace.append("pending:" + action)
+            raise modops.ModopsError("S5A_PENDING_ROLLBACK", "synthetic pending")
+        ledger = mock.Mock()
+        with mock.patch.object(modops, "require_plan_seal", return_value=None), \
+             mock.patch.object(modops, "acquire_destinations", return_value=None), \
+             mock.patch.object(modops, "acquire_verified_plan",
+                               return_value=(plan, cands, {"qualification": "x"}, {})), \
+             mock.patch.object(modops, "acquire_local_index", return_value={}), \
+             mock.patch.object(modops, "acquire_cache_root", return_value=[]), \
+             mock.patch.object(modops, "_Acquirer", Fake), \
+             mock.patch.object(modops, "skse_cli_game_root", return_value=None), \
+             mock.patch.object(modops, "skse_require_no_pending", side_effect=gate):
+            with self.assertRaises(modops.ModopsError) as caught:
+                modops._cmd_acquire_new_modlist(args, ledger)
+        self.assertEqual(caught.exception.code, "S5A_PENDING_ROLLBACK")
+        self.assertEqual(trace, ["pending:acquisition"])
+
     def test_root_guard_resolves_once_per_distinct_root_without_pairwise_filesystem_reads(self):
         p = self.inspect_preflight()
         roots = {p.run, p.downloads, p.target, *(path for _, path in p.protected)}
@@ -4282,6 +4414,33 @@ class RunOwnershipTests(ProtectionFixture):
 
 
 class OwnedSessionTests(ProtectionFixture):
+    def test_b1_rechecks_pending_after_run_ownership(self):
+        calls = []
+        def checked(root, *, action, **kwargs):
+            calls.append(action)
+            if len(calls) == 2:
+                raise modops.ModopsError("S5A_PENDING_ROLLBACK", "appeared after ownership")
+            return {"state": "CLEAR"}
+        before_mo2 = tree(self.mo2)
+        with mock.patch.object(modops, "skse_require_no_pending", side_effect=checked):
+            with self.assertRaises(ap.Stop) as caught:
+                with self.session():
+                    self.fail("an unresolved stage must never enter the session")
+        self.assertEqual(caught.exception.code, "S5A_PENDING_ROLLBACK")
+        self.assertEqual(calls[:2], ["startup", "startup"])
+        self.assertEqual(tree(self.mo2), before_mo2)
+
+    def test_t3_driver_wires_the_nexus_adapter_to_the_acquisition_check(self):
+        with self.session() as owned:
+            driver = self.driver_for(owned)
+            blocked = modops.ModopsError("S5A_PENDING_ROLLBACK", "synthetic pending")
+            with mock.patch.object(modops, "skse_require_no_pending", side_effect=blocked) as gate:
+                with self.assertRaises(ap.Stop) as caught:
+                    driver.adapter.pending_check()
+            self.assertEqual(caught.exception.code, "S5A_PENDING_ROLLBACK")
+            self.assertEqual(gate.call_args.kwargs["action"], "acquisition")
+
+
     def setUp(self):
         super().setUp()
         patch = mock.patch.object(pipeline.autonomy, "load_consent", return_value={"consent_sha256": "c" * 64})
@@ -10451,6 +10610,180 @@ class RollbackDiagnosticTests(unittest.TestCase):
         report = modops.StageReport("install-new-modlist").to_json()
         report.update(status="ROLLBACK_FAILED", oversized="x" * ap.REPORT_LIMIT)
         self.reject(report)
+
+
+class StageInterlockSiteTests(unittest.TestCase):
+    """T-3: every S5a pending-interlock dispatch site refuses, and sits where its position matters."""
+
+    def gate(self, events, *, refuse_at=None):
+        def check(game, *, action, **kwargs):
+            events.append(("pending", action))
+            count = sum(1 for e in events if e[0] == "pending")
+            if refuse_at is not None and count == refuse_at:
+                raise modops.ModopsError("S5A_PENDING_ROLLBACK", "synthetic pending")
+            return {"state": "CLEAR"}
+        return mock.patch.object(modops, "skse_require_no_pending", side_effect=check)
+
+    def stage_probe(self, name, events):
+        import types
+        driver = object.__new__(ap.DownloadsDriver)
+        boot = mock.Mock()
+        boot.p = mock.Mock(game=Path("D:/synthetic-game"))
+        boot.guard = None
+        boot.check.side_effect = lambda: events.append("check")
+        boot.boundary.side_effect = lambda: events.append("boundary")
+        driver.bootstrap = boot
+        seal = mock.Mock()
+        seal.require_current_seal.side_effect = lambda n: events.append("seal")
+        driver.a = types.SimpleNamespace(current_seal=seal)
+        driver.owner_active = lambda: False
+        driver.before_mutation = lambda: events.append("before_mutation")
+        driver.completion_check = None
+        driver.j = mock.Mock()
+        driver.j.state = {"terminal": None, "outcomes": [{"evidence": None}]}
+        driver.j.perform.side_effect = lambda n, guarded, **kw: guarded("prefix")
+        return driver
+
+    def run_stage(self, name, *, refuse_at=None):
+        events = []
+        driver = self.stage_probe(name, events)
+        operation = mock.Mock(side_effect=lambda prefix: events.append("operation") or {"ok": True})
+        with self.gate(events, refuse_at=refuse_at), \
+             mock.patch.object(ap, "observe_supported_machine", side_effect=lambda *a, **k: events.append("machine")), \
+             mock.patch.object(ap, "check_supported_machine"), \
+             mock.patch.object(ap, "stage_guard", side_effect=lambda *a, **k: events.append("stage_guard")):
+            try:
+                driver.stage(name, operation)
+                error = None
+            except ap.Stop as exc:
+                error = exc
+        return events, operation, error
+
+    def test_t3_stage_checks_pending_before_the_entry_guard_and_again_before_the_operation(self):
+        for name, action in (("acquire", "acquisition"), ("quarantine", "acquisition"), ("runtime", "launch")):
+            with self.subTest(name=name):
+                events, operation, error = self.run_stage(name)
+                self.assertIsNone(error)
+                marks = [i for i, e in enumerate(events) if isinstance(e, tuple)]
+                self.assertEqual([events[i] for i in marks], [("pending", action)] * 2)
+                inner = [i for i, e in enumerate(events)
+                         if e in ("stage_guard", "seal", "before_mutation") and i < events.index("operation")]
+                self.assertTrue(inner)
+                self.assertLess(marks[0], min(inner))
+                self.assertGreater(marks[1], max(inner))
+                self.assertLess(marks[1], events.index("operation"))
+
+    def test_t3_stage_refuses_at_each_check_without_running_the_operation(self):
+        for name in ("acquire", "quarantine", "runtime"):
+            for refuse_at in (1, 2):
+                with self.subTest(name=name, refuse_at=refuse_at):
+                    events, operation, error = self.run_stage(name, refuse_at=refuse_at)
+                    self.assertIsNotNone(error)
+                    self.assertEqual(error.code, "S5A_PENDING_ROLLBACK")
+                    operation.assert_not_called()
+                    self.assertEqual("stage_guard" in events or "seal" in events, refuse_at == 2)
+
+    def owned_probe(self, events):
+        import types
+        owned = object.__new__(ap.OwnedSession)
+        owned.ownership_rel = None
+        owned.lease = mock.Mock()
+        owned.lease.phase, owned.lease.raw = "new", b"lease"
+        owned.lease.path, owned.lease.identity = Path("D:/synthetic-lease"), ["1", "2"]
+        owned.lease.acquire.side_effect = lambda: events.append("lease")
+        seal = mock.Mock(sha256="a" * 64, binding_rel="seal")
+        owned.j = mock.Mock()
+        owned.j.artifacts.current_seal = seal
+        owned.j.perform.side_effect = lambda name, claim, **kw: claim("prefix")
+        owned.j.state = {"outcomes": [{"evidence": "e"}], "files": {}}
+        owned.p = types.SimpleNamespace(game=Path("D:/synthetic-game"), supported_machine=None)
+        owned.before_mutation = lambda: None
+        owned.preflight_rel = "pre"
+        owned.run_lease = mock.Mock()
+        owned.target_containers = lambda: {}
+        owned.completion = owned.input_completion = None
+        return owned
+
+    def run_acquire_target(self, *, refuse_at=None):
+        events = []
+        owned = self.owned_probe(events)
+        error = None
+        with self.gate(events, refuse_at=refuse_at), \
+             mock.patch.object(ap, "observe_supported_machine"), mock.patch.object(ap, "stage_guard"):
+            try:
+                owned.acquire_target()
+            except ap.Stop as exc:
+                error = exc
+        return events, owned, error
+
+    def test_t3_target_ownership_checks_pending_before_and_after_the_lease(self):
+        events, owned, error = self.run_acquire_target()
+        self.assertIsNone(error)
+        self.assertEqual(events, [("pending", "acquisition"), "lease", ("pending", "acquisition")])
+        for refuse_at in (1, 2):
+            with self.subTest(refuse_at=refuse_at):
+                events, owned, error = self.run_acquire_target(refuse_at=refuse_at)
+                self.assertEqual(error.code, "S5A_PENDING_ROLLBACK")
+                self.assertEqual(owned.lease.acquire.call_count, refuse_at - 1)
+                owned.j.artifacts.json.assert_not_called()
+
+    def runtime_probe(self):
+        import types
+        runtime = object.__new__(ap.ObservedRuntime)
+        runtime.p = types.SimpleNamespace(game=Path("D:/synthetic-game"), target=Path("D:/synthetic-target"),
+                                          run=Path("D:/synthetic-run/RunX"), tick=0,
+                                          owner_active=lambda: False, target_activity=lambda lease: None)
+        runtime.o = mock.Mock()
+        runtime.a = mock.Mock()
+        runtime.profile, runtime.iid = "P", "I"
+        return runtime
+
+    def test_t3_observed_launch_checks_pending_before_protection_and_session(self):
+        import types
+        runtime = self.runtime_probe()
+        runtime.context = lambda prefix: types.SimpleNamespace(prefix=prefix, plan={"session": {}})
+        runtime.fresh_status = runtime.font_check = lambda: None
+        runtime.native = mock.Mock()
+        runtime.under_job = mock.Mock(return_value="done")
+        events = []
+        with self.gate(events, refuse_at=1), mock.patch.object(ap, "require_supported_machine"):
+            with self.assertRaises(ap.Stop) as caught:
+                runtime.launch("prefix")
+        self.assertEqual(caught.exception.code, "S5A_PENDING_ROLLBACK")
+        runtime.o.j.protect.assert_not_called()
+        runtime.native.NativeSession.assert_not_called()
+        runtime.under_job.assert_not_called()
+        with self.gate([], refuse_at=None), mock.patch.object(ap, "require_supported_machine"):
+            self.assertEqual(runtime.launch("prefix"), "done")
+        runtime.o.j.protect.assert_called_once()
+
+    def test_t3_observed_launch_rechecks_pending_after_ownership_before_the_marker(self):
+        import types
+        runtime = self.runtime_probe()
+        runtime.engine = lambda c: mock.Mock()
+        runtime.census = lambda: []
+        runtime.launch_receipt = lambda c: {}
+        runtime.observe_outside = lambda c, tick: None
+        c = types.SimpleNamespace(prefix="px", plan={"env": {}}, plan_raw=b"{}",
+                                  manifest={"trial": "T", "root_id": "R"}, marker="marker")
+        restore = mock.Mock()
+        restore.trial_observation.return_value = "T"
+        events = []
+        with self.gate(events, refuse_at=1), \
+             mock.patch.object(ap, "stage_decision", return_value=(mock.Mock(kind="PROCEED"), [])), \
+             mock.patch.object(ap, "census_present", return_value=False), \
+             mock.patch.object(ap, "steam_alive", return_value=True), \
+             mock.patch.object(ap, "session_locked", return_value=False), \
+             mock.patch.object(ap, "elevation_requests", return_value=[]), \
+             mock.patch.object(ap, "launch_environment", return_value={}), \
+             mock.patch.object(ap, "LaunchRestore", restore), \
+             mock.patch.object(ap.RecoveryGuard, "acquire", return_value=mock.Mock()):
+            with self.assertRaises(ap.Stop) as caught:
+                runtime.under_job(c)
+        self.assertEqual(caught.exception.code, "S5A_PENDING_ROLLBACK")
+        self.assertEqual(events, [("pending", "launch")])
+        restore.write_marker.assert_not_called()
+        runtime.o.release_runtime.assert_called_once_with()
 
 
 if __name__ == "__main__":

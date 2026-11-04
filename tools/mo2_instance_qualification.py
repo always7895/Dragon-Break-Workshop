@@ -15,7 +15,10 @@ import re
 import stat
 import time
 
-import modops as api
+if "_modops_api" in globals():
+    api = _modops_api  # private path loader supplies the exact calling toolkit API
+else:
+    import modops as api
 
 SCHEMA_PATH = Path(__file__).resolve().parents[1] / "config/mo2-instance.schema.json"
 SCHEMA_SHA256 = "703bc5d193db6332d2e550bfabdb68d6a31aa819622b709316a9d7ed07f63af9"
@@ -617,7 +620,7 @@ def _complete_bindings(doc, evidence, observers):
     selected, _ = observers.selected()
     for planned in doc["skse_files"]:
         admission = evidence.document(planned["admission_receipt_sha256"])
-        _closed(admission, "schema source_root source release bytes file_sha256 runtime_row_sha256 install_rights_receipt_sha256 defender_scan_receipt_sha256 native_allowlist_entry_sha256", "FILE_ADMISSION")
+        _closed(admission, "schema source_root source release bytes file_sha256 runtime_row_sha256 install_rights_receipt_sha256 defender_scan_receipt_sha256 native_allowlist_entry_sha256 sha256", "FILE_ADMISSION")
         need(admission["schema"] == "modops.s5a-file-admission.v1" and admission["source"] == planned["source"]
              and type(admission["bytes"]) is int and admission["bytes"] == planned["bytes"]
              and admission["file_sha256"] == planned["sha256"]
@@ -637,7 +640,7 @@ def _complete_bindings(doc, evidence, observers):
         for key in ("install_rights_receipt_sha256", "defender_scan_receipt_sha256", "native_allowlist_entry_sha256"):
             need(admission[key] == planned[key], "FILE_ADMISSION_BINDING", status="HARD_STOP")
             proof = evidence.document(planned[key])
-            _closed(proof, "schema release source bytes file_sha256 runtime_row_sha256 result evidence_sha256", "FILE_ADMISSION_PROOF")
+            _closed(proof, "schema release source bytes file_sha256 runtime_row_sha256 result evidence_sha256 sha256", "FILE_ADMISSION_PROOF")
             need(all(proof[k] == admission[k] for k in ("release", "source", "bytes", "file_sha256", "runtime_row_sha256")),
                  "FILE_ADMISSION_BINDING", status="HARD_STOP")
             expected = {
@@ -836,6 +839,9 @@ def create_qualification_receipt(path, instance_doc, bindings, observations):
     if receipt["status"] in ("DEFER", "NEEDS_OWNER_ACTION", "HARD_STOP", "STOPPED", "AUTONOMY_DISABLED"):
         return receipt
     def publish():
+        # Validate the final file member before the first shared output check.
+        # On NTFS, an existing file plus ':stream' otherwise appears absent.
+        member(Path(path).name)
         for key, snapshot_key in (("policy_sha256", "policy_sha256"), ("amendment_sha256", "amendment_section_sha256"),
                                   ("consent_sha256", "consent_sha256")):
             need(snapshot.get(snapshot_key) == bindings[key], "CURRENT_AUTHORIZATION_DRIFT", status="HARD_STOP")
@@ -868,24 +874,73 @@ def create_qualification_receipt(path, instance_doc, bindings, observations):
     return result
 
 
+def _recover_stage_cli(instance_doc, observers, receipt_path, journal_dir, state_root):
+    """Explicit synthetic-only protective recovery, never a stage retry.
+
+    The private path loader is anchored to this exact toolkit. Even a valid
+    recovery receipt does not qualify a real game-root stage or a launch.
+    """
+    au, ap = api.toolkit_sibling("autonomy"), api.toolkit_sibling("autopilot")
+    stage = api.skse_stage_module()
+    need(same(state_root, api.skse_stage_ledger_root()), "RECOVERY_LEDGER_ROOT",
+         status="HARD_STOP")  # no alternate ledger can hide a pending obligation
+    entry = load_json(receipt_path, canonical_only=True)
+
+    def activity():
+        return bool(ap.owner_processes())
+
+    def formal_state():
+        formal = observers.formal()
+        return "UNCHANGED" if formal.configured and formal.verify()["status"] == "PASS" else "CHANGED"
+
+    def stopped():
+        home = au._local_appdata()
+        need(home is not None, "STOP_UNREADABLE", status="HARD_STOP")
+        return api.ni_lookup(home / "SkyrimModOps/autopilot.stop") != "absent"
+
+    def before_mutation(kind, target):
+        # The entry guard ran before any deletion; changing protections mid-
+        # recovery is a HARD_STOP, never a request to continue deleting.
+        try:
+            need(not activity(), "RECOVERY_OWNER_ACTIVE", status="HARD_STOP")
+            need(formal_state() == "UNCHANGED", "FORMAL_SAVE_PROTECTION_FAILED",
+                 status="HARD_STOP")
+        except Mo2QualificationError as exc:
+            raise stage.SkseStageError(exc.code) from exc
+
+    return stage.recover_interrupted_stage(
+        journal_dir, entry, instance_doc=instance_doc, state_root=state_root,
+        guard_snapshot=au.status(), activity=activity, formal_save=formal_state,
+        stop=stopped, before_mutation=before_mutation,
+        formal_roots=lambda: stage.formal_protected_roots(observers))
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("inspect", "qualify"))
+    parser.add_argument("command", choices=("inspect", "qualify", "recover"))
     parser.add_argument("--instance", required=True)
     parser.add_argument("--context", required=True)
-    parser.add_argument("--receipt")
+    parser.add_argument("--receipt", help="qualification document, or exact staging entry receipt for recover")
     parser.add_argument("--evidence")
     parser.add_argument("--out")
+    parser.add_argument("--journal", help="recover: existing synthetic stage journal directory")
+    parser.add_argument("--state-root", help="recover: exact toolkit-owned durable ledger directory")
     args = parser.parse_args(argv)
     doc = None
     try:
-        need(args.command != "inspect" or not any((args.receipt, args.evidence, args.out)), "INSPECT_READ_ONLY")
-        need(args.command != "qualify" or all((args.receipt, args.evidence, args.out)), "QUALIFICATION_INPUTS")
+        need(args.command != "inspect" or not any((args.receipt, args.evidence, args.out,
+                                                    args.journal, args.state_root)), "INSPECT_READ_ONLY")
+        need(args.command != "qualify" or all((args.receipt, args.evidence, args.out))
+             and not any((args.journal, args.state_root)), "QUALIFICATION_INPUTS")
+        need(args.command != "recover" or all((args.receipt, args.journal, args.state_root))
+             and not any((args.evidence, args.out)), "RECOVERY_INPUTS", status="HARD_STOP")
         doc = load_instance_doc(args.instance)
         observers = Observers(load_json(args.context))
         if args.command == "inspect":
             inspect_first_run(doc, observers)
             result = cli_result(doc, "NOT_QUALIFIED", "INSPECTION_ONLY")
+        elif args.command == "recover":
+            result = _recover_stage_cli(doc, observers, args.receipt, args.journal, args.state_root)
         else:
             observations = {"observers": observers, "receipt": load_json(args.receipt, canonical_only=True), "evidence": load_json(args.evidence)}
             receipt = create_qualification_receipt(args.out, doc, doc["bindings"], observations)
@@ -894,10 +949,13 @@ def main(argv=None):
                 result["owner_action_sha256"] = _owner_action(receipt, Evidence(observations["evidence"]))
                 result = seal(result)
     except Mo2QualificationError as exc:
-        result = cli_result(doc, exc.status, exc.code, entry=args.command)
-    except Exception:
-        result = cli_result(doc, "HARD_STOP", "OPERATION_UNPROVEN", entry=args.command)
-    validate_document(result, "cli")
+        status = "HARD_STOP" if args.command == "recover" else exc.status
+        result = cli_result(doc, status, exc.code, entry="rollback" if args.command == "recover" else args.command)
+    except Exception as exc:
+        status = "HARD_STOP"
+        result = cli_result(doc, status, getattr(exc, "code", "OPERATION_UNPROVEN"),
+                            entry="rollback" if args.command == "recover" else args.command)
+    validate_document(result, "recovery" if result["schema"] == "modops.skse-recovery-result.v1" else "cli")
     print(canonical(result).decode("utf-8"))
     return result["exit_code"]
 
