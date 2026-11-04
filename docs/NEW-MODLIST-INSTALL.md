@@ -4,6 +4,105 @@
 
 **No production catalogue exists.** `tests/test_modops_newinstall.py` uses synthetic candidates, archives, plugins and MO2 instances.
 
+## S7 pure contracts (library, not CLI integration)
+
+`tools/new_modlist.py` and `tools/modops_sort.py` implement the read-only S7
+contract over bounded observations. They do not install, extract, inspect a live
+instance, start a process, publish evidence, or authorize writes. The CLI behavior
+documented below is unchanged by this library slice. Guarded S7 installation,
+live ownership and deployed-view inspection are separate integration work.
+
+- Supply the existing `modops.name_key` as `name_key`; the library does not replace
+  NTFS name comparison with Python case folding. Tests use ASCII-only names.
+- Supply exact independently validated sealed/current observations through
+  `expected`, `sealed_rules`, `sealed_binding` and runner `current`. Passing a
+  document as its own trusted observation does not establish provenance.
+- Plugin lists (sorter plugin rows, runtime base sequence, plugin order and metadata,
+  `Plugin[]` and the order's plugin names) accept up to `PLUGIN_ROWS_MAX = 8192`
+  rows: a legal list holds 254 full plus 4096 light plugins and plugins.txt also
+  lists disabled entries. This is a tool input bound, not an engine statement;
+  every other list keeps its 4096 bound.
+- `evidence` maps safe evidence-root-relative names to already bounded exact bytes.
+  Reference size/SHA256, canonical JSON, closed keys/types and document self-hashes
+  are checked in memory. The caller owns fresh no-follow reads, ancestry,
+  single-link/plain-file checks, process sensors, resource accounting and guards.
+- `sort_mod_priority` returns **highest-first** MO2 asset priority.
+  `sort_plugin_order` returns **earliest-loaded-first** plugins. The graphs are
+  independent: dependency/option rules govern assets; actual TES4 master edges,
+  master flags and explicit plugin rules govern plugins. Base/CC nodes and their
+  exact runtime sequence must be supplied. Missing/undeclared masters, replacement
+  providers, cycles and unbound rules refuse. Category membership is not an input
+  to either sorter. `verify_plugin_order` checks the exact deterministic result.
+  The supplied runtime base sequence must itself respect the actual master edges
+  between base/CC nodes; a contradiction refuses instead of silently reordering.
+- Rules are closed `mod_after` or `plugin_after` records with exact endpoints and
+  a source-kind/SHA256 basis, compared with the independently sealed projection.
+  Pass each sorter its own rule set. Ready-node ties use runtime base order,
+  selected-mod order, then the supplied canonical name.
+- `build_category_map` resolves sealed feature labels against the qualified
+  existing category-name/ID interpretation. Its code-owned taxonomy is:
+  `interface` → User Interface; `weather` → Weather and Lighting;
+  `sound` → Audio; `textures` → Models and Textures; `animation` → Animation;
+  `combat` → Combat; `bugfix` → Bug Fixes; `utility` → Utilities.
+  Unknown features or missing IDs refuse; there is no category-zero fallback.
+  Membership is numerically sorted, with its lowest ID the deterministic primary.
+  The exact `categories.dat` file identity/bytes are bound, never rewritten.
+- `bind_fomod_answers` binds the strict evaluator's complete visible groups,
+  explicit selections, XML/archive/runtime/environment digests and full selected
+  source/destination mapping. It does not interpret XML or choose defaults.
+  Every visible group must be explicitly represented; ambiguous/unknown
+  predicates refuse. Supply the complete provenance-bound inert handoff;
+  a selection refusal exposes it as `InstallError.handoff`, without writing it.
+- `build_file_winner_map` covers single-provider paths as well as collisions,
+  honors enablement and highest-first asset ranks, excludes mod-root `meta.ini`,
+  and refuses file/folder clashes or nonempty overwrite. It does not resolve
+  record conflicts or fabricate packed-archive precedence.
+- Intent, journal, staged binding and receipt validators keep pre-write evidence
+  distinct from post-stage identities. Receipt validation preserves
+  `runtime_ready=false`, `accepted=false` and `NOT_ADMITTED_S7A`.
+  Game/CC inventory equality includes archives and manifest bytes. An UNKNOWN or
+  UNSUPPORTED archive row (every BA2 is UNSUPPORTED, never enabled or disabled by
+  name) stays inventory evidence, but refuses NOT_QUALIFIED when its provider is a
+  selected mod or an associated plugin is in the final plugin order.
+  Journal validation also couples the evidence it can see (a stage write names the Intent work parent for `new_work_root` and otherwise a directory the journal created): the bound Intent and
+  EntryReceipt, one lease pair that must be released before any resolving
+  terminal, recovery proofs that name the open intent, the recoverer's own actor
+  and the matching kind, exclusively created extraction roots, EXTRACTED listing
+  equality, scratch ownership and TREE completion equal to its prebound plan.
+  Closed documents also carry their semantic invariants (resolution/view,
+  slot-release phases, tail snapshots, sorted category rows, highest-enabled
+  winners). Every public validator turns a malformed observation into its closed
+  refusal (`InstallError`/`SortError`), never a leaked low-level exception.
+- `bind_extraction_listing` retains the existing extractor's parsed path, kind,
+  size and CRC observations. ZIP integer CRCs retain their value. Only a zero-byte
+  native FILE may map an absent/empty CRC to `00000000`; malformed nonempty CRCs
+  always refuse. `validate_extraction_listing` distinguishes complete equality
+  from the explicit aborted-extraction subset rule, including directory closure.
+- Extraction and intent recovery validators require the original actor and
+  process/job-end evidence. Partial FILE/TREE copies must match exact bound
+  source prefixes; DIR tails never admit files, even plan-named files. Removal
+  tails admit only exact remaining recorded identities/hashes. Lease/slot
+  replacement refuses, and a vanished TREE root is not recoverable evidence.
+  Path spellings with either separator compare equal under the supplied
+  `name_key`. These validators do not perform cleanup or resume work.
+- Runner admission adds current full-runner and three function pins to the
+  original independently revalidated S5 admission/seal; it never replaces S5.
+  Production requires a Windows-qualified runner contract and its fixture Ref.
+  Synthetic observations establish no Windows or runtime qualification.
+- The pure pending gate validates literal absence, qualified-clear and
+  target-free-acquire observations. It rejects serialized `OWN_OPERATION`:
+  only the integrating live invocation can possess that capability. A qualified
+  ledger binding fixes its anchor at `<target>/modops/s7`, and an absence witness
+  must lie on the literal `modops/s7` or `modops/s5a-qualification.json` chain.
+  Pending-temp validation binds complete original bytes, creator, identity, the
+  embedded EntryReceipt to its Intent and the gap-free
+  PREPARED/remove-intent/removed chain; it never deletes a temporary.
+
+No result from these libraries establishes a successful S7 install or a resolved
+pending operation. Live sensor freshness, guarded mutation, full S5/S5a admission,
+ViewReceipt verification and the runtime/acceptance gates remain mandatory.
+
+
 ```powershell
 # check (the default): nothing is extracted or written except the report
 python tools/modops.py --report install-check.json install-new-modlist --manifest acquisition.json --plan plan.json --candidates candidates.json --request request.json --hardware hardware.json --target-mo2 <MO2> --trial "<label>"

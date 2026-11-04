@@ -6,6 +6,28 @@ Every report keeps `accepted`, `runtime_ready` and `authorizes_write` false. Evi
 
 **No production catalogue exists.** `tests/test_modops_newaudit.py` installs synthetic trials through the real planner/acquirer/installer.
 
+## S7 library evidence boundary
+
+The [S7 pure contracts](NEW-MODLIST-INSTALL.md#s7-pure-contracts-library-not-cli-integration)
+add separate closed documents for independent asset/plugin orders, complete
+loose-file winners, categories, FOMOD answers, extraction and recovery evidence.
+They do not change this audit CLI or retrofit historical install receipts.
+
+An S7 receipt binds the original Intent, post-stage binding, verified journal
+prefix, complete base/CC inventory and profile/mod identities. Its immutable
+before evidence cannot be replaced by a later normalized inventory. A permitted
+normalization is an exact literal newly owned profile-list or mod `meta.ini`
+path with its staged before identity/bytes and independent qualification; no
+wildcards, instance-global categories rewrite or after-the-fact permission.
+
+Pure validation establishes consistency of supplied bounded observations, not
+fresh filesystem or USVFS observations. The integrating auditor must obtain and
+revalidate the actual deployed view and protections separately. Loose-file
+winners do not prove engine BSA precedence; unsupported BA2 and unknown required
+archive enablement cannot be treated as qualified loading. S7 library output
+remains non-runtime-ready, unaccepted and capacity-not-admitted.
+
+
 ```powershell
 python tools/modops.py --report audit.json audit-new-trial --target-mo2 <MO2> --receipt <MO2>\modops\new-installs\<id>\receipt.json [--plan plan.json] [--candidates candidates.json] [--max-files 2000000] [--max-hash-mib 1048576] [--record-overrides]
 ```
