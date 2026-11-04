@@ -24,6 +24,11 @@ class SkseRootStagingTests(unittest.TestCase):
         self.fx = instance_fixtures.InstanceContracts("test_instance_is_new_and_toolkit_owned")
         self.fx.setUp()
         self.addCleanup(self.fx.doCleanups)
+        # The fixture lives under TEST_TMP/RUNNER_TEMP, which on the CI service account is not the process TEMP
+        # (another drive); the synthetic-only rule is about TEMP, so the fixture's parent is this test's TEMP.
+        temp = mock.patch.dict(os.environ, {"TEMP": str(self.fx.tmp.parent), "TMP": str(self.fx.tmp.parent)})
+        temp.start()
+        self.addCleanup(temp.stop)
         self.doc = self.fx.doc
         self.root = self.fx.tmp / "SyntheticStage"
         self.root.mkdir()
