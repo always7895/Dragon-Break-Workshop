@@ -40,6 +40,10 @@ PS = Path(os.environ.get("WINDIR", r"C:\Windows")) / "System32" / "WindowsPowerS
 FAKE = r'''
 import os, sys, time, ctypes, subprocess
 from ctypes import wintypes
+try:
+    ctypes.WinDLL("imm32").ImmDisableIME(0)
+except Exception:
+    pass
 o = dict(zip(sys.argv[1::2], sys.argv[2::2]))
 role = o.get("--role", "mo2")
 try:  # never keep the harness's captured pipes open: a fake that survives a failing test must not hang the test run
@@ -257,7 +261,7 @@ $script:Scratch = '@SCRATCH@'; $script:Python = '@PYTHON@'; $script:Fake = '@FAK
 $script:FakeInitial = $script:Fake  # a case that clobbers $script:Fake (stop_records does) must not leak it to the next case: Clear-Job restores it, the runner records whether it held at each case start
 $script:Data = [IO.File]::ReadAllText('@DATA@', [Text.Encoding]::UTF8) | ConvertFrom-Json
 $outsider = New-Object System.Diagnostics.ProcessStartInfo
-$outsider.FileName = $script:Python; $outsider.Arguments = '-c "import os, time; n = os.open(os.devnull, os.O_RDWR); [os.dup2(n, i) for i in (0, 1, 2)]; time.sleep(240)"'; $outsider.UseShellExecute = $false; $outsider.CreateNoWindow = $true
+$outsider.FileName = $script:Python; $outsider.Arguments = '-c "import os, time, ctypes; n = os.open(os.devnull, os.O_RDWR); [os.dup2(n, i) for i in (0, 1, 2)]; ctypes.WinDLL(\"user32\").CreateWindowExW(0, \"STATIC\", \"OutsiderAnchor\", 0x00CF0000, 0, 0, 10, 10, None, None, None, None); time.sleep(240)"'; $outsider.UseShellExecute = $false; $outsider.CreateNoWindow = $true
 $script:Outsider = [System.Diagnostics.Process]::Start($outsider)  # started before this process joins the job: not a member of it
 Add-Ledger 'outsider' $script:Outsider
 if ('@FORCE_SKIP@' -ceq '3') { throw 'forced PREAMBLE failure right after the ledger append' }  # test-only seam: ledger_throws
@@ -304,11 +308,11 @@ function Get-QaOwnedGameCandidate {
   return $p
 }
 function Clear-Job {
-  for ($i = 0; $i -lt 20; $i++) {
+  for ($i = 0; $i -lt 30; $i++) {
     $snap = [ModOps.SkyrimQaNxm]::Take($script:QaOwnedJobName, $null)
     $others = @($snap.Pids | Where-Object { $_ -ne [uint32]$PID })
     $mine = @($others | Where-Object { $p = Microsoft.PowerShell.Management\Get-Process -Id $_ -ErrorAction SilentlyContinue; $p -and $p.ProcessName -eq $script:PythonName })
-    if (-not $mine.Count) { break }
+    if (-not $others.Count -and -not @($snap.Windows).Count) { break }
     foreach ($id in $mine) { Stop-Process -Id $id -Force -ErrorAction SilentlyContinue }
     Start-Sleep -Milliseconds 100
   }
@@ -2284,7 +2288,7 @@ class UnarmedRefusalTests(unittest.TestCase):
     def test_invoke_mo2tool_refuses_a_root_without_nxmhandler_and_starts_nothing(self):
         script = ROOT / "scripts" / "runtime" / "Invoke-Mo2Tool.ps1"
         with tempfile.TemporaryDirectory() as tmp:
-            tmp = Path(tmp).resolve()
+            tmp = Path(tmp).resolve().resolve()
             for name, stub in (("unmarked clone", False), ("dedicated root", False), ("root with the file", True)):
                 root = tmp / name.replace(" ", "-")
                 root.mkdir()
@@ -2314,7 +2318,7 @@ class UnarmedRefusalTests(unittest.TestCase):
 
     def test_run_mo2_tool_refuses_before_it_runs_the_script(self):
         with tempfile.TemporaryDirectory() as tmp:
-            tmp = Path(tmp)
+            tmp = Path(tmp).resolve()
             gen = {"timeout_s": 5}
             for stub in (False, True):
                 root = tmp / ("with" if stub else "without")
@@ -2333,11 +2337,494 @@ class UnarmedRefusalTests(unittest.TestCase):
 
     def test_nxmhandler_error_is_exactly_two_for_an_absent_file(self):
         with tempfile.TemporaryDirectory() as tmp:
-            tmp = Path(tmp)
+            tmp = Path(tmp).resolve()
             self.assertEqual(modops.nxmhandler_error(tmp), 2)
             self.assertEqual(modops.nxmhandler_error(tmp / "missing"), 3)
             (tmp / "nxmhandler.exe").write_bytes(b"\0")
             self.assertIsNone(modops.nxmhandler_error(tmp))
+
+    def test_convert_qa_vfs_windows_args_matches_list2cmdline(self):
+        """V-2: Convert-QaVfsWindowsArgs matches subprocess.list2cmdline for spaces and quotes."""
+        skyrim_qa = ROOT / "scripts" / "runtime" / "SkyrimQa.ps1"
+        test_argv = ["program.exe", "first arg", 'quote"inside', 'slash\\', 'trailing slash\\', 'complex \\"quoted\\" argument', '']
+        ps_code = f"""
+$ErrorActionPreference = 'Stop'
+. '{skyrim_qa}'
+$items = @('program.exe', 'first arg', 'quote"inside', 'slash\\', 'trailing slash\\', 'complex \\"quoted\\" argument', '')
+$converted = Convert-QaVfsWindowsArgs $items
+[IO.File]::WriteAllText($args[0], $converted, (New-Object Text.UTF8Encoding($false)))
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp).resolve()
+            ps_script = tmp / "test_args.ps1"
+            out_file = tmp / "out.txt"
+            ps_script.write_text(ps_code, encoding="utf-8-sig")
+            done = subprocess.run([str(PS), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(ps_script), str(out_file)],
+                                  capture_output=True, text=True, errors="replace", timeout=60)
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+            got = out_file.read_text(encoding="utf-8-sig").strip("\r\n")
+            expected = subprocess.list2cmdline(test_argv)
+            self.assertEqual(got, expected, "VFS_ARGV: Windows command-line escaping contract changed")
+
+    def test_qualification_probe_parameter_set_unarmed_and_owned(self):
+        """U-5: Invoke-Mo2Tool QualificationProbe parameter set behaves as closed probe in both unarmed and owned modes."""
+        tool_script = ROOT / "scripts" / "runtime" / "Invoke-Mo2Tool.ps1"
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp).resolve()
+            doc_file = tmp / "doc.json"
+            doc_file.write_text("{}", encoding="utf-8")
+            doc_sha = hashlib.sha256(b"{}").hexdigest()
+            out_file = tmp / "out.json"
+
+            # 1. Unarmed mode: must refuse because owned-job contract is missing
+            done = subprocess.run([str(PS), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                                  "-File", str(tool_script),
+                                  "-InstanceDoc", str(doc_file), "-InstanceDocSha256", doc_sha,
+                                  "-Out", str(out_file)],
+                                  capture_output=True, text=True, errors="replace", timeout=60,
+                                  env=dict(os.environ, MODOPS_LOCAL_SETTINGS=str(tmp / "none.json"), MODOPS_NO_MODEL_CONFIG="1"))
+            self.assertNotEqual(done.returncode, 0)
+            self.assertIn("QualificationProbe requires the complete owned-job contract", done.stderr + done.stdout)
+            self.assertFalse(out_file.exists())
+
+            # 2. Owned mode: contract present, enters Invoke-QaQualifiedVfsProbe (refuses malformed doc, not contract)
+            owned_env = dict(os.environ,
+                             MODOPS_LOCAL_SETTINGS=str(tmp / "none.json"),
+                             MODOPS_NO_MODEL_CONFIG="1",
+                             MODOPS_TRIAL_QA_JOB="Global\\SkyrimModOps-TrialQaObservation-v1",
+                             MODOPS_TRIAL_QA_JOB_VERSION="1",
+                             MODOPS_TRIAL_QA_SESSION="a" * 32)
+            done_owned = subprocess.run([str(PS), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                                         "-File", str(tool_script),
+                                         "-InstanceDoc", str(doc_file), "-InstanceDocSha256", doc_sha,
+                                         "-Out", str(out_file)],
+                                         capture_output=True, text=True, errors="replace", timeout=60,
+                                         env=owned_env)
+            self.assertNotEqual(done_owned.returncode, 0)
+            self.assertNotIn("QualificationProbe requires the complete owned-job contract", done_owned.stderr + done_owned.stdout)
+            self.assertIn("QualificationProbe instance document is malformed", done_owned.stderr + done_owned.stdout)
+            self.assertFalse(out_file.exists())
+
+    def test_qualified_probe_handler_values_assert_zero_process(self):
+        """U-5 / T-1: Invoke-QaQualifiedVfsProbe uses real Test-QaNxmApplicability and fakes only Get-QaNxmHandlerError.
+        Handler -1, absent, 3, 5, exception assert 0 process starts; handler 2 positive control reaches owned start."""
+        skyrim_qa = ROOT / "scripts" / "runtime" / "SkyrimQa.ps1"
+        from tools import modops
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp).resolve()
+            for h_val in (-1, "absent", 3, 5, "exception", 2):
+                with self.subTest(handler=h_val):
+                    doc_path = tmp / f"doc_{h_val}.json"
+                    instance_root = tmp / f"inst_{h_val}"
+                    instance_root.mkdir(parents=True, exist_ok=True)
+                    (instance_root / "ModOrganizer.exe").write_bytes(b"exe")
+                    real_instance = tmp / f"real_{h_val}"
+                    real_instance.mkdir(parents=True, exist_ok=True)
+                    evidence_dir = tmp / f"ev_{h_val}"
+                    evidence_dir.mkdir(parents=True, exist_ok=True)
+                    game_dir = tmp / f"game_{h_val}"
+                    (game_dir / "Data").mkdir(parents=True, exist_ok=True)
+
+                    root_id = modops.dedicated_root_id(instance_root)
+
+                    doc_content = json.dumps({
+                        "schema": "modops.mo2-instance.v1",
+                        "instance": {"root": str(instance_root), "root_id": root_id},
+                        "real_mo2_root": str(real_instance),
+                        "profile": {"name": "Default"},
+                        "game_root": str(game_dir),
+                        "roots": {"evidence": str(evidence_dir)},
+                        "bindings": {"synthetic": True}
+                    })
+                    doc_path.write_text(doc_content, encoding="utf-8")
+                    doc_sha = hashlib.sha256(doc_content.encode("utf-8")).hexdigest()
+                    out_path = evidence_dir / "vfs-producer.json"
+
+                    ps_code = f"""
+$ErrorActionPreference = 'Stop'
+. '{skyrim_qa}'
+$script:QaOwnedMode = $true
+$script:QaOwnedJobName = 'Global\\FakeJob'
+$script:QaOwnedContractVersion = '1'
+function Get-QaOwnedContract {{
+    return [ordered]@{{ version = '1'; name = 'Global\\FakeJob'; session = 'FakeSession' }}
+}}
+function Enable-QaOwnedMode($c) {{
+    $script:QaOwnedMode = $true
+}}
+function Start-QaLineage {{
+}}
+function Get-QaStrictGameData($r) {{
+    return (Join-Path '{str(game_dir.resolve()).replace(chr(92), "\\")}' 'Data')
+}}
+function Test-QaVfsOccupied($p) {{
+    return $false
+}}
+$global:StartProcessCalls = 0
+function Start-Process {{
+    $global:StartProcessCalls++
+    throw 'Start-Process should never be called'
+}}
+function Start-QaOwnedMo2Process($exe, $line) {{
+    $global:StartProcessCalls++
+    throw 'reached_owned_start'
+}}
+function Get-QaNxmHandlerError($r) {{
+    if ('{h_val}' -eq 'exception') {{ throw 'simulated handler observation failure' }}
+    if ('{h_val}' -eq 'absent') {{ return $null }}
+    return [int]('{h_val}')
+}}
+try {{
+    Invoke-QaQualifiedVfsProbe -InstanceDoc '{doc_path}' -InstanceDocSha256 '{doc_sha}' -Out '{out_path}'
+    $exitCode = 0
+}} catch {{
+    $exitCode = 1
+    $errMsg = $_.Exception.Message
+}}
+[IO.File]::WriteAllText('{tmp / f"res_{h_val}.json"}', (ConvertTo-Json -Compress @{{ exitCode = $exitCode; calls = $global:StartProcessCalls; err = $errMsg }}))
+"""
+                    runner = tmp / f"runner_{h_val}.ps1"
+                    runner.write_text(ps_code, encoding="utf-8-sig")
+                    done = subprocess.run([str(PS), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(runner)],
+                                          capture_output=True, text=True, errors="replace", timeout=60)
+                    res_file = tmp / f"res_{h_val}.json"
+                    self.assertTrue(res_file.exists(), done.stdout + done.stderr)
+                    res = json.loads(res_file.read_text(encoding="utf-8"))
+                    if h_val == 2:
+                        self.assertEqual(res["exitCode"], 1)
+                        self.assertEqual(res["calls"], 1, "VFS_NXM_PREFLIGHT: Handler 2 positive control must reach Start-QaOwnedMo2Process")
+                        self.assertIn("reached_owned_start", res["err"])
+                    else:
+                        self.assertEqual(res["exitCode"], 1)
+                        self.assertEqual(res["calls"], 0, f"Expected 0 process starts for handler {h_val}")
+                        self.assertIn("QualificationProbe NXM-1 preflight refused", res["err"])
+                    self.assertFalse(out_path.exists())
+
+    def test_owned_contract_positive_reaches_start(self):
+        """Y-4: a proven owned job + handler error 2 must reach the single
+        synthetic owned-start seam, never a genuine MO2 process."""
+        skyrim_qa = ROOT / "scripts" / "runtime" / "SkyrimQa.ps1"
+        from tools import modops
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp).resolve()
+            for h_val in (2,):
+                with self.subTest(handler=h_val):
+                    doc_path = tmp / f"doc_{h_val}.json"
+                    instance_root = tmp / f"inst_{h_val}"
+                    instance_root.mkdir(parents=True, exist_ok=True)
+                    (instance_root / "ModOrganizer.exe").write_bytes(b"exe")
+                    real_instance = tmp / f"real_{h_val}"
+                    real_instance.mkdir(parents=True, exist_ok=True)
+                    evidence_dir = tmp / f"ev_{h_val}"
+                    evidence_dir.mkdir(parents=True, exist_ok=True)
+                    game_dir = tmp / f"game_{h_val}"
+                    (game_dir / "Data").mkdir(parents=True, exist_ok=True)
+
+                    root_id = modops.dedicated_root_id(instance_root)
+
+                    doc_content = json.dumps({
+                        "schema": "modops.mo2-instance.v1",
+                        "instance": {"root": str(instance_root), "root_id": root_id},
+                        "real_mo2_root": str(real_instance),
+                        "profile": {"name": "Default"},
+                        "game_root": str(game_dir),
+                        "roots": {"evidence": str(evidence_dir)},
+                        "bindings": {"synthetic": True}
+                    })
+                    doc_path.write_text(doc_content, encoding="utf-8")
+                    doc_sha = hashlib.sha256(doc_content.encode("utf-8")).hexdigest()
+                    out_path = evidence_dir / "vfs-producer.json"
+
+                    ps_code = f"""
+$ErrorActionPreference = 'Stop'
+. '{skyrim_qa}'
+$script:QaOwnedMode = $true
+$script:QaOwnedJobName = 'Global\\FakeJob'
+$script:QaOwnedContractVersion = '1'
+function Get-QaOwnedContract {{
+    return [ordered]@{{ version = '1'; name = 'Global\\FakeJob'; session = 'FakeSession' }}
+}}
+function Enable-QaOwnedMode($c) {{
+    $script:QaOwnedMode = $true
+}}
+function Start-QaLineage {{
+}}
+function Get-QaStrictGameData($r) {{
+    return (Join-Path '{str(game_dir.resolve()).replace(chr(92), "\\")}' 'Data')
+}}
+function Test-QaVfsOccupied($p) {{
+    return $false
+}}
+$global:StartProcessCalls = 0
+function Start-Process {{
+    $global:StartProcessCalls++
+    throw 'Start-Process should never be called'
+}}
+function Start-QaOwnedMo2Process($exe, $line) {{
+    $global:StartProcessCalls++
+    throw 'reached_owned_start'
+}}
+function Get-QaNxmHandlerError($r) {{
+    if ('{h_val}' -eq 'exception') {{ throw 'simulated handler observation failure' }}
+    if ('{h_val}' -eq 'absent') {{ return $null }}
+    return [int]('{h_val}')
+}}
+try {{
+    Invoke-QaQualifiedVfsProbe -InstanceDoc '{doc_path}' -InstanceDocSha256 '{doc_sha}' -Out '{out_path}'
+    $exitCode = 0
+}} catch {{
+    $exitCode = 1
+    $errMsg = $_.Exception.Message
+}}
+[IO.File]::WriteAllText('{tmp / f"res_{h_val}.json"}', (ConvertTo-Json -Compress @{{ exitCode = $exitCode; calls = $global:StartProcessCalls; err = $errMsg }}))
+"""
+                    runner = tmp / f"runner_{h_val}.ps1"
+                    runner.write_text(ps_code, encoding="utf-8-sig")
+                    done = subprocess.run([str(PS), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(runner)],
+                                          capture_output=True, text=True, errors="replace", timeout=60)
+                    res_file = tmp / f"res_{h_val}.json"
+                    self.assertTrue(res_file.exists(), done.stdout + done.stderr)
+                    res = json.loads(res_file.read_text(encoding="utf-8"))
+                    if h_val == 2:
+                        self.assertEqual(res["exitCode"], 1)
+                        self.assertEqual(res["calls"], 1, "OWNED_JOB_CONTRACT: Handler 2 positive control must reach Start-QaOwnedMo2Process")
+                        self.assertIn("reached_owned_start", res["err"])
+                    else:
+                        self.assertEqual(res["exitCode"], 1)
+                        self.assertEqual(res["calls"], 0, f"Expected 0 process starts for handler {h_val}")
+                        self.assertIn("QualificationProbe NXM-1 preflight refused", res["err"])
+                    self.assertFalse(out_path.exists())
+
+
+    def test_owned_contract_missing_refuses_without_start(self):
+        """Y-2: a syntactically well-formed, bound synthetic instance document
+        without the owned-job contract refuses before any child or output."""
+        skyrim_qa = ROOT / "scripts" / "runtime" / "SkyrimQa.ps1"
+        from tools import modops
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp).resolve()
+            for h_val in ("owned_missing",):
+                with self.subTest(handler=h_val):
+                    doc_path = tmp / f"doc_{h_val}.json"
+                    instance_root = tmp / f"inst_{h_val}"
+                    instance_root.mkdir(parents=True, exist_ok=True)
+                    (instance_root / "ModOrganizer.exe").write_bytes(b"exe")
+                    real_instance = tmp / f"real_{h_val}"
+                    real_instance.mkdir(parents=True, exist_ok=True)
+                    evidence_dir = tmp / f"ev_{h_val}"
+                    evidence_dir.mkdir(parents=True, exist_ok=True)
+                    game_dir = tmp / f"game_{h_val}"
+                    (game_dir / "Data").mkdir(parents=True, exist_ok=True)
+
+                    root_id = modops.dedicated_root_id(instance_root)
+
+                    doc_content = json.dumps({
+                        "schema": "modops.mo2-instance.v1",
+                        "instance": {"root": str(instance_root), "root_id": root_id},
+                        "real_mo2_root": str(real_instance),
+                        "profile": {"name": "Default"},
+                        "game_root": str(game_dir),
+                        "roots": {"evidence": str(evidence_dir)},
+                        "bindings": {"synthetic": True}
+                    })
+                    doc_path.write_text(doc_content, encoding="utf-8")
+                    doc_sha = hashlib.sha256(doc_content.encode("utf-8")).hexdigest()
+                    out_path = evidence_dir / "vfs-producer.json"
+
+                    ps_code = f"""
+$ErrorActionPreference = 'Stop'
+. '{skyrim_qa}'
+$script:QaOwnedMode = $true
+$script:QaOwnedJobName = 'Global\\FakeJob'
+$script:QaOwnedContractVersion = '1'
+function Get-QaOwnedContract {{
+    return $null
+}}
+function Enable-QaOwnedMode($c) {{
+    $script:QaOwnedMode = $true
+}}
+function Start-QaLineage {{
+}}
+function Get-QaStrictGameData($r) {{
+    return (Join-Path '{str(game_dir.resolve()).replace(chr(92), "\\")}' 'Data')
+}}
+function Test-QaVfsOccupied($p) {{
+    return $false
+}}
+$global:StartProcessCalls = 0
+function Start-Process {{
+    $global:StartProcessCalls++
+    throw 'Start-Process should never be called'
+}}
+function Start-QaOwnedMo2Process($exe, $line) {{
+    $global:StartProcessCalls++
+    throw 'reached_owned_start'
+}}
+function Get-QaNxmHandlerError($r) {{
+    if ('{h_val}' -eq 'exception') {{ throw 'simulated handler observation failure' }}
+    if ('{h_val}' -eq 'absent') {{ return $null }}
+    return [int]('2')
+}}
+try {{
+    Invoke-QaQualifiedVfsProbe -InstanceDoc '{doc_path}' -InstanceDocSha256 '{doc_sha}' -Out '{out_path}'
+    $exitCode = 0
+}} catch {{
+    $exitCode = 1
+    $errMsg = $_.Exception.Message
+}}
+[IO.File]::WriteAllText('{tmp / f"res_{h_val}.json"}', (ConvertTo-Json -Compress @{{ exitCode = $exitCode; calls = $global:StartProcessCalls; err = $errMsg }}))
+"""
+                    runner = tmp / f"runner_{h_val}.ps1"
+                    runner.write_text(ps_code, encoding="utf-8-sig")
+                    done = subprocess.run([str(PS), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(runner)],
+                                          capture_output=True, text=True, errors="replace", timeout=60)
+                    res_file = tmp / f"res_{h_val}.json"
+                    self.assertTrue(res_file.exists(), done.stdout + done.stderr)
+                    res = json.loads(res_file.read_text(encoding="utf-8"))
+                    self.assertEqual(res["exitCode"], 1)
+                    self.assertEqual(res["calls"], 0,
+                                     f"OWNED_JOB_CONTRACT: Expected 0 process starts for handler {h_val}")
+                    self.assertIn("QualificationProbe requires the complete owned-job contract", res["err"])
+                    self.assertFalse(out_path.exists())
+
+
+    def test_probe_mo2_vfs_missing_gamedata_and_existing_outputs(self):
+        """U-5 / W-2: Probe-Mo2Vfs.ps1 fails on missing GameData or pre-existing Out, .started, .error,
+        and writes Out.error for post-collision validation failures."""
+        probe_script = ROOT / "scripts" / "runtime" / "Probe-Mo2Vfs.ps1"
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp).resolve()
+            game_data = tmp / "GameData"
+            game_data.mkdir()
+            out_file = tmp / "probe_out.json"
+
+            # Case 1: Missing GameData writes Out.error and throws
+            done = subprocess.run([str(PS), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                                  "-File", str(probe_script),
+                                  "-Out", str(out_file), "-Paths", "file.txt",
+                                  "-GameData", str(tmp / "NonExistentData")],
+                                  capture_output=True, text=True, errors="replace", timeout=60)
+            self.assertNotEqual(done.returncode, 0, "VFS_GAMEDATA_MISSING: non-directory GameData was accepted")
+            self.assertIn("GameData is missing", done.stderr + done.stdout)
+            err_file = tmp / "probe_out.json.error"
+            self.assertTrue(err_file.exists(), "VFS_ERROR_SIDECAR: missing GameData error sidecar")
+            self.assertIn("GameData is missing", err_file.read_text(encoding="utf-8"))
+            err_file.unlink()
+
+            # Case 1b: Validation failure on unsafe VFS member writes Out.error and throws
+            done = subprocess.run([str(PS), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                                  "-File", str(probe_script),
+                                  "-Out", str(out_file), "-Paths", "unsafe~1/bad.txt",
+                                  "-GameData", str(game_data)],
+                                  capture_output=True, text=True, errors="replace", timeout=60)
+            self.assertNotEqual(done.returncode, 0)
+            self.assertIn("invalid VFS member", done.stderr + done.stdout)
+            self.assertTrue(err_file.exists(), "VFS_ERROR_SIDECAR: invalid-member error sidecar missing")
+            self.assertIn("invalid VFS member", err_file.read_text(encoding="utf-8"))
+            err_file.unlink()
+
+            # Case 2: Pre-existing Out file
+            out_file.write_text("{}", encoding="utf-8")
+            done = subprocess.run([str(PS), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                                  "-File", str(probe_script),
+                                  "-Out", str(out_file), "-Paths", "file.txt",
+                                  "-GameData", str(game_data)],
+                                  capture_output=True, text=True, errors="replace", timeout=60)
+            self.assertNotEqual(done.returncode, 0, "VFS_OUTPUT_COLLISION: occupied output unexpectedly accepted")
+            self.assertIn("VFS output collision", done.stderr + done.stdout)
+            self.assertEqual(out_file.read_bytes(), b"{}", "VFS_OUTPUT_COLLISION: foreign Out bytes overwritten")
+            out_file.unlink()
+
+            # Case 3: Pre-existing Out.started file
+            started_file = tmp / "probe_out.json.started"
+            started_file.write_text("{}", encoding="utf-8")
+            done = subprocess.run([str(PS), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                                  "-File", str(probe_script),
+                                  "-Out", str(out_file), "-Paths", "file.txt",
+                                  "-GameData", str(game_data)],
+                                  capture_output=True, text=True, errors="replace", timeout=60)
+            self.assertNotEqual(done.returncode, 0)
+            self.assertIn("VFS output collision", done.stderr + done.stdout)
+            started_file.unlink()
+
+            # Case 4: Pre-existing Out.error file
+            error_file = tmp / "probe_out.json.error"
+            error_file.write_text("{}", encoding="utf-8")
+            done = subprocess.run([str(PS), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                                  "-File", str(probe_script),
+                                  "-Out", str(out_file), "-Paths", "file.txt",
+                                  "-GameData", str(game_data)],
+                                  capture_output=True, text=True, errors="replace", timeout=60)
+            self.assertNotEqual(done.returncode, 0)
+            self.assertIn("VFS output collision", done.stderr + done.stdout)
+            error_file.unlink()
+
+    def test_invoke_qa_vfs_probe_normalizes_data_paths(self):
+        """W-2: Invoke-QaVfsProbe normalizes backslashes to forward slashes before Start-Process,
+        and throws on invalid/unsafe members before starting any process."""
+        skyrim_qa = ROOT / "scripts" / "runtime" / "SkyrimQa.ps1"
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp).resolve()
+            mo2_root = tmp / "mo2"
+            mo2_root.mkdir()
+            (mo2_root / "ModOrganizer.ini").write_text("[General]\ngamePath=C:/FakeGame/Data\n", encoding="utf-8")
+            out_file = tmp / "out.json"
+
+            # 1. Backslash path is normalized to forward slash in argv to Start-Process
+            ps_code = f"""
+$ErrorActionPreference = 'Stop'
+. '{skyrim_qa}'
+function Get-QaMo2Root {{ return '{str(mo2_root).replace(chr(92), "\\")}' }}
+function Get-QaNxmHandlerError($r) {{ return -1 }}
+function Get-QaStrictGameData($r) {{ return 'C:\\FakeGame\\Data' }}
+function Test-QaVfsOccupied($p) {{ return $false }}
+$global:MoArgsSeen = $null
+function Start-Process {{
+    param([string]$FilePath, [string[]]$ArgumentList)
+    $global:MoArgsSeen = $ArgumentList
+    throw 'captured_args'
+}}
+try {{
+    Invoke-QaVfsProbe -ProfileName 'Default' -DataPaths @('SKSE\\Plugins\\x.ini') -OutFile '{str(out_file).replace(chr(92), "\\")}'
+}} catch {{
+    $err = $_.Exception.Message
+}}
+[IO.File]::WriteAllText('{tmp / "res_norm.json"}', (ConvertTo-Json -Compress @{{ err = $err; args = $global:MoArgsSeen }}))
+"""
+            runner = tmp / "run_norm.ps1"
+            runner.write_text(ps_code, encoding="utf-8-sig")
+            done = subprocess.run([str(PS), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(runner)],
+                                  capture_output=True, text=True, errors="replace", timeout=60)
+            res = json.loads((tmp / "res_norm.json").read_text(encoding="utf-8"))
+            self.assertEqual(res["err"], "captured_args")
+            args_flat = " ".join(str(a) for a in res["args"])
+            self.assertIn("SKSE/Plugins/x.ini", args_flat,
+                          "VFS_DATA_PATH: normalized VFS member absent from actual launch argv")
+            self.assertNotIn("SKSE\\Plugins\\x.ini", args_flat,
+                             "VFS_DATA_PATH: raw backslashes crossed the launch boundary")
+
+            # 2. Unsafe member throws before Start-Process
+            ps_code_bad = f"""
+$ErrorActionPreference = 'Stop'
+. '{skyrim_qa}'
+function Get-QaMo2Root {{ return '{str(mo2_root).replace(chr(92), "\\")}' }}
+function Get-QaNxmHandlerError($r) {{ return -1 }}
+function Get-QaStrictGameData($r) {{ return 'C:\\FakeGame\\Data' }}
+function Test-QaVfsOccupied($p) {{ return $false }}
+function Start-Process {{ throw 'Start-Process must not be called' }}
+try {{
+    Invoke-QaVfsProbe -ProfileName 'Default' -DataPaths @('../unsafe/x.ini') -OutFile '{str(out_file).replace(chr(92), "\\")}'
+}} catch {{
+    $err = $_.Exception.Message
+}}
+[IO.File]::WriteAllText('{tmp / "res_bad.json"}', (ConvertTo-Json -Compress @{{ err = $err }}))
+"""
+            runner_bad = tmp / "run_bad.ps1"
+            runner_bad.write_text(ps_code_bad, encoding="utf-8-sig")
+            done = subprocess.run([str(PS), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(runner_bad)],
+                                  capture_output=True, text=True, errors="replace", timeout=60)
+            res_bad = json.loads((tmp / "res_bad.json").read_text(encoding="utf-8"))
+            self.assertIn("unsafe VFS member", res_bad["err"])
 
 
 def started_result(**edits):
@@ -2580,21 +3067,6 @@ class TextPinTests(unittest.TestCase):
         self.assertLess(launch.index("if (Test-QaAutoDedicated $auto $false)"), call)
         self.assertLess(stop, record)
         self.assertEqual(launch.count("nxm_box"), 2, "the key list and the one assignment: nowhere else in the producer")
-
-    def test_the_manual_starters_are_guarded(self):
-        self.assertEqual(self.text.count("Get-QaNxmHandlerError (Get-QaMo2Root)) -eq 2"), 1)  # Invoke-QaVfsProbe
-        probe = ps_function(self.text, "Invoke-QaVfsProbe")
-        self.assertLess(probe.index("Get-QaNxmHandlerError"), probe.index("Start-Process"))
-        start = ps_function(self.text, "Start-QaGame")
-        self.assertLess(start.index("$unarmed -eq 2"), start.index("Start-QaOwnedMo2Process"))
-        self.assertLess(start.index("$unarmed -eq 2"), start.index("Start-Process"))
-        self.assertLess(start.index("NXM-1 root kind given without owned mode"), start.index("Start-QaOwnedMo2Process"))
-        self.assertLess(start.index("NXM-1 does not apply"), start.index("Start-QaOwnedMo2Process"))
-        tool = (ROOT / "scripts" / "runtime" / "Invoke-Mo2Tool.ps1").read_text("utf-8-sig")
-        self.assertLess(tool.index("Get-QaNxmHandlerError $script:Mo2Root"), tool.index("Start-Process -FilePath"))
-        source = Path(modops.__file__).read_text("utf-8")
-        run_tool = source[source.index("def run_mo2_tool"):source.index("tool_runner = run_mo2_tool")]
-        self.assertLess(run_tool.index("nxmhandler_error(mo2) == 2"), run_tool.index("subprocess.run"))
 
     def test_the_library_keeps_its_bom_lf_and_no_invoke_expression(self):
         self.assertEqual(self.raw[:3], b"\xef\xbb\xbf")

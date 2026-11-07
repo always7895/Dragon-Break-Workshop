@@ -16,10 +16,15 @@ namespace SkyrimModOps
         Button start, stop, clear, refresh, cancel, restore;
         Dictionary<string, object> policyStatus;
         bool checking;
+        // True only after the user explicitly invokes the launch-recovery
+        // dispatch seam. Querying SKSE staging can never set this flag.
+        bool explicitRestoreDispatched;
         int generation;
         // observed launch: the checkbox, the labels it switches, the dedicated root as read at the last build or refresh, and the last dedicated-instance check
         CheckBox observed;
-        Label introNote, targetNote, targetLine, seriesRules, seriesCancel, observedWhy, restoreGuidance, restoreResult;
+        Label introNote, targetNote, targetLine, seriesRules, seriesCancel, observedWhy, restoreGuidance, restoreResult, stageGuidance;
+        StagingPending.Result stagingState;
+        DateTime stagingCheckedUtc = DateTime.MinValue;
         string dedicatedRoot = "";
         bool? dedicatedOk;
         // the observed start, from the click until Dispatch or an abort: the auto-untick and the view are frozen, and the view follows the captured run
@@ -94,9 +99,19 @@ namespace SkyrimModOps
             // The pending launch-restore marker: its guidance shows whenever the marker exists, whatever the last report said; Restore only for a readable marker and an idle launcher.
             restoreGuidance = Theme.Line("", Theme.Bad, inner); restoreGuidance.Visible = false; card.Controls.Add(restoreGuidance);
             restore = Theme.Secondary(Lang.T("ap.restoreinstance")); restore.Visible = false;
-            restore.Click += delegate { if (Visible) { host.RestoreInstance(); } };
+            restore.Click += delegate {
+                if (Visible) {
+                    explicitRestoreDispatched = StagingPending.DispatchExplicitLaunchRecovery(
+                        delegate { host.RestoreInstance(); });
+                    UpdateLive();
+                }
+            };
             card.Controls.Add(restore);
             restoreResult = Theme.Muted("", inner); restoreResult.Visible = false; card.Controls.Add(restoreResult);
+            // The SKSE staging ledger is NOT the MO2 launch-restore marker.
+            // Show receipt-bound recovery guidance, never a generic Restore button.
+            stageGuidance = Theme.Line("", Theme.Bad, inner);
+            stageGuidance.Visible = false; card.Controls.Add(stageGuidance);
             if (host.AutopilotRecoveryAvailable)
             {
                 Button recover = Theme.Secondary(Lang.T("ap.recovery"));
@@ -121,16 +136,28 @@ namespace SkyrimModOps
         {
             if (!Visible) { return; }
             AutopilotRun.Entry pending = AutopilotRun.PendingStop(Places.Data);
+            if (stagingState == null || (DateTime.UtcNow - stagingCheckedUtc).TotalSeconds >= 5)
+            { stagingState = StagingPending.Query(); stagingCheckedUtc = DateTime.UtcNow; }
+            bool stagingBlocked = stagingState.Blocked;
+            stageGuidance.Visible = stagingBlocked;
+            stageGuidance.Text = stagingBlocked ? Lang.T("ap.stage.pending") + " (" + stagingState.Reason + ")\n" + Lang.T("ap.stage.recover") : "";
             stop.Enabled = true;
             cancel.Enabled = host.HasAutopilotSeries || host.HasCarriedBudget;
             clear.Visible = pending.Pending; clear.Enabled = !host.AutopilotRunning;
             refresh.Enabled = !checking && !host.AutopilotOccupied && !starting;
             string guard = ObservedGuardNow();
-            if (observed.Checked && guard != null && !starting) { observed.Checked = false; }
-            observed.Enabled = guard == null;
-            if (checking || starting) { observed.Enabled = false; }  // frozen for every start: a start in progress never meets a changed checkbox
-            observedWhy.Text = guard == null ? "" : Lang.T("ap.observed.off." + guard);
-            start.Enabled = !checking && !host.AutopilotOccupied && !starting && !pending.Pending && AutopilotRun.StartAllowed(policyStatus) && !host.NewRunsBlocked && (!observed.Checked || guard == null);
+            // All live controls consume the same evaluated safety interlock.
+            // No independent page predicate is allowed to bypass staging.
+            StagingPending.LiveState state = StagingPending.EvaluateLiveState(
+                checking: checking, occupied: host.AutopilotOccupied,
+                starting: starting, pendingStop: pending.Pending,
+                staging: stagingState, policyStatus: policyStatus,
+                newRunsBlocked: host.NewRunsBlocked, observedChecked: observed.Checked,
+                guard: guard, restoreDispatched: explicitRestoreDispatched);
+            observed.Checked = state.ObservedChecked;
+            observed.Enabled = state.ObservedEnabled;
+            observedWhy.Text = stagingBlocked ? Lang.T("ap.observed.off.STAGING_PENDING") : guard == null ? "" : Lang.T("ap.observed.off." + guard);
+            start.Enabled = state.StartEnabled;
             LaunchRecovery.Marker unused;
             LaunchRecovery.MarkerKind kind = string.IsNullOrEmpty(dedicatedRoot) || !Path.IsPathRooted(dedicatedRoot) ? LaunchRecovery.MarkerKind.Absent : LaunchRecovery.ReadMarker(dedicatedRoot, out unused);
             restoreGuidance.Visible = LaunchRecovery.GuidanceVisible(kind);
@@ -217,6 +244,9 @@ namespace SkyrimModOps
                     bool? ok = exit == AutopilotRun.StatusBusy ? (bool?)null : exit == 0 && DedicatedMark.CheckPassed(bytes, root);
                     dedicatedOk = ok;
                     UpdateLive();
+                    // Independent read-only stage ledger query at the last
+                    // asynchronous handoff; Python still owns dispatch refusal.
+                    if (StagingPending.Query().Blocked) { ok = null; }
                     if (continuation != null) { continuation(ok); }
                 }
                 catch (Exception ex) { if (!starting) { throw; } FailStart(ex); }
@@ -246,16 +276,19 @@ namespace SkyrimModOps
                 AutopilotRun.Session s = ownerSession ?? (observedRun ? AutopilotRun.NewObservedSession(Places.Data, target, sourceDownloads, DateTime.UtcNow) : AutopilotRun.NewSession(Places.Data, target, sourceDownloads, DateTime.UtcNow));
                 if (!observedRun) { s.SeriesSpent = AutopilotRun.Spend.Zero; }
                 if (AutopilotRun.PendingStop(Places.Data).Pending) { throw new IOException(Lang.T("ap.pending")); }
+                if (StagingPending.Query().Blocked) { throw new IOException(Lang.T("ap.stage.pending")); }
                 if (!AutopilotRun.Fresh(s)) { throw new IOException(Lang.F("qa.folderexists", s.RunDir)); }
                 if (s.ObservedLaunch || s.OwnerHandoffSha256 != null) { starting = true; startingSession = s; ApplyObservedView(); }
                 Refresh(delegate(int exit, Dictionary<string, object> result) {
                     if (!host.AutopilotTokenValid(token) || exit != 0 || !AutopilotRun.StartAllowed(result) || host.AutopilotOccupied ||
                         AutopilotRun.PendingStop(Places.Data).Pending || !AutopilotRun.Fresh(s)) { EndStart(false); return; }
+                    if (StagingPending.Query().Blocked) { EndStart(false); return; }
                     if (s.OwnerHandoffSha256 != null)
                     {
                         CheckDedicated(s.Target, delegate(bool? ok) {
                             if (ok != true || !SavedRootIs(s.Target) || !host.AutopilotTokenValid(token) || host.NewRunsBlocked ||
                                 host.AutopilotOccupied || AutopilotRun.PendingStop(Places.Data).Pending || !AutopilotRun.Fresh(s)) { EndStart(false); return; }
+                            if (StagingPending.Query().Blocked) { EndStart(false); return; }
                             Dispatch(token, s);
                         });
                         return;

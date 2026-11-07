@@ -102,6 +102,20 @@ No result from these libraries establishes a successful S7 install or a resolved
 pending operation. Live sensor freshness, guarded mutation, full S5/S5a admission,
 ViewReceipt verification and the runtime/acceptance gates remain mandatory.
 
+### S5a B2 qualification and staging interlocks
+
+Before any acquisition network or cache write, and before any new modlist
+installation or trial dispatch:
+- A matching, current S5a `QUALIFIED` sidecar receipt must exist, proving both
+  successful synthetic SKSE staging/rollback and live qualified VFS probe
+  execution (`vfs_status=QUALIFIED`, NXM-1 single-close verified, exact profile
+  lists and unchanged protected roots).
+- `require_no_pending_rollback` is enforced at run startup, ownership handoffs,
+  acquisition dispatches, and trial launch boundaries. An unsettled staging
+  ledger entry (`STAGED_AWAITING_ROLLBACK` or `ROLLBACK_DEFERRED`) blocks all new
+  acquisition, staging, and launch across instances sharing that game root.
+
+
 
 ```powershell
 # check (the default): nothing is extracted or written except the report

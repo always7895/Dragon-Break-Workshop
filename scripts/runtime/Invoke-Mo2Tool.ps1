@@ -2,21 +2,35 @@
 # Called by `tools/modops.py generate`. It never focuses or types into any window: it only watches the tool process,
 # its log and the standard dialogs that process owns. A dialog that does not match -SuccessDialog kills the tool (exit 3).
 # Exit codes: 0 finished, 1 error, 2 the tool never started, 3 unknown dialog, 4 timeout.
+[CmdletBinding(DefaultParameterSetName = 'Generic')]
 param(
-  [Parameter(Mandatory = $true)][string]$ProfileName,
-  [Parameter(Mandatory = $true)][string]$Executable,
-  [Parameter(Mandatory = $true)][string]$ToolImage,
+  [Parameter(ParameterSetName = 'Generic', Mandatory = $true)][string]$ProfileName,
+  [Parameter(ParameterSetName = 'Generic', Mandatory = $true)][string]$Executable,
+  [Parameter(ParameterSetName = 'Generic', Mandatory = $true)][string]$ToolImage,
   [Parameter(Mandatory = $true)][string]$Out,
-  [string]$Arguments = '',
-  [string]$LogPath = '',
-  [string]$DonePattern = '',
-  [switch]$CloseOnDone,
-  [string]$SuccessDialog = '',
-  [string]$IgnoreDialog = '',
-  [int]$TimeoutSec = 900,
-  [string]$Mo2Root = ''
+  [Parameter(ParameterSetName = 'Generic')][string]$Arguments = '',
+  [Parameter(ParameterSetName = 'Generic')][string]$LogPath = '',
+  [Parameter(ParameterSetName = 'Generic')][string]$DonePattern = '',
+  [Parameter(ParameterSetName = 'Generic')][switch]$CloseOnDone,
+  [Parameter(ParameterSetName = 'Generic')][string]$SuccessDialog = '',
+  [Parameter(ParameterSetName = 'Generic')][string]$IgnoreDialog = '',
+  [Parameter(ParameterSetName = 'Generic')][int]$TimeoutSec = 900,
+  [Parameter(ParameterSetName = 'Generic')][string]$Mo2Root = '',
+  [Parameter(ParameterSetName = 'QualificationProbe', Mandatory = $true)][string]$InstanceDoc,
+  [Parameter(ParameterSetName = 'QualificationProbe', Mandatory = $true)][string]$InstanceDocSha256
 )
 $ErrorActionPreference = 'Stop'
+# QualificationProbe is a CLOSED separate invocation, not a generic MO2
+# executable route. No executable, arguments, timeout or target is accepted
+# from the invoker, and the producer requires the named owned-job membership.
+if ($PSCmdlet.ParameterSetName -eq 'QualificationProbe') {
+  . (Join-Path $PSScriptRoot 'SkyrimQa.ps1')
+  # The function returns the only permitted success code. Never use a stale
+  # native-process LASTEXITCODE from a previous command as proof.
+  $qualifiedCode = Invoke-QaQualifiedVfsProbe -InstanceDoc $InstanceDoc -InstanceDocSha256 $InstanceDocSha256 -Out $Out
+  if ($qualifiedCode -ne 0) { throw 'QualificationProbe did not provide a verified producer result' }
+  exit 0
+}
 # The library sets $script:Mo2Root from the settings, and in this script that is the same variable as -Mo2Root; keep the
 # explicit argument first (review 2026-09-28: it was silently replaced by the configured root).
 $explicitMo2Root = $Mo2Root

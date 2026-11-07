@@ -165,6 +165,7 @@ namespace SkyrimModOps
                     RtGroup("ROUTESTART readers", delegate { RouteReaders(root); }); RtGroup("ROUTESTART repair", delegate { RouteRepairReaders(root); });
                 }
                 if (wanted("ROUTEWINDOWS")) { RtGroup("ROUTEWINDOWS", delegate { RouteWindows(root); }); }
+                if (wanted("STAGEPENDING")) { StagePendingProof(root, args[0]); }
                 failures += ObservedTests.Run(root, args[0], self, wanted);
             }
             finally { Directory.Delete(root, true); }
@@ -5022,6 +5023,256 @@ namespace SkyrimModOps
             fake.Live.Remove(4242); fake.Exited.Add(4242);
             Check(loneChild("ended") == null, "and a lone child record of an ended process can be resolved");
         }
+
+
+        // B2 pending stage ledger: synthetic root and companions only. No app
+        // state, real MO2, game, registry or launched process is contacted.
+        static Dictionary<string, object> StageFields(params object[] pairs)
+        {
+            Dictionary<string, object> doc = new Dictionary<string, object>(StringComparer.Ordinal);
+            for (int i = 0; i < pairs.Length; i += 2) { doc.Add((string)pairs[i], pairs[i + 1]); }
+            return doc;
+        }
+        static Dictionary<string, object> StageSeal(Dictionary<string, object> doc)
+        {
+            doc.Add("sha256", StagingPending.Hash(doc));
+            return doc;
+        }
+        static void StageWrite(string dir, string name, Dictionary<string, object> doc)
+        { File.WriteAllText(Path.Combine(dir, name), StagingPending.Canon(doc), new UTF8Encoding(false, true)); }
+        // R6 Y-1: test the actual Core predicate, not a copied source pin.
+        // Each case's three output assertions are named independently so a
+        // deletion mutant must fail on its own observed state transition.
+        static void AssertR6Live(string caseId,
+                                 bool checking, bool starting, bool occupied,
+                                 bool pendingStop, bool newRunsBlocked, bool observedChecked,
+                                 string guard, Dictionary<string, object> policy,
+                                 StagingPending.Result staging,
+                                 bool expectStart, bool expectObservedEnabled, bool expectObservedChecked)
+        {
+            StagingPending.LiveState actual = StagingPending.EvaluateLiveState(
+                checking: checking, occupied: occupied, starting: starting,
+                pendingStop: pendingStop, staging: staging, policyStatus: policy,
+                newRunsBlocked: newRunsBlocked, observedChecked: observedChecked,
+                guard: guard);
+            Check(actual.StartEnabled == expectStart, "R6_Y1_" + caseId + "_StartEnabled");
+            Check(actual.ObservedEnabled == expectObservedEnabled, "R6_Y1_" + caseId + "_ObservedEnabled");
+            Check(actual.ObservedChecked == expectObservedChecked, "R6_Y1_" + caseId + "_ObservedChecked");
+            Check(!actual.RestoreDispatched, "R6_Y1_" + caseId + "_NoStagingRestore");
+        }
+
+        static void StagePendingProof(string temp, string testDir)
+        {
+            string ledger = Path.GetFullPath(Path.Combine(temp, "s5a-b2-staging-ledger"));
+            Check(!StagingPending.Query(ledger).Blocked, "uninitialized ledger with a plain absent folder is clear");
+            Directory.CreateDirectory(ledger);
+            Check(StagingPending.Query(ledger).Blocked, "unowned ledger directory fails closed");
+            string marker = Path.Combine(ledger, ".modops-s5a-ledger");
+            File.WriteAllText(marker, "modops.s5a.pending-ledger.v1\n", new UTF8Encoding(false));
+            Check(!StagingPending.Query(ledger).Blocked, "empty, marker-owned ledger is clear");
+            using (FileStream held = new FileStream(marker, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            { Check(StagingPending.Query(ledger).Blocked, "S5A_PENDING_ROLLBACK: inaccessible marker fails closed"); }
+            string game = Path.Combine(temp, "s5a-b2-game-root");
+            string target = Path.Combine(temp, "s5a-b2-synthetic-root");
+            Directory.CreateDirectory(game);
+            Directory.CreateDirectory(target);
+            List<object> gameId = new List<object> { "7", "8" }, targetId = new List<object> { "9", "10" };
+            string groupName = StagingPending.Hash(StageFields("schema", "modops.skse-game-key.v1", "identity", gameId));
+            string group = Path.Combine(ledger, groupName);
+            string operation = "StageOpA";
+            string dir = Path.Combine(group, operation);
+            Directory.CreateDirectory(dir);
+            Dictionary<string, object> gameDoc = StageSeal(StageFields(
+                "schema", "modops.skse-stage-game-identity.v1", "operation_id", operation,
+                "game_root", game, "game_identity", gameId));
+            StageWrite(dir, "game.json", gameDoc);
+            List<object> entries = new List<object>();
+            string inventory = StagingPending.Hash(StageFields("target_identity", targetId, "entries", entries));
+            Dictionary<string, object> before = StageSeal(StageFields(
+                "schema", "modops.skse-root-snapshot.v1", "target_root", target,
+                "target_identity", targetId, "entries", entries, "hashed_bytes", 0,
+                "elapsed_ms", 1, "complete", true, "inventory_sha256", inventory));
+            Dictionary<string, object> pending = StageSeal(StageFields(
+                "schema", "modops.skse-pending-rollback.v1", "run_id", "RunA", "trial_id", "TrialA",
+                "operation_id", operation, "target_root", target, "target_identity", targetId,
+                "instance_doc_sha256", new string('a', 64), "entry_receipt_sha256", new string('b', 64),
+                "intent_sha256", new string('c', 64), "pre_snapshot_sha256", before["sha256"],
+                "journal_root", Path.Combine(temp, "s5a-b2-journal")));
+            StageWrite(dir, "pending.json", pending);
+            Check(StagingPending.Query(ledger).Blocked, "S5A_PENDING_ROLLBACK: unresolved rollback blocks Start independently of trial identity and prior UI state");
+            // A different current trial id is still blocked
+            Dictionary<string, object> diffTrial = StageSeal(StageFields(
+                "schema", "modops.skse-pending-rollback.v1", "run_id", "RunB", "trial_id", "DifferentTrialB",
+                "operation_id", operation, "target_root", target, "target_identity", targetId,
+                "instance_doc_sha256", new string('a', 64), "entry_receipt_sha256", new string('b', 64),
+                "intent_sha256", new string('c', 64), "pre_snapshot_sha256", before["sha256"],
+                "journal_root", Path.Combine(temp, "s5a-b2-journal")));
+            StageWrite(dir, "pending.json", diffTrial);
+            Check(StagingPending.Query(ledger).Blocked, "S5A_PENDING_ROLLBACK: a different current trial id is still blocked");
+            StageWrite(dir, "pending.json", pending);
+            Dictionary<string, object> bindings = new Dictionary<string, object>(StringComparer.Ordinal);
+            foreach (string k in new[] { "implementation_commit", "implementation_tree_sha256", "schema_sha256",
+                "plan_sha256", "policy_sha256", "amendment_sha256", "consent_sha256", "formal_saves_sha256",
+                "toolchain_receipt_sha256", "runtime_row_sha256", "game_executable_sha256",
+                "mo2_version", "mo2_program_manifest_sha256", "usvfs_inventory_sha256",
+                "mo2_extension_inventory_sha256", "mo2_tool_script_sha256", "skyrim_qa_script_sha256",
+                "probe_script_sha256", "powershell_executable_sha256", "defender_evidence_sha256" })
+            { bindings[k] = k == "mo2_version" ? "2.5.2" : k == "implementation_commit" ? new string('e', 40) : new string('d', 64); }
+            Dictionary<string, object> file = StageFields(
+                "source", "SKSE/sample.dll", "destination", "sample.dll", "bytes", 1,
+                "sha256", new string('a', 64), "install_rights_receipt_sha256", new string('b', 64),
+                "runtime_row_sha256", new string('d', 64), "admission_receipt_sha256", new string('c', 64),
+                "defender_scan_receipt_sha256", new string('d', 64),
+                "native_allowlist_entry_sha256", new string('e', 64));
+            Dictionary<string, object> restored = StageSeal(StageFields(
+                "schema", "modops.skse-root-journal.v1", "run_id", "RunA", "trial_id", "TrialA",
+                "operation_id", operation, "sequence", 4, "phase", "RESTORED",
+                "target_kind", "SYNTHETIC", "target_root", target, "target_identity", targetId,
+                "bindings", bindings, "capability", "observed_launch", "entry", "launch",
+                "entry_receipt_sha256", pending["entry_receipt_sha256"],
+                "intent_sha256", pending["intent_sha256"], "previous_sha256", new string('f', 64),
+                "pre_snapshot_sha256", pending["pre_snapshot_sha256"],
+                "inventory_sha256", inventory,
+                "file_plan", new List<object> { file }, "owned_nodes", new List<object>()));
+            Dictionary<string, object> post = StageSeal(StageFields(
+                "schema", "modops.skse-root-snapshot.v1", "target_root", target,
+                "target_identity", targetId, "entries", entries, "hashed_bytes", 0,
+                "elapsed_ms", 2, "complete", true, "inventory_sha256", inventory));
+            Dictionary<string, object> recovery = StageSeal(StageFields(
+                "schema", "modops.skse-recovery-result.v1", "run_id", "RunA", "trial_id", "TrialA",
+                "exit_code", 0, "status", "RECOVERED", "code", "RECOVERED",
+                "reason", "EXACT_RESTORE", "entry", "rollback",
+                "entry_receipt_sha256", pending["entry_receipt_sha256"],
+                "pending_sha256", pending["sha256"],
+                "restored_journal_sha256", restored["sha256"],
+                "post_snapshot_sha256", post["sha256"]));
+            Dictionary<string, object> resolved = StageSeal(StageFields(
+                "schema", "modops.skse-rollback-resolved.v1",
+                "pending_sha256", pending["sha256"],
+                "restored_journal_sha256", restored["sha256"],
+                "recovery_receipt_sha256", recovery["sha256"],
+                "post_snapshot_sha256", post["sha256"]));
+            StageWrite(dir, "snapshot.json", before);
+            StageWrite(dir, "restored-journal.json", restored);
+            StageWrite(dir, "recovery.json", recovery);
+            StageWrite(dir, "post-snapshot.json", post);
+            StageWrite(dir, "resolved.json", resolved);
+            Check(!StagingPending.Query(ledger).Blocked, "complete, bound resolved proof clears the read-only UI interlock");
+            Dictionary<string, object> badGame = StageSeal(StageFields(
+                "schema", "modops.skse-stage-game-identity.v1", "operation_id", "MismatchOp",
+                "game_root", game, "game_identity", gameId));
+            StageWrite(dir, "game.json", badGame);
+            Check(StagingPending.Query(ledger).Blocked, "S5A_PENDING_ROLLBACK: mismatched game.json operation_id fails closed");
+            StageWrite(dir, "game.json", gameDoc);
+            string resolvedPath = Path.Combine(dir, "resolved.json");
+            string original = File.ReadAllText(resolvedPath);
+            File.WriteAllText(resolvedPath, original.Replace((string)resolved["post_snapshot_sha256"], new string('0', 64)));
+            Check(StagingPending.Query(ledger).Blocked, "wrong resolved companion SHA fails closed");
+            File.WriteAllText(resolvedPath, original, new UTF8Encoding(false));
+            Check(!StagingPending.Query(ledger).Blocked, "repairing the exact resolved proof reopens Start");
+
+            // T-6: Companion missing while resolved.json is present fails closed
+            string snapPath = Path.Combine(dir, "snapshot.json");
+            string snapOriginal = File.ReadAllText(snapPath, Encoding.UTF8);
+            File.Delete(snapPath);
+            Check(StagingPending.Query(ledger).Reason == "S5A_COMPANIONS_MISSING", "S5A_COMPANIONS_MISSING: missing companion file while resolved.json is present fails closed");
+            File.WriteAllText(snapPath, snapOriginal, new UTF8Encoding(false));
+            Check(!StagingPending.Query(ledger).Blocked, "restoring companion reopens Start");
+
+            File.Delete(resolvedPath);
+            Check(StagingPending.Query(ledger).Blocked, "S5A_PENDING_ROLLBACK: after a restart, missing resolved proof still blocks a changed trial");
+            Check(Array.TrueForAll(typeof(StagingPending).GetMethods(),
+                  m => m.Name.IndexOf("Restore", StringComparison.OrdinalIgnoreCase) < 0),
+                  "staging pending query has no generic Restore dispatch path");
+
+            // T-2: Pure behavioral assertions for StagingPending interlock on AutopilotPage
+            string launcherDir = Path.GetFullPath(Path.Combine(testDir, ".."));
+            string pagePath = Path.Combine(launcherDir, "AutopilotPage.cs");
+            Check(File.Exists(pagePath), "AutopilotPage.cs must exist; test cannot be skipped");
+
+            var blockedStaging = new StagingPending.Result(true, "S5A_PENDING_ROLLBACK");
+            var clearStaging = new StagingPending.Result(false, "CLEAR");
+            var paths = new Dictionary<string, object>();
+            foreach (string p in AutopilotRun.RequiredPaths)
+            {
+                paths[p] = new Dictionary<string, object> { { "honoured", true } };
+            }
+            var okPolicy = new Dictionary<string, object> { { "code_paths", paths } };
+
+            var blockedState = StagingPending.EvaluateLiveState(
+                checking: false, occupied: false, starting: false, pendingStop: false,
+                staging: blockedStaging, policyStatus: okPolicy,
+                newRunsBlocked: false, observedChecked: true, guard: null);
+            Check(!blockedState.StartEnabled, "AutopilotPage disables Start when staging is blocked");
+            Check(!blockedState.ObservedEnabled, "AutopilotPage disables observed launch when staging is blocked");
+            Check(!blockedState.ObservedChecked, "AutopilotPage unticks observed launch when staging is blocked");
+            Check(!blockedState.RestoreDispatched, "staging pending never routes to restore");
+
+            // Page-to-core wiring contract: the page must actually consume the
+            // predicate, not duplicate it as an independent UI expression.
+            string pageSource = File.ReadAllText(pagePath, Encoding.UTF8);
+            Check(pageSource.Contains("StagingPending.EvaluateLiveState(") &&
+                  pageSource.Contains("staging: stagingState") &&
+                  pageSource.Contains("observed.Checked = state.ObservedChecked;") &&
+                  pageSource.Contains("observed.Enabled = state.ObservedEnabled;") &&
+                  pageSource.Contains("start.Enabled = state.StartEnabled;"),
+                  "S5A_PENDING_ROLLBACK: AutopilotPage live controls must use the staging-aware Core predicate");
+            Check(!pageSource.Contains("!pending.Pending && !stagingBlocked &&"),
+                  "AutopilotPage must not retain a duplicated inline start gate");
+
+            int restoreCalls = 0;
+            bool explicitDispatch = StagingPending.DispatchExplicitLaunchRecovery(
+                delegate { restoreCalls++; });
+            Check(explicitDispatch && restoreCalls == 1,
+                  "the explicit launch-recovery dispatcher, not staging, records the actual request");
+            Check(!StagingPending.DispatchExplicitLaunchRecovery(null) && restoreCalls == 1,
+                  "without a recovery dispatch callback no request is recorded");
+            Check(pageSource.Contains("explicitRestoreDispatched = StagingPending.DispatchExplicitLaunchRecovery(") &&
+                  pageSource.Contains("delegate { host.RestoreInstance(); }"),
+                  "AutopilotPage's real restore button records dispatch through the explicit seam");
+
+            var clearState = StagingPending.EvaluateLiveState(
+                checking: false, occupied: false, starting: false, pendingStop: false,
+                staging: clearStaging, policyStatus: okPolicy,
+                newRunsBlocked: false, observedChecked: false, guard: null);
+            Check(clearState.StartEnabled, "AutopilotPage enables Start when staging is clear");
+            Check(clearState.ObservedEnabled, "AutopilotPage enables observed launch when staging is clear");
+            // R6 Y-1: all eight controller-required behavioral branches.
+            // Every case verifies StartEnabled, ObservedEnabled, ObservedChecked
+            // separately; the clear baseline ensures no vacuous fail-closed test.
+            var deniedPolicy = new Dictionary<string, object>();
+            AssertR6Live("clear", false, false, false, false, false, true,
+                         null, okPolicy, clearStaging, true, true, true);
+            AssertR6Live("checking", true, false, false, false, false, true,
+                         null, okPolicy, clearStaging, false, false, true);
+            AssertR6Live("starting", false, true, false, false, false, true,
+                         null, okPolicy, clearStaging, false, false, true);
+            AssertR6Live("occupied", false, false, true, false, false, true,
+                         null, okPolicy, clearStaging, false, true, true);
+            AssertR6Live("pendingStop", false, false, false, true, false, true,
+                         null, okPolicy, clearStaging, false, true, true);
+            AssertR6Live("newRunsBlocked", false, false, false, false, true, true,
+                         null, okPolicy, clearStaging, false, true, true);
+            AssertR6Live("policyDenied", false, false, false, false, false, true,
+                         null, deniedPolicy, clearStaging, false, true, true);
+            AssertR6Live("guardUnticks", false, false, false, false, false, true,
+                         "GUARD", okPolicy, clearStaging, true, false, false);
+            AssertR6Live("guardStartingKeepsTick", false, true, false, false, false, true,
+                         "GUARD", okPolicy, clearStaging, false, false, true);
+            AssertR6Live("stagingPending", false, false, false, false, false, true,
+                         null, okPolicy, blockedStaging, false, false, false);
+            AssertR6Live("guardUnchecked", false, false, false, false, false, false,
+                         "GUARD", okPolicy, clearStaging, true, false, false);
+
+            var explicitlyRestored = StagingPending.EvaluateLiveState(
+                checking: false, occupied: false, starting: false, pendingStop: false,
+                staging: blockedStaging, policyStatus: okPolicy,
+                newRunsBlocked: false, observedChecked: true, guard: null,
+                restoreDispatched: explicitDispatch);
+            Check(explicitlyRestored.RestoreDispatched && !explicitlyRestored.StartEnabled,
+                  "actual explicit restore request is reported separately from staging start safety");
+        }
+
 
         // ---------------------------------------------------------------- the environment, the close timer's window predicate and the controller's readers
 

@@ -1,6 +1,6 @@
 """S5a instance inspection and closed, externally observed qualification evidence.
 
-No provisioning, probe, staging, consent writer or executable dispatcher lives here.
+No provisioning, staging or consent writer lives here; the only probe is the closed B2 owned-job adapter.
 Inspection is read-only. Receipt publication is exclusive and guarded separately.
 """
 from __future__ import annotations
@@ -38,6 +38,8 @@ ROOT_CHILDREN = ("downloads", "mods", "profiles", "overwrite")
 PROTECTION_PAIRS = ("game", "real_mo2", "formal", "nxm_ini", "nxm_registry")
 LIST_NAMES = ("modlist.txt", "plugins.txt", "loadorder.txt", "archives.txt")
 INI_NAMES = ("Skyrim.ini", "SkyrimPrefs.ini")
+VFS_FIXTURE_MOD = "S5aProbeFixture"
+VFS_SENTINEL_BYTES = b"modops.s5a.vfs-sentinel.v1\n"
 
 
 class Mo2QualificationError(Exception):
@@ -496,13 +498,483 @@ class Evidence:
         return raw
 
 
-def protection_ok(protection):
-    return all(protection[p + "_before"] is not None and protection[p + "_before"] == protection[p + "_after"] for p in PROTECTION_PAIRS)
+def protection_ok(protection, evidence, *, allow_absent=False):
+    """Compare immutable receipts by digest, time-varying inventories by stable evidence fields."""
+    stable_fields = ("target_root", "target_identity", "entries", "hashed_bytes",
+                     "inventory_sha256", "complete")
+    for pair in PROTECTION_PAIRS:
+        before, after = protection[pair + "_before"], protection[pair + "_after"]
+        if before is None or after is None:
+            if allow_absent and before is None and after is None:
+                continue
+            return False
+        if pair in ("game", "real_mo2"):
+            if before not in evidence.index or after not in evidence.index:
+                return False
+            old_doc = evidence.document(before)
+            new_doc = evidence.document(after)
+            if not all(old_doc.get(key) == new_doc.get(key) for key in stable_fields):
+                return False
+        elif before != after:
+            return False
+    return True
 
 
 def _bound(receipt, doc):
     need(all(receipt[k] == doc[k] for k in ("run_id", "trial_id", "bindings"))
          and receipt["instance_doc_sha256"] == digest(doc), "RECEIPT_BINDING", status="HARD_STOP")
+
+
+
+# S5a-B2: the fixed parent of the owned VFS probe. No caller supplies a
+# command, executable, arguments, environment or a configurable time budget.
+# Test patches replace the native/OS observers, never the production argv.
+def verify_vfs_receipt(instance_doc, observation, vfs_receipt, evidence_index):
+    """Require the complete S5a VFS receipt and all digest-addressed evidence."""
+    doc = validate_instance_doc(instance_doc)
+    need(type(observation) is dict, "VFS_OBSERVATION_UNKNOWN", status="HARD_STOP")
+    receipt = validate_document(vfs_receipt, "vfs")
+    _checked_vfs(receipt, doc, observation, Evidence(evidence_index))
+    return receipt
+
+
+def _vfs_protected_state(doc, observers):
+    """Full read-only inventory; never skip a subtree or infer a registry value."""
+    stage = api.skse_stage_module()
+    def tree(path):
+        record = stage.snapshot_game_root(path)
+        need(record["complete"] is True, "VFS_INVENTORY_INCOMPLETE", status="HARD_STOP")
+        return record
+    def one(path):
+        state = api.ni_lookup(path)
+        need(state in ("present", "absent"), "VFS_INVENTORY_UNKNOWN", status="HARD_STOP")
+        if state == "absent":
+            return {"state": "ABSENT", "sha256": None}
+        raw = plain_read(path, 1 << 20)
+        return {"state": "PRESENT", "sha256": hashlib.sha256(raw).hexdigest(),
+                "bytes": len(raw)}
+    def registry():
+        import winreg  # read-only; no registry create/set/delete anywhere
+        names = (
+            (winreg.HKEY_CURRENT_USER, r"Software\Classes\nxm"),
+            (winreg.HKEY_CURRENT_USER, r"Software\Classes\nxm\shell\open\command"),
+            (winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\Shell\Associations\UrlAssociations\nxm\UserChoice"),
+            (winreg.HKEY_LOCAL_MACHINE, r"Software\Classes\nxm"),
+            (winreg.HKEY_LOCAL_MACHINE, r"Software\Classes\nxm\shell\open\command"),
+            (winreg.HKEY_CLASSES_ROOT, r"nxm"),
+            (winreg.HKEY_CLASSES_ROOT, r"nxm\shell\open\command"),
+        )
+        rows = []
+        for hive, name in names:
+            for view in (winreg.KEY_WOW64_32KEY, winreg.KEY_WOW64_64KEY):
+                item = {"hive": "HKCU" if hive == winreg.HKEY_CURRENT_USER else
+                        "HKLM" if hive == winreg.HKEY_LOCAL_MACHINE else "HKCR",
+                        "path": name, "view": "32" if view == winreg.KEY_WOW64_32KEY else "64"}
+                try:
+                    with winreg.OpenKey(hive, name, 0, winreg.KEY_READ | view) as key:
+                        subcount, nvals, _ = winreg.QueryInfoKey(key)
+                        need(subcount <= 512 and nvals <= 512, "VFS_NXM_REGISTRY_LIMIT", status="HARD_STOP")
+                        item["status"] = "PRESENT"
+                        values = []
+                        for i in range(nvals):
+                            n, v, kind = winreg.EnumValue(key, i)
+                            need(type(v) in (str, int, bytes) and len(n) <= 256
+                                 and (type(v) is int or len(v) <= 8192), "VFS_NXM_REGISTRY_LIMIT", status="HARD_STOP")
+                            # Binary representations are serialized only as hashes;
+                            # no secrets or arbitrary third-party registry value bytes.
+                            values.append({"name": n, "kind": kind,
+                                           "value_sha256": hashlib.sha256(v if type(v) is bytes
+                                            else str(v).encode("utf-8")).hexdigest()})
+                        item["values"] = sorted(values, key=lambda r: (r["name"].casefold(), r["name"]))
+                        # Whole subtree grammar: registration may be on a subkey.
+                        item["subkeys"] = sorted((winreg.EnumKey(key, i) for i in range(subcount)), key=str.casefold)
+                except FileNotFoundError:
+                    item["status"] = "ABSENT"
+                except OSError as exc:
+                    raise Mo2QualificationError("VFS_NXM_REGISTRY_UNKNOWN", "read-only NXM registration unavailable",
+                                                status="HARD_STOP") from exc
+                rows.append(item)
+        return rows
+
+    formal = observers.formal()
+    need(formal.configured and formal.verify()["status"] == "PASS"
+         and hashlib.sha256(formal.raw).hexdigest() == doc["bindings"]["formal_saves_sha256"],
+         "VFS_FORMAL_PROTECTION", status="HARD_STOP")
+    return {
+        "game": tree(doc["game_root"]),
+        "real_mo2": tree(doc["real_mo2_root"]),
+        "formal": {"baseline_sha256": hashlib.sha256(formal.raw).hexdigest(),
+                   "status": "UNCHANGED"},
+        "nxm_ini": {"real": one(Path(doc["real_mo2_root"]) / "nxmhandler.ini"),
+                    "dedicated": one(Path(doc["instance"]["root"]) / "nxmhandler.ini")},
+        "nxm_registry": registry(),
+    }
+
+
+def _vfs_expected_fixture(doc):
+    """A unique, enabled fixture exists ONLY in owned trial mods; not Data."""
+    modlist = plain_read(Path(doc["profile"]["root"]) / "modlist.txt", 16 << 20)
+    try:
+        lines = modlist.decode("utf-8-sig").splitlines()
+    except UnicodeDecodeError as exc:
+        raise Mo2QualificationError("VFS_MODLIST_UNREADABLE",
+                                    "strict fixture modlist required") from exc
+    need(lines.count("+" + VFS_FIXTURE_MOD) == 1,
+         "VFS_FIXTURE_NOT_ENABLED", status="NOT_QUALIFIED")
+    mods = Path(doc["roots"]["mods"])
+    need(api._dedicated_chain(mods) is not None, "VFS_MOD_ROOT", status="HARD_STOP")
+    with os.scandir(mods) as listing:
+        names = [item.name for item in listing]
+    need(len(names) <= 4096 and len({x.casefold() for x in names}) == len(names),
+         "VFS_FIXTURE_MODS_AMBIGUOUS", status="HARD_STOP")
+    need(sum(name.casefold() == VFS_FIXTURE_MOD.casefold() for name in names) == 1,
+         "VFS_FIXTURE_MOD_MISSING", status="NOT_QUALIFIED")
+    for name in names:
+        target = mods / name / "S5aProbe/sentinel.txt"
+        state = api.ni_lookup(target)
+        need(state in ("present", "absent"), "VFS_FIXTURE_PATH_UNKNOWN", status="HARD_STOP")
+        need(name.casefold() == VFS_FIXTURE_MOD.casefold() or state == "absent",
+             "VFS_FIXTURE_MULTIPLE", status="NOT_QUALIFIED")
+    overwrite = Path(doc["roots"]["overwrite"])
+    ow_target = overwrite / "S5aProbe/sentinel.txt"
+    ow_state = api.ni_lookup(ow_target)
+    need(ow_state in ("present", "absent"), "VFS_FIXTURE_PATH_UNKNOWN", status="HARD_STOP")
+    need(ow_state == "absent", "VFS_FIXTURE_MULTIPLE", status="NOT_QUALIFIED")
+    fixture = mods / VFS_FIXTURE_MOD / "S5aProbe/sentinel.txt"
+    need(plain_read(fixture, 1 << 20) == VFS_SENTINEL_BYTES,
+         "VFS_FIXTURE_BYTES", status="NOT_QUALIFIED")
+    return hashlib.sha256(VFS_SENTINEL_BYTES).hexdigest()
+
+
+def _vfs_pin_plan(doc_path, doc):
+    toolkit = Path(__file__).resolve().parents[1]
+    need(same(Path(doc_path).parent, Path(doc["roots"]["evidence"])),
+         "VFS_INSTANCE_DOC_LOCATION", status="HARD_STOP")
+    entries = [
+        ("wrapper", toolkit / "scripts/runtime/Invoke-Mo2Tool.ps1", "mo2_tool_script_sha256"),
+        ("skyrim_qa", toolkit / "scripts/runtime/SkyrimQa.ps1", "skyrim_qa_script_sha256"),
+        ("probe", toolkit / "scripts/runtime/Probe-Mo2Vfs.ps1", "probe_script_sha256"),
+        ("instance_doc", Path(doc_path), None),
+    ]
+    result = []
+    for label, path, binding in entries:
+        need(path.is_absolute() and api._dedicated_chain(path.parent) is not None,
+             "VFS_PIN_PATH", status="HARD_STOP")
+        raw = plain_read(path, 1 << 20)
+        sha = hashlib.sha256(raw).hexdigest()
+        need(binding is None or sha == doc["bindings"][binding],
+             "VFS_SCRIPT_DRIFT", status="HARD_STOP")
+        result.append({"label": label, "path": str(path),
+                       "size": len(raw), "sha256": sha})
+    need(result[-1]["sha256"] == hashlib.sha256(plain_read(doc_path, 1 << 20)).hexdigest(),
+         "VFS_INSTANCE_DRIFT", status="HARD_STOP")
+    return result
+
+
+def _vfs_outputs_absent(doc):
+    evidence = Path(doc["roots"]["evidence"])
+    for name in ("vfs-producer.json", "vfs-native-outcome.json",
+                 "vfs.json", "vfs.json.started", "vfs.json.error"):
+        need(api.ni_lookup(evidence / name) == "absent",
+             "VFS_OUTPUT_COLLISION", "an output is occupied or unreadable", status="NOT_QUALIFIED")
+
+
+def run_owned_vfs_probe(instance_doc_path, observations):
+    """Bounded S5a owned probe; no arbitrary command/argv and no real game writes.
+
+    Only the real observed-launch guard may start the fixed native producer.
+    This function does not grant qualification: the returned receipt must still
+    pass verify_vfs_receipt, stage proof, the checked-tree pin and consent.
+    """
+    doc = load_instance_doc(instance_doc_path)
+    need(type(observations) is dict and set(observations) == {"observers", "evidence", "receipt"},
+         "VFS_OBSERVATIONS", status="HARD_STOP")
+    observers = observations["observers"]
+    current = inspect_first_run(doc, observers)
+    evidence = Evidence(observations["evidence"])
+    _complete_bindings(doc, evidence, observers)  # before any native start
+    need(api.ni_lookup(Path(doc["game_root"]) / "Data/S5aProbe/sentinel.txt") == "absent",
+         "VFS_PHYSICAL_SENTINEL", status="NOT_QUALIFIED")
+    _vfs_outputs_absent(doc)
+    try:
+        handler = api.nxmhandler_error(doc["instance"]["root"])
+    except Exception as exc:
+        raise Mo2QualificationError("VFS_NXM_HANDLER_UNKNOWN",
+                                    "NXM state could not be observed",
+                                    status="NOT_QUALIFIED") from exc
+    need(handler == 2, "VFS_NXM_PREFLIGHT", status="NOT_QUALIFIED")
+    pinned_sentinel_sha256 = _vfs_expected_fixture(doc)
+    pins = _vfs_pin_plan(instance_doc_path, doc)
+    import subprocess
+    shell = Path(api.WINDOWS_DIR) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+    need(hashlib.sha256(plain_read(shell, 64 << 20)).hexdigest() ==
+         doc["bindings"]["powershell_executable_sha256"],
+         "VFS_SYSTEM_POWERSHELL", status="HARD_STOP")
+    # No callable, tool name, unbounded argument or shell string from the caller.
+    argv = [str(shell), "-NoProfile", "-NonInteractive", "-ExecutionPolicy",
+            "Bypass", "-File", pins[0]["path"], "-InstanceDoc",
+            str(instance_doc_path), "-InstanceDocSha256", pins[3]["sha256"],
+            "-Out", str(Path(doc["roots"]["evidence"]) / "vfs-producer.json")]
+    output_dir = Path(doc["roots"]["evidence"])
+    # Only one sealed native module is allowed; the development runner is excluded.
+    import importlib.util
+    native_path = Path(__file__).resolve().with_name("trial_qa_native.py")
+    spec = importlib.util.spec_from_file_location("_modops_s5a_native_owned", native_path)
+    need(spec is not None and spec.loader is not None, "VFS_NATIVE_MODULE", status="HARD_STOP")
+    native = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(native)
+    au = api.toolkit_sibling("autonomy")
+    ap = api.toolkit_sibling("autopilot")
+    def activity():
+        return bool(ap.owner_processes())
+    def formal_state():
+        formal = observers.formal()
+        return ("UNCHANGED" if formal.configured and formal.verify()["status"] == "PASS"
+                and hashlib.sha256(formal.raw).hexdigest() == doc["bindings"]["formal_saves_sha256"]
+                else "CHANGED")
+    def stopped():
+        home = au._local_appdata()
+        need(home is not None, "VFS_STOP_UNKNOWN", status="HARD_STOP")
+        state = api.ni_lookup(home / "SkyrimModOps" / "autopilot.stop")
+        need(state in ("present", "absent"), "VFS_STOP_UNKNOWN", status="HARD_STOP")
+        return state != "absent"
+    def dispatch():
+        _vfs_outputs_absent(doc)
+        before = _vfs_protected_state(doc, observers)
+        _vfs_outputs_absent(doc)
+        identity = api.dedicated_root_id(doc["instance"]["root"])
+        need(identity == doc["instance"]["root_id"], "VFS_ROOT_IDENTITY", status="HARD_STOP")
+        owner = native.NativeSession(os.urandom(16).hex())
+        outcome = None
+        repin = None
+        closed = None
+        producer_started = False
+        try:
+            try:
+                owner.acquire()
+                owner.pin_inputs(pins, per_file_limit=1 << 20, total_limit=4 << 20,
+                                 deadline_seconds=60)
+                # Deliberately avoid inherited untracked config/local settings.
+                producer_started = True
+                outcome = owner.run_producer(
+                    argv, str(Path(__file__).resolve().parents[1]),
+                    environment_overrides={
+                        "MODOPS_LOCAL_SETTINGS": str(output_dir / "unconfigured-settings.json"),
+                        "MODOPS_MO2_ROOT": None,
+                    },
+                    timeout_seconds=150, settle_seconds=60,
+                    stdout_limit=1 << 20, stderr_limit=1 << 20)
+                repin = owner.recheck_pins(reread=True, deadline_seconds=60)
+            finally:
+                closed = owner.close()
+            # Even a failed or interrupted native producer is retained BEFORE
+            # its result is classified. This is never a qualification receipt.
+            native_bytes = canonical({"schema": "modops.s5a-vfs-native-outcome.v1",
+                                      "outcome": outcome, "pin_recheck": repin,
+                                      "close": closed})
+            with (output_dir / "vfs-native-outcome.json").open("xb") as stream:
+                stream.write(native_bytes)
+                stream.flush()
+                os.fsync(stream.fileno())
+            need(plain_read(output_dir / "vfs-native-outcome.json", 8 << 20) == native_bytes,
+                 "VFS_NATIVE_EVIDENCE_DRIFT", status="HARD_STOP")
+            need(type(outcome) is dict and native.progression_blockers(outcome) == []
+                 and outcome["root_exit_code"] == 0 and repin is not None
+                 and repin["checked"] == 4 and repin["mismatches"] == []
+                 and owner.reread_bytes <= 12 << 20
+                 and closed is not None and closed["cleanup_proven"] is True
+                 and closed["job_handle_closed"] is True and closed["pins_closed"] == 4
+                 and not closed["close_errors"] and not closed["forced"],
+                 "VFS_OWNED_OUTCOME_UNPROVEN", status="HARD_STOP")
+            after = _vfs_protected_state(doc, observers)
+            for key in PROTECTION_PAIRS:
+                if key in ("game", "real_mo2"):
+                    fields = ("target_root", "target_identity", "entries", "hashed_bytes",
+                              "inventory_sha256", "complete")
+                    equal = all(before[key][name] == after[key][name] for name in fields)
+                else:
+                    equal = before[key] == after[key]
+                need(equal, "VFS_PROTECTION_DELTA", status="HARD_STOP")
+            need(api.dedicated_root_id(doc["instance"]["root"]) == identity,
+                 "VFS_ROOT_CHANGED", status="HARD_STOP")
+            need(api.ni_lookup(output_dir / "vfs.json.error") == "absent",
+                 "VFS_PROBE_ERROR_SIDECAR", status="HARD_STOP")
+            report = load_json(output_dir / "vfs-producer.json", canonical_only=False)
+            _closed(report, "schema status instance_doc_sha256 root_id game_data probe_argv mo2_argv "
+                    "mo2_pid mo2_creation_filetime mo2_image_sha256 mo2_exit_code probe_pid probe_creation_filetime "
+                    "probe_image_sha256 probe_exit_code nxm_handler_error nxm_box lineage", "VFS_PRODUCER_DOCUMENT")
+            need(report["schema"] == "modops.s5a-vfs-producer.v1" and report["status"] ==
+                 "OBSERVED_UNVERIFIED" and report["instance_doc_sha256"] == pins[3]["sha256"]
+                 and report["root_id"] == identity and report["nxm_handler_error"] == 2
+                 and all(type(report[k]) is int and report[k] > 0
+                         for k in ("mo2_pid", "probe_pid"))
+                 and report["mo2_pid"] != report["probe_pid"]
+                 and all(type(report[k]) is int and report[k] == 0
+                         for k in ("mo2_exit_code", "probe_exit_code")),
+                 "VFS_PRODUCER_MISMATCH", status="HARD_STOP")
+            expected = [str(shell), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                        "-File", str(Path(__file__).resolve().parents[1] /
+                                      "scripts/runtime/Probe-Mo2Vfs.ps1"), "-Out",
+                        str(output_dir / "vfs.json"), "-Paths", "S5aProbe/sentinel.txt",
+                        "-GameData", str(Path(doc["game_root"]) / "Data")]
+            expected_mo2 = [str(Path(doc["instance"]["root"]) / "ModOrganizer.exe"),
+                            "-p", doc["profile"]["name"], "run", str(shell), "-a",
+                            subprocess.list2cmdline(expected[1:])]
+            need(report["probe_argv"] == expected and report["mo2_argv"] == expected_mo2,
+                 "VFS_FIXED_ARGV", status="HARD_STOP")
+            probe_raw = plain_read(output_dir / "vfs.json", 1 << 20)
+            started_raw = plain_read(output_dir / "vfs.json.started", 1 << 20)
+            probe = decode(probe_raw)
+            _closed(probe, "schema utc pid data files", "VFS_PROBE_OUTPUT")
+            row = probe["files"].get("S5aProbe/sentinel.txt") if type(probe["files"]) is dict else None
+            need(probe["schema"] == "skyrim.vfs-probe.v2" and probe["pid"] == report["probe_pid"]
+                 and same(probe["data"], report["game_data"])
+                 and type(row) is dict and set(row) == {"bytes", "sha256", "text"},
+                 "VFS_PROBE_OUTPUT", status="HARD_STOP")
+            need(row["sha256"] == pinned_sentinel_sha256
+                 and row["text"].encode("utf-8") == VFS_SENTINEL_BYTES
+                 and row["bytes"] == len(VFS_SENTINEL_BYTES),
+                 "VFS_SENTINEL_BYTES", status="HARD_STOP")
+            box = report["nxm_box"]
+            need(type(box) is dict and box.get("action_count") == 1
+                 and type(box.get("entries")) is list
+                 and len(box["entries"]) == 1
+                 and box["entries"][0].get("action") == "WM_CLOSE"
+                 and box["entries"][0].get("reason") == "matched",
+                 "VFS_NXM_FIRST_EXERCISE_UNPROVEN", status="NOT_QUALIFIED")
+            lineage = report["lineage"]
+            need(type(lineage) is dict and type(lineage.get("members")) is list
+                 and type(lineage.get("events")) is dict
+                 and lineage["events"].get("settled") is True
+                 and lineage["events"].get("overflow") is False,
+                 "VFS_LINEAGE_UNPROVEN", status="HARD_STOP")
+            members = lineage["members"]
+            # The producer exists before the lineage watcher is armed. Only its
+            # two newly created children may enter after arm: MO2 and VFS PowerShell.
+            need(len(members) == 2 and {row.get("pid") for row in members} ==
+                 {report["mo2_pid"], report["probe_pid"]},
+                 "VFS_UNEXPECTED_CHILD", status="HARD_STOP")
+            for item in members:
+                is_mo2 = item["pid"] == report["mo2_pid"]
+                full_path = str(PureWindowsPath(item.get("image") or ""))
+                expected_full_path = str(PureWindowsPath(Path(doc["instance"]["root"]) / "ModOrganizer.exe")) if is_mo2 else str(PureWindowsPath(shell))
+                expected_time = report["mo2_creation_filetime"] if is_mo2 else report["probe_creation_filetime"]
+                expected_parent = outcome["root_pid"] if is_mo2 else report["mo2_pid"]
+                need(item.get("in_job") == 1 and full_path.casefold() == expected_full_path.casefold()
+                     and str(item.get("creation_filetime")) == expected_time
+                     and item.get("parent_pid") == expected_parent,
+                     "VFS_CHILD_IDENTITY", status="HARD_STOP")
+            entry = box["entries"][0]
+            need(entry.get("pid") == report["mo2_pid"] and entry.get("title") == "Failed"
+                 and str(entry.get("class", "")).startswith("Qt")
+                 and entry.get("owner_hwnd") == 0
+                 and type(entry.get("applicability")) is dict
+                 and entry["applicability"].get("root_kind") == "dedicated"
+                 and entry["applicability"].get("nxmhandler_error") == 2
+                 and type(entry.get("log")) is dict
+                 and entry["log"].get("line_sha256") is not None,
+                 "VFS_NXM_DETAIL_UNPROVEN", status="HARD_STOP")
+            image = next(r["sha256"] for r in api.dedicated_program_manifest(
+                Path(doc["instance"]["root"]))["files"] if r["path"].casefold() == "modorganizer.exe")
+            need(report.get("mo2_image_sha256") == image
+                 and report.get("probe_image_sha256") == doc["bindings"]["powershell_executable_sha256"],
+                 "VFS_IMAGE_BINDING", status="HARD_STOP")
+
+            # Immutable digest-addressed evidence. Existing output files never
+            # count as a successful substitute for this create-only publication.
+            index = dict(observations["evidence"])
+            written = {}
+            def publish(raw, evidence_sha=None):
+                h = evidence_sha or hashlib.sha256(raw).hexdigest()
+                if h in written:
+                    need(written[h] == raw, "VFS_EVIDENCE_DIGEST_COLLISION", status="HARD_STOP")
+                    return h
+                path = output_dir / ("s5a-vfs-" + h + ".json")
+                with path.open("xb") as stream:
+                    stream.write(raw)
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                need(plain_read(path) == raw, "VFS_EVIDENCE_DRIFT", status="HARD_STOP")
+                written[h] = raw
+                index[h] = str(path)
+                return h
+            def put(value):
+                sha = None
+                if type(value) is dict and "schema" in value and "sha256" in value:
+                    need(seal(value) == value, "VFS_EVIDENCE_SELF_HASH", status="HARD_STOP")
+                    sha = value["sha256"]
+                return publish(canonical(value), sha)
+            doc_sha = put(doc)
+            au_receipt = au.entry_receipt("launch", "observed_launch", doc["run_id"], doc_sha)
+            need(au_receipt is not None, "VFS_ENTRY_RECEIPT", status="HARD_STOP")
+            entry_sha = put(au_receipt)
+            protection = {}
+            for key in PROTECTION_PAIRS:
+                protection[key + "_before"] = put(before[key])
+                protection[key + "_after"] = put(after[key])
+            lists = file_manifest(Path(doc["profile"]["root"]), LIST_NAMES)
+            need(digest(lists) == current["profile_lists_sha256"], "VFS_LIST_DRIFT", status="HARD_STOP")
+            for row2 in lists:
+                publish(plain_read(Path(doc["profile"]["root"]) / row2["path"], 16 << 20))
+            lists_sha = put(lists)
+            outputs = [{"path": "vfs.json", "bytes": len(probe_raw), "sha256": publish(probe_raw)},
+                       {"path": "vfs.json.started", "bytes": len(started_raw), "sha256": publish(started_raw)}]
+            output_sha = put(outputs)
+            sentinel_sha = publish(VFS_SENTINEL_BYTES)
+            proc_mo2 = {"pid": report["mo2_pid"], "creation_filetime":
+                        report["mo2_creation_filetime"], "image_sha256": report["mo2_image_sha256"], "exit_code": 0}
+            proc_probe = {"pid": report["probe_pid"], "creation_filetime":
+                          report["probe_creation_filetime"],
+                          "image_sha256": report["probe_image_sha256"],
+                          "exit_code": 0}
+            lineage_sha = put([proc_mo2, proc_probe])
+            log = plain_read(Path(doc["instance"]["root"]) / "logs/mo_interface.log", 1 << 20)
+            nxm = {"rule": "NXM-1", "process": proc_mo2, "handler_error": 2,
+                   "matches": True, "close_count": 1, "resolved": True,
+                   "log_sha256": publish(log)}
+            nxm_sha = put(nxm)
+            argv_sha = put({"probe": expected, "mo2": expected_mo2})
+            vfs = seal({"schema": "modops.mo2-vfs-receipt.v1",
+                        "run_id": doc["run_id"], "trial_id": doc["trial_id"],
+                        "instance_doc_sha256": digest(doc), "bindings": doc["bindings"],
+                        "exit_code": 0, "status": "QUALIFIED", "code": "S5A_QUALIFIED",
+                        "reason": "VFS_COMPLETE", "entry_receipt_sha256": entry_sha,
+                        "root_id": identity, "game_data": str(Path(doc["game_root"]) / "Data"),
+                        "sentinel": {"path": "S5aProbe/sentinel.txt",
+                                     "expected_sha256": sentinel_sha, "observed_sha256": sentinel_sha,
+                                     "physical_state": "ABSENT"},
+                        "mo2_process": proc_mo2, "probe_process": proc_probe,
+                        "argv_sha256": argv_sha, "profile_lists_sha256": lists_sha,
+                        "nxm_handler_error": 2, "nxm_record_sha256": nxm_sha,
+                        "lineage_sha256": lineage_sha, "outputs_manifest_sha256": output_sha,
+                        "process_tree_clean": True, "protection": protection})
+            vfs_sha = put(vfs)
+            verify_vfs_receipt(doc, current, vfs, index)
+            return {"receipt": vfs, "receipt_sha256": vfs_sha, "evidence": index}
+        except Mo2QualificationError as exc:
+            if producer_started:
+                raise Mo2QualificationError(exc.code, exc.detail, status="HARD_STOP") from exc
+            raise
+    decision, result = au.guarded_entry(
+        "launch", "observed_launch", au.status(), dispatch,
+        activity=activity, formal_save=formal_state, stop=stopped,
+        run_id=doc["run_id"])
+    if result is None:
+        raise Mo2QualificationError(decision.reason, "owned VFS launch guard refused",
+                                    status=decision.kind)
+    return result
+
+
+def _checked_vfs(vfs, doc, observation, evidence):
+    try:
+        _vfs(vfs, doc, observation, evidence)
+    except Mo2QualificationError as exc:
+        # Once MO2/probe was dispatched, a missing digest-addressed payload,
+        # unknown registry/process outcome or malformed evidence is operational
+        # HARD_STOP, never a recoverable pre-dispatch UNKNOWN.
+        if vfs.get("mo2_process") is not None or vfs.get("probe_process") is not None:
+            raise Mo2QualificationError(exc.code, exc.detail, status="HARD_STOP") from exc
+        raise
 
 
 def _vfs(vfs, doc, observation, evidence):
@@ -512,7 +984,9 @@ def _vfs(vfs, doc, observation, evidence):
         # Once either process was dispatched, incomplete/unknown outcomes stop.
         need(vfs["mo2_process"] is None and vfs["probe_process"] is None or vfs["status"] == "HARD_STOP", "VFS_OPERATION_UNKNOWN", status="HARD_STOP")
         return
-    need(protection_ok(vfs["protection"]) and vfs["process_tree_clean"] is True, "VFS_PROTECTION", status="HARD_STOP")
+    need(all(vfs["protection"].get(p + s) is not None for p in PROTECTION_PAIRS for s in ("_before", "_after"))
+         and all(vfs["protection"][p + "_before"] == vfs["protection"][p + "_after"] for p in ("formal", "nxm_ini", "nxm_registry"))
+         and vfs["process_tree_clean"] is True, "VFS_PROTECTION", status="HARD_STOP")
     need(vfs["sentinel"]["physical_state"] == "ABSENT" and vfs["sentinel"]["observed_sha256"] == vfs["sentinel"]["expected_sha256"], "VFS_SENTINEL", status="HARD_STOP")
     need(type(vfs["nxm_handler_error"]) is int and vfs["nxm_handler_error"] == 2, "NXM_HANDLER", status="HARD_STOP")
     need(all(vfs[p] is not None and vfs[p]["exit_code"] == 0 for p in ("mo2_process", "probe_process")), "VFS_PROCESS", status="HARD_STOP")
@@ -563,9 +1037,11 @@ def _vfs(vfs, doc, observation, evidence):
          and set(probe["files"]) == {"S5aProbe/sentinel.txt"}, "VFS_RAW_RESULT", status="HARD_STOP")
     effective = _closed(probe["files"]["S5aProbe/sentinel.txt"], "bytes sha256 text", "VFS_RAW_SENTINEL")
     sentinel = evidence.payload(vfs["sentinel"]["expected_sha256"])
-    need(type(effective["bytes"]) is int and effective["bytes"] == len(sentinel)
+    need(sentinel == VFS_SENTINEL_BYTES and type(effective["bytes"]) is int
+         and effective["bytes"] == len(sentinel)
          and effective["sha256"].lower() == vfs["sentinel"]["observed_sha256"]
-         and type(effective["text"]) is str and effective["text"].encode("utf-8") == sentinel, "VFS_RAW_SENTINEL", status="HARD_STOP")
+         and type(effective["text"]) is str and effective["text"].encode("utf-8") == sentinel,
+         "VFS_RAW_SENTINEL", status="HARD_STOP")
     nxm = evidence.document(vfs["nxm_record_sha256"])
     need(type(nxm) is dict and set(nxm) == {"rule", "process", "handler_error", "matches", "close_count", "resolved", "log_sha256"}
          and nxm["rule"] == "NXM-1" and nxm["process"] == vfs["mo2_process"] and type(nxm["handler_error"]) is int
@@ -573,8 +1049,15 @@ def _vfs(vfs, doc, observation, evidence):
          and nxm["close_count"] == 1 and nxm["resolved"] is True, "NXM_FIRST_EXERCISE", status="HARD_STOP")
     evidence.payload(nxm["log_sha256"])
     for pair in PROTECTION_PAIRS:
-        for suffix in ("_before", "_after"):
-            evidence.document(vfs["protection"][pair + suffix])
+        before_doc = evidence.document(vfs["protection"][pair + "_before"])
+        after_doc = evidence.document(vfs["protection"][pair + "_after"])
+        if pair in ("game", "real_mo2"):
+            fields = ("target_root", "target_identity", "entries", "hashed_bytes",
+                      "inventory_sha256", "complete")
+            equal = all(before_doc.get(name) == after_doc.get(name) for name in fields)
+        else:
+            equal = before_doc == after_doc
+        need(equal, "VFS_PROTECTION_DELTA", status="HARD_STOP")
 
 
 def _closed(value, keys, code):
@@ -724,10 +1207,8 @@ def qualify_instance(instance_doc, bindings, observations):
          and evidence.document(current["sha256"], "instance_observation") == current, "INSTANCE_OBSERVATION_DRIFT", status="HARD_STOP")
     if receipt["status"] != "HARD_STOP":
         need(receipt["pending_rollback_state"] == "CLEAR", "PENDING_ROLLBACK", status="HARD_STOP")
-        for pair in PROTECTION_PAIRS:
-            before, after = receipt["protection"][pair + "_before"], receipt["protection"][pair + "_after"]
-            need(before is None and after is None or before is not None and before == after,
-                 "PROTECTION_DELTA", status="HARD_STOP")
+        need(protection_ok(receipt["protection"], evidence, allow_absent=True),
+             "PROTECTION_DELTA", status="HARD_STOP")
     if receipt["status"] == "NEEDS_OWNER_ACTION":
         _owner_action(receipt, evidence)
     if receipt["vfs_status"] == "NOT_RUN":
@@ -735,7 +1216,7 @@ def qualify_instance(instance_doc, bindings, observations):
     else:
         need(receipt["vfs_receipt_sha256"] is not None, "VFS_RECEIPT_MISSING", status="HARD_STOP")
         vfs = evidence.document(receipt["vfs_receipt_sha256"], "vfs")
-        _vfs(vfs, doc, current, evidence)
+        _checked_vfs(vfs, doc, current, evidence)
         need(receipt["vfs_status"] == vfs["status"], "VFS_STATUS_DRIFT", status="HARD_STOP")
         need(receipt["status"] in ("QUALIFIED", "NOT_QUALIFIED", "HARD_STOP"),
              "VFS_DISPATCH_TERMINAL", status="HARD_STOP")
@@ -746,7 +1227,8 @@ def qualify_instance(instance_doc, bindings, observations):
     if receipt["status"] != "QUALIFIED":
         return receipt
     need(receipt["vfs_status"] == "QUALIFIED" and receipt["stage_status"] == "SYNTHETIC_ONLY"
-         and receipt["synthetic_commit"] == bindings["implementation_commit"] and protection_ok(receipt["protection"]), "QUALIFICATION_INCOMPLETE", status="HARD_STOP")
+         and receipt["synthetic_commit"] == bindings["implementation_commit"]
+         and protection_ok(receipt["protection"], evidence), "QUALIFICATION_INCOMPLETE", status="HARD_STOP")
     _complete_bindings(doc, evidence, observations["observers"])
     for key in ("test_run_sha256", "synthetic_journal_sha256", "real_snapshot_receipt_sha256"):
         need(receipt[key] is not None, "QUALIFICATION_INCOMPLETE", status="HARD_STOP")
@@ -808,8 +1290,8 @@ def cli_result(doc, status, reason, *, entry="inspect", qualification=None):
         "pending_sha256": None, "owner_action_sha256": None})
 
 
-def create_qualification_receipt(path, instance_doc, bindings, observations):
-    """Create-only publication inside the existing observed_launch entry guard."""
+def create_qualification_receipt(path, instance_doc, bindings, observations, *, instance_doc_path=None):
+    """Create-only publication. A QUALIFIED claim must execute the fresh owned probe."""
     au, ap = api.toolkit_sibling("autonomy"), api.toolkit_sibling("autopilot")
     observers = observations["observers"]
     formal_errors = []
@@ -835,6 +1317,22 @@ def create_qualification_receipt(path, instance_doc, bindings, observations):
             exc = formal_errors[-1]
             raise Mo2QualificationError(exc.code, "formal-save protection failed", status="HARD_STOP") from exc
         raise Mo2QualificationError(decision.reason, "qualification entry refused", status=decision.kind)
+    # A caller-supplied digest-addressed VFS receipt is evidence for a read-only
+    # validator, never proof of a fresh live exercise at qualification entry.
+    # This is a second guarded entry, independent from publication; it may not
+    # adopt an external process or accept an arbitrary executable/argv.
+    if observations["receipt"]["status"] == "QUALIFIED":
+        need(instance_doc_path is not None and type(instance_doc_path) in (str, Path),
+             "VFS_FRESH_INSTANCE_DOC", status="HARD_STOP")
+        need(load_instance_doc(instance_doc_path) == validate_instance_doc(instance_doc),
+             "VFS_FRESH_INSTANCE_BINDING", status="HARD_STOP")
+        observed = run_owned_vfs_probe(instance_doc_path, observations)
+        previous = observations["receipt"]["vfs_receipt_sha256"]
+        need(previous is None or previous == observed["receipt_sha256"],
+             "VFS_FRESH_RECEIPT_CHANGED", status="HARD_STOP")
+        observations = dict(observations, evidence=observed["evidence"],
+            receipt=seal(dict(observations["receipt"], vfs_status="QUALIFIED",
+                              vfs_receipt_sha256=observed["receipt_sha256"])))
     receipt = qualify_instance(instance_doc, bindings, observations)
     if receipt["status"] in ("DEFER", "NEEDS_OWNER_ACTION", "HARD_STOP", "STOPPED", "AUTONOMY_DISABLED"):
         return receipt
@@ -943,7 +1441,8 @@ def main(argv=None):
             result = _recover_stage_cli(doc, observers, args.receipt, args.journal, args.state_root)
         else:
             observations = {"observers": observers, "receipt": load_json(args.receipt, canonical_only=True), "evidence": load_json(args.evidence)}
-            receipt = create_qualification_receipt(args.out, doc, doc["bindings"], observations)
+            receipt = create_qualification_receipt(args.out, doc, doc["bindings"], observations,
+                                                   instance_doc_path=args.instance)
             result = cli_result(doc, receipt["status"], receipt["reason"], entry="qualify", qualification=receipt)
             if receipt["status"] == "NEEDS_OWNER_ACTION":
                 result["owner_action_sha256"] = _owner_action(receipt, Evidence(observations["evidence"]))

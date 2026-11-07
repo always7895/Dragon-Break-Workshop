@@ -925,6 +925,7 @@ public delegate bool EnumProc(System.IntPtr h, System.IntPtr l);
 [DllImport("kernel32.dll", SetLastError = true)] private static extern bool GetProcessTimes(System.IntPtr process, out long creation, out long exit, out long kernel, out long user);
 [DllImport("kernel32.dll", SetLastError = true)] private static extern uint GetProcessId(System.IntPtr process);
 [DllImport("kernel32.dll", SetLastError = true)] private static extern bool CloseHandle(System.IntPtr handle);
+[DllImport("kernel32.dll")] private static extern void SetLastError(uint error);
 [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] private static extern System.IntPtr CreateFileW(string name, uint access, uint share, System.IntPtr security, uint disposition, uint flags, System.IntPtr template);
 [DllImport("kernel32.dll", SetLastError = true)] private static extern bool GetFileInformationByHandleEx(System.IntPtr file, int infoClass, byte[] buffer, uint size);
 public class Win { public long Hwnd; public uint Pid; public string Title; public string Class; public long Owner; }
@@ -979,13 +980,17 @@ public static Snap Take(string jobName, uint[] only) {
       if (found.Count >= 256) { failed = true; return false; }
       System.Text.StringBuilder cls = new System.Text.StringBuilder(256);
       GetClassNameW(h, cls, 256);
-      Win w = new Win(); w.Hwnd = h.ToInt64(); w.Pid = pid; w.Title = TextOf(h); w.Class = cls.ToString(); w.Owner = GetWindow(h, 4u).ToInt64();
+      string clsName = cls.ToString();
+      Win w = new Win(); w.Hwnd = h.ToInt64(); w.Pid = pid; w.Title = TextOf(h); w.Class = clsName; w.Owner = GetWindow(h, 4u).ToInt64();
       found.Add(w);
       return true;
     } catch (System.Exception) { failed = true; return false; }
   };
+  SetLastError(0);
   bool listedAll = EnumWindows(callback, System.IntPtr.Zero);
-  if (!listedAll || failed) { s.Error = failed ? 1u : (uint)Marshal.GetLastWin32Error(); return s; }
+  uint win32Err = (uint)Marshal.GetLastWin32Error();
+  if (failed || !listedAll) { s.Error = failed ? 1u : (win32Err != 0 ? win32Err : 1u); return s; }
+  GC.KeepAlive(callback);
   s.Windows = found.ToArray(); s.Ok = true;
   return s;
 }
@@ -1445,23 +1450,291 @@ function Move-QaStraySaveFiles([datetime]$Since, [string]$Destination, [string]$
   Get-Content -LiteralPath $json -Raw -Encoding utf8 | ConvertFrom-Json
 }
 
-# Runs Probe-Mo2Vfs.ps1 inside MO2's virtual file system and returns the parsed result.
-# Under usvfs PowerShell 7 exits silently and module autoloading fails, so the probe runs in Windows PowerShell 5.1 with .NET hashing.
+# This parser is the manual-mode counterpart of modops.tm_game_data_parse_ini:
+# [General] gamePath once, strict UTF-8, Qt doubled-backslash escapes only.
+# No registry, Steam, environment or guessed game directory is consulted.
+function Get-QaStrictGameData([string]$Root) {
+  $ini = Join-Path $Root 'ModOrganizer.ini'
+  $bytes = [IO.File]::ReadAllBytes($ini)
+  if ($bytes -contains 0) { throw 'ambiguous gamePath INI (NUL)' }
+  $skip = if ($bytes.Length -ge 3 -and $bytes[0] -eq 239 -and $bytes[1] -eq 187 -and $bytes[2] -eq 191) { 3 } else { 0 }
+  $text = (New-Object Text.UTF8Encoding($false, $true)).GetString($bytes, $skip, $bytes.Length - $skip)
+  if ($text.Replace("`r`n", '').Contains("`r")) { throw 'ambiguous gamePath INI (line endings)' }
+  $section = 'General'; $found = @()
+  foreach ($line in ($text.Replace("`r`n", "`n") -split "`n")) {
+    $item = $line.Trim(' ', "`t")
+    if (-not $item -or $item.StartsWith(';')) { continue }
+    if ($item -match '^\[([^\]]*)\]$') { $section = $Matches[1]; continue }
+    $eq = $item.IndexOf('=')
+    if ($eq -ge 0 -and $item.Substring(0, $eq).Trim(' ', "`t").Equals('gamePath', [StringComparison]::OrdinalIgnoreCase)) {
+      $found += , @($section, $item.Substring(0, $eq).Trim(' ', "`t"), $item.Substring($eq + 1).Trim(' ', "`t"))
+    }
+  }
+  if ($found.Count -ne 1 -or $found[0][0] -cne 'General' -or $found[0][1] -cne 'gamePath') { throw 'gamePath absent, repeated or misplaced' }
+  $raw = [string]$found[0][2]
+  if ($raw -cmatch '^@ByteArray\((.*)\)$') { $raw = $Matches[1] }
+  elseif ($raw.StartsWith('@')) { throw 'unsupported gamePath Qt value' }
+  $expanded = New-Object Text.StringBuilder
+  for ($i = 0; $i -lt $raw.Length; $i++) {
+    if ($raw[$i] -eq [char]92) {
+      if ($i + 1 -ge $raw.Length -or $raw[$i + 1] -ne [char]92) { throw 'unsupported gamePath escape' }
+      [void]$expanded.Append([char]92); $i++
+    } else { [void]$expanded.Append($raw[$i]) }
+  }
+  $game = $expanded.ToString().Replace('/', '\')
+  if ($game.Length -gt 200 -or $game -cnotmatch '^[A-Za-z]:\\' -or $game -match '[\x00-\x1F\x7F<>"|?*]') { throw 'unsafe gamePath' }
+  $parts = @($game.Substring(3).TrimEnd('\') -split '\\')
+  if (-not $parts.Count -or @($parts | Where-Object {
+    -not $_ -or $_ -eq '.' -or $_ -eq '..' -or $_ -match '[. ]$' -or $_ -match '~[0-9]' -or $_ -match '^(?i:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)'
+  }).Count) { throw 'unsafe gamePath component' }
+  return (Join-Path $game.TrimEnd('\') 'Data')
+}
+
+function Test-QaVfsOccupied([string]$Path) {
+  try { [void][IO.File]::GetAttributes($Path); return $true }
+  catch [IO.FileNotFoundException] { return $false }
+  catch [IO.DirectoryNotFoundException] { return $false }
+}
+
+# Legacy/manual VFS route: NXM-1 remains unarmed; a missing or unreadable
+# handler prevents launch. GameData is obtained from the strict MO2 INI.
 function Invoke-QaVfsProbe([string]$ProfileName, [string[]]$DataPaths, [string]$OutFile, [int]$TimeoutSec = 150) {
-  if (@(Get-Process -Name ModOrganizer, SkyrimSE -ErrorAction SilentlyContinue).Count) { throw 'MO2 or the game is already running' }
-  if ((Get-QaNxmHandlerError (Get-QaMo2Root)) -eq 2) { throw 'NXM-1 is not armed (no root kind) and nxmhandler.exe is absent from the MO2 root (error 2): MO2 would stall on its registration box; refused before any process started' }
+  if (@(Get-Process -Name ModOrganizer, SkyrimSE, skse64_loader -ErrorAction SilentlyContinue).Count) { throw 'MO2 or the game is already running' }
+  $handler = Get-QaNxmHandlerError (Get-QaMo2Root)
+  if ($handler -eq 2) { throw 'NXM-1 is not armed (no root kind) and nxmhandler.exe is absent from the MO2 root (error 2): MO2 would stall on its registration box; refused before any process started' }
+  if ($handler -ne -1) { throw "NXM handler state is unproven ($handler); nothing started" }
+  $data = Get-QaStrictGameData (Get-QaMo2Root)
+  foreach ($name in @($OutFile, "$OutFile.started", "$OutFile.error")) {
+    if (Test-QaVfsOccupied $name) { throw 'VFS output already exists; nothing started' }
+  }
+  $normalizedPaths = @()
+  foreach ($p in $DataPaths) {
+    $norm = $p -replace '\\', '/'
+    if (-not $norm -or $norm.Length -gt 240 -or $norm -cnotmatch '^[A-Za-z0-9_.+() -]+([/][A-Za-z0-9_.+() -]+)*$') {
+      throw 'invalid VFS member'
+    }
+    foreach ($component in ($norm -split '/')) {
+      if ($component -eq '.' -or $component -eq '..' -or $component -match '[. ]$' -or
+          $component -match '~[0-9]' -or $component -match '^(?i:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)') {
+        throw 'unsafe VFS member'
+      }
+    }
+    $normalizedPaths += $norm
+  }
   $probe = Join-Path $PSScriptRoot 'Probe-Mo2Vfs.ps1'
-  if ("$probe$OutFile$($DataPaths -join '')" -match '\s') { throw 'probe, output and Data paths must not contain spaces' }
   $shell = [IO.Path]::Combine($env:WINDIR, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
-  $probeArgs = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File $probe -Out $OutFile -Paths $($DataPaths -join '|')"
-  Start-Process -FilePath (Join-Path (Get-QaMo2Root) 'ModOrganizer.exe') -ArgumentList @('-p', "`"$ProfileName`"", 'run', "`"$shell`"", '-a', "`"$probeArgs`"") | Out-Null
+  $probeArgs = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + $probe + '" -Out "' +
+    $OutFile + '" -Paths "' + ($normalizedPaths -join '|') + '" -GameData "' + $data + '"'
+  $moArgs = @('-p', "`"$ProfileName`"", 'run', "`"$shell`"", '-a', "`"$($probeArgs -replace '"','\"')`"")
+  Start-Process -FilePath (Join-Path (Get-QaMo2Root) 'ModOrganizer.exe') -ArgumentList $moArgs | Out-Null
   $deadline = (Get-Date).AddSeconds($TimeoutSec)
   while (-not (Test-Path -LiteralPath $OutFile) -and -not (Test-Path -LiteralPath "$OutFile.error") -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 500 }
   $closeDeadline = (Get-Date).AddSeconds(60)
   while (@(Get-Process -Name ModOrganizer -ErrorAction SilentlyContinue).Count -and (Get-Date) -lt $closeDeadline) { Start-Sleep -Milliseconds 500 }
   if (Test-Path -LiteralPath "$OutFile.error") { throw ("VFS probe failed: " + (Get-Content -LiteralPath "$OutFile.error" -Raw)) }
   if (-not (Test-Path -LiteralPath $OutFile)) { throw 'VFS probe produced no output' }
-  Get-Content -LiteralPath $OutFile -Raw | ConvertFrom-Json
+  $actual = Get-Content -LiteralPath $OutFile -Raw | ConvertFrom-Json
+  if (-not [string]::Equals([string]$actual.data, $data, [StringComparison]::OrdinalIgnoreCase)) { throw 'VFS returned a different GameData' }
+  return $actual
+}
+
+# The closed, owned, VFS-only S5a producer. The parent holds four input pins,
+# an immutable entry receipt and a CREATE_NEW kill-on-close job for this call.
+# This function never starts Skyrim, SKSE, any arbitrary tool or a generic MO2
+# command. Without ALL owned-contract variables there is no process creation.
+function Convert-QaVfsWindowsArgs([string[]]$Items) {
+  $result = @()
+  foreach ($arg in $Items) {
+    $quoted = (-not $arg -or $arg.IndexOf(' ') -ge 0 -or $arg.IndexOf("`t") -ge 0)
+    $s = New-Object Text.StringBuilder
+    if ($quoted) { [void]$s.Append('"') }
+    $slashes = 0
+    foreach ($c in $arg.ToCharArray()) {
+      if ($c -eq [char]92) { $slashes++; continue }
+      if ($c -eq [char]34) {
+        [void]$s.Append(('\' * ($slashes * 2 + 1))); [void]$s.Append($c); $slashes = 0; continue
+      }
+      if ($slashes) { [void]$s.Append(('\' * $slashes)); $slashes = 0 }
+      [void]$s.Append($c)
+    }
+    if ($slashes) { [void]$s.Append(('\' * ($slashes * $(if ($quoted) { 2 } else { 1 })))) }
+    if ($quoted) { [void]$s.Append('"') }
+    $result += $s.ToString()
+  }
+  return [string]::Join(' ', [string[]]$result)
+}
+
+function Invoke-QaQualifiedVfsProbe([string]$InstanceDoc, [string]$InstanceDocSha256, [string]$Out) {
+  if ($InstanceDocSha256 -cnotmatch '^[0-9a-f]{64}$') { throw 'qualification input SHA256 is malformed' }
+  $contract = Get-QaOwnedContract
+  if ($null -eq $contract) { throw 'QualificationProbe requires the complete owned-job contract' }
+  $docPath = Get-QaPlainFullPath $InstanceDoc
+  if (-not $docPath) { throw 'QualificationProbe instance path is not plain' }
+  $raw = [IO.File]::ReadAllBytes($docPath)
+  if ($raw.Length -gt 262144 -or $raw.Length -eq 0) { throw 'QualificationProbe instance document exceeds the bound' }
+  $hash = [Security.Cryptography.SHA256]::Create()
+  try { $found = [BitConverter]::ToString($hash.ComputeHash($raw)).Replace('-','').ToLowerInvariant() }
+  finally { $hash.Dispose() }
+  if ($found -cne $InstanceDocSha256) { throw 'QualificationProbe instance document SHA256 differs from the pinned bytes' }
+  if ($raw -contains 0) { throw 'QualificationProbe instance document is not strict UTF-8' }
+  $document = (New-Object Text.UTF8Encoding($false,$true)).GetString($raw) | ConvertFrom-Json
+  if ($document.schema -cne 'modops.mo2-instance.v1' -or -not $document.instance -or -not $document.profile -or
+      -not $document.roots -or -not $document.bindings) { throw 'QualificationProbe instance document is malformed' }
+  $root = Get-QaPlainFullPath ([string]$document.instance.root)
+  $real = Get-QaPlainFullPath ([string]$document.real_mo2_root)
+  $evidence = Get-QaPlainFullPath ([string]$document.roots.evidence)
+  $output = Get-QaPlainFullPath $Out
+  if (-not $root -or -not $real -or -not $evidence -or -not $output) { throw 'QualificationProbe roots or output are not plain' }
+  $fixedOut = Join-Path $evidence 'vfs-producer.json'
+  if (-not [string]::Equals($output, $fixedOut, [StringComparison]::OrdinalIgnoreCase)) {
+    throw 'QualificationProbe output must be exactly the bound evidence/vfs-producer.json'
+  }
+  $name = [string]$document.profile.name
+  if ($name -cnotmatch '^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$') { throw 'QualificationProbe profile name is unsafe' }
+  $rootId = [string[]]@($document.instance.root_id)
+  if ($rootId.Count -ne 2) { throw 'QualificationProbe root identity is not bound' }
+  $data = Get-QaStrictGameData $root
+  $expectedData = Join-Path ([string]$document.game_root) 'Data'
+  if (-not [string]::Equals($data, $expectedData, [StringComparison]::OrdinalIgnoreCase)) { throw 'QualificationProbe gamePath drift' }
+  $sentinel = Join-Path $data 'S5aProbe\sentinel.txt'
+  if (Test-QaVfsOccupied $sentinel) { throw 'QualificationProbe sentinel is physically present or unreadable' }
+  $vfs = Join-Path $evidence 'vfs.json'
+  foreach ($member in @($output, $vfs, "$vfs.started", "$vfs.error")) {
+    if (Test-QaVfsOccupied $member) { throw 'QualificationProbe output collision' }
+  }
+  # NXM-1 applicability is proven before any job member is dispatched.
+  $app = Test-QaNxmApplicability 'dedicated' $root $rootId $real
+  if (-not $app.ok -or $app.error -ne 2) { throw "QualificationProbe NXM-1 preflight refused: $($app.reason)" }
+  if (@(Get-Process -Name ModOrganizer, SkyrimSE, skse64_loader -ErrorAction SilentlyContinue).Count) {
+    throw 'QualificationProbe owner/game process is active'
+  }
+  Enable-QaOwnedMode $contract
+  $script:Mo2Root = $root
+  $script:QaNxmKind = 'dedicated'
+  $script:QaNxmBox = New-QaNxmBox
+  $script:QaNxmState = $null
+  $shell = Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe'
+  $probe = Join-Path $PSScriptRoot 'Probe-Mo2Vfs.ps1'
+  $probeArgv = [string[]]@($shell, '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File',
+    $probe, '-Out', $vfs, '-Paths', 'S5aProbe/sentinel.txt', '-GameData', $data)
+  $innerArgv = Convert-QaVfsWindowsArgs ([string[]]$probeArgv[1..($probeArgv.Count - 1)])
+  $mo2Exe = Join-Path $root 'ModOrganizer.exe'
+  $mo2Argv = @($mo2Exe, '-p', $name, 'run', $shell, '-a', $innerArgv)
+  # The final -a item is Windows list2cmdline, not shell interpolation.
+  $line = '-p "' + $name + '" run "' + $shell + '" -a "' + ($innerArgv.Replace('"','\"')) + '"'
+  $mo2 = $null
+  $probeProcess = $null
+  $lineage = $null
+  $clean = $false
+  $errorTexts = @()
+  $dispatched = $false
+  try {
+    Start-QaLineage
+    # NXM-1 must still be exactly in the provably absent state immediately
+    # before MO2 creation, not only at the initial applicability preflight.
+    if ((Get-QaNxmHandlerError $root) -ne 2) { throw 'QualificationProbe NXM handler changed before process creation' }
+    $rechecked = Test-QaNxmApplicability 'dedicated' $root $rootId $real
+    if (-not $rechecked.ok -or $rechecked.error -ne 2) { throw 'QualificationProbe NXM root/handler drift before creation' }
+    $mo2 = Start-QaOwnedMo2Process $mo2Exe $line
+    $dispatched = $true
+    if (-not $mo2) { throw 'QualificationProbe MO2 creation returned no retained handle' }
+    try { [void](Register-QaOwnedProcess $mo2 'MO2') }
+    catch {
+      if (-not $mo2.HasExited) { $mo2.Kill(); [void]$mo2.WaitForExit(3000) }
+      throw
+    }
+    $script:QaNxmState = New-QaNxmState $mo2 'dedicated' $root $rootId $real
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    while ($clock.Elapsed.TotalSeconds -lt 125) {
+      Step-QaNxm $script:QaNxmState
+      # A probe can exit before the poll. Never infer an exit code from the
+      # mere existence of vfs.json; that is NOT a process-exit proof.
+      if (-not $probeProcess) {
+        $lineage = Get-QaGameLineage
+        $matches = @($lineage.members | Where-Object {
+          [string]::Equals([string]$_.image, $shell, [StringComparison]::OrdinalIgnoreCase)
+        })
+        if ($matches.Count -gt 1) { throw 'QualificationProbe launched multiple PowerShell processes' }
+        if ($matches.Count -eq 1) {
+          $candidate = Get-Process -Id ([int]$matches[0].pid) -ErrorAction SilentlyContinue
+          if ($candidate) {
+            [void](Register-QaOwnedProcess $candidate 'VFS probe')
+            $probeProcess = $candidate
+          }
+        }
+      }
+      if (Test-QaVfsOccupied "$vfs.error") { throw 'QualificationProbe produced an error sidecar' }
+      if (Test-QaVfsOccupied $vfs) { break }
+      if ($mo2.HasExited) { throw 'QualificationProbe MO2 exited before the probe result' }
+      if (@(Get-Process -Name SkyrimSE, skse64_loader -ErrorAction SilentlyContinue).Count) { throw 'QualificationProbe unexpectedly started the game' }
+      Start-Sleep -Milliseconds 200
+    }
+    if (-not (Test-QaVfsOccupied $vfs)) { throw 'QualificationProbe timed out without a VFS result' }
+    Assert-QaNxmResolved $script:QaNxmState 'VFS result appeared'
+    if (-not $probeProcess) { throw 'QualificationProbe process handle was not retained before exit' }
+    if (-not $probeProcess.WaitForExit(10000) -or $probeProcess.ExitCode -ne 0) { throw 'QualificationProbe child did not exit cleanly' }
+    $result = [IO.File]::ReadAllText($vfs, (New-Object Text.UTF8Encoding($false,$true))) | ConvertFrom-Json
+    if ($result.schema -cne 'skyrim.vfs-probe.v2' -or [int]$result.pid -ne [int]$probeProcess.Id -or
+        -not [string]::Equals([string]$result.data, $data, [StringComparison]::OrdinalIgnoreCase) -or
+        -not $result.files.'S5aProbe/sentinel.txt') { throw 'QualificationProbe VFS result does not match the pinned process/Data' }
+    $clean = $true
+  } catch {
+    $errorTexts += $_.Exception.Message
+  } finally {
+    if ($mo2) {
+      try {
+        if (-not $mo2.HasExited) {
+          $closing = Close-QaOwnedMo2Window $mo2
+          if ($closing.failed_visible -or -not $mo2.WaitForExit(5000)) {
+            Assert-QaOwnedControl $mo2 'qualified MO2'
+            $mo2.Kill()
+            [void]$mo2.WaitForExit(3000)
+            $errorTexts += 'MO2 required forceful cleanup'
+          }
+        }
+      } catch { $errorTexts += "MO2 cleanup is unproven: $($_.Exception.Message)" }
+    }
+    try { $lineage = Get-QaGameLineage } catch { $errorTexts += 'lineage observation failed' }
+    $left = Close-QaLineage
+    if ($left) { $errorTexts += $left }
+  }
+  if (-not $dispatched -or -not $clean -or $errorTexts.Count -or -not $mo2 -or -not $mo2.HasExited -or $mo2.ExitCode -ne 0) {
+    throw ('QualificationProbe HARD_STOP after dispatch: ' + ($errorTexts -join '; '))
+  }
+  if (-not $lineage -or -not $lineage.events.settled -or $lineage.events.overflow -or
+      @($lineage.members | Where-Object { $_.in_job -ne 1 }).Count) {
+    throw 'QualificationProbe process lineage unproven'
+  }
+  $hasher = [Security.Cryptography.SHA256]::Create()
+  try {
+    $fsMo2 = [IO.File]::OpenRead($mo2Exe)
+    try { $mo2Sha = [BitConverter]::ToString($hasher.ComputeHash($fsMo2)).Replace('-','').ToLowerInvariant() }
+    finally { $fsMo2.Dispose() }
+    $fsProbe = [IO.File]::OpenRead($shell)
+    try { $probeSha = [BitConverter]::ToString($hasher.ComputeHash($fsProbe)).Replace('-','').ToLowerInvariant() }
+    finally { $fsProbe.Dispose() }
+  } finally {
+    $hasher.Dispose()
+  }
+  # The parent verifies every hash and the physical sentinel independently,
+  # then creates the schema-bound VFS receipt. This report is not qualification.
+  $report = [ordered]@{
+    schema = 'modops.s5a-vfs-producer.v1'; status = 'OBSERVED_UNVERIFIED'
+    instance_doc_sha256 = $InstanceDocSha256; root_id = $rootId; game_data = $data
+    probe_argv = @($probeArgv); mo2_argv = @($mo2Argv); mo2_pid = [int]$mo2.Id
+    mo2_creation_filetime = $mo2.StartTime.ToFileTimeUtc().ToString()
+    mo2_image_sha256 = $mo2Sha
+    mo2_exit_code = [int]$mo2.ExitCode; probe_pid = [int]$probeProcess.Id
+    probe_creation_filetime = $probeProcess.StartTime.ToFileTimeUtc().ToString()
+    probe_image_sha256 = $probeSha
+    probe_exit_code = [int]$probeProcess.ExitCode; nxm_handler_error = 2
+    nxm_box = $script:QaNxmBox; lineage = $lineage
+  }
+  $bytes = (New-Object Text.UTF8Encoding($false,$true)).GetBytes(($report | ConvertTo-Json -Depth 30 -Compress))
+  $stream = New-Object IO.FileStream($output, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+  try { $stream.Write($bytes,0,$bytes.Length); $stream.Flush($true) }
+  finally { $stream.Dispose() }
+  return 0
 }
 
 # ---- Read-only process, session and log helpers for the automated observed launch (S5a-2a) ------------------------------------

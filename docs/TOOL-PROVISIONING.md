@@ -332,3 +332,65 @@ B1 permits only a globally empty staging ledger (absent before the first
 S5a operation, or present with exactly its original ownership marker).
 Any ledger operation, including a resolved one, or any unreadable entry
 refuses the acquisition. Missing game identity never admits staging or launch.
+
+## S5a B2 — Owned VFS probe, NXM-1 exact gate, and launcher pending interlock
+
+Slice B2 delivers the guarded, owned live VFS probe adapter, NXM-1 single-close
+micro-handler validation, and the read-only launcher pending staging interlock.
+
+### Owned VFS probe adapter (`run_owned_vfs_probe`)
+
+- `run_owned_vfs_probe(instance_doc_path, observations)` in
+  `tools/mo2_instance_qualification.py` operates under the strict owned-job
+  contract through `trial_qa_native.NativeSession`:
+  - Pins the four immutable inputs: wrapper script, `SkyrimQa.ps1`, probe
+    script, and canonical instance document.
+  - Separately binds the S5-pinned Windows PowerShell 5.1 executable image.
+  - Spawns the producer in a new Windows job object (`CREATE_NEW`, kill-on-close,
+    no breakaway) with a 150 s producer deadline, 60 s settle cap, and 1 MiB per
+    stdout/stderr stream.
+  - Rechecks all input pins upon completion and requires producer exit 0.
+- `scripts/runtime/Invoke-Mo2Tool.ps1` adds the closed `QualificationProbe`
+  parameter set accepting exclusively `InstanceDoc`, `InstanceDocSha256`, and
+  `Out`. Arbitrary executable/tool arguments remain forbidden.
+- `scripts/runtime/SkyrimQa.ps1` adds `Invoke-QaQualifiedVfsProbe`, which
+  enforces dedicated root kind/id binding and reuses the named owned-mode
+  primitives (`Enable-QaOwnedMode`, `Start-QaLineage`, `Start-QaOwnedMo2Process`,
+  `Register-QaOwnedProcess`, `New-QaNxmState`, `Step-QaNxm`). It never invokes
+  `Start-QaGame` or polls for a game process.
+- `scripts/runtime/Probe-Mo2Vfs.ps1` requires mandatory explicit `-GameData`;
+  registry game path discovery is completely removed. All outputs (`Out`,
+  `Out.started`, `Out.error`) are opened exclusively with `FileMode.CreateNew`;
+  any pre-existing file causes a pre-dispatch refusal (`VFS_OUTPUT_COLLISION`),
+  never an overwrite.
+
+### NXM-1 exact preflight gate and single close
+
+- Before the owned producer is launched, `api.nxmhandler_error` must return
+  exactly `2` (the absent handler state). A present handler (-1), other codes
+  (3, 5), or unreadable registry state refuses immediately with zero children.
+- In `SkyrimQa.ps1`, immediately before `Start-QaOwnedMo2Process`, the handler
+  error state and applicability are re-checked; any drift refuses before MO2 starts.
+- Only exact NXM-1 window criteria (matching dialog class, title, owner, and
+  dedicated applicability) are permitted to issue a single `WM_CLOSE`. Unrelated
+  dialogs, secondary closes, or fallback handler copies are forbidden.
+
+### Terminal states and qualification
+
+- Clean VFS probe execution produces `modops.mo2-vfs-receipt.v1` (`QUALIFIED`),
+  binding exact process IDs, creation filetimes, image SHA256 hashes, bounded
+  2-process lineage, profile list digests, and identical before/after protection
+  inventories (`game`, `real_mo2`, `formal`, `nxm_ini`, `nxm_registry`).
+- Pre-dispatch mismatches emit `NOT_QUALIFIED` (exit 2). Post-dispatch
+  uncertainties, protection deltas, or cleanup failures emit `HARD_STOP` (exit 1).
+
+### Launcher staging-pending interlock
+
+- `tools/Launcher/Core.cs` (`StagingPending.Query`) provides an independent,
+  fail-closed, read-only query against the game-wide staging ledger.
+- `tools/Launcher/AutopilotPage.cs` consumes the query:
+  - If a pending rollback exists, Start is disabled, the observed launch checkbox
+    is disabled, and recovery guidance is displayed.
+  - The interlock remains visible across launcher restarts.
+  - A changed trial remains blocked until proven recovery completes.
+  - Staging pending records are never routed to generic launch Restore.

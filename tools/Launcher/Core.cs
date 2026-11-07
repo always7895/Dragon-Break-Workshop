@@ -54,6 +54,9 @@ namespace SkyrimModOps
             { "ap.reason.other", new[] { "尚未啟用（{0}）。", "Not enabled ({0})." } },
             { "ap.tools", new[] { "缺少受管理的 7-Zip：請在「工具」的自訂指令執行 ensure-tools（它會在 autopilot 的網路預算之外下載固定版本的 7-Zip）。", "Managed 7-Zip is missing: run ensure-tools from Tools > custom command (it downloads the pinned 7-Zip outside autopilot's network budget)." } },
             { "ap.pending", new[] { "有待處理或無法讀取的停止要求，不能開始。", "A stop request is pending or unreadable; Start is refused." } },
+            { "ap.stage.pending", new[] { "SKSE 根目錄仍有待復原的階段作業或無法驗證的狀態；無法開始。", "SKSE root staging has an unresolved or unreadable rollback obligation; Start is refused." } },
+            { "ap.stage.recover", new[] { "僅能依原始 R_stage 收據使用獨立的保護性 recover 指令；本頁的「還原」只處理 MO2 啟動標記，不可用於此義務。", "Only the original R_stage receipt-bound protective recover command may resolve this; the MO2 Restore button must not handle this obligation." } },
+            { "ap.observed.off.STAGING_PENDING", new[] { "SKSE 階段還原義務未結清或無法讀取；禁止觀察式啟動。", "SKSE staging rollback is pending or unreadable; observed launch is disabled." } },
             { "ap.stop.requested", new[] { "已要求停止：目前階段結束後，在下一個檢查點停止（可能需要該階段的時間上限）；結果也可能是其他終止狀態。若本次執行先結束，停止要求會保留到你清除。", "Stop requested: the run stops at its next check after the current stage finishes (this can take up to the stage time limit); it may still end with another result. If the run finishes first, the request stays until you clear it." } },
             { "ap.stop.failed", new[] { "無法記錄停止要求，執行仍在進行。請重試。", "The stop request could not be recorded; the run continues. Retry." } },
             { "ap.stop.retry", new[] { "停止／重試停止要求", "Stop / retry stop request" } },
@@ -1946,6 +1949,355 @@ namespace SkyrimModOps
                 { "covers", QaSuite.Covers }, { "not_covered", QaSuite.NotCovered } };
         }
     }
+
+
+    // S5a-B2: read-only, game-wide staging rollback interlock. It is independent
+    // from the launch-restore marker and NEVER invokes generic Restore. Unknown
+    // bytes, inaccessible files, links, stale bindings and caps all block Start.
+    public static class StagingPending
+    {
+        public sealed class Result
+        {
+            public readonly bool Blocked;
+            public readonly string Reason;
+            internal Result(bool blocked, string reason) { Blocked = blocked; Reason = reason; }
+        }
+
+        public struct LiveState
+        {
+            public bool StartEnabled;
+            public bool ObservedEnabled;
+            public bool ObservedChecked;
+            public bool RestoreDispatched;
+        }
+
+        // This seam is called only from the explicit launch-recovery button, not
+        // from the staging ledger. It exposes the real UI dispatch invocation.
+        public static bool DispatchExplicitLaunchRecovery(Action dispatch)
+        {
+            if (dispatch == null) { return false; }
+            dispatch();
+            return true;
+        }
+
+        public static LiveState EvaluateLiveState(bool checking, bool occupied, bool starting, bool pendingStop,
+                                                  Result staging, Dictionary<string, object> policyStatus,
+                                                  bool newRunsBlocked, bool observedChecked, string guard,
+                                                  bool restoreDispatched = false)
+        {
+            bool stagingBlocked = staging != null && staging.Blocked;
+            bool obsChecked = observedChecked;
+            if (obsChecked && guard != null && !starting) { obsChecked = false; }
+            if (stagingBlocked) { obsChecked = false; }
+            bool obsEnabled = guard == null;
+            if (checking || starting || stagingBlocked) { obsEnabled = false; }
+            bool startEnabled = !checking && !occupied && !starting && !pendingStop && !stagingBlocked &&
+                                AutopilotRun.StartAllowed(policyStatus) && !newRunsBlocked && (!obsChecked || guard == null);
+            return new LiveState
+            {
+                StartEnabled = startEnabled,
+                ObservedEnabled = obsEnabled,
+                ObservedChecked = obsChecked,
+                RestoreDispatched = restoreDispatched
+            };
+        }
+
+        public static string FixedLedgerRoot
+        {
+            get
+            {
+                string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+                return string.IsNullOrEmpty(local) ? "" : Path.Combine(local, "Skyrim-ModOps", "state", "skse-stage-ledger");
+            }
+        }
+
+        static readonly HashSet<string> Allowed = new HashSet<string>(StringComparer.Ordinal)
+        {
+            "pending.json", "game.json", "resolved.json", "launch-claim.json",
+            "snapshot.json", "restored-journal.json", "recovery.json", "post-snapshot.json"
+        };
+        static readonly string[] Companions = {
+            "snapshot.json", "restored-journal.json", "recovery.json", "post-snapshot.json"
+        };
+        static readonly UTF8Encoding StrictUtf8 = new UTF8Encoding(false, true);
+        static bool IsSha(string text)
+        {
+            if (text == null || text.Length != 64) { return false; }
+            foreach (char c in text) { if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) { return false; } }
+            return true;
+        }
+        static bool Name(string text)
+        {
+            if (string.IsNullOrEmpty(text) || text.Length > 128 || !char.IsLetterOrDigit(text[0])) { return false; }
+            foreach (char c in text) { if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')
+                || (c >= '0' && c <= '9') || c == '_' || c == '.' || c == '-')) { return false; } }
+            return true;
+        }
+        static string S(Dictionary<string, object> data, string key)
+        {
+            object value;
+            if (data == null || !data.TryGetValue(key, out value) || !(value is string)) { throw new FormatException("S5a ledger field"); }
+            return (string)value;
+        }
+        static Dictionary<string, object> D(Dictionary<string, object> data, string key)
+        {
+            object value;
+            if (data == null || !data.TryGetValue(key, out value) || !(value is Dictionary<string, object>))
+            { throw new FormatException("S5a ledger object"); }
+            return (Dictionary<string, object>)value;
+        }
+        static List<object> A(Dictionary<string, object> data, string key)
+        {
+            object value;
+            if (data == null || !data.TryGetValue(key, out value) || !(value is List<object>))
+            { throw new FormatException("S5a ledger array"); }
+            return (List<object>)value;
+        }
+        static void Need(bool ok)
+        {
+            if (!ok) { throw new FormatException("S5a ledger proof invalid"); }
+        }
+        static void Keys(Dictionary<string, object> doc, params string[] keys)
+        {
+            Need(doc != null && doc.Count == keys.Length);
+            foreach (string key in keys) { Need(doc.ContainsKey(key)); }
+        }
+        static string Escape(string value)
+        {
+            StringBuilder sb = new StringBuilder("\"");
+            foreach (char c in value)
+            {
+                if (c == '"') { sb.Append("\\\""); }
+                else if (c == '\\') { sb.Append("\\\\"); }
+                else if (c == '\b') { sb.Append("\\b"); }
+                else if (c == '\f') { sb.Append("\\f"); }
+                else if (c == '\n') { sb.Append("\\n"); }
+                else if (c == '\r') { sb.Append("\\r"); }
+                else if (c == '\t') { sb.Append("\\t"); }
+                else if (c < ' ' || c == '\u007f') { sb.Append("\\u").Append(((int)c).ToString("x4")); }
+                else { sb.Append(c); }
+            }
+            return sb.Append('"').ToString();
+        }
+        internal static string Canon(object value)
+        {
+            if (value == null) { return "null"; }
+            if (value is string) { return Escape((string)value); }
+            if (value is bool) { return (bool)value ? "true" : "false"; }
+            if (value is int || value is long)
+            { return Convert.ToInt64(value).ToString(CultureInfo.InvariantCulture); }
+            if (value is Json.StrictNumber)
+            {
+                long number;
+                Need(((Json.StrictNumber)value).TryGetInt64(out number));
+                return number.ToString(CultureInfo.InvariantCulture);
+            }
+            if (value is List<object>)
+            { return "[" + string.Join(",", ((List<object>)value).ConvertAll(x => Canon(x)).ToArray()) + "]"; }
+            if (value is Dictionary<string, object>)
+            {
+                Dictionary<string, object> values = (Dictionary<string, object>)value;
+                List<string> names = new List<string>(values.Keys);
+                names.Sort(StringComparer.Ordinal);
+                List<string> parts = new List<string>();
+                foreach (string key in names) { parts.Add(Escape(key) + ":" + Canon(values[key])); }
+                return "{" + string.Join(",", parts.ToArray()) + "}";
+            }
+            throw new FormatException("S5a ledger noncanonical JSON");
+        }
+        internal static string Hash(object value)
+        {
+            using (SHA256 sha = SHA256.Create()) { return Payload.Hex(sha.ComputeHash(StrictUtf8.GetBytes(Canon(value)))); }
+        }
+        static bool Same(string a, string b)
+        { return string.Equals(a, b, StringComparison.Ordinal); }
+        static void Plain(string path, bool directory)
+        {
+            FileAttributes attr = File.GetAttributes(path);
+            Need((attr & FileAttributes.ReparsePoint) == 0);
+            Need(((attr & FileAttributes.Directory) != 0) == directory);
+            Need((attr & (FileAttributes.Offline | FileAttributes.Encrypted)) == 0);
+        }
+        static bool Exists(string path)
+        {
+            try { File.GetAttributes(path); return true; }
+            catch (FileNotFoundException) { return false; }
+            catch (DirectoryNotFoundException) { return false; }
+        }
+        static string[] Entries(string dir, Stopwatch clock, int limit)
+        {
+            Need(clock.ElapsedMilliseconds <= 10000);
+            Plain(dir, true);
+            string[] entries = Directory.GetFileSystemEntries(dir);
+            Need(entries.Length <= limit && clock.ElapsedMilliseconds <= 10000);
+            return entries;
+        }
+        static Dictionary<string, object> Read(string path, Stopwatch clock, ref long charged)
+        {
+            Need(clock.ElapsedMilliseconds <= 10000);
+            Plain(path, false);
+            FileInfo info = new FileInfo(path);
+            Need(info.Length >= 2 && info.Length <= 16 * 1024 * 1024 - charged);
+            byte[] bytes = File.ReadAllBytes(path);
+            charged += bytes.Length;
+            Need(charged <= 16 * 1024 * 1024 && clock.ElapsedMilliseconds <= 10000);
+            Dictionary<string, object> doc = Json.ParseStrictObject(bytes, 16 * 1024 * 1024, 64, 1000000);
+            Need(bytes.Length >= 2 && !(bytes[0] == 0xEF && bytes[1] == 0xBB));
+            Need(Same(StrictUtf8.GetString(bytes), Canon(doc)));
+            Need(IsSha(S(doc, "sha256")));
+            Dictionary<string, object> body = new Dictionary<string, object>(doc);
+            body.Remove("sha256");
+            Need(Same(Hash(body), S(doc, "sha256")));
+            return doc;
+        }
+        static Dictionary<string, object> ReadAs(string path, Stopwatch clock, ref long charged, string schema)
+        {
+            Dictionary<string, object> doc = Read(path, clock, ref charged);
+            Need(Same(S(doc, "schema"), schema));
+            return doc;
+        }
+        static void Match(Dictionary<string, object> a, Dictionary<string, object> b, params string[] keys)
+        {
+            foreach (string key in keys) { Need(Same(Canon(a[key]), Canon(b[key]))); }
+        }
+        static void CheckResolved(string dir, Dictionary<string, object> pending,
+                                  Dictionary<string, object> resolved, Stopwatch clock, ref long charged)
+        {
+            Keys(resolved, "schema", "pending_sha256", "restored_journal_sha256",
+                 "recovery_receipt_sha256", "post_snapshot_sha256", "sha256");
+            Need(Same(S(resolved, "pending_sha256"), S(pending, "sha256")));
+            Dictionary<string, object> before = ReadAs(Path.Combine(dir, "snapshot.json"), clock, ref charged,
+                "modops.skse-root-snapshot.v1");
+            Dictionary<string, object> restored = ReadAs(Path.Combine(dir, "restored-journal.json"), clock, ref charged,
+                "modops.skse-root-journal.v1");
+            Dictionary<string, object> recovery = ReadAs(Path.Combine(dir, "recovery.json"), clock, ref charged,
+                "modops.skse-recovery-result.v1");
+            Dictionary<string, object> post = ReadAs(Path.Combine(dir, "post-snapshot.json"), clock, ref charged,
+                "modops.skse-root-snapshot.v1");
+            Keys(before, "schema", "target_root", "target_identity", "entries", "hashed_bytes",
+                 "elapsed_ms", "complete", "inventory_sha256", "sha256");
+            Keys(post, "schema", "target_root", "target_identity", "entries", "hashed_bytes",
+                 "elapsed_ms", "complete", "inventory_sha256", "sha256");
+            Keys(restored, "schema", "run_id", "trial_id", "operation_id", "sequence",
+                 "phase", "target_kind", "target_root", "target_identity", "bindings",
+                 "capability", "entry", "entry_receipt_sha256", "intent_sha256",
+                 "previous_sha256", "pre_snapshot_sha256", "inventory_sha256",
+                 "file_plan", "owned_nodes", "sha256");
+            Keys(recovery, "schema", "run_id", "trial_id", "exit_code", "status", "code",
+                 "reason", "entry", "entry_receipt_sha256", "pending_sha256",
+                 "restored_journal_sha256", "post_snapshot_sha256", "sha256");
+            Need(Same(S(before, "sha256"), S(pending, "pre_snapshot_sha256"))
+                 && Same(S(restored, "sha256"), S(resolved, "restored_journal_sha256"))
+                 && Same(S(recovery, "sha256"), S(resolved, "recovery_receipt_sha256"))
+                 && Same(S(post, "sha256"), S(resolved, "post_snapshot_sha256")));
+            Match(before, pending, "target_root", "target_identity");
+            Match(before, post, "target_root", "target_identity", "entries", "inventory_sha256");
+            object complete;
+            Need(before.TryGetValue("complete", out complete) && complete is bool && (bool)complete
+                 && post.TryGetValue("complete", out complete) && complete is bool && (bool)complete);
+            Need(Same(S(restored, "phase"), "RESTORED") && A(restored, "owned_nodes").Count == 0);
+            Match(restored, pending, "run_id", "trial_id", "operation_id", "target_identity",
+                  "intent_sha256", "entry_receipt_sha256", "pre_snapshot_sha256", "target_root");
+            Need(Same(S(recovery, "status"), "RECOVERED") &&
+                 Same(S(recovery, "code"), "RECOVERED") &&
+                 Same(Canon(recovery["exit_code"]), "0") &&
+                 Same(S(recovery, "pending_sha256"), S(pending, "sha256")) &&
+                 Same(S(recovery, "restored_journal_sha256"), S(restored, "sha256")) &&
+                 Same(S(recovery, "entry_receipt_sha256"), S(pending, "entry_receipt_sha256")) &&
+                 Same(S(recovery, "post_snapshot_sha256"), S(post, "sha256")));
+            Need(Same(S(restored, "inventory_sha256"), S(before, "inventory_sha256")));
+        }
+        public static Result Query() { return Query(FixedLedgerRoot); }
+
+        // A caller may supply a fixture root only for read-only synthetic tests.
+        // The launcher itself always calls Query() with the single fixed root.
+        public static Result Query(string root)
+        {
+            try
+            {
+                Need(!string.IsNullOrEmpty(root) && Path.IsPathRooted(root) &&
+                     Path.GetFullPath(root).Equals(root, StringComparison.OrdinalIgnoreCase));
+                string path = root;
+                if (!Exists(path))
+                {
+                    // A missing ledger is clear only under plain existing ancestry.
+                    string ancestor = Path.GetDirectoryName(path);
+                    while (!string.IsNullOrEmpty(ancestor))
+                    {
+                        if (Exists(ancestor)) { Plain(ancestor, true); }
+                        string upper = Path.GetDirectoryName(ancestor);
+                        if (upper == ancestor) { break; }
+                        ancestor = upper;
+                    }
+                    return new Result(false, "CLEAR");
+                }
+                Stopwatch clock = Stopwatch.StartNew();
+                Plain(path, true);
+                string marker = Path.Combine(path, ".modops-s5a-ledger");
+                Plain(marker, false);
+                Need(new FileInfo(marker).Length == StrictUtf8.GetByteCount("modops.s5a.pending-ledger.v1\n"));
+                Need(Same(File.ReadAllText(marker, StrictUtf8), "modops.s5a.pending-ledger.v1\n"));
+                long charged = 0;
+                int operations = 0;
+                foreach (string group in Entries(path, clock, 4097))
+                {
+                    string key = Path.GetFileName(group);
+                    if (key == ".modops-s5a-ledger") { continue; }
+                    Need(IsSha(key));
+                    Plain(group, true);
+                    foreach (string dir in Entries(group, clock, 4096))
+                    {
+                        operations++;
+                        Need(operations <= 4096 && Name(Path.GetFileName(dir)));
+                        Plain(dir, true);
+                        string[] list = Entries(dir, clock, 8);
+                        HashSet<string> names = new HashSet<string>(StringComparer.Ordinal);
+                        foreach (string file in list)
+                        {
+                            string n = Path.GetFileName(file);
+                            Need(Allowed.Contains(n) && names.Add(n));
+                            Plain(file, false);
+                        }
+                        Need(names.Contains("game.json") && names.Contains("pending.json"));
+                        Dictionary<string, object> pending = ReadAs(Path.Combine(dir, "pending.json"), clock, ref charged,
+                            "modops.skse-pending-rollback.v1");
+                        Keys(pending, "schema", "run_id", "trial_id", "operation_id", "target_root",
+                             "target_identity", "instance_doc_sha256", "entry_receipt_sha256",
+                             "intent_sha256", "pre_snapshot_sha256", "journal_root", "sha256");
+                        Need(Same(S(pending, "operation_id"), Path.GetFileName(dir)));
+                        Dictionary<string, object> game = ReadAs(Path.Combine(dir, "game.json"), clock, ref charged,
+                            "modops.skse-stage-game-identity.v1");
+                        Keys(game, "schema", "operation_id", "game_root", "game_identity", "sha256");
+                        Need(Same(S(game, "operation_id"), S(pending, "operation_id")) &&
+                             Same(Hash(new Dictionary<string, object> {
+                                {"schema", "modops.skse-game-key.v1"}, {"identity", A(game, "game_identity")}
+                             }), key));
+                        // Any incomplete obligation blocks, including a marker left
+                        // behind after a crash/restart or after the trial changes.
+                        if (!names.Contains("resolved.json"))
+                        { return new Result(true, "S5A_PENDING_ROLLBACK"); }
+                        foreach (string name in Companions) { if (!names.Contains(name)) { return new Result(true, "S5A_COMPANIONS_MISSING"); } }
+                        Dictionary<string, object> resolved = ReadAs(Path.Combine(dir, "resolved.json"), clock, ref charged,
+                            "modops.skse-rollback-resolved.v1");
+                        CheckResolved(dir, pending, resolved, clock, ref charged);
+                        if (names.Contains("launch-claim.json"))
+                        {
+                            Dictionary<string, object> claim = ReadAs(Path.Combine(dir, "launch-claim.json"), clock, ref charged,
+                                "modops.skse-stage-launch-claim.v1");
+                            Need(Same(S(claim, "pending_sha256"), S(pending, "sha256")));
+                            Match(claim, pending, "run_id", "trial_id", "operation_id", "entry_receipt_sha256");
+                        }
+                    }
+                }
+                return new Result(false, "CLEAR");
+            }
+            catch (Exception)
+            {
+                return new Result(true, "S5A_INTERLOCK_UNKNOWN");
+            }
+        }
+    }
+
 
     public static class Json
     {
