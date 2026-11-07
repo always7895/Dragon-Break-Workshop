@@ -75,7 +75,7 @@ def assert_committed_state_is_consistent(test, raw, policy):
         if autonomy.FONT_ROUTE_AMENDMENT_SHA256:   # after the G4FA owner commit the G4a section stays approved beside the font-route section the policy binds
             test.assertEqual(autonomy.FONT_ROUTE_AMENDMENT_SHA256, frozenset({bound}))
             test.assertLessEqual(autonomy.FONT_ROUTE_AMENDMENT_SHA256, pinned_now)
-            test.assertEqual(len(pinned_now), 3)   # AUTO-S0: the G4a and G4FA sections stay approved beside the r2 section the policy binds
+            test.assertEqual(len(pinned_now), 4)   # AMEND-3: G4a, G4FA and OD-14 remain historical beside current D3; clause bytes stay pinned
         else:
             test.assertEqual(pinned_now, frozenset({bound}))
         test.assertIs(flag, True)

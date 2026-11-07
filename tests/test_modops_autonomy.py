@@ -43,7 +43,7 @@ DEFAULT = (ROOT / a.POLICY_PATH).read_bytes()
 # AUTO-S0 (2026-10-24, owner decision 10 and the reviewed r2 amendment): owner_amendment.sha256 is re-bound to the r2 section and code_paths gains the thirteen capability paths, all false;
 # nothing else in the literal changes. Before that DEFAULT_SHA256 was fe6d4adf1564a7682ae79e6cb4528b411e852b07599ef2280e1077d950fdfc40.
 # OWNER-DECISION-14 (2026-10-26): only the amendment digest changes in the policy.
-DEFAULT_SHA256 = "4447d118637def0b9cc44257529d242523b14225063310fdcea9c64cdd4c6178"
+DEFAULT_SHA256 = "4b946a62e1a6b0f246bf41674a7cdff09440446f01d71839e111fdb036d50e73"
 V3_SCHEMA_EDIT = (b'"schema": "modops.autonomy-policy.v2",', b'"schema": "modops.autonomy-policy.v3",')
 V3_KEY_ANCHOR = b'                 "observed_launch": false, "localization_admission": false},\n'
 V3_KEY_LINE = b'  "observed_launch_exemption_rule_sha256": null,\n'
@@ -54,7 +54,8 @@ AMENDMENT_SHA256_S0 = "aff47abdfdb6d35b9f3814c9c06e70791901f38c4c3d2f75a9006cfd4
 # and owner_amendment.sha256 stays the G4FA binding. The key is outside CODE_CONSENTS: it needs no consent, only a valid policy and a bound amendment (status owner_delegation.honoured).
 G4A_AMENDMENT_SHA256 = "cd977ed15ca678c892eaebbcf14b850bfc2269f5edd4899c093137c659a4ec0e"   # the section that holds the personal-use clause (G4a enable, 2026-10-20)
 G4FA_AMENDMENT_SHA256 = "85e20a9646f05c2bd789078258ad5025f67dac288f8f36cd7243fd0d7b35c935"  # 2026-10-20 binding (G4FA: the font item of the personal-use clause)
-AMENDMENT_SHA256 = "0f33895c7a2844196d75c684d881273203aaa2557a7506498b41001ac26f2ee7"  # OWNER-DECISION-14 including its Scope addition
+AMEND2_SHA256 = "0f33895c7a2844196d75c684d881273203aaa2557a7506498b41001ac26f2ee7"  # OWNER-DECISION-14 including its Scope addition
+AMENDMENT_SHA256 = "aba0976308a31e3cdd83fb02c8fdd1816044626e79e98f17c32e54cd60815016"  # OWNER-DECISION-24 AMEND-3
 EXEMPTION_RULE_V1 = "230e4a58074791dae328554736aed4fd88a7c0a0d7ba67ed325b5aabd6fb50f6"
 QS4_EDITS = (
     (b'"code_paths": {"autopilot": false, "automated_review": false, "network_capture": false,\n                 "observed_launch": false, "localization_admission": false},',
@@ -67,10 +68,11 @@ QS4_EDITS = (
      b'    "scan": "required",\n    "font_swf_allowlist": [\n      {"kind": "local", "id": "cht-university-base", "label": "CHT - Base Game and Official Content",\n       "folder": "CHT - Base Game and Official Content", "entries": ["owner_archive"],\n       "fontconfig": {"path": "Interface/fontconfig.txt", "sha256": "e3d17737293034ed25d06dc9249d6496695be5a7d933e9b30eccffa2b32c76fc"},\n       "members": {\n         "Interface/DX_Futura Condensed & WenQuanYi Micro Hei (Incl Bold).swf": {\n           "sha256": "35a530d722f21a80000db9536e7d7df7a769903770987187e04e6365c31334c2",\n           "header_sha256": "b6d1921ab8c8dc64613f5713579171c17096e978555e98c947a335c550b46731", "tags_total": 16,\n           "pinned_tags": [\n             {"index": 0, "code": 69, "length": 4, "long_form": false, "sha256": "0623ccb9b1619bd388284a438034d8cb6431964ba727d8b1c450303105735488"},\n             {"index": 2, "code": 65, "length": 4, "long_form": false, "sha256": "1fd6f3f462ab087f59033a9831ed96c8cae01b3b3f83959f81578f0e2ae4514b"},\n             {"index": 4, "code": 41, "length": 26, "long_form": false, "sha256": "8c79ba29a403027c8ea94c214cfa711d337dca739a75f95ddf1c3e95d540dec4"},\n             {"index": 5, "code": 43, "length": 12, "long_form": false, "sha256": "55f7e70e0241db31eefb481f7088c6b35b6356261b0126953af4992233b7654c"},\n             {"index": 10, "code": 82, "length": 942, "long_form": true, "sha256": "294a06a8f3f5e7a53839d68ac67a6d96ac2b16db46ba1c661ed94b4645bf51c2"},\n             {"index": 11, "code": 76, "length": 66, "long_form": true, "sha256": "0843b2b3dc4f10bb8a1b50c38d47a4ca44a0a15975f0395339f7e2c563967585"}]},\n         "Interface/DX_SkyrimBooks_Gaelic & FZLiBian (Bold).swf": {\n           "sha256": "3982e64f7700ba8942b0190039e70da16537ff41bef803241ef9ad3aba1a6e70",\n           "header_sha256": "12002d72c8b6588ab31abfa352ea97496ca099cb7a9c37ae218351865c5b4ccb", "tags_total": 12,\n           "pinned_tags": [\n             {"index": 6, "code": 37, "length": 460, "long_form": true, "sha256": "a47f9f7bd583d7c53a6c9b43323a82d7b04476ffb6cf88681ec6374c9b8db752"}]},\n         "Interface/DX_SkyrimBooks_Handwritten_Bold & SentyZHAO.swf": {\n           "sha256": "787f419241366287d75abc3f45ae2c20aa8713ed748d7c2773d4234c1daac8f0",\n           "header_sha256": "1126d86357649631ecf665126109eb16e1cf250bfb02217af6dfd8fa47b8858f", "tags_total": 12,\n           "pinned_tags": [\n             {"index": 6, "code": 37, "length": 469, "long_form": true, "sha256": "f644e9df455fbc6792dc369758842a7e313843b63690897f4cd200a9eec3dd58"}]}}}\n    ]\n  },\n  "localization_font": {"schema": "modops.font-selection.v1", "config": "Interface/fontconfig.txt",\n                        "aliases": ["$EverywhereFont", "$DialogueFont", "$ConsoleFont"]},\n  "owner_pins": {},'),  # G4FA enable: the font row and the localization_font key (the controller's owner-rule edit)
     (b'  "owner_pins": {},', b'  "owner_pins": {},\n  "owner_delegation": true ,'),  # ROUTE-1 enable: the delegated launcher route (outside the code paths)
     # AUTO-S0: the r2 section binding and the thirteen capability paths, all false (a later reviewed commit enables one; the policy never enables a path by itself)
-    (b'"sha256": "' + G4FA_AMENDMENT_SHA256.encode() + b'"}', b'"sha256": "' + AMENDMENT_SHA256.encode() + b'"}'),
+    (b'"sha256": "' + G4FA_AMENDMENT_SHA256.encode() + b'"}', b'"sha256": "' + AMEND2_SHA256.encode() + b'"}'),
     (b'"observed_launch": true, "localization_admission": true},',
      b'"observed_launch": true, "localization_admission": true,\n                 "fixed_baseline": false, "source_adapters": false, "hardware_selection": false,\n                 "selected_tools": false, "automated_acquisition": false, "install_categorize_sort": false,\n'
      b'                 "conflict_analysis": false, "patch_generation": false, "native_tools": false,\n                 "integrated_localization": false, "integrated_runtime_qa": false, "local_promotion": false,\n                 "minimized_launcher": false},'),
+    (b'"sha256": "' + AMEND2_SHA256.encode() + b'"}', b'"sha256": "' + AMENDMENT_SHA256.encode() + b'"}'),  # AMEND-3 D2 -> D3
 )
 ENABLED_PATHS = {"autopilot": True, "automated_review": True, "network_capture": True, "observed_launch": True, "localization_admission": True}
 CAPABILITY_PATHS_OFF = dict.fromkeys(a.CAPABILITY_PATHS, False)   # AUTO-S0: the thirteen new paths are false in the committed policy
@@ -79,15 +81,15 @@ ALL_PATHS = {**ENABLED_PATHS, **CAPABILITY_PATHS_OFF}
 STATEMENT_SHA256 = {
     # autonomy-s1b-20261007/PLAN-R3.md P3-h supersedes the R5 and R2 autopilot literals. Changed 2026-10-18 (review b-1, B1-1; D4): the statement discloses the
     # owner-supplied route (archives the user puts into the downloads folder from any mod site, identified only by their SHA256).
-    "autopilot": "8cf9391e64c5ba7baa0a31da5b3e87a6410edf1a08995011fa6903d58595bb6d",
+    "autopilot": "1f0dae46af7c922c8eaa1b32335ab5e2b0b3f525b5b67b81e85a5cc22ada9c63",
     "network_capture": "c27823f1fbc0b60165935cf125b38a610da4fe928c7611f6f70bf69edbad420e",
     # S5a-5 (LAUNCH-3, PLAN-S5a-R4 section S5a-5 with PLAN-S5a-3m drafts 2 to 5): the restore, termination, webcache, SKSE-folder and trial-profile-rewrite sentences; rule v1 is inside it.
     # Changed 2026-10-18 (review b-1, B1-1; D5): the statement disclosed the wait for 10 minutes without input before the launch. Changed again 2026-10-18 (owner decision, IR-1):
     # the launch starts right after the install and audit and does not wait for the owner to be away; input during the observation defers an otherwise clean run.
-    "observed_launch": "e7d47d5a350c7c47b6ee776297ec5c1e91b61164ae0287cae99430eb4ba534d3",
+    "observed_launch": "9741e5f725f29fd05014c07c4bbdd3addc4d33459674041ff9432f9782d8bd48",
     # G4a (r5 3.5, owner decision 2026-10-19): machine translations made only by the local loopback model, for personal use. G4FA (DESIGN-G4FA r5 3.1,
     # 2026-10-20): the statement also names the font-library SWF files of the policy rows; the G4a text (fca23bb8...) moved to EARLIER_STATEMENT_SHA256.
-    "localization_admission": "ccd0beaae27cee15f0299ff670b349b9c359ad1ea9fb1c74e1e30801d1b76210",
+    "localization_admission": "0ba0b8a94429f53b5d9fd403e7aabcf25eb05888c1fbf6ca2b931dbcfb0a5b0e",
 }
 # The statements before the current ones. A consent recorded under any of them must read CONSENT_STATEMENT_CHANGED now. For observed_launch the earlier text is the D5
 # text of 2026-10-18 (the owner-away wait, which the owner may already have granted); the text before D5 is in OLDER_STATEMENT_SHA256.
@@ -95,6 +97,12 @@ EARLIER_STATEMENT_SHA256 = {
     "localization_admission": "fca23bb8eff75760f106d484a78c94fbbd41729df7717c0e4f7d7fc601e4b9a3",
     "autopilot": "be17b967f5e30338bea59f818c89c6dccf8a20942dc546f0f0af440d2726607d",
     "observed_launch": "cde209a4de32340f95d598837dd8e8cbcf49b42ad47c23f24e0062447087c7a1",
+}
+# AMEND-3 hashes immediately preceding OWNER-DECISION-24, distinct from G4a/D5 earlier pins.
+AMEND3_EARLIER_STATEMENT_SHA256 = {
+    "autopilot": "8cf9391e64c5ba7baa0a31da5b3e87a6410edf1a08995011fa6903d58595bb6d",
+    "observed_launch": "e7d47d5a350c7c47b6ee776297ec5c1e91b61164ae0287cae99430eb4ba534d3",
+    "localization_admission": "ccd0beaae27cee15f0299ff670b349b9c359ad1ea9fb1c74e1e30801d1b76210",
 }
 OLDER_STATEMENT_SHA256 = {"observed_launch": "a3eacd612645013a3745343b6f7090c7137424df94cfbf22ac6433e45ae545d1", "localization_admission": "37cca36d8296c58939fb113a8433ca65419b0997eb2c2414797c0638adb3b37e"}
 
@@ -172,7 +180,7 @@ class PolicyTests(TempCase):
         self.assertTrue(p["code_paths"]["localization_admission"])
         self.assertIs(p["rights"]["personal_use_translation"], True)
         # both approved sections stay pinned: the G4a section (personal use) and the section that adds the font item, which is the one the policy binds
-        self.assertEqual(a.PERSONAL_USE_AMENDMENT_SHA256, frozenset({G4A_AMENDMENT_SHA256, G4FA_AMENDMENT_SHA256, AMENDMENT_SHA256}))
+        self.assertEqual(a.PERSONAL_USE_AMENDMENT_SHA256, frozenset({G4A_AMENDMENT_SHA256, G4FA_AMENDMENT_SHA256, AMEND2_SHA256, AMENDMENT_SHA256}))
         self.assertEqual(a.FONT_ROUTE_AMENDMENT_SHA256, frozenset({AMENDMENT_SHA256}))
         self.assertEqual(p["owner_amendment"]["sha256"], AMENDMENT_SHA256)
         self.assertEqual(p["schema"], "modops.autonomy-policy.v3")
@@ -1356,7 +1364,7 @@ class StatementPinTests(unittest.TestCase):
     def test_the_observed_launch_statement_carries_the_rule_and_the_disclosures_it_must(self):
         text = a.CONSENT_STATEMENTS["observed_launch"]
         self.assertTrue(text.isascii() and "\r" not in text and "\n" not in text and '"' not in text and "\\" not in text)
-        self.assertEqual(len(text), 2961)
+        self.assertEqual(len(text), 3612)
         self.assertEqual(text.count("SHA256 " + modops.EXEMPTION_RULE_SHA256 + ")"), 1, "exemption rule v1 is named once, by its digest")
         self.assertNotIn("<hex>", text)
         self.assertTrue(text.endswith("It reports code signals only, never a PASS."))
@@ -1367,7 +1375,7 @@ class StatementPinTests(unittest.TestCase):
                        "while Steam is not running", "any Steam process started during the launch is closed with the game",
                        "MO2, Steam and the game may use the network outside the toolkit's network budget",
                        # owner decision 2026-10-18: no wait for the owner to be away, and the cases that still defer the run
-                       "It starts the launch right after the install and audit and does not wait for me to stop using the keyboard or mouse. "
+                       "It starts the launch right after the install and audit, plus, when a font-library file is in use, one short local step that admits the machine translations built earlier under my localization consent, and does not wait for me to stop using the keyboard or mouse. "
                        "It does not start a launch while I am using Skyrim or MO2, while my session is locked or while Steam is not running; "
                        "in those cases it ends that run as deferred instead, does not reuse the install, and never starts Steam.",
                        "keyboard or mouse input during those minutes ends an otherwise clean run as deferred;"):
@@ -1380,7 +1388,7 @@ class StatementPinTests(unittest.TestCase):
         """D4 (review b-1, B1-1): the consent names what the committed owner_supplied route does, so a grant under the earlier text cannot cover it."""
         text = a.CONSENT_STATEMENTS["autopilot"]
         self.assertTrue(text.isascii() and "\r" not in text and "\n" not in text and '"' not in text and "\\" not in text)
-        self.assertEqual(len(text), 1057)
+        self.assertEqual(len(text), 1339)
         for phrase in ("or archives that I put into its downloads folder myself from any mod site",
                        "an archive I supplied myself is quarantined and identified only by its SHA256 (with the source named in its MO2 .meta file when there is one)",
                        "which proves neither who published it nor that it is genuine",
@@ -1415,6 +1423,8 @@ class StatementPinTests(unittest.TestCase):
                 self.assertIn(phrase, zh_autopilot)
         for earlier in (*EARLIER_STATEMENT_SHA256.values(), *OLDER_STATEMENT_SHA256.values()):
             self.assertNotIn(earlier, block, "a translation keyed by an earlier statement hash is dead weight and would mislead")
+        for earlier in AMEND3_EARLIER_STATEMENT_SHA256.values():
+            self.assertNotIn(earlier, block, "pre-AMEND-3 hash cannot have a translation")
 
 
 class CommandTests(TempCase):

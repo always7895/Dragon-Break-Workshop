@@ -862,8 +862,8 @@ class AmendmentTests(unittest.TestCase):
     def test_the_font_set_is_the_live_section_and_nothing_else(self):
         self.assertEqual(autonomy.FONT_ROUTE_AMENDMENT_SHA256, frozenset({self.live_section()}))
         self.assertEqual(autonomy.FONT_ROUTE_AMENDMENT_SHA256, frozenset({SHIPPED["owner_amendment"]["sha256"]}))
-        self.assertEqual(autonomy.FONT_ROUTE_AMENDMENT_SHA256, frozenset({"0f33895c7a2844196d75c684d881273203aaa2557a7506498b41001ac26f2ee7"}))   # OWNER-DECISION-14 including its Scope addition
-        self.assertEqual(len(autonomy.PERSONAL_USE_AMENDMENT_SHA256), 3, "the G4a and G4FA sections stay approved beside the current font section")
+        self.assertEqual(autonomy.FONT_ROUTE_AMENDMENT_SHA256, frozenset({"aba0976308a31e3cdd83fb02c8fdd1816044626e79e98f17c32e54cd60815016"}))   # OWNER-DECISION-24, font clause bytes unchanged
+        self.assertEqual(len(autonomy.PERSONAL_USE_AMENDMENT_SHA256), 4, "the G4a and G4FA sections stay approved beside the current font section")
 
     def test_t45_the_block_equals_the_reviewed_bytes_and_its_section_digest_is_pinned(self):
         block = self.block().encode("utf-8")
@@ -919,7 +919,7 @@ class AmendmentTests(unittest.TestCase):
 
 
 class ConsentTests(unittest.TestCase):
-    NEW = "ccd0beaae27cee15f0299ff670b349b9c359ad1ea9fb1c74e1e30801d1b76210"
+    NEW = "0ba0b8a94429f53b5d9fd403e7aabcf25eb05888c1fbf6ca2b931dbcfb0a5b0e"
     G4A_SECTION = "cd977ed15ca678c892eaebbcf14b850bfc2269f5edd4899c093137c659a4ec0e"
     G4A = "fca23bb8eff75760f106d484a78c94fbbd41729df7717c0e4f7d7fc601e4b9a3"
 
@@ -934,6 +934,7 @@ class ConsentTests(unittest.TestCase):
         keys = set(re.findall(r'\{ "([0-9a-f]{64})", "', block))
         self.assertIn(self.NEW, keys)
         self.assertNotIn(self.G4A, keys, "the old hash gets no zh-TW rendering")
+        self.assertNotIn("ccd0beaae27cee15f0299ff670b349b9c359ad1ea9fb1c74e1e30801d1b76210", keys, "pre-AMEND-3 hash has no translation")
 
 
 # ---------------------------------------------------------------- T44, T59: the adapter

@@ -17,7 +17,7 @@ namespace SkyrimModOps
         const string Drive = "C" + ":";
         static string Rec(string leaf) { return "RecordFolder" + B + leaf; }
         const string GoldenRoot = "/ModOpsGolden/MO2-Autopilot";
-        const string ConsentHash = "e7d47d5a350c7c47b6ee776297ec5c1e91b61164ae0287cae99430eb4ba534d3";
+        const string ConsentHash = "9741e5f725f29fd05014c07c4bbdd3addc4d33459674041ff9432f9782d8bd48";
         const string RuleHash = "230e4a58074791dae328554736aed4fd88a7c0a0d7ba67ed325b5aabd6fb50f6";
 
         static void Check(bool ok, string what)
@@ -934,7 +934,7 @@ namespace SkyrimModOps
                                                  "不會等我停止使用鍵盤或滑鼠", "在這些情況下，該次執行改為延後結束", "這段期間若使用鍵盤或滑鼠，原本正常的執行會改為延後結束" })
                 { Check(zh.Contains(token), "the zh-TW statement says " + token); }
                 Check(!zh.Contains("等待") && !zh.Contains("10 分鐘"), "the zh-TW statement no longer describes a wait for the owner to be away (owner decision 2026-10-18)");
-                string zhAutopilot = AutonomyConsent.Translation("8cf9391e64c5ba7baa0a31da5b3e87a6410edf1a08995011fa6903d58595bb6d");
+                string zhAutopilot = AutonomyConsent.Translation("1f0dae46af7c922c8eaa1b32335ab5e2b0b3f525b5b67b81e85a5cc22ada9c63");
                 Check(zhAutopilot != Lang.T("autonomy.translation.missing"), "the new autopilot statement has a translation");
                 foreach (string token in new[] { "來自任何模組網站的壓縮檔", "僅以其 SHA256 識別", "MO2 .meta 檔", "這既不能證明發布者是誰，也不能證明它是真品", "視為我自己下載、僅供個人使用" })
                 { Check(zhAutopilot.Contains(token), "the zh-TW autopilot statement says " + token); }
