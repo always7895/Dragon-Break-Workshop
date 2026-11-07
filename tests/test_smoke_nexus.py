@@ -37,7 +37,7 @@ class NexusFileIdSmoke(FakeMO2, unittest.TestCase):
         self.assertIsNone(row["fileid"])
         with self.assertRaisesRegex(modops.ModopsError, "exact Nexus file ID unresolved"):
             modops.exact_nexus_file(row, lambda mid: files + [{
-                "fileId": 892, "name": "Foo Release - Alternative", "version": "1.2"
+                "fileId": 892, "name": "Foo Release", "version": "1.2"
             }])
 
 

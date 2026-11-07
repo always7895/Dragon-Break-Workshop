@@ -40,6 +40,7 @@ SEVEN_ZIP = {
 PANDORA_REPO = "Monitor221hz/Pandora-Behaviour-Engine-Plus"
 PANDORA_TAG = "v4.4.0-beta"
 PANDORA_ASSET = "Pandora_Behaviour_Engine_v4.4.0-beta_win-x64_net.zip"
+PANDORA_EXES = ("Pandora Behaviour Engine+.exe", "Pandora Behaviour Engine.exe", "Pandora.exe")
 PANDORA_SHA256 = "bf7c5ae96482908c5b78c2b0558d37dbf956229e77aa8f91ae557e541b966c13"
 STEPS = ("tools", "plan", "disk-preflight", "acquire", "install", "sort",
          "capacity", "tune", "skse-scan", "loot", "conflicts",
@@ -448,12 +449,10 @@ def ensure_pandora(ctx: Context):
     for base in (ctx.tools / "pandora", ctx.mo2 / "mods"):
         if base.is_dir():
             # Prefer a previously provisioned Pandora and avoid duplicate downloads.
-            for p in base.rglob("Pandora Behaviour Engine.exe"):
-                ctx.pandora = p
-                return p
-            for p in base.rglob("Pandora.exe"):
-                ctx.pandora = p
-                return p
+            for name in PANDORA_EXES:
+                for p in base.rglob(name):
+                    ctx.pandora = p
+                    return p
     release = github_asset(PANDORA_REPO, PANDORA_TAG, PANDORA_ASSET)
     if release["sha256"] != PANDORA_SHA256:
         raise ModopsError("Pandora release SHA256 changed; refusing unverified asset")
@@ -461,7 +460,7 @@ def ensure_pandora(ctx: Context):
     download_verified(release["url"], archive, release["sha256"])
     out = ctx.tools / "pandora"
     extract(archive, out, ctx.seven_zip)
-    for name in ("Pandora Behaviour Engine.exe", "Pandora.exe"):
+    for name in PANDORA_EXES:
         for p in out.rglob(name):
             ctx.pandora = p
             return p
@@ -672,12 +671,31 @@ def exact_nexus_file(entry, lookup=None):
     candidates = lookup(int(entry["modid"]))
     expected = entry.get("file_version") or entry.get("version")
     title = (entry.get("file_name") or "").casefold()
-    choices = [
-        row for row in candidates
-        if isinstance(row.get("fileId"), int)
-        and (not expected or str(row.get("version", "")).casefold() == str(expected).casefold())
-        and (not title or title in str(row.get("name", "")).casefold())
-    ]
+    rows = [row for row in candidates if isinstance(row.get("fileId"), int)]
+    labels = " ".join(str(entry.get(k) or "") for k in ("archive", "name")).casefold()
+    if "source" not in labels:
+        rows = [r for r in rows if "source" not in str(r.get("name", "")).casefold()]
+    rname = lambda r: str(r.get("name", "")).casefold()
+    if title:
+        named = [r for r in rows if rname(r) == title] or [r for r in rows if title in rname(r)]
+    else:
+        named = [r for r in rows if rname(r) and rname(r) in labels]
+    pool = named or rows
+    want = str(expected or "").casefold()
+    choices = [r for r in pool if not want or str(r.get("version", "")).casefold() == want]
+    if not choices and want:
+        choices = [r for r in pool if str(r.get("version", "")).casefold()
+                   and want.startswith(str(r.get("version", "")).casefold())]
+    if len(choices) != 1 and named:
+        # Name identifies the file; take its newest current upload (version moved on).
+        current = [r for r in named if str(r.get("category", "")).upper() not in ("ARCHIVED", "OLD_VERSION")] or named
+        newest = max(current, key=lambda r: int(r.get("date") or 0))
+        if len(choices) > 1 and sum(1 for r in choices if int(r.get("date") or 0) == int(newest.get("date") or 0)) > 1:
+            choices = []
+        else:
+            choices = [newest]
+            print(f"[acquire] {entry['name']}: using newest '{newest.get('name')}' "
+                  f"{newest.get('version')} (catalogue version {expected})")
     if len(choices) != 1:
         raise ModopsError(
             f"{entry['name']}: exact Nexus file ID unresolved ({len(choices)} metadata candidates). "
