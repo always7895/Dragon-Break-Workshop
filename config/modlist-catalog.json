@@ -1,6 +1,16 @@
 {
  "schema": "modops.modlist-catalog.v1",
  "profile": "Skyrim ModOps Final QA 20260923",
+ "patches": [],
+ "file_winners": {},
+ "dirty_plugins": [],
+ "synthesis": {
+  "enabled": false,
+  "pipeline": "",
+  "profile_identifier": "",
+  "output_mod": "Synthesis Output",
+  "dotnet_major": 10
+ },
  "entries": [
   {
    "name": "CHT - Updated Mod Translations 20260925",
@@ -5462,14 +5472,17 @@
    "name": "SSE Engine Fixes 7.0.21",
    "enabled": true,
    "priority": 359,
-   "kind": "nexus",
+   "kind": "github",
    "modid": 17230,
    "version": "7.0.21-beta5",
-   "archive": "EngineFixes-7.0.21-beta5.FOMOD.Installer.7z",
+   "archive": "EngineFixes.FOMOD.Installer.7z",
    "fileid": null,
    "resolution": null,
    "plugins": [],
-   "variants": {}
+   "variants": {},
+   "repo": "aers/EngineFixesSkyrim64",
+   "tag": "7.0.21-beta5",
+   "sha256": "b6de89ec76d426e2f9701dce0cba44dd07619abe1ed885bfafd34cceb3225744"
   },
   {
    "name": "PrivateProfileRedirector 0.6.3rc1",
@@ -5529,16 +5542,19 @@
    "name": "Crash Logger",
    "enabled": true,
    "priority": 364,
-   "kind": "nexus",
+   "kind": "github",
    "modid": 59818,
-   "version": "1.25.0",
-   "archive": "CrashLogger 1.25.0.7z",
+   "version": "1.27.0",
+   "archive": "CrashLogger_1.27.0.7z",
    "fileid": 792670,
    "resolution": null,
    "plugins": [],
    "file_name": "CrashLogger",
    "variants": {},
-   "file_version": "1.25.0"
+   "file_version": "1.25.0",
+   "repo": "alandtse/CrashLoggerSSE",
+   "tag": "v1.27.0",
+   "sha256": "eb112aa69b4e4f595a0230e43f7f080dbdc533647d4986fc042692f461baaad3"
   },
   {
    "name": "SSE Display Tweaks 0.5.25",
@@ -6702,6 +6718,241 @@
    "file_name": "Journeyman - A Fast Travel Overhaul",
    "variants": {},
    "file_version": "1.2.1"
+  },
+  {
+   "name": "Scrambled Bugs 21",
+   "enabled": true,
+   "priority": 439,
+   "kind": "nexus",
+   "modid": 43532,
+   "version": "21",
+   "archive": "",
+   "fileid": null,
+   "file_name": "Scrambled Bugs - Anniversary Edition (1.6.629.0 and later)",
+   "file_version": "21",
+   "plugins": [],
+   "supported_runtimes": [
+    "1.7.104"
+   ]
+  },
+  {
+   "name": "Scrambled Updates 1.2.0",
+   "enabled": true,
+   "priority": 440,
+   "kind": "nexus",
+   "modid": 189511,
+   "version": "1.2.0",
+   "archive": "",
+   "fileid": null,
+   "file_name": "Scrambled Updates",
+   "file_version": "1.2.0",
+   "plugins": [],
+   "supported_runtimes": [
+    "1.7.104"
+   ]
+  },
+  {
+   "name": "No Grass In Objects NG 1.6.14",
+   "enabled": true,
+   "priority": 441,
+   "kind": "nexus",
+   "modid": 42161,
+   "version": "1.6.14",
+   "archive": "",
+   "fileid": null,
+   "file_name": "NGIO - NG (1.6.14)",
+   "file_version": "1.6.14",
+   "plugins": [],
+   "supported_runtimes": [
+    "1.7.104"
+   ]
+  },
+  {
+   "name": "Grass Cache Helper NG 1.0.2",
+   "enabled": true,
+   "priority": 442,
+   "kind": "nexus",
+   "modid": 101095,
+   "version": "1.0.2",
+   "archive": "",
+   "fileid": null,
+   "file_name": "Grass Cache Helper NG",
+   "file_version": "1.0.2",
+   "plugins": [],
+   "supported_runtimes": [
+    "1.7.104"
+   ]
+  },
+  {
+   "name": "Bug Fixes SSE 10",
+   "enabled": true,
+   "priority": 443,
+   "kind": "nexus",
+   "modid": 33261,
+   "version": "10",
+   "archive": "",
+   "fileid": null,
+   "file_name": "Bug Fixes SSE Anniversary (1.7.99.0 And Later)",
+   "file_version": "10",
+   "plugins": [],
+   "supported_runtimes": [
+    "1.7.104"
+   ]
   }
- ]
+ ],
+ "stability_baseline": [
+  {
+   "id": "SKSE64",
+   "name": "SKSE64",
+   "version": "2.3.1",
+   "source_page": "https://skse.silverlock.org/",
+   "install_kind": "root",
+   "root_files": [
+    "skse64_loader.exe",
+    "skse64_1_7_104.dll"
+   ],
+   "runtime": "1.7.104",
+   "verification": "VERIFIED"
+  },
+  {
+   "id": "Address Library",
+   "name": "Address Library for SKSE Plugins",
+   "version": "13",
+   "source_page": "https://www.nexusmods.com/skyrimspecialedition/mods/32444?tab=files",
+   "install_kind": "mod",
+   "root_files": [],
+   "runtime": "1.7.104",
+   "verification": "VERIFIED"
+  },
+  {
+   "id": "SSE Engine Fixes",
+   "name": "SSE Engine Fixes 7.0.21",
+   "version": "7.0.21-beta5",
+   "source_page": "https://github.com/aers/EngineFixesSkyrim64/releases/tag/7.0.21-beta5",
+   "install_kind": "mod",
+   "root_files": [],
+   "runtime": "1.7.104",
+   "verification": "UNVERIFIED"
+  },
+  {
+   "id": "SSE Engine Fixes Part 2",
+   "name": "SSE Engine Fixes Part 2",
+   "version": "7",
+   "source_page": "https://www.nexusmods.com/skyrimspecialedition/mods/17230?tab=files",
+   "install_kind": "root",
+   "root_files": [
+    "d3dx9_42.dll"
+   ],
+   "runtime": "1.7.104",
+   "verification": "VERIFIED"
+  },
+  {
+   "id": "Crash Logger SSE AE VR",
+   "name": "Crash Logger",
+   "version": "1.27.0",
+   "source_page": "https://github.com/alandtse/CrashLoggerSSE/releases/tag/v1.27.0",
+   "install_kind": "mod",
+   "root_files": [],
+   "runtime": "1.7.104",
+   "verification": "VERIFIED"
+  },
+  {
+   "id": "SSE Display Tweaks",
+   "name": "SSE Display Tweaks 0.5.25",
+   "version": "0.5.25",
+   "source_page": "https://www.nexusmods.com/skyrimspecialedition/mods/34705?tab=files",
+   "install_kind": "mod",
+   "root_files": [],
+   "runtime": "1.7.104",
+   "verification": "VERIFIED"
+  },
+  {
+   "id": "powerofthree's Tweaks",
+   "name": "powerofthree's Tweaks 1.17.1 1.7.99+",
+   "version": "1.17.1",
+   "source_page": "https://www.nexusmods.com/skyrimspecialedition/mods/51073?tab=files",
+   "install_kind": "mod",
+   "root_files": [],
+   "runtime": "1.7.104",
+   "verification": "VERIFIED"
+  },
+  {
+   "id": "Scrambled Bugs",
+   "name": "Scrambled Bugs 21",
+   "version": "21",
+   "source_page": "https://www.nexusmods.com/skyrimspecialedition/mods/43532?tab=files",
+   "install_kind": "mod",
+   "root_files": [],
+   "runtime": "1.7.104",
+   "verification": "UNVERIFIED"
+  },
+  {
+   "id": "Scrambled Updates",
+   "name": "Scrambled Updates 1.2.0",
+   "version": "1.2.0",
+   "source_page": "https://www.nexusmods.com/skyrimspecialedition/mods/189511",
+   "install_kind": "mod",
+   "root_files": [],
+   "runtime": "1.7.104",
+   "verification": "VERIFIED"
+  },
+  {
+   "id": "Papyrus Tweaks NG",
+   "name": "Papyrus Tweaks NG 4.2.1",
+   "version": "4.2.1",
+   "source_page": "https://www.nexusmods.com/skyrimspecialedition/mods/77779",
+   "install_kind": "mod",
+   "root_files": [],
+   "runtime": "1.7.104",
+   "verification": "EXPERIMENTAL"
+  },
+  {
+   "id": "Actor Limit Fix",
+   "name": "Actor Limit Fix Anniversary 9",
+   "version": "9",
+   "source_page": "https://www.nexusmods.com/skyrimspecialedition/mods/32349?tab=files",
+   "install_kind": "mod",
+   "root_files": [],
+   "runtime": "1.7.104",
+   "verification": "VERIFIED"
+  },
+  {
+   "id": "No Grass In Objects NG",
+   "name": "No Grass In Objects NG 1.6.14",
+   "version": "1.6.14",
+   "source_page": "https://www.nexusmods.com/skyrimspecialedition/mods/42161?tab=files",
+   "install_kind": "mod",
+   "root_files": [],
+   "runtime": "1.7.104",
+   "verification": "VERIFIED"
+  },
+  {
+   "id": "Grass Cache Helper NG",
+   "name": "Grass Cache Helper NG 1.0.2",
+   "version": "1.0.2",
+   "source_page": "https://www.nexusmods.com/skyrimspecialedition/mods/101095?tab=files",
+   "install_kind": "mod",
+   "root_files": [],
+   "runtime": "1.7.104",
+   "verification": "VERIFIED"
+  },
+  {
+   "id": "Bug Fixes SSE",
+   "name": "Bug Fixes SSE 10",
+   "version": "10",
+   "source_page": "https://www.nexusmods.com/skyrimspecialedition/mods/33261?tab=files",
+   "install_kind": "mod",
+   "root_files": [],
+   "runtime": "1.7.104",
+   "verification": "VERIFIED"
+  }
+ ],
+ "scale": {
+  "loot_version": "0.29.2",
+  "frame_limit": 60,
+  "soak_minutes": 6,
+  "grass_precache": true,
+  "min_disk_multiplier": 2.5,
+  "grass_timeout_seconds": 10800
+ }
 }

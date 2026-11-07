@@ -1,0 +1,1146 @@
+"""Skyrim-ModOps minimal scale and stability checks (Python standard library only).
+
+All filesystem operations are parameterized by a synthetic/test MO2 Context.
+The module never reads Windows registry or changes system settings.
+"""
+from __future__ import annotations
+
+import configparser
+import ctypes
+import datetime as dt
+import json
+import os
+import re
+import shutil
+import struct
+import subprocess
+import time
+from collections import defaultdict
+from pathlib import Path
+
+FULL_LIMIT = 254
+LIGHT_LIMIT = 4096
+LIGHT_FLAG = 0x200
+PE_RECORD_HEADER = 24
+RUNTIME = (1, 7, 104, 0)
+LOOT_PIN = {
+    "repo": "loot/loot", "tag": "0.29.2",
+    "asset": "loot_0.29.2-win64.7z",
+    "sha256": "10685b03a43a77a7644b5c417eb757f6b405425f3c4d9abeaab4faaa967fb6e0",
+    "url": "https://github.com/loot/loot/releases/download/0.29.2/loot_0.29.2-win64.7z",
+}
+
+
+def _modops():
+    import modops
+    return modops
+
+
+def _plugin_list(profile: Path):
+    path = profile / "plugins.txt"
+    if not path.is_file():
+        return []
+    return [line[1:].strip() for line in path.read_text(encoding="utf-8-sig").splitlines()
+            if line.startswith("*") and line[1:].strip()]
+
+
+def _read_header(path: Path):
+    with path.open("rb") as f:
+        hdr = f.read(24)
+    if len(hdr) < 24 or hdr[:4] != b"TES4":
+        raise ValueError("TES4 header missing")
+    return struct.unpack_from("<II", hdr, 4)[0], struct.unpack_from("<I", hdr, 8)[0]
+
+
+def scan_formids(path: Path):
+    """Read only record headers, count new FormIDs, ignore compressed payloads."""
+    from modops_conflicts import plugin_records
+    info = plugin_records(path)
+    if info["errors"]:
+        raise ValueError(f"cannot safely flag {path.name}: " + "; ".join(info["errors"][:2]))
+    masters = info["masters"]
+    header_size, flags = _read_header(path)
+    formids, total_records = [], 0
+    with path.open("rb") as f:
+        size = path.stat().st_size
+        offset = 24 + header_size
+        stack = [size]
+        while stack:
+            if offset == stack[-1]:
+                stack.pop()
+                continue
+            if offset > stack[-1] or offset + PE_RECORD_HEADER > stack[-1]:
+                raise ValueError("truncated record")
+            f.seek(offset)
+            hdr = f.read(24)
+            if hdr[:4] == b"GRUP":
+                group_size = struct.unpack_from("<I", hdr, 4)[0]
+                if group_size < 24 or offset + group_size > stack[-1]:
+                    raise ValueError("invalid group length")
+                stack.append(offset + group_size)
+                offset += 24
+                continue
+            data_size = struct.unpack_from("<I", hdr, 4)[0]
+            formid = struct.unpack_from("<I", hdr, 12)[0]
+            if offset + 24 + data_size > stack[-1]:
+                raise ValueError("record past group end")
+            if formid:
+                total_records += 1
+                if (formid >> 24) == len(masters):
+                    formids.append(formid & 0x00ffffff)
+            offset += 24 + data_size
+    return {"flags": flags, "masters": masters, "new_records": len(formids),
+            "new_ids": formids, "all_records": total_records}
+
+
+def eligibility(info: dict):
+    if info.get("flags", 0) & 1:
+        return False, "ESM_MASTER"
+    if info.get("flags", 0) & LIGHT_FLAG:
+        return False, "ALREADY_LIGHT"
+    if info["new_records"] >= 2048:
+        return False, "TOO_MANY_NEW_RECORDS"
+    if any(not 0x800 <= formid <= 0xfff for formid in info["new_ids"]):
+        return False, "NEW_FORMID_OUT_OF_RANGE"
+    return True, "ELIGIBLE"
+
+
+def capacity(ctx, *, fix=False, snapshot_fn=None):
+    """Count full/light plugins, flag only already-eligible ESPs, with file backup."""
+    from modops_conflicts import ordered_mods, plugin_paths, plugin_records
+    active = _plugin_list(ctx.profile_dir)
+    visible = plugin_paths(ctx.mo2, ctx.game, ordered_mods(ctx.profile_dir))
+    dependencies = defaultdict(set)
+    details = {}
+    problems = []
+    for name in active:
+        item = visible.get(name.casefold())
+        if not item:
+            problems.append({"plugin": name, "reason": "ACTIVE_PLUGIN_MISSING"})
+            continue
+        try:
+            info = scan_formids(item["path"])
+        except (OSError, ValueError) as exc:
+            problems.append({"plugin": name, "reason": "HEADER_INVALID", "detail": str(exc)})
+            continue
+        for master in info["masters"]:
+            dependencies[master.casefold()].add(name)
+        light = item["path"].suffix.lower() == ".esl" or bool(info["flags"] & LIGHT_FLAG)
+        details[name] = {"name": name, "path": item["path"], "provider": item["provider"],
+                         "light": light, "info": info}
+    totals = {
+        "full": sum(not d["light"] for d in details.values()),
+        "light": sum(d["light"] for d in details.values()),
+    }
+    candidates = []
+    for name, d in details.items():
+        ok, reason = eligibility(d["info"])
+        if d["path"].suffix.lower() != ".esp" or not d["provider"]:
+            continue
+        if not d["light"]:
+            candidates.append({"plugin": name, "mod": d["provider"], "eligible": ok,
+                               "reason": reason, "dependents": sorted(dependencies.get(name.casefold(), ())),
+                               "new_records": d["info"]["new_records"]})
+    wanted = [c for c in candidates if c["eligible"]]
+    projected = {"full": totals["full"] - len(wanted), "light": totals["light"] + len(wanted)}
+    merge = [c["plugin"] for c in candidates if not c["eligible"]
+             and not c["dependents"] and c["new_records"] < 2048]
+    result = {"schema": "modops.capacity.v1", "limit_full": FULL_LIMIT,
+              "limit_light": LIGHT_LIMIT, "counts": totals, "projected_after_fix": projected,
+              "candidates": candidates, "merge_candidates": merge,
+              "issues": problems, "flagged": [], "snapshot": None}
+    if fix:
+        if problems:
+            raise ValueError("cannot modify malformed/missing plugins: " + str(problems[:5]))
+        if projected["full"] > FULL_LIMIT or projected["light"] > LIGHT_LIMIT:
+            raise ValueError(f"plugin capacity still over limits after safe flags; "
+                             f"projected full={projected['full']}, light={projected['light']}; "
+                             f"merge candidates={merge[:25]}")
+        if wanted:
+            if snapshot_fn is None:
+                snapshot_fn = lambda files: _modops().snapshot(ctx, mod_files=files)
+            files = [(ctx.mo2 / "mods" / c["mod"] / c["plugin"]) for c in wanted]
+            snapshot_path = snapshot_fn(files)
+            result["snapshot"] = str(snapshot_path)
+            for c in wanted:
+                file = ctx.mo2 / "mods" / c["mod"] / c["plugin"]
+                with file.open("r+b") as f:
+                    f.seek(8)
+                    old = struct.unpack("<I", f.read(4))[0]
+                    f.seek(8)
+                    f.write(struct.pack("<I", old | LIGHT_FLAG))
+                result["flagged"].append(c["plugin"])
+            result["counts"] = {"full": projected["full"], "light": projected["light"]}
+    result["over_capacity"] = (result["counts"]["full"] > FULL_LIMIT or
+                               result["counts"]["light"] > LIGHT_LIMIT)
+    return result
+
+
+def _installed_version(folder: Path):
+    meta = folder / ".modops-install.json"
+    if meta.is_file():
+        try:
+            return str(json.loads(meta.read_text(encoding="utf-8")).get("version") or "")
+        except (OSError, ValueError, TypeError):
+            return ""
+    meta = folder / "meta.ini"
+    if meta.is_file():
+        cp = configparser.ConfigParser(interpolation=None)
+        try:
+            cp.read(meta, encoding="utf-8-sig")
+            return cp.get("General", "version", fallback="")
+        except (ValueError, configparser.Error):
+            pass
+    return ""
+
+
+def baseline_status(ctx, entries):
+    """Verify every required baseline component is selected and physically installed.
+
+    Unverified publisher compatibility remains visible in result, not represented as
+    a proven compatible build. Missing or incorrect installed versions block launch.
+    """
+    from modops_conflicts import ordered_mods
+    catalog = json.loads(ctx.catalogue.read_text(encoding="utf-8-sig"))
+    rows = catalog.get("stability_baseline", [])
+    installed = {n.casefold() for n in ordered_mods(ctx.profile_dir)}
+    selected = {e["name"].casefold(): e for e in entries}
+    results = []
+    for item in rows:
+        name = item["name"]
+        status = "READY"
+        problem = ""
+        if item["install_kind"] == "root":
+            missing = [f for f in item.get("root_files", [])
+                       if not ctx.game or not (ctx.game / f).is_file()]
+            if missing:
+                status, problem = "MISSING", "game-root files: " + ", ".join(missing)
+        else:
+            entry = selected.get(name.casefold())
+            folder = ctx.mo2 / "mods" / name
+            if entry is None:
+                status, problem = "MISSING", "not an enabled catalogue entry"
+            elif not folder.is_dir() or name.casefold() not in installed:
+                status, problem = "MISSING", "not an installed/enabled MO2 mod"
+            else:
+                observed = _installed_version(folder)
+                expected = str(item["version"])
+                if observed and observed != expected:
+                    status, problem = "VERSION_MISMATCH", f"installed {observed}, required {expected}"
+                elif not observed:
+                    status, problem = "UNVERIFIED_INSTALLED_VERSION", "no install receipt/meta.ini version"
+        results.append({"name": name, "version": item["version"],
+                        "source_page": item["source_page"],
+                        "verification": item.get("verification", "UNVERIFIED"),
+                        "status": status, "detail": problem})
+    blockers = [r for r in results if r["status"] in (
+        "MISSING", "VERSION_MISMATCH", "UNVERIFIED_INSTALLED_VERSION")]
+    return {"schema": "modops.stability-baseline.v1", "items": results,
+            "ready": not bool(blockers), "blockers": blockers,
+            "unverified": [r["name"] for r in results
+                           if r["verification"] in ("UNVERIFIED", "EXPERIMENTAL")
+                           or r["status"] == "UNVERIFIED_INSTALLED_VERSION"]}
+
+
+
+
+def _section_values(text, settings):
+    """Tiny INI/TOML upserter; preserve unrelated comments, defaults and values."""
+    lines = text.splitlines()
+    existing = {}
+    section = ""
+    for index, line in enumerate(lines):
+        header = re.match(r"^\s*\[([A-Za-z0-9_. -]+)\]\s*$", line)
+        if header:
+            section = header.group(1).casefold()
+            continue
+        key = re.match(r"^\s*([A-Za-z][A-Za-z0-9_]*)\s*=", line)
+        if key:
+            existing[(section, key.group(1).casefold())] = index
+    for (sec, key), value in settings.items():
+        lookup = (sec.casefold(), key.casefold())
+        if lookup in existing:
+            lines[existing[lookup]] = f"{key} = {value}"
+            continue
+        # Insert after the section, never alter unrelated sections.
+        marker = next((i for i, line in enumerate(lines)
+                       if line.strip().casefold() == ("[" + sec + "]").casefold()), None)
+        if marker is None:
+            lines.extend(["", f"[{sec}]", f"{key} = {value}"])
+        else:
+            target = marker + 1
+            while target < len(lines) and not lines[target].lstrip().startswith("["):
+                target += 1
+            lines.insert(target, f"{key} = {value}")
+    return "\n".join(lines).rstrip() + "\n"
+
+
+def _find_config(ctx, pattern):
+    from modops_conflicts import ordered_mods
+    candidates = []
+    for name in ordered_mods(ctx.profile_dir):
+        folder = ctx.mo2 / "mods" / name
+        if not folder.is_dir():
+            continue
+        # Standard SKSE Plugins placement; preserve fallback for packed layouts.
+        for path in folder.rglob("*"):
+            if path.is_file() and path.name.casefold() == pattern.casefold():
+                candidates.append(path)
+    return candidates[-1] if candidates else None
+
+
+def tune(ctx, *, fps=60, snapshot_fn=None):
+    """Write only inside owned MO2 profile and installed mod config trees.
+
+    Official EngineFixes 7.x bMaxStdIO is BOOLEAN, not numeric MaxStdio=8192.
+    On modern Win10/11 bMaxStdIO=true enables the 8192 effective ceiling.
+    """
+    if not 30 <= int(fps) <= 240:
+        raise ValueError("frame limit must be between 30 and 240 fps")
+    engine = _find_config(ctx, "EngineFixes.toml")
+    display = _find_config(ctx, "SSEDisplayTweaks.ini")
+    if not engine or not display:
+        raise ValueError("tune requires installed EngineFixes.toml and SSEDisplayTweaks.ini")
+    profile_files = [ctx.profile_dir / n
+                     for n in ("settings.ini", "Skyrim.ini", "SkyrimPrefs.ini")]
+    if snapshot_fn is None:
+        snap = _modops().snapshot(ctx, mod_files=[engine, display])
+    else:
+        snap = snapshot_fn([engine, display, *profile_files])
+    engine_text = engine.read_text(encoding="utf-8-sig")
+    # Prefer original documented defaults; change only settings expressly required.
+    engine_updates = {
+        ("Patches", "bMaxStdIO"): "true",
+        ("Patches", "iSaveGameMaxSize"): "128",
+        ("MemoryManager", "bOverrideMemoryManager"): "true",
+        ("MemoryManager", "bOverrideScrapHeap"): "true",
+        ("MemoryManager", "bOverrideScaleformAllocator"): "true",
+    }
+    engine_out = _section_values(engine_text, engine_updates)
+    display_out = _section_values(display.read_text(encoding="utf-8-sig"),
+                                  {("Render", "Fullscreen"): "false",
+                                   ("Render", "Borderless"): "true",
+                                   ("Render", "FramerateLimit"): str(fps)})
+    settings_path = ctx.profile_dir / "settings.ini"
+    settings_text = settings_path.read_text(encoding="utf-8-sig") if settings_path.is_file() else ""
+    settings_out = _section_values(settings_text, {("General", "LocalSettings"): "true",
+                                                   ("General", "LocalSaves"): "true"})
+    ini_contents = {}
+    for name in ("Skyrim.ini", "SkyrimPrefs.ini"):
+        profile_path = ctx.profile_dir / name
+        src = profile_path if profile_path.is_file() else ctx.ini / name
+        original = src.read_text(encoding="utf-8-sig") if src.is_file() else ""
+        tweaks = ({("General", "bUseCombinedObjects"): "1",
+                   ("Papyrus", "fUpdateBudgetMS"): "1.2",
+                   ("Papyrus", "fExtraTaskletBudgetMS"): "1.2"}
+                  if name == "Skyrim.ini" else
+                  {("Display", "bFull Screen"): "0",
+                   ("Display", "bBorderless"): "1"})
+        ini_contents[profile_path] = _section_values(original, tweaks)
+    try:
+        _modops().write_text(engine, engine_out)
+        _modops().write_text(display, display_out)
+        _modops().write_text(settings_path, settings_out)
+        for path, content in ini_contents.items():
+            _modops().write_text(path, content)
+    except Exception:
+        if snapshot_fn is None:
+            _modops().restore(snap)
+        raise
+    return {"schema": "modops.tune.v1", "snapshot": str(snap),
+            "files": [str(engine), str(display), *map(str, profile_files)],
+            "max_stdio": "bMaxStdIO=true (8192 effective on modern Windows)",
+            "memory_manager": True, "save_game_max_mb": 128, "framerate_limit": fps,
+            "profile_local_inis": True, "profile_local_saves": True}
+
+
+def hardware_report(ctx, *, execute=None, nvidia=None):
+    """Report only: no registry write, pagefile change or OS tune."""
+    execute = execute or subprocess.run
+    mem = {"free_ram_gb": None, "free_vram_gb": None}
+    if os.name == "nt":
+        class MemoryStatus(ctypes.Structure):
+            _fields_ = [("length", ctypes.c_ulong), ("load", ctypes.c_ulong),
+                        ("total_physical", ctypes.c_ulonglong),
+                        ("avail_physical", ctypes.c_ulonglong),
+                        ("total_pagefile", ctypes.c_ulonglong),
+                        ("avail_pagefile", ctypes.c_ulonglong),
+                        ("total_virtual", ctypes.c_ulonglong),
+                        ("avail_virtual", ctypes.c_ulonglong),
+                        ("avail_extended_virtual", ctypes.c_ulonglong)]
+        status = MemoryStatus()
+        status.length = ctypes.sizeof(status)
+        try:
+            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
+                mem["free_ram_gb"] = round(status.avail_physical / 2**30, 2)
+        except (AttributeError, OSError):
+            pass
+    gpu_exe = nvidia or shutil.which("nvidia-smi")
+    if gpu_exe:
+        try:
+            r = execute([gpu_exe, "--query-gpu=memory.free", "--format=csv,noheader,nounits"],
+                        capture_output=True, text=True, timeout=8, check=False)
+            if r.returncode == 0:
+                mem["free_vram_gb"] = [round(int(x.strip()) / 1024, 2) for x in
+                                        r.stdout.splitlines() if x.strip().isdigit()]
+        except (OSError, ValueError, subprocess.SubprocessError):
+            pass
+    disks = {}
+    for key, path in (("mo2", ctx.mo2), ("game", ctx.game)):
+        if path is None:
+            continue
+        try:
+            stat = shutil.disk_usage(path)
+            disks[key] = {"free_gb": round(stat.free / 2**30, 2), "ssd": "UNKNOWN"}
+        except OSError:
+            disks[key] = {"free_gb": None, "ssd": "UNKNOWN"}
+    if os.name == "nt":
+        for key, path in (("mo2", ctx.mo2), ("game", ctx.game)):
+            if path is None or key not in disks:
+                continue
+            drive = str(path.drive).rstrip(":\\").upper()
+            if not re.fullmatch(r"[A-Z]", drive):
+                continue
+            media_query = (
+                f"$d=Get-Partition -DriveLetter '{drive}' -ErrorAction Stop | Get-Disk;"
+                "$p=Get-PhysicalDisk | Where-Object {$_.FriendlyName -eq $d.FriendlyName} | Select-Object -First 1;"
+                "@{BusType=([string]$d.BusType);MediaType=([string]$p.MediaType)} | ConvertTo-Json -Compress")
+            try:
+                r = execute(["powershell.exe", "-NoProfile", "-NonInteractive",
+                             "-Command", media_query], capture_output=True,
+                            text=True, timeout=12, check=False)
+                if r.returncode == 0:
+                    data = json.loads(r.stdout)
+                    medium = str(data.get("MediaType", "")).casefold()
+                    bus = str(data.get("BusType", "")).casefold()
+                    if medium == "ssd" or bus == "nvme":
+                        disks[key]["ssd"] = True
+                    elif medium == "hdd":
+                        disks[key]["ssd"] = False
+                    disks[key]["bus"] = data.get("BusType")
+            except (OSError, ValueError, subprocess.SubprocessError):
+                pass
+    pagefile = {"allocated_gb": None, "system_managed": None,
+                "warning": "PAGEFILE_UNKNOWN"}
+    if os.name == "nt":
+        # CIM read-only query, not registry writing or automatic pagefile adjustment.
+        query = ("$a=Get-CimInstance Win32_PageFileUsage -ErrorAction SilentlyContinue;"
+                 "$b=Get-CimInstance Win32_ComputerSystem -ErrorAction SilentlyContinue;"
+                 "@{AllocatedMB=(@($a|Measure-Object AllocatedBaseSize -Sum)[0].Sum);"
+                 "Managed=$b.AutomaticManagedPagefile}|ConvertTo-Json -Compress")
+        try:
+            r = execute(["powershell.exe", "-NoProfile", "-NonInteractive",
+                         "-Command", query], capture_output=True, text=True, timeout=12)
+            if r.returncode == 0:
+                data = json.loads(r.stdout)
+                allocated = data.get("AllocatedMB")
+                pagefile["allocated_gb"] = round(float(allocated)/1024,2) if allocated is not None else None
+                pagefile["system_managed"] = data.get("Managed")
+                if pagefile["allocated_gb"] is not None:
+                    pagefile["warning"] = ("BELOW_40GB" if pagefile["allocated_gb"] < 40
+                                           else "NONE")
+                if pagefile["system_managed"] and any(
+                        x.get("free_gb") is not None and x["free_gb"] < 40
+                        for x in disks.values()):
+                    pagefile["warning"] = "SYSTEM_MANAGED_ON_LOW_FREE_DISK"
+        except (OSError, ValueError, subprocess.SubprocessError):
+            pass
+    if os.name == "nt":
+        # Physical disk read-only media type; unknown mapping is not guessed.
+        try:
+            r = execute(["powershell.exe", "-NoProfile", "-NonInteractive",
+                         "-Command", "Get-PhysicalDisk | Select-Object FriendlyName,MediaType | ConvertTo-Json -Compress"],
+                        capture_output=True, text=True, timeout=12)
+            if r.returncode == 0:
+                disks["physical_media"] = json.loads(r.stdout)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            pass
+    return {"schema": "modops.hardware-report.v1", **mem,
+            "disks": disks, "pagefile": pagefile,
+            "windows_settings_changed": False}
+
+
+def disk_preflight(ctx, entries, *, size_lookup=None):
+    """Never treat an unknown archive size as zero."""
+    size_lookup = size_lookup or (lambda e: e.get("archive_size_bytes"))
+    missing, total = 0, 0
+    for entry in entries:
+        if (ctx.mo2 / "mods" / entry["name"]).is_dir():
+            continue
+        if entry.get("kind") not in ("nexus", "github", "https", "direct"):
+            continue
+        size = size_lookup(entry)
+        if isinstance(size, int) and size >= 0:
+            total += size
+        else:
+            missing += 1
+    free = None
+    try:
+        free = shutil.disk_usage(ctx.mo2).free
+    except OSError:
+        pass
+    required = int(total * 2.5)
+    warnings = []
+    if missing:
+        warnings.append(f"UNKNOWN_ARCHIVE_SIZES:{missing}")
+    if free is not None and free < required:
+        warnings.append("FREE_SPACE_BELOW_ARCHIVES_2_5X")
+    return {"known_archive_bytes": total, "unknown_archives": missing,
+            "required_free_bytes_at_2_5x": required, "free_bytes": free,
+            "warnings": warnings}
+
+
+
+
+def _rva_location(data, rva, sections, headers_end):
+    if rva < headers_end:
+        return rva
+    for virtual, extent, raw, raw_size in sections:
+        if virtual <= rva < virtual + max(extent, raw_size):
+            delta = rva - virtual
+            if delta < raw_size:
+                return raw + delta
+            break
+    raise ValueError("PE RVA does not resolve to on-disk data")
+
+
+def _pe_export(path, name=b"SKSEPlugin_Version"):
+    """Resolve a 64-bit Windows PE named exported DATA symbol without executing DLLs."""
+    if path.stat().st_size > 128 * 1024 * 1024:
+        raise ValueError("SKSE DLL too large to inspect")
+    data = path.read_bytes()
+    if len(data) < 512 or data[:2] != b"MZ":
+        raise ValueError("not a PE executable")
+    pe = struct.unpack_from("<I", data, 0x3c)[0]
+    if pe + 24 > len(data) or data[pe:pe + 4] != b"PE\0\0":
+        raise ValueError("PE signature missing")
+    sections_count = struct.unpack_from("<H", data, pe + 6)[0]
+    opt_size = struct.unpack_from("<H", data, pe + 20)[0]
+    opt = pe + 24
+    if opt + opt_size > len(data) or struct.unpack_from("<H", data, opt)[0] != 0x20b:
+        raise ValueError("not a PE32+ DLL")
+    if opt_size < 120:
+        raise ValueError("PE optional header too small")
+    headers_end = struct.unpack_from("<I", data, opt + 60)[0]
+    exports_rva, exports_size = struct.unpack_from("<II", data, opt + 112)
+    if not exports_rva or not exports_size:
+        raise ValueError("SKSEPlugin_Version export absent")
+    sections = []
+    for i in range(sections_count):
+        off = opt + opt_size + i * 40
+        if off + 40 > len(data):
+            raise ValueError("truncated PE section table")
+        virtual_size, virtual, raw_size, raw = struct.unpack_from("<IIII", data, off + 8)
+        sections.append((virtual, virtual_size, raw, raw_size))
+    translate = lambda addr: _rva_location(data, addr, sections, headers_end)
+    exp = translate(exports_rva)
+    if exp + 40 > len(data):
+        raise ValueError("truncated PE export directory")
+    functions, names = struct.unpack_from("<II", data, exp + 20)
+    if not 0 < names < 65536 or not 0 < functions < 65536:
+        raise ValueError("invalid export counts")
+    funcs_rva, names_rva, ords_rva = struct.unpack_from("<III", data, exp + 28)
+    funcs, names_at, ords = translate(funcs_rva), translate(names_rva), translate(ords_rva)
+    for index in range(names):
+        if names_at + index * 4 + 4 > len(data):
+            break
+        name_rva = struct.unpack_from("<I", data, names_at + index * 4)[0]
+        start = translate(name_rva)
+        end = data.find(b"\x00", start, min(len(data), start + 100))
+        if end < 0 or data[start:end] != name:
+            continue
+        ordinal = struct.unpack_from("<H", data, ords + 2 * index)[0]
+        if ordinal >= functions:
+            raise ValueError("invalid exported ordinal")
+        export_rva = struct.unpack_from("<I", data, funcs + 4 * ordinal)[0]
+        if exports_rva <= export_rva < exports_rva + exports_size:
+            raise ValueError("forwarded SKSE version export")
+        return data, translate(export_rva)
+    raise ValueError("SKSEPlugin_Version export absent")
+
+
+def parse_skse_version(path: Path):
+    """SKSE official PluginAPI.h struct. Packed runtime uses MAKE_EXE_VERSION."""
+    data, offset = _pe_export(path)
+    if offset + 848 > len(data):
+        raise ValueError("SKSEPlugin_Version truncated")
+    version, plugin_version = struct.unpack_from("<II", data, offset)
+    if version != 1:
+        raise ValueError("unsupported SKSEPlugin_Version data version")
+    name = data[offset + 8:offset + 264].split(b"\0", 1)[0].decode("ascii", "replace")
+    independence_ex, independence = struct.unpack_from("<II", data, offset + 772)
+    compatible = struct.unpack_from("<16I", data, offset + 780)
+    skse_required = struct.unpack_from("<I", data, offset + 844)[0]
+    runtime = (RUNTIME[0] << 24) | (RUNTIME[1] << 16) | (RUNTIME[2] << 4)
+    # SKSE 2.3.1 release. SKSE minimum field is a packed version, interpreted
+    # by SKSE itself; unknown newer minimum is an outright version uncertainty.
+    pack_skse = (2 << 24) | (3 << 16) | (1 << 4)
+    exact = runtime in compatible
+    address_independent = (
+        bool(independence & 1)  # Address Library Post-AE
+        and bool(independence_ex & 2)  # Address Library V5 (Skyrim 1.7.99+)
+        and bool((independence & 4) or (independence_ex & 1))  # layout or no struct use
+    )
+    allowed = (exact or address_independent) and not (independence & ~7) and (
+        skse_required == 0 or skse_required <= pack_skse)
+    return {"name": name, "plugin_version": plugin_version,
+            "runtime_versions": [f"0x{x:08X}" for x in compatible if x],
+            "address_library_independent": address_independent,
+            "exact_runtime_match": exact, "skse_required": skse_required,
+            "compatible": bool(allowed), "source": str(path)}
+
+
+def skse_scan(ctx, *, fix=False, snapshot_fn=None, parser=None):
+    """Gate every active SKSE DLL; report duplicates and disable broken providers."""
+    from modops_conflicts import ordered_mods, profile_mods
+    parser = parser or parse_skse_version
+    enabled = ordered_mods(ctx.profile_dir)
+    records, duplicates, problems = [], [], []
+    seen = {}
+    to_disable = set()
+    for mod in enabled:
+        folder = ctx.mo2 / "mods" / mod
+        if not folder.is_dir():
+            continue
+        for dll in sorted(folder.rglob("*.dll")):
+            if not any(x.casefold() == "skse" for x in dll.relative_to(folder).parts[:-1]):
+                continue
+            try:
+                info = parser(dll)
+            except (OSError, ValueError) as exc:
+                info = {"name": dll.stem, "compatible": False, "reason": str(exc),
+                        "source": str(dll), "exact_runtime_match": False,
+                        "address_library_independent": False}
+            info["mod"] = mod
+            records.append(info)
+            key = (info["name"] or dll.stem).casefold()
+            if key in seen:
+                duplicate = {"plugin": info["name"], "providers": [seen[key], mod]}
+                duplicates.append(duplicate)
+                # MO2 priority later in modlist wins, first DLL is disabled.
+                to_disable.add(seen[key])
+            seen[key] = mod
+            if not info["compatible"]:
+                problems.append({"mod": mod, "dll": dll.name,
+                                 "reason": info.get("reason", "INCOMPATIBLE_1_7_104")})
+                to_disable.add(mod)
+    report = {"schema": "modops.skse-scan.v1", "runtime": "1.7.104",
+              "dlls": records, "incompatible": problems,
+              "duplicates": duplicates, "disabled": [], "would_disable": sorted(to_disable)}
+    if fix and to_disable:
+        if snapshot_fn is None:
+            snap = _modops().snapshot(ctx)
+        else:
+            snap = snapshot_fn()
+        all_mods = profile_mods(ctx.profile_dir)
+        contents = "# SKSE compatibility gate for 1.7.104\n" + "".join(
+            ("-" if mod in to_disable else ("+" if enabled else "-")) + mod + "\n"
+            for mod, enabled in all_mods)
+        _modops().write_text(ctx.profile_dir / "modlist.txt", contents)
+        report["snapshot"] = str(snap)
+        report["disabled"] = sorted(to_disable)
+    return report
+
+
+def ensure_loot(ctx):
+    """Pinned LOOT v0.29.2 portable archive verified by its publisher SHA256."""
+    env = os.environ.get("MODOPS_LOOT_EXE")
+    if env:
+        exe = Path(env)
+        if not exe.is_file():
+            raise ValueError("MODOPS_LOOT_EXE not found")
+        return exe
+    root = ctx.tools / "loot"
+    exe = root / "LOOT.exe"
+    if exe.is_file():
+        return exe
+    if not ctx.seven_zip:
+        ctx.seven_zip = _modops().ensure_7zip(ctx)
+    raw = ctx.tools / "downloads" / LOOT_PIN["asset"]
+    _modops().download_verified(LOOT_PIN["url"], raw, LOOT_PIN["sha256"])
+    _modops().extract(raw, root, ctx.seven_zip)
+    matches = list(root.rglob("LOOT.exe"))
+    if len(matches) != 1:
+        raise ValueError("pinned LOOT archive missing unique LOOT.exe")
+    return matches[0]
+
+
+def loot_sort(ctx, *, exe=None, runner=None, provision=True):
+    """Run LOOT official CLI through MO2 VFS; do not launch per mod."""
+    runner = runner or subprocess.run
+    if exe is None:
+        if not provision:
+            return {"status": "UNAVAILABLE", "dirty_plugins": [], "missing_requirements": []}
+        exe = ensure_loot(ctx)
+    args = ["--game", "Skyrim Special Edition", "--auto-sort"]
+    command = [str(ctx.mo2 / "ModOrganizer.exe"), "-p", ctx.profile,
+               "run", "--arguments", subprocess.list2cmdline(args), str(exe)]
+    try:
+        result = runner(command, cwd=ctx.mo2, capture_output=True, text=True, timeout=900,
+                        check=False)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise ValueError("LOOT failed: " + type(exc).__name__) from exc
+    output = (result.stdout or "") + "\n" + (result.stderr or "")
+    if result.returncode:
+        raise ValueError(f"LOOT exited {result.returncode}: {output[-250:]}")
+    # LOOT human-oriented CLI can log diagnostics in different formats:
+    # Report only grounded lines; do not invent dirty flags.
+    dirty = set(re.findall(r"(?im)^.*?\b([A-Za-z0-9 _.-]+\.(?:esp|esm|esl))\b.*(?:dirty|ITM|UDR).*?$", output))
+    missing = [line.strip()[:220] for line in output.splitlines()
+               if re.search(r"(?i)missing (?:master|requirement)|requires mod", line)]
+    return {"status": "PASS", "version": LOOT_PIN["tag"],
+            "args": command, "dirty_plugins": sorted(dirty),
+            "missing_requirements": missing[:40]}
+
+
+def grass_precache(ctx, *, execute=False, launcher=None, timeout_seconds=3600):
+    """One-time NGIO documented PrecacheGrass.txt mode; resumable receipt.
+
+    Existing pre-generated grass packages are preferred; do not run DynDOLOD
+    unattended. The marker is in game root only during requested live use.
+    """
+    state = ctx.profile_dir / ".modops-grass.json"
+    if state.is_file():
+        try:
+            previous = json.loads(state.read_text(encoding="utf-8"))
+            if previous.get("status") == "PASS":
+                return {"status": "ALREADY_DONE", "receipt": str(state)}
+        except ValueError:
+            pass
+    from modops_conflicts import ordered_mods
+    mods_root = ctx.mo2 / "mods"
+    precache = []
+    for mod in ordered_mods(ctx.profile_dir):
+        mod_root = mods_root / mod
+        if mod_root.is_dir():
+            precache.extend(mod_root.rglob("*.cgid"))
+    overwrite = ctx.mo2 / "overwrite" / "Grass"
+    if overwrite.is_dir():
+        precache.extend(overwrite.rglob("*.cgid"))
+    if precache:
+        return {"status": "PREGENERATED", "cgid_files": len(precache)}
+    if not execute:
+        return {"status": "NEEDS_PRECACHE", "note":
+                "Use MO2 Precache Grass, or manually install NGIO Automation Suite and set MODOPS_GRASS_PRECACHE_EXE."}
+    helper = os.environ.get("MODOPS_GRASS_PRECACHE_EXE", "")
+    if launcher is None and helper:
+        executable = Path(helper)
+        if not executable.is_file():
+            raise ValueError("MODOPS_GRASS_PRECACHE_EXE must name an existing owner-supplied executable")
+        # Documented optional NGIO Automation Suite CLI; it runs within MO2 VFS,
+        # uses NGIO PrecacheGrass.txt and manages expected crash/resume internally.
+        options = ["--season", "all", "--unattended"]
+        argv = [str(ctx.mo2 / "ModOrganizer.exe"), "-p", ctx.profile,
+                "run", "--arguments", subprocess.list2cmdline(options), str(executable)]
+        # The helper launches Skyrim; the formal/local save backup is mandatory.
+        _modops().backup_saves(ctx)
+        result = subprocess.run(argv, cwd=ctx.mo2, capture_output=True,
+                                text=True, timeout=timeout_seconds, check=False)
+        outputs = list((ctx.mo2 / "overwrite" / "Grass").rglob("*.cgid")) if (
+            ctx.mo2 / "overwrite" / "Grass").is_dir() else []
+        if result.returncode != 0:
+            raise ValueError("NGIO Automation Suite exited with code " + str(result.returncode))
+        if outputs:
+            _modops().write_json(state, {"status":"PASS",
+                 "at":dt.datetime.now(dt.timezone.utc).isoformat(),
+                 "cgid_count":len(outputs)})
+            return {"status":"PASS","receipt":str(state),"cgid_count":len(outputs)}
+        return {"status":"NEEDS_OUTPUT_INSTALL",
+                "note":"Precache tool returned successfully but no installed .cgid files were found; install generated Grass Cache archives before launch"}
+    if ctx.game is None:
+        raise ValueError("game root required for grass precache")
+    if launcher is None:
+        raise ValueError("NGIO precache requires MO2 Precache Grass plugin, or an owner-supplied Automation Suite via MODOPS_GRASS_PRECACHE_EXE")
+    marker = ctx.game / "PrecacheGrass.txt"
+    if marker.exists():
+        raise ValueError("existing grass precache marker belongs to another run")
+    snap = _modops().snapshot(ctx, game_files=[marker.name])
+    marker.write_text("", encoding="utf-8")
+    try:
+        # The official NGIO mode can take 30-60 minutes and restart after CTDs.
+        # The MO2 plugin is required for reliable retries; do not claim success
+        # if that plugin has not produced its completion receipt.
+        if launcher is None:
+            raise ValueError("Precache Grass MO2 plugin launcher not configured; "
+                             "run Tools > Plugins > Precache Grass manually")
+        _modops().backup_saves(ctx)
+        result = launcher(ctx, timeout_seconds)
+        if not isinstance(result, dict) or not result.get("complete"):
+            raise ValueError("grass precache did not report completion")
+        _modops().write_json(state, {"status": "PASS", "at": dt.datetime.now(dt.timezone.utc).isoformat()})
+        return {"status": "PASS", "receipt": str(state)}
+    finally:
+        marker.unlink(missing_ok=True)
+
+
+
+
+SOAK_CELLS = ("WhiterunOrigin", "Riverwood", "SolitudeOrigin",
+              "MarkarthOrigin", "Riverwood")  # last is grass-heavy exterior
+MAX_LAUNCHES = 8
+
+
+def crash_suspects(text):
+    """Extract probable modules/plugins without assuming any crash log is definitive."""
+    lines = text.splitlines()
+    start = next((i for i,l in enumerate(lines)
+                  if re.search(r"(?i)probable call stack|call stack", l)), 0)
+    result = {"modules": [], "plugins": [], "first_module": None}
+    skip = {"skyrimse.exe", "kernel32.dll", "ntdll.dll", "kernelbase.dll",
+            "ucrtbase.dll", "vcruntime140.dll"}
+    for line in lines[start:start+180]:
+        for dll in re.findall(r"(?i)\b[A-Za-z0-9_.-]+\.(?:dll|exe)\b", line):
+            if dll.casefold() not in skip and dll not in result["modules"]:
+                result["modules"].append(dll)
+        for plugin in re.findall(r"(?i)\b[A-Za-z0-9_. -]+\.(?:esp|esm|esl)\b", line):
+            plugin=plugin.strip()
+            if plugin not in result["plugins"]:
+                result["plugins"].append(plugin)
+    result["first_module"] = next(iter(result["modules"]), None)
+    return result
+
+
+def latest_crash(ctx, *, after=None):
+    roots = [ctx.ini / "SKSE", ctx.mo2 / "overwrite" / "SKSE"]
+    if os.environ.get("MODOPS_CRASH_DIR"):
+        roots.insert(0, Path(os.environ["MODOPS_CRASH_DIR"]))
+    paths = [p for root in roots if root.is_dir()
+             for p in root.glob("crash-*.log") if p.is_file()]
+    if after is not None:
+        paths = [p for p in paths if p.stat().st_mtime >= after]
+    if not paths:
+        return None
+    newest = max(paths, key=lambda p:p.stat().st_mtime)
+    content = newest.read_text(encoding="utf-8",errors="replace")
+    return {"log": str(newest), "mtime": newest.stat().st_mtime,
+            "suspects": crash_suspects(content)}
+
+
+def bisect_culprit(candidates, probe, *, limit=MAX_LAUNCHES):
+    """Group testing with a single crash-inducing mod; never exceed launch cap.
+
+    probe(mods_enabled) returns bool crashed; callers have already observed
+    a crash with the full set. Maintains the original ordering and narrows the
+    candidate set, but can leave multiple suspects at the cap.
+    """
+    candidates = list(dict.fromkeys(candidates))
+    remaining, trace, launches = list(candidates), [], 0
+    while len(remaining) > 1 and launches < limit - 1:
+        half = remaining[:max(1, len(remaining)//2)]
+        enabled = [c for c in candidates if c not in half]
+        crashed = bool(probe(enabled))
+        launches += 1
+        trace.append({"disabled": half, "crashed": crashed})
+        remaining = [c for c in remaining if c not in half] if crashed else half
+    culprit = remaining[0] if len(remaining) == 1 else None
+    confirmed = False
+    if culprit and launches < limit:
+        enabled = [c for c in candidates if c != culprit]
+        confirmed = not bool(probe(enabled))
+        launches += 1
+        trace.append({"disabled": [culprit], "confirmation_pass": confirmed})
+    return {"culprit": culprit if confirmed else None,
+            "remaining_candidates": remaining, "launches": launches,
+            "trace": trace, "confirmed": confirmed}
+
+
+def _enabled_mod_names(profile: Path):
+    from modops_conflicts import ordered_mods
+    return ordered_mods(profile)
+
+
+def _set_mods(ctx, enabled):
+    """One batched MO2 modlist edit, no per-mod processes."""
+    from modops_conflicts import profile_mods
+    keep = {name.casefold() for name in enabled}
+    items = profile_mods(ctx.profile_dir)
+    _modops().write_text(ctx.profile_dir / "modlist.txt",
+                         "# Skyrim ModOps QA isolation\n" + "".join(
+                             ("+" if name.casefold() in keep else "-") + name + "\n"
+                             for name, _ in items))
+
+
+def _sync_active_plugins_after_isolation(ctx):
+    """Keep plugin list coherent after disabling a culprit mod.
+
+    Preserves LOOT's relative plugin order, but removes * activation for
+    plugin names no longer visible through enabled MO2 mod folders or Data.
+    """
+    from modops_conflicts import plugin_paths, ordered_mods
+    path = ctx.profile_dir / "plugins.txt"
+    if not path.is_file():
+        return 0
+    visible = plugin_paths(ctx.mo2, ctx.game, ordered_mods(ctx.profile_dir))
+    lines = path.read_text(encoding="utf-8-sig").splitlines()
+    changed=0
+    output=[]
+    for line in lines:
+        if line.startswith("*") and line[1:].strip().casefold() not in visible:
+            output.append(line[1:])
+            changed+=1
+        else:
+            output.append(line)
+    if changed:
+        _modops().write_text(path, "\n".join(output) + "\n")
+    return changed
+
+
+def _qa_save_preflight(ctx, qa_save):
+    if not qa_save:
+        # Official Skyrim console coc can start a new, disposable QA session
+        # directly from the main menu. No formal or existing save is loaded.
+        settings=ctx.profile_dir / "settings.ini"
+        contents=settings.read_text(encoding="utf-8-sig") if settings.is_file() else ""
+        if not re.search(r"(?im)^\s*LocalSaves\s*=\s*true\s*$", contents):
+            raise ValueError("soak without a QA save requires MO2 LocalSaves=true (no formal saves)")
+        return None
+    source = Path(qa_save).resolve()
+    safe_root = (ctx.profile_dir / "saves").resolve()
+    if source.suffix.lower() != ".ess" or not source.is_file() or not source.is_relative_to(safe_root):
+        raise ValueError("soak accepts only an existing .ess inside profile-local saves")
+    if not re.fullmatch(r"[A-Za-z0-9 _.-]{1,96}", source.stem):
+        raise ValueError("QA save name contains characters unsupported by Skyrim console")
+    settings = ctx.profile_dir / "settings.ini"
+    contents = settings.read_text(encoding="utf-8-sig") if settings.is_file() else ""
+    if not re.search(r"(?im)^\s*LocalSaves\s*=\s*true\s*$", contents):
+        raise ValueError("soak requires MO2 profile LocalSaves=true")
+    formal = ctx.ini / "Saves"
+    if source.is_relative_to(formal.resolve()):
+        raise ValueError("formal saves can never be selected for QA")
+    return source
+
+
+def _win_keyboard_command(command):
+    """Foreground-only Win32 key events for the game's developer console.
+
+    Cannot prove a cell transition; the soak report distinguishes commands
+    sent from verified gameplay telemetry.
+    """
+    if os.name != "nt":
+        raise ValueError("keyboard driver supported on Windows only")
+    user = ctypes.windll.user32
+    user.GetForegroundWindow.restype = ctypes.c_void_p
+    user.GetWindowTextW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_int]
+    user.GetWindowTextW.restype = ctypes.c_int
+    user.VkKeyScanW.argtypes = [ctypes.c_wchar]
+    user.VkKeyScanW.restype = ctypes.c_short
+    user.keybd_event.argtypes = [ctypes.c_ubyte, ctypes.c_ubyte, ctypes.c_ulong, ctypes.c_ulonglong]
+    user.keybd_event.restype = None
+    user.GetWindowThreadProcessId.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_ulong)]
+    user.GetWindowThreadProcessId.restype = ctypes.c_ulong
+    # Never send keys to an arbitrary foreground process.
+    title_buf = ctypes.create_unicode_buffer(512)
+    window = user.GetForegroundWindow()
+    if not window or not user.GetWindowTextW(window, title_buf, 512):
+        raise ValueError("Skyrim foreground window not found")
+    title = title_buf.value.casefold()
+    if not any(x in title for x in ("skyrim", "the elder scrolls")):
+        raise ValueError("refusing keyboard injection into non-Skyrim window")
+    pid = ctypes.c_ulong()
+    user.GetWindowThreadProcessId(window, ctypes.byref(pid))
+    if not pid.value or pid.value not in skyrim_pids():
+        raise ValueError("foreground window does not belong to a running SkyrimSE.exe process")
+    def key(vk, release=False):
+        user.keybd_event(vk, 0, 2 if release else 0, 0)
+        time.sleep(0.015)
+    # Open console with backtick/tilde virtual key.
+    key(0xC0); key(0xC0,True)
+    for char in command:
+        code = user.VkKeyScanW(char)
+        if code == -1:
+            raise ValueError("cannot type character into Skyrim console")
+        vk, flags = code & 0xff, (code >> 8) & 0xff
+        if flags & 1: key(0x10)
+        key(vk); key(vk,True)
+        if flags & 1: key(0x10,True)
+    key(0x0d); key(0x0d,True)
+    key(0xC0); key(0xC0,True)
+
+
+def skyrim_pids(*, runner=None, windows=None):
+    """Read current Skyrim PIDs; never infer ownership from a process name alone."""
+    import csv
+    windows = (os.name=="nt") if windows is None else windows
+    if not windows:
+        return set()
+    runner = runner or subprocess.run
+    info=runner(["tasklist","/FI","IMAGENAME eq SkyrimSE.exe","/FO","CSV","/NH"],
+                capture_output=True,text=True,timeout=15,check=False)
+    if info.returncode:
+        raise ValueError("unable to enumerate SkyrimSE.exe process IDs")
+    found=set()
+    for row in csv.reader(info.stdout.splitlines()):
+        if len(row)>=2 and row[0].casefold()=="skyrimse.exe":
+            try: found.add(int(row[1]))
+            except ValueError: pass
+    return found
+
+
+def stop_owned_skyrim(started_after, *, runner=None, windows=None):
+    """Stop only PIDs absent before the automation started."""
+    windows=(os.name=="nt") if windows is None else windows
+    if not windows:
+        return []
+    runner=runner or subprocess.run
+    current=skyrim_pids(runner=runner,windows=windows)
+    killed=[]
+    for pid in sorted(current-set(started_after)):
+        if pid <= 0:
+            continue
+        result=runner(["taskkill","/PID",str(pid),"/T","/F"],
+                      capture_output=True,text=True,timeout=20,check=False)
+        if result.returncode==0:
+            killed.append(pid)
+    return killed
+
+
+def live_soak_probe(ctx, *, minutes=6, qa_save=None):
+    """Launch and observe only a fresh Skyrim process; clean it up afterwards."""
+    from modops import skyrim_running
+    original_pids=skyrim_pids()
+    if original_pids:
+        return {"crashed":True,"reason":"SKYRIM_ALREADY_RUNNING"}
+    original_logs=latest_crash(ctx)
+    baseline_mtime=original_logs["mtime"]+0.0001 if original_logs else time.time()
+    command=[str(ctx.mo2/"ModOrganizer.exe"),"-p",ctx.profile,"moshortcut://:SKSE"]
+    mo2=None
+    try:
+        mo2=subprocess.Popen(command,cwd=ctx.mo2)
+        deadline=time.monotonic()+90
+        while time.monotonic()<deadline and not skyrim_running():
+            time.sleep(2)
+        if not skyrim_running():
+            return {"crashed":True,"reason":"GAME_NOT_LAUNCHED",
+                    "crash":latest_crash(ctx,after=baseline_mtime)}
+        time.sleep(12)
+        if qa_save:
+            _win_keyboard_command("load "+Path(qa_save).stem)
+            time.sleep(15)
+        # Without a save, the first coc starts a fresh disposable QA game
+        # from the main menu, not a formal save.
+        sent=[]
+        wait_per_cell=max(60,int(minutes*60/len(SOAK_CELLS)))
+        for cell in SOAK_CELLS:
+            if not skyrim_running():
+                return {"crashed":True,"reason":"PROCESS_EXIT","sent":sent,
+                        "crash":latest_crash(ctx,after=baseline_mtime)}
+            _win_keyboard_command("coc "+cell)
+            sent.append(cell)
+            for _ in range(max(1,wait_per_cell//5)):
+                time.sleep(5)
+                if not skyrim_running():
+                    return {"crashed":True,"reason":"PROCESS_EXIT","sent":sent,
+                            "crash":latest_crash(ctx,after=baseline_mtime)}
+        crash=latest_crash(ctx,after=baseline_mtime)
+        if crash:
+            return {"crashed":True,"reason":"NEW_CRASH_LOG","crash":crash,
+                    "sent":sent}
+        return {"crashed":False,"process_alive":True,
+                "sent_commands":sent,"cells_verified":False,
+                "reason":"PROCESS_ALIVE_NO_NEW_LOG"}
+    except (OSError,ValueError) as exc:
+        return {"crashed":True,"reason":"QA_DRIVER_UNVERIFIED",
+                "error":str(exc),"crash":latest_crash(ctx,after=baseline_mtime)}
+    finally:
+        # The QA session must not remain open when bisection tries again,
+        # and must not cause a second real game session during final launch.
+        try:
+            if skyrim_running():
+                try:
+                    _win_keyboard_command("qqq")
+                    time.sleep(3)
+                except (OSError,ValueError):
+                    pass
+            stop_owned_skyrim(original_pids)
+        finally:
+            if mo2 is not None and mo2.poll() is None:
+                mo2.terminate()
+                try:mo2.wait(timeout=10)
+                except subprocess.TimeoutExpired:mo2.kill()
+
+
+
+def soak(ctx, *, minutes=6, qa_save=None, launcher=None, max_launches=MAX_LAUNCHES):
+    """Mandatory formal-save backup, disposable local QA save and bounded isolation."""
+    _qa_save_preflight(ctx, qa_save)
+    enabled=_enabled_mod_names(ctx.profile_dir)
+    snap=_modops().snapshot(ctx)
+    last_good=ctx.profile_dir / "modops-soak-good.json"
+    good=[]
+    if last_good.is_file():
+        try:
+            good=json.loads(last_good.read_text(encoding="utf-8")).get("enabled_mods",[])
+        except (OSError,ValueError):
+            pass
+    candidates = [n for n in enabled if n not in good] if good else enabled
+    launcher=launcher or live_soak_probe
+    launches=0
+    trace=[]
+    def attempt(active):
+        nonlocal launches
+        if launches >= max_launches:
+            return {"crashed":True,"reason":"MAX_LAUNCHES"}
+        _set_mods(ctx, active)
+        _modops().backup_saves(ctx)
+        outcome=launcher(ctx, minutes=minutes, qa_save=qa_save)
+        launches += 1
+        trace.append({"attempt":launches,"enabled":len(active),
+                      "outcome":outcome.get("reason","UNKNOWN"),
+                      "crashed":outcome.get("crashed",True)})
+        return outcome
+    result = None
+    try:
+        first=attempt(enabled)
+        if not first.get("crashed", True) and first.get("process_alive", False):
+            result={"status":"PASS","culprits":[]}
+            _modops().write_json(last_good, {"enabled_mods":enabled,
+                                             "date":dt.datetime.now(dt.timezone.utc).isoformat()})
+        else:
+            crash=first.get("crash") or {}
+            dlls=(crash.get("suspects") or {}).get("modules",[])
+            suspects = [n for n in candidates if any(
+                x.casefold().startswith(n.casefold()) or n.casefold() in x.casefold()
+                for x in dlls)]
+            found=None
+            # First try the probable stack suspect. Only report culprit after
+            # a re-run without it no longer crashes.
+            for mod in suspects[:1]:
+                if launches >= max_launches: break
+                outcome=attempt([n for n in enabled if n != mod])
+                if not outcome.get("crashed",True):
+                    found=mod
+                    break
+            if found:
+                result={"status":"CULPRIT","culprits":[found],"evidence":crash}
+            elif candidates and launches < max_launches:
+                allowed=max_launches-launches
+                def probe(candidate_enabled):
+                    enabled_now=[n for n in enabled
+                                 if n not in candidates or n in candidate_enabled]
+                    return bool(attempt(enabled_now).get("crashed",True))
+                bisected=bisect_culprit(candidates,probe,limit=allowed)
+                launches = min(max_launches, launches)
+                if bisected["culprit"]:
+                    found=bisected["culprit"]
+                    result={"status":"CULPRIT","culprits":[found],
+                            "isolation":bisected,"evidence":crash}
+                else:
+                    result={"status":"UNRESOLVED","culprits":[],
+                            "candidate_mods":bisected["remaining_candidates"],
+                            "isolation":bisected,"evidence":crash}
+            else:
+                result={"status":"UNRESOLVED","culprits":[],
+                        "candidate_mods":candidates,"evidence":crash}
+    finally:
+        # Keep only a positively verified culprit disabled. On unresolved or
+        # pass restore the original enabled list (except the result JSON).
+        _set_mods(ctx, [n for n in enabled
+                        if n not in ((result or {}).get("culprits") or [])])
+        _sync_active_plugins_after_isolation(ctx)
+    report={"schema":"modops.soak.v1","status":result["status"] if result else "ERROR",
+            "result":result, "launches":launches,"max_launches":max_launches,
+            "trace":trace,"qa_save":str(qa_save),"snapshot":str(snap),
+            "cells":list(SOAK_CELLS),"formal_saves_loaded":False}
+    _modops().write_json(ctx.profile_dir/"modops-soak.json",report)
+    return report
+

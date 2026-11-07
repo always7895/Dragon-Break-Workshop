@@ -1,65 +1,100 @@
 {
- "schema": "modops.rules.v1",
- "qa_profile": "Skyrim ModOps Final QA 20260923",
- "formal_profile": "Skyrim CHT BFCO - LOD Build",
- "translation_overlays": ["zz - FastLean V8 Unified Taiwan CHT Overlay", "CHT - *", "zz - CHT *", "zz - Traditional Chinese *", "* - CHT Translation"],
- "translation_mod": "CHT - Updated Mod Translations 20260925",
- "zhtw_packed": true,
- "lod_last": ["DynDOLOD.esp", "Occlusion.esp"],
- "fomod_preferences": [{"mod_glob": "*CBPC*", "group": "Body Shape", "option_substring": "CBBE Curvy"},
-  {"mod_glob": "BFCO - Attack Behavior Framework*", "group": "GameVersion 游戏版本", "option_substring": "1.5.97-1.6+"},
-  {"mod_glob": "BFCO - Attack Behavior Framework*", "group": "MCM language 语言", "option_substring": "English"},
-  {"mod_glob": "BFCO - Attack Behavior Framework*", "group": "PreInput Style 预输入风格", "option_substring": "A-From HitFrame"},
-  {"mod_glob": "CoMAP*", "group": "Configs", "option_substring": null},
-  {"mod_glob": "CoMAP*", "group": "Obscured Undiscovered Options", "option_substring": "NORDIC UI Default Question Mark"},
-  {"mod_glob": "CoMAP*", "group": "Khajiit Caravan Markers", "option_substring": null},
-  {"mod_glob": "CoMAP*", "group": "Jorrvaskr Map Marker", "option_substring": null},
-  {"mod_glob": "CoMAP*", "group": "Vigilants of Stendarr Map Marker", "option_substring": null},
-  {"mod_glob": "Completionist*", "group": "ccbgssse001_fishingsystemscript.pex Patch", "option_substring": "Default - Main Patch"},
-  {"mod_glob": "Completionist*", "group": "Select Profile", "option_substring": "None"},
-  {"mod_glob": "Completionist*", "group": "Select Default UI Pack", "option_substring": "None"}],
- "fomod_choices": {"89496:807132": ["Body Types / Female Body Type / CBBE 3BA", "Body Types / Male Body Type / HIMBO",
-  "Texture Resolution / Texture Resolution / 2K"]},
- "post_install": {"delete_archive": true, "clear_paths": [{"mod_glob": "Community Shaders*", "path": "overwrite/ShaderCache"}]},
- "keep_disabled": [{"dll": "po3_StartOnSave.dll", "reason": "auto-loads saves; crashed", "evidence": "2026-09-25 runtime QA: Start On Save 2.8.0 auto-loaded a save and crashed"},
-  {"dll": "ScrambledBugs.dll", "reason": "SKSE 2.3.1 refuses it on 1.7.104 before Scrambled Updates can patch it, and its Yes/No exit box blocks every start", "evidence": "2026-09-27 runtime QA reenable-17: SKSE box 'ScrambledBugs.dll: must be recompiled for new address library'; ScrambledUpdates.log shows no patch"},
-  {"dll": "ScrambledUpdates.dll", "reason": "patches only Scrambled Bugs, which cannot load here; alone it only shows an 'inactive' notice at the main menu", "evidence": "2026-09-27: doodlum/ScrambledUpdates source and ScrambledUpdates.log"},
-  {"dll": "AutoInputSwitch.dll", "reason": "both of its hooks (MapToUserEvent, IsGamepadConnected) fail to install on this stack, so it switches nothing; 1.3.1 is the latest", "evidence": "2026-09-27 AutoInputSwitch.log in private-evidence/project-final/evidence/t6-interior-mcm-20260927/launch4-mcm: [critical] Failed to install ... hook"},
-  {"mod_glob": "Nordic UI - *Start Menu*", "reason": "owner decision 2026-09-27: stays disabled; its startmenu.swf loses to the zh-TW overlay and CHT - Permanent Vanilla StartMenu Runtime Repair anyway", "evidence": "2026-09-27 nexus-check: disabled since the baseline, 1.1 -> 2.0.1, renamed Nordic UI - Start Menu Patches and Fixes (the glob covers both names)"}],
- "executables": {"Pandora": "--auto_run --auto_close -o \"{mods}\u005cPandora Output\"", "PGPatcher": "--autostart"},
- "replacements": [{"old_glob": "*Rumble*", "new_glob": "*Modern Haptics*", "relation": "different"},
-  {"old_glob": "Fuz Ro D*", "new_glob": "Silent Dialogue Universal*", "relation": "different"},
-  {"old_glob": "Scrambled Bugs*", "new_glob": "Scrambled Updates*", "relation": "different"}],
- "never_carry": ["*.disabled-*", "fomod_selections_*.txt", "se=[[]loose*", "pbrnifpatcher/*", "calientetools/bodyslide/*",
-  "meshes/animationdatasinglefile.txt", "meshes/animationsetdatasinglefile.txt", "meshes/actors/character/behaviors/*.hkx",
-  "meshes/actors/character/_1stperson/behaviors/*.hkx", "meshes/actors/character/_1stperson/characters/firstperson.hkx",
-  "meshes/actors/character/characters/defaultmale.hkx", "meshes/actors/character/characters female/defaultfemale.hkx",
-  "textures/pbr/dlc02/landscape/trees/treepineforestbarkcompashl-rmaos.dds", "textures/pbr/landscape/trees/treeaspenbarkcomp*_p.dds"],
- "owner_wins": [],
- "new_wins": [{"mod_glob": "*", "file_glob": "mcm/config/*/config.json", "keys": ["*"]},
-  {"mod_glob": "SKSE Menu Framework*", "file_glob": "skse/plugins/sksemenuframework*", "keys": ["*"]}],
- "preserve_keys": [{"mod_glob": "Dialogue Movement Enabler*", "file_glob": "skse/plugins/dialoguemovementenabler.ini", "keys": ["bAllowRun", "bAllowToggleRun"]},
-  {"mod_glob": "*Display Tweaks*", "file_glob": "skse/plugins/ssedisplaytweaks.ini", "keys": ["*"]},
-  {"mod_glob": "*Yes*Im*Sure*", "file_glob": "skse/plugins/yesimsure*", "keys": ["EnchantmentLearned", "EnchantmentCrafted"]}],
- "glossary": {},
- "zhtw_terms": {"默認": "預設", "菜單": "選單", "圖標": "圖示", "鬥篷": "斗篷", "兼容": "相容", "屏幕": "螢幕", "鼠標": "滑鼠", "視頻": "影片",
-  "界面": "介面", "加載": "載入", "激活": "啟用", "分辨率": "解析度", "網絡": "網路"},
- "zhtw_terms_ok": ["地圖標", "載重", "面臨", "酒館菜單", "餐廳菜單"],
- "untranslatable": ["\\$\\w+", "[\\W\\d_]*", "[A-Z0-9_]{1,5}", "(?i)creation club", "Kinect", "CBBE 3BA", "(?i)xbox|playstation",
-  "\\s*Version \\d+(\\.\\d+)+\\s*", "(ChJSh|OohQ)\\s*", "Bethesda Game Studios", "Shift|Control|Alt"],
- "known_rejected": [],
- "formal_only": [],
- "never_delete": [],
- "update_cycle": ["preflight", "snapshot", "install-list", "reconcile", "carry-over", "config-merge", "overlay-sync", "zhtw",
-  "generate-pandora", "generate-pgpatcher", "runtime", "profile-sync", "cleanup-mods"],
- "performance": {"min_ratio": 0.9, "baseline": {"interior": {"one_percent_low_fps": 172, "frames_over_50ms": 0},
-  "exterior": {"one_percent_low_fps": 122, "frames_over_50ms": 0}}},
- "generators": {
-  "pandora": {"executable": "Pandora", "output_mod": "Pandora Output", "log": "{output}/Engine.log", "verify": "pandora_log",
-   "timeout_s": 900, "triggers": ["Nemesis_Engine/**", "Pandora_Engine/**", "meshes/actors/**/behaviors/**", "meshes/**/animations/**"]},
-  "pgpatcher": {"executable": "PGPatcher", "args": "--autostart", "output_mod": "PGPatcher Output", "log": "overwrite/PGPatcher/log/PGPatcher.log",
-   "verify": "pg_plugins", "timeout_s": 3600, "done_pattern": "PGPatcher took (\\d+) seconds", "close_on_done": true, "ignore_dialog": ["^PGPatcher Generation Progress"], "success_dialog": ["^PGPatcher Generation Complete"],
-   "disable_during_run": ["DynDOLOD Output*", "TexGen Output*", "PGPatcher Output*"], "deactivate_plugins": ["DynDOLOD.esp", "Occlusion.esp"],
-   "triggers": ["textures/**/*_{p,m,rmaos,n,g}.dds", "textures/pbr/**", "meshes/**/*.nif"]}
- }
+  "schema": "modops.rules.v1",
+  "translation_mod": "CHT - Updated Mod Translations 20260925",
+  "keep_disabled": [
+    {
+      "dll": "po3_StartOnSave.dll",
+      "reason": "auto-loads saves; crashed",
+      "evidence": "2026-09-25 runtime QA: Start On Save 2.8.0 auto-loaded a save and crashed"
+    },
+    {
+      "dll": "ScrambledBugs.dll",
+      "reason": "SKSE 2.3.1 refuses it on 1.7.104 before Scrambled Updates can patch it, and its Yes/No exit box blocks every start",
+      "evidence": "2026-09-27 runtime QA reenable-17: SKSE box 'ScrambledBugs.dll: must be recompiled for new address library'; ScrambledUpdates.log shows no patch"
+    },
+    {
+      "dll": "ScrambledUpdates.dll",
+      "reason": "patches only Scrambled Bugs, which cannot load here; alone it only shows an 'inactive' notice at the main menu",
+      "evidence": "2026-09-27: doodlum/ScrambledUpdates source and ScrambledUpdates.log"
+    },
+    {
+      "dll": "AutoInputSwitch.dll",
+      "reason": "both of its hooks (MapToUserEvent, IsGamepadConnected) fail to install on this stack, so it switches nothing; 1.3.1 is the latest",
+      "evidence": "2026-09-27 AutoInputSwitch.log in private-evidence/project-final/evidence/t6-interior-mcm-20260927/launch4-mcm: [critical] Failed to install ... hook"
+    },
+    {
+      "mod_glob": "Nordic UI - *Start Menu*",
+      "reason": "owner decision 2026-09-27: stays disabled; its startmenu.swf loses to the zh-TW overlay and CHT - Permanent Vanilla StartMenu Runtime Repair anyway",
+      "evidence": "2026-09-27 nexus-check: disabled since the baseline, 1.1 -> 2.0.1, renamed Nordic UI - Start Menu Patches and Fixes (the glob covers both names)"
+    }
+  ],
+  "fomod_choices": {
+    "89496:807132": [
+      "Body Types / Female Body Type / CBBE 3BA",
+      "Body Types / Male Body Type / HIMBO",
+      "Texture Resolution / Texture Resolution / 2K"
+    ]
+  },
+  "fomod_preferences": [
+    {
+      "mod_glob": "*CBPC*",
+      "group": "Body Shape",
+      "option_substring": "CBBE Curvy"
+    },
+    {
+      "mod_glob": "BFCO - Attack Behavior Framework*",
+      "group": "GameVersion 游戏版本",
+      "option_substring": "1.5.97-1.6+"
+    },
+    {
+      "mod_glob": "BFCO - Attack Behavior Framework*",
+      "group": "MCM language 语言",
+      "option_substring": "English"
+    },
+    {
+      "mod_glob": "BFCO - Attack Behavior Framework*",
+      "group": "PreInput Style 预输入风格",
+      "option_substring": "A-From HitFrame"
+    },
+    {
+      "mod_glob": "CoMAP*",
+      "group": "Configs",
+      "option_substring": null
+    },
+    {
+      "mod_glob": "CoMAP*",
+      "group": "Obscured Undiscovered Options",
+      "option_substring": "NORDIC UI Default Question Mark"
+    },
+    {
+      "mod_glob": "CoMAP*",
+      "group": "Khajiit Caravan Markers",
+      "option_substring": null
+    },
+    {
+      "mod_glob": "CoMAP*",
+      "group": "Jorrvaskr Map Marker",
+      "option_substring": null
+    },
+    {
+      "mod_glob": "CoMAP*",
+      "group": "Vigilants of Stendarr Map Marker",
+      "option_substring": null
+    },
+    {
+      "mod_glob": "Completionist*",
+      "group": "ccbgssse001_fishingsystemscript.pex Patch",
+      "option_substring": "Default - Main Patch"
+    },
+    {
+      "mod_glob": "Completionist*",
+      "group": "Select Profile",
+      "option_substring": "None"
+    },
+    {
+      "mod_glob": "Completionist*",
+      "group": "Select Default UI Pack",
+      "option_substring": "None"
+    }
+  ]
 }

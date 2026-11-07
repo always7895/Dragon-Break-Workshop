@@ -1,19 +1,8 @@
-# Local validation and build outputs
-scripts/__pycache__/
-*.py[cod]
-out/
-codeql-results/
-__pycache__/
-
-# Local-only runtime evidence, stray binaries and tool installs; never commit.
-/font-store/
-/local-data/font-store/
+# Local-only settings and ephemeral Python output
 /config/local-settings.json
+__pycache__/
+*.py[cod]
+/.venv/
+/local-data/
 /private-evidence/
-/project-final/
-/SKSE/
-/*.dll
-/node_modules/
-
-# launcher build output
-tools/Launcher/bin/
+/out/

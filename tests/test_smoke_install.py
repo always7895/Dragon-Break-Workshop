@@ -1,0 +1,364 @@
+import hashlib
+import os
+import unittest
+import zipfile
+import struct
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+import modops_stability
+from fixture import FakeMO2, modops
+
+
+class InstallSmoke(FakeMO2, unittest.TestCase):
+    def test_zip_install_and_idempotence(self):
+        archive = self.base / "fake.zip"
+        with zipfile.ZipFile(archive, "w") as z:
+            z.writestr("Data/Smoke.esp", b"TES4" + bytes(200))
+            z.writestr("Data/textures/texture.dds", b"pixels")
+        row = self.entry("Example Mod")
+        self.assertTrue(modops.install_one(self.ctx, row, archive))
+        self.assertTrue((self.mo2 / "mods" / row["name"] / "Smoke.esp").is_file())
+        self.assertFalse(modops.install_one(self.ctx, row, archive))
+        self.assertEqual(modops.sha256(archive), modops.installed_meta(self.ctx, row)["sha256"])
+
+    def test_go_to_prelaunch_on_fake_tree_without_network(self):
+        archive = self.base / "fixture.zip"
+        with zipfile.ZipFile(archive, "w") as z:
+            z.writestr("Data/Smoke.esp", b"TES4" + bytes(200))
+        digest = modops.sha256(archive)
+        row = self.entry("Fixture", kind="https", archive="fixture.zip",
+                         url="https://example.org/fixture.zip", sha256=digest)
+        self.catalog([row])
+        args = ["go", "--profile", "Smoke", "--mo2", str(self.mo2), "--game-root", str(self.game),
+                "--ini-dir", str(self.ini), "--backup-dir", str(self.base / "backups"),
+                "--tools-dir", str(self.base / "tools"), "--catalog", str(self.base / "catalog.json"),
+                "--wait-seconds", "0", "--qa-save", str(self.mo2 / "profiles" / "Smoke" / "saves" / "QA.ess")]
+        fake_exe = self.base / "7za.exe"
+        fake_exe.write_bytes(b"fake")
+        with mock.patch.object(modops, "download_verified", return_value=archive), \
+             mock.patch.object(modops, "ensure_7zip", return_value=fake_exe), \
+             mock.patch.object(modops, "launch", return_value=True) as launch, \
+             mock.patch.object(modops_stability, "capacity",
+                return_value={"over_capacity": False}), \
+             mock.patch.object(modops_stability, "tune", return_value={"status":"PASS"}), \
+             mock.patch.object(modops_stability, "skse_scan", return_value={"disabled":[]}), \
+             mock.patch.object(modops_stability, "loot_sort", return_value={"dirty_plugins":[]}), \
+             mock.patch.object(modops_stability, "grass_precache", return_value={"status":"PREGENERATED"}), \
+             mock.patch.object(modops_stability, "baseline_status",
+                return_value={"ready":True,"blockers":[],"unverified":[]}), \
+             mock.patch.object(modops_stability, "soak", return_value={"status":"PASS"}):
+            self.assertEqual(0, modops.main(args))
+        launch.assert_called_once()
+        self.assertTrue((self.mo2 / "mods" / "Fixture" / "Smoke.esp").is_file())
+        self.assertTrue((self.mo2 / "profiles" / "Smoke" / "plugins.txt").is_file())
+
+
+class ProfileAndPandoraSmoke(FakeMO2, unittest.TestCase):
+    def test_preexisting_unowned_profile_never_overwritten(self):
+        self.catalog([self.entry()])
+        self.ctx.profile_dir.mkdir()
+        sentinel = self.ctx.profile_dir / "modlist.txt"
+        sentinel.write_text("+DO NOT TOUCH\\n", encoding="utf-8")
+        with self.assertRaisesRegex(modops.ModopsError, "existing MO2 profile"):
+            modops.run_go(self.args)
+        self.assertEqual("+DO NOT TOUCH\\n", sentinel.read_text(encoding="utf-8"))
+
+    def test_pandora_receives_official_mo2_run_arguments(self):
+        entry = self.entry("Pandora Engine")
+        (self.mo2 / "mods" / entry["name"]).mkdir()
+        self.ctx.profile_dir.mkdir()
+        (self.ctx.profile_dir / "modlist.txt").write_text("+Pandora Engine\\n", encoding="utf-8")
+        exe = self.base / "Pandora.exe"
+        exe.write_bytes(b"synthetic")
+        self.ctx.pandora = exe
+        with mock.patch.object(modops.subprocess, "run") as proc:
+            proc.return_value.returncode = 0
+            self.assertTrue(modops.generate(self.ctx, [entry]))
+        argv = proc.call_args.args[0]
+        self.assertEqual(["run", "--arguments"], argv[3:5])
+        self.assertIn("--auto_run", argv[5])
+        self.assertIn("--auto_close", argv[5])
+        self.assertIn("-o", argv[5])
+        self.assertEqual(str(exe), argv[6])
+
+
+class PGPatcherSmoke(FakeMO2, unittest.TestCase):
+    def test_pgpatcher_runs_through_mo2_when_output_missing(self):
+        entry = self.entry("PGPatcher Output", kind="generated")
+        self.ctx.profile_dir.mkdir()
+        (self.ctx.profile_dir / "modlist.txt").write_text("+PGPatcher Output\\n", encoding="utf-8")
+        exe = self.base / "PGPatcher.exe"
+        exe.write_bytes(b"synthetic")
+        with mock.patch.dict(os.environ, {"MODOPS_PGPATCHER_EXE": str(exe)}), mock.patch.object(modops.subprocess, "run") as proc:
+            proc.return_value.returncode = 0
+            self.assertTrue(modops.generate(self.ctx, [entry]))
+        argv = proc.call_args.args[0]
+        self.assertEqual(["run","--arguments"], argv[3:5])
+        self.assertEqual("--autostart", argv[5])
+        self.assertTrue((self.mo2 / "mods" / "PGPatcher Output" / ".modops-generate.json").is_file())
+
+
+class SynthesisXEditSmoke(FakeMO2, unittest.TestCase):
+    def test_dotnet_major_must_be_installed_for_synthesis(self):
+        def installed(argv, **kw):
+            return SimpleNamespace(returncode=0, stdout=(
+                "10.0.100 [D:/sdk]\n" if argv[1] == "--list-sdks" else
+                "Microsoft.NETCore.App 10.0.0 [D:/runtime]\n"))
+        self.assertEqual(10, modops.dotnet_check(runner=installed)["sdk"])
+        def missing(argv, **kw):
+            return SimpleNamespace(returncode=0, stdout="9.0.100 [D:/sdk]\n")
+        with self.assertRaisesRegex(modops.ModopsError, r"requires \.NET 10"):
+            modops.dotnet_check(runner=missing)
+
+    def test_synthesis_cli_mo2_run_pipeline_argv_only(self):
+        pipeline = self.base / "PipelineSettings.json"
+        pipeline.write_text('{"Profiles":[]}', encoding="utf-8")
+        cli = self.base / "Synthesis.CLI.exe"
+        cli.write_bytes(b"fake CLI")
+        commands=[]
+        output=self.mo2 / "mods" / "Synthesis Output"
+        def fake_run(argv, **kw):
+            commands.append(argv)
+            output.mkdir(exist_ok=True, parents=True)
+            (output/"Synthesis.esp").write_bytes(b"TES4"+bytes(24))
+            return SimpleNamespace(returncode=0)
+        with mock.patch.dict(os.environ, {"MODOPS_SYNTHESIS_CLI":str(cli)}), \
+             mock.patch.object(modops,"dotnet_check",return_value={"sdk":10,"runtime":10}), \
+             mock.patch.object(modops.subprocess,"run",side_effect=fake_run):
+            result=modops.run_synthesis(self.ctx, {
+                "enabled":True,"pipeline":str(pipeline),
+                "profile_identifier":"Smoke", "output_mod":"Synthesis Output"})
+        self.assertEqual("GENERATED",result["status"])
+        cmd=commands[0]
+        self.assertEqual(["run","--arguments"],cmd[3:5])
+        self.assertIn("run-pipeline",cmd[5])
+        self.assertIn("--OutputDirectory",cmd[5])
+        self.assertIn("--PipelineSettingsPath",cmd[5])
+        self.assertEqual(str(cli),cmd[6])
+
+    def test_xedit_quick_auto_clean_mo2_argv_only_and_skip_absent(self):
+        folder=self.mo2/"mods"/"Dirty"
+        folder.mkdir()
+        (folder/"Dirty.esp").write_bytes(b"TES4"+bytes(24))
+        self.assertEqual("SKIP",modops.run_quick_auto_clean(
+            self.ctx,["Dirty.esp"],["Dirty"])[0]["status"])
+        (self.ini/"Skyrim.ini").write_text("[General]\n", encoding="utf-8")
+        exe=self.base/"SSEEdit.exe"
+        exe.write_bytes(b"fake")
+        with mock.patch.dict(os.environ, {"MODOPS_XEDIT_EXE":str(exe)}), \
+             mock.patch.object(modops.subprocess,"run",
+                return_value=SimpleNamespace(returncode=0)) as executed:
+            status=modops.run_quick_auto_clean(self.ctx,["Dirty.esp"],["Dirty"])
+        self.assertEqual("RAN",status[0]["status"])
+        cmd=executed.call_args.args[0]
+        self.assertEqual(["run","--arguments"],cmd[3:5])
+        self.assertIn("-quickautoclean",cmd[5])
+        self.assertIn("-autoexit",cmd[5])
+        self.assertIn("-D:",cmd[5])
+        self.assertIn("-I:",cmd[5])
+        self.assertIn("Dirty.esp",cmd[5])
+
+
+class SynthesisGitHubProvisioningSmoke(FakeMO2, unittest.TestCase):
+    def test_no_cli_release_asset_is_reported_not_gui_substituted(self):
+        with mock.patch.object(modops, "request_json", return_value={"assets": [
+            {"name":"Synthesis.zip","digest":"sha256:"+"a"*64}]}):
+            with self.assertRaisesRegex(modops.ModopsError, "current upstream release ships GUI only"):
+                modops.synthesis_cli(self.ctx)
+
+    def test_verified_cli_release_zip_is_extracted_when_available(self):
+        source=self.base/"Synthesis.CLI.zip"
+        with zipfile.ZipFile(source,"w") as z:
+            z.writestr("Synthesis.CLI.exe",b"CLI")
+        digest=modops.sha256(source)
+        meta={"assets":[{"name":"Synthesis.CLI.zip","digest":"sha256:"+digest,
+                          "browser_download_url":"https://github.com/Mutagen-Modding/Synthesis/releases/download/0.36.6/Synthesis.CLI.zip"}]}
+        def download(url,path,sha):
+            self.assertEqual(digest,sha)
+            path.parent.mkdir(parents=True,exist_ok=True)
+            import shutil
+            shutil.copy2(source,path)
+            return path
+        with mock.patch.object(modops,"request_json",return_value=meta), \
+             mock.patch.object(modops,"download_verified",side_effect=download):
+            cli=modops.synthesis_cli(self.ctx)
+        self.assertEqual(b"CLI",cli.read_bytes())
+
+
+def fake_pe_skse_dll(name="Demo", runtime=None, independent=False):
+    """Synthetic 64-bit PE export with official 848-byte SKSEPlugin_Version."""
+    if runtime is None:
+        runtime=(1<<24)|(7<<16)|(104<<4)
+    data=bytearray(0x1800)
+    data[0:2]=b"MZ"
+    struct.pack_into("<I",data,0x3c,0x80)
+    data[0x80:0x84]=b"PE\0\0"
+    struct.pack_into("<HHIIIHH",data,0x84,0x8664,1,0,0,0,0xf0,0x2022)
+    opt=0x98
+    struct.pack_into("<H",data,opt,0x20b)
+    struct.pack_into("<I",data,opt+60,0x200)
+    struct.pack_into("<II",data,opt+112,0x1100,0x100)
+    sec=opt+0xf0
+    data[sec:sec+8]=b".rdata\0\0"
+    struct.pack_into("<IIII",data,sec+8,0x1000,0x1000,0x1000,0x200)
+    exp=0x300
+    struct.pack_into("<II",data,exp+20,1,1)
+    struct.pack_into("<III",data,exp+28,0x1140,0x1150,0x1160)
+    struct.pack_into("<I",data,0x340,0x1200)
+    struct.pack_into("<I",data,0x350,0x1180)
+    struct.pack_into("<H",data,0x360,0)
+    data[0x380:0x380+len(b"SKSEPlugin_Version\0")]=b"SKSEPlugin_Version\0"
+    off=0x400
+    struct.pack_into("<II",data,off,1,7)
+    data[off+8:off+8+len(name)]=name.encode("ascii")
+    if independent:
+        struct.pack_into("<II",data,off+772,2,5)
+    else:
+        struct.pack_into("<I",data,off+780,runtime)
+    return bytes(data)
+
+
+class NativeDllGateSmoke(FakeMO2, unittest.TestCase):
+    def test_pe_export_exact_runtime_and_wrong_runtime(self):
+        from modops_stability import parse_skse_version
+        ok=self.base/"exact.dll"
+        bad=self.base/"old.dll"
+        ok.write_bytes(fake_pe_skse_dll("Exact"))
+        bad.write_bytes(fake_pe_skse_dll("Old",runtime=(1<<24)|(6<<16)|(1170<<4)))
+        self.assertTrue(parse_skse_version(ok)["compatible"])
+        self.assertTrue(parse_skse_version(ok)["exact_runtime_match"])
+        self.assertFalse(parse_skse_version(bad)["compatible"])
+        portable=self.base/"independent.dll"
+        portable.write_bytes(fake_pe_skse_dll("Indep",independent=True))
+        self.assertTrue(parse_skse_version(portable)["address_library_independent"])
+
+    def test_dll_incompatible_mod_is_disabled_and_duplicate_detected(self):
+        from modops_stability import skse_scan
+        self.ctx.profile_dir.mkdir()
+        modops.write_text(self.ctx.profile_dir/"modlist.txt","+Old\n+Good\n")
+        good=self.mo2/"mods"/"Good"/"SKSE"/"Plugins"
+        old=self.mo2/"mods"/"Old"/"SKSE"/"Plugins"
+        good.mkdir(parents=True);old.mkdir(parents=True)
+        (old/"old.dll").write_bytes(fake_pe_skse_dll("Conflict",runtime=(1<<24)|(6<<16)|(1170<<4)))
+        (good/"good.dll").write_bytes(fake_pe_skse_dll("Conflict"))
+        report=skse_scan(self.ctx,fix=True)
+        self.assertEqual(1,len(report["duplicates"]))
+        self.assertIn("Old",report["disabled"])
+        self.assertTrue(any(x["mod"]=="Old" for x in report["incompatible"]))
+        contents=(self.ctx.profile_dir/"modlist.txt").read_text(encoding="utf-8")
+        self.assertIn("-Old",contents)
+        self.assertIn("+Good",contents)
+
+
+class ScaleTuneBaselineSmoke(FakeMO2, unittest.TestCase):
+    def _setup_tunable(self):
+        engine=self.mo2/"mods"/"Engine"/"SKSE"/"Plugins"
+        display=self.mo2/"mods"/"Display"/"SKSE"/"Plugins"
+        engine.mkdir(parents=True);display.mkdir(parents=True)
+        path=engine/"EngineFixes.toml"
+        path.write_text("[Patches]\nbMaxStdIO = false\nbCustomDefault = true\n"
+                        "[MemoryManager]\nbOverrideMemoryManager = false\n",
+                        encoding="utf-8")
+        (display/"SSEDisplayTweaks.ini").write_text(
+            "[Render]\nFramerateLimit=240\nCustomSetting=true\n",encoding="utf-8")
+        modops.write_text(self.ctx.profile_dir/"modlist.txt","+Engine\n+Display\n")
+        (self.ini/"Skyrim.ini").write_text(
+            "[General]\nbUseCombinedObjects=0\n[Papyrus]\nfUpdateBudgetMS=100\n",
+            encoding="utf-8")
+        (self.ini/"SkyrimPrefs.ini").write_text("[Display]\nbFull Screen=1\n",encoding="utf-8")
+        return path,display/"SSEDisplayTweaks.ini"
+
+    def test_tune_enginefixes_toml_preserves_unrelated_and_snapshot(self):
+        from modops_stability import tune
+        engine,display=self._setup_tunable()
+        old=engine.read_bytes()
+        result=tune(self.ctx,fps=60)
+        text=engine.read_text(encoding="utf-8")
+        self.assertIn("bMaxStdIO = true",text)
+        self.assertIn("iSaveGameMaxSize = 128",text)
+        self.assertIn("bOverrideMemoryManager = true",text)
+        self.assertIn("bCustomDefault = true",text)
+        display_text=display.read_text(encoding="utf-8")
+        self.assertIn("FramerateLimit = 60",display_text)
+        self.assertIn("Borderless = true",display_text)
+        self.assertIn("LocalSettings = true",(self.ctx.profile_dir/"settings.ini").read_text(encoding="utf-8"))
+        self.assertIn("bUseCombinedObjects = 1",(self.ctx.profile_dir/"Skyrim.ini").read_text(encoding="utf-8"))
+        modops.restore(Path(result["snapshot"]))
+        self.assertEqual(old,engine.read_bytes())
+
+    def test_resumable_per_mod_receipt(self):
+        archive=self.base/"resume.zip"
+        with zipfile.ZipFile(archive,"w") as z:
+            z.writestr("Data/file.txt",b"fixture")
+        row=self.entry("Resume",kind="direct",archive="resume.zip",version="1.2")
+        self.assertTrue(modops.install_one(self.ctx,row,archive))
+        self.assertFalse(modops.requires_install(self.ctx,row))
+        states=list((self.mo2/"modops"/"states").glob("*.json"))
+        self.assertEqual(1,len(states))
+        receipt=modops.load_json(states[0])
+        self.assertEqual("COMPLETE",receipt["status"])
+        self.assertEqual(modops.sha256(archive),receipt["archive_sha256"])
+
+    def test_baseline_missing_refuses_and_unverified_is_reported(self):
+        from modops_stability import baseline_status
+        one=self.entry("Engine",version="1",kind="local")
+        self.catalog([one])
+        source=modops.load_json(self.base/"catalog.json")
+        source["stability_baseline"]=[{
+            "id":"Engine","name":"Engine","version":"1",
+            "source_page":"https://example.org/","verification":"UNVERIFIED",
+            "install_kind":"mod","root_files":[],"runtime":"1.7.104"}]
+        modops.write_json(self.base/"catalog.json",source)
+        report=baseline_status(self.ctx,[one])
+        self.assertFalse(report["ready"])
+        self.assertEqual("MISSING",report["blockers"][0]["status"])
+        folder=self.mo2/"mods"/"Engine"
+        folder.mkdir()
+        self.ctx.profile_dir.mkdir()
+        modops.write_text(self.ctx.profile_dir/"modlist.txt","+Engine\n")
+        (folder/"meta.ini").write_text("[General]\nversion=1\n",encoding="utf-8")
+        report=baseline_status(self.ctx,[one])
+        self.assertTrue(report["ready"])
+        self.assertEqual(["Engine"],report["unverified"])
+
+    def test_loot_official_argv_and_dirty_plugin_summary(self):
+        from modops_stability import loot_sort,LOOT_PIN
+        exe=self.base/"LOOT.exe"
+        exe.write_bytes(b"fake")
+        observed=[]
+        def run(cmd,**kw):
+            observed.append(cmd)
+            return SimpleNamespace(returncode=0,
+              stdout="Plugin.esp: dirty ITM records\nRequires mod Other.esp missing master",
+              stderr="")
+        result=loot_sort(self.ctx,exe=exe,runner=run)
+        self.assertEqual("PASS",result["status"])
+        self.assertEqual(LOOT_PIN["sha256"],
+                         "10685b03a43a77a7644b5c417eb757f6b405425f3c4d9abeaab4faaa967fb6e0")
+        self.assertIn("--auto-sort",observed[0][5])
+        self.assertIn("Skyrim Special Edition",observed[0][5])
+        self.assertIn("Plugin.esp",result["dirty_plugins"])
+        self.assertTrue(result["missing_requirements"])
+
+    def test_disk_preflight_warning_at_archive_bytes_times_two_point_five(self):
+        from modops_stability import disk_preflight
+        row=self.entry("Large",kind="github",archive="large.zip",
+                       archive_size_bytes=10000)
+        with mock.patch("modops_stability.shutil.disk_usage",
+                        return_value=SimpleNamespace(free=1000)):
+            result=disk_preflight(self.ctx,[row])
+        self.assertEqual(25000,result["required_free_bytes_at_2_5x"])
+        self.assertIn("FREE_SPACE_BELOW_ARCHIVES_2_5X",result["warnings"])
+
+    def test_disk_preflight_warns_unknown_sizes_without_guessing_zero(self):
+        from modops_stability import disk_preflight
+        self.catalog([self.entry("Missing",kind="github",archive="x.zip",
+                   repo="o/r",tag="v1")])
+        result=disk_preflight(self.ctx,[self.entry("Missing",kind="github")])
+        self.assertEqual(1,result["unknown_archives"])
+        self.assertIn("UNKNOWN_ARCHIVE_SIZES:1",result["warnings"])
+
+
+if __name__ == "__main__":
+    unittest.main()

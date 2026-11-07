@@ -1,7 +1,0 @@
-{
-  "schema": "modops.selected-tools.v1",
-  "revision": 1,
-  "baseline_sha256": "30a92fadabd06eaf1441e4fc08144e95f865d90996a6099818eff5bd20f0e07c",
-  "tools": [],
-  "platform": []
-}

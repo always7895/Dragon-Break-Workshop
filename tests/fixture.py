@@ -1,0 +1,52 @@
+"""Synthetic TEMP-only MO2 test context. Never uses the owner's installation."""
+from pathlib import Path
+import argparse
+import os
+import sys
+import tempfile
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tools"))
+import modops
+
+
+class FakeMO2:
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="minimal-smoke-")
+        self.addCleanup(self.temp.cleanup)
+        self.base = Path(self.temp.name)
+        self.settings = mock.patch.dict(os.environ, {
+            "MODOPS_LOCAL_SETTINGS": str(self.base / "absent.json"),
+            "MODOPS_RULES": str(self.base / "rules.json"),
+        })
+        self.settings.start()
+        self.addCleanup(self.settings.stop)
+        self.mo2 = self.base / "MO2"
+        self.game = self.base / "Game"
+        self.ini = self.base / "MyGames"
+        for p in [self.mo2 / "mods", self.mo2 / "profiles", self.mo2 / "downloads",
+                  self.game / "Data", self.ini]:
+            p.mkdir(parents=True, exist_ok=True)
+        (self.mo2 / "ModOrganizer.exe").write_bytes(b"fake MO2")
+        (self.game / "SkyrimSE.exe").write_bytes(b"fake game")
+        (self.game / "runtime.version").write_text("1.7.104\n", encoding="utf-8")
+        (self.game / "skse64_loader.exe").write_bytes(b"fake SKSE")
+        (self.game / "skse64_1_7_104.dll").write_bytes(b"fake SKSE")
+        self.args = argparse.Namespace(
+            mo2=str(self.mo2), game_root=str(self.game), ini_dir=str(self.ini),
+            downloads=str(self.mo2 / "downloads"), backup_dir=str(self.base / "backups"),
+            tools_dir=str(self.base / "tools"), profile="Smoke", catalog=str(self.base / "catalog.json"),
+            dry_run=False, wait_seconds=0, launch_timeout=0, apply=False)
+        self.ctx = modops.Context(self.args)
+        self.ctx.rules = {}
+
+    def entry(self, name="Example Mod", **kw):
+        data = {"name": name, "enabled": True, "priority": 0, "kind": "local",
+                "modid": 0, "fileid": None, "archive": "", "version": "1.0", "plugins": []}
+        data.update(kw)
+        return data
+
+    def catalog(self, entries):
+        modops.write_json(self.base / "catalog.json",
+                          {"schema": "modops.modlist-catalog.v1", "entries": entries})

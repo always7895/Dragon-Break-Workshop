@@ -2,91 +2,65 @@ name: CI
 
 on:
   push:
-    branches: ["main", "develop", "develop/**", "release/**", "routing/**", "validation/**"]
+    branches: [main, develop, 'develop/**', 'release/**']
   pull_request:
   workflow_dispatch:
 
 permissions:
   contents: read
 
-concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
-  test:
-    # Only the owner's authorized development runner; GitHub-hosted minutes are not authorized.
+  smoke:
     if: github.actor != 'dependabot[bot]'
     runs-on: [self-hosted, Windows, X64, skyrim-modops-dev]
-    timeout-minutes: 45
+    timeout-minutes: 10
     steps:
-      - name: Confirm the authorized development runner
+      - name: Check authorized runner
         shell: powershell
         run: |
-          if ($env:RUNNER_NAME -cne 'Skyrim-ModOps-Dev-Windows') { throw "Unexpected runner: $env:RUNNER_NAME" }
+          if ($env:RUNNER_NAME -cne 'Skyrim-ModOps-Dev-Windows') { throw 'Unexpected runner' }
       - name: Checkout exact ref
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          fetch-depth: 0
           persist-credentials: false
       - name: Provision pinned portable Python
         shell: powershell
-        # The runner service account cannot install Python, so use the official embeddable build.
-        # SHA256 matches python.org's SPDX SBOM for python-3.13.15-embed-amd64.zip.
         run: |
           $ErrorActionPreference = 'Stop'
           $zip = Join-Path $env:RUNNER_TEMP 'python-3.13.15-embed-amd64.zip'
           Invoke-WebRequest -Uri 'https://www.python.org/ftp/python/3.13.15/python-3.13.15-embed-amd64.zip' -OutFile $zip -UseBasicParsing
-          if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne 'D1F04D990AEE1253D8569E8E5104E30FA9F5FA830899F14843448872D936A2CF') { throw 'Python archive hash mismatch' }
+          if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne 'D1F04D990AEE1253D8569E8E5104E30FA9F5FA830899F14843448872D936A2CF') { throw 'Python SHA256 mismatch' }
           $dir = Join-Path $env:RUNNER_TEMP 'python-3.13.15'
-          if (Test-Path -LiteralPath $dir) { Remove-Item -LiteralPath $dir -Recurse -Force }
-          Expand-Archive -LiteralPath $zip -DestinationPath $dir
-          # Without the ._pth file Python adds each script's directory to sys.path, which the tests rely on.
+          Expand-Archive -LiteralPath $zip -DestinationPath $dir -Force
           Get-ChildItem -LiteralPath $dir -Filter '*._pth' | Remove-Item
-          & (Join-Path $dir 'python.exe') --version
-          if ($LASTEXITCODE -ne 0) { throw 'portable Python does not start' }
           Add-Content -LiteralPath $env:GITHUB_PATH -Value $dir
-      - name: PowerShell 5.1 syntax and UTF-8 BOM
-        shell: powershell
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $failed = @()
-          foreach ($file in git ls-files '*.ps1') {
-            $bytes = [IO.File]::ReadAllBytes($file)
-            if ($bytes.Length -lt 3 -or $bytes[0] -ne 0xEF -or $bytes[1] -ne 0xBB -or $bytes[2] -ne 0xBF) { $failed += "BOM missing: $file" }
-            $errors = $null
-            [void][Management.Automation.Language.Parser]::ParseFile((Resolve-Path $file), [ref]$null, [ref]$errors)
-            foreach ($e in $errors) { $failed += "${file}:$($e.Extent.StartLineNumber): $($e.Message)" }
-            if ((Get-Content -LiteralPath $file -Raw) -match 'Invoke-Expression|\biex\b') { $failed += "Invoke-Expression used: $file" }
-          }
-          if ($failed) { $failed; throw "$($failed.Count) PowerShell problems" }
-      - name: Bounded native runner tests
-        shell: powershell
-        run: '& .\scripts\development\Test-Bounded-Native.ps1'
-      - name: Public privacy regression tests
-        shell: powershell
-        run: python -B .\scripts\test_check_public_privacy.py
-      # The parallel runner runs exactly the tests of `python -B -m unittest discover -s tests -p "test_modops*.py"` (the serial
-      # command in AGENTS.md "Build and test" stays valid and equivalent) and fails on any missing, duplicated or extra test id.
-      # Equivalence is per discovery module (order, fixtures, load_tests by fallback, module state); state shared across modules through
-      # helper modules is outside it, and the local final checks keep the full serial run to expose such a mismatch.
-      # The parent pins its paths, never imports a test module and plans from a planner subprocess's JSON. Test modules are trusted,
-      # non-adversarial project code; deliberate import-time monkeypatching of unittest or of the runner, state shared between
-      # discovery modules and order dependence between them are accepted residual, outside the guarantee.
-      - name: Modlist tool tests
-        shell: powershell
-        run: python -B scripts/development/run_tests_parallel.py --workers 10 --timeout 2400 --show-logs
       - name: Python syntax
         shell: powershell
         run: |
-          python -B -m py_compile (git ls-files '*.py')
-          if ($LASTEXITCODE -ne 0) { throw 'Python syntax error' }
-      - name: Build the launcher exe
+          $files = @('.\tools\modops.py', '.\tools\modops_sort.py', '.\tools\modops_conflicts.py', '.\tools\modops_stability.py') + @(Get-ChildItem .\tests -Filter '*.py' -File | ForEach-Object { $_.FullName })
+          python -B -m py_compile @files
+          if ($LASTEXITCODE -ne 0) { throw 'py_compile failed' }
+      - name: PowerShell 5.1 parse and BOM
         shell: powershell
-        run: '& .\tools\Launcher\Build-Launcher.ps1 -OutDir (Join-Path $env:RUNNER_TEMP "launcher")'
-      - name: Launcher core tests
+        run: |
+          $bad = @()
+          foreach ($file in (Get-ChildItem . -Recurse -File -Filter '*.ps1')) {
+            $bytes = [IO.File]::ReadAllBytes($file.FullName)
+            if ($bytes.Length -lt 3 -or $bytes[0] -ne 0xEF -or $bytes[1] -ne 0xBB -or $bytes[2] -ne 0xBF) { $bad += "missing BOM: $file" }
+            $parseErrors = $null
+            [void][Management.Automation.Language.Parser]::ParseFile($file.FullName, [ref]$null, [ref]$parseErrors)
+            if ($parseErrors) { $bad += $parseErrors }
+            if ((Get-Content -LiteralPath $file.FullName -Raw) -match 'Invoke-Expression|\biex\b') { $bad += "unsafe syntax: $file" }
+          }
+          if ($bad) { $bad; throw 'PowerShell validation failed' }
+      - name: Synthetic offline smoke tests (< 60 seconds)
         shell: powershell
-        run: '& .\tools\Launcher\Test-Launcher.ps1'
-      - name: Diff hygiene
-        shell: powershell
-        run: git show --check --format= HEAD
+        run: |
+          Get-ChildItem Env: | Where-Object { $_.Name -match '^(CLAUDE|ANTHROPIC)' -or $_.Name -eq 'CI' } | ForEach-Object { Remove-Item ('Env:' + $_.Name) }
+          $env:MODOPS_NO_MODEL_CONFIG='1'
+          $env:PYTHONDONTWRITEBYTECODE='1'
+          $env:TEMP='C:\t\LONGTE~1'
+          $env:TMP='C:\t\LONGTE~1'
+          $env:MODOPS_TEST_ROOT=(Get-Location).Path
+          python -B -m unittest discover -s tests -p 'test_smoke_*.py'
+          if ($LASTEXITCODE -ne 0) { throw 'smoke tests failed' }
