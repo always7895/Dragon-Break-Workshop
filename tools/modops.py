@@ -509,8 +509,7 @@ def copy_payload(src: Path, dst: Path):
 DATA_FOLDERS = {"data", "fomod", "skse", "meshes", "textures", "interface", "scripts",
                 "sound", "music", "seq", "strings", "shadersfx", "lodsettings", "grass",
                 "video", "source", "netscriptframework", "calientetools", "nemesis_engine",
-                "pandora_engine", "facegen", "dyndolod", "terrain", "materials", "lightplacer",
-                "skypatcher", "parallaxgen", "dialoguehistory"}
+                "pandora_engine", "facegen", "dyndolod", "terrain", "materials", "lightplacer"}
 
 
 def normalize_root(extracted: Path):
