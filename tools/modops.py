@@ -1857,12 +1857,14 @@ def run_go(args):
         print("[tune] EngineFixes, Display Tweaks, local profile INIs")
         tuning=tune(ctx,fps=int(load_json(ctx.catalogue).get("scale",{}).get("frame_limit",60)))
         write_json(ctx.profile_dir/"modops-tune.json",tuning)
-        # Report only: SKSE itself skips DLLs that do not support this runtime,
-        # so disabling whole mods here only removed working assets and plugins.
-        print("[skse-scan] report SKSE DLLs this runtime may skip")
-        dlls=skse_scan(ctx,fix=False)
+        # Report only. The header check misjudges working plugins (Engine Fixes
+        # among them); SKSE skips truly incompatible DLLs, and the soak disables
+        # any plugin that raises a blocking error box, based on what happens.
+        print("[skse-scan] report SKSE DLLs the header check doubts")
+        core=[x["name"] for x in load_json(ctx.catalogue).get("stability_baseline",[])]
+        dlls=skse_scan(ctx,fix=False,exempt_mods=core)
         if dlls.get("would_disable"):
-            print(f"[skse-scan] {len(dlls['would_disable'])} mods carry DLLs SKSE may skip; see modops-skse-scan.json")
+            print(f"[skse-scan] {len(dlls['would_disable'])} mods doubted; the soak verifies them live")
         write_json(ctx.profile_dir/"modops-skse-scan.json",dlls)
         _sync_active_plugins_after_isolation(ctx)
         print("[loot] LOOT 0.29.2 through MO2 (pinned hash)")
@@ -1881,7 +1883,7 @@ def run_go(args):
             write_json(ctx.profile_dir/"modops-capacity.json",new_cap)
             if new_cap["over_capacity"]:
                 raise ModopsError("generated plugins exceed the plugin capacity")
-            new_dlls=skse_scan(ctx,fix=False)
+            new_dlls=skse_scan(ctx,fix=False,exempt_mods=core)
             write_json(ctx.profile_dir/"modops-skse-scan.json",new_dlls)
             _sync_active_plugins_after_isolation(ctx)
             loot=go_loot(ctx,loot_sort)

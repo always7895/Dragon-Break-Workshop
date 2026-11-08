@@ -604,8 +604,35 @@ def parse_skse_version(path: Path):
             "compatible": bool(allowed), "source": str(path)}
 
 
-def skse_scan(ctx, *, fix=False, snapshot_fn=None, parser=None):
-    """Gate every active SKSE DLL; report duplicates and disable broken providers."""
+def _skse_loaded_dlls(ctx):
+    """DLL names any real SKSE run reported as loaded correctly.
+
+    skse64.log is overwritten on every launch, so the evidence is accumulated
+    in the profile."""
+    store = Path(ctx.profile_dir) / "modops-skse-proven.json" if getattr(ctx, "profile_dir", None) else None
+    proven = set()
+    if store and store.is_file():
+        try:
+            proven = set(json.loads(store.read_text(encoding="utf-8")))
+        except (OSError, ValueError):
+            proven = set()
+    log = Path(ctx.ini) / "SKSE" / "skse64.log" if getattr(ctx, "ini", None) else None
+    if log and log.is_file():
+        text = log.read_text(encoding="utf-8", errors="replace")
+        proven |= {m.casefold() for m in re.findall(r"(?m)^plugin (\S+\.dll) \(.*\) loaded correctly", text)}
+    if store and proven:
+        _modops().write_json(store, sorted(proven))
+    return proven
+
+
+def skse_scan(ctx, *, fix=False, snapshot_fn=None, parser=None, exempt_mods=()):
+    """Gate every active SKSE DLL; report duplicates and disable broken providers.
+
+    A header check alone misjudges some working plugins, so mods in exempt_mods
+    (curated stability components) and DLLs that the last SKSE run loaded
+    correctly are kept enabled."""
+    loaded = _skse_loaded_dlls(ctx)
+    exempt = {m.casefold() for m in exempt_mods}
     from modops_conflicts import ordered_mods, profile_mods
     parser = parser or parse_skse_version
     enabled = ordered_mods(ctx.profile_dir)
@@ -634,7 +661,8 @@ def skse_scan(ctx, *, fix=False, snapshot_fn=None, parser=None):
                 # MO2 priority later in modlist wins, first DLL is disabled.
                 to_disable.add(seen[key])
             seen[key] = mod
-            if not info["compatible"]:
+            if (not info["compatible"] and mod.casefold() not in exempt
+                    and dll.name.casefold() not in loaded):
                 problems.append({"mod": mod, "dll": dll.name,
                                  "reason": info.get("reason", "INCOMPATIBLE_1_7_104")})
                 to_disable.add(mod)
@@ -1015,6 +1043,29 @@ def stop_owned_skyrim(started_after, *, runner=None, windows=None):
     return killed
 
 
+def skyrim_dll_dialog():
+    """Title of a visible SkyrimSE window named after a DLL (an SKSE plugin's
+    blocking error box), or None."""
+    if os.name != "nt":
+        return None
+    from ctypes import wintypes
+    user32 = ctypes.windll.user32
+    pids = set(skyrim_pids())
+    found = []
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def visit(hwnd, _):
+        pid = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        if pid.value in pids and user32.IsWindowVisible(hwnd):
+            buf = ctypes.create_unicode_buffer(260)
+            user32.GetWindowTextW(hwnd, buf, 260)
+            if buf.value.lower().endswith(".dll"):
+                found.append(buf.value)
+        return True
+    user32.EnumWindows(visit, 0)
+    return found[0] if found else None
+
+
 def live_soak_probe(ctx, *, minutes=6, qa_save=None):
     """Launch and observe only a fresh Skyrim process; clean it up afterwards."""
     from modops import skyrim_running
@@ -1033,7 +1084,11 @@ def live_soak_probe(ctx, *, minutes=6, qa_save=None):
         if not skyrim_running():
             return {"crashed":True,"reason":"GAME_NOT_LAUNCHED",
                     "crash":latest_crash(ctx,after=baseline_mtime)}
-        time.sleep(12)
+        for _ in range(6):  # plugins raise their error boxes while loading
+            time.sleep(2)
+            dialog=skyrim_dll_dialog()
+            if dialog:
+                return {"crashed":True,"reason":"DLL_DIALOG","dll":dialog}
         if qa_save:
             _win_keyboard_command("load "+Path(qa_save).stem)
             time.sleep(15)
@@ -1045,6 +1100,9 @@ def live_soak_probe(ctx, *, minutes=6, qa_save=None):
             if not skyrim_running():
                 return {"crashed":True,"reason":"PROCESS_EXIT","sent":sent,
                         "crash":latest_crash(ctx,after=baseline_mtime)}
+            dialog=skyrim_dll_dialog()
+            if dialog:
+                return {"crashed":True,"reason":"DLL_DIALOG","dll":dialog,"sent":sent}
             _win_keyboard_command("coc "+cell)
             sent.append(cell)
             for _ in range(max(1,wait_per_cell//5)):
@@ -1110,8 +1168,20 @@ def soak(ctx, *, minutes=6, qa_save=None, launcher=None, max_launches=MAX_LAUNCH
                       "crashed":outcome.get("crashed",True)})
         return outcome
     result = None
+    dialog_culprits=[]
     try:
         first=attempt(enabled)
+        # A plugin error box names its DLL: disable that provider and relaunch.
+        while first.get("reason")=="DLL_DIALOG" and launches < max_launches:
+            dll=first.get("dll","").casefold()
+            owner=next((m for m in enabled if any(
+                f.name.casefold()==dll for f in (ctx.mo2/"mods"/m).rglob("*.dll"))), None)
+            if owner is None:
+                break
+            dialog_culprits.append(owner)
+            enabled=[n for n in enabled if n != owner]
+            candidates=[n for n in candidates if n != owner]
+            first=attempt(enabled)
         if not first.get("crashed", True) and first.get("process_alive", False):
             result={"status":"PASS","culprits":[]}
             _modops().write_json(last_good, {"enabled_mods":enabled,
@@ -1161,6 +1231,7 @@ def soak(ctx, *, minutes=6, qa_save=None, launcher=None, max_launches=MAX_LAUNCH
     report={"schema":"modops.soak.v1","status":result["status"] if result else "ERROR",
             "result":result, "launches":launches,"max_launches":max_launches,
             "trace":trace,"qa_save":str(qa_save),"snapshot":str(snap),
+            "dll_dialog_disabled":dialog_culprits,
             "cells":list(SOAK_CELLS),"formal_saves_loaded":False}
     _modops().write_json(ctx.profile_dir/"modops-soak.json",report)
     return report
