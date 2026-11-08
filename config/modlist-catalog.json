@@ -6904,16 +6904,6 @@
    "verification": "VERIFIED"
   },
   {
-   "id": "Scrambled Bugs",
-   "name": "Scrambled Bugs 21",
-   "version": "21",
-   "source_page": "https://www.nexusmods.com/skyrimspecialedition/mods/43532?tab=files",
-   "install_kind": "mod",
-   "root_files": [],
-   "runtime": "1.7.104",
-   "verification": "UNVERIFIED"
-  },
-  {
    "id": "Scrambled Updates",
    "name": "Scrambled Updates 1.2.0",
    "version": "1.2.0",

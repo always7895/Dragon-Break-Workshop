@@ -1059,11 +1059,23 @@ def skyrim_dll_dialog():
         if pid.value in pids and user32.IsWindowVisible(hwnd):
             buf = ctypes.create_unicode_buffer(260)
             user32.GetWindowTextW(hwnd, buf, 260)
-            if buf.value.lower().endswith(".dll"):
+            title = buf.value.lower()
+            if title.endswith(".dll") or title.startswith("skse plugin loader"):
                 found.append(buf.value)
         return True
     user32.EnumWindows(visit, 0)
     return found[0] if found else None
+
+
+def _dialog_dlls(ctx, title):
+    """DLL names behind a blocking error box. The SKSE loader box lists the
+    plugins it rejected, which skse64.log records as well."""
+    if not title.lower().startswith("skse plugin loader"):
+        return [title]
+    log = Path(ctx.ini) / "SKSE" / "skse64.log"
+    text = log.read_text(encoding="utf-8", errors="replace") if log.is_file() else ""
+    return sorted(set(re.findall(
+        r"(?m)^plugin (\S+\.dll) \(.*\) (?:must be recompiled|reported as incompatible|disabled)", text)))
 
 
 def live_soak_probe(ctx, *, minutes=6, qa_save=None):
@@ -1088,7 +1100,7 @@ def live_soak_probe(ctx, *, minutes=6, qa_save=None):
             time.sleep(2)
             dialog=skyrim_dll_dialog()
             if dialog:
-                return {"crashed":True,"reason":"DLL_DIALOG","dll":dialog}
+                return {"crashed":True,"reason":"DLL_DIALOG","dlls":_dialog_dlls(ctx,dialog)}
         # Console keys need the game in the foreground; when the owner is using
         # another window, keep observing (alive, crash log, DLL dialog) instead.
         def send(command):
@@ -1110,7 +1122,7 @@ def live_soak_probe(ctx, *, minutes=6, qa_save=None):
                         "crash":latest_crash(ctx,after=baseline_mtime)}
             dialog=skyrim_dll_dialog()
             if dialog:
-                return {"crashed":True,"reason":"DLL_DIALOG","dll":dialog,"sent":sent}
+                return {"crashed":True,"reason":"DLL_DIALOG","dlls":_dialog_dlls(ctx,dialog),"sent":sent}
             if send("coc "+cell):
                 sent.append(cell)
             for _ in range(max(1,wait_per_cell//5)):
@@ -1120,7 +1132,7 @@ def live_soak_probe(ctx, *, minutes=6, qa_save=None):
                             "crash":latest_crash(ctx,after=baseline_mtime)}
                 dialog=skyrim_dll_dialog()
                 if dialog:
-                    return {"crashed":True,"reason":"DLL_DIALOG","dll":dialog,"sent":sent}
+                    return {"crashed":True,"reason":"DLL_DIALOG","dlls":_dialog_dlls(ctx,dialog),"sent":sent}
         crash=latest_crash(ctx,after=baseline_mtime)
         if crash:
             return {"crashed":True,"reason":"NEW_CRASH_LOG","crash":crash,
@@ -1184,14 +1196,14 @@ def soak(ctx, *, minutes=6, qa_save=None, launcher=None, max_launches=MAX_LAUNCH
         first=attempt(enabled)
         # A plugin error box names its DLL: disable that provider and relaunch.
         while first.get("reason")=="DLL_DIALOG" and launches < max_launches:
-            dll=first.get("dll","").casefold()
-            owner=next((m for m in enabled if any(
-                f.name.casefold()==dll for f in (ctx.mo2/"mods"/m).rglob("*.dll"))), None)
-            if owner is None:
+            names={d.casefold() for d in first.get("dlls",[])}
+            owners=[m for m in enabled if any(
+                f.name.casefold() in names for f in (ctx.mo2/"mods"/m).rglob("*.dll"))]
+            if not owners:
                 break
-            dialog_culprits.append(owner)
-            enabled=[n for n in enabled if n != owner]
-            candidates=[n for n in candidates if n != owner]
+            dialog_culprits.extend(owners)
+            enabled=[n for n in enabled if n not in owners]
+            candidates=[n for n in candidates if n not in owners]
             first=attempt(enabled)
         if not first.get("crashed", True) and first.get("process_alive", False):
             result={"status":"PASS","culprits":[]}
