@@ -846,16 +846,19 @@
    "file_version": "3.0.4"
   },
   {
-   "name": "NORDIC UI - QuickLoot IE 3.3 Patch-1.1",
+   "name": "NORDIC UI - QuickLootIE Patch 4.1.0",
    "enabled": true,
-   "priority": 56,
-   "kind": "local",
-   "modid": 0,
-   "version": "",
+   "priority": 61,
+   "kind": "nexus",
+   "modid": 123469,
+   "version": "v4.1.0",
    "archive": "",
-   "fileid": null,
+   "fileid": 804272,
    "resolution": null,
-   "plugins": []
+   "plugins": [],
+   "file_name": "NORDIC UI - QuickLootIE Patch",
+   "variants": {},
+   "file_version": "v4.1.0"
   },
   {
    "name": "Better Third Person Selection-0.8.9",
@@ -2136,18 +2139,21 @@
    "file_version": "1.1.10"
   },
   {
-   "name": "Pandora Behaviour Engine v4.4.0-beta",
+   "name": "Pandora Behaviour Engine v5.0.0-beta",
    "enabled": true,
    "priority": 153,
-   "kind": "local",
+   "kind": "github",
    "modid": 0,
-   "version": "",
-   "archive": "Pandora_Behaviour_Engine_v4.4.0-beta.zip",
+   "version": "5.0.0-beta",
+   "archive": "Pandora_Behaviour_Engine_v5.0.0-beta.zip",
    "fileid": null,
    "resolution": null,
    "plugins": [
     "FNIS.esp"
-   ]
+   ],
+   "repo": "Monitor221hz/Pandora-Behaviour-Engine-Plus",
+   "tag": "v5.0.0-beta",
+   "sha256": "44e295ff246ae1f8f61918828a1114c0a477ccd926cfdd0d5ca10c1ab15b91e3"
   },
   {
    "name": "Pandora XPMSE Behavior Patch 1.0.0",
@@ -2556,16 +2562,19 @@
    "file_version": "1.7.0.1"
   },
   {
-   "name": "DynDOLOD DLL NG and Scripts Alpha-42",
+   "name": "DynDOLOD DLL NG and Scripts Alpha-43",
    "enabled": true,
    "priority": 183,
-   "kind": "local",
-   "modid": 0,
-   "version": "",
+   "kind": "nexus",
+   "modid": 97720,
+   "version": "Alpha-43",
    "archive": "",
-   "fileid": null,
+   "fileid": 802882,
    "resolution": null,
-   "plugins": []
+   "plugins": [],
+   "file_name": "DynDOLOD DLL NG and Scripts 3.00",
+   "variants": {},
+   "file_version": "Alpha-43"
   },
   {
    "name": "DynDOLOD Resources SE 3 Alpha-59",

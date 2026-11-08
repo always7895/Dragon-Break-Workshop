@@ -382,6 +382,15 @@ class ScaleTuneBaselineSmoke(FakeMO2, unittest.TestCase):
         with mock.patch("builtins.print"):
             self.assertTrue(modops.requires_install(self.ctx,row))
 
+    def test_program_mod_with_root_dlls_is_left_alone(self):
+        folder=self.mo2/"mods"/"Engine"
+        (folder/"Nemesis_Engine").mkdir(parents=True)
+        for name in ("Pandora Behaviour Engine+.exe","Avalonia.dll","FNIS.esp"):
+            (folder/name).write_bytes(b"x")
+        self.assertFalse(modops.flattened_install(folder))
+        self.assertFalse(modops.repair_flattened_skse(folder))
+        self.assertTrue((folder/"Avalonia.dll").is_file())
+
     def test_flattened_skse_folder_is_repaired_in_place(self):
         row=self.entry("FlatSKSE",kind="nexus",archive="x.7z",version="1.0")
         folder=self.mo2/"mods"/"FlatSKSE"

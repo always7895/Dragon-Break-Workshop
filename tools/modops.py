@@ -40,10 +40,10 @@ SEVEN_ZIP = {
     "sha256": "396c180f12d2247c24b0b1fcd482c6fc2a2700f61211ffede1061dd971f5e104",
 }
 PANDORA_REPO = "Monitor221hz/Pandora-Behaviour-Engine-Plus"
-PANDORA_TAG = "v4.4.0-beta"
-PANDORA_ASSET = "Pandora_Behaviour_Engine_v4.4.0-beta_win-x64_net.zip"
+PANDORA_TAG = "v5.0.0-beta"
+PANDORA_ASSET = "Pandora_Behaviour_Engine_v5.0.0-beta.zip"
 PANDORA_EXES = ("Pandora Behaviour Engine+.exe", "Pandora Behaviour Engine.exe", "Pandora.exe")
-PANDORA_SHA256 = "bf7c5ae96482908c5b78c2b0558d37dbf956229e77aa8f91ae557e541b966c13"
+PANDORA_SHA256 = "44e295ff246ae1f8f61918828a1114c0a477ccd926cfdd0d5ca10c1ab15b91e3"
 STEPS = ("tools", "plan", "disk-preflight", "acquire", "install", "sort",
          "capacity", "tune", "skse-scan", "loot", "conflicts",
          "generate", "grass", "localize", "baseline", "soak", "launch")
@@ -448,19 +448,18 @@ def ensure_pandora(ctx: Context):
     if specified and Path(specified).is_file():
         ctx.pandora = Path(specified)
         return ctx.pandora
-    for base in (ctx.tools / "pandora", ctx.mo2 / "mods"):
-        if base.is_dir():
-            # Prefer a previously provisioned Pandora and avoid duplicate downloads.
-            for name in PANDORA_EXES:
-                for p in base.rglob(name):
-                    ctx.pandora = p
-                    return p
+    # One folder per pinned tag, so changing the pin provisions the new release.
+    out = ctx.tools / "pandora" / PANDORA_TAG
+    if out.is_dir():
+        for name in PANDORA_EXES:
+            for p in out.rglob(name):
+                ctx.pandora = p
+                return p
     release = github_asset(PANDORA_REPO, PANDORA_TAG, PANDORA_ASSET)
     if release["sha256"] != PANDORA_SHA256:
         raise ModopsError("Pandora release SHA256 changed; refusing unverified asset")
     archive = ctx.tools / "downloads" / release["name"]
     download_verified(release["url"], archive, release["sha256"])
-    out = ctx.tools / "pandora"
     extract(archive, out, ctx.seven_zip)
     for name in PANDORA_EXES:
         for p in out.rglob(name):
@@ -808,10 +807,12 @@ def flattened_install(folder: Path) -> bool:
     """A mod whose DLLs, scripts, meshes or textures sit in its root folder was
     installed with its only Data subfolder stripped; the game ignores them."""
     try:
-        return any(p.is_file() and p.suffix.lower() in LOOSE_DATA_SUFFIXES
-                   for p in folder.iterdir())
+        files = [p for p in folder.iterdir() if p.is_file()]
     except OSError:
         return False
+    if any(p.suffix.lower() == ".exe" for p in files):
+        return False  # a program shipped as a mod (Pandora) keeps its DLLs beside it
+    return any(p.suffix.lower() in LOOSE_DATA_SUFFIXES for p in files)
 
 
 def repair_flattened_skse(folder: Path) -> bool:
@@ -826,6 +827,8 @@ def repair_flattened_skse(folder: Path) -> bool:
     payload = [p for p in items if p.name.casefold() not in keep]
     if not any(p.is_file() and p.suffix.lower() == ".dll" for p in payload):
         return False
+    if any(p.is_file() and p.suffix.lower() == ".exe" for p in payload):
+        return False  # program folder, not a stripped SKSE plugin
     if any(p.is_dir() and p.name.casefold() in DATA_FOLDERS for p in payload):
         return False  # mixed layout: leave it to a reinstall
     if any(p.is_file() and p.suffix.lower() in (LOOSE_DATA_SUFFIXES - {".dll"}) |
@@ -1600,7 +1603,8 @@ def generate(ctx: Context, entries):
         output = ctx.mo2 / "mods" / "Pandora Output"
         output.mkdir(parents=True, exist_ok=True)
         state = output / ".modops-generate.json"
-        if state.is_file() and load_json(state).get("modlist_sha256") == plan_hash:
+        if (state.is_file() and load_json(state).get("modlist_sha256") == plan_hash
+                and load_json(state).get("pandora_tag") == PANDORA_TAG):
             print("[generate] Pandora output already current")
         else:
             exe = ctx.pandora or ensure_pandora(ctx)

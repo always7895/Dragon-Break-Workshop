@@ -14,7 +14,7 @@ class UpdateSmoke(FakeMO2, unittest.TestCase):
         def github(repo):
             return {"owner/repo":"v2.0",
                     "ip7z/7zip":"26.06",
-                    "Monitor221hz/Pandora-Behaviour-Engine-Plus":"v4.4.0-beta",
+                    "Monitor221hz/Pandora-Behaviour-Engine-Plus":"v5.0.0-beta",
                     "ModOrganizer2/modorganizer":"v2.5.0",
                     "ianpatt/skse64":"v2.3.1"}[repo]
         observed = modops.detect_updates(self.ctx, rows,

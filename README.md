@@ -8,7 +8,7 @@ Requirements: Windows 11, Python 3.12+, Skyrim 1.7.104, compatible [SKSE](https:
 
 Copy config/local-settings.example.json to the untracked config/local-settings.json and supply the game root (the folder containing SkyrimSE.exe), MO2 root, backup directory and optional downloads/tools directories. The equivalent MODOPS_MO2_ROOT, MODOPS_GAME_ROOT, MODOPS_BACKUP_DIR, MODOPS_DOWNLOADS, MODOPS_7Z, MODOPS_PANDORA_EXE and MODOPS_PGPATCHER_EXE environment variables are supported.
 
-Portable 7-Zip **26.06** is pinned to a GitHub release SHA256; Pandora **v4.4.0-beta** is pinned to its GitHub release tag and validated against the publisher's SHA256 asset digest. The corresponding already-installed programs can be used. SKSE is author-distributed: if missing from the game root, obtain its official archive manually and set MODOPS_SKSE_ARCHIVE and MODOPS_SKSE_SHA256 (64 hex characters). Replacement root files are snapshotted first.
+Portable 7-Zip **26.06** is pinned to a GitHub release SHA256; Pandora **v5.0.0-beta** is pinned to its GitHub release tag and validated against the publisher's SHA256 asset digest. The corresponding already-installed programs can be used. SKSE is author-distributed: if missing from the game root, obtain its official archive manually and set MODOPS_SKSE_ARCHIVE and MODOPS_SKSE_SHA256 (64 hex characters). Replacement root files are snapshotted first.
 
 ## Commands
 
