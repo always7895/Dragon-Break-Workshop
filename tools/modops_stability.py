@@ -1263,8 +1263,11 @@ def soak(ctx, *, minutes=6, qa_save=None, launcher=None, max_launches=MAX_LAUNCH
                 return bool(attempt(enabled_now).get("crashed",True))
             bisected=bisect_culprit(plugin_mods,stalled,limit=max_launches-launches)
             if bisected["culprit"]:
-                result={"status":"CULPRIT","culprits":[bisected["culprit"]],
+                # The confirmation launch already reached the menu and stayed
+                # alive without it, so the run can go on with it quarantined.
+                result={"status":"PASS","culprits":[bisected["culprit"]],"verified":True,
                         "reason":"MAIN_MENU_TIMEOUT","isolation":bisected}
+                dialog_culprits.append(bisected["culprit"])
             else:
                 result={"status":"UNRESOLVED","culprits":[],"reason":"MAIN_MENU_TIMEOUT",
                         "candidate_mods":bisected["remaining_candidates"],

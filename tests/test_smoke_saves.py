@@ -393,7 +393,9 @@ class SoakIsolationSmoke(FakeMO2, unittest.TestCase):
             return ({"crashed":True,"reason":"MAIN_MENU_TIMEOUT"} if "Bad" in active
                     else {"crashed":False,"process_alive":True,"verified":True})
         result=modops_stability.soak(self.ctx,launcher=probe,minutes=1)
-        self.assertEqual(("CULPRIT",["Bad"]),(result["status"],result["result"]["culprits"]))
+        self.assertEqual(("PASS",["Bad"]),(result["status"],result["result"]["culprits"]))
+        self.assertEqual(["Bad"],result["dll_dialog_disabled"])  # go warns, prune keeps archives
+        self.assertIn("-Bad",(self.ctx.profile_dir/"modlist.txt").read_text(encoding="utf-8"))
         self.assertTrue(all("DllOnly" in s for s in seen))  # no plugins: never a suspect
         quarantine=modops.load_json(self.ctx.profile_dir/"modops-quarantine.json")
         self.assertIn("Bad",quarantine)
