@@ -775,9 +775,12 @@ def requires_install(ctx: Context, entry: dict, *, update=False):
         return True
     if entry.get("kind") == "github" and not github_folder_intact(folder, entry):
         return True  # emptied or replaced folder; the release downloads without a click
-    if entry.get("kind") in ("nexus", "github", "https", "direct") and flattened_install(folder):
-        print(f"[install] {entry['name']}: files sit outside their Data folders; reinstalling")
-        return True
+    if entry.get("kind") in ("nexus", "github", "https", "direct"):
+        if repair_flattened_skse(folder):
+            print(f"[install] {entry['name']}: moved root SKSE plugin files back into SKSE/Plugins")
+        if flattened_install(folder):
+            print(f"[install] {entry['name']}: files sit outside their Data folders; reinstalling")
+            return True
     identity = hashlib.sha256(entry["name"].casefold().encode("utf-8")).hexdigest()[:20]
     state = ctx.mo2 / "modops" / "states" / (identity + ".json")
     if state.is_file():
@@ -810,6 +813,30 @@ def flattened_install(folder: Path) -> bool:
                    for p in folder.iterdir())
     except OSError:
         return False
+
+
+def repair_flattened_skse(folder: Path) -> bool:
+    """Undo the old SKSE-only flattening in place: an archive that held only
+    SKSE/Plugins was installed into the mod root. With DLLs in the root and no
+    other Data content, everything but MO2/go metadata belongs in SKSE/Plugins."""
+    try:
+        items = list(folder.iterdir())
+    except OSError:
+        return False
+    keep = {"meta.ini", ".modops-install.json"}
+    payload = [p for p in items if p.name.casefold() not in keep]
+    if not any(p.is_file() and p.suffix.lower() == ".dll" for p in payload):
+        return False
+    if any(p.is_dir() and p.name.casefold() in DATA_FOLDERS for p in payload):
+        return False  # mixed layout: leave it to a reinstall
+    if any(p.is_file() and p.suffix.lower() in (LOOSE_DATA_SUFFIXES - {".dll"}) |
+           {".esp", ".esm", ".esl", ".bsa"} for p in payload):
+        return False
+    plugins = folder / "SKSE" / "Plugins"
+    plugins.mkdir(parents=True, exist_ok=True)
+    for p in payload:
+        os.replace(p, plugins / p.name)
+    return True
 
 
 def github_folder_intact(folder: Path, entry: dict) -> bool:

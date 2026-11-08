@@ -347,6 +347,22 @@ class ScaleTuneBaselineSmoke(FakeMO2, unittest.TestCase):
         with mock.patch("builtins.print"):
             self.assertTrue(modops.requires_install(self.ctx,row))
 
+    def test_flattened_skse_folder_is_repaired_in_place(self):
+        row=self.entry("FlatSKSE",kind="nexus",archive="x.7z",version="1.0")
+        folder=self.mo2/"mods"/"FlatSKSE"
+        (folder/"Sub").mkdir(parents=True)
+        for name in ("Logger.dll","Logger.ini","meta.ini"):
+            (folder/name).write_bytes(b"x")
+        (folder/"Sub"/"cfg.json").write_bytes(b"x")
+        with mock.patch("builtins.print"):
+            modops.requires_install(self.ctx,row)
+        plugins=folder/"SKSE"/"Plugins"
+        self.assertTrue((plugins/"Logger.dll").is_file())
+        self.assertTrue((plugins/"Logger.ini").is_file())
+        self.assertTrue((plugins/"Sub"/"cfg.json").is_file())
+        self.assertTrue((folder/"meta.ini").is_file())
+        self.assertFalse(modops.flattened_install(folder))
+
     def test_emptied_github_folder_is_reinstalled(self):
         archive=self.base/"gh.zip"
         with zipfile.ZipFile(archive,"w") as z:
