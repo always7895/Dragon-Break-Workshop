@@ -694,7 +694,7 @@ def loot_sort(ctx, *, exe=None, runner=None, provision=True):
     hint = ("LOOT auto-sort cancels on any error message (missing requirement or master); "
             "see %LOCALAPPDATA%\\LOOT\\LOOTDebugLog.txt")
     try:
-        result = runner(command, cwd=ctx.mo2, capture_output=True, text=True, timeout=300,
+        result = runner(command, cwd=ctx.mo2, capture_output=True, text=True, timeout=150,
                         check=False)
     except (OSError, subprocess.SubprocessError) as exc:
         raise ValueError(f"LOOT failed: {type(exc).__name__}; {hint}") from exc

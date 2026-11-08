@@ -758,7 +758,8 @@ def go_loot(ctx: Context, loot_sort):
     try:
         return loot_sort(ctx)
     except ValueError as exc:
-        subprocess.run(["taskkill", "/IM", "LOOT.exe", "/F"], capture_output=True, check=False)
+        for image in ("LOOT.exe", "ModOrganizer.exe"):
+            subprocess.run(["taskkill", "/IM", image, "/T", "/F"], capture_output=True, check=False)
         print(f"[loot] WARNING: {exc}; keeping deterministic load order")
         return {"status": "SKIPPED", "reason": str(exc)}
 
