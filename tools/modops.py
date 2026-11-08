@@ -820,6 +820,7 @@ def resolve_nexus(ctx: Context, entries, wait_seconds=None, excluded=()):
     print(f"[acquire] {len(entries)} Nexus files; manual download only")
     deadline=(time.monotonic()+wait_seconds) if wait_seconds is not None else None
     last_missing=None
+    opened=False
     excluded={str(Path(x).resolve()).casefold() for x in excluded}
     while len(resolved)<len(pending):
         archive_by_digest={}
@@ -880,6 +881,12 @@ def resolve_nexus(ctx: Context, entries, wait_seconds=None, excluded=()):
             return {pending[key]["name"]:archive for key,archive in resolved.items()}
         page=ctx.downloads/"modops-nexus-click.html"
         nexus_click_page([pending[k] for k in sorted(missing)],page)
+        if not opened and deadline is None and hasattr(os, "startfile"):
+            # Interactive wait: show the owner what to click.
+            print(f"[acquire] opening {page}; click each file, go continues automatically")
+            with contextlib.suppress(OSError):
+                os.startfile(str(page))
+            opened = True
         if deadline is not None and time.monotonic()>=deadline:
             raise ModopsError(f"waiting for {len(missing)} manually clicked Nexus downloads; open {page} and rerun")
         time.sleep(5)
