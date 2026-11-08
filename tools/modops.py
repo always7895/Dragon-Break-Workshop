@@ -757,7 +757,7 @@ def go_loot(ctx: Context, loot_sort):
     auto-sort is cancelled, keep the master-respecting deterministic order."""
     try:
         return loot_sort(ctx)
-    except ValueError as exc:
+    except (ValueError, ModopsError) as exc:
         for image in ("LOOT.exe", "ModOrganizer.exe"):
             subprocess.run(["taskkill", "/IM", image, "/T", "/F"], capture_output=True, check=False)
         print(f"[loot] WARNING: {exc}; keeping deterministic load order")

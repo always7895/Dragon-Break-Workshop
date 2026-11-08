@@ -665,9 +665,10 @@ def ensure_loot(ctx):
             raise ValueError("MODOPS_LOOT_EXE not found")
         return exe
     root = ctx.tools / "loot"
-    exe = root / "LOOT.exe"
-    if exe.is_file():
-        return exe
+    # The archive unpacks into a versioned subfolder; reuse it when present.
+    found = list(root.rglob("LOOT.exe")) if root.is_dir() else []
+    if len(found) == 1:
+        return found[0]
     if not ctx.seven_zip:
         ctx.seven_zip = _modops().ensure_7zip(ctx)
     raw = ctx.tools / "downloads" / LOOT_PIN["asset"]
