@@ -1089,8 +1089,16 @@ def live_soak_probe(ctx, *, minutes=6, qa_save=None):
             dialog=skyrim_dll_dialog()
             if dialog:
                 return {"crashed":True,"reason":"DLL_DIALOG","dll":dialog}
+        # Console keys need the game in the foreground; when the owner is using
+        # another window, keep observing (alive, crash log, DLL dialog) instead.
+        def send(command):
+            try:
+                _win_keyboard_command(command)
+                return True
+            except ValueError:
+                return False
         if qa_save:
-            _win_keyboard_command("load "+Path(qa_save).stem)
+            send("load "+Path(qa_save).stem)
             time.sleep(15)
         # Without a save, the first coc starts a fresh disposable QA game
         # from the main menu, not a formal save.
@@ -1103,13 +1111,16 @@ def live_soak_probe(ctx, *, minutes=6, qa_save=None):
             dialog=skyrim_dll_dialog()
             if dialog:
                 return {"crashed":True,"reason":"DLL_DIALOG","dll":dialog,"sent":sent}
-            _win_keyboard_command("coc "+cell)
-            sent.append(cell)
+            if send("coc "+cell):
+                sent.append(cell)
             for _ in range(max(1,wait_per_cell//5)):
                 time.sleep(5)
                 if not skyrim_running():
                     return {"crashed":True,"reason":"PROCESS_EXIT","sent":sent,
                             "crash":latest_crash(ctx,after=baseline_mtime)}
+                dialog=skyrim_dll_dialog()
+                if dialog:
+                    return {"crashed":True,"reason":"DLL_DIALOG","dll":dialog,"sent":sent}
         crash=latest_crash(ctx,after=baseline_mtime)
         if crash:
             return {"crashed":True,"reason":"NEW_CRASH_LOG","crash":crash,
