@@ -1254,7 +1254,10 @@ def generate(ctx: Context, entries):
     if pg_needed:
         output = ctx.mo2 / "mods" / "PGPatcher Output"
         state = output / ".modops-generate.json"
-        if state.is_file() and load_json(state).get("modlist_sha256") == plan_hash:
+        # Receipts from before LOD outputs were hidden may record a run that
+        # PGPatcher aborted; only trust receipts written with lod_hidden.
+        if (state.is_file() and load_json(state).get("modlist_sha256") == plan_hash
+                and load_json(state).get("lod_hidden")):
             print("[generate] PGPatcher output already current")
         else:
             exe = find_pgpatcher(ctx)
@@ -1266,7 +1269,8 @@ def generate(ctx: Context, entries):
                 output.mkdir(parents=True, exist_ok=True)
                 with lod_outputs_disabled(ctx):
                     run_mo2_generator(ctx, exe, ["--autostart"], "PGPatcher")
-                write_json(state, {"modlist_sha256": plan_hash, "generator": "PGPatcher"})
+                write_json(state, {"modlist_sha256": plan_hash, "generator": "PGPatcher",
+                                   "lod_hidden": True})
                 touched = True
     missing_prebuilt = [e["name"] for e in entries
                         if e.get("kind") == "generated"
