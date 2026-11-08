@@ -98,9 +98,9 @@ def eligibility(info: dict):
         return False, "ESM_MASTER"
     if info.get("flags", 0) & LIGHT_FLAG:
         return False, "ALREADY_LIGHT"
-    if info["new_records"] >= 2048:
+    if info["new_records"] >= 4096:
         return False, "TOO_MANY_NEW_RECORDS"
-    if any(not 0x800 <= formid <= 0xfff for formid in info["new_ids"]):
+    if any(not 0x000 <= formid <= 0xfff for formid in info["new_ids"]):
         return False, "NEW_FORMID_OUT_OF_RANGE"
     return True, "ELIGIBLE"
 
@@ -152,7 +152,7 @@ def capacity(ctx, *, fix=False, snapshot_fn=None):
     wanted = [c for c in candidates if c["eligible"]]
     projected = {"full": totals["full"] - len(wanted), "light": totals["light"] + len(wanted)}
     merge = [c["plugin"] for c in candidates if not c["eligible"]
-             and not c["dependents"] and c["new_records"] < 2048]
+             and not c["dependents"] and c["new_records"] < 4096]
     result = {"schema": "modops.capacity.v1", "limit_full": FULL_LIMIT,
               "limit_light": LIGHT_LIMIT, "counts": totals, "projected_after_fix": projected,
               "candidates": candidates, "merge_candidates": merge,
@@ -710,7 +710,7 @@ def ensure_loot(ctx):
 
 def loot_sort(ctx, *, exe=None, runner=None, provision=True):
     """Run LOOT official CLI through MO2 VFS; do not launch per mod."""
-    runner = runner or subprocess.run
+    popen = runner or subprocess.Popen
     if exe is None:
         if not provision:
             return {"status": "UNAVAILABLE", "dirty_plugins": [], "missing_requirements": []}
@@ -722,15 +722,21 @@ def loot_sort(ctx, *, exe=None, runner=None, provision=True):
     before = order_file.stat().st_mtime_ns if order_file.is_file() else None
     hint = ("LOOT auto-sort cancels on any error message (missing requirement or master); "
             "see %LOCALAPPDATA%\\LOOT\\LOOTDebugLog.txt")
+    proc = None
     try:
-        result = runner(command, cwd=ctx.mo2, capture_output=True, text=True, timeout=150,
-                        check=False)
+        proc = popen(command, cwd=ctx.mo2, stdout=subprocess.PIPE,
+                     stderr=subprocess.PIPE, text=True)
+        stdout, stderr = proc.communicate(timeout=150)
     except (OSError, subprocess.SubprocessError) as exc:
+        if proc is not None and proc.poll() is None:
+            subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"],
+                           capture_output=True, check=False)
+            proc.wait(timeout=20)
         raise ValueError(f"LOOT failed: {type(exc).__name__}; {hint}") from exc
-    output = (result.stdout or "") + "\n" + (result.stderr or "")
-    if result.returncode:
-        raise ValueError(f"LOOT exited {result.returncode}: {output[-250:]}")
-    if runner is subprocess.run and before is not None and order_file.stat().st_mtime_ns == before:
+    output = (stdout or "") + "\n" + (stderr or "")
+    if proc.returncode:
+        raise ValueError(f"LOOT exited {proc.returncode}: {output[-250:]}")
+    if runner is None and before is not None and order_file.stat().st_mtime_ns == before:
         raise ValueError("LOOT exited without applying a sorted load order; " + hint)
     # LOOT human-oriented CLI can log diagnostics in different formats:
     # Report only grounded lines; do not invent dirty flags.
@@ -1078,6 +1084,32 @@ def _dialog_dlls(ctx, title):
         r"(?m)^plugin (\S+\.dll) \(.*\) (?:must be recompiled|reported as incompatible|disabled)", text)))
 
 
+def _foreground_owned_skyrim(pid):
+    """Restore and foreground only the main Skyrim window of the owned PID."""
+    if os.name != "nt" or not pid:
+        return False
+    from ctypes import wintypes
+    user = ctypes.windll.user32
+    matches = []
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def visit(hwnd, _):
+        owner = wintypes.DWORD()
+        user.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
+        if owner.value == pid and user.IsWindowVisible(hwnd):
+            buf = ctypes.create_unicode_buffer(260)
+            user.GetWindowTextW(hwnd, buf, 260)
+            title = buf.value.casefold()
+            if ("skyrim" in title or "the elder scrolls" in title) and \
+               not title.startswith("skse plugin loader") and not title.endswith(".dll"):
+                matches.append(hwnd)
+        return True
+    user.EnumWindows(visit, 0)
+    if not matches:
+        return False
+    user.ShowWindow(matches[0], 9)  # SW_RESTORE
+    return bool(user.SetForegroundWindow(matches[0]))
+
+
 def live_soak_probe(ctx, *, minutes=6, qa_save=None):
     """Launch and observe only a fresh Skyrim process; clean it up afterwards."""
     from modops import skyrim_running
@@ -1096,6 +1128,7 @@ def live_soak_probe(ctx, *, minutes=6, qa_save=None):
         if not skyrim_running():
             return {"crashed":True,"reason":"GAME_NOT_LAUNCHED",
                     "crash":latest_crash(ctx,after=baseline_mtime)}
+        owned_pids = skyrim_pids() - original_pids
         for _ in range(6):  # plugins raise their error boxes while loading
             time.sleep(2)
             dialog=skyrim_dll_dialog()
@@ -1105,6 +1138,9 @@ def live_soak_probe(ctx, *, minutes=6, qa_save=None):
         # another window, keep observing (alive, crash log, DLL dialog) instead.
         def send(command):
             try:
+                for pid in sorted(owned_pids):
+                    if _foreground_owned_skyrim(pid):
+                        break
                 _win_keyboard_command(command)
                 return True
             except ValueError:
@@ -1137,9 +1173,10 @@ def live_soak_probe(ctx, *, minutes=6, qa_save=None):
         if crash:
             return {"crashed":True,"reason":"NEW_CRASH_LOG","crash":crash,
                     "sent":sent}
-        return {"crashed":False,"process_alive":True,
+        verified = len(sent) == len(SOAK_CELLS)
+        return {"crashed":False,"process_alive":True,"verified":verified,
                 "sent_commands":sent,"cells_verified":False,
-                "reason":"PROCESS_ALIVE_NO_NEW_LOG"}
+                "reason":"COMMANDS_SENT" if verified else "PROCESS_ALIVE_NO_NEW_LOG"}
     except (OSError,ValueError) as exc:
         return {"crashed":True,"reason":"QA_DRIVER_UNVERIFIED",
                 "error":str(exc),"crash":latest_crash(ctx,after=baseline_mtime)}
@@ -1176,6 +1213,9 @@ def soak(ctx, *, minutes=6, qa_save=None, launcher=None, max_launches=MAX_LAUNCH
             pass
     candidates = [n for n in enabled if n not in good] if good else enabled
     launcher=launcher or live_soak_probe
+    plugin_file=ctx.profile_dir / "plugins.txt"
+    original_plugins=(plugin_file.read_text(encoding="utf-8-sig")
+                      if plugin_file.is_file() else None)
     launches=0
     trace=[]
     def attempt(active):
@@ -1183,6 +1223,10 @@ def soak(ctx, *, minutes=6, qa_save=None, launcher=None, max_launches=MAX_LAUNCH
         if launches >= max_launches:
             return {"crashed":True,"reason":"MAX_LAUNCHES"}
         _set_mods(ctx, active)
+        if original_plugins is not None:
+            _modops().write_text(plugin_file, original_plugins)
+        _sync_active_plugins_after_isolation(ctx)
+        _modops().repair_active_masters(ctx)
         _modops().backup_saves(ctx)
         outcome=launcher(ctx, minutes=minutes, qa_save=qa_save)
         launches += 1
@@ -1197,8 +1241,13 @@ def soak(ctx, *, minutes=6, qa_save=None, launcher=None, max_launches=MAX_LAUNCH
         # A plugin error box names its DLL: disable that provider and relaunch.
         while first.get("reason")=="DLL_DIALOG" and launches < max_launches:
             names={d.casefold() for d in first.get("dlls",[])}
-            owners=[m for m in enabled if any(
-                f.name.casefold() in names for f in (ctx.mo2/"mods"/m).rglob("*.dll"))]
+            owners=[]
+            for dll in names:
+                providers=[m for m in enabled if any(
+                    f.name.casefold()==dll for f in (ctx.mo2/"mods"/m).rglob("*.dll"))]
+                if providers:
+                    owners.append(providers[-1])  # last MO2 priority is VFS winner
+            owners=list(dict.fromkeys(owners))
             if not owners:
                 break
             dialog_culprits.extend(owners)
@@ -1206,9 +1255,12 @@ def soak(ctx, *, minutes=6, qa_save=None, launcher=None, max_launches=MAX_LAUNCH
             candidates=[n for n in candidates if n not in owners]
             first=attempt(enabled)
         if not first.get("crashed", True) and first.get("process_alive", False):
-            result={"status":"PASS","culprits":[]}
-            _modops().write_json(last_good, {"enabled_mods":enabled,
-                                             "date":dt.datetime.now(dt.timezone.utc).isoformat()})
+            verified = bool(first.get("verified", False))
+            result={"status":"PASS" if verified else "BOOTED","culprits":[],
+                    "verified":verified}
+            if verified:
+                _modops().write_json(last_good, {"enabled_mods":enabled,
+                                                 "date":dt.datetime.now(dt.timezone.utc).isoformat()})
         else:
             crash=first.get("crash") or {}
             dlls=(crash.get("suspects") or {}).get("modules",[])
@@ -1250,7 +1302,10 @@ def soak(ctx, *, minutes=6, qa_save=None, launcher=None, max_launches=MAX_LAUNCH
         # pass restore the original enabled list (except the result JSON).
         _set_mods(ctx, [n for n in enabled
                         if n not in ((result or {}).get("culprits") or [])])
+        if original_plugins is not None:
+            _modops().write_text(plugin_file, original_plugins)
         _sync_active_plugins_after_isolation(ctx)
+        _modops().repair_active_masters(ctx)
     report={"schema":"modops.soak.v1","status":result["status"] if result else "ERROR",
             "result":result, "launches":launches,"max_launches":max_launches,
             "trace":trace,"qa_save":str(qa_save),"snapshot":str(snap),

@@ -901,7 +901,8 @@
   },
   {
    "name": "MapMarkerFramework 2.2.2 (CoMAP DLL)",
-   "enabled": true,
+   "enabled": false,
+   "disabled_reason": "must be recompiled for new address library on Skyrim 1.7.104",
    "priority": 54,
    "kind": "nexus",
    "modid": 56123,
@@ -2224,7 +2225,8 @@
   },
   {
    "name": "Accurate Projectile Collision 2.0.0",
-   "enabled": true,
+   "enabled": false,
+   "disabled_reason": "failed to open address library file on Skyrim 1.7.104",
    "priority": 146,
    "kind": "nexus",
    "modid": 188551,
@@ -6733,7 +6735,8 @@
   },
   {
    "name": "Scrambled Bugs 21",
-   "enabled": true,
+   "enabled": false,
+   "disabled_reason": "must be recompiled for new address library on Skyrim 1.7.104",
    "priority": 439,
    "kind": "nexus",
    "modid": 43532,

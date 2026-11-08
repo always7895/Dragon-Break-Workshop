@@ -24,6 +24,21 @@ class SortSmoke(FakeMO2, unittest.TestCase):
         txt = (self.ctx.profile_dir / "plugins.txt").read_text(encoding="utf-8")
         self.assertLess(txt.index("A.esm"), txt.index("B.esp"))
 
+    def test_master_gate_deactivates_dependents_until_stable(self):
+        entries=[self.entry(name) for name in ("A","B","C")]
+        for name, masters in (("A",["Lost.esm"]),("B",["A.esp"]),("C",[])):
+            root=self.mo2/"mods"/name
+            root.mkdir()
+            (root/(name+".esp")).write_bytes(tes4(masters))
+        modops.write_profile(self.ctx,entries)
+        output=(self.ctx.profile_dir/"plugins.txt").read_text(encoding="utf-8")
+        self.assertIn("A.esp\n",output)
+        self.assertNotIn("*A.esp",output)
+        self.assertNotIn("*B.esp",output)
+        self.assertIn("*C.esp",output)
+        receipt=modops.load_json(self.ctx.profile_dir/"modops-masters.json")
+        self.assertEqual({"A.esp","B.esp"},
+                         {r["plugin"] for r in receipt["deactivated"]})
 
     def test_official_skse_scripts_mod_is_enabled_without_catalogue_entry(self):
         (self.mo2 / "mods" / "SKSE Scripts").mkdir()
@@ -146,7 +161,7 @@ class ScaleCapacitySmoke(FakeMO2, unittest.TestCase):
         bad=self.make_mod("Bad","Bad.esp",real_tes4(records=[(0x1000,0)]))
         self.assertEqual("NEW_FORMID_OUT_OF_RANGE",eligibility(scan_formids(bad))[1])
         big=self.make_mod("Many","Many.esp",
-                          real_tes4(records=[(0x800,0)]*2048,grouped=True))
+                          real_tes4(records=[(0x800,0)]*4096,grouped=True))
         self.assertEqual("TOO_MANY_NEW_RECORDS",eligibility(scan_formids(big))[1])
         esm=self.make_mod("Master","Master.esp",
                           real_tes4(records=[(0x800,0)]))
@@ -154,6 +169,15 @@ class ScaleCapacitySmoke(FakeMO2, unittest.TestCase):
         struct.pack_into("<I",content,8,1)
         esm.write_bytes(content)
         self.assertEqual("ESM_MASTER",eligibility(scan_formids(esm))[1])
+
+    def test_esl_104_formid_and_record_count_boundaries(self):
+        from modops_stability import eligibility
+        def info(count, ids):
+            return {"flags":0,"new_records":count,"new_ids":ids}
+        self.assertEqual((True,"ELIGIBLE"),eligibility(info(2,[0x000,0xFFF])))
+        self.assertEqual((True,"ELIGIBLE"),eligibility(info(4095,[0x000,0xFFF])))
+        self.assertEqual("TOO_MANY_NEW_RECORDS",eligibility(info(4096,[0xFFF]))[1])
+        self.assertEqual("NEW_FORMID_OUT_OF_RANGE",eligibility(info(1,[0x1000]))[1])
 
     def test_capacity_count_and_flagged_esp_master_eligible_snapshot(self):
         from modops_stability import capacity

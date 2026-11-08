@@ -25,5 +25,34 @@ class DryRunSmoke(FakeMO2, unittest.TestCase):
         self.assertEqual(before, set(str(p) for p in self.base.rglob("*")))
 
 
+    def test_known_live_incompatible_dll_entries_are_disabled(self):
+        import json
+        source=ROOT/"config"/"modlist-catalog.json"
+        data=json.loads(source.read_text(encoding="utf-8"))
+        names=("Accurate Projectile Collision 2.0.0",
+               "MapMarkerFramework 2.2.2 (CoMAP DLL)", "Scrambled Bugs 21")
+        lookup={entry["name"]:entry for entry in data["entries"]}
+        for name in names:
+            self.assertFalse(lookup[name]["enabled"])
+            self.assertIn("address library",lookup[name]["disabled_reason"])
+        self.assertEqual(445,len(data["entries"]))
+        self.assertEqual(392,sum(x.get("enabled",True) for x in data["entries"]))
+
+    def test_go_cmd_pauses_only_on_failed_game_launch(self):
+        data=(ROOT/"go.cmd").read_bytes()
+        self.assertTrue(data.endswith(b"if errorlevel 1 pause\r\n"))
+        self.assertEqual(data.count(b"\n"),data.count(b"\r\n"))
+        self.assertIn(b"python -B -u tools\\modops.py go --profile ModOps-Main\r\n",data)
+
+    def test_readme_catalogue_counts_and_soak_statuses_match(self):
+        import json
+        catalogue=json.loads((ROOT/"config"/"modlist-catalog.json").read_text(encoding="utf-8"))
+        readme=(ROOT/"README.md").read_text(encoding="utf-8")
+        self.assertIn("**392 entries** (445 total)",readme)
+        self.assertIn("**13-component mandatory stability baseline**",readme)
+        self.assertEqual(13,len(catalogue["stability_baseline"]))
+        self.assertIn("Soak status **PASS**",readme)
+        self.assertIn("**BOOTED**",readme)
+
 if __name__ == "__main__":
     unittest.main()

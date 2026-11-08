@@ -764,8 +764,7 @@ def go_loot(ctx: Context, loot_sort):
     try:
         return loot_sort(ctx)
     except (ValueError, ModopsError) as exc:
-        for image in ("LOOT.exe", "ModOrganizer.exe"):
-            subprocess.run(["taskkill", "/IM", image, "/T", "/F"], capture_output=True, check=False)
+        # loot_sort owns and cleans up its MO2 process; never kill other sessions.
         print(f"[loot] WARNING: {exc}; keeping deterministic load order")
         return {"status": "SKIPPED", "reason": str(exc)}
 
@@ -1143,6 +1142,61 @@ def sort_plugins(ctx: Context, entries):
     return [rows[key][0] for key in order]
 
 
+def repair_active_masters(ctx: Context):
+    """Deactivate active plugins with absent, inactive or later TES4 masters."""
+    from modops_conflicts import ordered_mods, plugin_paths
+    path = ctx.profile_dir / "plugins.txt"
+    if not path.is_file():
+        return []
+    lines = path.read_text(encoding="utf-8-sig").splitlines()
+    visible = plugin_paths(ctx.mo2, ctx.game, ordered_mods(ctx.profile_dir))
+    loadorder = ctx.profile_dir / "loadorder.txt"
+    names = (loadorder.read_text(encoding="utf-8-sig").splitlines()
+             if loadorder.is_file() else [])
+    names = [x.strip().lstrip("*") for x in names if x.strip() and not x.startswith("#")]
+    names += [x.lstrip("*") for x in lines if x and not x.startswith("#")
+              and x.lstrip("*").casefold() not in {n.casefold() for n in names}]
+    positions = {name.casefold(): i for i, name in enumerate(names)}
+    protected = {name.casefold() for name in BASE_MASTERS}
+    deactivated = []
+    while True:
+        active = {line[1:].strip().casefold() for line in lines if line.startswith("*")}
+        found = []
+        for index, line in enumerate(lines):
+            if not line.startswith("*"):
+                continue
+            name = line[1:].strip()
+            key = name.casefold()
+            if key in protected:
+                continue
+            item = visible.get(key)
+            bad = [] if item else ["plugin not visible"]
+            if item:
+                for master in plugin_masters(item["path"]):
+                    ref = master.casefold()
+                    if ref not in visible:
+                        bad.append(master + " (missing)")
+                    elif ref not in active:
+                        bad.append(master + " (inactive)")
+                    elif positions.get(ref, len(names)) >= positions.get(key, len(names)):
+                        bad.append(master + " (loads after)")
+            if bad:
+                found.append((index, name, bad))
+        if not found:
+            break
+        for index, name, bad in found:
+            lines[index] = lines[index][1:]
+            deactivated.append({"plugin": name, "masters": bad})
+    if deactivated:
+        write_text(path, "\n".join(lines) + "\n")
+        print("[masters] deactivated " + str(len(deactivated)) +
+              " plugins with missing masters: " +
+              ", ".join(item["plugin"] for item in deactivated))
+    write_json(ctx.profile_dir / "modops-masters.json",
+               {"schema": "modops.masters.v1", "deactivated": deactivated})
+    return deactivated
+
+
 def write_profile(ctx: Context, entries):
     """Batch the MO2 profile lists. Every run rebuilds the profile fully
     enabled; earlier gate or isolation results must not silently carry over."""
@@ -1170,6 +1224,7 @@ def write_profile(ctx: Context, entries):
     write_text(ctx.profile_dir / "loadorder.txt", "".join(p + "\n" for p in plugins))
     write_json(ctx.profile_dir / ".modops-minimal-profile.json",
                {"schema": "modops.minimal-profile.v1", "profile": ctx.profile})
+    repair_active_masters(ctx)
     print(f"[sort] {len(available)} mods ({len(enabled_names)} active), {len(plugins)} plugins")
     return available, plugins
 
@@ -1196,8 +1251,8 @@ def run_mo2_generator(ctx: Context, exe: Path, arguments: list[str], label: str,
     deadline, last, stable = time.monotonic() + 1200, None, 0
     while proc.poll() is None:
         if time.monotonic() > deadline:
-            subprocess.run(["taskkill", "/IM", exe.name, "/T", "/F"], capture_output=True, check=False)
-            proc.kill()
+            subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"], capture_output=True, check=False)
+            proc.wait(timeout=60)
             raise ModopsError(f"{label} timed out")
         # Signature of the whole output folder, so nothing is still being written.
         size = (sum(f.stat().st_size for f in done_file.parent.rglob("*") if f.is_file())
@@ -1205,7 +1260,7 @@ def run_mo2_generator(ctx: Context, exe: Path, arguments: list[str], label: str,
         stable = stable + 1 if size is not None and size == last else 0
         last = size
         if stable >= 5:  # 10 s without change: output written, dialog waiting
-            subprocess.run(["taskkill", "/IM", exe.name, "/T", "/F"], capture_output=True, check=False)
+            subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"], capture_output=True, check=False)
             proc.wait(timeout=60)
             print(f"[generate] {label} finished; closed its completion dialog")
             return
@@ -1295,18 +1350,28 @@ def generate(ctx: Context, entries):
             elif exe is None:
                 raise ModopsError("PGPatcher Output missing: install PGPatcher or set MODOPS_PGPATCHER_EXE")
             else:
+                previous = output.with_name(output.name + ".modops-prev")
+                if previous.exists():
+                    shutil.rmtree(previous)
+                had_output = output.is_dir()
+                if had_output:
+                    output.rename(previous)
                 output.mkdir(parents=True, exist_ok=True)
-                # PGPatcher refuses to run while its own earlier meshes are visible.
-                for item in output.iterdir():
-                    if item.name.casefold() != "meta.ini":
-                        shutil.rmtree(item) if item.is_dir() else item.unlink()
-                with lod_outputs_disabled(ctx):
-                    run_mo2_generator(ctx, exe, ["--autostart"], "PGPatcher",
-                                      done_file=output / "PGPatcher.esp")
-                if not (output / "PGPatcher.esp").is_file():
-                    raise ModopsError("PGPatcher finished without PGPatcher.esp; it likely stopped on an error dialog")
-                write_json(state, {"modlist_sha256": plan_hash, "generator": "PGPatcher",
-                                   "lod_hidden": True})
+                try:
+                    with lod_outputs_disabled(ctx):
+                        run_mo2_generator(ctx, exe, ["--autostart"], "PGPatcher",
+                                          done_file=output / "PGPatcher.esp")
+                    if not (output / "PGPatcher.esp").is_file():
+                        raise ModopsError("PGPatcher finished without PGPatcher.esp; it likely stopped on an error dialog")
+                    write_json(state, {"modlist_sha256": plan_hash, "generator": "PGPatcher",
+                                       "lod_hidden": True})
+                except Exception:
+                    shutil.rmtree(output)
+                    if had_output:
+                        previous.rename(output)
+                    raise
+                if had_output:
+                    shutil.rmtree(previous)
                 touched = True
     missing_prebuilt = [e["name"] for e in entries
                         if e.get("kind") == "generated"
@@ -1365,17 +1430,32 @@ def skyrim_running():
 
 
 def launch(ctx: Context, timeout=180):
+    from modops_stability import skyrim_pids, skyrim_dll_dialog
+    if skyrim_running() or skyrim_pids():
+        raise ModopsError("[launch] SkyrimSE.exe already running; refusing second launch")
     backup_saves(ctx)  # mandatory immediately before EVERY launch
     cmd = [str(ctx.mo2 / "ModOrganizer.exe"), "-p", ctx.profile, "moshortcut://:SKSE"]
     print("[launch] " + subprocess.list2cmdline(cmd))
     subprocess.Popen(cmd, cwd=ctx.mo2)
     deadline = time.monotonic() + timeout
+    started = set()
     while time.monotonic() < deadline:
-        if skyrim_running():
-            print("[launch] SkyrimSE.exe observed")
-            return True
+        started = skyrim_pids()
+        if started:
+            break
         time.sleep(2)
-    raise ModopsError("[launch] SkyrimSE.exe not observed; crash: " + newest_crash(ctx))
+    if not started:
+        raise ModopsError("[launch] SkyrimSE.exe not observed; crash: " + newest_crash(ctx))
+    boot_deadline = time.monotonic() + 60
+    while time.monotonic() < boot_deadline:
+        dialog = skyrim_dll_dialog()
+        if dialog:
+            raise ModopsError(f"[launch] DLL dialog: {dialog}")
+        if not (skyrim_pids() & started):
+            raise ModopsError("[launch] SkyrimSE.exe exited during 60 s boot check: " + newest_crash(ctx))
+        time.sleep(2)
+    print("[launch] BOOTED")
+    return True
 
 
 def installed_versions(ctx: Context, entries):
@@ -1871,8 +1951,14 @@ def run_go(args):
         loot=go_loot(ctx,loot_sort)
         write_json(ctx.profile_dir/"modops-loot.json",loot)
         loot_plugins_hash=sha256(ctx.profile_dir/"plugins.txt")
-        print("[conflicts] priorities, record diagnostics, known patches and xEdit")
-        entries,_=run_conflicts(ctx,entries,fix=True,wait_seconds=args.wait_seconds)
+        catalogue=load_json(ctx.catalogue)
+        synthesis=catalogue.get("synthesis", {})
+        if (catalogue.get("patches") or catalogue.get("dirty_plugins") or
+                (isinstance(synthesis, dict) and synthesis.get("enabled"))):
+            print("[conflicts] priorities, record diagnostics, known patches and xEdit")
+            entries,_=run_conflicts(ctx,entries,fix=True,wait_seconds=args.wait_seconds)
+        else:
+            print("[conflicts] skipped (no patches, dirty plugins or Synthesis configured)")
         print("[generate] Pandora, PGPatcher, prebuilt LOD outputs")
         generated_changed=generate(ctx,entries)
         if (generated_changed or sha256(ctx.profile_dir/"plugins.txt")!=loot_plugins_hash):
@@ -1923,16 +2009,20 @@ def run_go(args):
     if baseline["unverified"]:
         print("[baseline] UNVERIFIED publisher/runtime or installed versions: "+
               ", ".join(baseline["unverified"][:14]))
+    repair_active_masters(ctx)
     print("[soak] QA-only cells (disposable coc from main menu or local save), at most 8 launches")
     result=soak(ctx,minutes=args.soak_minutes,qa_save=args.qa_save)
-    if result["status"]!="PASS":
+    if result["status"] not in ("PASS", "BOOTED"):
         raise ModopsError(f"QA soak did not pass ({result['status']}); see modops-soak.json")
+    if result["status"] == "BOOTED":
+        print("[soak] BOOTED (console commands not delivered; gameplay not verified)")
     # Soak may disable a crash culprit: never launch if it was a required
     # baseline component, even when the prior baseline had passed.
     post_soak=baseline_status(ctx,entries)
     if not post_soak["ready"]:
         write_json(ctx.profile_dir/"modops-baseline.json",post_soak)
         raise ModopsError("QA isolation disabled a mandatory stability component; see modops-baseline.json")
+    repair_active_masters(ctx)
     print("[launch] formal-save backup and MO2/SKSE startup")
     return 0 if launch(ctx,timeout=args.launch_timeout) else 1
 

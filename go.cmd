@@ -8,4 +8,4 @@ if errorlevel 1 (
 )
 cd /d "%~dp0"
 python -B -u tools\modops.py go --profile ModOps-Main
-pause
+if errorlevel 1 pause

@@ -73,7 +73,8 @@ class SoakIsolationSmoke(FakeMO2, unittest.TestCase):
             return {"crashed":False,"process_alive":True,
                     "reason":"PROCESS_ALIVE_NO_NEW_LOG"}
         result=soak(self.ctx,qa_save=None,launcher=probe,minutes=1)
-        self.assertEqual("PASS",result["status"])
+        self.assertEqual("BOOTED",result["status"])
+        self.assertFalse(result["result"]["verified"])
         self.assertEqual([None],runs)
         self.assertEqual(b"untouched",formal.read_bytes())
         self.assertFalse(result["formal_saves_loaded"])
@@ -185,6 +186,69 @@ class SoakIsolationSmoke(FakeMO2, unittest.TestCase):
             modops_stability._win_keyboard_command("coc Riverwood")
         self.assertEqual(list("coc Riverwood"),seen)
 
+    def test_live_soak_foregrounds_owned_pid_and_verifies_each_command(self):
+        import modops_stability
+        from unittest.mock import call
+        process=mock.Mock()
+        process.poll.return_value=0
+        with mock.patch.object(modops_stability,"skyrim_pids",side_effect=[set(),{88}]), \
+             mock.patch.object(modops,"skyrim_running",return_value=True), \
+             mock.patch.object(modops_stability,"skyrim_dll_dialog",return_value=None), \
+             mock.patch.object(modops_stability,"latest_crash",return_value=None), \
+             mock.patch.object(modops_stability,"stop_owned_skyrim"), \
+             mock.patch.object(modops_stability.subprocess,"Popen",return_value=process), \
+             mock.patch.object(modops_stability,"_foreground_owned_skyrim",return_value=True) as focus, \
+             mock.patch.object(modops_stability,"_win_keyboard_command") as send, \
+             mock.patch.object(modops_stability.time,"sleep"):
+            result=modops_stability.live_soak_probe(self.ctx,minutes=1)
+        self.assertTrue(result["verified"])
+        self.assertEqual(len(modops_stability.SOAK_CELLS),len(result["sent_commands"]))
+        self.assertEqual(len(modops_stability.SOAK_CELLS),focus.call_count)
+        self.assertEqual([call("coc "+x) for x in modops_stability.SOAK_CELLS],
+                         [c for c in send.call_args_list if c.args[0].startswith("coc ")])
+
+    def test_isolation_sync_runs_before_each_probe_attempt(self):
+        import modops_stability
+        self.ctx.profile_dir.mkdir()
+        modops.write_text(self.ctx.profile_dir/"settings.ini","LocalSaves=true\n")
+        modops.write_text(self.ctx.profile_dir/"modlist.txt","+Kept\n")
+        modops.write_text(self.ctx.profile_dir/"plugins.txt","*Kept.esp\n")
+        folder=self.mo2/"mods"/"Kept"
+        folder.mkdir()
+        (folder/"Kept.esp").write_bytes(b"TES4"+bytes(24))
+        observed=[]
+        def probe(*args,**kwargs):
+            observed.append(synced.call_count)
+            return {"crashed":False,"process_alive":True,"verified":True}
+        with mock.patch.object(modops_stability,"_sync_active_plugins_after_isolation",
+                               wraps=modops_stability._sync_active_plugins_after_isolation) as synced:
+            result=modops_stability.soak(self.ctx,launcher=probe,minutes=1)
+        self.assertEqual("PASS",result["status"])
+        self.assertEqual([1],observed)
+        self.assertEqual(2,synced.call_count)  # attempt and final-state sync
+
+    def test_dll_dialog_disables_only_highest_priority_provider(self):
+        import modops_stability
+        self.ctx.profile_dir.mkdir()
+        modops.write_text(self.ctx.profile_dir/"settings.ini","LocalSaves=true\n")
+        modops.write_text(self.ctx.profile_dir/"modlist.txt","+Low\n+High\n")
+        for mod in ("Low","High"):
+            folder=self.mo2/"mods"/mod/"SKSE"/"Plugins"
+            folder.mkdir(parents=True)
+            (folder/"Broken.dll").write_bytes(mod.encode())
+        calls=[]
+        def probe(ctx,minutes,qa_save):
+            calls.append(True)
+            return ({"crashed":True,"reason":"DLL_DIALOG","dlls":["Broken.dll"]}
+                    if len(calls)==1 else
+                    {"crashed":False,"process_alive":True,"verified":True})
+        result=modops_stability.soak(self.ctx,launcher=probe,minutes=1)
+        self.assertEqual("PASS",result["status"])
+        self.assertEqual(["High"],result["dll_dialog_disabled"])
+        modlist=(self.ctx.profile_dir/"modlist.txt").read_text(encoding="utf-8")
+        self.assertIn("+Low",modlist)
+        self.assertIn("-High",modlist)
+
 
 class GrassPrecacheSmoke(FakeMO2, unittest.TestCase):
     def test_missing_grass_helper_never_claims_success(self):
@@ -230,6 +294,43 @@ class GrassPrecacheSmoke(FakeMO2, unittest.TestCase):
         self.assertEqual("ALREADY_DONE",grass_precache(self.ctx)["status"])
         self.assertFalse((self.game/"PrecacheGrass.txt").exists())
 
+
+
+class FinalLaunchSmoke(FakeMO2, unittest.TestCase):
+    def test_final_launch_rejects_existing_and_checks_dialog_and_survival(self):
+        import modops_stability
+        with mock.patch.object(modops,"skyrim_running",return_value=True), \
+             mock.patch.object(modops.subprocess,"Popen") as started:
+            with self.assertRaisesRegex(modops.ModopsError,"already running"):
+                modops.launch(self.ctx)
+            started.assert_not_called()
+        with mock.patch.object(modops,"skyrim_running",return_value=False), \
+             mock.patch.object(modops_stability,"skyrim_pids",side_effect=[set(),{99},{99}]), \
+             mock.patch.object(modops_stability,"skyrim_dll_dialog",return_value=None), \
+             mock.patch.object(modops,"backup_saves"), \
+             mock.patch.object(modops.subprocess,"Popen"), \
+             mock.patch.object(modops.time,"monotonic",side_effect=[0,0,0,1,61]), \
+             mock.patch.object(modops.time,"sleep"), \
+             mock.patch("builtins.print") as printed:
+            self.assertTrue(modops.launch(self.ctx,timeout=10))
+            printed.assert_any_call("[launch] BOOTED")
+        with mock.patch.object(modops,"skyrim_running",return_value=False), \
+             mock.patch.object(modops_stability,"skyrim_pids",side_effect=[set(),{99}]), \
+             mock.patch.object(modops_stability,"skyrim_dll_dialog",return_value="Bad.dll"), \
+             mock.patch.object(modops,"backup_saves"), \
+             mock.patch.object(modops.subprocess,"Popen"), \
+             mock.patch.object(modops.time,"monotonic",side_effect=[0,0,0,1]):
+            with self.assertRaisesRegex(modops.ModopsError,"Bad.dll"):
+                modops.launch(self.ctx,timeout=10)
+        with mock.patch.object(modops,"skyrim_running",return_value=False), \
+             mock.patch.object(modops_stability,"skyrim_pids",side_effect=[set(),{99},set()]), \
+             mock.patch.object(modops_stability,"skyrim_dll_dialog",return_value=None), \
+             mock.patch.object(modops,"backup_saves"), \
+             mock.patch.object(modops,"newest_crash",return_value="synthetic crash"), \
+             mock.patch.object(modops.subprocess,"Popen"), \
+             mock.patch.object(modops.time,"monotonic",side_effect=[0,0,0,1]):
+            with self.assertRaisesRegex(modops.ModopsError,"exited during 60 s"):
+                modops.launch(self.ctx,timeout=10)
 
 if __name__ == "__main__":
     unittest.main()

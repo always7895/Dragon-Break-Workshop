@@ -102,6 +102,24 @@ class PGPatcherSmoke(FakeMO2, unittest.TestCase):
         self.assertEqual("--autostart", argv[5])
         self.assertTrue((self.mo2 / "mods" / "PGPatcher Output" / ".modops-generate.json").is_file())
 
+    def test_pgpatcher_failure_restores_prior_output_byte_for_byte(self):
+        entry=self.entry("PGPatcher Output",kind="generated")
+        output=self.mo2/"mods"/"PGPatcher Output"
+        nested=output/"meshes"/"armor"
+        nested.mkdir(parents=True)
+        (nested/"original.nif").write_bytes(b"\\x00kept-original\\xff")
+        (output/"meta.ini").write_bytes(b"[General]\\nname=original\\n")
+        before={p.relative_to(output):p.read_bytes() for p in output.rglob("*") if p.is_file()}
+        exe=self.base/"PGPatcher.exe"
+        exe.write_bytes(b"synthetic")
+        with mock.patch.object(modops,"find_pgpatcher",return_value=exe), \
+             mock.patch.object(modops,"run_mo2_generator",side_effect=RuntimeError("injected failure")):
+            with self.assertRaisesRegex(RuntimeError,"injected failure"):
+                modops.generate(self.ctx,[entry])
+        after={p.relative_to(output):p.read_bytes() for p in output.rglob("*") if p.is_file()}
+        self.assertEqual(before,after)
+        self.assertFalse((self.mo2/"mods"/"PGPatcher Output.modops-prev").exists())
+
 
 class SynthesisXEditSmoke(FakeMO2, unittest.TestCase):
     def test_dotnet_major_must_be_installed_for_synthesis(self):
@@ -331,12 +349,11 @@ class ScaleTuneBaselineSmoke(FakeMO2, unittest.TestCase):
         exe=self.base/"LOOT.exe"
         exe.write_bytes(b"fake")
         observed=[]
-        def run(cmd,**kw):
+        def popen(cmd,**kw):
             observed.append(cmd)
-            return SimpleNamespace(returncode=0,
-              stdout="Plugin.esp: dirty ITM records\nRequires mod Other.esp missing master",
-              stderr="")
-        result=loot_sort(self.ctx,exe=exe,runner=run)
+            return SimpleNamespace(returncode=0, communicate=lambda timeout: (
+              "Plugin.esp: dirty ITM records\nRequires mod Other.esp missing master", ""))
+        result=loot_sort(self.ctx,exe=exe,runner=popen)
         self.assertEqual("PASS",result["status"])
         self.assertEqual(LOOT_PIN["sha256"],
                          "10685b03a43a77a7644b5c417eb757f6b405425f3c4d9abeaab4faaa967fb6e0")
@@ -363,6 +380,61 @@ class ScaleTuneBaselineSmoke(FakeMO2, unittest.TestCase):
         self.assertEqual(1,result["unknown_archives"])
         self.assertIn("UNKNOWN_ARCHIVE_SIZES:1",result["warnings"])
 
+
+
+class OwnedProcessCleanupSmoke(FakeMO2, unittest.TestCase):
+    def test_mo2_cleanup_targets_tracked_pid_only(self):
+        import subprocess
+        loot_process=mock.Mock(pid=4101)
+        loot_process.poll.return_value=None
+        loot_process.communicate.side_effect=subprocess.TimeoutExpired("MO2",150)
+        with mock.patch.object(modops_stability.subprocess,"Popen",return_value=loot_process), \
+             mock.patch.object(modops_stability.subprocess,"run") as killed:
+            with self.assertRaisesRegex(ValueError,"LOOT failed"):
+                modops_stability.loot_sort(self.ctx,exe=self.base/"LOOT.exe")
+            self.assertEqual(["taskkill","/PID","4101","/T","/F"],killed.call_args.args[0])
+        generator_process=mock.Mock(pid=4102)
+        generator_process.poll.return_value=None
+        with mock.patch.object(modops.subprocess,"Popen",return_value=generator_process), \
+             mock.patch.object(modops.subprocess,"run") as killed, \
+             mock.patch.object(modops.time,"monotonic",side_effect=[0,1201]):
+            with self.assertRaisesRegex(modops.ModopsError,"timed out"):
+                modops.run_mo2_generator(self.ctx,self.base/"PGPatcher.exe",[],"PGPatcher",
+                                        done_file=self.base/"PGPatcher.esp")
+            self.assertEqual(["taskkill","/PID","4102","/T","/F"],killed.call_args.args[0])
+        with mock.patch.object(modops.subprocess,"run") as killed:
+            result=modops.go_loot(self.ctx,lambda ctx: (_ for _ in ()).throw(ValueError("bad")))
+            self.assertEqual("SKIPPED",result["status"])
+            killed.assert_not_called()
+
+
+class HotPathSmoke(FakeMO2, unittest.TestCase):
+    def test_go_empty_conflicts_skips_full_scan_and_accepts_booted(self):
+        self.catalog([])
+        self.args.soak_minutes=1
+        self.args.qa_save=None
+        with mock.patch.object(modops.Context,"validate_live"), \
+             mock.patch.object(modops,"ensure_7zip",return_value=self.base/"7za.exe"), \
+             mock.patch.object(modops,"ensure_skse"), \
+             mock.patch.object(modops,"ensure_engine_part2"), \
+             mock.patch.object(modops,"check_skse_sources",return_value=[]), \
+             mock.patch.object(modops,"acquire",return_value={}), \
+             mock.patch.object(modops,"go_loot",return_value={"status":"SKIPPED"}), \
+             mock.patch.object(modops,"run_conflicts") as scanned, \
+             mock.patch.object(modops,"generate",return_value=False), \
+             mock.patch.object(modops,"launch",return_value=True), \
+             mock.patch.object(modops_stability,"capacity",return_value={"over_capacity":False}), \
+             mock.patch.object(modops_stability,"tune",return_value={}), \
+             mock.patch.object(modops_stability,"skse_scan",return_value={}), \
+             mock.patch.object(modops_stability,"grass_precache",return_value={"status":"PREGENERATED"}), \
+             mock.patch.object(modops_stability,"baseline_status",
+                               return_value={"ready":True,"blockers":[],"unverified":[]}), \
+             mock.patch.object(modops_stability,"soak",return_value={"status":"BOOTED"}), \
+             mock.patch("builtins.print") as out:
+            self.assertEqual(0,modops.run_go(self.args))
+            scanned.assert_not_called()
+            out.assert_any_call("[conflicts] skipped (no patches, dirty plugins or Synthesis configured)")
+            out.assert_any_call("[soak] BOOTED (console commands not delivered; gameplay not verified)")
 
 if __name__ == "__main__":
     unittest.main()
