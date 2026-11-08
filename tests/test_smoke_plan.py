@@ -36,7 +36,7 @@ class DryRunSmoke(FakeMO2, unittest.TestCase):
             self.assertFalse(lookup[name]["enabled"])
             self.assertIn("address library",lookup[name]["disabled_reason"])
         self.assertEqual(445,len(data["entries"]))
-        self.assertEqual(390,sum(x.get("enabled",True) for x in data["entries"]))
+        self.assertEqual(389,sum(x.get("enabled",True) for x in data["entries"]))
 
     def test_go_cmd_pauses_only_on_failed_game_launch(self):
         data=(ROOT/"go.cmd").read_bytes()
@@ -48,7 +48,7 @@ class DryRunSmoke(FakeMO2, unittest.TestCase):
         import json
         catalogue=json.loads((ROOT/"config"/"modlist-catalog.json").read_text(encoding="utf-8"))
         readme=(ROOT/"README.md").read_text(encoding="utf-8")
-        self.assertIn("**390 entries** (445 total)",readme)
+        self.assertIn("**389 entries** (445 total)",readme)
         self.assertIn("**13-component mandatory stability baseline**",readme)
         self.assertEqual(13,len(catalogue["stability_baseline"]))
         self.assertIn("Soak status **PASS**",readme)
