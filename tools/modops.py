@@ -751,6 +751,17 @@ def identify_nexus_downloads(entries, folder: Path, hash_lookup=None):
     return resolved
 
 
+def go_loot(ctx: Context, loot_sort):
+    """LOOT improves order but must not block an unattended run: when its
+    auto-sort is cancelled, keep the master-respecting deterministic order."""
+    try:
+        return loot_sort(ctx)
+    except ValueError as exc:
+        subprocess.run(["taskkill", "/IM", "LOOT.exe", "/F"], capture_output=True, check=False)
+        print(f"[loot] WARNING: {exc}; keeping deterministic load order")
+        return {"status": "SKIPPED", "reason": str(exc)}
+
+
 def require_job_breakaway():
     """MO2 starts every tool with CREATE_BREAKAWAY_FROM_JOB. Inside a Windows
     job object that forbids breakaway (agent shells, some CI), each launch
@@ -1774,7 +1785,7 @@ def run_go(args):
         write_json(ctx.profile_dir/"modops-skse-scan.json",dlls)
         _sync_active_plugins_after_isolation(ctx)
         print("[loot] LOOT 0.29.2 through MO2 (pinned hash)")
-        loot=loot_sort(ctx)
+        loot=go_loot(ctx,loot_sort)
         write_json(ctx.profile_dir/"modops-loot.json",loot)
         loot_plugins_hash=sha256(ctx.profile_dir/"plugins.txt")
         print("[conflicts] priorities, record diagnostics, known patches and xEdit")
@@ -1792,7 +1803,7 @@ def run_go(args):
             new_dlls=skse_scan(ctx,fix=True)
             write_json(ctx.profile_dir/"modops-skse-scan.json",new_dlls)
             _sync_active_plugins_after_isolation(ctx)
-            loot=loot_sort(ctx)
+            loot=go_loot(ctx,loot_sort)
             write_json(ctx.profile_dir/"modops-loot.json",loot)
         print("[grass] NGIO precache status (once; existing cache preferred)")
         grass=grass_precache(ctx,execute=False)

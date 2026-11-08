@@ -3713,7 +3713,11 @@
    ],
    "file_name": "04) HIMBO V5 - Physics Addon",
    "variants": {},
-   "file_version": "5.8"
+   "file_version": "5.8",
+   "disabled_plugins": [
+    "RaceMenuMorphsHIMBO.esp"
+   ],
+   "disabled_reason": "RaceMenu has no 1.7.104 build; this plugin requires RaceMenu.esp"
   },
   {
    "name": "XP32 Maximum Skeleton Special Extended - XPMSSE",
