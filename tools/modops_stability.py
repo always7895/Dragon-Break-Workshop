@@ -339,7 +339,10 @@ def tune(ctx, *, fps=60, snapshot_fn=None):
         profile_path = ctx.profile_dir / name
         src = profile_path if profile_path.is_file() else ctx.ini / name
         original = src.read_text(encoding="utf-8-sig") if src.is_file() else ""
+        # bAlwaysActive: an unattended run starts the game without focus, and
+        # Skyrim otherwise stalls before the main menu.
         tweaks = ({("General", "bUseCombinedObjects"): "1",
+                   ("General", "bAlwaysActive"): "1",
                    ("Papyrus", "fUpdateBudgetMS"): "1.2",
                    ("Papyrus", "fExtraTaskletBudgetMS"): "1.2"}
                   if name == "Skyrim.ini" else

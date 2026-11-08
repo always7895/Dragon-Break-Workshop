@@ -318,6 +318,7 @@ class ScaleTuneBaselineSmoke(FakeMO2, unittest.TestCase):
         self.assertIn("Borderless = true",display_text)
         self.assertIn("LocalSettings = true",(self.ctx.profile_dir/"settings.ini").read_text(encoding="utf-8"))
         self.assertIn("bUseCombinedObjects = 1",(self.ctx.profile_dir/"Skyrim.ini").read_text(encoding="utf-8"))
+        self.assertIn("bAlwaysActive = 1",(self.ctx.profile_dir/"Skyrim.ini").read_text(encoding="utf-8"))
         modops.restore(Path(result["snapshot"]))
         self.assertEqual(old,engine.read_bytes())
 
