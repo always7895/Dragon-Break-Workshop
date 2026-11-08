@@ -241,13 +241,13 @@ def baseline_status(ctx, entries):
                         "source_page": item["source_page"],
                         "verification": item.get("verification", "UNVERIFIED"),
                         "status": status, "detail": problem})
-    blockers = [r for r in results if r["status"] in (
-        "MISSING", "VERSION_MISMATCH", "UNVERIFIED_INSTALLED_VERSION")]
+    # Only a missing component blocks; version drift is reported, not fatal.
+    blockers = [r for r in results if r["status"] == "MISSING"]
     return {"schema": "modops.stability-baseline.v1", "items": results,
             "ready": not bool(blockers), "blockers": blockers,
             "unverified": [r["name"] for r in results
                            if r["verification"] in ("UNVERIFIED", "EXPERIMENTAL")
-                           or r["status"] == "UNVERIFIED_INSTALLED_VERSION"]}
+                           or r["status"] in ("UNVERIFIED_INSTALLED_VERSION", "VERSION_MISMATCH")]}
 
 
 

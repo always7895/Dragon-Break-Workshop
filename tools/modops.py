@@ -618,7 +618,13 @@ def requires_install(ctx: Context, entry: dict, *, update=False):
                 return False
         except (OSError, ValueError):
             pass
-    # Preserve preexisting owner-installed mods; do not reinstall over them.
+    # Preserve preexisting owner-installed mods, except outdated ones that are
+    # fetched automatically from a pinned GitHub release (no owner click).
+    if entry.get("kind") == "github":
+        from modops_stability import _installed_version
+        observed = _installed_version(folder)
+        if observed and observed != str(entry.get("version", "")):
+            return True
     return False
 
 
@@ -1812,7 +1818,8 @@ def run_go(args):
         ensure_skse(ctx)
         ensure_engine_part2(ctx)
         for e in to_install:
-            install_one(ctx,e,incoming[e["name"]])
+            install_one(ctx,e,incoming[e["name"]],
+                        replace=(ctx.mo2/"mods"/e["name"]).is_dir())
         print("[sort] deterministic fallback order")
         write_profile(ctx,entries)
         print("[capacity] 254 full / 4096 light; flag only safe ESPs")
