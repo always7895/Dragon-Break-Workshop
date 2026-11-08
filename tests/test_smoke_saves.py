@@ -374,6 +374,30 @@ class SoakIsolationSmoke(FakeMO2, unittest.TestCase):
         result=modops_stability.soak(self.ctx,launcher=probe,minutes=1)
         self.assertEqual(["Infinity UI 2.1.3 1.7.104"],result["dll_dialog_disabled"])
 
+    def test_main_menu_stall_bisects_plugin_mods_and_quarantines_culprit(self):
+        import modops_stability
+        self.ctx.profile_dir.mkdir()
+        modops.write_text(self.ctx.profile_dir/"settings.ini","LocalSaves=true\n")
+        names=["A","B","Bad","C","DllOnly"]
+        modops.write_text(self.ctx.profile_dir/"modlist.txt","".join("+"+n+"\n" for n in names))
+        for n in names:
+            folder=self.mo2/"mods"/n
+            folder.mkdir(parents=True)
+            (folder/(n+(".dll" if n=="DllOnly" else ".esp"))).write_bytes(b"TES4"+bytes(24))
+        # A last-good list must not hide the culprit from a stall bisection.
+        modops.write_json(self.ctx.profile_dir/"modops-soak-good.json",{"enabled_mods":names})
+        seen=[]
+        def probe(ctx,minutes,qa_save):
+            active=modops_stability._enabled_mod_names(ctx.profile_dir)
+            seen.append(active)
+            return ({"crashed":True,"reason":"MAIN_MENU_TIMEOUT"} if "Bad" in active
+                    else {"crashed":False,"process_alive":True,"verified":True})
+        result=modops_stability.soak(self.ctx,launcher=probe,minutes=1)
+        self.assertEqual(("CULPRIT",["Bad"]),(result["status"],result["result"]["culprits"]))
+        self.assertTrue(all("DllOnly" in s for s in seen))  # no plugins: never a suspect
+        quarantine=modops.load_json(self.ctx.profile_dir/"modops-quarantine.json")
+        self.assertIn("Bad",quarantine)
+
     def test_dialog_titled_after_the_dll_disables_its_mod(self):
         import modops_stability
         self.ctx.profile_dir.mkdir()

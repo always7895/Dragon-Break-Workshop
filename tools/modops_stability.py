@@ -1152,6 +1152,30 @@ def live_soak_probe(ctx, *, minutes=6, qa_save=None):
 
 
 
+STALL_LAUNCHES = 12
+
+
+def _ships_plugins(folder: Path) -> bool:
+    try:
+        return any(p.is_file() and p.suffix.lower() in (".esp", ".esm", ".esl")
+                   for p in folder.iterdir())
+    except OSError:
+        return False
+
+
+def _quarantine(ctx, mods):
+    """Record mods that go keeps disabled until their install receipt changes."""
+    quarantine_file = ctx.profile_dir / "modops-quarantine.json"
+    quarantine = (_modops().load_json(quarantine_file)
+                  if quarantine_file.is_file() else {})
+    if not isinstance(quarantine, dict):
+        raise ValueError("invalid startup-dialog quarantine")
+    for mod in mods:
+        receipt = ctx.mo2 / "mods" / mod / ".modops-install.json"
+        quarantine[mod] = _modops().sha256(receipt) if receipt.is_file() else ""
+    _modops().write_json(quarantine_file, quarantine)
+
+
 def soak(ctx, *, minutes=6, qa_save=None, launcher=None, max_launches=MAX_LAUNCHES):
     """Mandatory formal-save backup and bounded disposable console-start QA."""
     if qa_save is not None:
@@ -1215,15 +1239,7 @@ def soak(ctx, *, minutes=6, qa_save=None, launcher=None, max_launches=MAX_LAUNCH
             owners=list(dict.fromkeys(owners))
             if not owners:
                 break
-            quarantine_file = ctx.profile_dir / "modops-quarantine.json"
-            quarantine = (_modops().load_json(quarantine_file)
-                          if quarantine_file.is_file() else {})
-            if not isinstance(quarantine, dict):
-                raise ValueError("invalid startup-dialog quarantine")
-            for owner in owners:
-                receipt = ctx.mo2 / "mods" / owner / ".modops-install.json"
-                quarantine[owner] = _modops().sha256(receipt) if receipt.is_file() else ""
-            _modops().write_json(quarantine_file, quarantine)
+            _quarantine(ctx, owners)
             dialog_culprits.extend(owners)
             enabled=[n for n in enabled if n not in owners]
             candidates=[n for n in candidates if n not in owners]
@@ -1235,8 +1251,26 @@ def soak(ctx, *, minutes=6, qa_save=None, launcher=None, max_launches=MAX_LAUNCH
             if verified:
                 _modops().write_json(last_good, {"enabled_mods":enabled,
                                                  "date":dt.datetime.now(dt.timezone.utc).isoformat()})
+        elif first.get("reason") == "MAIN_MENU_TIMEOUT":
+            # The load hangs before the main menu: a plugin is the usual cause
+            # (with 6 active plugins it loaded in 16 s). Bisect the mods that
+            # ship plugins, whatever the last-good list says.
+            plugin_mods=[n for n in enabled if _ships_plugins(ctx.mo2/"mods"/n)]
+            max_launches=max(max_launches, launches+STALL_LAUNCHES)
+            def stalled(candidate_enabled):
+                enabled_now=[n for n in enabled
+                             if n not in plugin_mods or n in candidate_enabled]
+                return bool(attempt(enabled_now).get("crashed",True))
+            bisected=bisect_culprit(plugin_mods,stalled,limit=max_launches-launches)
+            if bisected["culprit"]:
+                result={"status":"CULPRIT","culprits":[bisected["culprit"]],
+                        "reason":"MAIN_MENU_TIMEOUT","isolation":bisected}
+            else:
+                result={"status":"UNRESOLVED","culprits":[],"reason":"MAIN_MENU_TIMEOUT",
+                        "candidate_mods":bisected["remaining_candidates"],
+                        "isolation":bisected}
         elif first.get("reason") in (
-                "GAME_NOT_LAUNCHED", "MAIN_MENU_TIMEOUT", "DLL_DIALOG",
+                "GAME_NOT_LAUNCHED", "DLL_DIALOG",
                 "QA_DRIVER_UNVERIFIED", "SKYRIM_ALREADY_RUNNING"):
             # A dialog whose owner is unknown is not a crash: bisecting it
             # only relaunches the same box. Report its title instead.
@@ -1279,6 +1313,11 @@ def soak(ctx, *, minutes=6, qa_save=None, launcher=None, max_launches=MAX_LAUNCH
             else:
                 result={"status":"UNRESOLVED","culprits":[],
                         "candidate_mods":candidates,"evidence":crash}
+        culprits=(result or {}).get("culprits") or []
+        if culprits:
+            # A confirmed culprit stays disabled on the next go too, until the
+            # mod is updated (its install receipt changes).
+            _quarantine(ctx, culprits)
     finally:
         # Keep only a positively verified culprit disabled. On unresolved or
         # pass restore the original enabled list (except the result JSON).
