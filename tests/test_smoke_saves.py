@@ -374,31 +374,37 @@ class SoakIsolationSmoke(FakeMO2, unittest.TestCase):
         result=modops_stability.soak(self.ctx,launcher=probe,minutes=1)
         self.assertEqual(["Infinity UI 2.1.3 1.7.104"],result["dll_dialog_disabled"])
 
-    def test_main_menu_stall_bisects_plugin_mods_and_quarantines_culprit(self):
+    def test_main_menu_stall_reports_evidence_without_relaunching(self):
         import modops_stability
         self.ctx.profile_dir.mkdir()
-        modops.write_text(self.ctx.profile_dir/"settings.ini","LocalSaves=true\n")
-        names=["A","B","Bad","C","DllOnly"]
-        modops.write_text(self.ctx.profile_dir/"modlist.txt","".join("+"+n+"\n" for n in names))
-        for n in names:
-            folder=self.mo2/"mods"/n
-            folder.mkdir(parents=True)
-            (folder/(n+(".dll" if n=="DllOnly" else ".esp"))).write_bytes(b"TES4"+bytes(24))
-        # A last-good list must not hide the culprit from a stall bisection.
-        modops.write_json(self.ctx.profile_dir/"modops-soak-good.json",{"enabled_mods":names})
-        seen=[]
+        modops.write_text(self.ctx.profile_dir/"settings.ini","LocalSaves=true"+chr(10))
+        modops.write_text(self.ctx.profile_dir/"modlist.txt",chr(10).join(["+A","+B",""]))
+        for n in ("A","B"):
+            (self.mo2/"mods"/n).mkdir(parents=True)
+        stall={"cpu_seconds_in_10s":{"1":0.0},"thread_dump_sent":True,"thread_dumps":["d.log"]}
+        calls=[]
         def probe(ctx,minutes,qa_save):
-            active=modops_stability._enabled_mod_names(ctx.profile_dir)
-            seen.append(active)
-            return ({"crashed":True,"reason":"MAIN_MENU_TIMEOUT"} if "Bad" in active
-                    else {"crashed":False,"process_alive":True,"verified":True})
+            calls.append(1)
+            return {"crashed":True,"reason":"MAIN_MENU_TIMEOUT","stall":stall}
         result=modops_stability.soak(self.ctx,launcher=probe,minutes=1)
-        self.assertEqual(("PASS",["Bad"]),(result["status"],result["result"]["culprits"]))
-        self.assertEqual(["Bad"],result["dll_dialog_disabled"])  # go warns, prune keeps archives
-        self.assertIn("-Bad",(self.ctx.profile_dir/"modlist.txt").read_text(encoding="utf-8"))
-        self.assertTrue(all("DllOnly" in s for s in seen))  # no plugins: never a suspect
-        quarantine=modops.load_json(self.ctx.profile_dir/"modops-quarantine.json")
-        self.assertIn("Bad",quarantine)
+        self.assertEqual("UNRESOLVED",result["status"])
+        self.assertEqual(stall,result["result"]["stall"])
+        self.assertEqual(stall,result["trace"][0]["stall"])
+        self.assertEqual([1],calls)
+
+    def test_stall_evidence_reads_logs_without_a_game(self):
+        import modops_stability
+        skse=Path(self.ctx.ini)/"SKSE"
+        skse.mkdir(parents=True)
+        (skse/"skse64.log").write_text(chr(10).join(["a","b","dispatch message (6) to plugin listeners",""]),encoding="utf-8")
+        (skse/"threaddump-1.log").write_text("x",encoding="utf-8")
+        with mock.patch.object(modops_stability,"skyrim_pids",return_value=set()), \
+             mock.patch.object(modops_stability.time,"sleep"):
+            ev=modops_stability._stall_evidence(self.ctx,0)
+        self.assertEqual({},ev["cpu_seconds_in_10s"])
+        self.assertFalse(ev["thread_dump_sent"])
+        self.assertTrue(ev["skse_tail"][-1].startswith("dispatch message (6)"))
+        self.assertTrue(any(d.endswith("threaddump-1.log") for d in ev["thread_dumps"]))
 
     def test_dialog_titled_after_the_dll_disables_its_mod(self):
         import modops_stability

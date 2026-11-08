@@ -1048,9 +1048,78 @@ def _dialog_dlls(ctx, title):
 
 
 
-MENU_TIMEOUT = 300
+MENU_TIMEOUT = 900
+STALL_PROBE_AT = 300
 START_COMMAND = None
 MENU_SETTLE = 10
+
+
+def _process_cpu_seconds(pid):
+    """User plus kernel CPU seconds of a process, or None (Windows only)."""
+    if os.name != "nt":
+        return None
+    import ctypes
+    from ctypes import wintypes
+    k32 = ctypes.windll.kernel32
+    handle = k32.OpenProcess(0x1000, False, int(pid))  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not handle:
+        return None
+    try:
+        times = [wintypes.FILETIME() for _ in range(4)]
+        if not k32.GetProcessTimes(handle, *[ctypes.byref(t) for t in times]):
+            return None
+        ticks = lambda t: (t.dwHighDateTime << 32) | t.dwLowDateTime
+        return (ticks(times[2]) + ticks(times[3])) / 1e7
+    finally:
+        k32.CloseHandle(handle)
+
+
+def _send_thread_dump_hotkey():
+    """Crash Logger writes a thread dump on Ctrl+Shift+F12. Sent only when a
+    Skyrim window is in the foreground; returns whether it was sent."""
+    if os.name != "nt":
+        return False
+    import ctypes
+    from ctypes import wintypes
+    user32 = ctypes.windll.user32
+    owner = wintypes.DWORD()
+    user32.GetWindowThreadProcessId(user32.GetForegroundWindow(), ctypes.byref(owner))
+    if owner.value not in skyrim_pids():
+        return False
+    for vk, up in ((0x11, 0), (0x10, 0), (0x7B, 0), (0x7B, 2), (0x10, 2), (0x11, 2)):
+        user32.keybd_event(vk, 0, up, 0)
+        time.sleep(0.05)
+    return True
+
+
+def _stall_evidence(ctx, since):
+    """What the game is doing while the load has not reached the main menu:
+    CPU use over ten seconds (busy versus hung), the last skse64.log lines,
+    the plugin logs written most recently and any new Crash Logger dump."""
+    skse_dir = Path(ctx.ini) / "SKSE"
+    pids = sorted(skyrim_pids())
+    before = {pid: _process_cpu_seconds(pid) for pid in pids}
+    time.sleep(10)
+    cpu = {}
+    for pid in pids:
+        after = _process_cpu_seconds(pid)
+        if before.get(pid) is not None and after is not None:
+            cpu[str(pid)] = round(after - before[pid], 2)
+    dump_sent = _send_thread_dump_hotkey()
+    if dump_sent:
+        time.sleep(20)
+    try:
+        tail = (skse_dir / "skse64.log").read_text(encoding="utf-8", errors="replace").splitlines()[-4:]
+    except OSError:
+        tail = []
+    try:
+        recent = sorted((p for p in skse_dir.rglob("*") if p.is_file() and p.stat().st_mtime >= since),
+                        key=lambda p: p.stat().st_mtime, reverse=True)
+    except OSError:
+        recent = []
+    dumps = [str(p) for p in recent if "dump" in p.name.casefold()]
+    return {"cpu_seconds_in_10s": cpu, "thread_dump_sent": dump_sent, "thread_dumps": dumps,
+            "skse_tail": tail, "recent_logs": [p.name for p in recent[:8]]}
 
 
 def _data_loaded(ctx, since):
@@ -1098,9 +1167,18 @@ def live_soak_probe(ctx, *, minutes=6, qa_save=None):
                     "crash": latest_crash(ctx, after=baseline_mtime)}
         launched_at = time.time() - 2
         menu_ready = None
-        menu_deadline = time.monotonic() + MENU_TIMEOUT
+        started = time.monotonic()
+        menu_deadline = started + MENU_TIMEOUT
+        stall = None
         while time.monotonic() < menu_deadline:
             time.sleep(2)
+            if (stall is None and menu_ready is None
+                    and time.monotonic() - started >= STALL_PROBE_AT):
+                stall = _stall_evidence(ctx, launched_at)
+                stall["after_seconds"] = round(time.monotonic() - started)
+                print(f"[soak] no main menu after {STALL_PROBE_AT} s: "
+                      f"cpu {stall['cpu_seconds_in_10s']}, dump sent {stall['thread_dump_sent']}, "
+                      f"last {stall['skse_tail'][-1:] }", flush=True)
             dialog = skyrim_dll_dialog()
             if dialog:
                 return {"crashed": True, "reason": "DLL_DIALOG",
@@ -1113,8 +1191,11 @@ def live_soak_probe(ctx, *, minutes=6, qa_save=None):
             if menu_ready is not None and time.monotonic() - menu_ready >= MENU_SETTLE:
                 break
         else:
-            return {"crashed": True, "reason": "MAIN_MENU_TIMEOUT",
+            return {"crashed": True, "reason": "MAIN_MENU_TIMEOUT", "stall": stall,
                     "crash": latest_crash(ctx, after=baseline_mtime)}
+        if stall is not None:
+            print(f"[soak] main menu reached after {round(time.monotonic() - started)} s "
+                  "(slow load, not a hang)", flush=True)
         for _ in range(max(1, (int(minutes * 60) + 4) // 5)):
             time.sleep(5)
             if not skyrim_running():
@@ -1150,17 +1231,6 @@ def live_soak_probe(ctx, *, minutes=6, qa_save=None):
                     else:
                         ini_path.write_bytes(original_ini)
 
-
-
-STALL_LAUNCHES = 12
-
-
-def _ships_plugins(folder: Path) -> bool:
-    try:
-        return any(p.is_file() and p.suffix.lower() in (".esp", ".esm", ".esl")
-                   for p in folder.iterdir())
-    except OSError:
-        return False
 
 
 def _quarantine(ctx, mods):
@@ -1212,6 +1282,7 @@ def soak(ctx, *, minutes=6, qa_save=None, launcher=None, max_launches=MAX_LAUNCH
         trace.append({"attempt":launches,"enabled":len(active),
                       "outcome":outcome.get("reason","UNKNOWN"),
                       "dialog":outcome.get("dlls"),
+                      "stall":outcome.get("stall"),
                       "crashed":outcome.get("crashed",True)})
         return outcome
     result = None
@@ -1252,26 +1323,11 @@ def soak(ctx, *, minutes=6, qa_save=None, launcher=None, max_launches=MAX_LAUNCH
                 _modops().write_json(last_good, {"enabled_mods":enabled,
                                                  "date":dt.datetime.now(dt.timezone.utc).isoformat()})
         elif first.get("reason") == "MAIN_MENU_TIMEOUT":
-            # The load hangs before the main menu: a plugin is the usual cause
-            # (with 6 active plugins it loaded in 16 s). Bisect the mods that
-            # ship plugins, whatever the last-good list says.
-            plugin_mods=[n for n in enabled if _ships_plugins(ctx.mo2/"mods"/n)]
-            max_launches=max(max_launches, launches+STALL_LAUNCHES)
-            def stalled(candidate_enabled):
-                enabled_now=[n for n in enabled
-                             if n not in plugin_mods or n in candidate_enabled]
-                return bool(attempt(enabled_now).get("crashed",True))
-            bisected=bisect_culprit(plugin_mods,stalled,limit=max_launches-launches)
-            if bisected["culprit"]:
-                # The confirmation launch already reached the menu and stayed
-                # alive without it, so the run can go on with it quarantined.
-                result={"status":"PASS","culprits":[bisected["culprit"]],"verified":True,
-                        "reason":"MAIN_MENU_TIMEOUT","isolation":bisected}
-                dialog_culprits.append(bisected["culprit"])
-            else:
-                result={"status":"UNRESOLVED","culprits":[],"reason":"MAIN_MENU_TIMEOUT",
-                        "candidate_mods":bisected["remaining_candidates"],
-                        "isolation":bisected}
+            # Run 9 (2026-11-09) bisected the plugin mods: every half, down to
+            # 314 of 386 mods, still never reached the menu, so no single mod
+            # is the cause. Report the stall evidence instead of relaunching.
+            result={"status":"UNRESOLVED","culprits":[],"reason":"MAIN_MENU_TIMEOUT",
+                    "stall":first.get("stall"),"evidence":first.get("crash") or {}}
         elif first.get("reason") in (
                 "GAME_NOT_LAUNCHED", "DLL_DIALOG",
                 "QA_DRIVER_UNVERIFIED", "SKYRIM_ALREADY_RUNNING"):
