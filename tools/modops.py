@@ -8,6 +8,7 @@ Python standard library; Nexus website downloads are ALWAYS manual.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import ctypes
 import datetime as dt
 import fnmatch
@@ -1195,6 +1196,39 @@ def find_pgpatcher(ctx: Context):
     return None
 
 
+LOD_OUTPUT = re.compile(r"(?i)^(dyndolod output|texgen output|xlodgen .*output)")
+
+
+@contextlib.contextmanager
+def lod_outputs_disabled(ctx: Context):
+    """PGPatcher refuses to run while DynDOLOD/TexGen/xLODGen outputs are
+    active; hide those mods and their plugins, then restore both lists."""
+    modlist, plugins = ctx.profile_dir / "modlist.txt", ctx.profile_dir / "plugins.txt"
+    saved = {p: p.read_bytes() for p in (modlist, plugins) if p.is_file()}
+    hidden = []
+    if modlist in saved:
+        lines = saved[modlist].decode("utf-8-sig").splitlines()
+        out = []
+        for line in lines:
+            if line[:1] == "+" and LOD_OUTPUT.match(line[1:]):
+                hidden.append(line[1:])
+                line = "-" + line[1:]
+            out.append(line)
+        write_text(modlist, "\n".join(out) + "\n")
+    if hidden and plugins in saved:
+        names = {f.name.casefold() for m in hidden for f in (ctx.mo2 / "mods" / m).glob("*.es[pml]")}
+        lines = saved[plugins].decode("utf-8-sig").splitlines()
+        write_text(plugins, "\n".join(l[1:] if l[:1] == "*" and l[1:].casefold() in names else l
+                                      for l in lines) + "\n")
+    if hidden:
+        print("[generate] LOD outputs hidden for PGPatcher: " + ", ".join(hidden))
+    try:
+        yield
+    finally:
+        for path, data in saved.items():
+            path.write_bytes(data)
+
+
 def generate(ctx: Context, entries):
     # Stable across the first generation creating its own output directories.
     manifest = [(e["name"], installed_meta(ctx, e).get("sha256") or e.get("version") or "")
@@ -1229,7 +1263,8 @@ def generate(ctx: Context, entries):
                 raise ModopsError("PGPatcher Output missing: install PGPatcher or set MODOPS_PGPATCHER_EXE")
             else:
                 output.mkdir(parents=True, exist_ok=True)
-                run_mo2_generator(ctx, exe, ["--autostart"], "PGPatcher")
+                with lod_outputs_disabled(ctx):
+                    run_mo2_generator(ctx, exe, ["--autostart"], "PGPatcher")
                 write_json(state, {"modlist_sha256": plan_hash, "generator": "PGPatcher"})
                 touched = True
     missing_prebuilt = [e["name"] for e in entries
