@@ -1431,7 +1431,12 @@ def skyrim_running():
 
 def launch(ctx: Context, timeout=180):
     from modops_stability import skyrim_pids, skyrim_dll_dialog
-    if skyrim_running() or skyrim_pids():
+    # The soak's QA session was just force-stopped; give it time to exit.
+    for _ in range(15):
+        if not (skyrim_running() or skyrim_pids()):
+            break
+        time.sleep(2)
+    else:
         raise ModopsError("[launch] SkyrimSE.exe already running; refusing second launch")
     backup_saves(ctx)  # mandatory immediately before EVERY launch
     cmd = [str(ctx.mo2 / "ModOrganizer.exe"), "-p", ctx.profile, "moshortcut://:SKSE"]

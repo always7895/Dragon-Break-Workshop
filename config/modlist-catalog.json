@@ -915,7 +915,8 @@
   },
   {
    "name": "CoMAP 4.4.0",
-   "enabled": true,
+   "enabled": false,
+   "disabled_reason": "needs MapMarkerFramework.dll, which must be recompiled for Skyrim 1.7.104",
    "priority": 55,
    "kind": "nexus",
    "modid": 56123,
@@ -2265,7 +2266,8 @@
   },
   {
    "name": "BFCO - Attack Behavior Framework",
-   "enabled": true,
+   "enabled": false,
+   "disabled_reason": "SKSE DLL raised a blocking error box on Skyrim 1.7.104 (soak 2026-11-08)",
    "priority": 149,
    "kind": "nexus",
    "modid": 117052,

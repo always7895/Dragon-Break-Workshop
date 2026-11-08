@@ -300,10 +300,22 @@ class FinalLaunchSmoke(FakeMO2, unittest.TestCase):
     def test_final_launch_rejects_existing_and_checks_dialog_and_survival(self):
         import modops_stability
         with mock.patch.object(modops,"skyrim_running",return_value=True), \
+             mock.patch.object(modops.time,"sleep") as slept, \
              mock.patch.object(modops.subprocess,"Popen") as started:
             with self.assertRaisesRegex(modops.ModopsError,"already running"):
                 modops.launch(self.ctx)
             started.assert_not_called()
+            self.assertEqual(15,slept.call_count)
+        # A QA session that is still exiting is waited for, then launch proceeds.
+        with mock.patch.object(modops,"skyrim_running",side_effect=[True,False]), \
+             mock.patch.object(modops_stability,"skyrim_pids",side_effect=[set(),{99},{99}]), \
+             mock.patch.object(modops_stability,"skyrim_dll_dialog",return_value=None), \
+             mock.patch.object(modops,"backup_saves"), \
+             mock.patch.object(modops.subprocess,"Popen"), \
+             mock.patch.object(modops.time,"monotonic",side_effect=[0,0,0,1,61]), \
+             mock.patch.object(modops.time,"sleep"), \
+             mock.patch("builtins.print"):
+            self.assertTrue(modops.launch(self.ctx,timeout=10))
         with mock.patch.object(modops,"skyrim_running",return_value=False), \
              mock.patch.object(modops_stability,"skyrim_pids",side_effect=[set(),{99},{99}]), \
              mock.patch.object(modops_stability,"skyrim_dll_dialog",return_value=None), \

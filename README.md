@@ -57,7 +57,7 @@ For identified dirty plugins, add names under dirty_plugins. If MODOPS_XEDIT_EXE
 
 ## Large lists: capacity, stability and unattended QA (Addendum 2)
 
-The enabled catalogue now has **392 entries** (445 total). Its **13-component mandatory stability baseline** includes SKSE 2.3.1, Address Library 13, SSE Engine Fixes 7.0.21-beta5 and Part 2 root preloader, Crash Logger 1.27.0, Display Tweaks 0.5.25, powerofthree's Tweaks 1.17.1, Scrambled Updates 1.2.0, Papyrus Tweaks NG 4.2.1, Actor Limit Fix 9, NGIO 1.6.14, Grass Cache Helper NG 1.0.2 and Bug Fixes SSE 10. Versions and official source pages are in config/modlist-catalog.json under stability_baseline.
+The enabled catalogue now has **390 entries** (445 total). Its **13-component mandatory stability baseline** includes SKSE 2.3.1, Address Library 13, SSE Engine Fixes 7.0.21-beta5 and Part 2 root preloader, Crash Logger 1.27.0, Display Tweaks 0.5.25, powerofthree's Tweaks 1.17.1, Scrambled Updates 1.2.0, Papyrus Tweaks NG 4.2.1, Actor Limit Fix 9, NGIO 1.6.14, Grass Cache Helper NG 1.0.2 and Bug Fixes SSE 10. Versions and official source pages are in config/modlist-catalog.json under stability_baseline.
 
 **Compatibility qualification is not assumed:** Engine Fixes beta 7.0.21 and Scrambled Bugs 21 remain UNVERIFIED for the exact 1.7.104 native runtime; Papyrus Tweaks NG is experimental. Missing, disabled, version-mismatched or unidentifiable mandatory installed components prevent go from launching. Engine Fixes Part 2 must place d3dx9_42.dll in the game root; for an owner-supplied archive set MODOPS_ENGINE_PART2_ARCHIVE and MODOPS_ENGINE_PART2_SHA256. The pipeline is resumable when a prerequisite is missing; do not mistake dry-run or passing smoke tests for a working 3000-mod game.
 
