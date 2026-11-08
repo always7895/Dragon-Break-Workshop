@@ -1293,6 +1293,24 @@ def find_pgpatcher(ctx: Context):
     return None
 
 
+def carry_pgpatcher_settings(ctx: Context, exe: Path):
+    """PGPatcher keeps its settings beside the exe; a fresh version without
+    them opens the first-run dialog and --autostart stops. Reuse the last
+    known settings, and keep a copy that survives prune."""
+    target = exe.parent / "cfg" / "settings.json"
+    saved = ctx.mo2 / "modops" / "pgpatcher-settings.json"
+    if not target.is_file():
+        sources = [p for p in (ctx.mo2 / "mods").glob("PGPatcher*/**/cfg/settings.json") if p != target]
+        source = max(sources, key=lambda p: p.stat().st_mtime) if sources else saved
+        if source.is_file():
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, target)
+            print(f"[generate] PGPatcher settings carried over from {source}")
+    if target.is_file():
+        saved.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(target, saved)
+
+
 LOD_OUTPUT = re.compile(r"(?i)^(dyndolod output|texgen output|xlodgen .*output|pgpatcher output)")
 
 
@@ -1362,6 +1380,7 @@ def generate(ctx: Context, entries):
             elif exe is None:
                 raise ModopsError("PGPatcher Output missing: install PGPatcher or set MODOPS_PGPATCHER_EXE")
             else:
+                carry_pgpatcher_settings(ctx, exe)
                 previous = output.with_name(output.name + ".modops-prev")
                 if previous.exists():
                     shutil.rmtree(previous)

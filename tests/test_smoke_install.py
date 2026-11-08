@@ -102,6 +102,18 @@ class PGPatcherSmoke(FakeMO2, unittest.TestCase):
         self.assertEqual("--autostart", argv[5])
         self.assertTrue((self.mo2 / "mods" / "PGPatcher Output" / ".modops-generate.json").is_file())
 
+    def test_new_pgpatcher_version_reuses_previous_settings(self):
+        old = self.mo2 / "mods" / "PGPatcher 2.1.1" / "PGPatcher" / "cfg" / "settings.json"
+        old.parent.mkdir(parents=True)
+        old.write_text('{"params": {}}', encoding="utf-8")
+        exe = self.mo2 / "mods" / "PGPatcher 2.4.0" / "PGPatcher" / "PGPatcher.exe"
+        exe.parent.mkdir(parents=True)
+        exe.write_bytes(b"synthetic")
+        self.assertEqual(exe, modops.find_pgpatcher(self.ctx))
+        modops.carry_pgpatcher_settings(self.ctx, exe)
+        self.assertEqual('{"params": {}}', (exe.parent / "cfg" / "settings.json").read_text(encoding="utf-8"))
+        self.assertTrue((self.mo2 / "modops" / "pgpatcher-settings.json").is_file())
+
     def test_pgpatcher_failure_restores_prior_output_byte_for_byte(self):
         entry=self.entry("PGPatcher Output",kind="generated")
         output=self.mo2/"mods"/"PGPatcher Output"
