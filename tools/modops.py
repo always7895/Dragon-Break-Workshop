@@ -1855,13 +1855,17 @@ def run_go(args):
     scale = load_json(ctx.catalogue).get("scale", {})
     if scale.get("grass_precache", False) and grass["status"] == "NEEDS_PRECACHE":
         print("[grass] invoking documented unattended grass precache helper (owner-supplied)")
-        grass = grass_precache(ctx, execute=True,
-                  timeout_seconds=int(scale.get("grass_timeout_seconds", 10800)))
+        try:
+            grass = grass_precache(ctx, execute=True,
+                      timeout_seconds=int(scale.get("grass_timeout_seconds", 10800)))
+        except ValueError as exc:
+            # A missing cache only means less grass, never a crash; do not block launch.
+            grass = {"status": "SKIPPED", "reason": str(exc)}
         write_json(ctx.profile_dir/"modops-grass-status.json",grass)
     if scale.get("grass_precache", False) and grass["status"] not in (
             "PASS","ALREADY_DONE","PREGENERATED"):
-        raise ModopsError("NGIO grass precache incomplete; see modops-grass-status.json. "
-                          "Provide an already-generated cache or MODOPS_GRASS_PRECACHE_EXE.")
+        print("[grass] WARNING: no grass cache yet; grass stays sparse until it is precached "
+              "(MO2 Precache Grass or MODOPS_GRASS_PRECACHE_EXE)")
     print("[baseline] every listed stability component must be installed/enabled")
     baseline=baseline_status(ctx,entries)
     write_json(ctx.profile_dir/"modops-baseline.json",baseline)
