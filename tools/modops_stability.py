@@ -263,7 +263,9 @@ def _section_values(text, settings):
         if header:
             section = header.group(1).casefold()
             continue
-        key = re.match(r"^\s*([A-Za-z][A-Za-z0-9_]*)\s*=", line)
+        # Skyrim keys can contain spaces ("bFull Screen"); a miss here
+        # appended a duplicate line on every go.
+        key = re.match(r"^\s*([A-Za-z][A-Za-z0-9_ ]*?)\s*=", line)
         if key:
             existing[(section, key.group(1).casefold())] = index
     for (sec, key), value in settings.items():

@@ -319,6 +319,9 @@ class ScaleTuneBaselineSmoke(FakeMO2, unittest.TestCase):
         self.assertIn("LocalSettings = true",(self.ctx.profile_dir/"settings.ini").read_text(encoding="utf-8"))
         self.assertIn("bUseCombinedObjects = 1",(self.ctx.profile_dir/"Skyrim.ini").read_text(encoding="utf-8"))
         self.assertIn("bAlwaysActive = 1",(self.ctx.profile_dir/"Skyrim.ini").read_text(encoding="utf-8"))
+        tune(self.ctx,fps=60)  # a second go must not duplicate keys with spaces
+        prefs=(self.ctx.profile_dir/"SkyrimPrefs.ini").read_text(encoding="utf-8")
+        self.assertEqual(1,prefs.count("bFull Screen"))
         modops.restore(Path(result["snapshot"]))
         self.assertEqual(old,engine.read_bytes())
 
