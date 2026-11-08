@@ -374,6 +374,25 @@ class SoakIsolationSmoke(FakeMO2, unittest.TestCase):
         result=modops_stability.soak(self.ctx,launcher=probe,minutes=1)
         self.assertEqual(["Infinity UI 2.1.3 1.7.104"],result["dll_dialog_disabled"])
 
+    def test_dialog_titled_after_the_dll_disables_its_mod(self):
+        import modops_stability
+        self.ctx.profile_dir.mkdir()
+        modops.write_text(self.ctx.profile_dir/"settings.ini","LocalSaves=true\n")
+        modops.write_text(self.ctx.profile_dir/"modlist.txt","+SmoothCam Unofficial Patch 2\n+Other\n")
+        for mod,dll in (("SmoothCam Unofficial Patch 2","SmoothCam.dll"),("Other","Other.dll")):
+            folder=self.mo2/"mods"/mod/"SKSE"/"Plugins"
+            folder.mkdir(parents=True)
+            (folder/dll).write_bytes(b"x")
+        calls=[]
+        def probe(ctx,minutes,qa_save):
+            calls.append(True)
+            return ({"crashed":True,"reason":"DLL_DIALOG","dlls":["SmoothCamera"]}
+                    if len(calls)==1 else
+                    {"crashed":False,"process_alive":True,"verified":True})
+        result=modops_stability.soak(self.ctx,launcher=probe,minutes=1)
+        self.assertEqual(["SmoothCam Unofficial Patch 2"],result["dll_dialog_disabled"])
+        self.assertEqual(["SmoothCamera"],result["trace"][0]["dialog"])
+
 
 class GrassPrecacheSmoke(FakeMO2, unittest.TestCase):
     def test_missing_grass_helper_never_claims_success(self):

@@ -1185,6 +1185,7 @@ def soak(ctx, *, minutes=6, qa_save=None, launcher=None, max_launches=MAX_LAUNCH
         launches += 1
         trace.append({"attempt":launches,"enabled":len(active),
                       "outcome":outcome.get("reason","UNKNOWN"),
+                      "dialog":outcome.get("dlls"),
                       "crashed":outcome.get("crashed",True)})
         return outcome
     result = None
@@ -1201,9 +1202,12 @@ def soak(ctx, *, minutes=6, qa_save=None, launcher=None, max_launches=MAX_LAUNCH
                 if not providers and not dll.endswith(".dll"):
                     # A plugin's own box carries its display name, not its DLL.
                     key=re.sub(r"[^a-z0-9]","",dll)
-                    providers=[m for m in enabled if key and
-                               re.sub(r"[^a-z0-9]","",m.casefold()).startswith(key)
-                               and any((ctx.mo2/"mods"/m).rglob("*.dll"))]
+                    def alnum(text): return re.sub(r"[^a-z0-9]","",text.casefold())
+                    # Match the title against the mod name or one of its DLL
+                    # names ("SmoothCamera" box from SmoothCam.dll).
+                    providers=[m for m in enabled if key and any(
+                        (alnum(m).startswith(key) or key.startswith(alnum(f.stem)) and len(alnum(f.stem))>=4)
+                        for f in (ctx.mo2/"mods"/m).rglob("*.dll"))]
                 if providers:
                     owners.append(providers[-1])  # last MO2 priority is VFS winner
             owners=list(dict.fromkeys(owners))
@@ -1230,9 +1234,12 @@ def soak(ctx, *, minutes=6, qa_save=None, launcher=None, max_launches=MAX_LAUNCH
                 _modops().write_json(last_good, {"enabled_mods":enabled,
                                                  "date":dt.datetime.now(dt.timezone.utc).isoformat()})
         elif first.get("reason") in (
-                "GAME_NOT_LAUNCHED", "MAIN_MENU_TIMEOUT",
+                "GAME_NOT_LAUNCHED", "MAIN_MENU_TIMEOUT", "DLL_DIALOG",
                 "QA_DRIVER_UNVERIFIED", "SKYRIM_ALREADY_RUNNING"):
+            # A dialog whose owner is unknown is not a crash: bisecting it
+            # only relaunches the same box. Report its title instead.
             result={"status":"UNRESOLVED","culprits":[],"reason":first["reason"],
+                    "dialog":first.get("dlls"),
                     "evidence":first.get("crash") or {}}
         else:
             crash=first.get("crash") or {}
