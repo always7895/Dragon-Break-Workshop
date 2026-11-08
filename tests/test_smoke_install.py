@@ -438,3 +438,55 @@ class HotPathSmoke(FakeMO2, unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PruneAndFomodSmoke(FakeMO2, unittest.TestCase):
+    def test_prune_keeps_catalogue_mods_and_newest_backups(self):
+        mods = self.mo2 / "mods"
+        for name in ("Keep", "Old 1.0", "SKSE Scripts"):
+            (mods / name).mkdir()
+            (mods / name / "f.txt").write_text("x", encoding="utf-8")
+        os.chmod(mods / "Old 1.0" / "f.txt", 0o444)
+        states = self.mo2 / "modops" / "states"
+        states.mkdir(parents=True)
+        modops.write_json(states / "a.json", {"name": "Keep"})
+        modops.write_json(states / "b.json", {"name": "Old 1.0"})
+        (self.mo2 / "downloads" / "x.7z").write_bytes(b"a")
+        (self.mo2 / "downloads" / "x.7z.meta").write_text("m", encoding="utf-8")
+        (self.mo2 / "downloads" / "modops-nexus-click.html").write_text("p", encoding="utf-8")
+        for i in range(5):
+            (self.base / "backups" / f"snapshot-2026110{i}T000000Z-aaa").mkdir(parents=True)
+            (self.base / "backups" / f"saves-2026110{i}T000000Z-aaa").mkdir(parents=True)
+        report = modops.prune(self.ctx, [self.entry("Keep")])
+        self.assertEqual(["Old 1.0"], report["mods"])
+        self.assertTrue((mods / "Keep").is_dir() and (mods / "SKSE Scripts").is_dir())
+        self.assertEqual(["b.json"], report["states"])
+        self.assertEqual(["x.7z"], report["archives"])
+        self.assertFalse((self.mo2 / "downloads" / "x.7z.meta").exists())
+        self.assertTrue((self.mo2 / "downloads" / "modops-nexus-click.html").exists())
+        left = sorted(p.name for p in (self.base / "backups").iterdir())
+        self.assertEqual(6, len(left))
+        self.assertIn("snapshot-20261104T000000Z-aaa", left)
+        self.assertNotIn("saves-20261101T000000Z-aaa", left)
+
+    def test_fomod_choice_matches_step_group_and_option(self):
+        src = self.base / "src"
+        (src / "fomod").mkdir(parents=True)
+        for opt in ("A", "B"):
+            (src / opt).mkdir()
+            (src / opt / f"{opt}.esp").write_bytes(b"x")
+        (src / "fomod" / "ModuleConfig.xml").write_text(
+            "<config><installSteps><installStep name='Body Types'><optionalFileGroups>"
+            "<group name='Female Body Type' type='SelectExactlyOne'><plugins>"
+            "<plugin name='CBBE'><files><folder source='A' destination=''/></files></plugin>"
+            "<plugin name='CBBE 3BA'><files><folder source='B' destination=''/></files></plugin>"
+            "</plugins></group></optionalFileGroups></installStep></installSteps></config>",
+            encoding="utf-8")
+        target = self.base / "out"
+        target.mkdir()
+        self.ctx.rules = {"fomod_choices": {"1:2": ["Body Types / Female Body Type / CBBE 3BA"]}}
+        answers = modops.assemble_fomod(src, target, self.ctx.rules,
+                                        self.entry("W", modid=1, fileid=2))
+        self.assertEqual(["Female Body Type / CBBE 3BA"], answers)
+        self.assertTrue((target / "B.esp").is_file())
+        self.assertFalse((target / "A.esp").exists())

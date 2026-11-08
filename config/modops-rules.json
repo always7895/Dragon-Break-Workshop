@@ -21,11 +21,6 @@
       "dll": "AutoInputSwitch.dll",
       "reason": "both of its hooks (MapToUserEvent, IsGamepadConnected) fail to install on this stack, so it switches nothing; 1.3.1 is the latest",
       "evidence": "2026-09-27 AutoInputSwitch.log in private-evidence/project-final/evidence/t6-interior-mcm-20260927/launch4-mcm: [critical] Failed to install ... hook"
-    },
-    {
-      "mod_glob": "Nordic UI - *Start Menu*",
-      "reason": "owner decision 2026-09-27: stays disabled; its startmenu.swf loses to the zh-TW overlay and CHT - Permanent Vanilla StartMenu Runtime Repair anyway",
-      "evidence": "2026-09-27 nexus-check: disabled since the baseline, 1.1 -> 2.0.1, renamed Nordic UI - Start Menu Patches and Fixes (the glob covers both names)"
     }
   ],
   "fomod_choices": {
@@ -40,46 +35,6 @@
       "mod_glob": "*CBPC*",
       "group": "Body Shape",
       "option_substring": "CBBE Curvy"
-    },
-    {
-      "mod_glob": "BFCO - Attack Behavior Framework*",
-      "group": "GameVersion 游戏版本",
-      "option_substring": "1.5.97-1.6+"
-    },
-    {
-      "mod_glob": "BFCO - Attack Behavior Framework*",
-      "group": "MCM language 语言",
-      "option_substring": "English"
-    },
-    {
-      "mod_glob": "BFCO - Attack Behavior Framework*",
-      "group": "PreInput Style 预输入风格",
-      "option_substring": "A-From HitFrame"
-    },
-    {
-      "mod_glob": "CoMAP*",
-      "group": "Configs",
-      "option_substring": null
-    },
-    {
-      "mod_glob": "CoMAP*",
-      "group": "Obscured Undiscovered Options",
-      "option_substring": "NORDIC UI Default Question Mark"
-    },
-    {
-      "mod_glob": "CoMAP*",
-      "group": "Khajiit Caravan Markers",
-      "option_substring": null
-    },
-    {
-      "mod_glob": "CoMAP*",
-      "group": "Jorrvaskr Map Marker",
-      "option_substring": null
-    },
-    {
-      "mod_glob": "CoMAP*",
-      "group": "Vigilants of Stendarr Map Marker",
-      "option_substring": null
     },
     {
       "mod_glob": "Completionist*",

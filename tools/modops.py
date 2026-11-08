@@ -564,13 +564,17 @@ def assemble_fomod(extracted: Path, target: Path, rules: dict, entry: dict):
     required = doc.find("requiredInstallFiles")
     if required is not None:
         install_sources(required, root, target)
-    for group in doc.findall(".//optionalFileGroups/group"):
+    steps = doc.findall(".//installStep") or [doc]
+    groups = [(step.get("name", ""), group) for step in steps
+              for group in step.findall(".//optionalFileGroups/group")]
+    for step_name, group in groups:
         choices = group.findall("plugins/plugin")
         kind = group.get("type", "SelectExactlyOne")
         selected = []
         for choice in choices:
             title = choice.get("name", "")
-            if any(p and p.lower() in (group.get("name", "") + " / " + title).lower() for p in prefs):
+            label = f"{step_name} / {group.get('name', '')} / {title}".lower()
+            if any(p and p.lower() in label for p in prefs):
                 selected.append(choice)
         if not selected and kind in ("SelectExactlyOne", "SelectAtLeastOne", "SelectAll") and choices:
             selected = choices if kind == "SelectAll" else [choices[0]]
@@ -1275,7 +1279,8 @@ def find_pgpatcher(ctx: Context):
         return Path(configured)
     mods = ctx.mo2 / "mods"
     if mods.is_dir():
-        for folder in sorted(mods.glob("PGPatcher*")):
+        # Newest versioned folder first; an older one may remain until prune.
+        for folder in sorted(mods.glob("PGPatcher*"), reverse=True):
             for exe in folder.rglob("PGPatcher.exe"):
                 return exe
     return None
@@ -2028,8 +2033,62 @@ def run_go(args):
         write_json(ctx.profile_dir/"modops-baseline.json",post_soak)
         raise ModopsError("QA isolation disabled a mandatory stability component; see modops-baseline.json")
     repair_active_masters(ctx)
+    print("[prune] delete mods, archives and old backups the catalogue no longer needs")
+    prune(ctx,entries)
     print("[launch] formal-save backup and MO2/SKSE startup")
     return 0 if launch(ctx,timeout=args.launch_timeout) else 1
+
+
+KEEP_BACKUPS = 3
+
+
+def _rmtree(path: Path):
+    def unlock(func, target, _exc):
+        os.chmod(target, 0o700)
+        func(target)
+    shutil.rmtree(path, onerror=unlock)
+
+
+def prune(ctx: Context, entries):
+    """Runs only after a passing soak: the kept set is known to boot."""
+    keep = {e["name"].casefold() for e in entries} | {"skse scripts"}
+    report = {"schema": "modops.prune.v1", "mods": [], "states": [], "archives": [], "backups": []}
+    mods = ctx.mo2 / "mods"
+    if mods.is_dir():
+        for folder in sorted(mods.iterdir()):
+            if folder.is_dir() and folder.name.casefold() not in keep:
+                _rmtree(folder)
+                report["mods"].append(folder.name)
+    states = ctx.mo2 / "modops" / "states"
+    if states.is_dir():
+        for state in sorted(states.glob("*.json")):
+            try:
+                name = load_json(state).get("name", "")
+            except (OSError, ValueError):
+                name = ""
+            if name.casefold() not in keep:
+                state.unlink()
+                report["states"].append(state.name)
+    if ctx.downloads.is_dir():
+        # Installed mods never read their archives again.
+        for archive in sorted(ctx.downloads.iterdir()):
+            if archive.is_file() and archive.suffix.lower() in DOWNLOAD_SUFFIXES:
+                archive.unlink()
+                meta = archive.with_name(archive.name + ".meta")
+                if meta.is_file():
+                    meta.unlink()
+                report["archives"].append(archive.name)
+    if ctx.backup.is_dir():
+        for prefix in ("snapshot-", "saves-"):
+            old = sorted((p for p in ctx.backup.iterdir()
+                          if p.is_dir() and p.name.startswith(prefix)), reverse=True)[KEEP_BACKUPS:]
+            for folder in old:
+                _rmtree(folder)
+                report["backups"].append(folder.name)
+    write_json(ctx.profile_dir / "modops-prune.json", report)
+    print(f"[prune] removed {len(report['mods'])} mod folders, {len(report['archives'])} archives, "
+          f"{len(report['backups'])} old backups")
+    return report
 
 
 def run_update(args):

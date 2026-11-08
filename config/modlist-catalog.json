@@ -57,22 +57,6 @@
    "file_version": "3.3.0"
   },
   {
-   "name": "Cleaned Vanilla Masters - E115",
-   "enabled": false,
-   "priority": 3,
-   "kind": "local",
-   "modid": 0,
-   "version": "",
-   "archive": "",
-   "fileid": null,
-   "resolution": null,
-   "plugins": [
-    "Dawnguard.esm",
-    "HearthFires.esm",
-    "Update.esm"
-   ]
-  },
-  {
    "name": "DynDOLOD Output - E115",
    "enabled": true,
    "priority": 4,
@@ -229,32 +213,6 @@
    "file_version": "1.15.1"
   },
   {
-   "name": "__FastTrack_Canary_SpellTome_Runtime_Delta_001",
-   "enabled": false,
-   "priority": 14,
-   "kind": "local",
-   "modid": 0,
-   "version": "",
-   "archive": "",
-   "fileid": null,
-   "resolution": null,
-   "plugins": [
-    "CHT_Mysticism_SpellTome_Runtime_Delta7.esp"
-   ]
-  },
-  {
-   "name": "__FastTrack_Canary_Batch010_Recovery",
-   "enabled": false,
-   "priority": 15,
-   "kind": "local",
-   "modid": 0,
-   "version": "",
-   "archive": "",
-   "fileid": null,
-   "resolution": null,
-   "plugins": []
-  },
-  {
    "name": "zz - FastLean V8 Unified Taiwan CHT Overlay",
    "enabled": true,
    "priority": 16,
@@ -387,18 +345,6 @@
     "priestsgrantblessings.esp",
     "secretofrorikstead.esp"
    ]
-  },
-  {
-   "name": "__FastTrack_Canary_Overlay",
-   "enabled": false,
-   "priority": 17,
-   "kind": "local",
-   "modid": 0,
-   "version": "",
-   "archive": "",
-   "fileid": null,
-   "resolution": null,
-   "plugins": []
   },
   {
    "name": "CHT - Completionist Startup Banner Runtime Recovery",
@@ -900,36 +846,6 @@
    "file_version": "3.0.4"
   },
   {
-   "name": "MapMarkerFramework 2.2.2 (CoMAP DLL)",
-   "enabled": false,
-   "disabled_reason": "must be recompiled for new address library on Skyrim 1.7.104",
-   "priority": 54,
-   "kind": "nexus",
-   "modid": 56123,
-   "version": "2.2.2",
-   "archive": "MapMarkerFramework-2.2.2.7z",
-   "fileid": null,
-   "resolution": null,
-   "plugins": [],
-   "variants": {}
-  },
-  {
-   "name": "CoMAP 4.4.0",
-   "enabled": false,
-   "disabled_reason": "needs MapMarkerFramework.dll, which must be recompiled for Skyrim 1.7.104",
-   "priority": 55,
-   "kind": "nexus",
-   "modid": 56123,
-   "version": "4.4.0",
-   "archive": "CoMAP-56123-4-4-0-1779986964.zip",
-   "fileid": 757156,
-   "resolution": null,
-   "plugins": [],
-   "file_name": "CoMAP",
-   "variants": {},
-   "file_version": "4.4.0"
-  },
-  {
    "name": "NORDIC UI - QuickLoot IE 3.3 Patch-1.1",
    "enabled": true,
    "priority": 56,
@@ -1075,21 +991,6 @@
    "plugins": []
   },
   {
-   "name": "Nordic UI - Clean Start Menu - AE 1170",
-   "enabled": false,
-   "priority": 66,
-   "kind": "nexus",
-   "modid": 118936,
-   "version": "1.1",
-   "archive": "Nordic UI - Clean Start Menu - AE 1170-118936-1-1-1751850306.zip",
-   "fileid": 644858,
-   "resolution": null,
-   "plugins": [],
-   "file_name": "Nordic UI - Clean Start Menu - AE 1170",
-   "variants": {},
-   "file_version": "1.1"
-  },
-  {
    "name": "NORDIC UI - Interface Overhaul",
    "enabled": true,
    "priority": 67,
@@ -1103,18 +1004,6 @@
    "file_name": "NORDIC UI",
    "variants": {},
    "file_version": "2.4.1"
-  },
-  {
-   "name": "Loading Menu Overhaul 1.0",
-   "enabled": false,
-   "priority": 68,
-   "kind": "local",
-   "modid": 0,
-   "version": "",
-   "archive": "",
-   "fileid": null,
-   "resolution": null,
-   "plugins": []
   },
   {
    "name": "Desktop Splash Screen 1.0.1",
@@ -1216,21 +1105,6 @@
    "plugins": [],
    "repo": "powerof3/EnhancedDeathCamera",
    "tag": "v2.1.3"
-  },
-  {
-   "name": "Immersive Equipment Displays 1.7.4",
-   "enabled": false,
-   "priority": 76,
-   "kind": "nexus",
-   "modid": 62001,
-   "version": "1.7.4",
-   "archive": "Immersive Equipment Displays for 1.6.629 and newer-62001-1-7-4-1702213373.zip",
-   "fileid": 450465,
-   "resolution": null,
-   "plugins": [],
-   "file_name": "Immersive Equipment Displays for 1.6.629 and newer",
-   "variants": {},
-   "file_version": "1.7.4"
   },
   {
    "name": "A Quality World Map 9.0.1VF",
@@ -2064,18 +1938,6 @@
    "plugins": []
   },
   {
-   "name": "V68 T0 - Training Dummies2K",
-   "enabled": false,
-   "priority": 134,
-   "kind": "local",
-   "modid": 0,
-   "version": "",
-   "archive": "",
-   "fileid": null,
-   "resolution": null,
-   "plugins": []
-  },
-  {
    "name": "V68 T0 - Torch Permanent Embers XD",
    "enabled": true,
    "priority": 135,
@@ -2103,18 +1965,6 @@
    "name": "V68 T0 - Flagon2K",
    "enabled": true,
    "priority": 137,
-   "kind": "local",
-   "modid": 0,
-   "version": "",
-   "archive": "",
-   "fileid": null,
-   "resolution": null,
-   "plugins": []
-  },
-  {
-   "name": "V68 T0 - Metal Cage2K",
-   "enabled": false,
-   "priority": 138,
    "kind": "local",
    "modid": 0,
    "version": "",
@@ -2181,18 +2031,6 @@
    "plugins": []
   },
   {
-   "name": "Precision - NPC Combat Fix",
-   "enabled": false,
-   "priority": 143,
-   "kind": "local",
-   "modid": 0,
-   "version": "",
-   "archive": "",
-   "fileid": null,
-   "resolution": null,
-   "plugins": []
-  },
-  {
    "name": "Precision - Attack Collision Fixes",
    "enabled": true,
    "priority": 144,
@@ -2225,22 +2063,6 @@
    "file_version": "2.0.6"
   },
   {
-   "name": "Accurate Projectile Collision 2.0.0",
-   "enabled": false,
-   "disabled_reason": "failed to open address library file on Skyrim 1.7.104",
-   "priority": 146,
-   "kind": "nexus",
-   "modid": 188551,
-   "version": "2.0.0",
-   "archive": "Accurate Projectile Collision 2.0.0.zip",
-   "fileid": 791424,
-   "resolution": null,
-   "plugins": [],
-   "file_name": "Accurate Projectile Collision - Version 2.0.0",
-   "variants": {},
-   "file_version": "2.0.0"
-  },
-  {
    "name": "BFCO - Vanilla Attack - NPC",
    "enabled": true,
    "priority": 147,
@@ -2263,24 +2085,6 @@
    "fileid": null,
    "resolution": null,
    "plugins": []
-  },
-  {
-   "name": "BFCO - Attack Behavior Framework",
-   "enabled": false,
-   "disabled_reason": "SKSE DLL raised a blocking error box on Skyrim 1.7.104 (soak 2026-11-08)",
-   "priority": 149,
-   "kind": "nexus",
-   "modid": 117052,
-   "version": "3.100.5.0",
-   "archive": "BFCO - Attack Behavior Framework 117052 3.100.5 2026-07-19T15-30Z MWx0rvQ4L.zip",
-   "fileid": 778630,
-   "resolution": null,
-   "plugins": [
-    "SCSI-ACTbfco-Main.esp"
-   ],
-   "file_name": "BFCO - Attack Behavior Framework",
-   "variants": {},
-   "file_version": "3.100.5"
   },
   {
    "name": "DtryKeyUtil 1.7.99 Compatibility Patch 1",
@@ -2359,21 +2163,6 @@
    "file_name": "Pandora XPMSE Behavior Patch",
    "variants": {},
    "file_version": "1.0.0"
-  },
-  {
-   "name": "Skeleton Auto Patch",
-   "enabled": false,
-   "priority": 155,
-   "kind": "nexus",
-   "modid": 176724,
-   "version": "d2026.8.5.0",
-   "archive": "Skeleton Auto Patch-176724-v1-0-4-1777223954.zip",
-   "fileid": 746196,
-   "resolution": null,
-   "plugins": [],
-   "file_name": "Skeleton Auto Patch",
-   "variants": {},
-   "file_version": "v1.0.4"
   },
   {
    "name": "PayloadInterpreter 1.7.104 Update 2",
@@ -2500,24 +2289,6 @@
    "file_version": "2.15.1"
   },
   {
-   "name": "Mundus 1.14.2",
-   "enabled": false,
-   "priority": 164,
-   "kind": "nexus",
-   "modid": 33411,
-   "version": "1.14.2",
-   "archive": "Mundus - A Standing Stone Overhaul-33411-1-14-2-1755449148.7z",
-   "fileid": 656616,
-   "resolution": null,
-   "plugins": [
-    "Mundus.esp",
-    "MundusUSSEP.esp"
-   ],
-   "file_name": "Mundus - A Standing Stone Overhaul",
-   "variants": {},
-   "file_version": "1.14.2"
-  },
-  {
    "name": "Arena 1.2.0",
    "enabled": true,
    "priority": 165,
@@ -2533,40 +2304,6 @@
    "file_name": "Arena - An Encounter Zone Overhaul",
    "variants": {},
    "file_version": "1.2.0"
-  },
-  {
-   "name": "Mysticism 2.4.2",
-   "enabled": false,
-   "priority": 166,
-   "kind": "nexus",
-   "modid": 27839,
-   "version": "2.4.2",
-   "archive": "Mysticism - A Magic Overhaul-27839-2-4-2-1712790317.7z",
-   "fileid": 489424,
-   "resolution": null,
-   "plugins": [
-    "MysticismMagic.esp"
-   ],
-   "file_name": "Mysticism - A Magic Overhaul",
-   "variants": {},
-   "file_version": "2.4.2"
-  },
-  {
-   "name": "Adamant 5.9.2",
-   "enabled": false,
-   "priority": 167,
-   "kind": "nexus",
-   "modid": 30191,
-   "version": "5.9.2",
-   "archive": "Adamant - A Perk Overhaul-30191-5-9-2-1715101901.7z",
-   "fileid": 498819,
-   "resolution": null,
-   "plugins": [
-    "Adamant.esp"
-   ],
-   "file_name": "Adamant - A Perk Overhaul",
-   "variants": {},
-   "file_version": "5.9.2"
   },
   {
    "name": "Muffle Perk for Adamant 1",
@@ -3145,35 +2882,6 @@
    "plugins": []
   },
   {
-   "name": "Northbourne NPCs of Haafingar - Missing Hair Texture Patch",
-   "enabled": false,
-   "priority": 206,
-   "kind": "nexus",
-   "modid": 48481,
-   "version": "1.1",
-   "archive": "",
-   "fileid": 253906,
-   "resolution": null,
-   "plugins": [],
-   "file_name": "Patch for Xander's Missing Hair Textures",
-   "variants": {},
-   "file_version": "1.1"
-  },
-  {
-   "name": "Lux - Patch Hub",
-   "enabled": false,
-   "priority": 207,
-   "kind": "local",
-   "modid": 0,
-   "version": "",
-   "archive": "",
-   "fileid": null,
-   "resolution": null,
-   "plugins": [
-    "Lux.esp"
-   ]
-  },
-  {
    "name": "Unofficial Skyrim Special Edition Patch - USSEP",
    "enabled": true,
    "priority": 208,
@@ -3202,246 +2910,6 @@
    ]
   },
   {
-   "name": "Northbourne NPCs of Hjaalmarch",
-   "enabled": false,
-   "priority": 210,
-   "kind": "nexus",
-   "modid": 62213,
-   "version": "1.0",
-   "archive": "",
-   "fileid": 257876,
-   "resolution": null,
-   "plugins": [
-    "Northbourne NPCs of Hjaalmarch.esp"
-   ],
-   "file_name": "Northbourne NPCs of Hjaalmarch",
-   "variants": {},
-   "file_version": "1.0"
-  },
-  {
-   "name": "Northbourne NPCs of Haafingar",
-   "enabled": false,
-   "priority": 211,
-   "kind": "nexus",
-   "modid": 48481,
-   "version": "1.0",
-   "archive": "",
-   "fileid": 197853,
-   "resolution": null,
-   "plugins": [
-    "Northbourne NPCs of Haafingar .esp"
-   ],
-   "file_name": "Northbourne NPCs of Haafingar",
-   "variants": {},
-   "file_version": "1.0"
-  },
-  {
-   "name": "Northbourne NPCs of Winterhold",
-   "enabled": false,
-   "priority": 212,
-   "kind": "nexus",
-   "modid": 43413,
-   "version": "1.1",
-   "archive": "",
-   "fileid": 174870,
-   "resolution": null,
-   "plugins": [
-    "Northbourne NPCs of Winterhold.esp"
-   ],
-   "file_name": "Northbourne NPCs of Winterhold Full Version",
-   "variants": {},
-   "file_version": "1.1"
-  },
-  {
-   "name": "Northbourne NPCs of the Rift",
-   "enabled": false,
-   "priority": 213,
-   "kind": "nexus",
-   "modid": 42349,
-   "version": "1.3",
-   "archive": "",
-   "fileid": 176484,
-   "resolution": null,
-   "plugins": [
-    "Northbourne NPCs of the Rift.esp"
-   ],
-   "file_name": "Northbourne NPCs of The Rift - Full Version",
-   "variants": {},
-   "file_version": "1.3"
-  },
-  {
-   "name": "Northbourne NPCs of Falkreath Hold",
-   "enabled": false,
-   "priority": 214,
-   "kind": "nexus",
-   "modid": 37528,
-   "version": "1.3",
-   "archive": "",
-   "fileid": 204875,
-   "resolution": null,
-   "plugins": [
-    "Northbourne NPCs of Falkreath Hold.esp"
-   ],
-   "file_name": "Northbourne NPCs of Falkreath Hold - Full Version",
-   "variants": {},
-   "file_version": "1.3"
-  },
-  {
-   "name": "Northbourne NPCs of Whiterun Hold",
-   "enabled": false,
-   "priority": 215,
-   "kind": "nexus",
-   "modid": 35404,
-   "version": "3.9.2",
-   "archive": "",
-   "fileid": 468525,
-   "resolution": null,
-   "plugins": [
-    "Northbourne NPCs of Whiterun Hold.esp"
-   ],
-   "file_name": "Northbourne NPCs of Whiterun Hold - Full Version",
-   "variants": {},
-   "file_version": "3.9.2"
-  },
-  {
-   "name": "Northbourne NPCs Resources",
-   "enabled": false,
-   "priority": 216,
-   "kind": "nexus",
-   "modid": 101466,
-   "version": "1.3.0.0",
-   "archive": "",
-   "fileid": 467928,
-   "resolution": null,
-   "plugins": [
-    "Northbourne NPCs Resources.esp"
-   ],
-   "file_name": "Northbourne NPCs Resources",
-   "variants": {},
-   "file_version": "1.3"
-  },
-  {
-   "name": "Kalilies NPCs",
-   "enabled": false,
-   "priority": 217,
-   "kind": "nexus",
-   "modid": 30247,
-   "version": "2.4",
-   "archive": "",
-   "fileid": 186274,
-   "resolution": null,
-   "plugins": [
-    "KaliliesNPCs.esp"
-   ],
-   "file_name": "Kalilies NPCs",
-   "variants": {},
-   "file_version": "2.4"
-  },
-  {
-   "name": "Pandorables NPCs",
-   "enabled": false,
-   "priority": 218,
-   "kind": "nexus",
-   "modid": 19012,
-   "version": "1.4",
-   "archive": "",
-   "fileid": 229960,
-   "resolution": null,
-   "plugins": [
-    "PAN_NPCs.esp"
-   ],
-   "file_name": "PAN_NPCs",
-   "variants": {},
-   "file_version": "1.4"
-  },
-  {
-   "name": "Bijin NPCs SE",
-   "enabled": false,
-   "priority": 219,
-   "kind": "nexus",
-   "modid": 11287,
-   "version": "1.2.1",
-   "archive": "",
-   "fileid": 30612,
-   "resolution": null,
-   "plugins": [
-    "Bijin NPCs.esp"
-   ],
-   "file_name": "Bijin NPCs SE 1.2.1",
-   "variants": {},
-   "file_version": "1.2.1"
-  },
-  {
-   "name": "Bijin Warmaidens SE",
-   "enabled": false,
-   "priority": 220,
-   "kind": "nexus",
-   "modid": 1825,
-   "version": "3.1.3",
-   "archive": "",
-   "fileid": 22452,
-   "resolution": null,
-   "plugins": [
-    "Bijin Warmaidens.esp"
-   ],
-   "file_name": "Bijin Warmaidens SE v3.1.3",
-   "variants": {},
-   "file_version": "3.1.3"
-  },
-  {
-   "name": "Bijin Wives SE",
-   "enabled": false,
-   "priority": 221,
-   "kind": "nexus",
-   "modid": 11247,
-   "version": "1.1.2",
-   "archive": "",
-   "fileid": 30461,
-   "resolution": null,
-   "plugins": [
-    "Bijin Wives.esp"
-   ],
-   "file_name": "Bijin Wives SE 1.1.2",
-   "variants": {},
-   "file_version": "1.1.2"
-  },
-  {
-   "name": "Nordic Faces - FaceGen BSA",
-   "enabled": false,
-   "priority": 222,
-   "kind": "nexus",
-   "modid": 40658,
-   "version": "5.0.0.0",
-   "archive": "Nordic Faces FaceGen BSA-40658-5-0-1717748563.7z",
-   "fileid": 509231,
-   "resolution": null,
-   "plugins": [
-    "Nordic Faces - FaceGeom.esp",
-    "Nordic Faces - FaceTint.esp",
-    "Nordic Faces - FaceTint0.esp"
-   ],
-   "file_name": "Nordic Faces - FaceGen - BSA",
-   "variants": {},
-   "file_version": "5.0"
-  },
-  {
-   "name": "Nordic Faces - Head Parts Beast and Child Textures",
-   "enabled": false,
-   "priority": 223,
-   "kind": "nexus",
-   "modid": 40658,
-   "version": "5.0.0.0",
-   "archive": "Nordic Faces Textures and Body Meshes-40658-5-0-1717748221.7z",
-   "fileid": 509230,
-   "resolution": null,
-   "plugins": [
-    "Nordic Faces - WoodElfFemale Fix.esp"
-   ],
-   "file_name": "Nordic Faces - Textures and Body Meshes",
-   "variants": {},
-   "file_version": "5.0"
-  },
-  {
    "name": "KS Hairdos SSE",
    "enabled": true,
    "priority": 224,
@@ -3457,21 +2925,6 @@
    "file_name": "KS Hairdos SSE",
    "variants": {},
    "file_version": "1.10"
-  },
-  {
-   "name": "Vanilla Hair Remake SMP",
-   "enabled": false,
-   "priority": 225,
-   "kind": "nexus",
-   "modid": 63979,
-   "version": "1.0.3.0",
-   "archive": "Vanilla hair remake SMP-63979-1-0-3-510409.7z",
-   "fileid": 510409,
-   "resolution": null,
-   "plugins": [],
-   "file_name": "Vanilla hair remake SMP",
-   "variants": {},
-   "file_version": "1.0.3"
   },
   {
    "name": "The Eyes of Beauty SSE - Elves",
@@ -3570,23 +3023,6 @@
    "file_name": "Expressive Facegen Morphs SE",
    "variants": {},
    "file_version": "1.0"
-  },
-  {
-   "name": "Vanilla Hair Remake SMP - Wigs",
-   "enabled": false,
-   "priority": 232,
-   "kind": "nexus",
-   "modid": 63979,
-   "version": "1.0.3.0",
-   "archive": "Vanilla hair remake SMP Wigs-63979-1-0-3-510410.7z",
-   "fileid": 510410,
-   "resolution": null,
-   "plugins": [
-    "Vanilla hair remake SMP.esp"
-   ],
-   "file_name": "Vanilla hair remake SMP - Wigs",
-   "variants": {},
-   "file_version": "1.0.3"
   },
   {
    "name": "HIMBO Creation Club Refits",
@@ -3757,21 +3193,21 @@
    "plugins": []
   },
   {
-   "name": "Winged Hussar Armor and Weapons 1.2 Lite HIMBO V5",
+   "name": "Winged Hussar Armor and Weapons 1.3",
    "enabled": true,
    "priority": 243,
    "kind": "nexus",
    "modid": 89496,
-   "version": "1.2",
-   "archive": "Bodyslide for HIMBO V5-89496-1-2-1702809625.7z",
-   "fileid": 452623,
+   "version": "1.3",
+   "archive": "",
+   "fileid": 807132,
    "resolution": null,
    "plugins": [
     "ksws04.esp"
    ],
-   "file_name": "Bodyslide for HIMBO V5",
+   "file_name": "Winged Hussar Armor and Weapon - Main File (FOMOD)",
    "variants": {},
-   "file_version": "1.2"
+   "file_version": "1.3"
   },
   {
    "name": "CBPC - Fomod installer - MAIN FILE 1.7.3",
@@ -3974,18 +3410,6 @@
     "Lux Orbis - 3DNPC patch.esp",
     "Lux Orbis - Alternate Perspective.esp"
    ]
-  },
-  {
-   "name": "Light Placer",
-   "enabled": false,
-   "priority": 256,
-   "kind": "local",
-   "modid": 0,
-   "version": "",
-   "archive": "",
-   "fileid": null,
-   "resolution": null,
-   "plugins": []
   },
   {
    "name": "Emissive Gemstones 1.0 - Subtle",
@@ -4287,24 +3711,6 @@
    "file_version": "1.1"
   },
   {
-   "name": "RaceMenu",
-   "enabled": false,
-   "priority": 278,
-   "kind": "nexus",
-   "modid": 19080,
-   "version": "0.4.20.0",
-   "archive": "RaceMenu Anniversary Edition v0-4-20-0-19080-0-4-20-0-1776620918.7z",
-   "fileid": 743640,
-   "resolution": null,
-   "plugins": [
-    "RaceMenu.esp",
-    "RaceMenuPlugin.esp"
-   ],
-   "file_name": "RaceMenu Anniversary Edition v0-4-20-0",
-   "variants": {},
-   "file_version": "0.4.20.0"
-  },
-  {
    "name": "SkyUI",
    "enabled": true,
    "priority": 279,
@@ -4352,33 +3758,18 @@
    "file_version": "6.1.0"
   },
   {
-   "name": "PGPatcher 2.1.1",
+   "name": "PGPatcher 2.4.0",
    "enabled": true,
    "priority": 282,
    "kind": "github",
    "modid": 0,
-   "version": "2.1.1",
-   "archive": "PGPatcher-2.1.1.zip",
+   "version": "2.4.0",
+   "archive": "PGPatcher-2.4.0.zip",
    "fileid": null,
    "resolution": null,
    "plugins": [],
    "repo": "hakasapl/PGPatcher",
-   "tag": "2.1.1"
-  },
-  {
-   "name": "PGPatcher",
-   "enabled": false,
-   "priority": 283,
-   "kind": "nexus",
-   "modid": 120946,
-   "version": "1.2.0.0",
-   "archive": "PGPatcher 120946 1.2.0 2026-07-21T06-42Z 587RqTh19.zip",
-   "fileid": 779311,
-   "resolution": null,
-   "plugins": [],
-   "file_name": "PGPatcher",
-   "variants": {},
-   "file_version": "1.2.0"
+   "tag": "2.4.0"
   },
   {
    "name": "Address Library for SKSE Plugins",
@@ -4394,19 +3785,6 @@
    "file_name": "Address Library All in One (1.7.104.0) v13",
    "variants": {},
    "file_version": "13"
-  },
-  {
-   "name": "Seamless Saving 1.0.6",
-   "enabled": false,
-   "priority": 285,
-   "kind": "nexus",
-   "modid": 173161,
-   "version": "1.0.6",
-   "archive": "Seamless-Saving-173161-1-0-6.zip",
-   "fileid": null,
-   "resolution": null,
-   "plugins": [],
-   "variants": {}
   },
   {
    "name": "PlayerPayCrimeGold Tweak 1.0.8 AE1170",
@@ -4482,21 +3860,6 @@
    "file_version": "1.1.3"
   },
   {
-   "name": "Sprint Sneak Movement Speed Fix 1.1.2",
-   "enabled": false,
-   "priority": 291,
-   "kind": "nexus",
-   "modid": 86631,
-   "version": "1.1.2",
-   "archive": "Sprint Sneak Movement Speed Fix-86631-1-1-2-1702208975.zip",
-   "fileid": 450440,
-   "resolution": null,
-   "plugins": [],
-   "file_name": "Sprint Sneak Movement Speed Fix",
-   "variants": {},
-   "file_version": "1.1.2"
-  },
-  {
    "name": "Stagger Effect Fix 1.0.4",
    "enabled": true,
    "priority": 292,
@@ -4512,21 +3875,6 @@
    "file_version": "1.0.4"
   },
   {
-   "name": "Stagger Effect Fix 1.0.3",
-   "enabled": false,
-   "priority": 293,
-   "kind": "nexus",
-   "modid": 110508,
-   "version": "1.0.3",
-   "archive": "Stagger Effect Fix-110508-1-0-3-1767962833.7z",
-   "fileid": 707286,
-   "resolution": null,
-   "plugins": [],
-   "file_name": "Stagger Effect Fix",
-   "variants": {},
-   "file_version": "1.0.3"
-  },
-  {
    "name": "RemoveAllItems Freeze Fix 1.1.1",
    "enabled": true,
    "priority": 294,
@@ -4540,21 +3888,6 @@
    "file_name": "RemoveAllItems Freeze Fix",
    "variants": {},
    "file_version": "1.1.1"
-  },
-  {
-   "name": "Bound Weapon Fix 1.0.0 AE1130Plus",
-   "enabled": false,
-   "priority": 295,
-   "kind": "nexus",
-   "modid": 134772,
-   "version": "1.0.0",
-   "archive": "Bound Weapon Fix 1130-134772-1-0-0-1732472498.7z",
-   "fileid": 565653,
-   "resolution": null,
-   "plugins": [],
-   "file_name": "Bound Weapon Fix 1130",
-   "variants": {},
-   "file_version": "1.0.0"
   },
   {
    "name": "Whose Quest Is It Anyway NG 1.6 AE1170",
@@ -4617,21 +3950,6 @@
    "file_version": "1.3.7"
   },
   {
-   "name": "Equip Enchantment Fix 1.3.6 AE1170",
-   "enabled": false,
-   "priority": 300,
-   "kind": "nexus",
-   "modid": 42839,
-   "version": "1.3.6",
-   "archive": "Equip Enchantment Fix for 1.6.629 and newer-42839-1-3-6-1702212166.zip",
-   "fileid": 450462,
-   "resolution": null,
-   "plugins": [],
-   "file_name": "Equip Enchantment Fix for 1.6.629 and newer",
-   "variants": {},
-   "file_version": "1.3.6"
-  },
-  {
    "name": "Barter Limit Fix 1.0.2",
    "enabled": true,
    "priority": 301,
@@ -4659,21 +3977,6 @@
    "plugins": [],
    "repo": "powerof3/ConsolePlusPlus",
    "tag": "v1.5.1"
-  },
-  {
-   "name": "Dialogue Movement Enabler 2.2.1 AE1170",
-   "enabled": false,
-   "priority": 303,
-   "kind": "nexus",
-   "modid": 43708,
-   "version": "2.2.1",
-   "archive": "DialogueMovementEnabler.zip",
-   "fileid": 474478,
-   "resolution": null,
-   "plugins": [],
-   "file_name": "Dialogue Movement Enabler (Anniversary Edition)",
-   "variants": {},
-   "file_version": "2.2.1"
   },
   {
    "name": "To Your Face AE 1.0v",
@@ -4872,18 +4175,6 @@
    "tag": "v4.1.0"
   },
   {
-   "name": "OneClickTravel 1.0.0",
-   "enabled": false,
-   "priority": 317,
-   "kind": "local",
-   "modid": 0,
-   "version": "1.0.0",
-   "archive": "OneClickTravel.1.0.0.zip",
-   "fileid": null,
-   "resolution": null,
-   "plugins": []
-  },
-  {
    "name": "Media Keys Fix 1.0.2",
    "enabled": true,
    "priority": 318,
@@ -5019,18 +4310,6 @@
    "file_version": "1.0.4"
   },
   {
-   "name": "Face Discoloration Fix 1.0.3",
-   "enabled": false,
-   "priority": 327,
-   "kind": "local",
-   "modid": 0,
-   "version": "1.0.3",
-   "archive": "FaceGenFixes.SE.7z",
-   "fileid": null,
-   "resolution": null,
-   "plugins": []
-  },
-  {
    "name": "Mfg Fix NG 1.0.9",
    "enabled": true,
    "priority": 328,
@@ -5099,21 +4378,6 @@
    "tag": "v1.4.0"
   },
   {
-   "name": "Wash That Blood Off 2.1.1",
-   "enabled": false,
-   "priority": 333,
-   "kind": "nexus",
-   "modid": 62358,
-   "version": "2.1.1",
-   "archive": "Wash.That.Blood.Off.FOMOD.Installer.7z",
-   "fileid": 531791,
-   "resolution": null,
-   "plugins": [],
-   "file_name": "Wash That Blood Off 2",
-   "variants": {},
-   "file_version": "2.1.1"
-  },
-  {
    "name": "Simple Activate SKSE 1.5.0 1.7.99+",
    "enabled": true,
    "priority": 334,
@@ -5126,21 +4390,6 @@
    "plugins": [],
    "repo": "powerof3/SimpleActivateSKSE",
    "tag": "v1.5.0"
-  },
-  {
-   "name": "Simple Activate SKSE 1.4.2",
-   "enabled": false,
-   "priority": 335,
-   "kind": "nexus",
-   "modid": 56767,
-   "version": "1.4.2",
-   "archive": "Simple.Activate.SKSE.FOMOD.Installer.7z",
-   "fileid": 552627,
-   "resolution": null,
-   "plugins": [],
-   "file_name": "Simple Activate SKSE",
-   "variants": {},
-   "file_version": "1.4.2"
   },
   {
    "name": "Dual Casting Fix 1.0.1 1.7.99+",
@@ -5436,21 +4685,6 @@
    "plugins": []
   },
   {
-   "name": "Skyrim Save Manager 1.0.1 Balanced",
-   "enabled": false,
-   "priority": 356,
-   "kind": "nexus",
-   "modid": 153931,
-   "version": "1.0.1",
-   "archive": "SkyrimSaveManager-Balanced-153931-1-0-1-1755816085.zip",
-   "fileid": 657931,
-   "resolution": null,
-   "plugins": [],
-   "file_name": "SkyrimSaveManager-Balanced",
-   "variants": {},
-   "file_version": "1.0.1"
-  },
-  {
    "name": "My Minimalistic AutoSave Mod - 10 Minute Addon",
    "enabled": true,
    "priority": 357,
@@ -5588,22 +4822,6 @@
    "file_version": "0.5.25"
   },
   {
-   "name": "Scrambled Updates 1.1.0",
-   "enabled": false,
-   "priority": 366,
-   "kind": "nexus",
-   "modid": 189511,
-   "version": "1.1.0",
-   "archive": "Scrambled Updates 189511 1.1.0 2026-08-24T20-58Z s6Og0dGCY.zip",
-   "fileid": 794612,
-   "resolution": null,
-   "plugins": [],
-   "file_name": "Scrambled Updates",
-   "variants": {},
-   "file_version": "1.1.0",
-   "disabled_reason": "superseded by Scrambled Updates 1.2.0 (stability baseline)"
-  },
-  {
    "name": "Papyrus Tweaks NG 4.2.1",
    "enabled": true,
    "priority": 367,
@@ -5632,35 +4850,6 @@
    "file_name": "Actor Limit Fix Anniversary (1.7.99.0 And Later)",
    "variants": {},
    "file_version": "9"
-  },
-  {
-   "name": "Actor Limit Fix",
-   "enabled": false,
-   "priority": 369,
-   "kind": "local",
-   "modid": 0,
-   "version": "",
-   "archive": "",
-   "fileid": null,
-   "resolution": null,
-   "plugins": []
-  },
-  {
-   "name": "Bijin AIO SE for USSEP",
-   "enabled": false,
-   "priority": 370,
-   "kind": "nexus",
-   "modid": 11287,
-   "version": "AIOSE",
-   "archive": "",
-   "fileid": 30611,
-   "resolution": null,
-   "plugins": [
-    "Bijin AIO.esp"
-   ],
-   "file_name": "Bijin AIO SE for USSEP",
-   "variants": {},
-   "file_version": "AIOSE"
   },
   {
    "name": "Silent Dialogue Universal 1.1.4",
@@ -5923,18 +5112,6 @@
    "file_version": "1.8"
   },
   {
-   "name": "Yes Im Sure",
-   "enabled": false,
-   "priority": 389,
-   "kind": "local",
-   "modid": 0,
-   "version": "",
-   "archive": "",
-   "fileid": null,
-   "resolution": null,
-   "plugins": []
-  },
-  {
    "name": "Remember Lockpick Angle 5.0.4",
    "enabled": true,
    "priority": 390,
@@ -5948,18 +5125,6 @@
    "file_name": "Remember Lockpick Angle",
    "variants": {},
    "file_version": "5.0.4"
-  },
-  {
-   "name": "Skyrim Souls RE - Unpaused Menus",
-   "enabled": false,
-   "priority": 391,
-   "kind": "local",
-   "modid": 0,
-   "version": "",
-   "archive": "",
-   "fileid": null,
-   "resolution": null,
-   "plugins": []
   },
   {
    "name": "Stay At System Page 1.7",
@@ -6117,21 +5282,21 @@
    "file_version": "8.0.1"
   },
   {
-   "name": "Simplicity of Sea 0.8 - 4K No Flow",
+   "name": "Simplicity of Sea 0.10",
    "enabled": true,
    "priority": 402,
    "kind": "nexus",
    "modid": 56520,
-   "version": "0.8",
-   "archive": "Water Mod-56520-0-8-1758863902.7z",
-   "fileid": 669489,
+   "version": "0.10",
+   "archive": "",
+   "fileid": 817459,
    "resolution": "4K",
    "plugins": [
     "water mod.esp"
    ],
    "file_name": "Water Mod",
    "variants": {},
-   "file_version": "0.8"
+   "file_version": "0.10"
   },
   {
    "name": "Spaghetti's Cities - AIO 1.3",
@@ -6735,23 +5900,6 @@
    "file_name": "Journeyman - A Fast Travel Overhaul",
    "variants": {},
    "file_version": "1.2.1"
-  },
-  {
-   "name": "Scrambled Bugs 21",
-   "enabled": false,
-   "disabled_reason": "must be recompiled for new address library on Skyrim 1.7.104",
-   "priority": 439,
-   "kind": "nexus",
-   "modid": 43532,
-   "version": "21",
-   "archive": "",
-   "fileid": null,
-   "file_name": "Scrambled Bugs - Anniversary Edition (1.6.629.0 and later)",
-   "file_version": "21",
-   "plugins": [],
-   "supported_runtimes": [
-    "1.7.104"
-   ]
   },
   {
    "name": "Scrambled Updates 1.2.0",
