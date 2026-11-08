@@ -751,6 +751,17 @@ def identify_nexus_downloads(entries, folder: Path, hash_lookup=None):
     return resolved
 
 
+def _nexus_watch_files(ctx: Context):
+    """Files in MO2 downloads plus the browser's default Downloads folder."""
+    folders = [ctx.downloads]
+    browser = Path(os.environ.get("MODOPS_BROWSER_DOWNLOADS") or Path.home() / "Downloads")
+    if browser.is_dir() and browser.resolve() != ctx.downloads.resolve():
+        folders.append(browser)
+    for folder in folders:
+        if folder.is_dir():
+            yield from folder.iterdir()
+
+
 def resolve_nexus(ctx: Context, entries, wait_seconds=None, excluded=()):
     """Bounded, cached watcher for thousands of local archives.
 
@@ -771,14 +782,13 @@ def resolve_nexus(ctx: Context, entries, wait_seconds=None, excluded=()):
     while len(resolved)<len(pending):
         archive_by_digest={}
         changed=False
-        entries_on_disk=ctx.downloads.iterdir() if ctx.downloads.is_dir() else ()
-        for path in entries_on_disk:
+        for path in _nexus_watch_files(ctx):
             if (path.suffix.lower() not in DOWNLOAD_SUFFIXES
                     or str(path.resolve()).casefold() in excluded
                     or not path.is_file()):continue
             info=path.stat()
             if not info.st_size:continue
-            identity=f"{path.name}|{info.st_size}|{info.st_mtime_ns}"
+            identity=f"{path}|{info.st_size}|{info.st_mtime_ns}"
             record=cache.get(identity)
             if record is None:
                 before=(info.st_size,info.st_mtime_ns)
@@ -814,12 +824,16 @@ def resolve_nexus(ctx: Context, entries, wait_seconds=None, excluded=()):
             # The cache is only a performance hint. Rehash every selected
             # archive at the final handoff and again before extraction.
             ctx.verified_nexus_md5 = {}
-            for key, archive in resolved.items():
+            for key, archive in list(resolved.items()):
+                st = archive.stat()
+                expected = cache.get(f"{archive}|{st.st_size}|{st.st_mtime_ns}", {}).get("md5")
+                if archive.parent.resolve() != ctx.downloads.resolve():
+                    target = ctx.downloads / archive.name
+                    shutil.move(str(archive), str(target))
+                    archive = resolved[key] = target
                 digest = md5(archive)
-                records = cache.get(
-                    f"{archive.name}|{archive.stat().st_size}|{archive.stat().st_mtime_ns}", {})
-                if digest != records.get("md5"):
-                    raise ModopsError(f"{archive.name}: cached MD5 identity changed during download monitoring")
+                if digest != expected:
+                    raise ModopsError(f"{archive.name}: MD5 changed during download monitoring")
                 ctx.verified_nexus_md5[pending[key]["name"]] = digest
             return {pending[key]["name"]:archive for key,archive in resolved.items()}
         page=ctx.downloads/"modops-nexus-click.html"

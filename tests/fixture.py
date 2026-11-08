@@ -19,6 +19,7 @@ class FakeMO2:
         self.settings = mock.patch.dict(os.environ, {
             "MODOPS_LOCAL_SETTINGS": str(self.base / "absent.json"),
             "MODOPS_RULES": str(self.base / "rules.json"),
+            "MODOPS_BROWSER_DOWNLOADS": str(self.base / "BrowserDownloads"),
         })
         self.settings.start()
         self.addCleanup(self.settings.stop)
