@@ -1178,14 +1178,40 @@ def needs_pandora(entries):
     return any("pandora" in e["name"].lower() for e in entries)
 
 
-def run_mo2_generator(ctx: Context, exe: Path, arguments: list[str], label: str):
+def run_mo2_generator(ctx: Context, exe: Path, arguments: list[str], label: str,
+                      done_file: Path | None = None):
+    """Run a generator through MO2. When done_file is given, the generator
+    leaves a completion dialog open: once done_file exists and stops growing,
+    close the generator so MO2 returns without an owner click."""
     command_args = subprocess.list2cmdline(arguments)
     cmd = [str(ctx.mo2 / "ModOrganizer.exe"), "-p", ctx.profile,
            "run", "--arguments", command_args, str(exe)]
     print(f"[generate] {label} via MO2 run")
-    result = subprocess.run(cmd, cwd=ctx.mo2, timeout=1200, check=False)
-    if result.returncode:
-        raise ModopsError(f"{label} via MO2 failed: {result.returncode}")
+    if done_file is None:
+        result = subprocess.run(cmd, cwd=ctx.mo2, timeout=1200, check=False)
+        if result.returncode:
+            raise ModopsError(f"{label} via MO2 failed: {result.returncode}")
+        return
+    proc = subprocess.Popen(cmd, cwd=ctx.mo2)
+    deadline, last, stable = time.monotonic() + 1200, None, 0
+    while proc.poll() is None:
+        if time.monotonic() > deadline:
+            subprocess.run(["taskkill", "/IM", exe.name, "/T", "/F"], capture_output=True, check=False)
+            proc.kill()
+            raise ModopsError(f"{label} timed out")
+        # Signature of the whole output folder, so nothing is still being written.
+        size = (sum(f.stat().st_size for f in done_file.parent.rglob("*") if f.is_file())
+                if done_file.is_file() else None)
+        stable = stable + 1 if size is not None and size == last else 0
+        last = size
+        if stable >= 5:  # 10 s without change: output written, dialog waiting
+            subprocess.run(["taskkill", "/IM", exe.name, "/T", "/F"], capture_output=True, check=False)
+            proc.wait(timeout=60)
+            print(f"[generate] {label} finished; closed its completion dialog")
+            return
+        time.sleep(2)
+    if proc.returncode:
+        raise ModopsError(f"{label} via MO2 failed: {proc.returncode}")
 
 
 def find_pgpatcher(ctx: Context):
@@ -1275,7 +1301,8 @@ def generate(ctx: Context, entries):
                     if item.name.casefold() != "meta.ini":
                         shutil.rmtree(item) if item.is_dir() else item.unlink()
                 with lod_outputs_disabled(ctx):
-                    run_mo2_generator(ctx, exe, ["--autostart"], "PGPatcher")
+                    run_mo2_generator(ctx, exe, ["--autostart"], "PGPatcher",
+                                      done_file=output / "PGPatcher.esp")
                 if not (output / "PGPatcher.esp").is_file():
                     raise ModopsError("PGPatcher finished without PGPatcher.esp; it likely stopped on an error dialog")
                 write_json(state, {"modlist_sha256": plan_hash, "generator": "PGPatcher",
