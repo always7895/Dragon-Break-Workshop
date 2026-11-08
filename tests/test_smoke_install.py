@@ -321,6 +321,22 @@ class ScaleTuneBaselineSmoke(FakeMO2, unittest.TestCase):
         modops.restore(Path(result["snapshot"]))
         self.assertEqual(old,engine.read_bytes())
 
+    def test_emptied_github_folder_is_reinstalled(self):
+        archive=self.base/"gh.zip"
+        with zipfile.ZipFile(archive,"w") as z:
+            z.writestr("SKSE/Plugins/Logger.dll",b"fixture")
+        digest=modops.sha256(archive)
+        row=self.entry("GitHub Mod",kind="github",archive="gh.zip",version="1.0",
+                       sha256=digest,repo="o/r",tag="v1.0")
+        self.assertTrue(modops.install_one(self.ctx,row,archive))
+        self.assertFalse(modops.requires_install(self.ctx,row))
+        for f in (self.mo2/"mods"/"GitHub Mod").rglob("*.dll"):
+            f.unlink()
+        self.assertTrue(modops.requires_install(self.ctx,row))
+        self.assertTrue(modops.install_one(self.ctx,row,archive,replace=True))
+        (self.mo2/"mods"/"GitHub Mod"/".modops-install.json").unlink()
+        self.assertTrue(modops.requires_install(self.ctx,row))
+
     def test_resumable_per_mod_receipt(self):
         archive=self.base/"resume.zip"
         with zipfile.ZipFile(archive,"w") as z:

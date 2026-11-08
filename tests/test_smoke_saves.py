@@ -2,6 +2,7 @@ import unittest
 from unittest import mock
 from types import SimpleNamespace
 import os
+from pathlib import Path
 from fixture import FakeMO2, modops
 
 
@@ -199,6 +200,8 @@ class SoakIsolationSmoke(FakeMO2, unittest.TestCase):
              mock.patch.object(modops_stability.subprocess,"Popen",return_value=process), \
              mock.patch.object(modops_stability,"_foreground_owned_skyrim",return_value=True) as focus, \
              mock.patch.object(modops_stability,"_win_keyboard_command") as send, \
+             mock.patch.object(modops_stability,"_data_loaded",side_effect=[False,True]), \
+             mock.patch.object(modops_stability,"MENU_SETTLE",0), \
              mock.patch.object(modops_stability.time,"sleep"):
             result=modops_stability.live_soak_probe(self.ctx,minutes=1)
         self.assertTrue(result["verified"])
@@ -206,6 +209,34 @@ class SoakIsolationSmoke(FakeMO2, unittest.TestCase):
         self.assertEqual(len(modops_stability.SOAK_CELLS),focus.call_count)
         self.assertEqual([call("coc "+x) for x in modops_stability.SOAK_CELLS],
                          [c for c in send.call_args_list if c.args[0].startswith("coc ")])
+
+    def test_live_soak_types_nothing_before_the_main_menu(self):
+        import modops_stability
+        process=mock.Mock()
+        process.poll.return_value=0
+        alive=iter([True,True,False])
+        with mock.patch.object(modops_stability,"skyrim_pids",side_effect=[set(),{88},set()]), \
+             mock.patch.object(modops,"skyrim_running",side_effect=lambda: next(alive,False)), \
+             mock.patch.object(modops_stability,"skyrim_dll_dialog",return_value=None), \
+             mock.patch.object(modops_stability,"latest_crash",return_value=None), \
+             mock.patch.object(modops_stability,"stop_owned_skyrim"), \
+             mock.patch.object(modops_stability.subprocess,"Popen",return_value=process), \
+             mock.patch.object(modops_stability,"_win_keyboard_command") as send, \
+             mock.patch.object(modops_stability,"_data_loaded",return_value=False), \
+             mock.patch.object(modops_stability.time,"sleep"):
+            result=modops_stability.live_soak_probe(self.ctx,minutes=1)
+        self.assertEqual(("PROCESS_EXIT","loading"),(result["reason"],result["stage"]))
+        send.assert_not_called()
+
+    def test_data_loaded_reads_only_this_launch_log(self):
+        import modops_stability
+        log=Path(self.ctx.ini)/"SKSE"/"skse64.log"
+        log.parent.mkdir(parents=True,exist_ok=True)
+        log.write_text("dispatch message (8) to plugin listeners\n",encoding="utf-8")
+        self.assertTrue(modops_stability._data_loaded(self.ctx,0))
+        self.assertFalse(modops_stability._data_loaded(self.ctx,log.stat().st_mtime+60))
+        log.write_text("dispatch message (5) to plugin listeners\n",encoding="utf-8")
+        self.assertFalse(modops_stability._data_loaded(self.ctx,0))
 
     def test_isolation_sync_runs_before_each_probe_attempt(self):
         import modops_stability

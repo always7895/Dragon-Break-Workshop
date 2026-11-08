@@ -1130,6 +1130,23 @@ def _foreground_owned_skyrim(pid):
     return bool(user.SetForegroundWindow(matches[0]))
 
 
+MENU_TIMEOUT = 300
+MENU_SETTLE = 10
+
+
+def _data_loaded(ctx, since):
+    """True once this launch's skse64.log records the kDataLoaded dispatch
+    (message 8), which SKSE sends when the main menu is reached."""
+    log = Path(ctx.ini) / "SKSE" / "skse64.log"
+    try:
+        if log.stat().st_mtime < since:
+            return False
+        text = log.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    return "dispatch message (8) to plugin listeners" in text
+
+
 def live_soak_probe(ctx, *, minutes=6, qa_save=None):
     """Launch and observe only a fresh Skyrim process; clean it up afterwards."""
     from modops import skyrim_running
@@ -1149,11 +1166,26 @@ def live_soak_probe(ctx, *, minutes=6, qa_save=None):
             return {"crashed":True,"reason":"GAME_NOT_LAUNCHED",
                     "crash":latest_crash(ctx,after=baseline_mtime)}
         owned_pids = skyrim_pids() - original_pids
-        for _ in range(6):  # plugins raise their error boxes while loading
+        launched_at=time.time()-2
+        # Console input before the main menu runs coc on half-loaded data and
+        # kills the game, so wait until SKSE dispatches kDataLoaded.
+        menu_ready=None
+        menu_deadline=time.monotonic()+MENU_TIMEOUT
+        while time.monotonic()<menu_deadline:
             time.sleep(2)
             dialog=skyrim_dll_dialog()
             if dialog:
                 return {"crashed":True,"reason":"DLL_DIALOG","dlls":_dialog_dlls(ctx,dialog)}
+            if not skyrim_running():
+                return {"crashed":True,"reason":"PROCESS_EXIT","sent":[],"stage":"loading",
+                        "crash":latest_crash(ctx,after=baseline_mtime)}
+            if menu_ready is None and _data_loaded(ctx, launched_at):
+                menu_ready=time.monotonic()
+            if menu_ready is not None and time.monotonic()-menu_ready>=MENU_SETTLE:
+                break
+        else:
+            return {"crashed":True,"reason":"MAIN_MENU_TIMEOUT","sent":[],
+                    "crash":latest_crash(ctx,after=baseline_mtime)}
         # Console keys need the game in the foreground; when the owner is using
         # another window, keep observing (alive, crash log, DLL dialog) instead.
         def send(command):

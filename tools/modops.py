@@ -747,6 +747,8 @@ def requires_install(ctx: Context, entry: dict, *, update=False):
         return True
     if update:
         return True
+    if entry.get("kind") == "github" and not github_folder_intact(folder, entry):
+        return True  # emptied or replaced folder; the release downloads without a click
     identity = hashlib.sha256(entry["name"].casefold().encode("utf-8")).hexdigest()[:20]
     state = ctx.mo2 / "modops" / "states" / (identity + ".json")
     if state.is_file():
@@ -766,6 +768,21 @@ def requires_install(ctx: Context, entry: dict, *, update=False):
         if observed and observed != str(entry.get("version", "")):
             return True
     return False
+
+
+def github_folder_intact(folder: Path, entry: dict) -> bool:
+    """A GitHub mod folder holds content from the pinned archive: its receipt
+    names that archive's SHA256 and at least one installed file remains."""
+    receipt = folder / ".modops-install.json"
+    try:
+        record = load_json(receipt)
+    except (OSError, ValueError):
+        return False
+    expected = str(entry.get("sha256") or "").casefold()
+    if expected and str(record.get("sha256", "")).casefold() != expected:
+        return False
+    return any(p.is_file() and p.name not in (".modops-install.json", "meta.ini")
+               for p in folder.rglob("*"))
 
 
 def install_one(ctx: Context, entry: dict, archive: Path, *, expected_sha256=None, replace=False):
