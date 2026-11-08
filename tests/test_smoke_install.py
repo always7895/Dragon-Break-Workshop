@@ -53,6 +53,38 @@ class InstallSmoke(FakeMO2, unittest.TestCase):
         self.assertTrue((self.mo2 / "mods" / "Fixture" / "Smoke.esp").is_file())
         self.assertTrue((self.mo2 / "profiles" / "Smoke" / "plugins.txt").is_file())
 
+    def test_failed_final_launch_skips_prune(self):
+        self.catalog([])
+        args = ["go", "--profile", "Smoke", "--mo2", str(self.mo2), "--game-root", str(self.game),
+                "--ini-dir", str(self.ini), "--backup-dir", str(self.base / "backups"),
+                "--tools-dir", str(self.base / "tools"), "--catalog", str(self.base / "catalog.json"),
+                "--wait-seconds", "0"]
+        with mock.patch.object(modops, "ensure_7zip", return_value=self.base / "7za.exe"), \
+             mock.patch.object(modops, "launch", return_value=False), \
+             mock.patch.object(modops, "prune") as pruned, \
+             mock.patch.object(modops_stability, "capacity",
+                return_value={"over_capacity": False}), \
+             mock.patch.object(modops_stability, "tune", return_value={"status":"PASS"}), \
+             mock.patch.object(modops_stability, "skse_scan", return_value={"disabled":[]}), \
+             mock.patch.object(modops_stability, "loot_sort", return_value={"dirty_plugins":[]}), \
+             mock.patch.object(modops_stability, "grass_precache", return_value={"status":"PREGENERATED"}), \
+             mock.patch.object(modops_stability, "baseline_status",
+                return_value={"ready":True,"blockers":[],"unverified":[]}), \
+             mock.patch.object(modops_stability, "soak", return_value={"status":"PASS"}):
+            self.assertEqual(1, modops.main(args))
+        pruned.assert_not_called()
+
+    def test_xedit_found_in_versioned_tools_folder(self):
+        exe = self.mo2 / "tools" / "xEdit-4.1.5f" / "SSEEdit64.exe"
+        exe.parent.mkdir(parents=True)
+        exe.write_bytes(b"MZ")
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("MODOPS_XEDIT_EXE", None)
+            self.assertEqual(exe, modops.xedit_executable(self.ctx))
+
+    def test_build_identity_names_a_commit(self):
+        self.assertRegex(modops.build_identity(), r"^commit ([0-9a-f]{40} (clean|dirty)|unknown)")
+
 
 class ProfileAndPandoraSmoke(FakeMO2, unittest.TestCase):
     def test_preexisting_unowned_profile_never_overwritten(self):

@@ -1943,12 +1943,33 @@ def run_synthesis(ctx: Context, config):
             "plugins": produced, "release": SYNTHESIS_RELEASE}
 
 
+def build_identity():
+    """Commit and worktree state, so a run log binds to one revision."""
+    def git(*cmd):
+        try:
+            done = subprocess.run(["git", "-C", str(ROOT), *cmd], capture_output=True,
+                                  text=True, timeout=20)
+            return done.stdout.strip() if done.returncode == 0 else None
+        except (OSError, subprocess.SubprocessError):
+            return None
+    head = git("rev-parse", "HEAD")
+    if head is None:
+        return "commit unknown (no git)"
+    dirty = git("status", "--porcelain", "--untracked-files=no")
+    return f"commit {head}" + (" dirty" if dirty else " clean")
+
+
 def xedit_executable(ctx: Context):
     explicit = os.environ.get("MODOPS_XEDIT_EXE")
     if explicit:
         return Path(explicit) if Path(explicit).is_file() else None
-    for path in (ctx.tools / "xEdit" / "SSEEdit.exe",
-                 ctx.mo2 / "tools" / "SSEEdit.exe"):
+    candidates = [ctx.tools / "xEdit" / "SSEEdit.exe", ctx.mo2 / "tools" / "SSEEdit.exe"]
+    # Versioned installs such as MO2/tools/xEdit-4.1.5f/SSEEdit64.exe, newest name last.
+    for base in (ctx.tools, ctx.mo2 / "tools"):
+        if base.is_dir():
+            for folder in sorted(base.glob("xEdit*"), reverse=True):
+                candidates += [folder / "SSEEdit64.exe", folder / "SSEEdit.exe"]
+    for path in candidates:
         if path.is_file():
             return path
     return None
@@ -2165,6 +2186,7 @@ def run_go(args):
         _sync_active_plugins_after_isolation)
     ctx = Context(args)
     entries = read_catalogue(ctx)
+    print("[build] " + build_identity())
     if ctx.dry:
         print(f"DRY-RUN: {len(entries)} enabled entries for Skyrim {RUNTIME}; nothing written")
         for index,phase in enumerate(STEPS,1):
@@ -2307,12 +2329,16 @@ def run_go(args):
         write_json(ctx.profile_dir/"modops-baseline.json",post_soak)
         raise ModopsError("QA isolation disabled a mandatory stability component; see modops-baseline.json")
     repair_active_masters(ctx)
+    print("[launch] formal-save backup and MO2/SKSE startup")
+    if not launch(ctx,timeout=args.launch_timeout):
+        return 1
+    # Prune only after the final launch booted, so rollback sources survive a
+    # failed launch.
     print("[prune] delete mods, archives and old backups the catalogue no longer needs")
     # Archives are the only way to reinstall without new Nexus clicks: drop
     # them only once gameplay is verified with nothing quarantined.
     prune(ctx,entries,archives=result["status"]=="PASS" and not result.get("dll_dialog_disabled"))
-    print("[launch] formal-save backup and MO2/SKSE startup")
-    return 0 if launch(ctx,timeout=args.launch_timeout) else 1
+    return 0
 
 
 KEEP_BACKUPS = 3
