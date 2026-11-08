@@ -18,6 +18,7 @@ import json
 import os
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -528,7 +529,113 @@ def install_sources(element, root, target):
         copy_payload(src, dst)
 
 
-def assemble_fomod(extracted: Path, target: Path, rules: dict, entry: dict):
+GAME_VERSION = (1, 7, 104, 0)
+SKSE_VERSION = (2, 3, 1)
+
+
+def _version_tuple(text):
+    return tuple(int(x) for x in re.findall(r"\d+", text or "")[:4])
+
+
+def _fomod_ordered(parent, tag):
+    """FOMOD lists default to Ascending (alphabetical) order, as MO2 shows them."""
+    items = parent.findall(tag)
+    order = parent.get("order", "Ascending")
+    if order == "Explicit":
+        return items
+    return sorted(items, key=lambda n: n.get("name", "").casefold(), reverse=(order == "Descending"))
+
+
+def _fomod_deps(node, flags, active_file):
+    if node is None:
+        return True
+    if node.tag != "dependencies":
+        inner = node.find("dependencies")
+        node = inner if inner is not None else node
+    results = []
+    for child in node:
+        tag = child.tag
+        if tag == "flagDependency":
+            results.append(flags.get(child.get("flag", ""), "") == (child.get("value") or ""))
+        elif tag == "fileDependency":
+            present = bool(active_file(child.get("file", "")))
+            state = child.get("state", "Active")
+            results.append(present if state == "Active" else (not present if state == "Missing" else False))
+        elif tag == "gameDependency":
+            results.append(GAME_VERSION >= _version_tuple(child.get("version")))
+        elif tag in ("foseDependency", "skseDependency", "scriptExtenderDependency"):
+            results.append(SKSE_VERSION >= _version_tuple(child.get("version")))
+        elif tag == "fommDependency":
+            results.append(True)
+        elif tag == "dependencies":
+            results.append(_fomod_deps(child, flags, active_file))
+    if not results:
+        return True
+    return any(results) if node.get("operator", "And") == "Or" else all(results)
+
+
+def _fomod_type(plugin, flags, active_file):
+    descriptor = plugin.find("typeDescriptor")
+    if descriptor is None:
+        return "Optional"
+    fixed = descriptor.find("type")
+    if fixed is not None:
+        return fixed.get("name", "Optional")
+    dependency = descriptor.find("dependencyType")
+    if dependency is not None:
+        for pattern in dependency.findall("patterns/pattern"):
+            if _fomod_deps(pattern.find("dependencies"), flags, active_file):
+                kind = pattern.find("type")
+                return kind.get("name", "Optional") if kind is not None else "Optional"
+        default = dependency.find("defaultType")
+        if default is not None:
+            return default.get("name", "Optional")
+    return "Optional"
+
+
+def _fomod_runtime_choice(choices, root):
+    """Options whose SKSE DLLs the header check accepts for 1.7.104. Used only
+    when a single-choice group carries no rule and no Recommended option, so a
+    runtime picker does not fall back to the first (often older) build."""
+    from modops_stability import parse_skse_version
+    verdicts = []
+    for choice in choices:
+        dlls = []
+        for node in choice.findall("files/*"):
+            source = node.get("source", "").replace("\\", "/").strip("/")
+            if not source:
+                continue
+            path = root / source
+            dlls += [path] if path.is_file() and path.suffix.lower() == ".dll" else sorted(path.rglob("*.dll")) if path.is_dir() else []
+        ok = []
+        for dll in dlls:
+            try:
+                ok.append(bool(parse_skse_version(dll)["compatible"]))
+            except (OSError, ValueError, struct.error):
+                pass
+        verdicts.append((choice, ok))
+    if not any(ok for _, ok in verdicts):
+        return []
+    return [c for c, ok in verdicts if ok and all(ok)]
+
+
+def fomod_file_active(ctx: Context, rel: str):
+    """A FOMOD fileDependency: the file is in the game Data folder or an enabled mod."""
+    rel = rel.replace("\\", "/").strip("/")
+    if not rel:
+        return False
+    if ctx.game and (ctx.game / "Data" / rel).exists():
+        return True
+    modlist = ctx.profile_dir / "modlist.txt"
+    if not modlist.is_file():
+        return False
+    for line in modlist.read_text(encoding="utf-8-sig").splitlines():
+        if line[:1] == "+" and (ctx.mo2 / "mods" / line[1:] / rel).exists():
+            return True
+    return False
+
+
+def assemble_fomod(extracted: Path, target: Path, rules: dict, entry: dict, active_file=None):
     root = normalize_root(extracted)
     configs = [p for p in root.rglob("ModuleConfig.xml")
                if p.parent.name.lower() == "fomod"]
@@ -545,9 +652,12 @@ def assemble_fomod(extracted: Path, target: Path, rules: dict, entry: dict):
     root = configs[0].parent.parent
     answers = []
     pref_key = f"{entry.get('modid')}:{entry.get('fileid')}"
-    prefs = list(rules.get("fomod_choices", {}).get(pref_key, []))
-    prefs += [p.get("option_substring", "") for p in rules.get("fomod_preferences", [])
+    # (group or None, substring of "step / group / option")
+    prefs = [(None, p) for p in rules.get("fomod_choices", {}).get(pref_key, []) if p]
+    prefs += [(p.get("group"), p["option_substring"]) for p in rules.get("fomod_preferences", [])
               if fnmatch.fnmatch(entry["name"].lower(), p.get("mod_glob", "").lower()) and p.get("option_substring")]
+    flags = {}
+    active_file = active_file or (lambda rel: False)
     all_sources = set()
     for node in doc.findall(".//folder") + doc.findall(".//file"):
         raw = node.get("source", "").replace("\\", "/").strip("/")
@@ -564,31 +674,57 @@ def assemble_fomod(extracted: Path, target: Path, rules: dict, entry: dict):
     required = doc.find("requiredInstallFiles")
     if required is not None:
         install_sources(required, root, target)
-    steps = doc.findall(".//installStep") or [doc]
-    groups = [(step.get("name", ""), group) for step in steps
-              for group in step.findall(".//optionalFileGroups/group")]
-    for step_name, group in groups:
-        choices = group.findall("plugins/plugin")
-        kind = group.get("type", "SelectExactlyOne")
-        selected = []
-        for choice in choices:
-            title = choice.get("name", "")
-            label = f"{step_name} / {group.get('name', '')} / {title}".lower()
-            if any(p and p.lower() in label for p in prefs):
-                selected.append(choice)
-        if not selected and kind in ("SelectExactlyOne", "SelectAtLeastOne", "SelectAll") and choices:
-            selected = choices if kind == "SelectAll" else [choices[0]]
-        if kind in ("SelectExactlyOne", "SelectAtMostOne") and len(selected) > 1:
-            selected = selected[:1]
-        for choice in selected:
-            answers.append(group.get("name", "") + " / " + choice.get("name", ""))
-            files = choice.find("files")
-            if files is not None:
-                install_sources(files, root, target)
-    conditional = doc.find("conditionalInstalls")
+    steps_node = doc.find("installSteps")
+    steps = _fomod_ordered(steps_node, "installStep") if steps_node is not None else []
+    for step in steps:
+        visible = step.find("visible")
+        if visible is not None and not _fomod_deps(visible, flags, active_file):
+            continue
+        step_name = step.get("name", "")
+        groups_node = step.find("optionalFileGroups")
+        for group in (_fomod_ordered(groups_node, "group") if groups_node is not None else []):
+            plugins_node = group.find("plugins")
+            choices = _fomod_ordered(plugins_node, "plugin") if plugins_node is not None else []
+            kind = group.get("type", "SelectExactlyOne")
+            group_name = group.get("name", "")
+            types = {id(c): _fomod_type(c, flags, active_file) for c in choices}
+            usable = [c for c in choices if types[id(c)] != "NotUsable"]
+            required = [c for c in usable if types[id(c)] == "Required"]
+            recommended = [c for c in usable if types[id(c)] == "Recommended"]
+            preferred = [c for c in usable if any(
+                (g is None or g.casefold() == group_name.casefold())
+                and p.lower() in f"{step_name} / {group_name} / {c.get('name', '')}".lower()
+                for g, p in prefs)]
+            if kind == "SelectAll":
+                selected = usable
+            elif preferred:
+                selected = preferred
+            elif kind in ("SelectExactlyOne", "SelectAtMostOne"):
+                compatible = _fomod_runtime_choice(usable, root)
+                selected = (compatible[:1] or recommended[:1]
+                            or (usable[:1] if kind == "SelectExactlyOne" else []))
+            elif kind == "SelectAtLeastOne":
+                selected = recommended or usable[:1]
+            else:  # SelectAny
+                selected = recommended
+            if kind in ("SelectExactlyOne", "SelectAtMostOne"):
+                selected = (required or selected)[:1]
+            else:
+                selected = list(dict.fromkeys(required + selected))
+            for choice in selected:
+                answers.append(group_name + " / " + choice.get("name", ""))
+                for flag in choice.findall("conditionFlags/flag"):
+                    flags[flag.get("name", "")] = (flag.text or "")
+                files = choice.find("files")
+                if files is not None:
+                    install_sources(files, root, target)
+    conditional = doc.find("conditionalFileInstalls")
     if conditional is not None:
-        # Optional condition-based payloads are not silently installed by default.
-        print(f"  {entry['name']}: FOMOD conditional branches require catalogued choices")
+        for pattern in conditional.findall("patterns/pattern"):
+            if _fomod_deps(pattern.find("dependencies"), flags, active_file):
+                files = pattern.find("files")
+                if files is not None:
+                    install_sources(files, root, target)
     if not any(p.is_file() for p in target.rglob("*")):
         raise ModopsError(f"{entry['name']}: FOMOD yielded no files")
     return answers
@@ -653,7 +789,10 @@ def install_one(ctx: Context, entry: dict, archive: Path, *, expected_sha256=Non
         unpacked, staged = temp / "unpacked", temp / "staged"
         extract(archive, unpacked, ctx.seven_zip)
         staged.mkdir()
-        choices = assemble_fomod(unpacked, staged, ctx.rules, entry)
+        choices = assemble_fomod(unpacked, staged, ctx.rules, entry,
+                                 active_file=lambda rel: fomod_file_active(ctx, rel))
+        if choices:
+            print(f"  {name}: FOMOD " + "; ".join(choices))
         if not any(p.is_file() for p in staged.rglob("*")):
             raise ModopsError(f"{name}: empty install")
         write_json(staged / ".modops-install.json", {
@@ -2052,6 +2191,8 @@ def run_go(args):
         raise ModopsError(f"QA soak did not pass ({result['status']}); see modops-soak.json")
     if result["status"] == "BOOTED":
         print("[soak] BOOTED (console commands not delivered; gameplay not verified)")
+    for mod in result.get("dll_dialog_disabled") or []:
+        print(f"[soak] WARNING: disabled {mod}; it raised an error dialog at startup")
     # Soak may disable a crash culprit: never launch if it was a required
     # baseline component, even when the prior baseline had passed.
     post_soak=baseline_status(ctx,entries)
@@ -2060,7 +2201,9 @@ def run_go(args):
         raise ModopsError("QA isolation disabled a mandatory stability component; see modops-baseline.json")
     repair_active_masters(ctx)
     print("[prune] delete mods, archives and old backups the catalogue no longer needs")
-    prune(ctx,entries)
+    # Archives are the only way to reinstall without new Nexus clicks: drop
+    # them only once gameplay is verified with nothing quarantined.
+    prune(ctx,entries,archives=result["status"]=="PASS" and not result.get("dll_dialog_disabled"))
     print("[launch] formal-save backup and MO2/SKSE startup")
     return 0 if launch(ctx,timeout=args.launch_timeout) else 1
 
@@ -2075,7 +2218,7 @@ def _rmtree(path: Path):
     shutil.rmtree(path, onerror=unlock)
 
 
-def prune(ctx: Context, entries):
+def prune(ctx: Context, entries, archives=True):
     """Runs only after a passing soak: the kept set is known to boot."""
     keep = {e["name"].casefold() for e in entries} | {"skse scripts"}
     report = {"schema": "modops.prune.v1", "mods": [], "states": [], "archives": [], "backups": []}
@@ -2095,7 +2238,7 @@ def prune(ctx: Context, entries):
             if name.casefold() not in keep:
                 state.unlink()
                 report["states"].append(state.name)
-    if ctx.downloads.is_dir():
+    if archives and ctx.downloads.is_dir():
         # Installed mods never read their archives again.
         for archive in sorted(ctx.downloads.iterdir()):
             if archive.is_file() and archive.suffix.lower() in DOWNLOAD_SUFFIXES:

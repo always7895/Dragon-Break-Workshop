@@ -250,6 +250,25 @@ class SoakIsolationSmoke(FakeMO2, unittest.TestCase):
         self.assertIn("-High",modlist)
 
 
+    def test_plugin_named_dialog_disables_that_mod(self):
+        import modops_stability
+        self.ctx.profile_dir.mkdir()
+        modops.write_text(self.ctx.profile_dir/"settings.ini","LocalSaves=true\n")
+        modops.write_text(self.ctx.profile_dir/"modlist.txt","+Infinity UI 2.1.3 1.7.104\n+Other\n")
+        for mod in ("Infinity UI 2.1.3 1.7.104","Other"):
+            folder=self.mo2/"mods"/mod/"SKSE"/"Plugins"
+            folder.mkdir(parents=True)
+            (folder/(mod[:5]+".dll")).write_bytes(b"x")
+        calls=[]
+        def probe(ctx,minutes,qa_save):
+            calls.append(True)
+            return ({"crashed":True,"reason":"DLL_DIALOG","dlls":["Infinity UI"]}
+                    if len(calls)==1 else
+                    {"crashed":False,"process_alive":True,"verified":True})
+        result=modops_stability.soak(self.ctx,launcher=probe,minutes=1)
+        self.assertEqual(["Infinity UI 2.1.3 1.7.104"],result["dll_dialog_disabled"])
+
+
 class GrassPrecacheSmoke(FakeMO2, unittest.TestCase):
     def test_missing_grass_helper_never_claims_success(self):
         from modops_stability import grass_precache

@@ -10,6 +10,7 @@ import ctypes
 import datetime as dt
 import json
 import os
+import hashlib
 import re
 import shutil
 import struct
@@ -605,24 +606,31 @@ def parse_skse_version(path: Path):
 
 
 def _skse_loaded_dlls(ctx):
-    """DLL names any real SKSE run reported as loaded correctly.
+    """DLLs proven by a real SKSE run, keyed by name and file SHA256.
 
-    skse64.log is overwritten on every launch, so the evidence is accumulated
-    in the profile."""
+    skse64.log names a DLL, not its build, so a log line proves only the file
+    that was installed before that run: a later update with the same DLL name
+    (CBPC 1.7.2 -> 1.7.3) must prove itself again."""
     store = Path(ctx.profile_dir) / "modops-skse-proven.json" if getattr(ctx, "profile_dir", None) else None
-    proven = set()
+    proven = {}
     if store and store.is_file():
         try:
-            proven = set(json.loads(store.read_text(encoding="utf-8")))
+            data = json.loads(store.read_text(encoding="utf-8"))
+            proven = data if isinstance(data, dict) else {}
         except (OSError, ValueError):
-            proven = set()
+            proven = {}
     log = Path(ctx.ini) / "SKSE" / "skse64.log" if getattr(ctx, "ini", None) else None
+    names, log_time = set(), 0.0
     if log and log.is_file():
         text = log.read_text(encoding="utf-8", errors="replace")
-        proven |= {m.casefold() for m in re.findall(r"(?m)^plugin (\S+\.dll) \(.*\) loaded correctly", text)}
-    if store and proven:
-        _modops().write_json(store, sorted(proven))
-    return proven
+        names = {m.casefold() for m in re.findall(r"(?m)^plugin (\S+\.dll) \(.*\) loaded correctly", text)}
+        log_time = log.stat().st_mtime
+    return store, proven, names, log_time
+
+
+def _installed_at(folder):
+    receipt = folder / ".modops-install.json"
+    return receipt.stat().st_mtime if receipt.is_file() else 0.0
 
 
 def skse_scan(ctx, *, fix=False, snapshot_fn=None, parser=None, exempt_mods=()):
@@ -631,7 +639,7 @@ def skse_scan(ctx, *, fix=False, snapshot_fn=None, parser=None, exempt_mods=()):
     A header check alone misjudges some working plugins, so mods in exempt_mods
     (curated stability components) and DLLs that the last SKSE run loaded
     correctly are kept enabled."""
-    loaded = _skse_loaded_dlls(ctx)
+    store, proven, log_names, log_time = _skse_loaded_dlls(ctx)
     exempt = {m.casefold() for m in exempt_mods}
     from modops_conflicts import ordered_mods, profile_mods
     parser = parser or parse_skse_version
@@ -661,11 +669,18 @@ def skse_scan(ctx, *, fix=False, snapshot_fn=None, parser=None, exempt_mods=()):
                 # MO2 priority later in modlist wins, first DLL is disabled.
                 to_disable.add(seen[key])
             seen[key] = mod
+            key_name = dll.name.casefold()
+            digest = hashlib.sha256(dll.read_bytes()).hexdigest()
+            if key_name in log_names and log_time > _installed_at(folder):
+                proven[key_name] = digest
+            trusted = proven.get(key_name) == digest
             if (not info["compatible"] and mod.casefold() not in exempt
-                    and dll.name.casefold() not in loaded):
+                    and not trusted):
                 problems.append({"mod": mod, "dll": dll.name,
                                  "reason": info.get("reason", "INCOMPATIBLE_1_7_104")})
                 to_disable.add(mod)
+    if store:
+        _modops().write_json(store, proven)
     report = {"schema": "modops.skse-scan.v1", "runtime": "1.7.104",
               "dlls": records, "incompatible": problems,
               "duplicates": duplicates, "disabled": [], "would_disable": sorted(to_disable)}
@@ -1065,9 +1080,14 @@ def skyrim_dll_dialog():
         if pid.value in pids and user32.IsWindowVisible(hwnd):
             buf = ctypes.create_unicode_buffer(260)
             user32.GetWindowTextW(hwnd, buf, 260)
+            cls = ctypes.create_unicode_buffer(64)
+            user32.GetClassNameW(hwnd, cls, 64)
             title = buf.value.lower()
-            if title.endswith(".dll") or title.startswith("skse plugin loader"):
-                found.append(buf.value)
+            # Any message box Skyrim raises blocks loading; a plugin's own
+            # box is titled after the plugin (e.g. "Infinity UI").
+            if (title.endswith(".dll") or title.startswith("skse plugin loader")
+                    or cls.value == "#32770"):
+                found.append(buf.value or "(untitled dialog)")
         return True
     user32.EnumWindows(visit, 0)
     return found[0] if found else None
@@ -1245,6 +1265,12 @@ def soak(ctx, *, minutes=6, qa_save=None, launcher=None, max_launches=MAX_LAUNCH
             for dll in names:
                 providers=[m for m in enabled if any(
                     f.name.casefold()==dll for f in (ctx.mo2/"mods"/m).rglob("*.dll"))]
+                if not providers and not dll.endswith(".dll"):
+                    # A plugin's own box carries its display name, not its DLL.
+                    key=re.sub(r"[^a-z0-9]","",dll)
+                    providers=[m for m in enabled if key and
+                               re.sub(r"[^a-z0-9]","",m.casefold()).startswith(key)
+                               and any((ctx.mo2/"mods"/m).rglob("*.dll"))]
                 if providers:
                     owners.append(providers[-1])  # last MO2 priority is VFS winner
             owners=list(dict.fromkeys(owners))

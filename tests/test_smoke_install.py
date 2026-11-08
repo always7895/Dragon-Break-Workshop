@@ -502,3 +502,91 @@ class PruneAndFomodSmoke(FakeMO2, unittest.TestCase):
         self.assertEqual(["Female Body Type / CBBE 3BA"], answers)
         self.assertTrue((target / "B.esp").is_file())
         self.assertFalse((target / "A.esp").exists())
+
+
+class FomodRuntimeSmoke(FakeMO2, unittest.TestCase):
+    def _fomod(self, xml, folders):
+        src = self.base / "src"
+        (src / "fomod").mkdir(parents=True)
+        for folder, files in folders.items():
+            (src / folder).mkdir(parents=True, exist_ok=True)
+            for name, data in files.items():
+                (src / folder / name).write_bytes(data)
+        (src / "fomod" / "ModuleConfig.xml").write_text(xml, encoding="utf-8")
+        target = self.base / "out"
+        target.mkdir()
+        return src, target
+
+    def test_runtime_picker_takes_the_build_for_1_7_104(self):
+        # CBPC 1.7.3: the first option (alphabetical) is an older runtime build.
+        old = fake_pe_skse_dll("CBPC", runtime=(1 << 24) | (6 << 16) | (1179 << 4))
+        new = fake_pe_skse_dll("CBPC")
+        src, target = self._fomod(
+            "<config><installSteps><installStep name='Game'><optionalFileGroups>"
+            "<group name='Skyrim Version' type='SelectExactlyOne'><plugins>"
+            "<plugin name='Skyrim 1.7'><files><folder source='B' destination='SKSE/Plugins'/></files></plugin>"
+            "<plugin name='Skyrim 1.6.1170'><files><folder source='A' destination='SKSE/Plugins'/></files></plugin>"
+            "</plugins></group></optionalFileGroups></installStep></installSteps></config>",
+            {"A": {"cbp.dll": old}, "B": {"cbp.dll": new}})
+        answers = modops.assemble_fomod(src, target, {}, self.entry("CBPC", modid=1, fileid=2))
+        self.assertEqual(["Skyrim Version / Skyrim 1.7"], answers)
+        self.assertEqual(new, (target / "SKSE" / "Plugins" / "cbp.dll").read_bytes())
+
+    def test_recommended_option_flags_and_conditional_installs(self):
+        src, target = self._fomod(
+            "<config><installSteps><installStep name='Main'><optionalFileGroups>"
+            "<group name='Build' type='SelectExactlyOne'><plugins>"
+            "<plugin name='A old'><conditionFlags><flag name='rt'>old</flag></conditionFlags>"
+            "<typeDescriptor><type name='Optional'/></typeDescriptor></plugin>"
+            "<plugin name='B new'><conditionFlags><flag name='rt'>new</flag></conditionFlags>"
+            "<typeDescriptor><dependencyType><defaultType name='Optional'/><patterns><pattern>"
+            "<dependencies><gameDependency version='1.6.1130'/></dependencies><type name='Recommended'/>"
+            "</pattern></patterns></dependencyType></typeDescriptor></plugin>"
+            "</plugins></group></optionalFileGroups></installStep></installSteps>"
+            "<conditionalFileInstalls><patterns>"
+            "<pattern><dependencies><flagDependency flag='rt' value='old'/></dependencies>"
+            "<files><folder source='Old' destination=''/></files></pattern>"
+            "<pattern><dependencies><flagDependency flag='rt' value='new'/></dependencies>"
+            "<files><folder source='New' destination=''/></files></pattern>"
+            "</patterns></conditionalFileInstalls></config>",
+            {"Old": {"old.esp": b"o"}, "New": {"new.esp": b"n"}})
+        answers = modops.assemble_fomod(src, target, {}, self.entry("UI", modid=1, fileid=2))
+        self.assertEqual(["Build / B new"], answers)
+        self.assertTrue((target / "new.esp").is_file())
+        self.assertFalse((target / "old.esp").exists())
+
+    def test_preference_applies_only_to_its_group(self):
+        src, target = self._fomod(
+            "<config><installSteps><installStep name='S'><optionalFileGroups>"
+            "<group name='Profile' type='SelectExactlyOne'><plugins>"
+            "<plugin name='Full'><files><folder source='F' destination=''/></files></plugin>"
+            "<plugin name='None'><files/></plugin></plugins></group>"
+            "<group name='Patch' type='SelectExactlyOne'><plugins>"
+            "<plugin name='Main'><files><folder source='M' destination=''/></files></plugin>"
+            "<plugin name='None of these'><files/></plugin></plugins></group>"
+            "</optionalFileGroups></installStep></installSteps></config>",
+            {"F": {"f.esp": b"f"}, "M": {"m.esp": b"m"}})
+        rules = {"fomod_preferences": [{"mod_glob": "W*", "group": "Profile", "option_substring": "None"}]}
+        answers = modops.assemble_fomod(src, target, rules, self.entry("W", modid=1, fileid=2))
+        # Groups follow FOMOD's default Ascending order; "None" stays in its group.
+        self.assertEqual(["Patch / Main", "Profile / None"], answers)
+
+    def test_updated_dll_with_same_name_must_prove_itself(self):
+        from modops_stability import skse_scan
+        self.ctx.profile_dir.mkdir()
+        modops.write_text(self.ctx.profile_dir / "modlist.txt", "+CBPC\n")
+        plugins = self.mo2 / "mods" / "CBPC" / "SKSE" / "Plugins"
+        plugins.mkdir(parents=True)
+        dll = plugins / "cbp.dll"
+        dll.write_bytes(fake_pe_skse_dll("CBPC", runtime=(1 << 24) | (6 << 16) | (1179 << 4)))
+        log = self.ini / "SKSE" / "skse64.log"
+        log.parent.mkdir(parents=True)
+        log.write_text("plugin cbp.dll (00000001 CBPC 00010702) loaded correctly (handle 1)\n", encoding="utf-8")
+        receipt = self.mo2 / "mods" / "CBPC" / ".modops-install.json"
+        receipt.write_text("{}", encoding="utf-8")
+        os.utime(log, (1, 1))  # the log predates this install
+        report = skse_scan(self.ctx)
+        self.assertEqual(["CBPC"], report["would_disable"])
+        os.utime(log, None)
+        os.utime(receipt, (1, 1))  # a run after the install proved this build
+        self.assertEqual([], skse_scan(self.ctx)["would_disable"])
