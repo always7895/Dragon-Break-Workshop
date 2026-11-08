@@ -527,10 +527,14 @@ class PruneAndFomodSmoke(FakeMO2, unittest.TestCase):
         (self.mo2 / "downloads" / "x.7z").write_bytes(b"a")
         (self.mo2 / "downloads" / "x.7z.meta").write_text("m", encoding="utf-8")
         (self.mo2 / "downloads" / "modops-nexus-click.html").write_text("p", encoding="utf-8")
+        (mods / "Nexus Mod").mkdir()
+        modops.write_json(mods / "Nexus Mod" / ".modops-install.json", {"archive": "nx.7z"})
+        (self.mo2 / "downloads" / "nx.7z").write_bytes(b"n")
         for i in range(5):
             (self.base / "backups" / f"snapshot-2026110{i}T000000Z-aaa").mkdir(parents=True)
             (self.base / "backups" / f"saves-2026110{i}T000000Z-aaa").mkdir(parents=True)
-        report = modops.prune(self.ctx, [self.entry("Keep")])
+        report = modops.prune(self.ctx, [self.entry("Keep"), self.entry("Nexus Mod", kind="nexus")])
+        self.assertTrue((self.mo2 / "downloads" / "nx.7z").is_file())  # no new click on reinstall
         self.assertEqual(["Old 1.0"], report["mods"])
         self.assertTrue((mods / "Keep").is_dir() and (mods / "SKSE Scripts").is_dir())
         self.assertEqual(["b.json"], report["states"])

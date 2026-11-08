@@ -2346,8 +2346,17 @@ def prune(ctx: Context, entries, archives=True):
                 state.unlink()
                 report["states"].append(state.name)
     if archives and ctx.downloads.is_dir():
-        # Installed mods never read their archives again.
+        # Keep the Nexus archives of catalogue mods: a later reinstall or repair
+        # then needs no owner click. GitHub/HTTPS archives download again unattended.
+        keep_archives = set()
+        for e in entries:
+            if e.get("kind") == "nexus":
+                meta = installed_meta(ctx, e)
+                if meta.get("archive"):
+                    keep_archives.add(str(meta["archive"]).casefold())
         for archive in sorted(ctx.downloads.iterdir()):
+            if archive.name.casefold() in keep_archives:
+                continue
             if archive.is_file() and archive.suffix.lower() in DOWNLOAD_SUFFIXES:
                 archive.unlink()
                 meta = archive.with_name(archive.name + ".meta")
