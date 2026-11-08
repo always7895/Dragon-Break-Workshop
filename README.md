@@ -12,6 +12,8 @@ Portable 7-Zip **26.06** is pinned to a GitHub release SHA256; Pandora **v4.4.0-
 
 ## Commands
 
+Double-click `go.cmd` (profile ModOps-Main) or run `go` from a normal terminal. MO2 cannot start tools or the game from a shell inside a Windows job that blocks breakaway, such as an agent shell; `go` stops early with a clear message there.
+
     python -B tools/modops.py go --profile "Skyrim Minimal" --dry-run
     python -B tools/modops.py go --profile "Skyrim Minimal"
     python -B tools/modops.py conflicts --profile "Skyrim Minimal"

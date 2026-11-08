@@ -20,6 +20,7 @@ class FakeMO2:
             "MODOPS_LOCAL_SETTINGS": str(self.base / "absent.json"),
             "MODOPS_RULES": str(self.base / "rules.json"),
             "MODOPS_BROWSER_DOWNLOADS": str(self.base / "BrowserDownloads"),
+            "MODOPS_SKIP_JOB_CHECK": "1",
         })
         self.settings.start()
         self.addCleanup(self.settings.stop)

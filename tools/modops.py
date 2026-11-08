@@ -751,6 +751,26 @@ def identify_nexus_downloads(entries, folder: Path, hash_lookup=None):
     return resolved
 
 
+def require_job_breakaway():
+    """MO2 starts every tool with CREATE_BREAKAWAY_FROM_JOB. Inside a Windows
+    job object that forbids breakaway (agent shells, some CI), each launch
+    fails with error 5 behind a modal dialog, so stop before installing."""
+    if os.name != "nt" or os.environ.get("MODOPS_SKIP_JOB_CHECK"):
+        return
+    k32 = ctypes.windll.kernel32
+    k32.GetCurrentProcess.restype = ctypes.c_void_p
+    in_job = ctypes.c_int(0)
+    if not k32.IsProcessInJob(ctypes.c_void_p(k32.GetCurrentProcess()), None, ctypes.byref(in_job)) or not in_job.value:
+        return
+    info = ctypes.create_string_buffer(144)  # JOBOBJECT_EXTENDED_LIMIT_INFORMATION (x64)
+    if not k32.QueryInformationJobObject(None, 9, info, 144, None):
+        return
+    flags = int.from_bytes(info.raw[16:20], "little")
+    if not flags & 0x0800:  # JOB_OBJECT_LIMIT_BREAKAWAY_OK
+        raise ModopsError("this shell runs inside a Windows job that blocks MO2 launches "
+                          "(error 5); run go from a normal terminal or double-click go.cmd")
+
+
 def _nexus_watch_files(ctx: Context):
     """Files in MO2 downloads plus the browser's default Downloads folder."""
     folders = [ctx.downloads]
@@ -1706,6 +1726,7 @@ def run_go(args):
         return 0
 
     require_owned_profile(ctx)
+    require_job_breakaway()
     print("[tools] verify game 1.7.104, prepare pinned 7-Zip/Pandora")
     ctx.validate_live()
     observed=file_version(ctx.game/"SkyrimSE.exe")

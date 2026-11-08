@@ -345,6 +345,12 @@ def tune(ctx, *, fps=60, snapshot_fn=None):
                   {("Display", "bFull Screen"): "0",
                    ("Display", "bBorderless"): "1"})
         ini_contents[profile_path] = _section_values(original, tweaks)
+    # MO2 blocks every launch with a modal dialog when a local-INI profile
+    # lacks SkyrimCustom.ini, so always provide it.
+    custom = ctx.profile_dir / "SkyrimCustom.ini"
+    if not custom.is_file():
+        src = ctx.ini / "SkyrimCustom.ini"
+        ini_contents[custom] = src.read_text(encoding="utf-8-sig") if src.is_file() else ""
     try:
         _modops().write_text(engine, engine_out)
         _modops().write_text(display, display_out)
