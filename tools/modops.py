@@ -1194,7 +1194,7 @@ def find_pgpatcher(ctx: Context):
     return None
 
 
-LOD_OUTPUT = re.compile(r"(?i)^(dyndolod output|texgen output|xlodgen .*output)")
+LOD_OUTPUT = re.compile(r"(?i)^(dyndolod output|texgen output|xlodgen .*output|pgpatcher output)")
 
 
 @contextlib.contextmanager
@@ -1254,7 +1254,7 @@ def generate(ctx: Context, entries):
         # Receipts from before LOD outputs were hidden may record a run that
         # PGPatcher aborted; only trust receipts written with lod_hidden.
         if (state.is_file() and load_json(state).get("modlist_sha256") == plan_hash
-                and load_json(state).get("lod_hidden")):
+                and load_json(state).get("lod_hidden") and (output / "PGPatcher.esp").is_file()):
             print("[generate] PGPatcher output already current")
         else:
             exe = find_pgpatcher(ctx)
@@ -1264,8 +1264,14 @@ def generate(ctx: Context, entries):
                 raise ModopsError("PGPatcher Output missing: install PGPatcher or set MODOPS_PGPATCHER_EXE")
             else:
                 output.mkdir(parents=True, exist_ok=True)
+                # PGPatcher refuses to run while its own earlier meshes are visible.
+                for item in output.iterdir():
+                    if item.name.casefold() != "meta.ini":
+                        shutil.rmtree(item) if item.is_dir() else item.unlink()
                 with lod_outputs_disabled(ctx):
                     run_mo2_generator(ctx, exe, ["--autostart"], "PGPatcher")
+                if not (output / "PGPatcher.esp").is_file():
+                    raise ModopsError("PGPatcher finished without PGPatcher.esp; it likely stopped on an error dialog")
                 write_json(state, {"modlist_sha256": plan_hash, "generator": "PGPatcher",
                                    "lod_hidden": True})
                 touched = True
