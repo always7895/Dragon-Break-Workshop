@@ -506,11 +506,20 @@ def copy_payload(src: Path, dst: Path):
         shutil.copy2(src, dst)
 
 
+DATA_FOLDERS = {"data", "fomod", "skse", "meshes", "textures", "interface", "scripts",
+                "sound", "music", "seq", "strings", "shadersfx", "lodsettings", "grass",
+                "video", "source", "netscriptframework", "calientetools", "nemesis_engine",
+                "pandora_engine", "facegen", "dyndolod", "terrain", "materials", "lightplacer",
+                "skypatcher", "parallaxgen", "dialoguehistory"}
+
+
 def normalize_root(extracted: Path):
+    """Descend only through wrapper folders, never into a Data subfolder
+    (an archive holding just SKSE/Plugins must keep that path)."""
     cur = extracted
     for _ in range(3):
         top = list(cur.iterdir())
-        if len(top) == 1 and top[0].is_dir() and top[0].name.lower() not in ("data", "fomod"):
+        if len(top) == 1 and top[0].is_dir() and top[0].name.lower() not in DATA_FOLDERS:
             cur = top[0]
         else:
             break
@@ -766,6 +775,9 @@ def requires_install(ctx: Context, entry: dict, *, update=False):
         return True
     if entry.get("kind") == "github" and not github_folder_intact(folder, entry):
         return True  # emptied or replaced folder; the release downloads without a click
+    if entry.get("kind") in ("nexus", "github", "https", "direct") and flattened_install(folder):
+        print(f"[install] {entry['name']}: files sit outside their Data folders; reinstalling")
+        return True
     identity = hashlib.sha256(entry["name"].casefold().encode("utf-8")).hexdigest()[:20]
     state = ctx.mo2 / "modops" / "states" / (identity + ".json")
     if state.is_file():
@@ -785,6 +797,19 @@ def requires_install(ctx: Context, entry: dict, *, update=False):
         if observed and observed != str(entry.get("version", "")):
             return True
     return False
+
+
+LOOSE_DATA_SUFFIXES = {".dll", ".pex", ".nif", ".dds", ".swf", ".hkx", ".xwm", ".fuz"}
+
+
+def flattened_install(folder: Path) -> bool:
+    """A mod whose DLLs, scripts, meshes or textures sit in its root folder was
+    installed with its only Data subfolder stripped; the game ignores them."""
+    try:
+        return any(p.is_file() and p.suffix.lower() in LOOSE_DATA_SUFFIXES
+                   for p in folder.iterdir())
+    except OSError:
+        return False
 
 
 def github_folder_intact(folder: Path, entry: dict) -> bool:
@@ -2241,7 +2266,7 @@ def run_go(args):
         print("[baseline] UNVERIFIED publisher/runtime or installed versions: "+
               ", ".join(baseline["unverified"][:14]))
     repair_active_masters(ctx)
-    print("[soak] QA startup INI coc WhiterunOrigin, at most 8 launches")
+    print("[soak] main menu plus alive window, no keyboard, at most 8 launches")
     result=soak(ctx,minutes=args.soak_minutes,qa_save=args.qa_save)
     if result["status"] not in ("PASS", "BOOTED"):
         raise ModopsError(f"QA soak did not pass ({result['status']}); see modops-soak.json")

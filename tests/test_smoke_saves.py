@@ -193,12 +193,36 @@ class SoakIsolationSmoke(FakeMO2, unittest.TestCase):
                      mock.patch.object(modops_stability, "stop_owned_skyrim"), \
                      mock.patch.object(modops_stability, "_data_loaded", return_value=True), \
                      mock.patch.object(modops_stability, "MENU_SETTLE", 0), \
+                     mock.patch.object(modops_stability, "START_COMMAND", "coc WhiterunOrigin"), \
                      mock.patch.object(modops_stability.time, "sleep"), \
                      mock.patch.object(modops_stability.subprocess, "Popen", side_effect=launch):
                     result = modops_stability.live_soak_probe(self.ctx, minutes=1)
                 self.assertEqual(("ALIVE", "WhiterunOrigin"), (result["reason"], result["cell"]))
                 self.assertTrue(result["verified"])
                 self.assertEqual(original, ini.read_bytes() if ini.exists() else None)
+
+    def test_default_probe_leaves_skyrim_ini_untouched(self):
+        import modops_stability
+        ini = self.ctx.profile_dir / "Skyrim.ini"
+        self.ctx.profile_dir.mkdir()
+        ini.write_bytes(b"[General]\r\n")
+        process = mock.Mock()
+        process.poll.return_value = 0
+        def launch(*_args, **_kwargs):
+            self.assertEqual(b"[General]\r\n", ini.read_bytes())
+            return process
+        with mock.patch.object(modops_stability, "skyrim_pids", return_value=set()), \
+             mock.patch.object(modops, "skyrim_running", return_value=True), \
+             mock.patch.object(modops_stability, "skyrim_dll_dialog", return_value=None), \
+             mock.patch.object(modops_stability, "latest_crash", return_value=None), \
+             mock.patch.object(modops_stability, "stop_owned_skyrim"), \
+             mock.patch.object(modops_stability, "_data_loaded", return_value=True), \
+             mock.patch.object(modops_stability, "MENU_SETTLE", 0), \
+             mock.patch.object(modops_stability.time, "sleep"), \
+             mock.patch.object(modops_stability.subprocess, "Popen", side_effect=launch):
+            result = modops_stability.live_soak_probe(self.ctx, minutes=1)
+        self.assertEqual(("ALIVE", "main menu"), (result["reason"], result["cell"]))
+        self.assertEqual(b"[General]\r\n", ini.read_bytes())
 
     def test_live_soak_dialog_during_observation_restores_ini(self):
         import modops_stability

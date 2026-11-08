@@ -322,6 +322,31 @@ class ScaleTuneBaselineSmoke(FakeMO2, unittest.TestCase):
         modops.restore(Path(result["snapshot"]))
         self.assertEqual(old,engine.read_bytes())
 
+    def test_skse_only_archive_keeps_its_plugin_path(self):
+        archive=self.base/"skse-only.zip"
+        with zipfile.ZipFile(archive,"w") as z:
+            z.writestr("SKSE/Plugins/Logger.dll",b"fixture")
+        row=self.entry("SKSE Only",kind="direct",archive="skse-only.zip")
+        self.assertTrue(modops.install_one(self.ctx,row,archive))
+        self.assertTrue((self.mo2/"mods"/"SKSE Only"/"SKSE"/"Plugins"/"Logger.dll").is_file())
+        wrapped=self.base/"wrapped.zip"
+        with zipfile.ZipFile(wrapped,"w") as z:
+            z.writestr("Wrapper 1.0/SKSE/Plugins/Logger.dll",b"fixture")
+        row=self.entry("Wrapped",kind="direct",archive="wrapped.zip")
+        self.assertTrue(modops.install_one(self.ctx,row,wrapped))
+        self.assertTrue((self.mo2/"mods"/"Wrapped"/"SKSE"/"Plugins"/"Logger.dll").is_file())
+
+    def test_flattened_install_is_reinstalled(self):
+        row=self.entry("Flat",kind="direct",archive="flat.zip",version="1.0")
+        folder=self.mo2/"mods"/"Flat"
+        folder.mkdir(parents=True)
+        (folder/"Plugin.esp").write_bytes(b"x")
+        self.assertFalse(modops.flattened_install(folder))
+        (folder/"Logger.dll").write_bytes(b"x")
+        self.assertTrue(modops.flattened_install(folder))
+        with mock.patch("builtins.print"):
+            self.assertTrue(modops.requires_install(self.ctx,row))
+
     def test_emptied_github_folder_is_reinstalled(self):
         archive=self.base/"gh.zip"
         with zipfile.ZipFile(archive,"w") as z:

@@ -1047,6 +1047,7 @@ def _dialog_dlls(ctx, title):
 
 
 MENU_TIMEOUT = 300
+START_COMMAND = None
 MENU_SETTLE = 10
 
 
@@ -1064,23 +1065,28 @@ def _data_loaded(ctx, since):
 
 
 def live_soak_probe(ctx, *, minutes=6, qa_save=None):
-    """Run disposable main-menu coc via Skyrim.ini; observe without keyboard input."""
+    """Launch, wait for the main menu and observe without keyboard input.
+
+    START_COMMAND, when set, goes into the profile Skyrim.ini as
+    sStartingConsoleCommand for the probe only. It is off: on this modlist the
+    startup coc stalled the load before kDataLoaded (runs 2 and 3, 2026-11-09)."""
     from modops import skyrim_running
     original_pids = skyrim_pids()
     if original_pids:
         return {"crashed": True, "reason": "SKYRIM_ALREADY_RUNNING"}
     original_logs = latest_crash(ctx)
     baseline_mtime = original_logs["mtime"] + 0.0001 if original_logs else time.time()
-    cell = SOAK_CELLS[0]
+    cell = START_COMMAND.split(" ", 1)[-1] if START_COMMAND else "main menu"
     ini_path = ctx.profile_dir / "Skyrim.ini"
     original_ini = ini_path.read_bytes() if ini_path.is_file() else None
     command = [str(ctx.mo2 / "ModOrganizer.exe"), "-p", ctx.profile, "moshortcut://:SKSE"]
     mo2 = None
     try:
-        ini_path.parent.mkdir(parents=True, exist_ok=True)
-        ini_text = original_ini.decode("utf-8-sig") if original_ini is not None else ""
-        updated = _section_values(ini_text, {("General", "sStartingConsoleCommand"): "coc " + cell})
-        ini_path.write_bytes(updated.encode("utf-8"))
+        if START_COMMAND:
+            ini_path.parent.mkdir(parents=True, exist_ok=True)
+            ini_text = original_ini.decode("utf-8-sig") if original_ini is not None else ""
+            updated = _section_values(ini_text, {("General", "sStartingConsoleCommand"): START_COMMAND})
+            ini_path.write_bytes(updated.encode("utf-8"))
         mo2 = subprocess.Popen(command, cwd=ctx.mo2)
         deadline = time.monotonic() + 90
         while time.monotonic() < deadline and not skyrim_running():
@@ -1136,10 +1142,11 @@ def live_soak_probe(ctx, *, minutes=6, qa_save=None):
                     except subprocess.TimeoutExpired:
                         mo2.kill()
             finally:
-                if original_ini is None:
-                    ini_path.unlink(missing_ok=True)
-                else:
-                    ini_path.write_bytes(original_ini)
+                if START_COMMAND:
+                    if original_ini is None:
+                        ini_path.unlink(missing_ok=True)
+                    else:
+                        ini_path.write_bytes(original_ini)
 
 
 
@@ -1276,7 +1283,7 @@ def soak(ctx, *, minutes=6, qa_save=None, launcher=None, max_launches=MAX_LAUNCH
             "result":result, "launches":launches,"max_launches":max_launches,
             "trace":trace,"qa_save":str(qa_save),"snapshot":str(snap),
             "dll_dialog_disabled":dialog_culprits,
-            "cells":[SOAK_CELLS[0]],"formal_saves_loaded":False}
+            "start_command":START_COMMAND,"formal_saves_loaded":False}
     _modops().write_json(ctx.profile_dir/"modops-soak.json",report)
     return report
 
