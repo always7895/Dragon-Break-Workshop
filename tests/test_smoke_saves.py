@@ -44,6 +44,26 @@ class SoakIsolationSmoke(FakeMO2, unittest.TestCase):
         self.assertLessEqual(report["launches"],8)
         self.assertEqual(report["launches"],len(calls))
 
+    def test_unlaunchable_soak_reasons_stop_after_one_launch(self):
+        from modops_stability import soak
+        self.ctx.profile_dir.mkdir()
+        modops.write_text(self.ctx.profile_dir / "settings.ini", "LocalSaves=true\n")
+        for name in ("One", "Two", "Three"):
+            (self.mo2 / "mods" / name).mkdir()
+        modops.write_text(self.ctx.profile_dir / "modlist.txt", "+One\n+Two\n+Three\n")
+        for reason in ("GAME_NOT_LAUNCHED", "MAIN_MENU_TIMEOUT",
+                       "QA_DRIVER_UNVERIFIED", "SKYRIM_ALREADY_RUNNING"):
+            with self.subTest(reason=reason):
+                calls = []
+                def probe(*_args, **_kwargs):
+                    calls.append(reason)
+                    return {"crashed": True, "reason": reason}
+                result = soak(self.ctx, launcher=probe, minutes=1)
+                self.assertEqual("UNRESOLVED", result["status"])
+                self.assertEqual(reason, result["result"]["reason"])
+                self.assertEqual(1, result["launches"])
+                self.assertEqual([reason], calls)
+
     def test_qa_local_save_required_before_any_probe(self):
         from modops_stability import soak
         self.ctx.profile_dir.mkdir()
@@ -54,7 +74,7 @@ class SoakIsolationSmoke(FakeMO2, unittest.TestCase):
         external=self.ini/"Saves"/"real.ess"
         external.parent.mkdir()
         external.write_bytes(b"formal")
-        with self.assertRaisesRegex(ValueError,"inside profile-local saves"):
+        with self.assertRaisesRegex(ValueError,"qa_save is not supported without keyboard input"):
             soak(self.ctx,qa_save=str(external),
                  launcher=lambda *_a,**_kw: self.fail("launcher must not run"))
 
@@ -104,7 +124,7 @@ class SoakIsolationSmoke(FakeMO2, unittest.TestCase):
                     if "MyMod" in active else
                     {"crashed":False,"process_alive":True,
                      "reason":"PROCESS_ALIVE_NO_NEW_LOG"})
-        report=soak(self.ctx,qa_save=str(qa),launcher=fake_launcher,minutes=1)
+        report=soak(self.ctx,qa_save=None,launcher=fake_launcher,minutes=1)
         self.assertEqual("CULPRIT",report["status"])
         self.assertEqual(["MyMod"],report["result"]["culprits"])
         self.assertLessEqual(report["launches"],8)
@@ -151,82 +171,76 @@ class SoakIsolationSmoke(FakeMO2, unittest.TestCase):
         self.assertEqual(["taskkill","/PID","101","/T","/F"],calls[1])
 
 
-    def test_keyboard_console_uses_wchar_and_checks_foreground_skyrim_pid(self):
+    def test_startup_ini_is_temporary_for_existing_and_missing_file(self):
         import modops_stability
-        seen = []
-        class API:
-            def __init__(self, action):
-                self.action=action
-            def __call__(self, *args):
-                return self.action(*args)
-        def get_title(_hwnd, buf, _length):
-            buf.value="Skyrim Special Edition"
-            return 1
-        def get_pid(_hwnd, pointer):
-            pointer._obj.value=1234
-            return 1
-        def vk_scan(char):
-            self.assertIsInstance(char, str)
-            self.assertEqual(1,len(char))
-            seen.append(char)
-            return ord(char.upper()) if char != " " else 0x20
-        def key_event(*args):
-            self.assertEqual(4,len(args))
-        user=SimpleNamespace(
-            GetForegroundWindow=API(lambda: 777),
-            GetWindowTextW=API(get_title),
-            VkKeyScanW=API(vk_scan),
-            GetWindowThreadProcessId=API(get_pid),
-            keybd_event=API(key_event))
-        with mock.patch.object(modops_stability.ctypes,"windll",
-                               SimpleNamespace(user32=user)), \
-             mock.patch.object(modops_stability,"skyrim_pids",
-                               return_value={1234}), \
-             mock.patch.object(modops_stability.time,"sleep",
-                               return_value=None):
-            modops_stability._win_keyboard_command("coc Riverwood")
-        self.assertEqual(list("coc Riverwood"),seen)
+        ini = self.ctx.profile_dir / "Skyrim.ini"
+        self.ctx.profile_dir.mkdir()
+        for original in (b"\xef\xbb\xbf[Display]\r\nfFoo=1\r\n[General]\r\nsStartingConsoleCommand=old\r\n", None):
+            with self.subTest(original=original is not None):
+                if original is None:
+                    ini.unlink(missing_ok=True)
+                else:
+                    ini.write_bytes(original)
+                process = mock.Mock()
+                process.poll.return_value = 0
+                def launch(*_args, **_kwargs):
+                    self.assertIn(b"sStartingConsoleCommand = coc WhiterunOrigin", ini.read_bytes())
+                    return process
+                with mock.patch.object(modops_stability, "skyrim_pids", return_value=set()), \
+                     mock.patch.object(modops, "skyrim_running", return_value=True), \
+                     mock.patch.object(modops_stability, "skyrim_dll_dialog", return_value=None), \
+                     mock.patch.object(modops_stability, "latest_crash", return_value=None), \
+                     mock.patch.object(modops_stability, "stop_owned_skyrim"), \
+                     mock.patch.object(modops_stability, "_data_loaded", return_value=True), \
+                     mock.patch.object(modops_stability, "MENU_SETTLE", 0), \
+                     mock.patch.object(modops_stability.time, "sleep"), \
+                     mock.patch.object(modops_stability.subprocess, "Popen", side_effect=launch):
+                    result = modops_stability.live_soak_probe(self.ctx, minutes=1)
+                self.assertEqual(("ALIVE", "WhiterunOrigin"), (result["reason"], result["cell"]))
+                self.assertTrue(result["verified"])
+                self.assertEqual(original, ini.read_bytes() if ini.exists() else None)
 
-    def test_live_soak_foregrounds_owned_pid_and_verifies_each_command(self):
+    def test_live_soak_dialog_during_observation_restores_ini(self):
         import modops_stability
-        from unittest.mock import call
-        process=mock.Mock()
-        process.poll.return_value=0
-        with mock.patch.object(modops_stability,"skyrim_pids",side_effect=[set(),{88}]), \
-             mock.patch.object(modops,"skyrim_running",return_value=True), \
-             mock.patch.object(modops_stability,"skyrim_dll_dialog",return_value=None), \
-             mock.patch.object(modops_stability,"latest_crash",return_value=None), \
-             mock.patch.object(modops_stability,"stop_owned_skyrim"), \
-             mock.patch.object(modops_stability.subprocess,"Popen",return_value=process), \
-             mock.patch.object(modops_stability,"_foreground_owned_skyrim",return_value=True) as focus, \
-             mock.patch.object(modops_stability,"_win_keyboard_command") as send, \
-             mock.patch.object(modops_stability,"_data_loaded",side_effect=[False,True]), \
-             mock.patch.object(modops_stability,"MENU_SETTLE",0), \
-             mock.patch.object(modops_stability.time,"sleep"):
-            result=modops_stability.live_soak_probe(self.ctx,minutes=1)
-        self.assertTrue(result["verified"])
-        self.assertEqual(len(modops_stability.SOAK_CELLS),len(result["sent_commands"]))
-        self.assertEqual(len(modops_stability.SOAK_CELLS),focus.call_count)
-        self.assertEqual([call("coc "+x) for x in modops_stability.SOAK_CELLS],
-                         [c for c in send.call_args_list if c.args[0].startswith("coc ")])
+        self.ctx.profile_dir.mkdir()
+        ini = self.ctx.profile_dir / "Skyrim.ini"
+        ini.write_bytes(b"[General]\nMySetting=1\n")
+        process = mock.Mock()
+        process.poll.return_value = 0
+        with mock.patch.object(modops_stability, "skyrim_pids", return_value=set()), \
+             mock.patch.object(modops, "skyrim_running", return_value=True), \
+             mock.patch.object(modops_stability, "skyrim_dll_dialog",
+                               side_effect=[None, "Broken.dll"]), \
+             mock.patch.object(modops_stability, "latest_crash", return_value=None), \
+             mock.patch.object(modops_stability, "stop_owned_skyrim"), \
+             mock.patch.object(modops_stability, "_data_loaded", return_value=True), \
+             mock.patch.object(modops_stability, "MENU_SETTLE", 0), \
+             mock.patch.object(modops_stability.time, "sleep"), \
+             mock.patch.object(modops_stability.subprocess, "Popen", return_value=process):
+            result = modops_stability.live_soak_probe(self.ctx, minutes=1)
+        self.assertEqual("DLL_DIALOG", result["reason"])
+        self.assertEqual(["Broken.dll"], result["dlls"])
+        self.assertEqual(b"[General]\nMySetting=1\n", ini.read_bytes())
 
-    def test_live_soak_types_nothing_before_the_main_menu(self):
+    def test_live_soak_process_exit_during_observation_restores_missing_ini(self):
         import modops_stability
-        process=mock.Mock()
-        process.poll.return_value=0
-        alive=iter([True,True,False])
-        with mock.patch.object(modops_stability,"skyrim_pids",side_effect=[set(),{88},set()]), \
-             mock.patch.object(modops,"skyrim_running",side_effect=lambda: next(alive,False)), \
-             mock.patch.object(modops_stability,"skyrim_dll_dialog",return_value=None), \
-             mock.patch.object(modops_stability,"latest_crash",return_value=None), \
-             mock.patch.object(modops_stability,"stop_owned_skyrim"), \
-             mock.patch.object(modops_stability.subprocess,"Popen",return_value=process), \
-             mock.patch.object(modops_stability,"_win_keyboard_command") as send, \
-             mock.patch.object(modops_stability,"_data_loaded",return_value=False), \
-             mock.patch.object(modops_stability.time,"sleep"):
-            result=modops_stability.live_soak_probe(self.ctx,minutes=1)
-        self.assertEqual(("PROCESS_EXIT","loading"),(result["reason"],result["stage"]))
-        send.assert_not_called()
+        self.ctx.profile_dir.mkdir()
+        ini = self.ctx.profile_dir / "Skyrim.ini"
+        process = mock.Mock()
+        process.poll.return_value = 0
+        with mock.patch.object(modops_stability, "skyrim_pids", return_value=set()), \
+             mock.patch.object(modops, "skyrim_running",
+                               side_effect=[True, True, True, False]), \
+             mock.patch.object(modops_stability, "skyrim_dll_dialog", return_value=None), \
+             mock.patch.object(modops_stability, "latest_crash", return_value=None), \
+             mock.patch.object(modops_stability, "stop_owned_skyrim"), \
+             mock.patch.object(modops_stability, "_data_loaded", return_value=True), \
+             mock.patch.object(modops_stability, "MENU_SETTLE", 0), \
+             mock.patch.object(modops_stability.time, "sleep"), \
+             mock.patch.object(modops_stability.subprocess, "Popen", return_value=process):
+            result = modops_stability.live_soak_probe(self.ctx, minutes=1)
+        self.assertEqual("PROCESS_EXIT", result["reason"])
+        self.assertFalse(ini.exists())
 
     def test_data_loaded_reads_only_this_launch_log(self):
         import modops_stability
@@ -279,7 +293,44 @@ class SoakIsolationSmoke(FakeMO2, unittest.TestCase):
         modlist=(self.ctx.profile_dir/"modlist.txt").read_text(encoding="utf-8")
         self.assertIn("+Low",modlist)
         self.assertIn("-High",modlist)
+        self.assertEqual({"High": ""}, modops.load_json(self.ctx.profile_dir / "modops-quarantine.json"))
 
+
+    def test_dialog_quarantine_persists_until_install_receipt_changes(self):
+        from modops_stability import soak
+        self.ctx.profile_dir.mkdir()
+        modops.write_text(self.ctx.profile_dir / "settings.ini", "LocalSaves=true\n")
+        modops.write_text(self.ctx.profile_dir / "modlist.txt", "+Good\n+Bad\n")
+        (self.mo2 / "mods" / "Good").mkdir()
+        bad = self.mo2 / "mods" / "Bad"
+        plugin_dir = bad / "SKSE" / "Plugins"
+        plugin_dir.mkdir(parents=True)
+        (plugin_dir / "Bad.dll").write_bytes(b"bad DLL fixture")
+        receipt = bad / ".modops-install.json"
+        receipt.write_bytes(b'{"version":"first"}')
+        calls = []
+        def probe(*_args, **_kwargs):
+            calls.append(True)
+            if len(calls) == 1:
+                return {"crashed": True, "reason": "DLL_DIALOG", "dlls": ["Bad.dll"]}
+            return {"crashed": False, "process_alive": True, "verified": True, "reason": "ALIVE"}
+        report = soak(self.ctx, launcher=probe, minutes=1)
+        self.assertEqual("PASS", report["status"])
+        self.assertEqual(["Bad"], report["dll_dialog_disabled"])
+        quarantine_file = self.ctx.profile_dir / "modops-quarantine.json"
+        self.assertEqual({"Bad": modops.sha256(receipt)}, modops.load_json(quarantine_file))
+        entries = [self.entry("Good"), self.entry("Bad")]
+        with mock.patch("builtins.print") as printed:
+            modops.write_profile(self.ctx, entries)
+        printed.assert_any_call("[quarantine] keeping Bad disabled (startup dialog)")
+        modlist = (self.ctx.profile_dir / "modlist.txt").read_text(encoding="utf-8")
+        self.assertIn("-Bad\n", modlist)
+        self.assertIn("+Good\n", modlist)
+        receipt.write_bytes(b'{"version":"updated"}')
+        modops.write_profile(self.ctx, entries)
+        modlist = (self.ctx.profile_dir / "modlist.txt").read_text(encoding="utf-8")
+        self.assertIn("+Bad\n", modlist)
+        self.assertEqual({}, modops.load_json(quarantine_file))
 
     def test_plugin_named_dialog_disables_that_mod(self):
         import modops_stability

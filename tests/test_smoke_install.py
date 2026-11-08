@@ -587,6 +587,59 @@ class FomodRuntimeSmoke(FakeMO2, unittest.TestCase):
         # Groups follow FOMOD's default Ascending order; "None" stays in its group.
         self.assertEqual(["Patch / Main", "Profile / None"], answers)
 
+    def test_fomod_priority_overrides_document_order_and_preserves_ties(self):
+        src, target = self._fomod(
+            "<config><requiredInstallFiles>"
+            "<file source='High/value.txt' destination='winner.txt' priority='10'/>"
+            "<file source='Low/value.txt' destination='winner.txt' priority='-10'/>"
+            "<file source='Low/value.txt' destination='tie.txt'/>"
+            "<file source='High/value.txt' destination='tie.txt'/>"
+            "</requiredInstallFiles></config>",
+            {"High": {"value.txt": b"high"}, "Low": {"value.txt": b"low"}})
+        modops.assemble_fomod(src, target, {}, self.entry("Priority"))
+        self.assertEqual(b"high", (target / "winner.txt").read_bytes())
+        self.assertEqual(b"high", (target / "tie.txt").read_bytes())
+
+    def test_fomod_always_install_and_install_if_usable(self):
+        src, target = self._fomod(
+            "<config><installSteps><installStep name='Choices'><optionalFileGroups>"
+            "<group name='Build' type='SelectExactlyOne'><plugins>"
+            "<plugin name='A selected'><files><file source='A/base.txt' destination='base.txt'/></files></plugin>"
+            "<plugin name='B unselected'><files>"
+            "<file source='B/always.txt' destination='always.txt' alwaysInstall='true'/>"
+            "<file source='B/usable.txt' destination='usable.txt' installIfUsable='true'/>"
+            "<file source='B/skip.txt' destination='skip.txt'/></files></plugin>"
+            "<plugin name='C unusable'><typeDescriptor><type name='NotUsable'/></typeDescriptor>"
+            "<files><file source='C/unusable.txt' destination='unusable.txt' installIfUsable='true'/>"
+            "<file source='C/required.txt' destination='required.txt' alwaysInstall='true'/>"
+            "</files></plugin></plugins></group></optionalFileGroups></installStep></installSteps></config>",
+            {"A": {"base.txt": b"A"}, "B": {"always.txt": b"B", "usable.txt": b"U", "skip.txt": b"S"},
+             "C": {"unusable.txt": b"N", "required.txt": b"R"}})
+        answers = modops.assemble_fomod(src, target, {}, self.entry("Flags"))
+        self.assertEqual(["Build / A selected"], answers)
+        self.assertEqual(b"A", (target / "base.txt").read_bytes())
+        self.assertEqual(b"B", (target / "always.txt").read_bytes())
+        self.assertEqual(b"U", (target / "usable.txt").read_bytes())
+        self.assertEqual(b"R", (target / "required.txt").read_bytes())
+        self.assertFalse((target / "skip.txt").exists())
+        self.assertFalse((target / "unusable.txt").exists())
+
+    def test_fomod_module_dependencies_fail_before_payload_copy(self):
+        src, target = self._fomod(
+            "<config><moduleDependencies><gameDependency version='9.9.9'/></moduleDependencies>"
+            "<requiredInstallFiles><file source='A/file.txt' destination='file.txt'/>"
+            "</requiredInstallFiles></config>", {"A": {"file.txt": b"x"}})
+        with self.assertRaisesRegex(modops.ModopsError, "FOMOD moduleDependencies not met"):
+            modops.assemble_fomod(src, target, {}, self.entry("Wrong Runtime"))
+        self.assertEqual([], list(target.iterdir()))
+
+    def test_fomod_inactive_dependency_means_not_active(self):
+        from xml.etree import ElementTree
+        deps = ElementTree.fromstring(
+            "<dependencies><fileDependency file='Data/Example.esp' state='Inactive'/></dependencies>")
+        self.assertTrue(modops._fomod_deps(deps, {}, lambda _file: False))
+        self.assertFalse(modops._fomod_deps(deps, {}, lambda _file: True))
+
     def test_updated_dll_with_same_name_must_prove_itself(self):
         from modops_stability import skse_scan
         self.ctx.profile_dir.mkdir()

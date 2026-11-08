@@ -3,24 +3,9 @@
   "translation_mod": "CHT - Updated Mod Translations 20260925",
   "keep_disabled": [
     {
-      "dll": "po3_StartOnSave.dll",
-      "reason": "auto-loads saves; crashed",
-      "evidence": "2026-09-25 runtime QA: Start On Save 2.8.0 auto-loaded a save and crashed"
-    },
-    {
-      "dll": "ScrambledBugs.dll",
-      "reason": "SKSE 2.3.1 refuses it on 1.7.104 before Scrambled Updates can patch it, and its Yes/No exit box blocks every start",
-      "evidence": "2026-09-27 runtime QA reenable-17: SKSE box 'ScrambledBugs.dll: must be recompiled for new address library'; ScrambledUpdates.log shows no patch"
-    },
-    {
-      "dll": "ScrambledUpdates.dll",
-      "reason": "patches only Scrambled Bugs, which cannot load here; alone it only shows an 'inactive' notice at the main menu",
-      "evidence": "2026-09-27: doodlum/ScrambledUpdates source and ScrambledUpdates.log"
-    },
-    {
-      "dll": "AutoInputSwitch.dll",
-      "reason": "both of its hooks (MapToUserEvent, IsGamepadConnected) fail to install on this stack, so it switches nothing; 1.3.1 is the latest",
-      "evidence": "2026-09-27 AutoInputSwitch.log in private-evidence/project-final/evidence/t6-interior-mcm-20260927/launch4-mcm: [critical] Failed to install ... hook"
+      "mod_glob": "Auto Input Switch*",
+      "reason": "both hooks fail on 1.7.104 (1.3.1 is the latest); it switches nothing",
+      "evidence": "2026-11-08 AutoInputSwitch.log: [critical] Failed to install hooks"
     }
   ],
   "fomod_choices": {

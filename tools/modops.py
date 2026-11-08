@@ -560,7 +560,7 @@ def _fomod_deps(node, flags, active_file):
         elif tag == "fileDependency":
             present = bool(active_file(child.get("file", "")))
             state = child.get("state", "Active")
-            results.append(present if state == "Active" else (not present if state == "Missing" else False))
+            results.append(present if state == "Active" else (not present if state in ("Missing", "Inactive") else False))
         elif tag == "gameDependency":
             results.append(GAME_VERSION >= _version_tuple(child.get("version")))
         elif tag in ("foseDependency", "skseDependency", "scriptExtenderDependency"):
@@ -658,6 +658,16 @@ def assemble_fomod(extracted: Path, target: Path, rules: dict, entry: dict, acti
               if fnmatch.fnmatch(entry["name"].lower(), p.get("mod_glob", "").lower()) and p.get("option_substring")]
     flags = {}
     active_file = active_file or (lambda rel: False)
+    if not _fomod_deps(doc.find("moduleDependencies"), flags, active_file):
+        raise ModopsError(f"{entry['name']}: FOMOD moduleDependencies not met")
+    sequence = {id(node): index for index, node in enumerate(doc.iter())}
+    pending = {}
+    def queue_files(element):
+        if element is not None:
+            for node in element:
+                if node.tag.lower() in ("file", "folder"):
+                    pending.setdefault(id(node), (int(node.get("priority", "0")),
+                                                  sequence[id(node)], node))
     all_sources = set()
     for node in doc.findall(".//folder") + doc.findall(".//file"):
         raw = node.get("source", "").replace("\\", "/").strip("/")
@@ -671,9 +681,8 @@ def assemble_fomod(extracted: Path, target: Path, rules: dict, entry: dict, acti
                     copy_payload(child, target / child.name)
             else:
                 copy_payload(src, target / src.name)
-    required = doc.find("requiredInstallFiles")
-    if required is not None:
-        install_sources(required, root, target)
+    queue_files(doc.find("requiredInstallFiles"))
+    option_types = {}
     steps_node = doc.find("installSteps")
     steps = _fomod_ordered(steps_node, "installStep") if steps_node is not None else []
     for step in steps:
@@ -688,6 +697,7 @@ def assemble_fomod(extracted: Path, target: Path, rules: dict, entry: dict, acti
             kind = group.get("type", "SelectExactlyOne")
             group_name = group.get("name", "")
             types = {id(c): _fomod_type(c, flags, active_file) for c in choices}
+            option_types.update(types)
             usable = [c for c in choices if types[id(c)] != "NotUsable"]
             required = [c for c in usable if types[id(c)] == "Required"]
             recommended = [c for c in usable if types[id(c)] == "Recommended"]
@@ -715,16 +725,23 @@ def assemble_fomod(extracted: Path, target: Path, rules: dict, entry: dict, acti
                 answers.append(group_name + " / " + choice.get("name", ""))
                 for flag in choice.findall("conditionFlags/flag"):
                     flags[flag.get("name", "")] = (flag.text or "")
-                files = choice.find("files")
-                if files is not None:
-                    install_sources(files, root, target)
+                queue_files(choice.find("files"))
     conditional = doc.find("conditionalFileInstalls")
     if conditional is not None:
         for pattern in conditional.findall("patterns/pattern"):
             if _fomod_deps(pattern.find("dependencies"), flags, active_file):
-                files = pattern.find("files")
-                if files is not None:
-                    install_sources(files, root, target)
+                queue_files(pattern.find("files"))
+    for choice in doc.findall(".//optionalFileGroups/group/plugins/plugin"):
+        choice_type = option_types.get(id(choice))
+        if choice_type is None:
+            choice_type = _fomod_type(choice, flags, active_file)
+        for node in choice.findall("files/*"):
+            always = node.get("alwaysInstall", "false").casefold() == "true"
+            if always or (choice_type != "NotUsable" and
+                          node.get("installIfUsable", "false").casefold() == "true"):
+                queue_files([node])
+    for _, _, node in sorted(pending.values(), key=lambda item: (item[0], item[1])):
+        install_sources([node], root, target)
     if not any(p.is_file() for p in target.rglob("*")):
         raise ModopsError(f"{entry['name']}: FOMOD yielded no files")
     return answers
@@ -1365,22 +1382,40 @@ def repair_active_masters(ctx: Context):
 
 
 def write_profile(ctx: Context, entries):
-    """Batch the MO2 profile lists. Every run rebuilds the profile fully
-    enabled; earlier gate or isolation results must not silently carry over."""
+    """Batch the MO2 profile lists; retain matching startup-dialog quarantines."""
     ctx.profile_dir.mkdir(parents=True, exist_ok=True)
     names = sort_mods(entries)
     available = [n for n in names if (ctx.mo2 / "mods" / n).is_dir()]
     if (ctx.mo2 / "mods" / "SKSE Scripts").is_dir() and "SKSE Scripts" not in available:
         available.append("SKSE Scripts")
+    quarantine_file = ctx.profile_dir / "modops-quarantine.json"
+    quarantine = load_json(quarantine_file) if quarantine_file.is_file() else {}
+    if not isinstance(quarantine, dict):
+        raise ModopsError("invalid startup-dialog quarantine")
+    disabled = set()
+    changed = False
+    for name in available:
+        if name not in quarantine:
+            continue
+        receipt = ctx.mo2 / "mods" / name / ".modops-install.json"
+        digest = sha256(receipt) if receipt.is_file() else ""
+        if quarantine[name] == digest:
+            disabled.add(name)
+            print(f"[quarantine] keeping {name} disabled (startup dialog)")
+        else:
+            del quarantine[name]
+            changed = True
+    if changed:
+        write_json(quarantine_file, quarantine)
     missing_local = [e["name"] for e in entries
                      if e.get("kind") in ("local","translation")
                      and e["name"] not in available]
     if missing_local:
         print(f"[sort] {len(missing_local)} owner-local mods absent")
     text = "# Generated by Skyrim-ModOps Minimal\n" + "".join(
-        "+" + name + "\n" for name in reversed(available))
+        ("-" if name in disabled else "+") + name + "\n" for name in reversed(available))
     write_text(ctx.profile_dir / "modlist.txt", text)
-    enabled_names = {name.casefold() for name in available}
+    enabled_names = {name.casefold() for name in available if name not in disabled}
     actual_entries = [e for e in entries if e["name"].casefold() in enabled_names]
     plugins = sort_plugins(ctx, actual_entries)
     # Plugins whose requirement cannot exist on this runtime stay inactive.
@@ -2202,7 +2237,7 @@ def run_go(args):
         print("[baseline] UNVERIFIED publisher/runtime or installed versions: "+
               ", ".join(baseline["unverified"][:14]))
     repair_active_masters(ctx)
-    print("[soak] QA-only cells (disposable coc from main menu or local save), at most 8 launches")
+    print("[soak] QA startup INI coc WhiterunOrigin, at most 8 launches")
     result=soak(ctx,minutes=args.soak_minutes,qa_save=args.qa_save)
     if result["status"] not in ("PASS", "BOOTED"):
         raise ModopsError(f"QA soak did not pass ({result['status']}); see modops-soak.json")

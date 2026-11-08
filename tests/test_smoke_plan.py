@@ -36,6 +36,14 @@ class DryRunSmoke(FakeMO2, unittest.TestCase):
         self.assertEqual(389,len(data["entries"]))
         self.assertTrue(all(x.get("enabled",True) for x in data["entries"]))
 
+    def test_auto_input_switch_disabled_by_current_rule(self):
+        import json
+        from fixture import modops
+        self.catalog([self.entry("Auto Input Switch 1.3.1"), self.entry("Regular Mod")])
+        self.ctx.rules = json.loads((ROOT / "config" / "modops-rules.json").read_text(encoding="utf-8"))
+        selected = modops.read_catalogue(self.ctx)
+        self.assertEqual(["Regular Mod"], [entry["name"] for entry in selected])
+
     def test_go_cmd_pauses_only_on_failed_game_launch(self):
         data=(ROOT/"go.cmd").read_bytes()
         self.assertTrue(data.endswith(b"if errorlevel 1 pause\r\n"))

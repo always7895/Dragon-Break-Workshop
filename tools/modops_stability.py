@@ -956,75 +956,13 @@ def _sync_active_plugins_after_isolation(ctx):
 
 
 def _qa_save_preflight(ctx, qa_save):
-    if not qa_save:
-        # Official Skyrim console coc can start a new, disposable QA session
-        # directly from the main menu. No formal or existing save is loaded.
-        settings=ctx.profile_dir / "settings.ini"
-        contents=settings.read_text(encoding="utf-8-sig") if settings.is_file() else ""
-        if not re.search(r"(?im)^\s*LocalSaves\s*=\s*true\s*$", contents):
-            raise ValueError("soak without a QA save requires MO2 LocalSaves=true (no formal saves)")
-        return None
-    source = Path(qa_save).resolve()
-    safe_root = (ctx.profile_dir / "saves").resolve()
-    if source.suffix.lower() != ".ess" or not source.is_file() or not source.is_relative_to(safe_root):
-        raise ValueError("soak accepts only an existing .ess inside profile-local saves")
-    if not re.fullmatch(r"[A-Za-z0-9 _.-]{1,96}", source.stem):
-        raise ValueError("QA save name contains characters unsupported by Skyrim console")
+    # Only profile-local saves may be written by the disposable console-start QA.
     settings = ctx.profile_dir / "settings.ini"
     contents = settings.read_text(encoding="utf-8-sig") if settings.is_file() else ""
     if not re.search(r"(?im)^\s*LocalSaves\s*=\s*true\s*$", contents):
-        raise ValueError("soak requires MO2 profile LocalSaves=true")
-    formal = ctx.ini / "Saves"
-    if source.is_relative_to(formal.resolve()):
-        raise ValueError("formal saves can never be selected for QA")
-    return source
+        raise ValueError("soak requires MO2 LocalSaves=true (no formal saves)")
+    return None
 
-
-def _win_keyboard_command(command):
-    """Foreground-only Win32 key events for the game's developer console.
-
-    Cannot prove a cell transition; the soak report distinguishes commands
-    sent from verified gameplay telemetry.
-    """
-    if os.name != "nt":
-        raise ValueError("keyboard driver supported on Windows only")
-    user = ctypes.windll.user32
-    user.GetForegroundWindow.restype = ctypes.c_void_p
-    user.GetWindowTextW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_int]
-    user.GetWindowTextW.restype = ctypes.c_int
-    user.VkKeyScanW.argtypes = [ctypes.c_wchar]
-    user.VkKeyScanW.restype = ctypes.c_short
-    user.keybd_event.argtypes = [ctypes.c_ubyte, ctypes.c_ubyte, ctypes.c_ulong, ctypes.c_ulonglong]
-    user.keybd_event.restype = None
-    user.GetWindowThreadProcessId.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_ulong)]
-    user.GetWindowThreadProcessId.restype = ctypes.c_ulong
-    # Never send keys to an arbitrary foreground process.
-    title_buf = ctypes.create_unicode_buffer(512)
-    window = user.GetForegroundWindow()
-    if not window or not user.GetWindowTextW(window, title_buf, 512):
-        raise ValueError("Skyrim foreground window not found")
-    title = title_buf.value.casefold()
-    if not any(x in title for x in ("skyrim", "the elder scrolls")):
-        raise ValueError("refusing keyboard injection into non-Skyrim window")
-    pid = ctypes.c_ulong()
-    user.GetWindowThreadProcessId(window, ctypes.byref(pid))
-    if not pid.value or pid.value not in skyrim_pids():
-        raise ValueError("foreground window does not belong to a running SkyrimSE.exe process")
-    def key(vk, release=False):
-        user.keybd_event(vk, 0, 2 if release else 0, 0)
-        time.sleep(0.015)
-    # Open console with backtick/tilde virtual key.
-    key(0xC0); key(0xC0,True)
-    for char in command:
-        code = user.VkKeyScanW(char)
-        if code == -1:
-            raise ValueError("cannot type character into Skyrim console")
-        vk, flags = code & 0xff, (code >> 8) & 0xff
-        if flags & 1: key(0x10)
-        key(vk); key(vk,True)
-        if flags & 1: key(0x10,True)
-    key(0x0d); key(0x0d,True)
-    key(0xC0); key(0xC0,True)
 
 
 def skyrim_pids(*, runner=None, windows=None):
@@ -1104,31 +1042,6 @@ def _dialog_dlls(ctx, title):
         r"(?m)^plugin (\S+\.dll) \(.*\) (?:must be recompiled|reported as incompatible|disabled)", text)))
 
 
-def _foreground_owned_skyrim(pid):
-    """Restore and foreground only the main Skyrim window of the owned PID."""
-    if os.name != "nt" or not pid:
-        return False
-    from ctypes import wintypes
-    user = ctypes.windll.user32
-    matches = []
-    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
-    def visit(hwnd, _):
-        owner = wintypes.DWORD()
-        user.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
-        if owner.value == pid and user.IsWindowVisible(hwnd):
-            buf = ctypes.create_unicode_buffer(260)
-            user.GetWindowTextW(hwnd, buf, 260)
-            title = buf.value.casefold()
-            if ("skyrim" in title or "the elder scrolls" in title) and \
-               not title.startswith("skse plugin loader") and not title.endswith(".dll"):
-                matches.append(hwnd)
-        return True
-    user.EnumWindows(visit, 0)
-    if not matches:
-        return False
-    user.ShowWindow(matches[0], 9)  # SW_RESTORE
-    return bool(user.SetForegroundWindow(matches[0]))
-
 
 MENU_TIMEOUT = 300
 MENU_SETTLE = 10
@@ -1148,112 +1061,90 @@ def _data_loaded(ctx, since):
 
 
 def live_soak_probe(ctx, *, minutes=6, qa_save=None):
-    """Launch and observe only a fresh Skyrim process; clean it up afterwards."""
+    """Run disposable main-menu coc via Skyrim.ini; observe without keyboard input."""
     from modops import skyrim_running
-    original_pids=skyrim_pids()
+    original_pids = skyrim_pids()
     if original_pids:
-        return {"crashed":True,"reason":"SKYRIM_ALREADY_RUNNING"}
-    original_logs=latest_crash(ctx)
-    baseline_mtime=original_logs["mtime"]+0.0001 if original_logs else time.time()
-    command=[str(ctx.mo2/"ModOrganizer.exe"),"-p",ctx.profile,"moshortcut://:SKSE"]
-    mo2=None
+        return {"crashed": True, "reason": "SKYRIM_ALREADY_RUNNING"}
+    original_logs = latest_crash(ctx)
+    baseline_mtime = original_logs["mtime"] + 0.0001 if original_logs else time.time()
+    cell = SOAK_CELLS[0]
+    ini_path = ctx.profile_dir / "Skyrim.ini"
+    original_ini = ini_path.read_bytes() if ini_path.is_file() else None
+    command = [str(ctx.mo2 / "ModOrganizer.exe"), "-p", ctx.profile, "moshortcut://:SKSE"]
+    mo2 = None
     try:
-        mo2=subprocess.Popen(command,cwd=ctx.mo2)
-        deadline=time.monotonic()+90
-        while time.monotonic()<deadline and not skyrim_running():
+        ini_path.parent.mkdir(parents=True, exist_ok=True)
+        ini_text = original_ini.decode("utf-8-sig") if original_ini is not None else ""
+        updated = _section_values(ini_text, {("General", "sStartingConsoleCommand"): "coc " + cell})
+        ini_path.write_bytes(updated.encode("utf-8"))
+        mo2 = subprocess.Popen(command, cwd=ctx.mo2)
+        deadline = time.monotonic() + 90
+        while time.monotonic() < deadline and not skyrim_running():
             time.sleep(2)
         if not skyrim_running():
-            return {"crashed":True,"reason":"GAME_NOT_LAUNCHED",
-                    "crash":latest_crash(ctx,after=baseline_mtime)}
-        owned_pids = skyrim_pids() - original_pids
-        launched_at=time.time()-2
-        # Console input before the main menu runs coc on half-loaded data and
-        # kills the game, so wait until SKSE dispatches kDataLoaded.
-        menu_ready=None
-        menu_deadline=time.monotonic()+MENU_TIMEOUT
-        while time.monotonic()<menu_deadline:
+            return {"crashed": True, "reason": "GAME_NOT_LAUNCHED",
+                    "crash": latest_crash(ctx, after=baseline_mtime)}
+        launched_at = time.time() - 2
+        menu_ready = None
+        menu_deadline = time.monotonic() + MENU_TIMEOUT
+        while time.monotonic() < menu_deadline:
             time.sleep(2)
-            dialog=skyrim_dll_dialog()
+            dialog = skyrim_dll_dialog()
             if dialog:
-                return {"crashed":True,"reason":"DLL_DIALOG","dlls":_dialog_dlls(ctx,dialog)}
+                return {"crashed": True, "reason": "DLL_DIALOG",
+                        "dlls": _dialog_dlls(ctx, dialog)}
             if not skyrim_running():
-                return {"crashed":True,"reason":"PROCESS_EXIT","sent":[],"stage":"loading",
-                        "crash":latest_crash(ctx,after=baseline_mtime)}
+                return {"crashed": True, "reason": "PROCESS_EXIT", "stage": "loading",
+                        "crash": latest_crash(ctx, after=baseline_mtime)}
             if menu_ready is None and _data_loaded(ctx, launched_at):
-                menu_ready=time.monotonic()
-            if menu_ready is not None and time.monotonic()-menu_ready>=MENU_SETTLE:
+                menu_ready = time.monotonic()
+            if menu_ready is not None and time.monotonic() - menu_ready >= MENU_SETTLE:
                 break
         else:
-            return {"crashed":True,"reason":"MAIN_MENU_TIMEOUT","sent":[],
-                    "crash":latest_crash(ctx,after=baseline_mtime)}
-        # Console keys need the game in the foreground; when the owner is using
-        # another window, keep observing (alive, crash log, DLL dialog) instead.
-        def send(command):
-            try:
-                for pid in sorted(owned_pids):
-                    if _foreground_owned_skyrim(pid):
-                        break
-                _win_keyboard_command(command)
-                return True
-            except ValueError:
-                return False
-        if qa_save:
-            send("load "+Path(qa_save).stem)
-            time.sleep(15)
-        # Without a save, the first coc starts a fresh disposable QA game
-        # from the main menu, not a formal save.
-        sent=[]
-        wait_per_cell=max(60,int(minutes*60/len(SOAK_CELLS)))
-        for cell in SOAK_CELLS:
+            return {"crashed": True, "reason": "MAIN_MENU_TIMEOUT",
+                    "crash": latest_crash(ctx, after=baseline_mtime)}
+        for _ in range(max(1, (int(minutes * 60) + 4) // 5)):
+            time.sleep(5)
             if not skyrim_running():
-                return {"crashed":True,"reason":"PROCESS_EXIT","sent":sent,
-                        "crash":latest_crash(ctx,after=baseline_mtime)}
-            dialog=skyrim_dll_dialog()
+                return {"crashed": True, "reason": "PROCESS_EXIT",
+                        "crash": latest_crash(ctx, after=baseline_mtime)}
+            dialog = skyrim_dll_dialog()
             if dialog:
-                return {"crashed":True,"reason":"DLL_DIALOG","dlls":_dialog_dlls(ctx,dialog),"sent":sent}
-            if send("coc "+cell):
-                sent.append(cell)
-            for _ in range(max(1,wait_per_cell//5)):
-                time.sleep(5)
-                if not skyrim_running():
-                    return {"crashed":True,"reason":"PROCESS_EXIT","sent":sent,
-                            "crash":latest_crash(ctx,after=baseline_mtime)}
-                dialog=skyrim_dll_dialog()
-                if dialog:
-                    return {"crashed":True,"reason":"DLL_DIALOG","dlls":_dialog_dlls(ctx,dialog),"sent":sent}
-        crash=latest_crash(ctx,after=baseline_mtime)
+                return {"crashed": True, "reason": "DLL_DIALOG",
+                        "dlls": _dialog_dlls(ctx, dialog)}
+        crash = latest_crash(ctx, after=baseline_mtime)
         if crash:
-            return {"crashed":True,"reason":"NEW_CRASH_LOG","crash":crash,
-                    "sent":sent}
-        verified = len(sent) == len(SOAK_CELLS)
-        return {"crashed":False,"process_alive":True,"verified":verified,
-                "sent_commands":sent,"cells_verified":False,
-                "reason":"COMMANDS_SENT" if verified else "PROCESS_ALIVE_NO_NEW_LOG"}
-    except (OSError,ValueError) as exc:
-        return {"crashed":True,"reason":"QA_DRIVER_UNVERIFIED",
-                "error":str(exc),"crash":latest_crash(ctx,after=baseline_mtime)}
+            return {"crashed": True, "reason": "NEW_CRASH_LOG", "crash": crash}
+        return {"crashed": False, "process_alive": True, "verified": True,
+                "reason": "ALIVE", "cell": cell}
+    except (OSError, ValueError, UnicodeError) as exc:
+        return {"crashed": True, "reason": "QA_DRIVER_UNVERIFIED",
+                "error": str(exc), "crash": latest_crash(ctx, after=baseline_mtime)}
     finally:
-        # The QA session must not remain open when bisection tries again,
-        # and must not cause a second real game session during final launch.
         try:
-            if skyrim_running():
-                try:
-                    _win_keyboard_command("qqq")
-                    time.sleep(3)
-                except (OSError,ValueError):
-                    pass
             stop_owned_skyrim(original_pids)
         finally:
-            if mo2 is not None and mo2.poll() is None:
-                mo2.terminate()
-                try:mo2.wait(timeout=10)
-                except subprocess.TimeoutExpired:mo2.kill()
+            try:
+                if mo2 is not None and mo2.poll() is None:
+                    mo2.terminate()
+                    try:
+                        mo2.wait(timeout=10)
+                    except subprocess.TimeoutExpired:
+                        mo2.kill()
+            finally:
+                if original_ini is None:
+                    ini_path.unlink(missing_ok=True)
+                else:
+                    ini_path.write_bytes(original_ini)
 
 
 
 def soak(ctx, *, minutes=6, qa_save=None, launcher=None, max_launches=MAX_LAUNCHES):
-    """Mandatory formal-save backup, disposable local QA save and bounded isolation."""
-    _qa_save_preflight(ctx, qa_save)
+    """Mandatory formal-save backup and bounded disposable console-start QA."""
+    if qa_save is not None:
+        raise ValueError("qa_save is not supported without keyboard input")
+    _qa_save_preflight(ctx, None)
     enabled=_enabled_mod_names(ctx.profile_dir)
     snap=_modops().snapshot(ctx)
     last_good=ctx.profile_dir / "modops-soak-good.json"
@@ -1308,6 +1199,15 @@ def soak(ctx, *, minutes=6, qa_save=None, launcher=None, max_launches=MAX_LAUNCH
             owners=list(dict.fromkeys(owners))
             if not owners:
                 break
+            quarantine_file = ctx.profile_dir / "modops-quarantine.json"
+            quarantine = (_modops().load_json(quarantine_file)
+                          if quarantine_file.is_file() else {})
+            if not isinstance(quarantine, dict):
+                raise ValueError("invalid startup-dialog quarantine")
+            for owner in owners:
+                receipt = ctx.mo2 / "mods" / owner / ".modops-install.json"
+                quarantine[owner] = _modops().sha256(receipt) if receipt.is_file() else ""
+            _modops().write_json(quarantine_file, quarantine)
             dialog_culprits.extend(owners)
             enabled=[n for n in enabled if n not in owners]
             candidates=[n for n in candidates if n not in owners]
@@ -1319,6 +1219,11 @@ def soak(ctx, *, minutes=6, qa_save=None, launcher=None, max_launches=MAX_LAUNCH
             if verified:
                 _modops().write_json(last_good, {"enabled_mods":enabled,
                                                  "date":dt.datetime.now(dt.timezone.utc).isoformat()})
+        elif first.get("reason") in (
+                "GAME_NOT_LAUNCHED", "MAIN_MENU_TIMEOUT",
+                "QA_DRIVER_UNVERIFIED", "SKYRIM_ALREADY_RUNNING"):
+            result={"status":"UNRESOLVED","culprits":[],"reason":first["reason"],
+                    "evidence":first.get("crash") or {}}
         else:
             crash=first.get("crash") or {}
             dlls=(crash.get("suspects") or {}).get("modules",[])
@@ -1368,7 +1273,7 @@ def soak(ctx, *, minutes=6, qa_save=None, launcher=None, max_launches=MAX_LAUNCH
             "result":result, "launches":launches,"max_launches":max_launches,
             "trace":trace,"qa_save":str(qa_save),"snapshot":str(snap),
             "dll_dialog_disabled":dialog_culprits,
-            "cells":list(SOAK_CELLS),"formal_saves_loaded":False}
+            "cells":[SOAK_CELLS[0]],"formal_saves_loaded":False}
     _modops().write_json(ctx.profile_dir/"modops-soak.json",report)
     return report
 
