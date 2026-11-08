@@ -91,7 +91,11 @@ class PGPatcherSmoke(FakeMO2, unittest.TestCase):
         exe = self.base / "PGPatcher.exe"
         exe.write_bytes(b"synthetic")
         with mock.patch.dict(os.environ, {"MODOPS_PGPATCHER_EXE": str(exe)}), mock.patch.object(modops.subprocess, "run") as proc:
-            proc.return_value.returncode = 0
+            def fake_run(*args, **kwargs):
+                # The real generator writes PGPatcher.esp into its output mod.
+                (self.mo2 / "mods" / "PGPatcher Output" / "PGPatcher.esp").write_bytes(b"TES4")
+                return mock.Mock(returncode=0)
+            proc.side_effect = fake_run
             self.assertTrue(modops.generate(self.ctx, [entry]))
         argv = proc.call_args.args[0]
         self.assertEqual(["run","--arguments"], argv[3:5])
