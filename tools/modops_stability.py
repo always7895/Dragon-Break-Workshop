@@ -118,8 +118,16 @@ def capacity(ctx, *, fix=False, snapshot_fn=None):
         if not item:
             problems.append({"plugin": name, "reason": "ACTIVE_PLUGIN_MISSING"})
             continue
+        candidate = item["path"].suffix.lower() == ".esp" and bool(item["provider"])
         try:
-            info = scan_formids(item["path"])
+            if candidate:
+                info = scan_formids(item["path"])
+            else:
+                # Only flag candidates need a full record scan; masters and
+                # base-game files just need header flags and master names.
+                _, flags = _read_header(item["path"])
+                info = {"flags": flags, "masters": plugin_records(item["path"])["masters"],
+                        "new_records": 0, "new_ids": [], "all_records": 0}
         except (OSError, ValueError) as exc:
             problems.append({"plugin": name, "reason": "HEADER_INVALID", "detail": str(exc)})
             continue
