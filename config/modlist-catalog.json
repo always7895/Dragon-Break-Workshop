@@ -4789,7 +4789,7 @@
    "plugins": []
   },
   {
-   "name": "Crash Logger",
+   "name": "Crash Logger 1.27.0",
    "enabled": true,
    "priority": 364,
    "kind": "github",
@@ -6029,7 +6029,7 @@
   },
   {
    "id": "Crash Logger SSE AE VR",
-   "name": "Crash Logger",
+   "name": "Crash Logger 1.27.0",
    "version": "1.27.0",
    "source_page": "https://github.com/alandtse/CrashLoggerSSE/releases/tag/v1.27.0",
    "install_kind": "mod",

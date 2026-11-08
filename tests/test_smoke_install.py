@@ -334,7 +334,10 @@ class ScaleTuneBaselineSmoke(FakeMO2, unittest.TestCase):
             f.unlink()
         self.assertTrue(modops.requires_install(self.ctx,row))
         self.assertTrue(modops.install_one(self.ctx,row,archive,replace=True))
+        # An older install without a receipt but with payload is kept.
         (self.mo2/"mods"/"GitHub Mod"/".modops-install.json").unlink()
+        self.assertFalse(modops.requires_install(self.ctx,row))
+        modops.write_json(self.mo2/"mods"/"GitHub Mod"/".modops-install.json",{"sha256":"0"*64})
         self.assertTrue(modops.requires_install(self.ctx,row))
 
     def test_resumable_per_mod_receipt(self):
