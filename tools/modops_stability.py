@@ -689,14 +689,20 @@ def loot_sort(ctx, *, exe=None, runner=None, provision=True):
     args = ["--game", "Skyrim Special Edition", "--auto-sort"]
     command = [str(ctx.mo2 / "ModOrganizer.exe"), "-p", ctx.profile,
                "run", "--arguments", subprocess.list2cmdline(args), str(exe)]
+    order_file = ctx.profile_dir / "loadorder.txt"
+    before = order_file.stat().st_mtime_ns if order_file.is_file() else None
+    hint = ("LOOT auto-sort cancels on any error message (missing requirement or master); "
+            "see %LOCALAPPDATA%\\LOOT\\LOOTDebugLog.txt")
     try:
-        result = runner(command, cwd=ctx.mo2, capture_output=True, text=True, timeout=900,
+        result = runner(command, cwd=ctx.mo2, capture_output=True, text=True, timeout=300,
                         check=False)
     except (OSError, subprocess.SubprocessError) as exc:
-        raise ValueError("LOOT failed: " + type(exc).__name__) from exc
+        raise ValueError(f"LOOT failed: {type(exc).__name__}; {hint}") from exc
     output = (result.stdout or "") + "\n" + (result.stderr or "")
     if result.returncode:
         raise ValueError(f"LOOT exited {result.returncode}: {output[-250:]}")
+    if runner is subprocess.run and before is not None and order_file.stat().st_mtime_ns == before:
+        raise ValueError("LOOT exited without applying a sorted load order; " + hint)
     # LOOT human-oriented CLI can log diagnostics in different formats:
     # Report only grounded lines; do not invent dirty flags.
     dirty = set(re.findall(r"(?im)^.*?\b([A-Za-z0-9 _.-]+\.(?:esp|esm|esl))\b.*(?:dirty|ITM|UDR).*?$", output))

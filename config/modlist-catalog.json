@@ -3730,7 +3730,11 @@
    ],
    "file_name": "XP32 Maximum Skeleton Special Extended",
    "variants": {},
-   "file_version": "5.06"
+   "file_version": "5.06",
+   "disabled_plugins": [
+    "XPMSE.esp"
+   ],
+   "disabled_reason": "RaceMenu has no 1.7.104 build; this plugin requires RaceMenu.esp"
   },
   {
    "name": "Faster HDT-SMP",
@@ -3793,7 +3797,11 @@
    ],
    "file_name": "CBBE 3BA (3BBB)",
    "variants": {},
-   "file_version": "2.48"
+   "file_version": "2.48",
+   "disabled_plugins": [
+    "RaceMenuMorphsCBBE.esp"
+   ],
+   "disabled_reason": "RaceMenu has no 1.7.104 build; this plugin requires RaceMenu.esp"
   },
   {
    "name": "Caliente's Beautiful Bodies Enhancer -CBBE-",
@@ -6798,6 +6806,21 @@
    "supported_runtimes": [
     "1.7.104"
    ]
+  },
+  {
+   "name": "Fuz Ro D'oh 2.6",
+   "enabled": true,
+   "priority": 375,
+   "kind": "nexus",
+   "modid": 15109,
+   "version": "2.6",
+   "archive": "Fuz Ro D'Oh 2.6",
+   "fileid": 814513,
+   "resolution": null,
+   "plugins": [],
+   "file_name": "Fuz Ro D'Oh",
+   "variants": {},
+   "file_version": "2.6"
   }
  ],
  "stability_baseline": [
