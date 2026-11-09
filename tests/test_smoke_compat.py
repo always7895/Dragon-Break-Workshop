@@ -247,6 +247,53 @@ class PluginVersionDataSmoke(CompatFixture, unittest.TestCase):
 
 
 class DllEvidenceSmoke(CompatFixture, unittest.TestCase):
+    def test_no_version_data_helper_never_disables_its_mod(self):
+        helper = self.dll("Crash Logger", "msdia140.dll", export="DiaGetClassObject")
+        plugin = self.dll("Crash Logger", "CrashLogger.dll")
+        self.profile(["+Crash Logger"])
+        log = self.log([(plugin.name, "LOADED")])
+        with log.open("a", encoding="utf-8") as stream:
+            stream.write(f"plugin {helper.name} (00000000  00000000) no version data 0 (handle 0)\n")
+        os.utime(log, (DLL_TIME + 100, DLL_TIME + 100))
+        snapshot = mock.Mock()
+        report = self.report([self.entry("Crash Logger")], fix=True, snapshot_fn=snapshot)
+        scanned = skse_scan(self.ctx, fix=True, snapshot_fn=snapshot)
+        row = self.rows(report)["Crash Logger"]
+        self.assertIn(row["verdict"], ("FITS", "FITS_UNVERIFIED"))
+        self.assertEqual("NON_PLUGIN", next(a["status"] for a in row["artifacts"]
+                                            if a.get("dll") == helper.name))
+        self.assertEqual([], report["would_disable"])
+        self.assertEqual([], scanned["would_disable"])
+        self.assertEqual([], report["disabled"])
+        self.assertEqual([], scanned["disabled"])
+        snapshot.assert_not_called()
+
+    def test_real_rejection_is_not_hidden_by_no_version_data(self):
+        helper = self.dll("Broken", "helper.dll", export="OtherExport")
+        plugin = self.dll("Broken", "plugin.dll")
+        self.profile(["+Broken"])
+        log = self.log([(plugin.name, "REJECTED")])
+        with log.open("a", encoding="utf-8") as stream:
+            stream.write(f"plugin {helper.name} (00000000  00000000) no version data 0 (handle 0)\n")
+        os.utime(log, (DLL_TIME + 100, DLL_TIME + 100))
+        self.assertEqual(["Broken"], skse_scan(self.ctx)["would_disable"])
+        report = self.report([self.entry("Broken")])
+        self.assertEqual("DOES_NOT_FIT", self.rows(report)["Broken"]["verdict"])
+        self.assertEqual(["Broken"], report["would_disable"])
+
+    def test_query_plugin_and_helper_with_other_rejection_remain_rejected(self):
+        query = self.dll("Legacy", "legacy.dll", export="SKSEPlugin_Query")
+        helper = self.dll("Rejected", "other.dll", export="OtherExport")
+        self.profile(["+Legacy", "+Rejected"])
+        log = self.log([(helper.name, "REJECTED")])
+        with log.open("a", encoding="utf-8") as stream:
+            for dll in (query, helper):
+                stream.write(f"plugin {dll.name} (00000000  00000000) no version data 0 (handle 0)\n")
+        os.utime(log, (DLL_TIME + 100, DLL_TIME + 100))
+        report = self.report([self.entry("Legacy"), self.entry("Rejected")])
+        self.assertEqual({"Legacy", "Rejected"}, set(report["would_disable"]))
+        self.assertEqual({"Legacy", "Rejected"}, set(skse_scan(self.ctx)["would_disable"]))
+
     def test_loaded_log_is_stronger_than_bad_header(self):
         dll = self.dll("Loaded", runtimes=(OLD_RUNTIME,))
         self.profile(["+Loaded"])

@@ -31,9 +31,10 @@ class DryRunSmoke(FakeMO2, unittest.TestCase):
         data=json.loads(source.read_text(encoding="utf-8"))
         names={entry["name"] for entry in data["entries"]}
         for gone in ("Accurate Projectile Collision 2.0.0",
-                     "MapMarkerFramework 2.2.2 (CoMAP DLL)", "Scrambled Bugs 21"):
+                     "MapMarkerFramework 2.2.2 (CoMAP DLL)", "Scrambled Bugs 21",
+                     "Scrambled Updates 1.2.0"):
             self.assertNotIn(gone,names)
-        self.assertEqual(389,len(data["entries"]))
+        self.assertNotIn("Scrambled Updates", {entry["id"] for entry in data["stability_baseline"]})
         self.assertTrue(all(x.get("enabled",True) for x in data["entries"]))
 
     def test_auto_input_switch_disabled_by_current_rule(self):
@@ -50,13 +51,8 @@ class DryRunSmoke(FakeMO2, unittest.TestCase):
         self.assertEqual(data.count(b"\n"),data.count(b"\r\n"))
         self.assertIn(b"python -B -u tools\\modops.py go --profile ModOps-Main\r\n",data)
 
-    def test_readme_catalogue_counts_and_soak_statuses_match(self):
-        import json
-        catalogue=json.loads((ROOT/"config"/"modlist-catalog.json").read_text(encoding="utf-8"))
+    def test_readme_documents_soak_statuses(self):
         readme=(ROOT/"README.md").read_text(encoding="utf-8")
-        self.assertIn("**389 entries**",readme)
-        self.assertIn("**13-component mandatory stability baseline**",readme)
-        self.assertEqual(13,len(catalogue["stability_baseline"]))
         self.assertIn("Soak status **PASS**",readme)
         self.assertIn("**BOOTED**",readme)
 

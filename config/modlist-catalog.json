@@ -5911,22 +5911,6 @@
    "file_version": "1.2.1"
   },
   {
-   "name": "Scrambled Updates 1.2.0",
-   "enabled": true,
-   "priority": 440,
-   "kind": "nexus",
-   "modid": 189511,
-   "version": "1.2.0",
-   "archive": "",
-   "fileid": 811209,
-   "file_name": "Scrambled Updates",
-   "file_version": "1.2.0",
-   "plugins": [],
-   "supported_runtimes": [
-    "1.7.104"
-   ]
-  },
-  {
    "name": "No Grass In Objects NG 2.0.3",
    "enabled": true,
    "priority": 441,
@@ -6061,16 +6045,6 @@
    "name": "powerofthree's Tweaks 1.17.1 1.7.99+",
    "version": "1.17.1",
    "source_page": "https://www.nexusmods.com/skyrimspecialedition/mods/51073?tab=files",
-   "install_kind": "mod",
-   "root_files": [],
-   "runtime": "1.7.104",
-   "verification": "VERIFIED"
-  },
-  {
-   "id": "Scrambled Updates",
-   "name": "Scrambled Updates 1.2.0",
-   "version": "1.2.0",
-   "source_page": "https://www.nexusmods.com/skyrimspecialedition/mods/189511",
    "install_kind": "mod",
    "root_files": [],
    "runtime": "1.7.104",

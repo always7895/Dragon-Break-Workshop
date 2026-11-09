@@ -606,8 +606,9 @@ def parse_skse_version(path: Path, runtime=RUNTIME):
                 _pe_export(path, b"SKSEPlugin_Query")
             except PermissionError as denied:
                 info.update(status="UNREADABLE", reason=f"{type(denied).__name__}: {denied}")
-            except (OSError, ValueError, struct.error):
-                pass
+            except (OSError, ValueError, struct.error) as query_error:
+                if str(query_error) == "SKSEPlugin_Query export absent":
+                    info["skse_exports_absent"] = True
             else:
                 info.update(status="LEGACY_QUERY",
                             reason="not loadable by SKSE64 2.x (no SKSEPlugin_Version)")
