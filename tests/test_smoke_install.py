@@ -37,6 +37,7 @@ class InstallSmoke(FakeMO2, unittest.TestCase):
         fake_exe = self.base / "7za.exe"
         fake_exe.write_bytes(b"fake")
         with mock.patch.object(modops, "download_verified", return_value=archive), \
+             mock.patch.object(modops, "repair_mod_acls"), \
              mock.patch.object(modops, "ensure_7zip", return_value=fake_exe), \
              mock.patch.object(modops, "launch", return_value=True) as launch, \
              mock.patch.object(modops_stability, "capacity",
@@ -60,6 +61,7 @@ class InstallSmoke(FakeMO2, unittest.TestCase):
                 "--tools-dir", str(self.base / "tools"), "--catalog", str(self.base / "catalog.json"),
                 "--wait-seconds", "0"]
         with mock.patch.object(modops, "ensure_7zip", return_value=self.base / "7za.exe"), \
+             mock.patch.object(modops, "repair_mod_acls"), \
              mock.patch.object(modops, "launch", return_value=False), \
              mock.patch.object(modops, "prune") as pruned, \
              mock.patch.object(modops_stability, "capacity",
@@ -92,7 +94,8 @@ class ProfileAndPandoraSmoke(FakeMO2, unittest.TestCase):
         self.ctx.profile_dir.mkdir()
         sentinel = self.ctx.profile_dir / "modlist.txt"
         sentinel.write_text("+DO NOT TOUCH\\n", encoding="utf-8")
-        with self.assertRaisesRegex(modops.ModopsError, "existing MO2 profile"):
+        with mock.patch.object(modops, "repair_mod_acls"), \
+             self.assertRaisesRegex(modops.ModopsError, "existing MO2 profile"):
             modops.run_go(self.args)
         self.assertEqual("+DO NOT TOUCH\\n", sentinel.read_text(encoding="utf-8"))
 
@@ -299,22 +302,61 @@ class NativeDllGateSmoke(FakeMO2, unittest.TestCase):
         portable.write_bytes(fake_pe_skse_dll("Indep",independent=True))
         self.assertTrue(parse_skse_version(portable)["address_library_independent"])
 
-    def test_dll_incompatible_mod_is_disabled_and_duplicate_detected(self):
+    def test_dll_evidence_and_duplicates_disable_only_effective_rejection(self):
         from modops_stability import skse_scan
         self.ctx.profile_dir.mkdir()
-        modops.write_text(self.ctx.profile_dir/"modlist.txt","+Good\n+Old\n")
+        modlist="+Good\n+Old\n+Unknown\n"
+        modops.write_text(self.ctx.profile_dir/"modlist.txt",modlist)
         good=self.mo2/"mods"/"Good"/"SKSE"/"Plugins"
         old=self.mo2/"mods"/"Old"/"SKSE"/"Plugins"
-        good.mkdir(parents=True);old.mkdir(parents=True)
-        (old/"old.dll").write_bytes(fake_pe_skse_dll("Conflict",runtime=(1<<24)|(6<<16)|(1170<<4)))
+        unknown=self.mo2/"mods"/"Unknown"/"SKSE"/"Plugins"
+        good.mkdir(parents=True);old.mkdir(parents=True);unknown.mkdir(parents=True)
+        wrong=fake_pe_skse_dll("Conflict",runtime=(1<<24)|(6<<16)|(1170<<4))
+        (old/"old.dll").write_bytes(wrong)
         (good/"good.dll").write_bytes(fake_pe_skse_dll("Conflict"))
-        report=skse_scan(self.ctx,fix=True)
-        self.assertEqual(1,len(report["duplicates"]))
-        self.assertIn("Old",report["disabled"])
+        (unknown/"unknown.dll").write_bytes(b"unreadable version data")
+        snapshot=mock.Mock()
+        report=skse_scan(self.ctx,fix=True,snapshot_fn=snapshot)
+        self.assertEqual([],report["duplicates"])  # plugin names are not VFS collisions
+        self.assertEqual([],report["would_disable"])
+        self.assertEqual([],report["disabled"])
         self.assertTrue(any(x["mod"]=="Old" for x in report["incompatible"]))
+        self.assertEqual("UNKNOWN",next(x["status"] for x in report["dlls"]
+                                        if x["mod"]=="Unknown"))
+        (old/"good.dll").write_bytes(wrong)  # actual DLL-name collision
+        report=skse_scan(self.ctx,fix=True,snapshot_fn=snapshot)
+        self.assertEqual(1,len(report["duplicates"]))
+        shared=[x for x in report["dlls"] if x["dll"]=="good.dll"]
+        self.assertEqual(["Good"],[x["mod"] for x in shared if x["effective"]])
+        self.assertEqual([],report["disabled"])
+        self.assertEqual([],report["would_disable"])
+        snapshot.assert_not_called()
+        self.assertEqual(modlist,(self.ctx.profile_dir/"modlist.txt").read_text(encoding="utf-8"))
+
+        modops.write_text(self.ctx.profile_dir/"modlist.txt","+Rejected\n+Shadow\n")
+        for name in ("Rejected","Shadow"):
+            plugins=self.mo2/"mods"/name/"SKSE"/"Plugins"
+            plugins.mkdir(parents=True)
+            dll=plugins/"shared.dll"
+            dll.write_bytes(fake_pe_skse_dll("Shared"))
+            os.utime(dll,(10,10))
+        log=self.ini/"SKSE"/"skse64.log"
+        log.parent.mkdir(parents=True)
+        log.write_text(
+            "SKSE64 runtime: initialize (version = 2.3.1 01070680 01DC0000)\n"
+            "plugin shared.dll (00000001 Shared 00000007) "
+            "reported as incompatible during load 0 (handle 0)\n",encoding="utf-8")
+        os.utime(log,(20,20))
+        snapshot=mock.Mock(return_value=self.base/"snapshot")
+        report=skse_scan(self.ctx,fix=True,snapshot_fn=snapshot,exempt_mods=("Rejected",))
+        self.assertEqual(["Rejected"],report["would_disable"])
+        self.assertEqual(["Rejected"],report["disabled"])
+        self.assertEqual(["Rejected"],[x["mod"] for x in report["incompatible"]])
+        self.assertEqual(str(self.base/"snapshot"),report["snapshot"])
+        snapshot.assert_called_once_with()
         contents=(self.ctx.profile_dir/"modlist.txt").read_text(encoding="utf-8")
-        self.assertIn("-Old",contents)
-        self.assertIn("+Good",contents)
+        self.assertIn("-Rejected",contents)
+        self.assertIn("+Shadow",contents)
 
 
 class ScaleTuneBaselineSmoke(FakeMO2, unittest.TestCase):
@@ -531,6 +573,7 @@ class HotPathSmoke(FakeMO2, unittest.TestCase):
         self.args.soak_minutes=1
         self.args.qa_save=None
         with mock.patch.object(modops.Context,"validate_live"), \
+             mock.patch.object(modops, "repair_mod_acls"), \
              mock.patch.object(modops,"ensure_7zip",return_value=self.base/"7za.exe"), \
              mock.patch.object(modops,"ensure_skse"), \
              mock.patch.object(modops,"ensure_engine_part2"), \
@@ -741,14 +784,27 @@ class FomodRuntimeSmoke(FakeMO2, unittest.TestCase):
         plugins.mkdir(parents=True)
         dll = plugins / "cbp.dll"
         dll.write_bytes(fake_pe_skse_dll("CBPC", runtime=(1 << 24) | (6 << 16) | (1179 << 4)))
+        os.utime(dll, (20, 20))
         log = self.ini / "SKSE" / "skse64.log"
         log.parent.mkdir(parents=True)
-        log.write_text("plugin cbp.dll (00000001 CBPC 00010702) loaded correctly (handle 1)\n", encoding="utf-8")
+        loaded = "plugin cbp.dll (00000001 CBPC 00010702) loaded correctly (handle 1)\n"
+        log.write_text("SKSE64 runtime: initialize (version = 2.3.1 01070680 01DC0000)\n" +
+                       loaded, encoding="utf-8")
         receipt = self.mo2 / "mods" / "CBPC" / ".modops-install.json"
         receipt.write_text("{}", encoding="utf-8")
-        os.utime(log, (1, 1))  # the log predates this install
+        os.utime(receipt, (1, 1))  # a receipt cannot prove this DLL predates the log
+        os.utime(log, (10, 10))
         report = skse_scan(self.ctx)
-        self.assertEqual(["CBPC"], report["would_disable"])
-        os.utime(log, None)
-        os.utime(receipt, (1, 1))  # a run after the install proved this build
-        self.assertEqual([], skse_scan(self.ctx)["would_disable"])
+        self.assertEqual("HEADER_BAD", report["dlls"][0]["status"])
+        self.assertEqual([], report["would_disable"])
+        os.utime(log, (30, 30))
+        report = skse_scan(self.ctx)
+        self.assertEqual("LOADED", report["dlls"][0]["status"])
+        self.assertEqual([], report["incompatible"])
+        os.utime(dll, (40, 40))  # replacing the DLL invalidates the earlier launch
+        self.assertEqual("HEADER_BAD", skse_scan(self.ctx)["dlls"][0]["status"])
+        log.write_text("SKSE64 runtime: initialize (version = 2.2.6 01064920 01DC0000)\n" +
+                       loaded, encoding="utf-8")
+        os.utime(log, (50, 50))
+        self.assertEqual("HEADER_BAD", skse_scan(self.ctx)["dlls"][0]["status"])
+        self.assertFalse((self.ctx.profile_dir / "modops-skse-proven.json").exists())

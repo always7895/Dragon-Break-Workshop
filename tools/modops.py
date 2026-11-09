@@ -21,7 +21,6 @@ import shutil
 import struct
 import subprocess
 import sys
-import tempfile
 import time
 import urllib.parse
 import urllib.request
@@ -617,7 +616,9 @@ def _fomod_runtime_choice(choices, root):
         ok = []
         for dll in dlls:
             try:
-                ok.append(bool(parse_skse_version(dll)["compatible"]))
+                compatible = parse_skse_version(dll)["compatible"]
+                if compatible is not None:
+                    ok.append(compatible)
             except (OSError, ValueError, struct.error):
                 pass
         verdicts.append((choice, ok))
@@ -860,6 +861,94 @@ def github_folder_intact(folder: Path, entry: dict) -> bool:
                for p in folder.rglob("*"))
 
 
+@contextlib.contextmanager
+def staging_dir(parent: Path, prefix: str):
+    """Create a unique staging directory that inherits its parent's ACL."""
+    for _ in range(100):
+        path = parent / (prefix + os.urandom(16).hex())
+        try:
+            os.mkdir(path)
+            break
+        except FileExistsError:
+            continue
+    else:
+        raise ModopsError(f"cannot create staging directory under {parent}")
+    try:
+        yield path
+    finally:
+        _rmtree(path)
+
+
+def _acl_reparse_point(path: Path):
+    return bool(getattr(path.lstat(), "st_file_attributes", 0) & 0x400) or path.is_symlink()
+
+
+def _acl_check_tree(ctx: Context, folder: Path):
+    """Refuse recursive ACL operations outside the two MO2 roots."""
+    mo2 = ctx.mo2.resolve()
+    folder = Path(folder)
+    if (folder not in (ctx.mo2 / "mods", ctx.mo2 / "overwrite")
+            or folder.resolve() != mo2 / folder.name
+            or _acl_reparse_point(folder)):
+        raise ModopsError(f"refusing ACL repair outside MO2 roots: {folder}")
+    # /T must not traverse junctions or symlinks outside the allowed tree.
+    pending = [folder]
+    while pending:
+        parent = pending.pop()
+        with os.scandir(parent) as children:
+            for child in children:
+                path = Path(child.path)
+                if _acl_reparse_point(path):
+                    raise ModopsError(f"refusing recursive ACL repair across reparse point: {path}")
+                if child.is_dir(follow_symlinks=False):
+                    pending.append(path)
+
+
+def repair_mod_acls(ctx: Context):
+    if sys.platform != "win32":
+        return
+    mods = ctx.mo2 / "mods"
+    overwrite = ctx.mo2 / "overwrite"
+    if not ctypes.windll.shell32.IsUserAnAdmin():
+        folders = [p for p in mods.iterdir() if p.is_dir()] if mods.is_dir() else []
+        if overwrite.is_dir():
+            folders.append(overwrite)
+        unreadable = 0
+        for folder in folders:
+            try:
+                with os.scandir(folder) as children:
+                    next(children, None)
+            except PermissionError:
+                unreadable += 1
+        if unreadable:
+            print(f"[acl] {unreadable} folders unreadable; rerun go elevated to repair")
+        return
+    receipt = ctx.mo2 / "modops" / "acl-reset.json"
+    if receipt.exists():
+        return
+    roots = [mods] + ([overwrite] if overwrite.is_dir() else [])
+    try:
+        for root in roots:
+            _acl_check_tree(ctx, root)
+    except (OSError, ModopsError) as exc:
+        print(f"[acl] warning: repair not attempted: {exc}")
+        return
+    codes = {}
+    for root in roots:
+        try:
+            result = subprocess.run(["icacls", str(root), "/reset", "/T", "/C", "/Q"],
+                                    capture_output=True, text=True, errors="replace", check=False)
+            codes[root.name] = result.returncode
+        except OSError as exc:
+            print(f"[acl] warning: reset failed for {root}: {exc}")
+            return
+    if any(codes.values()):
+        print(f"[acl] warning: reset failed with exit codes {codes}; retry on next elevated go")
+        return
+    write_json(receipt, {"schema": "modops.acl-reset.v1", "date": now(), "exit_codes": codes})
+    print("[acl] reset inheritance under mods (one time)")
+
+
 def install_one(ctx: Context, entry: dict, archive: Path, *, expected_sha256=None, replace=False):
     name = entry["name"]
     target = ctx.mo2 / "mods" / name
@@ -876,8 +965,7 @@ def install_one(ctx: Context, entry: dict, archive: Path, *, expected_sha256=Non
     digest = sha256(archive)
     if expected_sha256:
         check_hash(archive, expected_sha256)
-    with tempfile.TemporaryDirectory(prefix=".modops-stage-", dir=ctx.mo2 / "mods") as tmp:
-        temp = Path(tmp)
+    with staging_dir(ctx.mo2 / "mods", ".modops-stage-") as temp:
         unpacked, staged = temp / "unpacked", temp / "staged"
         extract(archive, unpacked, ctx.seven_zip)
         staged.mkdir()
@@ -1274,8 +1362,7 @@ def ensure_skse(ctx: Context):
         raise ModopsError("SKSE is missing. Download the official SKSE archive, set MODOPS_SKSE_ARCHIVE and MODOPS_SKSE_SHA256")
     source = Path(archive)
     check_hash(source, os.environ.get("MODOPS_SKSE_SHA256", ""))
-    with tempfile.TemporaryDirectory(prefix="modops-skse-") as temp:
-        base = Path(temp)
+    with staging_dir(ctx.game, ".modops-skse-") as base:
         extract(source, base, ctx.seven_zip)
         loader = next(base.rglob("skse64_loader.exe"), None)
         if not loader:
@@ -1598,18 +1685,29 @@ def generate(ctx: Context, entries):
     manifest = [(e["name"], installed_meta(ctx, e).get("sha256") or e.get("version") or "")
                 for e in entries]
     plan_hash = hashlib.sha256(json.dumps(manifest, ensure_ascii=False).encode("utf-8")).hexdigest()
+    modlist = ctx.profile_dir / "modlist.txt"
+    ordered_mods = ([line for line in modlist.read_text(encoding="utf-8-sig").splitlines()
+                     if line.startswith(("+", "-"))] if modlist.is_file() else [])
+
+    def input_fingerprint(tool):
+        data = {"modlist": ordered_mods, "tool": tool}
+        return hashlib.sha256(json.dumps(data, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()
+
+    pandora_inputs = input_fingerprint({"tag": PANDORA_TAG})
     touched = False
     if needs_pandora(entries):
         output = ctx.mo2 / "mods" / "Pandora Output"
         output.mkdir(parents=True, exist_ok=True)
         state = output / ".modops-generate.json"
         if (state.is_file() and load_json(state).get("modlist_sha256") == plan_hash
+                and load_json(state).get("input_fingerprint") == pandora_inputs
                 and load_json(state).get("pandora_tag") == PANDORA_TAG):
             print("[generate] Pandora output already current")
         else:
             exe = ctx.pandora or ensure_pandora(ctx)
             run_mo2_generator(ctx, exe, ["--auto_run", "--auto_close", "-o", str(output)], "Pandora")
-            write_json(state, {"modlist_sha256": plan_hash, "pandora_tag": PANDORA_TAG})
+            write_json(state, {"modlist_sha256": plan_hash, "pandora_tag": PANDORA_TAG,
+                               "input_fingerprint": pandora_inputs})
             touched = True
     else:
         print("[generate] no Pandora target; skip")
@@ -1618,17 +1716,25 @@ def generate(ctx: Context, entries):
     if pg_needed:
         output = ctx.mo2 / "mods" / "PGPatcher Output"
         state = output / ".modops-generate.json"
+        exe = find_pgpatcher(ctx)
+        pg_tools = [(e["name"], e.get("version"), e.get("tag")) for e in entries
+                    if "pgpatcher" in e["name"].casefold() and e.get("kind") != "generated"]
+        receipt = load_json(state) if state.is_file() else {}
+        exe_hash = sha256(exe) if exe else receipt.get("exe_sha256")
+        pg_inputs = input_fingerprint({"versions": pg_tools, "exe_sha256": exe_hash})
         # Receipts from before LOD outputs were hidden may record a run that
         # PGPatcher aborted; only trust receipts written with lod_hidden.
-        if (state.is_file() and load_json(state).get("modlist_sha256") == plan_hash
-                and load_json(state).get("lod_hidden") and (output / "PGPatcher.esp").is_file()):
-            print("[generate] PGPatcher output already current")
+        if (exe_hash and state.is_file()
+                and receipt.get("modlist_sha256") == plan_hash
+                and receipt.get("input_fingerprint") == pg_inputs
+                and receipt.get("lod_hidden") and (output / "PGPatcher.esp").is_file()):
+            if exe is None:
+                print("[generate] retaining current PGPatcher output; executable not configured")
+            else:
+                print("[generate] PGPatcher output already current")
         else:
-            exe = find_pgpatcher(ctx)
-            if exe is None and output.is_dir() and any(output.iterdir()):
-                print("[generate] retaining existing PGPatcher output; executable not configured")
-            elif exe is None:
-                raise ModopsError("PGPatcher Output missing: install PGPatcher or set MODOPS_PGPATCHER_EXE")
+            if exe is None:
+                raise ModopsError("PGPatcher output is not current: install PGPatcher or set MODOPS_PGPATCHER_EXE")
             else:
                 carry_pgpatcher_settings(ctx, exe)
                 previous = output.with_name(output.name + ".modops-prev")
@@ -1645,6 +1751,7 @@ def generate(ctx: Context, entries):
                     if not (output / "PGPatcher.esp").is_file():
                         raise ModopsError("PGPatcher finished without PGPatcher.esp; it likely stopped on an error dialog")
                     write_json(state, {"modlist_sha256": plan_hash, "generator": "PGPatcher",
+                                       "input_fingerprint": pg_inputs, "exe_sha256": exe_hash,
                                        "lod_hidden": True})
                 except Exception:
                     shutil.rmtree(output)
@@ -2134,8 +2241,7 @@ def ensure_engine_part2(ctx):
         return False
     source=Path(archive)
     check_hash(source,os.environ.get("MODOPS_ENGINE_PART2_SHA256",""))
-    with tempfile.TemporaryDirectory(prefix="modops-engine-part2-") as tmp:
-        out=Path(tmp)
+    with staging_dir(ctx.game, ".modops-engine-part2-") as out:
         extract(source,out,ctx.seven_zip)
         matches=list(out.rglob("d3dx9_42.dll"))
         if len(matches)!=1:
@@ -2151,10 +2257,23 @@ def run_scale_command(args):
         hardware_report,disk_preflight,grass_precache)
     ctx=Context(args)
     command=args.command
-    if command in ("capacity","tune","skse-scan","loot","soak","grass","baseline") and not ctx.profile_dir.is_dir():
+    if command in ("capacity","tune","skse-scan","compat","loot","soak","grass","baseline") and not ctx.profile_dir.is_dir():
         raise ModopsError("MO2 profile does not exist")
-    if command in ("tune","soak") or (command in ("capacity","skse-scan") and args.fix):
+    if command in ("tune","soak") or (command in ("capacity","skse-scan","compat") and args.fix):
         require_owned_profile(ctx)
+    if command=="compat":
+        from modops_compat import compat, summary
+        result=compat(ctx,fix=args.fix)
+        print(summary(result))
+        for row in result["mods"]:
+            if row["verdict"]=="DOES_NOT_FIT":
+                print(f"  DOES_NOT_FIT: {row['name']}: {row['reason']}")
+        if args.fix:
+            print("[compat] quarantined: "+(", ".join(result["disabled"]) or "none"))
+        if result.get("report_write_errors"):
+            return 1
+        print(f"[compat] reports: {ctx.profile_dir/'modops-compat.json'}; {ctx.profile_dir/'modops-compat.md'}")
+        return 0
     if command=="capacity":
         result=capacity(ctx,fix=args.fix)
     elif command=="tune":
@@ -2237,6 +2356,7 @@ def run_go(args):
         for e in to_install:
             install_one(ctx,e,incoming[e["name"]],
                         replace=(ctx.mo2/"mods"/e["name"]).is_dir())
+        repair_mod_acls(ctx)
         print("[sort] deterministic fallback order")
         write_profile(ctx,entries)
         print("[capacity] 254 full / 4096 light; flag only safe ESPs")
@@ -2247,14 +2367,13 @@ def run_go(args):
         print("[tune] EngineFixes, Display Tweaks, local profile INIs")
         tuning=tune(ctx,fps=int(load_json(ctx.catalogue).get("scale",{}).get("frame_limit",60)))
         write_json(ctx.profile_dir/"modops-tune.json",tuning)
-        # Report only. The header check misjudges working plugins (Engine Fixes
-        # among them); SKSE skips truly incompatible DLLs, and the soak disables
-        # any plugin that raises a blocking error box, based on what happens.
-        print("[skse-scan] report SKSE DLLs the header check doubts")
+        # Header evidence is advisory; only a current matching-runtime log can
+        # establish that a winning DLL was loaded or rejected.
+        print("[skse-scan] report SKSE DLL header and latest-launch evidence")
         core=[x["name"] for x in load_json(ctx.catalogue).get("stability_baseline",[])]
         dlls=skse_scan(ctx,fix=False,exempt_mods=core)
         if dlls.get("would_disable"):
-            print(f"[skse-scan] {len(dlls['would_disable'])} mods doubted; the soak verifies them live")
+            print(f"[skse-scan] {len(dlls['would_disable'])} mods rejected in the latest matching-runtime log")
         write_json(ctx.profile_dir/"modops-skse-scan.json",dlls)
         _sync_active_plugins_after_isolation(ctx)
         print("[loot] LOOT 0.29.2 through MO2 (pinned hash)")
@@ -2291,6 +2410,11 @@ def run_go(args):
             print("[grass] NGIO precache not validated; use documented MO2 Precache Grass helper")
         print("[localize] existing zh-TW and font overlays")
         localize(ctx,entries)
+        try:
+            from modops_compat import compat, summary
+            print(summary(compat(ctx)))
+        except Exception as exc:
+            print(f"[compat] warning: report failed: {exc}")
     except Exception:
         print("[go] failure; restoring pre-install snapshot")
         restore(snap)
@@ -2467,7 +2591,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     subs = parser.add_subparsers(dest="command", required=True)
     stability = {"capacity", "tune", "skse-scan", "loot", "soak",
-                 "grass", "baseline", "preflight"}
+                 "grass", "baseline", "preflight", "compat"}
     for command in ("go", "update", "conflicts", *sorted(stability)):
         sub = subs.add_parser(command)
         sub.add_argument("--profile", required=True)
@@ -2487,7 +2611,7 @@ def main(argv=None):
             sub.add_argument("--soak-minutes", type=int, default=6)
         elif command == "update":
             sub.add_argument("--apply", action="store_true")
-        elif command in ("conflicts", "capacity", "skse-scan"):
+        elif command in ("conflicts", "capacity", "skse-scan", "compat"):
             sub.add_argument("--fix", action="store_true")
         elif command == "tune":
             sub.add_argument("--fps", type=int, default=60)

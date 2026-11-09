@@ -10,7 +10,6 @@ import ctypes
 import datetime as dt
 import json
 import os
-import hashlib
 import re
 import shutil
 import struct
@@ -544,7 +543,7 @@ def _pe_export(path, name=b"SKSEPlugin_Version"):
     headers_end = struct.unpack_from("<I", data, opt + 60)[0]
     exports_rva, exports_size = struct.unpack_from("<II", data, opt + 112)
     if not exports_rva or not exports_size:
-        raise ValueError("SKSEPlugin_Version export absent")
+        raise ValueError(f"{name.decode('ascii')} export absent")
     sections = []
     for i in range(sections_count):
         off = opt + opt_size + i * 40
@@ -574,133 +573,147 @@ def _pe_export(path, name=b"SKSEPlugin_Version"):
             raise ValueError("invalid exported ordinal")
         export_rva = struct.unpack_from("<I", data, funcs + 4 * ordinal)[0]
         if exports_rva <= export_rva < exports_rva + exports_size:
-            raise ValueError("forwarded SKSE version export")
+            raise ValueError(f"forwarded {name.decode('ascii')} export")
         return data, translate(export_rva)
-    raise ValueError("SKSEPlugin_Version export absent")
+    raise ValueError(f"{name.decode('ascii')} export absent")
 
 
-def parse_skse_version(path: Path):
-    """SKSE official PluginAPI.h struct. Packed runtime uses MAKE_EXE_VERSION."""
-    data, offset = _pe_export(path)
+def parse_skse_version(path: Path, runtime=RUNTIME):
+    """Read official PluginVersionData without executing the plugin.
+
+    PluginAPI.h uses 252 support-email bytes: extended flags are at 772,
+    ordinary flags at 776, 16 zero-terminated versions at 780, and the
+    minimum SKSE version at 844 (848 bytes total). HEADER_OK describes
+    runtime declarations, not a successful load or an installed SKSE check.
+    """
+    path = Path(path)
+    info = {"name": path.stem, "plugin_version": None, "runtime_versions": [],
+            "address_library_independent": False, "signature_independent": False,
+            "exact_runtime_match": False, "skse_required": None,
+            "compatible": None, "status": "UNKNOWN", "source": str(path)}
+    if runtime is None:
+        info["reason"] = "installed game runtime is unavailable"
+        return info
+    try:
+        data, offset = _pe_export(path)
+    except PermissionError as exc:
+        info.update(status="UNREADABLE", reason=f"{type(exc).__name__}: {exc}")
+        return info
+    except (OSError, ValueError, struct.error) as exc:
+        info["reason"] = str(exc)
+        if str(exc) == "SKSEPlugin_Version export absent":
+            try:
+                _pe_export(path, b"SKSEPlugin_Query")
+            except PermissionError as denied:
+                info.update(status="UNREADABLE", reason=f"{type(denied).__name__}: {denied}")
+            except (OSError, ValueError, struct.error):
+                pass
+            else:
+                info.update(status="LEGACY_QUERY",
+                            reason="not loadable by SKSE64 2.x (no SKSEPlugin_Version)")
+        return info
     if offset + 848 > len(data):
-        raise ValueError("SKSEPlugin_Version truncated")
+        info["reason"] = "SKSEPlugin_Version truncated"
+        return info
     version, plugin_version = struct.unpack_from("<II", data, offset)
+    info["data_version"] = version
     if version != 1:
-        raise ValueError("unsupported SKSEPlugin_Version data version")
+        info["reason"] = "unsupported SKSEPlugin_Version data version"
+        return info
     name = data[offset + 8:offset + 264].split(b"\0", 1)[0].decode("ascii", "replace")
     independence_ex, independence = struct.unpack_from("<II", data, offset + 772)
-    compatible = struct.unpack_from("<16I", data, offset + 780)
+    versions = []
+    for value in struct.unpack_from("<16I", data, offset + 780):
+        if value == 0:
+            break
+        versions.append(value)
     skse_required = struct.unpack_from("<I", data, offset + 844)[0]
-    runtime = (RUNTIME[0] << 24) | (RUNTIME[1] << 16) | (RUNTIME[2] << 4)
-    # SKSE 2.3.1 release. SKSE minimum field is a packed version, interpreted
-    # by SKSE itself; unknown newer minimum is an outright version uncertainty.
-    pack_skse = (2 << 24) | (3 << 16) | (1 << 4)
-    exact = runtime in compatible
-    address_independent = (
-        bool(independence & 1)  # Address Library Post-AE
-        and bool(independence_ex & 2)  # Address Library V5 (Skyrim 1.7.99+)
-        and bool((independence & 4) or (independence_ex & 1))  # layout or no struct use
+    packed_runtime = ((runtime[0] << 24) | (runtime[1] << 16) |
+                      (runtime[2] << 4) | (runtime[3] if len(runtime) > 3 else 0))
+    exact = packed_runtime in versions
+    pe = struct.unpack_from("<I", data, 0x3c)[0]
+    build_time = struct.unpack_from("<I", data, pe + 8)[0]
+    info.update(name=name, plugin_version=plugin_version,
+                runtime_versions=[f"0x{x:08X}" for x in versions],
+                version_independence_ex=independence_ex,
+                version_independence=independence, build_timestamp=build_time,
+                exact_runtime_match=exact, skse_required=skse_required)
+    if not name or independence & ~7:
+        info["reason"] = ("SKSEPlugin_Version has no plugin name" if not name else
+                          "unknown version independence flags")
+        return info
+
+    # Match PluginManager::CheckPluginCompatibility: old address-library
+    # builds lose their independence claim, but may still list this runtime.
+    independent = bool(independence & 3)  # Address Library or signatures
+    address_encoding_bad = (
+        bool(independence & 1) and tuple(runtime[:3]) >= (1, 7, 99)
+        and not (independence_ex & 2)
+        and 520128000 <= build_time < 1748217600
     )
-    allowed = (exact or address_independent) and not (independence & ~7) and (
-        skse_required == 0 or skse_required <= pack_skse)
-    return {"name": name, "plugin_version": plugin_version,
-            "runtime_versions": [f"0x{x:08X}" for x in compatible if x],
-            "address_library_independent": address_independent,
-            "exact_runtime_match": exact, "skse_required": skse_required,
-            "compatible": bool(allowed), "source": str(path)}
-
-
-def _skse_loaded_dlls(ctx):
-    """DLLs proven by a real SKSE run, keyed by name and file SHA256.
-
-    skse64.log names a DLL, not its build, so a log line proves only the file
-    that was installed before that run: a later update with the same DLL name
-    (CBPC 1.7.2 -> 1.7.3) must prove itself again."""
-    store = Path(ctx.profile_dir) / "modops-skse-proven.json" if getattr(ctx, "profile_dir", None) else None
-    proven = {}
-    if store and store.is_file():
-        try:
-            data = json.loads(store.read_text(encoding="utf-8"))
-            proven = data if isinstance(data, dict) else {}
-        except (OSError, ValueError):
-            proven = {}
-    log = Path(ctx.ini) / "SKSE" / "skse64.log" if getattr(ctx, "ini", None) else None
-    names, log_time = set(), 0.0
-    if log and log.is_file():
-        text = log.read_text(encoding="utf-8", errors="replace")
-        names = {m.casefold() for m in re.findall(r"(?m)^plugin (\S+\.dll) \(.*\) loaded correctly", text)}
-        log_time = log.stat().st_mtime
-    return store, proven, names, log_time
-
-
-def _installed_at(folder):
-    receipt = folder / ".modops-install.json"
-    return receipt.stat().st_mtime if receipt.is_file() else 0.0
+    if address_encoding_bad:
+        independent = False
+    structures_bad = (
+        independent and tuple(runtime[:3]) >= (1, 6, 629)
+        and not (independence & 4 or independence_ex & 1)
+    )
+    info["address_library_independent"] = bool(
+        independent and independence & 1 and not structures_bad)
+    info["signature_independent"] = bool(
+        independent and independence & 2 and not structures_bad)
+    if structures_bad:
+        info.update(status="HEADER_BAD", compatible=False,
+                    reason="independence flags only support pre-1.6.629 structures")
+    elif exact or independent:
+        info.update(status="HEADER_OK", compatible=True,
+                    reason=("exact runtime listed" if exact else
+                            "valid runtime independence declaration"))
+    elif versions or address_encoding_bad:
+        info.update(status="HEADER_BAD", compatible=False,
+                    reason=("declared runtimes exclude the installed runtime" if versions else
+                            "old Address Library encoding excludes this runtime"))
+    else:
+        info["reason"] = "no declared runtimes or valid independence evidence"
+    return info
 
 
 def skse_scan(ctx, *, fix=False, snapshot_fn=None, parser=None, exempt_mods=()):
-    """Gate every active SKSE DLL; report duplicates and disable broken providers.
+    """Report shared compatibility evidence; isolate only effective log rejections.
 
-    A header check alone misjudges some working plugins, so mods in exempt_mods
-    (curated stability components) and DLLs that the last SKSE run loaded
-    correctly are kept enabled."""
-    store, proven, log_names, log_time = _skse_loaded_dlls(ctx)
-    exempt = {m.casefold() for m in exempt_mods}
-    from modops_conflicts import ordered_mods, profile_mods
-    parser = parser or parse_skse_version
-    enabled = ordered_mods(ctx.profile_dir)
-    records, duplicates, problems = [], [], []
-    seen = {}
-    to_disable = set()
-    for mod in enabled:
-        folder = ctx.mo2 / "mods" / mod
-        if not folder.is_dir():
-            continue
-        for dll in sorted(folder.rglob("*.dll")):
-            if not any(x.casefold() == "skse" for x in dll.relative_to(folder).parts[:-1]):
-                continue
-            try:
-                info = parser(dll)
-            except (OSError, ValueError) as exc:
-                info = {"name": dll.stem, "compatible": False, "reason": str(exc),
-                        "source": str(dll), "exact_runtime_match": False,
-                        "address_library_independent": False}
-            info["mod"] = mod
-            records.append(info)
-            key = (info["name"] or dll.stem).casefold()
-            if key in seen:
-                duplicate = {"plugin": info["name"], "providers": [seen[key], mod]}
-                duplicates.append(duplicate)
-                # ordered_mods is lowest-first, so the later provider wins.
-                to_disable.add(seen[key])
-            seen[key] = mod
-            key_name = dll.name.casefold()
-            digest = hashlib.sha256(dll.read_bytes()).hexdigest()
-            if key_name in log_names and log_time > _installed_at(folder):
-                proven[key_name] = digest
-            trusted = proven.get(key_name) == digest
-            if (not info["compatible"] and mod.casefold() not in exempt
-                    and not trusted):
-                problems.append({"mod": mod, "dll": dll.name,
-                                 "reason": info.get("reason", "INCOMPATIBLE_1_7_104")})
-                to_disable.add(mod)
-    if store:
-        _modops().write_json(store, proven)
-    report = {"schema": "modops.skse-scan.v1", "runtime": "1.7.104",
-              "dlls": records, "incompatible": problems,
-              "duplicates": duplicates, "disabled": [], "would_disable": sorted(to_disable)}
+    exempt_mods remains accepted for existing callers, but cannot override an
+    observed rejection. Header doubts and shadowed DLLs never disable a mod.
+    """
+    from modops_compat import disable_mods, inspect_dlls
+    inspection = inspect_dlls(ctx, parser=parser)
+    unreadable = inspection["unreadable"]
+    denied_mods = set(inspection["unreadable_mods"])
+    shared_denial = any(e["mod"] == "<profile evidence>" for e in unreadable)
+    problems = [
+        {"mod": row["mod"], "dll": row["dll"], "status": row["status"],
+         "reason": row["reason"]}
+        for row in inspection["dlls"]
+        if row["effective"] and row["status"] in {"HEADER_BAD", "REJECTED"}
+    ]
+    to_disable = sorted({
+        row["mod"] for row in problems
+        if row["status"] == "REJECTED" and not row["mod"].startswith("<")
+        and row["mod"] not in denied_mods and not shared_denial
+    })
+    report = {"schema": "modops.skse-scan.v1", "runtime": inspection["runtime"],
+              "dlls": inspection["dlls"], "incompatible": problems,
+              "duplicates": inspection["duplicates"], "disabled": [],
+              "would_disable": to_disable, "unreadable": unreadable,
+              "unreadable_count": len(unreadable),
+              "counts": {"UNVERIFIED_UNREADABLE": len(denied_mods)},
+              "unreadable_mods": [
+                  {"name": name, "verdict": "UNVERIFIED_UNREADABLE",
+                   "reason": "; ".join(e["reason"] for e in unreadable if e["mod"] == name)}
+                  for name in sorted(denied_mods)]}
     if fix and to_disable:
-        if snapshot_fn is None:
-            snap = _modops().snapshot(ctx)
-        else:
-            snap = snapshot_fn()
-        all_mods = profile_mods(ctx.profile_dir)
-        contents = "# SKSE compatibility gate for 1.7.104\n" + "".join(
-            ("-" if mod in to_disable else ("+" if enabled else "-")) + mod + "\n"
-            for mod, enabled in all_mods)
-        _modops().write_text(ctx.profile_dir / "modlist.txt", contents)
-        report["snapshot"] = str(snap)
-        report["disabled"] = sorted(to_disable)
+        snap = disable_mods(ctx, to_disable, snapshot_fn=snapshot_fn)
+        if snap is not None:
+            report["snapshot"] = str(snap)
+        report["disabled"] = to_disable
     return report
 
 
@@ -913,12 +926,16 @@ def _sync_active_plugins_after_isolation(ctx):
     Preserves LOOT's relative plugin order, but removes * activation for
     plugin names no longer visible through enabled MO2 mod folders or Data.
     """
-    from modops_conflicts import plugin_paths, ordered_mods
+    from modops_compat import _inventory, _text
+    inventory = _inventory(ctx)
     path = ctx.profile_dir / "plugins.txt"
-    if not path.is_file():
+    lines = _text(path, inventory["unreadable"]).splitlines()
+    # An inaccessible provider may still contain a missing-looking plugin.
+    # Never deactivate its plugin merely because the resolver could not read it.
+    if any(e["scope"] in ("provider", "provider_file") or e["mod"] == "<profile evidence>"
+           for e in inventory["unreadable"]):
         return 0
-    visible = plugin_paths(ctx.mo2, ctx.game, ordered_mods(ctx.profile_dir))
-    lines = path.read_text(encoding="utf-8-sig").splitlines()
+    visible = inventory["plugins"]
     changed=0
     output=[]
     for line in lines:

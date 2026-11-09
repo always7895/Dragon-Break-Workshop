@@ -4810,7 +4810,7 @@
    "plugins": [],
    "file_name": "CrashLogger",
    "variants": {},
-   "file_version": "1.25.0",
+   "file_version": "1.27.0",
    "repo": "alandtse/CrashLoggerSSE",
    "tag": "v1.27.0",
    "sha256": "eb112aa69b4e4f595a0230e43f7f080dbdc533647d4986fc042692f461baaad3"
