@@ -790,6 +790,11 @@
    "plugins": [
     "Completionist.esp"
    ],
+   "required_files": [
+    "Completionist.esp",
+    "SKSE/Plugins/Completionist.dll",
+    "Scripts/Completionist_LoadScript.pex"
+   ],
    "file_name": "Completionist   Skyrim Completion Tracker",
    "variants": {},
    "file_version": "5.0.0.4"
@@ -902,7 +907,7 @@
    "fileid": 819872,
    "resolution": null,
    "plugins": [
-    "AHZmoreHUD.esl"
+    "AHZmoreHUD.esp"
    ],
    "file_name": "moreHUD for SE and AE",
    "variants": {},
@@ -2071,6 +2076,29 @@
    "fileid": null,
    "resolution": null,
    "plugins": []
+  },
+  {
+   "name": "BFCO - Attack Behavior Framework 3.100.11",
+   "enabled": true,
+   "priority": 149,
+   "kind": "nexus",
+   "modid": 117052,
+   "version": "3.100.11",
+   "archive": "",
+   "fileid": 808124,
+   "resolution": null,
+   "plugins": [
+    "SCSI-ACTbfco-Main.esp"
+   ],
+   "required_files": [
+    "SCSI-ACTbfco-Main.esp",
+    "SKSE/Plugins/BFCO.dll",
+    "SKSE/Plugins/BFCO_Functions.dll",
+    "Scripts/BFCO_MCM.pex"
+   ],
+   "file_name": "BFCO - Attack Behavior Framework",
+   "variants": {},
+   "file_version": "3.100.11"
   },
   {
    "name": "DtryKeyUtil 1.7.99 Compatibility Patch 1",

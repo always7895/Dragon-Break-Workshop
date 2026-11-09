@@ -653,6 +653,13 @@ def assemble_fomod(extracted: Path, target: Path, rules: dict, entry: dict, acti
             if src.name.lower() == "fomod":
                 continue
             copy_payload(src, target / src.name)
+        if data != root:
+            # Some releases place a declared plugin beside Data, not inside it.
+            installed = {p.name.casefold() for p in target.iterdir() if p.is_file()}
+            wanted = {name.casefold() for name in entry.get("plugins", [])} - installed
+            for src in root.iterdir():
+                if src.is_file() and src.name.casefold() in wanted:
+                    copy_payload(src, target / src.name)
         return []
     if len(configs) != 1:
         raise ModopsError("multiple FOMOD manifests; cannot choose automatically")
@@ -766,12 +773,67 @@ def installed_meta(ctx: Context, entry: dict):
     return {}
 
 
+def missing_payload(folder: Path, entry: dict):
+    """Check this mod's own root plugins and declared paths, case-insensitively."""
+    missing = []
+    paths = list(entry.get("plugins", [])) + list(entry.get("required_files", []))
+    seen = set()
+    for relative in paths:
+        safe_target(folder, relative)
+        parts = relative.replace("\\", "/").split("/")
+        if relative in entry.get("plugins", []) and len(parts) != 1:
+            raise ModopsError(f"{entry['name']}: plugin must be at the mod root: {relative}")
+        key = "/".join(parts).casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        current = folder
+        for part in parts:
+            if not current.is_dir():
+                current = None
+                break
+            current = next((p for p in current.iterdir() if p.name.casefold() == part.casefold()), None)
+            if current is None:
+                break
+        if current is None or not current.is_file():
+            missing.append(relative)
+    return missing
+
+
+def payload_report(ctx: Context, entries, reinstalled=()):
+    reinstalled = set(reinstalled)
+    rows = []
+    for entry in entries:
+        folder = ctx.mo2 / "mods" / entry["name"]
+        if not entry.get("enabled", True) or not folder.is_dir():
+            continue
+        missing = missing_payload(folder, entry)
+        row = {"name": entry["name"], "status": "INCOMPLETE" if missing else "COMPLETE",
+               "missing_paths": missing}
+        if missing and entry["name"] in reinstalled:
+            row.update(status="UNVERIFIED", reason="PAYLOAD_INCOMPLETE_AFTER_REINSTALL")
+        rows.append(row)
+    return rows
+
+
+def print_incomplete_payload(rows):
+    for row in rows:
+        if row["missing_paths"]:
+            detail = f" ({row['reason']})" if row.get("reason") else ""
+            print(f"[install] INCOMPLETE {row['name']}{detail}: {', '.join(row['missing_paths'])}")
+
+
 def requires_install(ctx: Context, entry: dict, *, update=False):
     folder = ctx.mo2 / "mods" / entry["name"]
     if not folder.is_dir():
         return True
     if update:
         return True
+    if entry.get("kind") in ("nexus", "github", "https", "direct"):
+        if missing_payload(folder, entry):
+            return True
+        if "reinstall" in entry and installed_meta(ctx, entry).get("reinstall") != entry["reinstall"]:
+            return True
     if entry.get("kind") == "github" and not github_folder_intact(folder, entry):
         return True  # emptied or replaced folder; the release downloads without a click
     if entry.get("kind") in ("nexus", "github", "https", "direct"):
@@ -979,6 +1041,7 @@ def install_one(ctx: Context, entry: dict, archive: Path, *, expected_sha256=Non
             "name": name, "kind": entry.get("kind"), "modid": entry.get("modid"),
             "fileid": entry.get("fileid"), "version": entry.get("version"),
             "archive": archive.name, "sha256": digest, "fomod": choices,
+            "reinstall": entry.get("reinstall"),
         })
         if target.exists():
             shutil.rmtree(target)
@@ -2362,6 +2425,7 @@ def run_go(args):
     disk=disk_preflight(ctx,entries)
     if disk["warnings"]:
         print("[disk-preflight] "+"; ".join(disk["warnings"]))
+    print_incomplete_payload(payload_report(ctx, entries))
     print("[acquire] verified direct HTTPS/GitHub; manual Nexus HTML")
     incoming=acquire(ctx,entries,wait_seconds=args.wait_seconds)
     to_install=[e for e in entries if e["name"] in incoming]
@@ -2381,6 +2445,8 @@ def run_go(args):
         for e in to_install:
             install_one(ctx,e,incoming[e["name"]],
                         replace=(ctx.mo2/"mods"/e["name"]).is_dir())
+        payload = payload_report(ctx, entries, (e["name"] for e in to_install))
+        print_incomplete_payload([row for row in payload if row.get("reason")])
         repair_mod_acls(ctx)
         print("[sort] deterministic fallback order")
         write_profile(ctx,entries)
@@ -2436,7 +2502,7 @@ def run_go(args):
         localize(ctx,entries)
         try:
             from modops_compat import compat, summary
-            print(summary(compat(ctx)))
+            print(summary(compat(ctx, entries=entries, payload=payload)))
         except Exception as exc:
             print(f"[compat] warning: report failed: {exc}")
     except Exception:

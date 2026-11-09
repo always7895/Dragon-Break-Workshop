@@ -488,7 +488,7 @@ def _implicit_masters(ctx, inventory):
     return list(dict.fromkeys(name.casefold() for name in names))
 
 
-def compat(ctx, entries=None, *, fix=False, snapshot_fn=None, write_reports=True):
+def compat(ctx, entries=None, *, fix=False, snapshot_fn=None, write_reports=True, payload=None):
     inventory = _inventory(ctx)
     unreadable = inventory["unreadable"]
     if entries is None:
@@ -606,6 +606,8 @@ def compat(ctx, entries=None, *, fix=False, snapshot_fn=None, write_reports=True
               "unreadable": unreadable, "unreadable_count": len(unreadable),
               "would_disable": eligible, "disabled": [], "snapshot": None,
               "external_artifacts": [a for key in ("<overwrite>", "<game data>", "<profile evidence>") for a in by_mod[key]]}
+    if payload is not None:
+        result["payload"] = payload
     if fix and eligible:
         result["snapshot"] = disable_mods(ctx, eligible, snapshot_fn=snapshot_fn)
         result["disabled"] = eligible
