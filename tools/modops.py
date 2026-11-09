@@ -1823,8 +1823,10 @@ def skyrim_running():
     return "skyrimse.exe" in result.stdout.lower()
 
 
-def launch(ctx: Context, timeout=180):
-    from modops_stability import skyrim_pids, skyrim_dll_dialog
+def launch(ctx: Context, timeout=180, keep_open=False):
+    """Boot check of the final profile. The game is closed after it boots
+    unless keep_open (owner 2026-11-09: close the game after testing)."""
+    from modops_stability import skyrim_pids, skyrim_dll_dialog, stop_owned_skyrim
     # The soak's QA session was just force-stopped; give it time to exit.
     for _ in range(15):
         if not (skyrim_running() or skyrim_pids()):
@@ -1835,7 +1837,7 @@ def launch(ctx: Context, timeout=180):
     backup_saves(ctx)  # mandatory immediately before EVERY launch
     cmd = [str(ctx.mo2 / "ModOrganizer.exe"), "-p", ctx.profile, "moshortcut://:SKSE"]
     print("[launch] " + subprocess.list2cmdline(cmd))
-    subprocess.Popen(cmd, cwd=ctx.mo2)
+    mo2 = subprocess.Popen(cmd, cwd=ctx.mo2)
     deadline = time.monotonic() + timeout
     started = set()
     while time.monotonic() < deadline:
@@ -1854,6 +1856,13 @@ def launch(ctx: Context, timeout=180):
             raise ModopsError("[launch] SkyrimSE.exe exited during 60 s boot check: " + newest_crash(ctx))
         time.sleep(2)
     print("[launch] BOOTED")
+    if not keep_open:
+        stop_owned_skyrim(set())  # launch refuses to start while any Skyrim runs
+        try:
+            mo2.wait(timeout=30)
+        except subprocess.TimeoutExpired:
+            mo2.terminate()
+        print("[launch] game closed after the boot check (--play keeps it open)")
     return True
 
 
@@ -2487,7 +2496,7 @@ def run_go(args):
         for item in world.get("advisory") or []:
             print(f"[world] System One advisory ({item['label']}): human review required")
     print("[launch] formal-save backup and MO2/SKSE startup")
-    if not launch(ctx,timeout=args.launch_timeout):
+    if not launch(ctx,timeout=args.launch_timeout,keep_open=getattr(args,"play",False)):
         return 1
     # Prune only after the final launch booted, so rollback sources survive a
     # failed launch.
@@ -2638,6 +2647,7 @@ def main(argv=None):
             sub.add_argument("--qa-save", help="existing disposable MO2 profile-local .ess for soak")
             sub.add_argument("--soak-minutes", type=int, default=6)
             sub.add_argument("--no-world-qa", action="store_true", help="skip the in-world QA stage")
+            sub.add_argument("--play", action="store_true", help="leave the game running after the final boot check")
             sub.add_argument("--world-review", action="store_true",
                              help="System One advisory on the in-world screenshots (CPU-heavy, advisory only)")
         elif command == "update":

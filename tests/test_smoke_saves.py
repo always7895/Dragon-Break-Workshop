@@ -702,8 +702,10 @@ class FinalLaunchSmoke(FakeMO2, unittest.TestCase):
              mock.patch.object(modops.subprocess,"Popen"), \
              mock.patch.object(modops.time,"monotonic",side_effect=[0,0,0,1,61]), \
              mock.patch.object(modops.time,"sleep"), \
+             mock.patch.object(modops_stability,"stop_owned_skyrim") as stopped, \
              mock.patch("builtins.print"):
             self.assertTrue(modops.launch(self.ctx,timeout=10))
+            stopped.assert_called_once_with(set())
         with mock.patch.object(modops,"skyrim_running",return_value=False), \
              mock.patch.object(modops_stability,"skyrim_pids",side_effect=[set(),{99},{99}]), \
              mock.patch.object(modops_stability,"skyrim_dll_dialog",return_value=None), \
@@ -711,9 +713,11 @@ class FinalLaunchSmoke(FakeMO2, unittest.TestCase):
              mock.patch.object(modops.subprocess,"Popen"), \
              mock.patch.object(modops.time,"monotonic",side_effect=[0,0,0,1,61]), \
              mock.patch.object(modops.time,"sleep"), \
+             mock.patch.object(modops_stability,"stop_owned_skyrim") as stopped, \
              mock.patch("builtins.print") as printed:
-            self.assertTrue(modops.launch(self.ctx,timeout=10))
+            self.assertTrue(modops.launch(self.ctx,timeout=10,keep_open=True))
             printed.assert_any_call("[launch] BOOTED")
+            stopped.assert_not_called()
         with mock.patch.object(modops,"skyrim_running",return_value=False), \
              mock.patch.object(modops_stability,"skyrim_pids",side_effect=[set(),{99}]), \
              mock.patch.object(modops_stability,"skyrim_dll_dialog",return_value="Bad.dll"), \
