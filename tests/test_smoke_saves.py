@@ -30,20 +30,6 @@ class SoakIsolationSmoke(FakeMO2, unittest.TestCase):
         self.assertEqual("CombatFix.dll",report["first_module"])
         self.assertIn("RealCombat.esp",report["plugins"])
 
-    def test_bisect_sixteen_mods_within_eight_launches(self):
-        from modops_stability import bisect_culprit
-        all_mods=[f"M{i:02d}" for i in range(16)]
-        culprit="M11"
-        calls=[]
-        def crashed(enabled):
-            calls.append(list(enabled))
-            return culprit in enabled
-        report=bisect_culprit(all_mods,crashed,limit=8)
-        self.assertEqual(culprit,report["culprit"])
-        self.assertTrue(report["confirmed"])
-        self.assertLessEqual(report["launches"],8)
-        self.assertEqual(report["launches"],len(calls))
-
     def test_unlaunchable_soak_reasons_stop_after_one_launch(self):
         from modops_stability import soak
         self.ctx.profile_dir.mkdir()
@@ -100,39 +86,96 @@ class SoakIsolationSmoke(FakeMO2, unittest.TestCase):
         self.assertEqual(b"untouched",formal.read_bytes())
         self.assertFalse(result["formal_saves_loaded"])
 
-    def test_mock_soak_crash_suspect_disables_only_culprit(self):
+    def test_crash_reports_suspects_and_candidates_without_relaunching(self):
+        from modops_stability import soak
+        from modops_conflicts import ordered_mods
+        self.ctx.profile_dir.mkdir()
+        modops.write_text(self.ctx.profile_dir / "settings.ini", "LocalSaves=true\n")
+        names = ["MyMod", "OtherMod", "AlreadyGood"]
+        for name in names:
+            (self.mo2 / "mods" / name).mkdir()
+        modops.write_text(self.ctx.profile_dir / "modlist.txt",
+                          "".join("+" + name + "\n" for name in names))
+        modops.write_json(self.ctx.profile_dir / "modops-soak-good.json",
+                          {"enabled_mods": ["AlreadyGood"]})
+        original = ordered_mods(self.ctx.profile_dir)
+        suspects = {"modules": ["MyMod.dll"], "plugins": ["OtherMod.esp"],
+                    "first_module": "MyMod.dll"}
+        for reason in ("PROCESS_EXIT", "NEW_CRASH_LOG"):
+            for crash in ({"suspects": suspects}, None):
+                with self.subTest(reason=reason, crash=crash):
+                    launcher = mock.Mock(return_value={
+                        "crashed": True, "reason": reason, "crash": crash})
+                    report = soak(self.ctx, launcher=launcher, minutes=1)
+                    self.assertEqual("UNRESOLVED", report["status"])
+                    self.assertEqual(reason, report["result"]["reason"])
+                    self.assertEqual([], report["result"]["culprits"])
+                    self.assertEqual(suspects if crash else {}, report["result"]["suspects"])
+                    self.assertEqual([n for n in original if n != "AlreadyGood"],
+                                     report["result"]["candidate_mods"])
+                    self.assertEqual(crash or {}, report["result"]["evidence"])
+                    self.assertEqual(1, report["launches"])
+                    launcher.assert_called_once()
+                    self.assertEqual(original, ordered_mods(self.ctx.profile_dir))
+                    self.assertFalse((self.ctx.profile_dir / "modops-quarantine.json").exists())
+
+    def test_dll_dialog_relaunches_at_most_twice(self):
+        from modops_stability import soak
+        from modops_conflicts import ordered_mods
+        self.ctx.profile_dir.mkdir()
+        modops.write_text(self.ctx.profile_dir / "settings.ini", "LocalSaves=true\n")
+        names = ["BadOne", "BadTwo", "BadThree", "Good"]
+        for name in names:
+            folder = self.mo2 / "mods" / name / "SKSE" / "Plugins"
+            folder.mkdir(parents=True)
+            (folder / (name + ".dll")).write_bytes(b"fixture")
+        for limit in (None, 8, 2):
+            with self.subTest(max_launches=limit):
+                modops.write_text(self.ctx.profile_dir / "modlist.txt",
+                                  "".join("+" + name + "\n" for name in names))
+                modops.write_json(self.ctx.profile_dir / "modops-quarantine.json", {})
+                calls = []
+                def probe(*_args, **_kwargs):
+                    calls.append(ordered_mods(self.ctx.profile_dir))
+                    return {"crashed": True, "reason": "DLL_DIALOG",
+                            "dlls": [names[len(calls) - 1] + ".dll"]}
+                kwargs = {} if limit is None else {"max_launches": limit}
+                report = soak(self.ctx, launcher=probe, minutes=1, **kwargs)
+                expected_launches = 2 if limit == 2 else 3
+                disabled = names[:expected_launches - 1]
+                self.assertEqual("UNRESOLVED", report["status"])
+                self.assertEqual("DLL_DIALOG", report["result"]["reason"])
+                self.assertEqual(expected_launches, report["launches"])
+                self.assertEqual(expected_launches, len(calls))
+                self.assertEqual(disabled, report["dll_dialog_disabled"])
+                self.assertEqual({name: "" for name in disabled},
+                                 modops.load_json(self.ctx.profile_dir / "modops-quarantine.json"))
+                for index, active in enumerate(calls):
+                    self.assertEqual(set(names[index:]), set(active))
+                self.assertEqual(set(names) - set(disabled),
+                                 set(ordered_mods(self.ctx.profile_dir)))
+
+    def test_crash_after_dll_dialog_does_not_trigger_another_retry(self):
         from modops_stability import soak
         self.ctx.profile_dir.mkdir()
-        saves=self.ctx.profile_dir/"saves"
-        saves.mkdir()
-        qa=saves/"Disposable_QA.ess"
-        qa.write_bytes(b"fake QA save")
-        modops.write_text(self.ctx.profile_dir/"settings.ini",
-                          "[General]\nLocalSaves = true\nLocalSettings = true\n")
-        names=["MyMod","OtherMod","AlreadyGood"]
-        for name in names:
-            (self.mo2/"mods"/name).mkdir()
-        modops.write_text(self.ctx.profile_dir/"modlist.txt",
-                          "".join("+"+n+"\n" for n in names))
-        calls=[]
-        def fake_launcher(ctx,minutes,qa_save):
-            from modops_conflicts import ordered_mods
-            active=ordered_mods(ctx.profile_dir)
-            calls.append(active)
-            return ({"crashed":True,"reason":"NEW_CRASH_LOG",
-                     "crash":{"suspects":{"modules":["MyMod.dll"]}}}
-                    if "MyMod" in active else
-                    {"crashed":False,"process_alive":True,
-                     "reason":"PROCESS_ALIVE_NO_NEW_LOG"})
-        report=soak(self.ctx,qa_save=None,launcher=fake_launcher,minutes=1)
-        self.assertEqual("CULPRIT",report["status"])
-        self.assertEqual(["MyMod"],report["result"]["culprits"])
-        self.assertLessEqual(report["launches"],8)
-        self.assertEqual(2,len(calls))
-        content=(self.ctx.profile_dir/"modlist.txt").read_text(encoding="utf-8")
-        self.assertIn("-MyMod",content)
-        self.assertIn("+OtherMod",content)
-        self.assertTrue((self.ctx.profile_dir/"modops-soak.json").is_file())
+        modops.write_text(self.ctx.profile_dir / "settings.ini", "LocalSaves=true\n")
+        modops.write_text(self.ctx.profile_dir / "modlist.txt", "+Bad\n+Good\n")
+        for name in ("Bad", "Good"):
+            folder = self.mo2 / "mods" / name / "SKSE" / "Plugins"
+            folder.mkdir(parents=True)
+            (folder / (name + ".dll")).write_bytes(b"fixture")
+        suspects = {"modules": ["Good.dll"]}
+        launcher = mock.Mock(side_effect=[
+            {"crashed": True, "reason": "DLL_DIALOG", "dlls": ["Bad.dll"]},
+            {"crashed": True, "reason": "PROCESS_EXIT", "crash": {"suspects": suspects}},
+        ])
+        report = soak(self.ctx, launcher=launcher, minutes=1)
+        self.assertEqual("UNRESOLVED", report["status"])
+        self.assertEqual(2, report["launches"])
+        self.assertEqual(2, launcher.call_count)
+        self.assertEqual(["Bad"], report["dll_dialog_disabled"])
+        self.assertEqual(suspects, report["result"]["suspects"])
+        self.assertEqual(["Good"], report["result"]["candidate_mods"])
 
 
     def test_isolation_deactivates_plugins_from_disabled_provider(self):
@@ -300,7 +343,7 @@ class SoakIsolationSmoke(FakeMO2, unittest.TestCase):
         import modops_stability
         self.ctx.profile_dir.mkdir()
         modops.write_text(self.ctx.profile_dir/"settings.ini","LocalSaves=true\n")
-        modops.write_text(self.ctx.profile_dir/"modlist.txt","+Low\n+High\n")
+        modops.write_text(self.ctx.profile_dir/"modlist.txt","+High\n+Low\n")
         for mod in ("Low","High"):
             folder=self.mo2/"mods"/mod/"SKSE"/"Plugins"
             folder.mkdir(parents=True)
@@ -481,6 +524,78 @@ class SoakIsolationSmoke(FakeMO2, unittest.TestCase):
         self.assertEqual([{"42": 1}, {"42": 2}], [probe["cpu_seconds_in_10s"] for probe in probes])
         self.assertEqual(probes[0]["cpu_seconds_in_10s"], result["stall"]["cpu_seconds_in_10s"])
         launch.assert_called_once()
+
+    def test_live_stall_exit_keeps_evidence_and_never_relaunches(self):
+        import modops_stability as stability
+        self.ctx.profile_dir.mkdir()
+        modops.write_text(self.ctx.profile_dir / "settings.ini", "LocalSaves=true\n")
+        modops.write_text(self.ctx.profile_dir / "modlist.txt", "+TestMod\n")
+        (self.mo2 / "mods" / "TestMod").mkdir()
+        for crash in (None, {"log": "crash-new.log", "suspects": {"modules": ["TestMod.dll"]}}):
+            with self.subTest(crash=crash):
+                clock = [0.0]
+                def sleep(seconds):
+                    clock[0] += seconds
+                def evidence(*_args):
+                    return {"cpu_seconds_in_10s": {"42": 0.0}, "thread_dump_sent": True,
+                            "thread_dumps": ["stall.log"], "skse_tail": ["loading"]}
+                process = mock.Mock()
+                process.poll.return_value = 0
+                with mock.patch.object(stability, "skyrim_pids", return_value=set()), \
+                     mock.patch.object(modops, "skyrim_running", side_effect=lambda: clock[0] < 690), \
+                     mock.patch.object(stability, "skyrim_dll_dialog", return_value=None), \
+                     mock.patch.object(stability, "latest_crash", side_effect=[None, crash]), \
+                     mock.patch.object(stability, "stop_owned_skyrim"), \
+                     mock.patch.object(stability, "_data_loaded", return_value=False), \
+                     mock.patch.object(stability, "_stall_evidence", side_effect=evidence), \
+                     mock.patch.object(stability.time, "monotonic", side_effect=lambda: clock[0]), \
+                     mock.patch.object(stability.time, "sleep", side_effect=sleep), \
+                     mock.patch.object(stability.subprocess, "Popen", return_value=process) as launch:
+                    report = stability.soak(self.ctx, minutes=1)
+                self.assertEqual("UNRESOLVED", report["status"])
+                self.assertEqual("MAIN_MENU_STALL_EXIT", report["result"]["reason"])
+                self.assertEqual(1, report["launches"])
+                self.assertEqual(crash or {}, report["result"]["evidence"])
+                stall = report["result"]["stall"]
+                self.assertEqual([300, 345], [p["after_seconds"] for p in stall["probes"]])
+                self.assertEqual(["stall.log"], stall["thread_dumps"])
+                self.assertEqual(stall, report["trace"][0]["stall"])
+                self.assertTrue(report["trace"][0]["crashed"])
+                launch.assert_called_once()
+
+    def test_loading_exit_threshold_without_captured_stall_evidence(self):
+        import modops_stability as stability
+        self.ctx.profile_dir.mkdir()
+        for exit_at, loaded, reason in (
+                (299, False, "PROCESS_EXIT"),
+                (300, False, "MAIN_MENU_STALL_EXIT"),
+                (300, True, "PROCESS_EXIT")):
+            with self.subTest(exit_at=exit_at, menu_loaded=loaded):
+                clock = [0.0]
+                def sleep(seconds):
+                    clock[0] += seconds
+                def running():
+                    if clock[0] >= 2:
+                        clock[0] = exit_at
+                        return False
+                    return True
+                process = mock.Mock()
+                process.poll.return_value = 0
+                with mock.patch.object(stability, "skyrim_pids", return_value=set()), \
+                     mock.patch.object(modops, "skyrim_running", side_effect=running), \
+                     mock.patch.object(stability, "skyrim_dll_dialog", return_value=None), \
+                     mock.patch.object(stability, "latest_crash", return_value=None), \
+                     mock.patch.object(stability, "stop_owned_skyrim"), \
+                     mock.patch.object(stability, "_data_loaded", return_value=loaded), \
+                     mock.patch.object(stability, "_stall_evidence") as evidence, \
+                     mock.patch.object(stability.time, "monotonic", side_effect=lambda: clock[0]), \
+                     mock.patch.object(stability.time, "sleep", side_effect=sleep), \
+                     mock.patch.object(stability.subprocess, "Popen", return_value=process):
+                    result = stability.live_soak_probe(self.ctx, minutes=1)
+                self.assertEqual(reason, result["reason"])
+                self.assertTrue(result["crashed"])
+                self.assertIsNone(result["stall"])
+                evidence.assert_not_called()
 
     def test_recent_logs_only_include_current_launch_with_metadata(self):
         import datetime

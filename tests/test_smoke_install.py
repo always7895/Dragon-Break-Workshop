@@ -302,7 +302,7 @@ class NativeDllGateSmoke(FakeMO2, unittest.TestCase):
     def test_dll_incompatible_mod_is_disabled_and_duplicate_detected(self):
         from modops_stability import skse_scan
         self.ctx.profile_dir.mkdir()
-        modops.write_text(self.ctx.profile_dir/"modlist.txt","+Old\n+Good\n")
+        modops.write_text(self.ctx.profile_dir/"modlist.txt","+Good\n+Old\n")
         good=self.mo2/"mods"/"Good"/"SKSE"/"Plugins"
         old=self.mo2/"mods"/"Old"/"SKSE"/"Plugins"
         good.mkdir(parents=True);old.mkdir(parents=True)

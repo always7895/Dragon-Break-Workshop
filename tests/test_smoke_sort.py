@@ -46,6 +46,30 @@ class SortSmoke(FakeMO2, unittest.TestCase):
         lines = (self.ctx.profile_dir / "modlist.txt").read_text(encoding="utf-8")
         self.assertIn("+SKSE Scripts", lines)
 
+    def test_write_parse_resolve_highest_enabled_provider(self):
+        from modops_conflicts import ordered_mods, profile_mods, plugin_paths, scan_files
+
+        entries = [self.entry("Disabled"), self.entry("Patch", dependencies=["Base"]),
+                   self.entry("Base")]
+        paths = ("Shared.esp", "SKSE/Plugins/EngineFixes.toml", "SKSE/Plugins/Shared.dll")
+        for entry in entries:
+            for relative in paths:
+                path = self.mo2 / "mods" / entry["name"] / relative
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(tes4() if relative.endswith(".esp") else entry["name"].encode())
+        self.ctx.profile_dir.mkdir()
+        modops.write_json(self.ctx.profile_dir / "modops-quarantine.json", {"Disabled": ""})
+        modops.write_profile(self.ctx, entries)
+
+        self.assertEqual([("Disabled", False), ("Patch", True), ("Base", True)],
+                         profile_mods(self.ctx.profile_dir))
+        enabled = ordered_mods(self.ctx.profile_dir)
+        self.assertEqual(["Base", "Patch"], enabled)
+        winners = {row["file"].casefold(): row["winner"]
+                   for row in scan_files(self.mo2 / "mods", enabled)}
+        self.assertEqual({path.casefold(): "Patch" for path in paths}, winners)
+        self.assertEqual("Patch", plugin_paths(self.mo2, self.game, enabled)["shared.esp"]["provider"])
+
 
 def real_tes4(masters=(), records=(), grouped=False):
     data = b"".join(b"MAST" + struct.pack("<H", len(m) + 1) +
@@ -126,14 +150,16 @@ class PriorityFixSmoke(FakeMO2, unittest.TestCase):
             folder.mkdir()
             (folder/"shared.dds").write_bytes(name.encode())
         modops.write_profile(self.ctx,[a,b])
-        modops.write_text(self.ctx.profile_dir/"modlist.txt", "# synthetic unsorted\n+Patch\n+Base\n")
+        modops.write_text(self.ctx.profile_dir/"modlist.txt", "# synthetic unsorted\n+Base\n+Patch\n")
         original=(self.ctx.profile_dir/"modlist.txt").read_text(encoding="utf-8")
-        self.assertLess(original.index("+Patch"),original.index("+Base"))
+        self.assertLess(original.index("+Base"),original.index("+Patch"))
         _,report=modops.run_conflicts(self.ctx,[a,b],fix=True)
         updated=(self.ctx.profile_dir/"modlist.txt").read_text(encoding="utf-8")
-        self.assertLess(updated.index("+Base"),updated.index("+Patch"))
+        self.assertLess(updated.index("+Patch"),updated.index("+Base"))
         self.assertTrue(report["generators"]["priority_reordered"])
         self.assertEqual("Patch",report["file_overrides"][0]["winner"])
+        self.assertEqual((False, []), modops.reapply_priority(self.ctx, [a, b], True))
+        self.assertEqual(updated, (self.ctx.profile_dir/"modlist.txt").read_text(encoding="utf-8"))
 
 
 class ScaleCapacitySmoke(FakeMO2, unittest.TestCase):

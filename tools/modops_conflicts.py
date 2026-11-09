@@ -8,7 +8,7 @@ from pathlib import Path
 
 
 def profile_mods(profile: Path):
-    """MO2 modlist order is lowest-to-highest priority; '+' means enabled."""
+    """Read modlist file order, highest priority first; '+' means enabled."""
     path = profile / "modlist.txt"
     if not path.is_file():
         return []
@@ -18,11 +18,12 @@ def profile_mods(profile: Path):
 
 
 def ordered_mods(profile: Path):
-    return [name for name, enabled in profile_mods(profile) if enabled]
+    """Return enabled mods lowest-first for last-wins resolvers."""
+    return [name for name, enabled in reversed(profile_mods(profile)) if enabled]
 
 
 def priority_order(names, rules):
-    """Apply explicit after/before constraints, retaining other relative order."""
+    """Apply after/before constraints to lowest-first priority order."""
     names = list(names)
     identities = {name.casefold(): name for name in names}
     if len(identities) != len(names):
@@ -59,7 +60,7 @@ def priority_order(names, rules):
 
 
 def scan_files(mods: Path, ordered, expected_winners=None):
-    """Locate loose-file collisions only; last enabled MO2 mod is the winner.
+    """Locate loose-file collisions; ordered is lowest-first, so last wins.
 
     BA2/BSA internals and game-Data files are not loose-file mod overrides.
     """
@@ -180,7 +181,7 @@ def plugin_records(path: Path):
 
 
 def plugin_paths(mo2: Path, game: Path | None, enabled_mods):
-    """Build loose-file VFS plugin winners (vanilla Data lowest priority)."""
+    """Build plugin winners from lowest-first enabled_mods (vanilla Data lowest)."""
     visible = {}
     if game is not None:
         base = game / "Data"

@@ -671,7 +671,7 @@ def skse_scan(ctx, *, fix=False, snapshot_fn=None, parser=None, exempt_mods=()):
             if key in seen:
                 duplicate = {"plugin": info["name"], "providers": [seen[key], mod]}
                 duplicates.append(duplicate)
-                # MO2 priority later in modlist wins, first DLL is disabled.
+                # ordered_mods is lowest-first, so the later provider wins.
                 to_disable.add(seen[key])
             seen[key] = mod
             key_name = dll.name.casefold()
@@ -852,7 +852,7 @@ def grass_precache(ctx, *, execute=False, launcher=None, timeout_seconds=3600):
 
 SOAK_CELLS = ("WhiterunOrigin", "Riverwood", "SolitudeOrigin",
               "MarkarthOrigin", "Riverwood")  # last is grass-heavy exterior
-MAX_LAUNCHES = 8
+MAX_LAUNCHES = 3
 
 
 def crash_suspects(text):
@@ -889,34 +889,6 @@ def latest_crash(ctx, *, after=None):
     content = newest.read_text(encoding="utf-8",errors="replace")
     return {"log": str(newest), "mtime": newest.stat().st_mtime,
             "suspects": crash_suspects(content)}
-
-
-def bisect_culprit(candidates, probe, *, limit=MAX_LAUNCHES):
-    """Group testing with a single crash-inducing mod; never exceed launch cap.
-
-    probe(mods_enabled) returns bool crashed; callers have already observed
-    a crash with the full set. Maintains the original ordering and narrows the
-    candidate set, but can leave multiple suspects at the cap.
-    """
-    candidates = list(dict.fromkeys(candidates))
-    remaining, trace, launches = list(candidates), [], 0
-    while len(remaining) > 1 and launches < limit - 1:
-        half = remaining[:max(1, len(remaining)//2)]
-        enabled = [c for c in candidates if c not in half]
-        crashed = bool(probe(enabled))
-        launches += 1
-        trace.append({"disabled": half, "crashed": crashed})
-        remaining = [c for c in remaining if c not in half] if crashed else half
-    culprit = remaining[0] if len(remaining) == 1 else None
-    confirmed = False
-    if culprit and launches < limit:
-        enabled = [c for c in candidates if c != culprit]
-        confirmed = not bool(probe(enabled))
-        launches += 1
-        trace.append({"disabled": [culprit], "confirmation_pass": confirmed})
-    return {"culprit": culprit if confirmed else None,
-            "remaining_candidates": remaining, "launches": launches,
-            "trace": trace, "confirmed": confirmed}
 
 
 def _enabled_mod_names(profile: Path):
@@ -1346,7 +1318,11 @@ def live_soak_probe(ctx, *, minutes=6, qa_save=None):
                 return {"crashed": True, "reason": "DLL_DIALOG",
                         "dlls": _dialog_dlls(ctx, dialog)}
             if not skyrim_running():
-                return {"crashed": True, "reason": "PROCESS_EXIT", "stage": "loading",
+                stalled = menu_ready is None and (
+                    stall is not None or time.monotonic() - started >= STALL_PROBE_AT)
+                return {"crashed": True,
+                        "reason": "MAIN_MENU_STALL_EXIT" if stalled else "PROCESS_EXIT",
+                        "stage": "loading", "stall": stall,
                         "crash": latest_crash(ctx, after=baseline_mtime)}
             if menu_ready is not None and time.monotonic() - menu_ready >= MENU_SETTLE:
                 break
@@ -1407,9 +1383,10 @@ def _quarantine(ctx, mods):
 
 
 def soak(ctx, *, minutes=6, qa_save=None, launcher=None, max_launches=MAX_LAUNCHES):
-    """Mandatory formal-save backup and bounded disposable console-start QA."""
+    """Back up saves and observe once, with at most two named-DLL dialog retries."""
     if qa_save is not None:
         raise ValueError("qa_save is not supported without keyboard input")
+    max_launches = min(max_launches, MAX_LAUNCHES)
     _qa_save_preflight(ctx, None)
     enabled=_enabled_mod_names(ctx.profile_dir)
     snap=_modops().snapshot(ctx)
@@ -1482,64 +1459,28 @@ def soak(ctx, *, minutes=6, qa_save=None, launcher=None, max_launches=MAX_LAUNCH
             if verified:
                 _modops().write_json(last_good, {"enabled_mods":enabled,
                                                  "date":dt.datetime.now(dt.timezone.utc).isoformat()})
-        elif first.get("reason") == "MAIN_MENU_TIMEOUT":
+        elif first.get("reason") in ("MAIN_MENU_TIMEOUT", "MAIN_MENU_STALL_EXIT"):
             # A startup stall does not identify a culprit; retain its evidence.
-            result={"status":"UNRESOLVED","culprits":[],"reason":"MAIN_MENU_TIMEOUT",
+            result={"status":"UNRESOLVED","culprits":[],"reason":first["reason"],
                     "stall":first.get("stall"),"evidence":first.get("crash") or {}}
         elif first.get("reason") in (
                 "GAME_NOT_LAUNCHED", "DLL_DIALOG",
                 "QA_DRIVER_UNVERIFIED", "SKYRIM_ALREADY_RUNNING"):
-            # A dialog whose owner is unknown is not a crash: bisecting it
-            # only relaunches the same box. Report its title instead.
+            # Only a named dialog provider can be quarantined; report other
+            # startup failures without launching again.
             result={"status":"UNRESOLVED","culprits":[],"reason":first["reason"],
                     "dialog":first.get("dlls"),
                     "evidence":first.get("crash") or {}}
         else:
             crash=first.get("crash") or {}
-            dlls=(crash.get("suspects") or {}).get("modules",[])
-            suspects = [n for n in candidates if any(
-                x.casefold().startswith(n.casefold()) or n.casefold() in x.casefold()
-                for x in dlls)]
-            found=None
-            # First try the probable stack suspect. Only report culprit after
-            # a re-run without it no longer crashes.
-            for mod in suspects[:1]:
-                if launches >= max_launches: break
-                outcome=attempt([n for n in enabled if n != mod])
-                if not outcome.get("crashed",True):
-                    found=mod
-                    break
-            if found:
-                result={"status":"CULPRIT","culprits":[found],"evidence":crash}
-            elif candidates and launches < max_launches:
-                allowed=max_launches-launches
-                def probe(candidate_enabled):
-                    enabled_now=[n for n in enabled
-                                 if n not in candidates or n in candidate_enabled]
-                    return bool(attempt(enabled_now).get("crashed",True))
-                bisected=bisect_culprit(candidates,probe,limit=allowed)
-                launches = min(max_launches, launches)
-                if bisected["culprit"]:
-                    found=bisected["culprit"]
-                    result={"status":"CULPRIT","culprits":[found],
-                            "isolation":bisected,"evidence":crash}
-                else:
-                    result={"status":"UNRESOLVED","culprits":[],
-                            "candidate_mods":bisected["remaining_candidates"],
-                            "isolation":bisected,"evidence":crash}
-            else:
-                result={"status":"UNRESOLVED","culprits":[],
-                        "candidate_mods":candidates,"evidence":crash}
-        culprits=(result or {}).get("culprits") or []
-        if culprits:
-            # A confirmed culprit stays disabled on the next go too, until the
-            # mod is updated (its install receipt changes).
-            _quarantine(ctx, culprits)
+            result={"status":"UNRESOLVED","culprits":[],
+                    "reason":first.get("reason","UNKNOWN"),
+                    "suspects":crash.get("suspects") or {},
+                    "candidate_mods":candidates,"evidence":crash}
     finally:
-        # Keep only a positively verified culprit disabled. On unresolved or
-        # pass restore the original enabled list (except the result JSON).
-        _set_mods(ctx, [n for n in enabled
-                        if n not in ((result or {}).get("culprits") or [])])
+        # Crash evidence never changes the enabled list; only named dialog
+        # providers quarantined above stay disabled.
+        _set_mods(ctx, enabled)
         if original_plugins is not None:
             _modops().write_text(plugin_file, original_plugins)
         _sync_active_plugins_after_isolation(ctx)
