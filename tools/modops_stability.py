@@ -253,124 +253,383 @@ def baseline_status(ctx, entries):
 
 
 def _section_values(text, settings):
-    """Tiny INI/TOML upserter; preserve unrelated comments, defaults and values."""
-    lines = text.splitlines()
-    existing = {}
+    """Upsert owned INI/TOML keys without changing unrelated text or line endings."""
+    newline = "\r\n" if "\r\n" in text else "\n"
+    lines = text.splitlines(keepends=True)
+    wanted = {(s.casefold(), k.casefold()): (s, k, str(v))
+              for (s, k), v in settings.items()}
+    found = set()
     section = ""
-    for index, line in enumerate(lines):
-        header = re.match(r"^\s*\[([A-Za-z0-9_. -]+)\]\s*$", line)
+    out = []
+    for line in lines:
+        header = re.match(r"^\s*\[([^]]+)\]\s*(?:[;#].*)?(?:\r?\n)?$", line)
         if header:
-            section = header.group(1).casefold()
+            section = header.group(1).strip().casefold()
+        match = re.match(r"^(\s*)([A-Za-z][A-Za-z0-9_ ]*?)\s*=\s*(.*?)(\r?\n)?$", line)
+        identity = (section, match.group(2).strip().casefold()) if match else None
+        if identity not in wanted:
+            out.append(line)
             continue
-        # Skyrim keys can contain spaces ("bFull Screen"); a miss here
-        # appended a duplicate line on every go.
-        key = re.match(r"^\s*([A-Za-z][A-Za-z0-9_ ]*?)\s*=", line)
-        if key:
-            existing[(section, key.group(1).casefold())] = index
-    for (sec, key), value in settings.items():
-        lookup = (sec.casefold(), key.casefold())
-        if lookup in existing:
-            lines[existing[lookup]] = f"{key} = {value}"
+        _, key, value = wanted[identity]
+        comment = re.search(r"(\s+[;#].*)$", match.group(3))
+        suffix = comment.group(1) if comment else ""
+        old = match.group(3)[:comment.start()].strip() if comment else match.group(3).strip()
+        if identity in found:
+            if suffix:
+                out.append(match.group(1) + suffix.lstrip() + (match.group(4) or newline))
             continue
-        # Insert after the section, never alter unrelated sections.
-        marker = next((i for i, line in enumerate(lines)
-                       if line.strip().casefold() == ("[" + sec + "]").casefold()), None)
-        if marker is None:
-            lines.extend(["", f"[{sec}]", f"{key} = {value}"])
+        found.add(identity)
+        if old == value:
+            out.append(line)
         else:
-            target = marker + 1
-            while target < len(lines) and not lines[target].lstrip().startswith("["):
-                target += 1
-            lines.insert(target, f"{key} = {value}")
-    return "\n".join(lines).rstrip() + "\n"
-
-
-def _find_config(ctx, pattern):
-    from modops_conflicts import ordered_mods
-    candidates = []
-    for name in ordered_mods(ctx.profile_dir):
-        folder = ctx.mo2 / "mods" / name
-        if not folder.is_dir():
+            out.append(f"{match.group(1)}{key} = {value}{suffix}{match.group(4) or newline}")
+    text = "".join(out)
+    for identity, (sec, key, value) in wanted.items():
+        if identity in found:
             continue
-        # Standard SKSE Plugins placement; preserve fallback for packed layouts.
-        for path in folder.rglob("*"):
-            if path.is_file() and path.name.casefold() == pattern.casefold():
-                candidates.append(path)
-    return candidates[-1] if candidates else None
+        lines = text.splitlines(keepends=True)
+        marker = next ((
+            i for i, line in enumerate(lines)
+            if re.match(r"^\s*\[" + re.escape(sec) + r"\]\s*(?:[;#].*)?$",
+                        line.rstrip("\r\n"), re.I)), None)
+        if marker is None:
+            if text and not text.endswith(("\n", "\r")):
+                text += newline
+            text += (newline if text else "") + f"[{sec}]{newline}{key} = {value}{newline}"
+        else:
+            end = marker + 1
+            while end < len(lines) and not re.match(r"^\s*\[", lines[end]):
+                end += 1
+            if end and not lines[end - 1].endswith(("\n", "\r")):
+                lines[end - 1] += newline
+            lines.insert(end, f"{key} = {value}{newline}")
+            text = "".join(lines)
+    return text
 
 
-def tune(ctx, *, fps=60, snapshot_fn=None):
-    """Write only inside owned MO2 profile and installed mod config trees.
-
-    Official EngineFixes 7.x bMaxStdIO is BOOLEAN, not numeric MaxStdio=8192.
-    On modern Win10/11 bMaxStdIO=true enables the 8192 effective ceiling.
-    """
-    if not 30 <= int(fps) <= 240:
-        raise ValueError("frame limit must be between 30 and 240 fps")
-    engine = _find_config(ctx, "EngineFixes.toml")
-    display = _find_config(ctx, "SSEDisplayTweaks.ini")
-    if not engine or not display:
-        raise ValueError("tune requires installed EngineFixes.toml and SSEDisplayTweaks.ini")
-    profile_files = [ctx.profile_dir / n
-                     for n in ("settings.ini", "Skyrim.ini", "SkyrimPrefs.ini")]
-    if snapshot_fn is None:
-        snap = _modops().snapshot(ctx, mod_files=[engine, display])
-    else:
-        snap = snapshot_fn([engine, display, *profile_files])
-    engine_text = engine.read_text(encoding="utf-8-sig")
-    # Prefer original documented defaults; change only settings expressly required.
-    engine_updates = {
-        ("Patches", "bMaxStdIO"): "true",
-        ("Patches", "iSaveGameMaxSize"): "128",
-        ("MemoryManager", "bOverrideMemoryManager"): "true",
-        ("MemoryManager", "bOverrideScrapHeap"): "true",
-        ("MemoryManager", "bOverrideScaleformAllocator"): "true",
-    }
-    engine_out = _section_values(engine_text, engine_updates)
-    display_out = _section_values(display.read_text(encoding="utf-8-sig"),
-                                  {("Render", "Fullscreen"): "false",
-                                   ("Render", "Borderless"): "true",
-                                   ("Render", "FramerateLimit"): str(fps)})
-    settings_path = ctx.profile_dir / "settings.ini"
-    settings_text = settings_path.read_text(encoding="utf-8-sig") if settings_path.is_file() else ""
-    settings_out = _section_values(settings_text, {("General", "LocalSettings"): "true",
-                                                   ("General", "LocalSaves"): "true"})
-    ini_contents = {}
-    for name in ("Skyrim.ini", "SkyrimPrefs.ini"):
-        profile_path = ctx.profile_dir / name
-        src = profile_path if profile_path.is_file() else ctx.ini / name
-        original = src.read_text(encoding="utf-8-sig") if src.is_file() else ""
-        # bAlwaysActive: an unattended run starts the game without focus, and
-        # Skyrim otherwise stalls before the main menu.
-        tweaks = ({("General", "bUseCombinedObjects"): "1",
-                   ("General", "bAlwaysActive"): "1",
-                   ("Papyrus", "fUpdateBudgetMS"): "1.2",
-                   ("Papyrus", "fExtraTaskletBudgetMS"): "1.2"}
-                  if name == "Skyrim.ini" else
-                  {("Display", "bFull Screen"): "0",
-                   ("Display", "bBorderless"): "1"})
-        ini_contents[profile_path] = _section_values(original, tweaks)
-    # MO2 blocks every launch with a modal dialog when a local-INI profile
-    # lacks SkyrimCustom.ini, so always provide it.
-    custom = ctx.profile_dir / "SkyrimCustom.ini"
-    if not custom.is_file():
-        src = ctx.ini / "SkyrimCustom.ini"
-        ini_contents[custom] = src.read_text(encoding="utf-8-sig") if src.is_file() else ""
+def _tune_text(path):
+    if not path.is_file():
+        return "", "utf-8", b""
+    data = path.read_bytes()
+    for bom, encoding in ((b"\xef\xbb\xbf", "utf-8"), (b"\xff\xfe", "utf-16-le"),
+                          (b"\xfe\xff", "utf-16-be")):
+        if data.startswith(bom):
+            return data[len(bom):].decode(encoding), encoding, bom
     try:
-        _modops().write_text(engine, engine_out)
-        _modops().write_text(display, display_out)
-        _modops().write_text(settings_path, settings_out)
-        for path, content in ini_contents.items():
-            _modops().write_text(path, content)
+        return data.decode("utf-8"), "utf-8", b""
+    except UnicodeDecodeError:
+        encoding = "mbcs" if os.name == "nt" else "latin-1"
+        return data.decode(encoding), encoding, b""
+
+
+def _tune_values(text):
+    result = {}
+    section = ""
+    for line in text.splitlines():
+        header = re.match(r"^\s*\[([^]]+)\]", line)
+        if header:
+            section = header.group(1).strip().casefold()
+        match = re.match(r"^\s*([A-Za-z][A-Za-z0-9_ ]*?)\s*=\s*(.*)$", line)
+        if match:
+            value = re.split(r"\s+[;#]", match.group(2), maxsplit=1)[0].strip()
+            result.setdefault((section, match.group(1).strip().casefold()), []).append(value)
+    return result
+
+
+def _find_config(ctx, relative):
+    """Resolve the exact virtual path: overwrite first, then enabled mods high-first."""
+    from modops_conflicts import profile_mods
+    relative = Path(relative)
+    roots = [ctx.mo2 / "overwrite"]
+    roots += [ctx.mo2 / "mods" / name for name, enabled in profile_mods(ctx.profile_dir) if enabled]
+    for root in roots:
+        path = root / relative
+        if path.is_file():
+            return path
+    return None
+
+
+def _tune_hardware():
+    """Read the primary display and GPU; unknown VRR stays unknown."""
+    facts = {"width": None, "height": None, "refresh_hz": None, "vrr": None,
+             "gpu": None, "vram_mib": None}
+    if os.name != "nt":
+        return facts
+    from ctypes import wintypes
+    class DisplayDevice(ctypes.Structure):
+        _fields_ = [("cb", wintypes.DWORD), ("name", wintypes.WCHAR * 32),
+                    ("description", wintypes.WCHAR * 128), ("flags", wintypes.DWORD),
+                    ("device_id", wintypes.WCHAR * 128), ("device_key", wintypes.WCHAR * 128)]
+    class DevMode(ctypes.Structure):
+        _fields_ = [("device", wintypes.WCHAR * 32), ("spec", wintypes.WORD),
+                    ("driver", wintypes.WORD), ("size", wintypes.WORD),
+                    ("extra", wintypes.WORD), ("fields", wintypes.DWORD),
+                    ("union", ctypes.c_byte * 16), ("color", wintypes.SHORT),
+                    ("duplex", wintypes.SHORT), ("yres", wintypes.SHORT),
+                    ("tt", wintypes.SHORT), ("collate", wintypes.SHORT),
+                    ("form", wintypes.WCHAR * 32), ("logpixels", wintypes.WORD),
+                    ("bpp", wintypes.DWORD), ("width", wintypes.DWORD),
+                    ("height", wintypes.DWORD), ("flags", wintypes.DWORD),
+                    ("frequency", wintypes.DWORD), ("icm", wintypes.DWORD),
+                    ("intent", wintypes.DWORD), ("media", wintypes.DWORD),
+                    ("dither", wintypes.DWORD), ("reserved1", wintypes.DWORD),
+                    ("reserved2", wintypes.DWORD), ("panwidth", wintypes.DWORD),
+                    ("panheight", wintypes.DWORD)]
+    try:
+        device = DisplayDevice()
+        device.cb = ctypes.sizeof(device)
+        user32 = ctypes.windll.user32
+        index = 0
+        while user32.EnumDisplayDevicesW(None, index, ctypes.byref(device), 0):
+            if device.flags & 4:
+                mode = DevMode()
+                mode.size = ctypes.sizeof(mode)
+                if user32.EnumDisplaySettingsW(device.name, -1, ctypes.byref(mode)):
+                    facts.update(width=int(mode.width), height=int(mode.height),
+                                 refresh_hz=int(mode.frequency), gpu=device.description)
+                break
+            index += 1
+            device = DisplayDevice()
+            device.cb = ctypes.sizeof(device)
+    except (AttributeError, OSError):
+        pass
+    smi = shutil.which("nvidia-smi")
+    if smi:
+        try:
+            result = subprocess.run([smi, "--query-gpu=name,memory.total",
+                                     "--format=csv,noheader,nounits"],
+                                    capture_output=True, text=True, timeout=8, check=False)
+            if result.returncode == 0:
+                for row in result.stdout.splitlines():
+                    name, memory = row.rsplit(",", 1)
+                    if facts["gpu"] and name.strip().casefold() == facts["gpu"].strip().casefold():
+                        facts["vram_mib"] = int(memory.strip())
+                        break
+        except (OSError, ValueError, subprocess.SubprocessError):
+            pass
+    return facts
+
+
+def _tune_snapshot(ctx, changed, snapshot_fn):
+    if snapshot_fn is not None:
+        return snapshot_fn(changed)
+    mods_root = (ctx.mo2 / "mods").resolve()
+    mod_files = [p for p in changed if p.resolve().is_relative_to(mods_root)]
+    snap = _modops().snapshot(ctx, mod_files=mod_files)
+    overwrite_root = (ctx.mo2 / "overwrite").resolve()
+    overwrite = [p for p in changed if p.resolve().is_relative_to(overwrite_root)]
+    if overwrite:
+        manifest_path = snap / "manifest.json"
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        manifest["roots"]["mods"] = str(ctx.mo2.resolve())
+        for record in manifest["records"]:
+            if record["root"] == "mods":
+                record["rel"] = "mods/" + record["rel"]
+        for path in overwrite:
+            payload = snap / "payload" / str(len(manifest["records"]))
+            payload.parent.mkdir(exist_ok=True)
+            exists = path.is_file()
+            record = {"root": "mods", "rel": path.resolve().relative_to(ctx.mo2.resolve()).as_posix(),
+                      "exists": exists, "directory": False}
+            if exists:
+                shutil.copy2(path, payload)
+                record["sha256"] = _modops().sha256(payload)
+            manifest["records"].append(record)
+        _modops().write_json(manifest_path, manifest)
+    return snap
+
+
+def tune(ctx, *, fps=None, vrr=None, snapshot_fn=None, dry_run=False, hardware=None):
+    """Plan or apply game-local settings to the effective MO2 files."""
+    hardware = dict(_tune_hardware() if hardware is None else hardware)
+    scale = (_modops().load_json(ctx.catalogue).get("scale", {})
+             if ctx.catalogue.is_file() else {})
+    if fps is None:
+        fps = scale.get("frame_limit", "auto")
+    if fps == "auto":
+        fps = None
+    if fps is not None and not 30 <= int(fps) <= 1000:
+        raise ValueError("frame limit must be between 30 and 1000 fps")
+    if vrr is not None:
+        if vrr not in ("on", "off", "unknown"):
+            raise ValueError("vrr must be on, off, or unknown")
+        vrr_value, vrr_source = {"on": True, "off": False, "unknown": None}[vrr], "cli"
+    elif "vrr" in scale:
+        vrr_value, vrr_source = scale["vrr"], "catalogue"
+        if vrr_value is not None and type(vrr_value) is not bool:
+            raise ValueError("catalogue scale.vrr must be true, false, or null")
+    else:
+        vrr_value, vrr_source = hardware.get("vrr"), "probe"
+    refresh = hardware.get("refresh_hz")
+    refresh = int(refresh) if refresh and int(refresh) > 1 else None
+    nvidia_rtx = bool(re.search(r"\bRTX\b", str(hardware.get("gpu") or ""), re.I)
+                      and "nvidia" in str(hardware.get("gpu") or "").casefold())
+    engine = _find_config(ctx, "SKSE/Plugins/EngineFixes.toml")
+    base = _find_config(ctx, "SKSE/Plugins/SSEDisplayTweaks.ini")
+    custom = _find_config(ctx, "SKSE/Plugins/SSEDisplayTweaks_Custom.ini")
+    cs = _find_config(ctx, "SKSE/Plugins/CommunityShaders/SettingsUser.json")
+    if not engine or not base:
+        raise ValueError("tune requires installed EngineFixes.toml and SSEDisplayTweaks.ini")
+    notes = []
+    cs_text, cs_encoding, cs_bom = _tune_text(cs) if cs else ("", "utf-8", b"")
+    cs_data = json.loads(cs_text) if cs else {}
+    upscale = cs_data.get("Upscaling") if isinstance(cs_data, dict) else None
+    if upscale is not None and not isinstance(upscale, dict):
+        raise ValueError("Community Shaders Upscaling settings are not an object")
+    fg = (bool(refresh >= 200 and upscale and "frameGenerationMode" in upscale)
+          if refresh else None)
+    if not cs:
+        notes.append("Community Shaders SettingsUser.json not found; upscaling and frame generation skipped")
+    elif not upscale:
+        notes.append("Community Shaders Upscaling settings missing or empty; skipped")
+    if not refresh:
+        notes.append("display refresh unknown; frame limit and Community Shaders settings skipped")
+    elif 120 <= refresh < 200:
+        notes.append("frame generation disabled below 200 Hz")
+    frame_limit = (None if not refresh else int(fps) if fps is not None else
+                   max(1, refresh // 2 - 3) if fg and vrr_value is True else
+                   refresh // 2 if fg else
+                   max(1, refresh - 3) if vrr_value is True else refresh)
+    render = {("Render", "Fullscreen"): "false", ("Render", "Borderless"): "true",
+              ("Render", "BorderlessUpscale"): "false", ("Render", "EnableVSync"): "true",
+              ("Render", "VSyncPresentInterval"): "1", ("Render", "EnableTearing"): "false",
+              ("Render", "SwapEffect"): "flip_discard", ("Render", "SwapBufferCount"): "3",
+              ("Render", "MaxFrameLatency"): "1", ("Render", "FramerateLimitMode"): "0"}
+    if frame_limit:
+        render[("Render", "FramerateLimit")] = str(frame_limit)
+    if refresh:
+        render[("Render", "MaximumRefreshRate")] = str(refresh)
+    width, height = hardware.get("width"), hardware.get("height")
+    if width and height:
+        render[("Render", "Resolution")] = f"{int(width)}x{int(height)}"
+    else:
+        notes.append("display resolution unknown; existing resolution retained")
+    for key in ("UIFramerateLimit", "UIFramerateLimitMap", "UIFramerateLimitInventory"):
+        render[("Render", key)] = "120"
+    render.update({("Render", "UIFramerateLimitMain"): "60",
+                   ("Render", "LoadingScreenFramerateLimit"): "60",
+                   ("HAVOK", "Enabled"): "true", ("HAVOK", "DynamicMaxTimeScaling"): "true",
+                   ("HAVOK", "MinimumFramerate"): "40", ("HAVOK", "PhysicsDamagePatch"): "true",
+                   ("HAVOK", "PerformanceMode"): "false"})
+    if refresh:
+        render[("HAVOK", "MaximumFramerate")] = str(refresh)
+    engine_values = {("Patches", "bFormCaching"): "true", ("Patches", "bTreeLodReferenceCaching"): "true",
+                     ("Patches", "bINISettingCollection"): "true", ("Patches", "bMaxStdIO"): "true",
+                     ("Patches", "iSaveGameMaxSize"): "128", ("Patches", "bRegularQuicksaves"): "true",
+                     **{("MemoryManager", key): "true" for key in (
+                         "bOverrideMemoryManager", "bOverrideScrapHeap", "bOverrideScaleformAllocator",
+                         "bOverrideRenderPassCache", "bOverrideHavokMemorySystem", "bReplaceImports")},
+                     ("Debug", "bDisableTBB"): "false"}
+    # Unattended launches can stall or pause while Skyrim is unfocused.
+    ini_settings = {
+        "settings.ini": {("General", "LocalSettings"): "true", ("General", "LocalSaves"): "true"},
+        "Skyrim.ini": {("General", "bUseCombinedObjects"): "1", ("General", "bAlwaysActive"): "1",
+                       ("General", "uGridsToLoad"): "5", ("General", "uExterior Cell Buffer"): "36",
+                       ("Papyrus", "fUpdateBudgetMS"): "1.2", ("Papyrus", "fExtraTaskletBudgetMS"): "1.2",
+                       ("Papyrus", "fPostLoadUpdateTimeMS"): "500", ("Papyrus", "bEnableLogging"): "0",
+                       ("Papyrus", "bEnableTrace"): "0"},
+        "SkyrimPrefs.ini": {("Display", "bFull Screen"): "0", ("Display", "bBorderless"): "1",
+                            ("Display", "iVSyncPresentInterval"): "0",
+                            ("Display", "iShadowMapResolution"): "4096", ("Display", "fShadowDistance"): "8000",
+                            ("Display", "fInteriorShadowDistance"): "3000", ("Display", "bFXAAEnabled"): "0",
+                            ("Display", "bUseTAA"): "0", ("Display", "bSAOEnable"): "0",
+                            ("Display", "bScreenSpaceReflectionEnabled"): "0",
+                            ("LOD", "fLODFadeOutMultObjects"): "15", ("LOD", "fLODFadeOutMultItems"): "10",
+                            ("LOD", "fLODFadeOutMultActors"): "10"}}
+    if width and height:
+        ini_settings["SkyrimPrefs.ini"].update({("Display", "iSize W"): str(int(width)),
+                                                ("Display", "iSize H"): str(int(height))})
+    updates = defaultdict(dict)
+    engine_text, _, _ = _tune_text(engine)
+    existing_engine = _tune_values(engine_text)
+    updates[engine].update({key: value for key, value in engine_values.items()
+                            if (key[0].casefold(), key[1].casefold()) in existing_engine})
+    custom_values = _tune_values(_tune_text(custom)[0]) if custom else {}
+    for key, value in render.items():
+        identity = (key[0].casefold(), key[1].casefold())
+        updates[custom if custom and identity in custom_values else base][key] = value
+    profile_custom = ctx.profile_dir / "SkyrimCustom.ini"
+    custom_ini_values = _tune_values(_tune_text(profile_custom)[0])
+    for filename, values in ini_settings.items():
+        for key, value in values.items():
+            identity = (key[0].casefold(), key[1].casefold())
+            target = profile_custom if filename != "settings.ini" and identity in custom_ini_values else ctx.profile_dir / filename
+            updates[target][key] = value
+    if not profile_custom.is_file():
+        updates.setdefault(profile_custom, {})
+    outputs, changes, files = {}, [], []
+    for path, values in updates.items():
+        source = path
+        if not path.is_file() and path.parent == ctx.profile_dir and path.name != "settings.ini":
+            source = ctx.ini / path.name
+        text, encoding, bom = _tune_text(source)
+        old = _tune_values(text)
+        updated = _section_values(text, values)
+        content = bom + updated.encode(encoding)
+        original = path.read_bytes() if path.is_file() else None
+        if original != content:
+            outputs[path] = content
+        entries = []
+        for (section, key), value in values.items():
+            row = {"section": section, "key": key,
+                   "old": old.get((section.casefold(), key.casefold()), []), "new": value}
+            entries.append(row)
+            if row["old"] != [value]:
+                changes.append({"file": str(path), **row})
+        files.append({"path": str(path), "settings": entries, "changed": path in outputs})
+    if cs and upscale and refresh:
+        desired = {"frameGenerationMode": int(fg), "frameGenerationForceEnable": 0,
+                   "frameGenerationAllowInMenus": False, "frameLimitMode": 0,
+                   "reflexLowLatencyBoost": False, "reflexUseFPSLimit": False,
+                   "presetDLSS": 0, "sharpnessEnabledDLSS": False}
+        if nvidia_rtx:
+            desired.update(upscaleMethod=3, qualityMode=0)
+        desired["reflexLowLatencyMode"] = False if fg else nvidia_rtx
+        desired = {key: value for key, value in desired.items() if key in upscale}
+        entries = []
+        for key, value in desired.items():
+            old = upscale[key]
+            entries.append({"section": "Upscaling", "key": key, "old": old, "new": value})
+            if old != value or type(old) is not type(value):
+                upscale[key] = value
+                changes.append({"file": str(cs), **entries[-1]})
+        if any(entry["old"] != entry["new"] or type(entry["old"]) is not type(entry["new"])
+               for entry in entries):
+            newline = "\r\n" if "\r\n" in cs_text else "\n"
+            updated = json.dumps(cs_data, indent=1, ensure_ascii=False).replace("\n", newline)
+            if cs_text.endswith(("\n", "\r")):
+                updated += newline
+            outputs[cs] = cs_bom + updated.encode(cs_encoding)
+        files.append({"path": str(cs), "settings": entries, "changed": cs in outputs})
+    result = {"schema": "modops.tune.v2", "hardware": hardware,
+              "policy": {"vrr": vrr_value, "vrr_source": vrr_source,
+                         "fps_override": int(fps) if fps is not None else None},
+              "frame_generation": fg, "framerate_limit": frame_limit, "files": files,
+              "changes": changes, "notes": notes, "dry_run": dry_run, "snapshot": None}
+    if dry_run:
+        return result
+    receipt = ctx.profile_dir / "modops-tune.json"
+    if not outputs and receipt.is_file():
+        previous = _modops().load_json(receipt)
+        if previous.get("hardware") == hardware and previous.get("policy") == result["policy"]:
+            return result
+    snap = _tune_snapshot(ctx, list(outputs), snapshot_fn)
+    result["snapshot"] = str(snap)
+    try:
+        for path, content in outputs.items():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            temp = path.with_name(path.name + ".modops-tmp")
+            try:
+                temp.write_bytes(content)
+                os.replace(temp, path)
+            finally:
+                temp.unlink(missing_ok=True)
+        _modops().write_json(ctx.profile_dir / "modops-tune.json", result)
     except Exception:
         if snapshot_fn is None:
             _modops().restore(snap)
         raise
-    return {"schema": "modops.tune.v1", "snapshot": str(snap),
-            "files": [str(engine), str(display), *map(str, profile_files)],
-            "max_stdio": "bMaxStdIO=true (8192 effective on modern Windows)",
-            "memory_manager": True, "save_game_max_mb": 128, "framerate_limit": fps,
-            "profile_local_inis": True, "profile_local_saves": True}
+    return result
 
 
 def hardware_report(ctx, *, execute=None, nvidia=None):

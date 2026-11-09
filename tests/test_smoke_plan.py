@@ -37,11 +37,10 @@ class DryRunSmoke(FakeMO2, unittest.TestCase):
         self.assertNotIn("Scrambled Updates", {entry["id"] for entry in data["stability_baseline"]})
         self.assertTrue(all(x.get("enabled",True) for x in data["entries"]))
 
-    def test_auto_input_switch_disabled_by_current_rule(self):
-        import json
+    def test_keep_disabled_rule_drops_matching_entries(self):
         from fixture import modops
         self.catalog([self.entry("Auto Input Switch 1.3.1"), self.entry("Regular Mod")])
-        self.ctx.rules = json.loads((ROOT / "config" / "modops-rules.json").read_text(encoding="utf-8"))
+        self.ctx.rules = {"keep_disabled": [{"mod_glob": "Auto Input Switch*", "reason": "test"}]}
         selected = modops.read_catalogue(self.ctx)
         self.assertEqual(["Regular Mod"], [entry["name"] for entry in selected])
 

@@ -1,13 +1,7 @@
 {
   "schema": "modops.rules.v1",
   "translation_mod": "CHT - Updated Mod Translations 20260925",
-  "keep_disabled": [
-    {
-      "mod_glob": "Auto Input Switch*",
-      "reason": "both hooks fail on 1.7.104 (1.3.1 is the latest); it switches nothing",
-      "evidence": "2026-11-08 AutoInputSwitch.log: [critical] Failed to install hooks"
-    }
-  ],
+  "keep_disabled": [],
   "fomod_choices": {
     "89496:807132": [
       "Body Types / Female Body Type / CBBE 3BA",

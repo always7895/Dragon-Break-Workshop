@@ -365,7 +365,7 @@ class ScaleTuneBaselineSmoke(FakeMO2, unittest.TestCase):
         display=self.mo2/"mods"/"Display"/"SKSE"/"Plugins"
         engine.mkdir(parents=True);display.mkdir(parents=True)
         path=engine/"EngineFixes.toml"
-        path.write_text("[Patches]\nbMaxStdIO = false\nbCustomDefault = true\n"
+        path.write_text("[Patches]\nbMaxStdIO = false\niSaveGameMaxSize = 64\nbCustomDefault = true\n"
                         "[MemoryManager]\nbOverrideMemoryManager = false\n",
                         encoding="utf-8")
         (display/"SSEDisplayTweaks.ini").write_text(
@@ -381,7 +381,7 @@ class ScaleTuneBaselineSmoke(FakeMO2, unittest.TestCase):
         from modops_stability import tune
         engine,display=self._setup_tunable()
         old=engine.read_bytes()
-        result=tune(self.ctx,fps=60)
+        result=tune(self.ctx,fps=60,hardware={"refresh_hz":60})
         text=engine.read_text(encoding="utf-8")
         self.assertIn("bMaxStdIO = true",text)
         self.assertIn("iSaveGameMaxSize = 128",text)
@@ -393,7 +393,7 @@ class ScaleTuneBaselineSmoke(FakeMO2, unittest.TestCase):
         self.assertIn("LocalSettings = true",(self.ctx.profile_dir/"settings.ini").read_text(encoding="utf-8"))
         self.assertIn("bUseCombinedObjects = 1",(self.ctx.profile_dir/"Skyrim.ini").read_text(encoding="utf-8"))
         self.assertIn("bAlwaysActive = 1",(self.ctx.profile_dir/"Skyrim.ini").read_text(encoding="utf-8"))
-        tune(self.ctx,fps=60)  # a second go must not duplicate keys with spaces
+        tune(self.ctx,fps=60,hardware={"refresh_hz":60})  # no duplicated keys
         prefs=(self.ctx.profile_dir/"SkyrimPrefs.ini").read_text(encoding="utf-8")
         self.assertEqual(1,prefs.count("bFull Screen"))
         modops.restore(Path(result["snapshot"]))

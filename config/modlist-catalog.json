@@ -1079,23 +1079,6 @@
    "file_version": "0.90B"
   },
   {
-   "name": "SmoothCam Unofficial 1.7.104.0 Patch 2",
-   "enabled": true,
-   "priority": 74,
-   "kind": "nexus",
-   "modid": 192993,
-   "version": "2",
-   "archive": "",
-   "fileid": 811746,
-   "resolution": null,
-   "plugins": [
-    "SmoothCam.esl"
-   ],
-   "file_name": "SmoothCam Unofficial 1.7.104.0 Patch",
-   "variants": {},
-   "file_version": "2"
-  },
-  {
    "name": "Enhanced Death Camera 2.1.3 1.7.99+",
    "enabled": true,
    "priority": 75,
@@ -3154,13 +3137,13 @@
    "modid": 46311,
    "version": "5.8.0.0",
    "archive": "",
-   "fileid": 728967,
+   "fileid": 728973,
    "resolution": null,
    "plugins": [
     "HIMBO.esp",
     "RaceMenuMorphsHIMBO.esp"
    ],
-   "file_name": "04) HIMBO V5 - Physics Addon",
+   "file_name": "01a) HIMBO V5 - Core (Nevernude Body)",
    "variants": {},
    "file_version": "5.8",
    "disabled_plugins": [
@@ -3691,7 +3674,7 @@
    "priority": 276,
    "kind": "nexus",
    "modid": 102948,
-   "version": "1.1",
+   "version": "1.0",
    "archive": "ElSopa - Training Dummies Redone 2k-102948-1-0-1697760422.7z",
    "fileid": 435352,
    "resolution": "2K",
@@ -3951,10 +3934,10 @@
    "modid": 42839,
    "version": "1.3.7",
    "archive": "Equip Enchantment Fix for 1.6.629 and newer 42839 1.3.7 2026-09-18T19-34Z Z3mWyI68E.zip",
-   "fileid": 807290,
+   "fileid": 807291,
    "resolution": null,
    "plugins": [],
-   "file_name": "Equip Enchantment Fix for 1.5.39 - 1.6.353",
+   "file_name": "Equip Enchantment Fix for 1.6.629 and newer",
    "variants": {},
    "file_version": "1.3.7"
   },
@@ -4287,21 +4270,6 @@
    "file_name": "Staff Enchanting Plus",
    "variants": {},
    "file_version": "1.1.3"
-  },
-  {
-   "name": "Auto Input Switch 1.3.1",
-   "enabled": true,
-   "priority": 325,
-   "kind": "nexus",
-   "modid": 54309,
-   "version": "1.3.1",
-   "archive": "Auto Input Switch 54309 1.3.1 2026-08-26T19-19Z 4t2yDcne2.7z",
-   "fileid": 795566,
-   "resolution": null,
-   "plugins": [],
-   "file_name": "Auto Input Switch",
-   "variants": {},
-   "file_version": "1.3.1"
   },
   {
    "name": "Face Discoloration Fix SE 1.0.4",
@@ -4805,7 +4773,7 @@
    "modid": 59818,
    "version": "1.27.0",
    "archive": "CrashLogger_1.27.0.7z",
-   "fileid": 792670,
+   "fileid": 825684,
    "resolution": null,
    "plugins": [],
    "file_name": "CrashLogger",
@@ -4859,21 +4827,6 @@
    "file_name": "Actor Limit Fix Anniversary (1.7.99.0 And Later)",
    "variants": {},
    "file_version": "9"
-  },
-  {
-   "name": "Silent Dialogue Universal 1.1.4",
-   "enabled": true,
-   "priority": 371,
-   "kind": "nexus",
-   "modid": 191720,
-   "version": "1.1.4",
-   "archive": "SilentDialogueUniversal SE AE 191720 1.1.4 2026-09-21T18-13Z UK35XnwZg.zip",
-   "fileid": 808855,
-   "resolution": null,
-   "plugins": [],
-   "file_name": "SilentDialogueUniversal SE AE",
-   "variants": {},
-   "file_version": "1.1.4"
   },
   {
    "name": "JContainers SE 4.3.2 1.7.104",
@@ -6103,7 +6056,8 @@
  ],
  "scale": {
   "loot_version": "0.29.2",
-  "frame_limit": 60,
+  "frame_limit": "auto",
+  "vrr": true,
   "soak_minutes": 6,
   "grass_precache": true,
   "min_disk_multiplier": 2.5,

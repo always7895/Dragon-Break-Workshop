@@ -2277,7 +2277,7 @@ def run_scale_command(args):
     if command=="capacity":
         result=capacity(ctx,fix=args.fix)
     elif command=="tune":
-        result=tune(ctx,fps=args.fps)
+        result=tune(ctx,fps=args.fps,vrr=args.vrr,dry_run=args.dry_run)
     elif command=="skse-scan":
         result=skse_scan(ctx,fix=args.fix)
     elif command=="loot":
@@ -2348,6 +2348,7 @@ def run_go(args):
     if os.environ.get("MODOPS_SKSE_ARCHIVE"):
         touched.append("SKSE Scripts")
     snap=snapshot(ctx,mods=touched,game_files=root_files)
+    tuning = None
     try:
         print("[install] batch archive imports into original MO2/new owned profile")
         (ctx.mo2/"mods").mkdir(parents=True,exist_ok=True)
@@ -2365,8 +2366,7 @@ def run_go(args):
         if cap["over_capacity"]:
             raise ModopsError("plugin capacity exceeded; see modops-capacity.json")
         print("[tune] EngineFixes, Display Tweaks, local profile INIs")
-        tuning=tune(ctx,fps=int(load_json(ctx.catalogue).get("scale",{}).get("frame_limit",60)))
-        write_json(ctx.profile_dir/"modops-tune.json",tuning)
+        tuning=tune(ctx,fps=load_json(ctx.catalogue).get("scale",{}).get("frame_limit","auto"))
         # Header evidence is advisory; only a current matching-runtime log can
         # establish that a winning DLL was loaded or rejected.
         print("[skse-scan] report SKSE DLL header and latest-launch evidence")
@@ -2416,8 +2416,12 @@ def run_go(args):
         except Exception as exc:
             print(f"[compat] warning: report failed: {exc}")
     except Exception:
-        print("[go] failure; restoring pre-install snapshot")
-        restore(snap)
+        print("[go] failure; restoring tune and pre-install snapshots")
+        try:
+            if tuning and tuning.get("snapshot"):
+                restore(Path(tuning["snapshot"]))
+        finally:
+            restore(snap)
         raise
     scale = load_json(ctx.catalogue).get("scale", {})
     if scale.get("grass_precache", False) and grass["status"] == "NEEDS_PRECACHE":
@@ -2614,7 +2618,11 @@ def main(argv=None):
         elif command in ("conflicts", "capacity", "skse-scan", "compat"):
             sub.add_argument("--fix", action="store_true")
         elif command == "tune":
-            sub.add_argument("--fps", type=int, default=60)
+            sub.add_argument("--fps", type=int, default=None,
+                             help="override real-frame render cap; FG may generate additional frames")
+            sub.add_argument("--vrr", choices=("on", "off", "unknown"),
+                             help="override catalogue/probed VRR state")
+            sub.add_argument("--dry-run", action="store_true")
         elif command == "loot":
             sub.add_argument("--no-provision", action="store_true")
         elif command == "soak":
