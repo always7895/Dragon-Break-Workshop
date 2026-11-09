@@ -1,0 +1,1908 @@
+"""Traditional Chinese coverage, dictionary harvest and text fill for the whole modlist (stdlib only).
+
+Coverage (read-only). For every active plugin the winning file is resolved with the same last-wins
+order the conflict scanner uses (modops_conflicts.ordered_mods / plugin_paths), its user-facing
+subrecords are read (plain, zlib-compressed or localized through the field's specific
+English STRINGS/DLSTRINGS/ILSTRINGS table). Active INI/plugin BSAs provide resources beneath
+loose Data/mod files; MO2 overwrite wins last. Chinese-suffixed files are harvest/comparison
+sources only: this runtime uses sLanguage=ENGLISH.
+
+A string counts once, at the last active plugin containing its whole record, including overrides
+that remove/blank the text. Earlier text is `overridden`, never resurrected by a fill.
+Untranslated = EN + CHS. ID (editor-style identifiers such as `EGD_Hello` or `RitualReanimateBody`)
+and OTHER (numbers, markup only, non-English Latin text) are reported but are neither untranslated
+nor part of the percentage; `unresolved` counts localized IDs missing from the correct
+runtime table. A same-numbered ID from a different table is never substituted.
+
+Gaps. translation_fit() compares master order, record identity/types and decompressed non-text
+content before accepting a translated copy; fit_table() applies it to translation providers.
+harvest_dictionary() collects consistent EN -> CHT pairs wherever one plugin (or
+Interface file) carries EN and another carries CHT for the same FormID/subrecord or key;
+config/cht-dictionary.json holds hand entries that win over harvested ones. build_cht_fill() writes
+ESL patch plugins for plain records and complete loose English tables/Interface files for the other
+two surfaces. Only matching EN/CHS values change. cht_pipeline fingerprints source content and
+projects coverage using the complete generated mod without installing it or modifying inputs.
+"""
+
+import configparser
+import hashlib
+import json
+import mmap
+import re
+import struct
+import time
+import zlib
+from collections import defaultdict
+from pathlib import Path
+
+from modops_conflicts import PluginError, iter_records, iter_subrecords, read_tes4
+
+CLASSES = ("CHT", "CHS", "EN", "OTHER", "ID")
+SAMPLE_LIMIT = 20
+GAME_LABEL = "(game Data)"
+SCHEMA = "modops.translate.v1"
+
+# Record types that show text, and the subrecords that carry it. The numbered subrecords are
+# the ones the game displays: FULL name, DESC description, NNAM quest objective, CNAM quest log
+# entry / book description, SHRT short name, ITXT message button, RNAM dialogue prompt or activate
+# text, NAM1 dialogue response text, DNAM magic-effect description, TNAM word-of-power translation.
+RECORD_SUBRECORDS = {
+    "WEAP": ("FULL", "DESC"), "ARMO": ("FULL", "DESC"), "BOOK": ("FULL", "DESC", "CNAM"),
+    "MISC": ("FULL", "DESC"), "ALCH": ("FULL", "DESC"), "INGR": ("FULL", "DESC"),
+    "SPEL": ("FULL", "DESC"), "MGEF": ("FULL", "DESC", "DNAM"), "PERK": ("FULL", "DESC"),
+    "QUST": ("FULL", "DESC", "NNAM", "CNAM"), "NPC_": ("FULL", "SHRT"),
+    "CELL": ("FULL",), "WRLD": ("FULL",), "LCTN": ("FULL",), "DIAL": ("FULL",),
+    "REFR": ("FULL",),  # placed/map-marker names inside persistent/temporary CELL children
+    "INFO": ("NAM1", "RNAM"), "MESG": ("FULL", "DESC", "ITXT"),
+    "ACTI": ("FULL", "RNAM"), "CONT": ("FULL",), "DOOR": ("FULL",), "FLOR": ("FULL", "RNAM"),
+    "FURN": ("FULL",), "KEYM": ("FULL", "DESC"), "AMMO": ("FULL", "DESC"),
+    "SCRL": ("FULL", "DESC"), "SLGM": ("FULL",), "LIGH": ("FULL",), "TREE": ("FULL",),
+    "SHOU": ("FULL", "DESC"), "WOOP": ("FULL", "TNAM"), "EXPL": ("FULL",), "HAZD": ("FULL",),
+}
+_SUBS = {k.encode(): frozenset(s.encode() for s in v) for k, v in RECORD_SUBRECORDS.items()}
+# INFO and REFR are nested under DIAL and CELL/WRLD, never separate top-level groups.
+_TOP_GROUPS = frozenset(_SUBS) - {b"INFO", b"REFR"}
+
+# A small, deliberately conservative list: characters that exist only in Simplified Chinese
+# (their Traditional forms are different characters), not characters shared by both scripts.
+SIMPLIFIED_ONLY = frozenset(
+    "们这个来说时为对发过会还与无书东车见长门问间开关闭点电马鸟鱼龙艺乐医药剑级战术师风陆锁钱银铁铜宝"
+    "网络线选项设备热键载图标题讯请该两处经际显继续习写读语话谁访详许论证评译误让调资质费贵赛赢导爱权"
+    "极样现产业进动员团园围国场头实将尔乌万专丛丝严丧临丽举义乡买乱争亏亚亲亿从仓仪价众优传伤伦伪体侠"
+    "侣侦侧债倾偿储儿党兰兴养兽册军农冲决况冻净凉减凤击创删别剂剧劝办务励劲劳势勋华协单卖卫厂历厉压厌"
+    "县参双变叙号叹听启吴员响唤喷嘱圣坏块坚坛垒备够夹夺奋奖妇妈娱婴孙学宁宠审宪宫宽宾寻寿尘尝尽层属"
+    "岁岛币帅帐带帮广庆库应庙废异弃张弹强归当录彻径忆忧怀态总恋恶悬惊惯愿懒戏户扑执扩扫扬护报担拟拥拦"
+    "择挂挡挤挥捡换损摄摆摇敌数斩断旧晋晓暂机杀杂条杨构枪柜栏树桥检楼欢欧殴残毁毕气汇汉济浅测"
+    "浓涂润涨渐温湾满滚灭灯灵灾炉烁烂烟烦烧爷牵牺独狭狮猎献环玛琐电画畅疗疯窍窝竞竖笔筑简类粮紧红纪约"
+    "纯纱纳纵纷纸纹线练组细织终绍结绕绘给绝统绩绪维综绿缓编缘缩罚罗耻聪肤肾胀胁胆脏脑脚脸腾舰艰节苏荐"
+    "荡荣莱获营萨蓝虏虑虚虫蚀补装裤规视览觉计订认讨训议记讲讳设识诈诉试诗诚诞询诸诺课谅谈谊谋谎谓谢谦"
+    "谨谱贝贞负贡财责贤败账货贩贪贫购贯贱贴贷贸贺贼贾赋赌赏赐赔赖赚赞赠赵趋跃踪轨轩转轮软轰轻较辅辆辈"
+    "辉辑输辞边达迁迈运远违连迟适递逻遗邮邻郑释针钉钓钢钥钦钻铃铭销锅锋锐锤锦锯镇镜镰闪闯闷闸闹闻阀阁"
+    "阅队阳阴阵阶陈险随隐隶难雾静页顶顺须顾顿预领频颗颜额飘飞饥饭饮饰饱饲馆驱驶驻驾骂骄验骑骗骤髅鲜鸡"
+    "鸣鸭鸿鹅鹰麦齐齿龄龟")
+
+_TAG = re.compile(r"<[^>]*>|%[-+#0-9.]*[a-zA-Z%]|\$[A-Za-z_][A-Za-z0-9_]*|\{[0-9]+\}")
+
+
+def _is_cjk(ch):
+    code = ord(ch)
+    return (0x4E00 <= code <= 0x9FFF or 0x3400 <= code <= 0x4DBF or 0xF900 <= code <= 0xFAFF
+            or 0x20000 <= code <= 0x2A6DF)
+
+
+def classify(text):
+    """CHT / CHS / EN / OTHER for one user-facing string."""
+    cjk = False
+    for ch in text:
+        if _is_cjk(ch):
+            cjk = True
+            if ch in SIMPLIFIED_ONLY:
+                return "CHS"
+    if cjk:
+        return "CHT"
+    plain = _TAG.sub(" ", text)
+    ascii_letters = False
+    for ch in plain:
+        if ch.isalpha():
+            if ord(ch) > 127:
+                return "OTHER"
+            ascii_letters = True
+    if not ascii_letters:
+        return "OTHER"
+    return "ID" if is_identifier(text) else "EN"
+
+
+_IDENT_CHARS = re.compile(r"[A-Za-z0-9_.:\-]+")
+_CAMEL_HUMP = re.compile(r"[a-z][A-Z]")
+_LETTER_DIGIT = re.compile(r"[A-Za-z][0-9]|[0-9][A-Za-z]")
+
+
+def is_identifier(text):
+    """Editor-style identifier rather than prose: one token (no whitespace, only letters, digits and
+    _ . : -) that has an underscore, a camelCase hump or letters mixed with digits. A single
+    capitalised word ("Whiterun") or an all-caps word ("AXE") is text."""
+    if not _IDENT_CHARS.fullmatch(text):
+        return False
+    return "_" in text or bool(_CAMEL_HUMP.search(text) or _LETTER_DIGIT.search(text))
+
+
+def decode_text(raw):
+    """UTF-8 first (what xTranslator and the game's Chinese strings use), then Big5, GBK, cp1252."""
+    raw = raw.split(b"\0", 1)[0]
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        pass
+    for codec in ("cp950", "gbk"):
+        try:
+            return raw.decode(codec)
+        except UnicodeDecodeError:
+            pass
+    return raw.decode("cp1252", "replace")
+
+
+# ---------------------------------------------------------------- strings tables
+
+def _string_entries(data, kind):
+    """Validated directory order and encoded entry bounds; offsets may be shared."""
+    if kind not in ("strings", "dlstrings", "ilstrings") or len(data) < 8:
+        raise ValueError("invalid strings kind/header")
+    count, size = struct.unpack_from("<II", data)
+    base = 8 + count * 8
+    if base + size != len(data):
+        raise ValueError("strings directory/data size differs from file")
+    seen = set()
+    for i in range(count):
+        sid, offset = struct.unpack_from("<II", data, 8 + i * 8)
+        start = base + offset
+        text_start = start
+        if sid in seen or start >= len(data):
+            raise ValueError("duplicate string ID or invalid offset")
+        seen.add(sid)
+        if kind == "strings":
+            end = data.find(b"\0", start) + 1
+        else:
+            if start + 4 > len(data):
+                raise ValueError("truncated string length")
+            length = struct.unpack_from("<I", data, start)[0]
+            text_start += 4
+            end = text_start + length
+        if end <= text_start or end > len(data) or data[end - 1] != 0:
+            raise ValueError("string exceeds data block or lacks terminator")
+        yield sid, start, text_start, end
+
+
+def parse_strings(data, kind):
+    """Map IDs to raw text using the table's declared bounds and terminators."""
+    return {sid: data[text:end - 1].split(b"\0", 1)[0]
+            for sid, _start, text, end in _string_entries(data, kind)}
+
+
+def fill_strings(data, kind, dictionary):
+    """Replace matching EN/CHS entries; retain IDs/order and untouched encoded entries."""
+    directory, body, changed = bytearray(), bytearray(), {}
+    for sid, start, text_start, end in _string_entries(data, kind):
+        text = decode_text(data[text_start:end - 1])
+        replacement = dictionary.get(text) if classify(text) in ("EN", "CHS") else None
+        directory.extend(struct.pack("<II", sid, len(body)))
+        if replacement is None:
+            body.extend(data[start:end])
+        else:
+            raw = replacement.encode("utf-8") + b"\0"
+            if kind != "strings":
+                body.extend(struct.pack("<I", len(raw)))
+            body.extend(raw)
+            changed[sid] = replacement
+    if not changed:
+        return data, changed
+    return struct.pack("<II", len(directory) // 8, len(body)) + directory + body, changed
+
+
+def strings_kind(record, subrecord):
+    """Skyrim routing verified against xEdit LocalizedValueDecider in wbInterface.pas.
+
+    DESC and BOOK/QUST CNAM use DLSTRINGS; INFO NAM1 uses ILSTRINGS.
+    Other scanned fields, including DIAL FULL and INFO RNAM, use STRINGS.
+    Missing IDs never fall through to a different table with the same ID.
+    """
+    if subrecord == "DESC" or (subrecord == "CNAM" and record in ("BOOK", "QUST")):
+        return "dlstrings"
+    return "ilstrings" if record == "INFO" and subrecord == "NAM1" else "strings"
+
+
+# ---------------------------------------------------------------- plugin parsing
+
+def _record_body(mm, pos, end, flags):
+    body = bytes(mm[pos + 24:end])
+    if flags & 0x00040000:
+        if len(body) < 4:
+            raise ValueError(f"compressed record too short at offset {pos}")
+        body = zlib.decompress(body[4:])
+    return body
+
+
+def _open_plugin(path, handler):
+    """Map a plugin read-only and call handler(mm, size)."""
+    with path.open("rb") as f:
+        size = f.seek(0, 2)
+        if size < 24:
+            raise ValueError("plugin smaller than TES4 record header")
+        f.seek(0)
+        with mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as mm:
+            return handler(mm, size)
+
+
+def read_plugin_text(path):
+    """Text subrecords of one plugin.
+
+    Returns {"masters", "localized", "records", "texts", "errors"}; `texts` is a list of
+    (origin, object_id, record_type, subrecord, occurrence, payload) where payload is the raw bytes
+    (inline string) or an int (string ID of a localized plugin). Headers are walked linearly:
+    top-level groups of types without text are skipped by their declared size.
+    """
+    result = {"masters": [], "localized": False, "records": set(), "texts": [], "errors": []}
+    try:
+        _open_plugin(path, lambda mm, size: _walk(mm, size, path, result))
+    except (OSError, ValueError, struct.error, zlib.error) as exc:
+        result["errors"].append(f"parse error: {type(exc).__name__}: {exc}")
+    return result
+
+
+def _origins(masters, path):
+    return [m.casefold() for m in masters] + [path.name.casefold()]
+
+
+def _record_error(path, kind, form_id, pos, exc):
+    """Retain file/record identity when a strict body parser rejects a record."""
+    return PluginError(f"{path.name}: {kind.decode('latin-1')} {form_id:08X} "
+                       f"at file offset {pos} (payload starts {pos + 24}): {exc}")
+
+
+def _walk(mm, size, path, result):
+    header = read_tes4(mm, size)
+    masters, head_flags, start = header["masters"], header["flags"], header["start"]
+    result["masters"] = masters
+    result["localized"] = bool(head_flags & 0x80)
+    origins = _origins(masters, path)
+    texts = result["texts"]
+    for pos, kind, flags, form_id, end, _dial in iter_records(mm, size, start, top=_TOP_GROUPS):
+        if not form_id:
+            continue
+        index = (form_id >> 24) & 0xFF
+        origin = origins[index] if index < len(origins) else None
+        if origin is None:
+            result["errors"].append(f"unresolved FormID master index {index} at offset {pos}")
+            continue
+        result["records"].add((origin, form_id & 0xFFFFFF))
+        wanted = _SUBS.get(kind)
+        if wanted is None:
+            continue
+        seen = defaultdict(int)
+        rtype = kind.decode()
+        try:
+            body = _record_body(mm, pos, end, flags)
+            for sub, payload in iter_subrecords(body):
+                if sub not in wanted:
+                    continue
+                name = sub.decode()
+                n = seen[name]
+                seen[name] += 1
+                if result["localized"] and len(payload) == 4:
+                    value = struct.unpack("<I", payload)[0]
+                    if value == 0:
+                        continue
+                else:
+                    value = payload.split(b"\0", 1)[0]
+                    if not value:
+                        continue
+                texts.append((origin, form_id & 0xFFFFFF, rtype, name, n, value))
+        except (ValueError, struct.error, zlib.error) as exc:
+            raise _record_error(path, kind, form_id, pos, exc) from exc
+
+
+def plugin_index(path):
+    """Record skeleton of a plugin for translation_fit: masters, new records and overrides.
+
+    Returns {"masters": [...], "own": {object_id: type}, "overrides": {(origin, object_id): type},
+    "errors": [...]}; every group is entered, no record body is read.
+    """
+    result = {"masters": [], "own": {}, "overrides": {}, "errors": []}
+
+    def walk(mm, size):
+        header = read_tes4(mm, size)
+        masters, start = header["masters"], header["start"]
+        result["masters"] = masters
+        origins = _origins(masters, path)
+        own_index = len(masters)
+        for _pos, kind, _flags, form_id, _end, _dial in iter_records(mm, size, start):
+            if not form_id:
+                continue
+            index = (form_id >> 24) & 0xFF
+            if index == own_index:
+                result["own"][form_id & 0xFFFFFF] = kind.decode()
+            elif index < own_index:
+                result["overrides"][(origins[index], form_id & 0xFFFFFF)] = kind.decode()
+            else:
+                result["errors"].append(f"unresolved FormID master index {index}")
+    try:
+        _open_plugin(path, walk)
+    except (OSError, ValueError, struct.error) as exc:
+        result["errors"].append(f"parse error: {type(exc).__name__}: {exc}")
+    return result
+
+
+def plugin_header(path):
+    """TES4 view of a plugin file: masters, flags, HEDR version, HEDR record count."""
+    def read(mm, size):
+        header = read_tes4(mm, size)
+        flags = header.pop("flags")
+        header.pop("start")
+        header.pop("raw_masters")
+        return {**header, "flags": flags, "esl": bool(flags & 0x200), "localized": bool(flags & 0x80)}
+    return _open_plugin(path, read)
+
+
+def _lz4_block(data, out, limit, floor=0):
+    """Decode LZ4 literals and overlapping matches within declared output bounds."""
+    pos = 0
+
+    def length(value):
+        nonlocal pos
+        if value == 15:
+            while True:
+                if pos >= len(data):
+                    raise ValueError("truncated LZ4 length")
+                extra = data[pos]
+                pos += 1
+                value += extra
+                if extra != 255:
+                    break
+        return value
+
+    while pos < len(data):
+        token = data[pos]
+        pos += 1
+        count = length(token >> 4)
+        if pos + count > len(data) or len(out) + count > limit:
+            raise ValueError("LZ4 literal exceeds bounds")
+        out.extend(data[pos:pos + count])
+        pos += count
+        if pos == len(data):
+            break
+        if pos + 2 > len(data):
+            raise ValueError("truncated LZ4 match")
+        offset = struct.unpack_from("<H", data, pos)[0]
+        pos += 2
+        count = length(token & 15) + 4
+        if not offset or offset > len(out) - floor or len(out) + count > limit:
+            raise ValueError("LZ4 match exceeds bounds")
+        while count:
+            take = min(offset, count)
+            out.extend(out[len(out) - offset:len(out) - offset + take])
+            count -= take
+
+
+def _lz4_decode(data, expected):
+    out = bytearray()
+    if not data.startswith(b"\x04\x22\x4d\x18"):
+        _lz4_block(data, out, expected)
+    else:
+        if len(data) < 7:
+            raise ValueError("truncated LZ4 frame")
+        flags = data[4]
+        if flags >> 6 != 1 or flags & 1:
+            raise ValueError("unsupported LZ4 frame version/dictionary")
+        pos = 6 + (8 if flags & 8 else 0) + 1
+        while True:
+            if pos + 4 > len(data):
+                raise ValueError("truncated LZ4 block header")
+            size = struct.unpack_from("<I", data, pos)[0]
+            pos += 4
+            if not size:
+                break
+            raw, size = bool(size & 0x80000000), size & 0x7fffffff
+            if pos + size > len(data):
+                raise ValueError("truncated LZ4 block")
+            block = data[pos:pos + size]
+            if raw:
+                out.extend(block)
+            else:
+                _lz4_block(block, out, expected, len(out) if flags & 0x20 else 0)
+            if len(out) > expected:
+                raise ValueError("LZ4 output exceeds declared size")
+            pos += size + (4 if flags & 0x10 else 0)
+        if pos + (4 if flags & 4 else 0) != len(data):
+            raise ValueError("LZ4 frame length differs from payload")
+    if len(out) != expected:
+        raise ValueError("BSA expanded size mismatch")
+    return bytes(out)
+
+
+class _BSAResource:
+    """Lazy archive resource sharing the read_bytes/name interface of a loose Path."""
+    def __init__(self, archive, relative, size, offset, flags, version):
+        self.archive, self.relative = archive, relative
+        self.size, self.offset, self.flags, self.version = size, offset, flags, version
+        self.name = relative.rsplit("/", 1)[-1]
+        self._data = None
+
+    def __str__(self):
+        return f"{self.archive}::{self.relative}"
+
+    def read_bytes(self):
+        if self._data is None:
+            count = self.size & 0x3fffffff
+            with self.archive.open("rb") as handle:
+                handle.seek(self.offset)
+                data = handle.read(count)
+            if len(data) != count:
+                raise ValueError(f"truncated BSA resource: {self}")
+            if self.flags & 0x100:
+                if not data or 1 + data[0] > len(data):
+                    raise ValueError("truncated BSA embedded name")
+                data = data[1 + data[0]:]
+            if bool(self.flags & 4) ^ bool(self.size & 0x40000000):
+                if len(data) < 4:
+                    raise ValueError("truncated BSA expanded size")
+                expected = struct.unpack_from("<I", data)[0]
+                data = _lz4_decode(data[4:], expected) if self.version == 105 else zlib.decompress(data[4:])
+                if len(data) != expected:
+                    raise ValueError("BSA expanded size mismatch")
+            self._data = data
+        return self._data
+
+
+def _resource_path(relative):
+    relative = relative.replace("\\", "/").casefold()
+    if ":" in relative or relative.startswith("/") or any(p in ("", ".", "..") for p in relative.split("/")):
+        raise ValueError("unsafe resource path")
+    return relative
+
+
+def _bsa_resources(path):
+    """Read v104/v105 directory metadata only; selected resource bodies are lazy."""
+    size = path.stat().st_size
+    with path.open("rb") as handle:
+        def exact(count):
+            if count > size - handle.tell():
+                raise ValueError(f"BSA directory exceeds file: {path}")
+            data = handle.read(count)
+            if len(data) != count:
+                raise ValueError(f"truncated BSA directory: {path}")
+            return data
+
+        magic, version, offset, flags, folders, files, _folder_bytes, name_bytes, _types = struct.unpack("<4s8I", exact(36))
+        if magic != b"BSA\0" or version not in (104, 105) or flags & 3 != 3:
+            raise ValueError(f"unsupported BSA header/names: {path}")
+        handle.seek(offset)
+        counts = [struct.unpack_from("<I", exact(24 if version == 105 else 16), 8)[0]
+                  for _ in range(folders)]
+        if sum(counts) != files:
+            raise ValueError("BSA folder/file counts disagree")
+        entries = []
+        for count in counts:
+            folder = exact(exact(1)[0]).rstrip(b"\0").decode("utf-8")
+            for _ in range(count):
+                _hash, length, position = struct.unpack("<QII", exact(16))
+                if position + (length & 0x3fffffff) > size:
+                    raise ValueError("BSA file entry exceeds archive")
+                entries.append((folder, length, position))
+        names = exact(name_bytes).split(b"\0")
+        if len(names) != files + 1 or names[-1]:
+            raise ValueError("BSA file-name count differs")
+        resources = {}
+        for name, (folder, length, position) in zip(names, entries):
+            rel = _resource_path((folder + "/" if folder else "") + name.decode("utf-8"))
+            if (rel.startswith("strings/") and rel.rsplit(".", 1)[-1] in ("strings", "dlstrings", "ilstrings")
+                    or _TRANSLATION_FILE.match(rel)):
+                if rel in resources:
+                    raise ValueError("duplicate BSA resource")
+                resources[rel] = _BSAResource(path, rel, length, position, flags, version)
+        return resources
+
+
+def _runtime_settings(ctx):
+    parser = configparser.ConfigParser(interpolation=None, strict=False)
+    paths = []
+    if ctx.game:
+        paths.append(ctx.game / "Skyrim_Default.ini")
+    main = ctx.profile_dir / "Skyrim.ini"
+    if not main.is_file() and getattr(ctx, "ini", None):
+        main = ctx.ini / "Skyrim.ini"
+    paths.extend((main, ctx.profile_dir / "SkyrimCustom.ini", ctx.profile_dir / "initweaks.ini"))
+    inputs = {}
+    for path in paths:
+        if path.is_file():
+            data = path.read_bytes()
+            inputs[str(path)] = hashlib.sha256(data).hexdigest()
+            parser.read_string(data.decode("utf-8-sig"))
+    language = parser.get("General", "sLanguage", fallback="ENGLISH").casefold()
+    if language != "english":
+        raise ValueError("CHT fill requires runtime sLanguage=ENGLISH")
+    archives = []
+    for key in ("sResourceArchiveList", "sResourceArchiveList2"):
+        archives.extend(n.strip() for n in parser.get("Archive", key, fallback="").split(",") if n.strip())
+    return {"language": language, "configured_archives": archives, "ini_inputs": inputs}
+
+
+def runtime_resources(ctx, enabled, order):
+    """Active INI/plugin BSAs first; all loose providers override archives, overwrite last."""
+    settings = _runtime_settings(ctx)
+    folders = [(GAME_LABEL, ctx.game / "Data")] if ctx.game else []
+    folders.extend((mod, ctx.mo2 / "mods" / mod) for mod in enabled)
+    folders.append(("(overwrite)", ctx.mo2 / "overwrite"))
+    archives, plugin_inis = {}, {}
+    for owner, folder in folders:
+        if folder.is_dir():
+            for path in sorted(folder.iterdir()):
+                if path.is_file() and path.suffix.casefold() == ".bsa":
+                    archives[path.name.casefold()] = (owner, path)
+                elif path.is_file() and path.suffix.casefold() == ".ini":
+                    plugin_inis[path.name.casefold()] = path
+    names = list(settings["configured_archives"])
+    for plugin in order:
+        stem = Path(plugin).stem.casefold()
+        # SSE associates these two exact names, not arbitrary "Plugin - Whatever" archives.
+        ini = plugin_inis.get(stem + ".ini")
+        if ini:
+            data = ini.read_bytes()
+            settings["ini_inputs"][str(ini)] = hashlib.sha256(data).hexdigest()
+            parser = configparser.ConfigParser(interpolation=None, strict=False)
+            parser.read_string(data.decode("utf-8-sig"))
+            for key in ("sResourceArchiveList", "sResourceArchiveList2"):
+                names.extend(n.strip() for n in parser.get("Archive", key, fallback="").split(",") if n.strip())
+        names.extend((stem + ".bsa", stem + " - textures.bsa"))
+    found, loaded = defaultdict(list), set()
+    settings["loaded_archives"] = []
+    for name in names:
+        key = name.casefold()
+        if key in loaded or key not in archives:
+            continue
+        loaded.add(key)
+        owner, path = archives[key]
+        settings["loaded_archives"].append({"mod": owner, "path": str(path)})
+        for rel, resource in _bsa_resources(path).items():
+            found[rel].append((owner, resource))
+    for rel, chain in resource_providers(ctx.mo2, enabled, ctx.game).items():
+        found[rel].extend(chain)
+    return dict(found), settings
+
+
+# ---------------------------------------------------------------- winners
+
+_TRANSLATION_FILE = re.compile(r"^interface/(?:translations/)?([^/]+)_(english|chinese)\.txt$")
+
+
+def _child(folder, name):
+    for item in folder.iterdir():
+        if item.name.casefold() == name:
+            return item
+    return None
+
+
+def resource_providers(mo2, enabled_lowest_first, game=None):
+    """Every loose file that matters here (strings, Interface translation txt, MCM config.json).
+
+    Returns {casefolded relative path: [(mod, absolute path), ...]} with the lowest priority first,
+    so the last entry is the winner.
+    """
+    found = defaultdict(list)
+    folders = [(GAME_LABEL, game / "Data")] if game else []
+    folders.extend((name, mo2 / "mods" / name) for name in enabled_lowest_first)
+    if game is not None:
+        folders.append(("(overwrite)", mo2 / "overwrite"))
+    for name, folder in folders:
+        if not folder.is_dir():
+            continue
+        strings = _child(folder, "strings")
+        if strings and strings.is_dir():
+            for path in strings.rglob("*"):
+                if path.is_file() and path.suffix.casefold() in (".strings", ".dlstrings", ".ilstrings"):
+                    rel = "strings/" + path.relative_to(strings).as_posix()
+                    found[rel.casefold()].append((name, path))
+        interface = _child(folder, "interface")
+        if interface and interface.is_dir():
+            for path in interface.rglob("*.txt"):
+                rel = ("interface/" + path.relative_to(interface).as_posix()).casefold()
+                if _TRANSLATION_FILE.match(rel):
+                    found[rel].append((name, path))
+        mcm = _child(folder, "mcm")
+        config = _child(mcm, "config") if mcm and mcm.is_dir() else None
+        if config and config.is_dir():
+            for sub in config.iterdir():
+                target = _child(sub, "config.json") if sub.is_dir() else None
+                if target and target.is_file():
+                    found[f"mcm/config/{sub.name}/config.json".casefold()].append((name, target))
+    return dict(found)
+
+
+def resource_winners(mo2, enabled_lowest_first):
+    """Last-wins view of resource_providers: {relative path: (provider mod, absolute path)}."""
+    return {rel: chain[-1] for rel, chain in resource_providers(mo2, enabled_lowest_first).items()}
+
+
+def active_plugins(profile):
+    """Names of the '*' lines of plugins.txt, in load order."""
+    path = profile / "plugins.txt"
+    if not path.is_file():
+        return []
+    return [line[1:].strip() for line in path.read_text(encoding="utf-8-sig").splitlines()
+            if line.startswith("*") and line[1:].strip()]
+
+
+# ---------------------------------------------------------------- per-mod accounting
+
+class _ModRow:
+    def __init__(self, name):
+        self.name = name
+        self.surfaces = {}
+        self.plugins = []
+        self.samples = []
+        self.problems = []
+
+    def count(self, surface, key):
+        """Add one to a class, 'unresolved' or 'overridden' of a surface."""
+        row = self.surfaces.setdefault(surface, {c: 0 for c in CLASSES} | {"unresolved": 0, "overridden": 0})
+        row[key] += 1
+
+    def sample(self, plugin, formid, record, subrecord, text, source=None):
+        if len(self.samples) < SAMPLE_LIMIT:
+            row = {"plugin": plugin, "formid": formid, "record": record, "subrecord": subrecord,
+                   "text": text[:120]}
+            if source:
+                row["strings"] = source
+            self.samples.append(row)
+
+    def totals(self):
+        out = {c: 0 for c in CLASSES} | {"unresolved": 0, "overridden": 0}
+        for row in self.surfaces.values():
+            for key, value in row.items():
+                out[key] += value
+        return out
+
+    def as_dict(self):
+        totals = self.totals()
+        untranslated = totals["EN"] + totals["CHS"]
+        judged = totals["CHT"] + untranslated
+        return {"mod": self.name, "plugins": sorted(self.plugins), "untranslated": untranslated,
+                "percent_cht": round(100.0 * totals["CHT"] / judged, 2) if judged else None,
+                "totals": totals, "surfaces": self.surfaces, "samples": self.samples,
+                "problems": self.problems}
+
+
+def _decode_file(path):
+    raw = path.read_bytes()
+    if raw[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        return raw.decode("utf-16")
+    if b"\0" in raw[:200]:
+        return raw.decode("utf-16-le", "replace")
+    try:
+        return raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return decode_text(raw)
+
+
+def parse_translation_txt(path):
+    """{casefolded key: value} of a '$KEY<TAB>value' interface translation file."""
+    keys = {}
+    for line in _decode_file(path).splitlines():
+        line = line.lstrip("\ufeff")
+        if not line.startswith("$"):
+            continue
+        key, _, value = line.partition("\t")
+        keys[key.strip().casefold()] = value.rstrip("\r\n")
+    return keys
+
+
+def fill_translation_txt(data, dictionary):
+    """Patch value byte spans only. Require the runtime UTF-16LE BOM, retain all other bytes."""
+    if not data.startswith(b"\xff\xfe"):
+        raise ValueError("Interface translation must have a UTF-16LE BOM")
+    text = data[2:].decode("utf-16-le")
+    parts, changed = [data[:2]], {}
+    offset = 2
+    for line in text.splitlines(keepends=True):
+        encoded = line.encode("utf-16-le")
+        content = line.rstrip("\r\n")
+        key, sep, value = content.partition("\t")
+        replacement = dictionary.get(value) if key.startswith("$") and sep and classify(value) in ("EN", "CHS") else None
+        if replacement is None:
+            parts.append(data[offset:offset + len(encoded)])
+        else:
+            # A dictionary value must not create a second key/line or extra column.
+            if any(c in replacement for c in ("\r", "\n", "\t", "\0")):
+                raise ValueError("Interface replacement contains a line/column delimiter")
+            prefix = len((key + sep).encode("utf-16-le"))
+            suffix = len(content.encode("utf-16-le"))
+            parts.extend((data[offset:offset + prefix], replacement.encode("utf-16-le"),
+                          data[offset + suffix:offset + len(encoded)]))
+            changed[key.strip().casefold()] = replacement
+        offset += len(encoded)
+    return b"".join(parts), changed
+
+
+_MCM_TEXT_KEYS = frozenset({"text", "help", "pagedisplayname", "displayname", "modname", "label",
+                            "title", "description", "tooltip"})
+
+
+def mcm_display_strings(node, parent_key=""):
+    """Display strings of an MCM Helper config.json (text, help, page names, option lists)."""
+    if isinstance(node, dict):
+        for key, value in node.items():
+            low = str(key).casefold()
+            if isinstance(value, str) and low in _MCM_TEXT_KEYS:
+                yield value
+            elif low == "options" and isinstance(value, list):
+                for item in value:
+                    if isinstance(item, str):
+                        yield item
+            else:
+                yield from mcm_display_strings(value, low)
+    elif isinstance(node, list):
+        for item in node:
+            yield from mcm_display_strings(item, parent_key)
+
+
+# ---------------------------------------------------------------- the scan
+
+FILL_MOD = "ModOps - CHT Fill"
+FILL_NAME = "ModOps - CHT Fill.esp"
+_PLACEHOLDER = _TAG
+
+
+def _placeholders(text):
+    return sorted(_PLACEHOLDER.findall(text))
+
+
+class _Strings:
+    """STRINGS/DLSTRINGS/ILSTRINGS lookup over every provider; `mod` restricts it to one mod, which
+    is how a copy of a plugin that does not win is read with its own strings."""
+
+    def __init__(self, providers):
+        self.providers = providers
+        self.cache = {}
+
+    def _file(self, plugin, kind, mod):
+        chain = self.providers.get(f"strings/{Path(plugin).stem}_english.{kind}".casefold(), ())
+        if mod is None:
+            return chain[-1] if chain else None
+        return next(((owner, path) for owner, path in reversed(chain) if owner == mod), None)
+
+    def table(self, plugin, kind, mod=None):
+        key = (plugin.casefold(), kind, mod)
+        if key not in self.cache:
+            hit = self._file(plugin, kind, mod)
+            table = None
+            if hit:
+                try:
+                    table = (parse_strings(hit[1].read_bytes(), kind), hit[1].name)
+                except (OSError, ValueError, struct.error):
+                    table = None
+            self.cache[key] = table
+        return self.cache[key]
+
+    def lookup(self, plugin, sid, kind, mod=None):
+        table = self.table(plugin, kind, mod)
+        return (table[0][sid], table[1]) if table and sid in table[0] else (None, None)
+
+
+class Scan:
+    """What one pass over a profile learns. build_report, harvest_dictionary, fit_table,
+    build_cht_fill and cht_todo all work from it.
+
+    report      the coverage report (what build_report returns)
+    parsed      winning active plugins in load order: dicts with name, mod, path, record
+    gaps        every untranslated (EN/CHS) winning string, with the context to locate it
+    occurrences {(origin, object_id, subrecord, n): [(class, text), ...]} over all active plugins
+    providers   {resource path: [(mod, path), ...]} lowest priority first
+    """
+
+
+def scan_profile(ctx, extra=(), extra_resources=()):
+    """Read the runtime English resource view. Simulated fill plugins/resources append last.
+
+    `extra` contains (plugin name, path); `extra_resources` contains (relative path, path).
+    Neither changes the profile nor installs the generated files.
+    """
+    from modops import BASE_MASTERS
+    from modops_conflicts import ordered_mods, plugin_paths
+    started = time.monotonic()
+    sc = Scan()
+    sc.ctx = ctx
+    sc.enabled = ordered_mods(ctx.profile_dir)
+    sc.priority = {mod: i for i, mod in enumerate(sc.enabled)}
+    visible = plugin_paths(ctx.mo2, ctx.game, sc.enabled)
+    for name, path in extra:
+        visible[name.casefold()] = {"name": name, "path": Path(path), "provider": FILL_MOD}
+    sc.visible = visible
+    sc.cache = {}
+    order = []
+    seen = set()
+    for name in [*BASE_MASTERS, *active_plugins(ctx.profile_dir), *(n for n, _ in extra)]:
+        if name.casefold() not in seen:
+            seen.add(name.casefold())
+            order.append(name)
+    sc.providers, sc.runtime = runtime_resources(ctx, sc.enabled, [n for n in order if n.casefold() in visible])
+    for relative, path in extra_resources:
+        sc.providers.setdefault(_resource_path(relative), []).append((FILL_MOD, Path(path)))
+    sc.winners = {rel: chain[-1] for rel, chain in sc.providers.items()}
+    sc.strings = _Strings(sc.providers)
+    rows = {}
+
+    def row(mod):
+        return rows.setdefault(mod, _ModRow(mod))
+
+    # Pass 1: read every winning active plugin once.
+    sc.parsed = []
+    missing = []
+    for name in order:
+        info = visible.get(name.casefold())
+        if info is None:
+            if name not in BASE_MASTERS:  # the base masters are implicit and may be absent from Data
+                missing.append(name)
+            continue
+        mod = info["provider"] or GAME_LABEL
+        record = read_plugin_text(info["path"])
+        row(mod).plugins.append(info["name"])
+        for error in record["errors"][:5]:
+            row(mod).problems.append(f"{info['name']}: {error}")
+        sc.parsed.append({"name": info["name"], "mod": mod, "path": info["path"], "record": record})
+
+    # Whole-record overrides also win when text was removed, blanked or set to string ID zero.
+    final = {}
+    for position, plugin in enumerate(sc.parsed):
+        for key in plugin["record"]["records"]:
+            final[key] = position
+    sc.record_winners = {key: sc.parsed[position]["path"] for key, position in final.items()}
+
+    # Pass 2: classify winning strings.
+    sc.gaps = []
+    sc.occurrences = defaultdict(list)
+    for position, plugin in enumerate(sc.parsed):
+        target = row(plugin["mod"])
+        name = plugin["name"]
+        for origin, object_id, rtype, sub, n, value in plugin["record"]["texts"]:
+            key = (origin, object_id, sub, n)
+            source = None
+            if isinstance(value, int):
+                raw, source = sc.strings.lookup(name, value, strings_kind(rtype, sub))
+                if raw is None:
+                    if final[(origin, object_id)] == position:
+                        target.count("plugin_text", "unresolved")
+                    continue
+            else:
+                raw = value
+            text = decode_text(raw)
+            cls = classify(text)
+            if cls in ("EN", "ID", "CHT"):
+                sc.occurrences[key].append((cls, text))
+            if final[(origin, object_id)] != position:
+                target.count("plugin_text", "overridden")
+                continue
+            target.count("plugin_text", cls)
+            if cls in ("EN", "CHS"):
+                formid = f"{origin}:{object_id:06X}"
+                target.sample(name, formid, rtype, sub, text, source)
+                sc.gaps.append({"mod": plugin["mod"], "surface": "plugin_text", "plugin": name,
+                                "formid": formid, "record": rtype, "subrecord": sub, "n": n,
+                                "text": text, "class": cls, "strings": source, "parsed": position,
+                                "origin": origin, "object_id": object_id,
+                                "string_id": value if isinstance(value, int) else None,
+                                "strings_path": (f"strings/{Path(name).stem}_english.{strings_kind(rtype, sub)}".casefold()
+                                                 if isinstance(value, int) else None)})
+
+    # English is the runtime file; Chinese-suffixed files are comparison/harvest sources only.
+    translations = []
+    for rel, (mod, path) in sorted(sc.winners.items()):
+        match = _TRANSLATION_FILE.match(rel)
+        if not match or match.group(2) != "english":
+            continue
+        zh = sc.winners.get(rel[:-len("english.txt")] + "chinese.txt")
+        # Comparison metadata never substitutes Chinese values for the runtime English file.
+        entry = {"file": rel, "english_provider": mod, "chinese_provider": zh[0] if zh else None,
+                 "keys": 0, "missing_in_chinese": 0 if zh else None, "missing_samples": [], "problems": []}
+        try:
+            english = parse_translation_txt(path)
+            chinese = parse_translation_txt(zh[1]) if zh else None
+        except (OSError, ValueError) as exc:
+            entry["problems"].append(f"{type(exc).__name__}: {exc}")
+            row(mod).problems.append(f"{rel}: {exc}")
+            translations.append(entry)
+            continue
+        entry["keys"] = len(english)
+        target = row(mod)
+        for key, value in english.items():
+            if chinese is not None and key not in chinese:
+                entry["missing_in_chinese"] += 1
+                if len(entry["missing_samples"]) < 10:
+                    entry["missing_samples"].append(key)
+            cls = classify(value)
+            target.count("translation_txt", cls)
+            if cls in ("EN", "CHS"):
+                target.sample(rel, key, "txt", "value", value)
+                sc.gaps.append({"mod": mod, "surface": "translation_txt", "plugin": rel, "formid": key,
+                                "record": "txt", "subrecord": "value", "n": 0, "text": value,
+                                "class": cls, "strings": None})
+        entry["same_keys_in_chinese"] = chinese is not None and set(chinese) == set(english)
+        translations.append(entry)
+
+    # MCM Helper config.json display text.
+    mcm = []
+    for rel, (mod, path) in sorted(sc.winners.items()):
+        if not rel.startswith("mcm/config/"):
+            continue
+        entry = {"file": rel, "provider": mod, "strings": 0, "cjk": 0, "keyed": 0}
+        try:
+            data = json.loads(_decode_file(path))
+        except (OSError, ValueError) as exc:
+            entry["problems"] = [f"{type(exc).__name__}: {exc}"]
+            row(mod).problems.append(f"{rel}: {exc}")
+            mcm.append(entry)
+            continue
+        target = row(mod)
+        for text in mcm_display_strings(data):
+            if not text.strip():
+                continue
+            entry["strings"] += 1
+            if text.startswith("$"):
+                entry["keyed"] += 1  # a key into Interface/Translations, judged there
+                continue
+            cls = classify(text)
+            target.count("mcm_config", cls)
+            if cls in ("CHT", "CHS"):
+                entry["cjk"] += 1
+            if cls in ("EN", "CHS"):
+                target.sample(rel, "-", "json", "display text", text)
+                sc.gaps.append({"mod": mod, "surface": "mcm_config", "plugin": rel, "formid": "-",
+                                "record": "json", "subrecord": "display text", "n": 0, "text": text,
+                                "class": cls, "strings": None})
+        mcm.append(entry)
+
+    mods = sorted((r.as_dict() for r in rows.values()),
+                  key=lambda m: (-m["untranslated"], m["mod"].casefold()))
+    counted = CLASSES + ("unresolved", "overridden")
+    overall = {c: sum(m["totals"][c] for m in mods) for c in counted}
+    judged = overall["CHT"] + overall["EN"] + overall["CHS"]
+    surfaces = {}
+    for m in mods:
+        for name, counts in m["surfaces"].items():
+            into = surfaces.setdefault(name, {c: 0 for c in counted})
+            for key, value in counts.items():
+                into[key] += value
+    for counts in surfaces.values():
+        j = counts["CHT"] + counts["EN"] + counts["CHS"]
+        counts["percent_cht"] = round(100.0 * counts["CHT"] / j, 2) if j else None
+    sc.report = {"schema": SCHEMA, "profile": ctx.profile, "plugins_scanned": len(sc.parsed),
+                 "active_plugins_not_found": missing,
+                 "overall": {**overall, "untranslated": overall["EN"] + overall["CHS"],
+                             "identifier_skipped": overall["ID"],
+                             "percent_cht": round(100.0 * overall["CHT"] / judged, 2) if judged else None},
+                 "surfaces": surfaces, "mods": mods, "translation_files": translations,
+                 "mcm_configs": mcm, "seconds": round(time.monotonic() - started, 1)}
+    return sc
+
+
+def build_report(ctx):
+    """The coverage report for the enabled mods of ctx's profile. Reads only."""
+    return scan_profile(ctx).report
+
+
+# ---------------------------------------------------------------- translation fit
+
+def _nontext_records(path, own_origin):
+    """Digest every record type, excluding only documented type-specific display text.
+
+    Record order/compression are serialization details. Master order is checked by
+    translation_fit before raw non-text references may be compared.
+    """
+    text_fields = {**_SUBS, **{kind: frozenset((b"FULL", b"DESC"))
+                              for kind in (b"ENCH", b"AVIF", b"LSCR", b"RACE", b"CLAS")}}
+
+    def walk(mm, size):
+        header = read_tes4(mm, size)
+        origins = _origins(header["masters"], path)
+        origins[-1] = own_origin  # a renamed translation copy still represents the base plugin
+        result = {}
+        for pos, kind, flags, form_id, end, _dial in iter_records(mm, size, header["start"]):
+            if not form_id:
+                continue
+            index = form_id >> 24
+            if index >= len(origins):
+                raise ValueError(f"unresolved FormID {form_id:08X} at {pos}")
+            key = (origins[index], form_id & 0xFFFFFF)
+            if key in result:
+                raise ValueError(f"duplicate record {key} at {pos}")
+            digest = hashlib.sha256(kind + struct.pack("<I", flags & ~0x40000))
+            try:
+                for tag, payload in iter_subrecords(_record_body(mm, pos, end, flags)):
+                    if tag not in text_fields.get(kind, ()):
+                        digest.update(tag)
+                        digest.update(struct.pack("<I", len(payload)))
+                        digest.update(payload)
+            except (ValueError, struct.error, zlib.error) as exc:
+                raise _record_error(path, kind, form_id, pos, exc) from exc
+            result[key] = digest.digest()
+        return result
+    return _open_plugin(path, walk)
+
+
+def translation_fit(base_plugin_path, translated_plugin_path):
+    """Does a translated copy of a plugin still match the base it translates?
+
+    MATCH requires the same ordered masters, record identities/types and non-text bytes/flags
+    in every overlapping decompressed record. Text and record/compression order may differ.
+    STALE includes CONTENT_DIFFERS; UNKNOWN means unreadable or unsafe-to-compare master order.
+    This is not a general reference-validity certificate for the base itself. Generated LOD
+    plugins are not translation-promotion candidates.
+    """
+    base_plugin_path, translated_plugin_path = Path(base_plugin_path), Path(translated_plugin_path)
+    if any(re.fullmatch(r"(?:dyndolod|occlusion)\.(?:esp|esm|esl)", p.name.casefold())
+           for p in (base_plugin_path, translated_plugin_path)):
+        return {"fit": "STALE", "reasons": ["GENERATED_PLUGIN: load-order-generated plugin"], "counts": {}}
+    base = plugin_index(Path(base_plugin_path))
+    other = plugin_index(Path(translated_plugin_path))
+    errors = [f"base: {e}" for e in base["errors"][:3]] + [f"translation: {e}" for e in other["errors"][:3]]
+    if errors:
+        return {"fit": "UNKNOWN", "reasons": errors, "counts": {}}
+    reasons = []
+    masters_a = {m.casefold() for m in base["masters"]}
+    masters_b = {m.casefold() for m in other["masters"]}
+    if masters_a != masters_b:
+        reasons.append("masters differ: translation lacks " + ", ".join(sorted(masters_a - masters_b) or ["-"])
+                       + "; adds " + ", ".join(sorted(masters_b - masters_a) or ["-"]))
+    elif [m.casefold() for m in base["masters"]] != [m.casefold() for m in other["masters"]]:
+        return {"fit": "UNKNOWN", "reasons": ["master ordering differs; references cannot be compared safely"],
+                "counts": {}}
+    counts = {}
+    for label, a, b in (("new_records", base["own"], other["own"]),
+                        ("overrides", base["overrides"], other["overrides"])):
+        dropped, added = sorted(set(a) - set(b)), sorted(set(b) - set(a))
+        retyped = sorted(k for k in set(a) & set(b) if a[k] != b[k])
+        counts[label] = {"base": len(a), "translation": len(b), "dropped": len(dropped),
+                         "added": len(added), "retyped": len(retyped)}
+        if dropped:
+            reasons.append(f"{label}: translation drops {len(dropped)} of {len(a)}")
+        if added:
+            reasons.append(f"{label}: translation adds {len(added)}")
+        if retyped:
+            reasons.append(f"{label}: {len(retyped)} records changed type")
+    if not reasons:
+        try:
+            own_origin = base_plugin_path.name.casefold()
+            a = _nontext_records(base_plugin_path, own_origin)
+            b = _nontext_records(translated_plugin_path, own_origin)
+        except (OSError, ValueError, struct.error, zlib.error) as exc:
+            return {"fit": "UNKNOWN", "reasons": [str(exc)], "counts": counts}
+        changed = sorted(key for key in a.keys() & b.keys() if a[key] != b[key])
+        counts["content_differences"] = len(changed)
+        if changed:
+            reasons.append(f"CONTENT_DIFFERS: {len(changed)} overlapping records differ in non-text bytes/flags")
+            reasons.extend(f"{origin}:{object_id:06X}" for origin, object_id in changed[:5])
+    return {"fit": "STALE" if reasons else "MATCH", "reasons": reasons, "counts": counts}
+
+
+def plugin_copies(sc):
+    """Every plugin file name shipped by two or more providers: {casefolded name: [copy, ...]}.
+
+    A copy is {"name", "mod", "path", "priority", "record"} with the lowest priority first (game Data
+    is -1); the last copy is the one the profile uses.
+    """
+    if "copies" in sc.cache:
+        return sc.cache["copies"]
+    chains = defaultdict(list)
+    game = sc.ctx.game
+    if game is not None and (game / "Data").is_dir():
+        for path in sorted((game / "Data").iterdir()):
+            if path.is_file() and path.suffix.lower() in (".esp", ".esm", ".esl"):
+                chains[path.name.casefold()].append(
+                    {"name": path.name, "mod": GAME_LABEL, "path": path, "priority": -1})
+    for mod in sc.enabled:
+        folder = sc.ctx.mo2 / "mods" / mod
+        if not folder.is_dir():
+            continue
+        for path in sorted(folder.iterdir()):
+            if path.is_file() and path.suffix.lower() in (".esp", ".esm", ".esl"):
+                chains[path.name.casefold()].append(
+                    {"name": path.name, "mod": mod, "path": path, "priority": sc.priority[mod]})
+    sc.cache["copies"] = {k: v for k, v in chains.items() if len(v) > 1}
+    return sc.cache["copies"]
+
+
+def _decoded_copy(sc, copy):
+    """Classified text of one plugin copy: {key: (class, text)} plus CHT/EN counts."""
+    if "texts" in copy:
+        return copy
+    record = read_plugin_text(copy["path"])
+    owner = None if copy["mod"] == GAME_LABEL else copy["mod"]
+    texts, counts = {}, defaultdict(int)
+    for origin, object_id, _rtype, sub, n, value in record["texts"]:
+        if isinstance(value, int):
+            raw, _source = sc.strings.lookup(copy["name"], value, strings_kind(_rtype, sub), owner)
+            if raw is None:
+                continue
+        else:
+            raw = value
+        text = decode_text(raw)
+        cls = classify(text)
+        texts[(origin, object_id, sub, n)] = (cls, text)
+        counts[cls] += 1
+    copy.update(record=record, texts=texts, cht=counts["CHT"], en=counts["EN"])
+    return copy
+
+
+def fit_table(sc):
+    """For every translation provider that ships a plugin with the same name as a base plugin: does it
+    win (priority) and does it fit?
+
+    Per plugin name shipped by 2+ providers, the base is the copy with the least CHT text (lowest
+    priority on a tie); every other copy with more CHT text than the base is a translation.
+    """
+    rows = []
+    for _key, chain in sorted(plugin_copies(sc).items()):
+        copies = [_decoded_copy(sc, c) for c in chain]
+        base = min(copies, key=lambda c: (c["cht"], c["priority"]))
+        top = max(c["priority"] for c in copies)
+        for copy in copies:
+            if copy is base or copy["cht"] <= base["cht"]:
+                continue
+            fit = translation_fit(base["path"], copy["path"])
+            rows.append({"plugin": base["name"], "base_mod": base["mod"], "base_priority": base["priority"],
+                         "base_cht": base["cht"], "base_en": base["en"],
+                         "translation_mod": copy["mod"], "translation_priority": copy["priority"],
+                         "translation_cht": copy["cht"], "translation_en": copy["en"],
+                         "wins": copy["priority"] == top, "winner": next(c["mod"] for c in copies if c["priority"] == top),
+                         "fit": fit["fit"], "reasons": fit["reasons"][:6]})
+    rows.sort(key=lambda r: (r["plugin"].casefold(), r["translation_priority"]))
+    return rows
+
+
+# ---------------------------------------------------------------- dictionary
+
+def load_dictionary(path):
+    """The hand dictionary {EN text: CHT text} of config/cht-dictionary.json (empty if absent)."""
+    path = Path(path)
+    if not path.is_file():
+        return {}
+    data = json.loads(path.read_text(encoding="utf-8-sig"))
+    entries = data.get("entries") if isinstance(data, dict) else None
+    if not isinstance(entries, dict) or not all(isinstance(k, str) and isinstance(v, str)
+                                                for k, v in entries.items()):
+        raise ValueError(f"{path}: 'entries' must map EN text to CHT text")
+    return dict(entries)
+
+
+def merge_dictionary(hand, harvested):
+    """Hand entries win over harvested ones."""
+    return {**harvested, **hand}
+
+
+def usable_dictionary(entries):
+    """Split a dictionary into entries that may be written into a plugin and rejected ones.
+
+    An entry is usable when the key is plain English text (not an identifier) or Simplified Chinese
+    (its Traditional conversion), the value is Traditional Chinese, and both carry the same
+    placeholders (<Alias=...>, %s, $KEY, {0}).
+    """
+    usable, rejected = {}, []
+    for en, cht in entries.items():
+        if classify(en) not in ("EN", "CHS"):
+            rejected.append({"en": en, "reason": "key is not plain English or Simplified Chinese text"})
+        elif classify(cht) != "CHT":
+            rejected.append({"en": en, "reason": "value is not Traditional Chinese"})
+        elif _placeholders(en) != _placeholders(cht):
+            rejected.append({"en": en, "reason": "placeholders differ"})
+        else:
+            usable[en] = cht
+    return usable, rejected
+
+
+def harvest_dictionary(sc):
+    """Consistent EN -> CHT pairs found wherever one source holds EN and another CHT for the same
+    (FormID, subrecord, occurrence) or Interface key.
+
+    Sources: load-order overrides (a later plugin carries the CHT of an earlier plugin's EN), copies of
+    the same plugin shipped by different mods (a base and its translations, winners or not), and
+    Interface/Translations english and chinese files of every provider. Pairs whose placeholders
+    differ are dropped; editor-style identifiers are skipped. One EN text with two different CHT
+    texts is a conflict and stays out of the dictionary.
+    Returns {"entries", "conflicts", "sources", "pairs_total"}.
+    """
+    pairs = defaultdict(lambda: defaultdict(int))  # en -> cht -> support
+    stats = defaultdict(int)
+
+    def feed(source, items):
+        chts = {t for c, t in items if c == "CHT"}
+        if not chts:
+            return
+        stats[source + "_identifier_skipped"] += sum(1 for c, _ in items if c == "ID")
+        for en in {t for c, t in items if c == "EN"}:
+            for cht in chts:
+                if _placeholders(en) != _placeholders(cht):
+                    stats["placeholder_mismatch"] += 1
+                else:
+                    pairs[en][cht] += 1
+                    stats[source + "_pairs"] += 1
+
+    for entries in sc.occurrences.values():
+        if len(entries) > 1:
+            feed("load_order", entries)
+    merged = defaultdict(list)
+    for chain in plugin_copies(sc).values():
+        for copy in chain:
+            for key, item in _decoded_copy(sc, copy)["texts"].items():
+                if item[0] in ("EN", "ID", "CHT"):
+                    merged[(chain[0]["name"].casefold(),) + key].append(item)
+    for entries in merged.values():
+        feed("plugin_copies", entries)
+    stems = defaultdict(lambda: defaultdict(list))
+    for rel, chain in sc.providers.items():
+        match = _TRANSLATION_FILE.match(rel)
+        if not match:
+            continue
+        for _mod, path in chain:
+            try:
+                values = parse_translation_txt(path)
+            except (OSError, ValueError):
+                stats["interface_unreadable"] += 1
+                continue
+            for key, value in values.items():
+                stems[match.group(1)][key].append((classify(value), value))
+    for keys in stems.values():
+        for items in keys.values():
+            feed("interface", items)
+    entries, conflicts = {}, {}
+    for en in sorted(pairs):
+        options = pairs[en]
+        if len(options) == 1:
+            entries[en] = next(iter(options))
+        else:
+            conflicts[en] = dict(sorted(options.items(), key=lambda kv: (-kv[1], kv[0])))
+    return {"entries": entries, "conflicts": conflicts, "sources": dict(sorted(stats.items())),
+            "pairs_total": sum(len(v) for v in pairs.values())}
+
+
+# ---------------------------------------------------------------- fill plugin
+
+_COMPRESSED = 0x00040000
+
+
+def _encode_sub(kind, payload):
+    if len(payload) > 0xFFFF:
+        return b"XXXX" + struct.pack("<HI", 4, len(payload)) + kind + struct.pack("<H", 0) + payload
+    return kind + struct.pack("<H", len(payload)) + payload
+
+
+def _rebuild_body(body, wanted, replacements):
+    """Re-emit a record body with some text subrecords replaced.
+
+    `replacements` maps (subrecord, occurrence) to new text. Returns (new body, replaced count), or
+    None when the original subrecord stream does not round-trip byte for byte (then it is not safe to
+    copy). Every other subrecord is kept byte-identical.
+    """
+    original, rebuilt, seen, replaced = [], [], defaultdict(int), 0
+    for kind, payload in iter_subrecords(body):
+        original.append(_encode_sub(kind, payload))
+        if kind in wanted:
+            name = kind.decode("latin-1")
+            n = seen[name]
+            seen[name] += 1
+            new = replacements.get((name, n))
+            if new is not None:
+                payload = new.encode("utf-8") + b"\0"
+                replaced += 1
+        rebuilt.append(_encode_sub(kind, payload))
+    if b"".join(original) != body:
+        return None
+    return b"".join(rebuilt), replaced
+
+
+def _record_bytes(source_header, body):
+    """A record with the source's type, FormID, version-control info and flags (uncompressed)."""
+    flags = struct.unpack_from("<I", source_header, 8)[0] & ~_COMPRESSED
+    return source_header[0:4] + struct.pack("<II", len(body), flags) + source_header[12:24] + body
+
+
+def _tes4_bytes(raw_masters, record_count):
+    body = (_encode_sub(b"HEDR", struct.pack("<fII", 1.71, record_count, 0x800))
+            + _encode_sub(b"CNAM", b"ModOps\0") + _encode_sub(b"SNAM", b"ModOps CHT dictionary fill\0")
+            + b"".join(_encode_sub(b"MAST", raw) + _encode_sub(b"DATA", b"\0" * 8)
+                       for raw in raw_masters))
+    return b"TES4" + struct.pack("<II", len(body), 0x200) + struct.pack("<IIHH", 0, 0, 44, 0) + body
+
+
+def _record_paths(mm, size, start):
+    """Attach source GRUP offsets to the shared walker's validated record stream.
+
+    Only group headers between yielded records are inspected here. The shared walker
+    remains responsible for bounds/depth validation and skipped top-level groups.
+    """
+    cursor, stack = start, []
+    for rec in iter_records(mm, size, start, top=_TOP_GROUPS):
+        pos = rec[0]
+        while cursor < pos:
+            while stack and cursor >= stack[-1][1]:
+                stack.pop()
+            end = cursor + struct.unpack_from("<I", mm, cursor + 4)[0]
+            if end <= pos:  # an empty or excluded group
+                cursor = end
+            else:
+                stack.append((cursor, end))
+                cursor += 24
+        while stack and pos >= stack[-1][1]:
+            stack.pop()
+        yield rec, tuple(g[0] for g in stack)
+        cursor = rec[4]
+
+
+def _fill_one(plugin, items, record_winners):
+    """Build one fill plugin for one source plugin.
+
+    `items` is [(gap index, gap, CHT text)]. The fill carries the source plugin's master chain plus
+    the source plugin itself, so every FormID in a copied record keeps its meaning with no rewriting.
+    Returns {"data", "records", "strings", "filled": {gap index}, "skipped": [...]}.
+    """
+    wanted = defaultdict(dict)
+    for index, gap, cht in items:
+        wanted[(gap["origin"], gap["object_id"])][(gap["subrecord"], gap["n"])] = (index, cht)
+    out = {"records": 0, "strings": 0, "filled": set(), "skipped": []}
+    selected, parents, tree = {}, {}, {}
+
+    def build(mm, size):
+        header = read_tes4(mm, size)
+        masters, start = header["masters"], header["start"]
+        out["masters"] = [*masters, plugin["name"]]
+        try:
+            source_master = plugin["name"].encode("cp1252") + b"\0"
+            for raw in header["raw_masters"]:
+                raw.rstrip(b"\0").decode("cp1252")  # do not invent a filename for undecodable bytes
+        except UnicodeError as exc:
+            out["skipped"].append({"plugin": plugin["name"], "record": "TES4",
+                                   "reason": f"master filename is not representable in cp1252: {exc}"})
+            return
+        out["raw_masters"] = [*header["raw_masters"], source_master]
+        origins = _origins(masters, plugin["path"])
+        for rec, path in _record_paths(mm, size, start):
+            pos, kind, flags, form_id, end, _dial = rec
+            if kind in (b"WRLD", b"CELL", b"DIAL"):
+                parents[(kind, form_id)] = (pos, end, path)
+            subs = _SUBS.get(kind)
+            if subs is None or not form_id:
+                continue
+            index = (form_id >> 24) & 0xFF
+            key = (origins[index], form_id & 0xFFFFFF) if index < len(origins) else None
+            if key not in wanted:
+                continue
+            replacements = {sub: cht for sub, (_i, cht) in wanted[key].items()}
+            try:
+                built = _rebuild_body(_record_body(mm, pos, end, flags), subs, replacements)
+            except (ValueError, struct.error, zlib.error) as exc:
+                raise _record_error(plugin["path"], kind, form_id, pos, exc) from exc
+            if built is None or built[1] != len(replacements):
+                out["skipped"].append({"formid": f"{key[0]}:{key[1]:06X}", "record": kind.decode(),
+                                       "reason": "record layout does not round-trip" if built is None
+                                       else "text subrecord not found at its occurrence"})
+                continue
+            if not path:
+                raise ValueError(f"fill record has no top-level GRUP at {pos}")
+            required, losing_parent = {}, None
+            for depth, group_pos in enumerate(path):
+                label, group_type = struct.unpack_from("<II", mm, group_pos + 8)
+                parent_kind = {1: b"WRLD", 6: b"CELL", 7: b"DIAL"}.get(group_type)
+                if parent_kind:
+                    parent = parents.get((parent_kind, label))
+                    if parent is None or parent[2] != path[:depth]:
+                        raise ValueError(f"missing/misplaced {parent_kind.decode()} parent for GRUP at {group_pos}")
+                    p_pos, p_end, p_path = parent
+                    if label >> 24 >= len(origins):
+                        raise ValueError(f"unresolved parent FormID {label:08X} at {p_pos}")
+                    parent_key = (origins[label >> 24], label & 0xFFFFFF)
+                    winner = record_winners.get(parent_key)
+                    if winner != plugin["path"]:
+                        losing_parent = {"formid": f"{key[0]}:{key[1]:06X}", "record": kind.decode(),
+                                         "parent": f"{parent_key[0]}:{parent_key[1]:06X}",
+                                         "reason": f"required parent loses to {winner}"}
+                        break
+                    required[p_pos] = (p_path, bytes(mm[p_pos:p_end]))
+                elif group_type in (8, 9, 10):
+                    if depth == 0 or struct.unpack_from("<II", mm, path[depth - 1] + 8) != (label, 6):
+                        raise ValueError(f"CELL child GRUP has a mismatched parent at {group_pos}")
+            if losing_parent:
+                out["skipped"].append(losing_parent)
+                continue
+            for parent_pos, parent in required.items():
+                selected.setdefault(parent_pos, parent)
+            selected[pos] = (path, _record_bytes(bytes(mm[pos:pos + 24]), built[0]))
+            out["strings"] += len(replacements)
+            out["filled"].update(i for i, _c in wanted[key].values())
+        # Retain only selected branches; parent records do not drag in their siblings/children.
+        for pos, (path, data) in selected.items():
+            branch = tree
+            for group_pos in path:
+                if group_pos not in branch:
+                    branch[group_pos] = (bytes(mm[group_pos:group_pos + 24]), {})
+                branch = branch[group_pos][1]
+            branch[pos] = data
+    _open_plugin(plugin["path"], build)
+    if not selected:
+        out["data"] = b""
+        return out
+
+    def emit(branch):
+        parts, group_count = [], 0
+        for pos in sorted(branch):
+            node = branch[pos]
+            if isinstance(node, bytes):
+                parts.append(node)
+            else:
+                header, children = node
+                content, nested = emit(children)
+                parts.append(header[:4] + struct.pack("<I", 24 + len(content)) + header[8:] + content)
+                group_count += 1 + nested
+        return b"".join(parts), group_count
+
+    content, group_count = emit(tree)
+    out["records"] = len(selected)
+    out["data"] = _tes4_bytes(out["raw_masters"], out["records"] + group_count) + content
+    return out
+
+
+def _resource_fills(sc, dictionary):
+    """Prepare complete winning resources before any output is written."""
+    localized = {Path(p["name"]).stem.casefold() for p in sc.parsed if p["record"]["localized"]}
+    prepared = []
+    for rel, (owner, source) in sorted(sc.winners.items()):
+        match = _TRANSLATION_FILE.match(rel)
+        if match and match.group(2) == "english":
+            if not any(classify(v) in ("EN", "CHS") and v in dictionary
+                       for v in parse_translation_txt(source).values()):
+                continue
+            raw = source.read_bytes()
+            data, changed = fill_translation_txt(raw, dictionary)
+            relative = "Interface/" + ("Translations/" if rel.startswith("interface/translations/") else "") + source.name
+            surface = "translation_txt"
+        elif rel.startswith("strings/") and "_english." in rel:
+            stem, kind = rel[len("strings/"):].rsplit("_english.", 1)
+            if stem not in localized:
+                continue
+            raw = source.read_bytes()
+            data, changed = fill_strings(raw, kind, dictionary)
+            relative, surface = "Strings/" + source.name, "localized_strings"
+        else:
+            continue
+        if not changed:
+            continue
+        if owner == "(overwrite)":
+            raise ValueError(f"MO2 overwrite would outrank the fill mod: {rel}")
+        info = {"relative": relative, "source": str(source), "source_mod": owner,
+                "surface": surface, "strings": len(changed),
+                "source_sha256": hashlib.sha256(raw).hexdigest(),
+                "sha256": hashlib.sha256(data).hexdigest()}
+        prepared.append((rel, info, data, changed))
+    return prepared
+
+
+def build_cht_fill(ctx, dictionary, out_path, scan=None):
+    """Write ESL-flagged plugin(s) that fill untranslated plugin text from `dictionary`.
+
+    A record is overridden only when its winning text is EN/CHS and its exact text has an entry in
+    `dictionary` ({EN: CHT}); the record bytes are copied (decompressed if needed, written
+    uncompressed) and only the text subrecords of the scanner (FULL DESC NNAM CNAM RNAM ITXT SHRT,
+    plus NAM1/DNAM/TNAM where those carry text) are replaced. Localized tables and Interface English
+    text are filled as loose resources instead of plugin overrides. CELL/WRLD child groups retain
+    their original hierarchy, labels and header metadata; required parent records are copied once.
+
+    A fill plugin's FormIDs are only valid against the master chain of the plugin they copy, so there
+    is one fill plugin per source plugin: `out_path` itself when exactly one source plugin has fills,
+    otherwise "<out stem> - <source stem><suffix>" next to it. Every fill must load last (after the
+    plugin it copies and anything that overrides it). Output preserves source group/record order;
+    unselected children and siblings are not copied.
+    A required parent that loses to another plugin is not resurrected: its child fill is
+    skipped with provenance. Unencodable source master names skip only that source plugin.
+    Malformed record bodies fail closed before publication and include plugin/FormID/file offset.
+
+    Returns plugin-only `files` plus separate `resource_files`, per-surface counts, total strings,
+    records, skipped/rejected entries and filled scan-gap indexes. Copy the entire output mod folder,
+    not just its ESPs; its loose English resources must win over earlier providers.
+    """
+    sc = scan or scan_profile(ctx)
+    usable, rejected = usable_dictionary(dictionary)
+    out_path = Path(out_path)
+    by_plugin = defaultdict(list)
+    skipped = {"localized": defaultdict(int), "unsupported_record": defaultdict(int),
+               "no_dictionary_entry": 0, "records": []}
+    for index, gap in enumerate(sc.gaps):
+        if gap["surface"] != "plugin_text":
+            continue
+        cht = usable.get(gap["text"])
+        if cht is None:
+            skipped["no_dictionary_entry"] += 1
+        elif sc.parsed[gap["parsed"]]["record"]["localized"]:
+            continue  # handled by whole-table resource fills, without adding an ESP
+        else:
+            by_plugin[gap["parsed"]].append((index, gap, cht))
+    built = [(sc.parsed[position], _fill_one(sc.parsed[position], items, sc.record_winners))
+             for position, items in sorted(by_plugin.items())]
+    for _p, b in built:
+        skipped["records"].extend(b["skipped"])
+    built = [(p, b) for p, b in built if b["records"]]
+    resources = _resource_fills(sc, usable)
+    files, filled = [], set()
+    if built:
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+    for plugin, b in built:
+        target = out_path if len(built) == 1 else out_path.with_name(
+            f"{out_path.stem} - {Path(plugin['name']).stem}{out_path.suffix}")
+        target.write_bytes(b["data"])
+        filled |= b["filled"]
+        files.append({"path": str(target), "source": plugin["name"], "source_mod": plugin["mod"],
+                      "records": b["records"], "strings": b["strings"], "masters": b["masters"]})
+    resource_files, changes = [], {}
+    for rel, info, data, changed in resources:
+        target = out_path.parent / info["relative"]
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
+        resource_files.append({**info, "path": str(target)})
+        changes[rel] = changed
+    for index, gap in enumerate(sc.gaps):
+        rel = gap["plugin"] if gap["surface"] == "translation_txt" else gap.get("strings_path")
+        key = gap["formid"] if gap["surface"] == "translation_txt" else gap.get("string_id")
+        if key in changes.get(rel, {}) and usable.get(gap["text"]) == changes[rel][key]:
+            filled.add(index)
+    counts = {"plugin_text": sum(f["strings"] for f in files),
+              "translation_txt": 0, "localized_strings": 0}
+    for resource in resource_files:
+        counts[resource["surface"]] += resource["strings"]
+    skipped["localized"] = dict(skipped["localized"])
+    skipped["unsupported_record"] = dict(skipped["unsupported_record"])
+    return {"files": files, "resource_files": resource_files, "surface_strings": counts,
+            "strings": sum(counts.values()), "records": sum(f["records"] for f in files),
+            "skipped": skipped, "rejected_entries": rejected, "filled": filled, "scan": sc}
+
+
+# ---------------------------------------------------------------- translator batches
+
+_PROTECTED = re.compile(r"<[^>]*>|%[-+#0-9.]*[a-zA-Z%]|\$[A-Za-z_][A-Za-z0-9_]*|\{[0-9]+\}|[0-9]+(?:\.[0-9]+)?")
+_WORD = re.compile(r"[A-Za-z0-9']+")
+_MAX_TERM_WORDS = 8
+
+
+def protected_tokens(text):
+    """Tokens a translation must keep: tags, printf/$KEY/{n} placeholders and numbers (sorted), plus
+    the line-break count."""
+    return sorted(_PROTECTED.findall(text)), text.count("\n")
+
+
+def batch_problems(source, translation):
+    """Why `translation` may not stand for `source` in the dictionary, or None when it may."""
+    if classify(translation) != "CHT":
+        return "value is not Traditional Chinese"
+    if protected_tokens(source) != protected_tokens(translation):
+        return "tags, placeholders, numbers or line breaks differ"
+    return None
+
+
+def glossary_index(entries, limit_words=_MAX_TERM_WORDS):
+    """{casefolded words joined by space: (EN, CHT)} of the short entries of a harvested dictionary."""
+    index = {}
+    for en, cht in entries.items():
+        words = _WORD.findall(en)
+        if 0 < len(words) <= limit_words and len(en) <= 80 and en.strip() == en:
+            index.setdefault(" ".join(w.casefold() for w in words), (en, cht))
+    return index
+
+
+def glossary_hits(text, index, limit=14):
+    """Glossary terms that occur in `text` (longest first, no term inside an already taken longer one).
+    Returns [[EN, CHT], ...] so a translator reuses established names."""
+    words = [w.casefold() for w in _WORD.findall(text)]
+    taken = [False] * len(words)
+    hits = []
+    for size in range(min(_MAX_TERM_WORDS, len(words)), 0, -1):
+        for start in range(len(words) - size + 1):
+            if any(taken[start:start + size]):
+                continue
+            found = index.get(" ".join(words[start:start + size]))
+            if found and found[0].casefold() != " ".join(words).casefold():
+                hits.append(list(found))
+                taken[start:start + size] = [True] * size
+    return hits[:limit]
+
+
+def todo_batches(sc, known=(), skip_mods=(), size=300, index=None):
+    """Untranslated texts for a translator, in batches of about `size`.
+
+    Skips texts already in `known` (a dictionary) and gaps of mods whose names start with
+    `skip_mods`. Order: texts that a fill plugin can write first (non-localized plugin text), then
+    Interface/MCM text, then localized plugin text; inside a rank most repeated first. Each item
+    is {"en", "count", "class", "where", "terms"}; `where` is "record.subrecord plugin" for context.
+    """
+    known, skip_mods = set(known), tuple(skip_mods)
+    items = {}
+    for gap in sc.gaps:
+        if gap["text"] in known or (skip_mods and gap["mod"].startswith(skip_mods)):
+            continue
+        if gap["surface"] != "plugin_text":
+            rank = 1
+        elif sc.parsed[gap["parsed"]]["record"]["localized"]:
+            rank = 2
+        else:
+            rank = 0
+        item = items.get(gap["text"])
+        if item is None:
+            where = f"{gap['record']}.{gap['subrecord']} {gap['plugin']}"
+            item = items[gap["text"]] = {"en": gap["text"], "count": 0, "class": gap["class"],
+                                         "where": where, "rank": rank}
+        item["count"] += 1
+        item["rank"] = min(item["rank"], rank)
+    ordered = sorted(items.values(), key=lambda i: (i["rank"], -i["count"], i["en"]))
+    for item in ordered:
+        item["terms"] = glossary_hits(item["en"], index) if index and item["class"] == "EN" else []
+    return [ordered[i:i + size] for i in range(0, len(ordered), size)]
+
+
+def merge_batch(batch, answers, dictionary):
+    """Add the valid answers of one batch to `dictionary` (a {EN: CHT} dict, changed in place).
+
+    `batch` is the todo_batches list, `answers` {EN: CHT}. Returns {"added", "problems"}: an answer
+    for a text that is not in the batch, or one that fails batch_problems, is not added.
+    """
+    wanted = {item["en"] for item in batch}
+    added, problems = 0, []
+    for en, cht in answers.items():
+        reason = "not in this batch" if en not in wanted else batch_problems(en, cht)
+        if reason:
+            problems.append({"en": en, "cht": cht, "reason": reason})
+        else:
+            added += en not in dictionary
+            dictionary[en] = cht
+    return {"added": added, "problems": problems}
+
+
+def save_dictionary(path, entries):
+    """Write the hand dictionary: sorted keys, UTF-8, LF, so reruns give identical bytes."""
+    path = Path(path)
+    existing = {}
+    if path.is_file():
+        existing = json.loads(path.read_text(encoding="utf-8-sig"))
+    existing["entries"] = dict(sorted(entries.items()))
+    existing.setdefault("schema", "modops.cht-dictionary.v1")
+    path.write_text(json.dumps(existing, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
+
+
+# ---------------------------------------------------------------- what is still missing
+
+def cht_todo(sc, filled=(), dictionary=None, *, excluded_texts=()):
+    """Untranslated strings that remain after a fill, grouped by mod for a translator.
+
+    Per mod: unique texts, occurrence counts and one context sample. Optional exact-text
+    exclusions preserve an existing human-reviewed dev-label list, not a new heuristic.
+    Surface counts distinguish localized tables from inline plugin text. Known unfilled
+    dictionary entries remain suggestions.
+    """
+    dictionary = dictionary or {}
+    filled = set(filled)
+    excluded_texts = set(excluded_texts)
+    excluded, surfaces, mod_surfaces = defaultdict(int), defaultdict(int), defaultdict(lambda: defaultdict(int))
+    mods = defaultdict(dict)
+    for index, gap in enumerate(sc.gaps):
+        if index in filled:
+            continue
+        if gap["class"] not in ("EN", "CHS"):
+            continue
+        if gap["text"] in excluded_texts:
+            excluded[gap["text"]] += 1
+            continue
+        surface = "localized_strings" if gap.get("string_id") is not None else gap["surface"]
+        surfaces[surface] += 1
+        mod_surfaces[gap["mod"]][surface] += 1
+        entry = mods[gap["mod"]].get(gap["text"])
+        if entry is None:
+            entry = {"text": gap["text"], "count": 0, "class": gap["class"],
+                     "context": {"surface": gap["surface"], "plugin": gap["plugin"], "formid": gap["formid"],
+                                 "record": gap["record"], "subrecord": gap["subrecord"]}}
+            if gap["text"] in dictionary:
+                entry["suggestion"] = dictionary[gap["text"]]
+            mods[gap["mod"]][gap["text"]] = entry
+        entry["count"] += 1
+    rows = []
+    for mod, texts in mods.items():
+        entries = sorted(texts.values(), key=lambda e: (-e["count"], e["text"]))
+        rows.append({"mod": mod, "strings": sum(e["count"] for e in entries), "unique": len(entries),
+                     "surfaces": dict(sorted(mod_surfaces[mod].items())), "entries": entries})
+    rows.sort(key=lambda r: (-r["unique"], r["mod"].casefold()))
+    return {"schema": "modops.cht-todo.v1", "profile": sc.ctx.profile,
+            "strings": sum(r["strings"] for r in rows), "unique": sum(r["unique"] for r in rows),
+            "surfaces": dict(sorted(surfaces.items())),
+            "excluded": {"strings": sum(excluded.values()), "unique": len(excluded)},
+            "mods": rows}
+
+
+def cht_pipeline_inputs(ctx, dictionary_path=None, scan=None, *, excluded_texts=()):
+    """Content fingerprint inputs, including BSA members and their provider/order identities.
+
+    An installing caller must include this manifest in its own cache key. Hash only resource
+    members the pipeline can read, not multi-GB texture payloads unrelated to localization.
+    """
+    from modops import BASE_MASTERS
+    from modops_conflicts import ordered_mods, plugin_paths
+    sc = scan
+    if sc is None:
+        sc = Scan()
+        sc.ctx, sc.enabled, sc.cache = ctx, ordered_mods(ctx.profile_dir), {}
+        sc.priority = {m: i for i, m in enumerate(sc.enabled)}
+        sc.visible = plugin_paths(ctx.mo2, ctx.game, sc.enabled)
+        order = list(dict.fromkeys([*BASE_MASTERS, *active_plugins(ctx.profile_dir)]))
+        sc.providers, sc.runtime = runtime_resources(ctx, sc.enabled, [n for n in order if n.casefold() in sc.visible])
+    paths = {item["path"] for item in sc.visible.values()}
+    for chain in plugin_copies(sc).values():
+        paths.update(copy["path"] for copy in chain)
+    hand = Path(dictionary_path) if dictionary_path else Path(__file__).resolve().parents[1] / "config/cht-dictionary.json"
+    paths.update((hand, Path(__file__), Path(__import__("modops_conflicts").__file__)))
+    files = {}
+    for path in sorted(paths):
+        if path.is_file():
+            with path.open("rb") as handle:
+                files[str(path)] = hashlib.file_digest(handle, "sha256").hexdigest()
+        else:
+            files[str(path)] = None
+    resources = {rel: [{"mod": mod, "source": str(source),
+                        "sha256": hashlib.sha256(source.read_bytes()).hexdigest()}
+                       for mod, source in chain]
+                 for rel, chain in sorted(sc.providers.items())}
+    return {"language": "english", "enabled_low_first": sc.enabled,
+            "active_plugins": active_plugins(ctx.profile_dir), "runtime": sc.runtime,
+            "files": files, "resources": resources, "excluded_texts": sorted(set(excluded_texts))}
+
+
+def cht_pipeline(ctx, out_dir, dictionary_path=None, *, excluded_texts=()):
+    """Harvest, merge with the hand dictionary, fit-check, fill and project, then write the files.
+
+    Writes reports and the complete `fill/` mod: ESPs, Interface/Translations, and Strings.
+    The mod is NOT installed. The caller must package resource_files as well as plugin files,
+    enable it last, and include cht_pipeline_inputs in its installation cache fingerprint.
+    """
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    sc = scan_profile(ctx)
+    hand_path = Path(dictionary_path) if dictionary_path else Path(__file__).resolve().parents[1] / "config" / "cht-dictionary.json"
+    hand = load_dictionary(hand_path)
+    harvested = harvest_dictionary(sc)
+    merged = merge_dictionary(hand, harvested["entries"])
+    fits = fit_table(sc)
+    excluded_texts = tuple(sorted(set(excluded_texts)))
+    inputs = cht_pipeline_inputs(ctx, hand_path, sc, excluded_texts=excluded_texts)
+    fingerprint = hashlib.sha256(json.dumps(inputs, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()
+    fill = build_cht_fill(ctx, merged, out_dir / "fill" / FILL_NAME, scan=sc)
+    after = scan_profile(ctx, extra=[(Path(f["path"]).name, f["path"]) for f in fill["files"]],
+                         extra_resources=[(f["relative"], f["path"]) for f in fill["resource_files"]])
+    before, now = sc.report["overall"], after.report["overall"]
+    todo = cht_todo(after, dictionary=merged, excluded_texts=excluded_texts)
+    summary = {
+        "schema": "modops.cht-fill.v1", "profile": ctx.profile,
+        "fingerprint": fingerprint, "inputs": inputs,
+        "dictionary": {"hand": len(hand), "harvested": len(harvested["entries"]), "merged": len(merged),
+                       "conflicts": len(harvested["conflicts"]), "sources": harvested["sources"],
+                       "rejected_entries": fill["rejected_entries"][:50],
+                       "rejected_count": len(fill["rejected_entries"])},
+        "identifiers": {"skipped": before["ID"], "en_with_identifiers": before["EN"] + before["ID"],
+                        "en_without_identifiers": before["EN"]},
+        "fill": {"files": fill["files"], "records": fill["records"], "strings": fill["strings"],
+                 "resource_files": fill["resource_files"], "surface_strings": fill["surface_strings"],
+                 "skipped": fill["skipped"], "load_order": "load the whole fill mod and its plugins last"},
+        "coverage": {"before": {k: before[k] for k in ("CHT", "CHS", "EN", "ID", "OTHER", "untranslated", "percent_cht")},
+                     "after": {k: now[k] for k in ("CHT", "CHS", "EN", "ID", "OTHER", "untranslated", "percent_cht")}},
+        "todo": {"strings": todo["strings"], "unique": todo["unique"], "mods": len(todo["mods"])},
+        "fit": {"rows": len(fits), "match": sum(1 for r in fits if r["fit"] == "MATCH"),
+                "stale": sum(1 for r in fits if r["fit"] == "STALE"),
+                "unknown": sum(1 for r in fits if r["fit"] == "UNKNOWN")}}
+
+    def dump(name, data):
+        (out_dir / name).write_text(json.dumps(data, ensure_ascii=False, indent=2, sort_keys=False) + "\n",
+                                    encoding="utf-8", newline="\n")
+    dump("cht-fit.json", fits)
+    dump("cht-dictionary-harvested.json", {"schema": "modops.cht-dictionary.v1", **harvested})
+    dump("cht-fill-summary.json", summary)
+    dump("cht-todo.json", todo)
+    summary["scan_after"] = after
+    return summary
+
+
+def render_markdown(report, mod_limit=None):
+    o = report["overall"]
+    pct = lambda v: "n/a" if v is None else f"{v:.2f}%"
+    lines = ["# Traditional Chinese coverage", "",
+             f"Profile `{report['profile']}`: {report['plugins_scanned']} plugins scanned, "
+             f"**{pct(o['percent_cht'])} CHT** ({o['CHT']} CHT, {o['CHS']} CHS, {o['EN']} EN, "
+             f"{o['ID']} editor-style identifiers skipped, {o['OTHER']} other, "
+             f"{o['overridden']} overridden by a later plugin, "
+             f"{o['unresolved']} unresolved string IDs). Untranslated = EN + CHS = **{o['untranslated']}**. "
+             "Read-only; plugins are never edited.", "",
+             "## By surface", "", "| Surface | CHT | CHS | EN | ID | OTHER | Unresolved | % CHT |",
+             "|---|---:|---:|---:|---:|---:|---:|---:|"]
+    for name, c in sorted(report["surfaces"].items()):
+        lines.append(f"| {name} | {c['CHT']} | {c['CHS']} | {c['EN']} | {c['ID']} | {c['OTHER']} | {c['unresolved']} "
+                     f"| {pct(c['percent_cht'])} |")
+    lines += ["", "## Mods by untranslated strings", "",
+              "| Mod | Untranslated | CHT | CHS | EN | ID | OTHER | % CHT | Plugins |",
+              "|---|---:|---:|---:|---:|---:|---:|---:|---|"]
+    for m in report["mods"][:mod_limit]:
+        t = m["totals"]
+        lines.append(f"| {m['mod']} | {m['untranslated']} | {t['CHT']} | {t['CHS']} | {t['EN']} | {t['ID']} | {t['OTHER']} "
+                     f"| {pct(m['percent_cht'])} | {', '.join(m['plugins'])} |")
+    lines += ["", "## First untranslated samples", ""]
+    for m in report["mods"]:
+        if not m["untranslated"]:
+            break
+        lines.append(f"### {m['mod']} ({m['untranslated']})")
+        for s in m["samples"][:5]:
+            text = s["text"].replace("|", "\\|").replace("\n", " ")
+            lines.append(f"- `{s['plugin']}` {s['formid']} {s['record']}.{s['subrecord']}: {text}")
+        lines.append("")
+    lines += ["## Interface translation files", "",
+              "| File | English from | Chinese from | Keys | Missing in Chinese |", "|---|---|---|---:|---:|"]
+    for t in report["translation_files"]:
+        lines.append(f"| {t['file']} | {t['english_provider']} | {t['chinese_provider'] or '-'} | "
+                     f"{t['keys']} | {'-' if t['missing_in_chinese'] is None else t['missing_in_chinese']} |")
+    lines += ["", "## MCM config.json", "", "| File | Provider | Strings | CJK | `$key` references |",
+              "|---|---|---:|---:|---:|"]
+    for e in report["mcm_configs"]:
+        lines.append(f"| {e['file']} | {e['provider']} | {e['strings']} | {e['cjk']} | {e['keyed']} |")
+    if report["active_plugins_not_found"]:
+        lines += ["", "## Active plugins with no file found", ""] + [f"- {n}" for n in report["active_plugins_not_found"]]
+    problems = [(m["mod"], p) for m in report["mods"] for p in m["problems"]]
+    if problems:
+        lines += ["", "## Problems", ""] + [f"- {mod}: {p}" for mod, p in problems]
+    return "\n".join(lines) + "\n"
+
+
+def write_report(report, out_dir):
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    (out_dir / "modops-translate.json").write_text(
+        json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
+    (out_dir / "modops-translate.md").write_text(render_markdown(report), encoding="utf-8", newline="\n")
+    return out_dir / "modops-translate.json", out_dir / "modops-translate.md"
+
+
+def run(args, out_dir=None):
+    """Entry for the controller: `args` is the usual modops argparse namespace (mo2, game_root,
+    profile, ...). Writes modops-translate.json/.md into the profile folder (or `out_dir`)."""
+    import modops
+    ctx = modops.Context(args)
+    if not ctx.profile_dir.is_dir():
+        raise modops.ModopsError("MO2 profile does not exist")
+    report = build_report(ctx)
+    json_path, md_path = write_report(report, out_dir or ctx.profile_dir)
+    o = report["overall"]
+    print(f"[translate] {report['plugins_scanned']} plugins: {o['percent_cht']}% CHT, "
+          f"{o['untranslated']} untranslated (EN {o['EN']}, CHS {o['CHS']}); {md_path}")
+    return 0
+
+
+def main(argv=None):
+    import argparse
+    parser = argparse.ArgumentParser(description=__doc__)
+    for name in ("mo2", "game-root", "ini-dir", "backup-dir", "tools-dir", "downloads", "catalog"):
+        parser.add_argument(f"--{name}", default=None)
+    parser.add_argument("--profile", required=True)
+    parser.add_argument("--out", default=None, help="report folder (default: the profile folder)")
+    parser.add_argument("--fill-dir", default=None,
+                        help="also harvest the dictionary, build the fill plugin(s) and cht-todo.json here")
+    parser.add_argument("--dictionary", default=None,
+                        help="hand dictionary (default: config/cht-dictionary.json)")
+    args = parser.parse_args(argv)
+    code = run(args, out_dir=args.out)
+    if args.fill_dir:
+        import modops
+        summary = cht_pipeline(modops.Context(args), args.fill_dir, args.dictionary)
+        c = summary["coverage"]
+        print(f"[translate] fill: {summary['fill']['strings']} strings in {summary['fill']['records']} records, "
+              f"{len(summary['fill']['files'])} plugin(s); CHT {c['before']['percent_cht']}% -> "
+              f"{c['after']['percent_cht']}%; {summary['todo']['unique']} unique texts left for a translator")
+    return code
+
+
+if __name__ == "__main__":
+    import sys
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    raise SystemExit(main())

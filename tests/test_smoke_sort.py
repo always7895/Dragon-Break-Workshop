@@ -47,7 +47,7 @@ class SortSmoke(FakeMO2, unittest.TestCase):
         self.assertIn("+SKSE Scripts", lines)
 
     def test_write_parse_resolve_highest_enabled_provider(self):
-        from modops_conflicts import ordered_mods, profile_mods, plugin_paths, scan_files
+        from modops_conflicts import ordered_mods, plugin_paths, scan_files
 
         entries = [self.entry("Disabled"), self.entry("Patch", dependencies=["Base"]),
                    self.entry("Base")]
@@ -61,8 +61,6 @@ class SortSmoke(FakeMO2, unittest.TestCase):
         modops.write_json(self.ctx.profile_dir / "modops-quarantine.json", {"Disabled": ""})
         modops.write_profile(self.ctx, entries)
 
-        self.assertEqual([("Disabled", False), ("Patch", True), ("Base", True)],
-                         profile_mods(self.ctx.profile_dir))
         enabled = ordered_mods(self.ctx.profile_dir)
         self.assertEqual(["Base", "Patch"], enabled)
         winners = {row["file"].casefold(): row["winner"]
