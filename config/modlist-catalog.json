@@ -6062,5 +6062,16 @@
   "grass_precache": true,
   "min_disk_multiplier": 2.5,
   "grass_timeout_seconds": 10800
+ },
+ "qa_tools": {
+  "coc_on_load": {
+   "repo": "Dylbill-Iroh/Skyrim_CocOnLoad",
+   "commit": "7b27b1c44659d5e67e94e733d0800eda02b6ac49",
+   "files": {
+    "SKSE/Plugins/CocOnLoad.dll": "c8899687e083913484be68d26ffe138f134777a92fb083788d65efcd3482c72d",
+    "SKSE/Plugins/CocOnLoad.ini": "87a1a7e12a4eae5c703b31388fb46c8a24f1d83bd7dc42c9407d95cf1bfdfc22"
+   },
+   "source": "https://github.com/Dylbill-Iroh/Skyrim_CocOnLoad/tree/7b27b1c44659d5e67e94e733d0800eda02b6ac49"
+  }
  }
 }

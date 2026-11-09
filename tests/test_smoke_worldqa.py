@@ -1,5 +1,9 @@
+import hashlib
+import http.client
+import io
 import json
 import os
+import time
 import subprocess
 import unittest
 from pathlib import Path
@@ -87,9 +91,9 @@ class ProfileIniSmoke(WorldQaSmoke):
         original = "[General]\r\nsLanguage=ENGLISH\r\n\r\n[Papyrus]\r\nbEnableLogging=0\r\n".encode()
         ini.write_bytes(original)
         with self.assertRaises(RuntimeError):
-            with wq.ProfileIni(ini, wq.ini_overrides("ini")["Skyrim.ini"]):
+            with wq.ProfileIni(ini, wq.ini_overrides()["Skyrim.ini"]):
                 text = ini.read_text(encoding="utf-8")
-                self.assertIn("sStartingConsoleCommand = coc riverwood", text)
+                self.assertNotIn("sStartingConsoleCommand", text)
                 self.assertIn("bEnableLogging = 1", text)
                 self.assertIn("sLanguage=ENGLISH", text)
                 raise RuntimeError("probe crashed")
@@ -98,7 +102,7 @@ class ProfileIniSmoke(WorldQaSmoke):
 
     def test_absent_ini_is_removed_again(self):
         ini = self.ctx.profile_dir / "Skyrim.ini"
-        with wq.ProfileIni(ini, wq.ini_overrides("ini")["Skyrim.ini"]):
+        with wq.ProfileIni(ini, wq.ini_overrides()["Skyrim.ini"]):
             self.assertTrue(ini.is_file())
         self.assertFalse(ini.exists())
         self.assertEqual([], [p.name for p in ini.parent.glob("*.modops-worldqa*")])
@@ -107,7 +111,7 @@ class ProfileIniSmoke(WorldQaSmoke):
         ini = self.ctx.profile_dir / "Skyrim.ini"
         prefs = self.ctx.profile_dir / "SkyrimPrefs.ini"
         ini.write_bytes(b"[Papyrus]\nbEnableLogging=0\n")  # prefs is absent
-        for name, settings in wq.ini_overrides("ini").items():
+        for name, settings in wq.ini_overrides().items():
             wq.ProfileIni(self.ctx.profile_dir / name, settings).__enter__()  # never __exit__: hard kill
         self.assertIn("bEnableLogging = 1", ini.read_text(encoding="utf-8"))
         self.assertTrue(prefs.is_file())
@@ -138,7 +142,7 @@ class ProfileIniSmoke(WorldQaSmoke):
             return real(path, data)
         with mock.patch.object(Path, "write_bytes", truncating):
             with self.assertRaises(OSError) as raised:
-                wq.ProfileIni(ini, wq.ini_overrides("ini")["Skyrim.ini"]).__enter__()
+                wq.ProfileIni(ini, wq.ini_overrides()["Skyrim.ini"]).__enter__()
         self.assertNotIsInstance(raised.exception, wq.RestoreFailed)
         self.assertEqual(original, ini.read_bytes())
         self.assertEqual([], [p.name for p in ini.parent.glob("*.modops-worldqa*")])
@@ -155,38 +159,237 @@ class ProfileIniSmoke(WorldQaSmoke):
             return real(path, data)
         with mock.patch.object(Path, "write_bytes", broken):
             with self.assertRaises(wq.RestoreFailed):
-                wq.ProfileIni(ini, wq.ini_overrides("ini")["Skyrim.ini"]).__enter__()
+                wq.ProfileIni(ini, wq.ini_overrides()["Skyrim.ini"]).__enter__()
         self.assertEqual(["Skyrim.ini"], wq.restore_stale_overrides(self.ctx.profile_dir))
         self.assertEqual(original, ini.read_bytes())
 
 
 class ScenarioSmoke(unittest.TestCase):
-    def test_ini_mode_types_only_coc_riverwood_and_enables_papyrus_logging(self):
-        skyrim = wq.ini_overrides("ini")["Skyrim.ini"]
-        self.assertEqual("coc riverwood", skyrim[("General", "sStartingConsoleCommand")])
-        self.assertEqual("1", skyrim[("Papyrus", "bEnableLogging")])
-        self.assertEqual({("General", "sStartingConsoleCommand"), ("Papyrus", "bEnableLogging")}, set(skyrim))
-
-    def test_console_mode_never_sets_the_startup_command(self):
-        self.assertNotIn(("General", "sStartingConsoleCommand"), wq.ini_overrides("console")["Skyrim.ini"])
+    def test_the_ini_override_only_enables_papyrus_logging_and_never_sets_a_startup_command(self):
+        self.assertEqual({("Papyrus", "bEnableLogging"): "1"}, wq.ini_overrides()["Skyrim.ini"])
 
     def test_qa_launch_stops_autosaves_and_never_redirects_the_save_path(self):
-        overrides = wq.ini_overrides("ini")
+        overrides = wq.ini_overrides()
         prefs = overrides["SkyrimPrefs.ini"]
         self.assertEqual("0", prefs[("MAIN", "bSaveOnTravel")])
         self.assertEqual("0", prefs[("MAIN", "bSaveOnRest")])
         self.assertGreater(float(prefs[("SaveGame", "fAutosaveEveryXMins")]), 1000)
         self.assertFalse(any(k[1].casefold() == "slocalsavepath" for s in overrides.values() for k in s))
 
-    def test_startup_command_is_typeable_for_the_keyboard_path(self):
-        self.assertTrue(all(ch in wq.TYPE_SCAN for ch in wq.STARTUP_COMMAND.lower()))
-        self.assertNotIn(";", wq.STARTUP_COMMAND)
+
+DLL_BYTES = b"MZ fake CocOnLoad.dll"
+INI_TEXT = ("[Main]\n;coc location, eg Riverwood\nsCocLocation=\nbAutoExecute=0\nbAutoSetCocLocation=1\n"
+            "sSetCocLocationConsoleCommand=SetCocOnLoadLocation to\n\n[LOG]\niMinLevel=1\n")
+HEADER_OK = {"status": "HEADER_OK", "compatible": True, "reason": "valid runtime independence declaration",
+             "address_library_independent": True, "signature_independent": False,
+             "exact_runtime_match": False, "runtime_versions": ["0x01000000", "0x01000000"]}
+COMMIT = "7b27b1c44659d5e67e94e733d0800eda02b6ac49"
+
+
+class QaModSmoke(WorldQaSmoke):
+    """The QA-only COC On Load mod: pinned download, modlist/plugins restore, write_profile and prune."""
+
+    def setUp(self):
+        super().setUp()
+        self.genuine = {wq.COC_DLL: DLL_BYTES, wq.COC_INI: INI_TEXT.encode()}
+        self.served = dict(self.genuine)
+        self.urls = []
+        self.pin()
+
+        def urlopen(request, timeout=None):
+            self.urls.append(request.full_url)
+            return io.BytesIO(self.served[request.full_url.split("/Data/", 1)[1]])
+        for patcher in (mock.patch.object(modops.urllib.request, "urlopen", urlopen),
+                        mock.patch.object(stability, "parse_skse_version", return_value=dict(HEADER_OK))):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def pin(self, **changes):
+        block = {"repo": "Owner/Repo", "commit": COMMIT, "source": "https://example.invalid/",
+                 "files": {rel: hashlib.sha256(data).hexdigest() for rel, data in self.genuine.items()}}
+        block.update(changes)
+        catalogue = {"schema": "modops.modlist-catalog.v1", "entries": []}
+        catalogue["qa_tools"] = {wq.COC_TOOL: block}
+        modops.write_json(self.base / "catalog.json", catalogue)
+
+    @property
+    def mod(self):
+        return self.mo2 / "mods" / wq.COC_MOD
+
+    def test_the_mod_is_built_from_the_pinned_commit_with_the_qa_settings_and_the_distributed_keys(self):
+        info = wq.ensure_qa_mod(self.ctx)
+        base = f"https://raw.githubusercontent.com/Owner/Repo/{COMMIT}/Data/"
+        self.assertEqual([base + wq.COC_DLL, base + wq.COC_INI], sorted(self.urls))
+        self.assertEqual(DLL_BYTES, (self.mod / wq.COC_DLL).read_bytes())
+        ini = (self.mod / wq.COC_INI).read_text(encoding="utf-8")
+        for line in ("sCocLocation = riverwood", "bAutoExecute = 1", "bAutoSetCocLocation = 0",
+                     ";coc location, eg Riverwood", "sSetCocLocationConsoleCommand=SetCocOnLoadLocation to",
+                     "[LOG]\niMinLevel=1"):
+            self.assertIn(line, ini)
+        self.assertEqual((wq.COC_MOD, COMMIT), (info["mod"], info["commit"]))
+        self.assertEqual(("HEADER_OK", True), (info["header"]["status"], info["header"]["address_library_independent"]))
+
+    def test_a_second_run_uses_the_cache_and_repairs_a_tampered_mod(self):
+        wq.ensure_qa_mod(self.ctx)
+        fetched = len(self.urls)
+        (self.mod / wq.COC_DLL).write_bytes(b"tampered")
+        (self.mod / wq.COC_INI).write_text("junk", encoding="utf-8")
+        wq.ensure_qa_mod(self.ctx)
+        self.assertEqual(fetched, len(self.urls))
+        self.assertEqual(DLL_BYTES, (self.mod / wq.COC_DLL).read_bytes())
+        self.assertIn("sCocLocation = riverwood", (self.mod / wq.COC_INI).read_text(encoding="utf-8"))
+
+    def test_a_damaged_cache_entry_is_downloaded_again_not_trusted(self):
+        wq.ensure_qa_mod(self.ctx)
+        cached = next((self.mo2 / "modops" / "qa-tools").rglob("CocOnLoad.dll"))
+        cached.write_bytes(b"damaged")
+        (self.mod / wq.COC_DLL).unlink()
+        wq.ensure_qa_mod(self.ctx)
+        self.assertEqual(3, len(self.urls))
+        self.assertEqual(DLL_BYTES, (self.mod / wq.COC_DLL).read_bytes())
+
+    def test_a_hash_mismatch_refuses_and_installs_nothing(self):
+        for rel in (wq.COC_DLL, wq.COC_INI):
+            with self.subTest(file=rel):
+                self.served[rel] = b"not what the catalogue pins"
+                with self.assertRaises(wq.QaToolError) as raised:
+                    wq.ensure_qa_mod(self.ctx)
+                self.assertIn("SHA256 mismatch", str(raised.exception))
+                self.assertFalse(self.mod.exists())
+                cache = self.mo2 / "modops" / "qa-tools" / f"{wq.COC_TOOL}-{COMMIT[:12]}"
+                self.assertFalse((cache / rel).exists())  # the mismatching file is never cached
+                self.assertEqual([], list(cache.rglob("*.part")))
+                self.served[rel] = self.genuine[rel]
+
+    def test_a_truncated_or_failed_download_refuses_instead_of_escaping(self):
+        for error in (http.client.IncompleteRead(b"ab", 10), http.client.BadStatusLine("x"),
+                      ConnectionResetError("reset"), TimeoutError("timed out")):
+            with self.subTest(error=type(error).__name__):
+                response = mock.MagicMock()
+                response.__enter__.return_value.read.side_effect = error
+                with mock.patch.object(modops.urllib.request, "urlopen", return_value=response):
+                    with self.assertRaises(wq.QaToolError) as raised:
+                        wq.ensure_qa_mod(self.ctx)
+                self.assertIn(type(error).__name__, str(raised.exception))
+                self.assertFalse(self.mod.exists())
+
+    def test_a_header_that_does_not_declare_this_runtime_refuses_before_installing(self):
+        stability.parse_skse_version.return_value = {
+            "status": "HEADER_BAD", "compatible": False, "reason": "declared runtimes exclude the installed runtime"}
+        with self.assertRaises(wq.QaToolError) as raised:
+            wq.ensure_qa_mod(self.ctx)
+        self.assertIn("HEADER_BAD", str(raised.exception))
+        self.assertFalse(self.mod.exists())
+
+    def test_a_missing_or_malformed_catalogue_pin_refuses_without_any_download(self):
+        good = {rel: hashlib.sha256(data).hexdigest() for rel, data in self.genuine.items()}
+        for label, changes in (("short commit", {"commit": "7b27b1c4"}),
+                               ("bad hash", {"files": {**good, wq.COC_DLL: "abc"}}),
+                               ("missing file", {"files": {wq.COC_DLL: good[wq.COC_DLL]}}),
+                               ("bad repo", {"repo": "../x"})):
+            with self.subTest(label):
+                self.pin(**changes)
+                with self.assertRaises(wq.QaToolError):
+                    wq.ensure_qa_mod(self.ctx)
+        modops.write_json(self.base / "catalog.json", {"schema": "modops.modlist-catalog.v1", "entries": []})
+        with self.assertRaises(wq.QaToolError):
+            wq.ensure_qa_mod(self.ctx)
+        self.assertEqual([], self.urls)
+        self.assertFalse(self.mod.exists())
+
+    def test_the_qa_line_goes_first_after_the_header_and_replaces_a_leftover_line(self):
+        modlist = self.ctx.profile_dir / "modlist.txt"
+        qa = wq.COC_MOD
+        for original, expected in (
+                (f"# header\r\n+ModA\r\n-ModC\r\n", f"# header\r\n+{qa}\r\n+ModA\r\n-ModC\r\n"),
+                (f"+ModA\n-{qa}\n+ModB\n", f"+{qa}\n+ModA\n+ModB\n"),
+                ("# header", f"# header\n+{qa}\n"),
+                (f"# header\n+{qa}\n+ModA\n", f"# header\n+{qa}\n+ModA\n")):
+            with self.subTest(original=original):
+                modlist.write_bytes(original.encode())
+                with wq.QaModList(modlist):
+                    self.assertEqual(expected, modlist.read_bytes().decode())
+                self.assertEqual(original.encode(), modlist.read_bytes())
+
+    def test_an_exception_restores_modlist_and_plugins_even_after_mo2_rewrote_them(self):
+        profile = self.ctx.profile_dir
+        originals = {"modlist.txt": b"# h\n+ModA\n", "plugins.txt": b"*A.esp\n"}
+        for name, data in originals.items():
+            (profile / name).write_bytes(data)
+        with self.assertRaises(RuntimeError):
+            with wq.ProfileFile(profile / "plugins.txt"), wq.QaModList(profile / "modlist.txt"):
+                for name in originals:
+                    (profile / name).write_bytes(b"MO2 rewrote this")
+                raise RuntimeError("probe crashed")
+        self.assertEqual(originals, {name: (profile / name).read_bytes() for name in originals})
+        self.assertEqual([], [p.name for p in profile.glob("*.modops-worldqa*")])
+
+    def test_a_killed_run_is_repaired_by_the_next_restore_for_modlist_and_plugins(self):
+        profile = self.ctx.profile_dir
+        originals = {"modlist.txt": b"# h\n+ModA\n", "plugins.txt": b"*A.esp\n"}
+        for name, data in originals.items():
+            (profile / name).write_bytes(data)
+        wq.ProfileFile(profile / "plugins.txt").__enter__()  # never __exit__: hard kill
+        wq.QaModList(profile / "modlist.txt").__enter__()
+        self.assertIn(wq.COC_MOD, (profile / "modlist.txt").read_text(encoding="utf-8"))
+        self.assertEqual(["modlist.txt", "plugins.txt"], wq.restore_stale_overrides(profile))
+        self.assertEqual(originals, {name: (profile / name).read_bytes() for name in originals})
+        self.assertEqual([], wq.restore_stale_overrides(profile))
+
+    def test_a_missing_modlist_is_refused_and_leaves_nothing_behind(self):
+        modlist = self.ctx.profile_dir / "modlist.txt"
+        with self.assertRaises(FileNotFoundError):
+            wq.QaModList(modlist).__enter__()
+        self.assertFalse(modlist.exists())
+        self.assertEqual([], [p.name for p in self.ctx.profile_dir.glob("*.modops-worldqa*")])
+
+    def test_write_profile_never_enables_the_qa_mod_even_when_its_folder_exists(self):
+        wq.ensure_qa_mod(self.ctx)
+        (self.mo2 / "mods" / "Base").mkdir()
+        available, _plugins = modops.write_profile(self.ctx, [self.entry("Base")])
+        self.assertEqual(["Base"], available)
+        self.assertNotIn(wq.QA_MOD_PREFIX, (self.ctx.profile_dir / "modlist.txt").read_text(encoding="utf-8"))
+
+    def test_prune_keeps_the_qa_mod_and_still_removes_other_unlisted_mods(self):
+        wq.ensure_qa_mod(self.ctx)
+        for name in ("Keep", "Stray"):
+            (self.mo2 / "mods" / name).mkdir()
+        with mock.patch("builtins.print"):
+            report = modops.prune(self.ctx, [self.entry("Keep")], archives=False)
+        self.assertEqual(["Stray"], report["mods"])
+        self.assertTrue((self.mod / wq.COC_DLL).is_file())
+
+    def test_the_log_shows_whether_this_launch_loaded_the_plugin(self):
+        loaded = "plugin CocOnLoad.dll (00000001 CocOnLoad 01000010) loaded correctly (handle 7)"
+        init = "SKSE64 runtime: initialize (version = 2.3.1 01070680 01DC0000)\n"
+        other = "plugin Other.dll (00000001 Other 00000001) loaded correctly (handle 1)\n"
+        rejected = "plugin CocOnLoad.dll (00000001 CocOnLoad 01000010) reported as incompatible during load 0 (handle 0)"
+        log = self.ini / "SKSE" / "skse64.log"
+        log.parent.mkdir(parents=True, exist_ok=True)
+        since = time.time() - 100
+        cases = (("loaded", init + "checking plugin C:\\Data\\SKSE\\Plugins\\CocOnLoad.dll\n" + loaded + "\n", True),
+                 ("absent", init + other, False),
+                 ("rejected", init + rejected + "\n", False),
+                 ("only the previous launch loaded it", init + loaded + "\n" + init + other, False))
+        for label, text, expected in cases:
+            with self.subTest(label):
+                log.write_text(text, encoding="utf-8")
+                result = wq.coc_plugin_evidence(self.ctx, since)
+                self.assertEqual(expected, result["loaded"])
+                self.assertEqual(loaded if expected else None, result["line"])
+        log.write_text(init + rejected + "\n", encoding="utf-8")
+        self.assertEqual([rejected], wq.coc_plugin_evidence(self.ctx, since)["rejected_lines"])
+        log.write_text(init + loaded + "\n", encoding="utf-8")
+        os.utime(log, (since - 50, since - 50))  # written before this launch
+        self.assertFalse(wq.coc_plugin_evidence(self.ctx, since)["loaded"])
+        log.unlink()
+        self.assertFalse(wq.coc_plugin_evidence(self.ctx, since)["loaded"])
 
 
 class GuardSmoke(unittest.TestCase):
-    def sender(self, foreground, layout=0x0409):
+    def sender(self, foreground):
         events, sleeps = [], []
-        sender = wq.InputSender(4242, foreground_pid=lambda: foreground, foreground_layout=lambda: layout,
+        sender = wq.InputSender(4242, foreground_pid=lambda: foreground,
                                 send_scan=lambda code, up: events.append(("key", code, up)),
                                 send_mouse=lambda dx, dy: events.append(("mouse", dx, dy)),
                                 sleep=sleeps.append)
@@ -196,9 +399,7 @@ class GuardSmoke(unittest.TestCase):
     def test_nothing_is_sent_while_another_window_is_foreground(self):
         sender, events = self.sender(foreground=999)
         for action in (lambda: sender.key("W"), lambda: sender.mouse(100, 0),
-                       lambda: sender.chord(["W", "LShift"], 100),
-                       lambda: sender.type_text("coc"),
-                       lambda: sender.console(["coc riverwood"])):
+                       lambda: sender.chord(["W", "LShift"], 100)):
             with self.assertRaises(wq.ForegroundLost):
                 action()
         self.assertEqual([], events)
@@ -207,7 +408,7 @@ class GuardSmoke(unittest.TestCase):
     def test_nothing_is_sent_when_no_window_is_foreground(self):
         sender, events = self.sender(foreground=None)
         with self.assertRaises(wq.ForegroundLost):
-            sender.key("Enter")
+            sender.key("W")
         self.assertEqual([], events)
 
     def test_walk_stops_without_input_when_skyrim_is_not_foreground(self):
@@ -247,19 +448,6 @@ class GuardSmoke(unittest.TestCase):
             sender.key("W", 2500)
         self.assertEqual([("key", 0x11, False), ("key", 0x11, True)], events)
 
-    def test_typed_character_and_shift_are_released_when_interrupted(self):
-        sender, events = self.sender(foreground=4242)
-        sender._sleep = mock.Mock(side_effect=KeyboardInterrupt)
-        with self.assertRaises(KeyboardInterrupt):
-            sender.type_text("c")
-        self.assertEqual([("key", 0x2E, False), ("key", 0x2E, True)], events)
-        events.clear()
-        with mock.patch.dict(wq.TYPE_SCAN, {"!": (0x02, True)}):
-            with self.assertRaises(KeyboardInterrupt):
-                sender.type_text("!")
-        self.assertEqual([("key", 0x2A, False), ("key", 0x02, False), ("key", 0x02, True), ("key", 0x2A, True)],
-                         events)
-
     def test_focus_lost_mid_chord_start_still_releases_the_pressed_key(self):
         sender, events = self.sender(foreground=4242)
         focus = iter([4242, 999])
@@ -267,13 +455,6 @@ class GuardSmoke(unittest.TestCase):
         with self.assertRaises(wq.ForegroundLost):
             sender.chord(["W", "LShift"], 100)
         self.assertEqual([("key", 0x11, False), ("key", 0x11, True)], events)
-
-    def test_console_refuses_every_non_english_layout_before_any_key(self):
-        for layout in (0x0404, 0x0804, None):  # Chinese (Taiwan, PRC) IME layouts, unknown
-            sender, events = self.sender(foreground=4242, layout=layout)
-            with self.assertRaises(wq.ImeActive):
-                sender.console(["coc riverwood"])
-            self.assertEqual([], events)
 
     def test_every_key_is_released_even_when_one_release_is_interrupted(self):
         sender, events = self.sender(foreground=4242)
@@ -298,16 +479,6 @@ class GuardSmoke(unittest.TestCase):
         with self.assertRaises(KeyboardInterrupt):
             sender.key("W")
         self.assertEqual([("key", 0x11, False), ("key", 0x11, True)], events)
-
-    def test_console_types_under_every_english_layout_and_does_not_close_the_console_again(self):
-        for layout in (0x0409, 0x0809, 0x0C09):
-            sender, events = self.sender(foreground=4242, layout=layout)
-            sender.console(["coc riverwood"])
-            downs = [code for _k, code, up in events if not up]
-            self.assertEqual(0x29, downs[0])
-            self.assertEqual([0x29], [d for d in downs if d == 0x29])  # ~ once: coc closes the console
-            self.assertEqual(0x1C, downs[-1])
-            self.assertEqual(len(downs), len([e for e in events if e[2]]))
 
 
 class CrashMappingSmoke(WorldQaSmoke):
@@ -485,10 +656,19 @@ class AdvisorySmoke(unittest.TestCase):
 class ProbeFlowSmoke(WorldQaSmoke):
     """live_world_probe against a fake launcher: no game, no MO2, no real input."""
 
-    def run_probe(self, *, pids, foreground=4242, layout=0x0409, signal=True, crash=None, mode="ini",
-                  dialog=None, calibrated=False, loaded=True, forbid_win32=False, dump_files=None,
-                  stop=None, walk_hook=None):
+    def run_probe(self, *, pids, foreground=4242, signal=True, crash=None, dialog=None, calibrated=False,
+                  loaded=True, forbid_win32=False, dump_files=None, stop=None, walk_hook=None, coc=None,
+                  qa_error=None, stale=False, mo2_busy=False, coc_failure=None):
         calls = {"scan": [], "mouse": []}
+        profile = self.ctx.profile_dir
+        for name, data in (("modlist.txt", b"# header\n+ModA\n-ModC\n"), ("plugins.txt", b"*A.esp\n")):
+            if not (profile / name).exists():
+                (profile / name).write_bytes(data)
+        self.original_lists = {name: (profile / name).read_bytes() for name in wq.PROFILE_LISTS}
+        if stale:  # a killed run left its enable line and the sidecars behind
+            wq.ProfileFile(profile / "plugins.txt").__enter__()
+            wq.QaModList(profile / "modlist.txt").__enter__()
+        self.launch_lists = {}
         popen = mock.Mock()
         popen.return_value.poll.return_value = 0
         self.launches, self.watches, self.polls_at_data_loaded = [], [], []
@@ -517,6 +697,7 @@ class ProbeFlowSmoke(WorldQaSmoke):
         def start(*_a, **_k):
             launched["yes"] = True
             self.launches.append(1)
+            self.launch_lists = {name: (profile / name).read_bytes() for name in wq.PROFILE_LISTS}
             return popen.return_value
 
         def latest_crash(_ctx, after=None):
@@ -549,7 +730,14 @@ class ProbeFlowSmoke(WorldQaSmoke):
             mock.patch.object(wq, "WORLD_SIGNAL_CALIBRATED", calibrated),
             mock.patch.object(wq, "SignalWatch", FakeWatch),
             mock.patch.object(wq, "_foreground_pid", return_value=foreground),
-            mock.patch.object(wq, "_foreground_layout", return_value=layout),
+            mock.patch.object(wq, "ensure_qa_mod", side_effect=qa_error,
+                              return_value={"mod": wq.COC_MOD, "commit": COMMIT, "header": dict(HEADER_OK)}),
+            mock.patch.object(wq, "coc_plugin_evidence", return_value=coc or {
+                "loaded": True, "line": "plugin CocOnLoad.dll (00000001 CocOnLoad 01000010) loaded correctly "
+                "(handle 7)", "rejected_lines": [], "log": "skse64.log"}),
+            mock.patch.object(wq, "coc_log_tail", return_value=["tail line"]),
+            mock.patch.object(wq, "mo2_running", return_value=mo2_busy),
+            mock.patch.object(wq, "coc_command_failure", return_value=coc_failure),
             mock.patch.object(wq, "_send_scan", lambda *a: calls["scan"].append(a)),
             mock.patch.object(wq, "_send_mouse", lambda *a: calls["mouse"].append(a)),
         ]
@@ -567,14 +755,15 @@ class ProbeFlowSmoke(WorldQaSmoke):
         for p in patches:
             p.start()
             self.addCleanup(p.stop)
-        result = wq.live_world_probe(self.ctx, mode=mode, walk_seconds=7, idle_seconds=0,
-                                     screenshots=False)
+        result = wq.live_world_probe(self.ctx, walk_seconds=7, idle_seconds=0, screenshots=False)
         return result, calls
 
     def assert_inis_restored(self):
         for name in wq.PROFILE_INIS:
             self.assertFalse((self.ctx.profile_dir / name).exists())
         self.assertEqual([], [p.name for p in self.ctx.profile_dir.glob("*.modops-worldqa*")])
+        self.assertEqual(self.original_lists,
+                         {name: (self.ctx.profile_dir / name).read_bytes() for name in wq.PROFILE_LISTS})
 
     def test_reaching_the_signal_is_only_unverified_until_the_signal_is_calibrated(self):
         result, calls = self.run_probe(pids=lambda: {4242})
@@ -589,12 +778,14 @@ class ProbeFlowSmoke(WorldQaSmoke):
         self.assertGreaterEqual(result["walk"]["seconds"], 7)
         self.assertTrue(calls["scan"] and calls["mouse"])
         self.assertTrue(result["evidence"]["data_loaded"])
+        self.assertTrue(result["evidence"]["coc_on_load"]["loaded"])
+        self.assertEqual(["tail line"], result["evidence"]["coc_on_load"]["log_tail"])
         labels = {s["label"] for s in result["evidence"]["calibration"]["samples"]}
         self.assertTrue({"menu", "signal", "final"} <= labels)
         self.assertEqual([True], [f["skyrim"] for f in result["evidence"]["foreground"]])
         timeline = [e["event"] for e in result["evidence"]["timeline"]]
-        self.assertEqual(["skyrim_started", "data_loaded", "menu_settled", "startup_command_from_ini",
-                          "world_signal", "walk_start", "walk_end", "idle_end"], timeline)
+        self.assertEqual(["skyrim_started", "data_loaded", "coc_plugin_loaded", "menu_settled", "world_signal",
+                          "walk_start", "walk_end", "idle_end"], timeline)
         self.assertIn("launched_at", result["evidence"])
         self.assertEqual({"done": True, "events": []}, result["evidence"]["papyrus"])
         self.assertEqual("forward", result["walk"]["log"][0]["action"])
@@ -606,14 +797,14 @@ class ProbeFlowSmoke(WorldQaSmoke):
         self.assertEqual(("PASS", "ALIVE"), (result["status"], result["reason"]))
         self.assertTrue(result["verified"])
 
-    def test_no_signal_is_a_timeout_not_a_crash_and_sends_no_input_in_ini_mode(self):
+    def test_no_signal_is_a_timeout_not_a_crash_and_sends_no_input(self):
         result, calls = self.run_probe(pids=lambda: {4242}, signal=False, calibrated=True)
         self.assertEqual(("UNVERIFIED", "WORLD_TIMEOUT"), (result["status"], result["reason"]))
         self.assertFalse(result["crashed"])
         self.assertEqual({"scan": [], "mouse": []}, calls)
         self.assert_inis_restored()
 
-    def test_not_foreground_in_ini_mode_still_waits_for_the_world_and_only_skips_the_walk(self):
+    def test_not_foreground_still_waits_for_the_world_and_only_skips_the_walk(self):
         result, calls = self.run_probe(pids=lambda: {4242}, foreground=999, calibrated=True)
         self.assertEqual(("UNVERIFIED", "NOT_FOREGROUND"), (result["status"], result["reason"]))
         self.assertFalse(result["crashed"])
@@ -638,25 +829,6 @@ class ProbeFlowSmoke(WorldQaSmoke):
         self.assertEqual(("CRASH", "PROCESS_EXIT"), (result["status"], result["reason"]))
         self.assertEqual({"scan": [], "mouse": []}, calls)
         self.assert_inis_restored()
-
-    def test_console_mode_without_foreground_sends_nothing(self):
-        result, calls = self.run_probe(pids=lambda: {4242}, foreground=999, mode="console")
-        self.assertEqual("NOT_FOREGROUND", result["reason"])
-        self.assertEqual({"scan": [], "mouse": []}, calls)
-
-    def test_console_mode_with_an_ime_layout_sends_nothing(self):
-        result, calls = self.run_probe(pids=lambda: {4242}, layout=0x0404, mode="console")
-        self.assertEqual(("UNVERIFIED", "IME_ACTIVE"), (result["status"], result["reason"]))
-        self.assertEqual({"scan": [], "mouse": []}, calls)
-
-    def test_console_mode_types_the_command_once_without_ini_typing(self):
-        result, calls = self.run_probe(pids=lambda: {4242}, mode="console")
-        self.assertEqual("WORLD_UNCALIBRATED", result["reason"])
-        self.assertEqual(0x29, calls["scan"][0][0])
-        typed = [code for code, up in calls["scan"][:30] if not up]  # the console takes exactly 30 events
-        self.assertEqual([0x29, 0x2E, 0x18, 0x2E, 0x39, 0x13, 0x17, 0x2F, 0x12, 0x13, 0x11, 0x18, 0x18, 0x20,
-                          0x1C], typed)  # ~ c o c <space> r i v e r w o o d Enter, no closing ~
-        self.assertNotIn(0x29, [code for code, up in calls["scan"][30:] if not up])
 
     def test_a_process_exit_is_a_crash_that_names_the_probable_mod(self):
         self.make_mods()
@@ -767,13 +939,129 @@ class ProbeFlowSmoke(WorldQaSmoke):
         self.assertIn("launched_at", result["evidence"])
         self.assertRegex(result["evidence"]["launched_at_local"], r"[+-]\d\d:\d\d$")
 
+    def test_the_qa_mod_is_enabled_for_the_launch_only_and_both_lists_come_back_byte_for_byte(self):
+        self.run_probe(pids=lambda: {4242})
+        self.assertEqual(f"# header\n+{wq.COC_MOD}\n+ModA\n-ModC\n".encode(), self.launch_lists["modlist.txt"])
+        self.assertEqual(self.original_lists["plugins.txt"], self.launch_lists["plugins.txt"])
+        self.assert_inis_restored()
+
+    def test_an_exception_in_the_probe_still_restores_modlist_and_plugins(self):
+        def boom():
+            raise RuntimeError("probe bug")
+        with self.assertRaises(RuntimeError):
+            self.run_probe(pids=lambda: {4242}, walk_hook=boom)
+        self.assert_inis_restored()
+
+    def test_a_stale_qa_modlist_from_a_killed_run_is_repaired_before_this_launch(self):
+        self.run_probe(pids=lambda: {4242}, stale=True)
+        self.assertEqual(f"# header\n+{wq.COC_MOD}\n+ModA\n-ModC\n".encode(), self.launch_lists["modlist.txt"])
+        self.assert_inis_restored()
+
+    def test_a_plugin_missing_from_skse64_log_is_unverified_and_nothing_is_walked(self):
+        rejected = ("plugin CocOnLoad.dll (00000001 CocOnLoad 01000010) reported as incompatible during load 0 "
+                    "(handle 0)")
+        coc = {"loaded": False, "line": None, "rejected_lines": [rejected], "log": "skse64.log"}
+        result, calls = self.run_probe(pids=lambda: {4242}, coc=coc)
+        self.assertEqual(("UNVERIFIED", "COC_PLUGIN_NOT_LOADED"), (result["status"], result["reason"]))
+        self.assertFalse(result["crashed"])
+        self.assertTrue(result["process_alive"])
+        self.assertEqual("loading", result["stage"])
+        self.assertEqual({"scan": [], "mouse": []}, calls)
+        self.assertEqual([rejected], result["evidence"]["coc_on_load"]["rejected_lines"])
+        self.assertEqual(["skyrim_started", "data_loaded"], [e["event"] for e in result["evidence"]["timeline"]])
+        self.assertNotIn("world_signal", result["evidence"])
+        self.assert_inis_restored()
+
+    def test_a_refused_qa_tool_launches_nothing_and_leaves_the_profile_untouched(self):
+        error = wq.QaToolError("SKSE/Plugins/CocOnLoad.dll: SHA256 mismatch")
+        result, _calls = self.run_probe(pids=lambda: {4242}, qa_error=error)
+        self.assertEqual(("UNVERIFIED", "QA_TOOL_REFUSED", "setup"),
+                         (result["status"], result["reason"], result["stage"]))
+        self.assertIn("SHA256 mismatch", result["error"])
+        self.assertEqual([], self.launches)
+        self.assert_inis_restored()
+
+    def test_a_crash_in_the_qa_plugin_names_the_qa_mod(self):
+        plugin = self.mo2 / "mods" / wq.COC_MOD / wq.COC_DLL
+        plugin.parent.mkdir(parents=True)
+        plugin.write_bytes(b"x")
+        log = self.ini / "SKSE" / "crash-qa.log"
+        log.parent.mkdir(parents=True)
+        log.write_text(crash_log("CALL STACK ([P]robable / [S]tack scan):\n" + frames([
+            ("P", "SkyrimSE.exe", "+0D2B8D8"), ("P", "CocOnLoad.dll", "+0001234")])), encoding="utf-8")
+        crash = {"log": str(log), "mtime": 1.0, "suspects": {}}
+        seen = iter([{4242}])
+        result, _calls = self.run_probe(pids=lambda: next(seen, set()), crash=crash)
+        self.assertEqual(("CRASH", "PROCESS_EXIT"), (result["status"], result["reason"]))
+        self.assertEqual(wq.COC_MOD, result["crash"]["mapping"]["probable_mod"])
+        self.assert_inis_restored()
+
+    def test_a_running_mo2_ends_the_run_before_any_profile_file_is_touched(self):
+        result, calls = self.run_probe(pids=lambda: {4242}, stale=True, mo2_busy=True)
+        self.assertEqual(("UNVERIFIED", "MO2_ALREADY_RUNNING", "setup"),
+                         (result["status"], result["reason"], result["stage"]))
+        self.assertFalse(result["verified"] or result["crashed"])
+        self.assertEqual([], self.launches)
+        self.assertEqual({"scan": [], "mouse": []}, calls)
+        # the killed run's lines and sidecars are exactly as they were: not even the stale restore ran
+        self.assertIn(f"+{wq.COC_MOD}\n".encode(), (self.ctx.profile_dir / "modlist.txt").read_bytes())
+        self.assertEqual(["modlist.txt.modops-worldqa", "plugins.txt.modops-worldqa"],
+                         sorted(p.name for p in self.ctx.profile_dir.glob("*.modops-worldqa*")))
+
+    def test_a_failed_mo2_process_check_is_a_driver_failure_that_touches_nothing(self):
+        with mock.patch.object(wq.subprocess, "run", side_effect=subprocess.TimeoutExpired("tasklist", 15)), \
+             mock.patch.object(wq.os, "name", "nt"):
+            with self.assertRaises(subprocess.TimeoutExpired):
+                wq.mo2_running()
+        with mock.patch.object(wq, "mo2_running", side_effect=subprocess.TimeoutExpired("tasklist", 15)):
+            result = wq.live_world_probe(self.ctx, screenshots=False)
+        self.assertEqual(("UNVERIFIED", "QA_DRIVER_UNVERIFIED", "setup"),
+                         (result["status"], result["reason"], result["stage"]))
+        self.assertEqual([], list(self.ctx.profile_dir.glob("*.modops-worldqa*")))
+
+    def test_mo2_running_reads_the_tasklist_image_name_without_a_console_window(self):
+        for out, expected in (("ModOrganizer.exe   4242 Console   1   50,000 K\n", True),
+                              ("INFO: No tasks are running which match the specified criteria.\n", False)):
+            with mock.patch.object(wq.subprocess, "run", return_value=mock.Mock(stdout=out)) as run, \
+                 mock.patch.object(wq.os, "name", "nt"):
+                self.assertEqual(expected, wq.mo2_running())
+            self.assertEqual(["tasklist", "/FI", "IMAGENAME eq ModOrganizer.exe", "/NH"], run.call_args.args[0])
+            self.assertEqual(getattr(subprocess, "CREATE_NO_WINDOW", 0), run.call_args.kwargs["creationflags"])
+
+    def test_a_plugin_that_could_not_deliver_its_command_ends_early_with_its_own_reason(self):
+        line = "[2026-11-09 10:00:00] [error] console menu not found"
+        result, calls = self.run_probe(pids=lambda: {4242}, signal=False, coc_failure=line)
+        self.assertEqual(("UNVERIFIED", "COC_COMMAND_NOT_DELIVERED", "world"),
+                         (result["status"], result["reason"], result["stage"]))
+        self.assertTrue(result["process_alive"])
+        self.assertEqual(line, result["evidence"]["coc_on_load"]["failure_line"])
+        self.assertEqual(["tail line"], result["evidence"]["coc_on_load"]["log_tail"])
+        self.assertEqual({"scan": [], "mouse": []}, calls)
+        self.assertNotIn("world_signal", result["evidence"])
+        self.assert_inis_restored()
+
+    def test_a_world_signal_outranks_a_logged_command_failure(self):
+        result, _calls = self.run_probe(pids=lambda: {4242}, signal=True, coc_failure="empty command")
+        self.assertEqual("WORLD_UNCALIBRATED", result["reason"])
+
+    def test_the_coc_log_failure_scan_reads_only_this_launchs_log(self):
+        log = self.ini / "SKSE" / "CocOnLoad.log"
+        log.parent.mkdir(parents=True)
+        log.write_text("[info] started\n[error] msgQueue not found\n[error] empty command\n", encoding="utf-8")
+        mtime = log.stat().st_mtime
+        self.assertEqual("[error] msgQueue not found", wq.coc_command_failure(self.ctx, mtime - 1))
+        self.assertIsNone(wq.coc_command_failure(self.ctx, mtime + 5))  # an older launch's log
+        log.write_text("[info] command sent\n", encoding="utf-8")
+        self.assertIsNone(wq.coc_command_failure(self.ctx, 0))
+        log.unlink()
+        self.assertIsNone(wq.coc_command_failure(self.ctx, 0))
+
 
 class StallEvidenceSmoke(WorldQaSmoke):
     def run_stall(self, foreground):
         """stall_evidence with a sender whose foreground answers come from `foreground` (then the last)."""
         scans, answers = [], list(foreground)
         sender = wq.InputSender(4242, foreground_pid=lambda: answers.pop(0) if len(answers) > 1 else answers[0],
-                                foreground_layout=lambda: 0x0409,
                                 send_scan=lambda code, up: scans.append((code, up)), send_mouse=lambda *a: None,
                                 sleep=lambda _s: None)
         minidump = mock.Mock(return_value={"path": "skyrim.dmp"})
@@ -804,59 +1092,36 @@ class StallEvidenceSmoke(WorldQaSmoke):
 
 
 class WorldQaSmokeRun(WorldQaSmoke):
-    def test_stalled_startup_command_retries_with_console_and_backs_up_saves_each_launch(self):
-        outcomes = iter([{"reason": "WORLD_TIMEOUT", "status": "UNVERIFIED", "evidence": {}},
-                         {"reason": "WORLD_UNCALIBRATED", "status": "UNVERIFIED", "evidence": {"x": 1}}])
-        modes = []
+    def test_one_launch_backs_up_saves_first_and_writes_the_report(self):
+        launches = []
 
-        def probe(_ctx, mode, **_k):
-            modes.append(mode)
-            return dict(next(outcomes))
+        def probe(_ctx, **kwargs):
+            launches.append(kwargs)
+            return {"reason": "WORLD_UNCALIBRATED", "status": "UNVERIFIED", "evidence": {"x": 1}}
         with mock.patch.object(wq, "live_world_probe", probe), \
-             mock.patch.object(wq, "_foreground_layout", return_value=0x0409), \
              mock.patch.object(modops, "backup_saves") as backup:
-            result = wq.world_qa(self.ctx)
-        self.assertEqual(["ini", "console"], modes)
-        self.assertEqual(2, backup.call_count)
-        self.assertEqual("WORLD_UNCALIBRATED", result["reason"])
-        self.assertEqual("ini: WORLD_TIMEOUT, console: WORLD_UNCALIBRATED", wq.attempt_chain(result))
+            result = wq.world_qa(self.ctx, review=False)
+        self.assertEqual([{"review": False}], launches)
+        self.assertEqual(1, backup.call_count)
+        self.assertEqual("coc_on_load: WORLD_UNCALIBRATED", wq.attempt_chain(result))
         saved = json.loads((self.ctx.profile_dir / "modops-world.json").read_text(encoding="utf-8"))
         self.assertEqual("WORLD_UNCALIBRATED", saved["reason"])
-        self.assertEqual({"x": 1}, saved["attempts"][1]["evidence"])
+        self.assertEqual({"x": 1}, saved["attempts"][0]["evidence"])
         self.assertEqual(["modops-world.json"], [p.name for p in self.ctx.profile_dir.glob("modops-world*.json")])
 
-    def test_a_real_crash_or_an_input_refusal_is_not_retried(self):
-        for reason, status in (("NEW_CRASH_LOG", "CRASH"), ("NOT_FOREGROUND", "UNVERIFIED"),
-                               ("IME_ACTIVE", "UNVERIFIED")):
-            modes = []
+    def test_a_world_timeout_a_missing_plugin_or_a_crash_is_never_relaunched(self):
+        for reason, status in (("WORLD_TIMEOUT", "UNVERIFIED"), ("COC_PLUGIN_NOT_LOADED", "UNVERIFIED"),
+                               ("NOT_FOREGROUND", "UNVERIFIED"), ("NEW_CRASH_LOG", "CRASH")):
+            launches = []
 
-            def probe(_ctx, mode, **_k):
-                modes.append(mode)
+            def probe(_ctx, **_k):
+                launches.append(1)
                 return {"reason": reason, "status": status, "evidence": {}}
             with mock.patch.object(wq, "live_world_probe", probe), \
                  mock.patch.object(modops, "backup_saves"):
                 result = wq.world_qa(self.ctx)
-            self.assertEqual(["ini"], modes, reason)
+            self.assertEqual([1], launches, reason)
             self.assertEqual(status, result["status"])
-
-    def test_the_console_retry_follows_only_a_world_timeout_under_an_english_layout(self):
-        for reason, layout, expected in (("WORLD_TIMEOUT", 0x0409, ["ini", "console"]),
-                                         ("WORLD_TIMEOUT", 0x0404, ["ini"]),
-                                         ("WORLD_TIMEOUT", None, ["ini"]),
-                                         ("MAIN_MENU_TIMEOUT", 0x0409, ["ini"])):
-            modes = []
-
-            def probe(_ctx, mode, **_k):
-                modes.append(mode)
-                return {"reason": reason, "status": "UNVERIFIED", "evidence": {}}
-            with self.subTest(reason=reason, layout=layout):
-                with mock.patch.object(wq, "live_world_probe", probe), \
-                     mock.patch.object(wq, "_foreground_layout", return_value=layout), \
-                     mock.patch.object(modops, "backup_saves"):
-                    result = wq.world_qa(self.ctx)
-                self.assertEqual(expected, modes)
-                self.assertEqual(len(expected) == 1 and reason == "WORLD_TIMEOUT",
-                                 "retry_skipped" in result["attempts"][0])
 
     def test_crash_message_names_error_dialog_dlls_and_marks_stack_scan_culprits(self):
         tail = "; see modops-world.json and modops-worldqa/"
@@ -870,27 +1135,36 @@ class WorldQaSmokeRun(WorldQaSmoke):
         self.assertEqual("in-world QA crashed (NEW_CRASH_LOG); probable mod: Dynamic String Distributor"
                          + tail, wq.crash_message(mapped("P")))
 
-    def test_tune_and_soak_restore_a_stale_override_first_but_a_dry_run_writes_nothing(self):
+    def test_every_profile_writing_command_restores_a_stale_override_first_but_a_dry_run_writes_nothing(self):
         import argparse
         ini = self.ctx.profile_dir / "Skyrim.ini"
-        original = b"[Papyrus]\nbEnableLogging=0\n"
-        seen = []
+        modlist = self.ctx.profile_dir / "modlist.txt"
+        modops.write_json(self.ctx.profile_dir / ".modops-minimal-profile.json",
+                          {"schema": "modops.minimal-profile.v1", "profile": self.ctx.profile})
+        original, modlist_original = b"[Papyrus]\nbEnableLogging=0\n", b"# h\n+ModA\n"
+        seen, lists = [], []
 
         def record(*_a, **_k):
             seen.append(ini.read_bytes())
+            lists.append(modlist.read_bytes())
             return {"status": "PASS"}
-        for command, dry, restored in (("tune", True, False), ("tune", False, True), ("soak", False, True)):
+        for command, dry, restored in (("tune", True, False), ("tune", False, True), ("soak", False, True),
+                                       ("capacity", False, True), ("skse-scan", False, True),
+                                       ("loot", False, True)):
             ini.write_bytes(original)
+            modlist.write_bytes(modlist_original)
             wq.ProfileIni(ini, {("Papyrus", "bEnableLogging"): "1"}).__enter__()  # killed run
+            wq.QaModList(modlist).__enter__()
             args = argparse.Namespace(**vars(self.args), command=command, fps=None, vrr=None, minutes=1,
-                                      qa_save=None)
+                                      qa_save=None, fix=True, no_provision=True)
             args.dry_run = dry
             seen.clear()
-            with mock.patch.object(modops, "require_owned_profile"), \
-                 mock.patch.object(stability, command, record), \
+            lists.clear()
+            with mock.patch.object(stability, {"loot": "loot_sort"}.get(command, command.replace("-", "_")), record), \
                  mock.patch("builtins.print"):
                 modops.run_scale_command(args)
             self.assertEqual([restored], [seen[0] == original], (command, dry))
+            self.assertEqual([restored], [lists[0] == modlist_original], (command, dry))
             self.assertEqual(1, len(seen))
             wq.restore_stale_overrides(self.ctx.profile_dir)
 
@@ -910,22 +1184,16 @@ class WorldQaSmokeRun(WorldQaSmoke):
         left = sorted(p.name for p in (self.ctx.profile_dir / "modops-worldqa").iterdir())
         self.assertEqual(sorted(names[-modops.KEEP_BACKUPS:] + ["notes"]), left)
 
-    def test_an_aborted_world_qa_still_writes_the_attempts_so_far_then_re_raises(self):
-        calls = []
-
-        def probe(_ctx, mode, **_k):
-            calls.append(mode)
-            if len(calls) == 2:
-                raise wq.RestoreFailed("locked ini")
-            return {"reason": "WORLD_TIMEOUT", "status": "UNVERIFIED", "evidence": {"first": 1}}
+    def test_an_aborted_world_qa_still_writes_the_report_then_re_raises(self):
+        def probe(_ctx, **_k):
+            raise wq.RestoreFailed("locked ini")
         with mock.patch.object(wq, "live_world_probe", probe), \
-             mock.patch.object(wq, "_foreground_layout", return_value=0x0409), \
              mock.patch.object(modops, "backup_saves"):
             with self.assertRaises(wq.RestoreFailed):
                 wq.world_qa(self.ctx)
         saved = json.loads((self.ctx.profile_dir / "modops-world.json").read_text(encoding="utf-8"))
         self.assertEqual("RestoreFailed: locked ini", saved["aborted"])
-        self.assertEqual([{"first": 1}], [a["evidence"] for a in saved["attempts"]])
+        self.assertEqual([], saved["attempts"])
 
     def test_a_failed_save_backup_aborts_with_a_report_and_launches_nothing(self):
         probe = mock.Mock()

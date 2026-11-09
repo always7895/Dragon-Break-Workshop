@@ -2,14 +2,21 @@
 
 The soak (modops_stability.live_soak_probe) stops at the main menu, so CTDs that only happen once a
 cell is loaded and the player moves are never tested. live_world_probe launches Skyrim once more
-through MO2, waits for SKSE kDataLoaded, enters Riverwood without touching any save (sStartingConsoleCommand
-`coc riverwood` in a temporary profile ini override, or the keyboard console as the fallback), walks
-and turns with a foreground-guarded input sender, then idles. Every check looks at the owned process,
-the Win32 DLL dialogs and new Crash Logger logs. A crash log is mapped to the MO2 mod that provides the
-faulting DLL/plugin by the modlist.txt winner rule.
+through MO2, waits for SKSE kDataLoaded, enters Riverwood without touching any save, walks and turns
+with a foreground-guarded input sender, then idles. Every check looks at the owned process, the Win32
+DLL dialogs and new Crash Logger logs. A crash log is mapped to the MO2 mod that provides the faulting
+DLL/plugin by the modlist.txt winner rule.
+
+World entry is the QA-only SKSE plugin COC On Load (GPL, pinned by commit and SHA256 in the catalogue's
+"qa_tools" block). It is installed as the MO2 mod "ModOps QA - COC On Load" and enabled in modlist.txt
+for the QA launch only; after kDataLoaded it opens the console through the UI message queue, writes
+`coc riverwood` into the Scaleform field and sends the Enter to that movie itself, so no OS keyboard
+input and no keyboard-layout dependence. sStartingConsoleCommand is not used: on 1.7.104 its only directly
+referenced reader (offline scan) runs when the main loop ends, not at the main menu. A launch whose
+CocOnLoad.dll "loaded correctly" ends UNVERIFIED COC_PLUGIN_NOT_LOADED.
 
 World evidence is the Papyrus.0.log pair "VM is freezing..." then "VM is thawing..." written after this
-launch. Whether `coc` from the main menu writes that pair is uncalibrated (WORLD_SIGNAL_CALIBRATED), so
+launch. Whether COC On Load's `coc` writes that pair is uncalibrated (WORLD_SIGNAL_CALIBRATED), so
 until one supervised live run proves it a run that reaches the signal and survives ends UNVERIFIED,
 never PASS.
 
@@ -23,6 +30,7 @@ from __future__ import annotations
 import contextlib
 import ctypes
 import datetime as dt
+import http.client
 import json
 import os
 import re
@@ -38,13 +46,12 @@ from pathlib import Path
 # ---- scenario -------------------------------------------------------------------------------
 
 SCENARIO_CELL = "riverwood"
-STARTUP_COMMAND = f"coc {SCENARIO_CELL}"
-# False until one supervised live run shows that `coc` from the main menu writes the Papyrus
-# freezing/thawing pair and that the walk then runs in a loaded cell. While False, no run is PASS.
-# Flip rule (read modops-world.json of that run): the pair's own Papyrus timestamps
-# (evidence.papyrus.events[].line_t, seconds since launch) fall after the `data_loaded` timeline
-# entry; walk.status == "DONE" with evidence.foreground showing Skyrim during the walk; and the
-# `arrival` screenshot shows Riverwood.
+# False until one supervised live run shows that COC On Load's `coc` from the main menu writes the
+# Papyrus freezing/thawing pair and that the walk then runs in a loaded cell. While False, no run is PASS.
+# Flip rule (read modops-world.json of that run): evidence.coc_on_load.loaded is true; the pair's own
+# Papyrus timestamps (evidence.papyrus.events[].line_t, seconds since launch) fall after the
+# `data_loaded` timeline entry; walk.status == "DONE" with evidence.foreground showing Skyrim during the
+# walk; and the `arrival` screenshot shows Riverwood.
 WORLD_SIGNAL_CALIBRATED = False
 WORLD_TIMEOUT = 300      # seconds from main-menu settle to the world signal
 WORLD_SETTLE = 20        # seconds after the signal before the walk; calibrate with the live run above
@@ -58,8 +65,6 @@ CHECK_EVERY = 3          # seconds between health checks while waiting
 SAMPLE_EVERY = 15        # seconds between CPU / log-size calibration samples while waiting
 DUMP_WAIT = 20           # seconds to wait for the Crash Logger thread dump after its hotkey
 HOLD_SLICE_MS = 100      # a held key re-checks the foreground guard at least this often
-# A main-menu stall is never retried: the same mods stall the same menu in console mode.
-RETRY_REASONS = {"WORLD_TIMEOUT"}
 CRASH_REASONS = {"PROCESS_EXIT", "NEW_CRASH_LOG", "DLL_DIALOG"}
 STUDIO_ROOT = Path("D:/AI_Projects/_studio")
 REVIEW_CRITERION = ("The screenshot shows a normally rendered Skyrim 3D scene (terrain, sky and objects "
@@ -74,6 +79,20 @@ DRIVER_ERRORS = (OSError, ValueError, UnicodeError, subprocess.TimeoutExpired)
 BACKUP_SUFFIX = ".modops-worldqa"
 ABSENT_SUFFIX = ".modops-worldqa-absent"
 PROFILE_INIS = ("Skyrim.ini", "SkyrimPrefs.ini")
+PROFILE_LISTS = ("modlist.txt", "plugins.txt")  # backed up around the QA mod's enable line
+# ---- QA-only world-entry plugin ---------------------------------------------------------------
+# modops.prune keeps every mods/ folder whose name starts with QA_MOD_PREFIX: MO2 reads mods only from
+# its mods folder, so the QA mod lives there between runs. It is enabled in modlist.txt only inside
+# QaModList; modops.write_profile builds modlist.txt from the catalogue entries and never lists it.
+QA_MOD_PREFIX = "ModOps QA - "
+COC_TOOL = "coc_on_load"
+COC_MOD = QA_MOD_PREFIX + "COC On Load"
+COC_DLL = "SKSE/Plugins/CocOnLoad.dll"
+COC_INI = "SKSE/Plugins/CocOnLoad.ini"
+COC_SETTINGS = {("Main", "sCocLocation"): SCENARIO_CELL, ("Main", "bAutoExecute"): "1",
+                ("Main", "bAutoSetCocLocation"): "0"}  # the other distributed keys stay as shipped
+_COC_REJECTED = re.compile(r"(?i)disabled|incompatible|could(?:n't| not) load|failed to load|"
+                           r"must be recompiled|no version data|not a valid plugin|crashed during")
 # MO2 with LocalSaves=true writes [General] sLocalSavePath into the profile's Skyrimcustom.ini at every
 # launch (modorganizer-game_gamebryo gamebryolocalsavegames.cpp, game_skyrimse gameskyrimse.cpp:121), and
 # Skyrimcustom.ini outranks Skyrim.ini, so a Skyrim.ini sLocalSavePath override cannot work. Saves already
@@ -104,28 +123,33 @@ def restore_stale(path):
 
 
 def restore_stale_overrides(profile_dir):
-    """restore_stale for every profile ini this module overrides (call before any normal launch)."""
-    return [name for name in PROFILE_INIS if restore_stale(Path(profile_dir) / name)]
+    """restore_stale for every profile file this module overrides: the inis and the modlist.txt /
+    plugins.txt around the QA mod (call before any normal launch)."""
+    return [name for name in PROFILE_INIS + PROFILE_LISTS if restore_stale(Path(profile_dir) / name)]
 
 
 class RestoreFailed(OSError):
-    """An ini override could not be undone: the profile is in an unknown state, so go must stop."""
+    """A profile file override could not be undone: the profile is in an unknown state, so go must stop."""
 
 
-class ProfileIni:
-    """Apply ini settings for the QA launch only; restore the original bytes (or absence) on exit.
+class ProfileFile:
+    """Change one profile file for the QA launch only; restore the original bytes (or absence) on exit.
 
-    The original is also kept next to the ini (`<name>.modops-worldqa`, or `-absent` when there was
+    The original is also kept next to the file (`<name>.modops-worldqa`, or `-absent` when there was
     none) until the restore completes, so a hard kill is repaired by the next restore_stale. A write
-    that fails while applying is rolled back at once; if the rollback fails too, RestoreFailed."""
+    that fails while applying is rolled back at once; if the rollback fails too, RestoreFailed.
+    render(text) returns the bytes to write, or None to leave the file as it is (backup and restore
+    only: MO2 may rewrite plugins.txt during the launch)."""
 
-    def __init__(self, path: Path, settings: dict):
-        self.path, self.settings = Path(path), settings
+    def __init__(self, path: Path):
+        self.path = Path(path)
         self.original = None
         self.applied = False
 
+    def render(self, text):
+        return None
+
     def __enter__(self):
-        from modops_stability import _section_values
         try:
             restore_stale(self.path)
         except OSError as exc:
@@ -142,7 +166,9 @@ class ProfileIni:
                 staging.write_bytes(self.original)
                 os.replace(staging, backup)  # a partial copy never carries the backup's name
             self.applied = True
-            self.path.write_bytes(_section_values(text, self.settings).encode("utf-8"))
+            rendered = self.render(text)
+            if rendered is not None:
+                self.path.write_bytes(rendered)
         except BaseException:
             self.applied = False
             try:
@@ -161,12 +187,108 @@ class ProfileIni:
         return False
 
 
-def ini_overrides(mode):
-    """{ini file name: settings} for one QA launch. Console mode never types in the ini."""
-    skyrim = {("Papyrus", "bEnableLogging"): "1"}
-    if mode == "ini":
-        skyrim[("General", "sStartingConsoleCommand")] = STARTUP_COMMAND
-    return {"Skyrim.ini": skyrim, "SkyrimPrefs.ini": dict(AUTOSAVE_OFF)}
+class ProfileIni(ProfileFile):
+    """ProfileFile that upserts ini settings {(section, key): value}."""
+
+    def __init__(self, path: Path, settings: dict):
+        super().__init__(path)
+        self.settings = settings
+
+    def render(self, text):
+        from modops_stability import _section_values
+        return _section_values(text, self.settings).encode("utf-8")
+
+
+class QaModList(ProfileFile):
+    """modlist.txt with the COC On Load QA mod enabled as the first mod line (top = highest priority)."""
+
+    def render(self, text):
+        if self.original is None:
+            raise FileNotFoundError(f"{self.path}: no modlist to enable the QA mod in")
+        newline = "\r\n" if "\r\n" in text else "\n"
+        lines = [line for line in text.splitlines(keepends=True)
+                 if not (line[:1] in ("+", "-") and line.strip()[1:].casefold() == COC_MOD.casefold())]
+        top = 0
+        while top < len(lines) and lines[top].startswith("#"):
+            top += 1
+        if top and not lines[top - 1].endswith("\n"):
+            lines[top - 1] += newline
+        lines.insert(top, f"+{COC_MOD}{newline}")
+        return "".join(lines).encode("utf-8")
+
+
+def ini_overrides():
+    """{ini file name: settings} for one QA launch: Papyrus logging on (the world signal) and the
+    engine autosaves off. The world entry is not an ini setting (see the module docstring)."""
+    return {"Skyrim.ini": {("Papyrus", "bEnableLogging"): "1"}, "SkyrimPrefs.ini": dict(AUTOSAVE_OFF)}
+
+
+class QaToolError(Exception):
+    """The QA world-entry plugin is not pinned, altered, or not loadable on this runtime: nothing was launched."""
+
+
+def qa_tool(ctx):
+    """The validated catalogue block qa_tools.coc_on_load: repo, 40-hex commit, SHA256 per file."""
+    import modops
+    try:
+        block = modops.load_json(ctx.catalogue)["qa_tools"][COC_TOOL]
+        repo, commit, files = block["repo"], block["commit"], block["files"]
+        if not (re.fullmatch(r"\w[\w.-]*/\w[\w.-]*", repo, re.A) and re.fullmatch(r"[0-9a-f]{40}", commit)
+                and set(files) == {COC_DLL, COC_INI}
+                and all(re.fullmatch(r"[0-9a-f]{64}", str(v)) for v in files.values())):
+            raise ValueError("repo, commit or file hashes are malformed")
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        raise QaToolError(f"catalogue qa_tools.{COC_TOOL} is unusable: {type(exc).__name__}: {exc}") from exc
+    return {"repo": repo, "commit": commit, "files": dict(files)}
+
+
+def _write_atomic(path: Path, data: bytes):
+    temp = path.with_name(path.name + ".modops-tmp")
+    try:
+        temp.write_bytes(data)
+        os.replace(temp, path)
+    finally:
+        temp.unlink(missing_ok=True)
+
+
+def ensure_qa_mod(ctx):
+    """Create or refresh the MO2 mod COC_MOD from the pinned commit: download, verify both SHA256
+    values (a mismatch raises QaToolError and nothing is installed), check that the DLL's SKSE header
+    declares this runtime, write the DLL and the distributed ini with COC_SETTINGS. Returns the
+    evidence {mod, commit, header}. The mod is NOT enabled here (QaModList does that for the launch)."""
+    import modops
+    st = _stability()
+    tool = qa_tool(ctx)
+    cache = Path(ctx.mo2) / "modops" / "qa-tools" / f"{COC_TOOL}-{tool['commit'][:12]}"
+    for rel, digest in tool["files"].items():
+        path = cache / rel
+        try:
+            if path.is_file() and modops.sha256(path) != digest:
+                path.unlink()  # a damaged cache entry is fetched again, never trusted
+            modops.download_verified(
+                f"https://raw.githubusercontent.com/{tool['repo']}/{tool['commit']}/Data/{rel}", path, digest)
+        except modops.ModopsError as exc:
+            raise QaToolError(f"{rel}: {exc}") from exc
+        except (OSError, http.client.HTTPException) as exc:
+            raise QaToolError(f"{rel}: {type(exc).__name__}: {exc}") from exc
+    info = st.parse_skse_version(cache / COC_DLL)
+    header = {k: info.get(k) for k in ("status", "reason", "address_library_independent",
+                                       "signature_independent", "exact_runtime_match")}
+    header["runtime_versions"] = sorted(set(info.get("runtime_versions") or []))
+    if info.get("status") != "HEADER_OK" or not info.get("compatible"):
+        raise QaToolError(f"{COC_DLL}: SKSE header does not declare this runtime ({info.get('status')}: "
+                          f"{info.get('reason')})")
+    target = Path(ctx.mo2) / "mods" / COC_MOD
+    dll, ini = target / COC_DLL, target / COC_INI
+    dll.parent.mkdir(parents=True, exist_ok=True)
+    if not dll.is_file() or modops.sha256(dll) != tool["files"][COC_DLL]:
+        _write_atomic(dll, (cache / COC_DLL).read_bytes())
+    from modops_stability import _section_values
+    text = (cache / COC_INI).read_text(encoding="utf-8-sig")
+    wanted = _section_values(text, COC_SETTINGS).encode("utf-8")
+    if not ini.is_file() or ini.read_bytes() != wanted:
+        _write_atomic(ini, wanted)
+    return {"mod": COC_MOD, "commit": tool["commit"], "header": header}
 
 
 # ---- guarded input --------------------------------------------------------------------------
@@ -175,18 +297,7 @@ class ForegroundLost(Exception):
     """Skyrim is not the foreground window: nothing was sent."""
 
 
-class ImeActive(Exception):
-    """The foreground keyboard layout is not English: typed commands could be garbled."""
-
-
-SCAN = {"Enter": 0x1C, "W": 0x11, "LShift": 0x2A, "Console": 0x29, "LCtrl": 0x1D, "F12": 0x58}
-# US-layout scan code and whether Shift is needed, for typing console commands.
-TYPE_SCAN = {**{c: (s, False) for c, s in zip("1234567890", range(0x02, 0x0C))},
-             **{c: (s, False) for c, s in zip("qwertyuiop", range(0x10, 0x1A))},
-             **{c: (s, False) for c, s in zip("asdfghjkl", range(0x1E, 0x27))},
-             **{c: (s, False) for c, s in zip("zxcvbnm", range(0x2C, 0x33))},
-             " ": (0x39, False)}
-LANG_ENGLISH = 0x09  # primary language id; 0x0409, 0x0809, 0x0C09 ... all share it
+SCAN = {"W": 0x11, "LShift": 0x2A, "LCtrl": 0x1D, "F12": 0x58}
 
 
 def _foreground_pid():
@@ -203,25 +314,6 @@ def _foreground_pid():
     owner = wintypes.DWORD()
     user32.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
     return owner.value or None
-
-
-def _foreground_layout():
-    """Keyboard layout language id (low word of the HKL) of the foreground window's thread, or None."""
-    if os.name != "nt":
-        return None
-    from ctypes import wintypes
-    user32 = ctypes.WinDLL("user32", use_last_error=True)
-    user32.GetForegroundWindow.restype = wintypes.HWND
-    user32.GetWindowThreadProcessId.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.DWORD))
-    user32.GetWindowThreadProcessId.restype = wintypes.DWORD
-    user32.GetKeyboardLayout.argtypes = (wintypes.DWORD,)
-    user32.GetKeyboardLayout.restype = ctypes.c_void_p
-    hwnd = user32.GetForegroundWindow()
-    if not hwnd:
-        return None
-    thread = user32.GetWindowThreadProcessId(hwnd, ctypes.byref(wintypes.DWORD()))
-    hkl = user32.GetKeyboardLayout(thread)
-    return (hkl or 0) & 0xFFFF or None
 
 
 def _input_types():
@@ -272,11 +364,10 @@ class InputSender:
     desktop). A held key re-checks every HOLD_SLICE_MS and is released as soon as focus is lost;
     every press is released in a finally, so a key never stays down (also on Ctrl+C)."""
 
-    def __init__(self, pid, *, foreground_pid=None, foreground_layout=None, send_scan=None,
+    def __init__(self, pid, *, foreground_pid=None, send_scan=None,
                  send_mouse=None, sleep=None):
         self.pid = pid
         self._foreground_pid = foreground_pid or _foreground_pid
-        self._foreground_layout = foreground_layout or _foreground_layout
         self._send_scan = send_scan or _send_scan
         self._send_mouse = send_mouse or _send_mouse
         self._sleep = sleep or time.sleep
@@ -287,12 +378,6 @@ class InputSender:
         if self._foreground_pid() != self.pid:
             self.refused += 1
             raise ForegroundLost(f"foreground window is not Skyrim PID {self.pid}")
-
-    def check_ime(self):
-        """Typing is only attempted under an English keyboard layout (an IME would garble it)."""
-        layout = self._foreground_layout()
-        if layout is None or layout & 0xFF != LANG_ENGLISH:
-            raise ImeActive(f"keyboard layout {layout if layout is None else hex(layout)} is not English")
 
     def _up(self, code):
         self._send_scan(code, True)
@@ -340,26 +425,6 @@ class InputSender:
             self._send_mouse(dx // steps, dy // steps)
             self.sent += 1
             self._sleep(0.01)
-
-    def type_text(self, text):
-        keys = [TYPE_SCAN[ch] for ch in text.lower()]  # an untypeable character fails before any key is sent
-        for code, shift in keys:
-            self._press(([SCAN["LShift"]] if shift else []) + [code], 30)
-            self._sleep(0.03)
-
-    def console(self, commands):
-        """Open the ~ console, type and enter each command. The console is not closed again: `coc`
-        closes it itself, and a second ~ could reopen it over the load screen and swallow the walk.
-        Refuses before any key when Skyrim is not foreground or the layout is not English."""
-        self.guard()
-        self.check_ime()
-        self.key("Console")
-        self._sleep(0.5)
-        for command in commands:
-            self.type_text(command)
-            self._sleep(0.1)
-            self.key("Enter")
-            self._sleep(0.6)
 
 
 # ---- crash log -> mod -----------------------------------------------------------------------
@@ -526,9 +591,9 @@ def map_crash_to_mods(ctx, text):
 
 
 def crash_mod_report(ctx, crash):
-    """Add the mod mapping to a stability.latest_crash dict (or None)."""
-    if not crash:
-        return None
+    """Add the mod mapping to a stability.latest_crash dict (or None); an already mapped dict is kept."""
+    if not crash or "mapping" in crash:
+        return crash
     try:
         text = Path(crash["log"]).read_text(encoding="utf-8", errors="replace")
         return dict(crash, mapping=map_crash_to_mods(ctx, text))
@@ -617,6 +682,61 @@ def calibration_sample(ctx, st, pid, launched):
         skse_bytes = None
     return {"t": round(time.time() - launched, 1), "cpu_s": st._process_cpu_seconds(pid),
             "skse_log_bytes": skse_bytes}
+
+
+def coc_plugin_evidence(ctx, since):
+    """Whether this launch's skse64.log shows CocOnLoad.dll loaded: a line
+    'plugin <path> (<version> <name> <version>) loaded correctly (handle N)'. A rejection line for
+    the DLL (disabled, incompatible, could not load, ...) or a log older than the launch is not loaded.
+    Only the text after the last 'SKSE64 runtime: initialize' counts (the log can hold several launches)."""
+    log = Path(ctx.ini) / "SKSE" / "skse64.log"
+    out = {"loaded": False, "line": None, "rejected_lines": [], "log": str(log)}
+    try:
+        if log.stat().st_mtime < since:
+            return out
+        text = log.read_text(encoding="utf-8-sig", errors="replace")
+    except OSError:
+        return out
+    starts = [m.start() for m in re.finditer(r"(?im)^SKSE64 runtime: initialize", text)]
+    if starts:
+        text = text[starts[-1]:]
+    for line in text.splitlines():
+        if "coconload.dll" not in line.casefold():
+            continue
+        if _COC_REJECTED.search(line):
+            out["rejected_lines"].append(line.strip())
+        elif re.match(r"(?i)^plugin\s", line) and "loaded correctly" in line.casefold():
+            out["line"] = line.strip()
+    out["loaded"] = out["line"] is not None and not out["rejected_lines"]
+    return out
+
+
+def _coc_log_lines(ctx, since):
+    """Lines of this launch's CocOnLoad.log (written by the plugin next to skse64.log), or []."""
+    log = Path(ctx.ini) / "SKSE" / "CocOnLoad.log"
+    try:
+        if log.stat().st_mtime < since:
+            return []
+        return log.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return []
+
+
+def coc_log_tail(ctx, since, lines=12):
+    """Last lines of this launch's CocOnLoad.log, or []."""
+    return _coc_log_lines(ctx, since)[-lines:]
+
+
+_COC_FAILURE = re.compile(r"console menu not found|msgQueue not found|empty command", re.IGNORECASE)
+
+
+def coc_command_failure(ctx, since):
+    """The first CocOnLoad.log line of this launch saying the plugin could not deliver its command
+    (upstream logs these and returns without a retry), or None."""
+    for line in _coc_log_lines(ctx, since):
+        if _COC_FAILURE.search(line):
+            return line.strip()
+    return None
 
 
 # ---- screenshot of the Skyrim window only ---------------------------------------------------
@@ -903,18 +1023,28 @@ def stall_evidence(ctx, st, pid, since, *, sender=None):
             "recent_logs": st._recent_skse_logs(skse_dir, since)}
 
 
-def _base_result(mode):
-    return {"schema": "modops.worldqa.v3", "status": "UNVERIFIED", "crashed": False, "verified": False,
+def _base_result():
+    return {"schema": "modops.worldqa.v4", "status": "UNVERIFIED", "crashed": False, "verified": False,
             "process_alive": False, "reason": None, "stage": "loading", "cell": SCENARIO_CELL,
-            "mode": mode, "evidence": {}, "screenshots": [], "advisory": [], "crash": None}
+            "mode": COC_TOOL, "evidence": {}, "screenshots": [], "advisory": [], "crash": None}
 
 
-def _run(ctx, st, res, *, mode, walk_seconds, idle_seconds, screenshots, run_dir):
+def mo2_running():
+    """True when any ModOrganizer.exe process exists (tasklist, no console window)."""
+    if os.name != "nt":
+        return False
+    result = subprocess.run(["tasklist", "/FI", "IMAGENAME eq ModOrganizer.exe", "/NH"],
+                            capture_output=True, text=True, timeout=15,
+                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    return "modorganizer.exe" in result.stdout.lower()
+
+
+def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir):
     """The launch and the phases. Fills `res`; returns when done or on the first failure.
 
     res["evidence"] is the calibration record: launch time, a timeline (seconds since launch) of every
-    phase, kDataLoaded, the Papyrus freezing/thawing lines, CPU / log-size samples, the walk actions
-    and every change of the foreground state."""
+    phase, kDataLoaded, the CocOnLoad.dll load line, the Papyrus freezing/thawing lines, CPU / log-size
+    samples, the walk actions and every change of the foreground state."""
     from modops import skyrim_running
     evidence = res["evidence"]
 
@@ -994,6 +1124,10 @@ def _run(ctx, st, res, *, mode, walk_seconds, idle_seconds, screenshots, run_dir
         out["t"] = since_launch()
         res["screenshots"].append(out)
 
+    def coc_failure():
+        """The CocOnLoad.log line that says the plugin could not deliver `coc riverwood`, or None."""
+        return coc_command_failure(ctx, state["launched"])
+
     try:
         state["launched"] = time.time()
         state["sampled"] = time.monotonic()
@@ -1031,34 +1165,31 @@ def _run(ctx, st, res, *, mode, walk_seconds, idle_seconds, screenshots, run_dir
             return
         evidence["data_loaded"] = True
         mark("data_loaded")
+        coc = coc_plugin_evidence(ctx, state["launched"])
+        evidence.setdefault("coc_on_load", {}).update(coc)
+        if not coc["loaded"]:
+            res.update(process_alive=True)
+            finish("COC_PLUGIN_NOT_LOADED")
+            return
+        mark("coc_plugin_loaded")
         if wait(st.MENU_SETTLE):
             return
         sample("menu")
         mark("menu_settled")
 
-        # -- enter the world; Skyrim is never activated. Console mode types the command and so needs
-        # Skyrim in the foreground; ini mode types nothing, so it keeps waiting for the world even when
-        # the owner is on the desktop (only the walk needs the foreground).
+        # -- the world: COC On Load enters it by itself (this module sends nothing), so the run keeps
+        # waiting for the world even when the owner is on the desktop; only the walk needs the
+        # foreground. Skyrim is never activated.
         res["stage"] = "world"
         sender = InputSender(state["pid"])
-        if mode == "console":
-            try:
-                sender.console([STARTUP_COMMAND])
-            except ForegroundLost as exc:
-                evidence["foreground_error"] = str(exc)
-                res.update(process_alive=True)
-                finish("NOT_FOREGROUND")
-                return
-            except ImeActive as exc:
-                evidence["ime_error"] = str(exc)
-                res.update(process_alive=True)
-                finish("IME_ACTIVE")
-                return
-            mark("console_command_typed")
-        else:
-            mark("startup_command_from_ini")
         watch = state["watch"]
-        if wait(WORLD_TIMEOUT, until=lambda: watch.done):
+        if wait(WORLD_TIMEOUT, until=lambda: watch.done or bool(coc_failure())):
+            return
+        failure_line = None if watch.done else coc_failure()
+        if failure_line:
+            evidence["coc_on_load"]["failure_line"] = failure_line
+            res.update(process_alive=True)
+            finish("COC_COMMAND_NOT_DELIVERED")
             return
         if not (watch.done or watch.poll()):
             finish("WORLD_TIMEOUT", crash=st.latest_crash(ctx, after=baseline_mtime))
@@ -1105,6 +1236,8 @@ def _run(ctx, st, res, *, mode, walk_seconds, idle_seconds, screenshots, run_dir
     finally:
         if state["watch"]:
             evidence["papyrus"] = state["watch"].evidence()
+        if "coc_on_load" in evidence:
+            evidence["coc_on_load"]["log_tail"] = coc_log_tail(ctx, state["launched"])
         try:
             try:
                 st.stop_owned_skyrim(original_pids)
@@ -1119,41 +1252,60 @@ def _run(ctx, st, res, *, mode, walk_seconds, idle_seconds, screenshots, run_dir
                     mo2.kill()
 
 
-def live_world_probe(ctx, *, mode="ini", walk_seconds=WALK_SECONDS, idle_seconds=IDLE_SECONDS,
+def live_world_probe(ctx, *, walk_seconds=WALK_SECONDS, idle_seconds=IDLE_SECONDS,
                      screenshots=True, review=False, reviewer=None):
     """One QA launch: main menu -> disposable Riverwood -> walk -> idle -> stop.
 
-    mode "ini": sStartingConsoleCommand in the profile Skyrim.ini for this launch only; nothing is
-    typed, so the run waits for the world even when Skyrim is not foreground (the walk is skipped and
-    the run ends UNVERIFIED NOT_FOREGROUND).
-    mode "console": keyboard console, only while Skyrim is already foreground and the layout is English.
-    Returns a dict with status (PASS | CRASH | UNVERIFIED), reason, stage, cell, evidence, screenshots,
-    the crash-to-mod mapping and, with review=True, System One advisories. No saves are loaded;
-    the engine autosaves are switched off for the launch. A stale override from a killed run is
-    restored first. A failed override write is rolled back and reported as QA_DRIVER_UNVERIFIED;
-    a failed restore (RestoreFailed or any OSError on exit) propagates."""
-    if mode not in ("ini", "console"):
-        raise ValueError("mode must be 'ini' or 'console'")
+    The world is entered by the QA mod COC On Load (ensure_qa_mod), enabled in modlist.txt for this
+    launch only; nothing is typed, so the run waits for the world even when Skyrim is not foreground
+    (the walk is skipped and the run ends UNVERIFIED NOT_FOREGROUND). modlist.txt, plugins.txt and the
+    inis are restored on every path. Returns a dict with status (PASS | CRASH | UNVERIFIED), reason,
+    stage, cell, evidence, screenshots, the crash-to-mod mapping and, with review=True, System One
+    advisories. No saves are loaded; the engine autosaves are switched off for the launch. A stale
+    override from a killed run is restored first, but a running ModOrganizer.exe ends the call before
+    anything is touched (UNVERIFIED MO2_ALREADY_RUNNING, setup stage). A QA plugin that is not pinned,
+    fails its SHA256 or SKSE header check is reported as QA_TOOL_REFUSED (setup stage, nothing launched);
+    a failed override
+    write is rolled back and reported as QA_DRIVER_UNVERIFIED; a failed restore (RestoreFailed or any
+    OSError on exit) propagates."""
     st = _stability()
     profile = Path(ctx.profile_dir)
     run_dir = profile / "modops-worldqa" / dt.datetime.now().strftime("%Y%m%d-%H%M%S")
-    res = _base_result(mode)
+    res = _base_result()
     res["evidence_dir"] = str(run_dir)
+    # Before any profile file is touched: a running MO2 hands the launch to its primary instance, which
+    # keeps its own in-memory profile (the QA modlist is never read) and would rewrite the lists.
+    try:
+        mo2_busy = mo2_running()
+    except DRIVER_ERRORS as exc:
+        res.update(reason="QA_DRIVER_UNVERIFIED", stage="setup", error=f"{type(exc).__name__}: {exc}")
+        return res
+    if mo2_busy:
+        res.update(reason="MO2_ALREADY_RUNNING", stage="setup",
+                   error="ModOrganizer.exe is already running; close MO2 and run go again. Nothing was modified.")
+        return res
     restore_stale_overrides(profile)
     try:
         with contextlib.ExitStack() as stack:
             try:
-                for name, settings in ini_overrides(mode).items():
+                for name, settings in ini_overrides().items():
                     stack.enter_context(ProfileIni(profile / name, settings))
+                res["evidence"]["coc_on_load"] = ensure_qa_mod(ctx)
+                stack.enter_context(ProfileFile(profile / "plugins.txt"))
+                stack.enter_context(QaModList(profile / "modlist.txt"))
             except RestoreFailed:
                 raise
+            except QaToolError as exc:
+                res.update(reason="QA_TOOL_REFUSED", stage="setup", error=str(exc))
             except DRIVER_ERRORS as exc:
                 res.update(reason="QA_DRIVER_UNVERIFIED", stage="setup", error=f"{type(exc).__name__}: {exc}")
             else:
-                _run(ctx, st, res, mode=mode, walk_seconds=walk_seconds, idle_seconds=idle_seconds,
+                _run(ctx, st, res, walk_seconds=walk_seconds, idle_seconds=idle_seconds,
                      screenshots=screenshots, run_dir=run_dir)
+                # the QA mod is still enabled here: a crash in CocOnLoad.dll maps to it
+                res["crash"] = crash_mod_report(ctx, res.get("crash"))
     finally:
-        # The game is stopped and the inis restored: now the CPU-heavy advisory and the crash mapping.
+        # The game is stopped and the profile files restored: now the CPU-heavy advisory and the crash mapping.
         res["crash"] = crash_mod_report(ctx, res.get("crash"))
         if review:
             for shot in res["screenshots"]:
@@ -1164,7 +1316,7 @@ def live_world_probe(ctx, *, mode="ini", walk_seconds=WALK_SECONDS, idle_seconds
 
 
 def attempt_chain(result):
-    """'ini: WORLD_TIMEOUT, console: NOT_FOREGROUND' for go output."""
+    """'coc_on_load: WORLD_TIMEOUT' for go output."""
     return ", ".join(f"{a['mode']}: {a['reason']}" for a in result.get("attempts", []))
 
 
@@ -1181,11 +1333,6 @@ def crash_message(world):
     return "; ".join(parts) + "; see modops-world.json and modops-worldqa/"
 
 
-def _english_layout():
-    layout = _foreground_layout()
-    return layout is not None and layout & 0xFF == LANG_ENGLISH
-
-
 def prune_runs(profile_dir, keep):
     """Delete all but the newest `keep` <profile>/modops-worldqa/<YYYYMMDD-HHMMSS> run folders."""
     root = Path(profile_dir) / "modops-worldqa"
@@ -1199,32 +1346,24 @@ def prune_runs(profile_dir, keep):
     return [p.name for p in runs[keep:]]
 
 
-def world_qa(ctx, *, modes=("ini", "console"), **kwargs):
-    """live_world_probe per mode; the next mode runs only after WORLD_TIMEOUT and only while the
-    foreground keyboard layout is English (console mode types). Never after a main-menu stall.
-    Saves are backed up before every launch. Keeps the newest KEEP_BACKUPS run folders. Writes the one
-    result file <profile>/modops-world.json, also when an attempt raises (then with "aborted": the
-    exception) before the exception propagates."""
+def world_qa(ctx, **kwargs):
+    """live_world_probe once (kwargs go to it). Saves are backed up before the launch. Keeps the newest
+    KEEP_BACKUPS run folders. Writes the one result file <profile>/modops-world.json, also when the probe
+    raises (then with "aborted": the exception) before the exception propagates. A main-menu stall or a
+    world timeout is never retried: the same mods stall the same menu."""
     import modops
     prune_runs(ctx.profile_dir, modops.KEEP_BACKUPS)
     attempts, res, aborted = [], None, None
     try:
-        for index, mode in enumerate(modes):
-            modops.backup_saves(ctx)
-            res = live_world_probe(ctx, mode=mode, **kwargs)
-            attempt = {"mode": mode, "status": res["status"], "reason": res["reason"],
-                       "evidence": res["evidence"]}
-            attempts.append(attempt)
-            if res["reason"] not in RETRY_REASONS or index == len(modes) - 1:
-                break
-            if not _english_layout():
-                attempt["retry_skipped"] = "the foreground keyboard layout is not English"
-                break
+        modops.backup_saves(ctx)
+        res = live_world_probe(ctx, **kwargs)
+        attempts.append({"mode": COC_TOOL, "status": res["status"], "reason": res["reason"],
+                         "evidence": res["evidence"]})
     except BaseException as exc:
         aborted = f"{type(exc).__name__}: {exc}"
         raise
     finally:
-        out = res if res is not None else _base_result(modes[0])
+        out = res if res is not None else _base_result()
         out["attempts"] = attempts
         if aborted:
             out["aborted"] = aborted

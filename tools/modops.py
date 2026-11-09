@@ -1927,6 +1927,11 @@ def require_owned_profile(ctx: Context):
         if not marker.is_file() or load_json(marker) != {
                 "schema": "modops.minimal-profile.v1", "profile": ctx.profile}:
             raise ModopsError("existing MO2 profile is not a minimal-owned profile; choose a new --profile")
+    if not ctx.dry:
+        # Every profile-writing command passes here: a hard-killed in-world QA run leaves its modlist.txt,
+        # plugins.txt and ini overrides behind, and nothing may build on or later undo them.
+        import modops_worldqa
+        modops_worldqa.restore_stale_overrides(ctx.profile_dir)
 
 
 
@@ -2276,9 +2281,8 @@ def run_scale_command(args):
         raise ModopsError("MO2 profile does not exist")
     if command in ("tune","soak") or (command in ("capacity","skse-scan","compat") and args.fix):
         require_owned_profile(ctx)
-    if command in ("tune","soak") and not getattr(args,"dry_run",False):
+    if command=="loot":  # loot writes the profile but is not gated on the owned-profile marker
         import modops_worldqa
-        # A hard-killed in-world QA run leaves its ini override behind; tune/soak must not build on it.
         modops_worldqa.restore_stale_overrides(ctx.profile_dir)
     if command=="compat":
         from modops_compat import compat, summary
@@ -2347,7 +2351,6 @@ def run_go(args):
     print("[tools] verify game 1.7.104, prepare pinned 7-Zip/Pandora")
     ctx.validate_live()
     import modops_worldqa
-    modops_worldqa.restore_stale_overrides(ctx.profile_dir)
     observed=file_version(ctx.game/"SkyrimSE.exe")
     if not (observed==RUNTIME or observed.startswith(RUNTIME+".")):
         raise ModopsError(f"game runtime {observed} is not {RUNTIME}")
@@ -2520,12 +2523,16 @@ def _rmtree(path: Path):
 
 def prune(ctx: Context, entries, archives=True):
     """Runs only after a passing soak: the kept set is known to boot."""
+    import modops_worldqa
     keep = {e["name"].casefold() for e in entries} | {"skse scripts"}
     report = {"schema": "modops.prune.v1", "mods": [], "states": [], "archives": [], "backups": []}
     mods = ctx.mo2 / "mods"
     if mods.is_dir():
         for folder in sorted(mods.iterdir()):
-            if folder.is_dir() and folder.name.casefold() not in keep:
+            # QA-only mods (the world-QA entry plugin) are not catalogue entries and are never enabled
+            # outside the QA launch; they stay so the next run needs no download.
+            if (folder.is_dir() and folder.name.casefold() not in keep
+                    and not folder.name.startswith(modops_worldqa.QA_MOD_PREFIX)):
                 _rmtree(folder)
                 report["mods"].append(folder.name)
     states = ctx.mo2 / "modops" / "states"
