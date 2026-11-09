@@ -1050,54 +1050,175 @@ def _dialog_dlls(ctx, title):
 
 MENU_TIMEOUT = 900
 STALL_PROBE_AT = 300
+STALL_SECOND_PROBE_AFTER = 45
 START_COMMAND = None
 MENU_SETTLE = 10
 
 
 def _process_cpu_seconds(pid):
-    """User plus kernel CPU seconds of a process, or None (Windows only)."""
+    """User plus kernel CPU seconds, or None if unavailable."""
     if os.name != "nt":
-        return None
-    import ctypes
-    from ctypes import wintypes
-    k32 = ctypes.windll.kernel32
-    handle = k32.OpenProcess(0x1000, False, int(pid))  # PROCESS_QUERY_LIMITED_INFORMATION
-    if not handle:
         return None
     try:
-        times = [wintypes.FILETIME() for _ in range(4)]
-        if not k32.GetProcessTimes(handle, *[ctypes.byref(t) for t in times]):
+        from ctypes import wintypes
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+        k32.OpenProcess.restype = wintypes.HANDLE
+        k32.GetProcessTimes.argtypes = (wintypes.HANDLE,) + (ctypes.POINTER(wintypes.FILETIME),) * 4
+        k32.CloseHandle.argtypes = (wintypes.HANDLE,)
+        handle = k32.OpenProcess(0x1000, False, int(pid))
+        if not handle:
             return None
-        ticks = lambda t: (t.dwHighDateTime << 32) | t.dwLowDateTime
-        return (ticks(times[2]) + ticks(times[3])) / 1e7
-    finally:
-        k32.CloseHandle(handle)
+        try:
+            times = [wintypes.FILETIME() for _ in range(4)]
+            if not k32.GetProcessTimes(handle, *[ctypes.byref(t) for t in times]):
+                return None
+            ticks = lambda t: (t.dwHighDateTime << 32) | t.dwLowDateTime
+            return (ticks(times[2]) + ticks(times[3])) / 1e7
+        finally:
+            k32.CloseHandle(handle)
+    except Exception:
+        return None
 
 
-def _send_thread_dump_hotkey():
-    """Crash Logger writes a thread dump on Ctrl+Shift+F12. Sent only when a
-    Skyrim window is in the foreground; returns whether it was sent."""
+def _foreground_skyrim(pid):
+    """Restore a visible top-level Skyrim window and request foreground focus."""
     if os.name != "nt":
-        return False
-    import ctypes
-    from ctypes import wintypes
-    user32 = ctypes.windll.user32
-    owner = wintypes.DWORD()
-    user32.GetWindowThreadProcessId(user32.GetForegroundWindow(), ctypes.byref(owner))
-    if owner.value not in skyrim_pids():
-        return False
-    for vk, up in ((0x11, 0), (0x10, 0), (0x7B, 0), (0x7B, 2), (0x10, 2), (0x11, 2)):
-        user32.keybd_event(vk, 0, up, 0)
-        time.sleep(0.05)
-    return True
+        return False, "foreground activation requires Windows"
+    try:
+        from ctypes import wintypes
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        callback_type = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+        user32.EnumWindows.argtypes = (callback_type, wintypes.LPARAM)
+        user32.GetWindowThreadProcessId.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.DWORD))
+        user32.IsWindowVisible.argtypes = (wintypes.HWND,)
+        user32.ShowWindow.argtypes = (wintypes.HWND, ctypes.c_int)
+        user32.SetForegroundWindow.argtypes = (wintypes.HWND,)
+        user32.GetForegroundWindow.restype = wintypes.HWND
+        user32.keybd_event.argtypes = (wintypes.BYTE, wintypes.BYTE, wintypes.DWORD, ctypes.c_size_t)
+        windows = []
+        @callback_type
+        def visit(hwnd, _):
+            owner = wintypes.DWORD()
+            if user32.GetWindowThreadProcessId(hwnd, ctypes.byref(owner)) and owner.value == pid and user32.IsWindowVisible(hwnd):
+                windows.append(hwnd)
+                return False
+            return True
+        if not user32.EnumWindows(visit, 0) and not windows:
+            return False, "EnumWindows failed or no visible Skyrim window"
+        if not windows:
+            return False, "no visible Skyrim window"
+        user32.ShowWindow(windows[0], 9)  # SW_RESTORE; return value is previous visibility.
+        user32.keybd_event(0x12, 0, 0, 0)  # Alt tap permits foreground activation.
+        user32.keybd_event(0x12, 0, 2, 0)
+        user32.SetForegroundWindow(windows[0])
+        owner = wintypes.DWORD()
+        hwnd = user32.GetForegroundWindow()
+        if not hwnd or not user32.GetWindowThreadProcessId(hwnd, ctypes.byref(owner)) or owner.value != pid:
+            return False, "Skyrim window did not become foreground"
+        return True, None
+    except Exception as exc:
+        return False, f"foreground activation failed: {exc}"
+
+
+def _send_thread_dump_hotkey(pid):
+    """Send Ctrl+Shift+F12 only while the requested Skyrim PID is foreground."""
+    if os.name != "nt":
+        return False, "thread dump hotkey requires Windows"
+    try:
+        from ctypes import wintypes
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        user32.GetForegroundWindow.restype = wintypes.HWND
+        user32.GetWindowThreadProcessId.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.DWORD))
+        user32.keybd_event.argtypes = (wintypes.BYTE, wintypes.BYTE, wintypes.DWORD, ctypes.c_size_t)
+        owner = wintypes.DWORD()
+        hwnd = user32.GetForegroundWindow()
+        if not hwnd or not user32.GetWindowThreadProcessId(hwnd, ctypes.byref(owner)) or owner.value != pid:
+            return False, "Skyrim is not foreground"
+        for vk, up in ((0x11, 0), (0x10, 0), (0x7B, 0), (0x7B, 2), (0x10, 2), (0x11, 2)):
+            user32.keybd_event(vk, 0, up, 0)
+            time.sleep(0.05)
+        return True, None
+    except Exception as exc:
+        return False, f"thread dump hotkey failed: {exc}"
+
+
+def _write_minidump(ctx, pid):
+    """Write a thread-info minidump without full process memory."""
+    if os.name != "nt":
+        return {"error": "minidump requires Windows"}
+    try:
+        from ctypes import wintypes
+        import msvcrt
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        dbghelp = ctypes.WinDLL("dbghelp", use_last_error=True)
+        k32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+        k32.OpenProcess.restype = wintypes.HANDLE
+        k32.CloseHandle.argtypes = (wintypes.HANDLE,)
+        dbghelp.MiniDumpWriteDump.argtypes = (wintypes.HANDLE, wintypes.DWORD, wintypes.HANDLE,
+                                             wintypes.DWORD, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)
+        dbghelp.MiniDumpWriteDump.restype = wintypes.BOOL
+        handle = k32.OpenProcess(0x0400 | 0x0010, False, pid)  # QUERY_INFORMATION | VM_READ
+        if not handle:
+            raise ctypes.WinError(ctypes.get_last_error())
+        try:
+            folder = Path(ctx.backup) / "dumps"
+            folder.mkdir(parents=True, exist_ok=True)
+            path = folder / f"skyrim-{pid}-{time.time_ns()}-{os.urandom(3).hex()}.dmp"
+            with path.open("xb") as output:
+                file_handle = wintypes.HANDLE(msvcrt.get_osfhandle(output.fileno()))
+                if not dbghelp.MiniDumpWriteDump(handle, pid, file_handle, 0x1000, None, None, None):
+                    raise ctypes.WinError(ctypes.get_last_error())
+            return {"path": str(path), "size": path.stat().st_size}
+        finally:
+            k32.CloseHandle(handle)
+    except Exception as exc:
+        return {"error": f"minidump failed: {exc}"}
+
+
+def _thread_dump_files(ctx):
+    roots = [Path(ctx.ini) / "SKSE", Path(ctx.mo2) / "overwrite" / "SKSE"]
+    if os.environ.get("MODOPS_CRASH_DIR"):
+        roots.insert(0, Path(os.environ["MODOPS_CRASH_DIR"]))
+    return {p for root in roots if root.is_dir() for p in root.glob("threaddump-*.log") if p.is_file()}
+
+
+def _recent_skse_logs(skse_dir, since):
+    recent = []
+    try:
+        paths = skse_dir.rglob("*.log")
+        for path in paths:
+            try:
+                stat = path.stat()
+                if not path.is_file() or stat.st_mtime < since:
+                    continue
+                recent.append((stat.st_mtime, path, stat.st_size))
+            except OSError:
+                continue
+        recent.sort(key=lambda item: item[0], reverse=True)
+        result = []
+        for mtime, path, size in recent[:12]:
+            try:
+                lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+                last = next((line.strip() for line in reversed(lines) if line.strip()), "")
+            except OSError:
+                last = ""
+            result.append({"name": path.name, "last_write": dt.datetime.fromtimestamp(
+                mtime, dt.timezone.utc).isoformat(), "size": size, "last_line": last[:200]})
+        return result
+    except OSError:
+        return []
 
 
 def _stall_evidence(ctx, since):
-    """What the game is doing while the load has not reached the main menu:
-    CPU use over ten seconds (busy versus hung), the last skse64.log lines,
-    the plugin logs written most recently and any new Crash Logger dump."""
+    """Capture a ten-second CPU sample, fresh log evidence and a process dump."""
     skse_dir = Path(ctx.ini) / "SKSE"
-    pids = sorted(skyrim_pids())
+    errors = []
+    try:
+        pids = sorted(skyrim_pids())
+    except Exception as exc:
+        pids = []
+        errors.append(f"process enumeration failed: {exc}")
     before = {pid: _process_cpu_seconds(pid) for pid in pids}
     time.sleep(10)
     cpu = {}
@@ -1105,21 +1226,52 @@ def _stall_evidence(ctx, since):
         after = _process_cpu_seconds(pid)
         if before.get(pid) is not None and after is not None:
             cpu[str(pid)] = round(after - before[pid], 2)
-    dump_sent = _send_thread_dump_hotkey()
-    if dump_sent:
-        time.sleep(20)
+        else:
+            errors.append(f"CPU sample unavailable for PID {pid}")
+    sent = False
+    dump = None
+    minidump = None
+    if pids:
+        pid = pids[0]
+        focused, error = _foreground_skyrim(pid)
+        if error:
+            errors.append(error)
+        if focused:
+            try:
+                existing = _thread_dump_files(ctx)
+                sent_at = time.time()
+                sent, error = _send_thread_dump_hotkey(pid)
+                if error:
+                    errors.append(error)
+                if sent:
+                    deadline = time.monotonic() + 20
+                    while True:
+                        new = [p for p in _thread_dump_files(ctx) - existing
+                               if p.stat().st_mtime > sent_at]
+                        if new:
+                            dump = str(max(new, key=lambda p: p.stat().st_mtime))
+                            break
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            errors.append("no new Crash Logger thread dump within 20 seconds")
+                            break
+                        time.sleep(min(1, remaining))
+            except Exception as exc:
+                errors.append(f"thread dump capture failed: {exc}")
+        if not dump:
+            minidump = _write_minidump(ctx, pid)
+    else:
+        errors.append("no Skyrim PID available for dump capture")
     try:
-        tail = (skse_dir / "skse64.log").read_text(encoding="utf-8", errors="replace").splitlines()[-4:]
+        log = skse_dir / "skse64.log"
+        tail = (log.read_text(encoding="utf-8", errors="replace").splitlines()[-4:]
+                if log.stat().st_mtime >= since else [])
     except OSError:
         tail = []
-    try:
-        recent = sorted((p for p in skse_dir.rglob("*") if p.is_file() and p.stat().st_mtime >= since),
-                        key=lambda p: p.stat().st_mtime, reverse=True)
-    except OSError:
-        recent = []
-    dumps = [str(p) for p in recent if "dump" in p.name.casefold()]
-    return {"cpu_seconds_in_10s": cpu, "thread_dump_sent": dump_sent, "thread_dumps": dumps,
-            "skse_tail": tail, "recent_logs": [p.name for p in recent[:8]]}
+    return {"cpu_seconds_in_10s": cpu, "thread_dump_sent": sent,
+            "thread_dumps": [dump] if dump else [], "thread_dump_error": "; ".join(errors) or None,
+            "minidump": minidump, "skse_tail": tail,
+            "recent_logs": _recent_skse_logs(skse_dir, since)}
 
 
 def _data_loaded(ctx, since):
@@ -1158,6 +1310,7 @@ def live_soak_probe(ctx, *, minutes=6, qa_save=None):
             ini_text = original_ini.decode("utf-8-sig") if original_ini is not None else ""
             updated = _section_values(ini_text, {("General", "sStartingConsoleCommand"): START_COMMAND})
             ini_path.write_bytes(updated.encode("utf-8"))
+        launched_at = time.time()
         mo2 = subprocess.Popen(command, cwd=ctx.mo2)
         deadline = time.monotonic() + 90
         while time.monotonic() < deadline and not skyrim_running():
@@ -1165,20 +1318,29 @@ def live_soak_probe(ctx, *, minutes=6, qa_save=None):
         if not skyrim_running():
             return {"crashed": True, "reason": "GAME_NOT_LAUNCHED",
                     "crash": latest_crash(ctx, after=baseline_mtime)}
-        launched_at = time.time() - 2
         menu_ready = None
         started = time.monotonic()
         menu_deadline = started + MENU_TIMEOUT
         stall = None
         while time.monotonic() < menu_deadline:
-            time.sleep(2)
-            if (stall is None and menu_ready is None
-                    and time.monotonic() - started >= STALL_PROBE_AT):
-                stall = _stall_evidence(ctx, launched_at)
-                stall["after_seconds"] = round(time.monotonic() - started)
-                print(f"[soak] no main menu after {STALL_PROBE_AT} s: "
-                      f"cpu {stall['cpu_seconds_in_10s']}, dump sent {stall['thread_dump_sent']}, "
-                      f"last {stall['skse_tail'][-1:] }", flush=True)
+            next_probe = (started + STALL_PROBE_AT + (STALL_SECOND_PROBE_AFTER if stall else 0)
+                          if menu_ready is None and (stall is None or len(stall["probes"]) < 2)
+                          else menu_deadline)
+            time.sleep(max(0, min(2, next_probe - time.monotonic())))
+            if menu_ready is None and _data_loaded(ctx, launched_at):
+                menu_ready = time.monotonic()
+            if menu_ready is None and time.monotonic() >= next_probe and next_probe < menu_deadline:
+                after_seconds = round(time.monotonic() - started)
+                probe = _stall_evidence(ctx, launched_at)
+                probe["after_seconds"] = after_seconds
+                if stall is None:
+                    stall = dict(probe)
+                    stall["probes"] = [probe]
+                else:
+                    stall["probes"].append(probe)
+                print(f"[soak] no main menu after {after_seconds} s: "
+                      f"cpu {probe['cpu_seconds_in_10s']}, dump sent {probe['thread_dump_sent']}, "
+                      f"last {probe['skse_tail'][-1:]}", flush=True)
             dialog = skyrim_dll_dialog()
             if dialog:
                 return {"crashed": True, "reason": "DLL_DIALOG",
@@ -1186,8 +1348,6 @@ def live_soak_probe(ctx, *, minutes=6, qa_save=None):
             if not skyrim_running():
                 return {"crashed": True, "reason": "PROCESS_EXIT", "stage": "loading",
                         "crash": latest_crash(ctx, after=baseline_mtime)}
-            if menu_ready is None and _data_loaded(ctx, launched_at):
-                menu_ready = time.monotonic()
             if menu_ready is not None and time.monotonic() - menu_ready >= MENU_SETTLE:
                 break
         else:
@@ -1323,9 +1483,7 @@ def soak(ctx, *, minutes=6, qa_save=None, launcher=None, max_launches=MAX_LAUNCH
                 _modops().write_json(last_good, {"enabled_mods":enabled,
                                                  "date":dt.datetime.now(dt.timezone.utc).isoformat()})
         elif first.get("reason") == "MAIN_MENU_TIMEOUT":
-            # Run 9 (2026-11-09) bisected the plugin mods: every half, down to
-            # 314 of 386 mods, still never reached the menu, so no single mod
-            # is the cause. Report the stall evidence instead of relaunching.
+            # A startup stall does not identify a culprit; retain its evidence.
             result={"status":"UNRESOLVED","culprits":[],"reason":"MAIN_MENU_TIMEOUT",
                     "stall":first.get("stall"),"evidence":first.get("crash") or {}}
         elif first.get("reason") in (

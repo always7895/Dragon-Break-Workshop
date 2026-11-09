@@ -404,7 +404,104 @@ class SoakIsolationSmoke(FakeMO2, unittest.TestCase):
         self.assertEqual({},ev["cpu_seconds_in_10s"])
         self.assertFalse(ev["thread_dump_sent"])
         self.assertTrue(ev["skse_tail"][-1].startswith("dispatch message (6)"))
-        self.assertTrue(any(d.endswith("threaddump-1.log") for d in ev["thread_dumps"]))
+        self.assertEqual([], ev["thread_dumps"])
+        self.assertIn("no Skyrim PID", ev["thread_dump_error"])
+
+    def test_stall_foreground_failure_uses_minidump(self):
+        import modops_stability as stability
+        with mock.patch.object(stability, "skyrim_pids", return_value={42}), \
+             mock.patch.object(stability, "_process_cpu_seconds", side_effect=[1, 3]), \
+             mock.patch.object(stability, "_foreground_skyrim", return_value=(False, "focus denied")), \
+             mock.patch.object(stability, "_send_thread_dump_hotkey") as hotkey, \
+             mock.patch.object(stability, "_write_minidump",
+                               return_value={"path": "fallback.dmp", "size": 123}) as fallback, \
+             mock.patch.object(stability.time, "sleep"):
+            ev = stability._stall_evidence(self.ctx, 0)
+        hotkey.assert_not_called()
+        fallback.assert_called_once_with(self.ctx, 42)
+        self.assertFalse(ev["thread_dump_sent"])
+        self.assertEqual({"path": "fallback.dmp", "size": 123}, ev["minidump"])
+        self.assertIn("focus denied", ev["thread_dump_error"])
+        self.assertEqual({"42": 2}, ev["cpu_seconds_in_10s"])
+
+    def test_stall_records_new_crash_logger_dump_without_minidump(self):
+        import modops_stability as stability
+        skse = Path(self.ctx.ini) / "SKSE"
+        skse.mkdir(parents=True)
+        stale = skse / "threaddump-old.log"
+        stale.write_text("old", encoding="utf-8")
+        fresh = skse / "threaddump-new.log"
+        def send(_pid):
+            fresh.write_text("new", encoding="utf-8")
+            os.utime(fresh, (2001, 2001))
+            return True, None
+        with mock.patch.object(stability, "skyrim_pids", return_value={42}), \
+             mock.patch.object(stability, "_process_cpu_seconds", return_value=0), \
+             mock.patch.object(stability, "_foreground_skyrim", return_value=(True, None)), \
+             mock.patch.object(stability, "_send_thread_dump_hotkey", side_effect=send), \
+             mock.patch.object(stability, "_write_minidump") as fallback, \
+             mock.patch.object(stability.time, "time", return_value=2000), \
+             mock.patch.object(stability.time, "sleep"):
+            ev = stability._stall_evidence(self.ctx, 0)
+        self.assertTrue(ev["thread_dump_sent"])
+        self.assertEqual([str(fresh)], ev["thread_dumps"])
+        self.assertIsNone(ev["thread_dump_error"])
+        self.assertIsNone(ev["minidump"])
+        fallback.assert_not_called()
+
+    def test_live_soak_records_two_spaced_probes_in_one_launch(self):
+        import modops_stability as stability
+        clock = [0.0]
+        starts = []
+        def sleep(seconds):
+            clock[0] += seconds
+        def evidence(_ctx, _since):
+            starts.append(clock[0])
+            clock[0] += 30
+            return {"cpu_seconds_in_10s": {"42": len(starts)}, "thread_dump_sent": False,
+                    "thread_dumps": [], "skse_tail": []}
+        process = mock.Mock()
+        process.poll.return_value = 0
+        with mock.patch.object(stability, "skyrim_pids", return_value=set()), \
+             mock.patch.object(modops, "skyrim_running", return_value=True), \
+             mock.patch.object(stability, "skyrim_dll_dialog", return_value=None), \
+             mock.patch.object(stability, "latest_crash", return_value=None), \
+             mock.patch.object(stability, "stop_owned_skyrim"), \
+             mock.patch.object(stability, "_data_loaded", return_value=False), \
+             mock.patch.object(stability, "_stall_evidence", side_effect=evidence), \
+             mock.patch.object(stability, "MENU_TIMEOUT", 380), \
+             mock.patch.object(stability.time, "monotonic", side_effect=lambda: clock[0]), \
+             mock.patch.object(stability.time, "sleep", side_effect=sleep), \
+             mock.patch.object(stability.subprocess, "Popen", return_value=process) as launch:
+            result = stability.live_soak_probe(self.ctx, minutes=1)
+        self.assertEqual("MAIN_MENU_TIMEOUT", result["reason"])
+        self.assertEqual([300, 345], starts)
+        probes = result["stall"]["probes"]
+        self.assertEqual([300, 345], [probe["after_seconds"] for probe in probes])
+        self.assertEqual([{"42": 1}, {"42": 2}], [probe["cpu_seconds_in_10s"] for probe in probes])
+        self.assertEqual(probes[0]["cpu_seconds_in_10s"], result["stall"]["cpu_seconds_in_10s"])
+        launch.assert_called_once()
+
+    def test_recent_logs_only_include_current_launch_with_metadata(self):
+        import datetime
+        import modops_stability as stability
+        skse = Path(self.ctx.ini) / "SKSE"
+        skse.mkdir(parents=True)
+        stale = skse / "stale.log"
+        stale.write_text("old", encoding="utf-8")
+        os.utime(stale, (999, 999))
+        for i in range(13):
+            log = skse / f"plugin-{i}.log"
+            log.write_bytes(b"first\n" + b"x" * 210 + b"\n\n")
+            os.utime(log, (1001 + i, 1001 + i))
+        logs = stability._recent_skse_logs(skse, 1000)
+        self.assertEqual(12, len(logs))
+        self.assertNotIn("stale.log", [entry["name"] for entry in logs])
+        self.assertEqual("plugin-12.log", logs[0]["name"])
+        self.assertEqual(218, logs[0]["size"])
+        self.assertEqual("x" * 200, logs[0]["last_line"])
+        self.assertEqual(datetime.datetime.fromtimestamp(
+            1013, datetime.timezone.utc).isoformat(), logs[0]["last_write"])
 
     def test_dialog_titled_after_the_dll_disables_its_mod(self):
         import modops_stability
