@@ -2261,6 +2261,10 @@ def run_scale_command(args):
         raise ModopsError("MO2 profile does not exist")
     if command in ("tune","soak") or (command in ("capacity","skse-scan","compat") and args.fix):
         require_owned_profile(ctx)
+    if command in ("tune","soak") and not getattr(args,"dry_run",False):
+        import modops_worldqa
+        # A hard-killed in-world QA run leaves its ini override behind; tune/soak must not build on it.
+        modops_worldqa.restore_stale_overrides(ctx.profile_dir)
     if command=="compat":
         from modops_compat import compat, summary
         result=compat(ctx,fix=args.fix)
@@ -2327,6 +2331,8 @@ def run_go(args):
     require_job_breakaway()
     print("[tools] verify game 1.7.104, prepare pinned 7-Zip/Pandora")
     ctx.validate_live()
+    import modops_worldqa
+    modops_worldqa.restore_stale_overrides(ctx.profile_dir)
     observed=file_version(ctx.game/"SkyrimSE.exe")
     if not (observed==RUNTIME or observed.startswith(RUNTIME+".")):
         raise ModopsError(f"game runtime {observed} is not {RUNTIME}")
@@ -2463,6 +2469,17 @@ def run_go(args):
         write_json(ctx.profile_dir/"modops-baseline.json",post_soak)
         raise ModopsError("QA isolation disabled a mandatory stability component; see modops-baseline.json")
     repair_active_masters(ctx)
+    world_status="SKIPPED"
+    if not args.no_world_qa:
+        print("[world] in-world QA: Riverwood, walk 120 s, idle 60 s (saves backed up and none loaded, engine autosave off)")
+        world=modops_worldqa.world_qa(ctx,review=args.world_review)
+        world_status=world["status"]
+        if world_status=="CRASH":
+            raise ModopsError(modops_worldqa.crash_message(world))
+        print(f"[world] {world_status} ({world['reason']}; attempts {modops_worldqa.attempt_chain(world)}): "
+              "in-world stability "+("verified" if world_status=="PASS" else "not proven")+"; see modops-world.json")
+        for item in world.get("advisory") or []:
+            print(f"[world] System One advisory ({item['label']}): human review required")
     print("[launch] formal-save backup and MO2/SKSE startup")
     if not launch(ctx,timeout=args.launch_timeout):
         return 1
@@ -2471,7 +2488,8 @@ def run_go(args):
     print("[prune] delete mods, archives and old backups the catalogue no longer needs")
     # Archives are the only way to reinstall without new Nexus clicks: drop
     # them only once gameplay is verified with nothing quarantined.
-    prune(ctx,entries,archives=result["status"]=="PASS" and not result.get("dll_dialog_disabled"))
+    prune(ctx,entries,archives=result["status"]=="PASS" and world_status!="CRASH"
+          and not result.get("dll_dialog_disabled"))
     return 0
 
 
@@ -2613,6 +2631,9 @@ def main(argv=None):
             sub.add_argument("--launch-timeout", type=int, default=180)
             sub.add_argument("--qa-save", help="existing disposable MO2 profile-local .ess for soak")
             sub.add_argument("--soak-minutes", type=int, default=6)
+            sub.add_argument("--no-world-qa", action="store_true", help="skip the in-world QA stage")
+            sub.add_argument("--world-review", action="store_true",
+                             help="System One advisory on the in-world screenshots (CPU-heavy, advisory only)")
         elif command == "update":
             sub.add_argument("--apply", action="store_true")
         elif command in ("conflicts", "capacity", "skse-scan", "compat"):

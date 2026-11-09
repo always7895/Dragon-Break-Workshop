@@ -33,7 +33,7 @@ class InstallSmoke(FakeMO2, unittest.TestCase):
         args = ["go", "--profile", "Smoke", "--mo2", str(self.mo2), "--game-root", str(self.game),
                 "--ini-dir", str(self.ini), "--backup-dir", str(self.base / "backups"),
                 "--tools-dir", str(self.base / "tools"), "--catalog", str(self.base / "catalog.json"),
-                "--wait-seconds", "0", "--qa-save", str(self.mo2 / "profiles" / "Smoke" / "saves" / "QA.ess")]
+                "--wait-seconds", "0", "--qa-save", str(self.mo2 / "profiles" / "Smoke" / "saves" / "QA.ess"), "--no-world-qa"]
         fake_exe = self.base / "7za.exe"
         fake_exe.write_bytes(b"fake")
         with mock.patch.object(modops, "download_verified", return_value=archive), \
@@ -59,7 +59,7 @@ class InstallSmoke(FakeMO2, unittest.TestCase):
         args = ["go", "--profile", "Smoke", "--mo2", str(self.mo2), "--game-root", str(self.game),
                 "--ini-dir", str(self.ini), "--backup-dir", str(self.base / "backups"),
                 "--tools-dir", str(self.base / "tools"), "--catalog", str(self.base / "catalog.json"),
-                "--wait-seconds", "0"]
+                "--wait-seconds", "0", "--no-world-qa"]
         with mock.patch.object(modops, "ensure_7zip", return_value=self.base / "7za.exe"), \
              mock.patch.object(modops, "repair_mod_acls"), \
              mock.patch.object(modops, "launch", return_value=False), \
@@ -595,6 +595,70 @@ class HotPathSmoke(FakeMO2, unittest.TestCase):
             scanned.assert_not_called()
             out.assert_any_call("[conflicts] skipped (no patches, dirty plugins or Synthesis configured)")
             out.assert_any_call("[soak] BOOTED (console commands not delivered; gameplay not verified)")
+
+    def go_with_world(self, world, **flags):
+        """run_go with every stage mocked; returns (world_qa mock, prune mock, printed lines, exit code)."""
+        import contextlib
+        import modops_worldqa
+        self.catalog([])
+        self.args.soak_minutes=1
+        self.args.qa_save=None
+        self.args.no_world_qa=False
+        self.args.__dict__.update(flags)
+        patches=[mock.patch.object(modops.Context,"validate_live"),
+                 mock.patch.object(modops,"repair_mod_acls"),
+                 mock.patch.object(modops,"ensure_7zip",return_value=self.base/"7za.exe"),
+                 mock.patch.object(modops,"ensure_skse"),
+                 mock.patch.object(modops,"ensure_engine_part2"),
+                 mock.patch.object(modops,"check_skse_sources",return_value=[]),
+                 mock.patch.object(modops,"acquire",return_value={}),
+                 mock.patch.object(modops,"go_loot",return_value={"status":"SKIPPED"}),
+                 mock.patch.object(modops,"generate",return_value=False),
+                 mock.patch.object(modops,"launch",return_value=True),
+                 mock.patch.object(modops_stability,"capacity",return_value={"over_capacity":False}),
+                 mock.patch.object(modops_stability,"tune",return_value={}),
+                 mock.patch.object(modops_stability,"skse_scan",return_value={}),
+                 mock.patch.object(modops_stability,"grass_precache",return_value={"status":"PREGENERATED"}),
+                 mock.patch.object(modops_stability,"baseline_status",
+                                   return_value={"ready":True,"blockers":[],"unverified":[]}),
+                 mock.patch.object(modops_stability,"soak",return_value={"status":"PASS"})]
+        world_qa=mock.Mock(return_value=world)
+        prune=mock.Mock()
+        lines=[]
+        with contextlib.ExitStack() as stack:
+            for patch in patches:
+                stack.enter_context(patch)
+            stack.enter_context(mock.patch.object(modops_worldqa,"world_qa",world_qa))
+            stack.enter_context(mock.patch.object(modops,"prune",prune))
+            stack.enter_context(mock.patch("builtins.print",lambda *a,**k: lines.append(" ".join(map(str,a)))))
+            code=modops.run_go(self.args)
+        return world_qa,prune,lines,code
+
+    def test_go_world_crash_fails_go_and_keeps_archives_and_names_the_mod(self):
+        world={"status":"CRASH","reason":"NEW_CRASH_LOG","attempts":[],
+               "crash":{"mapping":{"probable_mod":"Dynamic String Distributor","stack_source":"S"}}}
+        with self.assertRaisesRegex(modops.ModopsError,
+                                    r"NEW_CRASH_LOG\); probable mod: Dynamic String Distributor \(stack-scan frame\)"):
+            self.go_with_world(world)
+
+    def test_go_world_unverified_continues_and_still_prunes_archives(self):
+        world={"status":"UNVERIFIED","reason":"WORLD_UNCALIBRATED","advisory":[],
+               "attempts":[{"mode":"ini","reason":"WORLD_UNCALIBRATED"}]}
+        world_qa,prune,lines,code=self.go_with_world(world)
+        self.assertEqual(0,code)
+        self.assertEqual(False,world_qa.call_args.kwargs["review"])
+        self.assertTrue(prune.call_args.kwargs["archives"])
+        self.assertIn("[world] UNVERIFIED (WORLD_UNCALIBRATED; attempts ini: WORLD_UNCALIBRATED): "
+                      "in-world stability not proven; see modops-world.json",lines)
+
+    def test_go_no_world_qa_skips_the_stage_and_world_review_is_passed_through(self):
+        world_qa,prune,_lines,code=self.go_with_world({},no_world_qa=True)
+        self.assertEqual(0,code)
+        world_qa.assert_not_called()
+        self.assertTrue(prune.call_args.kwargs["archives"])
+        world_qa,_prune,_lines,_code=self.go_with_world(
+            {"status":"PASS","reason":"ALIVE","advisory":[],"attempts":[]},no_world_qa=False,world_review=True)
+        self.assertEqual(True,world_qa.call_args.kwargs["review"])
 
 if __name__ == "__main__":
     unittest.main()

@@ -966,7 +966,7 @@ class GoCompatReportSmoke(FakeMO2, unittest.TestCase):
         args = ["go", "--profile", "Smoke", "--mo2", str(self.mo2), "--game-root", str(self.game),
                 "--ini-dir", str(self.ini), "--backup-dir", str(self.ctx.backup),
                 "--tools-dir", str(self.ctx.tools), "--catalog", str(self.ctx.catalogue),
-                "--wait-seconds", "0"]
+                "--wait-seconds", "0", "--no-world-qa"]
         for failure in (IndexError("malformed plugin"), OSError("report destination failed")):
             with self.subTest(failure=type(failure).__name__), contextlib.ExitStack() as stack:
                 output = stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
