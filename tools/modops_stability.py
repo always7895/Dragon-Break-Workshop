@@ -8,12 +8,14 @@ from __future__ import annotations
 import configparser
 import ctypes
 import datetime as dt
+import hashlib
 import json
 import os
 import re
 import shutil
 import struct
 import subprocess
+import tempfile
 import time
 from collections import defaultdict
 from pathlib import Path
@@ -21,7 +23,6 @@ from pathlib import Path
 FULL_LIMIT = 254
 LIGHT_LIMIT = 4096
 LIGHT_FLAG = 0x200
-PE_RECORD_HEADER = 24
 RUNTIME = (1, 7, 104, 0)
 LOOT_PIN = {
     "repo": "loot/loot", "tag": "0.29.2",
@@ -45,51 +46,31 @@ def _plugin_list(profile: Path):
 
 
 def _read_header(path: Path):
+    from modops_conflicts import read_tes4
     with path.open("rb") as f:
-        hdr = f.read(24)
-    if len(hdr) < 24 or hdr[:4] != b"TES4":
-        raise ValueError("TES4 header missing")
-    return struct.unpack_from("<II", hdr, 4)[0], struct.unpack_from("<I", hdr, 8)[0]
+        header = read_tes4(f, path.stat().st_size)
+    return header["start"] - 24, header["flags"]
 
 
 def scan_formids(path: Path):
     """Read only record headers, count new FormIDs, ignore compressed payloads."""
-    from modops_conflicts import plugin_records
-    info = plugin_records(path)
-    if info["errors"]:
-        raise ValueError(f"cannot safely flag {path.name}: " + "; ".join(info["errors"][:2]))
-    masters = info["masters"]
-    header_size, flags = _read_header(path)
+    from modops_conflicts import iter_records, read_tes4
     formids, total_records = [], 0
     with path.open("rb") as f:
         size = path.stat().st_size
-        offset = 24 + header_size
-        stack = [size]
-        while stack:
-            if offset == stack[-1]:
-                stack.pop()
+        header = read_tes4(f, size)
+        masters = header["masters"]
+        for pos, _kind, _flags, formid, _end, _dial in iter_records(f, size, header["start"]):
+            if not formid:
                 continue
-            if offset > stack[-1] or offset + PE_RECORD_HEADER > stack[-1]:
-                raise ValueError("truncated record")
-            f.seek(offset)
-            hdr = f.read(24)
-            if hdr[:4] == b"GRUP":
-                group_size = struct.unpack_from("<I", hdr, 4)[0]
-                if group_size < 24 or offset + group_size > stack[-1]:
-                    raise ValueError("invalid group length")
-                stack.append(offset + group_size)
-                offset += 24
-                continue
-            data_size = struct.unpack_from("<I", hdr, 4)[0]
-            formid = struct.unpack_from("<I", hdr, 12)[0]
-            if offset + 24 + data_size > stack[-1]:
-                raise ValueError("record past group end")
-            if formid:
-                total_records += 1
-                if (formid >> 24) == len(masters):
-                    formids.append(formid & 0x00ffffff)
-            offset += 24 + data_size
-    return {"flags": flags, "masters": masters, "new_records": len(formids),
+            index = formid >> 24
+            if index > len(masters):
+                raise ValueError(f"cannot safely flag {path.name}: "
+                                 f"unresolved FormID master index {index} at offset {pos}")
+            total_records += 1
+            if index == len(masters):
+                formids.append(formid & 0x00ffffff)
+    return {"flags": header["flags"], "masters": masters, "new_records": len(formids),
             "new_ids": formids, "all_records": total_records}
 
 
@@ -105,9 +86,136 @@ def eligibility(info: dict):
     return True, "ELIGIBLE"
 
 
+def measure_plugin_budget(ctx, entries):
+    """Measure winning headers for selected plugins without changing any files.
+
+    Missing plugins use conservative catalogue assumptions; malformed installed
+    headers count as full. Only successfully scanned, eligible MO2 ESPs are
+    included in the projected safe flags.
+    """
+    from modops_conflicts import ordered_mods, plugin_paths
+
+    identities = {name.casefold(): {"name": name, "light": False, "unknown": False}
+                  for name in _modops().BASE_MASTERS}
+    owners = defaultdict(list)
+    for row in entries:
+        if not row.get("enabled", True):
+            continue
+        metadata_light = row.get("light")
+        for name in row.get("plugins", []):
+            key = name.casefold()
+            owners[key].append(row)
+            if key in identities:
+                identities[key]["light"] &= metadata_light is True
+                identities[key]["unknown"] |= metadata_light is None
+            else:
+                identities[key] = {"name": name, "light": metadata_light is True,
+                                   "unknown": metadata_light is None}
+
+    visible = {}
+    if ctx is not None:
+        for name in _modops().implicit_game_plugins(ctx):
+            identities.setdefault(name.casefold(),
+                                  {"name": name, "light": False, "unknown": False})
+        visible = plugin_paths(ctx.mo2, ctx.game, ordered_mods(ctx.profile_dir))
+        overwrite = ctx.mo2 / "overwrite"
+        if overwrite.is_dir():
+            for path in sorted(overwrite.iterdir()):
+                if path.is_file() and path.suffix.lower() in (".esp", ".esm", ".esl"):
+                    visible[path.name.casefold()] = {
+                        "name": path.name, "path": path, "provider": "<overwrite>"}
+
+    result = {"full": 0, "light": 0, "measured": 0, "assumed": 0,
+              "unreadable": 0, "safe_esl_candidates": 0, "scan_failures": [],
+              "unreadable_headers": [], "safe_esl_plugins": [],
+              "provisional_plugins": []}
+    def owner_name(row):
+        name = row.get("name")
+        return name.casefold() if isinstance(name, str) else ""
+
+    def patch_targets(row):
+        targets = row.get("patch_for", [])
+        return {target.casefold() for target in targets if isinstance(target, str)} \
+            if isinstance(targets, list) else set()
+
+    for key, identity in identities.items():
+        item = visible.get(key)
+        pending = []
+        if item is not None and item["provider"]:
+            provider = item["provider"].casefold()
+            candidates = owners[key]
+            reached = {provider}
+            while True:
+                descendants = {
+                    owner_name(row) for row in candidates
+                    if owner_name(row) and owner_name(row) not in reached
+                    and patch_targets(row) & reached
+                }
+                if not descendants:
+                    break
+                reached.update(descendants)
+            pending = [row for row in candidates
+                       if owner_name(row) in reached - {provider}
+                       and not any(owner_name(row) in patch_targets(other)
+                                   for other in candidates if owner_name(other) in reached)]
+        if pending:
+            item = None
+        if item is None:
+            result["assumed"] += 1
+            light = (all(row.get("light") is True for row in pending)
+                     if pending else identity["light"])
+            if (any(row.get("light") is None for row in pending)
+                    if pending else identity["unknown"]):
+                result["provisional_plugins"].append(identity["name"])
+        else:
+            path = item["path"]
+            try:
+                _, flags = _read_header(path)
+            except (OSError, ValueError, struct.error) as exc:
+                result["unreadable"] += 1
+                result["unreadable_headers"].append(
+                    {"plugin": identity["name"], "detail": str(exc)})
+                light = False
+            else:
+                result["measured"] += 1
+                light = path.suffix.lower() == ".esl" or bool(flags & LIGHT_FLAG)
+                if not light and not flags & 1 and path.suffix.lower() == ".esp" and item["provider"]:
+                    try:
+                        info = scan_formids(path)
+                        safe, _ = eligibility(info)
+                    except (OSError, ValueError, struct.error, KeyError, IndexError) as exc:
+                        result["scan_failures"].append(
+                            {"plugin": identity["name"], "detail": str(exc)})
+                    else:
+                        if safe:
+                            result["safe_esl_candidates"] += 1
+                            result["safe_esl_plugins"].append(identity["name"])
+        result["light" if light else "full"] += 1
+    result["projected_full"] = result["full"] - result["safe_esl_candidates"]
+    result["projected_light"] = result["light"] + result["safe_esl_candidates"]
+    return result
+
+
+def _capacity_generated_provider(ctx, provider):
+    """Preserve receipt-bearing output trees, including damaged or foreign trees.
+
+    Receipts bind the whole generated tree, not just a particular plugin name.
+    A marker is enough to withhold writes: malformed or stale evidence must not
+    turn an output into a writable ordinary mod. Provider locality prevents a
+    same-named plugin in another mod from being mistaken for generated output.
+    """
+    root = ctx.mo2 / "mods" / provider
+    for name in (".modops-synthesis.json", ".modops-cht-fill.json",
+                 ".modops-grass.json"):
+        marker = root / name
+        if marker.exists() or marker.is_symlink():
+            return True
+    return False
+
+
 def capacity(ctx, *, fix=False, snapshot_fn=None):
     """Count full/light plugins, flag only already-eligible ESPs, with file backup."""
-    from modops_conflicts import ordered_mods, plugin_paths, plugin_records
+    from modops_conflicts import ordered_mods, plugin_paths, read_tes4
     active = _plugin_list(ctx.profile_dir)
     visible = plugin_paths(ctx.mo2, ctx.game, ordered_mods(ctx.profile_dir))
     dependencies = defaultdict(set)
@@ -125,8 +233,10 @@ def capacity(ctx, *, fix=False, snapshot_fn=None):
             else:
                 # Only flag candidates need a full record scan; masters and
                 # base-game files just need header flags and master names.
-                _, flags = _read_header(item["path"])
-                info = {"flags": flags, "masters": plugin_records(item["path"])["masters"],
+                path = item["path"]
+                with path.open("rb") as f:
+                    header = read_tes4(f, path.stat().st_size)
+                info = {"flags": header["flags"], "masters": header["masters"],
                         "new_records": 0, "new_ids": [], "all_records": 0}
         except (OSError, ValueError) as exc:
             problems.append({"plugin": name, "reason": "HEADER_INVALID", "detail": str(exc)})
@@ -141,10 +251,16 @@ def capacity(ctx, *, fix=False, snapshot_fn=None):
         "light": sum(d["light"] for d in details.values()),
     }
     candidates = []
+    generated = {}
     for name, d in details.items():
         ok, reason = eligibility(d["info"])
         if d["path"].suffix.lower() != ".esp" or not d["provider"]:
             continue
+        provider = d["provider"]
+        if provider not in generated:
+            generated[provider] = _capacity_generated_provider(ctx, provider)
+        if generated[provider]:
+            ok, reason = False, "GENERATED_OUTPUT"
         if not d["light"]:
             candidates.append({"plugin": name, "mod": d["provider"], "eligible": ok,
                                "reason": reason, "dependents": sorted(dependencies.get(name.casefold(), ())),
@@ -152,6 +268,7 @@ def capacity(ctx, *, fix=False, snapshot_fn=None):
     wanted = [c for c in candidates if c["eligible"]]
     projected = {"full": totals["full"] - len(wanted), "light": totals["light"] + len(wanted)}
     merge = [c["plugin"] for c in candidates if not c["eligible"]
+             and c["reason"] != "GENERATED_OUTPUT"
              and not c["dependents"] and c["new_records"] < 4096]
     result = {"schema": "modops.capacity.v1", "limit_full": FULL_LIMIT,
               "limit_light": LIGHT_LIMIT, "counts": totals, "projected_after_fix": projected,
@@ -407,6 +524,133 @@ def _tune_hardware():
                         break
         except (OSError, ValueError, subprocess.SubprocessError):
             pass
+    return facts
+
+
+def planning_hardware(ctx):
+    """Read hardware capacity for planning; unavailable or ambiguous facts stay unknown."""
+    facts = dict.fromkeys(("cpu_name", "cpu_cores", "ram_bytes", "gpu_name",
+                           "vram_bytes", "display_width", "display_height",
+                           "refresh_hz", "mo2_free_bytes"))
+    try:
+        display = _tune_hardware()
+        facts.update(gpu_name=display.get("gpu"), display_width=display.get("width"),
+                     display_height=display.get("height"),
+                     refresh_hz=display.get("refresh_hz"))
+    except (AttributeError, OSError, ValueError):
+        pass
+    try:
+        facts["mo2_free_bytes"] = shutil.disk_usage(ctx.mo2).free
+    except (AttributeError, OSError, TypeError, ValueError):
+        pass
+    if os.name != "nt":
+        return facts
+
+    from ctypes import wintypes
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,
+                            r"HARDWARE\DESCRIPTION\System\CentralProcessor\0") as key:
+            name, _ = winreg.QueryValueEx(key, "ProcessorNameString")
+            if isinstance(name, str) and name.strip():
+                facts["cpu_name"] = name.strip()
+    except (ImportError, OSError):
+        pass
+
+    class MemoryStatus(ctypes.Structure):
+        _fields_ = [("length", ctypes.c_uint32), ("load", ctypes.c_uint32),
+                    ("total_phys", ctypes.c_uint64), ("avail_phys", ctypes.c_uint64),
+                    ("total_page", ctypes.c_uint64), ("avail_page", ctypes.c_uint64),
+                    ("total_virtual", ctypes.c_uint64), ("avail_virtual", ctypes.c_uint64),
+                    ("avail_extended", ctypes.c_uint64)]
+
+    try:
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        status = MemoryStatus()
+        status.length = ctypes.sizeof(status)
+        if kernel.GlobalMemoryStatusEx(ctypes.byref(status)) and status.total_phys:
+            facts["ram_bytes"] = int(status.total_phys)
+
+        # RelationProcessorCore records count physical cores, not logical threads.
+        size = wintypes.DWORD(0)
+        kernel.GetLogicalProcessorInformationEx(0, None, ctypes.byref(size))
+        if size.value:
+            buffer = ctypes.create_string_buffer(size.value)
+            if kernel.GetLogicalProcessorInformationEx(0, buffer, ctypes.byref(size)):
+                offset = count = 0
+                while offset + 8 <= size.value:
+                    relation, record_size = struct.unpack_from("<II", buffer, offset)
+                    if record_size < 8 or offset + record_size > size.value:
+                        count = 0
+                        break
+                    if relation == 0:
+                        count += 1
+                    offset += record_size
+                if count and offset == size.value:
+                    facts["cpu_cores"] = count
+    except (AttributeError, OSError, ValueError, OverflowError):
+        pass
+
+    gpu = facts["gpu_name"]
+    if not gpu:
+        return facts
+    executables = [shutil.which("nvidia-smi")]
+    system_root = os.environ.get("SystemRoot") or os.environ.get("WINDIR")
+    if system_root:
+        executables.append(str(Path(system_root) / "System32" / "nvidia-smi.exe"))
+    for executable in dict.fromkeys(exe for exe in executables if exe):
+        try:
+            result = subprocess.run([executable, "--query-gpu=name,memory.total",
+                                     "--format=csv,noheader,nounits"],
+                                    capture_output=True, text=True, timeout=8, check=False)
+            if result.returncode != 0:
+                continue
+            matches = set()
+            for row in result.stdout.splitlines():
+                name, separator, memory = row.rpartition(",")
+                if separator and name.strip().casefold() == gpu.strip().casefold():
+                    try:
+                        value = int(memory.strip())
+                        if value > 0:
+                            matches.add(value * 1024 * 1024)
+                    except ValueError:
+                        pass
+            if len(matches) == 1:
+                facts["vram_bytes"] = matches.pop()
+                return facts
+        except (OSError, subprocess.SubprocessError):
+            pass
+
+    # The display device's registry key identifies the active adapter itself.
+    class DisplayDevice(ctypes.Structure):
+        _fields_ = [("cb", wintypes.DWORD), ("name", wintypes.WCHAR * 32),
+                    ("description", wintypes.WCHAR * 128), ("flags", wintypes.DWORD),
+                    ("device_id", wintypes.WCHAR * 128), ("device_key", wintypes.WCHAR * 128)]
+
+    try:
+        import winreg
+        user32 = ctypes.windll.user32
+        index = 0
+        while True:
+            device = DisplayDevice()
+            device.cb = ctypes.sizeof(device)
+            if not user32.EnumDisplayDevicesW(None, index, ctypes.byref(device), 0):
+                break
+            if device.flags & 4:
+                prefix = "\\Registry\\Machine\\"
+                if (device.description.strip().casefold() == gpu.strip().casefold()
+                        and device.device_key.casefold().startswith(prefix.casefold())):
+                    with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,
+                                        device.device_key[len(prefix):]) as key:
+                        value, _ = winreg.QueryValueEx(key, "HardwareInformation.qwMemorySize")
+                    if isinstance(value, bytes) and len(value) == 8:
+                        value = int.from_bytes(value, "little")
+                    if isinstance(value, int) and value > 0:
+                        facts["vram_bytes"] = value
+                break
+            index += 1
+    except (ImportError, AttributeError, OSError, ValueError):
+        pass
     return facts
 
 
@@ -1041,84 +1285,586 @@ def loot_sort(ctx, *, exe=None, runner=None, provision=True):
             "missing_requirements": missing[:40]}
 
 
-def grass_precache(ctx, *, execute=False, launcher=None, timeout_seconds=3600):
-    """One-time NGIO documented PrecacheGrass.txt mode; resumable receipt.
+class GrassSafetyError(OSError):
+    """A grass backup or publication rollback failed; manual recovery may be needed."""
 
-    Existing pre-generated grass packages are preferred; do not run DynDOLOD
-    unattended. The marker is in game root only during requested live use.
-    """
-    state = ctx.profile_dir / ".modops-grass.json"
-    if state.is_file():
-        try:
-            previous = json.loads(state.read_text(encoding="utf-8"))
-            if previous.get("status") == "PASS":
-                return {"status": "ALREADY_DONE", "receipt": str(state)}
-        except ValueError:
-            pass
+
+def _grass_config(ctx):
+    """Only the qualified external CLI contract; no downloaded source is imported."""
+    config = _modops().load_json(ctx.catalogue).get("grass_generator", {})
+    if config.get("backend") != "fasterngio" or config.get("version") != "1.6":
+        raise ValueError("grass_generator requires the pinned FasterNGIO 1.6 contract")
+    for key in ("sha256", "exe_sha256"):
+        if not re.fullmatch(r"[0-9a-f]{64}", config.get(key, "")):
+            raise ValueError(f"grass_generator requires {key}")
+    if (config.get("url") !=
+            "https://github.com/panthuncia/FasterNGIO/releases/download/1.6/FasterNGIO-Windows.zip"):
+        raise ValueError("grass_generator requires the qualified GitHub release URL")
+    if (config.get("output_mod") != "Grass Cache" or config.get("reject") != "cpu"
+            or config.get("placement") != "vanilla" or config.get("empty_cells") != "write"
+            or config.get("seasons") not in ("auto", "on", "off")):
+        raise ValueError("grass_generator requires Grass Cache, CPU, vanilla and explicit empty/season policy")
+    worlds = config.get("worlds")
+    if not isinstance(worlds, list) or not worlds or (worlds != ["all"] and (
+            any(not isinstance(w, str) or not re.fullmatch(r"0x[0-9a-fA-F]{1,8}", w) for w in worlds)
+            or len({int(w, 16) for w in worlds}) != len(worlds))):
+        raise ValueError("grass_generator worlds must be ['all'] or unique hex FormIDs")
+    return config
+
+
+def _grass_roots(ctx, *, replacement=None):
     from modops_conflicts import ordered_mods
-    mods_root = ctx.mo2 / "mods"
-    precache = []
-    for mod in ordered_mods(ctx.profile_dir):
-        mod_root = mods_root / mod
-        if mod_root.is_dir():
-            precache.extend(mod_root.rglob("*.cgid"))
-    overwrite = ctx.mo2 / "overwrite" / "Grass"
-    if overwrite.is_dir():
-        precache.extend(overwrite.rglob("*.cgid"))
-    if precache:
-        return {"status": "PREGENERATED", "cgid_files": len(precache)}
+    roots = [("<game>", ctx.game / "Data")]
+    roots.extend((name, ctx.mo2 / "mods" / name) for name in ordered_mods(ctx.profile_dir)
+                 if replacement is None or name.casefold() != "grass cache")
+    if replacement is not None:
+        roots.append(("Grass Cache", replacement))
+    roots.append(("<overwrite>", ctx.mo2 / "overwrite"))
+    return roots
+
+
+# Content hashing is limited to small files (INIs, small plugins and meshes); larger
+# winners are identified by provider path, size and mtime_ns. Ordinary play touches
+# none of the inputs below, so it never invalidates a cache.
+GRASS_HASH_MAX = 64 * 1024
+GRASS_CONSUMER = ("GrassConfig", "Use-grass-cache")
+GRASS_CONSUMER_EDIT = "[GrassConfig] Use-grass-cache = true in SKSE/Plugins/GrassControl.ini"
+_GRASS_CONFIG_REL = "skse/plugins/grasscontrol.ini"
+_GRASS_SKSE_FILES = {_GRASS_CONFIG_REL, "skse/plugins/po3_seasonsofskyrim.ini",
+                     "skse/plugins/po3_seasonsofskyrim.dll", "skse/plugins/po3_tweaks.dll",
+                     "skse/plugins/ngio-ng.dll"}
+
+
+def _grass_ini_values(text):
+    """(section, key) -> value, casefolded identities, last duplicate wins.
+
+    Keys may contain hyphens (NGIO). A value ends at whitespace plus ; or #, so
+    `;`-separated form lists stay intact.
+    """
+    result, section = {}, ""
+    for line in text.splitlines():
+        header = re.match(r"^\s*\[([^]]+)\]", line)
+        if header:
+            section = header.group(1).strip().casefold()
+            continue
+        match = re.match(r"^\s*([^=;#\[\s][^=;#\[]*?)\s*=\s*(.*)$", line)
+        if match:
+            value = re.split(r"\s+[;#]", match.group(2), maxsplit=1)[0].strip()
+            result[(section, match.group(1).strip().casefold())] = value
+    return result
+
+
+def _grass_set_flag(text, section, key, value):
+    """Upsert one INI key in place (hyphenated names, comments and line endings kept)."""
+    newline = "\r\n" if "\r\n" in text else "\n"
+    lines = text.splitlines(keepends=True)
+    found, current, last_in_section, section_start = False, "", None, None
+    for index, line in enumerate(lines):
+        header = re.match(r"^\s*\[([^]]+)\]", line)
+        if header:
+            current = header.group(1).strip().casefold()
+            if current == section.casefold() and section_start is None:
+                section_start = index
+            continue
+        if current != section.casefold():
+            continue
+        if line.strip():
+            last_in_section = index
+        match = re.match(r"^(\s*)([^=;#\[\s][^=;#\[]*?)(\s*=\s*)(.*?)(\r?\n)?$", line)
+        if match and match.group(2).strip().casefold() == key.casefold():
+            comment = re.search(r"(\s+[;#].*)$", match.group(4))
+            lines[index] = (f"{match.group(1)}{match.group(2)}{match.group(3)}{value}"
+                            f"{comment.group(1) if comment else ''}{match.group(5) or newline}")
+            found = True
+    if found:
+        return "".join(lines)
+    if section_start is None:
+        if lines and not lines[-1].endswith(("\n", "\r")):
+            lines[-1] += newline
+        lines += [f"[{section}]{newline}", f"{key} = {value}{newline}"]
+    else:
+        at = (last_in_section if last_in_section is not None else section_start)
+        if not lines[at].endswith(("\n", "\r")):
+            lines[at] += newline
+        lines.insert(at + 1, f"{key} = {value}{newline}")
+    return "".join(lines)
+
+
+def _grass_winner(ctx, relative):
+    """Virtual winner: Overwrite, enabled mods high-first, then the game's Data."""
+    path = _find_config(ctx, relative)
+    if path is None and ctx.game is not None and (ctx.game / "Data" / relative).is_file():
+        path = ctx.game / "Data" / relative
+    return path
+
+
+def _grass_consumer(ctx):
+    """Effective NGIO consumer switch. NGIO installs its hooks only when it is true."""
+    section, key = GRASS_CONSUMER
+    path = _grass_winner(ctx, "SKSE/Plugins/GrassControl.ini")
+    value = None
+    if path is not None:
+        value = _grass_ini_values(_tune_text(path)[0]).get((section.casefold(), key.casefold()))
+    return {"file": str(path) if path else None,
+            "target": str(path or ctx.mo2 / "overwrite" / "SKSE" / "Plugins" / "GrassControl.ini"),
+            "key": GRASS_CONSUMER_EDIT, "value": value,
+            "enabled": value is not None and value.casefold() in ("true", "1", "yes", "on")}
+
+
+def _grass_enable_consumer(ctx, consumer):
+    """Set Use-grass-cache=true in the winning file through a snapshot-backed atomic write.
+
+    Returns (path, original bytes or None) for rollback. A winner that lives in the
+    game's own Data is never edited; Overwrite would shadow all of its other keys.
+    """
+    path = Path(consumer["target"])
+    if ctx.game is not None and path.resolve().is_relative_to((ctx.game / "Data").resolve()):
+        raise ValueError(f"NGIO cache loading is off; edit by hand ({GRASS_CONSUMER_EDIT}): {path}")
+    text, encoding, bom = _tune_text(path)
+    content = bom + _grass_set_flag(text, *GRASS_CONSUMER, "true").encode(encoding)
+    original = path.read_bytes() if path.is_file() else None
+    _tune_snapshot(ctx, [path], None)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp = path.with_name(path.name + ".modops-tmp")
+    try:
+        temp.write_bytes(content)
+        os.replace(temp, path)
+    finally:
+        temp.unlink(missing_ok=True)
+    return path, original
+
+
+def _grass_restore_consumer(path, original):
+    if original is None:
+        path.unlink(missing_ok=True)
+    else:
+        path.write_bytes(original)
+
+
+def _grass_consumer_gate(ctx, execute, report):
+    """A current cache is not PASS while NGIO would not load it.
+
+    Status calls never write. `grass --execute` sets the key through the snapshot-backed
+    writer; `go` only reports it, so it must treat this status like NEEDS_PRECACHE.
+    """
+    consumer = _grass_consumer(ctx)
+    if not consumer["enabled"]:
+        if not execute:
+            return {"status": "NEEDS_CONSUMER_CONFIG", "cache_status": report["status"],
+                    "receipt": report["receipt"], "cgid_count": report["cgid_count"],
+                    "consumer_config": consumer, "runtime_evidence": "UNVERIFIED",
+                    "note": f"NGIO ignores the cache until {GRASS_CONSUMER_EDIT}; "
+                            "run grass --execute to set it"}
+        _grass_idle(ctx)
+        _grass_enable_consumer(ctx, consumer)
+        consumer = _grass_consumer(ctx)
+        if not consumer["enabled"]:
+            raise ValueError(f"could not enable NGIO cache loading ({GRASS_CONSUMER_EDIT})")
+    report["consumer_config"] = consumer
+    return report
+
+
+def _grass_walk(root):
+    """Relevant (Data-relative, casefolded) files only; never enter textures, sound, ..."""
+    for folder, dirs, files in os.walk(root, followlinks=False):
+        here = tuple(p.casefold() for p in Path(folder).relative_to(root).parts)
+        if not here:
+            keep = {"meshes", "seasons", "skse"}
+        elif here == ("skse",):
+            keep = {"plugins"}
+        elif here[0] in ("meshes", "seasons"):
+            keep = None
+        else:
+            keep = set()
+        dirs[:] = [d for d in dirs if keep is None or d.casefold() in keep]
+        for name in dirs:
+            path = Path(folder) / name
+            if path.is_symlink() or path.is_junction():
+                raise ValueError(f"linked grass input directory is not supported: {path}")
+        for name in files:
+            path = Path(folder) / name
+            parts = here + (name.casefold(),)
+            relative, suffix = "/".join(parts), path.suffix.casefold()
+            if len(parts) == 1:
+                wanted = suffix in (".esp", ".esm", ".esl", ".bsa", ".ini")
+            elif parts[0] == "meshes":
+                wanted = suffix == ".nif"
+            elif parts[0] == "seasons":
+                wanted = suffix == ".ini"
+            else:
+                wanted = relative in _GRASS_SKSE_FILES or relative.endswith("_ngio.ini")
+            if wanted:
+                yield relative, path
+
+
+def _grass_inputs(ctx, config):
+    """Cheap identity of the files FasterNGIO reads, resolved to VFS winners.
+
+    Plugins, BSAs, meshes (.nif), the plugin INIs, NGIO/Seasons configuration and the
+    two Seasons/tweaks DLLs, plus load order and the game INIs. Textures, LOD, unrelated
+    INIs (MCM settings, shader cache) and SkyrimPrefs.ini are not inputs. Files up to
+    GRASS_HASH_MAX are content-hashed; larger ones record provider, size and mtime_ns.
+    Whole BSAs invalidate even when a changed member is shadowed. Output caches are
+    never inputs. GrassControl.ini contributes its parsed values except the consumer
+    switch, which the cache does not depend on.
+    """
+    from modops_conflicts import ordered_mods
+    if ctx.game is None or not (ctx.game / "Data").is_dir():
+        raise ValueError("grass precache requires game Data")
+    for name in ("modlist.txt", "plugins.txt"):
+        if not (ctx.profile_dir / name).is_file():
+            raise ValueError(f"grass precache requires profile {name}")
+    visible = {}
+    for owner, root in _grass_roots(ctx):
+        if owner.casefold() == "grass cache":
+            continue
+        if not root.is_dir():
+            if not owner.startswith("<"):
+                raise ValueError(f"enabled grass input mod is missing: {owner}")
+            continue
+        for relative, path in _grass_walk(root):
+            if path.is_symlink():
+                raise ValueError(f"linked grass input file is not supported: {path}")
+            visible[relative] = (owner, path)
+    plugins = {k.rsplit(".", 1)[0] for k in visible
+               if "/" not in k and k.endswith((".esp", ".esm", ".esl"))}
+    files = {}
+    for relative, (owner, path) in sorted(visible.items()):
+        if "/" not in relative and relative.endswith(".ini") and not (
+                relative[:-4] in plugins or relative.endswith("_ngio.ini")):
+            continue
+        if relative == _GRASS_CONFIG_REL:
+            consumer_key = (GRASS_CONSUMER[0].casefold(), GRASS_CONSUMER[1].casefold())
+            settings = sorted([list(k), v] for k, v in _grass_ini_values(_tune_text(path)[0]).items()
+                              if k != consumer_key)
+            if settings:
+                files[relative] = {"provider": owner, "settings": settings}
+            continue
+        stat = path.stat()
+        row = {"provider": owner, "size": stat.st_size, "mtime_ns": stat.st_mtime_ns}
+        if stat.st_size <= GRASS_HASH_MAX:
+            row["sha256"] = _modops().sha256(path)
+        files[relative] = row
+    settings = ctx.profile_dir / "settings.ini"
+    text = settings.read_text(encoding="utf-8-sig") if settings.is_file() else ""
+    local = bool(re.search(r"(?im)^\s*LocalSettings\s*=\s*(true|1)\s*$", text))
+    ini_dir = ctx.profile_dir if local else ctx.ini
+    profiles = {}
+    for label, root, names in (
+            ("profile", ctx.profile_dir, ("plugins.txt", "loadorder.txt")),
+            ("ini", ini_dir, ("Skyrim.ini", "SkyrimCustom.ini")),
+            ("game", ctx.game, ("Skyrim.ccc", "Skyrim.ini"))):
+        for name in names:
+            path = root / name
+            profiles[label + "/" + name] = _modops().sha256(path) if path.is_file() else None
+    data = {"schema": "modops.grass-inputs.v2", "profile": ctx.profile,
+            "hash_max": GRASS_HASH_MAX,
+            "game": str(ctx.game.resolve()), "ini_dir": str(ini_dir.resolve()),
+            "mods": [m for m in ordered_mods(ctx.profile_dir) if m.casefold() != "grass cache"],
+            "files": files, "profile_files": profiles, "generator": config}
+    fingerprint = hashlib.sha256(json.dumps(data, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
+    return fingerprint, data, ini_dir
+
+
+def _grass_files(root):
+    files = {}
+    if not root.is_dir():
+        return files
+    for path in root.rglob("*"):
+        if path.is_symlink() or path.is_junction():
+            raise ValueError(f"linked grass cache is not supported: {path}")
+        if not path.is_file() or path.suffix.casefold() != ".cgid":
+            continue
+        name = path.relative_to(root).as_posix().casefold()
+        if "/" in name or name in files:
+            raise ValueError("grass cache must have unique flat filenames")
+        with path.open("rb") as stream:
+            header = stream.read(4)
+        size = path.stat().st_size
+        if len(header) != 4 or ((header == b"\0" * 4) != (size == 4)):
+            raise ValueError(f"truncated or invalid empty grass cache: {name}")
+        files[name] = {"sha256": _modops().sha256(path), "size": size}
+    return files
+
+
+def _grass_completion(folder, log, config):
+    """Check the pinned CLI's drained-write summary against every world/season.
+
+    Interface references (not a source port): panthuncia/FasterNGIO
+    5a1bff6ad3e44b5b9c4b5acdd0663ae20860ca40, apps/FasterNGIO/Generate.cpp
+    and src/Grass/CellCache.cpp. The external program remains GPL-3.0.
+    """
+    worlds = {}
+    selected = None
+    current = None
+    final = None
+    for line in log.splitlines():
+        match = re.search(r"\b(\d+) worldspace\(s\) with LAND records", line)
+        if match:
+            selected = int(match[1])
+        match = re.search(r"\bworld (.+?) \(([0-9A-Fa-f]{8})\): (\d+) cell\(s\) -> ", line)
+        if match:
+            key = match[1].casefold()
+            if key in worlds:
+                raise ValueError("duplicate grass world completion")
+            current = {"editor_id": match[1], "formid": int(match[2], 16),
+                       "cells": int(match[3]), "passes": [], "pass_count": 0}
+            worlds[key] = current
+        match = re.search(r"seasons: pass (\d+) of (\d+): (.+?)(?: \(|$)", line)
+        if match:
+            if current is None or int(match[1]) != len(current["passes"]) + 1:
+                raise ValueError("incomplete grass season pass list")
+            if current["pass_count"] not in (0, int(match[2])):
+                raise ValueError("inconsistent grass season pass count")
+            current["pass_count"] = int(match[2])
+            current["passes"].append(match[3].split(", "))
+        match = re.search(r"(?:all (\d+) worldspace\(s\): )?wrote (\d+) file\(s\), skipped (\d+), empty (\d+), failed (\d+),", line)
+        if match:
+            if final is not None:
+                raise ValueError("duplicate grass final summary")
+            final = tuple(int(x or 1) for x in match.groups())
+    if not worlds or final is None:
+        raise ValueError("grass output lacks world/completion evidence")
+    if final[0] != len(worlds) or final[2] or final[4]:
+        raise ValueError("grass run skipped or failed files/worlds")
+    if config["worlds"] == ["all"]:
+        if selected != len(worlds):
+            raise ValueError("grass run did not complete all selected worlds")
+    elif {w["formid"] for w in worlds.values()} != {int(w, 16) for w in config["worlds"]}:
+        raise ValueError("grass run did not complete the requested worlds")
+    outputs = _grass_files(folder)
+    cells = defaultdict(set)
+    for name in outputs:
+        match = re.fullmatch(r"(.+)x(-?\d+)y(-?\d+)(?:\.(win|spr|sum|aut))?\.cgid", name)
+        if not match or match[1] not in worlds:
+            raise ValueError(f"unexpected grass cache filename: {name}")
+        key = (match[1], match[4] or "plain")
+        coord = (int(match[2]), int(match[3]))
+        if coord in cells[key]:
+            raise ValueError("duplicate grass cell coordinates")
+        cells[key].add(coord)
+    expected = 0
+    for key, world in worlds.items():
+        passes = world.pop("passes")
+        if len(passes) != world.pop("pass_count"):
+            raise ValueError("missing grass season pass")
+        seasons = [s.casefold() for p in passes for s in p] if passes else ["plain"]
+        if ("plain" not in seasons or len(seasons) != len(set(seasons))
+                or set(seasons) - {"plain", "win", "spr", "sum", "aut"}
+                or (config["seasons"] == "off" and seasons != ["plain"])):
+            raise ValueError("invalid grass season coverage")
+        world["seasons"] = seasons
+        base = cells.get((key, "plain"), set())
+        if len(base) != world["cells"]:
+            raise ValueError(f"incomplete grass cell coverage: {world['editor_id']}")
+        for season in seasons:
+            if cells.get((key, season), set()) != base:
+                raise ValueError(f"incomplete grass season coverage: {world['editor_id']} {season}")
+        if {s for w, s in cells if w == key} - set(seasons):
+            raise ValueError("unexpected grass season files")
+        expected += world["cells"] * len(seasons)
+    if len(outputs) != expected or final[1] != expected:
+        raise ValueError("grass file count disagrees with world/season coverage")
+    return {"worlds": worlds, "files": outputs, "empty_cells": "write",
+            "coverage_source": "pinned generator world/cell and season-pass log"}
+
+
+def _grass_visible(ctx, replacement=None):
+    visible = {}
+    for _, root in _grass_roots(ctx, replacement=replacement):
+        visible.update(_grass_files(root / "Grass"))
+    return visible
+
+
+def _grass_tool(ctx, config, destination):
+    archive = ctx.tools / "downloads" / "FasterNGIO-Windows-1.6.zip"
+    _modops().download_verified(config["url"], archive, config["sha256"])
+    # Fresh extraction also verifies dependent DLLs through the archive pin.
+    _modops().extract(archive, destination)
+    exe = destination / "FasterNGIO.exe"
+    _modops().check_hash(exe, config["exe_sha256"])
+    return exe
+
+
+def _grass_idle(ctx):
+    from modops_worldqa import mo2_running
+    if mo2_running() or _modops().skyrim_running():
+        raise ValueError("close MO2 and Skyrim before offline grass generation/publication")
+
+
+# MO2 2.5.2 `run` relays neither the child's stdout nor its exit code, and a console
+# program started from the GUI ModOrganizer.exe keeps its output on its own console.
+# This shim runs under MO2 (so usvfs applies to its child), sends the program's
+# output to a file and writes the exit code last. A missing exit file is a failure.
+_GRASS_SHIM = '''import subprocess
+import sys
+log, status, program = sys.argv[1:4]
+try:
+    with open(log, "wb") as out:
+        code = subprocess.run([program] + sys.argv[4:], stdin=subprocess.DEVNULL,
+                              stdout=out, stderr=subprocess.STDOUT).returncode
+except OSError as error:
+    with open(log, "ab") as out:
+        out.write(("shim could not start the program: %s\\n" % error).encode("utf-8", "replace"))
+    code = 127
+with open(status, "w") as out:
+    out.write(str(code))
+'''
+
+
+def _grass_run(ctx, exe, arguments, timeout_seconds, run):
+    """Run the generator through MO2; return its own log from the file the shim wrote."""
+    import sys
+    shim, log, status = run / "grass-shim.py", run / "fasterngio.log", run / "fasterngio.exit"
+    shim.write_text(_GRASS_SHIM, encoding="utf-8", newline="\n")
+    command = [str(ctx.mo2 / "ModOrganizer.exe"), "-p", ctx.profile, "run", "--arguments",
+               subprocess.list2cmdline([str(shim), str(log), str(status), str(exe), *arguments]),
+               sys.executable]
+    proc = subprocess.Popen(command, cwd=ctx.mo2, stdin=subprocess.DEVNULL,
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                            text=True, encoding="utf-8", errors="replace")
+    try:
+        stdout, _ = proc.communicate(timeout=timeout_seconds)
+    except BaseException:
+        if proc.poll() is None:
+            if os.name == "nt":
+                subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"],
+                               capture_output=True, check=False)
+            else:
+                proc.kill()
+            proc.wait(timeout=30)
+        raise
+    if proc.returncode:
+        raise ValueError(f"MO2 run failed {proc.returncode}: {stdout[-500:]}")
+    output = log.read_text(encoding="utf-8", errors="replace") if log.is_file() else ""
+    try:
+        code = int(status.read_text(encoding="ascii").strip())
+    except (OSError, ValueError) as exc:
+        raise ValueError("FasterNGIO via MO2 left no exit receipt; "
+                         f"MO2 said: {stdout[-300:]!r}; log tail: {output[-300:]!r}") from exc
+    if code:
+        raise ValueError(f"FasterNGIO exited {code}: {output[-500:]}")
+    return output
+
+
+def grass_precache(ctx, *, execute=False, timeout_seconds=3600):
+    """Offline FasterNGIO only. PASS verifies cache files, never runtime fitness.
+
+    Pre-generated caches require the same input-bound receipt and log as local
+    generation; a count or a legacy profile PASS cannot admit an unrelated cache.
+    """
+    from modops_conflicts import ordered_mods
+    try:
+        config = _grass_config(ctx)
+        fingerprint, inputs, ini_dir = _grass_inputs(ctx, config)
+    except (OSError, ValueError) as exc:
+        if execute:
+            raise ValueError(f"grass precache unavailable: {exc}") from exc
+        return {"status": "NEEDS_PRECACHE", "note": str(exc)}
+    for name in reversed(ordered_mods(ctx.profile_dir)):
+        root = ctx.mo2 / "mods" / name
+        receipt = root / ".modops-grass.json"
+        try:
+            old = _modops().load_json(receipt)
+            if (old.get("schema") != "modops.grass-cache.v1" or old.get("status") != "COMPLETE"
+                    or old.get("input_fingerprint") != fingerprint):
+                continue
+            log = (root / ".modops-grass.log").read_text(encoding="utf-8")
+            actual = _grass_completion(root / "Grass", log, config)
+            if actual != old.get("completeness") or _grass_visible(ctx) != actual["files"]:
+                continue
+            report = {"status": "ALREADY_DONE" if name.casefold() == "grass cache" else "PREGENERATED",
+                      "receipt": str(receipt), "cgid_count": len(actual["files"]),
+                      "runtime_evidence": "UNVERIFIED"}
+        except (OSError, ValueError, TypeError, KeyError):
+            continue
+        return _grass_consumer_gate(ctx, execute, report)
     if not execute:
         return {"status": "NEEDS_PRECACHE", "note":
-                "Use MO2 Precache Grass, or manually install NGIO Automation Suite and set MODOPS_GRASS_PRECACHE_EXE."}
-    helper = os.environ.get("MODOPS_GRASS_PRECACHE_EXE", "")
-    if launcher is None and helper:
-        executable = Path(helper)
-        if not executable.is_file():
-            raise ValueError("MODOPS_GRASS_PRECACHE_EXE must name an existing owner-supplied executable")
-        # Documented optional NGIO Automation Suite CLI; it runs within MO2 VFS,
-        # uses NGIO PrecacheGrass.txt and manages expected crash/resume internally.
-        options = ["--season", "all", "--unattended"]
-        argv = [str(ctx.mo2 / "ModOrganizer.exe"), "-p", ctx.profile,
-                "run", "--arguments", subprocess.list2cmdline(options), str(executable)]
-        # The helper launches Skyrim; the formal/local save backup is mandatory.
-        _modops().backup_saves(ctx)
-        result = subprocess.run(argv, cwd=ctx.mo2, capture_output=True,
-                                text=True, timeout=timeout_seconds, check=False)
-        outputs = list((ctx.mo2 / "overwrite" / "Grass").rglob("*.cgid")) if (
-            ctx.mo2 / "overwrite" / "Grass").is_dir() else []
-        if result.returncode != 0:
-            raise ValueError("NGIO Automation Suite exited with code " + str(result.returncode))
-        if outputs:
-            _modops().write_json(state, {"status":"PASS",
-                 "at":dt.datetime.now(dt.timezone.utc).isoformat(),
-                 "cgid_count":len(outputs)})
-            return {"status":"PASS","receipt":str(state),"cgid_count":len(outputs)}
-        return {"status":"NEEDS_OUTPUT_INSTALL",
-                "note":"Precache tool returned successfully but no installed .cgid files were found; install generated Grass Cache archives before launch"}
-    if ctx.game is None:
-        raise ValueError("game root required for grass precache")
-    if launcher is None:
-        raise ValueError("NGIO precache requires MO2 Precache Grass plugin, or an owner-supplied Automation Suite via MODOPS_GRASS_PRECACHE_EXE")
-    marker = ctx.game / "PrecacheGrass.txt"
-    if marker.exists():
-        raise ValueError("existing grass precache marker belongs to another run")
-    snap = _modops().snapshot(ctx, game_files=[marker.name])
-    marker.write_text("", encoding="utf-8")
+                "No enabled cache matches current inputs and completeness evidence; run grass --execute."}
+    if timeout_seconds <= 0:
+        raise ValueError("grass timeout must be positive")
+    _grass_idle(ctx)
+    work = ctx.mo2 / "modops"
+    work.mkdir(parents=True, exist_ok=True)
+    lock = work / ".grass-generation.lock"
     try:
-        # The official NGIO mode can take 30-60 minutes and restart after CTDs.
-        # The MO2 plugin is required for reliable retries; do not claim success
-        # if that plugin has not produced its completion receipt.
-        if launcher is None:
-            raise ValueError("Precache Grass MO2 plugin launcher not configured; "
-                             "run Tools > Plugins > Precache Grass manually")
-        _modops().backup_saves(ctx)
-        result = launcher(ctx, timeout_seconds)
-        if not isinstance(result, dict) or not result.get("complete"):
-            raise ValueError("grass precache did not report completion")
-        _modops().write_json(state, {"status": "PASS", "at": dt.datetime.now(dt.timezone.utc).isoformat()})
-        return {"status": "PASS", "receipt": str(state)}
+        lock.open("x").close()
+    except FileExistsError as exc:
+        raise ValueError("grass generation already owned; inspect stale lock before retrying") from exc
+    try:
+        with tempfile.TemporaryDirectory(prefix="grass-", dir=work) as temp:
+            run = Path(temp)
+            staged = run / "Grass Cache"
+            out = staged / "Grass"
+            out.mkdir(parents=True)
+            try:
+                snapshot = _modops().snapshot(ctx, mods=["Grass Cache"])
+            except Exception as exc:
+                raise GrassSafetyError(f"grass snapshot failed: {exc}") from exc
+            exe = _grass_tool(ctx, config, run / "tool")
+            args = ["--data", str(ctx.game / "Data"),
+                    "--plugins", str(ctx.profile_dir / "plugins.txt"), "--out", str(out),
+                    "--world", ",".join(config["worlds"]), "--reject", "cpu",
+                    "--placement", "vanilla", "--game-ini-dir", str(ini_dir),
+                    "--write-empty-cells", "--seasons", config["seasons"]]
+            log = _grass_run(ctx, exe, args, timeout_seconds, run)
+            complete = _grass_completion(out, log, config)
+            if _grass_inputs(ctx, config)[0] != fingerprint:
+                raise ValueError("grass inputs changed during generation; old cache retained")
+            _grass_idle(ctx)
+            if _grass_visible(ctx, replacement=staged) != complete["files"]:
+                raise ValueError("other enabled/Overwrite caches would pollute the generated cache")
+            _modops().write_text(staged / ".modops-grass.log", log)
+            consumer = _grass_consumer(ctx)
+            _modops().write_json(staged / ".modops-grass.json", {
+                "schema": "modops.grass-cache.v1", "status": "COMPLETE",
+                "at": dt.datetime.now(dt.timezone.utc).isoformat(),
+                "input_fingerprint": fingerprint, "inputs": inputs,
+                "completeness": complete, "runtime_evidence": "UNVERIFIED",
+                "consumer_config": {"requires": GRASS_CONSUMER_EDIT, "file": consumer["file"],
+                                    "target": consumer["target"], "previous": consumer["value"],
+                                    "enabled_by_publication": not consumer["enabled"]}})
+            target = ctx.mo2 / "mods" / "Grass Cache"
+            previous = run / "previous"
+            modlist = ctx.profile_dir / "modlist.txt"
+            before = modlist.read_bytes()
+            moved_old = published = False
+            config_undo = None
+            try:
+                if target.exists():
+                    target.rename(previous)
+                    moved_old = True
+                staged.rename(target)
+                published = True
+                lines = before.decode("utf-8-sig").splitlines(keepends=True)
+                text = "+Grass Cache\n" + "".join(
+                    line for line in lines if not (
+                        line[:1] in ("+", "-") and line[1:].strip().casefold() == "grass cache"))
+                _modops().write_text(modlist, text)
+                if not consumer["enabled"]:
+                    config_undo = _grass_enable_consumer(ctx, consumer)
+            except BaseException as publication_error:
+                try:
+                    if published:
+                        shutil.rmtree(target)
+                    if moved_old:
+                        previous.rename(target)
+                    if config_undo is not None:
+                        _grass_restore_consumer(*config_undo)
+                    if modlist.read_bytes() != before:
+                        modlist.write_bytes(before)
+                except Exception as rollback_error:
+                    raise GrassSafetyError(
+                        f"grass publication failed: {publication_error}; "
+                        f"rollback failed: {rollback_error}") from rollback_error
+                raise
+            return {"status": "PASS", "receipt": str(target / ".modops-grass.json"),
+                    "cgid_count": len(complete["files"]), "snapshot": str(snapshot),
+                    "consumer_config": _grass_consumer(ctx),
+                    "runtime_evidence": "UNVERIFIED"}
     finally:
-        marker.unlink(missing_ok=True)
+        lock.unlink()
 
 
 

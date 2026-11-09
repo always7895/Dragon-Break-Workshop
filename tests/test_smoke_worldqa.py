@@ -3,13 +3,17 @@ import http.client
 import io
 import json
 import os
+import threading
 import time
 import subprocess
+import tempfile
+import zipfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
 from fixture import FakeMO2, modops
+import modops_skylink as skylink
 import modops_stability as stability
 import modops_worldqa as wq
 
@@ -632,25 +636,430 @@ class WorldSignalSmoke(WorldQaSmoke):
         self.assertEqual([5.0, 47.0, None], [e["line_t"] for e in watch.events])
 
 
-class AdvisorySmoke(unittest.TestCase):
-    def test_unreachable_system_one_is_unverified(self):
-        def down(*_a, **_k):
-            raise RuntimeError("WeMM-JEV official BF16 CPU vision service unavailable")
-        result = wq.advisory_review("shot.png", reviewer=down)
-        self.assertEqual("SYSTEMONE_UNVERIFIED", result["label"])
-        self.assertTrue(result["advisory_only"])
+def dist(options, choice, p):
+    """A probability distribution over `options` with `p` on `choice`."""
+    rest = (1 - p) / (len(options) - 1)
+    return {o: (p if o == choice else rest) for o in options}
 
-    def test_label_is_recorded_verbatim_and_never_becomes_pass(self):
-        ok = wq.advisory_review("shot.png", reviewer=lambda *_a, **_k: {
-            "status": "REVIEW_REQUIRED", "suggestion": "meets", "probabilities": {"meets": 0.9}})
-        self.assertEqual("REVIEW_REQUIRED", ok["label"])
-        self.assertTrue(ok["requires_human_approval"])
-        forced = wq.advisory_review("shot.png", reviewer=lambda *_a, **_k: {"status": "PASS"})
-        self.assertEqual("SYSTEMONE_UNVERIFIED", forced["label"])
 
-    def test_advisory_is_off_unless_asked_for(self):
-        import inspect
-        self.assertFalse(inspect.signature(wq.live_world_probe).parameters["review"].default)
+def wait_for(condition, timeout=10):
+    end = time.monotonic() + timeout
+    while not condition():
+        if time.monotonic() > end:
+            raise AssertionError("timed out waiting for the advisor worker")
+        threading.Event().wait(0.005)
+
+
+class FakeSystemOne:
+    """Stands in for studio.systemone.SystemOneClient: state() and evaluate() only."""
+    SCREENS = tuple(wq.ADVISOR_QUESTIONS["screen"]["criteria"])
+    ACTIONS = tuple(wq.ADVISOR_QUESTIONS["action"]["criteria"])
+
+    def __init__(self, *, status="ready", script=None, gate=None, outcome="answers", **answer):
+        self.status, self.gate, self.outcome = status, gate, outcome
+        self.defaults = {"screen": "in_world", "screen_p": 0.9, "action": "none", "action_p": 0.9,
+                         "render_defect": 0.1, "error_text": 0.1, **answer}
+        self.script = list(script or [])
+        self.calls = []
+        self.started = threading.Event()
+
+    def state(self):
+        return self.status
+
+    def evaluate(self, state, questions, images=None):
+        self.calls.append({"state": state, "questions": questions, "images": images})
+        self.started.set()
+        if self.gate:
+            self.gate.wait(10)
+        if self.outcome == "none":
+            return None
+        if self.outcome == "raise":
+            raise RuntimeError("boom")
+        a = {**self.defaults, **(self.script.pop(0) if self.script else {})}
+        return {"screen": {"type": "choice", "choice": a["screen"],
+                           "probabilities": dist(self.SCREENS, a["screen"], a["screen_p"])},
+                "render_defect": {"type": "noul", "noul": a["render_defect"]},
+                "error_text": {"type": "noul", "noul": a["error_text"]},
+                "action": {"type": "choice", "choice": a["action"],
+                           "probabilities": dist(self.ACTIONS, a["action"], a["action_p"])}}
+
+
+class LiveAdvisorSmoke(unittest.TestCase):
+    def advisor(self, client, **kw):
+        adv = wq.LiveAdvisor(client, **kw)
+        adv.start()
+        self.addCleanup(adv.join, 5)
+        self.addCleanup(adv.stop)
+        return adv
+
+    def judge(self, adv, n=1, path="a.png", **state):
+        """Submit one frame and wait until it has been judged (call number `n`)."""
+        self.assertTrue(adv.submit(path, {"stage": "walk", "seconds_since_launch": 1.0,
+                                          "controller_signal": "menu_settled", "walk_action": None, **state}))
+        wait_for(lambda: adv.completed >= n)
+
+    def test_every_call_records_the_questions_state_answers_and_latency(self):
+        ticks = iter([0.0, 0.5, 1.0, 3.0]).__next__
+        client = FakeSystemOne(script=[{"screen": "loading_screen", "render_defect": 0.25}, {}])
+        adv = self.advisor(client, clock=ticks)
+        self.judge(adv, 1, "one.png", stage="main_menu_wait", seconds_since_launch=7.5)
+        self.judge(adv, 2, "two.png")
+        adv.stop()
+        adv.join(5)
+        evidence = adv.evidence()
+        first = evidence["calls"][0]
+        self.assertEqual((7.5, "main_menu_wait", "menu_settled", "one.png", 0.5),
+                         (first["t"], first["stage"], first["controller_signal"], first["screenshot"],
+                          first["latency_s"]))
+        self.assertEqual("loading_screen", first["answers"]["screen"]["choice"])
+        self.assertAlmostEqual(0.9, first["answers"]["screen"]["probabilities"]["loading_screen"], 4)
+        self.assertEqual(0.25, first["answers"]["render_defect"])
+        self.assertEqual("none", first["answers"]["action"]["choice"])
+        self.assertIsNone(first["action_taken"])
+        summary = evidence["summary"]
+        self.assertEqual((2, 0, 1.25, 2.0, 0), (summary["calls"], summary["unverified"],
+                                                  summary["median_latency_s"], summary["max_latency_s"],
+                                                  summary["actions_taken"]))
+        asked = client.calls[0]
+        self.assertEqual(["one.png"], asked["images"])
+        self.assertEqual({"screen": "choice", "render_defect": "noul", "error_text": "noul", "action": "choice"},
+                         {k: v["type"] for k, v in asked["questions"].items()})
+        self.assertEqual({"main_menu", "loading_screen", "in_world", "message_box", "console_open",
+                          "black_or_frozen", "other_window"}, set(asked["questions"]["screen"]["criteria"]))
+        self.assertEqual({"none", "wait", wq.ENTER_ACTION}, set(asked["questions"]["action"]["criteria"]))
+
+    def test_only_the_newest_waiting_frame_is_judged_and_older_ones_are_dropped(self):
+        gate = threading.Event()
+        client = FakeSystemOne(gate=gate)
+        adv = self.advisor(client)
+        adv.submit("f1.png", {"stage": "walk"})
+        wait_for(client.started.is_set)  # f1 is in flight; the next frames queue behind it
+        for name in ("f2.png", "f3.png", "f4.png"):
+            adv.submit(name, {"stage": "walk"})
+        gate.set()
+        wait_for(lambda: adv.completed >= 2)
+        adv.stop()
+        adv.join(5)
+        self.assertEqual([["f1.png"], ["f4.png"]], [c["images"] for c in client.calls])
+        self.assertEqual(2, adv.evidence()["summary"]["frames_dropped"])
+
+    def test_calls_are_capped_per_run(self):
+        client = FakeSystemOne()
+        with mock.patch.object(wq, "ADVISOR_MAX_CALLS", 4):
+            adv = self.advisor(client)
+            accepted = 0
+            for i in range(10):
+                if adv.submit(f"{i}.png", {"stage": "walk"}):
+                    accepted += 1
+                    wait_for(lambda: adv.completed >= accepted)
+            self.assertFalse(adv.accepting())
+        self.assertEqual((4, 4), (accepted, len(client.calls)))
+        self.assertEqual(4, adv.evidence()["summary"]["calls"])
+
+    def test_a_service_that_is_not_ready_ends_the_advisor_with_one_unverified_record(self):
+        for status in ("down", "busy"):
+            with self.subTest(status=status):
+                client = FakeSystemOne(status=status)
+                adv = self.advisor(client)
+                adv.join(5)
+                self.assertFalse(adv.submit("a.png", {"stage": "walk"}))
+                self.assertFalse(adv.running)
+                evidence = adv.evidence()
+                self.assertEqual([{"label": "SYSTEMONE_UNVERIFIED", "reason": f"System One is {status}"}],
+                                 evidence["calls"])
+                summary = evidence["summary"]
+                self.assertEqual((False, 0, 0, []), (summary["available"], summary["calls"],
+                                                     summary["unverified"], summary["flagged"]))
+                self.assertEqual([], client.calls)
+
+    def test_a_client_that_cannot_be_built_is_the_same_as_a_service_that_is_down(self):
+        with mock.patch.object(wq, "_studio_client", side_effect=ImportError("no studio")):
+            adv = self.advisor(None)
+            adv.join(5)
+        self.assertEqual("ImportError: no studio", adv.evidence()["calls"][0]["reason"])
+
+    def test_an_unverifiable_answer_is_recorded_per_call_and_never_asks_for_input(self):
+        for outcome in ("none", "raise"):
+            with self.subTest(outcome=outcome):
+                adv = self.advisor(FakeSystemOne(outcome=outcome))
+                self.judge(adv)
+                self.assertIsNone(adv.claim_enter())
+                evidence = adv.evidence()
+                self.assertEqual("SYSTEMONE_UNVERIFIED", evidence["calls"][0]["label"])
+                self.assertIsNone(evidence["calls"][0]["answers"])
+                self.assertEqual((1, 1), (evidence["summary"]["calls"], evidence["summary"]["unverified"]))
+
+    def test_a_malformed_answer_is_unverified(self):
+        client = FakeSystemOne()
+        client.evaluate = lambda state, questions, images=None: {"screen": {"choice": "in_world"}}
+        adv = self.advisor(client)
+        self.judge(adv)
+        self.assertEqual("SYSTEMONE_UNVERIFIED", adv.evidence()["calls"][0]["label"])
+
+    def test_enter_is_offered_only_when_all_four_conditions_hold(self):
+        enter = {"screen": "message_box", "screen_p": 0.9, "action": wq.ENTER_ACTION, "action_p": 0.9}
+        cases = (("all hold", {}, True),
+                 ("exactly the threshold", {"screen_p": 0.8, "action_p": 0.8}, True),
+                 ("action below 0.80", {"action_p": 0.79}, False),
+                 ("screen below 0.80", {"screen_p": 0.79}, False),
+                 ("action is wait", {"action": "wait"}, False),
+                 ("action is none", {"action": "none"}, False),
+                 ("screen is in_world", {"screen": "in_world"}, False),
+                 ("screen is console_open", {"screen": "console_open"}, False))
+        for label, change, offered in cases:
+            with self.subTest(label):
+                adv = self.advisor(FakeSystemOne(**{**enter, **change}))
+                self.judge(adv)
+                self.assertEqual(offered, adv.claim_enter() is not None)
+
+    def test_at_most_three_enter_taps_are_ever_offered(self):
+        adv = self.advisor(FakeSystemOne(screen="message_box", action=wq.ENTER_ACTION))
+        for n in range(1, 6):
+            self.judge(adv, n)
+            record = adv.claim_enter()
+            if n <= 3:
+                self.assertIsNotNone(record, n)
+                adv.confirm_action(record, "ENTER_SENT")
+            else:
+                self.assertIsNone(record, n)
+        self.assertEqual(3, adv.evidence()["summary"]["actions_taken"])
+
+    def test_a_refused_tap_does_not_use_up_the_cap_and_a_claim_is_handed_out_once(self):
+        adv = self.advisor(FakeSystemOne(screen="message_box", action=wq.ENTER_ACTION))
+        self.judge(adv)
+        record = adv.claim_enter()
+        self.assertIsNone(adv.claim_enter())
+        adv.confirm_action(record, "REFUSED_NOT_FOREGROUND")
+        evidence = adv.evidence()
+        self.assertEqual((0, "REFUSED_NOT_FOREGROUND"), (evidence["summary"]["actions_taken"],
+                                                         evidence["calls"][0]["action_taken"]))
+
+    def test_a_newer_frame_without_a_message_box_cancels_the_offer(self):
+        client = FakeSystemOne(script=[{"screen": "message_box", "action": wq.ENTER_ACTION}, {}])
+        adv = self.advisor(client)
+        self.judge(adv, 1)
+        self.judge(adv, 2)
+        self.assertIsNone(adv.claim_enter())
+
+    def test_a_stale_judgement_is_not_acted_on(self):
+        adv = self.advisor(FakeSystemOne(screen="message_box", action=wq.ENTER_ACTION))
+        self.judge(adv)
+        with mock.patch.object(wq, "ADVISOR_ACT_MAX_AGE", -1):
+            self.assertIsNone(adv.claim_enter())
+        self.assertEqual("STALE_NOT_SENT", adv.evidence()["calls"][0]["action_taken"])
+
+    def test_after_stop_nothing_is_offered_and_after_evidence_nothing_is_taken(self):
+        adv = self.advisor(FakeSystemOne(screen="message_box", action=wq.ENTER_ACTION))
+        self.judge(adv)
+        adv.stop()
+        self.assertIsNone(adv.claim_enter())
+        self.assertFalse(adv.submit("late.png", {"stage": "idle"}))
+        adv.join(5)
+        adv.evidence()
+        self.assertFalse(adv.accepting())
+        self.assertFalse(adv.running)
+
+    def test_a_call_that_ends_after_stop_is_kept_but_never_offers_input(self):
+        gate = threading.Event()
+        client = FakeSystemOne(gate=gate, screen="message_box", action=wq.ENTER_ACTION)
+        adv = self.advisor(client)
+        adv.submit("a.png", {"stage": "walk"})
+        wait_for(client.started.is_set)
+        adv.stop()
+        gate.set()
+        adv.join(5)
+        self.assertEqual(1, adv.completed)
+        self.assertIsNone(adv.claim_enter())
+
+    def test_a_frame_from_a_stage_outside_the_enter_stages_is_judged_but_never_offers_enter(self):
+        adv = self.advisor(FakeSystemOne(screen="message_box", action=wq.ENTER_ACTION))
+        self.judge(adv, stage="world_wait")
+        self.assertIsNone(adv.claim_enter())
+        self.assertEqual("message_box", adv.evidence()["calls"][0]["answers"]["screen"]["choice"])
+
+    def test_a_waiting_frame_blocks_capture_and_a_dropped_scratch_frame_is_deleted(self):
+        gate = threading.Event()
+        client = FakeSystemOne(gate=gate)
+        adv = self.advisor(client)
+        with tempfile.TemporaryDirectory() as tmp:
+            files = {name: Path(tmp) / name for name in ("f1.png", "f2.png", "f3.png", "report.png")}
+            for path in files.values():
+                path.write_bytes(b"png")
+            adv.submit(files["f1.png"], {"stage": "walk"}, scratch=True)
+            wait_for(client.started.is_set)  # f1 is in flight and nothing waits: a frame may be taken
+            self.assertTrue(adv.wants_frame())
+            adv.submit(files["f2.png"], {"stage": "walk"}, scratch=True)
+            self.assertFalse(adv.wants_frame())  # f2 waits
+            adv.submit(files["f3.png"], {"stage": "walk"}, scratch=True)  # drops f2
+            adv.submit(files["report.png"], {"stage": "walk"})  # drops f3; a report screenshot is kept
+            gate.set()
+            wait_for(lambda: adv.completed >= 2)
+            self.assertEqual([str(files["f1.png"]), str(files["report.png"])],
+                             [c["images"][0] for c in client.calls])
+            self.assertEqual([False, False, True, True],
+                             [p.exists() for p in (files["f2.png"], files["f3.png"], files["report.png"],
+                                                   files["f1.png"])])
+            self.assertEqual(2, adv.evidence()["summary"]["frames_dropped"])
+
+    def test_a_judgement_that_finishes_after_the_limit_from_submission_is_not_acted_on(self):
+        gate = threading.Event()  # the frame waits in the worker longer than the limit
+        client = FakeSystemOne(gate=gate, screen="message_box", action=wq.ENTER_ACTION)
+        with mock.patch.object(wq, "ADVISOR_ACT_MAX_AGE", 0.05):
+            adv = self.advisor(client)
+            adv.submit("slow.png", {"stage": "walk"})
+            wait_for(client.started.is_set)
+            time.sleep(0.1)
+            gate.set()
+            wait_for(lambda: adv.completed >= 1)
+            self.assertIsNone(adv.claim_enter())
+        self.assertEqual("STALE_NOT_SENT", adv.evidence()["calls"][0]["action_taken"])
+
+    def test_a_scratch_frame_refused_after_stop_is_deleted_and_a_report_shot_is_kept(self):
+        adv = self.advisor(FakeSystemOne())
+        adv.stop()
+        with tempfile.TemporaryDirectory() as tmp:
+            scratch, report = Path(tmp) / "scratch.png", Path(tmp) / "report.png"
+            scratch.write_bytes(b"png")
+            report.write_bytes(b"png")
+            self.assertFalse(adv.submit(scratch, {"stage": "walk"}, scratch=True))
+            self.assertFalse(adv.submit(report, {"stage": "walk"}))
+            self.assertEqual((False, True), (scratch.exists(), report.exists()))
+
+    def test_a_call_still_running_at_the_join_timeout_is_recorded_unverified_and_never_completes_late(self):
+        gate = threading.Event()
+        client = FakeSystemOne(gate=gate, screen="message_box", action=wq.ENTER_ACTION)
+        adv = wq.LiveAdvisor(client)
+        adv.start()
+        adv.submit("hung.png", {"stage": "walk", "seconds_since_launch": 4.0})
+        wait_for(client.started.is_set)
+        adv.stop()
+        adv.join(0.05)
+        evidence = adv.evidence()
+        gate.set()  # the late answer arrives after the seal: it is dropped, not recorded
+        adv.join(5)
+        self.assertEqual(1, adv.completed)  # only the sealed record: the late answer after the seal is dropped
+        call = evidence["calls"][0]
+        self.assertEqual(("SYSTEMONE_UNVERIFIED", "no answer before the join timeout", "hung.png", 4.0),
+                         (call["label"], call["reason"], call["screenshot"], call["t"]))
+        self.assertGreater(call["latency_s"], 0)
+        self.assertEqual((1, 1, True), (evidence["summary"]["calls"], evidence["summary"]["unverified"],
+                                        evidence["summary"]["worker_still_running"]))
+
+    def test_a_tap_interrupted_after_its_key_down_counts_toward_the_cap(self):
+        adv = self.advisor(FakeSystemOne(screen="message_box", action=wq.ENTER_ACTION))
+        for n in range(1, 4):
+            self.judge(adv, n)
+            record = adv.claim_enter()
+            self.assertIsNotNone(record, n)
+            adv.confirm_action(record, "ENTER_INTERRUPTED")
+        self.judge(adv, 4)
+        self.assertIsNone(adv.claim_enter())
+        self.assertEqual(3, adv.evidence()["summary"]["actions_taken"])
+
+    def test_a_frame_that_could_not_be_captured_is_counted_by_its_reason(self):
+        adv = self.advisor(FakeSystemOne())
+        adv.frame_failed("SCREENSHOT_TOO_LARGE")
+        adv.frame_failed("SCREENSHOT_TOO_LARGE")
+        self.assertEqual({"SCREENSHOT_TOO_LARGE": 2}, adv.evidence()["summary"]["frame_failures"])
+
+    def test_an_advisor_that_never_started_is_reported_unavailable(self):
+        evidence = wq.LiveAdvisor(FakeSystemOne()).evidence()
+        self.assertEqual((False, 0), (evidence["summary"]["available"], evidence["summary"]["calls"]))
+
+    def test_flagged_calls_need_a_defect_or_error_value_or_an_unexpected_screen_while_in_world(self):
+        script = [{"render_defect": 0.6},
+                  {"error_text": 0.59},
+                  {"screen": "message_box"},
+                  {"screen": "black_or_frozen"},
+                  {"screen": "other_window"},
+                  {"screen": "console_open"},
+                  {"error_text": 0.7}]
+        signals = ["menu_settled", "world_signal", "menu_settled", "world_signal", "walk_start", "walk_end",
+                   "data_loaded"]
+        adv = self.advisor(FakeSystemOne(script=script))
+        for n, signal in enumerate(signals, 1):
+            self.judge(adv, n, f"{n}.png", controller_signal=signal)
+        flagged = {f["index"]: f["reasons"] for f in adv.evidence()["summary"]["flagged"]}
+        self.assertEqual({0: ["render_defect"], 3: ["screen:black_or_frozen"], 4: ["screen:other_window"],
+                          6: ["error_text"]}, flagged)
+
+
+class CaptureFramesSmoke(unittest.TestCase):
+    """capture_window's advisor size path (decimation, size limit, blank frame), with the Win32 calls faked."""
+
+    def capture(self, rgb, width, height, **kw):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        path = Path(tmp.name) / "frame.png"
+        with mock.patch.object(wq.os, "name", "nt"), mock.patch.object(wq, "_thread_dpi_aware"), \
+             mock.patch.object(wq, "_skyrim_hwnd", return_value=1), \
+             mock.patch.object(wq, "_print_window", return_value=(width, height, rgb)):
+            return wq.capture_window(4242, path, **kw), path
+
+    def test_decimation_keeps_every_step_th_pixel_of_each_kept_row(self):
+        rgb = bytes(v for y in range(2) for x in range(4) for v in (x, y, 9))
+        self.assertEqual((2, 1, bytes((0, 0, 9, 2, 0, 9))), wq._decimate(4, 2, rgb, 2))
+
+    def test_an_odd_width_and_height_round_up_to_the_kept_pixels(self):
+        out_w, out_h, data = wq._decimate(5, 4, bytes(5 * 4 * 3), 2)
+        self.assertEqual((2, 2, 12), (out_w, out_h, len(data)))
+
+    def test_a_frame_wider_than_the_limit_is_decimated_before_it_is_written(self):
+        rgb = bytes(v for y in range(2) for x in range(4) for v in (x, y, 9))
+        out, path = self.capture(rgb, 4, 2, max_width=2)
+        data = path.read_bytes()
+        self.assertEqual({"path": str(path), "size": [2, 1]}, out)
+        self.assertEqual((2, 1), (int.from_bytes(data[16:20], "big"), int.from_bytes(data[20:24], "big")))
+
+    def test_a_png_over_the_byte_limit_is_refused_and_no_file_is_written(self):
+        rgb = bytes(v for y in range(2) for x in range(4) for v in (x, y, 9))
+        out, path = self.capture(rgb, 4, 2, max_bytes=10)
+        self.assertEqual("SCREENSHOT_TOO_LARGE", out["error"])
+        self.assertFalse(path.exists())
+
+    def test_a_single_colour_frame_is_reported_blank_and_not_written(self):
+        out, path = self.capture(bytes([7]) * 12, 2, 2)
+        self.assertEqual({"error": "SCREENSHOT_BLANK"}, out)
+        self.assertFalse(path.exists())
+
+
+class AdvisorWiringSmoke(WorldQaSmoke):
+    def catalogue(self, **extra):
+        modops.write_json(self.base / "catalog.json",
+                          {"schema": "modops.modlist-catalog.v1", "entries": [], **extra})
+
+    @staticmethod
+    def args_for(**flags):
+        import argparse
+        return argparse.Namespace(**{"world_review": False, "no_world_review": False, **flags})
+
+    def test_the_catalogue_flag_and_the_two_options_decide_whether_go_uses_the_advisor(self):
+        cases = (({"world_qa": {"advisor": True}}, {}, True),
+                 ({"world_qa": {"advisor": True}}, {"no_world_review": True}, False),
+                 ({"world_qa": {"advisor": True}}, {"world_review": True, "no_world_review": True}, False),
+                 ({"world_qa": {"advisor": False}}, {}, False),
+                 ({"world_qa": {"advisor": False}}, {"world_review": True}, True),
+                 ({}, {}, False),
+                 ({}, {"world_review": True}, True))
+        for block, flags, expected in cases:
+            with self.subTest(block=block, flags=flags):
+                self.catalogue(**block)
+                self.assertEqual(expected, wq.advisor_wanted(self.ctx, self.args_for(**flags)))
+
+    def test_a_malformed_world_qa_block_is_refused(self):
+        for bad in ({"advisor": "yes"}, ["advisor"]):
+            with self.subTest(bad=bad):
+                self.catalogue(world_qa=bad)
+                with self.assertRaises(modops.ModopsError):
+                    wq.advisor_wanted(self.ctx, self.args_for())
+
+    def test_go_accepts_no_world_review_and_defaults_both_options_off(self):
+        seen = []
+        for argv, expected in ((["go"], (False, False)), (["go", "--no-world-review"], (False, True)),
+                               (["go", "--world-review"], (True, False))):
+            with mock.patch.object(modops, "run_go", lambda args: seen.append(args) or 0):
+                modops.main([*argv, "--profile", "Smoke"])
+            self.assertEqual(expected, (seen[-1].world_review, seen[-1].no_world_review), argv)
 
 
 class ProbeFlowSmoke(WorldQaSmoke):
@@ -658,7 +1067,8 @@ class ProbeFlowSmoke(WorldQaSmoke):
 
     def run_probe(self, *, pids, foreground=4242, signal=True, crash=None, dialog=None, calibrated=False,
                   loaded=True, forbid_win32=False, dump_files=None, stop=None, walk_hook=None, coc=None,
-                  qa_error=None, stale=False, mo2_busy=False, coc_failure=None):
+                  qa_error=None, stale=False, mo2_busy=False, coc_failure=None, advisor_client=None,
+                  settle=0, idle=0, flip_foreground_on_enter=False, report=False):
         calls = {"scan": [], "mouse": []}
         profile = self.ctx.profile_dir
         for name, data in (("modlist.txt", b"# header\n+ModA\n-ModC\n"), ("plugins.txt", b"*A.esp\n")):
@@ -702,6 +1112,17 @@ class ProbeFlowSmoke(WorldQaSmoke):
 
         def latest_crash(_ctx, after=None):
             return crash if after is not None else None
+
+        flip = {"lost": False}  # the foreground moves to another window right after the first Enter key-down
+
+        def foreground_pid():
+            return 9999 if flip["lost"] else foreground
+
+        def send_scan(*a):
+            calls["scan"].append(a)
+            if flip_foreground_on_enter and a == (wq.SCAN["Enter"], False):
+                flip["lost"] = True
+
         patches = [
             mock.patch.object(wq.subprocess, "Popen", side_effect=start),
             mock.patch.object(wq.time, "sleep", lambda _s: None),
@@ -724,12 +1145,12 @@ class ProbeFlowSmoke(WorldQaSmoke):
             mock.patch.object(stability, "_thread_dump_files", side_effect=dump_files, return_value=set()),
             mock.patch.object(stability, "stop_owned_skyrim", stop or mock.Mock()),
             mock.patch.object(stability, "MENU_SETTLE", 0),
-            mock.patch.object(wq, "WORLD_SETTLE", 0),
+            mock.patch.object(wq, "WORLD_SETTLE", settle),
             mock.patch.object(wq, "WORLD_TIMEOUT", 0.05),
             mock.patch.object(wq, "DUMP_WAIT", 0.05),
             mock.patch.object(wq, "WORLD_SIGNAL_CALIBRATED", calibrated),
             mock.patch.object(wq, "SignalWatch", FakeWatch),
-            mock.patch.object(wq, "_foreground_pid", return_value=foreground),
+            mock.patch.object(wq, "_foreground_pid", side_effect=foreground_pid),
             mock.patch.object(wq, "ensure_qa_mod", side_effect=qa_error,
                               return_value={"mod": wq.COC_MOD, "commit": COMMIT, "header": dict(HEADER_OK)}),
             mock.patch.object(wq, "coc_plugin_evidence", return_value=coc or {
@@ -738,7 +1159,7 @@ class ProbeFlowSmoke(WorldQaSmoke):
             mock.patch.object(wq, "coc_log_tail", return_value=["tail line"]),
             mock.patch.object(wq, "mo2_running", return_value=mo2_busy),
             mock.patch.object(wq, "coc_command_failure", return_value=coc_failure),
-            mock.patch.object(wq, "_send_scan", lambda *a: calls["scan"].append(a)),
+            mock.patch.object(wq, "_send_scan", send_scan),
             mock.patch.object(wq, "_send_mouse", lambda *a: calls["mouse"].append(a)),
         ]
         if forbid_win32:
@@ -755,7 +1176,10 @@ class ProbeFlowSmoke(WorldQaSmoke):
         for p in patches:
             p.start()
             self.addCleanup(p.stop)
-        result = wq.live_world_probe(self.ctx, walk_seconds=7, idle_seconds=0, screenshots=False)
+        run = wq.world_qa if report else wq.live_world_probe
+        result = run(self.ctx, walk_seconds=7, idle_seconds=idle,
+                     screenshots=advisor_client is not None, review=advisor_client is not None,
+                     advisor_client=advisor_client)
         return result, calls
 
     def assert_inis_restored(self):
@@ -952,6 +1376,16 @@ class ProbeFlowSmoke(WorldQaSmoke):
             self.run_probe(pids=lambda: {4242}, walk_hook=boom)
         self.assert_inis_restored()
 
+    def test_advisor_evidence_survives_a_raise_inside_the_run_and_the_report_says_aborted(self):
+        def boom():
+            raise KeyboardInterrupt("walk interrupted")
+        with mock.patch.object(modops, "backup_saves"):
+            with self.assertRaises(KeyboardInterrupt):
+                self.advisor_probe(FakeSystemOne(), report=True, walk_hook=boom)
+        saved = json.loads((self.ctx.profile_dir / "modops-world.json").read_text(encoding="utf-8"))
+        self.assertEqual("KeyboardInterrupt: walk interrupted", saved["aborted"])
+        self.assertTrue(saved["advisor"]["summary"]["available"])
+
     def test_a_stale_qa_modlist_from_a_killed_run_is_repaired_before_this_launch(self):
         self.run_probe(pids=lambda: {4242}, stale=True)
         self.assertEqual(f"# header\n+{wq.COC_MOD}\n+ModA\n-ModC\n".encode(), self.launch_lists["modlist.txt"])
@@ -1019,6 +1453,110 @@ class ProbeFlowSmoke(WorldQaSmoke):
                          (result["status"], result["reason"], result["stage"]))
         self.assertEqual([], list(self.ctx.profile_dir.glob("*.modops-worldqa*")))
 
+    def advisor_probe(self, client, **kw):
+        """run_probe with the live advisor on: screenshots are faked and an extra frame is taken on every
+        advise() call (ADVISOR_EVERY 0); `settle`/`idle` give the worker real time to answer."""
+        shots = iter(range(1, 100000))
+        patches = [mock.patch.object(wq, "ADVISOR_EVERY", 0),
+                   mock.patch.object(wq, "capture_window",
+                                     lambda pid, path, **_k: {"path": str(path), "size": [1, 1], "n": next(shots)})]
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
+        return self.run_probe(pids=lambda: {4242}, advisor_client=client, **kw)
+
+    @staticmethod
+    def enter_taps(calls, up=False):
+        return [a for a in calls["scan"] if a == (wq.SCAN["Enter"], up)]
+
+    def test_a_message_box_answer_makes_at_most_three_guarded_enter_taps(self):
+        client = FakeSystemOne(screen="message_box", action=wq.ENTER_ACTION)
+        result, calls = self.advisor_probe(client, settle=1.5)
+        self.assertEqual(3, len(self.enter_taps(calls)))
+        self.assertEqual(3, len(self.enter_taps(calls, up=True)))  # each tap is released
+        self.assertEqual(3, result["advisor"]["summary"]["actions_taken"])
+        self.assertEqual(3, sum(1 for c in result["advisor"]["calls"] if c["action_taken"] == "ENTER_SENT"))
+        self.assertEqual(3, len(result["evidence"]["advisor_input"]))
+        self.assertEqual(("UNVERIFIED", "WORLD_UNCALIBRATED"), (result["status"], result["reason"]))
+        self.assert_inis_restored()
+
+    def test_a_tap_whose_foreground_is_lost_during_its_hold_is_recorded_as_interrupted(self):
+        client = FakeSystemOne(screen="message_box", action=wq.ENTER_ACTION)
+        result, calls = self.advisor_probe(client, settle=1.5, flip_foreground_on_enter=True)
+        self.assertEqual(1, len(self.enter_taps(calls)))  # only the key-down that went out before the loss
+        outcomes = [c["action_taken"] for c in result["advisor"]["calls"] if c["action_taken"]]
+        self.assertEqual(1, outcomes.count("ENTER_INTERRUPTED"))
+        self.assertEqual(1, result["advisor"]["summary"]["actions_taken"])
+        self.assertEqual([True], [e.get("interrupted") for e in result["evidence"]["advisor_input"]])
+
+    def test_no_enter_is_sent_while_skyrim_is_not_foreground_and_the_refusal_is_recorded(self):
+        client = FakeSystemOne(screen="message_box", action=wq.ENTER_ACTION)
+        result, calls = self.advisor_probe(client, foreground=9999, idle=1.0)
+        self.assertEqual([], calls["scan"])
+        self.assertEqual(0, result["advisor"]["summary"]["actions_taken"])
+        self.assertIn("REFUSED_NOT_FOREGROUND", [c["action_taken"] for c in result["advisor"]["calls"]])
+        self.assertEqual("NOT_FOREGROUND", result["reason"])
+
+    def test_no_extra_screenshot_is_taken_while_skyrim_is_not_foreground(self):
+        result, _calls = self.advisor_probe(FakeSystemOne(), foreground=9999, idle=0.3)
+        taken = [Path(c["screenshot"]).name for c in result["advisor"]["calls"]]
+        self.assertTrue(taken)
+        self.assertEqual([], [n for n in taken if n.startswith("advisor-")])
+
+    def test_extra_screenshots_go_to_the_advisor_while_skyrim_is_foreground(self):
+        client = FakeSystemOne()
+        result, _calls = self.advisor_probe(client, settle=0.5)
+        names = {Path(c["screenshot"]).name for c in result["advisor"]["calls"]}
+        self.assertTrue(any(n.startswith("advisor-") for n in names))
+        stages = {c["stage"] for c in result["advisor"]["calls"]}
+        self.assertTrue(stages <= {"main_menu_wait", "menu_settle", "world_wait", "world_settle", "walk", "idle"})
+        self.assertEqual({"stage", "seconds_since_launch", "controller_signal", "walk_action"},
+                         set(client.calls[0]["state"]))
+
+    def test_hostile_answers_never_change_the_status_or_the_reason(self):
+        hostile = dict(screen="black_or_frozen", render_defect=0.99, error_text=0.99, action="wait")
+        for calibrated, expected in ((False, ("UNVERIFIED", "WORLD_UNCALIBRATED")), (True, ("PASS", "ALIVE"))):
+            with self.subTest(calibrated=calibrated):
+                result, _calls = self.advisor_probe(FakeSystemOne(**hostile), calibrated=calibrated, idle=0.3)
+                self.assertEqual(expected, (result["status"], result["reason"]))
+                self.assertTrue(result["advisor"]["summary"]["flagged"])
+
+    def test_a_reassuring_advisor_never_hides_a_crash(self):
+        crash = {"log": "x.log", "mtime": 1.0, "suspects": {}}
+        result, _calls = self.advisor_probe(FakeSystemOne(), crash=crash, settle=0.3)
+        self.assertEqual(("CRASH", "NEW_CRASH_LOG"), (result["status"], result["reason"]))
+
+    def test_a_service_that_is_down_changes_nothing_and_leaves_one_unverified_record(self):
+        client = FakeSystemOne(status="down")
+        result, calls = self.advisor_probe(client, settle=0.3)
+        self.assertEqual(("UNVERIFIED", "WORLD_UNCALIBRATED"), (result["status"], result["reason"]))
+        self.assertEqual([], client.calls)
+        self.assertEqual([], self.enter_taps(calls))
+        self.assertGreater(result["walk"]["actions"], 0)
+        self.assertEqual([{"label": "SYSTEMONE_UNVERIFIED", "reason": "System One is down"}],
+                         result["advisor"]["calls"])
+        self.assertFalse(result["advisor"]["summary"]["available"])
+        self.assert_inis_restored()
+
+    def test_the_advisor_is_off_without_review_and_never_built(self):
+        with mock.patch.object(wq, "LiveAdvisor", side_effect=AssertionError("no advisor")):
+            result, _calls = self.run_probe(pids=lambda: {4242})
+        self.assertNotIn("advisor", result)
+
+    def test_the_advisor_is_stopped_before_the_game_is_stopped_and_sends_nothing_afterwards(self):
+        order = []
+        real_stop = wq.LiveAdvisor.stop
+
+        def stop_advisor(adv):
+            order.append("advisor.stop")
+            return real_stop(adv)
+        game_stop = mock.Mock(side_effect=lambda *_a: order.append("game.stop"))
+        with mock.patch.object(wq.LiveAdvisor, "stop", stop_advisor):
+            result, calls = self.advisor_probe(FakeSystemOne(screen="message_box", action=wq.ENTER_ACTION),
+                                               settle=0.3, stop=game_stop)
+        self.assertEqual(["advisor.stop", "game.stop"], order)
+        self.assertEqual(len(self.enter_taps(calls)), result["advisor"]["summary"]["actions_taken"])
+
     def test_mo2_running_reads_the_tasklist_image_name_without_a_console_window(self):
         for out, expected in (("ModOrganizer.exe   4242 Console   1   50,000 K\n", True),
                               ("INFO: No tasks are running which match the specified criteria.\n", False)):
@@ -1056,6 +1594,112 @@ class ProbeFlowSmoke(WorldQaSmoke):
         log.unlink()
         self.assertIsNone(wq.coc_command_failure(self.ctx, 0))
 
+    def skylink_log(self, *lines):
+        log = self.ini / "SKSE" / "skse64.log"
+        log.parent.mkdir(parents=True, exist_ok=True)
+        log.write_text("SKSE64 runtime: initialize\n" + "\n".join(lines) + "\n", encoding="utf-8")
+
+    def skylink_catalogue(self, enabled):
+        modops.write_json(self.base / "catalog.json", {"schema": "modops.modlist-catalog.v1", "entries": [],
+                                                       "qa_tools": {"skylink": {"enabled": enabled}}})
+
+    def read_skse_log_regardless_of_launch_time(self):
+        """The real skse64.log parser with `since` at 0: the fake launch runs in a moment, so the log's
+        mtime would otherwise predate the launch."""
+        read_plugin = wq.skse_plugin_loaded
+        patch = mock.patch.object(wq, "skse_plugin_loaded",
+                                  side_effect=lambda ctx, since, marker: read_plugin(ctx, 0, marker))
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def test_the_skse_log_names_the_skylink_dll_and_a_rejection_line_defeats_it(self):
+        loaded = r"plugin SKSE\Plugins\SkyrimMCPPlugin.dll (01000000 SkyrimMCPPlugin 01000000) loaded correctly (handle 9)"
+        self.skylink_log(loaded)
+        self.assertTrue(wq.skse_plugin_loaded(self.ctx, 0, wq.SKYLINK_PLUGIN)["loaded"])
+        self.assertFalse(wq.skse_plugin_loaded(self.ctx, 0, "coconload.dll")["loaded"])
+        self.skylink_log(loaded, r"SkyrimMCPPlugin.dll failed to load (error 126)")
+        self.assertFalse(wq.skse_plugin_loaded(self.ctx, 0, wq.SKYLINK_PLUGIN)["loaded"])
+
+    def test_skylink_is_off_by_default_and_never_reads_the_game(self):
+        with mock.patch.object(skylink, "world_state", side_effect=AssertionError("SkyLink is off")) as ws:
+            result, _ = self.run_probe(pids=lambda: {4242})
+        self.assertEqual({"enabled": False, "plugin": None, "plugin_loaded": False, "samples": []},
+                         result["evidence"]["skylink"])
+        self.assertEqual(0, ws.call_count)
+
+    def test_enabled_skylink_samples_at_signal_after_walk_and_idle_and_never_changes_the_status(self):
+        self.skylink_catalogue(True)
+        self.skylink_qa_enabled()
+        self.skylink_log(r"plugin SKSE\Plugins\SkyrimMCPPlugin.dll (01000000 SkyrimMCPPlugin 01000000) loaded correctly (handle 9)")
+        self.read_skse_log_regardless_of_launch_time()
+        reply = {"loaded": True, "position": {"x": 1.5, "y": 2.0, "z": 3.0}, "menus": [],
+                 "cell": {"name": "", "formId": "00009713"}, "evidence": {}}
+        with mock.patch.object(skylink, "world_state", return_value=reply) as ws:
+            result, _ = self.run_probe(pids=lambda: {4242})
+        sky = result["evidence"]["skylink"]
+        self.assertTrue(sky["enabled"] and sky["plugin_loaded"])
+        self.assertEqual(["world_signal", "after_walk", "idle"], [s["label"] for s in sky["samples"]])
+        self.assertEqual(reply["position"], sky["samples"][0]["position"])
+        self.assertEqual(3, ws.call_count)
+        self.assertEqual(("UNVERIFIED", "WORLD_UNCALIBRATED"), (result["status"], result["reason"]))
+
+    def test_a_skylink_dll_missing_from_the_log_takes_no_samples(self):
+        self.skylink_catalogue(True)
+        self.skylink_qa_enabled()
+        self.skylink_log(r"plugin SKSE\Plugins\CocOnLoad.dll (00000001 CocOnLoad 01000010) loaded correctly (handle 7)")
+        self.read_skse_log_regardless_of_launch_time()
+        with mock.patch.object(skylink, "world_state", side_effect=AssertionError("no DLL, no samples")) as ws:
+            result, _ = self.run_probe(pids=lambda: {4242})
+        sky = result["evidence"]["skylink"]
+        self.assertEqual((True, False, []), (sky["enabled"], sky["plugin_loaded"], sky["samples"]))
+        self.assertEqual(0, ws.call_count)
+
+
+    def skylink_qa_enabled(self):
+        patch = mock.patch.object(wq, "ensure_skylink_qa",
+                                  return_value={"status": "enabled", "mod": wq.SKYLINK_MOD})
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def test_a_refused_skylink_install_takes_no_samples_even_when_the_plugin_is_loaded(self):
+        self.skylink_catalogue(True)
+        self.skylink_log(r"plugin SKSE\Plugins\SkyrimMCPPlugin.dll (01000000 SkyrimMCPPlugin 01000000) loaded correctly (handle 9)")
+        self.read_skse_log_regardless_of_launch_time()
+        with mock.patch.object(skylink, "world_state", side_effect=AssertionError("refused")) as ws:
+            result, _ = self.run_probe(pids=lambda: {4242})
+        self.assertEqual("refused", result["evidence"]["skylink_qa"]["status"])
+        self.assertFalse(result["evidence"]["skylink"]["enabled"])
+        self.assertEqual(0, ws.call_count)
+
+    def test_a_sampler_exception_is_recorded_as_evidence_and_never_aborts_the_run(self):
+        self.skylink_catalogue(True)
+        self.skylink_log(r"plugin SKSE\Plugins\SkyrimMCPPlugin.dll (01000000 SkyrimMCPPlugin 01000000) loaded correctly (handle 9)")
+        self.read_skse_log_regardless_of_launch_time()
+        self.skylink_qa_enabled()
+        with mock.patch.object(skylink, "world_state", side_effect=AttributeError("boom")):
+            result, _ = self.run_probe(pids=lambda: {4242})
+        samples = result["evidence"]["skylink"]["samples"]
+        self.assertEqual(["world_signal", "after_walk", "idle"], [s["label"] for s in samples])
+        self.assertEqual({("UNVERIFIED", "sampler raised AttributeError")},
+                         {(s["status"], s["reason"]) for s in samples})
+        self.assertEqual(("UNVERIFIED", "WORLD_UNCALIBRATED"), (result["status"], result["reason"]))
+
+    def test_an_unverified_skylink_sample_never_downgrades_a_calibrated_pass(self):
+        self.skylink_catalogue(True)
+        self.skylink_log(r"plugin SKSE\Plugins\SkyrimMCPPlugin.dll (01000000 SkyrimMCPPlugin 01000000) loaded correctly (handle 9)")
+        self.read_skse_log_regardless_of_launch_time()
+        self.skylink_qa_enabled()
+        unverified = {"status": "UNVERIFIED", "reason": "menu open or paused; world entry unverified", "loaded": False}
+        with mock.patch.object(skylink, "world_state", return_value=unverified):
+            result, _ = self.run_probe(pids=lambda: {4242}, calibrated=True)
+        self.assertEqual(("PASS", "ALIVE"), (result["status"], result["reason"]))
+        self.assertEqual(3, len(result["evidence"]["skylink"]["samples"]))
+
+    def test_a_permanent_skylink_enable_in_the_main_profile_is_recorded_as_a_warning(self):
+        (self.ctx.profile_dir / "modlist.txt").write_bytes(f"+{wq.SKYLINK_MOD}\n".encode())
+        result, _ = self.run_probe(pids=lambda: {4242})
+        self.assertTrue(result["evidence"]["skylink_profile_warning"])
+
 
 class StallEvidenceSmoke(WorldQaSmoke):
     def run_stall(self, foreground):
@@ -1091,18 +1735,148 @@ class StallEvidenceSmoke(WorldQaSmoke):
         minidump.assert_called_once()
 
 
+class SkyLinkQaSmoke(WorldQaSmoke):
+    """SkyLink is a QA-only mod: enabled for one launch only when its pinned archive and file verify."""
+
+    def setUp(self):
+        super().setUp()
+        self.dll = b"fixture SkyrimMCPPlugin bytes"
+        self.archive_name = "SkyLink-1.0.0.zip"
+        self.archive = self.ctx.downloads / self.archive_name
+        self.archive.parent.mkdir(parents=True, exist_ok=True)
+        with zipfile.ZipFile(self.archive, "w") as z:
+            z.writestr(wq.SKYLINK_DLL, self.dll)
+        self.skylink_block = {
+            "enabled": True, "kind": "nexus", "modid": 175682, "fileid": 735824, "version": "1.0.0",
+            "archive": self.archive_name, "sha256": hashlib.sha256(self.archive.read_bytes()).hexdigest(),
+            "files": {wq.SKYLINK_DLL: hashlib.sha256(self.dll).hexdigest()},
+        }
+        self.write_catalogue(self.skylink_block)
+        self.installed = self.ctx.mo2 / "mods" / wq.SKYLINK_MOD
+        header = mock.patch.object(stability, "parse_skse_version", return_value=dict(HEADER_OK))
+        header.start()
+        self.addCleanup(header.stop)
+
+    def write_catalogue(self, block):
+        modops.write_json(self.base / "catalog.json", {"schema": "modops.modlist-catalog.v1", "entries": [],
+                                                       "qa_tools": {"skylink": block}})
+
+    def test_a_verified_pinned_archive_installs_skylink_as_a_qa_mod(self):
+        result = wq.ensure_skylink_qa(self.ctx)
+        self.assertEqual(("enabled", wq.SKYLINK_MOD), (result["status"], result["mod"]))
+        self.assertTrue(wq.SKYLINK_MOD.startswith(wq.QA_MOD_PREFIX))
+        self.assertEqual(self.dll, (self.installed / wq.SKYLINK_DLL).read_bytes())
+
+    def test_a_disabled_or_unpinned_skylink_is_refused_and_installs_nothing(self):
+        cases = {
+            "disabled": {**self.skylink_block, "enabled": False},
+            "truthy but not true": {**self.skylink_block, "enabled": "yes"},
+            "no archive pin": {**self.skylink_block, "sha256": None},
+            "no file pin": {**self.skylink_block, "files": {wq.SKYLINK_DLL: None}},
+            "no archive name": {**self.skylink_block, "archive": None},
+            "path in archive name": {**self.skylink_block, "archive": "../SkyLink.zip"},
+        }
+        for label, block in cases.items():
+            with self.subTest(label=label):
+                self.write_catalogue(block)
+                result = wq.ensure_skylink_qa(self.ctx)
+                self.assertEqual("refused", result["status"])
+                self.assertFalse(self.installed.exists())
+        (self.base / "catalog.json").unlink()
+        self.assertEqual("refused", wq.ensure_skylink_qa(self.ctx)["status"])
+        self.assertFalse(self.installed.exists())
+
+    def test_an_archive_that_fails_its_pinned_sha256_is_refused_before_extraction(self):
+        self.archive.write_bytes(b"tampered archive")
+        result = wq.ensure_skylink_qa(self.ctx)
+        self.assertEqual("refused", result["status"])
+        self.assertIn("does not match the pin", result["reason"])
+        self.assertFalse(self.installed.exists())
+
+    def test_a_pinned_plugin_that_differs_after_extraction_is_refused_and_not_installed(self):
+        with zipfile.ZipFile(self.archive, "w") as z:
+            z.writestr(wq.SKYLINK_DLL, b"a different plugin")
+        self.write_catalogue({**self.skylink_block,
+                              "sha256": hashlib.sha256(self.archive.read_bytes()).hexdigest()})
+        result = wq.ensure_skylink_qa(self.ctx)
+        self.assertEqual("refused", result["status"])
+        self.assertIn(wq.SKYLINK_DLL, result["reason"])
+        self.assertFalse((self.installed / wq.SKYLINK_DLL).exists())
+
+    def test_a_skse_header_that_does_not_declare_this_runtime_is_refused_and_installs_nothing(self):
+        bad = {**HEADER_OK, "status": "HEADER_BAD", "compatible": False}
+        with mock.patch.object(stability, "parse_skse_version", return_value=bad):
+            result = wq.ensure_skylink_qa(self.ctx)
+        self.assertEqual("refused", result["status"])
+        self.assertFalse(self.installed.exists())
+
+    def test_a_verified_install_removes_files_outside_the_pin(self):
+        stale = self.installed / "SKSE" / "Plugins" / "Unpinned.dll"
+        stale.parent.mkdir(parents=True)
+        stale.write_bytes(b"stale")
+        self.assertEqual("enabled", wq.ensure_skylink_qa(self.ctx)["status"])
+        files = {p.relative_to(self.installed).as_posix() for p in self.installed.rglob("*") if p.is_file()}
+        self.assertEqual({wq.SKYLINK_DLL}, files)
+
+    def test_the_pinned_archive_name_is_reported_so_prune_keeps_it(self):
+        self.assertEqual(self.archive_name, wq.skylink_pinned_archive(self.ctx))
+        self.write_catalogue({**self.skylink_block, "archive": None})
+        self.assertIsNone(wq.skylink_pinned_archive(self.ctx))
+
+    def test_a_refused_skylink_is_force_disabled_in_the_launch_modlist(self):
+        original = f"+Alpha\n+{wq.SKYLINK_MOD}\n".encode()
+        path = self.ctx.profile_dir / "modlist.txt"
+        path.write_bytes(original)
+        with wq.QaModList(path, [wq.COC_MOD], disable=(wq.SKYLINK_MOD,)):
+            text = path.read_bytes()
+            self.assertIn(f"-{wq.SKYLINK_MOD}\n".encode(), text)
+            self.assertNotIn(f"+{wq.SKYLINK_MOD}\n".encode(), text)
+        self.assertEqual(original, path.read_bytes())
+
+    def test_qa_modlist_enables_skylink_above_coc_for_the_launch_and_restores_the_bytes(self):
+        original = b"# Mod list\r\n+Alpha\r\n-Beta\r\n+ModOps QA - COC On Load\r\n+Gamma\r\n"
+        path = self.ctx.profile_dir / "modlist.txt"
+        path.write_bytes(original)
+        with wq.QaModList(path, [wq.SKYLINK_MOD, wq.COC_MOD]):
+            self.assertEqual(
+                f"# Mod list\r\n+{wq.SKYLINK_MOD}\r\n+{wq.COC_MOD}\r\n+Alpha\r\n-Beta\r\n+Gamma\r\n".encode(),
+                path.read_bytes())
+        self.assertEqual(original, path.read_bytes())
+
+    def test_a_skylink_plugin_active_outside_the_qa_launch_is_reported_and_never_edited(self):
+        path = self.ctx.profile_dir / "modlist.txt"
+        self.assertEqual([], wq.skylink_profile_warning(self.ctx))
+        path.write_bytes(f"+Alpha\n-{wq.SKYLINK_MOD}\n".encode())
+        self.assertEqual([], wq.skylink_profile_warning(self.ctx))
+        enabled = f"+Alpha\n+{wq.SKYLINK_MOD}\n".encode()
+        path.write_bytes(enabled)
+        self.assertTrue(wq.skylink_profile_warning(self.ctx))
+        self.assertEqual(enabled, path.read_bytes())
+
+    def test_the_warning_also_covers_a_mod_folder_the_overwrite_and_the_game_data_folder(self):
+        self.ctx.profile_dir.joinpath("modlist.txt").write_bytes(b"+Alpha\n")
+        for location in (self.ctx.mo2 / "mods" / "Alpha", self.ctx.mo2 / "overwrite", self.ctx.game / "Data"):
+            with self.subTest(location=location.relative_to(self.base).as_posix()):
+                plugin = location / wq.SKYLINK_DLL
+                plugin.parent.mkdir(parents=True, exist_ok=True)
+                plugin.write_bytes(b"x")
+                self.assertTrue(wq.skylink_profile_warning(self.ctx))
+                plugin.unlink()
+        self.assertEqual([], wq.skylink_profile_warning(self.ctx))
+
+
+
 class WorldQaSmokeRun(WorldQaSmoke):
     def test_one_launch_backs_up_saves_first_and_writes_the_report(self):
-        launches = []
+        events = []
 
-        def probe(_ctx, **kwargs):
-            launches.append(kwargs)
+        def probe(_ctx, **_kwargs):
+            events.append("launch")
             return {"reason": "WORLD_UNCALIBRATED", "status": "UNVERIFIED", "evidence": {"x": 1}}
         with mock.patch.object(wq, "live_world_probe", probe), \
-             mock.patch.object(modops, "backup_saves") as backup:
+             mock.patch.object(modops, "backup_saves", side_effect=lambda _ctx: events.append("backup")):
             result = wq.world_qa(self.ctx, review=False)
-        self.assertEqual([{"review": False}], launches)
-        self.assertEqual(1, backup.call_count)
+        self.assertEqual(["backup", "launch"], events)
         self.assertEqual("coc_on_load: WORLD_UNCALIBRATED", wq.attempt_chain(result))
         saved = json.loads((self.ctx.profile_dir / "modops-world.json").read_text(encoding="utf-8"))
         self.assertEqual("WORLD_UNCALIBRATED", saved["reason"])
@@ -1173,6 +1947,15 @@ class WorldQaSmokeRun(WorldQaSmoke):
             (self.ctx.profile_dir / "modops-worldqa" / name).mkdir(parents=True)
             (self.ctx.profile_dir / "modops-worldqa" / name / "arrival.png").write_bytes(b"x")
 
+    def test_a_probe_that_raises_still_reports_the_run_folder_it_had_started(self):
+        with mock.patch.object(modops, "backup_saves"), mock.patch.object(wq, "mo2_running", return_value=False), \
+             mock.patch.object(wq, "ensure_qa_mod", side_effect=RuntimeError("probe boom")):
+            with self.assertRaises(RuntimeError):
+                wq.world_qa(self.ctx, review=False)
+        saved = json.loads((self.ctx.profile_dir / "modops-world.json").read_text(encoding="utf-8"))
+        self.assertEqual("RuntimeError: probe boom", saved["aborted"])
+        self.assertEqual(str(self.ctx.profile_dir / "modops-worldqa"), str(Path(saved["evidence_dir"]).parent))
+
     def test_only_the_newest_keep_backups_run_folders_survive_a_world_qa(self):
         names = [f"20261101-00000{i}" for i in range(6)]
         self.make_runs(*names)
@@ -1194,6 +1977,17 @@ class WorldQaSmokeRun(WorldQaSmoke):
         saved = json.loads((self.ctx.profile_dir / "modops-world.json").read_text(encoding="utf-8"))
         self.assertEqual("RestoreFailed: locked ini", saved["aborted"])
         self.assertEqual([], saved["attempts"])
+
+    def test_an_aborted_run_that_had_passed_is_reported_unverified_and_keeps_its_own_status(self):
+        def probe(_ctx, *, holder, **_k):
+            holder["res"] = {"status": "PASS", "reason": "ALIVE", "evidence": {}}
+            raise wq.RestoreFailed("locked ini")
+        with mock.patch.object(wq, "live_world_probe", probe), \
+             mock.patch.object(modops, "backup_saves"):
+            with self.assertRaises(wq.RestoreFailed):
+                wq.world_qa(self.ctx)
+        saved = json.loads((self.ctx.profile_dir / "modops-world.json").read_text(encoding="utf-8"))
+        self.assertEqual(("UNVERIFIED", "PASS"), (saved["status"], saved["run_status"]))
 
     def test_a_failed_save_backup_aborts_with_a_report_and_launches_nothing(self):
         probe = mock.Mock()
