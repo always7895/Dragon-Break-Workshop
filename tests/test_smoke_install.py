@@ -6,8 +6,8 @@ import struct
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
-import modops_stability
 from fixture import FakeMO2, modops
+import modops_stability
 
 
 class InstallSmoke(FakeMO2, unittest.TestCase):
@@ -107,8 +107,8 @@ class ProfileAndPandoraSmoke(FakeMO2, unittest.TestCase):
         exe = self.base / "Pandora.exe"
         exe.write_bytes(b"synthetic")
         self.ctx.pandora = exe
-        with mock.patch.object(modops.subprocess, "run") as proc:
-            proc.return_value.returncode = 0
+        with mock.patch.object(modops.subprocess, "Popen") as proc:
+            proc.return_value.wait.return_value = 0
             self.assertTrue(modops.generate(self.ctx, [entry]))
         argv = proc.call_args.args[0]
         self.assertEqual(["run", "--arguments"], argv[3:5])
@@ -168,44 +168,7 @@ class PGPatcherSmoke(FakeMO2, unittest.TestCase):
         self.assertFalse((self.mo2/"mods"/"PGPatcher Output.modops-prev").exists())
 
 
-class SynthesisXEditSmoke(FakeMO2, unittest.TestCase):
-    def test_dotnet_major_must_be_installed_for_synthesis(self):
-        def installed(argv, **kw):
-            return SimpleNamespace(returncode=0, stdout=(
-                "10.0.100 [D:/sdk]\n" if argv[1] == "--list-sdks" else
-                "Microsoft.NETCore.App 10.0.0 [D:/runtime]\n"))
-        self.assertEqual(10, modops.dotnet_check(runner=installed)["sdk"])
-        def missing(argv, **kw):
-            return SimpleNamespace(returncode=0, stdout="9.0.100 [D:/sdk]\n")
-        with self.assertRaisesRegex(modops.ModopsError, r"requires \.NET 10"):
-            modops.dotnet_check(runner=missing)
-
-    def test_synthesis_cli_mo2_run_pipeline_argv_only(self):
-        pipeline = self.base / "PipelineSettings.json"
-        pipeline.write_text('{"Profiles":[]}', encoding="utf-8")
-        cli = self.base / "Synthesis.CLI.exe"
-        cli.write_bytes(b"fake CLI")
-        commands=[]
-        output=self.mo2 / "mods" / "Synthesis Output"
-        def fake_run(argv, **kw):
-            commands.append(argv)
-            output.mkdir(exist_ok=True, parents=True)
-            (output/"Synthesis.esp").write_bytes(b"TES4"+bytes(24))
-            return SimpleNamespace(returncode=0)
-        with mock.patch.dict(os.environ, {"MODOPS_SYNTHESIS_CLI":str(cli)}), \
-             mock.patch.object(modops,"dotnet_check",return_value={"sdk":10,"runtime":10}), \
-             mock.patch.object(modops.subprocess,"run",side_effect=fake_run):
-            result=modops.run_synthesis(self.ctx, {
-                "enabled":True,"pipeline":str(pipeline),
-                "profile_identifier":"Smoke", "output_mod":"Synthesis Output"})
-        self.assertEqual("GENERATED",result["status"])
-        cmd=commands[0]
-        self.assertEqual(["run","--arguments"],cmd[3:5])
-        self.assertIn("run-pipeline",cmd[5])
-        self.assertIn("--OutputDirectory",cmd[5])
-        self.assertIn("--PipelineSettingsPath",cmd[5])
-        self.assertEqual(str(cli),cmd[6])
-
+class XEditSmoke(FakeMO2, unittest.TestCase):
     def test_xedit_quick_auto_clean_mo2_argv_only_and_skip_absent(self):
         folder=self.mo2/"mods"/"Dirty"
         folder.mkdir()
@@ -216,8 +179,8 @@ class SynthesisXEditSmoke(FakeMO2, unittest.TestCase):
         exe=self.base/"SSEEdit.exe"
         exe.write_bytes(b"fake")
         with mock.patch.dict(os.environ, {"MODOPS_XEDIT_EXE":str(exe)}), \
-             mock.patch.object(modops.subprocess,"run",
-                return_value=SimpleNamespace(returncode=0)) as executed:
+             mock.patch.object(modops.subprocess,"Popen") as executed:
+            executed.return_value.wait.return_value=0
             status=modops.run_quick_auto_clean(self.ctx,["Dirty.esp"],["Dirty"])
         self.assertEqual("RAN",status[0]["status"])
         cmd=executed.call_args.args[0]
@@ -227,32 +190,6 @@ class SynthesisXEditSmoke(FakeMO2, unittest.TestCase):
         self.assertIn("-D:",cmd[5])
         self.assertIn("-I:",cmd[5])
         self.assertIn("Dirty.esp",cmd[5])
-
-
-class SynthesisGitHubProvisioningSmoke(FakeMO2, unittest.TestCase):
-    def test_no_cli_release_asset_is_reported_not_gui_substituted(self):
-        with mock.patch.object(modops, "request_json", return_value={"assets": [
-            {"name":"Synthesis.zip","digest":"sha256:"+"a"*64}]}):
-            with self.assertRaisesRegex(modops.ModopsError, "current upstream release ships GUI only"):
-                modops.synthesis_cli(self.ctx)
-
-    def test_verified_cli_release_zip_is_extracted_when_available(self):
-        source=self.base/"Synthesis.CLI.zip"
-        with zipfile.ZipFile(source,"w") as z:
-            z.writestr("Synthesis.CLI.exe",b"CLI")
-        digest=modops.sha256(source)
-        meta={"assets":[{"name":"Synthesis.CLI.zip","digest":"sha256:"+digest,
-                          "browser_download_url":"https://github.com/Mutagen-Modding/Synthesis/releases/download/0.36.6/Synthesis.CLI.zip"}]}
-        def download(url,path,sha):
-            self.assertEqual(digest,sha)
-            path.parent.mkdir(parents=True,exist_ok=True)
-            import shutil
-            shutil.copy2(source,path)
-            return path
-        with mock.patch.object(modops,"request_json",return_value=meta), \
-             mock.patch.object(modops,"download_verified",side_effect=download):
-            cli=modops.synthesis_cli(self.ctx)
-        self.assertEqual(b"CLI",cli.read_bytes())
 
 
 def fake_pe_skse_dll(name="Demo", runtime=None, independent=False):

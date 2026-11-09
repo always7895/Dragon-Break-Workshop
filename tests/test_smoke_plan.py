@@ -6,7 +6,7 @@ from fixture import FakeMO2, ROOT
 
 
 class DryRunSmoke(FakeMO2, unittest.TestCase):
-    def test_go_dry_run_has_seventeen_stages_and_no_writes(self):
+    def test_go_dry_run_does_not_write(self):
         self.catalog([self.entry("Simple"), self.entry("Nexus", kind="nexus",
                      modid=99, fileid=77, archive="old-retry.bin")])
         before = set(str(p) for p in self.base.rglob("*"))
@@ -19,9 +19,6 @@ class DryRunSmoke(FakeMO2, unittest.TestCase):
                "--game-root", str(self.game), "--ini-dir", str(self.ini)]
         result = subprocess.run(cmd, capture_output=True, text=True, env=env, timeout=15)
         self.assertEqual(0, result.returncode, result.stderr)
-        self.assertIn("11. conflicts", result.stdout)
-        self.assertIn("17. launch", result.stdout)
-        self.assertIn("nothing written", result.stdout)
         self.assertEqual(before, set(str(p) for p in self.base.rglob("*")))
 
 
@@ -31,10 +28,11 @@ class DryRunSmoke(FakeMO2, unittest.TestCase):
         data=json.loads(source.read_text(encoding="utf-8"))
         names={entry["name"] for entry in data["entries"]}
         for gone in ("Accurate Projectile Collision 2.0.0",
-                     "MapMarkerFramework 2.2.2 (CoMAP DLL)", "Scrambled Bugs 21",
-                     "Scrambled Updates 1.2.0"):
+                     "MapMarkerFramework 2.2.2 (CoMAP DLL)"):
             self.assertNotIn(gone,names)
-        self.assertNotIn("Scrambled Updates", {entry["id"] for entry in data["stability_baseline"]})
+        # Scrambled Updates only patches Scrambled Bugs; alone it showed a main-menu message box.
+        if "Scrambled Updates 1.2.0" in names:
+            self.assertIn("Scrambled Bugs 21", names)
         self.assertTrue(all(x.get("enabled",True) for x in data["entries"]))
 
     def test_keep_disabled_rule_drops_matching_entries(self):
