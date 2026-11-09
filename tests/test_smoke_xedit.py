@@ -258,7 +258,7 @@ class CheckLogSmoke(FakeMO2, unittest.TestCase):
 class XeditFixture(FakeMO2, unittest.TestCase):
     def setUp(self):
         super().setUp()
-        self.ctx.tools = self.base / "tools with spaces"
+        self.ctx.tools = self.base.resolve() / "tools with spaces"  # CI TEMP is an 8.3 alias
         self.ctx.profile_dir.mkdir(parents=True, exist_ok=True)
         (self.ini / "Skyrim.ini").write_text("[General]\n", encoding="utf-8")
         self.exe_bytes = FAKE_EXE.encode("utf-8")

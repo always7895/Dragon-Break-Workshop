@@ -761,7 +761,7 @@ class BridgeInstallerTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="bridge-installer-")
         self.addCleanup(self.temp.cleanup)
-        self.base = Path(self.temp.name)
+        self.base = Path(self.temp.name).resolve()  # CI TEMP is an 8.3 alias
         self.mo2 = self.base / "MO2"
         self.mo2.mkdir()
         (self.mo2 / "ModOrganizer.exe").write_bytes(b"not executable")

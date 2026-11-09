@@ -22,7 +22,7 @@ class ProvisioningTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
-        self.base = Path(self.temp.name)
+        self.base = Path(self.temp.name).resolve()  # CI TEMP is an 8.3 alias
         self.ctx = SimpleNamespace(tools=self.base / "tools")
         self.manifest = {
             "schema": "modops.synthesis-bundle.v1",
