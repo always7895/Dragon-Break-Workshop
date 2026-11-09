@@ -196,7 +196,7 @@ class GuardSmoke(unittest.TestCase):
     def test_nothing_is_sent_while_another_window_is_foreground(self):
         sender, events = self.sender(foreground=999)
         for action in (lambda: sender.key("W"), lambda: sender.mouse(100, 0),
-                       lambda: sender.chord(["W", "LAlt"], 100),
+                       lambda: sender.chord(["W", "LShift"], 100),
                        lambda: sender.type_text("coc"),
                        lambda: sender.console(["coc riverwood"])):
             with self.assertRaises(wq.ForegroundLost):
@@ -217,6 +217,13 @@ class GuardSmoke(unittest.TestCase):
         self.assertEqual(0, result["actions"])
         self.assertEqual([], events)
 
+    def test_the_walk_holds_only_w_and_never_a_modifier_key(self):
+        sender, events = self.sender(foreground=4242)
+        result = wq.walk_phase(sender, wq.WALK_SECONDS, lambda: False)
+        self.assertEqual("DONE", result["status"])
+        self.assertEqual({0x11}, {e[1] for e in events if e[0] == "key"})
+        self.assertNotIn("sprint", [a["action"] for a in result["log"]])
+
     def test_key_press_is_followed_by_its_release_for_skyrim(self):
         sender, events = self.sender(foreground=4242)
         sender.key("W")
@@ -227,8 +234,8 @@ class GuardSmoke(unittest.TestCase):
         focus = iter([4242, 4242, 4242, 999])  # press, slice 1, slice 2, then the owner's window
         sender._foreground_pid = lambda: next(focus)
         with self.assertRaises(wq.ForegroundLost):
-            sender.chord(["W", "LAlt"], 2500)
-        self.assertEqual([("key", 0x11, False), ("key", 0x38, False), ("key", 0x38, True), ("key", 0x11, True)],
+            sender.chord(["W", "LShift"], 2500)
+        self.assertEqual([("key", 0x11, False), ("key", 0x2A, False), ("key", 0x2A, True), ("key", 0x11, True)],
                          events)
         self.assertTrue(all(s <= wq.HOLD_SLICE_MS / 1000 for s in sender.sleeps))
         self.assertEqual(2, len(sender.sleeps))  # the slice that ended in the failed guard was the last
@@ -258,7 +265,7 @@ class GuardSmoke(unittest.TestCase):
         focus = iter([4242, 999])
         sender._foreground_pid = lambda: next(focus)
         with self.assertRaises(wq.ForegroundLost):
-            sender.chord(["W", "LAlt"], 100)
+            sender.chord(["W", "LShift"], 100)
         self.assertEqual([("key", 0x11, False), ("key", 0x11, True)], events)
 
     def test_console_refuses_every_non_english_layout_before_any_key(self):
@@ -272,13 +279,13 @@ class GuardSmoke(unittest.TestCase):
         sender, events = self.sender(foreground=4242)
 
         def send(code, up):
-            if up and code == 0x38:
-                raise KeyboardInterrupt  # the first release (LAlt) is interrupted
+            if up and code == 0x2A:
+                raise KeyboardInterrupt  # the first release (LShift) is interrupted
             events.append(("key", code, up))
         sender._send_scan = send
         with self.assertRaises(KeyboardInterrupt):
-            sender.chord(["W", "LAlt"], 100)
-        self.assertEqual([("key", 0x11, False), ("key", 0x38, False), ("key", 0x11, True)], events)
+            sender.chord(["W", "LShift"], 100)
+        self.assertEqual([("key", 0x11, False), ("key", 0x2A, False), ("key", 0x11, True)], events)
 
     def test_a_key_is_released_when_the_interrupt_lands_inside_its_own_send(self):
         sender, events = self.sender(foreground=4242)
@@ -442,6 +449,17 @@ class WorldSignalSmoke(WorldQaSmoke):
         self.assertFalse(wq.SignalWatch(self.ctx, 2000).poll())
         self.assertTrue(wq.SignalWatch(self.ctx, 500).poll())
 
+    def test_each_event_carries_the_lines_own_papyrus_timestamp_as_seconds_since_launch(self):
+        import datetime as dt
+        launched = dt.datetime(2026, 11, 9, 13, 0, 0).timestamp() - 5
+        self.append("[11/09/2026 - 01:00:00PM] VM is freezing...\n"
+                    "[11/09/2026 - 01:00:42PM] VM is thawing...\n"
+                    "VM is freezing...\n")
+        os.utime(self.ini / "Logs" / "Script" / "Papyrus.0.log", (launched + 100, launched + 100))
+        watch = wq.SignalWatch(self.ctx, launched)
+        self.assertTrue(watch.poll())
+        self.assertEqual([5.0, 47.0, None], [e["line_t"] for e in watch.events])
+
 
 class AdvisorySmoke(unittest.TestCase):
     def test_unreachable_system_one_is_unverified(self):
@@ -473,20 +491,23 @@ class ProbeFlowSmoke(WorldQaSmoke):
         calls = {"scan": [], "mouse": []}
         popen = mock.Mock()
         popen.return_value.poll.return_value = 0
-        self.launches = []
+        self.launches, self.watches, self.polls_at_data_loaded = [], [], []
         self.minidump = mock.Mock(return_value={"path": "skyrim.dmp"})
         launched = {"yes": False}
 
         class FakeWatch:
-            def __init__(self, _ctx, _since):
-                self.done = False
+            def __init__(self_inner, _ctx, _since):
+                self_inner.done = False
+                self_inner.polls = 0
+                self.watches.append(self_inner)
 
-            def poll(self):
-                self.done = signal
-                return self.done
+            def poll(self_inner):
+                self_inner.polls += 1
+                self_inner.done = signal
+                return self_inner.done
 
-            def evidence(self):
-                return {"done": self.done, "events": []}
+            def evidence(self_inner):
+                return {"done": self_inner.done, "events": []}
 
         def skyrim_pids(**_k):
             if not launched["yes"]:
@@ -506,7 +527,8 @@ class ProbeFlowSmoke(WorldQaSmoke):
             mock.patch.object(modops, "skyrim_running", lambda: launched["yes"]),
             mock.patch.object(stability, "skyrim_pids", skyrim_pids),
             mock.patch.object(stability, "latest_crash", latest_crash),
-            mock.patch.object(stability, "_data_loaded", return_value=loaded),
+            mock.patch.object(stability, "_data_loaded", side_effect=lambda *a, **k: (
+                self.polls_at_data_loaded.append(self.watches[0].polls if self.watches else None) or loaded)),
             mock.patch.object(stability, "MENU_TIMEOUT", 0.05),
             mock.patch.object(stability, "skyrim_dll_dialog", return_value=dialog),
             mock.patch.object(stability, "_dialog_dlls", return_value=["Bad.dll"]),
@@ -736,6 +758,50 @@ class ProbeFlowSmoke(WorldQaSmoke):
         self.assertIn("TimeoutExpired", result["evidence"]["cleanup_error"])
         self.assert_inis_restored()
 
+    def test_the_papyrus_watch_exists_and_is_polled_before_the_main_menu_is_declared_loaded(self):
+        result, _calls = self.run_probe(pids=lambda: {4242})
+        self.assertEqual(1, len(self.watches))
+        self.assertEqual(1, self.polls_at_data_loaded[0])
+        timeline = [e["event"] for e in result["evidence"]["timeline"]]
+        self.assertLess(timeline.index("skyrim_started"), timeline.index("data_loaded"))
+        self.assertIn("launched_at", result["evidence"])
+        self.assertRegex(result["evidence"]["launched_at_local"], r"[+-]\d\d:\d\d$")
+
+
+class StallEvidenceSmoke(WorldQaSmoke):
+    def run_stall(self, foreground):
+        """stall_evidence with a sender whose foreground answers come from `foreground` (then the last)."""
+        scans, answers = [], list(foreground)
+        sender = wq.InputSender(4242, foreground_pid=lambda: answers.pop(0) if len(answers) > 1 else answers[0],
+                                foreground_layout=lambda: 0x0409,
+                                send_scan=lambda code, up: scans.append((code, up)), send_mouse=lambda *a: None,
+                                sleep=lambda _s: None)
+        minidump = mock.Mock(return_value={"path": "skyrim.dmp"})
+        with mock.patch.object(wq.time, "sleep", lambda _s: None), \
+             mock.patch.object(wq, "DUMP_WAIT", 0.05), \
+             mock.patch.object(stability, "_process_cpu_seconds", return_value=1.0), \
+             mock.patch.object(stability, "_thread_dump_files", return_value=set()), \
+             mock.patch.object(stability, "_write_minidump", minidump), \
+             mock.patch.object(stability, "_recent_skse_logs", return_value=[]):
+            return wq.stall_evidence(self.ctx, stability, 4242, 0, sender=sender), scans, minidump
+
+    def test_a_chord_interrupted_after_a_key_down_is_flagged_and_still_waits_for_the_dump(self):
+        # guard, Ctrl down (guard ok), Shift: focus lost -> Ctrl is down and released again
+        stall, scans, _minidump = self.run_stall([4242, 4242, 999])
+        self.assertEqual([(0x1D, False), (0x1D, True)], scans)
+        self.assertFalse(stall["thread_dump_sent"])
+        self.assertTrue(stall["thread_dump_interrupted"])
+        self.assertIn("thread dump hotkey interrupted", stall["thread_dump_skipped"])
+        self.assertIn("no new Crash Logger thread dump", stall["errors"][0])  # it waited
+
+    def test_a_chord_refused_before_any_key_down_is_skipped_and_does_not_wait(self):
+        stall, scans, minidump = self.run_stall([999])
+        self.assertEqual([], scans)
+        self.assertFalse(stall["thread_dump_interrupted"])
+        self.assertIn("thread dump hotkey skipped", stall["thread_dump_skipped"])
+        self.assertEqual([], stall["errors"])
+        minidump.assert_called_once()
+
 
 class WorldQaSmokeRun(WorldQaSmoke):
     def test_stalled_startup_command_retries_with_console_and_backs_up_saves_each_launch(self):
@@ -827,6 +893,61 @@ class WorldQaSmokeRun(WorldQaSmoke):
             self.assertEqual([restored], [seen[0] == original], (command, dry))
             self.assertEqual(1, len(seen))
             wq.restore_stale_overrides(self.ctx.profile_dir)
+
+    def make_runs(self, *names):
+        for name in names:
+            (self.ctx.profile_dir / "modops-worldqa" / name).mkdir(parents=True)
+            (self.ctx.profile_dir / "modops-worldqa" / name / "arrival.png").write_bytes(b"x")
+
+    def test_only_the_newest_keep_backups_run_folders_survive_a_world_qa(self):
+        names = [f"20261101-00000{i}" for i in range(6)]
+        self.make_runs(*names)
+        (self.ctx.profile_dir / "modops-worldqa" / "notes").mkdir()  # not a run folder: left alone
+        with mock.patch.object(wq, "live_world_probe",
+                               return_value={"reason": "WORLD_UNCALIBRATED", "status": "UNVERIFIED", "evidence": {}}), \
+             mock.patch.object(modops, "backup_saves"):
+            wq.world_qa(self.ctx)
+        left = sorted(p.name for p in (self.ctx.profile_dir / "modops-worldqa").iterdir())
+        self.assertEqual(sorted(names[-modops.KEEP_BACKUPS:] + ["notes"]), left)
+
+    def test_an_aborted_world_qa_still_writes_the_attempts_so_far_then_re_raises(self):
+        calls = []
+
+        def probe(_ctx, mode, **_k):
+            calls.append(mode)
+            if len(calls) == 2:
+                raise wq.RestoreFailed("locked ini")
+            return {"reason": "WORLD_TIMEOUT", "status": "UNVERIFIED", "evidence": {"first": 1}}
+        with mock.patch.object(wq, "live_world_probe", probe), \
+             mock.patch.object(wq, "_foreground_layout", return_value=0x0409), \
+             mock.patch.object(modops, "backup_saves"):
+            with self.assertRaises(wq.RestoreFailed):
+                wq.world_qa(self.ctx)
+        saved = json.loads((self.ctx.profile_dir / "modops-world.json").read_text(encoding="utf-8"))
+        self.assertEqual("RestoreFailed: locked ini", saved["aborted"])
+        self.assertEqual([{"first": 1}], [a["evidence"] for a in saved["attempts"]])
+
+    def test_a_failed_save_backup_aborts_with_a_report_and_launches_nothing(self):
+        probe = mock.Mock()
+        with mock.patch.object(wq, "live_world_probe", probe), \
+             mock.patch.object(modops, "backup_saves", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                wq.world_qa(self.ctx)
+        probe.assert_not_called()
+        saved = json.loads((self.ctx.profile_dir / "modops-world.json").read_text(encoding="utf-8"))
+        self.assertEqual(("OSError: disk full", []), (saved["aborted"], saved["attempts"]))
+
+    def test_restore_deletes_the_override_sidecars_of_every_ini_it_writes_so_the_snapshot_wins(self):
+        ini = self.ini / "Skyrim.ini"
+        ini.write_bytes(b"[General]\nsLanguage=ENGLISH\n")
+        snap = modops.snapshot(self.ctx, include_profile=False)
+        ini.write_bytes(b"[Papyrus]\nbEnableLogging=1\n")  # a killed in-world run's override and its sidecars
+        for suffix in (wq.BACKUP_SUFFIX, wq.ABSENT_SUFFIX, wq.BACKUP_SUFFIX + ".tmp"):
+            (self.ini / f"Skyrim.ini{suffix}").write_bytes(b"[Papyrus]\nbEnableLogging=0\n")
+        modops.restore(snap)
+        self.assertEqual(b"[General]\nsLanguage=ENGLISH\n", ini.read_bytes())
+        self.assertEqual([], [p.name for p in self.ini.glob("*.modops-worldqa*")])
+        self.assertEqual([], wq.restore_stale_overrides(self.ini))  # nothing left to "repair" over the snapshot
 
 
 if __name__ == "__main__":

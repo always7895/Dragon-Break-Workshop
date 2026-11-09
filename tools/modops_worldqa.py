@@ -26,6 +26,7 @@ import datetime as dt
 import json
 import os
 import re
+import shutil
 import struct
 import subprocess
 import sys
@@ -39,7 +40,11 @@ from pathlib import Path
 SCENARIO_CELL = "riverwood"
 STARTUP_COMMAND = f"coc {SCENARIO_CELL}"
 # False until one supervised live run shows that `coc` from the main menu writes the Papyrus
-# freezing/thawing pair (and that the walk then runs in a loaded cell). While False, no run is PASS.
+# freezing/thawing pair and that the walk then runs in a loaded cell. While False, no run is PASS.
+# Flip rule (read modops-world.json of that run): the pair's own Papyrus timestamps
+# (evidence.papyrus.events[].line_t, seconds since launch) fall after the `data_loaded` timeline
+# entry; walk.status == "DONE" with evidence.foreground showing Skyrim during the walk; and the
+# `arrival` screenshot shows Riverwood.
 WORLD_SIGNAL_CALIBRATED = False
 WORLD_TIMEOUT = 300      # seconds from main-menu settle to the world signal
 WORLD_SETTLE = 20        # seconds after the signal before the walk; calibrate with the live run above
@@ -174,8 +179,7 @@ class ImeActive(Exception):
     """The foreground keyboard layout is not English: typed commands could be garbled."""
 
 
-SCAN = {"Enter": 0x1C, "W": 0x11, "LShift": 0x2A, "LAlt": 0x38, "Console": 0x29,
-        "LCtrl": 0x1D, "F12": 0x58}
+SCAN = {"Enter": 0x1C, "W": 0x11, "LShift": 0x2A, "Console": 0x29, "LCtrl": 0x1D, "F12": 0x58}
 # US-layout scan code and whether Shift is needed, for typing console commands.
 TYPE_SCAN = {**{c: (s, False) for c, s in zip("1234567890", range(0x02, 0x0C))},
              **{c: (s, False) for c, s in zip("qwertyuiop", range(0x10, 0x1A))},
@@ -534,13 +538,30 @@ def crash_mod_report(ctx, crash):
 
 # ---- world evidence -------------------------------------------------------------------------
 
+_PAPYRUS_STAMP = re.compile(rb"^\[(\d{2}/\d{2}/\d{4} - \d{2}:\d{2}:\d{2}[AP]M)\]")
+
+
+def _line_epoch(raw):
+    """Epoch seconds of a Papyrus log line's own '[MM/DD/YYYY - hh:mm:ssAM]' stamp (local time), or None."""
+    match = _PAPYRUS_STAMP.match(raw.lstrip())
+    if not match:
+        return None
+    try:
+        return dt.datetime.strptime(match.group(1).decode("ascii"), "%m/%d/%Y - %I:%M:%S%p").timestamp()
+    except ValueError:
+        return None
+
+
 class SignalWatch:
     """Incremental reader of this launch's Papyrus.0.log (written after `since`): done once a
     "VM is freezing..." line is followed by a "VM is thawing..." line. The VM freezes for a load screen
     and thaws when it ends. Needs [Papyrus] bEnableLogging=1; a main-menu-only launch writes neither.
     Log directory: <My Games>/Skyrim Special Edition/Logs/Script (ctx.ini). Only the bytes appended
     since the previous poll are read and only complete lines are examined. Every freezing/thawing line
-    seen is kept (with seconds since launch) as calibration evidence."""
+    seen is kept as calibration evidence: `t` is when it was polled, `line_t` the line's own Papyrus
+    timestamp as seconds since launch (1 s resolution; None when the line has no stamp). The watch is
+    created as soon as the Skyrim PID is known and polled from the main menu on, so a pair written
+    before kDataLoaded is recorded with its true time."""
 
     EVENT_CAP = 40
 
@@ -576,7 +597,9 @@ class SignalWatch:
             else:
                 continue
             if len(self.events) < self.EVENT_CAP:
+                stamp = _line_epoch(raw)
                 self.events.append({"t": round(time.time() - self.since, 1), "marker": kind,
+                                    "line_t": None if stamp is None else round(stamp - self.since, 1),
                                     "line": raw.decode("utf-8", "replace").strip()})
         return self.done
 
@@ -786,14 +809,15 @@ def _stability():
 # (name, action, nominal seconds); the walk runs the plan until the nominal total reaches the request
 WALK_PLAN = [("forward", lambda s: s.key("W", 2500), 2.5),
              ("turn-right", lambda s: s.mouse(400, 0), 0.1),
-             ("sprint", lambda s: s.chord(["W", "LAlt"], 1500), 1.5),
+             ("forward-short", lambda s: s.key("W", 1500), 1.5),
              ("turn-left", lambda s: s.mouse(-250, 0), 0.1),
              ("forward", lambda s: s.key("W", 2000), 2.0),
              ("turn-right-wide", lambda s: s.mouse(900, 0), 0.1)]
 
 
 def walk_phase(sender, seconds, check, *, stamp=None):
-    """Walk, turn and sprint for `seconds` (nominal), calling `check` after every action.
+    """Walk and turn for `seconds` (nominal), calling `check` after every action. Only W is held:
+    no modifier key, so the owner's physical keys cannot combine with an injected one.
 
     Returns {"seconds", "actions", "refused", "failure", "status", "log"}; refused=True means the
     foreground guard stopped input (nothing was sent for the refused action) and status is
@@ -841,7 +865,9 @@ def stall_evidence(ctx, st, pid, since, *, sender=None):
     else:
         errors.append(f"CPU sample unavailable for PID {pid}")
     sender = sender or InputSender(pid)
-    sent, dump, skipped = False, None, None
+    sent = interrupted = False
+    dump = skipped = None
+    downs = sender.sent
     try:
         sender.guard()
         existing = st._thread_dump_files(ctx)
@@ -849,8 +875,10 @@ def stall_evidence(ctx, st, pid, since, *, sender=None):
         sender.chord(["LCtrl", "LShift", "F12"], 100)
         sent = True
     except ForegroundLost as exc:
-        skipped = f"thread dump hotkey skipped: {exc}"
-    if sent:
+        # Focus lost inside the hold: if any key-down went out, Crash Logger may still have seen the chord.
+        interrupted = sender.sent > downs
+        skipped = f"thread dump hotkey {'interrupted' if interrupted else 'skipped'}: {exc}"
+    if sent or interrupted:
         deadline = time.monotonic() + DUMP_WAIT
         while dump is None:
             new = [p for p in st._thread_dump_files(ctx) - existing if p.stat().st_mtime > sent_at]
@@ -869,6 +897,7 @@ def stall_evidence(ctx, st, pid, since, *, sender=None):
     except OSError:
         tail = []
     return {"cpu_seconds_in_10s": {str(pid): cpu} if cpu is not None else {}, "thread_dump_sent": sent,
+            "thread_dump_interrupted": interrupted,
             "thread_dumps": [dump] if dump else [], "thread_dump_skipped": skipped,
             "errors": errors, "minidump": minidump, "skse_tail": tail,
             "recent_logs": st._recent_skse_logs(skse_dir, since)}
@@ -969,6 +998,7 @@ def _run(ctx, st, res, *, mode, walk_seconds, idle_seconds, screenshots, run_dir
         state["launched"] = time.time()
         state["sampled"] = time.monotonic()
         evidence["launched_at"] = dt.datetime.fromtimestamp(state["launched"], dt.timezone.utc).isoformat()
+        evidence["launched_at_local"] = dt.datetime.fromtimestamp(state["launched"]).astimezone().isoformat()
         mo2 = subprocess.Popen(command, cwd=ctx.mo2)
         deadline = time.monotonic() + 90
         while time.monotonic() < deadline and not skyrim_running():
@@ -982,6 +1012,7 @@ def _run(ctx, st, res, *, mode, walk_seconds, idle_seconds, screenshots, run_dir
             finish("QA_DRIVER_UNVERIFIED", error="no new SkyrimSE.exe PID after launch")
             return
         mark("skyrim_started")
+        state["watch"] = SignalWatch(ctx, state["launched"])
 
         # -- main menu (SKSE kDataLoaded)
         loaded = False
@@ -990,6 +1021,7 @@ def _run(ctx, st, res, *, mode, walk_seconds, idle_seconds, screenshots, run_dir
             time.sleep(2)
             if check():
                 return
+            state["watch"].poll()
             if st._data_loaded(ctx, state["launched"]):
                 loaded = True
                 break
@@ -1025,7 +1057,7 @@ def _run(ctx, st, res, *, mode, walk_seconds, idle_seconds, screenshots, run_dir
             mark("console_command_typed")
         else:
             mark("startup_command_from_ini")
-        watch = state["watch"] = SignalWatch(ctx, state["launched"])
+        watch = state["watch"]
         if wait(WORLD_TIMEOUT, until=lambda: watch.done):
             return
         if not (watch.done or watch.poll()):
@@ -1154,27 +1186,55 @@ def _english_layout():
     return layout is not None and layout & 0xFF == LANG_ENGLISH
 
 
+def prune_runs(profile_dir, keep):
+    """Delete all but the newest `keep` <profile>/modops-worldqa/<YYYYMMDD-HHMMSS> run folders."""
+    root = Path(profile_dir) / "modops-worldqa"
+    try:
+        runs = sorted((p for p in root.iterdir() if p.is_dir() and re.fullmatch(r"\d{8}-\d{6}", p.name)),
+                      key=lambda p: p.name, reverse=True)
+    except OSError:
+        return []
+    for old in runs[keep:]:
+        shutil.rmtree(old, ignore_errors=True)
+    return [p.name for p in runs[keep:]]
+
+
 def world_qa(ctx, *, modes=("ini", "console"), **kwargs):
     """live_world_probe per mode; the next mode runs only after WORLD_TIMEOUT and only while the
     foreground keyboard layout is English (console mode types). Never after a main-menu stall.
-    Saves are backed up before every launch. Writes the one result file <profile>/modops-world.json."""
+    Saves are backed up before every launch. Keeps the newest KEEP_BACKUPS run folders. Writes the one
+    result file <profile>/modops-world.json, also when an attempt raises (then with "aborted": the
+    exception) before the exception propagates."""
     import modops
-    attempts, res = [], None
-    for index, mode in enumerate(modes):
-        modops.backup_saves(ctx)
-        res = live_world_probe(ctx, mode=mode, **kwargs)
-        attempt = {"mode": mode, "status": res["status"], "reason": res["reason"],
-                   "evidence": res["evidence"]}
-        attempts.append(attempt)
-        if res["reason"] not in RETRY_REASONS or index == len(modes) - 1:
-            break
-        if not _english_layout():
-            attempt["retry_skipped"] = "the foreground keyboard layout is not English"
-            break
-    res["attempts"] = attempts
-    path = Path(ctx.profile_dir) / "modops-world.json"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("w", encoding="utf-8", newline="\n") as f:
-        json.dump(res, f, indent=1, ensure_ascii=False, default=str)
-        f.write("\n")
+    prune_runs(ctx.profile_dir, modops.KEEP_BACKUPS)
+    attempts, res, aborted = [], None, None
+    try:
+        for index, mode in enumerate(modes):
+            modops.backup_saves(ctx)
+            res = live_world_probe(ctx, mode=mode, **kwargs)
+            attempt = {"mode": mode, "status": res["status"], "reason": res["reason"],
+                       "evidence": res["evidence"]}
+            attempts.append(attempt)
+            if res["reason"] not in RETRY_REASONS or index == len(modes) - 1:
+                break
+            if not _english_layout():
+                attempt["retry_skipped"] = "the foreground keyboard layout is not English"
+                break
+    except BaseException as exc:
+        aborted = f"{type(exc).__name__}: {exc}"
+        raise
+    finally:
+        out = res if res is not None else _base_result(modes[0])
+        out["attempts"] = attempts
+        if aborted:
+            out["aborted"] = aborted
+        try:
+            path = Path(ctx.profile_dir) / "modops-world.json"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("w", encoding="utf-8", newline="\n") as f:
+                json.dump(out, f, indent=1, ensure_ascii=False, default=str)
+                f.write("\n")
+        except OSError:
+            if not aborted:
+                raise  # the original exception outranks a failed report write
     return res

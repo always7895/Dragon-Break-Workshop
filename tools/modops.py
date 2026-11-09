@@ -1290,6 +1290,7 @@ def snapshot(ctx: Context, mods=(), game_files=(), mod_files=(), include_profile
 
 
 def restore(snapshot_dir: Path):
+    import modops_worldqa
     manifest = load_json(snapshot_dir / "manifest.json")
     if manifest.get("schema") != "modops.minimal-snapshot.v1":
         raise ModopsError("not a minimal snapshot")
@@ -1318,6 +1319,11 @@ def restore(snapshot_dir: Path):
                 shutil.copytree(payload, dest)
             else:
                 shutil.copy2(payload, dest)
+        if rec["root"] in ("profile", "ini") and not rec["directory"]:
+            # The snapshot wins over a stale in-world-QA override sidecar of this ini.
+            for suffix in (modops_worldqa.BACKUP_SUFFIX, modops_worldqa.ABSENT_SUFFIX,
+                           modops_worldqa.BACKUP_SUFFIX + ".tmp"):
+                Path(f"{dest}{suffix}").unlink(missing_ok=True)
     print(f"[restore] {len(items)} paths from {snapshot_dir}")
     return len(items)
 
@@ -2486,8 +2492,8 @@ def run_go(args):
     # Prune only after the final launch booted, so rollback sources survive a
     # failed launch.
     print("[prune] delete mods, archives and old backups the catalogue no longer needs")
-    # Archives are the only way to reinstall without new Nexus clicks: drop
-    # them only once gameplay is verified with nothing quarantined.
+    # Archives are the only way to reinstall without new Nexus clicks: drop them only once the soak
+    # passed with nothing quarantined and the in-world stage did not crash (UNVERIFIED in-world is allowed).
     prune(ctx,entries,archives=result["status"]=="PASS" and world_status!="CRASH"
           and not result.get("dll_dialog_disabled"))
     return 0
