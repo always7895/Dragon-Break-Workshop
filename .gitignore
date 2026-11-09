@@ -1,16 +1,8 @@
-# Local validation and build outputs
-scripts/__pycache__/
-*.py[cod]
-out/
-codeql-results/
+# Local-only settings and ephemeral Python output
+/config/local-settings.json
 __pycache__/
-
-# Local-only runtime evidence, stray binaries and tool installs; never commit.
+*.py[cod]
+/.venv/
+/local-data/
 /private-evidence/
-/project-final/
-/SKSE/
-/*.dll
-/node_modules/
-
-# model picker build output
-tools/ModelPicker/bin/
+/out/
