@@ -266,6 +266,53 @@ class ArchiveSafetySmoke(unittest.TestCase):
         self.assertEqual([('Data/Meshes/Model.nif', False), ('Data/Empty', True)],
                          modops._seven_zip_members(listing))
 
+    def test_seven_zip_directory_attributes_in_any_order(self):
+        # Real 7z archives store read-only folders as "RD" (Nexus 79088).
+        members = ('Path = Data\\meshes\\1Silver\nAttributes = RD\n\n'
+                   'Path = Data\\meshes\\1Silver\\a.nif\nAttributes = A\n\n'
+                   'Path = Data\\Hidden\nAttributes = HD\n\n'
+                   'Path = Data\\Unix\nAttributes = D drwxr-xr-x\n\n'
+                   'Path = Data\\Mode\nAttributes = drwxr-xr-x\n\n'
+                   'Path = Data\\file.txt\nAttributes = A -rw-r--r--\n\n')
+        entries = modops._seven_zip_members(self.seven_listing(members))
+        self.assertEqual([('Data/meshes/1Silver', True), ('Data/meshes/1Silver/a.nif', False),
+                          ('Data/Hidden', True), ('Data/Unix', True), ('Data/Mode', True),
+                          ('Data/file.txt', False)], entries)
+        modops._preflight_paths(self.root / 'out', entries)
+
+    def test_seven_zip_real_attribute_forms(self):
+        cases = {'RD dr-xr-xr-x': True, 'RDI': True, 'DAP': True, 'Ds': True, 'DAs': True,
+                 'D 0x00000010': True, 'As': False, 'HSAI': False, 'A -rw-rw-rw-': False,
+                 'd': False, '8D': True, '-rw-r--r--': False}
+        for attributes, directory in cases.items():
+            with self.subTest(attributes=attributes):
+                listing = self.seven_listing(f'Path = item\nAttributes = {attributes}\n\n')
+                self.assertEqual([('item', directory)], modops._seven_zip_members(listing))
+        for members in ('Path = item\nFolder = -\nAttributes = D\n\n',
+                        'Path = item\nFolder = +\nAttributes = A\n\n'):
+            with self.subTest(members=members), self.assertRaises(modops.ModopsError):
+                modops._seven_zip_members(self.seven_listing(members))
+
+    def test_leading_dot_slash_members_are_normalised(self):
+        # Nexus 193447 ships a tar-style zip: "./", "./SKSE/", "./SKSE/Plugins/x.dll".
+        members = ('Path = .\nFolder = +\n\nPath = .\\SKSE\nFolder = +\n\n'
+                   'Path = .\\SKSE\\Plugins\\x.dll\nFolder = -\n\n')
+        self.assertEqual([('SKSE', True), ('SKSE/Plugins/x.dll', False)],
+                         modops._seven_zip_members(self.seven_listing(members)))
+        archive = self.root / 'dot.zip'
+        with zipfile.ZipFile(archive, 'w') as z:
+            z.writestr('./', '')
+            z.writestr('./SKSE/', '')
+            z.writestr('./SKSE/Plugins/x.dll', 'dll')
+        modops.extract(archive, self.out)
+        self.assertEqual('dll', (self.out / 'SKSE' / 'Plugins' / 'x.dll').read_text())
+        for unsafe in ('SKSE/./x.dll', './../x.dll', 'SKSE/.'):
+            bad = self.root / 'bad.zip'
+            with zipfile.ZipFile(bad, 'w') as z:
+                z.writestr(unsafe, 'x')
+            with self.subTest(unsafe=unsafe), self.assertRaises(modops.ModopsError):
+                modops.extract(bad, self.root / 'bad-out')
+
     def test_seven_zip_trailer_does_not_hide_records_or_payload(self):
         members = 'Path = good.txt\nFolder = -\n\n'
         for suffix in ('Path = ../escape\nFolder = -\n',

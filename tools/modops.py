@@ -143,6 +143,16 @@ def archive_member(value):
     return "/".join(parts)
 
 
+def _strip_dot_prefix(name):
+    """Drop leading "./" parts (tar-style zips); None for the bare root record."""
+    if not isinstance(name, str):
+        return name
+    name = name.replace("\\", "/")
+    while name.startswith("./"):
+        name = name[2:]
+    return None if name in ("", ".") else name
+
+
 def _is_link(path):
     return path.is_symlink() or (hasattr(path, "is_junction") and path.is_junction())
 
@@ -605,10 +615,24 @@ def _seven_zip_members(listing):
             continue
         if not fields:
             continue
-        directory = fields.get("Folder") == "+" or fields.get("Attributes", "").startswith("D")
+        # Windows attribute letters come in any order ("D", "RD", "DAs"); a Unix
+        # mode may follow ("RD dr-xr-xr-x"). Lowercase letters are device/sparse bits.
+        tokens = fields.get("Attributes", "").split()
+        unix = tokens[-1] if tokens and re.fullmatch(r"[-dlbcps][-rwxsStT]{9}", tokens[-1]) else None
+        windows = tokens[0] if tokens and tokens[0] != unix and not tokens[0].startswith("0x") else ""
+        directory = "D" in windows or (unix or "")[:1] == "d"
+        folder = fields.get("Folder")
+        if folder in ("+", "-"):
+            if tokens and (folder == "+") != directory:
+                raise ModopsError("ambiguous 7-Zip directory flag")
+            directory = folder == "+"
         name = fields.get("Path")
         if directory and isinstance(name, str) and name.endswith(("/", "\\")):
             name = name[:-1]
+        name = _strip_dot_prefix(name)
+        if name is None:
+            fields = {}
+            continue
         name = archive_member(name)
         if (any(fields.get(key) == "+" for key in
                 ("Encrypted", "Split Before", "Split After", "Alternate Stream")) or
@@ -624,7 +648,7 @@ def _seven_zip_members(listing):
 def extract(archive: Path, out: Path, seven_zip=None):
     if archive.suffix.lower() == ".zip":
         with zipfile.ZipFile(archive) as z:
-            entries = []
+            entries, infos = [], []
             for info in z.infolist():
                 original = info.orig_filename
                 directory = original.endswith(("/", "\\"))
@@ -632,11 +656,17 @@ def extract(archive: Path, out: Path, seven_zip=None):
                 mode = (info.external_attr >> 16) & 0o170000
                 if mode not in (0, 0o100000, 0o040000):
                     raise ModopsError("archive link or special file not supported")
+                name = _strip_dot_prefix(name)
+                if name is None:
+                    if not directory:
+                        raise ModopsError("unsafe archive entry: '.'")
+                    continue
                 entries.append((archive_member(name), directory))
+                infos.append(info)
             _preflight_paths(out, entries)
             out.mkdir(parents=True, exist_ok=True)
             case_cache = {}
-            for info, (name, directory) in zip(z.infolist(), entries):
+            for info, (name, directory) in zip(infos, entries):
                 p = safe_target(out, name, case_cache=case_cache)
                 if directory:
                     p.mkdir(parents=True, exist_ok=True)
