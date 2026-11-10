@@ -223,6 +223,7 @@ def capacity(ctx, *, fix=False, snapshot_fn=None):
     dependencies = defaultdict(set)
     details = {}
     problems = []
+    notes = []
     for name in active:
         item = visible.get(name.casefold())
         if not item:
@@ -230,8 +231,16 @@ def capacity(ctx, *, fix=False, snapshot_fn=None):
             continue
         candidate = item["path"].suffix.lower() == ".esp" and bool(item["provider"])
         try:
+            scanned = None
             if candidate:
-                info = scan_formids(item["path"])
+                try:
+                    scanned = scan_formids(item["path"])
+                except ValueError as exc:
+                    # A plugin the record scan cannot prove safe is simply never
+                    # flagged; it still loads and still counts.
+                    notes.append({"plugin": name, "reason": "FORMID_SCAN_FAILED", "detail": str(exc)})
+            if scanned is not None:
+                info = scanned
             else:
                 # Only flag candidates need a full record scan; masters and
                 # base-game files just need header flags and master names.
@@ -239,7 +248,8 @@ def capacity(ctx, *, fix=False, snapshot_fn=None):
                 with path.open("rb") as f:
                     header = read_tes4(f, path.stat().st_size)
                 info = {"flags": header["flags"], "masters": header["masters"],
-                        "new_records": 0, "new_ids": [], "all_records": 0}
+                        "new_records": 0, "new_ids": [], "all_records": 0,
+                        "unscannable": candidate}
         except (OSError, ValueError) as exc:
             problems.append({"plugin": name, "reason": "HEADER_INVALID", "detail": str(exc)})
             continue
@@ -263,6 +273,8 @@ def capacity(ctx, *, fix=False, snapshot_fn=None):
             generated[provider] = _capacity_generated_provider(ctx, provider)
         if generated[provider]:
             ok, reason = False, "GENERATED_OUTPUT"
+        elif d["info"].get("unscannable"):
+            ok, reason = False, "FORMID_SCAN_FAILED"
         if not d["light"]:
             candidates.append({"plugin": name, "mod": d["provider"], "eligible": ok,
                                "reason": reason, "dependents": sorted(dependencies.get(name.casefold(), ())),
@@ -270,12 +282,12 @@ def capacity(ctx, *, fix=False, snapshot_fn=None):
     wanted = [c for c in candidates if c["eligible"]]
     projected = {"full": totals["full"] - len(wanted), "light": totals["light"] + len(wanted)}
     merge = [c["plugin"] for c in candidates if not c["eligible"]
-             and c["reason"] != "GENERATED_OUTPUT"
+             and c["reason"] not in ("GENERATED_OUTPUT", "FORMID_SCAN_FAILED")
              and not c["dependents"] and c["new_records"] < 4096]
     result = {"schema": "modops.capacity.v1", "limit_full": FULL_LIMIT,
               "limit_light": LIGHT_LIMIT, "counts": totals, "projected_after_fix": projected,
               "candidates": candidates, "merge_candidates": merge,
-              "issues": problems, "flagged": [], "snapshot": None}
+              "issues": problems, "not_flaggable": notes, "flagged": [], "snapshot": None}
     if fix:
         if problems:
             raise ValueError("cannot modify malformed/missing plugins: " + str(problems[:5]))
