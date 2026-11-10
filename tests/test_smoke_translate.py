@@ -1,0 +1,1016 @@
+import hashlib
+import json
+import struct
+import tempfile
+import unittest
+import zlib
+from pathlib import Path
+
+from fixture import FakeMO2, modops
+import modops_translate as tr
+from modops_conflicts import iter_subrecords
+
+EN, CHT_TEXT, CHS_TEXT = "Iron Sword", "鐵劍", "铁剑"
+
+
+def sub(kind, data):
+    return kind.encode() + struct.pack("<H", len(data)) + data
+
+
+def z(text):
+    return text.encode("utf-8") + b"\0"
+
+
+def record(kind, form_id, subs, flags=0, compress=False):
+    body = b"".join(subs)
+    if compress:
+        body = struct.pack("<I", len(body)) + zlib.compress(body)
+        flags |= 0x00040000
+    return kind.encode() + struct.pack("<IIIIHH", len(body), flags, form_id, 0, 44, 0) + body
+
+
+def group(label, content, group_type=0):
+    label = label if isinstance(label, bytes) else label.encode()
+    return b"GRUP" + struct.pack("<I", 24 + len(content)) + label + struct.pack("<IHHHH", group_type, 0, 0, 0, 0) + content
+
+
+def plugin_bytes(groups, masters=(), localized=False):
+    header = sub("HEDR", struct.pack("<fII", 1.7, 0, 0x800))
+    for master in masters:
+        header += sub("MAST", master.encode() + b"\0") + sub("DATA", b"\0" * 8)
+    tes4 = b"TES4" + struct.pack("<IIIIHH", len(header), 0x80 if localized else 0, 0, 0, 44, 0) + header
+    return tes4 + b"".join(groups)
+
+
+def strings_file(entries, kind="strings"):
+    directory, data = b"", b""
+    for sid, text in entries:
+        directory += struct.pack("<II", sid, len(data))
+        raw = z(text)
+        data += raw if kind == "strings" else struct.pack("<I", len(raw)) + raw
+    return struct.pack("<II", len(entries), len(data)) + directory + data
+
+
+def bsa_file(resources, version=105, compressed=False, embedded=False):
+    """Small real BSA directory with literal-only LZ4 (105) or zlib (104) payloads."""
+    folders = {}
+    for relative, raw in resources.items():
+        folder, name = relative.rsplit("/", 1)
+        folders.setdefault(folder, []).append((name, raw))
+    names = b"".join(name.encode() + b"\0" for rows in folders.values() for name, _ in rows)
+    directory_size = sum(1 + len(folder.encode()) + 1 + 16 * len(rows) for folder, rows in folders.items())
+    offset = 36 + len(folders) * (24 if version == 105 else 16) + directory_size + len(names)
+    directory, payload, records = bytearray(), bytearray(), bytearray()
+    for folder, rows in folders.items():
+        folder_offset = 36 + len(folders) * (24 if version == 105 else 16) + len(directory)
+        records.extend(struct.pack("<QIIQ", 0, len(rows), 0, folder_offset + len(names))
+                       if version == 105 else struct.pack("<QII", 0, len(rows), folder_offset + len(names)))
+        encoded_folder = folder.encode() + b"\0"
+        directory.extend(bytes([len(encoded_folder)]) + encoded_folder)
+        for name, raw in rows:
+            data = raw
+            if compressed:
+                length = len(raw)
+                if version == 105:
+                    remainder = length - 15
+                    extension = b"\xff" * (remainder // 255) + bytes([remainder % 255]) if length >= 15 else b""
+                    packed = bytes([min(length, 15) << 4]) + extension + raw
+                else:
+                    packed = zlib.compress(raw)
+                data = struct.pack("<I", length) + packed
+            if embedded:
+                full_name = (folder + "/" + name).encode()
+                data = bytes([len(full_name)]) + full_name + data
+            directory.extend(struct.pack("<QII", 0, len(data), offset + len(payload)))
+            payload.extend(data)
+    flags = 3 | (4 if compressed else 0) | (0x100 if embedded else 0)
+    header = struct.pack("<4s8I", b"BSA\0", version, 36, flags, len(folders), len(resources),
+                         sum(len(f.encode()) + 1 for f in folders), len(names), 0)
+    return header + records + directory + names + payload
+
+
+class ResourceFillSmoke(FakeMO2, unittest.TestCase):
+    def mod(self, name, files):
+        for rel, data in files.items():
+            path = self.mo2 / "mods" / name / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+
+    def profile(self, mods, plugins):
+        self.ctx.profile_dir.mkdir(parents=True, exist_ok=True)
+        (self.ctx.profile_dir / "modlist.txt").write_text("".join("+" + m + "\n" for m in mods), encoding="utf-8")
+        (self.ctx.profile_dir / "plugins.txt").write_text("".join("*" + p + "\n" for p in plugins), encoding="utf-8")
+
+    def test_txt_value_splices_preserve_bom_keys_tabs_endings_and_untouched_lines(self):
+        text = "\ufeff; keep\tcomment\r\n$A\tIron Sword\n$B\t已有\t文字\r$C\t铁剑\r\n\r\n$D\tNo entry"
+        raw = text.encode("utf-16-le")
+        result, changed = tr.fill_translation_txt(raw, {EN: CHT_TEXT, CHS_TEXT: CHT_TEXT})
+        expected = text.replace("Iron Sword", CHT_TEXT).replace(CHS_TEXT, CHT_TEXT).encode("utf-16-le")
+        self.assertEqual(expected, result)
+        self.assertEqual({"$a": CHT_TEXT, "$c": CHT_TEXT}, changed)
+        self.assertEqual((raw, {}), tr.fill_translation_txt(raw, {}))
+        with self.assertRaises(ValueError):
+            tr.fill_translation_txt(raw, {EN: "鐵劍\n$NEW\t鍵"})
+
+    def test_all_string_formats_rebuild_offsets_and_retain_untouched_payloads(self):
+        for kind in ("strings", "dlstrings", "ilstrings"):
+            with self.subTest(kind=kind):
+                raw = strings_file([(9, EN), (2, "untouched"), (18, CHS_TEXT)], kind)
+                result, changed = tr.fill_strings(raw, kind, {EN: CHT_TEXT, CHS_TEXT: CHT_TEXT})
+                self.assertEqual(strings_file([(9, CHT_TEXT), (2, "untouched"), (18, CHT_TEXT)], kind), result)
+                self.assertEqual({9: CHT_TEXT, 18: CHT_TEXT}, changed)
+                count, size = struct.unpack_from("<II", result)
+                self.assertEqual(len(result) - 8 - count * 8, size)
+                self.assertEqual({9: CHT_TEXT.encode(), 2: b"untouched", 18: CHT_TEXT.encode()},
+                                 tr.parse_strings(result, kind))
+                self.assertEqual((raw, {}), tr.fill_strings(raw, kind, {}))
+                bad = bytearray(raw)
+                struct.pack_into("<I", bad, 12, 0xffffffff)
+                with self.assertRaises(ValueError):
+                    tr.fill_strings(bad, kind, {})
+                with self.assertRaises(ValueError):
+                    tr.parse_strings(raw[:-1], kind)
+
+    def test_localized_ids_select_their_field_table_not_the_first_id_match(self):
+        groups = [group("WEAP", record("WEAP", 0x800, [sub("FULL", struct.pack("<I", 1)),
+                                                         sub("DESC", struct.pack("<I", 1))])),
+                  group("DIAL", record("DIAL", 0x801, [sub("FULL", struct.pack("<I", 1))]) +
+                        group(struct.pack("<I", 0x801), record("INFO", 0x802,
+                              [sub("NAM1", struct.pack("<I", 1)), sub("RNAM", struct.pack("<I", 1))]), 7)),
+                  group("QUST", record("QUST", 0x803, [sub("CNAM", struct.pack("<I", 1)),
+                                                         sub("NNAM", struct.pack("<I", 1))])),
+                  group("BOOK", record("BOOK", 0x804, [sub("CNAM", struct.pack("<I", 1))]))]
+        tables = {f"strings/L_english.{k}": strings_file([(1, text)], k) for k, text in
+                  [("strings", "Name"), ("dlstrings", "Description"), ("ilstrings", "Response")]}
+        self.mod("L", {"L.esm": plugin_bytes(groups, localized=True), "L.bsa": bsa_file(tables, compressed=True, embedded=True)})
+        self.profile(["L"], ["L.esm"])
+        scan = tr.scan_profile(self.ctx)
+        actual = {(g["record"], g["subrecord"]): g["text"] for g in scan.gaps}
+        self.assertEqual({("WEAP", "FULL"): "Name", ("WEAP", "DESC"): "Description",
+                          ("DIAL", "FULL"): "Name", ("INFO", "NAM1"): "Response",
+                          ("INFO", "RNAM"): "Name", ("QUST", "CNAM"): "Description",
+                          ("QUST", "NNAM"): "Name", ("BOOK", "CNAM"): "Description"}, actual)
+        # A missing ID in its correct table must not resolve from another table.
+        self.mod("L", {"Strings/L_english.DLSTRINGS": strings_file([], "dlstrings")})
+        self.assertEqual(3, tr.scan_profile(self.ctx).report["overall"]["unresolved"])
+
+    def test_active_bsa_order_loose_precedence_and_inactive_archives(self):
+        loc = plugin_bytes([group("WEAP", record("WEAP", 0x800, [sub("FULL", struct.pack("<I", 1))]))], localized=True)
+        rel = "strings/B_english.strings"
+        self.mod("High", {"A.esp": plugin_bytes([]), "A.bsa": bsa_file({rel: strings_file([(1, "First")])}),
+                          "Inactive.bsa": bsa_file({rel: strings_file([(1, "Inactive")])}),
+                          "B - Unloaded.bsa": bsa_file({rel: strings_file([(1, "Must not load")])})})
+        self.mod("Low", {"B.esp": loc, "B.bsa": bsa_file({rel: strings_file([(1, "Second")])}, version=104, compressed=True)})
+        self.profile(["High", "Low"], ["A.esp", "B.esp"])
+        self.assertEqual("Second", tr.scan_profile(self.ctx).gaps[0]["text"])
+        bsa = self.mo2 / "mods/Low/B.bsa"
+        saved = bsa.read_bytes()
+        bsa.unlink()
+        self.assertEqual("First", tr.scan_profile(self.ctx).gaps[0]["text"])
+        bsa.write_bytes(saved)
+        self.mod("Low", {rel: strings_file([(1, "Loose wins")])})
+        self.assertEqual("Loose wins", tr.scan_profile(self.ctx).gaps[0]["text"])
+        overwrite = self.mo2 / "overwrite/Strings/B_english.strings"
+        overwrite.parent.mkdir(parents=True)
+        overwrite.write_bytes(strings_file([(1, "Overwrite wins")]))
+        self.assertEqual("Overwrite wins", tr.scan_profile(self.ctx).gaps[0]["text"])
+        # A plugin's own INI can explicitly load an archive with an unrelated name.
+        overwrite.unlink()
+        (self.mo2 / "mods/Low" / rel).unlink()
+        self.mod("High", {"A.ini": b"[Archive]\nsResourceArchiveList=Inactive.bsa\n"})
+        self.profile(["High", "Low"], ["B.esp", "A.esp"])
+        self.assertEqual("First", tr.scan_profile(self.ctx).gaps[0]["text"])
+        (self.mo2 / "mods/High/A.bsa").unlink()
+        self.assertEqual("Inactive", tr.scan_profile(self.ctx).gaps[0]["text"])
+
+    def test_resource_only_pipeline_projects_coverage_and_fingerprints_actual_inputs(self):
+        rel = "strings/L_english.strings"
+        loc = plugin_bytes([group("WEAP", record("WEAP", 0x800, [sub("FULL", struct.pack("<I", 1))]))], localized=True)
+        txt = "\ufeff$Name\t铁剑\r\n$Keep\t已完成\r\n".encode("utf-16-le")
+        self.mod("L", {"L.esm": loc, "L.bsa": bsa_file({rel: strings_file([(1, EN)])}),
+                       "Interface/Translations/UI_english.txt": txt,
+                       "Interface/Translations/UI_chinese.txt": "\ufeff$Name\t不是目前文字\r\n".encode("utf-16-le")})
+        self.profile(["L"], ["L.esm"])
+        dictionary = self.base / "hand.json"
+        dictionary.write_text(json.dumps({"entries": {EN: CHT_TEXT, CHS_TEXT: CHT_TEXT}}), encoding="utf-8")
+        before = {str(p): p.read_bytes() for p in (self.mo2 / "mods").rglob("*") if p.is_file()}
+        result = tr.cht_pipeline(self.ctx, self.base / "pipeline", dictionary)
+        self.assertEqual([], result["fill"]["files"])
+        self.assertEqual({"plugin_text": 0, "translation_txt": 1, "localized_strings": 1}, result["fill"]["surface_strings"])
+        self.assertEqual((33.33, 100.0), (result["coverage"]["before"]["percent_cht"], result["coverage"]["after"]["percent_cht"]))
+        self.assertEqual(0, result["todo"]["strings"])
+        self.assertEqual(before, {str(p): p.read_bytes() for p in (self.mo2 / "mods").rglob("*") if p.is_file()})
+        again = tr.cht_pipeline(self.ctx, self.base / "again", dictionary)
+        self.assertEqual(result["fingerprint"], again["fingerprint"])
+        self.assertEqual([Path(r["path"]).read_bytes() for r in result["fill"]["resource_files"]],
+                         [Path(r["path"]).read_bytes() for r in again["fill"]["resource_files"]])
+        old_inputs = tr.cht_pipeline_inputs(self.ctx, dictionary)
+        self.mod("L", {"L.bsa": bsa_file({rel: strings_file([(1, "Other Sword")])})})
+        self.assertNotEqual(old_inputs, tr.cht_pipeline_inputs(self.ctx, dictionary))
+
+    def test_lz4_match_frame_and_bounds(self):
+        self.assertEqual(b"a" * 10, tr._lz4_decode(b"\x15a\x01\x00", 10))
+        frame = b"\x04\x22\x4d\x18\x60\x40\x82" + struct.pack("<I", 0x80000003) + b"abc" + b"\0" * 4
+        self.assertEqual(b"abc", tr._lz4_decode(frame, 3))
+        for data, size in [(b"\x10a\0\0", 5), (b"\x15a\x01\x00", 9), (b"\xf0", 20)]:
+            with self.subTest(data=data), self.assertRaises(ValueError):
+                tr._lz4_decode(data, size)
+
+
+class ClassifySmoke(unittest.TestCase):
+    def test_script_classes(self):
+        cases = {"Iron Sword": "EN", "鐵劍": "CHT", "铁剑": "CHS", "Sword 鐵劍": "CHT",
+                 "鐵劍 铁": "CHS", "<Alias=Player> %s 100": "OTHER", "$KEY": "OTHER", "": "OTHER",
+                 "123 - 4": "OTHER", "Épée": "OTHER", "Hello <Alias=Player>": "EN", "龍裔": "CHT"}
+        for text, expected in cases.items():
+            with self.subTest(text=text):
+                self.assertEqual(expected, tr.classify(text))
+
+    def test_decode_prefers_utf8_then_big5(self):
+        self.assertEqual("鐵劍", tr.decode_text("鐵劍".encode("utf-8") + b"\0junk"))
+        self.assertEqual("鐵劍", tr.decode_text("鐵劍".encode("cp950")))
+
+
+class TranslateSmoke(FakeMO2, unittest.TestCase):
+    def mod(self, name, files):
+        for rel, data in files.items():
+            path = self.mo2 / "mods" / name / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data if isinstance(data, bytes) else data.encode("utf-8"))
+
+    def profile(self, mods_high_first, plugins):
+        self.ctx.profile_dir.mkdir(parents=True, exist_ok=True)
+        (self.ctx.profile_dir / "modlist.txt").write_text(
+            "# header\n" + "".join(f"+{m}\n" for m in mods_high_first), encoding="utf-8")
+        (self.ctx.profile_dir / "plugins.txt").write_text(
+            "# header\n" + "".join(f"*{p}\n" for p in plugins), encoding="utf-8")
+
+    def report(self):
+        report = tr.build_report(self.ctx)
+        return report, {m["mod"]: m for m in report["mods"]}
+
+    def test_plain_plugin_collects_listed_subrecords_only_and_skips_other_groups(self):
+        weap = record("WEAP", 0x800, [sub("EDID", z("IronSword")), sub("FULL", z(EN)), sub("DESC", z(CHT_TEXT)),
+                                      sub("DNAM", b"\x01\x02\x03\x04")])
+        armo = record("ARMO", 0x801, [sub("FULL", z(CHS_TEXT))])
+        dial = group("DIAL", record("DIAL", 0x802, [sub("FULL", z("Hello"))]) +
+                     group(b"\x02\x08\x00\x80", record("INFO", 0x803, [sub("NAM1", z("Welcome, traveller")),
+                                                                      sub("RNAM", z("歡迎"))]), 7))
+        stat = group("STAT", b"\xff" * 40)  # skipped by size: never parsed
+        self.mod("A", {"A.esp": plugin_bytes([group("WEAP", weap), group("ARMO", armo), stat, dial])})
+        self.profile(["A"], ["A.esp"])
+        report, mods = self.report()
+        totals = mods["A"]["totals"]
+        self.assertEqual((2, 1, 3, 0), (totals["CHT"], totals["CHS"], totals["EN"], totals["OTHER"]))
+        self.assertEqual(4, mods["A"]["untranslated"])
+        samples = {(s["record"], s["subrecord"]): s for s in mods["A"]["samples"]}
+        self.assertEqual({("WEAP", "FULL"), ("ARMO", "FULL"), ("DIAL", "FULL"), ("INFO", "NAM1")}, set(samples))
+        self.assertEqual("a.esp:000800", samples[("WEAP", "FULL")]["formid"])
+        self.assertEqual("A.esp", samples[("WEAP", "FULL")]["plugin"])
+        self.assertEqual(report["overall"]["percent_cht"], 33.33)
+
+    def test_compressed_records_are_inflated(self):
+        npc = record("NPC_", 0x800, [sub("FULL", z("Bandit")), sub("SHRT", z("盜賊"))], compress=True)
+        self.mod("A", {"A.esp": plugin_bytes([group("NPC_", npc)])})
+        self.profile(["A"], ["A.esp"])
+        _report, mods = self.report()
+        self.assertEqual((1, 1), (mods["A"]["totals"]["CHT"], mods["A"]["totals"]["EN"]))
+
+    def test_oversized_xxxx_subrecord_is_read(self):
+        text = z("鐵" * 40000)
+        big = b"XXXX" + struct.pack("<HI", 4, len(text)) + b"DESC" + struct.pack("<H", 0) + text
+        self.mod("A", {"A.esp": plugin_bytes([group("BOOK", record("BOOK", 0x800, [big]))])})
+        self.profile(["A"], ["A.esp"])
+        _report, mods = self.report()
+        self.assertEqual(1, mods["A"]["totals"]["CHT"])
+
+    def test_localized_plugin_uses_runtime_english_tables_and_counts_missing_ids(self):
+        weap = record("WEAP", 0x800, [sub("FULL", struct.pack("<I", 1)), sub("DESC", struct.pack("<I", 2))])
+        armo = record("ARMO", 0x801, [sub("FULL", struct.pack("<I", 3)), sub("DESC", struct.pack("<I", 99))])
+        book = record("BOOK", 0x802, [sub("FULL", struct.pack("<I", 0))])  # id 0 means no text
+        self.mod("A", {"L.esp": plugin_bytes([group("WEAP", weap), group("ARMO", armo), group("BOOK", book)],
+                                             localized=True),
+                       "Strings/L_english.STRINGS": strings_file([(1, "English name"), (3, "Plain EN")]),
+                       "Strings/L_english.DLSTRINGS": strings_file([(2, "English desc")], "dlstrings")})
+        self.mod("T", {"Strings/L_chinese.STRINGS": strings_file([(1, "中文名稱")])})
+        self.profile(["T", "A"], ["L.esp"])
+        _report, mods = self.report()
+        totals = mods["A"]["totals"]
+        # Chinese-suffixed tables are not read with sLanguage=ENGLISH.
+        self.assertEqual((0, 3, 1), (totals["CHT"], totals["EN"], totals["unresolved"]))
+        self.assertEqual({"English name", "English desc", "Plain EN"},
+                         {s["text"] for s in mods["A"]["samples"]})
+
+    def test_a_later_plugin_that_overrides_the_record_decides_the_class(self):
+        a = record("WEAP", 0x800, [sub("FULL", z(EN))])
+        patch = record("WEAP", 0x800, [sub("FULL", z(CHT_TEXT))])  # master index 0 -> A.esp
+        self.mod("A", {"A.esp": plugin_bytes([group("WEAP", a)])})
+        self.mod("P", {"P.esp": plugin_bytes([group("WEAP", patch)], masters=["A.esp"])})
+        self.profile(["P", "A"], ["A.esp", "P.esp"])
+        report, mods = self.report()
+        self.assertEqual((0, 0, 1), (mods["A"]["totals"]["EN"], mods["A"]["untranslated"],
+                                     mods["A"]["totals"]["overridden"]))
+        self.assertEqual(1, mods["P"]["totals"]["CHT"])
+        self.assertEqual(100.0, report["overall"]["percent_cht"])
+
+    def test_the_winning_copy_of_a_plugin_file_is_the_one_from_the_higher_priority_mod(self):
+        low = record("WEAP", 0x800, [sub("FULL", z(EN))])
+        high = record("WEAP", 0x800, [sub("FULL", z(CHT_TEXT))])
+        self.mod("Low", {"Same.esp": plugin_bytes([group("WEAP", low)])})
+        self.mod("High", {"Same.esp": plugin_bytes([group("WEAP", high)])})
+        self.profile(["High", "Low"], ["Same.esp"])
+        _report, mods = self.report()
+        self.assertEqual(1, mods["High"]["totals"]["CHT"])
+        self.assertNotIn("Low", mods)
+
+    def test_interface_translation_pairs_use_the_winning_files_and_compare_keys(self):
+        def txt(rows):
+            return ("\ufeff" + "".join(f"{k}\t{v}\r\n" for k, v in rows)).encode("utf-16-le")
+        self.mod("Base", {"Interface/Translations/Mod_ENGLISH.txt":
+                          txt([("$A", "Alpha"), ("$B", "Beta"), ("$C", "Gamma")]),
+                          "Interface/Translations/Solo_english.txt": txt([("$X", "已經翻譯")]),
+                          "Interface/Translations/Lonely_english.txt": txt([("$Y", "Only English")])})
+        self.mod("Zh", {"Interface/Translations/Mod_CHINESE.txt": txt([("$A", "甲"), ("$b", "乙")]),
+                        "Interface/Translations/Mod_ENGLISH.txt": txt([("$A", "Alpha"), ("$B", "Beta"), ("$C", "Gamma")])})
+        self.profile(["Zh", "Base"], [])
+        report, mods = self.report()
+        files = {t["file"]: t for t in report["translation_files"]}
+        pair = files["interface/translations/mod_english.txt"]
+        self.assertEqual(("Zh", "Zh", 3, 1), (pair["english_provider"], pair["chinese_provider"],
+                                              pair["keys"], pair["missing_in_chinese"]))
+        self.assertEqual(["$c"], pair["missing_samples"])
+        self.assertFalse(pair["same_keys_in_chinese"])
+        self.assertEqual((0, 3), (mods["Zh"]["surfaces"]["translation_txt"]["CHT"],
+                                 mods["Zh"]["surfaces"]["translation_txt"]["EN"]))
+        self.assertEqual(("Base", None, 1), (files["interface/translations/solo_english.txt"]["english_provider"],
+                                             files["interface/translations/solo_english.txt"]["chinese_provider"],
+                                             files["interface/translations/solo_english.txt"]["keys"] - 0))
+        self.assertIsNone(files["interface/translations/lonely_english.txt"]["missing_in_chinese"])
+        self.assertEqual(1, mods["Base"]["surfaces"]["translation_txt"]["CHT"])  # Solo is already Chinese
+        self.assertEqual(1, mods["Base"]["surfaces"]["translation_txt"]["EN"])  # Lonely is not
+
+    def test_mcm_config_display_text_is_classified_and_key_references_are_not(self):
+        config = {"modName": "Demo", "pages": [{"pageDisplayName": "$Page", "content": [
+            {"id": "x", "type": "text", "text": "Enable the thing", "help": "選項說明"},
+            {"id": "y", "type": "enum", "valueOptions": {"options": ["One", "二"]}, "text": "$Pick"}]}]}
+        self.mod("M", {"MCM/Config/Demo/config.json": json.dumps(config)})
+        self.profile(["M"], [])
+        report, mods = self.report()
+        mcm = report["mcm_configs"][0]
+        self.assertEqual((7, 2, 2), (mcm["strings"], mcm["cjk"], mcm["keyed"]))
+        self.assertEqual({"CHT": 2, "EN": 3}, {k: v for k, v in mods["M"]["surfaces"]["mcm_config"].items()
+                                              if k in ("CHT", "EN") and v})
+
+    def test_report_is_sorted_by_untranslated_written_to_out_dir_and_leaves_plugins_alone(self):
+        few = record("WEAP", 0x800, [sub("FULL", z("One"))])
+        many = record("WEAP", 0x801, [sub("FULL", z("Two")), sub("DESC", z("Three"))])
+        done = record("WEAP", 0x802, [sub("FULL", z("全部"))])
+        self.mod("Few", {"Few.esp": plugin_bytes([group("WEAP", few)])})
+        self.mod("Many", {"Many.esp": plugin_bytes([group("WEAP", many)])})
+        self.mod("Done", {"Done.esp": plugin_bytes([group("WEAP", done)])})
+        self.profile(["Done", "Few", "Many"], ["Few.esp", "Many.esp", "Done.esp"])
+        before = {p: hashlib.sha256(p.read_bytes()).hexdigest() for p in (self.mo2 / "mods").rglob("*.esp")}
+        out = self.base / "report"
+        json_path, md_path = tr.write_report(tr.build_report(self.ctx), out)
+        report = json.loads(json_path.read_text(encoding="utf-8"))
+        self.assertEqual(["Many", "Few", "Done"], [m["mod"] for m in report["mods"]])
+        self.assertEqual([2, 1, 0], [m["untranslated"] for m in report["mods"]])
+        self.assertEqual(25.0, report["overall"]["percent_cht"])
+        text = md_path.read_text(encoding="utf-8")
+        self.assertLess(text.index("| Many |"), text.index("| Few |"))
+        self.assertNotIn("\r", text)
+        after = {p: hashlib.sha256(p.read_bytes()).hexdigest() for p in (self.mo2 / "mods").rglob("*.esp")}
+        self.assertEqual(before, after)
+        self.assertFalse((self.ctx.profile_dir / "modops-translate.json").exists())
+
+    def test_run_writes_into_the_profile_folder_by_default(self):
+        self.mod("A", {"A.esp": plugin_bytes([group("WEAP", record("WEAP", 0x800, [sub("FULL", z(EN))]))])})
+        self.profile(["A"], ["A.esp"])
+        self.assertEqual(0, tr.run(self.args))
+        self.assertEqual(1, json.loads((self.ctx.profile_dir / "modops-translate.json")
+                                       .read_text(encoding="utf-8"))["overall"]["EN"])
+        self.assertTrue((self.ctx.profile_dir / "modops-translate.md").is_file())
+
+    def test_a_damaged_plugin_is_reported_and_the_rest_still_counts(self):
+        good = plugin_bytes([group("WEAP", record("WEAP", 0x800, [sub("FULL", z("鐵劍"))]))])
+        self.mod("Bad", {"Bad.esp": good[:-7]})
+        self.mod("Good", {"Good.esp": good})
+        self.profile(["Good", "Bad"], ["Bad.esp", "Good.esp"])
+        _report, mods = self.report()
+        self.assertTrue(any("Bad.esp: parse error" in p for p in mods["Bad"]["problems"]))
+        self.assertEqual(1, mods["Good"]["totals"]["CHT"])
+
+    def test_an_active_plugin_with_no_file_is_listed(self):
+        self.profile([], ["Ghost.esp"])
+        report, _mods = self.report()
+        self.assertEqual(["Ghost.esp"], report["active_plugins_not_found"])
+
+
+class BatchSmoke(unittest.TestCase):
+    def test_a_translation_must_keep_tags_placeholders_numbers_and_line_breaks(self):
+        source = "Heals <mag> points of %s in 30 seconds.\nCost: {0} $KEY"
+        self.assertIsNone(tr.batch_problems(source, "在 30 秒內治療 <mag> 點 %s。\n花費：{0} $KEY"))
+        for bad, why in (("在 30 秒內治療 <mag> 點 %s。\n花費：{0}", "tokens"),
+                         ("在 3 秒內治療 <mag> 點 %s。\n花費：{0} $KEY", "number"),
+                         ("在 30 秒內治療 <mag> 點 %s。花費：{0} $KEY", "line break"),
+                         ("在 30 秒内治疗 <mag> 点 %s。\n花费：{0} $KEY", "Simplified"),
+                         ("Heals <mag> points of %s in 30 seconds.\nCost: {0} $KEY", "English")):
+            with self.subTest(why=why):
+                self.assertIsNotNone(tr.batch_problems(source, bad))
+
+    def test_a_percent_sign_before_a_word_is_text_not_a_placeholder(self):
+        self.assertIsNone(tr.batch_problems("Absorb <mag>% of the Magicka", "吸收 <mag>% 的魔力"))
+        self.assertIsNone(tr.batch_problems("Deals <25>% more damage", "多造成 <25>% 傷害"))
+        self.assertIsNotNone(tr.batch_problems("Deals %d damage", "造成傷害"))
+        self.assertEqual(["%.1f"], tr._placeholders("x %.1f of y"))
+
+    def test_glossary_hits_prefer_the_longest_term_and_skip_the_whole_text(self):
+        index = tr.glossary_index({"Frost Resistance": "寒霜抵抗", "Frost": "寒霜", "Resistance": "抵抗",
+                                   "Whiterun": "白漫", "Iron Sword": "鐵劍", "a" * 90: "x"})
+        self.assertEqual([["Frost Resistance", "寒霜抵抗"], ["Whiterun", "白漫"]],
+                         tr.glossary_hits("Frost resistance of Whiterun!", index))
+        self.assertEqual([], tr.glossary_hits("Iron Sword", index))  # the whole text is no hint
+
+    def test_merge_batch_adds_only_valid_answers_for_texts_of_the_batch(self):
+        batch = [{"en": "Iron Sword"}, {"en": "Heals <mag>"}]
+        dictionary = {"Old": "舊"}
+        result = tr.merge_batch(batch, {"Iron Sword": "鐵劍", "Heals <mag>": "治療", "Elsewhere": "別處"}, dictionary)
+        self.assertEqual({"Old": "舊", "Iron Sword": "鐵劍"}, dictionary)
+        self.assertEqual(1, result["added"])
+        self.assertEqual(["tags, placeholders, numbers or line breaks differ", "not in this batch"],
+                         [p["reason"] for p in result["problems"]])
+
+    def test_save_dictionary_is_sorted_utf8_lf_and_keeps_the_notes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "d.json"
+            path.write_text(json.dumps({"notes": "keep", "entries": {}}), encoding="utf-8")
+            tr.save_dictionary(path, {"b": "乙", "a": "甲"})
+            raw = path.read_bytes()
+            self.assertNotIn(b"\r", raw)
+            self.assertIn("甲".encode(), raw)
+            data = json.loads(raw)
+            self.assertEqual(["a", "b"], list(data["entries"]))
+            self.assertEqual("keep", data["notes"])
+
+
+class IdentifierSmoke(unittest.TestCase):
+    def test_identifiers_are_not_text(self):
+        for text in ("EGD_Hello", "RitualReanimateBodyArtHolder", "iHP", "hk10", "FURY_Sword_Stack1", "3BBB"):
+            with self.subTest(text=text):
+                self.assertTrue(tr.is_identifier(text))
+                self.assertEqual("ID", tr.classify(text))
+        for text in ("Whiterun", "AXE", "Iron Sword", "e.g.", "Hello <Alias=Player>", "sword", "鐵劍"):
+            with self.subTest(text=text):
+                self.assertFalse(tr.is_identifier(text))
+                self.assertNotEqual("ID", tr.classify(text))
+
+
+def tes_group(label, body, group_type=0):
+    return group(label, body, group_type)
+
+
+class GapSmoke(FakeMO2, unittest.TestCase):
+    def mod(self, name, files):
+        for rel, data in files.items():
+            path = self.mo2 / "mods" / name / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data if isinstance(data, bytes) else data.encode("utf-8"))
+
+    def profile(self, mods_high_first, plugins):
+        self.ctx.profile_dir.mkdir(parents=True, exist_ok=True)
+        (self.ctx.profile_dir / "modlist.txt").write_text(
+            "# header\n" + "".join(f"+{m}\n" for m in mods_high_first), encoding="utf-8")
+        (self.ctx.profile_dir / "plugins.txt").write_text(
+            "# header\n" + "".join(f"*{p}\n" for p in plugins), encoding="utf-8")
+
+    @staticmethod
+    def weap(form_id, **texts):
+        return record("WEAP", form_id, [sub("EDID", z("Id" + format(form_id, "X")))]
+                      + [sub(k, z(v)) for k, v in texts.items()] + [sub("DNAM", b"\x01\x02\x03\x04")])
+
+    def plugin(self, *records, masters=(), localized=False):
+        return plugin_bytes([group("WEAP", b"".join(records))], masters=masters, localized=localized)
+
+    # ------------------------------------------------------------ translation_fit
+
+    def fit(self, base, translated):
+        self.mod("Base", {"Same.esp": base})
+        self.mod("Tr", {"Same.esp": translated})
+        return tr.translation_fit(self.mo2 / "mods/Base/Same.esp", self.mo2 / "mods/Tr/Same.esp")
+
+    def test_fit_match_ignores_text_master_order_and_record_order(self):
+        base = plugin_bytes([group("WEAP", self.weap(0x01000800, FULL=EN) + self.weap(0x00000801, FULL="Override")),
+                             group("ARMO", record("ARMO", 0x802, [sub("FULL", z("Armor"))]))],
+                            masters=["A.esm"])
+        other = plugin_bytes([group("ARMO", record("ARMO", 0x802, [sub("FULL", z("盔甲"))])),
+                              group("WEAP", self.weap(0x00000801, FULL="覆寫") + self.weap(0x01000800, FULL=CHT_TEXT))],
+                             masters=["a.esm"])
+        result = self.fit(base, other)
+        self.assertEqual(("MATCH", []), (result["fit"], result["reasons"]))
+
+    def test_fit_is_stale_when_the_translation_drops_adds_or_retypes_records(self):
+        base = self.plugin(self.weap(0x800, FULL=EN), self.weap(0x801, FULL="Two"))
+        dropped = self.fit(base, self.plugin(self.weap(0x800, FULL=CHT_TEXT)))
+        self.assertEqual("STALE", dropped["fit"])
+        self.assertEqual(1, dropped["counts"]["new_records"]["dropped"])
+        added = tr.translation_fit(self.mo2 / "mods/Tr/Same.esp", self.mo2 / "mods/Base/Same.esp")
+        self.assertEqual((1, "STALE"), (added["counts"]["new_records"]["added"], added["fit"]))
+        retyped = self.fit(base, plugin_bytes([group("ARMO", record("ARMO", 0x800, [sub("FULL", z("A"))])
+                                                     + record("ARMO", 0x801, [sub("FULL", z("B"))]))]))
+        self.assertEqual(2, retyped["counts"]["new_records"]["retyped"])
+
+    def test_fit_is_stale_when_masters_or_overrides_differ(self):
+        base = self.plugin(self.weap(0x00000800, FULL=EN), masters=["A.esm"])
+        other_master = self.fit(base, self.plugin(self.weap(0x00000800, FULL=EN), masters=["B.esm"]))
+        self.assertEqual("STALE", other_master["fit"])
+        other_override = self.fit(base, self.plugin(self.weap(0x00000801, FULL=EN), masters=["A.esm"]))
+        self.assertEqual((1, 1), (other_override["counts"]["overrides"]["dropped"],
+                                  other_override["counts"]["overrides"]["added"]))
+
+    def test_fit_is_unknown_when_a_plugin_cannot_be_read(self):
+        good = self.plugin(self.weap(0x800, FULL=EN))
+        result = self.fit(good, good[:-5])
+        self.assertEqual("UNKNOWN", result["fit"])
+
+    def test_fit_table_reports_who_wins_and_whether_each_translation_fits(self):
+        base = self.plugin(self.weap(0x800, FULL=EN), self.weap(0x801, FULL="Two"))
+        self.mod("Base", {"Same.esp": base})
+        self.mod("FitsLoses", {"Same.esp": self.plugin(self.weap(0x800, FULL=CHT_TEXT), self.weap(0x801, FULL="二"))})
+        self.mod("StaleWins", {"Same.esp": self.plugin(self.weap(0x800, FULL=CHT_TEXT))})
+        self.mod("Other", {"Other.esp": self.plugin(self.weap(0x900, FULL="Lone"))})
+        self.profile(["StaleWins", "Base", "FitsLoses"], ["Same.esp", "Other.esp"])
+        rows = tr.fit_table(tr.scan_profile(self.ctx))
+        by_mod = {r["translation_mod"]: r for r in rows}
+        self.assertEqual(["FitsLoses", "StaleWins"], sorted(by_mod))
+        self.assertEqual(("MATCH", False, "Base"), (by_mod["FitsLoses"]["fit"], by_mod["FitsLoses"]["wins"],
+                                                    by_mod["FitsLoses"]["base_mod"]))
+        self.assertEqual(("STALE", True, "StaleWins"), (by_mod["StaleWins"]["fit"], by_mod["StaleWins"]["wins"],
+                                                        by_mod["StaleWins"]["winner"]))
+
+    # ------------------------------------------------------------ dictionary
+
+    def harvest_profile(self):
+        self.mod("Base", {"Same.esp": self.plugin(
+            self.weap(0x800, FULL="Iron Sword"), self.weap(0x801, FULL="Axe"), self.weap(0x802, FULL="Heals <mag> points"),
+            self.weap(0x803, FULL="Iron_Sword_Name"), self.weap(0x804, FULL="Same name"),
+            self.weap(0x805, FULL="Shared"))})
+        self.mod("T1", {"Same.esp": self.plugin(
+            self.weap(0x800, FULL="鐵劍"), self.weap(0x801, FULL="斧"), self.weap(0x802, FULL="治療點數"),
+            self.weap(0x803, FULL="鐵劍名"), self.weap(0x804, FULL="Same name"), self.weap(0x805, FULL="共用")),
+            "Interface/Translations/Ui_english.txt": ("\ufeff$A\tHello\r\n$B\tOK\r\n").encode("utf-16-le")})
+        self.mod("T2", {"Same.esp": self.plugin(self.weap(0x801, FULL="斧頭"), self.weap(0x805, FULL="共用")),
+                        "Interface/Translations/Ui_chinese.txt": ("\ufeff$A\t你好\r\n$B\t確定\r\n").encode("utf-16-le")})
+        self.profile(["T2", "T1", "Base"], ["Same.esp"])
+        return tr.scan_profile(self.ctx)
+
+    def test_harvest_keeps_only_consistent_pairs_and_skips_identifiers_and_placeholder_mismatches(self):
+        harvested = tr.harvest_dictionary(self.harvest_profile())
+        self.assertEqual({"Iron Sword": "鐵劍", "Shared": "共用", "Hello": "你好", "OK": "確定"},
+                         harvested["entries"])
+        self.assertEqual({"Axe": {"斧": 1, "斧頭": 1}}, harvested["conflicts"])
+        self.assertNotIn("Heals <mag> points", harvested["entries"])
+        self.assertNotIn("Iron_Sword_Name", harvested["entries"])
+        self.assertNotIn("Same name", harvested["entries"])
+        self.assertEqual(1, harvested["sources"]["placeholder_mismatch"])
+        self.assertGreaterEqual(harvested["sources"]["plugin_copies_identifier_skipped"], 1)
+        self.assertGreaterEqual(harvested["sources"]["interface_pairs"], 2)
+
+    def test_harvest_reads_a_later_patch_plugin_overriding_the_record(self):
+        self.mod("A", {"A.esp": self.plugin(self.weap(0x800, FULL="Iron Sword"))})
+        self.mod("P", {"P.esp": plugin_bytes([group("WEAP", record("WEAP", 0x00000800, [sub("FULL", z("鐵劍"))]))],
+                                             masters=[])})
+        # P's record 0x800 is its own, so give it A.esp as a master and override instead
+        self.mod("P", {"P.esp": plugin_bytes([group("WEAP", record("WEAP", 0x00000800, [sub("FULL", z("鐵劍"))]))],
+                                             masters=["A.esp"])})
+        self.profile(["P", "A"], ["A.esp", "P.esp"])
+        harvested = tr.harvest_dictionary(tr.scan_profile(self.ctx))
+        self.assertEqual({"Iron Sword": "鐵劍"}, harvested["entries"])
+        self.assertEqual(1, harvested["sources"]["load_order_pairs"])
+
+    def test_hand_entries_win_and_unusable_entries_are_rejected_not_written(self):
+        self.assertEqual({"a": "手", "b": "乙"}, tr.merge_dictionary({"a": "手"}, {"a": "甲", "b": "乙"}))
+        usable, rejected = tr.usable_dictionary({
+            "Iron Sword": "鐵劍", "Keep <mag>": "保持", "Simp": "铁剑", "Plain": "plain", "EGD_Hello": "你好"})
+        self.assertEqual({"Iron Sword": "鐵劍"}, usable)
+        self.assertEqual({"Keep <mag>": "placeholders differ", "Simp": "value is not Traditional Chinese",
+                          "Plain": "value is not Traditional Chinese", "EGD_Hello": "key is not plain English or Simplified Chinese text"},
+                         {r["en"]: r["reason"] for r in rejected})
+
+    def test_a_simplified_key_is_usable_with_its_traditional_conversion(self):
+        usable, rejected = tr.usable_dictionary({"双手武器剑": "雙手武器劍", "铁剑": "铁剑", "拮据": "拮据"})
+        self.assertEqual({"双手武器剑": "雙手武器劍"}, usable)
+        self.assertEqual(["铁剑", "拮据"], [r["en"] for r in rejected])  # a Traditional text is not a CHS key
+
+    def test_the_dictionary_file_must_map_text_to_text(self):
+        path = self.base / "dict.json"
+        path.write_text(json.dumps({"entries": {"a": "甲"}}), encoding="utf-8")
+        self.assertEqual({"a": "甲"}, tr.load_dictionary(path))
+        self.assertEqual({}, tr.load_dictionary(self.base / "absent.json"))
+        path.write_text(json.dumps({"entries": {"a": 1}}), encoding="utf-8")
+        with self.assertRaises(ValueError):
+            tr.load_dictionary(path)
+
+    def test_shipped_hand_dictionary_is_valid_and_usable(self):
+        shipped = Path(tr.__file__).resolve().parents[1] / "config" / "cht-dictionary.json"
+        entries = tr.load_dictionary(shipped)
+        self.assertEqual([], tr.usable_dictionary(entries)[1])
+
+    # ------------------------------------------------------------ fill plugin
+
+    def fill(self, dictionary, scan=None):
+        return tr.build_cht_fill(self.ctx, dictionary, self.base / "out" / tr.FILL_NAME, scan=scan)
+
+    def test_fill_round_trips_through_the_parser_and_keeps_every_other_byte(self):
+        plain = self.weap(0x01000800, FULL="Iron Sword", DESC="Not in the dictionary")
+        packed = record("WEAP", 0x01000801, [sub("EDID", z("Packed")), sub("FULL", z("Steel Sword")),
+                                            sub("DNAM", b"\x07\x00\x00\x00"), sub("DESC", z("Steel Sword"))],
+                        compress=True, flags=0x20)
+        untouched = self.weap(0x01000802, FULL="Unlisted")
+        source = plugin_bytes([group("WEAP", plain + packed + untouched)], masters=["M.esm"])
+        self.mod("A", {"A.esp": source})
+        self.mod("M", {"M.esm": plugin_bytes([])})
+        self.profile(["A", "M"], ["M.esm", "A.esp"])
+        result = self.fill({"Iron Sword": "鐵劍", "Steel Sword": "鋼劍"})
+        self.assertEqual((1, 2, 3), (len(result["files"]), result["records"], result["strings"]))
+        path = Path(result["files"][0]["path"])
+        header = tr.plugin_header(path)
+        self.assertTrue(header["esl"])
+        self.assertFalse(header["localized"])
+        self.assertEqual(["M.esm", "A.esp"], header["masters"])
+        self.assertEqual(1 + 2, header["records"])  # two records and the WEAP group
+        text = {(t[1], t[3], t[4]): t[5] for t in tr.read_plugin_text(path)["texts"]}
+        self.assertEqual({(0x800, "FULL", 0): "鐵劍".encode(), (0x800, "DESC", 0): b"Not in the dictionary",
+                          (0x801, "FULL", 0): "鋼劍".encode(), (0x801, "DESC", 0): "鋼劍".encode()},
+                         {k: v.rstrip(b"\0") for k, v in text.items()})
+        self.assertEqual({0x800, 0x801}, {k[0] for k in text})
+        self.assertNotIn(0x802, {k[0] for k in text})
+        # every non-text subrecord and the record header fields survive; the record is written uncompressed
+        out = path.read_bytes()
+        packed_at = out.index(b"WEAP", 24 + 1)  # first record header after the group header
+        records = []
+        pos = len(_tes4_len(out))
+        while pos < len(out):
+            if out[pos:pos + 4] == b"GRUP":
+                pos += 24
+                continue
+            size, flags, form_id = struct.unpack_from("<III", out, pos + 4)
+            records.append((form_id, flags, out[pos + 24:pos + 24 + size]))
+            pos += 24 + size
+        by_id = dict((r[0], r) for r in records)
+        self.assertEqual(0x20, by_id[0x01000801][1])  # deleted-flag kept, compressed flag cleared
+        subs = list(iter_subrecords(by_id[0x01000801][2]))
+        self.assertEqual([b"EDID", b"FULL", b"DNAM", b"DESC"], [k for k, _ in subs])
+        self.assertEqual(b"\x07\x00\x00\x00", dict(subs)[b"DNAM"])
+        self.assertEqual(z("Packed"), dict(subs)[b"EDID"])
+        plain_subs = list(iter_subrecords(by_id[0x01000800][2]))
+        self.assertEqual(z("Not in the dictionary"), dict(plain_subs)[b"DESC"])
+
+    def test_fill_is_deterministic_and_the_rescan_counts_it_as_chinese(self):
+        self.mod("A", {"A.esp": self.plugin(self.weap(0x800, FULL="Iron Sword"), self.weap(0x801, FULL="Iron Sword"))})
+        self.profile(["A"], ["A.esp"])
+        scan = tr.scan_profile(self.ctx)
+        first = self.fill({"Iron Sword": "鐵劍"}, scan)
+        data = Path(first["files"][0]["path"]).read_bytes()
+        second = self.fill({"Iron Sword": "鐵劍"}, tr.scan_profile(self.ctx))
+        self.assertEqual(data, Path(second["files"][0]["path"]).read_bytes())
+        self.assertEqual({0, 1}, first["filled"])
+        again = tr.scan_profile(self.ctx, extra=[(tr.FILL_NAME, first["files"][0]["path"])])
+        self.assertEqual((2, 0, 100.0), (again.report["overall"]["CHT"], again.report["overall"]["untranslated"],
+                                         again.report["overall"]["percent_cht"]))
+        self.assertEqual(2, again.report["overall"]["overridden"])
+
+    def test_fill_needs_one_plugin_per_source_because_master_chains_differ(self):
+        self.mod("A", {"A.esp": self.plugin(self.weap(0x800, FULL="Iron Sword"))})
+        self.mod("B", {"B.esp": self.plugin(self.weap(0x800, FULL="Iron Sword"))})
+        self.profile(["B", "A"], ["A.esp", "B.esp"])
+        result = self.fill({"Iron Sword": "鐵劍"})
+        self.assertEqual(2, len({Path(f["path"]).name for f in result["files"]}))
+        self.assertEqual([["A.esp"], ["B.esp"]], [f["masters"] for f in result["files"]])
+
+    def test_fill_dialogue_places_the_info_under_a_copy_of_its_dial(self):
+        dial = record("DIAL", 0x900, [sub("FULL", z("Topic"))])
+        info = record("INFO", 0x901, [sub("NAM1", z("Welcome, traveller")), sub("RNAM", z("Greet"))])
+        info_group = group(struct.pack("<I", 0x900), info, 7)
+        self.mod("A", {"A.esp": plugin_bytes([group("DIAL", dial + info_group)])})
+        self.profile(["A"], ["A.esp"])
+        result = self.fill({"Welcome, traveller": "歡迎，旅人"})
+        self.assertEqual((2, 1), (result["records"], result["strings"]))
+        path = Path(result["files"][0]["path"])
+        self.assertEqual(2 + 2, tr.plugin_header(path)["records"])  # DIAL + INFO + two groups
+        index = tr.plugin_index(path)
+        self.assertEqual({("a.esp", 0x900): "DIAL", ("a.esp", 0x901): "INFO"}, index["overrides"])
+        texts = {(t[1], t[3]): t[5] for t in tr.read_plugin_text(path)["texts"]}
+        self.assertEqual({(0x900, "FULL"): b"Topic", (0x901, "NAM1"): "歡迎，旅人".encode(), (0x901, "RNAM"): b"Greet"},
+                         {k: v.rstrip(b"\0") for k, v in texts.items()})
+
+    def test_fill_preserves_nested_cell_branches_and_only_required_parents(self):
+        u32 = lambda n: struct.pack("<I", n)
+        world_id, persistent_id, exterior_id, room_id = 0x800, 0x01000800, 0x801, 0x01000804
+        world = record("WRLD", world_id, [sub("FULL", z("World")), sub("WNAM", u32(0x900))], compress=True)
+        persistent = record("CELL", persistent_id, [sub("FULL", z("Persistent cell")), sub("DATA", b"\x00\x00")])
+        exterior = record("CELL", exterior_id, [sub("FULL", z("Exterior cell")), sub("XCLC", struct.pack("<ii", -33, 65))])
+        room = record("CELL", room_id, [sub("FULL", z("Room")), sub("DATA", b"\x01\x00")], compress=True)
+        def marker(form_id, text):
+            return record("REFR", form_id, [sub("NAME", u32(0x900)), sub("XMRK", b""),
+                                           sub("FULL", z(text)), sub("DATA", b"\0" * 24)])
+        def stamped(label, content, kind=0):
+            data = group(label, content, kind)
+            return data[:16] + b"\x11\x22\x33\x44\x55\x66\x77\x88" + data[24:]
+        blocks = stamped(u32(4), stamped(u32(84), room +
+                          record("CELL", 0x01000805, [sub("FULL", z("Untouched room"))]), 3), 2)
+        children = persistent + stamped(u32(persistent_id),
+            stamped(u32(persistent_id), marker(0x01000801, "Gate") + marker(0x01000806, "Untouched marker"), 8), 6)
+        exterior_branch = exterior + stamped(u32(exterior_id),
+            stamped(u32(exterior_id), marker(0x01000802, "Inn"), 9) +
+            stamped(u32(exterior_id), marker(0x01000803, "Tower"), 10), 6)
+        children += stamped(struct.pack("<hh", 2, -2),
+                            stamped(struct.pack("<hh", 8, -5), exterior_branch, 5), 4)
+        source = plugin_bytes([group("STAT", b"\xff" * 40), stamped(b"CELL", blocks),
+                               stamped(b"WRLD", world + stamped(u32(world_id), children, 1))],
+                              masters=["Base.esm"])
+        self.mod("Base", {"Base.esm": plugin_bytes([])})
+        self.mod("A", {"A.esp": source})
+        self.profile(["A", "Base"], ["Base.esm", "A.esp"])
+        dictionary = {"Room": "房間", "Persistent cell": "固定區域", "Gate": "大門", "Inn": "旅店", "Tower": "高塔"}
+        result = self.fill(dictionary)
+        path = Path(result["files"][0]["path"])
+        data = path.read_bytes()
+        records, groups = {}, []
+        def inspect(start, end, ancestry=()):
+            cursor = start
+            while cursor < end:
+                header = data[cursor:cursor + 24]
+                length = struct.unpack_from("<I", header, 4)[0]
+                if header[:4] == b"GRUP":
+                    limit = cursor + length
+                    self.assertLessEqual(limit, end)
+                    self.assertEqual(b"\x11\x22\x33\x44\x55\x66\x77\x88", header[16:24])
+                    child_path = ancestry + ((struct.unpack_from("<I", header, 12)[0], header[8:12]),)
+                    groups.append(child_path)
+                    inspect(cursor + 24, limit, child_path)
+                else:
+                    limit = cursor + 24 + length
+                    form_id = struct.unpack_from("<I", header, 12)[0]
+                    self.assertNotIn(form_id, records)
+                    records[form_id] = (ancestry, data[cursor:limit])
+                cursor = limit
+            self.assertEqual(end, cursor)
+        inspect(len(_tes4_len(data)), len(data))
+        world_path = ((0, b"WRLD"), (1, u32(world_id)))
+        exterior_path = world_path + ((4, struct.pack("<hh", 2, -2)), (5, struct.pack("<hh", 8, -5)))
+        self.assertEqual(((0, b"CELL"), (2, u32(4)), (3, u32(84))), records[room_id][0])
+        self.assertEqual(world_path, records[persistent_id][0])
+        self.assertEqual(world_path + ((6, u32(persistent_id)), (8, u32(persistent_id))), records[0x01000801][0])
+        self.assertEqual(exterior_path, records[exterior_id][0])
+        self.assertEqual(exterior_path + ((6, u32(exterior_id)), (9, u32(exterior_id))), records[0x01000802][0])
+        self.assertEqual(exterior_path + ((6, u32(exterior_id)), (10, u32(exterior_id))), records[0x01000803][0])
+        self.assertEqual(world, records[world_id][1])  # compressed parent stays byte-identical
+        self.assertEqual(exterior, records[exterior_id][1])
+        self.assertEqual((7, 5), (result["records"], result["strings"]))
+        self.assertEqual(7 + len(groups), tr.plugin_header(path)["records"])
+        self.assertEqual(["Base.esm", "A.esp"], tr.plugin_header(path)["masters"])
+        for form_id in (0x01000801, 0x01000802, 0x01000803):
+            payload = dict(iter_subrecords(records[form_id][1][24:]))
+            self.assertEqual(u32(0x900), payload[b"NAME"])
+            self.assertEqual(b"\0" * 24, payload[b"DATA"])
+        self.assertEqual(source, (self.ctx.mo2 / "mods/A/A.esp").read_bytes())
+        self.assertEqual(data, Path(self.fill(dictionary)["files"][0]["path"]).read_bytes())
+        after = tr.scan_profile(self.ctx, extra=[(path.name, path)])
+        self.assertEqual(5, after.report["overall"]["CHT"])
+        self.assertEqual({"World", "Exterior cell", "Untouched room", "Untouched marker"},
+                         {g["text"] for g in after.gaps})
+
+    def test_fill_refuses_missing_or_mismatched_nested_parents(self):
+        u32 = lambda n: struct.pack("<I", n)
+        cell = record("CELL", 0x801, [sub("FULL", z("Cell"))])
+        marker = record("REFR", 0x802, [sub("FULL", z("Marker"))])
+        world = record("WRLD", 0x800, [sub("FULL", z("World"))])
+        cases = [
+            (group("WRLD", group(u32(0x800), cell, 1)), "WRLD parent"),
+            (group("WRLD", world + group(u32(0x800), cell +
+                group(u32(0x999), group(u32(0x999), marker, 9), 6), 1)), "CELL parent"),
+            (group("WRLD", world + group(u32(0x800), cell +
+                group(u32(0x801), group(u32(0x999), marker, 9), 6), 1)), "mismatched parent"),
+        ]
+        for source, message in cases:
+            with self.subTest(message=message):
+                self.mod("A", {"A.esp": plugin_bytes([source])})
+                self.profile(["A"], ["A.esp"])
+                with self.assertRaises(ValueError):
+                    self.fill({"Cell": "區域", "Marker": "標記"})
+                self.assertFalse((self.base / "out").exists())
+
+    def test_fill_writes_localized_tables_and_plain_cells_but_not_missing_entries(self):
+        loc = plugin_bytes([group("WEAP", record("WEAP", 0x800, [sub("FULL", struct.pack("<I", 1))]))], localized=True)
+        cell = plugin_bytes([group("CELL", group(struct.pack("<I", 0),
+                            group(struct.pack("<I", 0), record("CELL", 0x800, [sub("FULL", z("Iron Sword"))]), 3), 2))])
+        self.mod("L", {"L.esp": loc, "Strings/L_english.STRINGS": strings_file([(1, "Iron Sword")])})
+        self.mod("C", {"C.esp": cell})
+        self.mod("N", {"N.esp": self.plugin(self.weap(0x800, FULL="No entry"))})
+        self.profile(["N", "C", "L"], ["L.esp", "C.esp", "N.esp"])
+        result = self.fill({"Iron Sword": "鐵劍"})
+        self.assertEqual(1, len(result["files"]))
+        self.assertEqual(b"\xe9\x90\xb5\xe5\x8a\x8d", tr.read_plugin_text(Path(result["files"][0]["path"]))["texts"][0][5].rstrip(b"\0"))
+        self.assertEqual({1: z("鐵劍")[:-1]}, tr.parse_strings(
+            (self.base / "out/Strings/L_english.STRINGS").read_bytes(), "strings"))
+        self.assertEqual({}, result["skipped"]["localized"])
+        self.assertEqual({}, result["skipped"]["unsupported_record"])
+        self.assertEqual(1, result["skipped"]["no_dictionary_entry"])
+
+    def test_malformed_record_aborts_before_any_plugin_is_published_with_context(self):
+        body = sub("FULL", z("Iron Sword")) + b"\x01"
+        broken = b"WEAP" + struct.pack("<IIIIHH", len(body), 0, 0x800, 0, 44, 0) + body
+        bad = plugin_bytes([group("WEAP", broken + self.weap(0x801, FULL="Steel Sword"))])
+        good = self.plugin(self.weap(0x800, FULL="Steel Sword"))
+        self.mod("A", {"A.esp": bad})
+        self.mod("B", {"B.esp": good})
+        self.profile(["B", "A"], ["A.esp", "B.esp"])
+        with self.assertRaises(tr.PluginError) as caught:
+            self.fill({"Iron Sword": "鐵劍", "Steel Sword": "鋼劍"})
+        detail = str(caught.exception)
+        self.assertIn("A.esp", detail)
+        self.assertIn("00000800", detail)
+        self.assertIn(str(len(_tes4_len(bad)) + 24), detail)
+        self.assertFalse((self.base / "out").exists())
+        self.assertEqual(good, (self.mo2 / "mods/B/B.esp").read_bytes())
+        self.assertEqual(bad, (self.mo2 / "mods/A/A.esp").read_bytes())
+
+    def test_last_whole_record_wins_even_when_text_is_blank_missing_or_zero(self):
+        for last_text, localized in (([sub("FULL", b"\0")], False), ([], False),
+                                     ([sub("FULL", struct.pack("<I", 0))], True)):
+            with self.subTest(last_text=last_text, localized=localized):
+                original = record("WEAP", 0x800, [sub("FULL", z("Iron Sword")),
+                                                sub("DESC", z("Old description")), sub("DATA", b"\x01" * 10)])
+                winner = record("WEAP", 0x800, [*last_text, sub("DATA", b"\x09" * 10)])
+                self.mod("A", {"A.esp": self.plugin(original)})
+                self.mod("B", {"B.esp": self.plugin(winner, masters=["A.esp"], localized=localized)})
+                self.profile(["B", "A"], ["A.esp", "B.esp"])
+                scan = tr.scan_profile(self.ctx)
+                self.assertEqual([], scan.gaps)
+                self.assertEqual(2, scan.report["overall"]["overridden"])
+                result = self.fill({"Iron Sword": "鐵劍", "Old description": "舊說明"}, scan)
+                self.assertEqual([], result["files"])
+                self.assertEqual(0, result["strings"])
+                self.assertIn(b"\x09" * 10, (self.mo2 / "mods/B/B.esp").read_bytes())
+
+    def test_nested_child_does_not_revert_a_later_parent_override(self):
+        u32 = lambda n: struct.pack("<I", n)
+        world = record("WRLD", 0x800, [sub("FULL", z("World")), sub("DATA", b"\x01")])
+        cell = record("CELL", 0x801, [sub("FULL", z("Room")), sub("DATA", b"\0")])
+        self.mod("A", {"A.esp": plugin_bytes([group("WRLD", world + group(u32(0x800), cell, 1)),
+                                              group("WEAP", self.weap(0x802, FULL="Steel Sword"))])})
+        self.mod("B", {"B.esp": plugin_bytes([group("WRLD", record("WRLD", 0x800, [sub("DATA", b"\x09")]))],
+                                            masters=["A.esp"])})
+        self.profile(["B", "A"], ["A.esp", "B.esp"])
+        result = self.fill({"Room": "房間", "Steel Sword": "鋼劍"})
+        self.assertEqual((1, 1), (result["records"], result["strings"]))
+        path = Path(result["files"][0]["path"])
+        self.assertEqual({("a.esp", 0x802): "WEAP"}, tr.plugin_index(path)["overrides"])
+        self.assertEqual("a.esp:000800", result["skipped"]["records"][0]["parent"])
+        after = tr.scan_profile(self.ctx, extra=[(path.name, path)])
+        self.assertEqual(["Room"], [g["text"] for g in after.gaps])
+
+    def test_fill_preserves_raw_accented_master_names_without_reencoding(self):
+        raw_master = b"M\xe9tal.esm\0\0"
+        body = sub("HEDR", struct.pack("<fII", 1.7, 0, 0x800)) + sub("MAST", raw_master) + sub("DATA", b"\0" * 8)
+        source = (b"TES4" + struct.pack("<IIIIHH", len(body), 0, 0, 0, 44, 0) + body +
+                  group("WEAP", self.weap(0x01000800, FULL="Iron Sword")))
+        self.mod("M", {"Métal.esm": plugin_bytes([])})
+        self.mod("A", {"Mód.esp": source})
+        self.profile(["A", "M"], ["Métal.esm", "Mód.esp"])
+        result = self.fill({"Iron Sword": "鐵劍"})
+        path = Path(result["files"][0]["path"])
+        raw = path.read_bytes()
+        masters = [payload for tag, payload in iter_subrecords(_tes4_len(raw)[24:]) if tag == b"MAST"]
+        self.assertEqual([raw_master, b"M\xf3d.esp\0"], masters)
+        self.assertEqual({("mód.esp", 0x800): "WEAP"}, tr.plugin_index(path)["overrides"])
+        self.assertEqual(source, (self.mo2 / "mods/A/Mód.esp").read_bytes())
+
+    def test_unencodable_source_name_skips_only_that_source(self):
+        self.mod("A", {"中文.esp": self.plugin(self.weap(0x800, FULL="Iron Sword"))})
+        self.mod("B", {"B.esp": self.plugin(self.weap(0x800, FULL="Steel Sword"))})
+        self.profile(["B", "A"], ["中文.esp", "B.esp"])
+        result = self.fill({"Iron Sword": "鐵劍", "Steel Sword": "鋼劍"})
+        self.assertEqual(["B.esp"], [f["source"] for f in result["files"]])
+        self.assertEqual(["中文.esp"], [r["plugin"] for r in result["skipped"]["records"]])
+        path = Path(result["files"][0]["path"])
+        self.assertEqual(["B.esp"], tr.plugin_header(path)["masters"])
+        self.assertEqual("鋼劍", tr.decode_text(tr.read_plugin_text(path)["texts"][0][5]))
+
+    def test_fit_rejects_changed_binary_reference_even_when_skeleton_and_names_match(self):
+        def npc(race, text):
+            return plugin_bytes([group("NPC_", record("NPC_", 0x800,
+                [sub("FULL", z(text)), sub("RNAM", struct.pack("<I", race))], compress=True))])
+        result = self.fit(npc(0x123, "Mistman"), npc(0x6ABAC3, "迷霧人"))
+        self.assertEqual("STALE", result["fit"])
+        self.assertEqual(1, result["counts"]["content_differences"])
+        self.assertEqual(0, result["counts"]["new_records"]["retyped"])
+        renamed = self.mo2 / "mods/Tr/Translated.esp"
+        (self.mo2 / "mods/Tr/Same.esp").rename(renamed)
+        self.assertEqual("STALE", tr.translation_fit(self.mo2 / "mods/Base/Same.esp", renamed)["fit"])
+
+    def test_fit_allows_text_in_unscanned_types_but_not_their_nontext_changes(self):
+        for kind in ("ENCH", "AVIF", "LSCR", "RACE", "CLAS"):
+            with self.subTest(kind=kind):
+                def variant(text, data, compressed=False):
+                    return plugin_bytes([group(kind, record(kind, 0x800,
+                        [sub("FULL", z(text)), sub("DESC", z(text)), sub("DATA", data)], compress=compressed))])
+                base = variant("Name", b"\x01")
+                self.assertEqual("MATCH", self.fit(base, variant("名稱", b"\x01", True))["fit"])
+                result = self.fit(base, variant("名稱", b"\x02", True))
+                self.assertEqual(("STALE", 1), (result["fit"], result["counts"]["content_differences"]))
+
+    def test_fit_never_accepts_generated_lod_plugin_copies(self):
+        for name in ("DynDOLOD.esm", "DynDOLOD.esp", "Occlusion.esp"):
+            with self.subTest(name=name):
+                self.mod("Base", {name: self.plugin(self.weap(0x800, FULL="Iron Sword"))})
+                self.mod("Tr", {name: self.plugin(self.weap(0x800, FULL="鐵劍"))})
+                self.assertNotEqual("MATCH", tr.translation_fit(self.mo2 / "mods/Base" / name,
+                                                               self.mo2 / "mods/Tr" / name)["fit"])
+
+    # ------------------------------------------------------------ todo and pipeline
+
+    def test_todo_groups_unique_texts_by_mod_with_one_context_and_leaves_out_what_was_filled(self):
+        self.mod("A", {"A.esp": self.plugin(self.weap(0x800, FULL="Iron Sword"), self.weap(0x801, FULL="Repeated"),
+                                            self.weap(0x802, FULL="Repeated"), self.weap(0x803, FULL="Poison"))})
+        self.mod("B", {"B.esp": self.plugin(self.weap(0x900, FULL="Elsewhere"))})
+        self.profile(["B", "A"], ["A.esp", "B.esp"])
+        dictionary = {"Iron Sword": "鐵劍"}
+        result = self.fill(dictionary)
+        todo = tr.cht_todo(result["scan"], result["filled"], dictionary)
+        self.assertEqual(["A", "B"], [m["mod"] for m in todo["mods"]])
+        a = todo["mods"][0]
+        self.assertEqual((3, 2), (a["strings"], a["unique"]))
+        self.assertEqual(["Repeated", "Poison"], [e["text"] for e in a["entries"]])
+        self.assertEqual(2, a["entries"][0]["count"])
+        self.assertEqual({"surface": "plugin_text", "plugin": "A.esp", "formid": "a.esp:000801",
+                          "record": "WEAP", "subrecord": "FULL"}, a["entries"][0]["context"])
+        self.assertEqual((4, 3), (todo["strings"], todo["unique"]))
+
+    def test_todo_batches_skip_known_texts_and_mods_and_put_fillable_text_first(self):
+        loc = plugin_bytes([group("WEAP", record("WEAP", 0x800, [sub("FULL", struct.pack("<I", 1))]))], localized=True)
+        self.mod("L", {"L.esp": loc, "Strings/L_english.STRINGS": strings_file([(1, "Localized text")])})
+        self.mod("A", {"A.esp": self.plugin(self.weap(0x800, FULL="Rare"), self.weap(0x801, FULL="Often"),
+                                            self.weap(0x802, FULL="Often"), self.weap(0x803, FULL="Known"))})
+        self.mod("Skipme 1.0", {"S.esp": self.plugin(self.weap(0x900, FULL="Skipped mod text"))})
+        self.profile(["Skipme 1.0", "A", "L"], ["L.esp", "A.esp", "S.esp"])
+        batches = tr.todo_batches(tr.scan_profile(self.ctx), known={"Known"}, skip_mods=("Skipme",), size=2,
+                                  index=tr.glossary_index({"Rare": "稀有"}))
+        self.assertEqual([["Often", "Rare"], ["Localized text"]], [[i["en"] for i in b] for b in batches])
+        self.assertEqual((2, "WEAP.FULL A.esp"), (batches[0][0]["count"], batches[0][0]["where"]))
+
+    def test_localized_resource_fill_removes_the_gap_from_todo(self):
+        loc = plugin_bytes([group("WEAP", record("WEAP", 0x800, [sub("FULL", struct.pack("<I", 1))]))], localized=True)
+        self.mod("L", {"L.esp": loc, "Strings/L_english.STRINGS": strings_file([(1, "Iron Sword")])})
+        self.profile(["L"], ["L.esp"])
+        result = self.fill({"Iron Sword": "鐵劍"})
+        todo = tr.cht_todo(result["scan"], result["filled"], {"Iron Sword": "鐵劍"})
+        self.assertEqual(0, todo["strings"])
+
+    def test_todo_keeps_player_text_but_excludes_reviewed_dev_labels_across_surfaces(self):
+        self.mod("A", {"A.esp": self.plugin(self.weap(0x800, FULL="Debug room"),
+                                            self.weap(0x801, FULL="Old Inn"),
+                                            self.weap(0x802, FULL="zzEditorID")),
+                       "Interface/Translations/UI_english.txt": "\ufeff$One\tDebug room\n$Two\tOld Inn\n".encode("utf-16-le")})
+        localized = plugin_bytes([group("WEAP", record("WEAP", 0x800, [sub("FULL", struct.pack("<I", 1))]))], localized=True)
+        self.mod("L", {"L.esp": localized, "Strings/L_english.STRINGS": strings_file([(1, "Old Inn")])})
+        self.profile(["L", "A"], ["A.esp", "L.esp"])
+        hand = self.base / "hand.json"
+        hand.write_text('{"entries":{}}', encoding="utf-8")
+        result = tr.cht_pipeline(self.ctx, self.base / "pipeline", hand, excluded_texts={"Debug room"})
+        todo = json.loads((self.base / "pipeline/cht-todo.json").read_text(encoding="utf-8"))
+        self.assertEqual({"strings": 2, "unique": 1}, todo["excluded"])
+        self.assertEqual({"localized_strings": 1, "plugin_text": 1, "translation_txt": 1}, todo["surfaces"])
+        self.assertEqual((3, 2), (todo["strings"], todo["unique"]))
+        self.assertEqual({"Old Inn"}, {e["text"] for m in todo["mods"] for e in m["entries"]})
+        self.assertEqual(1, result["coverage"]["after"]["ID"])
+        self.assertEqual(["Debug room"], result["inputs"]["excluded_texts"])
+        self.assertNotEqual(result["inputs"], tr.cht_pipeline_inputs(self.ctx, hand))
+
+    def test_pipeline_writes_every_artifact_and_projects_the_new_percentage(self):
+        self.mod("Base", {"Same.esp": self.plugin(self.weap(0x800, FULL="Iron Sword"), self.weap(0x801, FULL="Todo me"))})
+        self.mod("T", {"Same.esp": self.plugin(self.weap(0x800, FULL="鐵劍"))})
+        self.mod("Only", {"Only.esp": self.plugin(self.weap(0x900, FULL="Iron Sword"))})
+        self.profile(["Base", "Only", "T"], ["Same.esp", "Only.esp"])
+        hand = self.base / "hand.json"
+        hand.write_text(json.dumps({"entries": {"Todo me": "待辦"}}), encoding="utf-8")
+        out = self.base / "pipeline"
+        summary = tr.cht_pipeline(self.ctx, out, hand)
+        for name in ("cht-fit.json", "cht-dictionary-harvested.json", "cht-fill-summary.json", "cht-todo.json"):
+            self.assertTrue((out / name).is_file(), name)
+        self.assertEqual((1, 1, 2), (summary["dictionary"]["hand"], summary["dictionary"]["harvested"],
+                                     summary["dictionary"]["merged"]))
+        self.assertEqual((0.0, 100.0), (summary["coverage"]["before"]["percent_cht"],
+                                          summary["coverage"]["after"]["percent_cht"]))
+        self.assertEqual(0, summary["todo"]["strings"])
+        self.assertEqual(2, len(summary["fill"]["files"]))
+        saved = json.loads((out / "cht-fill-summary.json").read_text(encoding="utf-8"))
+        self.assertEqual(summary["coverage"], saved["coverage"])
+
+
+def _tes4_len(data):
+    return data[:24 + struct.unpack_from("<I", data, 4)[0]]
+
+
+if __name__ == "__main__":
+    unittest.main()

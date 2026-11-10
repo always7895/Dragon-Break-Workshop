@@ -1,0 +1,82 @@
+{
+  "BetterThirdPersonSelection": {
+    "General": {
+      "bIsEnabledInFirstPerson": 0,
+      "bIsEnabledInThirdPerson": 1,
+      "bIsEnabledOnHorseBack": 1,
+      "fMaxInteractionRange": 200.0,
+      "fMaxInteractionRange_HorseBack": 350.0
+    },
+    "Debug": {
+      "bDraw_RayTraces": 0,
+      "bDraw_Bounds_Box": 0,
+      "bDraw_Bounds_Sphere": 0,
+      "bDraw_Bounds_MinMax": 0
+    }
+  },
+  "Precision": {
+    "AttackCollisions": {
+      "bAttackCollisionsEnabled": 1
+    },
+    "Debug": {
+      "bDebug": 0
+    }
+  },
+  "TrueHUD": {
+    "General": {
+      "bEnableActorInfoBars": 1,
+      "bEnableBossBars": 1,
+      "bEnablePlayerWidget": 1,
+      "bEnableRecentLoot": 1,
+      "bEnableFloatingText": 0
+    },
+    "BossBars": {
+      "uBossBarMaxCount": 3
+    },
+    "FloatingText": {
+      "bEnableFloatingCombatText": 0
+    }
+  },
+  "FEC": {
+    "FireVisuals": {
+      "iFireParticleCount": 100
+    },
+    "Sun": {
+      "iSunParticleCount": 100
+    }
+  },
+  "DialogueHistory": {
+    "Settings": {
+      "bOpenFromPauseMenu": 1,
+      "b12HourFormat": 0
+    }
+  },
+  "fth_ItJustWorks": {
+    "Watchdog": {
+      "iPollSeconds": 30,
+      "iWarnMinutes": 6,
+      "bRealert": 0
+    },
+    "Diagnostics": {
+      "iLogLevel": 0
+    },
+    "Control": {
+      "iHotkey": -1
+    }
+  },
+  "CombatMusicFixNG": {
+    "CombatMusic": {
+      "bDebugLogging": 0,
+      "bOnlyAtSaveLoad": 0
+    }
+  },
+  "PhotoMode": {
+    "Controls": {
+      "iOpenPhotoModeKey": -1,
+      "iOpenGalleryKey": -1
+    },
+    "Settings": {
+      "bFreezeTimeOnStart": 0
+    }
+  }
+}

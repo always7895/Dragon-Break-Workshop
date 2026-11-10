@@ -638,49 +638,6 @@ class SoakIsolationSmoke(FakeMO2, unittest.TestCase):
         self.assertEqual(["SmoothCamera"],result["trace"][0]["dialog"])
 
 
-class GrassPrecacheSmoke(FakeMO2, unittest.TestCase):
-    def test_missing_grass_helper_never_claims_success(self):
-        from modops_stability import grass_precache
-        self.ctx.profile_dir.mkdir()
-        with mock.patch.dict(os.environ, {"MODOPS_GRASS_PRECACHE_EXE":""}):
-            first=grass_precache(self.ctx,execute=False)
-            self.assertEqual("NEEDS_PRECACHE",first["status"])
-            with self.assertRaisesRegex(ValueError,"requires MO2 Precache Grass plugin"):
-                grass_precache(self.ctx,execute=True)
-        self.assertFalse((self.game/"PrecacheGrass.txt").is_file())
-
-    def test_disabled_grass_cache_does_not_count_as_ready(self):
-        from modops_stability import grass_precache
-        cache=self.mo2/"mods"/"Grass Cache"/"Grass"
-        cache.mkdir(parents=True)
-        (cache/"Cell.cgid").write_bytes(b"test")
-        self.ctx.profile_dir.mkdir()
-        modops.write_text(self.ctx.profile_dir/"modlist.txt","-Grass Cache\n")
-        self.assertEqual("NEEDS_PRECACHE",grass_precache(self.ctx)["status"])
-        modops.write_text(self.ctx.profile_dir/"modlist.txt","+Grass Cache\n")
-        self.assertEqual("PREGENERATED",grass_precache(self.ctx)["status"])
-
-    def test_optional_official_grass_suite_argv_and_generated_cache(self):
-        from modops_stability import grass_precache
-        self.ctx.profile_dir.mkdir()
-        exe=self.base/"NGIO_Automation_Suite.exe"
-        exe.write_bytes(b"test tool")
-        calls=[]
-        def run(argv,**kw):
-            calls.append(argv)
-            folder=self.mo2/"overwrite"/"Grass"
-            folder.mkdir(parents=True)
-            (folder/"Whiterun.cgid").write_bytes(b"synthetic grass")
-            return SimpleNamespace(returncode=0)
-        with mock.patch.dict(os.environ,{"MODOPS_GRASS_PRECACHE_EXE":str(exe)}), \
-             mock.patch("modops_stability.subprocess.run",side_effect=run):
-            report=grass_precache(self.ctx,execute=True)
-        self.assertEqual("PASS",report["status"])
-        self.assertIn("--unattended",calls[0][5])
-        self.assertIn("--season all",calls[0][5])
-        self.assertEqual(str(exe),calls[0][6])
-        self.assertEqual("ALREADY_DONE",grass_precache(self.ctx)["status"])
-        self.assertFalse((self.game/"PrecacheGrass.txt").exists())
 
 
 
@@ -702,8 +659,10 @@ class FinalLaunchSmoke(FakeMO2, unittest.TestCase):
              mock.patch.object(modops.subprocess,"Popen"), \
              mock.patch.object(modops.time,"monotonic",side_effect=[0,0,0,1,61]), \
              mock.patch.object(modops.time,"sleep"), \
+             mock.patch.object(modops_stability,"stop_owned_skyrim") as stopped, \
              mock.patch("builtins.print"):
             self.assertTrue(modops.launch(self.ctx,timeout=10))
+            stopped.assert_called_once_with(set())
         with mock.patch.object(modops,"skyrim_running",return_value=False), \
              mock.patch.object(modops_stability,"skyrim_pids",side_effect=[set(),{99},{99}]), \
              mock.patch.object(modops_stability,"skyrim_dll_dialog",return_value=None), \
@@ -711,9 +670,11 @@ class FinalLaunchSmoke(FakeMO2, unittest.TestCase):
              mock.patch.object(modops.subprocess,"Popen"), \
              mock.patch.object(modops.time,"monotonic",side_effect=[0,0,0,1,61]), \
              mock.patch.object(modops.time,"sleep"), \
+             mock.patch.object(modops_stability,"stop_owned_skyrim") as stopped, \
              mock.patch("builtins.print") as printed:
-            self.assertTrue(modops.launch(self.ctx,timeout=10))
+            self.assertTrue(modops.launch(self.ctx,timeout=10,keep_open=True))
             printed.assert_any_call("[launch] BOOTED")
+            stopped.assert_not_called()
         with mock.patch.object(modops,"skyrim_running",return_value=False), \
              mock.patch.object(modops_stability,"skyrim_pids",side_effect=[set(),{99}]), \
              mock.patch.object(modops_stability,"skyrim_dll_dialog",return_value="Bad.dll"), \

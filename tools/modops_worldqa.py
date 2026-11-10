@@ -1,0 +1,1954 @@
+"""In-world QA for the soak: enter a disposable world, walk, idle, and name the mod behind a crash.
+
+The soak (modops_stability.live_soak_probe) stops at the main menu, so CTDs that only happen once a
+cell is loaded and the player moves are never tested. live_world_probe launches Skyrim once more
+through MO2, waits for SKSE kDataLoaded, enters Riverwood without touching any save, walks and turns
+with a foreground-guarded input sender, then idles. Every check looks at the owned process, the Win32
+DLL dialogs and new Crash Logger logs. A crash log is mapped to the MO2 mod that provides the faulting
+DLL/plugin by the modlist.txt winner rule.
+
+World entry is the QA-only SKSE plugin COC On Load (GPL, pinned by commit and SHA256 in the catalogue's
+"qa_tools" block). It is installed as the MO2 mod "ModOps QA - COC On Load" and enabled in modlist.txt
+for the QA launch only; after kDataLoaded it opens the console through the UI message queue, writes
+`coc riverwood` into the Scaleform field and sends the Enter to that movie itself, so no OS keyboard
+input and no keyboard-layout dependence. sStartingConsoleCommand is not used: on 1.7.104 its only directly
+referenced reader (offline scan) runs when the main loop ends, not at the main menu. A launch whose
+CocOnLoad.dll "loaded correctly" ends UNVERIFIED COC_PLUGIN_NOT_LOADED.
+
+World evidence is the Papyrus.0.log pair "VM is freezing..." then "VM is thawing..." written after this
+launch. Whether COC On Load's `coc` writes that pair is uncalibrated (WORLD_SIGNAL_CALIBRATED), so
+until one supervised live run proves it a run that reaches the signal and survives ends UNVERIFIED,
+never PASS.
+
+With the System One live advisor (LiveAdvisor, `review=True`) the Skyrim window is also judged while it runs;
+the answers are only evidence under "advisor" in modops-world.json and never set a status or a reason.
+
+Result status: PASS | CRASH | UNVERIFIED. CRASH only for PROCESS_EXIT, NEW_CRASH_LOG, DLL_DIALOG.
+
+Standard library only (ctypes on Windows). Input is only ever sent while the foreground window already
+belongs to the Skyrim process this module launched (Skyrim is never activated); otherwise nothing is sent.
+"""
+from __future__ import annotations
+
+import contextlib
+import copy
+import ctypes
+import datetime as dt
+import http.client
+import json
+import os
+import re
+import shutil
+import statistics
+import struct
+import subprocess
+import sys
+import threading
+import time
+import zipfile
+import zlib
+from pathlib import Path
+
+from modops_shared import atomic_replace_bytes
+
+# ---- scenario -------------------------------------------------------------------------------
+
+SCENARIO_CELL = "riverwood"
+# False until one supervised live run shows that COC On Load's `coc` from the main menu writes the
+# Papyrus freezing/thawing pair and that the walk then runs in a loaded cell. While False, no run is PASS.
+# Flip rule (read modops-world.json of that run): evidence.coc_on_load.loaded is true; the pair's own
+# Papyrus timestamps (evidence.papyrus.events[].line_t, seconds since launch) fall after the
+# `data_loaded` timeline entry; walk.status == "DONE" with evidence.foreground showing Skyrim during the
+# walk; and the `arrival` screenshot shows Riverwood.
+WORLD_SIGNAL_CALIBRATED = False
+WORLD_TIMEOUT = 300      # seconds from main-menu settle to the world signal
+WORLD_SETTLE = 20        # seconds after the signal before the walk; calibrate with the live run above
+WALK_SECONDS = 120       # nominal: the sum of the planned action durations
+IDLE_SECONDS = 60
+# My Minimalistic AutoSave Mod (and its 10 Minute Addon, both enabled in the catalogue) saves from a
+# Papyrus timer that bSaveOn*/fAutosaveEveryXMins do not control. Keep the time in the world
+# (WORLD_SETTLE + WALK_SECONDS + IDLE_SECONDS, plus the load) well under 10 minutes so no QA save is
+# written. [INFERENCE] the mod's timer starts when the world loads.
+CHECK_EVERY = 3          # seconds between health checks while waiting
+SAMPLE_EVERY = 15        # seconds between CPU / log-size calibration samples while waiting
+DUMP_WAIT = 20           # seconds to wait for the Crash Logger thread dump after its hotkey
+HOLD_SLICE_MS = 100      # a held key re-checks the foreground guard at least this often
+CRASH_REASONS = {"PROCESS_EXIT", "NEW_CRASH_LOG", "DLL_DIALOG"}
+STUDIO_ROOT = Path("D:/AI_Projects/_studio")
+FREEZING = b"VM is freezing..."
+THAWING = b"VM is thawing..."
+DRIVER_ERRORS = (OSError, ValueError, UnicodeError, subprocess.TimeoutExpired)
+
+
+# ---- profile ini override ------------------------------------------------------------------
+
+BACKUP_SUFFIX = ".modops-worldqa"
+ABSENT_SUFFIX = ".modops-worldqa-absent"
+PROFILE_INIS = ("Skyrim.ini", "SkyrimPrefs.ini")
+PROFILE_LISTS = ("modlist.txt", "plugins.txt")  # backed up around the QA mod's enable line
+# ---- QA-only world-entry plugin ---------------------------------------------------------------
+# modops.prune keeps every mods/ folder whose name starts with QA_MOD_PREFIX: MO2 reads mods only from
+# its mods folder, so the QA mod lives there between runs. It is enabled in modlist.txt only inside
+# QaModList; modops.write_profile builds modlist.txt from the catalogue entries and never lists it.
+QA_MOD_PREFIX = "ModOps QA - "
+COC_TOOL = "coc_on_load"
+COC_MOD = QA_MOD_PREFIX + "COC On Load"
+COC_DLL = "SKSE/Plugins/CocOnLoad.dll"
+COC_INI = "SKSE/Plugins/CocOnLoad.ini"
+COC_SETTINGS = {("Main", "sCocLocation"): SCENARIO_CELL, ("Main", "bAutoExecute"): "1",
+                ("Main", "bAutoSetCocLocation"): "0"}  # the other distributed keys stay as shipped
+_COC_REJECTED = re.compile(r"(?i)disabled|incompatible|could(?:n't| not) load|failed to load|"
+                           r"must be recompiled|no version data|not a valid plugin|crashed during")
+# SkyLink (read-only evidence; on only when catalogue qa_tools.skylink.enabled is true). Its plugin is
+# SkyrimMCPPlugin.dll: CMake OUTPUT_NAME in jarvann/SkryimMCM at 82a0a80d31ae7d2254d40c129650d1e260da38a2.
+SKYLINK_PLUGIN = "skyrimmcpplugin.dll"  # lowercase: matched casefolded against skse64.log plugin paths
+SKYLINK_TIMEOUT = 1.0  # seconds per pipe request
+SKYLINK_TOOL = "skylink"  # catalogue qa_tools key: the Nexus pin (archive name, sha256, file hashes)
+SKYLINK_MOD = QA_MOD_PREFIX + "SkyLink"
+SKYLINK_DLL = "SKSE/Plugins/SkyrimMCPPlugin.dll"  # the pinned plugin inside the owner's archive
+# MO2 with LocalSaves=true writes [General] sLocalSavePath into the profile's Skyrimcustom.ini at every
+# launch (modorganizer-game_gamebryo gamebryolocalsavegames.cpp, game_skyrimse gameskyrimse.cpp:121), and
+# Skyrimcustom.ini outranks Skyrim.ini, so a Skyrim.ini sLocalSavePath override cannot work. Saves already
+# live in <profile>/saves; the QA launch only switches the engine autosaves off (the autosave mod is
+# covered by the timing note above).
+AUTOSAVE_OFF = {("MAIN", "bSaveOnPause"): "0", ("MAIN", "bSaveOnTravel"): "0",
+                ("MAIN", "bSaveOnWait"): "0", ("MAIN", "bSaveOnRest"): "0",
+                ("SaveGame", "fAutosaveEveryXMins"): "9999"}
+
+
+def _sidecars(path: Path):
+    return Path(f"{path}{BACKUP_SUFFIX}"), Path(f"{path}{ABSENT_SUFFIX}")
+
+
+def restore_stale(path):
+    """Undo an override that a killed run left behind; True if something was restored."""
+    path = Path(path)
+    backup, absent = _sidecars(path)
+    if backup.is_file():
+        path.write_bytes(backup.read_bytes())
+        backup.unlink()
+        return True
+    if absent.is_file():
+        path.unlink(missing_ok=True)
+        absent.unlink()
+        return True
+    return False
+
+
+def restore_stale_overrides(profile_dir):
+    """restore_stale for every profile file this module overrides: the inis and the modlist.txt /
+    plugins.txt around the QA mod (call before any normal launch)."""
+    return [name for name in PROFILE_INIS + PROFILE_LISTS if restore_stale(Path(profile_dir) / name)]
+
+
+class RestoreFailed(OSError):
+    """A profile file override could not be undone: the profile is in an unknown state, so go must stop."""
+
+
+class ProfileFile:
+    """Change one profile file for the QA launch only; restore the original bytes (or absence) on exit.
+
+    The original is also kept next to the file (`<name>.modops-worldqa`, or `-absent` when there was
+    none) until the restore completes, so a hard kill is repaired by the next restore_stale. A write
+    that fails while applying is rolled back at once; if the rollback fails too, RestoreFailed.
+    render(text) returns the bytes to write, or None to leave the file as it is (backup and restore
+    only: MO2 may rewrite plugins.txt during the launch)."""
+
+    def __init__(self, path: Path):
+        self.path = Path(path)
+        self.original = None
+        self.applied = False
+
+    def render(self, text):
+        return None
+
+    def __enter__(self):
+        try:
+            restore_stale(self.path)
+        except OSError as exc:
+            raise RestoreFailed(f"{self.path}: stale override not restored: {exc}") from exc
+        self.original = self.path.read_bytes() if self.path.is_file() else None
+        text = self.original.decode("utf-8-sig") if self.original is not None else ""
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        backup, absent = _sidecars(self.path)
+        staging = Path(f"{backup}.tmp")
+        try:
+            if self.original is None:
+                absent.write_bytes(b"")
+            else:
+                staging.write_bytes(self.original)
+                os.replace(staging, backup)  # a partial copy never carries the backup's name
+            self.applied = True
+            rendered = self.render(text)
+            if rendered is not None:
+                self.path.write_bytes(rendered)
+        except BaseException:
+            self.applied = False
+            try:
+                staging.unlink(missing_ok=True)
+                restore_stale(self.path)
+            except OSError as exc:
+                raise RestoreFailed(f"{self.path}: rollback failed: {exc}") from exc
+            raise
+        return self
+
+    def __exit__(self, *_exc):
+        if not self.applied:
+            return False
+        restore_stale(self.path)
+        self.applied = False
+        return False
+
+
+class ProfileIni(ProfileFile):
+    """ProfileFile that upserts ini settings {(section, key): value}."""
+
+    def __init__(self, path: Path, settings: dict):
+        super().__init__(path)
+        self.settings = settings
+
+    def render(self, text):
+        from modops_stability import _section_values
+        return _section_values(text, self.settings).encode("utf-8")
+
+
+class QaModList(ProfileFile):
+    """modlist.txt with the QA mods enabled as the first mod lines, in the given order (top = highest priority).
+    A mod named in disable is switched off for the launch wherever the owner's modlist enables it ('+' becomes '-')."""
+
+    def __init__(self, path, mods=(COC_MOD,), disable=()):
+        super().__init__(path)
+        self.mods = tuple(mods)
+        self.disable = {name.casefold() for name in disable}
+
+    def render(self, text):
+        if self.original is None:
+            raise FileNotFoundError(f"{self.path}: no modlist to enable the QA mods in")
+        newline = "\r\n" if "\r\n" in text else "\n"
+        names = {mod.casefold() for mod in self.mods}
+        lines = [line for line in text.splitlines(keepends=True)
+                 if not (line[:1] in ("+", "-") and line.strip()[1:].casefold() in names)]
+        lines = [("-" + line[1:]) if line[:1] == "+" and line.strip()[1:].casefold() in self.disable else line
+                 for line in lines]
+        top = 0
+        while top < len(lines) and lines[top].startswith("#"):
+            top += 1
+        if top and not lines[top - 1].endswith("\n"):
+            lines[top - 1] += newline
+        for mod in reversed(self.mods):
+            lines.insert(top, f"+{mod}{newline}")
+        return "".join(lines).encode("utf-8")
+
+
+def ini_overrides():
+    """{ini file name: settings} for one QA launch: Papyrus logging on (the world signal) and the
+    engine autosaves off. The world entry is not an ini setting (see the module docstring)."""
+    return {"Skyrim.ini": {("Papyrus", "bEnableLogging"): "1"}, "SkyrimPrefs.ini": dict(AUTOSAVE_OFF)}
+
+
+class QaToolError(Exception):
+    """The QA world-entry plugin is not pinned, altered, or not loadable on this runtime: nothing was launched."""
+
+
+def qa_tool(ctx):
+    """The validated catalogue block qa_tools.coc_on_load: repo, 40-hex commit, SHA256 per file."""
+    import modops
+    try:
+        block = modops.load_json(ctx.catalogue)["qa_tools"][COC_TOOL]
+        repo, commit, files = block["repo"], block["commit"], block["files"]
+        if not (re.fullmatch(r"\w[\w.-]*/\w[\w.-]*", repo, re.A) and re.fullmatch(r"[0-9a-f]{40}", commit)
+                and set(files) == {COC_DLL, COC_INI}
+                and all(re.fullmatch(r"[0-9a-f]{64}", str(v)) for v in files.values())):
+            raise ValueError("repo, commit or file hashes are malformed")
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        raise QaToolError(f"catalogue qa_tools.{COC_TOOL} is unusable: {type(exc).__name__}: {exc}") from exc
+    return {"repo": repo, "commit": commit, "files": dict(files)}
+
+
+def _write_atomic(path: Path, data: bytes):
+    atomic_replace_bytes(path, data)
+
+
+def ensure_qa_mod(ctx):
+    """Create or refresh the MO2 mod COC_MOD from the pinned commit: download, verify both SHA256
+    values (a mismatch raises QaToolError and nothing is installed), check that the DLL's SKSE header
+    declares this runtime, write the DLL and the distributed ini with COC_SETTINGS. Returns the
+    evidence {mod, commit, header}. The mod is NOT enabled here (QaModList does that for the launch)."""
+    import modops
+    st = _stability()
+    tool = qa_tool(ctx)
+    cache = Path(ctx.mo2) / "modops" / "qa-tools" / f"{COC_TOOL}-{tool['commit'][:12]}"
+    for rel, digest in tool["files"].items():
+        path = cache / rel
+        try:
+            if path.is_file() and modops.sha256(path) != digest:
+                path.unlink()  # a damaged cache entry is fetched again, never trusted
+            modops.download_verified(
+                f"https://raw.githubusercontent.com/{tool['repo']}/{tool['commit']}/Data/{rel}", path, digest)
+        except modops.ModopsError as exc:
+            raise QaToolError(f"{rel}: {exc}") from exc
+        except (OSError, http.client.HTTPException) as exc:
+            raise QaToolError(f"{rel}: {type(exc).__name__}: {exc}") from exc
+    info = st.parse_skse_version(cache / COC_DLL)
+    header = {k: info.get(k) for k in ("status", "reason", "address_library_independent",
+                                       "signature_independent", "exact_runtime_match")}
+    header["runtime_versions"] = sorted(set(info.get("runtime_versions") or []))
+    if info.get("status") != "HEADER_OK" or not info.get("compatible"):
+        raise QaToolError(f"{COC_DLL}: SKSE header does not declare this runtime ({info.get('status')}: "
+                          f"{info.get('reason')})")
+    target = Path(ctx.mo2) / "mods" / COC_MOD
+    dll, ini = target / COC_DLL, target / COC_INI
+    dll.parent.mkdir(parents=True, exist_ok=True)
+    if not dll.is_file() or modops.sha256(dll) != tool["files"][COC_DLL]:
+        _write_atomic(dll, (cache / COC_DLL).read_bytes())
+    from modops_stability import _section_values
+    text = (cache / COC_INI).read_text(encoding="utf-8-sig")
+    wanted = _section_values(text, COC_SETTINGS).encode("utf-8")
+    if not ini.is_file() or ini.read_bytes() != wanted:
+        _write_atomic(ini, wanted)
+    return {"mod": COC_MOD, "commit": tool["commit"], "header": header}
+
+
+def _plain_relpath(rel):
+    return isinstance(rel, str) and re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*(?:/[A-Za-z0-9_][A-Za-z0-9_.-]*)*", rel) is not None
+
+
+def ensure_skylink_qa(ctx):
+    """Install SkyLink as a QA mod, like COC On Load, from the owner-downloaded archive: enabled only when
+    qa_tools.skylink.enabled is true, the archive and every pinned file match their SHA256, and the plugin's
+    SKSE header declares this runtime. The QA folder is rebuilt from the verified files and swapped in whole,
+    so no file outside the pin survives. Returns {"status": "enabled", "mod", "archive", "sha256", "header"} or
+    {"status": "refused", "reason"}. A refusal never aborts the launch; it only leaves SkyLink out of it."""
+    import modops
+    st = _stability()
+
+    def refused(reason):
+        return {"status": "refused", "reason": reason}
+
+    try:
+        block = modops.load_json(ctx.catalogue)["qa_tools"][SKYLINK_TOOL]
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        return refused(f"catalogue qa_tools.{SKYLINK_TOOL} unreadable: {type(exc).__name__}")
+    if not isinstance(block, dict) or block.get("enabled") is not True:
+        return refused("disabled: qa_tools.skylink.enabled is not true")
+    archive, digest, files = block.get("archive"), block.get("sha256"), block.get("files")
+    if not (isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest)):
+        return refused("archive sha256 not pinned: the owner must download the archive first")
+    if not (isinstance(archive, str) and re.fullmatch(r"[^\\/]+", archive) and archive not in (".", "..")):
+        return refused("archive file name not pinned")
+    if not (isinstance(files, dict) and SKYLINK_DLL in files and all(
+            _plain_relpath(rel) and isinstance(want, str) and re.fullmatch(r"[0-9a-f]{64}", want)
+            for rel, want in files.items())):
+        return refused(f"file hashes not pinned: {SKYLINK_DLL} needs a 64-hex sha256")
+    source = Path(ctx.downloads) / archive
+    if not source.is_file():
+        return refused(f"archive not in downloads: {archive}")
+    qa_tools = Path(ctx.mo2) / "modops" / "qa-tools"
+    out = qa_tools / f"{SKYLINK_TOOL}-{digest[:12]}"
+    stage = qa_tools / f"{SKYLINK_TOOL}-stage"
+    old = qa_tools / f"{SKYLINK_TOOL}-old"
+    target = Path(ctx.mo2) / "mods" / SKYLINK_MOD
+    try:
+        if modops.sha256(source) != digest:
+            return refused(f"{archive}: sha256 does not match the pin")
+
+        def extracted_ok():
+            return all((out / rel).is_file() and modops.sha256(out / rel) == want for rel, want in files.items())
+
+        if not extracted_ok():
+            shutil.rmtree(out, ignore_errors=True)
+            modops.extract(source, out, seven_zip=getattr(ctx, "seven_zip", None))
+        bad = [rel for rel, want in files.items()
+               if not ((out / rel).is_file() and modops.sha256(out / rel) == want)]
+        if bad:
+            return refused(f"{archive}: pinned file {', '.join(bad)} is missing or its sha256 does not match")
+        info = st.parse_skse_version(out / SKYLINK_DLL)
+        header = {k: info.get(k) for k in ("status", "reason", "address_library_independent",
+                                           "signature_independent", "exact_runtime_match")}
+        header["runtime_versions"] = sorted(set(info.get("runtime_versions") or []))
+        if info.get("status") != "HEADER_OK" or not info.get("compatible"):
+            return refused(f"{SKYLINK_DLL}: SKSE header does not declare this runtime "
+                           f"({info.get('status')}: {info.get('reason')})")
+        # Fresh staging from the verified cache, then swap the whole QA folder: no unpinned file survives.
+        shutil.rmtree(stage, ignore_errors=True)
+        shutil.rmtree(old, ignore_errors=True)
+        for rel in files:
+            (stage / rel).parent.mkdir(parents=True, exist_ok=True)
+            (stage / rel).write_bytes((out / rel).read_bytes())
+        if target.exists():
+            os.replace(target, old)
+        try:
+            os.replace(stage, target)
+        except OSError:
+            if old.exists():
+                os.replace(old, target)
+            raise
+    except (modops.ModopsError, OSError, subprocess.SubprocessError, zipfile.BadZipFile) as exc:
+        return refused(f"{archive}: {type(exc).__name__}: {exc}")
+    shutil.rmtree(old, ignore_errors=True)
+    return {"status": "enabled", "mod": SKYLINK_MOD, "archive": archive, "sha256": digest, "header": header}
+
+
+def skylink_profile_warning(ctx):
+    """Where SkyLink's plugin is active outside the QA launch, as labels (empty when none): an enabled
+    modlist.txt line or mod folder carrying it, the overwrite folder, or the game's Data folder. SkyLink is
+    QA-only: a permanent install exposes its unauthenticated actions to every launch. Never edits a file."""
+    mo2 = Path(ctx.mo2)
+    try:
+        text = (Path(ctx.profile_dir) / "modlist.txt").read_bytes().decode("utf-8", "replace")
+    except FileNotFoundError:
+        text = ""
+    found = []
+    for line in text.splitlines():
+        if not line.startswith("+"):
+            continue
+        name = line[1:].strip()
+        if "skylink" in name.casefold() or (mo2 / "mods" / name / SKYLINK_DLL).is_file():
+            found.append(f"mod:{name}")
+    if (mo2 / "overwrite" / SKYLINK_DLL).is_file():
+        found.append("overwrite")
+    game = getattr(ctx, "game", None)
+    if game is not None and (Path(game) / "Data" / SKYLINK_DLL).is_file():
+        found.append("game Data")
+    return found
+
+
+def skylink_pinned_archive(ctx):
+    """The archive name pinned for SkyLink in the catalogue, or None. prune keeps it, so a pruned download
+    does not force the owner to fetch it again by hand."""
+    import modops
+    try:
+        archive = modops.load_json(ctx.catalogue)["qa_tools"][SKYLINK_TOOL]["archive"]
+    except (modops.ModopsError, OSError, ValueError, KeyError, TypeError):
+        return None
+    return archive if isinstance(archive, str) else None
+
+
+# ---- guarded input --------------------------------------------------------------------------
+
+class ForegroundLost(Exception):
+    """Skyrim is not the foreground window: nothing was sent."""
+
+
+SCAN = {"W": 0x11, "LShift": 0x2A, "LCtrl": 0x1D, "F12": 0x58, "Enter": 0x1C}
+
+
+def _foreground_pid():
+    """PID owning the current foreground window, or None."""
+    if os.name != "nt":
+        return None
+    from ctypes import wintypes
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    user32.GetForegroundWindow.restype = wintypes.HWND
+    user32.GetWindowThreadProcessId.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.DWORD))
+    hwnd = user32.GetForegroundWindow()
+    if not hwnd:
+        return None
+    owner = wintypes.DWORD()
+    user32.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
+    return owner.value or None
+
+
+def _input_types():
+    """INPUT structure for SendInput (built once, Windows only)."""
+    global _INPUT_TYPES
+    if _INPUT_TYPES is None:
+        from ctypes import wintypes
+
+        class KEYBDINPUT(ctypes.Structure):
+            _fields_ = [("wVk", wintypes.WORD), ("wScan", wintypes.WORD), ("dwFlags", wintypes.DWORD),
+                        ("time", wintypes.DWORD), ("dwExtraInfo", ctypes.c_size_t)]
+
+        class MOUSEINPUT(ctypes.Structure):
+            _fields_ = [("dx", wintypes.LONG), ("dy", wintypes.LONG), ("mouseData", wintypes.DWORD),
+                        ("dwFlags", wintypes.DWORD), ("time", wintypes.DWORD), ("dwExtraInfo", ctypes.c_size_t)]
+
+        class INPUT(ctypes.Structure):
+            class _U(ctypes.Union):
+                _fields_ = [("ki", KEYBDINPUT), ("mi", MOUSEINPUT), ("pad", ctypes.c_byte * 32)]
+            _anonymous_ = ("u",)
+            _fields_ = [("type", wintypes.DWORD), ("u", _U)]
+        _INPUT_TYPES = (INPUT, KEYBDINPUT, MOUSEINPUT)
+    return _INPUT_TYPES
+
+
+_INPUT_TYPES = None
+
+
+def _send_scan(code, up):
+    """One hardware scan-code event; Skyrim reads DirectInput. Codes above 0x7F are extended."""
+    INPUT, KEYBDINPUT, _ = _input_types()
+    flags = 0x8 | (0x1 if code > 0x7F else 0) | (0x2 if up else 0)
+    inp = INPUT(type=1, ki=KEYBDINPUT(0, code & 0x7F, flags, 0, 0))
+    ctypes.WinDLL("user32", use_last_error=True).SendInput(1, ctypes.byref(inp), ctypes.sizeof(INPUT))
+
+
+def _send_mouse(dx, dy):
+    INPUT, _, MOUSEINPUT = _input_types()
+    inp = INPUT(type=0, mi=MOUSEINPUT(dx, dy, 0, 0x1, 0, 0))
+    ctypes.WinDLL("user32", use_last_error=True).SendInput(1, ctypes.byref(inp), ctypes.sizeof(INPUT))
+
+
+class InputSender:
+    """Keyboard/mouse input for exactly one Skyrim PID.
+
+    Every key press and mouse move first checks that the foreground window belongs to that PID
+    and raises ForegroundLost without sending anything otherwise (the owner may be using the
+    desktop). A held key re-checks every HOLD_SLICE_MS and is released as soon as focus is lost;
+    every press is released in a finally, so a key never stays down (also on Ctrl+C)."""
+
+    def __init__(self, pid, *, foreground_pid=None, send_scan=None,
+                 send_mouse=None, sleep=None):
+        self.pid = pid
+        self._foreground_pid = foreground_pid or _foreground_pid
+        self._send_scan = send_scan or _send_scan
+        self._send_mouse = send_mouse or _send_mouse
+        self._sleep = sleep or time.sleep
+        self.refused = 0
+        self.sent = 0
+
+    def guard(self):
+        if self._foreground_pid() != self.pid:
+            self.refused += 1
+            raise ForegroundLost(f"foreground window is not Skyrim PID {self.pid}")
+
+    def _up(self, code):
+        self._send_scan(code, True)
+
+    def _hold(self, ms):
+        remaining = ms
+        while remaining > 0:
+            step = min(HOLD_SLICE_MS, remaining)
+            self._sleep(step / 1000)
+            remaining -= step
+            self.guard()
+
+    def _release(self, codes):
+        """Release every key even when one release raises (Ctrl+C); the first error is re-raised."""
+        error = None
+        for code in reversed(codes):
+            try:
+                self._up(code)
+            except BaseException as exc:
+                error = error or exc
+        if error:
+            raise error
+
+    def _press(self, codes, hold_ms):
+        pressed = []
+        try:
+            for code in codes:
+                self.guard()
+                pressed.append(code)  # recorded before the send: releasing an unpressed key is harmless
+                self._send_scan(code, False)
+                self.sent += 1
+            self._hold(hold_ms)
+        finally:
+            self._release(pressed)
+
+    def key(self, name, hold_ms=80):
+        self._press([SCAN[name]], hold_ms)
+
+    def chord(self, names, hold_ms):
+        self._press([SCAN[n] for n in names], hold_ms)
+
+    def mouse(self, dx, dy, steps=10):
+        for _ in range(steps):
+            self.guard()
+            self._send_mouse(dx // steps, dy // steps)
+            self.sent += 1
+            self._sleep(0.01)
+
+
+# ---- crash log -> mod -----------------------------------------------------------------------
+# Format source: CrashLoggerSSE v1.27.0 (the installed version).
+#   Analysis.cpp:509   "CALL STACK ([P]robable / [S]tack scan):"; frame format at Analysis.cpp:545-547,
+#                      rows printed at :549-558 as "\t[{idx}][{P|S|?}] 0x{:012X} {module name right-aligned}{frame_info}"
+#   Analysis.cpp:478   "RECONSTRUCTED CALL STACK (STACK SCAN):" (rows without a tag, stack scan only)
+#   CrashHandler.cpp:289  "PROBABLE CALL STACK:" and :1691-1693 "CALL STACK (HYBRID):" +
+#                      "\tFAILED TO READ TIB" followed by it when the TIB cannot be read
+#   CrashHandler.cpp:1002-1020  "PLUGINS:" rows "\t[{:>02X}]{5 spaces}{name}" and "\t[FE:{:>03X}] {name}"
+#                      (an explicit fmt alignment overrides the 0 flag: real rows are "[ 0]" and "[FE:  1]")
+#   Introspection.cpp:2811-2817  root object header " {name} [{FormID}] ({File})"; :2829-2830 removes the
+#                      root FormID/File fields; nested fields print as "\n\t\t{key}: {value}" (:2855) with
+#                      keys "\tFile" (value quoted, :141-144) and "\tFormID" (value 0x{:08X}, :214-224);
+#                      :3161 "(FormID 0x{:X} -> ...)" is unpadded.
+
+_HEADING = re.compile(r"^\S.*:\s*$")
+_FRAME = re.compile(r"^\s*\[\s*\d+\s*\](?:\[([PS?])\])?\s+0x[0-9A-Fa-f]+\s+(.*)$")
+_STACK_MODULE = re.compile(r"([A-Za-z0-9_.\-]+\.(?:dll|exe))\+", re.I)
+_PLUGIN_LIGHT = re.compile(r"^\s*\[\s*FE\s*:?\s*([0-9A-Fa-f]{1,3})\s*\]\s+(.+?\.(?:esp|esm|esl))\b", re.I)
+_PLUGIN_FULL = re.compile(r"^\s*\[\s*([0-9A-Fa-f]{1,2})\s*\]\s+(.+?\.(?:esp|esm|esl))\b", re.I)
+_OBJECT_HEADER = re.compile(r'\[0x([0-9A-Fa-f]{1,8})\]\s+\("([^"]+\.(?:esp|esm|esl))"\)', re.I)
+_FILE_FIELD = re.compile(r'\bFile:\s*"([^"\n]+?\.(?:esp|esm|esl))"', re.I)
+_FORMID = re.compile(r"\bForm ?ID:?\s*0x([0-9A-Fa-f]{1,8})\b", re.I)
+_TABLES = {"PLUGINS", "MODULES", "SKSE PLUGINS", "SYSTEM SPECS"}
+
+
+def _sections(text):
+    """[(heading, rows)] for every unindented line ending with ':' (rows are tab-indented)."""
+    sections = []
+    for line in text.splitlines():
+        if _HEADING.match(line):
+            sections.append((line.strip().rstrip(":").strip(), []))
+        elif sections:
+            sections[-1][1].append(line)
+    return sections
+
+
+def parse_crash_log(text):
+    """Probable DLLs (call-stack order, [P] frames first), plugin names and resolved form ids.
+
+    `stack_sources` maps each DLL to "P" (probable frame) or "S" (stack-scan frame only). A crash
+    log is evidence, not proof: the first stack module is only the probable culprit."""
+    sections = _sections(text)
+    stacks = [(name, rows) for name, rows in sections if "CALL STACK" in name.upper()]
+    plugin_rows = [row for name, rows in sections if name.upper() == "PLUGINS" for row in rows]
+    dump_rows = [row for name, rows in sections
+                 if name.upper() not in _TABLES and "CALL STACK" not in name.upper() for row in rows]
+    sources = {}
+    for name, rows in stacks:
+        default = "S" if "RECONSTRUCTED" in name.upper() else "P"
+        for row in rows:
+            frame = _FRAME.match(row)
+            module = _STACK_MODULE.search(frame.group(2)) if frame else None
+            if module:
+                tag = "S" if (frame.group(1) or default) != "P" else "P"
+                key = next((k for k in sources if k.casefold() == module.group(1).casefold()), module.group(1))
+                if sources.get(key) != "P":
+                    sources[key] = tag
+    order = {name: i for i, name in enumerate(sources)}
+    stack_modules = sorted(sources, key=lambda name: (sources[name] != "P", order[name]))
+    full, light = {}, {}
+    for row in plugin_rows:
+        match = _PLUGIN_LIGHT.match(row)
+        if match:
+            light[int(match.group(1), 16)] = match.group(2).strip()
+            continue
+        match = _PLUGIN_FULL.match(row)
+        if match:
+            full[int(match.group(1), 16)] = match.group(2).strip()
+    plugins, formids = [], []
+
+    def add_plugin(name):
+        if name.casefold() not in {p.casefold() for p in plugins}:
+            plugins.append(name)
+
+    def add_formid(value, plugin):
+        entry = {"formid": f"{value:08X}", "plugin": plugin}
+        if entry not in formids:
+            formids.append(entry)
+        if plugin:
+            add_plugin(plugin)
+
+    for row in dump_rows:
+        for raw, plugin in _OBJECT_HEADER.findall(row):
+            add_formid(int(raw, 16), plugin.strip())
+        for name in _FILE_FIELD.findall(row):
+            add_plugin(name.strip())
+        for raw in _FORMID.findall(row):
+            value = int(raw, 16)
+            plugin = light.get((value >> 12) & 0xFFF) if value >> 24 == 0xFE else full.get(value >> 24)
+            add_formid(value, plugin)
+    return {"stack_modules": stack_modules, "stack_sources": sources, "plugins": plugins, "formids": formids}
+
+
+def _listing(folder, suffixes):
+    try:
+        return {p.name.casefold() for p in Path(folder).iterdir()
+                if p.is_file() and p.name.casefold().endswith(suffixes)}
+    except OSError:
+        return set()
+
+
+class ModIndex:
+    """File name -> providing MO2 mod by the modlist.txt winner rule.
+
+    modlist.txt lists highest priority first, so the first '+' line that provides the file wins;
+    MO2's overwrite folder outranks every mod. Names are matched case-insensitively. A DLL counts
+    only as SKSE/Plugins/<name>.dll (an unloaded optional/ or fomod/ copy never wins); plugins and
+    .exe files only at the mod root."""
+
+    def __init__(self, ctx):
+        from modops_conflicts import profile_mods
+        self.ctx = ctx
+        self.order = ["overwrite"] + [n for n, enabled in profile_mods(ctx.profile_dir) if enabled]
+        self._files = {}
+
+    def _folder(self, mod):
+        return Path(self.ctx.mo2) / (mod if mod == "overwrite" else Path("mods") / mod)
+
+    def _names(self, mod):
+        if mod not in self._files:
+            folder = self._folder(mod)
+            self._files[mod] = (_listing(folder / "SKSE" / "Plugins", (".dll",)),
+                                _listing(folder, (".esp", ".esm", ".esl", ".exe")))
+        return self._files[mod]
+
+    def winner(self, filename):
+        key = filename.casefold()
+        for mod in self.order:
+            dlls, root = self._names(mod)
+            if key in (dlls if key.endswith(".dll") else root):
+                return mod
+        return None
+
+
+def map_crash_to_mods(ctx, text):
+    """parse_crash_log + winner mapping. `probable_mod` is the first call-stack DLL ([P] frames before
+    [S] stack-scan frames; `stack_source` says which) that an enabled MO2 mod provides (system DLLs
+    and SkyrimSE.exe map to nothing), else the mod of the first plugin named by a form id, else of
+    the first plugin named in the log."""
+    parsed = parse_crash_log(text)
+    index = ModIndex(ctx)
+    modules = {dll: index.winner(dll) for dll in parsed["stack_modules"]}
+    plugins = {p: index.winner(p) for p in parsed["plugins"]}
+    probable, via, source = None, None, None
+    for dll, mod in modules.items():
+        if mod:
+            probable, via, source = mod, f"dll:{dll}", parsed["stack_sources"][dll]
+            break
+    if probable is None:
+        for entry in parsed["formids"]:
+            mod = plugins.get(entry["plugin"]) if entry["plugin"] else None
+            if mod:
+                probable, via = mod, f"formid:{entry['formid']}:{entry['plugin']}"
+                break
+    if probable is None:
+        for plugin, mod in plugins.items():
+            if mod:
+                probable, via = mod, f"plugin:{plugin}"
+                break
+    return {"probable_mod": probable, "via": via, "stack_source": source, "modules": modules,
+            "plugins": plugins, "formids": parsed["formids"]}
+
+
+def crash_mod_report(ctx, crash):
+    """Add the mod mapping to a stability.latest_crash dict (or None); an already mapped dict is kept."""
+    if not crash or "mapping" in crash:
+        return crash
+    try:
+        text = Path(crash["log"]).read_text(encoding="utf-8", errors="replace")
+        return dict(crash, mapping=map_crash_to_mods(ctx, text))
+    except (OSError, ValueError) as exc:
+        return dict(crash, mapping={"error": str(exc), "probable_mod": None})
+
+
+# ---- world evidence -------------------------------------------------------------------------
+
+_PAPYRUS_STAMP = re.compile(rb"^\[(\d{2}/\d{2}/\d{4} - \d{2}:\d{2}:\d{2}[AP]M)\]")
+
+
+def _line_epoch(raw):
+    """Epoch seconds of a Papyrus log line's own '[MM/DD/YYYY - hh:mm:ssAM]' stamp (local time), or None."""
+    match = _PAPYRUS_STAMP.match(raw.lstrip())
+    if not match:
+        return None
+    try:
+        return dt.datetime.strptime(match.group(1).decode("ascii"), "%m/%d/%Y - %I:%M:%S%p").timestamp()
+    except ValueError:
+        return None
+
+
+class SignalWatch:
+    """Incremental reader of this launch's Papyrus.0.log (written after `since`): done once a
+    "VM is freezing..." line is followed by a "VM is thawing..." line. The VM freezes for a load screen
+    and thaws when it ends. Needs [Papyrus] bEnableLogging=1; a main-menu-only launch writes neither.
+    Log directory: <My Games>/Skyrim Special Edition/Logs/Script (ctx.ini). Only the bytes appended
+    since the previous poll are read and only complete lines are examined. Every freezing/thawing line
+    seen is kept as calibration evidence: `t` is when it was polled, `line_t` the line's own Papyrus
+    timestamp as seconds since launch (1 s resolution; None when the line has no stamp). The watch is
+    created as soon as the Skyrim PID is known and polled from the main menu on, so a pair written
+    before kDataLoaded is recorded with its true time."""
+
+    EVENT_CAP = 40
+
+    def __init__(self, ctx, since):
+        self.log = Path(ctx.ini) / "Logs" / "Script" / "Papyrus.0.log"
+        self.since = since
+        self.offset, self.pending = 0, b""
+        self.frozen = self.done = False
+        self.mtime = None
+        self.events = []
+
+    def poll(self):
+        try:
+            stat = self.log.stat()
+            if stat.st_mtime < self.since:
+                return False  # a previous launch's log
+            self.mtime = stat.st_mtime
+            if stat.st_size < self.offset:  # rotated or truncated: start over
+                self.offset, self.pending, self.frozen = 0, b"", False
+            with self.log.open("rb") as f:
+                f.seek(self.offset)
+                data = f.read()
+        except OSError:
+            return self.done
+        self.offset += len(data)
+        *lines, self.pending = (self.pending + data).split(b"\n")
+        for raw in lines:
+            if FREEZING in raw:
+                kind, self.frozen = "freezing", True
+            elif THAWING in raw:
+                kind = "thawing"
+                self.done = self.done or self.frozen
+            else:
+                continue
+            if len(self.events) < self.EVENT_CAP:
+                stamp = _line_epoch(raw)
+                self.events.append({"t": round(time.time() - self.since, 1), "marker": kind,
+                                    "line_t": None if stamp is None else round(stamp - self.since, 1),
+                                    "line": raw.decode("utf-8", "replace").strip()})
+        return self.done
+
+    def evidence(self):
+        return {"log": str(self.log), "done": self.done, "bytes_read": self.offset, "events": self.events,
+                "log_mtime_t": None if self.mtime is None else round(self.mtime - self.since, 1)}
+
+
+def calibration_sample(ctx, st, pid, launched):
+    """Secondary signals, recorded for calibration only: seconds since launch, process CPU seconds
+    and skse64.log size. They never decide a result."""
+    try:
+        skse_bytes = (Path(ctx.ini) / "SKSE" / "skse64.log").stat().st_size
+    except OSError:
+        skse_bytes = None
+    return {"t": round(time.time() - launched, 1), "cpu_s": st._process_cpu_seconds(pid),
+            "skse_log_bytes": skse_bytes}
+
+
+def skse_plugin_loaded(ctx, since, marker):
+    """Whether this launch's skse64.log shows a plugin whose path contains `marker` (lowercase) loaded: a line
+    'plugin <path> (<version> <name> <version>) loaded correctly (handle N)'. A rejection line for that plugin
+    (disabled, incompatible, could not load, ...) or a log older than the launch is not loaded.
+    Only the text after the last 'SKSE64 runtime: initialize' counts (the log can hold several launches)."""
+    log = Path(ctx.ini) / "SKSE" / "skse64.log"
+    out = {"loaded": False, "line": None, "rejected_lines": [], "log": str(log)}
+    try:
+        if log.stat().st_mtime < since:
+            return out
+        text = log.read_text(encoding="utf-8-sig", errors="replace")
+    except OSError:
+        return out
+    starts = [m.start() for m in re.finditer(r"(?im)^SKSE64 runtime: initialize", text)]
+    if starts:
+        text = text[starts[-1]:]
+    for line in text.splitlines():
+        if marker not in line.casefold():
+            continue
+        if _COC_REJECTED.search(line):
+            out["rejected_lines"].append(line.strip())
+        elif re.match(r"(?i)^plugin\s", line) and "loaded correctly" in line.casefold():
+            out["line"] = line.strip()
+    out["loaded"] = out["line"] is not None and not out["rejected_lines"]
+    return out
+
+
+def coc_plugin_evidence(ctx, since):
+    """Whether this launch's skse64.log shows CocOnLoad.dll loaded (see skse_plugin_loaded)."""
+    return skse_plugin_loaded(ctx, since, "coconload.dll")
+
+
+def skylink_enabled(ctx):
+    """True only when the catalogue's qa_tools.skylink.enabled is the boolean true. A missing or
+    unreadable catalogue reads as disabled: SkyLink is optional evidence, never a launch requirement."""
+    import modops
+    try:
+        return modops.load_json(ctx.catalogue)["qa_tools"]["skylink"]["enabled"] is True
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
+def _coc_log_lines(ctx, since):
+    """Lines of this launch's CocOnLoad.log (written by the plugin next to skse64.log), or []."""
+    log = Path(ctx.ini) / "SKSE" / "CocOnLoad.log"
+    try:
+        if log.stat().st_mtime < since:
+            return []
+        return log.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return []
+
+
+def coc_log_tail(ctx, since, lines=12):
+    """Last lines of this launch's CocOnLoad.log, or []."""
+    return _coc_log_lines(ctx, since)[-lines:]
+
+
+_COC_FAILURE = re.compile(r"console menu not found|msgQueue not found|empty command", re.IGNORECASE)
+
+
+def coc_command_failure(ctx, since):
+    """The first CocOnLoad.log line of this launch saying the plugin could not deliver its command
+    (upstream logs these and returns without a retry), or None."""
+    for line in _coc_log_lines(ctx, since):
+        if _COC_FAILURE.search(line):
+            return line.strip()
+    return None
+
+
+# ---- screenshot of the Skyrim window only ---------------------------------------------------
+
+def encode_png(width, height, rgb):
+    stride = width * 3
+    raw = b"".join(b"\x00" + rgb[y * stride:(y + 1) * stride] for y in range(height))
+
+    def chunk(kind, body):
+        return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body) & 0xFFFFFFFF)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)) +
+            chunk(b"IDAT", zlib.compress(raw, 3)) + chunk(b"IEND", b""))
+
+
+def _skyrim_hwnd(pid):
+    """Largest visible top-level non-dialog window of exactly this PID."""
+    from ctypes import wintypes
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    callback_type = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    user32.EnumWindows.argtypes = (callback_type, wintypes.LPARAM)
+    user32.GetWindowThreadProcessId.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.DWORD))
+    user32.IsWindowVisible.argtypes = (wintypes.HWND,)
+    user32.GetWindowRect.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.RECT))
+    found = []
+
+    @callback_type
+    def visit(hwnd, _):
+        owner = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
+        if owner.value == pid and user32.IsWindowVisible(hwnd):
+            cls = ctypes.create_unicode_buffer(64)
+            user32.GetClassNameW(hwnd, cls, 64)
+            rect = wintypes.RECT()
+            if cls.value != "#32770" and user32.GetWindowRect(hwnd, ctypes.byref(rect)):
+                found.append(((rect.right - rect.left) * (rect.bottom - rect.top), hwnd))
+        return True
+    user32.EnumWindows(visit, 0)
+    return max(found)[1] if found else None
+
+
+def _thread_dpi_aware():
+    """Make only the calling (capture) thread report real pixels: no process-wide DPI change.
+    PER_MONITOR_AWARE_V2 (-4); on Windows builds without the call the size may be DPI-scaled."""
+    try:
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        user32.SetThreadDpiAwarenessContext.argtypes = [ctypes.c_void_p]
+        user32.SetThreadDpiAwarenessContext.restype = ctypes.c_void_p
+        user32.SetThreadDpiAwarenessContext(ctypes.c_void_p(-4))
+    except (AttributeError, OSError):
+        pass
+
+
+def _print_window(hwnd):
+    """Render only this HWND into a memory DIB (PW_RENDERFULLCONTENT); never read a display DC."""
+    from ctypes import wintypes
+
+    class Header(ctypes.Structure):
+        _fields_ = [("size", wintypes.DWORD), ("width", wintypes.LONG), ("height", wintypes.LONG),
+                    ("planes", wintypes.WORD), ("bits", wintypes.WORD), ("compression", wintypes.DWORD),
+                    ("image_bytes", wintypes.DWORD), ("xppm", wintypes.LONG), ("yppm", wintypes.LONG),
+                    ("used", wintypes.DWORD), ("important", wintypes.DWORD)]
+
+    class Info(ctypes.Structure):
+        _fields_ = [("header", Header), ("colors", wintypes.DWORD * 3)]
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    gdi = ctypes.WinDLL("gdi32", use_last_error=True)
+    gdi.CreateCompatibleDC.argtypes = [wintypes.HDC]
+    gdi.CreateCompatibleDC.restype = wintypes.HDC
+    gdi.CreateDIBSection.argtypes = [wintypes.HDC, ctypes.POINTER(Info), wintypes.UINT,
+                                     ctypes.POINTER(ctypes.c_void_p), wintypes.HANDLE, wintypes.DWORD]
+    gdi.CreateDIBSection.restype = wintypes.HBITMAP
+    gdi.SelectObject.argtypes = [wintypes.HDC, wintypes.HANDLE]
+    gdi.SelectObject.restype = wintypes.HANDLE
+    gdi.DeleteObject.argtypes = [wintypes.HANDLE]
+    gdi.DeleteDC.argtypes = [wintypes.HDC]
+    user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+    user32.PrintWindow.argtypes = [wintypes.HWND, wintypes.HDC, wintypes.UINT]
+    user32.PrintWindow.restype = wintypes.BOOL
+    rect = wintypes.RECT()
+    if not user32.GetWindowRect(hwnd, ctypes.byref(rect)):
+        raise OSError("window rectangle unavailable")
+    width, height = rect.right - rect.left, rect.bottom - rect.top
+    size = width * height * 4
+    if width <= 0 or height <= 0 or size > 256 * 1024 * 1024:
+        raise OSError("invalid or oversized window dimensions")
+    info = Info()
+    info.header = Header(size=ctypes.sizeof(Header), width=width, height=-height, planes=1, bits=32,
+                         compression=0, image_bytes=size)
+    dc = gdi.CreateCompatibleDC(None)
+    bitmap = old = None
+    try:
+        bits = ctypes.c_void_p()
+        bitmap = gdi.CreateDIBSection(dc, ctypes.byref(info), 0, ctypes.byref(bits), None, 0)
+        if not dc or not bitmap or not bits.value:
+            raise OSError("no memory DIB")
+        old = gdi.SelectObject(dc, bitmap)
+        ctypes.memset(bits, 0, size)
+        if not user32.PrintWindow(hwnd, dc, 2):
+            raise OSError("PrintWindow failed")
+        bgrx = ctypes.string_at(bits, size)
+    finally:
+        if old:
+            gdi.SelectObject(dc, old)
+        if bitmap:
+            gdi.DeleteObject(bitmap)
+        if dc:
+            gdi.DeleteDC(dc)
+    rgb = bytearray(width * height * 3)
+    rgb[0::3], rgb[1::3], rgb[2::3] = bgrx[2::4], bgrx[1::4], bgrx[0::4]
+    return width, height, bytes(rgb)
+
+
+def _decimate(width, height, rgb, max_width):
+    """(width, height, rgb) integer-decimated so that the width is at most max_width (stdlib only)."""
+    step = -(-width // max_width)  # ceil: keep every step-th column and row
+    out_w, row_len = -(-width // step), width * 3
+    out = bytearray()
+    for y in range(0, height, step):
+        row = rgb[y * row_len:(y + 1) * row_len]
+        new = bytearray(out_w * 3)
+        for c in range(3):
+            new[c::3] = row[c::3][::step]
+        out += new
+    return out_w, -(-height // step), bytes(out)
+
+
+def capture_window(pid, path, *, timeout=10, max_width=None, max_bytes=None):
+    """PNG of the window of exactly `pid` (never the desktop or another window). A blank
+    (single-colour) frame is reported, not published. Runs in a thread so a blocked GDI call
+    cannot hang the QA run; a capture that outlives `timeout` is abandoned and never writes.
+    max_width decimates a wider frame; a PNG over max_bytes is not written. Each failure keeps its own
+    reason: no window, SCREENSHOT_BLANK, SCREENSHOT_PREPARE_FAILED, SCREENSHOT_TOO_LARGE."""
+    if os.name != "nt":
+        return {"error": "screenshot requires Windows"}
+    box, lock, abandoned = {}, threading.Lock(), []
+
+    def work():
+        try:
+            _thread_dpi_aware()
+            hwnd = _skyrim_hwnd(pid)
+            if not hwnd:
+                outcome = {"error": "no visible Skyrim window"}
+            else:
+                width, height, rgb = _print_window(hwnd)
+                if all(rgb[c::3].count(rgb[c]) == width * height for c in range(3)):
+                    outcome = {"error": "SCREENSHOT_BLANK"}
+                else:
+                    try:
+                        if max_width and width > max_width:
+                            width, height, rgb = _decimate(width, height, rgb, max_width)
+                        png = encode_png(width, height, rgb)
+                    except Exception as exc:
+                        outcome = {"error": f"SCREENSHOT_PREPARE_FAILED: {type(exc).__name__}: {exc}"}
+                    else:
+                        if max_bytes and len(png) > max_bytes:
+                            outcome = {"error": "SCREENSHOT_TOO_LARGE", "bytes": len(png)}
+                        else:
+                            outcome = {"path": str(path), "size": [width, height]}
+        except Exception as exc:
+            outcome, png = {"error": f"capture failed: {exc}"}, None
+        with lock:
+            if abandoned:
+                return
+            if "path" in outcome:
+                Path(path).parent.mkdir(parents=True, exist_ok=True)
+                Path(path).write_bytes(png)
+            box.update(outcome)
+    thread = threading.Thread(target=work, daemon=True)
+    thread.start()
+    thread.join(timeout)
+    with lock:
+        if not box:
+            abandoned.append(True)
+            return {"error": "capture timed out"}
+        return dict(box)
+
+
+# ---- System One live advisor ----------------------------------------------------------------
+# Reference only (owner 2026-11-09): System One (LemonDecider-v3, CPU, localhost) judges the Skyrim window
+# while the QA runs so the controller can measure how fast and how well it judges and operates. It never
+# decides: it cannot set a status or a reason, and the one input it may ask for is an Enter tap on a
+# message box, sent by the QA thread through the foreground-guarded sender. This module never starts the
+# service.
+
+ADVISOR_MAX_CALLS = 40          # evaluate() calls per run
+ADVISOR_EVERY = 15              # seconds between the extra screenshots
+ADVISOR_JOIN = 30               # seconds the worker may take to finish after the stage ended
+ADVISOR_ACT_P = 0.80            # both screen=message_box and the action must reach this probability
+ADVISOR_MAX_ACTIONS = 3         # Enter taps per run
+ADVISOR_ACT_MAX_AGE = 10        # seconds after a frame was submitted, past which its Enter is not sent
+ADVISOR_ENTER_STAGES = ("world_settle", "walk", "idle")  # the only stages whose judged frames may ask for Enter
+ADVISOR_MAX_WIDTH = 1280        # advisor frames are decimated to at most this width before they are sent
+ADVISOR_MAX_BYTES = 16 * 1024 * 1024  # a PNG over this is not sent (the client's request limit)
+ADVISOR_FLAG_P = 0.6            # render_defect / error_text value that flags a call
+ADVISOR_FLAG_SCREENS = ("message_box", "black_or_frozen", "other_window")
+ADVISOR_IN_WORLD = ("world_signal", "walk_start", "walk_end", "idle_end")  # controller-side in-world signals
+ENTER_ACTION = "press_enter_to_dismiss_message"
+ADVISOR_QUESTIONS = {
+    "screen": {"type": "choice", "instructions": "Which screen does this screenshot of the Skyrim window show?",
+               "criteria": {
+                   "main_menu": "The Skyrim main menu.",
+                   "loading_screen": "A loading screen (artwork or a model with tips or a progress bar).",
+                   "in_world": "The 3D game world seen from the player's view.",
+                   "message_box": "A message box or dialog with a message and a button such as OK.",
+                   "console_open": "The in-game console is open.",
+                   "black_or_frozen": "An all-black or frozen blank frame.",
+                   "other_window": "A window that is not the Skyrim game screen."}},
+    "render_defect": {"type": "noul", "instructions": (
+        "Are visible rendering defects shown, such as purple or missing textures, stretched or exploded "
+        "meshes, or T-posed or floating actors?")},
+    "error_text": {"type": "noul", "instructions": (
+        "Is an error, warning or missing-requirement message visible on the screen?")},
+    "action": {"type": "choice", "instructions": "What should an operator do next with this screen?",
+               "criteria": {
+                   "none": "Nothing: no input is needed.",
+                   "wait": "Wait: a load or transition is in progress.",
+                   ENTER_ACTION: "A message box is visible and pressing Enter dismisses it."}},
+}
+
+
+def advisor_default(ctx):
+    """The catalogue's world_qa.advisor switch (False when the block is absent)."""
+    import modops
+    block = modops.load_json(ctx.catalogue).get("world_qa")
+    if block is None:
+        return False
+    if not isinstance(block, dict) or not isinstance(block.get("advisor", False), bool):
+        raise modops.ModopsError("catalogue world_qa must be an object with a boolean advisor")
+    return block.get("advisor", False)
+
+
+def advisor_wanted(ctx, args):
+    """Whether go runs the live advisor: --no-world-review always wins, else --world-review or the
+    catalogue's world_qa.advisor."""
+    if getattr(args, "no_world_review", False):
+        return False
+    return bool(getattr(args, "world_review", False)) or advisor_default(ctx)
+
+
+def _studio_client():
+    if str(STUDIO_ROOT) not in sys.path:
+        sys.path.insert(0, str(STUDIO_ROOT))
+    from studio.systemone import SystemOneClient
+    return SystemOneClient()  # auto_start is off: it never starts the service
+
+
+def _parse_answers(answers):
+    """(recorded answers, wants_enter) from one evaluate() result. wants_enter is True only when the
+    action is ENTER_ACTION and the screen is message_box, both at ADVISOR_ACT_P or more."""
+    summary = {}
+    for key in ("screen", "action"):
+        choice, probs = answers[key]["choice"], answers[key]["probabilities"]
+        if choice not in probs:
+            raise ValueError(f"{key}: chosen key absent")
+        summary[key] = {"choice": choice, "probabilities": {k: round(float(v), 4) for k, v in probs.items()}}
+    for key in ("render_defect", "error_text"):
+        summary[key] = round(float(answers[key]["noul"]), 4)
+    screen, action = answers["screen"], answers["action"]
+    wants = (action["choice"] == ENTER_ACTION and action["probabilities"][ENTER_ACTION] >= ADVISOR_ACT_P
+             and screen["choice"] == "message_box" and screen["probabilities"]["message_box"] >= ADVISOR_ACT_P)
+    return summary, wants
+
+
+class LiveAdvisor:
+    """One background worker that asks System One about the newest Skyrim-window screenshot.
+
+    wants_frame() is true only while no frame waits, so the QA thread holds at most one frame ahead.
+    submit() keeps only the newest waiting frame: an older one is dropped and counted, and a scratch
+    frame (one only the advisor uses) has its file deleted with it; a report screenshot's file stays.
+    The worker makes at most ADVISOR_MAX_CALLS evaluate() calls with the ADVISOR_QUESTIONS. A service that
+    is not ready at start ends the advisor with one SYSTEMONE_UNVERIFIED record and no further frames, so
+    the run goes exactly as without it. The worker only proposes the whitelisted Enter, and only for a
+    judged frame from an ADVISOR_ENTER_STAGES stage: claim_enter() hands it to the QA thread, which sends
+    it through the guarded sender and reports back with confirm_action(). stop() ends frames and input at
+    once; evidence() seals the record after join(), and a call still running then is recorded unverified."""
+
+    def __init__(self, client=None, *, clock=time.perf_counter):
+        self._client = client
+        self._clock = clock
+        self._cv = threading.Condition()
+        self._thread = None
+        self._slot = None  # (path, state, monotonic submit time, scratch) of the one waiting frame
+        self._stop = self._down = self._sealed = False
+        self._issued = self._dropped = self._actions = 0
+        self._records = []
+        self._down_record = None
+        self._pending = None  # (record, monotonic submit time) of a judged frame that asks for Enter
+        self._inflight = None  # what evaluate() works on now: the record fields and the start time
+        self._frame_failures = {}
+
+    def start(self):
+        self._thread = threading.Thread(target=self._work, name="LiveAdvisor", daemon=True)
+        self._thread.start()
+
+    @property
+    def running(self):
+        with self._cv:
+            return self._thread is not None and not (self._stop or self._down or self._sealed)
+
+    def accepting(self):
+        with self._cv:
+            return not (self._stop or self._down or self._sealed) and self._issued < ADVISOR_MAX_CALLS
+
+    def wants_frame(self):
+        """True when the QA thread may capture a frame now: the advisor takes frames and none waits."""
+        with self._cv:
+            return (self._slot is None and not (self._stop or self._down or self._sealed)
+                    and self._issued < ADVISOR_MAX_CALLS)
+
+    @property
+    def completed(self):
+        """Number of finished evaluate() calls."""
+        with self._cv:
+            return len(self._records)
+
+    @property
+    def in_flight(self):
+        """True while evaluate() works on a frame."""
+        with self._cv:
+            return self._inflight is not None
+
+    def frame_failed(self, reason):
+        """Count one frame that could not be captured or prepared, by its reason."""
+        with self._cv:
+            self._frame_failures[reason] = self._frame_failures.get(reason, 0) + 1
+
+    def submit(self, path, state, *, scratch=False):
+        """Offer a frame; False when the advisor takes no more frames. A waiting frame it replaces is
+        dropped and counted."""
+        with self._cv:
+            if self._stop or self._down or self._sealed or self._issued >= ADVISOR_MAX_CALLS:
+                if scratch:
+                    try:
+                        Path(path).unlink()
+                    except OSError:
+                        pass  # a leftover scratch file is harmless; the report never lists it
+                return False
+            if self._slot is not None:
+                self._dropped += 1
+                self._discard_slot()
+            self._slot = (str(path), dict(state), time.monotonic(), scratch)
+            self._cv.notify_all()
+            return True
+
+    def _discard_slot(self):
+        """Drop the waiting frame; the advisor's own scratch file goes with it."""
+        if self._slot is not None and self._slot[3]:
+            try:
+                Path(self._slot[0]).unlink()
+            except OSError:
+                pass  # a leftover scratch file is harmless; the report never lists it
+        self._slot = None
+
+    def stop(self):
+        with self._cv:
+            self._stop = True
+            self._discard_slot()
+            self._pending = None
+            self._cv.notify_all()
+
+    def join(self, timeout):
+        if self._thread is not None:
+            self._thread.join(timeout)
+
+    def claim_enter(self):
+        """The record of a judged frame that asks for one Enter tap, or None. Hands it out once, only
+        while running, under the action cap and while the frame is younger than ADVISOR_ACT_MAX_AGE,
+        counted from its submission."""
+        with self._cv:
+            pending, self._pending = self._pending, None
+            if pending is None or self._stop or self._sealed or self._actions >= ADVISOR_MAX_ACTIONS:
+                return None
+            record, submitted_at = pending
+            if time.monotonic() - submitted_at > ADVISOR_ACT_MAX_AGE:
+                record["action_taken"] = "STALE_NOT_SENT"
+                return None
+            return record
+
+    def confirm_action(self, record, outcome):
+        """What the QA thread did with a claimed Enter. A tap whose key-down went out counts toward
+        ADVISOR_MAX_ACTIONS even when the foreground was lost during its hold."""
+        with self._cv:
+            record["action_taken"] = outcome
+            if outcome in ("ENTER_SENT", "ENTER_INTERRUPTED"):
+                self._actions += 1
+
+    def _go_down(self, reason):
+        with self._cv:
+            self._down = True
+            self._discard_slot()
+            self._pending = None
+            self._down_record = {"label": "SYSTEMONE_UNVERIFIED", "reason": reason}
+
+    def _work(self):
+        try:
+            client = self._client or _studio_client()
+            status = client.state()
+        except Exception as exc:  # import or health failure: the advisor is simply unavailable
+            self._go_down(f"{type(exc).__name__}: {exc}")
+            return
+        if status != "ready":
+            self._go_down(f"System One is {status}")
+            return
+        while True:
+            with self._cv:
+                while self._slot is None and not self._stop:
+                    self._cv.wait()
+                if self._stop:
+                    return
+                path, state, submitted_at, _ = self._slot
+                self._slot = None
+                self._issued += 1
+                self._inflight = {"t": state.get("seconds_since_launch"), "stage": state.get("stage"),
+                                  "controller_signal": state.get("controller_signal"), "screenshot": path,
+                                  "started": time.monotonic()}
+            record, wants_enter = self._judge(client, path, state)
+            with self._cv:
+                self._inflight = None
+                if self._sealed:
+                    return  # evidence() already recorded this call as unverified
+                self._records.append(record)
+                offer = wants_enter and state.get("stage") in ADVISOR_ENTER_STAGES
+                self._pending = (record, submitted_at) if offer and not self._stop else None
+
+    def _judge(self, client, path, state):
+        record = {"t": state.get("seconds_since_launch"), "stage": state.get("stage"),
+                  "controller_signal": state.get("controller_signal"), "screenshot": path,
+                  "latency_s": None, "answers": None, "action_taken": None}
+        started = self._clock()
+        error, answers = None, None
+        try:
+            answers = client.evaluate(state, ADVISOR_QUESTIONS, [path])
+            if not answers:
+                error = "no verified answer"
+        except Exception as exc:
+            error = f"{type(exc).__name__}: {exc}"
+        record["latency_s"] = round(self._clock() - started, 2)
+        if answers:
+            try:
+                record["answers"], wants = _parse_answers(answers)
+                return record, wants
+            except (KeyError, TypeError, ValueError) as exc:
+                error = f"unusable answers: {type(exc).__name__}: {exc}"
+        record.update(label="SYSTEMONE_UNVERIFIED", reason=error)
+        return record, False
+
+    def evidence(self):
+        """{"calls": [...], "summary": {...}} for modops-world.json; seals the advisor. A call still
+        running at the join timeout is recorded unverified, with the time it had run."""
+        if self._thread is None:
+            self._go_down("never started: the run ended before the menu settled")
+        with self._cv:
+            self._sealed = True
+            if self._inflight is not None:
+                started = self._inflight.pop("started")
+                self._records.append(dict(self._inflight, label="SYSTEMONE_UNVERIFIED",
+                                          reason="no answer before the join timeout", answers=None,
+                                          action_taken=None, latency_s=round(time.monotonic() - started, 2)))
+                self._inflight = None
+            if self._down:
+                calls = [dict(self._down_record)]
+            else:
+                calls = copy.deepcopy(self._records)
+            latencies = [c["latency_s"] for c in calls if c.get("latency_s") is not None]
+            flagged = []
+            for index, call in enumerate(calls):
+                answers = call.get("answers")
+                if not answers:
+                    continue
+                reasons = [k for k in ("render_defect", "error_text") if answers[k] >= ADVISOR_FLAG_P]
+                if (answers["screen"]["choice"] in ADVISOR_FLAG_SCREENS
+                        and call["controller_signal"] in ADVISOR_IN_WORLD):
+                    reasons.append("screen:" + answers["screen"]["choice"])
+                if reasons:
+                    flagged.append({"index": index, "t": call["t"], "stage": call["stage"],
+                                    "screenshot": call["screenshot"], "reasons": reasons})
+            summary = {
+                "available": not self._down,
+                "calls": 0 if self._down else len(calls),
+                "unverified": 0 if self._down else sum(1 for c in calls if c.get("label")),
+                "median_latency_s": round(statistics.median(latencies), 2) if latencies else None,
+                "max_latency_s": max(latencies) if latencies else None,
+                "actions_taken": self._actions,
+                "frames_dropped": self._dropped,
+                "frame_failures": dict(self._frame_failures),
+                "flagged": flagged,
+                "worker_still_running": self._thread is not None and self._thread.is_alive(),
+            }
+            return {"calls": calls, "summary": summary}
+
+
+def advisor_line(world):
+    """One go line for the live advisor evidence of `world`, or None when the advisor did not run."""
+    advisor = world.get("advisor")
+    if not advisor:
+        return None
+    s = advisor["summary"]
+    if not s["available"]:
+        return "[world] System One advisor unavailable (SYSTEMONE_UNVERIFIED): the stage ran without it"
+    return (f"[world] System One advisor: {s['calls']} calls ({s['unverified']} unverified), median "
+            f"{s['median_latency_s']} s, max {s['max_latency_s']} s, {len(s['flagged'])} flagged, "
+            f"{s['actions_taken']} Enter taps; advisory only, the controller decides")
+
+
+# ---- the probe ------------------------------------------------------------------------------
+
+def _stability():
+    import modops_stability
+    return modops_stability
+
+
+# (name, action, nominal seconds); the walk runs the plan until the nominal total reaches the request
+WALK_PLAN = [("forward", lambda s: s.key("W", 2500), 2.5),
+             ("turn-right", lambda s: s.mouse(400, 0), 0.1),
+             ("forward-short", lambda s: s.key("W", 1500), 1.5),
+             ("turn-left", lambda s: s.mouse(-250, 0), 0.1),
+             ("forward", lambda s: s.key("W", 2000), 2.0),
+             ("turn-right-wide", lambda s: s.mouse(900, 0), 0.1)]
+
+
+def walk_phase(sender, seconds, check, *, stamp=None, on_action=None):
+    """Walk and turn for `seconds` (nominal), calling `check` after every action. Only W is held:
+    no modifier key, so the owner's physical keys cannot combine with an injected one.
+
+    Returns {"seconds", "actions", "refused", "failure", "status", "log"}; refused=True means the
+    foreground guard stopped input (nothing was sent for the refused action) and status is
+    NOT_FOREGROUND. `log` has one {"t", "action"} per action (t from `stamp()`, when given); `on_action(name)`
+    is called before each action."""
+    result = {"seconds": 0.0, "actions": 0, "refused": False, "failure": None, "status": "DONE", "log": []}
+    elapsed = 0.0
+    while elapsed < seconds and not (result["refused"] or result["failure"]):
+        for name, act, cost in WALK_PLAN:
+            if elapsed >= seconds:
+                break
+            entry = {"t": stamp() if stamp else None, "action": name}
+            if on_action:
+                on_action(name)
+            try:
+                act(sender)
+            except ForegroundLost:
+                result["refused"] = True
+                result["log"].append(dict(entry, refused=True))
+                break
+            elapsed += cost
+            result["actions"] += 1
+            result["log"].append(entry)
+            result["failure"] = check()
+            if result["failure"]:
+                break
+    result["seconds"] = round(elapsed, 1)
+    if result["refused"]:
+        result["status"] = "NOT_FOREGROUND"
+    elif result["failure"]:
+        result["status"] = "FAILED"
+    return result
+
+
+def stall_evidence(ctx, st, pid, since, *, sender=None):
+    """Evidence for a main-menu stall, gathered without ever activating Skyrim: a ten-second CPU
+    sample, a Crash Logger thread dump only if Skyrim is already the foreground window (the chord
+    goes through the guarded InputSender, otherwise it is skipped and the reason recorded), a
+    thread-info minidump when no thread dump arrived, the recent SKSE logs and the skse64.log tail."""
+    skse_dir = Path(ctx.ini) / "SKSE"
+    errors = []
+    before = st._process_cpu_seconds(pid)
+    time.sleep(10)
+    after = st._process_cpu_seconds(pid)
+    cpu = None
+    if before is not None and after is not None:
+        cpu = round(after - before, 2)
+    else:
+        errors.append(f"CPU sample unavailable for PID {pid}")
+    sender = sender or InputSender(pid)
+    sent = interrupted = False
+    dump = skipped = None
+    downs = sender.sent
+    try:
+        sender.guard()
+        existing = st._thread_dump_files(ctx)
+        sent_at = time.time()
+        sender.chord(["LCtrl", "LShift", "F12"], 100)
+        sent = True
+    except ForegroundLost as exc:
+        # Focus lost inside the hold: if any key-down went out, Crash Logger may still have seen the chord.
+        interrupted = sender.sent > downs
+        skipped = f"thread dump hotkey {'interrupted' if interrupted else 'skipped'}: {exc}"
+    if sent or interrupted:
+        deadline = time.monotonic() + DUMP_WAIT
+        while dump is None:
+            new = [p for p in st._thread_dump_files(ctx) - existing if p.stat().st_mtime > sent_at]
+            if new:
+                dump = str(max(new, key=lambda p: p.stat().st_mtime))
+            elif time.monotonic() >= deadline:
+                errors.append(f"no new Crash Logger thread dump within {DUMP_WAIT} seconds")
+                break
+            else:
+                time.sleep(min(1, max(0, deadline - time.monotonic())))
+    minidump = None if dump else st._write_minidump(ctx, pid)
+    try:
+        log = skse_dir / "skse64.log"
+        tail = (log.read_text(encoding="utf-8", errors="replace").splitlines()[-4:]
+                if log.stat().st_mtime >= since else [])
+    except OSError:
+        tail = []
+    return {"cpu_seconds_in_10s": {str(pid): cpu} if cpu is not None else {}, "thread_dump_sent": sent,
+            "thread_dump_interrupted": interrupted,
+            "thread_dumps": [dump] if dump else [], "thread_dump_skipped": skipped,
+            "errors": errors, "minidump": minidump, "skse_tail": tail,
+            "recent_logs": st._recent_skse_logs(skse_dir, since)}
+
+
+def _base_result():
+    return {"schema": "modops.worldqa.v5", "status": "UNVERIFIED", "crashed": False, "verified": False,
+            "process_alive": False, "reason": None, "stage": "loading", "cell": SCENARIO_CELL,
+            "mode": COC_TOOL, "evidence": {}, "screenshots": [], "crash": None}
+
+
+def mo2_running():
+    """True when any ModOrganizer.exe process exists (tasklist, no console window)."""
+    if os.name != "nt":
+        return False
+    result = subprocess.run(["tasklist", "/FI", "IMAGENAME eq ModOrganizer.exe", "/NH"],
+                            capture_output=True, text=True, timeout=15,
+                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    return "modorganizer.exe" in result.stdout.lower()
+
+
+def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advisor=None):
+    """The launch and the phases. Fills `res`; returns when done or on the first failure.
+
+    res["evidence"] is the calibration record: launch time, a timeline (seconds since launch) of every
+    phase, kDataLoaded, the CocOnLoad.dll load line, the Papyrus freezing/thawing lines, CPU / log-size
+    samples, the walk actions and every change of the foreground state."""
+    from modops import skyrim_running
+    evidence = res["evidence"]
+
+    def finish(reason, status=None, **extra):
+        status = status or ("CRASH" if reason in CRASH_REASONS else "UNVERIFIED")
+        res.update(status=status, crashed=status == "CRASH", verified=status == "PASS", reason=reason, **extra)
+        return True
+
+    try:
+        original_pids = st.skyrim_pids()
+    except DRIVER_ERRORS as exc:
+        finish("QA_DRIVER_UNVERIFIED", error=f"{type(exc).__name__}: {exc}")
+        return
+    if original_pids:
+        finish("SKYRIM_ALREADY_RUNNING")
+        return
+    baseline = st.latest_crash(ctx)
+    baseline_mtime = baseline["mtime"] + 0.0001 if baseline else time.time()
+    command = [str(ctx.mo2 / "ModOrganizer.exe"), "-p", ctx.profile, "moshortcut://:SKSE"]
+    mo2 = None
+    state = {"pid": None, "launched": 0.0, "watch": None, "sampled": 0.0, "foreground": None,
+             "phase": "launch", "signal": None, "walk_action": None, "advised": float("-inf"), "advice_n": 0}
+
+    def since_launch():
+        return round(time.time() - state["launched"], 1)
+
+    def mark(event):
+        state["signal"] = event
+        evidence.setdefault("timeline", []).append({"t": since_launch(), "event": event})
+
+    def track_foreground():
+        """Record every change of 'Skyrim is the foreground window' (calibration evidence)."""
+        on = _foreground_pid() == state["pid"]
+        if on != state["foreground"]:
+            state["foreground"] = on
+            evidence.setdefault("foreground", []).append({"t": since_launch(), "skyrim": on})
+
+    def check():
+        """Health check; True after recording the failure into `res`."""
+        pid = state["pid"]
+        if pid is not None and pid not in st.skyrim_pids():
+            return finish("PROCESS_EXIT", crash=st.latest_crash(ctx, after=baseline_mtime))
+        dialog = st.skyrim_dll_dialog()
+        if dialog:
+            return finish("DLL_DIALOG", dlls=st._dialog_dlls(ctx, dialog), dialog=dialog)
+        crash = st.latest_crash(ctx, after=baseline_mtime)
+        if crash:
+            return finish("NEW_CRASH_LOG", crash=crash)
+        if pid is not None:
+            track_foreground()
+        return False
+
+    def sample(label):
+        evidence.setdefault("calibration", {}).setdefault("samples", []).append(
+            dict(calibration_sample(ctx, st, state["pid"], state["launched"]), label=label,
+                 advisor_in_flight=advisor.in_flight if advisor is not None else None))
+        state["sampled"] = time.monotonic()
+
+    def skylink_sample(label):
+        """Read-only SkyLink sample of the owned game. Evidence only: it never decides the status."""
+        sky = evidence["skylink"]
+        if not (sky["enabled"] and sky["plugin_loaded"]):
+            return
+        import modops_skylink as skylink
+        try:
+            reply = skylink.world_state(state["pid"], timeout=SKYLINK_TIMEOUT)
+        except Exception as exc:  # evidence only: a sampler bug must not abort the QA run
+            reply = {"status": "UNVERIFIED", "reason": f"sampler raised {type(exc).__name__}", "loaded": False}
+        sky["samples"].append(dict(reply, t=round(since_launch(), 1), label=label))
+
+    def wait(seconds, until=None):
+        """Sleep in CHECK_EVERY steps with health checks; True means a failure was recorded.
+        `until` ends the wait early without a failure."""
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            time.sleep(min(CHECK_EVERY, max(0, end - time.monotonic())))
+            if check():
+                return True
+            if state["watch"]:
+                state["watch"].poll()
+            if time.monotonic() - state["sampled"] >= SAMPLE_EVERY:
+                sample("wait")
+            advise()
+            if until and until():
+                break
+        return False
+
+    def shot(label):
+        if not screenshots or state["pid"] is None:
+            return
+        out = capture_window(state["pid"], run_dir / f"{label}.png")
+        out["label"] = label
+        out["t"] = since_launch()
+        res["screenshots"].append(out)
+        if advisor is not None and "path" in out:
+            advisor.submit(out["path"], frame_state())
+
+    def frame_state():
+        """The short state dict System One sees with a frame."""
+        return {"stage": state["phase"], "seconds_since_launch": since_launch(),
+                "controller_signal": state["signal"], "walk_action": state["walk_action"]}
+
+    def advise():
+        """Advisor duty on the QA thread: an extra Skyrim-window screenshot every ADVISOR_EVERY seconds
+        while Skyrim is the foreground window and no earlier frame waits, then the one whitelisted input
+        it may ask for, sent through the guarded sender. Never changes `res`."""
+        if advisor is None or not advisor.running:
+            return
+        now = time.monotonic()
+        if now - state["advised"] >= ADVISOR_EVERY and advisor.wants_frame() and _foreground_pid() == state["pid"]:
+            state["advised"] = now
+            state["advice_n"] += 1
+            out = capture_window(state["pid"], run_dir / f"advisor-{state['advice_n']:03d}.png",
+                                 max_width=ADVISOR_MAX_WIDTH, max_bytes=ADVISOR_MAX_BYTES)
+            if "path" in out:
+                advisor.submit(out["path"], frame_state(), scratch=True)
+            else:
+                advisor.frame_failed(out["error"])
+        request = advisor.claim_enter()
+        if request is not None:
+            sent_before = sender.sent
+            try:
+                sender.key("Enter")
+                advisor.confirm_action(request, "ENTER_SENT")
+                evidence.setdefault("advisor_input", []).append({"t": since_launch(), "key": "Enter"})
+            except ForegroundLost:
+                if sender.sent > sent_before:  # the key-down went out before the foreground was lost
+                    advisor.confirm_action(request, "ENTER_INTERRUPTED")
+                    evidence.setdefault("advisor_input", []).append(
+                        {"t": since_launch(), "key": "Enter", "interrupted": True})
+                else:
+                    advisor.confirm_action(request, "REFUSED_NOT_FOREGROUND")
+
+    def walk_check():
+        failure = check()
+        if not failure:
+            advise()
+        return failure
+
+    def coc_failure():
+        """The CocOnLoad.log line that says the plugin could not deliver `coc riverwood`, or None."""
+        return coc_command_failure(ctx, state["launched"])
+
+    try:
+        state["launched"] = time.time()
+        state["sampled"] = time.monotonic()
+        evidence["launched_at"] = dt.datetime.fromtimestamp(state["launched"], dt.timezone.utc).isoformat()
+        evidence["launched_at_local"] = dt.datetime.fromtimestamp(state["launched"]).astimezone().isoformat()
+        mo2 = subprocess.Popen(command, cwd=ctx.mo2)
+        deadline = time.monotonic() + 90
+        while time.monotonic() < deadline and not skyrim_running():
+            time.sleep(2)
+        if not skyrim_running():
+            finish("GAME_NOT_LAUNCHED", crash=st.latest_crash(ctx, after=baseline_mtime))
+            return
+        owned = sorted(st.skyrim_pids() - original_pids)
+        state["pid"] = owned[0] if owned else None
+        if state["pid"] is None:
+            finish("QA_DRIVER_UNVERIFIED", error="no new SkyrimSE.exe PID after launch")
+            return
+        mark("skyrim_started")
+        state["watch"] = SignalWatch(ctx, state["launched"])
+        sender = InputSender(state["pid"])
+        state["phase"] = "main_menu_wait"
+
+        # -- main menu (SKSE kDataLoaded)
+        loaded = False
+        menu_end = time.monotonic() + st.MENU_TIMEOUT
+        while time.monotonic() < menu_end:
+            time.sleep(2)
+            if check():
+                return
+            state["watch"].poll()
+            advise()
+            if st._data_loaded(ctx, state["launched"]):
+                loaded = True
+                break
+        if not loaded:
+            finish("MAIN_MENU_TIMEOUT", stall=stall_evidence(ctx, st, state["pid"], state["launched"]),
+                   crash=st.latest_crash(ctx, after=baseline_mtime))
+            return
+        evidence["data_loaded"] = True
+        mark("data_loaded")
+        coc = coc_plugin_evidence(ctx, state["launched"])
+        evidence.setdefault("coc_on_load", {}).update(coc)
+        # Sampling needs this launch's verified QA install: a permanently enabled SkyLink is never sampled.
+        qa_enabled = res["evidence"].get("skylink_qa", {}).get("status") == "enabled"
+        sky = {"enabled": skylink_enabled(ctx) and qa_enabled, "plugin": None, "plugin_loaded": False, "samples": []}
+        if sky["enabled"]:
+            sky["plugin"] = skse_plugin_loaded(ctx, state["launched"], SKYLINK_PLUGIN)
+            sky["plugin_loaded"] = sky["plugin"]["loaded"]
+        evidence["skylink"] = sky
+        if not coc["loaded"]:
+            res.update(process_alive=True)
+            finish("COC_PLUGIN_NOT_LOADED")
+            return
+        mark("coc_plugin_loaded")
+        state["phase"] = "menu_settle"
+        if wait(st.MENU_SETTLE):
+            return
+        sample("menu")
+        mark("menu_settled")
+        if advisor is not None:
+            advisor.start()  # the advisor judges the world stages, so it starts once the menu has settled
+
+        # -- the world: COC On Load enters it by itself (this module sends nothing), so the run keeps
+        # waiting for the world even when the owner is on the desktop; only the walk needs the
+        # foreground. Skyrim is never activated.
+        res["stage"] = "world"
+        state["phase"] = "world_wait"
+        watch = state["watch"]
+        if wait(WORLD_TIMEOUT, until=lambda: watch.done or bool(coc_failure())):
+            return
+        failure_line = None if watch.done else coc_failure()
+        if failure_line:
+            evidence["coc_on_load"]["failure_line"] = failure_line
+            res.update(process_alive=True)
+            finish("COC_COMMAND_NOT_DELIVERED")
+            return
+        if not (watch.done or watch.poll()):
+            finish("WORLD_TIMEOUT", crash=st.latest_crash(ctx, after=baseline_mtime))
+            return
+        evidence["world_signal"] = "papyrus VM freezing/thawing"
+        mark("world_signal")
+        sample("signal")
+        skylink_sample("world_signal")
+        state["phase"] = "world_settle"
+        if wait(WORLD_SETTLE):
+            return
+        shot("arrival")
+
+        # -- walk
+        mark("walk_start")
+        state["phase"] = "walk"
+        walk = walk_phase(sender, walk_seconds, walk_check, stamp=since_launch,
+                          on_action=lambda name: state.update(walk_action=name))
+        state["walk_action"] = None
+        res["walk"] = {k: walk[k] for k in ("seconds", "actions", "refused", "status", "log")}
+        mark("walk_end")
+        if walk["failure"]:
+            return
+        shot("after-walk")
+        skylink_sample("after_walk")
+        state["phase"] = "idle"
+
+        # -- idle
+        if wait(idle_seconds):
+            return
+        shot("final")
+        sample("final")
+        skylink_sample("idle")
+        mark("idle_end")
+        crash = st.latest_crash(ctx, after=baseline_mtime)
+        if crash:
+            finish("NEW_CRASH_LOG", crash=crash)
+            return
+        if state["pid"] not in st.skyrim_pids():
+            finish("PROCESS_EXIT")
+            return
+        res.update(process_alive=True)
+        if walk["refused"]:
+            finish("NOT_FOREGROUND", error="the walk was skipped: the foreground window was not Skyrim")
+        elif WORLD_SIGNAL_CALIBRATED:
+            finish("ALIVE", status="PASS")
+        else:
+            finish("WORLD_UNCALIBRATED")
+    except DRIVER_ERRORS as exc:
+        finish("QA_DRIVER_UNVERIFIED", error=f"{type(exc).__name__}: {exc}",
+               crash=st.latest_crash(ctx, after=baseline_mtime))
+    finally:
+        if advisor is not None:
+            advisor.stop()  # no frames and no input from here on
+        if state["watch"]:
+            evidence["papyrus"] = state["watch"].evidence()
+        if "coc_on_load" in evidence:
+            evidence["coc_on_load"]["log_tail"] = coc_log_tail(ctx, state["launched"])
+        try:
+            try:
+                try:
+                    st.stop_owned_skyrim(original_pids)
+                except DRIVER_ERRORS as exc:
+                    evidence["cleanup_error"] = f"stop_owned_skyrim: {type(exc).__name__}: {exc}"
+            finally:
+                if mo2 is not None and mo2.poll() is None:
+                    mo2.terminate()
+                    try:
+                        mo2.wait(timeout=10)
+                    except subprocess.TimeoutExpired:
+                        mo2.kill()
+        finally:
+            if advisor is not None:
+                advisor.join(ADVISOR_JOIN)
+                res["advisor"] = advisor.evidence()
+
+
+def live_world_probe(ctx, *, walk_seconds=WALK_SECONDS, idle_seconds=IDLE_SECONDS,
+                     screenshots=True, review=False, advisor_client=None, holder=None):
+    """One QA launch: main menu -> disposable Riverwood -> walk -> idle -> stop.
+
+    The world is entered by the QA mod COC On Load (ensure_qa_mod), enabled in modlist.txt for this
+    launch only; nothing is typed, so the run waits for the world even when Skyrim is not foreground
+    (the walk is skipped and the run ends UNVERIFIED NOT_FOREGROUND). modlist.txt, plugins.txt and the
+    inis are restored on every path. Returns a dict with status (PASS | CRASH | UNVERIFIED), reason,
+    stage, cell, evidence, screenshots, the crash-to-mod mapping and, with review=True, the System One
+    live advisor's evidence under "advisor" (advisory only, see LiveAdvisor; needs screenshots=True;
+    advisor_client replaces the studio client). No saves are loaded; the engine autosaves are switched off
+    for the launch. A stale
+    override from a killed run is restored first, but a running ModOrganizer.exe ends the call before
+    anything is touched (UNVERIFIED MO2_ALREADY_RUNNING, setup stage). A QA plugin that is not pinned,
+    fails its SHA256 or SKSE header check is reported as QA_TOOL_REFUSED (setup stage, nothing launched);
+    a failed override
+    write is rolled back and reported as QA_DRIVER_UNVERIFIED; a failed restore (RestoreFailed or any
+    OSError on exit) propagates."""
+    st = _stability()
+    profile = Path(ctx.profile_dir)
+    run_dir = profile / "modops-worldqa" / dt.datetime.now().strftime("%Y%m%d-%H%M%S")
+    res = _base_result()
+    if holder is not None:
+        holder["res"] = res  # the dict the run fills: still there when the run raises
+    res["evidence_dir"] = str(run_dir)
+    # Before any profile file is touched: a running MO2 hands the launch to its primary instance, which
+    # keeps its own in-memory profile (the QA modlist is never read) and would rewrite the lists.
+    try:
+        mo2_busy = mo2_running()
+    except DRIVER_ERRORS as exc:
+        res.update(reason="QA_DRIVER_UNVERIFIED", stage="setup", error=f"{type(exc).__name__}: {exc}")
+        return res
+    if mo2_busy:
+        res.update(reason="MO2_ALREADY_RUNNING", stage="setup",
+                   error="ModOrganizer.exe is already running; close MO2 and run go again. Nothing was modified.")
+        return res
+    restore_stale_overrides(profile)
+    warning = skylink_profile_warning(ctx)  # before QaModList: reads the owner's own modlist.txt
+    if warning:
+        res["evidence"]["skylink_profile_warning"] = warning
+    try:
+        with contextlib.ExitStack() as stack:
+            try:
+                for name, settings in ini_overrides().items():
+                    stack.enter_context(ProfileIni(profile / name, settings))
+                res["evidence"]["coc_on_load"] = ensure_qa_mod(ctx)
+                # Never raises: a refused SkyLink is recorded and the launch goes on without it.
+                sky_qa = ensure_skylink_qa(ctx)
+                res["evidence"]["skylink_qa"] = sky_qa
+                sky_on = sky_qa["status"] == "enabled"
+                qa_mods = [SKYLINK_MOD, COC_MOD] if sky_on else [COC_MOD]
+                stack.enter_context(ProfileFile(profile / "plugins.txt"))
+                # a refused SkyLink is force-disabled: an owner-enabled line must not load it
+                stack.enter_context(QaModList(profile / "modlist.txt", qa_mods,
+                                              disable=() if sky_on else (SKYLINK_MOD,)))
+            except RestoreFailed:
+                raise
+            except QaToolError as exc:
+                res.update(reason="QA_TOOL_REFUSED", stage="setup", error=str(exc))
+            except DRIVER_ERRORS as exc:
+                res.update(reason="QA_DRIVER_UNVERIFIED", stage="setup", error=f"{type(exc).__name__}: {exc}")
+            else:
+                _run(ctx, st, res, walk_seconds=walk_seconds, idle_seconds=idle_seconds,
+                     screenshots=screenshots, run_dir=run_dir,
+                     advisor=LiveAdvisor(advisor_client) if review and screenshots else None)
+                # the QA mod is still enabled here: a crash in CocOnLoad.dll maps to it
+                res["crash"] = crash_mod_report(ctx, res.get("crash"))
+    finally:
+        # The game is stopped and the profile files restored: now the crash mapping.
+        res["crash"] = crash_mod_report(ctx, res.get("crash"))
+    return res
+
+
+def attempt_chain(result):
+    """'coc_on_load: WORLD_TIMEOUT' for go output."""
+    return ", ".join(f"{a['mode']}: {a['reason']}" for a in result.get("attempts", []))
+
+
+def crash_message(world):
+    """One line for go when the status is CRASH: reason, the DLLs named by an error dialog, and the
+    probable mod (marked when it comes from a stack-scan frame, a weaker clue than a probable frame)."""
+    mapping = (world.get("crash") or {}).get("mapping") or {}
+    mod = mapping.get("probable_mod")
+    culprit = "unknown" if not mod else mod + (" (stack-scan frame)" if mapping.get("stack_source") == "S" else "")
+    parts = [f"in-world QA crashed ({world['reason']})"]
+    if world.get("dlls"):
+        parts.append("error dialog names " + ", ".join(world["dlls"]))
+    parts.append(f"probable mod: {culprit}")
+    return "; ".join(parts) + "; see modops-world.json and modops-worldqa/"
+
+
+def prune_runs(profile_dir, keep):
+    """Delete all but the newest `keep` <profile>/modops-worldqa/<YYYYMMDD-HHMMSS> run folders."""
+    root = Path(profile_dir) / "modops-worldqa"
+    try:
+        runs = sorted((p for p in root.iterdir() if p.is_dir() and re.fullmatch(r"\d{8}-\d{6}", p.name)),
+                      key=lambda p: p.name, reverse=True)
+    except OSError:
+        return []
+    for old in runs[keep:]:
+        shutil.rmtree(old, ignore_errors=True)
+    return [p.name for p in runs[keep:]]
+
+
+def world_qa(ctx, **kwargs):
+    """live_world_probe once (kwargs go to it). Saves are backed up before the launch. Keeps the newest
+    KEEP_BACKUPS run folders. Writes the one result file <profile>/modops-world.json, also when the probe
+    raises (then with "aborted": the exception) before the exception propagates. A main-menu stall or a
+    world timeout is never retried: the same mods stall the same menu."""
+    import modops
+    prune_runs(ctx.profile_dir, modops.KEEP_BACKUPS)
+    attempts, aborted, res = [], None, None
+    probe = {}  # live_world_probe stores its result here before the run, so a raise keeps the evidence
+    try:
+        modops.backup_saves(ctx)
+        res = live_world_probe(ctx, holder=probe, **kwargs)
+        attempts.append({"mode": COC_TOOL, "status": res["status"], "reason": res["reason"],
+                         "evidence": res["evidence"]})
+    except BaseException as exc:
+        aborted = f"{type(exc).__name__}: {exc}"
+        raise
+    finally:
+        out = res if res is not None else (probe["res"] if "res" in probe else _base_result())
+        out["attempts"] = attempts
+        if aborted:
+            # A run that had already passed is not verified once the restore or a later step aborted.
+            out["run_status"] = out["status"]
+            out["status"] = "UNVERIFIED"
+            out["aborted"] = aborted
+        try:
+            path = Path(ctx.profile_dir) / "modops-world.json"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("w", encoding="utf-8", newline="\n") as f:
+                json.dump(out, f, indent=1, ensure_ascii=False, default=str)
+                f.write("\n")
+        except OSError:
+            if not aborted:
+                raise  # the original exception outranks a failed report write
+    return out

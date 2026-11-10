@@ -1,13 +1,7 @@
 {
   "schema": "modops.rules.v1",
   "translation_mod": "CHT - Updated Mod Translations 20260925",
-  "keep_disabled": [
-    {
-      "mod_glob": "Auto Input Switch*",
-      "reason": "both hooks fail on 1.7.104 (1.3.1 is the latest); it switches nothing",
-      "evidence": "2026-11-08 AutoInputSwitch.log: [critical] Failed to install hooks"
-    }
-  ],
+  "keep_disabled": [],
   "fomod_choices": {
     "89496:807132": [
       "Body Types / Female Body Type / CBBE 3BA",
@@ -16,6 +10,66 @@
     ],
     "192919:824500": [
       "current Steam version"
+    ],
+    "135836:810203": [
+      "Seasons / Seasons / Non Seasonal plants",
+      "Plants / Deathbell / Non-glowing default",
+      "Plants / Mountain Flowers / Default",
+      "Plants / Dragon Tongue / Dark Orange color",
+      "Plants / Dragon Tongue glow / off: No glow",
+      "Plants / Nightshade / Default",
+      "Plants / Snow Berries / Default",
+      "Plants / Stone Crop / Default",
+      "Plants / Sword Ferns / Default",
+      "Plants / Tundra Cotton / Default",
+      "Plants / Pine Shrubs / Default"
+    ],
+    "115525:578228": [
+      "Selet weapon types / install all /"
+    ],
+    "159903:685049": [
+      "Darenii's Magic Mods / Choose what you need /",
+      "Kittytail's Magic Mods / Choose what you need / Holy Templar Magic"
+    ],
+    "47204:546031": [
+      "main options / versions / damaged",
+      "damaged / ruins / Default"
+    ],
+    "48217:622403": [
+      "Step2 / Options / Main Files",
+      "Step2 / Options / Doors ESPFE",
+      "Step2 / Options / Banner ESPFE"
+    ],
+    "64743:272561": [
+      "Step1 / Battlemap Flags / Fancy Embroidery 2K"
+    ],
+    "28786:105635": [
+      "Step1 / Bed Pillow / Weathered"
+    ],
+    "67266:763329": [
+      "Main / Main / Lux Orbis",
+      "Lux Orbis / General / Whiterun Simple 3D Wooden Trellis"
+    ],
+    "38944:160166": [
+      "Menu Sounds / Blade menu sounds / Paper rustle",
+      "Menu Sounds / Menu button sounds / Scribbly sounds",
+      "Menu Sounds / Confirm and cancel sounds / Papery sounds",
+      "Mouseover Sounds / Mouseover sound / Pen tap",
+      "Map Sounds / Map marker sounds / Pencily",
+      "Journal Sounds / Journal Sounds / My new journal sounds",
+      "Quest Sounds / Quest Messages / Page turn updates",
+      "Quest Sounds / Quest Activation / Scribbly",
+      "Quest Sounds / Objective Update / Scribbly",
+      "Other / Discovery sound / Writing sounds",
+      "Other / Level up and skill increase sounds / Page turning, blown by wind"
+    ],
+    "143141:601198": [
+      "Underwater Loop and Swimming Sounds / Underwater Loop / Underwater Loop",
+      "Underwater Loop and Swimming Sounds / Swimming Sounds / New Swimming Sounds"
+    ],
+    "94526:811870": [
+      "Statues selection / Select the statues to install /",
+      "Patches / Patches / Mars and Minerva - Bound Until Death quest patch"
     ]
   },
   "fomod_preferences": [

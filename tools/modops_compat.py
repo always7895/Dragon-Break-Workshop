@@ -280,11 +280,19 @@ def inspect_dlls(ctx, *, parser=None, inventory=None):
                 if header.get("status") == "UNREADABLE":
                     _unreadable(unreadable, mod, dll, PermissionError(reason), "skse_file")
                 if status != "UNREADABLE" and effective and log["runtime_matches"] and log["mtime"] > reference:
-                    for event in log["events"]:
-                        if _log_path_matches(ctx, event["plugin_path"], dll):
-                            evidence = event
-                    if evidence:
-                        status, reason = evidence["status"], evidence["line"]
+                    matching = [event for event in log["events"]
+                                if _log_path_matches(ctx, event["plugin_path"], dll)]
+                    if matching:
+                        no_version = lambda event: bool(re.search(
+                            r"(?i)\bno version data\b", event["line"]))
+                        if header.get("skse_exports_absent") and all(map(no_version, matching)):
+                            evidence = matching[-1]
+                            status, reason = "NON_PLUGIN", evidence["line"]
+                        else:
+                            decisive = [event for event in matching if not no_version(event)]
+                            evidence = (decisive[-1] if header.get("skse_exports_absent") and decisive
+                                        else matching[-1])
+                            status, reason = evidence["status"], evidence["line"]
                 if status != "UNREADABLE" and uncertain_winner:
                     status, reason = "UNKNOWN", "higher-priority provider unreadable; winning DLL unverified"
             except PermissionError as exc:
@@ -480,7 +488,7 @@ def _implicit_masters(ctx, inventory):
     return list(dict.fromkeys(name.casefold() for name in names))
 
 
-def compat(ctx, entries=None, *, fix=False, snapshot_fn=None, write_reports=True):
+def compat(ctx, entries=None, *, fix=False, snapshot_fn=None, write_reports=True, payload=None):
     inventory = _inventory(ctx)
     unreadable = inventory["unreadable"]
     if entries is None:
@@ -598,6 +606,8 @@ def compat(ctx, entries=None, *, fix=False, snapshot_fn=None, write_reports=True
               "unreadable": unreadable, "unreadable_count": len(unreadable),
               "would_disable": eligible, "disabled": [], "snapshot": None,
               "external_artifacts": [a for key in ("<overwrite>", "<game data>", "<profile evidence>") for a in by_mod[key]]}
+    if payload is not None:
+        result["payload"] = payload
     if fix and eligible:
         result["snapshot"] = disable_mods(ctx, eligible, snapshot_fn=snapshot_fn)
         result["disabled"] = eligible

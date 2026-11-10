@@ -39,7 +39,7 @@ class FakeMO2:
             mo2=str(self.mo2), game_root=str(self.game), ini_dir=str(self.ini),
             downloads=str(self.mo2 / "downloads"), backup_dir=str(self.base / "backups"),
             tools_dir=str(self.base / "tools"), profile="Smoke", catalog=str(self.base / "catalog.json"),
-            dry_run=False, wait_seconds=0, launch_timeout=0, apply=False)
+            dry_run=False, wait_seconds=0, launch_timeout=0, apply=False, no_world_qa=True, world_review=False)
         self.ctx = modops.Context(self.args)
         self.ctx.rules = {}
 

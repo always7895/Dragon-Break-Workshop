@@ -1,4 +1,37 @@
-"""Minimal offline MO2 file/plugin conflict analysis. No third-party packages."""
+"""Offline MO2 conflicts and the shared TES4/GRUP/subrecord walkers.
+
+Conflict and capacity scans seek over record bodies; translation maps files and
+enters only relevant groups. Entered group/subrecord boundaries and XXXX ownership
+are strict. Report consumers retain explicit parse errors, never silent truncation.
+Skipped groups and compressed payload validity are outside header-only validation.
+"""
+
+# Adapted from https://github.com/WingedGuardian/skyrim-ai-assistant-toolkit, tools/esp_records.py
+# at 206de466b50f9ddc7d00f0e805e14d092f184db5: PluginError, subrecs, masters,
+# and parse.walk boundary/depth checks. MIT; upstream notice retained below.
+# Changes: lazy stream/mmap traversal, selective payload reads, cp1252 masters,
+# iterative group stack and DIAL context; no eager plugin materialization.
+#
+# MIT License
+# Copyright (c) 2026 WingedGuardian
+#
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+#
+# The above copyright notice and this permission notice shall be included in all
+# copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+# SOFTWARE.
 
 from __future__ import annotations
 
@@ -92,30 +125,142 @@ def scan_files(mods: Path, ordered, expected_winners=None):
     return conflicts
 
 
-def _header_masters(handle, content_size):
-    """Parse only TES4 header subrecords, including extended XXXX sizes."""
-    data = handle.read(min(content_size, 16 * 1024 * 1024))
-    result = []
-    offset, big_size = 0, None
-    while offset + 6 <= len(data):
-        kind = data[offset:offset + 4]
-        size = int.from_bytes(data[offset + 4:offset + 6], "little")
-        offset += 6
+MAX_GROUP_DEPTH = 64
+COMPRESSED = 0x00040000
+
+
+class PluginError(ValueError):
+    """Malformed plugin structure, with an offset rather than silent truncation."""
+
+
+def iter_subrecords(source, end=None, *, wanted=None):
+    """Yield (tag, payload), strictly bounding XXXX to one ordinary subrecord.
+
+    Bytes/bytearrays are record bodies and use direct buffer unpacking; yielded
+    payloads are always bytes. Streams start at their current position and end at
+    the supplied absolute boundary. Unwanted stream payloads are sought over.
+    """
+    buffered = isinstance(source, (bytes, bytearray))
+    if buffered:
+        buffer = memoryview(source) if isinstance(source, bytearray) else source
+        pos = 0
+        if end is None:
+            end = len(buffer)
+    else:
+        pos = source.tell()
+        if end is None:
+            source.seek(0, 2)
+            end = source.tell()
+            source.seek(pos)
+    big = None
+    while pos < end:
+        if pos + 6 > end:
+            raise PluginError(f"truncated subrecord header at offset {pos}")
+        if buffered:
+            if pos + 6 > len(buffer):
+                raise PluginError(f"truncated subrecord header at offset {pos}")
+            kind, count = struct.unpack_from("<4sH", buffer, pos)
+        else:
+            source.seek(pos)
+            header = source.read(6)
+            if len(header) != 6:
+                raise PluginError(f"truncated subrecord header at offset {pos}")
+            kind, count = struct.unpack("<4sH", header)
         if kind == b"XXXX":
-            if size != 4 or offset + 4 > len(data):
-                break
-            big_size = int.from_bytes(data[offset:offset + 4], "little")
-            offset += 4
+            if count != 4 or big is not None or pos + 10 > end:
+                raise PluginError(f"malformed XXXX at offset {pos}")
+            if buffered:
+                if pos + 10 > len(buffer):
+                    raise PluginError(f"truncated XXXX at offset {pos}")
+                big = struct.unpack_from("<I", buffer, pos + 6)[0]
+            else:
+                payload = source.read(4)
+                if len(payload) != 4:
+                    raise PluginError(f"truncated XXXX at offset {pos}")
+                big = struct.unpack("<I", payload)[0]
+            pos += 10
             continue
-        if big_size is not None:
-            size = big_size
-            big_size = None
-        if offset + size > len(data):
-            break
+        if big is not None:
+            count, big = big, None
+        following = pos + 6 + count
+        if following > end:
+            raise PluginError(f"subrecord payload exceeds containing record at offset {pos}")
+        if wanted is None or kind in wanted:
+            payload = bytes(buffer[pos + 6:following]) if buffered else source.read(count)
+            if len(payload) != count:
+                raise PluginError(f"truncated subrecord payload at offset {pos}")
+            yield kind, payload
+        pos = following
+    if big is not None:
+        raise PluginError(f"dangling XXXX at offset {pos}")
+
+
+def read_tes4(stream, size):
+    """Read TES4 metadata; preserve raw MAST bytes alongside decoded master names."""
+    stream.seek(0)
+    header = stream.read(24)
+    if size < 24 or len(header) != 24:
+        raise PluginError("plugin smaller than TES4 record header")
+    if header[:4] != b"TES4":
+        raise PluginError("plugin does not start with TES4")
+    count, flags = struct.unpack_from("<II", header, 4)
+    end = 24 + count
+    if end > size:
+        raise PluginError("TES4 header exceeds file")
+    result = {"masters": [], "raw_masters": [], "flags": flags, "start": end,
+              "version": None, "records": None}
+    for kind, payload in iter_subrecords(stream, end, wanted={b"MAST", b"HEDR"}):
         if kind == b"MAST":
-            result.append(data[offset:offset + size].rstrip(b"\0").decode("cp1252", "replace"))
-        offset += size
+            result["raw_masters"].append(payload)
+            result["masters"].append(payload.rstrip(b"\0").decode("cp1252", "replace"))
+        elif len(payload) >= 8:
+            result["version"], result["records"] = struct.unpack_from("<fI", payload)
     return result
+
+
+def iter_records(stream, size, pos, *, top=None):
+    """Yield (offset, tag, flags, FormID, end, dial_pos) without reading bodies.
+
+    Both file streams and read-only mmap work. An excluded type-0 group is
+    skipped as a unit; entered groups enforce their own boundaries and depth.
+    DIAL context is inherited by its INFO group, then restored on group exit.
+    """
+    stack = [(size, None)]
+    dial_pos = None
+    while stack:
+        boundary, previous_dial = stack[-1]
+        if pos == boundary:
+            stack.pop()
+            dial_pos = previous_dial
+            continue
+        if pos + 24 > boundary:
+            raise PluginError(f"truncated GRUP/record header at offset {pos}")
+        stream.seek(pos)
+        header = stream.read(24)
+        if len(header) != 24:
+            raise PluginError(f"truncated GRUP/record header at offset {pos}")
+        kind, count = header[:4], struct.unpack_from("<I", header, 4)[0]
+        if kind == b"GRUP":
+            end = pos + count
+            if count < 24 or end > boundary:
+                raise PluginError(f"bad GRUP size at offset {pos}")
+            if len(stack) > MAX_GROUP_DEPTH:
+                raise PluginError(f"GRUP nesting exceeds {MAX_GROUP_DEPTH} at offset {pos}")
+            label, group_type = header[8:12], struct.unpack_from("<I", header, 12)[0]
+            if top is not None and group_type == 0 and label not in top:
+                pos = end
+                continue
+            stack.append((end, dial_pos))
+            pos += 24
+            continue
+        end = pos + 24 + count
+        if end > boundary:
+            raise PluginError(f"record extends outside containing GRUP at offset {pos}")
+        flags, form_id = struct.unpack_from("<II", header, 8)
+        if kind == b"DIAL":
+            dial_pos = pos
+        yield pos, kind, flags, form_id, end, dial_pos
+        pos = end
 
 
 def plugin_records(path: Path):
@@ -131,37 +276,11 @@ def plugin_records(path: Path):
     try:
         size = path.stat().st_size
         with path.open("rb") as f:
-            if size < 24:
-                raise ValueError("plugin smaller than TES4 record header")
-            top = f.read(24)
-            if top[:4] != b"TES4":
-                raise ValueError("plugin does not start with TES4")
-            header_size = struct.unpack_from("<I", top, 4)[0]
-            if header_size > size - 24:
-                raise ValueError("TES4 header exceeds file")
-            masters = _header_masters(f, header_size)
-            f.seek(24 + header_size)
-            end_stack = [size]
-            while end_stack:
-                pos = f.tell()
-                if pos == end_stack[-1]:
-                    end_stack.pop()
-                    continue
-                if pos > end_stack[-1] or pos + 24 > end_stack[-1]:
-                    raise ValueError("truncated GRUP/record header")
-                header = f.read(24)
-                kind, count = header[:4], struct.unpack_from("<I", header, 4)[0]
-                if kind == b"GRUP":
-                    if count < 24 or pos + count > end_stack[-1]:
-                        raise ValueError("bad GRUP size")
-                    end_stack.append(pos + count)
-                    continue
-                end = pos + 24 + count
-                if end > end_stack[-1]:
-                    raise ValueError("record extends outside containing GRUP")
-                flags, form_id = struct.unpack_from("<II", header, 8)
-                if flags & 0x00040000:
-                    compressed += 1  # skip compressed payload by declared size
+            header = read_tes4(f, size)
+            masters = header["masters"]
+            for pos, kind, flags, form_id, _end, _dial in iter_records(f, size, header["start"]):
+                if flags & COMPRESSED:
+                    compressed += 1
                 if kind != b"TES4" and form_id:
                     master_index, object_id = (form_id >> 24) & 0xff, form_id & 0xffffff
                     if master_index < len(masters):
@@ -170,10 +289,8 @@ def plugin_records(path: Path):
                         origin = path.name.casefold()
                     else:
                         errors.append(f"unresolved FormID master index {master_index} at offset {pos}")
-                        f.seek(end)
                         continue
                     records.add((origin, object_id))
-                f.seek(end)
     except (OSError, ValueError, struct.error) as exc:
         errors.append(f"parse error: {type(exc).__name__}: {exc}")
     return {"masters": masters, "records": records,
