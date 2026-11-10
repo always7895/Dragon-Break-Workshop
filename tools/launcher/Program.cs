@@ -10,6 +10,8 @@ namespace DragonBreak { internal static class Program {
         private static extern uint RegisterWindowMessage(string name);
         [DllImport("user32.dll")] private static extern bool PostMessage(
             IntPtr hwnd, uint message, IntPtr wParam, IntPtr lParam);
+        [DllImport("user32.dll")] private static extern bool SetWindowPos(
+            IntPtr hwnd, IntPtr after, int x, int y, int width, int height, uint flags);
         internal static readonly uint ActivateMessage =
             RegisterWindowMessage("DragonBreak.Activate.20261110"); [STAThread]
         private static int Main(string[] args) {
@@ -45,7 +47,12 @@ namespace DragonBreak { internal static class Program {
             else if (args.Length != 2) return 2; try { Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
                 using (var form = new LauncherForm(repo, true)) { form.FormBorderStyle = FormBorderStyle.None;
-                    form.Size = new Size(1100, 710); form.CreateControl(); if (logFile != null) {
+                    // A top-level form is clamped to the screen (1044 wide on a service desktop),
+                    // so the preview renders as a child window sized directly.
+                    form.TopLevel = false; form.Size = new Size(1100, 710); form.CreateControl();
+                    SetWindowPos(form.Handle, IntPtr.Zero, 0, 0, 1100, 710, 0x0002 | 0x0004 | 0x0010);
+                    if (form.Width != 1100 || form.Height != 710)
+                        throw new InvalidOperationException("preview size " + form.Size); if (logFile != null) {
                         int count = 0; foreach (string line in File.ReadLines(logFile, Encoding.UTF8))
                         { form.PreviewLine(line); if (++count >= 400) break; } } form.PerformLayout();
                     using (var bitmap = new Bitmap(form.Width, form.Height)) {
