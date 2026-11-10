@@ -256,13 +256,34 @@ class ArchiveSafetySmoke(unittest.TestCase):
     def test_fomod_rejects_absolute_source_and_destination(self):
         self.out.mkdir()
         (self.out / 'file').write_text('x')
-        for source, destination in (('/file', 'ok'), ('file', '/bad'),
-                                    ('file', '../bad'), ('C:foo', 'ok')):
+        for source, destination in (('file', '../bad'), ('C:foo', 'ok'), ('../file', 'ok'),
+                                    ('file', 'C:/bad'), ('file', 'a/../../bad')):
             node = ET.Element('files')
             ET.SubElement(node, 'file', source=source, destination=destination)
             with self.subTest(source=source, destination=destination):
                 with self.assertRaises(modops.ModopsError):
                     modops.install_sources(node, self.out, self.root / 'installed')
+
+    def test_fomod_paths_resolve_as_windows_does(self):
+        # Real installers write source="\\" for the archive root (Nexus 66339),
+        # leading slashes, and trailing spaces ("Blacksmith Chests.esp ", Nexus 19518).
+        source = self.root / 'source'
+        (source / 'Opt').mkdir(parents=True)
+        (source / 'Opt' / 'Chests.esp').write_text('esp')
+        (source / 'root.txt').write_text('root')
+        target = self.root / 'installed'
+        node = ET.fromstring('<files><file source="\\Opt\\Chests.esp " destination="/Chests.esp"/>'
+                             '<folder source="Opt\\ " destination="\\Sub\\"/></files>')
+        modops.install_sources(node, source, target)
+        self.assertEqual('esp', (target / 'Chests.esp').read_text())
+        self.assertEqual('esp', (target / 'Sub' / 'Chests.esp').read_text())
+        whole = self.root / 'whole'
+        modops.install_sources(ET.fromstring('<files><folder source="\\" destination=""/></files>'),
+                               source, whole)
+        self.assertEqual('root', (whole / 'root.txt').read_text())
+        self.assertTrue(whole.resolve().is_relative_to(self.root.resolve()))
+        self.assertEqual('', modops._fomod_path(''))
+        self.assertEqual('a/..', modops._fomod_path('a\\..\\'))
 
     def test_seven_zip_listing_preflight(self):
         seven = self.root / '7z.exe'

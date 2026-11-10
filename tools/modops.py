@@ -766,20 +766,27 @@ def normalize_root(extracted: Path):
     return cur
 
 
+def _fomod_path(value):
+    """A FOMOD source or destination as Windows resolves it: either slash,
+    no leading or trailing slash, no trailing spaces or dots on a part.
+    "" is the root. ".." and other unsafe parts stay for archive_member to reject."""
+    parts = [part if part in (".", "..") else part.rstrip(" .")
+             for part in (value or "").replace("\\", "/").split("/")]
+    return "/".join(part for part in parts if part)
+
+
 def _source_mappings(element, root, target):
     mappings = []
     for node in list(element):
         kind = node.tag.lower()
         if kind not in ("folder", "file"):
             continue
-        source = node.get("source", "")
-        destination = node.get("destination", "")
-        if kind == "folder":
-            source = source[:-1] if len(source) > 1 and source.endswith(("/", "\\")) else source
-            destination = destination[:-1] if len(destination) > 1 and destination.endswith(("/", "\\")) else destination
-        if not source:
+        raw = node.get("source", "")
+        source = _fomod_path(raw)
+        destination = _fomod_path(node.get("destination", ""))
+        if not source and not (kind == "folder" and raw.strip()):
             continue
-        src = safe_target(root, source, source=True)
+        src = safe_target(root, source, source=True) if source else root
         dst = safe_target(target, destination) if destination else target
         mappings.append((src, dst))
     return mappings
@@ -862,9 +869,7 @@ def _fomod_runtime_choice(choices, root):
     for choice in choices:
         dlls = []
         for node in choice.findall("files/*"):
-            source = node.get("source", "")
-            if node.tag.lower() == "folder" and len(source) > 1 and source.endswith(("/", "\\")):
-                source = source[:-1]
+            source = _fomod_path(node.get("source", ""))
             if not source:
                 continue
             path = safe_target(root, source, source=True)
@@ -885,6 +890,7 @@ def _fomod_runtime_choice(choices, root):
 
 def fomod_file_active(ctx: Context, rel: str):
     """A FOMOD fileDependency: the file is in the game Data folder or an enabled mod."""
+    rel = _fomod_path(rel)
     if not rel:
         return False
     rel = archive_member(rel)
@@ -950,9 +956,7 @@ def assemble_fomod(extracted: Path, target: Path, rules: dict, entry: dict, acti
                                                   sequence[id(node)], node))
     all_sources = set()
     for node in doc.findall(".//folder") + doc.findall(".//file"):
-        raw = node.get("source", "")
-        if node.tag.lower() == "folder" and len(raw) > 1 and raw.endswith(("/", "\\")):
-            raw = raw[:-1]
+        raw = _fomod_path(node.get("source", ""))
         if raw:
             all_sources.add(archive_member(raw).split("/", 1)[0].lower())
     # Unconditional root assets; exclude FOMOD option payload directories.
