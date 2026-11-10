@@ -100,10 +100,17 @@ def measure_plugin_budget(ctx, entries):
     identities = {name.casefold(): {"name": name, "light": False, "unknown": False}
                   for name in _modops().BASE_MASTERS}
     owners = defaultdict(list)
+    pending_replacements = set()
     for row in entries:
         if not row.get("enabled", True):
             continue
         metadata_light = row.get("light")
+        if ctx is not None and row.get("kind") in ("nexus", "github", "https", "direct"):
+            try:
+                if _modops().requires_install(ctx, row):
+                    pending_replacements.add(str(row.get("name", "")).casefold())
+            except (OSError, ValueError):
+                pending_replacements.add(str(row.get("name", "")).casefold())
         for name in row.get("plugins", []):
             key = name.casefold()
             owners[key].append(row)
@@ -120,6 +127,38 @@ def measure_plugin_budget(ctx, entries):
             identities.setdefault(name.casefold(),
                                   {"name": name, "light": False, "unknown": False})
         visible = plugin_paths(ctx.mo2, ctx.game, ordered_mods(ctx.profile_dir))
+        # Even a manual active plugin outside the catalogue uses an engine
+        # slot; a missing header is conservatively assumed full.
+        list_file = ctx.profile_dir / "plugins.txt"
+        if list_file.is_file():
+            for line in list_file.read_text(encoding="utf-8-sig").splitlines():
+                if line.startswith("*") and line[1:].strip():
+                    name = line[1:].strip()
+                    identities.setdefault(name.casefold(), {
+                        "name": name, "light": False, "unknown": True})
+        # Read installed headers regardless of the current profile toggle.
+        # An inactive mod remains physically installed and should not become
+        # a fictitious full-plugin reservation solely because MO2 disabled it.
+        installed_observations = []
+        for row in entries:
+            if not row.get("enabled", True) or not isinstance(row.get("name"), str):
+                continue
+            folder = ctx.mo2 / "mods" / row["name"]
+            if not folder.is_dir():
+                continue
+            present = {p.name.casefold(): p for p in folder.iterdir()
+                       if p.is_file() and p.suffix.casefold() in (".esp", ".esm", ".esl")}
+            for plugin in row.get("plugins", []):
+                if not isinstance(plugin, str):
+                    continue
+                found = present.get(plugin.casefold())
+                if found is None:
+                    continue
+                installed_observations.append((plugin, row["name"], found))
+                # The observed active winner retains precedence. Pending
+                # higher-priority replacements still use the pending test below.
+                visible.setdefault(plugin.casefold(),
+                                   {"name": found.name, "path": found, "provider": row["name"]})
         overwrite = ctx.mo2 / "overwrite"
         if overwrite.is_dir():
             for path in sorted(overwrite.iterdir()):
@@ -128,9 +167,22 @@ def measure_plugin_budget(ctx, entries):
                         "name": path.name, "path": path, "provider": "<overwrite>"}
 
     result = {"full": 0, "light": 0, "measured": 0, "assumed": 0,
+              "measured_full": 0, "measured_light": 0,
+              "assumed_full": 0, "assumed_light": 0,
+              "installed_headers_observed": [],
               "unreadable": 0, "safe_esl_candidates": 0, "scan_failures": [],
               "unreadable_headers": [], "safe_esl_plugins": [],
               "provisional_plugins": []}
+    for plugin, provider, path in locals().get("installed_observations", ()):
+        try:
+            _, flags = _read_header(path)
+            result["installed_headers_observed"].append({
+                "plugin": plugin, "provider": provider,
+                "light": path.suffix.lower() == ".esl" or bool(flags & LIGHT_FLAG)})
+        except (OSError, ValueError, struct.error) as exc:
+            result["installed_headers_observed"].append({
+                "plugin": plugin, "provider": provider,
+                "unreadable": type(exc).__name__})
     def owner_name(row):
         name = row.get("name")
         return name.casefold() if isinstance(name, str) else ""
@@ -160,8 +212,11 @@ def measure_plugin_budget(ctx, entries):
                        if owner_name(row) in reached - {provider}
                        and not any(owner_name(row) in patch_targets(other)
                                    for other in candidates if owner_name(other) in reached)]
-        if pending:
+        if pending or any(owner_name(row) in pending_replacements
+                          for row in owners[key]):
             item = None
+            if not pending:
+                pending = owners[key]
         if item is None:
             result["assumed"] += 1
             light = (all(row.get("light") is True for row in pending)
@@ -193,6 +248,13 @@ def measure_plugin_budget(ctx, entries):
                             result["safe_esl_candidates"] += 1
                             result["safe_esl_plugins"].append(identity["name"])
         result["light" if light else "full"] += 1
+        if item is None:
+            result["assumed_light" if light else "assumed_full"] += 1
+        elif "light" in locals():
+            # Header-invalid installed plugins are conservative full, but are
+            # neither a successful measurement nor an assumed missing file.
+            if not any(x["plugin"].casefold() == key for x in result["unreadable_headers"]):
+                result["measured_light" if light else "measured_full"] += 1
     result["projected_full"] = result["full"] - result["safe_esl_candidates"]
     result["projected_light"] = result["light"] + result["safe_esl_candidates"]
     return result
@@ -258,6 +320,18 @@ def capacity(ctx, *, fix=False, snapshot_fn=None):
         light = item["path"].suffix.lower() == ".esl" or bool(info["flags"] & LIGHT_FLAG)
         details[name] = {"name": name, "path": item["path"], "provider": item["provider"],
                          "light": light, "info": info}
+    # PC5: inactive/disabled TES4 masters and future catalogue dependencies.
+    # For every requested compaction, unreadable inventories fail closed.
+    from modops_compact import all_dependents, CompactSkip
+    dependency_scan_failed = False
+    try:
+        catalog_rows = (_modops().load_json(ctx.catalogue).get("entries", [])
+                        if ctx.catalogue.is_file() else [])
+        expanded_dependencies = all_dependents(ctx, catalog_rows)
+        for parent, dependents in expanded_dependencies.items():
+            dependencies[parent].update(dependents)
+    except (CompactSkip, OSError, ValueError):
+        dependency_scan_failed = True
     totals = {
         "full": sum(not d["light"] for d in details.values()),
         "light": sum(d["light"] for d in details.values()),
@@ -275,6 +349,8 @@ def capacity(ctx, *, fix=False, snapshot_fn=None):
             ok, reason = False, "GENERATED_OUTPUT"
         elif d["info"].get("unscannable"):
             ok, reason = False, "FORMID_SCAN_FAILED"
+        if reason == "NEW_FORMID_OUT_OF_RANGE" and dependency_scan_failed:
+            reason = "DEPENDENCY_SCAN_UNVERIFIED"
         if not d["light"]:
             candidates.append({"plugin": name, "mod": d["provider"], "eligible": ok,
                                "reason": reason, "dependents": sorted(dependencies.get(name.casefold(), ())),
@@ -287,20 +363,61 @@ def capacity(ctx, *, fix=False, snapshot_fn=None):
     result = {"schema": "modops.capacity.v1", "limit_full": FULL_LIMIT,
               "limit_light": LIGHT_LIMIT, "counts": totals, "projected_after_fix": projected,
               "candidates": candidates, "merge_candidates": merge,
-              "issues": problems, "not_flaggable": notes, "flagged": [], "snapshot": None}
+              "issues": problems, "not_flaggable": notes, "flagged": [],
+              "compacted": [], "skipped": [], "snapshot": None}
+    if ctx.catalogue.is_file():
+        try:
+            result["budget_measurement"] = measure_plugin_budget(ctx, _modops().read_catalogue(ctx))
+            m = result["budget_measurement"]
+            result["measured"] = {"total": m["measured"], "full": m["measured_full"],
+                                  "light": m["measured_light"]}
+            result["assumed"] = {"total": m["assumed"], "full": m["assumed_full"],
+                                 "light": m["assumed_light"]}
+        except (OSError, ValueError) as exc:
+            result["budget_measurement_error"] = f"{type(exc).__name__}: {exc}"
+
     if fix:
         if problems:
             raise ValueError("cannot modify malformed/missing plugins: " + str(problems[:5]))
-        if projected["full"] > FULL_LIMIT or projected["light"] > LIGHT_LIMIT:
-            raise ValueError(f"plugin capacity still over limits after safe flags; "
-                             f"projected full={projected['full']}, light={projected['light']}; "
-                             f"merge candidates={merge[:25]}")
-        if wanted:
-            if snapshot_fn is None:
-                snapshot_fn = lambda files: _modops().snapshot(ctx, mod_files=files)
-            files = [(ctx.mo2 / "mods" / c["mod"] / c["plugin"]) for c in wanted]
-            snapshot_path = snapshot_fn(files)
-            result["snapshot"] = str(snapshot_path)
+        from modops_compact import preview_one, compact_capacity
+        allow = bool(getattr(ctx, "compact", False))
+        potential = [c for c in candidates if c["reason"] == "NEW_FORMID_OUT_OF_RANGE"]
+        proven, preflight_skipped = [], []
+        if allow:
+            for c in potential:
+                if not c.get("mod"):
+                    continue
+                eligible, reason = preview_one(
+                    ctx, c["plugin"], provider=c["mod"],
+                    dependents=c.get("dependents") or ())
+                if eligible:
+                    proven.append(c)
+                else:
+                    preflight_skipped.append({"plugin": c["plugin"], "mod": c["mod"],
+                                              "status": "SKIPPED", "reason": reason})
+        forecast = {"full": totals["full"] - len(wanted) - len(proven),
+                    "light": totals["light"] + len(wanted) + len(proven)}
+        result["preflight"] = {"allow_compact": allow,
+                               "verified": [c["plugin"] for c in proven],
+                               "forecast": forecast}
+        # Final projected limits are checked before a single flag or FormID is changed.
+        if forecast["full"] > FULL_LIMIT or forecast["light"] > LIGHT_LIMIT:
+            raise ValueError("plugin capacity still over limits BEFORE writes; "
+                             f"projected full={forecast['full']}, "
+                             f"light={forecast['light']}; merge candidates={merge[:25]}")
+        files = [ctx.mo2 / "mods" / c["mod"] / c["plugin"] for c in wanted+proven]
+        # The snapshot also captures the prior receipt directory (or its absence).
+        files += [ctx.mo2 / "mods" / c["mod"] / ".modops-compact" for c in proven]
+        snap = None
+        if files:
+            backup_fn = snapshot_fn or (lambda paths: _modops().snapshot(ctx, mod_files=paths))
+            snap = backup_fn(files)
+            result["snapshot"] = str(snap)
+            if proven:
+                result["compact_snapshot"] = str(snap)
+            ctx._extra_snapshots = list(getattr(ctx, "_extra_snapshots", ()))
+            ctx._extra_snapshots.append(str(snap))
+        try:
             for c in wanted:
                 file = ctx.mo2 / "mods" / c["mod"] / c["plugin"]
                 with file.open("r+b") as f:
@@ -309,7 +426,30 @@ def capacity(ctx, *, fix=False, snapshot_fn=None):
                     f.seek(8)
                     f.write(struct.pack("<I", old | LIGHT_FLAG))
                 result["flagged"].append(c["plugin"])
-            result["counts"] = {"full": projected["full"], "light": projected["light"]}
+            result["compacted"], result["skipped"] = compact_capacity(
+                ctx, potential, allow=allow)
+            result["skipped"].extend(row for row in preflight_skipped
+                                     if row["plugin"] not in {
+                                         x["plugin"] for x in result["skipped"]})
+            actual = sum(x["status"] == "COMPACTED" for x in result["compacted"])
+            result["counts"] = {"full": totals["full"] - len(wanted) - actual,
+                                "light": totals["light"] + len(wanted) + actual}
+            if (result["counts"]["full"] > FULL_LIMIT or
+                    result["counts"]["light"] > LIGHT_LIMIT):
+                raise ValueError("post-write plugin budget differs from preflight")
+        except BaseException:
+            if snap is not None:
+                _modops().restore(Path(snap))
+                ctx._extra_snapshots = [v for v in ctx._extra_snapshots
+                                        if str(v) != str(snap)]
+            raise
+    result["projected_after_compaction"] = dict(result["counts"])
+    result["remaining_full"] = sorted(
+        [{"plugin": name, "new_records": d["info"].get("new_records", 0)}
+         for name, d in details.items() if not d["light"]
+         and name not in result["flagged"]
+         and name not in {x["plugin"] for x in result["compacted"] if x["status"] == "COMPACTED"}],
+        key=lambda row: (-row["new_records"], row["plugin"].casefold()))
     result["over_capacity"] = (result["counts"]["full"] > FULL_LIMIT or
                                result["counts"]["light"] > LIGHT_LIMIT)
     return result
@@ -2419,6 +2559,18 @@ def _quarantine(ctx, mods):
     _modops().write_json(quarantine_file, quarantine)
 
 
+def triage_missing_crashlog(ctx, launched_at):
+    """One injectable evidence gateway. Tests may stub this, leaving game-launch
+    counts and production crash-evidence collection independent."""
+    import modops_autodebug
+    gate_file = ctx.profile_dir / "modops-plugincheck.json"
+    try:
+        gate_report = _modops().load_json(gate_file) if gate_file.is_file() else None
+    except (OSError, ValueError):
+        gate_report = None
+    return modops_autodebug.collect(ctx, launched_at, gate_report=gate_report)
+
+
 def soak(ctx, *, minutes=6, qa_save=None, launcher=None, max_launches=MAX_LAUNCHES):
     """Back up saves and observe once, with at most two named-DLL dialog retries."""
     if qa_save is not None:
@@ -2451,7 +2603,10 @@ def soak(ctx, *, minutes=6, qa_save=None, launcher=None, max_launches=MAX_LAUNCH
         _sync_active_plugins_after_isolation(ctx)
         _modops().repair_active_masters(ctx)
         _modops().backup_saves(ctx)
+        launched_at=time.time()
         outcome=launcher(ctx, minutes=minutes, qa_save=qa_save)
+        if outcome.get("crashed") and not outcome.get("crash"):
+            outcome["triage"]=triage_missing_crashlog(ctx,launched_at)
         launches += 1
         trace.append({"attempt":launches,"enabled":len(active),
                       "outcome":outcome.get("reason","UNKNOWN"),
@@ -2461,8 +2616,26 @@ def soak(ctx, *, minutes=6, qa_save=None, launcher=None, max_launches=MAX_LAUNCH
         return outcome
     result = None
     dialog_culprits=[]
+    triage_culprits=[]
     try:
         first=attempt(enabled)
+        # Retry only one evidence-backed culprit and never more than three
+        # combined automatic isolations in this go invocation.
+        while (first.get("crashed") and first.get("triage",{}).get("probable_mod","unknown")!="unknown"
+               and launches < max_launches and getattr(ctx,"_autodebug_retries",0)<3):
+            import modops_autodebug
+            candidate=first["triage"]["probable_mod"]
+            isolation=modops_autodebug.quarantine(
+                ctx,candidate,modops_autodebug.catalogue_for_quarantine(ctx))
+            if isolation["status"]!="QUARANTINED":
+                print(f"[triage] soak isolation refused: {candidate} ({isolation.get('reason')})")
+                break
+            ctx._autodebug_retries=getattr(ctx,"_autodebug_retries",0)+1
+            print(f"[triage] soak retry {ctx._autodebug_retries}/3: {candidate}")
+            triage_culprits.append(candidate)
+            enabled=[m for m in enabled if m!=candidate]
+            candidates=[m for m in candidates if m!=candidate]
+            first=attempt(enabled)
         # A plugin error box names its DLL: disable that provider and relaunch.
         while first.get("reason")=="DLL_DIALOG" and launches < max_launches:
             names={d.casefold() for d in first.get("dlls",[])}
@@ -2484,7 +2657,20 @@ def soak(ctx, *, minutes=6, qa_save=None, launcher=None, max_launches=MAX_LAUNCH
             owners=list(dict.fromkeys(owners))
             if not owners:
                 break
-            _quarantine(ctx, owners)
+            import modops_autodebug
+            allowed=[]
+            for owner in owners:
+                okay, reason=modops_autodebug.can_quarantine(
+                    ctx,owner,modops_autodebug.catalogue_for_quarantine(ctx))
+                if okay:
+                    allowed.append(owner)
+                else:
+                    print(f"[triage] DLL dialog quarantine refused for {owner}: {reason}")
+            if not allowed or getattr(ctx,"_autodebug_retries",0)>=3:
+                break
+            _quarantine(ctx, allowed)
+            ctx._autodebug_retries=getattr(ctx,"_autodebug_retries",0)+1
+            owners=allowed
             dialog_culprits.extend(owners)
             enabled=[n for n in enabled if n not in owners]
             candidates=[n for n in candidates if n not in owners]
@@ -2513,10 +2699,11 @@ def soak(ctx, *, minutes=6, qa_save=None, launcher=None, max_launches=MAX_LAUNCH
             result={"status":"UNRESOLVED","culprits":[],
                     "reason":first.get("reason","UNKNOWN"),
                     "suspects":crash.get("suspects") or {},
-                    "candidate_mods":candidates,"evidence":crash}
+                    "candidate_mods":candidates,"evidence":crash,
+                    "triage":first.get("triage")}
     finally:
-        # Crash evidence never changes the enabled list; only named dialog
-        # providers quarantined above stay disabled.
+        # Evidence-backed triage and named DLL dialog quarantines intentionally
+        # change the enabled list; both remain disabled after this attempt.
         _set_mods(ctx, enabled)
         if original_plugins is not None:
             _modops().write_text(plugin_file, original_plugins)
@@ -2526,7 +2713,10 @@ def soak(ctx, *, minutes=6, qa_save=None, launcher=None, max_launches=MAX_LAUNCH
             "result":result, "launches":launches,"max_launches":max_launches,
             "trace":trace,"qa_save":str(qa_save),"snapshot":str(snap),
             "dll_dialog_disabled":dialog_culprits,
-            "start_command":START_COMMAND,"formal_saves_loaded":False}
+            "triage_disabled":triage_culprits,
+            "start_command":START_COMMAND,"formal_saves_loaded":False,
+            "triage":(first.get("triage") if "first" in locals() else None),
+            "automatic_retries":getattr(ctx,"_autodebug_retries",0)}
     _modops().write_json(ctx.profile_dir/"modops-soak.json",report)
     return report
 

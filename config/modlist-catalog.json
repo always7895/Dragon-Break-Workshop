@@ -40517,7 +40517,7 @@
    "soft_full": 200,
    "hard_full": 254,
    "reserve_full": 10,
-   "light": 1400
+   "light": 3800
   },
   "texture_tiers": {
    "4K": {
@@ -40528,7 +40528,11 @@
     "min_vram_gib": 10
    }
   },
-  "grass_timeout_seconds": 10800
+  "grass_timeout_seconds": 10800,
+  "size": 1000,
+  "size_unit": 500,
+  "size_base": 1000,
+  "size_max": 10000
  },
  "qa_tools": {
   "skylink": {

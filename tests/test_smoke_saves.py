@@ -125,12 +125,14 @@ class SoakIsolationSmoke(FakeMO2, unittest.TestCase):
         self.ctx.profile_dir.mkdir()
         modops.write_text(self.ctx.profile_dir / "settings.ini", "LocalSaves=true\n")
         names = ["BadOne", "BadTwo", "BadThree", "Good"]
+        self.catalog([self.entry(name) for name in names])
         for name in names:
             folder = self.mo2 / "mods" / name / "SKSE" / "Plugins"
             folder.mkdir(parents=True)
             (folder / (name + ".dll")).write_bytes(b"fixture")
         for limit in (None, 8, 2):
             with self.subTest(max_launches=limit):
+                self.ctx._autodebug_retries = 0  # each subTest models a separate go invocation
                 modops.write_text(self.ctx.profile_dir / "modlist.txt",
                                   "".join("+" + name + "\n" for name in names))
                 modops.write_json(self.ctx.profile_dir / "modops-quarantine.json", {})
@@ -160,6 +162,7 @@ class SoakIsolationSmoke(FakeMO2, unittest.TestCase):
         self.ctx.profile_dir.mkdir()
         modops.write_text(self.ctx.profile_dir / "settings.ini", "LocalSaves=true\n")
         modops.write_text(self.ctx.profile_dir / "modlist.txt", "+Bad\n+Good\n")
+        self.catalog([self.entry("Bad"), self.entry("Good")])
         for name in ("Bad", "Good"):
             folder = self.mo2 / "mods" / name / "SKSE" / "Plugins"
             folder.mkdir(parents=True)
@@ -344,6 +347,7 @@ class SoakIsolationSmoke(FakeMO2, unittest.TestCase):
         self.ctx.profile_dir.mkdir()
         modops.write_text(self.ctx.profile_dir/"settings.ini","LocalSaves=true\n")
         modops.write_text(self.ctx.profile_dir/"modlist.txt","+High\n+Low\n")
+        self.catalog([self.entry("High"), self.entry("Low")])
         for mod in ("Low","High"):
             folder=self.mo2/"mods"/mod/"SKSE"/"Plugins"
             folder.mkdir(parents=True)
@@ -368,6 +372,7 @@ class SoakIsolationSmoke(FakeMO2, unittest.TestCase):
         self.ctx.profile_dir.mkdir()
         modops.write_text(self.ctx.profile_dir / "settings.ini", "LocalSaves=true\n")
         modops.write_text(self.ctx.profile_dir / "modlist.txt", "+Good\n+Bad\n")
+        self.catalog([self.entry("Good"), self.entry("Bad")])
         (self.mo2 / "mods" / "Good").mkdir()
         bad = self.mo2 / "mods" / "Bad"
         plugin_dir = bad / "SKSE" / "Plugins"
@@ -404,6 +409,7 @@ class SoakIsolationSmoke(FakeMO2, unittest.TestCase):
         self.ctx.profile_dir.mkdir()
         modops.write_text(self.ctx.profile_dir/"settings.ini","LocalSaves=true\n")
         modops.write_text(self.ctx.profile_dir/"modlist.txt","+Infinity UI 2.1.3 1.7.104\n+Other\n")
+        self.catalog([self.entry("Infinity UI 2.1.3 1.7.104"), self.entry("Other")])
         for mod in ("Infinity UI 2.1.3 1.7.104","Other"):
             folder=self.mo2/"mods"/mod/"SKSE"/"Plugins"
             folder.mkdir(parents=True)
@@ -550,7 +556,9 @@ class SoakIsolationSmoke(FakeMO2, unittest.TestCase):
                      mock.patch.object(stability, "_stall_evidence", side_effect=evidence), \
                      mock.patch.object(stability.time, "monotonic", side_effect=lambda: clock[0]), \
                      mock.patch.object(stability.time, "sleep", side_effect=sleep), \
-                     mock.patch.object(stability.subprocess, "Popen", return_value=process) as launch:
+                     mock.patch.object(stability.subprocess, "Popen", return_value=process) as launch, \
+                     mock.patch.object(stability, "triage_missing_crashlog",
+                                       return_value={"probable_mod": "unknown", "stack_hits": []}):
                     report = stability.soak(self.ctx, minutes=1)
                 self.assertEqual("UNRESOLVED", report["status"])
                 self.assertEqual("MAIN_MENU_STALL_EXIT", report["result"]["reason"])
@@ -623,6 +631,7 @@ class SoakIsolationSmoke(FakeMO2, unittest.TestCase):
         self.ctx.profile_dir.mkdir()
         modops.write_text(self.ctx.profile_dir/"settings.ini","LocalSaves=true\n")
         modops.write_text(self.ctx.profile_dir/"modlist.txt","+SmoothCam Unofficial Patch 2\n+Other\n")
+        self.catalog([self.entry("SmoothCam Unofficial Patch 2"), self.entry("Other")])
         for mod,dll in (("SmoothCam Unofficial Patch 2","SmoothCam.dll"),("Other","Other.dll")):
             folder=self.mo2/"mods"/mod/"SKSE"/"Plugins"
             folder.mkdir(parents=True)

@@ -60,6 +60,20 @@ class PluginBudgetSmoke(FakeMO2, unittest.TestCase):
                            unreadable=1, safe=1)
         self.assertEqual(before, good.read_bytes())
 
+    def test_installed_but_profile_disabled_header_is_measured(self):
+        flagged = bytearray(real_tes4())
+        struct.pack_into("<I", flagged, 8, 0x200)
+        self.put_plugin("Dormant", "Dormant.esp", flagged)
+        self.profile(["-Dormant"])
+        result = measure_plugin_budget(
+            self.ctx, [self.entry("Dormant", plugins=["Dormant.esp"], light=False)])
+        self.assertEqual(1, result["measured"])
+        self.assertEqual(1, result["light"])
+        self.assertEqual(1, result["measured_light"])
+        self.assertEqual(0, result["assumed_light"])
+        self.assertEqual("Dormant",
+                         result["installed_headers_observed"][0]["provider"])
+
     def test_profile_priority_disabled_and_overwrite_winners(self):
         light = bytearray(real_tes4())
         struct.pack_into("<I", light, 8, 0x200)

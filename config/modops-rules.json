@@ -93,5 +93,41 @@
       "group": "Select Default UI Pack",
       "option_substring": "None"
     }
+  ],
+  "exclusive_groups": [
+    {
+      "group": "weather",
+      "modids": [
+        139858
+      ]
+    },
+    {
+      "group": "enb-cs",
+      "modids": [
+        86492,
+        153543
+      ]
+    },
+    {
+      "group": "skeleton",
+      "modids": [
+        1988
+      ]
+    },
+    {
+      "group": "body",
+      "modids": [
+        198,
+        30174,
+        46311
+      ]
+    },
+    {
+      "group": "ui-skin",
+      "modids": [
+        49881,
+        192919
+      ]
+    }
   ]
 }

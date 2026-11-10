@@ -42,11 +42,14 @@ class DryRunSmoke(FakeMO2, unittest.TestCase):
         selected = modops.read_catalogue(self.ctx)
         self.assertEqual(["Regular Mod"], [entry["name"] for entry in selected])
 
-    def test_go_cmd_pauses_only_on_failed_game_launch(self):
-        data=(ROOT/"go.cmd").read_bytes()
+    def test_go_cmd_gui_default_and_legacy_console_fallback(self):
+        data = (ROOT / "go.cmd").read_bytes()
         self.assertTrue(data.endswith(b"if errorlevel 1 pause\r\n"))
-        self.assertEqual(data.count(b"\n"),data.count(b"\r\n"))
-        self.assertIn(b"python -B -u tools\\modops.py go --profile ModOps-Main\r\n",data)
+        self.assertEqual(data.count(b"\n"), data.count(b"\r\n"))
+        self.assertIn(b'if /I "%~1"=="--console" goto console\r\n', data)
+        self.assertIn(b"build.ps1\" -IfStale\r\n", data)
+        self.assertIn(b'Start "" "%~dp0DragonBreak.exe"'.lower(), data.lower())
+        self.assertIn(b"python -B -u tools\\modops.py go --profile ModOps-Main\r\n", data)
 
     def test_readme_documents_soak_statuses(self):
         readme=(ROOT/"README.md").read_text(encoding="utf-8")

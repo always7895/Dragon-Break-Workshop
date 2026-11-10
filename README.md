@@ -1,4 +1,5 @@
-# Skyrim-ModOps — Skyrim SE 1.7.104
+# Dragon Break Workshop
+(formerly Skyrim-ModOps; the CLI is still tools/modops.py)
 
 A Python standard-library toolkit installs the **1,057-entry** catalogue into portable Mod Organizer 2 (MO2).
 It verifies archive identities, builds a deterministic profile, generates compatible outputs and checks startup.
@@ -22,9 +23,29 @@ python -B tools/modops.py go --profile ModOps-Main --dry-run
 .\go.cmd
 ```
 
-`go.cmd` elevates when necessary and runs `python -B -u tools/modops.py go --profile ModOps-Main`.
-The live run snapshots the profile/INIs/replaced root files, waits for manually acquired Nexus files,
-installs arrivals and performs launch QA. Saves are backed up before every launch.
+`go.cmd` builds **DragonBreak.exe** if missing/outdated, then opens its Nordic-style UI.
+Click **Start** to run `go`; configure profile, MO2, game Data, backups and language in Settings.
+The UI saves `logs/go-*.log`, tracks stages and requests owner-only Nexus download clicks.
+Use `go.cmd --console` for the original elevated Python console; saves are backed up before launches.
+
+## Modlist size
+
+Sizes run from **1,000** (the 1,057-entry legacy baseline) to **10,000**, in 500-mod units.
+Choose an available size in Settings or use `go --size N` to resize; omitting `--size` retains the profile's `modops-size.json` size.
+Non-`go` commands cannot change it; downsizing with affected saves requires explicit `--allow-save-loss`.
+`python -B tools/modops.py plan --sizes-json` lists built tiers without opening MO2.
+`grow --add FILE` fills the current tier, then assigns 500-mod tiers; existing rows stay at 1,000.
+Smaller sizes disable higher-tier mods without removing their folders or Nexus archives.
+Engine limits stay fixed: 254 full (10 reserved) and 4,096 light (296 reserved, effective 3,800).
+
+## Add mods by URL
+
+Paste Skyrim SE Nexus or GitHub URLs into **加入模組 / Add mods** in Dragon Break Workshop.
+Screen in CLI: `python -B tools/modops.py add URL [URL ...] --profile ModOps-Main`.
+The `modops-add-report.json` verdict is ACCEPT, REVIEW, REJECT, or NEEDS_CHOICE.
+`--apply` adds ACCEPT entries only; `--include-review` opts in to REVIEW.
+Missing metadata, unresolved DLLs, conflicts and capacity constraints remain explicit.
+After additions, the owner starts the normal `go`; Nexus website downloads require manual clicks.
 
 ## Go stages, in execution order
 

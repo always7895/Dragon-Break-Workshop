@@ -1,6 +1,7 @@
-# Skyrim-ModOps agent guide
+# Dragon Break Workshop agent guide
 
-A small Python toolkit takes Skyrim Special Edition (runtime 1.7.104) from zero to a modded launch
+Dragon Break Workshop uses a small Python toolkit to take Skyrim Special Edition (runtime 1.7.104)
+from zero to a modded launch
 through Mod Organizer 2, with optional Traditional Chinese localization. Owner chat is in
 Traditional Chinese; code, commits and docs are in English.
 
@@ -13,6 +14,7 @@ This file replaces all earlier governance rules.
 - `tools/modops_{skylink,worldqa,xedit,translate}.py`: QA, optional native checks and CHT pipeline.
 - `tools/modops_{synthesis,synthesis_install}.py`: pinned optional patch generation.
 - `tools/modops_shared.py`: common hashing, JSON, atomic file writes and owned process cleanup.
+- `tools/launcher/`: local C# 5 WinForms GUI, administrator manifest and offline build script.
 - `config/modlist-catalog.json`: 1,057-entry catalogue; `config/modops-rules.json`: FOMOD rules.
 - `config/cht-dictionary.json`, `config/mcm-presets.json`, `config/synthesis-*-lock.json`: data and pins.
 - `config/local-settings.json`: untracked paths; `README.md`/`docs/`: guidance; `tests/`: offline smoke tests.

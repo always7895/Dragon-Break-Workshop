@@ -101,6 +101,19 @@ class GrowSmoke(FakeMO2, unittest.TestCase):
         self.assertEqual("Translation", entry_category(self.entry("CHT - Example")))
         self.assertEqual(CATEGORIES[1], entry_category(self.entry("CHT - Example", category=CATEGORIES[1])))
 
+    def test_grow_prefers_a_verified_pluginless_file_variant(self):
+        row = self.candidate("Light Alternative", plugins=["Long.esp"], light=False,
+                             variants=[{"name": "Full ESP", "fileid": 456},
+                                       {"name": "SPID release", "fileid": 999,
+                                        "light": True, "plugins": []}])
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            result, additions, untranslated, budget = self.plan([row])
+        self.assertIn("pluginless variant chosen", output.getvalue())
+        self.assertEqual(999, additions[0]["fileid"])
+        self.assertEqual([], additions[0]["plugins"])
+        self.assertTrue(additions[0]["pluginless_variant_chosen"])
+
     def test_duplicate_names_pairs_and_plugins_are_rejected(self):
         existing = self.entry("Existing", kind="nexus", modid=123, fileid=456, plugins=["Seen.esp"])
         for candidate in (self.candidate("EXISTING", modid=5, fileid=6),
@@ -115,8 +128,8 @@ class GrowSmoke(FakeMO2, unittest.TestCase):
                 self.plan([row])
         with self.assertRaisesRegex(modops.ModopsError, "full 245/244"):
             self.plan([self.candidate(plugins=[f"P{i}.esp" for i in range(240)], light=None)])
-        with self.assertRaisesRegex(modops.ModopsError, "light 1401/1400"):
-            self.plan([self.candidate(plugins=[f"L{i}.esl" for i in range(1401)], light=True)])
+        with self.assertRaisesRegex(modops.ModopsError, "light 3801/3800"):
+            self.plan([self.candidate(plugins=[f"L{i}.esl" for i in range(3801)], light=True)])
 
     def test_full_budget_boundaries_and_provisional_reporting(self):
         for total in (199, 200, 201, 232, 244, 245):

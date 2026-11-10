@@ -806,6 +806,70 @@ class SignalWatch:
                 "log_mtime_t": None if self.mtime is None else round(self.mtime - self.since, 1)}
 
 
+_COC_STAMP = re.compile(r"^\[(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})")
+
+
+def coc_command_time(ctx, since):
+    """Actual local-clock timestamp of a COC command emitted during this launch."""
+    path = Path(ctx.ini) / "SKSE" / "skse64.log"
+    try:
+        if path.stat().st_mtime < since:
+            return None
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return None
+    for row in reversed(lines):
+        if "command[coc riverwood]" not in row.casefold():
+            continue
+        match = _COC_STAMP.match(row)
+        if match:
+            try:
+                return dt.datetime.strptime(match.group(1), "%Y-%m-%d %H:%M:%S").timestamp()
+            except ValueError:
+                continue
+    return None
+
+
+def papyrus_activity_signal(ctx, since, *, coc_at=None, threshold=25):
+    """True only after COC, a dense initialization burst and script lines 20+ s later.
+
+    The Papyrus line's own timestamp is used, not the host polling time.
+    A main-menu-only log and an immediate loading freeze cannot pass.
+    """
+    coc_at = coc_at if coc_at is not None else coc_command_time(ctx, since)
+    if coc_at is None:
+        return None
+    path = Path(ctx.ini) / "Logs" / "Script" / "Papyrus.0.log"
+    try:
+        if path.stat().st_mtime < since:
+            return None
+        raw_lines = path.read_bytes().splitlines()
+    except OSError:
+        return None
+    seconds = []
+    for raw in raw_lines:
+        instant = _line_epoch(raw)
+        if instant is not None and instant > coc_at:
+            seconds.append(instant)
+    if len(seconds) < threshold + 1:
+        return None
+    for i, stamp in enumerate(seconds):
+        if stamp - coc_at > 120:
+            break
+        j = i
+        while j < len(seconds) and seconds[j] - stamp <= 8:
+            j += 1
+        if j - i < threshold:
+            continue
+        late = next((value for value in seconds[j:] if value >= stamp + 20), None)
+        if late is not None:
+            return {"signal": "papyrus_activity", "coc_at": coc_at,
+                    "burst_at": stamp, "burst_lines": j - i,
+                    "followup_at": late, "followup_delay": round(late - stamp, 2),
+                    "verified": False}
+    return None
+
+
 def calibration_sample(ctx, st, pid, launched):
     """Secondary signals, recorded for calibration only: seconds since launch, process CPU seconds
     and skse64.log size. They never decide a result."""
@@ -1729,24 +1793,61 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
         res["stage"] = "world"
         state["phase"] = "world_wait"
         watch = state["watch"]
-        if wait(WORLD_TIMEOUT, until=lambda: watch.done or bool(coc_failure())):
+        activity = None
+        last_activity_check = float("-inf")
+        def world_activity():
+            nonlocal activity, last_activity_check
+            if activity is not None:
+                return True
+            if time.monotonic() - last_activity_check >= 5:
+                last_activity_check = time.monotonic()
+                activity = papyrus_activity_signal(ctx, state["launched"])
+            return activity is not None
+        if wait(WORLD_TIMEOUT, until=lambda: watch.done or world_activity() or bool(coc_failure())):
             return
-        failure_line = None if watch.done else coc_failure()
+        failure_line = None if watch.done or activity else coc_failure()
         if failure_line:
             evidence["coc_on_load"]["failure_line"] = failure_line
             res.update(process_alive=True)
             finish("COC_COMMAND_NOT_DELIVERED")
             return
-        if not (watch.done or watch.poll()):
+        if not (watch.done or activity or watch.poll()):
             finish("WORLD_TIMEOUT", crash=st.latest_crash(ctx, after=baseline_mtime))
             return
-        evidence["world_signal"] = "papyrus VM freezing/thawing"
+        activity_mode = activity is not None and not watch.done
+        evidence["world_signal"] = ("papyrus_activity" if activity_mode else
+                                    "papyrus VM freezing/thawing")
+        if activity_mode:
+            evidence["papyrus_activity"] = activity
+            res["signal"] = "papyrus_activity"
         mark("world_signal")
         sample("signal")
         skylink_sample("world_signal")
         state["phase"] = "world_settle"
+        cpu_before = st._process_cpu_seconds(state["pid"]) if activity_mode else None
         if wait(WORLD_SETTLE):
             return
+        if activity_mode:
+            cpu_after = st._process_cpu_seconds(state["pid"])
+            evidence["papyrus_activity"]["cpu_before"] = cpu_before
+            evidence["papyrus_activity"]["cpu_after"] = cpu_after
+            if (cpu_before is None or cpu_after is None or cpu_after <= cpu_before or
+                    state["pid"] not in st.skyrim_pids()):
+                finish("WORLD_ACTIVITY_CPU_NOT_ADVANCING")
+                return
+            if _foreground_pid() != state["pid"]:
+                focused, error = st._foreground_skyrim(state["pid"])
+                evidence["foreground_attempt"] = {"focused": focused, "error": error}
+                if not focused:
+                    res["walk"] = {"seconds": 0.0, "actions": 0,
+                                   "refused": True, "status": "NOT_FOREGROUND", "log": []}
+                    res["evidence"]["walk_skipped"] = "owner window retained focus"
+                    state["phase"] = "idle"
+                    if wait(idle_seconds):
+                        return
+                    res.update(process_alive=True)
+                    finish("PAPYRUS_ACTIVITY_UNATTENDED", status="PASS_UNATTENDED")
+                    return
         shot("arrival")
 
         # -- walk
@@ -1778,10 +1879,14 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
             finish("PROCESS_EXIT")
             return
         res.update(process_alive=True)
-        if walk["refused"]:
+        if walk["refused"] and activity_mode:
+            finish("PAPYRUS_ACTIVITY_UNATTENDED", status="PASS_UNATTENDED")
+        elif walk["refused"]:
             finish("NOT_FOREGROUND", error="the walk was skipped: the foreground window was not Skyrim")
         elif WORLD_SIGNAL_CALIBRATED:
             finish("ALIVE", status="PASS")
+        elif activity_mode:
+            finish("PAPYRUS_ACTIVITY_UNATTENDED", status="PASS_UNATTENDED")
         else:
             finish("WORLD_UNCALIBRATED")
     except DRIVER_ERRORS as exc:
@@ -1875,11 +1980,19 @@ def live_world_probe(ctx, *, walk_seconds=WALK_SECONDS, idle_seconds=IDLE_SECOND
             except DRIVER_ERRORS as exc:
                 res.update(reason="QA_DRIVER_UNVERIFIED", stage="setup", error=f"{type(exc).__name__}: {exc}")
             else:
+                launch_before_run = time.time()  # before _run can start Skyrim
                 _run(ctx, st, res, walk_seconds=walk_seconds, idle_seconds=idle_seconds,
                      screenshots=screenshots, run_dir=run_dir,
                      advisor=LiveAdvisor(advisor_client) if review and screenshots else None)
-                # the QA mod is still enabled here: a crash in CocOnLoad.dll maps to it
                 res["crash"] = crash_mod_report(ctx, res.get("crash"))
+                if res.get("status") == "CRASH":
+                    import modops_autodebug
+                    start = res.get("evidence", {}).get("launched_at")
+                    launch_epoch = (dt.datetime.fromisoformat(start).timestamp()
+                                    if start else launch_before_run)
+                    res["triage"] = modops_autodebug.collect(
+                        ctx, launch_epoch, crash_mapping=res.get("crash"))
+                    res["probable_mod"] = res["triage"]["probable_mod"]
     finally:
         # The game is stopped and the profile files restored: now the crash mapping.
         res["crash"] = crash_mod_report(ctx, res.get("crash"))
@@ -1895,8 +2008,8 @@ def crash_message(world):
     """One line for go when the status is CRASH: reason, the DLLs named by an error dialog, and the
     probable mod (marked when it comes from a stack-scan frame, a weaker clue than a probable frame)."""
     mapping = (world.get("crash") or {}).get("mapping") or {}
-    mod = mapping.get("probable_mod")
-    culprit = "unknown" if not mod else mod + (" (stack-scan frame)" if mapping.get("stack_source") == "S" else "")
+    mod = mapping.get("probable_mod") or world.get("probable_mod")
+    culprit = "unknown" if not mod or mod == "unknown" else mod + (" (stack-scan frame)" if mapping.get("stack_source") == "S" else "")
     parts = [f"in-world QA crashed ({world['reason']})"]
     if world.get("dlls"):
         parts.append("error dialog names " + ", ".join(world["dlls"]))
