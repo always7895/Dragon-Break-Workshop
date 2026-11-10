@@ -13731,7 +13731,11 @@
    ],
    "file_name": "CompassNavigationOverhaul V2.2.0 MCM AE 1.7.104.0",
    "variants": {},
-   "file_version": "1.7"
+   "file_version": "1.7",
+   "disabled_plugins": [
+    "CompassNavigationOverhaul.esp"
+   ],
+   "disabled_reason": "QUST 0x800 VMAD lacks the script status byte (reads 1792 properties): Papyrus fail-fast 0xC0000409 on new game, run 20261110-193010. Only the MCM page is lost."
   },
   {
    "name": "Infinity UI 2.1.3 1.7.104",
