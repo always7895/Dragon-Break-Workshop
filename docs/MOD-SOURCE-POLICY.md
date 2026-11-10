@@ -1,9 +1,13 @@
-# Mod sources (minimal)
+# Mod source policy
 
-- **Nexus:** the owner clicks exact mod/file links in the generated HTML page and chooses Slow Download. The tool never automates Nexus website downloads. The Nexus public metadata API matches each completed local archive's MD5 to its mod ID and file ID.
-- **GitHub:** a release asset may download automatically only after pinning a release tag and verifying SHA256 (from a local pin or GitHub's published asset digest).
-- **Direct HTTPS:** an explicit expected SHA256 is required in the catalogue.
-- **Local, translation, generated:** reuse files provided by the owner or generated locally. An absent local mod is not fabricated.
-- **Runtime:** target 1.7.104; add supported_runtimes, min_runtime and max_runtime fields to catalogue rows that need precise compatibility gating.
+- **Nexus:** the owner clicks exact file links in `modops-nexus-click.html`. No automated website downloads.
+  Arriving local archives are identified against Nexus public metadata using MD5.
+- **GitHub releases:** only pinned releases with verified SHA256 may be acquired automatically.
+- **Direct HTTPS:** requires an explicit, verified SHA256 in the catalogue.
+- **Local, translation and generated:** use supplied files or locally generated assets;
+  do not invent unavailable archives.
+- **Runtime:** Skyrim SE 1.7.104; use `supported_runtimes`, `min_runtime` and `max_runtime`
+  when a specific entry requires stricter gating.
 
-Hashes verify file identity; they do not guarantee game compatibility. See the [user guide](../README.md) and [Nexus help](https://help.nexusmods.com/).
+Hash identity does not establish game compatibility or in-world stability.
+See [README](../README.md) and [Nexus help](https://help.nexusmods.com/).

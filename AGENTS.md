@@ -1,20 +1,28 @@
 # Skyrim-ModOps agent guide
 
-A small Python toolkit that takes Skyrim Special Edition (runtime 1.7.104) from zero to a launched, modded game through Mod Organizer 2, with optional Traditional Chinese localization. Owner chat is in Traditional Chinese. Code, commits and docs are in English.
+A small Python toolkit takes Skyrim Special Edition (runtime 1.7.104) from zero to a modded launch
+through Mod Organizer 2, with optional Traditional Chinese localization. Owner chat is in
+Traditional Chinese; code, commits and docs are in English.
 
-Owner decision 2026-11-08: keep the project minimal, install as fast as possible and take only necessary actions. This file replaces every earlier governance rule.
+Owner decision 2026-11-08: keep the project minimal, install quickly and take only necessary actions.
+This file replaces all earlier governance rules.
 
 ## Layout
-- `tools/modops.py`: the CLI (`go`, `update`, `restore`, MO2 helper commands).
-- `config/modlist-catalog.json`: the modlist.
-- `tests/`: offline smoke tests.
-- `README.md`: the user guide.
+- `tools/modops.py`: CLI for `go`, `update`, `restore` and 13 other subcommands.
+- `tools/modops_{compat,conflicts,mcm,mo2,sort,stability}.py`: installed-file, profile, MCM and safety helpers.
+- `tools/modops_{skylink,worldqa,xedit,translate}.py`: QA, optional native checks and CHT pipeline.
+- `tools/modops_{synthesis,synthesis_install}.py`: pinned optional patch generation.
+- `tools/modops_shared.py`: common hashing, JSON, atomic file writes and owned process cleanup.
+- `config/modlist-catalog.json`: 1,057-entry catalogue; `config/modops-rules.json`: FOMOD rules.
+- `config/cht-dictionary.json`, `config/mcm-presets.json`, `config/synthesis-*-lock.json`: data and pins.
+- `config/local-settings.json`: untracked paths; `README.md`/`docs/`: guidance; `tests/`: offline smoke tests.
 
 ## Build and test
 ```powershell
 python -B -m unittest discover -s tests -p "test_*.py"
 ```
-CI (`.github/workflows/ci.yml`) runs only on the self-hosted runner `Skyrim-ModOps-Dev-Windows`. It byte-compiles Python, parses `.ps1` files with PowerShell 5.1 and runs the smoke tests.
+CI (`.github/workflows/ci.yml`) runs only on self-hosted `Skyrim-ModOps-Dev-Windows`.
+It byte-compiles Python, parses `.ps1` files with PowerShell 5.1 and runs the smoke tests.
 
 ## Conventions
 - Python: standard library only.
@@ -23,7 +31,8 @@ CI (`.github/workflows/ci.yml`) runs only on the self-hosted runner `Skyrim-ModO
 - GitHub Actions are pinned to full commit SHAs.
 
 ## Authority
-The owner authorizes everything inside Skyrim-ModOps without asking: MO2, profiles, mods, plugins, SKSE and DLLs, generators, INIs, localization, launching the game and deleting files.
+The owner authorizes all Skyrim-ModOps actions without asking: MO2, profiles, mods, plugins,
+SKSE/DLLs, generators, INIs, localization, game launches and file deletion.
 
 The only protections kept:
 - back up saves before each launch;
@@ -34,15 +43,16 @@ The only protections kept:
 Owner-only actions:
 - credentials, sign-in and CAPTCHA;
 - payments and plan upgrades;
-- the Nexus website download click. Nexus ToS section 11 forbids automated download tools, so the toolkit writes a click page and installs automatically once the files arrive.
+- the Nexus website download click. Nexus ToS section 11 forbids automated download tools.
+  The toolkit writes a click page and installs after verified files arrive.
 
 Cost: free only. Use the existing subscriptions; no paid API keys and no new billing.
 
 ## Agents
-- Controller: the current Claude Code Opus session, named in `.pi/HANDOFF.md`. It plans, integrates and commits.
-- Implementation executor: ChatGPT through the @deskmcp connector. Gemini through agy is optional.
-- Executors never commit and never touch the Git index.
-- There is no extra review gate. CI must pass.
+- Controller: subscribed Claude Code Opus 5.5, tracked in `.pi/HANDOFF.md`; plans, integrates and commits.
+- Executor: ChatGPT through `@deskmcp`. Executors never commit or touch the Git index.
+- Reviewer: separate subscribed Claude Code Opus 5.5 session in its own Herdr pane, read-only; no extra review gate.
+- If ChatGPT quota is exhausted, execution returns to the subscribed Claude Code Opus 5.5 controller; CI must pass.
 
 ## Git
 - Work on `develop/**` branches.

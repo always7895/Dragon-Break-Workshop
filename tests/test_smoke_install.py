@@ -482,10 +482,11 @@ class OwnedProcessCleanupSmoke(FakeMO2, unittest.TestCase):
     def test_mo2_cleanup_targets_tracked_pid_only(self):
         import subprocess
         loot_process=mock.Mock(pid=4101)
-        loot_process.poll.return_value=None
+        loot_process.poll.side_effect=[None,0]  # tree exited after the owned cleanup
         loot_process.communicate.side_effect=subprocess.TimeoutExpired("MO2",150)
         with mock.patch.object(modops_stability.subprocess,"Popen",return_value=loot_process), \
              mock.patch.object(modops_stability.subprocess,"run") as killed:
+            killed.return_value.returncode=0
             with self.assertRaisesRegex(ValueError,"LOOT failed"):
                 modops_stability.loot_sort(self.ctx,exe=self.base/"LOOT.exe")
             self.assertEqual(["taskkill","/PID","4101","/T","/F"],killed.call_args.args[0])
@@ -669,6 +670,23 @@ class FomodRuntimeSmoke(FakeMO2, unittest.TestCase):
         target = self.base / "out"
         target.mkdir()
         return src, target
+
+    def test_old_fomod_choice_pin_remains_reachable_after_fileid_change(self):
+        src, target = self._fomod(
+            "<config><installSteps><installStep name='Body Types'><optionalFileGroups>"
+            "<group name='Female Body Type' type='SelectExactlyOne'><plugins>"
+            "<plugin name='CBBE'><files><folder source='A' destination=''/></files></plugin>"
+            "<plugin name='CBBE 3BA'><files><folder source='B' destination=''/></files></plugin>"
+            "</plugins></group></optionalFileGroups></installStep></installSteps></config>",
+            {"A": {"A.esp": b"a"}, "B": {"B.esp": b"b"}})
+        rules = {"fomod_choices": {"1:101": [
+            "Body Types / Female Body Type / CBBE 3BA"]}}
+        answers = modops.assemble_fomod(
+            src, target, rules,
+            self.entry("W", modid=1, fileid=102, fomod_choice_fileid=101))
+        self.assertEqual(["Female Body Type / CBBE 3BA"], answers)
+        self.assertTrue((target / "B.esp").is_file())
+        self.assertFalse((target / "A.esp").exists())
 
     def test_runtime_picker_takes_the_build_for_1_7_104(self):
         # CBPC 1.7.3: the first option (alphabetical) is an older runtime build.

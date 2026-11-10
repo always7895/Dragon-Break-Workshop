@@ -1,7 +1,24 @@
-# zh-TW localization
+# Traditional Chinese localization
 
-The catalogue already contains existing translation mods and font/overlay mods. The minimal go workflow enables them in the new MO2 profile, so MO2's VFS supplies Interface, Strings, Font and other resources unchanged.
+`go` enables existing translated mods, font overlays and localized MO2 resources.
+It also runs the current dictionary-backed CHT fill pipeline in `tools/modops_translate.py`.
 
-Owner-authored translation mods must be restored from local backups if absent. Optional catalogue localization_files entries can copy explicit authored files into the translation mod folder. The removed machine-translation, trial QA, packed BSA and model sidecars are not required to enable existing localized assets.
+- `config/cht-dictionary.json` is the hand-reviewed CHT dictionary.
+- Scan the winning plugin text, loose resources and supported string tables.
+- Harvest eligible existing CHT translations and consult official glossary entries.
+- Fit-check dictionary replacements and emit a `ModOps - CHT Fill` overlay.
+- Build fill plugins and loose Interface/Strings resources; report skipped entries.
+- Keep fill plugins last in the profile, accounting for declared Synthesis output.
+- Review `<profile>/modops-translate/` and `cht-todo.json` for remaining work.
+- Missing owner-created translation mods must come from local backups or owner downloads.
 
-See the [user guide](../README.md).
+Inspect coverage without installing:
+
+```powershell
+python -B tools/modops_translate.py --profile ModOps-Main
+```
+
+`--fill-dir DIR` also writes harvested dictionaries, fill assets and todo reports
+into that directory. It is not an online Nexus downloader.
+
+See [README](../README.md) for installation and safety boundaries.

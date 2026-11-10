@@ -28,6 +28,7 @@ import subprocess
 import tempfile
 
 from modops_conflicts import ordered_mods, read_tes4, iter_records
+from modops_shared import terminate_tree
 
 SOURCE_COMMIT = "d8150fb29d544216081e37e2704e56e3b48460f7"
 CLI_TYPE = "Synthesis.Bethesda.Execution.Settings.CliPatcherSettings, Synthesis.Bethesda.Execution"
@@ -151,11 +152,6 @@ def _bundle(ctx, spec, *, cli=False):
     return root / entry, manifest
 
 
-def synthesis_cli(ctx, config=None):
-    """Resolve a fully verified local build; never query releases or use env overrides."""
-    if config is None:
-        config = _modops().load_json(ctx.catalogue).get("synthesis", {})
-    return _bundle(ctx, config["cli"], cli=True)[0]
 
 
 def _pipeline(ctx, config):
@@ -396,8 +392,7 @@ def _execute(ctx, exe, args, env, timeout, log):
         except BaseException:
             if proc.poll() is None:
                 if os.name == "nt":
-                    subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"],
-                                   capture_output=True, check=False, timeout=20)
+                    terminate_tree(proc.pid, runner=subprocess.run, timeout=20)
                 else:
                     os.killpg(proc.pid, signal.SIGKILL)
                 proc.wait(timeout=30)

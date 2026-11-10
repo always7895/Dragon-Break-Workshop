@@ -20,6 +20,8 @@ import time
 from collections import defaultdict
 from pathlib import Path
 
+from modops_shared import atomic_replace_bytes, terminate_tree
+
 FULL_LIMIT = 254
 LIGHT_LIMIT = 4096
 LIGHT_FLAG = 0x200
@@ -862,12 +864,7 @@ def tune(ctx, *, fps=None, vrr=None, snapshot_fn=None, dry_run=False, hardware=N
     try:
         for path, content in outputs.items():
             path.parent.mkdir(parents=True, exist_ok=True)
-            temp = path.with_name(path.name + ".modops-tmp")
-            try:
-                temp.write_bytes(content)
-                os.replace(temp, path)
-            finally:
-                temp.unlink(missing_ok=True)
+            atomic_replace_bytes(path, content)
         _modops().write_json(ctx.profile_dir / "modops-tune.json", result)
     except Exception:
         if snapshot_fn is None:
@@ -1245,6 +1242,10 @@ def ensure_loot(ctx):
     return matches[0]
 
 
+class LootCleanupError(RuntimeError):
+    """An owned LOOT/MO2 process was not verifiably stopped; abort the go transaction."""
+
+
 def loot_sort(ctx, *, exe=None, runner=None, provision=True):
     """Run LOOT official CLI through MO2 VFS; do not launch per mod."""
     popen = runner or subprocess.Popen
@@ -1265,10 +1266,20 @@ def loot_sort(ctx, *, exe=None, runner=None, provision=True):
                      stderr=subprocess.PIPE, text=True)
         stdout, stderr = proc.communicate(timeout=150)
     except (OSError, subprocess.SubprocessError) as exc:
-        if proc is not None and proc.poll() is None:
-            subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"],
-                           capture_output=True, check=False)
-            proc.wait(timeout=20)
+        if proc is not None:
+            try:
+                if proc.poll() is None:
+                    result = terminate_tree(proc.pid, runner=subprocess.run)
+                    if result.returncode:
+                        raise LootCleanupError(
+                            f"LOOT owned tree kill failed (exit {result.returncode}); aborting go")
+                    proc.wait(timeout=20)
+                if proc.poll() is None:
+                    raise LootCleanupError("LOOT process still alive after cleanup; aborting go")
+            except (OSError, subprocess.SubprocessError) as cleanup_error:
+                raise LootCleanupError(
+                    f"LOOT owned process cleanup unverified: {type(cleanup_error).__name__}; aborting go"
+                ) from cleanup_error
         raise ValueError(f"LOOT failed: {type(exc).__name__}; {hint}") from exc
     output = (stdout or "") + "\n" + (stderr or "")
     if proc.returncode:
@@ -1425,12 +1436,7 @@ def _grass_enable_consumer(ctx, consumer):
     original = path.read_bytes() if path.is_file() else None
     _tune_snapshot(ctx, [path], None)
     path.parent.mkdir(parents=True, exist_ok=True)
-    temp = path.with_name(path.name + ".modops-tmp")
-    try:
-        temp.write_bytes(content)
-        os.replace(temp, path)
-    finally:
-        temp.unlink(missing_ok=True)
+    atomic_replace_bytes(path, content)
     return path, original
 
 
@@ -1728,8 +1734,7 @@ def _grass_run(ctx, exe, arguments, timeout_seconds, run):
     except BaseException:
         if proc.poll() is None:
             if os.name == "nt":
-                subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"],
-                               capture_output=True, check=False)
+                terminate_tree(proc.pid, runner=subprocess.run)
             else:
                 proc.kill()
             proc.wait(timeout=30)
@@ -1869,8 +1874,6 @@ def grass_precache(ctx, *, execute=False, timeout_seconds=3600):
 
 
 
-SOAK_CELLS = ("WhiterunOrigin", "Riverwood", "SolitudeOrigin",
-              "MarkarthOrigin", "Riverwood")  # last is grass-heavy exterior
 MAX_LAUNCHES = 3
 
 
@@ -1995,8 +1998,7 @@ def stop_owned_skyrim(started_after, *, runner=None, windows=None):
     for pid in sorted(current-set(started_after)):
         if pid <= 0:
             continue
-        result=runner(["taskkill","/PID",str(pid),"/T","/F"],
-                      capture_output=True,text=True,timeout=20,check=False)
+        result=terminate_tree(pid, runner=runner, text=True, timeout=20)
         if result.returncode==0:
             killed.append(pid)
     return killed

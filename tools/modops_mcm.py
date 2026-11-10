@@ -16,6 +16,8 @@ import re
 import tempfile
 from pathlib import Path
 
+from modops_shared import atomic_replace_bytes
+
 MOD_NAME = "ModOps - MCM Presets"
 RECEIPT = ".modops-mcm-presets.json"
 SCHEMA = "modops.mcm-presets.v1"
@@ -133,17 +135,7 @@ def _load_receipt(path: Path):
 
 
 def _write_atomic(path: Path, data: bytes):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".", suffix=".tmp")
-    try:
-        with os.fdopen(fd, "wb") as handle:
-            handle.write(data)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(tmp, path)
-    except BaseException:
-        Path(tmp).unlink(missing_ok=True)
-        raise
+    atomic_replace_bytes(path, data, make_parents=True, durable=True)
 
 
 def _prior(previous, pid):

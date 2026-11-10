@@ -19,6 +19,8 @@ import tempfile
 import urllib.request
 from xml.sax.saxutils import quoteattr
 
+from modops_shared import hash_file
+
 _ROOT = Path(__file__).resolve().parent.parent
 _MANIFEST = _ROOT / "config" / "synthesis-cli-lock.json"
 _FEED = _ROOT / "config" / "synthesis-feed-lock.json"
@@ -33,11 +35,7 @@ _SDK_HASH = "7a114c318fa7f1d9822991b534b2814d0e78386ceda816b371f5141acefe741d87c
 
 
 def _hash(path, algorithm="sha256"):
-    h = hashlib.new(algorithm)
-    with path.open("rb") as f:
-        for chunk in iter(lambda: f.read(1024 * 1024), b""):
-            h.update(chunk)
-    return h.hexdigest()
+    return hash_file(path, algorithm)
 
 
 def _pinned_json(path, digest):

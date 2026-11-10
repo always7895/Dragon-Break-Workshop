@@ -1,111 +1,190 @@
-# Skyrim-ModOps Minimal (runtime 1.7.104)
+# Skyrim-ModOps — Skyrim SE 1.7.104
 
-One Python standard-library command takes a verified mod catalogue to a running Skyrim session in the existing portable Mod Organizer 2. The retained protections are **formal save backups before launches**, **CI smoke tests** and **download hash verification**.
+A Python standard-library toolkit installs the **1,057-entry** catalogue into portable Mod Organizer 2 (MO2).
+It verifies archive identities, builds a deterministic profile, generates compatible outputs and checks startup.
+Nexus website downloads always require the owner's clicks; passing offline tests does not prove CTD-free gameplay.
 
 ## Setup
 
-Requirements: Windows 11, Python 3.12+, Skyrim 1.7.104, compatible [SKSE](https://skse.silverlock.org/), and portable MO2 at E:\Modding\Skyrim\MO2. Existing owner-created/local mods and Chinese localization overlays are reused rather than downloaded automatically.
+- Windows, Python 3.12+, Skyrim SE **1.7.104**, compatible SKSE and portable MO2 are required.
+- Copy `config/local-settings.example.json` to the untracked `config/local-settings.json`.
+  Set `game_root` (containing `SkyrimSE.exe`), `mo2_root`, `backup_dir`, and paths as needed.
+- The default quick-start profile is **ModOps-Main**. Direct CLI commands generally require `--profile`.
+- Portable 7-Zip and Pandora use pinned releases and hashes. If SKSE root files are absent,
+  obtain the official archive manually and set `MODOPS_SKSE_ARCHIVE` and `MODOPS_SKSE_SHA256`.
+- Run from a normal Windows terminal or Explorer. A restrictive agent job can prevent MO2 child launches.
+- The catalogue is `config/modlist-catalog.json`; FOMOD preferences are in `config/modops-rules.json`.
 
-Copy config/local-settings.example.json to the untracked config/local-settings.json and supply the game root (the folder containing SkyrimSE.exe), MO2 root, backup directory and optional downloads/tools directories. The equivalent MODOPS_MO2_ROOT, MODOPS_GAME_ROOT, MODOPS_BACKUP_DIR, MODOPS_DOWNLOADS, MODOPS_7Z, MODOPS_PANDORA_EXE and MODOPS_PGPATCHER_EXE environment variables are supported.
+## Quick start
 
-Portable 7-Zip **26.06** is pinned to a GitHub release SHA256; Pandora **v5.0.0-beta** is pinned to its GitHub release tag and validated against the publisher's SHA256 asset digest. The corresponding already-installed programs can be used. SKSE is author-distributed: if missing from the game root, obtain its official archive manually and set MODOPS_SKSE_ARCHIVE and MODOPS_SKSE_SHA256 (64 hex characters). Replacement root files are snapshotted first.
+```powershell
+python -B tools/modops.py go --profile ModOps-Main --dry-run
+.\go.cmd
+```
+
+`go.cmd` elevates when necessary and runs `python -B -u tools/modops.py go --profile ModOps-Main`.
+The live run snapshots the profile/INIs/replaced root files, waits for manually acquired Nexus files,
+installs arrivals and performs launch QA. Saves are backed up before every launch.
+
+## Go stages, in execution order
+
+1. `tools` — validate runtime; provide verified 7-Zip/Pandora.
+2. `plan` — read hardware, catalogue and install plan.
+3. `disk-preflight` — estimate required capacity.
+4. `acquire` — verify sources; create the manual Nexus click page.
+5. `install` — stage archives and repair installed payloads.
+6. `sort` — construct profile and fallback ordering.
+7. `capacity` — measure full/light plugin budget; safely flag eligible ESPs.
+8. `tune` — apply supported INIs, display settings and MCM presets.
+9. `skse-scan` — check SKSE DLL evidence.
+10. `loot` — sort through the pinned LOOT under MO2.
+11. `conflicts` — apply declared fixes when configured.
+12. `generate` — Pandora/other declared generators.
+13. `grass` — inspect or build configured grass cache.
+14. `localize` — enable existing CHT overlays.
+15. `cht` — build dictionary-backed CHT fill.
+16. `synthesis` — optional pinned Synthesis patchers.
+17. `xedit-check` — optional native generated-plugin validation.
+18. `baseline` — verify required stability components.
+19. `soak` — main-menu startup and bounded DLL-dialog isolation.
+20. `launch` — in-world QA (unless disabled), then final MO2/SKSE boot.
+
+Following a successful final boot, `go` prunes unused folders/old backups and eligible archives.
+The detailed run logs may repeat LOOT, capacity or grass checks when generated inputs change.
 
 ## Commands
 
-Double-click `go.cmd` (profile ModOps-Main) or run `go` from a normal terminal. MO2 cannot start tools or the game from a shell inside a Windows job that blocks breakaway, such as an agent shell; `go` stops early with a clear message there.
+Use `python -B tools/modops.py <command> --help` for all options.
 
-    python -B tools/modops.py go --profile "Skyrim Minimal" --dry-run
-    python -B tools/modops.py go --profile "Skyrim Minimal"
-    python -B tools/modops.py conflicts --profile "Skyrim Minimal"
-    python -B tools/modops.py conflicts --profile "Skyrim Minimal" --fix
-    python -B tools/modops.py xedit-check --profile "Skyrim Minimal" --plugin "Generated Patch.esp"
-    python -B tools/modops.py capacity --profile "Skyrim Minimal" --fix
-    python -B tools/modops.py tune --profile "Skyrim Minimal" --dry-run
-    python -B tools/modops.py skse-scan --profile "Skyrim Minimal" --fix
-    python -B tools/modops.py compat --profile "Skyrim Minimal"
-    python -B tools/modops.py loot --profile "Skyrim Minimal"
-    python -B tools/modops.py baseline --profile "Skyrim Minimal"
-    python -B tools/modops.py preflight --profile "Skyrim Minimal"
-    python -B tools/modops.py grass --profile "Skyrim Minimal"
-    python -B tools/modops.py soak --profile "Skyrim Minimal" --minutes 6
-    python -B tools/modops.py update --profile "Skyrim Minimal"
-    python -B tools/modops.py update --profile "Skyrim Minimal" --apply
-    python -B tools/modops.py restore --snapshot "E:\Modding\Skyrim\ModOps-Backups\snapshot-YYYYMMDDTHHMMSSZ-XXXXXX"
+| Command | Purpose |
+| --- | --- |
+| `go` | Install, repair and QA the entire selected profile (`--dry-run` previews stages). |
+| `update` | Compare installed versions; `--apply` snapshots and updates. |
+| `conflicts` | Inspect overrides, masters and record conflicts; `--fix` applies declared repairs. |
+| `xedit-check` | Native check for one generated plugin; requires `--plugin`. |
+| `baseline` | Check mandatory runtime components. |
+| `capacity` | Measure full/light plugins; `--fix` safely flags eligible ESPs. |
+| `compat` | Report installed version, DLL and payload compatibility; optional `--fix`. |
+| `grass` | Inspect grass-cache evidence; `--execute` generates. |
+| `loot` | Sort via MO2/LOOT; `--no-provision` avoids downloading LOOT. |
+| `preflight` | Report disk, memory, VRAM and pagefile capacity. |
+| `skse-scan` | Check plugin DLL headers/runtime logs; optional `--fix`. |
+| `soak` | Main-menu QA with optional `--minutes` and disposable `--qa-save`. |
+| `tune` | Apply supported runtime settings; `--dry-run` previews. |
+| `grow` | Validate and add entries with `--add FILE` (`--dry-run` previews). |
+| `plan` | Select 1K/2K/4K file IDs; `--apply` updates catalogue with backup. |
+| `restore` | Restore a named `--snapshot DIR`. |
+| `tools/modops_translate.py` | Standalone CHT coverage, glossary/dictionary harvest and optional fill. |
 
-The go stages are **tools → plan → disk-preflight → acquire → install → sort → capacity → tune → skse-scan → loot → conflicts → generate → grass → localize → cht → synthesis → xedit-check → baseline → soak → launch → prune**. Every go prints `[build] commit <sha> clean|dirty` first. Dry-run prints the plan without writes. The catalogue is config/modlist-catalog.json. Entries can supply supported_runtimes, min_runtime and max_runtime for explicit runtime filtering.
+`tools/modops_mcm.py` is invoked internally by `go`, not a standalone CLI.
+For a 4K plan, use `python -B tools/modops.py plan --profile ModOps-Main --tier 4K`
+and inspect `modops-plan.json` before deciding on `--apply`. Applying changes catalogue file IDs;
+a later install may need different owner-clicked Nexus archives.
 
-**Nexus download is always manual.** The program creates one modops-nexus-click.html file in the MO2 downloads folder with exact file links; open it and click each file's **Slow Download** button yourself. No browser download automation is used. The program identifies completed archives by MD5 through the official Nexus metadata API. Add --wait-seconds 0 to exit after writing the click page when some files are missing, then rerun go.
+## Manual Nexus download
 
-Before acquisition, `go` checks each existing enabled mod folder for its own declared root `plugins` and optional `required_files` paths, ignoring case. Incomplete downloadable mods are reinstalled from their verified archives within the install snapshot; missing Nexus archives appear on the click page. Optional `reinstall` tokens request one reinstall when the token differs from the install receipt. `modops-compat.json` records payload results; if a fresh install is still incomplete it reports `UNVERIFIED` / `PAYLOAD_INCOMPLETE_AFTER_REINSTALL` and the missing paths without retrying in that run.
+`go` creates `<MO2 downloads>/modops-nexus-click.html` for missing archives.
+The **owner** opens each exact Nexus file link and clicks **Slow Download**.
+Do not script or automate the website download. `go` can wait for arrivals and match them
+to Nexus public file metadata by MD5; GitHub/direct HTTPS require a verified SHA256.
+`--wait-seconds 0` writes the click page and exits when required archives are missing.
 
-Use `python -B tools/modops.py grow --add candidates.json --dry-run` to validate an approved PLAN-1000 batch without writes; omit `--dry-run` to atomically update the catalogue with a backup. Validation reports all errors, including missing dependencies, duplicate identities and plugin budget violations. `scale.plugin_budget` sets `soft_full` (default 200, warning at or above), `hard_full` (default 254, at most the engine limit of 254), `reserve_full` (default 10), and `light` (default 1400). Grow permits up to `hard_full - reserve_full` full plugins and the light limit. A candidate may share a plugin only when its `patch_for` names every other owner; each plugin counts once. Installed implicit `Skyrim.ccc` creations are included. Installed TES4 headers determine the budget where available; uninstalled plugins of unknown type count as full and are listed as `PROVISIONAL`, while unreadable installed headers count as full. `go` remeasures installed headers; its post-install capacity handling remains separate from the grow estimate. Set `cht_fileid` alongside a candidate's `cht` mod ID to add a pinned translation entry, otherwise the missing translation file ID is reported. `go` skips mods with missing requirements or patch targets, adds separators at category-run boundaries, and installs MD5-identified Nexus arrivals while waiting; batches over 25 get a grouped progress page. Nexus downloads still require the owner's clicks.
+## Optional features and qualification (all remain off)
 
-`python -B tools/modops.py plan [--profile NAME] [--tier 1K|2K|4K]` reports hardware, texture file-ID choices, plugin budget and disk needs to the profile's `modops-plan.json`; `--output PATH` selects another report file. Automatic tiers use total VRAM: 4K at 20 GiB and 2160p, otherwise 2K at 10 GiB, otherwise 1K; unknown VRAM leaves variants unchanged. `scale.texture_tiers` can override `4K.min_vram_gib`, `4K.min_display_height` and `2K.min_vram_gib`. `--apply` backs up and atomically updates changed catalogue IDs; labels and versions remain unchanged unless the variant provides them, so they may describe the previous file. Subsequent `go` reinstalls a mod when its recorded Nexus file ID differs. After tuning, `go` applies supported `config/mcm-presets.json` settings to the generated MCM overlay; failures are reported without stopping the run.
+**xEdit:** `xedit.enabled=false`. Test the parsing/isolation contract offline, then qualify
+native MO2 loading with clean, broken and unresolved-FormID generated fixtures;
+require matching logs, target-only results, auto-close and safe rollback before enabling.
 
-GitHub and direct HTTPS assets may be fetched automatically only with SHA256. Install/update creates a timestamped snapshot; restore puts back the captured profile, game INIs, affected mod directories and SKSE root files. Immediately before every launch, formal My Games saves and MO2-profile saves are copied to a timestamped backup folder.
+```powershell
+python -B -m unittest discover -s tests -p "test_smoke_xedit*.py"
+python -B tools/modops.py xedit-check --profile ModOps-Main --plugin "Generated Patch.esp"
+```
 
-Archive installation validates Windows member names, case aliases, file/directory collisions and link escapes before copying payloads. The 7-Zip backend preflights its technical listing and checks the staged files against it; the pinned external extractor is not an OS sandbox.
+**SkyLink:** `qa_tools.skylink.enabled=false`. The owner must manually obtain the Nexus archive,
+then supply its exact archive name, archive SHA256 and plugin DLL SHA256 in the catalogue.
+Verify the runtime header and a QA-only DLL load; never enable it permanently in the profile.
 
-`modlist.txt` is highest priority first. Translated plugin copies are promoted only after matching record structure and non-text data, with recognized inline text differences, and only when no other indexed loose-file or plugin winner changes; ambiguous fields and generated DynDOLOD/Occlusion plugins are not promoted. Blocked and stale pairs are reported in `modops-cht-priority.json`. After LOOT, `go` nonblockingly generates a fingerprinted `ModOps - CHT Fill` overlay from the profile and dictionary. Its loose Interface and Strings resources take highest mod priority; its plugins load last except for a configured Synthesis output that follows them. Reports are written to `<profile>/modops-translate`. BSA contents are outside the loose-file conflict index; generated fills still need in-game validation.
+```powershell
+python -B -m unittest discover -s tests -p "test_smoke_worldqa.py"
+python -B tools/modops.py skse-scan --profile ModOps-Main
+.\go.cmd
+```
 
-`xedit.enabled` remains `false` until native qualification. When enabled, `go` checks visible generated CHT fill, Synthesis and Pandora FNIS plugins through pinned xEdit/MO2 after generation, writing `<profile>/modops-xedit-check.json`. The first check may provision the hash-verified release. Native `CheckForErrors` loads required masters but checks **only the selected generated plugin**; it does not run a Pascal script or clean records. A fresh, complete target-matched native summary and `All Done` log, known process completion and unchanged input/executable hashes are required; missing or ambiguous evidence is not a pass. A relayed exit code equal to the native error count (capped at 127) is a completed check, with FAIL when errors exist, not an unknown launch outcome. Only a completed target-only unresolved **FormID** diagnostic disables that unchanged winning plugin for the run, followed by dependency repair; unresolved lstring IDs and other checker errors remain advisory. A clean check is not a game stability verdict.
+**Synthesis:** `synthesis.enabled=false` with no patchers. Supply a fully pinned CLI/pipeline,
+settings hashes, explicit outputs and a reviewed patcher map. Test the locked bundle
+offline, then verify generated outputs and plugin-order evidence in a controlled native run.
 
-Default native checks have a 120-second per-target deadline. If xEdit does not auto-close, the runner terminates only its owned MO2 process tree and records INCOMPLETE with a no-auto-close reason (likely a loader error or check exception); it does not invent missing log evidence. Other generators retain their existing default deadline and failure behavior.
+```powershell
+python -B -m unittest discover -s tests -p "test_smoke_synthesis*.py"
+python -B -m unittest discover -s tests -p "test_synthesis_install.py"
+.\go.cmd
+```
 
-Before enabling, qualify once through the real MO2 in a disposable profile using clean, unresolved-FormID and structurally broken generated plugins. Verify no module-selection dialog on the valid-load path, automatic close, the current run's `-R` log flushed on close, target-only counts/details, clean PASS versus invalid-link FAIL, and safe deactivation/dependency repair. Include a loadable master with independent check errors to confirm it is not checked. For a structurally broken fixture that stays open, verify the bounded wait, owned-tree cleanup and INCOMPLETE/no-auto-close report. Observe native exit behavior separately, including a relayed positive error count if supported: MO2 success alone does not prove the xEdit child exit code. Keep `xedit.enabled` false if any step or the installed 1.7.104 runtime/header behavior remains unverified. No native qualification has been performed by the offline tests.
+The xEdit and `go.cmd` commands above are **live qualification commands**, not offline checks.
+Keep all three switches off until the controller approves native qualification.
+The current catalogue enables grass precache and the advisory `world_qa.advisor`;
+`--no-world-review` overrides the advisor, and `--no-world-qa` skips in-world QA.
 
-## Conflict checks and compatibility patches
+## Catalogue entries and compatibility patches
 
-After sorting, go runs conflicts. To inspect without changing mod order, run conflicts --profile "Skyrim Minimal": the report is written to MO2/profiles/<profile>/modops-conflicts.json. It lists loose-file overrides and their winning/losing mods, missing plugin masters, master-order errors, and record-level FormID conflicts with the winning/losing plugins. Compressed record payloads are skipped; BSA/BA2 internals, ESL light-index remapping and semantic record merges are outside this minimal scanner. Declared file_winners mismatches are warnings, not fatal.
+Entries have `name`, `kind` (`nexus`, `github`, `local`, `translation` or `generated`),
+`enabled`, `priority` and `plugins`; downloaded entries pin `modid`/`fileid` or verified sources.
+Optional fields include `requires`, `patch_for`, `after`, `variants` and runtime constraints.
+At the catalogue root, `patches` may declare known compatibility archives:
 
-conflicts --fix takes a timestamped snapshot, applies catalogue after/before priorities, installs declared compatibility patch archives when all prerequisite mods are installed, and runs configured generators. It does not invent patches; the default catalogue patch list is empty. Add rules to config/modlist-catalog.json, for example:
+```json
+{
+  "patches": [{
+    "requires-all": ["Mod A", "Mod B"],
+    "patch": {
+      "name": "A+B Patch", "kind": "nexus",
+      "modid": 123, "fileid": 456, "archive": "A+B-Patch.7z",
+      "version": "1.0", "plugins": ["ABPatch.esp"],
+      "after": ["Mod A", "Mod B"]
+    }
+  }]
+}
+```
 
-    "patches": [{
-      "requires-all": ["Mod A", "Mod B"],
-      "patch": {"name": "A+B Compatibility Patch", "kind": "nexus",
-                "modid": 123, "fileid": 456, "archive": "Patch.7z",
-                "version": "1.0", "plugins": ["Patch.esp"], "after": ["Mod A", "Mod B"]}
-    }]
+Only list real, verified file IDs in a production catalogue. The current root `patches` list is empty.
 
-For HTTPS patches use kind "direct" with url and pinned sha256; for GitHub use kind "github" with repo, tag, and exact archive asset. Nexus patches join the manually clicked Nexus file page and are identified by MD5; the program never downloads from the Nexus website.
+## Outputs and troubleshooting
 
-`go` and `conflicts --fix` use the locked Synthesis runner only when `synthesis.enabled` is true and its `patchers` mapping is nonempty; the catalogue currently enables no patchers. `config/synthesis-cli-lock.json` records the self-contained Windows CLI built from [Synthesis 0.36.6](https://github.com/Mutagen-Modding/Synthesis/tree/d8150fb29d544216081e37e2704e56e3b48460f7), SDK 10.0.403, bundled runtime 10.0.14, all 402 artifact hashes and frozen dependency locks. Provisioning downloads the hash-pinned SDK, source and package feed, builds offline in isolation, and accepts the result only if every file matches that manifest. An isolated offline rebuild on the qualification machine matched all 402 files; a fresh machine has not been tested. Neither the GUI release nor an unchecked `MODOPS_SYNTHESIS_CLI` override is admitted.
+- `<MO2>/profiles/ModOps-Main/`: `modlist.txt`, `plugins.txt`, `loadorder.txt`,
+  snapshots/receipts and `modops-*.json` status reports.
+- Key reports: `modops-plan.json`, `modops-capacity.json`, `modops-loot.json`,
+  `modops-compat.json`, `modops-baseline.json`, `modops-soak.json` and `modops-world.json`.
+- CHT: `modops-translate/`, generated `ModOps - CHT Fill` mod and priority evidence.
+  In-world QA: `modops-worldqa/` (window screenshots and bounded evidence).
+- Missing Nexus files: open the generated click page and complete owner-only downloads.
+  Incomplete payloads appear in `modops-compat.json`; rerunning `go` can repair arrivals.
+- Plugin overflow: inspect `modops-capacity.json`; do not blindly light-flag masters.
+- Soak status **PASS** means the startup probe completed; **BOOTED** means startup was observed
+  but console/gameplay verification was not. Neither alone proves in-world stability.
+- DLL or CTD: read `modops-skse-scan.json`, `modops-soak.json`, Crash Logger and
+  `modops-world.json`; `UNVERIFIED` is not a CTD-free verdict.
+- Failed install: use the snapshot recorded by the run and `restore --snapshot DIR`.
+  Never assume a missing save backup was completed.
 
-Configuration requires `pipeline` plus `pipeline_sha256`, `profile_identifier`, explicit `outputs`, `max_masters`, and a `patchers` mapping of nickname to a pinned self-contained bundle and complete `settings_root`/`settings_files` hashes. The controller supplies the verified CLI bundle spec. Relative configuration paths resolve from the catalogue directory. Only V2 `CliPatcherSettings` are accepted, including disabled entries; Git/solution patchers, automatic version selection, missing-master tolerance, output splitting and load-order writes are rejected. The locked pipeline itself performs no builds, Git fetches or package restores; compilation is limited to the separate initial CLI provisioning step.
+## Offline readiness and capacity
 
-Generation stages fresh output, retains FormID persistence, snapshots the old mod/profile/INIs and publishes only after output/master checks and a second input/tool/settings verification. `.modops-synthesis.json` binds ordered winning plugins, BSA/string contents, pipeline/config, tool closure, patcher settings and output/state hashes; unchanged output returns `CURRENT`. The controller retains verified output across profile reconstruction and pruning, preserves previously disabled output states, and rechecks after activation. If QA changes plugin activation after that check, `go` stops before launch and requires a fresh run. Synthesis overrides can supersede CHT fill records and require review. One recommended, **not enabled**, recipe engine is [Generic Synthesis Patcher 4.0.2](https://github.com/tkoopman/Generic-Synthesis-Patcher/tree/9ccede2eb9bbd57a8436ac127e74e58820e6c159), restricted to explicitly reviewed leveled-item entry rules; it is not a universal semantic merger or a slot-saving merger.
+- Live `go` gates the **unflagged** full-plugin count before acquisition: 254 hard slots
+  minus 10 reserved = 244 effective. The estimate is 240 full / 287 light;
+  installed TES4 headers and generated outputs require separate post-install checks.
+- For the RTX 5090, `plan --tier 4K` previews **63 file-ID swaps only**. They are
+  **not applied**: the controller preserved the 671 already-downloaded catalogue files.
 
-For identified dirty plugins, add names under dirty_plugins. The tool finds SSEEdit64.exe or SSEEdit.exe under MO2/tools/xEdit* (or MODOPS_XEDIT_EXE), then runs xEdit with -quickautoclean -autoexit -D:<Data> -I:<Skyrim.ini> through MO2. If xEdit is missing or a plugin is not in a managed MO2 mod folder, it reports and skips that cleanup; it never cleans the game's base masters automatically.
+Remaining gaps:
+- 132 local FOMOD manifests were found; 121 archives contain option groups without
+  explicit owner-approved choices in `config/modops-rules.json`.
+- 16 CHT Nexus mod IDs still lack verified translation archives/file IDs.
+- xEdit, SkyLink and Synthesis stay disabled pending native qualification.
+- MO2 Bridge is not cut over; profile writes remain direct until native safety tests pass.
+  The dated detailed audit was moved to the task scratchpad, not retained in this repo.
 
-## Large lists: capacity, stability and unattended QA (Addendum 2)
+## References
 
-The catalogue has **386 entries**, all enabled; `go` deletes MO2 mod folders and backups it no longer needs (keeping the newest 3 backups) once the soak passes and the final launch boots, and, after a verified soak with nothing quarantined, deletes every download archive except the Nexus archives of catalogue mods, so a later reinstall needs no click. FOMOD installers follow the installer's own order, Recommended options, flags and conditional files; a runtime picker without a rule takes the build whose SKSE header fits 1.7.104. The soak detects Win32 dialogs; Scaleform in-game message boxes are not detected yet. Its **12-component mandatory stability baseline** includes SKSE 2.3.1, Address Library 13, SSE Engine Fixes 7.0.21-beta5 and Part 2 root preloader, Crash Logger 1.27.0, Display Tweaks 0.5.25, powerofthree's Tweaks 1.17.1, Papyrus Tweaks NG 4.2.1, Actor Limit Fix 9, NGIO 2.0.3, Grass Cache Helper NG 1.0.3 and Bug Fixes SSE 10. Versions and official source pages are in config/modlist-catalog.json under stability_baseline.
-
-**In-world QA (`go`, stage after the soak).** After the main-menu soak, `go` launches Skyrim once more and enters Riverwood without loading any save: the QA-only SKSE plugin COC On Load (pinned by commit and SHA256 in the catalogue's `qa_tools` block, installed as the MO2 mod "ModOps QA - COC On Load") is enabled in the profile's `modlist.txt` for this launch only and runs `coc riverwood` through the game's own console UI, so no keyboard input is sent and the keyboard layout does not matter. Close MO2 first: with MO2 already running the stage ends UNVERIFIED `MO2_ALREADY_RUNNING` and nothing is changed. A launch whose `skse64.log` does not show `CocOnLoad.dll` loaded ends UNVERIFIED `COC_PLUGIN_NOT_LOADED`; a plugin log that says the command was not delivered ends UNVERIFIED `COC_COMMAND_NOT_DELIVERED`. Saves are backed up first; engine autosaves are switched off for the launch (a mod-driven autosave such as My Minimalistic AutoSave Mod is not, and the stage stays under its 10-minute timer). The in-world stage never activates Skyrim: keys and mouse are sent only while the Skyrim window is already in the foreground; otherwise the walk is skipped and the run is UNVERIFIED. The run waits for the Papyrus "VM is freezing... / VM is thawing..." pair, walks and turns for about two minutes, idles for one minute and stops. Results are in `modops-world.json` and `modops-worldqa/` (screenshots of the Skyrim window only). Status: CRASH (process exit, a new Crash Logger log or an error dialog; go fails and names the probable mod from the log, marking stack-scan clues), UNVERIFIED (anything else, go continues) or PASS. Until one supervised calibration run confirms the world signal (`WORLD_SIGNAL_CALIBRATED` in `tools/modops_worldqa.py`), the stage never reports PASS. Archives are deleted only when the soak passed with no mod disabled, the in-world stage did not crash and the final launch started. `--no-world-qa` skips the stage. The System One live advisor (on by catalogue `world_qa.advisor`; `--world-review` forces it on, `--no-world-review` off) judges the Skyrim window about every 15 s, at most 40 calls, and may tap Enter on a message box only when both its screen and action answers are at least 0.80, Skyrim is already the foreground window and fewer than 3 taps were sent; its answers and latencies are evidence under `advisor` in `modops-world.json` and never change the status (advisory only, human sign-off still required). If a go is killed during this stage, run `go` or any command that edits the profile (`tune`, `soak`, `loot`, `conflicts --fix`, `capacity`/`compat`/`skse-scan` with `--fix`) before starting Skyrim from MO2; until then the profile still lists the QA mod and has engine autosaves off.
-**Compatibility qualification is not assumed:** Engine Fixes beta 7.0.21 remains UNVERIFIED for the exact 1.7.104 native runtime; Papyrus Tweaks NG is experimental. Missing, disabled, version-mismatched or unidentifiable mandatory installed components prevent go from launching. Engine Fixes Part 2 must place d3dx9_42.dll in the game root; for an owner-supplied archive set MODOPS_ENGINE_PART2_ARCHIVE and MODOPS_ENGINE_PART2_SHA256. The pipeline is resumable when a prerequisite is missing; do not mistake dry-run or passing smoke tests for a working 3000-mod game.
-
-**capacity** counts full and ESL/light plugins (254/4096 limits). --fix sets the light header flag on ESPs only if fewer than 2048 *new* records have object IDs 0x800..0xFFF, without compacting FormIDs. The original plugin file is snapshotted. If the full-plugin count remains over 254, it stops and lists small independent merge candidates. **tune** backs up and writes installed EngineFixes.toml, SSEDisplayTweaks.ini, profile settings.ini, Skyrim.ini and SkyrimPrefs.ini. In Engine Fixes 7.x the correct documented setting is bMaxStdIO=true (8192 effective handles on modern Windows), **not** MaxStdio=8192; it also enables the memory manager and iSaveGameMaxSize=128. It reads the primary display's resolution and refresh rate and writes each setting into the file MO2 actually serves (Display Tweaks _Custom.ini keys win over the base file; Community Shaders SettingsUser.json Upscaling block). Policy: borderless at the display resolution; with refresh >= 200 Hz, DLAA (NVIDIA RTX) plus Community Shaders frame generation over a render cap of refresh/2 (minus 3 with VRR); otherwise a cap of refresh (minus 3 with VRR) with VSync. VRR cannot be read without driver access, so catalogue scale.vrr records it (override with --vrr on|off|unknown); --fps N sets the real-frame render cap (ignored when the refresh rate cannot be read). bAlwaysActive=1 so unattended launches do not stall. --dry-run prints the planned changes; modops-tune.json records every file, key, old and new value. Frame generation, VRR and latency are not verified in game. Papyrus budgets stay at 1.2 ms, not inflated. Profile-local INIs and saves are enabled.
-
-**compat** writes `modops-compat.json` and `modops-compat.md` in the profile: for every enabled catalogue mod, in MO2 priority order, it reports installed version evidence, the winning SKSE DLL's load result in the latest matching-runtime skse64.log (used only when newer than the installed DLL) or its SKSEPlugin_Version header, plugin masters, load order and ESL limits, Address Library presence, duplicate DLLs and catalogue version drift, with a verdict of FITS, FITS_UNVERIFIED, DOES_NOT_FIT or UNVERIFIED_UNREADABLE. FITS describes the checked files, not gameplay. `--fix` quarantines only mods with a current log rejection or a proven missing master; header doubts never disable anything. go writes this report after install. **skse-scan** uses the same evidence and the official SKSE64 header layout and only reports; with --fix it acts on log rejections alone. Installs stage in folders that inherit the MO2 ACL; an elevated go resets inheritance under MO2/mods once (receipt `MO2/modops/acl-reset.json`). **loot** uses [LOOT 0.29.2](https://github.com/loot/loot/releases/tag/0.29.2), portable asset pinned to SHA256 10685b03a43a77a7644b5c417eb757f6b405425f3c4d9abeaab4faaa967fb6e0, through MO2 run; deterministic sort remains the fallback. Its dirty-plugin and missing-requirement log messages are reported and forwarded to the optional xEdit stage.
-
-**translate** (`python tools/modops_translate.py --profile NAME [--out DIR]`) is a read-only Traditional Chinese coverage report: it reads the winning plugin text (plain, compressed or localized STRINGS, a later zh-TW patch plugin overriding a record counts instead of the original), Interface translation files and MCM config.json, classifies each string CHT/CHS/EN/OTHER and writes `modops-translate.json` and `.md` (mods sorted by untranslated count, overall percentage) to the profile folder or `--out`; it never edits plugins. With `--fill-dir DIR` it also checks whether each translation plugin still fits its base, harvests a consistent EN->CHT dictionary (hand entries in `config/cht-dictionary.json` win), writes one ESL fill plugin per source plugin that overrides only untranslated records with a dictionary entry (load them last), and lists the rest in `cht-todo.json`; nothing is installed.
-
-**grass** uses the catalogue's hash-pinned [FasterNGIO 1.6](https://github.com/panthuncia/FasterNGIO/releases/tag/1.6) GitHub release as an external GPLv3 program; `grass --execute` runs its CLI through the selected MO2 profile, without launching Skyrim. Close MO2 and Skyrim first. Generation forces CPU rejection, vanilla placement and explicit empty-cell files; the catalogue selects worlds and seasonal policy (`auto` follows the installed Seasons settings). Profile/INI/output snapshots precede generation into a fresh staging directory. Only a zero exit, complete logged world/cell/season coverage, matching output files and unchanged fingerprinted inputs publish and enable **Grass Cache**; ordinary failures retain the previous cache, while rollback failures require recovery from the snapshot. Other active/Overwrite cache files must not pollute the result. `ALREADY_DONE` and `PREGENERATED` require a matching `.modops-grass.json` receipt plus `.modops-grass.log` in the enabled cache mod, not a bare `.cgid` count or legacy profile PASS. Receipts fingerprint relevant loose winners, winning BSAs, plugin order, INIs, seasonal inputs and the tool pin, and hash every output. Winning asset and plugin files over 64 KiB use size and modification time rather than a content hash; same-size edits preserving the timestamp can be missed. Coverage is checked against the pinned generator's inventory/log, not an independent LAND parser. `PASS` means offline cache completeness only: NGIO/Grass Cache Helper consumption on runtime 1.7.104 remains **UNVERIFIED** until separately tested. No Nexus download, game-start helper or GPU fallback is used.
-
-`go` rechecks grass after profile and plugin changes, including translation fills and QA isolation; a previously valid receipt is not reused for changed inputs. The configured grass output is retained without enabling a disabled cache. When automatic precaching is enabled and an otherwise current cache needs consumer configuration, `go` attempts to enable the effective NGIO setting; it warns if the cache is not ready to consume. Game Data settings are not edited automatically. Both `go` and `grass --execute` use `scale.grass_timeout_seconds`; ordinary generation failures are reported, while snapshot or rollback failures stop the run.
-
-**soak** launches the game once through MO2, plus at most two relaunches after an error box names a DLL (quarantining its provider). It never bisects by relaunching or retries a crash based on stack suspects; crashes report suspects and candidate mods as UNRESOLVED data. It uses no gameplay input and no save loading; --qa-save is not supported. Before each launch it backs up formal and local saves. It waits up to 900 seconds for the SKSE main-menu marker (kDataLoaded) plus 10 seconds; if loading stalls, it records CPU use, fresh SKSE log details and attempts Crash Logger thread dumps at 300 and 345 seconds in the same launch, falling back to process minidumps in the backup root if necessary. A load that never reaches the menu, including a process exit after stalling, is reported as UNRESOLVED without relaunching. It then observes the game at the main menu for the configured minutes (default six), checking for process exit, dialogs and a new Crash Logger file. A startup `coc` through sStartingConsoleCommand stalled loading on this modlist, so it is off (START_COMMAND in modops_stability.py). The QA process is closed before a permitted dialog retry or normal launch. Results: modops-soak.json.
-
-A GitHub-sourced mod whose folder lost its files, or any downloaded mod whose DLLs, scripts, meshes or textures sit in its root folder (an archive holding only SKSE/ was once flattened), is reinstalled on the next go. Soak status **PASS** means the game reached the main menu and stayed alive for N minutes with no blocking dialog or new crash log; it does not load a cell. **BOOTED** means a custom probe reported a live process without verification. `go` accepts either before its final boot check, which closes the game once it has booted (`--play` leaves it running).
-
-**preflight** reports free RAM/VRAM, pagefile (warn below 40 GB or system-managed on a small drive), free space and SSD/HDD status where Windows reports it, without changing Windows settings. It warns when free space is below 2.5× known compressed archive sizes; missing size metadata is reported as UNKNOWN, not zero. For large installs the downloader batches Nexus metadata requests, caches identified MD5 hashes, respects daily/hourly quota and HTTP 429 backoff, and leaves a per-mod completion receipt for resume.
-
-The game and native mod ecosystem remain external variables: **neither 3000+ compatibility nor absence of CTDs can be guaranteed without a real end-to-end run**. See the controller's RESULT-MINIMAL.md for offline test evidence, limitations and exact baseline versions.
-
-## Troubleshooting
-
-A runtime mismatch requires a game version correction, not automatic downgrading. Missing SKSE requires the official archive. Missing Nexus assets require manual browser clicks. Missing local/translation mods require the owner's original files or backups; no installer can derive these from catalogue names. Pandora needs a configured executable and its documented .NET runtime. PGPatcher runs through MO2 when its executable is available; prebuilt DynDOLOD, TexGen, xLODGen and BodySlide output mods must be supplied by the owner. On launch failure, inspect MO2 logs and the newest Crash Logger summary. For complex load-order conflicts, use LOOT manually.
-
-## Official references
-
-[Mod Organizer 2 wiki](https://github.com/ModOrganizer2/modorganizer/wiki), [MO2 command-line source](https://github.com/ModOrganizer2/modorganizer/blob/master/src/commandline.cpp), [SKSE readme](https://github.com/ianpatt/skse64/blob/master/skse64_readme.txt), [Pandora README](https://github.com/Monitor221hz/Pandora-Behaviour-Engine-Plus/blob/main/README.md), [LOOT docs](https://loot.github.io/docs/), [Nexus help](https://help.nexusmods.com/).
+- [Localization pipeline](docs/LOCALIZATION.md)
+- [Download/source rules](docs/MOD-SOURCE-POLICY.md)
+- [Agent guide](AGENTS.md)
+- [Nexus help](https://help.nexusmods.com/)

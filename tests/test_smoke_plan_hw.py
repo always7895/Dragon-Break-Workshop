@@ -41,7 +41,7 @@ class PlanHardwareSmoke(FakeMO2, unittest.TestCase):
 
     def test_cli_apply_backup_atomic_and_metadata(self):
         rows = [self.entry("Texture", kind="nexus", modid=1, fileid=101,
-                           file_name="old", file_version="old", version="old",
+                           file_name="old", file_version="old", version="old", archive="old.7z",
                            variants={"2k": 101, "4k": {"fileid": 102, "file_name": "new"}})]
         self.catalog(rows)
         catalogue = self.base / "catalog.json"
@@ -57,13 +57,44 @@ class PlanHardwareSmoke(FakeMO2, unittest.TestCase):
             with mock.patch.object(modops.os, "replace", wraps=modops.os.replace) as replace:
                 self.assertEqual(0, modops.main(args + ["--apply"]))
         row = modops.load_json(catalogue)["entries"][0]
-        self.assertEqual((102, "new", "old", "old"),
-                         (row["fileid"], row["file_name"], row["file_version"], row["version"]))
+        self.assertEqual((102, "new", "", "", ""),
+                         (row["fileid"], row["file_name"], row["file_version"],
+                          row["version"], row["archive"]))
+        self.assertEqual(modops.load_json(catalogue), json.loads(catalogue.read_text()))
+        self.assertEqual(
+            json.dumps(modops.load_json(catalogue), indent=1, ensure_ascii=False) + "\n",
+            catalogue.read_text(encoding="utf-8"))
+
         backups = list(self.base.glob("catalog.json.backup-*"))
         self.assertEqual(1, len(backups))
         self.assertEqual(before, backups[0].read_bytes())
         self.assertTrue(any(Path(call.args[1]) == catalogue for call in replace.call_args_list))
         self.assertFalse(catalogue.with_name(catalogue.name + ".modops-tmp").exists())
+
+    def test_plan_applies_explicit_variant_metadata_and_keeps_fomod_pin(self):
+        rows = [self.entry("Pinned", kind="nexus", modid=1, fileid=101,
+                           file_name="Old 2K", file_version="1.0", version="1.0",
+                           archive="old-2k.7z", variants={"2k": 101, "4k": {
+                               "fileid": 102, "file_name": "New 4K",
+                               "file_version": "2.0", "version": "2.0",
+                               "archive": "new-4k.7z"}})]
+        self.catalog(rows)
+        modops.write_json(self.base / "rules.json", {
+            "fomod_choices": {"1:101": ["Body Types / Female Body Type / CBBE 3BA"]}})
+        args = ["plan", "--profile", "Smoke", "--catalog", str(self.ctx.catalogue),
+                "--mo2", str(self.mo2), "--tier", "4K",
+                "--output", str(self.base / "report.json"), "--apply"]
+        with mock.patch.object(modops_stability, "planning_hardware", return_value=self.facts()), \
+             contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(0, modops.main(args))
+        saved = modops.load_json(self.ctx.catalogue)["entries"][0]
+        self.assertEqual(102, saved["fileid"])
+        self.assertEqual(101, saved["fomod_choice_fileid"])
+        self.assertEqual(("New 4K", "2.0", "2.0", "new-4k.7z"),
+                         tuple(saved[k] for k in ("file_name", "file_version", "version", "archive")))
+        self.assertEqual(
+            json.dumps(modops.load_json(self.ctx.catalogue), indent=1, ensure_ascii=False) + "\n",
+            self.ctx.catalogue.read_text(encoding="utf-8"))
 
     def test_changed_receipt_fileid_triggers_acquisition_despite_complete_state(self):
         row = self.entry("Texture", kind="nexus", modid=1, fileid=102)

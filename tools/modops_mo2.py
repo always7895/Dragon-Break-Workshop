@@ -634,6 +634,8 @@ class MO2Bridge:
                                 if wait else None)
 
 
+
+
 # Installation is explicit, local-only, hash-pinned, and never starts MO2 or Python.
 _MAX_MEMBERS = 4096
 _MAX_UNPACKED = 64 * 1024 * 1024

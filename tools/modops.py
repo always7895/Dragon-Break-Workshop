@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""Small Skyrim SE 1.7.104 / MO2 command-line installer.
+"""Skyrim SE 1.7.104 / MO2 installer (Python standard library only).
 
-go = tools -> plan -> acquire -> install -> sort -> generate -> localize -> launch.
-update = report versions, optionally apply with rollback. restore = undo a snapshot.
-Python standard library; Nexus website downloads are ALWAYS manual.
+go stages: tools, plan, disk-preflight, acquire, install, sort, capacity,
+tune, skse-scan, loot, conflicts, generate, grass, localize, cht,
+synthesis, xedit-check, baseline, soak, launch; successful runs then prune.
+update reports versions and optionally applies changes; restore undoes a snapshot.
+Nexus website downloads always require manual owner clicks.
 """
 from __future__ import annotations
 
@@ -30,6 +32,7 @@ import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
 
+from modops_shared import atomic_replace_bytes, hash_file, read_json, terminate_tree
 from modops_synthesis import run_synthesis
 from modops_synthesis_install import ensure_synthesis_bundle
 
@@ -65,11 +68,7 @@ def now():
 
 
 def sha256(path: Path):
-    h = hashlib.sha256()
-    with path.open("rb") as f:
-        for chunk in iter(lambda: f.read(1 << 20), b""):
-            h.update(chunk)
-    return h.hexdigest()
+    return hash_file(path)
 
 
 def md5(path: Path):
@@ -90,23 +89,20 @@ def check_hash(path: Path, expected: str, algorithm="sha256"):
 
 
 def write_text(path: Path, contents: str):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temp = path.with_name(path.name + ".modops-tmp")
-    try:
-        with temp.open("w", encoding="utf-8", newline="\n") as f:
-            f.write(contents)
-        os.replace(temp, path)
-    finally:
-        temp.unlink(missing_ok=True)
+    atomic_replace_bytes(path, contents.encode("utf-8"), make_parents=True)
 
 
 def write_json(path: Path, obj):
     write_text(path, json.dumps(obj, indent=2, ensure_ascii=False, sort_keys=True) + "\n")
 
 
+def write_catalogue(path: Path, catalogue):
+    """One catalogue writer for grow, plan and update: preserve source key order."""
+    write_text(path, json.dumps(catalogue, indent=1, ensure_ascii=False) + "\n")
+
+
 def load_json(path: Path):
-    with path.open(encoding="utf-8-sig") as f:
-        return json.load(f)
+    return read_json(path)
 
 
 def simple_name(value: str):
@@ -258,16 +254,6 @@ def file_version(exe: Path):
     return marker.read_text(encoding="utf-8").strip() if marker.is_file() else "unknown"
 
 
-def check_runtime(ctx: Context):
-    ctx.validate_live()
-    observed = file_version(ctx.game / "SkyrimSE.exe")
-    if not (observed == RUNTIME or observed.startswith(RUNTIME + ".")):
-        raise ModopsError(f"Skyrim runtime {observed}, expected {RUNTIME}; do not silently change game versions")
-    skse_files = list(ctx.game.glob("skse64_*.dll"))
-    if not skse_files:
-        raise ModopsError("SKSE DLL missing beside skse64_loader.exe")
-    print(f"Runtime {observed}; SKSE loader + {len(skse_files)} DLL(s) present")
-    return observed
 
 
 def read_catalogue(ctx: Context):
@@ -902,9 +888,16 @@ def assemble_fomod(extracted: Path, target: Path, rules: dict, entry: dict, acti
     doc = ET.parse(configs[0]).getroot()
     root = configs[0].parent.parent
     answers = []
+    pins = rules.get("fomod_choices", {})
     pref_key = f"{entry.get('modid')}:{entry.get('fileid')}"
+    selected = pins.get(pref_key)
+    # A plan variant swap may retain a formerly pinned file ID as a fallback;
+    # an exact new-file pin always takes precedence over that inherited choice.
+    fallback = entry.get("fomod_choice_fileid")
+    if selected is None and type(fallback) is int:
+        selected = pins.get(f"{entry.get('modid')}:{fallback}")
     # (group or None, substring of "step / group / option")
-    prefs = [(None, p) for p in rules.get("fomod_choices", {}).get(pref_key, []) if p]
+    prefs = [(None, p) for p in (selected or []) if p]
     prefs += [(p.get("group"), p["option_substring"]) for p in rules.get("fomod_preferences", [])
               if fnmatch.fnmatch(entry["name"].lower(), p.get("mod_glob", "").lower()) and p.get("option_substring")]
     flags = {}
@@ -2272,8 +2265,7 @@ def run_mo2_generator(ctx: Context, exe: Path, arguments: list[str], label: str,
         try:
             returncode = proc.wait(timeout=timeout)
         except subprocess.TimeoutExpired:
-            subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"],
-                           capture_output=True, check=False)
+            terminate_tree(proc.pid)
             proc.wait(timeout=60)
             if not check:
                 raise
@@ -2285,7 +2277,7 @@ def run_mo2_generator(ctx: Context, exe: Path, arguments: list[str], label: str,
     deadline, last, stable = time.monotonic() + timeout, None, 0
     while proc.poll() is None:
         if time.monotonic() > deadline:
-            subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"], capture_output=True, check=False)
+            terminate_tree(proc.pid, runner=subprocess.run)
             proc.wait(timeout=60)
             if not check:
                 raise subprocess.TimeoutExpired(cmd, timeout)
@@ -2296,7 +2288,7 @@ def run_mo2_generator(ctx: Context, exe: Path, arguments: list[str], label: str,
         stable = stable + 1 if size is not None and size == last else 0
         last = size
         if stable >= 5:  # 10 s without change: output written, dialog waiting
-            subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"], capture_output=True, check=False)
+            terminate_tree(proc.pid, runner=subprocess.run)
             proc.wait(timeout=60)
             print(f"[generate] {label} finished; closed its completion dialog")
             return proc.returncode if not check else None
@@ -2579,7 +2571,9 @@ def detect_updates(ctx: Context, entries, *, nexus_lookup=None, github_lookup=No
                     best = max(options, key=lambda x: runtime_tuple(x.get("version")))
                     rows.append({"name": e["name"], "source": "nexus", "installed": current,
                                  "available": best["version"], "modid": e["modid"],
-                                 "fileid": int(best["fileId"]), "entry": e})
+                                 "fileid": int(best["fileId"]), "entry": e,
+                                 "file_name": str(best.get("name") or ""),
+                                 "file_version": str(best.get("version") or "")})
             elif kind == "github" and e.get("repo"):
                 latest = github_lookup(e["repo"])
                 if version_newer(latest, versions[e["name"]]):
@@ -3590,7 +3584,7 @@ def run_xedit_checks(ctx):
 
 def run_go(args):
     from modops_stability import (
-        baseline_status, capacity, tune, skse_scan, loot_sort,
+        baseline_status, capacity, tune, skse_scan, loot_sort, LOOT_PIN,
         grass_precache, GrassSafetyError, soak, hardware_report, disk_preflight,
         _sync_active_plugins_after_isolation)
     ctx = Context(args)
@@ -3607,6 +3601,7 @@ def run_go(args):
         print("Nexus is manual-click only; no website download automation")
         return 0
 
+    enforce_install_budget(ctx, entries)  # fail before snapshots/acquisition/profile writes
     require_owned_profile(ctx)
     require_job_breakaway()
     print("[tools] verify game 1.7.104, prepare pinned 7-Zip/Pandora")
@@ -3744,7 +3739,7 @@ def run_go(args):
         write_json(ctx.profile_dir/"modops-skse-scan.json",dlls)
         _sync_active_plugins_after_isolation(ctx)
         refresh_grass()
-        print("[loot] LOOT 0.29.2 through MO2 (pinned hash)")
+        print(f"[loot] LOOT {LOOT_PIN['tag']} through MO2 (pinned hash)")
         loot=go_loot(ctx,loot_sort)
         refresh_grass()
         write_json(ctx.profile_dir/"modops-loot.json",loot)
@@ -3995,6 +3990,8 @@ def run_update(args):
         if change["source"] == "nexus":
             e["fileid"] = change["fileid"]
             e["archive"] = ""
+            e["file_name"] = change.get("file_name", "")
+            e["file_version"] = change.get("file_version", change["available"])
         else:
             e["tag"] = change["tag"]
             # Existing asset name may be version-specific; discover one for the pinned tag.
@@ -4021,6 +4018,14 @@ def run_update(args):
         write_json(ctx.mo2 / "modops" / "update-state.json",
                    {"applied": now(), "mods": [{k: e.get(k) for k in ("name", "version", "fileid", "tag")}
                                              for e in updated]})
+        # Persist the successfully installed versions only after all stages succeeded.
+        raw = load_json(ctx.catalogue)
+        replacements = {e["name"].casefold(): e for e in updated}
+        raw["entries"] = [replacements.get(e["name"].casefold(), e) for e in raw["entries"]]
+        backup = ctx.catalogue.with_name(ctx.catalogue.name + ".backup-" + now() + "-"
+                                         + os.urandom(3).hex())
+        shutil.copy2(ctx.catalogue, backup)
+        write_catalogue(ctx.catalogue, raw)
     except Exception:
         print("[update] failure; rolling back snapshot")
         restore(snap)
@@ -4075,6 +4080,26 @@ def print_plugin_budget(prefix, budget, policy=None):
           f"full {full_limit - budget['projected_full']}, light {light_limit - budget['projected_light']}")
     if budget.get("scan_failures"):
         print(f"[{prefix}] ESL eligibility unreadable: {len(budget['scan_failures'])}")
+
+
+def enforce_install_budget(ctx, entries):
+    """Reject an over-capacity live go before installation or profile mutations."""
+    policy = plugin_budget_policy(load_json(ctx.catalogue))
+    budget = plugin_budget(entries, ctx)
+    full_limit = policy["hard_full"] - policy["reserve_full"]
+    light_limit = policy["light"]
+    print(f"[capacity-preflight] full {budget['full']}/{full_limit}, "
+          f"light {budget['light']}/{light_limit} "
+          f"(assumed {budget['assumed']}, unreadable {budget['unreadable']})")
+    if budget["full"] > full_limit or budget["light"] > light_limit:
+        raise ModopsError(
+            f"unsafe go: plugin budget exceeded before installation; "
+            f"full {budget['full']}/{full_limit}, light {budget['light']}/{light_limit}")
+    remaining = full_limit - budget["full"]
+    if remaining <= 4:
+        print(f"[capacity-preflight] WARNING: only {remaining} reserved full-plugin slot(s) remain; "
+              "check future additions and generated outputs")
+    return budget
 
 
 def grow_plan(catalogue, batch, *, ctx=None):
@@ -4393,7 +4418,7 @@ def run_grow(args):
         return 0
     backup = path.with_name(path.name + ".backup-" + now() + "-" + os.urandom(3).hex())
     shutil.copy2(path, backup)
-    write_text(path, json.dumps(result, indent=1, ensure_ascii=False) + "\n")
+    write_catalogue(path, result)
     print(f"[grow] catalogue updated; backup: {backup}")
     return 0
 
@@ -4452,7 +4477,7 @@ def texture_variants(entries, tier):
         if type(fileid) is not int or fileid <= 0:
             raise ModopsError(f"{entry['name']}: invalid {choice} variant fileid")
         if fileid != entry.get("fileid"):
-            metadata = {key: variant[key] for key in ("file_name", "file_version", "version")
+            metadata = {key: variant[key] for key in ("file_name", "file_version", "version", "archive")
                         if isinstance(variant.get(key), str) and variant[key]}
             changes.append({"name": entry["name"], "current_fileid": entry.get("fileid"),
                             "planned_fileid": fileid, "variant_tier": choice,
@@ -4522,11 +4547,19 @@ def run_plan(args):
             change = changes_by_name.get(row.get("name", "").casefold())
             if change:
                 row["fileid"] = change["planned_fileid"]
-                row.update(change["metadata"])
+                # The previous archive filename and version belong to the old file ID.
+                for field in ("file_name", "file_version", "version", "archive"):
+                    row[field] = change["metadata"].get(field, "")
+                row.pop("archive_size_bytes", None)
+                old_pin = row.get("fomod_choice_fileid", change["current_fileid"])
+                choices = ctx.rules.get("fomod_choices", {})
+                if (isinstance(choices, dict) and type(old_pin) is int
+                        and f"{row.get('modid')}:{old_pin}" in choices):
+                    row["fomod_choice_fileid"] = old_pin
             updated["entries"].append(row)
         backup = ctx.catalogue.with_name(ctx.catalogue.name + ".backup-" + now() + "-" + os.urandom(3).hex())
         shutil.copy2(ctx.catalogue, backup)
-        write_json(ctx.catalogue, updated)
+        write_catalogue(ctx.catalogue, updated)
         print(f"[plan] Catalogue updated atomically; backup: {backup}")
     elif args.apply:
         print("[plan] Catalogue unchanged")

@@ -616,9 +616,6 @@ def resource_providers(mo2, enabled_lowest_first, game=None):
     return dict(found)
 
 
-def resource_winners(mo2, enabled_lowest_first):
-    """Last-wins view of resource_providers: {relative path: (provider mod, absolute path)}."""
-    return {rel: chain[-1] for rel, chain in resource_providers(mo2, enabled_lowest_first).items()}
 
 
 def active_plugins(profile):

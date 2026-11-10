@@ -49,6 +49,8 @@ import zipfile
 import zlib
 from pathlib import Path
 
+from modops_shared import atomic_replace_bytes
+
 # ---- scenario -------------------------------------------------------------------------------
 
 SCENARIO_CELL = "riverwood"
@@ -264,12 +266,7 @@ def qa_tool(ctx):
 
 
 def _write_atomic(path: Path, data: bytes):
-    temp = path.with_name(path.name + ".modops-tmp")
-    try:
-        temp.write_bytes(data)
-        os.replace(temp, path)
-    finally:
-        temp.unlink(missing_ok=True)
+    atomic_replace_bytes(path, data)
 
 
 def ensure_qa_mod(ctx):

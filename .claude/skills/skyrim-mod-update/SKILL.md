@@ -1,14 +1,19 @@
 ---
 name: skyrim-mod-update
-description: Installs or updates the Skyrim SE 1.7.104 modlist in MO2 with tools/modops.py (go, update, conflicts, restore). Use for a fresh install, a modlist refresh or after a game or SKSE update.
+description: Installs or updates the Skyrim SE 1.7.104 catalogue in MO2. Use when setting up or refreshing a modlist.
 ---
 
-1. Run `python tools/modops.py go --profile <name> --dry-run` and read the step list.
-2. Run `python tools/modops.py go --profile <name>`.
-   - It writes a Nexus click page. The owner clicks every Slow download; the command waits and continues once the archives arrive.
-   - Never automate Nexus downloads (Nexus ToS section 11).
-3. For updates, run `python tools/modops.py update --profile <name>` to see what changed, then add `--apply`. A failure rolls back from the snapshot.
-4. To check conflicts, run `python tools/modops.py conflicts --profile <name> [--fix]`.
-5. To undo, run `python tools/modops.py restore --snapshot <dir>`.
-
-Every download is checked against its hash. Saves are backed up before each launch.
+1. Preview: `python -B tools/modops.py go --profile ModOps-Main --dry-run`.
+2. Evaluate texture IDs: `python -B tools/modops.py plan --profile ModOps-Main --tier 4K`;
+   use `--apply` only after inspecting the plan.
+3. Add approved entries: `python -B tools/modops.py grow --add candidates.json --dry-run`;
+   omit `--dry-run` to update the catalogue with a backup.
+4. Install: `python -B tools/modops.py go --profile ModOps-Main` or `go.cmd`.
+   - Missing files appear in `<downloads>/modops-nexus-click.html`.
+   - The owner alone clicks Nexus **Slow Download**; never automate the website.
+   - `go` continues after archives arrive and pass identity checks.
+5. Updates: `python -B tools/modops.py update --profile ModOps-Main`, then `--apply` if approved.
+6. Conflicts: `python -B tools/modops.py conflicts --profile ModOps-Main`; `--fix` repairs declared rules.
+7. Undo a snapshot: `python -B tools/modops.py restore --snapshot <dir>`.
+8. Back up saves before launch; inspect offline and native QA reports separately.
+9. A separate subscribed Claude Code Opus 5.5 reviewer uses its own Herdr pane, read-only.
