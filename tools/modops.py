@@ -708,7 +708,7 @@ def extract(archive: Path, out: Path, seven_zip=None):
 
 
 def _copy_payloads(mappings, base):
-    entries, files = [], []
+    entries, files, spelling = [], [], {}
     for src, dst in mappings:
         if _is_link(src) or not src.exists():
             raise ModopsError(f"FOMOD references missing or linked payload {src.name}")
@@ -723,7 +723,13 @@ def _copy_payloads(mappings, base):
                 if not item.is_dir():
                     raise ModopsError("FOMOD file destination is a directory")
                 continue
-            name = destination.relative_to(base).as_posix()
+            # FOMOD options merge on a case-insensitive file system: reuse the
+            # first spelling of every path part, as mod managers do.
+            parts = []
+            for part in destination.relative_to(base).parts:
+                key = "/".join(parts + [part]).casefold()
+                parts.append(spelling.setdefault(key, part))
+            name = "/".join(parts)
             entries.append((name, item.is_dir()))
             files.append((item, name, item.is_dir()))
     _preflight_paths(base, entries, overwrite=True)

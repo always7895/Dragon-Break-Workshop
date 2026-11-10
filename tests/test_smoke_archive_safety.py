@@ -195,6 +195,23 @@ class ArchiveSafetySmoke(unittest.TestCase):
         modops.install_sources(node, self.out, target)
         self.assertEqual(b'content', (target / 'Data/meshes/a.nif').read_bytes())
 
+    def test_fomod_options_merge_folders_that_differ_by_case(self):
+        # Nexus 135836: one option ships "Textures/", the next "textures/".
+        source = self.root / 'source'
+        for option, folder, name in (('A', 'Textures', 'a.dds'), ('B', 'textures', 'b.dds'),
+                                     ('C', 'TEXTURES', 'a.dds')):
+            (source / option / folder / 'Plants').mkdir(parents=True)
+            (source / option / folder / 'Plants' / name).write_text(option)
+        modops._copy_payloads([(source / o, self.out) for o in 'ABC'], self.out)
+        self.assertEqual(['Textures'], [p.name for p in self.out.iterdir()])
+        self.assertEqual('C', (self.out / 'Textures' / 'Plants' / 'a.dds').read_text())
+        self.assertEqual('B', (self.out / 'Textures' / 'Plants' / 'b.dds').read_text())
+        (source / 'D').mkdir()
+        (source / 'D' / 'textures').write_text('file where a folder is')
+        with self.assertRaises(modops.ModopsError):
+            modops._copy_payloads([(source / 'A', self.root / 'x'), (source / 'D', self.root / 'x')],
+                                  self.root / 'x')
+
     def test_fomod_source_lookup_ignores_case_without_renaming_output(self):
         source = self.root / 'source'
         (source / 'Option' / 'Meshes').mkdir(parents=True)
