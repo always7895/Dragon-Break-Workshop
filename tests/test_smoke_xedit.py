@@ -531,8 +531,11 @@ class GeneratedCheckSmoke(XeditFixture):
             def launch(command, **kwargs):
                 selection = next(path for path in (self.ctx.tools / "xedit-checks").glob("*/plugins.txt")
                                  if not path.with_name("xedit.log").exists())
-                selection.with_name("xedit.log").write_text(
-                    native_log(errors=errors, records=200, details=details), encoding="utf-8")
+                log = selection.with_name("xedit.log")
+                log.write_text(native_log(errors=errors, records=200, details=details), encoding="utf-8")
+                # NTFS stamps files from a coarser clock than time.time_ns(); keep the log newer than the start.
+                stamp = time.time_ns() + 1_000_000_000
+                os.utime(log, ns=(stamp, stamp))
                 return mock.Mock(pid=123456, returncode=code, wait=mock.Mock(return_value=code))
 
             with self.subTest(errors=errors, code=code), \
