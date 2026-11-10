@@ -2151,7 +2151,40 @@ def write_profile(ctx: Context, entries):
         if fill_owned and fill_name and fill_name not in disabled:
             available.remove(fill_name)
             available.insert(0, fill_name)
-        unsafe = cht_new_unsafe_winners(ctx, available, disabled, fit_rows)
+        # A stale translated plugin copy must not override its newer original.
+        # Unattended: move that translation mod just below the original (the
+        # original plugin wins, its text stays untranslated there); disable it
+        # when no enabled original sits below it. Anything else still stops.
+        stale = {}
+        for _ in range(len(available) + 1):
+            unsafe = cht_new_unsafe_winners(ctx, available, disabled, fit_rows)
+            moved = False
+            for row in unsafe:
+                wanted = str(row.get("translation_mod") or "").casefold()
+                name = next((n for n in available if n.casefold() == wanted and n not in disabled), None)
+                if name is None:
+                    continue
+                base_key = str(row.get("base_mod") or "").casefold()
+                base = next((n for n in available if n.casefold() == base_key and n not in disabled), None)
+                if base and base != name and available.index(base) > available.index(name):
+                    available.remove(name)
+                    available.insert(available.index(base) + 1, name)
+                    action = "below " + base
+                else:
+                    disabled.add(name)
+                    action = "disabled"
+                stale.setdefault(name, {"action": action, "plugins": []})
+                stale[name]["action"] = action
+                stale[name]["plugins"].append({"plugin": row["plugin"], "fit": row["fit"],
+                                               "reasons": row["reasons"]})
+                moved = True
+            if not moved:
+                break
+        for name, row in sorted(stale.items()):
+            print(f"[cht] stale translation {name}: {row['action']} "
+                  f"({', '.join(sorted({p['plugin'] for p in row['plugins']}))})")
+        write_json(ctx.profile_dir / "modops-cht-stale.json",
+                   {"schema": "modops.cht-stale.v1", "mods": stale})
     except Exception as exc:
         raise ModopsError(f"translation priority analysis failed: {exc}") from exc
     if unsafe:

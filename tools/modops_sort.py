@@ -487,5 +487,7 @@ def cht_new_unsafe_winners(ctx, proposed_high_first, disabled, fit_rows):
                        "old_provider": (GAME_LABEL if previous is not None and old_provider is None
                                         else old_provider),
                        "new_provider": GAME_LABEL if provider is None else provider,
+                       "translation_mod": None if is_data else row["translation_mod"],
+                       "base_mod": row.get("base_mod"),
                        "fit": fit, "reasons": reasons})
     return unsafe

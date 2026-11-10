@@ -23,7 +23,16 @@ class WinningPluginMasterSmoke(FakeMO2, unittest.TestCase):
         plugins = (self.ctx.profile_dir / "plugins.txt").read_text(encoding="utf-8").splitlines()
         self.assertLess(plugins.index("*Z.esp"), plugins.index("*A.esp"))
 
-    def test_profile_refuses_to_make_stale_translation_the_new_winner(self):
+    def assert_translation_below_base(self):
+        rows = (self.ctx.profile_dir / "modlist.txt").read_text(encoding="utf-8").splitlines()
+        enabled = [row[1:] for row in rows if row.startswith("+")]
+        # modlist.txt lists the highest priority first.
+        self.assertLess(enabled.index("Base"), enabled.index("Translation"))
+        report = modops.load_json(self.ctx.profile_dir / "modops-cht-stale.json")
+        self.assertEqual("below Base", report["mods"]["Translation"]["action"])
+        self.assertEqual("Shared.esp", report["mods"]["Translation"]["plugins"][0]["plugin"])
+
+    def test_profile_keeps_stale_translation_below_its_original(self):
         rows = [self.entry("Translation", priority=0), self.entry("Base", priority=1)]
         for row in rows:
             (self.mo2 / "mods" / row["name"]).mkdir()
@@ -33,11 +42,10 @@ class WinningPluginMasterSmoke(FakeMO2, unittest.TestCase):
         modlist = self.ctx.profile_dir / "modlist.txt"
         modlist.write_text("+Base\n+Translation\n", encoding="utf-8")
 
-        with self.assertRaisesRegex(modops.ModopsError, "newly winning stale"):
-            modops.write_profile(self.ctx, rows)
-        self.assertEqual("+Base\n+Translation\n", modlist.read_text(encoding="utf-8"))
+        modops.write_profile(self.ctx, rows)
+        self.assert_translation_below_base()
 
-    def test_profile_refuses_same_skeleton_with_changed_reference(self):
+    def test_profile_keeps_changed_reference_translation_below_its_original(self):
         def variant(text, reference):
             records = (record("WEAP", 0x800, [sub("FULL", z(text))]) +
                        record("REFR", 0x801, [sub("RNAM", struct.pack("<I", reference))]))
@@ -51,9 +59,8 @@ class WinningPluginMasterSmoke(FakeMO2, unittest.TestCase):
         self.ctx.profile_dir.mkdir()
         modlist = self.ctx.profile_dir / "modlist.txt"
         modlist.write_text("+Base\n+Translation\n", encoding="utf-8")
-        with self.assertRaisesRegex(modops.ModopsError, "newly winning stale"):
-            modops.write_profile(self.ctx, rows)
-        self.assertEqual("+Base\n+Translation\n", modlist.read_text(encoding="utf-8"))
+        modops.write_profile(self.ctx, rows)
+        self.assert_translation_below_base()
 
 
 if __name__ == "__main__":
