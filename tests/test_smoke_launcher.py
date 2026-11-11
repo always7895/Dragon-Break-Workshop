@@ -79,6 +79,21 @@ class LauncherSmoke(unittest.TestCase):
             self.assertTrue(ico.is_file(), "build must generate icon in test-only folder")
             raw = ico.read_bytes()
             self.assertEqual((0, 1, 6), struct.unpack("<HHH", raw[:6]))
+            dimensions = []
+            for index in range(6):
+                at = 6 + 16 * index
+                width, height, _, _, planes, bits, length, offset = struct.unpack(
+                    "<BBBBHHII", raw[at:at + 16])
+                side = width or 256
+                self.assertEqual(side, height or 256)
+                self.assertEqual((1, 32), (planes, bits))
+                self.assertLessEqual(offset + length, len(raw))
+                payload = raw[offset:offset + length]
+                self.assertTrue(payload.startswith(
+                    b"\x89PNG\r\n\x1a\n" if side == 256
+                    else struct.pack("<I", 40)))
+                dimensions.append(side)
+            self.assertEqual([16, 24, 32, 48, 64, 256], dimensions)
             self.assertNotEqual(ico.parent.resolve(),
                                 (REPO / "tools" / "launcher" / "bin").resolve())
             self.assertGreater(len(raw), 1000)
@@ -90,6 +105,18 @@ class LauncherSmoke(unittest.TestCase):
             self.assertTrue(data.startswith(b"\x89PNG\r\n\x1a\n"))
             self.assertEqual((512, 512), struct.unpack(">II", data[16:24]))
             self.assertGreater(len(data), 3000)
+            strip = folder / "dragon-16-32-48.png"
+            result = subprocess.run([str(exe), "--render-icon-strip", str(strip)],
+                                    capture_output=True, text=True, timeout=30)
+            self.assertEqual(0, result.returncode, result.stderr)
+            self.assertEqual((240, 110),
+                             struct.unpack(">II", strip.read_bytes()[16:24]))
+            mascot = REPO / "tools" / "launcher" / "dragonbreak.png"
+            data = mascot.read_bytes()
+            self.assertTrue(data.startswith(b"\x89PNG\r\n\x1a\n"))
+            width, height = struct.unpack(">II", data[16:24])
+            self.assertEqual(width, height)
+            self.assertEqual(6, data[25], "trimmed mascot retains RGBA alpha")
 
     def test_manifest_and_build_flags(self):
         manifest = (REPO / "tools" / "launcher" / "app.manifest").read_text(encoding="utf-8")

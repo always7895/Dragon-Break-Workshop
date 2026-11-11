@@ -17,11 +17,21 @@ namespace DragonBreak { internal static class Program {
         private static int Main(string[] args) {
             // Self-test runs before UI, repo detection, and mutex handling.
             if (args.Length == 1 && args[0] == "--self-test") return SelfTest.Run();
+            if (args.Length == 1 && Environment.GetEnvironmentVariable("DRAGONBREAK_SELFTEST") == "1") {
+                if (args[0] == "--service-self-test") return ServiceSelfTest.Run();
+                if (args[0] == "--service-fake-child") return ServiceSelfTest.FakeChild();
+            }
             if (args.Length == 2 && args[0] == "--write-icon")
             { DragonMascot.WriteIco(args[1]); return 0; }
             if (args.Length == 2 && args[0] == "--render-icon")
             { DragonMascot.RenderSheet(args[1]); return 0; }
+            if (args.Length == 2 && args[0] == "--render-icon-strip")
+            { DragonMascot.RenderStrip(args[1]); return 0; }
+            if (args.Length > 0 && args[0] == "--render" &&
+                Array.IndexOf(args, "--render-dpi") >= 0) return ServicePreview.RenderDpi(args);
             if (args.Length > 0 && args[0] == "--render") return Render(args);
+            bool serviceMode = args.Length == 1 && args[0] == "--service";
+            if (args.Length != 0 && !serviceMode) return 2;
             string root = AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\', '/');
             if (!File.Exists(Path.Combine(root, "tools", "modops.py"))) {
                 MessageBox.Show("DragonBreak.exe must be beside tools\\modops.py.", "Dragon Break Workshop");
@@ -35,10 +45,13 @@ namespace DragonBreak { internal static class Program {
                 AppDomain.CurrentDomain.UnhandledException += (s, e) => OwnedJob.Close();
                 AppDomain.CurrentDomain.ProcessExit += (s, e) => OwnedJob.Close();
                 Application.EnableVisualStyles(); Application.SetCompatibleTextRenderingDefault(false);
-                LauncherForm form; try { form = new LauncherForm(root); } catch (Exception ex) {
-                    MessageBox.Show("Cannot load launcher settings. No settings were changed.\\n" +
-                                    ex.Message, "Dragon Break Workshop"); return 3; } Application.Run(form); }
-            return 0; } private static int Render(string[] args) {
+                VerificationApplication application; try {
+                    application = new VerificationApplication(root, serviceMode);
+                } catch (Exception ex) {
+                    MessageBox.Show("Cannot load verification settings. No settings were changed.\\n" +
+                                    ex.Message, "Dragon Break Workshop"); return 3;
+                } Application.Run(application); }
+            return 0; } internal static int Render(string[] args) {
             if (args.Length < 2 || !args[1].EndsWith(".png", StringComparison.OrdinalIgnoreCase)) return 2;
             string repo = AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\', '/');
             if (!File.Exists(Path.Combine(repo, "tools", "modops.py"))) repo = Environment.CurrentDirectory;
@@ -114,7 +127,8 @@ namespace DragonBreak { internal static class Program {
             return Tags.TryGetValue(tag, out stage) ? stage : -1; } } internal sealed class LauncherSettings {
         internal string Profile = "ModOps-Main"; internal string Mo2Root = @"E:\Modding\Skyrim\MO2";
         internal string GameData = ""; internal string BackupDir = ""; internal string Language = "zh";
-        internal bool Play; internal int Size = 1000; internal static string UserFile {
+        internal bool Play; internal int Size = 1000;
+        internal ServiceOptions Service = new ServiceOptions(); internal static string UserFile {
             get { return Path.Combine(Environment.GetFolderPath(
                 Environment.SpecialFolder.LocalApplicationData), "DragonBreak", "launcher.json"); } }
         private static string Value(Dictionary<string, object> raw, string key, string fallback) {
@@ -130,6 +144,7 @@ namespace DragonBreak { internal static class Program {
                     Environment.SpecialFolder.LocalApplicationData), "SkyrimModOps", "launcher.json");
                 if (File.Exists(oldSettings)) ui = JsonStore.Read(oldSettings); // read-only migration
             }
+            s.Service = ServiceOptions.Read(local);
             s.Mo2Root = Value(local, "mo2_root", s.Mo2Root);
             s.BackupDir = Value(local, "backup_dir", ""); s.GameData = Value(local, "game_data", "");
             if (String.IsNullOrWhiteSpace(s.GameData)) { string gameRoot = Value(local, "game_root", "");

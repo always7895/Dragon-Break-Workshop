@@ -86,6 +86,8 @@ using System.Runtime.InteropServices; using System.Text; using System.Windows.Fo
                 Button(g,new Rectangle(27,169,220,52),L.Get(running ? "stop" : "start",lang),true,family);
                 Button(g,new Rectangle(259,176,125,36),L.Get("settings",lang),false,family);
                 Button(g,new Rectangle(394,176,205,36),L.Get("openLogs",lang),false,family);
+                Button(g,new Rectangle(608,176,138,36),L.Get("addMods",lang),false,family);
+                Button(g,new Rectangle(760,176,198,36),L.Get("autoVerify",lang),false,family);
                 int top = running && tracker.InstalledCount > 0 ? 277 : 252; if (tracker.InstalledCount > 0) {
                     Label(g,L.Get("install",lang),family,9,Look.Muted,28,239);
                     using (var b = new SolidBrush(Look.Line)) g.FillRectangle(b,185,244,800,8);

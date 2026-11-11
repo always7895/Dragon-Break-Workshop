@@ -4,5 +4,11 @@
   "backup_dir": "REPLACE_WITH_BACKUP_FOLDER",
   "tools_dir": "REPLACE_WITH_PORTABLE_TOOL_FOLDER",
   "downloads_dir": "E:\\Modding\\Skyrim\\MO2\\downloads",
-  "ini_dir": "REPLACE_WITH_MY_GAMES_SKYRIM_FOLDER"
+  "ini_dir": "REPLACE_WITH_MY_GAMES_SKYRIM_FOLDER",
+  "service": {
+    "queue": "D:\\t\\runner",
+    "worktree": "D:\\t\\verify-wt",
+    "profile": "ModOps-Main",
+    "wait_seconds": 900
+  }
 }

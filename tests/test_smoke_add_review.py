@@ -295,6 +295,8 @@ class AddReviewSmoke(FakeMO2, unittest.TestCase):
             include_review=True, allow_missing_requirements=[889, 888],
             report_sha256=doc["screened_sha256"])
         self.assertEqual(1, len(outcome["applied"]))
+        applied = modops.load_json(self.ctx.catalogue)["entries"][0]
+        self.assertIn("owner waived requirement 889", applied["why"])
 
     def test_a1_existing_required_id_satisfies_dependency_without_child(self):
         self.catalog([self.entry("Installed framework", modid=889)])
@@ -554,6 +556,8 @@ class AddReviewSmoke(FakeMO2, unittest.TestCase):
             selected_keys=[add.selection_key(row)],
             allow_missing_requirements=[888])
         self.assertEqual(1, len(result["applied"]))
+        saved = modops.load_json(self.ctx.catalogue)["entries"][0]
+        self.assertIn("owner waived unknown requirements", saved["why"])
 
     def test_b4_translation_parent_key_after_canonicalisation(self):
         catalogue = modops.load_json(self.ctx.catalogue)

@@ -408,18 +408,27 @@ def _bsa_resources(path):
             raise ValueError("BSA folder/file counts disagree")
         entries = []
         for count in counts:
-            folder = exact(exact(1)[0]).rstrip(b"\0").decode("utf-8")
+            # SSE BSA filename tables use Windows ANSI (CP1252), not
+            # necessarily UTF-8; accented legacy names are valid entries.
+            folder = exact(exact(1)[0]).rstrip(b"\0").decode("cp1252")
             for _ in range(count):
                 _hash, length, position = struct.unpack("<QII", exact(16))
                 if position + (length & 0x3fffffff) > size:
                     raise ValueError("BSA file entry exceeds archive")
                 entries.append((folder, length, position))
-        names = exact(name_bytes).split(b"\0")
-        if len(names) != files + 1 or names[-1]:
-            raise ValueError("BSA file-name count differs")
+        # A v105 filename table may end with NUL padding or stale bytes.
+        # The header's counted files, not split() length, define members.
+        raw_names = exact(name_bytes)
+        names, at = [], 0
+        for index in range(files):
+            terminator = raw_names.find(b"\0", at)
+            if terminator <= at:
+                raise ValueError(f"BSA filename {index} missing or empty: {path}")
+            names.append(raw_names[at:terminator])
+            at = terminator + 1
         resources = {}
         for name, (folder, length, position) in zip(names, entries):
-            rel = _resource_path((folder + "/" if folder else "") + name.decode("utf-8"))
+            rel = _resource_path((folder + "/" if folder else "") + name.decode("cp1252"))
             if (rel.startswith("strings/") and rel.rsplit(".", 1)[-1] in ("strings", "dlstrings", "ilstrings")
                     or _TRANSLATION_FILE.match(rel)):
                 if rel in resources:
@@ -437,19 +446,29 @@ def _runtime_settings(ctx):
     if not main.is_file() and getattr(ctx, "ini", None):
         main = ctx.ini / "Skyrim.ini"
     paths.extend((main, ctx.profile_dir / "SkyrimCustom.ini", ctx.profile_dir / "initweaks.ini"))
-    inputs = {}
+    inputs, ignored = {}, []
     for path in paths:
         if path.is_file():
             data = path.read_bytes()
             inputs[str(path)] = hashlib.sha256(data).hexdigest()
-            parser.read_string(data.decode("utf-8-sig"))
+            decoded = data.decode("utf-8-sig")
+            try:
+                # Validate in isolation: a partially parsed malformed INI
+                # must not inject archive names into the runtime view.
+                probe = configparser.ConfigParser(interpolation=None, strict=False)
+                probe.read_string(decoded)
+            except configparser.Error as exc:
+                ignored.append({"path": str(path), "reason": type(exc).__name__})
+                continue
+            parser.read_string(decoded)
     language = parser.get("General", "sLanguage", fallback="ENGLISH").casefold()
     if language != "english":
         raise ValueError("CHT fill requires runtime sLanguage=ENGLISH")
     archives = []
     for key in ("sResourceArchiveList", "sResourceArchiveList2"):
         archives.extend(n.strip() for n in parser.get("Archive", key, fallback="").split(",") if n.strip())
-    return {"language": language, "configured_archives": archives, "ini_inputs": inputs}
+    return {"language": language, "configured_archives": archives,
+            "ini_inputs": inputs, "ini_ignored": ignored}
 
 
 def runtime_resources(ctx, enabled, order):
@@ -475,9 +494,16 @@ def runtime_resources(ctx, enabled, order):
             data = ini.read_bytes()
             settings["ini_inputs"][str(ini)] = hashlib.sha256(data).hexdigest()
             parser = configparser.ConfigParser(interpolation=None, strict=False)
-            parser.read_string(data.decode("utf-8-sig"))
-            for key in ("sResourceArchiveList", "sResourceArchiveList2"):
-                names.extend(n.strip() for n in parser.get("Archive", key, fallback="").split(",") if n.strip())
+            try:
+                parser.read_string(data.decode("utf-8-sig"))
+            except configparser.Error as exc:
+                # SPID distribution files (Outfit = ...) are not plugin INIs.
+                settings["ini_ignored"].append(
+                    {"path": str(ini), "reason": type(exc).__name__})
+            else:
+                for key in ("sResourceArchiveList", "sResourceArchiveList2"):
+                    names.extend(n.strip() for n in
+                                 parser.get("Archive", key, fallback="").split(",") if n.strip())
         names.extend((stem + ".bsa", stem + " - textures.bsa"))
     found, loaded = defaultdict(list), set()
     settings["loaded_archives"] = []

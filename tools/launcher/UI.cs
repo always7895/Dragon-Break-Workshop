@@ -22,6 +22,9 @@ namespace DragonBreak { internal static class Look {
             {"start",new[]{"開始","Start"}}, {"stop",new[]{"停止","Stop"}},
             {"settings",new[]{"設定","Settings"}}, {"openLogs",new[]{"開啟日誌資料夾","Open log folder"}},
             {"addMods",new[]{"加入模組","Add mods"}},
+            {"autoVerify",new[]{"自動驗證","Auto verification"}},
+            {"stopVerify",new[]{"停止自動驗證","Stop auto verification"}},
+            {"signInService",new[]{"登入 Windows 時自動啟動驗證服務","Start verification service when signing in to Windows"}},
             {"log",new[]{"執行日誌","Run log"}}, {"hide",new[]{"收合","Collapse"}},
             {"show",new[]{"展開","Expand"}}, {"nexus",new[]{"部分 Nexus 檔案尚缺，須由使用者手動下載。","Some Nexus files need manual downloads."}},
             {"openPage",new[]{"開啟下載頁","Open download page"}},
@@ -183,7 +186,7 @@ namespace DragonBreak { internal static class Look {
             return Value.ToString() + (Unknown ? L.Get("listingUnknown", Language)
                    : Built ? "" : L.Get("unbuilt", Language)); }
     }
-    internal sealed class SettingsDialog : Form { internal LauncherSettings Result;
+    internal sealed partial class SettingsDialog : Form { internal LauncherSettings Result;
         private readonly LauncherSettings initial;
         private readonly TextBox profile = new TextBox(), mo2 = new TextBox(),
                                  game = new TextBox(), backup = new TextBox();
@@ -193,16 +196,16 @@ namespace DragonBreak { internal static class Look {
         private readonly string lang; internal SettingsDialog(LauncherSettings source, string root) {
             initial = source; lang = source.Language; Text = "Dragon Break Workshop · " + L.Get("settings", lang);
             BackColor = Look.Background; ForeColor = Look.Text;
-            Font = Look.Body(lang, 10); Size = new Size(730, 480);
-            MinimumSize = new Size(700, 460); StartPosition = FormStartPosition.CenterParent;
+            Font = Look.Body(lang, 10); Size = new Size(730, 540);
+            MinimumSize = new Size(700, 520); StartPosition = FormStartPosition.CenterParent;
             FormBorderStyle = FormBorderStyle.FixedDialog; MaximizeBox = false; MinimizeBox = false;
             AutoScaleMode = AutoScaleMode.Dpi; AutoScaleDimensions = new SizeF(96F, 96F);
-            var grid = new TableLayoutPanel { Dock = DockStyle.Top, Height = 341,
-                Padding = new Padding(24, 24, 24, 0), ColumnCount = 3, RowCount = 7,
+            var grid = new TableLayoutPanel { Dock = DockStyle.Top, Height = 382,
+                Padding = new Padding(24, 24, 24, 0), ColumnCount = 3, RowCount = 8,
                 BackColor = Look.Background }; grid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 173));
             grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             grid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 96));
-            for (int i = 0; i < 7; i++) grid.RowStyles.Add(new RowStyle(SizeType.Absolute, 42));
+            for (int i = 0; i < 8; i++) grid.RowStyles.Add(new RowStyle(SizeType.Absolute, 42));
             AddField(grid, 0, "profile", profile, false); AddField(grid, 1, "mo2", mo2, true);
             AddField(grid, 2, "gameData", game, true); AddField(grid, 3, "backup", backup, true);
             var sized = new Label { Text = L.Get("modlistSize", lang), Dock = DockStyle.Fill,
@@ -248,7 +251,8 @@ namespace DragonBreak { internal static class Look {
             language.BackColor = Look.Surface; language.ForeColor = Look.Text; language.Dock = DockStyle.Fill;
             grid.Controls.Add(language, 1, 5); play.Text = L.Get("play", lang); play.ForeColor = Look.Text;
             play.Dock = DockStyle.Fill; play.BackColor = Look.Background;
-            grid.Controls.Add(play, 1, 6); grid.SetColumnSpan(play, 2); Controls.Add(grid);
+            grid.Controls.Add(play, 1, 6); grid.SetColumnSpan(play, 2);
+            InitStartupCheck(grid); Controls.Add(grid);
             var foot = new Panel { Dock = DockStyle.Bottom, Height = 70, BackColor = Look.Background };
             var save = new FlatButton { Primary = true, Text = L.Get("save", lang),
                 Size = new Size(120, 40), Anchor = AnchorStyles.Right | AnchorStyles.Bottom };
@@ -263,7 +267,7 @@ namespace DragonBreak { internal static class Look {
             save.AccessibleName = L.Get("save", lang); cancel.AccessibleName = L.Get("cancel", lang);
             profile.TabIndex = 0; mo2.TabIndex = 1; game.TabIndex = 2;
             backup.TabIndex = 3; sizeBox.TabIndex = 4; language.TabIndex = 5; play.TabIndex = 6;
-            save.TabIndex = 7; cancel.TabIndex = 8; profile.Text = source.Profile; mo2.Text = source.Mo2Root;
+            save.TabIndex = 8; cancel.TabIndex = 9; profile.Text = source.Profile; mo2.Text = source.Mo2Root;
             game.Text = source.GameData; backup.Text = source.BackupDir;
             language.SelectedIndex = source.Language == "en" ? 1 : 0; play.Checked = source.Play; }
         private void AddField(TableLayoutPanel grid, int row, string key, TextBox text, bool folder) {
@@ -296,11 +300,12 @@ namespace DragonBreak { internal static class Look {
                 if (MessageBox.Show(this, warning, "Dragon Break Workshop",
                     MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) return;
             }
+            if (!ApplyStartupPreference()) return;
             Result = new LauncherSettings { Profile = name, Mo2Root = mo2.Text.Trim(),
                 GameData = game.Text.Trim(), BackupDir = backup.Text.Trim(),
                 Language = language.SelectedIndex == 1 ? "en" : "zh", Play = play.Checked,
-                Size = selectedSize };
-            DialogResult = DialogResult.OK; Close(); } } internal sealed class LauncherForm : Form {
+                Size = selectedSize, Service = initial.Service };
+            DialogResult = DialogResult.OK; Close(); } } internal sealed partial class LauncherForm : Form {
         [DllImport("dwmapi.dll")] private static extern int DwmSetWindowAttribute(
             IntPtr window, int attribute, ref int value, int size); private readonly string root;
         private LauncherSettings settings; private StageTracker stages = new StageTracker();
@@ -316,7 +321,8 @@ namespace DragonBreak { internal static class Look {
         private readonly Heading heading = new Heading();
         private readonly FlatButton start = new FlatButton(), options = new FlatButton(),
                                     logs = new FlatButton(), page = new FlatButton(),
-                                    toggle = new FlatButton(), addMods = new FlatButton();
+                                    toggle = new FlatButton(), addMods = new FlatButton(),
+                                    serviceToggle = new FlatButton();
         private readonly Panel banner = new Panel(), logTop = new Panel(), logFrame = new Panel(),
                                logInner = new Panel();
         private readonly Label bannerText = new Label(), logLabel = new Label(), logSummary = new Label();
@@ -325,8 +331,17 @@ namespace DragonBreak { internal static class Look {
         private readonly StageRail rail = new StageRail();
         private readonly InstallMeter meter = new InstallMeter(); private bool logHidden;
         private string sizeStateError;
-        internal LauncherForm(string repository, bool preview = false) {
-            root = repository; previewing = preview; settings = preview ? new LauncherSettings() :
+        private readonly VerificationRunner service;
+        private readonly GoGate gate;
+        private readonly bool hideOnClose;
+        private bool allowClosingAfterManualStop;
+        internal bool ManualRunning { get { return child != null || searchingPython; } }
+        internal LauncherForm(string repository, bool preview = false,
+                              VerificationRunner background = null, GoGate ownership = null,
+                              bool serviceWindow = false) {
+            root = repository; previewing = preview; service = background;
+            gate = ownership ?? new GoGate(); hideOnClose = serviceWindow;
+            settings = preview ? new LauncherSettings() :
                        LauncherSettings.Load(root, LauncherSettings.UserFile);
             if (!preview) {
                 try { settings.Size = SizeListing.ProfileSize(settings); }
@@ -347,12 +362,13 @@ namespace DragonBreak { internal static class Look {
             options.Location = new Point(261, 16); options.Size = new Size(119, 36);
             logs.Location = new Point(390, 16); logs.Size = new Size(192, 36);
             addMods.Location = new Point(592, 16); addMods.Size = new Size(155, 36);
-            start.TabIndex = 0; options.TabIndex = 1; logs.TabIndex = 2; addMods.TabIndex = 3;
+            start.TabIndex = 0; options.TabIndex = 1; logs.TabIndex = 2;
+            addMods.TabIndex = 3;
             start.AccessibleName = L.Get("start", settings.Language);
             options.AccessibleName = L.Get("settings", settings.Language);
             logs.AccessibleName = L.Get("openLogs", settings.Language); AcceptButton = start;
             actions.Controls.Add(start); actions.Controls.Add(options); actions.Controls.Add(logs);
-            actions.Controls.Add(addMods);
+            actions.Controls.Add(addMods); ConfigureVerificationToggle(actions);
             start.Click += (s, e) => { if (child == null) StartRun(); else StopRun(true); };
             options.Click += (s, e) => OpenSettings(); logs.Click += (s, e) => OpenFolder();
             addMods.Click += (s, e) => OpenAddMods();
@@ -399,7 +415,7 @@ namespace DragonBreak { internal static class Look {
             refresh.Interval = 100; refresh.Tick += (s, e) => FlushPending(); refresh.Start();
             log.Text = L.Get("empty", settings.Language); log.ForeColor = Look.Muted;
             UpdateLabels(); SetStatus(L.Get("ready", settings.Language));
-            if (sizeStateError != null) { start.Enabled = false;
+            ServiceChanged(); if (sizeStateError != null) { start.Enabled = false;
                 addMods.Enabled = false;
                 SetStatus("INVALID modops-size.json — Start/Add disabled"); }
             FormClosing += OnClosingRun;
@@ -415,6 +431,7 @@ namespace DragonBreak { internal static class Look {
             start.Font = new Font(lang == "zh" ? "Microsoft JhengHei UI" : "Segoe UI", 14, FontStyle.Bold);
             status.Invalidate(); meter.Invalidate();
             start.Text = child == null ? L.Get("start", lang) : L.Get("stop", lang);
+            RefreshToggleLabel();
             options.Text = L.Get("settings", lang); logs.Text = L.Get("openLogs", lang);
             addMods.Text = L.Get("addMods", lang); addMods.AccessibleName = addMods.Text;
             page.Text = L.Get("openPage", lang); bannerText.Text = L.Get("nexus", lang);
@@ -427,19 +444,7 @@ namespace DragonBreak { internal static class Look {
             status.Label = L.Get("running", settings.Language) + " " + settings.Size + ": ";
             status.Stage = L.Get("stage" + Math.Max(0, stages.Active), settings.Language);
             status.Elapsed = elapsed.IsRunning ? elapsed.Elapsed.ToString(@"hh\:mm\:ss") : "00:00:00";
-            status.Invalidate(); } private void OpenSettings() { if (child != null) return;
-            using (var dialog = new SettingsDialog(settings, root)) if (dialog.ShowDialog(this) == DialogResult.OK)
-                { try { dialog.Result.Save(root, LauncherSettings.UserFile);
-                        settings = dialog.Result; UpdateLabels(); SetStatus(L.Get("ready", settings.Language));
-                    } catch (Exception ex) { MessageBox.Show(this, ex.Message, "Dragon Break Workshop"); } } }
-        private void OpenAddMods() {
-            if (sizeStateError != null || child != null || searchingPython) return;
-            using (var dialog = new AddModsDialog(root, settings)) {
-                if (dialog.ShowDialog(this) == DialogResult.OK && dialog.Applied)
-                    StartRun(); // only after an explicit owner Add and install click
-            }
-        }
-        private void OpenFolder() { string path = Path.Combine(root, "logs"); Directory.CreateDirectory(path);
+            status.Invalidate(); } private void OpenFolder() { string path = Path.Combine(root, "logs"); Directory.CreateDirectory(path);
             Process.Start(new ProcessStartInfo(path) { UseShellExecute = true }); }
         private void OpenDownloadPage() { string folder = Path.Combine(settings.Mo2Root, "downloads");
             string path = Path.Combine(folder, "modops-nexus-click.html"); if (!File.Exists(path)) {
@@ -453,13 +458,21 @@ namespace DragonBreak { internal static class Look {
         private void PostUi(Action action) { try { if (IsHandleCreated && !IsDisposed) BeginInvoke(action); }
             catch (ObjectDisposedException) { } catch (InvalidOperationException) { } }
         private void StartRun() { if (child != null || searchingPython) return;
+            if (!gate.TryClaim("manual")) {
+                SetStatus("手動執行等待自動驗證結束"); return;
+            }
             if (!File.Exists(Path.Combine(root, "tools", "modops.py"))) {
+                gate.Release("manual");
                 MessageBox.Show(this, L.Get("badRepo", settings.Language), "Dragon Break Workshop"); return; }
             searchingPython = true; start.Enabled = false; ThreadPool.QueueUserWorkItem(delegate {
                 string[] python = PythonFinder.Find(); PostUi(() => {
-                    searchingPython = false; start.Enabled = true; if (python == null)
-                        MessageBox.Show(this, L.Get("noPython", settings.Language), "Dragon Break Workshop");
-                    else Launch(python); }); }); } private void Launch(string[] python) {
+                    searchingPython = false; start.Enabled = true;
+                    if (python == null) {
+                        gate.Release("manual");
+                        MessageBox.Show(this, L.Get("noPython", settings.Language),
+                                        "Dragon Break Workshop");
+                        ServiceChanged();
+                    } else Launch(python); }); }); } private void Launch(string[] python) {
             stages = new StageTracker(); rail.Tracker = stages; rail.Invalidate();
             banner.Visible = false; meter.Visible = false; meter.Current = 0; meter.Total = 0;
             finished = false; stopping = false; closeAfterStop = false; forcedKill = false;
@@ -496,7 +509,9 @@ namespace DragonBreak { internal static class Look {
                 bool alive = false;
                 try { alive = child != null && !child.HasExited; } catch (InvalidOperationException) { }
                 if (alive) { StopRun(false); MessageBox.Show(this, ex.Message, "Dragon Break Workshop"); return; }
-                if (child != null) { child.Dispose(); child = null; } stages.Fail(); UpdateLabels();
+                if (child != null) { child.Dispose(); child = null; }
+                if (gate.Holder == "manual") gate.Release("manual");
+                stages.Fail(); UpdateLabels();
                 SetStatus(L.Get("failed", settings.Language) + ": " + stages.FailureStage);
                 MessageBox.Show(this, ex.Message, "Dragon Break Workshop"); } } private void AcceptLine(string line) {
             if (line == null) return; try { lock (outputLock) { if (output != null) output.WriteLine(line); }
@@ -554,37 +569,13 @@ namespace DragonBreak { internal static class Look {
             else SetStatus(success ? L.Get("done", settings.Language) :
                 L.Get("failed", settings.Language) + ": " + stages.FailureStage); OwnedJob.Close();
             if (child != null) { child.Dispose(); child = null; }
+            if (gate.Holder == "manual") gate.Release("manual");
             stopping = false; start.Enabled = true; options.Enabled = true;
-            addMods.Enabled = true; UpdateLabels();
+            addMods.Enabled = true; UpdateLabels(); ServiceChanged();
             if (stoppedByUser && forcedKill)
                 MessageBox.Show(this, L.Get("rollback", settings.Language) + "\n" +
                     SnapshotHint(), "Dragon Break Workshop", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-            if (closeAfterStop) { closeAfterStop = false; Close(); } } private string SnapshotHint() {
-            if (!String.IsNullOrWhiteSpace(lastSnapshot)) return lastSnapshot;
-            if (!String.IsNullOrWhiteSpace(settings.BackupDir)) { try {
-                    var paths = Directory.GetDirectories(settings.BackupDir, "snapshot-*");
-                    Array.Sort(paths, StringComparer.OrdinalIgnoreCase);
-                    if (paths.Length > 0) return paths[paths.Length - 1]; } catch (IOException) { }
-                catch (UnauthorizedAccessException) { } }
-            return logPath ?? "(see the [snapshot] line of the run log)"; } private void StopRun(bool confirm)
-        { if (child == null || stopping) return;
-            if (confirm && MessageBox.Show(this, L.Get("askStop", settings.Language),
-                    L.Get("warning", settings.Language), MessageBoxButtons.YesNo,
-                    MessageBoxIcon.Warning) != DialogResult.Yes) return;
-            stopping = true; start.Enabled = false; Process current = child; int pid = current.Id;
-            ThreadPool.QueueUserWorkItem(delegate { bool exited = false; try {
-                    if (current.HasExited) exited = true; else {
-                        forcedKill = true; // The CLI cannot roll back after /F: warn the owner.
-                        var psi = new ProcessStartInfo("taskkill", "/PID " + pid + " /T /F") {
-                            CreateNoWindow = true, UseShellExecute = false,
-                            RedirectStandardOutput = true, RedirectStandardError = true };
-                        using (Process killer = Process.Start(psi)) {
-                            if (!killer.WaitForExit(25000)) killer.Kill(); }
-                        exited = current.WaitForExit(25000); } }
-                catch (InvalidOperationException) { try { exited = current.HasExited; } catch { } }
-                catch (Exception) { exited = false; } if (!exited) PostUi(() => {
-                    stopping = false; start.Enabled = true; closeAfterStop = false;
-                    MessageBox.Show(this, L.Get("killFail", settings.Language), "Dragon Break Workshop"); }); }); }
+            if (closeAfterStop) { closeAfterStop = false; Close(); } }
         internal bool PreviewShows(Control control) { if (control == banner) return stages.MissingNexus;
             if (control == meter) return stages.InstalledCount > 0;
             if (control == logSummary) return logHidden; if (control == logFrame) return !logHidden;
@@ -592,9 +583,4 @@ namespace DragonBreak { internal static class Look {
             if (msg.Msg == Program.ActivateMessage) {
                 if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
                 Show(); Activate(); return; } base.WndProc(ref msg); }
-        private void OnClosingRun(object sender, FormClosingEventArgs e) { if (child == null) return;
-            e.Cancel = true; if (stopping) { closeAfterStop = true; return; }
-            if (MessageBox.Show(this, L.Get("askClose", settings.Language),
-                    L.Get("warning", settings.Language), MessageBoxButtons.YesNo,
-                    MessageBoxIcon.Warning) != DialogResult.Yes) return; closeAfterStop = true;
-            StopRun(false); } } }
+    } }

@@ -28,6 +28,36 @@ Click **Start** to run `go`; configure profile, MO2, game Data, backups and lang
 The UI saves `logs/go-*.log`, tracks stages and requests owner-only Nexus download clicks.
 Use `go.cmd --console` for the original elevated Python console; saves are backed up before launches.
 
+## 自動驗證服務
+
+在 Dragon Break Workshop 按 **自動驗證** 即開始監看佇列；再次按下可停止監看。
+工作列通知區提供 **開啟 / 停止服務 / 結束 / 強制停止本次驗證**；
+`DragonBreak.exe --service` 不顯示主視窗，按「開啟」才顯示。
+驗證時關閉視窗僅隱藏；按「結束」預設 **結束於本次執行完成後**，
+不會中斷 `go`。只有另行按「強制停止本次驗證」並再次確認，
+才以 `taskkill /T /F` 終止程序樹；此操作無法回滾未完成的安裝或設定變更，
+必須檢查 `runner.log`、當次 `run-*.log` 的 `[snapshot]` 記錄並視情況還原快照。
+手動「開始」與佇列驗證共用程序內執行鎖；服務也持有
+`service.lock` 跨工作階段的獨佔檔案鎖，檢查舊 `go-runner.ps1` 程序，
+並原子改名 `request` 為 `request.<pid>` 後才啟動，避免重複消費。
+若佇列日誌暫時鎖住或 `.exit` 無法寫入，保留請求／完成狀態並重試，
+而非默默遺失。
+
+預設監看 `D:\t\runner\request`（由控制端建立），並在
+`D:\t\verify-wt` 執行 `python -B -u tools\modops.py go --profile ModOps-Main --wait-seconds 900`。
+路徑、設定檔及等待秒數可在未追蹤的 `config/local-settings.json` 使用
+`"service": {"queue": "...", "worktree": "...", "profile": "ModOps-Main", "wait_seconds": 900}`
+調整。輸出保留在佇列資料夾的 `runner.log`、`run-<stamp>.log`
+及 `run-<stamp>.exit`；控制端建立 `stop` 檔時，服務會在本次執行完成後停止。
+原來的 `D:\t\runner\start-runner.cmd` / `go-runner.ps1` 保留作為備援，
+請勿讓舊 runner 與新服務同時監看同一佇列。
+
+在「設定」勾選 **登入 Windows 時自動啟動驗證服務** 才會為目前使用者建立
+`DragonBreak Verification Service` 登入工作（最高權限、互動式登入、不儲存密碼）。
+取消勾選會刪除該工作；設定視窗以非同步、唯讀的 `schtasks /Query /XML`
+檢查工作命令是否與目前 `DragonBreak.exe` 路徑相符；路徑改變時顯示
+**需要重新註冊**，按儲存才由使用者明確重新建立，不會在讀取時自行註冊。
+
 ## Modlist size
 
 Sizes run from **1,000** (the 1,057-entry legacy baseline) to **10,000**, in 500-mod units.

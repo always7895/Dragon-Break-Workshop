@@ -30,6 +30,12 @@ class SaveFormatError(ValueError):
     pass
 
 
+def _linked(path):
+    """Do not follow either symlinks or Windows NTFS directory junctions."""
+    path = Path(path)
+    return path.is_symlink() or getattr(path, "is_junction", lambda: False)()
+
+
 class Cursor:
     def __init__(self, buffer):
         self.data, self.pos = buffer, 0
@@ -166,12 +172,14 @@ def parse_ess_plugins(path):
 def save_roots(ctx, *, all_profiles=False):
     """Size checks use only this profile; compaction guards shared MO2 mods."""
     roots = [Path(ctx.ini) / "Saves", Path(ctx.profile_dir) / "saves"]
+    if _linked(Path(ctx.profile_dir)):
+        raise OSError("MO2 profile directory linked; save inventory unverified")
     if all_profiles:
         profiles = Path(ctx.mo2) / "profiles"
-        if not profiles.is_dir() or profiles.is_symlink():
+        if not profiles.is_dir() or _linked(profiles):
             raise OSError("MO2 profiles inventory missing or unsafe")
         for profile in sorted(profiles.iterdir()):
-            if profile.is_symlink():
+            if _linked(profile):
                 raise OSError("MO2 profile symlink inventory is unverified")
             if profile.is_dir():
                 roots.append(profile / "saves")
@@ -241,8 +249,7 @@ def _recursive_ini_saves(root):
         for name in list(dirs):
             child = Path(current) / name
             try:
-                unsafe = child.is_symlink() or (
-                    hasattr(child, "is_junction") and child.is_junction())
+                unsafe = _linked(child)
             except OSError:
                 unsafe = True
             if unsafe:
@@ -262,6 +269,7 @@ def collect_save_plugins(ctx, *, all_profiles=False):
     cache_path = Path(ctx.profile_dir) / "modops-save-cache.json"
     previous = _load_profile_cache(cache_path)
     plugins, unknown, reports = set(), [], []
+    parsed_saves = 0
     try:
         roots = save_roots(ctx, all_profiles=all_profiles)
     except (OSError, ValueError) as exc:
@@ -279,8 +287,8 @@ def collect_save_plugins(ctx, *, all_profiles=False):
         except (OSError, ValueError):
             continue
     for index, root in enumerate(roots):
-        if root.is_symlink():
-            unknown.append(str(root))
+        if _linked(root):
+            unknown.append("SAVE_DIRECTORY_UNVERIFIED: " + str(root))
             continue
         if not root.is_dir():
             continue
@@ -294,7 +302,7 @@ def collect_save_plugins(ctx, *, all_profiles=False):
             unknown.append("SAVE_DIRECTORY_UNVERIFIED: " + str(root))
             continue
         for file in files:
-            if file.is_symlink():
+            if _linked(file):
                 unknown.append("SAVE_PATH_UNVERIFIED: " + str(file))
                 reports.append({"path": file, "verified": False,
                                 "full": 0, "light": 0})
@@ -310,6 +318,13 @@ def collect_save_plugins(ctx, *, all_profiles=False):
             detail = _from_profile_cache(previous.get(identity), stat)
             if detail is None:
                 detail = save_details(file)
+                parsed_saves += 1
+                if parsed_saves % 25 == 0:
+                    try:
+                        print(f"[saves] scanned {parsed_saves} save headers "
+                              "(cold parse; cache hits omitted)", flush=True)
+                    except OSError:
+                        pass
                 try:
                     after = file.stat()
                     if (after.st_mtime_ns != stat.st_mtime_ns or

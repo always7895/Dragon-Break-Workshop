@@ -101,6 +101,74 @@ class ResourceFillSmoke(FakeMO2, unittest.TestCase):
         (self.ctx.profile_dir / "modlist.txt").write_text("".join("+" + m + "\n" for m in mods), encoding="utf-8")
         (self.ctx.profile_dir / "plugins.txt").write_text("".join("*" + p + "\n" for p in plugins), encoding="utf-8")
 
+    def test_sse_bsa_cp1252_legacy_resource_filename(self):
+        resource = "interface/translations/abc_english.txt"
+        raw = bsa_file({resource: b"legacy text"})
+        # BSA filenames use Windows ANSI. The high byte is a valid ó in
+        # CP1252 and not valid as a standalone UTF-8 character.
+        self.assertIn(b"abc_english.txt", raw)
+        raw = raw.replace(b"abc_english.txt", b"\xf3bc_english.txt")
+        archive = self.base / "legacy-names.bsa"
+        archive.write_bytes(raw)
+        found = tr._bsa_resources(archive)
+        self.assertIn("interface/translations/óbc_english.txt", found)
+        self.assertEqual(b"legacy text",
+                         found["interface/translations/óbc_english.txt"].read_bytes())
+
+    def test_sse_bsa_filename_table_padding_is_accepted_but_count_validated(self):
+        relative = "interface/translations/sample_english.txt"
+        payload = b"resource text"
+        raw = bytearray(bsa_file({relative: payload}))
+        folder = b"interface/translations\0"
+        offset_at = 36 + 24 + 1 + len(folder) + 12
+        original = struct.unpack_from("<I", raw, offset_at)[0]
+        end = raw.index(b"sample_english.txt\0") + len(b"sample_english.txt\0")
+        raw[end:end] = b"\0\0\0"
+        struct.pack_into("<I", raw, offset_at, original + 3)
+        struct.pack_into("<I", raw, 28, struct.unpack_from("<I", raw, 28)[0] + 3)
+        archive = self.base / "padded-names.bsa"
+        archive.write_bytes(raw)
+        found = tr._bsa_resources(archive)
+        self.assertEqual([relative], list(found))
+        self.assertEqual(payload, found[relative].read_bytes())
+        # Removing one counted filename terminator must remain a hard failure.
+        damaged = bytearray(raw)
+        damaged[end - 1] = ord("x")
+        damaged[end] = ord("y")
+        damaged[end + 1] = ord("z")
+        damaged[end + 2] = ord("q")
+        archive.write_bytes(damaged)
+        with self.assertRaises(ValueError):
+            tr._bsa_resources(archive)
+
+    def test_spid_headerless_ini_is_ignored_and_cht_fill_continues(self):
+        """SPID's Outfit = rows must not be parsed as plugin resource INIs."""
+        self.mod("SPID", {
+            "Outfits.esp": plugin_bytes([
+                group("WEAP", record("WEAP", 0x800,
+                                     [sub("FULL", z("Iron Sword"))]))]),
+            "Outfits.ini": (b"\xef\xbb\xbf; SPID distribution\n"
+                             b"Outfit = 0x123 ~ Example.esp|ActorTypeNPC\n")})
+        self.profile(["SPID"], ["Outfits.esp"])
+        global_ini = self.ctx.profile_dir / "SkyrimCustom.ini"
+        global_ini.write_bytes(
+            b"\xef\xbb\xbf; headerless user SPID-style comments\nOutfit = 0x124\n")
+        providers, settings = tr.runtime_resources(
+            self.ctx, ["SPID"], ["Outfits.esp"])
+        ignored = settings["ini_ignored"]
+        self.assertEqual(2, len(ignored))
+        self.assertTrue(all(row["reason"] == "MissingSectionHeaderError"
+                            for row in ignored))
+        self.assertTrue(any("Outfits.ini" in row["path"] for row in ignored))
+        self.assertTrue(any("SkyrimCustom.ini" in row["path"] for row in ignored))
+        scan = tr.scan_profile(self.ctx)
+        self.assertEqual(2, len(scan.runtime["ini_ignored"]))
+        built = tr.build_cht_fill(self.ctx, {"Iron Sword": "鐵劍"},
+                                  self.base / "CHT" / "ModOps - CHT Fill.esp",
+                                  scan=scan)
+        self.assertEqual(1, built["strings"])
+        self.assertEqual(1, len(built["files"]))
+
     def test_txt_value_splices_preserve_bom_keys_tabs_endings_and_untouched_lines(self):
         text = "\ufeff; keep\tcomment\r\n$A\tIron Sword\n$B\t已有\t文字\r$C\t铁剑\r\n\r\n$D\tNo entry"
         raw = text.encode("utf-16-le")

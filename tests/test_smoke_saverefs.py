@@ -283,5 +283,74 @@ class SaveRefsSmoke(unittest.TestCase):
                 encoding="utf-8"))["entries"]))
 
 
+    def test_e1_junction_save_roots_fail_closed_without_traversal(self):
+        import subprocess
+        import modops_saverefs as sr
+        if os.name != "nt" or not hasattr(Path("."), "is_junction"):
+            self.skipTest("Windows junction API required")
+        with tempfile.TemporaryDirectory(prefix="junction-save-") as temp:
+            root = Path(temp)
+            external = root / "external"
+            external.mkdir()
+            (external / "hidden.ess").write_bytes(
+                make_sse_save(full=["Outside.esp"]))
+            ini = root / "ini"
+            ini.mkdir()
+            linked = ini / "Saves"
+            result = subprocess.run(
+                ["cmd", "/c", "mklink", "/J", str(linked), str(external)],
+                capture_output=True, text=True)
+            if result.returncode:
+                self.skipTest("junction creation denied by test host")
+            self.assertTrue(sr._linked(linked))
+            ctx = SimpleNamespace(ini=ini, profile_dir=root / "profile")
+            found, unknown, reports = sr.collect_save_plugins(ctx)
+            self.assertEqual(set(), found)
+            self.assertEqual([], reports)
+            self.assertTrue(any("SAVE_DIRECTORY_UNVERIFIED" in item
+                                for item in unknown))
+            self.assertEqual("SAVE_PLUGIN_LIST_UNVERIFIED",
+                             sr.save_blocker(ctx, "Any.esp"))
+            # The shared MO2 profiles inventory must reject a junction root.
+            mo2 = root / "MO2"
+            mo2.mkdir()
+            mo2_link = mo2 / "profiles"
+            if subprocess.run(
+                ["cmd", "/c", "mklink", "/J", str(mo2_link), str(external)],
+                capture_output=True, text=True).returncode == 0:
+                ctx.mo2 = mo2
+                self.assertIn("MO2_PROFILE_INVENTORY_UNVERIFIED",
+                              sr.collect_save_plugins(ctx, all_profiles=True)[1][0])
+
+    def test_e3_save_scan_progress_every_25_uncached_headers(self):
+        import modops_saverefs as sr
+        with tempfile.TemporaryDirectory(prefix="save-progress-") as temp:
+            root = Path(temp)
+            ctx = SimpleNamespace(ini=root / "ini", profile_dir=root / "profile")
+            saves = ctx.ini / "Saves"
+            saves.mkdir(parents=True)
+            for index in range(51):
+                (saves / f"{index:03d}.ess").write_bytes(b"test")
+            fixture = {"verified": True, "full": ["Test.esp"], "light": []}
+            with mock.patch.object(sr, "save_details", return_value=fixture) as parser, \
+                 mock.patch("builtins.print") as printed:
+                sr.collect_save_plugins(ctx)
+            self.assertEqual(51, parser.call_count)
+            lines = [call for call in printed.call_args_list
+                     if call.args and "[saves] scanned " in str(call.args[0])]
+            self.assertEqual(2, len(lines))
+            self.assertIn("25 save", lines[0].args[0])
+            self.assertIn("50 save", lines[1].args[0])
+            self.assertTrue(all(call.kwargs.get("flush") is True for call in lines))
+            # A closed stdout is not allowed to stop the save guard.
+            for path in saves.glob("*.ess"):
+                path.touch()
+            with mock.patch.object(sr, "save_details", return_value=fixture), \
+                 mock.patch("builtins.print", side_effect=BrokenPipeError):
+                used, unknown, _ = sr.collect_save_plugins(ctx)
+            self.assertIn("test.esp", used)
+            self.assertEqual([], unknown)
+
+
 if __name__ == "__main__":
     unittest.main()

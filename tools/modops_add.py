@@ -917,6 +917,20 @@ def apply_selected(ctx, catalogue, results, *, include_review=False,
             raise modops.ModopsError(
                 "requirements metadata unavailable for " + row["entry"]["name"] +
                 "; --allow-missing-requirement MODID must name this parent")
+    # Make explicit owner waivers visible in durable catalogue provenance.
+    for row, entry in zip(chosen, new_entries):
+        waived = sorted({modid for modid in row.get("requires_modids", ())
+                         if type(modid) is int and modid in waivers
+                         and modid not in selected_ids | installed_ids})
+        notes = ["owner waived requirement " + str(modid) for modid in waived]
+        unknown_metadata = any(
+            "requirements metadata unavailable" in str(reason)
+            for reason in (row.get("blocking") or []) + (row.get("reasons") or []))
+        if unknown_metadata and row["entry"].get("modid") in waivers:
+            notes.append("owner waived unknown requirements")
+        if notes:
+            original_why = str(entry.get("why") or "").strip()
+            entry["why"] = "; ".join(([original_why] if original_why else []) + notes)
     for entry in new_entries:
         if any(str(req).casefold() not in known | planned
                for req in entry.get("requires", ())):
