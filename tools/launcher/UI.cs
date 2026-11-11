@@ -400,7 +400,8 @@ namespace DragonBreak { internal static class Look {
             log.Text = L.Get("empty", settings.Language); log.ForeColor = Look.Muted;
             UpdateLabels(); SetStatus(L.Get("ready", settings.Language));
             if (sizeStateError != null) { start.Enabled = false;
-                SetStatus("INVALID modops-size.json — Start disabled"); }
+                addMods.Enabled = false;
+                SetStatus("INVALID modops-size.json — Start/Add disabled"); }
             FormClosing += OnClosingRun;
             FormClosed += (s, e) => { refresh.Stop(); refresh.Dispose(); }; Shown += (s, e) => {
                 try { int dark = 1; DwmSetWindowAttribute(Handle, 20, ref dark, 4); }
@@ -432,7 +433,7 @@ namespace DragonBreak { internal static class Look {
                         settings = dialog.Result; UpdateLabels(); SetStatus(L.Get("ready", settings.Language));
                     } catch (Exception ex) { MessageBox.Show(this, ex.Message, "Dragon Break Workshop"); } } }
         private void OpenAddMods() {
-            if (child != null || searchingPython) return;
+            if (sizeStateError != null || child != null || searchingPython) return;
             using (var dialog = new AddModsDialog(root, settings)) {
                 if (dialog.ShowDialog(this) == DialogResult.OK && dialog.Applied)
                     StartRun(); // only after an explicit owner Add and install click

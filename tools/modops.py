@@ -4909,6 +4909,9 @@ def main(argv=None):
     add.add_argument("--select", action="append", default=[],
                      help="exact owner-ticked URL#file_id from review report")
     add.add_argument("--include-review", action="store_true")
+    add.add_argument("--report-sha256", help="SHA256 of the reviewed screened rows; launcher passes exact value")
+    add.add_argument("--allow-missing-requirement", type=int, action="append", default=[],
+                     help="explicit owner waiver for exact Nexus requirement modid; launcher never uses")
     add.add_argument("--lang", choices=("en", "zh"), default="en")
     add.add_argument("--profile", default="ModOps-Main")
     add.add_argument("--catalog", default=str(ROOT / "config" / "modlist-catalog.json"))

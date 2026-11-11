@@ -8,7 +8,6 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
-
 namespace DragonBreak
 {
     // This is the only owner-facing 'Add mods' dialog. No work starts on open.
@@ -16,31 +15,24 @@ namespace DragonBreak
     {
         private readonly string root;
         private readonly LauncherSettings settings;
-        private readonly TextBox urls = new TextBox();
-        private readonly DataGridView grid = new DataGridView();
-        private readonly FlatButton check = new FlatButton();
-        private readonly FlatButton install = new FlatButton();
-        private readonly FlatButton cancel = new FlatButton();
+        private readonly TextBox urls = new TextBox(); private readonly DataGridView grid = new DataGridView();
+        private readonly FlatButton check = new FlatButton(), install = new FlatButton(), cancel = new FlatButton();
         private readonly Label state = new Label();
         private bool busy;
         private DateTime lastCheckUtc = DateTime.MinValue;
+        private string reviewedHash;
         private readonly List<string> rejectedLines = new List<string>();
         internal bool Applied { get; private set; }
-
         internal AddModsDialog(string root, LauncherSettings settings)
         {
-            this.root = root;
-            this.settings = settings;
+            this.root = root; this.settings = settings;
             bool chinese = settings.Language == "zh";
             Text = chinese ? "加入模組 · 龍破工坊" : "Add mods · Dragon Break Workshop";
-            BackColor = Look.Background;
-            ForeColor = Look.Text;
+            BackColor = Look.Background; ForeColor = Look.Text;
             Font = Look.Body(settings.Language, 10);
-            Size = new Size(1000, 680);
-            MinimumSize = new Size(830, 540);
+            Size = new Size(1000, 680); MinimumSize = new Size(830, 540);
             StartPosition = FormStartPosition.CenterParent;
-            AutoScaleMode = AutoScaleMode.Dpi;
-            AutoScaleDimensions = new SizeF(96, 96);
+            AutoScaleMode = AutoScaleMode.Dpi; AutoScaleDimensions = new SizeF(96, 96);
             var top = new Panel {Dock = DockStyle.Top, Height = 190, BackColor = Look.Background,
                                  Padding = new Padding(24, 17, 24, 7)};
             var hint = new Label {
@@ -67,14 +59,10 @@ namespace DragonBreak
             };
             top.Controls.Add(urls); top.Controls.Add(hint);
             grid.Dock = DockStyle.Fill; grid.BackgroundColor = Look.Surface;
-            grid.BorderStyle = BorderStyle.None;
-            grid.EnableHeadersVisualStyles = false;
-            grid.ColumnHeadersDefaultCellStyle.BackColor = Look.Line;
-            grid.ColumnHeadersDefaultCellStyle.ForeColor = Look.Text;
-            grid.DefaultCellStyle.BackColor = Look.Surface;
-            grid.DefaultCellStyle.ForeColor = Look.Text;
-            grid.DefaultCellStyle.SelectionBackColor = Look.Line;
-            grid.DefaultCellStyle.SelectionForeColor = Look.Text;
+            grid.BorderStyle = BorderStyle.None; grid.EnableHeadersVisualStyles = false;
+            grid.ColumnHeadersDefaultCellStyle.BackColor = Look.Line; grid.ColumnHeadersDefaultCellStyle.ForeColor = Look.Text;
+            grid.DefaultCellStyle.BackColor = Look.Surface; grid.DefaultCellStyle.ForeColor = Look.Text;
+            grid.DefaultCellStyle.SelectionBackColor = Look.Line; grid.DefaultCellStyle.SelectionForeColor = Look.Text;
             grid.RowHeadersVisible = false; grid.AllowUserToAddRows = false;
             grid.AllowUserToDeleteRows = false; grid.AutoSizeRowsMode =
                 DataGridViewAutoSizeRowsMode.DisplayedCellsExceptHeaders;
@@ -101,8 +89,7 @@ namespace DragonBreak
                 if (grid.IsCurrentCellDirty) grid.CommitEdit(DataGridViewDataErrorContexts.Commit);
             };
             var bottom = new Panel {Dock = DockStyle.Bottom, Height = 94, BackColor = Look.Background};
-            state.Location = new Point(24, 5); state.Size = new Size(900, 27);
-            state.ForeColor = Look.Muted;
+            state.Location = new Point(24, 5); state.Size = new Size(900, 27); state.ForeColor = Look.Muted;
             state.Text = chinese ? "先按「檢查」；只有 ACCEPT 預設勾選。" :
                                    "Check first; only ACCEPT rows start selected.";
             check.Text = chinese ? "檢查" : "Check"; check.Size = new Size(156, 43);
@@ -117,14 +104,11 @@ namespace DragonBreak
                 check.Location = new Point(bottom.Width - 498, 43);
                 state.Width = bottom.Width - 48;
             };
-            check.Click += (s, e) => Execute(false);
-            install.Click += (s, e) => Execute(true);
+            check.Click += (s, e) => Execute(false); install.Click += (s, e) => Execute(true);
             cancel.Click += (s, e) => Close();
             Controls.Add(grid); Controls.Add(bottom); Controls.Add(top);
-            AcceptButton = check;
-            CancelButton = cancel;
+            AcceptButton = check; CancelButton = cancel;
         }
-
         internal static bool IsSafeUrl(string value)
         {
             if (String.IsNullOrEmpty(value) || !value.StartsWith("https://",
@@ -160,12 +144,15 @@ namespace DragonBreak
             if (busy) return;
             grid.EndEdit();
             List<string> chosen = apply ? SelectedKeys() : InputUrls();
-            if ((!apply && rejectedLines.Count > 0) ||
-                chosen.Exists(url => !IsSafeUrl(url) ||
-                    (apply && url.LastIndexOf('#') < 8))) {
+            var invalidCurrent = new List<string>();
+            if (!apply) invalidCurrent.AddRange(rejectedLines);
+            foreach (string value in chosen)
+                if (!IsSafeUrl(value) || (apply && value.LastIndexOf('#') < 8))
+                    invalidCurrent.Add(value);
+            if (invalidCurrent.Count > 0) {
                 MessageBox.Show(this, (settings.Language == "zh" ?
                     "已拒絕無效網址：\n" : "Rejected invalid URLs:\n") +
-                    String.Join("\n", rejectedLines.ToArray()), "Dragon Break Workshop");
+                    String.Join("\n", invalidCurrent.ToArray()), "Dragon Break Workshop");
                 return;
             }
             if (chosen.Count == 0) {
@@ -194,6 +181,7 @@ namespace DragonBreak
                         args.Append(" --lang ").Append(settings.Language);
                         if (apply) {
                             args.Append(" --apply --from-report ").Append(Quote(ReportPath()));
+                            args.Append(" --report-sha256 ").Append(Quote(reviewedHash));
                             if (review) args.Append(" --include-review");
                             foreach (string key in chosen)
                                 args.Append(" --select ").Append(Quote(key));
@@ -223,7 +211,6 @@ namespace DragonBreak
                     BeginInvoke((Action)(() => Complete(finalError, apply)));
             });
         }
-
         private string ReportPath()
         {
             return Path.Combine(settings.Mo2Root, "profiles",
@@ -277,11 +264,11 @@ namespace DragonBreak
             }
             return false;
         }
-
         private void Complete(string error, bool apply)
         {
             busy = false; check.Enabled = true;
             if (error != null) {
+                if (!apply) reviewedHash = null;
                 state.Text = "ERROR: " + error;
                 return;
             }
@@ -292,8 +279,15 @@ namespace DragonBreak
             try {
                 var report = JsonStore.Read(ReportPath());
                 RequireFreshReport(report, lastCheckUtc);
-                object raw;
-                if (!report.TryGetValue("screened", out raw)) throw new InvalidDataException("No report rows");
+                object fingerprint;
+                if (!report.TryGetValue("screened_sha256", out fingerprint))
+                    throw new InvalidDataException("Missing reviewed report SHA256");
+                reviewedHash = Convert.ToString(fingerprint);
+                if (reviewedHash.Length != 64) throw new InvalidDataException("Invalid reviewed report SHA256");
+                foreach (char digit in reviewedHash)
+                    if (!Uri.IsHexDigit(digit))
+                        throw new InvalidDataException("Invalid reviewed report SHA256");
+                object raw; if (!report.TryGetValue("screened", out raw)) throw new InvalidDataException("No report rows");
                 var items = raw as object[];
                 if (items == null) throw new InvalidDataException("Unexpected screening report");
                 foreach (object item in items) {
@@ -307,8 +301,15 @@ namespace DragonBreak
                     data.TryGetValue("candidate", out rawCandidate);
                     string key = Convert.ToString(rawKey);
                     var reasons = data["reasons"] as object[];
-                    string why = reasons == null ? "" : String.Join("; ", Array.ConvertAll(
-                        reasons, value => Convert.ToString(value)));
+                    var blockers = data.ContainsKey("blocking") ? data["blocking"] as object[] : null;
+                    var messages = new List<string>();
+                    if (reasons != null) foreach (object reason in reasons)
+                        messages.Add(Convert.ToString(reason));
+                    if (blockers != null) foreach (object blocking in blockers) {
+                        string message = Convert.ToString(blocking);
+                        if (!messages.Contains(message)) messages.Add(message);
+                    }
+                    string why = String.Join("; ", messages.ToArray());
                     bool permitted = (verdict == "ACCEPT" || verdict == "REVIEW") &&
                                      rawCandidate != null && IsSafeUrl(key) &&
                                      key.LastIndexOf('#') >= 8;
