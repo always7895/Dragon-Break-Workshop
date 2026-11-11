@@ -810,14 +810,18 @@ _COC_STAMP = re.compile(r"^\[(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})")
 
 
 def coc_command_time(ctx, since):
-    """Actual local-clock timestamp of a COC command emitted during this launch."""
+    """Actual local-clock timestamp of a COC command emitted during this launch.
+
+    COC On Load writes `command[coc riverwood]` to its own CocOnLoad.log beside skse64.log
+    (live run 2026-11-12: skse64.log never holds it), so that log is read first.
+    """
+    lines = _coc_log_lines(ctx, since)
     path = Path(ctx.ini) / "SKSE" / "skse64.log"
     try:
-        if path.stat().st_mtime < since:
-            return None
-        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        if path.stat().st_mtime >= since:
+            lines = lines + path.read_text(encoding="utf-8", errors="replace").splitlines()
     except OSError:
-        return None
+        pass
     for row in reversed(lines):
         if "command[coc riverwood]" not in row.casefold():
             continue

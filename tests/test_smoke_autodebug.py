@@ -438,6 +438,26 @@ class WorldActivitySmoke(FakeMO2, unittest.TestCase):
                        encoding="utf-8")
         self.assertIsNone(world.papyrus_activity_signal(self.ctx, 0, coc_at=coc))
 
+    def test_coc_time_read_from_coc_on_load_log(self):
+        # Live 2026-11-12: the command line is only in CocOnLoad.log, never in skse64.log.
+        skse = self.ini / "SKSE"
+        skse.mkdir(parents=True, exist_ok=True)
+        (skse / "skse64.log").write_text("[2026-11-10 20:37:50.0] plugin CocOnLoad.dll loaded\n",
+                                         encoding="utf-8")
+        self.assertIsNone(world.coc_command_time(self.ctx, 0))
+        (skse / "CocOnLoad.log").write_text(
+            "[2026-11-10 20:38:04.2206] [log] [info] [ConsoleUtil.cpp.31] "
+            "[ConsoleUtil::SetCommandEntryText] command[coc riverwood] execute[true]\n",
+            encoding="utf-8")
+        coc = dt.datetime(2026, 11, 10, 20, 38, 4).timestamp()
+        self.assertEqual(coc, world.coc_command_time(self.ctx, 0))
+        log = self.ini / "Logs" / "Script" / "Papyrus.0.log"
+        log.parent.mkdir(parents=True)
+        log.write_text("".join(f"[11/10/2026 - 08:38:09PM] new game {i}\n" for i in range(26))
+                       + "[11/10/2026 - 08:38:39PM] FollowerStats OnMenuOpen\n", encoding="utf-8")
+        self.assertEqual("papyrus_activity",
+                         world.papyrus_activity_signal(self.ctx, 0)["signal"])
+
 
     def test_run_unattended_requires_alive_cpu_progress(self):
         class Clock:
