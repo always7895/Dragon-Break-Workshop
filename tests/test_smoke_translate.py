@@ -141,6 +141,81 @@ class ResourceFillSmoke(FakeMO2, unittest.TestCase):
         with self.assertRaises(ValueError):
             tr._bsa_resources(archive)
 
+    def test_c1_bsa_name_decoding_invalid_cp1252_gbk_and_utf8_cjk(self):
+        resource = "strings/alpha_english.strings"
+        archive = self.base / "strange-names.bsa"
+        payload = bsa_file({resource: strings_file([(7, "Iron Sword")])})
+        for replacement, decoded in (
+                (b"\x90lpha_english.strings", "\x90lpha_english.strings"),
+                (b"\xd6\xd0pha_english.strings", "öðpha_english.strings")):
+            # Only change member-name bytes, not the table's size or structure.
+            damaged = payload.replace(b"alpha_english.strings", replacement)
+            archive.write_bytes(damaged)
+            found = tr._bsa_resources(archive)
+            self.assertEqual(1, len(found))
+            self.assertEqual("strings/" + decoded, next(iter(found)))
+        utf8_name = "中文_english.strings"
+        archive.write_bytes(bsa_file({
+            "strings/" + utf8_name: strings_file([(9, "Iron Sword")])}))
+        found = tr._bsa_resources(archive)
+        self.assertIn("strings/" + utf8_name, found)
+        self.mod("Translations", {"中文.esp": plugin_bytes([]),
+                                  "中文.bsa": bsa_file({
+                                      "strings/" + utf8_name:
+                                      strings_file([(9, "Iron Sword")])})})
+        self.profile(["Translations"], ["中文.esp"])
+        visible, runtime = tr.runtime_resources(
+            self.ctx, ["Translations"], ["中文.esp"])
+        self.assertIn("strings/" + utf8_name, visible)
+        self.assertEqual(strings_file([(9, "Iron Sword")]),
+                         visible["strings/" + utf8_name][-1][1].read_bytes())
+
+    def test_c2_ansi_and_big5_plugin_ini_never_abort_resources(self):
+        archive = bsa_file({"strings/reader_english.strings":
+                            strings_file([(1, "Iron Sword")])})
+        self.mod("Reader", {
+            "Reader.esp": plugin_bytes([]),
+            "Reader.ini": (b"; Caf\xe9 comment\n; \xa4\xa4\xa4\xe5 Big5 comment\n"
+                           b"[Archive]\nsResourceArchiveList=Reader - Assets.bsa\n"),
+            "Reader - Assets.bsa": archive})
+        self.profile(["Reader"], ["Reader.esp"])
+        found, settings = tr.runtime_resources(self.ctx, ["Reader"], ["Reader.esp"])
+        self.assertIn("strings/reader_english.strings", found)
+        self.assertEqual([], settings["ini_ignored"])
+        ini = self.mo2 / "mods" / "Reader" / "Reader.ini"
+        ini.write_bytes(b"; \x81\x8d\x8f\x90\x9d undecodable on CP1252\n"
+                        b"[Archive]\nsResourceArchiveList=Reader - Assets.bsa\n")
+        found, settings = tr.runtime_resources(self.ctx, ["Reader"], ["Reader.esp"])
+        # Undecodable optional plugin INI is not trusted as an archive source.
+        self.assertNotIn("strings/reader_english.strings", found)
+        self.assertEqual(["UnicodeDecodeError"],
+                         [row["reason"] for row in settings["ini_ignored"]])
+
+    def test_c3_lenient_main_ini_language_and_archive_survive_junk(self):
+        path = self.ctx.profile_dir / "Skyrim.ini"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("junk before section\n[General]\nsLanguage=CHINESE\n"
+                        "junk invalid line\n[Archive]\n"
+                        "sResourceArchiveList=Skyrim - Textures.bsa\n",
+                        encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "sLanguage=ENGLISH"):
+            tr._runtime_settings(self.ctx)
+        path.write_text("junk before section\n[General]\nsLanguage=ENGLISH\n"
+                        "junk invalid line\n[Archive]\n"
+                        "sResourceArchiveList=Skyrim - Textures.bsa\n",
+                        encoding="utf-8")
+        runtime = tr._runtime_settings(self.ctx)
+        self.assertEqual("english", runtime["language"])
+        self.assertEqual(["Skyrim - Textures.bsa"], runtime["configured_archives"])
+        self.assertEqual([], runtime["ini_ignored"])
+        custom = self.ctx.profile_dir / "SkyrimCustom.ini"
+        custom.write_text("outside section garbage\n[Archive]\n"
+                          "this is a stray line\n"
+                          "sResourceArchiveList2=Addon.bsa\n", encoding="utf-8")
+        runtime = tr._runtime_settings(self.ctx)
+        self.assertIn("Addon.bsa", runtime["configured_archives"])
+        self.assertIn("Skyrim - Textures.bsa", runtime["configured_archives"])
+
     def test_spid_headerless_ini_is_ignored_and_cht_fill_continues(self):
         """SPID's Outfit = rows must not be parsed as plugin resource INIs."""
         self.mod("SPID", {
@@ -156,13 +231,14 @@ class ResourceFillSmoke(FakeMO2, unittest.TestCase):
         providers, settings = tr.runtime_resources(
             self.ctx, ["SPID"], ["Outfits.esp"])
         ignored = settings["ini_ignored"]
-        self.assertEqual(2, len(ignored))
-        self.assertTrue(all(row["reason"] == "MissingSectionHeaderError"
-                            for row in ignored))
-        self.assertTrue(any("Outfits.ini" in row["path"] for row in ignored))
-        self.assertTrue(any("SkyrimCustom.ini" in row["path"] for row in ignored))
+        self.assertEqual(1, len(ignored))
+        self.assertEqual("MissingSectionHeaderError", ignored[0]["reason"])
+        self.assertIn("Outfits.ini", ignored[0]["path"])
+        self.assertNotIn("SkyrimCustom.ini",
+                         str(settings["ini_ignored"]))
+        self.assertIn(str(global_ini), settings["ini_inputs"])
         scan = tr.scan_profile(self.ctx)
-        self.assertEqual(2, len(scan.runtime["ini_ignored"]))
+        self.assertEqual(1, len(scan.runtime["ini_ignored"]))
         built = tr.build_cht_fill(self.ctx, {"Iron Sword": "鐵劍"},
                                   self.base / "CHT" / "ModOps - CHT Fill.esp",
                                   scan=scan)

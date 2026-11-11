@@ -47,6 +47,35 @@ namespace DragonBreak {
                 }
             return enhanced;
         }
+        private static Bitmap RimSmall(Bitmap original) {
+            // One-pixel warm, semi-transparent edge for dark taskbars, only at
+            // physical 16/24 px. The larger mascot retains its exact artwork.
+            var outlined = new Bitmap(original.Width, original.Height,
+                                      PixelFormat.Format32bppArgb);
+            for (int y = 0; y < original.Height; ++y)
+                for (int x = 0; x < original.Width; ++x) {
+                    Color existing = original.GetPixel(x, y);
+                    if (existing.A > 32) {
+                        outlined.SetPixel(x, y, existing);
+                        continue;
+                    }
+                    bool neighbor = false;
+                    for (int dy = -1; dy <= 1 && !neighbor; ++dy)
+                        for (int dx = -1; dx <= 1; ++dx) {
+                            if (dx == 0 && dy == 0) continue;
+                            int xx = x + dx, yy = y + dy;
+                            if (xx < 0 || yy < 0 ||
+                                xx >= original.Width || yy >= original.Height)
+                                continue;
+                            if (original.GetPixel(xx, yy).A >= 112) {
+                                neighbor = true; break;
+                            }
+                        }
+                    outlined.SetPixel(x, y, neighbor
+                        ? Color.FromArgb(153, 244, 232, 213) : existing);
+                }
+            return outlined;
+        }
         internal static Bitmap Render(int size) {
             if (size < 1 || size > 4096)
                 throw new ArgumentOutOfRangeException("size");
@@ -62,7 +91,11 @@ namespace DragonBreak {
                                 GraphicsUnit.Pixel);
                 }
                 if (size > 32) return output;
-                using (output) return SharpenSmall(output);
+                using (output)
+                using (Bitmap sharpened = SharpenSmall(output)) {
+                    return (size == 16 || size == 24)
+                        ? RimSmall(sharpened) : new Bitmap(sharpened);
+                }
             }
         }
         internal static void Draw(Graphics g, int size) {

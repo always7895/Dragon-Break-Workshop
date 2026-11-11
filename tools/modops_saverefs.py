@@ -31,9 +31,17 @@ class SaveFormatError(ValueError):
 
 
 def _linked(path):
-    """Do not follow either symlinks or Windows NTFS directory junctions."""
+    """Refuse linked leaves and lstat errors; ancestors are followed on purpose.
+
+    An ancestor may be the owner's relocated My Games or MO2 directory.
+    The real save files are read through that path, but a leaf root/child
+    symlink or junction is unsafe for the inventory and fails closed.
+    """
     path = Path(path)
-    return path.is_symlink() or getattr(path, "is_junction", lambda: False)()
+    try:
+        return path.is_symlink() or getattr(path, "is_junction", lambda: False)()
+    except OSError:
+        return True
 
 
 class Cursor:
@@ -248,11 +256,7 @@ def _recursive_ini_saves(root):
             root, topdown=True, followlinks=False, onerror=unreadable):
         for name in list(dirs):
             child = Path(current) / name
-            try:
-                unsafe = _linked(child)
-            except OSError:
-                unsafe = True
-            if unsafe:
+            if _linked(child):
                 unknown.append("SAVE_DIRECTORY_UNVERIFIED: " + str(child))
                 dirs.remove(name)
         files.extend(Path(current) / name for name in filenames

@@ -386,6 +386,21 @@ def _resource_path(relative):
     return relative
 
 
+def _decode_bsa_name(raw):
+    """Decode each independent BSA name without losing Chinese/legacy bytes.
+
+    UTF-8 keeps CJK stems exact; legacy CP1252 covers ANSI accents; Latin-1
+    finally provides a total, reversible byte mapping for undefined CP1252.
+    Structural filename-table errors remain fatal in _bsa_resources.
+    """
+    for encoding in ("utf-8", "cp1252", "latin-1"):
+        try:
+            return raw.decode(encoding, errors="strict")
+        except UnicodeDecodeError:
+            continue
+    raise AssertionError("latin-1 decoder must accept every byte")
+
+
 def _bsa_resources(path):
     """Read v104/v105 directory metadata only; selected resource bodies are lazy."""
     size = path.stat().st_size
@@ -408,9 +423,9 @@ def _bsa_resources(path):
             raise ValueError("BSA folder/file counts disagree")
         entries = []
         for count in counts:
-            # SSE BSA filename tables use Windows ANSI (CP1252), not
-            # necessarily UTF-8; accented legacy names are valid entries.
-            folder = exact(exact(1)[0]).rstrip(b"\0").decode("cp1252")
+            # Folder and member names may be UTF-8, CP1252, GBK or opaque
+            # legacy bytes. Decode per-name, never abort on encoding alone.
+            folder = _decode_bsa_name(exact(exact(1)[0]).rstrip(b"\0"))
             for _ in range(count):
                 _hash, length, position = struct.unpack("<QII", exact(16))
                 if position + (length & 0x3fffffff) > size:
@@ -428,13 +443,47 @@ def _bsa_resources(path):
             at = terminator + 1
         resources = {}
         for name, (folder, length, position) in zip(names, entries):
-            rel = _resource_path((folder + "/" if folder else "") + name.decode("cp1252"))
+            rel = _resource_path((folder + "/" if folder else "") +
+                                 _decode_bsa_name(name))
             if (rel.startswith("strings/") and rel.rsplit(".", 1)[-1] in ("strings", "dlstrings", "ilstrings")
                     or _TRANSLATION_FILE.match(rel)):
                 if rel in resources:
                     raise ValueError("duplicate BSA resource")
                 resources[rel] = _BSAResource(path, rel, length, position, flags, version)
         return resources
+
+
+def _decode_ini_bytes(data):
+    """Try Unicode first, then Windows-compatible legacy code pages."""
+    try:
+        return data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        for codec in ("cp1252", "mbcs"):
+            try:
+                return data.decode(codec)
+            except (UnicodeDecodeError, LookupError):
+                continue
+        raise UnicodeDecodeError("utf-8", data, 0, min(1, len(data)),
+                                 "no supported INI text encoding")
+
+
+def _lenient_main_ini(data):
+    """Preserve known section values while skipping stray engine-tolerated lines."""
+    text = _decode_ini_bytes(data)
+    lines, in_section = [], False
+    for line in text.splitlines():
+        content = line.strip()
+        if not content or content.startswith((";", "#")):
+            continue
+        if content.startswith("[") and content.endswith("]") and len(content) > 2:
+            lines.append(content)
+            in_section = True
+            continue
+        if in_section and "=" in line and not content.startswith("["):
+            key, value = line.split("=", 1)
+            if key.strip():
+                lines.append(key.strip() + "=" + value)
+    return "\n".join(lines) + "\n"
 
 
 def _runtime_settings(ctx):
@@ -451,15 +500,9 @@ def _runtime_settings(ctx):
         if path.is_file():
             data = path.read_bytes()
             inputs[str(path)] = hashlib.sha256(data).hexdigest()
-            decoded = data.decode("utf-8-sig")
-            try:
-                # Validate in isolation: a partially parsed malformed INI
-                # must not inject archive names into the runtime view.
-                probe = configparser.ConfigParser(interpolation=None, strict=False)
-                probe.read_string(decoded)
-            except configparser.Error as exc:
-                ignored.append({"path": str(path), "reason": type(exc).__name__})
-                continue
+            # Main game INIs are engine-lenient. Junk lines cannot hide an
+            # sLanguage or archive list elsewhere in the same file.
+            decoded = _lenient_main_ini(data)
             parser.read_string(decoded)
     language = parser.get("General", "sLanguage", fallback="ENGLISH").casefold()
     if language != "english":
@@ -495,9 +538,10 @@ def runtime_resources(ctx, enabled, order):
             settings["ini_inputs"][str(ini)] = hashlib.sha256(data).hexdigest()
             parser = configparser.ConfigParser(interpolation=None, strict=False)
             try:
-                parser.read_string(data.decode("utf-8-sig"))
-            except configparser.Error as exc:
-                # SPID distribution files (Outfit = ...) are not plugin INIs.
+                parser.read_string(_decode_ini_bytes(data))
+            except (configparser.Error, UnicodeDecodeError) as exc:
+                # SPID distributions or non-decodable config files must not
+                # abort the entire CHT fill.
                 settings["ini_ignored"].append(
                     {"path": str(ini), "reason": type(exc).__name__})
             else:

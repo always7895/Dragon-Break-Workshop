@@ -283,6 +283,30 @@ class SaveRefsSmoke(unittest.TestCase):
                 encoding="utf-8"))["entries"]))
 
 
+    def test_c4_link_inspection_oserror_is_typed_unknown(self):
+        import modops_saverefs as sr
+        with tempfile.TemporaryDirectory(prefix="save-link-oserror-") as temp:
+            root = Path(temp)
+            ctx = SimpleNamespace(ini=root / "ini",
+                                  profile_dir=root / "profile")
+            (ctx.ini / "Saves").mkdir(parents=True)
+            ctx.profile_dir.mkdir(parents=True)
+            with mock.patch.object(Path, "is_symlink",
+                                   side_effect=PermissionError("lstat denied")):
+                self.assertTrue(sr._linked(ctx.ini / "Saves"))
+                found, unknown, rows = sr.collect_save_plugins(ctx)
+            self.assertEqual(set(), found)
+            self.assertEqual([], rows)
+            self.assertTrue(any("UNVERIFIED" in str(x) for x in unknown))
+            self.assertEqual("SAVE_PLUGIN_LIST_UNVERIFIED",
+                             sr.save_blocker(ctx, "Any.esp",
+                                             inventory=(found, unknown, rows)))
+            if hasattr(Path("."), "is_junction"):
+                with mock.patch.object(Path, "is_symlink", return_value=False), \
+                     mock.patch.object(Path, "is_junction",
+                                       side_effect=OSError("junction query failed")):
+                    self.assertTrue(sr._linked(ctx.ini / "Saves"))
+
     def test_e1_junction_save_roots_fail_closed_without_traversal(self):
         import subprocess
         import modops_saverefs as sr
