@@ -30,13 +30,13 @@ namespace DragonBreak { internal static class Program {
             if (args.Length > 0 && args[0] == "--render" &&
                 Array.IndexOf(args, "--render-dpi") >= 0) return ServicePreview.RenderDpi(args);
             if (args.Length > 0 && args[0] == "--render") return Render(args);
-            bool serviceMode = args.Length == 1 && args[0] == "--service", installMode = args.Length == 1 && args[0] == "--install-service";
+            bool detached = args.Length == 1 && args[0] == "--service-detached", serviceMode = detached || args.Length == 1 && args[0] == "--service", installMode = args.Length == 1 && args[0] == "--install-service";
             if (args.Length != 0 && !serviceMode && !installMode) return 2;
             string root = AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\', '/');
             if (!File.Exists(Path.Combine(root, "tools", "modops.py"))) {
                 MessageBox.Show("DragonBreak.exe must be beside tools\\modops.py.", "Dragon Break Workshop");
                 return 2; }
-            if (installMode) return StartupTask.Install(root); StartupTask.PrepareProcess(root, serviceMode); bool owner;
+            if (installMode) return StartupTask.Install(root); if (!detached) StartupTask.PrepareProcess(root, serviceMode); if (serviceMode && !detached && JobEscape.Relaunch()) return 0; bool owner; // detached: the scheduler copy already repaired the task, take the mutex at once
             using (var mutex = new System.Threading.Mutex(true, serviceMode ?
                     StartupTask.ServiceMutex : @"Local\DragonBreak-Launcher", out owner)) {
                 if (!owner) { if (!serviceMode) PostMessage(new IntPtr(65535), ActivateMessage, IntPtr.Zero, IntPtr.Zero); return 0; }
@@ -189,11 +189,11 @@ namespace DragonBreak { internal static class Program {
         internal static string[] Find() { foreach (string command in new[] { "py", "python" }) {
                 string[] prefix = command == "py" ? new[] { "-3" } : new string[0]; try {
                     var psi = new ProcessStartInfo(command,
-                        (prefix.Length > 0 ? "-3 " : "") + "-c \"import sys; sys.exit(0 if sys.version_info[0] == 3 else 1)\"");
-                    psi.UseShellExecute = false; psi.CreateNoWindow = true; psi.RedirectStandardError = true;
+                        (prefix.Length > 0 ? "-3 " : "") + "-c \"import sys; print(sys.executable) if sys.version_info[0] == 3 else sys.exit(1)\"");
+                    psi.UseShellExecute = false; psi.CreateNoWindow = true; psi.RedirectStandardError = true; psi.RedirectStandardOutput = true; psi.StandardOutputEncoding = System.Text.Encoding.UTF8; psi.EnvironmentVariables["PYTHONIOENCODING"] = "utf-8";
                     using (Process probe = Process.Start(psi)) {
-                        if (!probe.WaitForExit(5000)) { probe.Kill(); continue; }
-                        if (probe.ExitCode == 0) return new[] { command, prefix.Length > 0 ? "-3 " : "" }; } }
+                        if (!probe.WaitForExit(5000)) { probe.Kill(); continue; } string exe = probe.StandardOutput.ReadToEnd().Trim(); // python.exe itself: py.exe adds a job that blocks MO2 breakaway
+                        if (probe.ExitCode == 0) return File.Exists(exe) ? new[] { exe, "" } : new[] { command, prefix.Length > 0 ? "-3 " : "" }; } }
                 catch (System.ComponentModel.Win32Exception) { } catch (InvalidOperationException) { } }
             return null; } }     internal sealed class SizeInventory {
         internal bool Available;

@@ -70,6 +70,83 @@ namespace DragonBreak {
         }
     }
 
+    // Task Scheduler runs its actions inside a Windows job that forbids
+    // breakaway, and MO2 starts every tool with CREATE_BREAKAWAY_FROM_JOB.
+    // A scheduler-started service therefore restarts itself through the
+    // shell (Explorer, the signed-in user's own token, no job) and exits.
+    internal static class JobEscape {
+        [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool IsProcessInJob(IntPtr process, IntPtr job, out bool result);
+        [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool QueryInformationJobObject(IntPtr job, int infoClass,
+            byte[] info, int length, IntPtr returned);
+        [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+        private static extern IntPtr GetCurrentProcess();
+        // Same test as modops.require_job_breakaway: the innermost job must
+        // allow JOB_OBJECT_LIMIT_BREAKAWAY_OK (0x800).
+        internal static bool Blocked() {
+            bool inJob;
+            if (!IsProcessInJob(GetCurrentProcess(), IntPtr.Zero, out inJob) || !inJob)
+                return false;
+            var info = new byte[144]; // JOBOBJECT_EXTENDED_LIMIT_INFORMATION (x64)
+            if (!QueryInformationJobObject(IntPtr.Zero, 9, info, info.Length, IntPtr.Zero))
+                return false;
+            return (BitConverter.ToInt32(info, 16) & 0x800) == 0;
+        }
+        internal static bool Relaunch() {
+            return Relaunch(Blocked, ShellStart, Thread.Sleep, StartupTask.ServiceIsRunning);
+        }
+        internal static bool Relaunch(Func<bool> blocked, Action<string, string> start,
+                                      Action<int> sleep, Func<bool> running) {
+            if (!blocked()) return false;
+            if (running()) return true; // a service already runs; this copy is a duplicate
+            // At logon Explorer may not be ready yet; retry for up to a minute.
+            // A started shell handoff counts only once the detached copy holds
+            // the service mutex: a spawned explorer.exe proves nothing.
+            for (int attempt = 0; attempt < 12; attempt++) {
+                try { start(Application.ExecutablePath, "--service-detached"); }
+                catch (Exception) { sleep(5000); continue; }
+                for (int wait = 0; wait < 30; wait++) {
+                    if (running()) return true;
+                    sleep(500);
+                }
+            }
+            return false; // keep running in place; go then reports the job problem clearly
+        }
+        private static void ShellStart(string exe, string arguments) {
+            // Shell.Application runs in-process (still inside the job). A
+            // shortcut opened by explorer.exe is started by the shell instead,
+            // in a job that allows breakaway (verified from a scheduler task).
+            int session = Process.GetCurrentProcess().SessionId;
+            if (!Array.Exists(Process.GetProcessesByName("explorer"), p => p.SessionId == session))
+                throw new IOException("Explorer is not running in this session yet");
+            string folder = Path.Combine(Environment.GetFolderPath(
+                Environment.SpecialFolder.LocalApplicationData), "DragonBreak");
+            Directory.CreateDirectory(folder);
+            string link = Path.Combine(folder, "verification-service.lnk");
+            Type type = Type.GetTypeFromProgID("WScript.Shell", true);
+            object shell = Activator.CreateInstance(type), shortcut = null;
+            try {
+                const System.Reflection.BindingFlags call = System.Reflection.BindingFlags.InvokeMethod;
+                const System.Reflection.BindingFlags set = System.Reflection.BindingFlags.SetProperty;
+                shortcut = type.InvokeMember("CreateShortcut", call, null, shell, new object[] { link });
+                Type st = shortcut.GetType();
+                st.InvokeMember("TargetPath", set, null, shortcut, new object[] { exe });
+                st.InvokeMember("Arguments", set, null, shortcut, new object[] { arguments });
+                st.InvokeMember("WorkingDirectory", set, null, shortcut,
+                                new object[] { Path.GetDirectoryName(exe) });
+                st.InvokeMember("WindowStyle", set, null, shortcut, new object[] { 7 });
+                st.InvokeMember("Save", call, null, shortcut, null);
+            } finally {
+                if (shortcut != null) System.Runtime.InteropServices.Marshal.ReleaseComObject(shortcut);
+                System.Runtime.InteropServices.Marshal.ReleaseComObject(shell);
+            }
+            var psi = new ProcessStartInfo("explorer.exe", "\"" + link + "\"");
+            psi.UseShellExecute = false;
+            using (Process.Start(psi)) { }
+        }
+    }
+
     // Scheduler calls are isolated behind an injected delegate. The only
     // production call sites are in Program's startup and the settings
     // opt-out. Test/self-test entry points never invoke schtasks.exe.
@@ -134,7 +211,8 @@ namespace DragonBreak {
                 throw new ArgumentException("absolute executable and current user required");
             string command = Path.GetFullPath(exe);
             var xml = new XmlDocument();
-            xml.AppendChild(xml.CreateXmlDeclaration("1.0", "utf-8", null));
+            // schtasks /XML accepts only UTF-16 files; declaration and bytes must match.
+            xml.AppendChild(xml.CreateXmlDeclaration("1.0", "UTF-16", null));
             XmlElement task = Add(xml, xml, "Task");
             task.SetAttribute("version", "1.4");
             Add(xml, Add(xml, task, "RegistrationInfo"), "Description",
@@ -221,7 +299,8 @@ namespace DragonBreak {
                     !EqualPath(ReadTag(xml, "WorkingDirectory"), Path.GetDirectoryName(exe)) ||
                     ReadTag(xml, "Arguments") != "--service" ||
                     ReadTag(xml, "ExecutionTimeLimit") != "PT0S" ||
-                    ReadTag(xml, "RunLevel") != "LeastPrivilege" ||
+                    // Task Scheduler omits a default RunLevel (LeastPrivilege) on export.
+                    (ReadTag(xml, "RunLevel") ?? "LeastPrivilege") != "LeastPrivilege" ||
                     ReadTag(xml, "MultipleInstancesPolicy") != "IgnoreNew" ||
                     ReadTag(xml, "DisallowStartIfOnBatteries") != "false" ||
                     ReadTag(xml, "StopIfGoingOnBatteries") != "false" ||
@@ -250,7 +329,7 @@ namespace DragonBreak {
             string temporary = Path.Combine(Path.GetTempPath(), "dragonbreak-task-" +
                                            Guid.NewGuid().ToString("N") + ".xml");
             try {
-                File.WriteAllText(temporary, TaskXml(exe, user), new UTF8Encoding(false));
+                File.WriteAllText(temporary, TaskXml(exe, user), Encoding.Unicode);
                 Reply reply = run(RegisterArgs(temporary));
                 if (reply == null || reply.Code != 0)
                     throw new IOException("Task Scheduler registration failed: " +
@@ -512,7 +591,8 @@ namespace DragonBreak {
                     FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
                 LegacyState first = CheckLegacy(); // one check on Enable
                 Append(RunnerLog, "[runner] started " + DateTime.Now +
-                    (StartupTask.IsElevated() ? ", elevated" : ", standard user"));
+                    (StartupTask.IsElevated() ? ", elevated" : ", standard user") +
+                    (JobEscape.Blocked() ? ", in a job that blocks MO2 breakaway" : ""));
                 Enabled = true; StoppedByFile = false; stoppedRecorded = false;
                 NoteLegacy(first);
                 if (first == LegacyState.Clear)
@@ -1025,6 +1105,26 @@ namespace DragonBreak {
                 Check(StartupTask.Preferred(new Dictionary<string, object>()) &&
                       !StartupTask.Preferred(new Dictionary<string, object> {
                           {"service_autostart", false}}), "default-on and explicit opt-out");
+                var started = new List<string>(); int sleeps = 0;
+                Check(!JobEscape.Relaunch(() => false, (e, a) => started.Add(a), ms => sleeps++,
+                                          () => false) &&
+                      started.Count == 0, "no scheduler job: service stays in place");
+                Check(JobEscape.Relaunch(() => true, (e, a) => started.Add(a), ms => sleeps++,
+                                         () => started.Count > 0) &&
+                      started.Count == 1 && started[0] == "--service-detached" && sleeps == 0,
+                      "scheduler job: one detached relaunch through the shell");
+                started.Clear();
+                Check(JobEscape.Relaunch(() => true, (e, a) => started.Add(a), ms => sleeps++,
+                                         () => true) && started.Count == 0,
+                      "service already running: no second relaunch");
+                sleeps = 0;
+                Check(!JobEscape.Relaunch(() => true, (e, a) => { throw new IOException("no shell"); },
+                                          ms => sleeps++, () => false) && sleeps == 12,
+                      "shell unavailable: bounded retries, then keep running");
+                started.Clear(); sleeps = 0;
+                Check(!JobEscape.Relaunch(() => true, (e, a) => started.Add(a), ms => sleeps++,
+                                          () => false) && started.Count == 12 && sleeps == 360,
+                      "handoff that never takes the mutex: retried, then keep running");
                 try {
                     StartupTask.Preferred(new Dictionary<string, object> {
                         {"service_autostart", "false"}});
@@ -1043,7 +1143,12 @@ namespace DragonBreak {
                         Check(at >= 0 && at + 1 < args.Length && File.Exists(args[at + 1]),
                               "registration XML exists only during fake runner call");
                         lastTempXml = args[at + 1];
-                        installedXml = File.ReadAllText(lastTempXml, Encoding.UTF8);
+                        byte[] raw = File.ReadAllBytes(lastTempXml);
+                        Check(raw.Length > 2 && raw[0] == 0xFF && raw[1] == 0xFE,
+                              "task XML is UTF-16 as schtasks /XML requires");
+                        // Like a real export: the default RunLevel element is omitted.
+                        installedXml = File.ReadAllText(lastTempXml, Encoding.Unicode)
+                            .Replace("<RunLevel>LeastPrivilege</RunLevel>", "");
                     }
                     if (args[0] == "/Delete") installedXml = null;
                     return new StartupTask.Reply(0, "SUCCESS");

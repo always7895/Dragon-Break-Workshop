@@ -38,6 +38,10 @@ Use `go.cmd --console` for the original elevated Python console; saves are backe
 排程工作自動啟動內建的 DragonBreak.exe --service。當 UI 開啟且
 服務的獨立 Mutex 尚未被持有，UI 也會透過 schtasks /Run 啟動工作。
 服務不依附 UI 行程，因此關閉 UI 不會終止服務。
+工作排程器把動作放在禁止脫離的 Windows job 中，而 MO2 需要脫離 job 才能啟動工具；
+因此排程器啟動的 --service 會經由 Explorer 開啟捷徑，以 --service-detached 重新啟動自己，
+確認新行程持有服務 Mutex 後才結束（最多重試 12 次，失敗則原地執行並在 runner.log 註明）。
+go 直接以 python.exe 執行，不經過會加上另一個 job 的 py.exe。
 
 登入工作從暫存 XML 註冊：使用者 LogonTrigger、LeastPrivilege 一般權限（不是提權途徑）、
 InteractiveToken（不儲存密碼）、IgnoreNew 重複執行政策、
