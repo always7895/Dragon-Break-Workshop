@@ -216,6 +216,83 @@ class ResourceFillSmoke(FakeMO2, unittest.TestCase):
         self.assertIn("Addon.bsa", runtime["configured_archives"])
         self.assertIn("Skyrim - Textures.bsa", runtime["configured_archives"])
 
+    def test_main_ini_first_key_duplicate_section_and_trailing_header_comment(self):
+        main = self.ctx.profile_dir / "Skyrim.ini"
+        main.parent.mkdir(parents=True, exist_ok=True)
+        main.write_text(
+            "[General]\nsLanguage=CHINESE\nsLanguage=ENGLISH\n"
+            "[Archive] ; lists\nsResourceArchiveList=First.bsa\n"
+            "sResourceArchiveList=Last.bsa\n"
+            "[Archive]\nsResourceArchiveList=Again.bsa\n"
+            "sResourceArchiveList2=Second.bsa\n", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "sLanguage=ENGLISH"):
+            tr._runtime_settings(self.ctx)
+        main.write_text(
+            "[General]\nsLanguage=ENGLISH\nsLanguage=CHINESE\n"
+            "[Archive] ; lists\nsResourceArchiveList=First.bsa\n"
+            "sResourceArchiveList=Last.bsa\n"
+            "[Archive]\nsResourceArchiveList=Again.bsa\n"
+            "sResourceArchiveList2=Second.bsa\n", encoding="utf-8")
+        runtime = tr._runtime_settings(self.ctx)
+        self.assertEqual("english", runtime["language"])
+        self.assertEqual(["First.bsa", "Second.bsa"],
+                         runtime["configured_archives"])
+        # A later file remains a separate layer, and may override an
+        # earlier file's first value for the same section and key.
+        custom = self.ctx.profile_dir / "SkyrimCustom.ini"
+        custom.write_text("[Archive]\nsResourceArchiveList=Override.bsa\n"
+                          "sResourceArchiveList=Ignored.bsa\n", encoding="utf-8")
+        self.assertEqual(["Override.bsa", "Second.bsa"],
+                         tr._runtime_settings(self.ctx)["configured_archives"])
+
+    def test_main_ini_section_case_ignored_like_the_engine(self):
+        main = self.ctx.profile_dir / "Skyrim.ini"
+        main.parent.mkdir(parents=True, exist_ok=True)
+        main.write_text("[general]\nsLanguage=CHINESE\n", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "sLanguage=ENGLISH"):
+            tr._runtime_settings(self.ctx)
+        main.write_text("[General]\nsLanguage=CHINESE\n[ARCHIVE]\nsResourceArchiveList=A.bsa\n",
+                        encoding="utf-8")
+        custom = self.ctx.profile_dir / "SkyrimCustom.ini"
+        custom.write_text("[GENERAL]\nsLanguage=ENGLISH\n", encoding="utf-8")
+        runtime = tr._runtime_settings(self.ctx)
+        self.assertEqual("english", runtime["language"])
+        self.assertEqual(["A.bsa"], runtime["configured_archives"])
+
+    def test_skyrim_default_ini_template_only_when_main_missing(self):
+        main = self.ctx.profile_dir / "Skyrim.ini"
+        main.parent.mkdir(parents=True, exist_ok=True)
+        template = self.game / "Skyrim_Default.ini"
+        template.write_text("[General]\nsLanguage=CHINESE\n"
+                            "[Archive]\nsResourceArchiveList=TemplateOnly.bsa\n",
+                            encoding="utf-8")
+        main.write_text("[General]\nsLanguage=ENGLISH\n"
+                        "[Archive]\nsResourceArchiveList=Active.bsa\n",
+                        encoding="utf-8")
+        result = tr._runtime_settings(self.ctx)
+        self.assertEqual(["Active.bsa"], result["configured_archives"])
+        self.assertNotIn(str(template), result["ini_inputs"])
+        main.unlink()
+        with self.assertRaisesRegex(ValueError, "sLanguage=ENGLISH"):
+            tr._runtime_settings(self.ctx)
+        template.write_text("[General]\nsLanguage=ENGLISH\n"
+                            "[Archive]\nsResourceArchiveList=TemplateOnly.bsa\n",
+                            encoding="utf-8")
+        result = tr._runtime_settings(self.ctx)
+        self.assertEqual(["TemplateOnly.bsa"], result["configured_archives"])
+        self.assertIn(str(template), result["ini_inputs"])
+        # An ini_dir Skyrim.ini is active; the game template cannot
+        # override or supplement it merely because the profile lacks one.
+        alternate = self.base / "ini-source"
+        alternate.mkdir()
+        (alternate / "Skyrim.ini").write_text(
+            "[General]\nsLanguage=ENGLISH\n"
+            "[Archive]\nsResourceArchiveList=Alternate.bsa\n", encoding="utf-8")
+        self.ctx.ini = alternate
+        result = tr._runtime_settings(self.ctx)
+        self.assertEqual(["Alternate.bsa"], result["configured_archives"])
+        self.assertNotIn(str(template), result["ini_inputs"])
+
     def test_spid_headerless_ini_is_ignored_and_cht_fill_continues(self):
         """SPID's Outfit = rows must not be parsed as plugin resource INIs."""
         self.mod("SPID", {

@@ -468,33 +468,44 @@ def _decode_ini_bytes(data):
 
 
 def _lenient_main_ini(data):
-    """Preserve known section values while skipping stray engine-tolerated lines."""
-    text = _decode_ini_bytes(data)
-    lines, in_section = [], False
-    for line in text.splitlines():
+    """Engine-style INI: first (section, key) wins within each source file.
+
+    Later files remain a separate layer and can override the earlier value.
+    A header ends at its first ']', even when followed by an inline comment.
+    """
+    lines, section, seen = [], None, set()
+    for line in _decode_ini_bytes(data).splitlines():
         content = line.strip()
         if not content or content.startswith((";", "#")):
             continue
-        if content.startswith("[") and content.endswith("]") and len(content) > 2:
-            lines.append(content)
-            in_section = True
+        if content.startswith("["):
+            close = content.find("]")
+            if close > 1 and content[1:close].strip():
+                section = content[1:close].strip()
+                lines.append("[" + section.casefold() + "]")  # the engine ignores section case
             continue
-        if in_section and "=" in line and not content.startswith("["):
+        if section is not None and "=" in line:
             key, value = line.split("=", 1)
-            if key.strip():
-                lines.append(key.strip() + "=" + value)
+            name = key.strip()
+            identity = (section.casefold(), name.casefold())
+            if name and identity not in seen:
+                seen.add(identity)
+                lines.append(name + "=" + value)
     return "\n".join(lines) + "\n"
 
 
 def _runtime_settings(ctx):
     parser = configparser.ConfigParser(interpolation=None, strict=False)
-    paths = []
-    if ctx.game:
-        paths.append(ctx.game / "Skyrim_Default.ini")
     main = ctx.profile_dir / "Skyrim.ini"
     if not main.is_file() and getattr(ctx, "ini", None):
         main = ctx.ini / "Skyrim.ini"
-    paths.extend((main, ctx.profile_dir / "SkyrimCustom.ini", ctx.profile_dir / "initweaks.ini"))
+    # Skyrim_Default.ini is a template, not a runtime layer. It is only
+    # consulted if no active Skyrim.ini exists at either profile location.
+    paths = ([ctx.game / "Skyrim_Default.ini"]
+             if not main.is_file() and getattr(ctx, "game", None) else [])
+    if main.is_file():
+        paths.append(main)
+    paths.extend((ctx.profile_dir / "SkyrimCustom.ini", ctx.profile_dir / "initweaks.ini"))
     inputs, ignored = {}, []
     for path in paths:
         if path.is_file():
@@ -504,12 +515,12 @@ def _runtime_settings(ctx):
             # sLanguage or archive list elsewhere in the same file.
             decoded = _lenient_main_ini(data)
             parser.read_string(decoded)
-    language = parser.get("General", "sLanguage", fallback="ENGLISH").casefold()
+    language = parser.get("general", "sLanguage", fallback="ENGLISH").casefold()
     if language != "english":
         raise ValueError("CHT fill requires runtime sLanguage=ENGLISH")
     archives = []
     for key in ("sResourceArchiveList", "sResourceArchiveList2"):
-        archives.extend(n.strip() for n in parser.get("Archive", key, fallback="").split(",") if n.strip())
+        archives.extend(n.strip() for n in parser.get("archive", key, fallback="").split(",") if n.strip())
     return {"language": language, "configured_archives": archives,
             "ini_inputs": inputs, "ini_ignored": ignored}
 
@@ -545,9 +556,12 @@ def runtime_resources(ctx, enabled, order):
                 settings["ini_ignored"].append(
                     {"path": str(ini), "reason": type(exc).__name__})
             else:
-                for key in ("sResourceArchiveList", "sResourceArchiveList2"):
-                    names.extend(n.strip() for n in
-                                 parser.get("Archive", key, fallback="").split(",") if n.strip())
+                for section in parser.sections():
+                    if section.casefold() != "archive":  # the engine ignores section case
+                        continue
+                    for key in ("sResourceArchiveList", "sResourceArchiveList2"):
+                        names.extend(n.strip() for n in
+                                     parser.get(section, key, fallback="").split(",") if n.strip())
         names.extend((stem + ".bsa", stem + " - textures.bsa"))
     found, loaded = defaultdict(list), set()
     settings["loaded_archives"] = []
