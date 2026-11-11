@@ -97,22 +97,28 @@
   "exclusive_groups": [
     {
       "group": "weather",
-      "modids": [
-        139858
-      ]
+      "modids": [],
+      "mod_names": [
+        "Azurite Weathers III"
+      ],
+      "match_words": "\\b(?:weather|weathers|climate)\\b",
+      "category_words": "\\b(?:weather|climate)\\b"
     },
     {
       "group": "enb-cs",
       "modids": [
-        86492,
-        153543
-      ]
+        86492
+      ],
+      "match_words": "\\b(?:enb|community shaders)\\b",
+      "category_words": "\\b(?:enb|shaders|visual preset)\\b"
     },
     {
       "group": "skeleton",
       "modids": [
         1988
-      ]
+      ],
+      "match_words": "\\b(?:skeleton|xpmsse|xp32)\\b",
+      "category_words": "\\b(?:skeleton|body rig)\\b"
     },
     {
       "group": "body",
@@ -120,14 +126,18 @@
         198,
         30174,
         46311
-      ]
+      ],
+      "match_words": "\\b(?:cbbe|3ba|himbo|bhunp|body replacer)\\b",
+      "category_words": "\\b(?:body replacer|body shape)\\b"
     },
     {
       "group": "ui-skin",
       "modids": [
         49881,
         192919
-      ]
+      ],
+      "match_words": "\\b(?:nordic ui|infinity ui|dear diary|interface overhaul)\\b",
+      "category_words": "\\b(?:ui skin|ui overhaul|interface overhaul)\\b"
     }
   ]
 }

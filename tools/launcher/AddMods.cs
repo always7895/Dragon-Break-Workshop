@@ -23,6 +23,8 @@ namespace DragonBreak
         private readonly FlatButton cancel = new FlatButton();
         private readonly Label state = new Label();
         private bool busy;
+        private DateTime lastCheckUtc = DateTime.MinValue;
+        private readonly List<string> rejectedLines = new List<string>();
         internal bool Applied { get; private set; }
 
         internal AddModsDialog(string root, LauncherSettings settings)
@@ -84,6 +86,10 @@ namespace DragonBreak
                 Name = "mod", HeaderText = chinese ? "模組" : "Mod", Width = 255, ReadOnly = true
             });
             grid.Columns.Add(new DataGridViewTextBoxColumn {
+                Name = "tier", HeaderText = chinese ? "規模" : "Tier",
+                Width = 84, ReadOnly = true
+            });
+            grid.Columns.Add(new DataGridViewTextBoxColumn {
                 Name = "verdict", HeaderText = chinese ? "判定" : "Verdict",
                 Width = 145, ReadOnly = true
             });
@@ -119,17 +125,29 @@ namespace DragonBreak
             CancelButton = cancel;
         }
 
+        internal static bool IsSafeUrl(string value)
+        {
+            if (String.IsNullOrEmpty(value) || !value.StartsWith("https://",
+                StringComparison.Ordinal) || value.Length > 2048) return false;
+            foreach (char c in value)
+                if (Char.IsWhiteSpace(c) || Char.IsControl(c) ||
+                    c == '"' || c == '\\' || c == '\'') return false;
+            return true;
+        }
         private List<string> InputUrls()
         {
             var result = new List<string>();
-            foreach (string value in urls.Text.Split(new[] {'\n', '\r'}, StringSplitOptions.RemoveEmptyEntries))
+            rejectedLines.Clear();
+            foreach (string value in urls.Text.Split(new[] {'\n', '\r'},
+                                                     StringSplitOptions.RemoveEmptyEntries))
             {
                 string candidate = value.Trim();
-                if (candidate.Length > 0 && !result.Contains(candidate)) result.Add(candidate);
+                if (!IsSafeUrl(candidate)) rejectedLines.Add(candidate);
+                else if (!result.Contains(candidate)) result.Add(candidate);
             }
             return result;
         }
-        private List<string> SelectedUrls()
+        private List<string> SelectedKeys()
         {
             var selected = new List<string>();
             foreach (DataGridViewRow row in grid.Rows)
@@ -141,16 +159,28 @@ namespace DragonBreak
         {
             if (busy) return;
             grid.EndEdit();
-            List<string> chosen = apply ? SelectedUrls() : InputUrls();
+            List<string> chosen = apply ? SelectedKeys() : InputUrls();
+            if ((!apply && rejectedLines.Count > 0) ||
+                chosen.Exists(url => !IsSafeUrl(url) ||
+                    (apply && url.LastIndexOf('#') < 8))) {
+                MessageBox.Show(this, (settings.Language == "zh" ?
+                    "已拒絕無效網址：\n" : "Rejected invalid URLs:\n") +
+                    String.Join("\n", rejectedLines.ToArray()), "Dragon Break Workshop");
+                return;
+            }
             if (chosen.Count == 0) {
                 MessageBox.Show(this, settings.Language == "zh" ?
                                 "請先輸入並選擇模組網址。" : "Enter and select at least one URL.");
                 return;
             }
             bool review = apply && HasSelectedReview();
+            if (!apply) lastCheckUtc = DateTime.UtcNow;
             busy = true; check.Enabled = false; install.Enabled = false;
-            state.Text = settings.Language == "zh" ? "正在讀取公開中繼資料…" :
-                                                       "Reading public metadata...";
+            state.Text = apply
+                ? (settings.Language == "zh" ? "套用已勾選的審查項目…" :
+                                             "Applying exactly checked report rows...")
+                : (settings.Language == "zh" ? "正在讀取公開中繼資料…" :
+                                              "Reading public metadata...");
             ThreadPool.QueueUserWorkItem(delegate {
                 string error = null;
                 string[] python = PythonFinder.Find();
@@ -158,14 +188,20 @@ namespace DragonBreak
                 else {
                     try {
                         var args = new StringBuilder(python[1] + "-B -u tools/modops.py add");
-                        foreach (string url in chosen)
-                            args.Append(" ").Append(Quote(url));
                         args.Append(" --profile ").Append(Quote(settings.Profile));
                         args.Append(" --size ").Append(settings.Size);
                         args.Append(" --mo2 ").Append(Quote(settings.Mo2Root));
                         args.Append(" --lang ").Append(settings.Language);
-                        if (apply) args.Append(" --apply");
-                        if (review) args.Append(" --include-review");
+                        if (apply) {
+                            args.Append(" --apply --from-report ").Append(Quote(ReportPath()));
+                            if (review) args.Append(" --include-review");
+                            foreach (string key in chosen)
+                                args.Append(" --select ").Append(Quote(key));
+                        } else {
+                            args.Append(" --");
+                            foreach (string url in chosen)
+                                args.Append(" ").Append(Quote(url));
+                        }
                         var psi = new ProcessStartInfo(python[0], args.ToString());
                         psi.WorkingDirectory = root; psi.UseShellExecute = false;
                         psi.CreateNoWindow = true; psi.RedirectStandardOutput = true;
@@ -173,9 +209,9 @@ namespace DragonBreak
                         using (Process proc = Process.Start(psi)) {
                             Task<string> stdout = proc.StandardOutput.ReadToEndAsync();
                             Task<string> stderr = proc.StandardError.ReadToEndAsync();
-                            if (!proc.WaitForExit(90000)) {
+                            if (!proc.WaitForExit(600000)) {
                                 proc.Kill(); proc.WaitForExit(5000);
-                                error = "Metadata check exceeded 90 seconds";
+                                error = "Metadata check exceeded 10 minutes";
                             }
                             else if (proc.ExitCode != 0)
                                 error = stderr.Result + stdout.Result;
@@ -188,9 +224,49 @@ namespace DragonBreak
             });
         }
 
-        private static string Quote(string value)
+        private string ReportPath()
         {
-            return "\"" + value.Replace("\"", "\\\"") + "\"";
+            return Path.Combine(settings.Mo2Root, "profiles",
+                                settings.Profile, "modops-add-report.json");
+        }
+        private static void RequireFreshReport(Dictionary<string, object> report,
+                                               DateTime begun)
+        {
+            object stamp;
+            if (begun == DateTime.MinValue ||
+                !report.TryGetValue("created_utc", out stamp))
+                throw new InvalidDataException("No fresh screening report");
+            DateTime parsed;
+            if (!DateTime.TryParse(Convert.ToString(stamp),
+                System.Globalization.CultureInfo.InvariantCulture,
+                System.Globalization.DateTimeStyles.AdjustToUniversal |
+                System.Globalization.DateTimeStyles.AssumeUniversal, out parsed)
+                || parsed < begun)
+                throw new InvalidDataException("Stale screening report; check URLs again");
+        }
+        internal static string Quote(string value)
+        {
+            // Windows CommandLineToArgvW rule: double trailing slash runs and
+            // slash runs immediately preceding quotes.
+            var result = new StringBuilder("\"");
+            int slash = 0;
+            foreach (char c in value)
+            {
+                if (c == '\\') { slash++; continue; }
+                if (c == '"')
+                {
+                    result.Append('\\', slash * 2 + 1);
+                    result.Append('"');
+                    slash = 0;
+                    continue;
+                }
+                result.Append('\\', slash);
+                result.Append(c);
+                slash = 0;
+            }
+            result.Append('\\', slash * 2);
+            result.Append('"');
+            return result.ToString();
         }
         private bool HasSelectedReview()
         {
@@ -214,9 +290,8 @@ namespace DragonBreak
             }
             grid.Rows.Clear();
             try {
-                string path = Path.Combine(settings.Mo2Root, "profiles",
-                                           settings.Profile, "modops-add-report.json");
-                var report = JsonStore.Read(path);
+                var report = JsonStore.Read(ReportPath());
+                RequireFreshReport(report, lastCheckUtc);
                 object raw;
                 if (!report.TryGetValue("screened", out raw)) throw new InvalidDataException("No report rows");
                 var items = raw as object[];
@@ -226,14 +301,22 @@ namespace DragonBreak
                     if (data == null) continue;
                     string verdict = Convert.ToString(data["verdict"]);
                     string name = Convert.ToString(data["name"]);
-                    string url = Convert.ToString(data["url"]);
+                    object rawKey, rawTier, rawCandidate;
+                    data.TryGetValue("selection_key", out rawKey);
+                    data.TryGetValue("tier", out rawTier);
+                    data.TryGetValue("candidate", out rawCandidate);
+                    string key = Convert.ToString(rawKey);
                     var reasons = data["reasons"] as object[];
                     string why = reasons == null ? "" : String.Join("; ", Array.ConvertAll(
                         reasons, value => Convert.ToString(value)));
-                    bool permitted = verdict == "ACCEPT" || verdict == "REVIEW";
-                    int index = grid.Rows.Add(verdict == "ACCEPT", name, verdict, why);
+                    bool permitted = (verdict == "ACCEPT" || verdict == "REVIEW") &&
+                                     rawCandidate != null && IsSafeUrl(key) &&
+                                     key.LastIndexOf('#') >= 8;
+                    int index = grid.Rows.Add(verdict == "ACCEPT" && permitted,
+                                              name, Convert.ToString(rawTier),
+                                              verdict, why);
                     DataGridViewRow row = grid.Rows[index];
-                    row.Tag = url;
+                    row.Tag = permitted ? key : null;
                     row.Cells["verdict"].Tag = verdict;
                     row.Cells["take"].ReadOnly = !permitted;
                     Color color = verdict == "ACCEPT" ? Look.Success :

@@ -1735,7 +1735,7 @@ def restore(snapshot_dir: Path):
             for suffix in (modops_worldqa.BACKUP_SUFFIX, modops_worldqa.ABSENT_SUFFIX,
                            modops_worldqa.BACKUP_SUFFIX + ".tmp"):
                 Path(f"{dest}{suffix}").unlink(missing_ok=True)
-    print(f"[restore] {len(items)} paths from {snapshot_dir}")
+    safe_go_failure_notice(f"[restore] {len(items)} paths from {snapshot_dir}")
     return len(items)
 
 
@@ -3864,6 +3864,8 @@ def run_go(args):
             print(f"[mcm] warning: cannot create preset overlay: {exc}")
         print("[sort] deterministic fallback order")
         write_profile(ctx,entries)
+        from modops_size import commit_go_size
+        commit_go_size(ctx, load_json(ctx.catalogue))  # same snapshot as profile
         refresh_grass()
         print("[capacity] 254 full / 4096 light; flag only safe ESPs")
         cap=capacity(ctx,fix=True)
@@ -4034,8 +4036,6 @@ def run_go(args):
     # passed with nothing quarantined and the in-world stage did not crash (UNVERIFIED in-world is allowed).
     prune(ctx,entries,archives=result["status"]=="PASS" and world_status!="CRASH"
           and not result.get("dll_dialog_disabled"))
-    from modops_size import commit_go_size
-    commit_go_size(ctx, load_json(ctx.catalogue))  # record only a fully successful go
     return 0
 
 
@@ -4901,9 +4901,13 @@ def main(argv=None):
     sort.add_argument("--tools-dir")
     add = subs.add_parser("add", parents=[size_parent],
                           help="screen owner-pasted mod URLs; --apply writes only vetted entries")
-    add.add_argument("urls", nargs="+", help="Nexus Skyrim SE or GitHub release URLs")
+    add.add_argument("urls", nargs="*", help="Nexus Skyrim SE or GitHub release URLs")
     add.add_argument("--file-id", type=int, default=None)
     add.add_argument("--apply", action="store_true")
+    add.add_argument("--from-report", type=Path,
+                     help="previous reviewed profile modops-add-report.json")
+    add.add_argument("--select", action="append", default=[],
+                     help="exact owner-ticked URL#file_id from review report")
     add.add_argument("--include-review", action="store_true")
     add.add_argument("--lang", choices=("en", "zh"), default="en")
     add.add_argument("--profile", default="ModOps-Main")

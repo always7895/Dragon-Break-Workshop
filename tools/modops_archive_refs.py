@@ -1,14 +1,15 @@
-"""Fail-closed installed BSA/BA2 member inspection for FormID compaction.
+"""Read-only SSE v105 BSA reference inspection, with Oldrim v104 fallback.
 
-No extraction or writes. Known BSA(v104) and BA2(GNRL) tables are read
-in place; compressed .pex/.dll members that cannot be decoded block.
-Unknown archive variants are never treated as proof of absence.
+BSA v104 is an Oldrim format. Skyrim Special Edition uses v105 with
+24-byte folder records and LZ4 compressed members. Fallout BA2 is isolated.
+Unknown/opaque member layouts fail closed, never proving safe compaction.
 """
 from __future__ import annotations
 
 import re
 import struct
 import zlib
+from modops_lz4 import _lz4_decode
 from pathlib import Path
 
 MAX_MEMBER = 128 << 20
@@ -17,6 +18,13 @@ MAX_INDEX = 1_000_000
 
 class ArchiveUnverified(ValueError):
     pass
+
+
+class BSAInventory(list):
+    """Validated named members and *all* residual filename-table bytes."""
+    def __init__(self, rows, remainder):
+        super().__init__(rows)
+        self.remainder = remainder
 
 
 def _read(file, at, size, total):
@@ -38,87 +46,121 @@ def _matches(raw, name):
     return bool(ansi.search(raw) or wide.search(raw))
 
 
-def _member(file, at, size, total, compressed, bsa=False, embedded=False):
-    raw = _read(file, at, size, total)
+def _member(file, at, size, total, compressed, bsa=False, embedded=False,
+            version=104):
+    data = _read(file, at, size, total)
     if embedded:
-        if not raw:
-            raise ArchiveUnverified("empty embedded-name payload")
-        count = raw[0] + 1
-        if count > len(raw):
-            raise ArchiveUnverified("bad embedded filename")
-        raw = raw[count:]
-    if compressed:
-        expected = None
-        if bsa:
-            if len(raw) < 4:
-                raise ArchiveUnverified("missing BSA unpacked size")
-            expected = struct.unpack_from("<I", raw)[0]
-            raw = raw[4:]
-        try:
-            decompressor = zlib.decompressobj()
-            inflated = decompressor.decompress(raw, MAX_MEMBER + 1)
-            inflated += decompressor.flush()
-        except zlib.error as exc:
-            # SSE BSA/BA2 may use LZ4, but no stdlib decoder is available.
-            raise ArchiveUnverified("compressed script/DLL requires unsupported decoder") from exc
-        if not decompressor.eof or decompressor.unused_data or len(inflated) > MAX_MEMBER:
-            raise ArchiveUnverified("script/DLL compressed payload unverified")
-        if expected is not None and len(inflated) != expected:
-            raise ArchiveUnverified("BSA member unpacked size mismatch")
-        return inflated
-    return raw
+        if not data or 1 + data[0] > len(data):
+            raise ArchiveUnverified("truncated embedded BSA filename")
+        data = data[1 + data[0]:]
+    if not compressed:
+        return data
+    expected = None
+    if bsa:
+        if len(data) < 4:
+            raise ArchiveUnverified("compressed BSA member lacks length")
+        expected = struct.unpack_from("<I", data)[0]
+        if expected > MAX_MEMBER:
+            raise ArchiveUnverified("compressed BSA member too large")
+        data = data[4:]
+    try:
+        if bsa and version == 105:
+            return _lz4_decode(data, expected)
+        z = zlib.decompressobj()
+        unpacked = z.decompress(data, MAX_MEMBER + 1) + z.flush()
+        if not z.eof or z.unused_data or z.unconsumed_tail:
+            raise ArchiveUnverified("incomplete compressed member")
+    except (ValueError, zlib.error) as exc:
+        raise ArchiveUnverified("script/DLL compressed payload unverified") from exc
+    if len(unpacked) > MAX_MEMBER or (expected is not None and len(unpacked) != expected):
+        raise ArchiveUnverified("compressed member length mismatch")
+    return unpacked
+
+
+def bsa_inventory(path):
+    """Return validated v104/v105 BSA resource descriptors, no extraction."""
+    path = Path(path)
+    total = path.stat().st_size
+    with path.open("rb") as file:
+        header = _read(file, 0, 36, total)
+        magic, version, offset, flags, folders, count, _, name_bytes, _ = (
+            struct.unpack("<4s8I", header))
+        if (magic != b"BSA\x00" or version not in (104, 105) or
+                flags & 3 != 3 or folders > MAX_INDEX or count > MAX_INDEX):
+            raise ArchiveUnverified("unsupported BSA header/name flags")
+        if name_bytes > MAX_MEMBER:
+            raise ArchiveUnverified("BSA file-name table too large")
+        # v105 stores Q hash, I count, I padding, Q offset.
+        record_size = 24 if version == 105 else 16
+        folder_table = _read(file, offset, folders * record_size, total)
+        counts = [struct.unpack_from("<I", folder_table, i * record_size + 8)[0]
+                  for i in range(folders)]
+        if sum(counts) != count:
+            raise ArchiveUnverified("BSA folder/file counts disagree")
+        position = offset + folders * record_size
+        entries = []
+        for number in counts:
+            length = _read(file, position, 1, total)[0]
+            position += 1
+            if length > 254:
+                raise ArchiveUnverified("BSA folder-name length invalid")
+            folder_name = _read(file, position, length, total).rstrip(b"\0")
+            position += length
+            try:
+                directory = folder_name.decode("utf-8")
+            except UnicodeDecodeError as exc:
+                raise ArchiveUnverified("invalid folder encoding") from exc
+            for _ in range(number):
+                _hash, packed_length, location = struct.unpack(
+                    "<QII", _read(file, position, 16, total))
+                position += 16
+                member_length = packed_length & 0x3fffffff
+                if location + member_length > total:
+                    raise ArchiveUnverified("BSA member out of bounds")
+                entries.append((directory, packed_length, location))
+        raw_names = _read(file, position, name_bytes, total)
+        names, cursor = [], 0
+        for index in range(count):
+            terminator = raw_names.find(b"\0", cursor)
+            if terminator <= cursor:
+                raise ArchiveUnverified(
+                    f"BSA filename table truncated or empty at member {index}")
+            names.append(raw_names[cursor:terminator])
+            cursor = terminator + 1
+        # v105 archives can contain padding or stale names after the counted
+        # members. Keep the bytes and scan for references; never ignore them.
+        remainder = raw_names[cursor:]
+        inventory = []
+        for name, (folder, length, location) in zip(names, entries):
+            if not name:
+                raise ArchiveUnverified("empty BSA member name")
+            rel = (folder + "/" if folder else "") + name.decode("utf-8", "replace")
+            inventory.append({"name": rel.replace("\\", "/"),
+                              "length": length, "offset": location,
+                              "flags": flags, "version": version})
+        return BSAInventory(inventory, remainder)
 
 
 def _bsa(file, total, target):
-    header = _read(file, 0, 36, total)
-    magic, version, folder_offset, flags, folders, files, _, _, _ = struct.unpack(
-        "<4s8I", header)
-    if magic != b"BSA\x00" or version != 104 or folders > MAX_INDEX or files > MAX_INDEX:
-        raise ArchiveUnverified("unsupported BSA header/version")
-    # v104 folder records: hash u64, count u32, offset u32.
-    position = folder_offset
-    metadata = []
-    for index in range(folders):
-        raw = _read(file, position + 16 * index, 16, total)
-        _, count, location = struct.unpack("<QII", raw)
-        if count > MAX_INDEX:
-            raise ArchiveUnverified("oversized BSA folder")
-        metadata.append((count, location))
-    files_seen = []
-    position += folders * 16
-    for count, location in metadata:
-        length = _read(file, position, 1, total)[0]
-        if length < 1 or length > 254:
-            raise ArchiveUnverified("bad BSA folder-name size")
-        _read(file, position + 1, length, total)
-        position += length + 1
-        for _ in range(count):
-            raw = _read(file, position, 16, total)
-            _, packed_size, offset = struct.unpack("<QII", raw)
-            files_seen.append((packed_size, offset))
-            position += 16
-    if len(files_seen) != files:
-        raise ArchiveUnverified("BSA file-count mismatch")
-    # Filename table: the number of null-terminated file names is exact.
-    for packed_size, offset in files_seen:
-        name_bytes = bytearray()
-        while len(name_bytes) < 1024:
-            byte = _read(file, position, 1, total)
-            position += 1
-            if byte == b"\x00":
-                break
-            name_bytes.extend(byte)
-        else:
-            raise ArchiveUnverified("BSA filename unbounded")
-        name = bytes(name_bytes).decode("utf-8", "replace")
+    """Metadata is validated once; compressed PEX/DLL contents are decoded."""
+    inventory = bsa_inventory(file.name)
+    if _matches(inventory.remainder, target):
+        return "ARCHIVE_FILENAME_REFERENCE"
+    for entry in inventory:
+        name = entry["name"]
         if _matches(name.encode("utf-8", "replace"), target):
             return "ARCHIVE_FILENAME_REFERENCE"
         if name.casefold().endswith((".pex", ".dll")):
-            size = packed_size & 0x3fffffff
-            compressed = bool(flags & 0x4) ^ bool(packed_size & 0x40000000)
-            content = _member(file, offset, size, total, compressed, bsa=True,
-                              embedded=bool(flags & 0x100))
-            if _matches(content, target):
+            length = entry["length"]
+            compressed = bool(entry["flags"] & 4) ^ bool(length & 0x40000000)
+            try:
+                data = _member(file, entry["offset"], length & 0x3fffffff, total,
+                               compressed, bsa=True,
+                               embedded=bool(entry["flags"] & 0x100),
+                               version=entry["version"])
+            except ArchiveUnverified:
+                return "ARCHIVE_SCRIPT_DLL_REFERENCE"  # opaque member blocks
+            if _matches(data, target):
                 return "ARCHIVE_SCRIPT_DLL_REFERENCE"
     return None
 

@@ -230,7 +230,7 @@ class CompactSmoke(FakeMO2, unittest.TestCase):
         member=b"Papyrus script uses Pack.esp"
         name=b"script.pex\x00"
         pos=36+16+3+16+len(name)
-        header=struct.pack("<4s8I",b"BSA\x00",104,36,0,1,1,0,0,0)
+        header=struct.pack("<4s8I",b"BSA\x00",104,36,3,1,1,0,len(name),0)
         folder=struct.pack("<QII",0,1,0)
         contents=b"\x02a\x00"+struct.pack("<QII",0,len(member),pos)+name+member
         archive.write_bytes(header+folder+contents)
@@ -250,9 +250,10 @@ class CompactSmoke(FakeMO2, unittest.TestCase):
         for root in (self.ini/"Saves", self.ctx.profile_dir/"saves"):
             with self.subTest(root=str(root)):
                 root.mkdir(parents=True, exist_ok=True)
-                payload = b"Save User\x00Pack.esp\x00Skyrim.esm\x00"
+                from fixture_ess import make_sse_save
                 save = root/"TestSave.ess"
-                save.write_bytes(b"TESV_SAVEGAME" + struct.pack("<I", len(payload)) + payload)
+                save.write_bytes(make_sse_save(
+                    full=["Skyrim.esm","Pack.esp"],light=["Light.esl"]))
                 self.assertEqual("SAVE_REFERENCES_PLUGIN",save_blocker(self.ctx,"Pack.esp"))
                 result=compact.compact_one(self.ctx,"Pack.esp",provider="Mod",allow=True)
                 self.assertEqual("SAVE_REFERENCES_PLUGIN",result["reason"])

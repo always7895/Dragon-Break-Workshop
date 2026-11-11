@@ -42,10 +42,13 @@ Engine limits stay fixed: 254 full (10 reserved) and 4,096 light (296 reserved, 
 
 Paste Skyrim SE Nexus or GitHub URLs into **加入模組 / Add mods** in Dragon Break Workshop.
 Screen in CLI: `python -B tools/modops.py add URL [URL ...] --profile ModOps-Main`.
-The `modops-add-report.json` verdict is ACCEPT, REVIEW, REJECT, or NEEDS_CHOICE.
-`--apply` adds ACCEPT entries only; `--include-review` opts in to REVIEW.
-Missing metadata, unresolved DLLs, conflicts and capacity constraints remain explicit.
-After additions, the owner starts the normal `go`; Nexus website downloads require manual clicks.
+Review every candidate in `<profile>/modops-add-report.json`: each main mod, required mod, and translation has its own verdict, exact file ID, tier and checkbox.
+Apply only owner-ticked rows: `python -B tools/modops.py add --apply --profile ModOps-Main --from-report <profile>/modops-add-report.json --select "<URL>#<file_id>" [--select "<URL>#<file_id>" ...]`.
+A reviewed REVIEW row additionally requires `--include-review`; no unselected child or translation is added and no live Nexus data is re-queried when applying.
+The report is tied to the original catalogue SHA256 and chosen profile size: a changed catalogue, file ID or profile size requires another Check.
+Missing metadata, unverified FOMOD selections, DLL runtime evidence, conflicting overhauls and fixed plugin-capacity limits produce explicit REVIEW/REJECT reasons.
+Translation candidates are separate catalogue entries rather than silently editing the parent's `cht`/`cht_fileid` fields, because each has a distinct approved Nexus file, version evidence and an independent owner checkbox; confirmed translations remain compatible with the existing `Translation` category.
+After approved additions, the owner starts the normal `go`; all Nexus website download clicks remain manual.
 
 ## Go stages, in execution order
 

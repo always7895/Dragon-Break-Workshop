@@ -364,7 +364,8 @@ def capacity(ctx, *, fix=False, snapshot_fn=None):
               "limit_light": LIGHT_LIMIT, "counts": totals, "projected_after_fix": projected,
               "candidates": candidates, "merge_candidates": merge,
               "issues": problems, "not_flaggable": notes, "flagged": [],
-              "compacted": [], "skipped": [], "snapshot": None}
+              "compacted": [], "skipped": [], "snapshot": None,
+              "archive_blocks": [], "symlink_blocks": [], "path_name_blocks": []}
     if ctx.catalogue.is_file():
         try:
             result["budget_measurement"] = measure_plugin_budget(ctx, _modops().read_catalogue(ctx))
@@ -383,13 +384,25 @@ def capacity(ctx, *, fix=False, snapshot_fn=None):
         allow = bool(getattr(ctx, "compact", False))
         potential = [c for c in candidates if c["reason"] == "NEW_FORMID_OUT_OF_RANGE"]
         proven, preflight_skipped = [], []
+        reference_index = None
+        if allow and potential:
+            from modops_reference_index import build_reference_index
+            reference_index = build_reference_index(ctx, potential)
+            result["reference_index"] = {
+                "candidates": reference_index["candidate_count"],
+                "files": reference_index["scanned_files"],
+                "archives": reference_index["scanned_archives"]}
+            result["symlink_blocks"] = reference_index["symlink_blocks"]
+            result["path_name_blocks"] = reference_index["path_name_blocks"]
+            result["archive_blocks"] = reference_index["archive_blocks"]
         if allow:
             for c in potential:
                 if not c.get("mod"):
                     continue
                 eligible, reason = preview_one(
                     ctx, c["plugin"], provider=c["mod"],
-                    dependents=c.get("dependents") or ())
+                    dependents=c.get("dependents") or (),
+                    reference_index=reference_index)
                 if eligible:
                     proven.append(c)
                 else:
@@ -426,8 +439,14 @@ def capacity(ctx, *, fix=False, snapshot_fn=None):
                     f.seek(8)
                     f.write(struct.pack("<I", old | LIGHT_FLAG))
                 result["flagged"].append(c["plugin"])
+            # Only preflight-proven candidates are eligible for mutation and snapshot.
             result["compacted"], result["skipped"] = compact_capacity(
-                ctx, potential, allow=allow)
+                ctx, proven, allow=allow, reference_index=reference_index)
+            if not allow:
+                result["skipped"].extend({"plugin": c["plugin"], "mod": c.get("mod"),
+                                           "status": "SKIPPED",
+                                           "reason": "PRIOR_SOAK_REQUIRES_EXPLICIT_COMPACT"}
+                                          for c in potential)
             result["skipped"].extend(row for row in preflight_skipped
                                      if row["plugin"] not in {
                                          x["plugin"] for x in result["skipped"]})

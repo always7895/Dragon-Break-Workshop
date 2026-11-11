@@ -1,97 +1,283 @@
-"""Conservative Skyrim .ess plugin-reference evidence (read-only).
+"""Read-only Skyrim Special Edition .ess plugin lists.
 
-A save's load order is not optional: any named plugin in the header
-blocks object-ID compaction, unless the owner explicitly opts into that
-one exact plugin with --compact-plugin. Unverifiable headers fail closed.
+The save header is a real TESV_SAVEGAME v12 structure. The plugin list
+lives in a zlib/LZ4-compressed body, never in a raw-file regex search.
+Unknown or malformed headers are UNVERIFIED and block unsafe compaction
+and downsize, including any cached read.
 """
 from __future__ import annotations
 
-import re
+import struct
+import zlib
+import json
+import hashlib
 from pathlib import Path
+from functools import lru_cache
+
+from modops_lz4 import _lz4_decode
 
 SAVE_MAGIC = b"TESV_SAVEGAME"
-PLUGIN_ASCII = re.compile(rb"(?i)[a-z0-9 _+.()'\[\]-]{1,180}\.(?:esp|esm|esl)")
-MAX_HEADER = 16 << 20
+MAX_HEADER = 1 << 20
+MAX_PIXELS = 8_388_608
+MAX_COMPRESSED = 256 << 20
+MAX_UNCOMPRESSED = 512 << 20
+MAX_NAME = 4096
+MAX_LIGHT = 4096
+
+
+class SaveFormatError(ValueError):
+    pass
+
+
+class Cursor:
+    def __init__(self, buffer):
+        self.data, self.pos = buffer, 0
+
+    def take(self, size):
+        if size < 0 or self.pos + size > len(self.data):
+            raise SaveFormatError("truncated save field")
+        piece = self.data[self.pos:self.pos + size]
+        self.pos += size
+        return piece
+
+    def number(self, fmt):
+        size = struct.calcsize(fmt)
+        return struct.unpack(fmt, self.take(size))[0]
+
+    def wstring(self, *, header=False):
+        length = self.number("<H")
+        if length > MAX_NAME:
+            raise SaveFormatError("oversized save wstring")
+        raw = self.take(length)
+        if not header and (not raw or b"\0" in raw):
+            raise SaveFormatError("invalid save plugin/name wstring")
+        # Player/race/location fields may contain Unicode bytes outside cp1252;
+        # only plugin identifiers must remain strictly decodable.
+        return raw.decode("cp1252", "replace" if header else "strict")
+
+
+def _inspect_save(path):
+    with Path(path).open("rb") as handle:
+        if handle.read(len(SAVE_MAGIC)) != SAVE_MAGIC:
+            raise SaveFormatError("invalid TESV_SAVEGAME magic")
+        header_size_raw = handle.read(4)
+        if len(header_size_raw) != 4:
+            raise SaveFormatError("truncated save header size")
+        header_size = struct.unpack("<I", header_size_raw)[0]
+        if not 36 <= header_size <= MAX_HEADER:
+            raise SaveFormatError("invalid save header length")
+        header = handle.read(header_size)
+        if len(header) != header_size:
+            raise SaveFormatError("truncated save header")
+        h = Cursor(header)
+        version = h.number("<I")
+        if version != 12:
+            raise SaveFormatError("unsupported SSE save version")
+        h.number("<I")   # save number
+        h.wstring(header=True)      # player
+        h.number("<I")   # level
+        h.wstring(header=True)      # location
+        h.wstring(header=True)      # game date
+        h.wstring(header=True)      # race
+        h.number("<H")   # sex
+        h.number("<f")   # current XP
+        h.number("<f")   # level-up XP
+        h.number("<Q")   # filetime
+        width, height = h.number("<I"), h.number("<I")
+        compression = h.number("<H")
+        if h.pos != header_size or compression not in (1, 2):
+            raise SaveFormatError("unrecognized save header or compression")
+        pixels = width * height
+        if pixels <= 0 or pixels > MAX_PIXELS:
+            raise SaveFormatError("unsafe screenshot dimensions")
+        screenshot_bytes = pixels * 4
+        handle.seek(screenshot_bytes, 1)
+        if len(handle.read(8)) != 8:
+            raise SaveFormatError("truncated compressed-body sizes")
+        handle.seek(-8, 1)
+        unpacked_len, packed_len = struct.unpack("<II", handle.read(8))
+        if not 5 < unpacked_len <= MAX_UNCOMPRESSED or not 1 <= packed_len <= MAX_COMPRESSED:
+            raise SaveFormatError("unreasonable save body lengths")
+        packed = handle.read(packed_len)
+        if len(packed) != packed_len:
+            raise SaveFormatError("truncated compressed save body")
+        if compression == 2:
+            body = _lz4_decode(packed, unpacked_len)
+        else:
+            z = zlib.decompressobj()
+            body = z.decompress(packed, unpacked_len + 1)
+            body += z.flush()
+            if not z.eof or z.unused_data or z.unconsumed_tail:
+                raise SaveFormatError("zlib save body is not complete")
+        if len(body) != unpacked_len:
+            raise SaveFormatError("uncompressed save length mismatch")
+        cursor = Cursor(body)
+        form_version = cursor.number("<B")
+        if not 70 <= form_version <= 100:
+            raise SaveFormatError("unknown SSE save form version")
+        plugin_size = cursor.number("<I")
+        if plugin_size > len(body) - cursor.pos or plugin_size < 1:
+            raise SaveFormatError("invalid plugin info size")
+        start = cursor.pos
+        count_full = cursor.number("<B")
+        if count_full > 255:
+            raise SaveFormatError("invalid full plugin count")
+        full = [cursor.wstring() for _ in range(count_full)]
+        light = []
+        if form_version >= 78:
+            count_light = cursor.number("<H")
+            if count_light > MAX_LIGHT:
+                raise SaveFormatError("too many light plugins")
+            light = [cursor.wstring() for _ in range(count_light)]
+        if cursor.pos - start != plugin_size:
+            raise SaveFormatError("pluginInfoSize does not match consumed bytes")
+        if len({p.casefold() for p in full + light}) != len(full) + len(light):
+            raise SaveFormatError("duplicate plugin names")
+        return {"verified": True, "full": full, "light": light,
+                "version": version, "form_version": form_version,
+                "compression": compression}
+
+
+@lru_cache(maxsize=256)
+def _cached_inspect(path, mtime_ns, size):
+    try:
+        return _inspect_save(path)
+    except (OSError, ValueError, struct.error, zlib.error):
+        return {"verified": False, "full": [], "light": []}
+
+
+def save_details(path):
+    path = Path(path)
+    try:
+        stat = path.stat()
+        return _cached_inspect(str(path.resolve()), stat.st_mtime_ns, stat.st_size)
+    except (OSError, ValueError):
+        return {"verified": False, "full": [], "light": []}
+
+
+def parse_ess_plugins(path):
+    """Compatibility API: (all save plugins, verified), unknown fails closed."""
+    detail = save_details(path)
+    return detail["full"] + detail["light"], detail["verified"]
 
 
 def save_roots(ctx):
     return [Path(ctx.ini) / "Saves", Path(ctx.profile_dir) / "saves"]
 
 
-def parse_ess_plugins(path):
-    """Return (plugin names, verified). Malformed/opaque => ([], False).
+CACHE_SCHEMA = "modops.save-cache.v1"
 
-    We scan the bounded header, not the whole save, and accept both the
-    native 8-bit plugin strings and UTF-16LE strings. The listed game
-    plugins require a canonical TESV_SAVEGAME header; no magic is unknown.
-    """
-    path = Path(path)
-    size = path.stat().st_size
-    if size < len(SAVE_MAGIC) + 4:
-        return [], False
-    with path.open("rb") as f:
-        raw = f.read(min(size, MAX_HEADER))
-    if not raw.startswith(SAVE_MAGIC):
-        return [], False
-    # Validate an allocated header length even though different game builds
-    # position the plugin-info section differently after the screenshot.
-    n = int.from_bytes(raw[len(SAVE_MAGIC):len(SAVE_MAGIC) + 4], "little")
-    if n <= 0 or n > MAX_HEADER or len(raw) < len(SAVE_MAGIC) + 4 + n:
-        return [], False
-    names = {m.group().decode("ascii", "replace").strip() for m in
-             PLUGIN_ASCII.finditer(raw)}
-    # Some older tools encode strings as UTF-16LE even inside otherwise
-    # 8-bit Skyrim metadata. Extract only full plugin-like spans.
+
+def _cache_digest(full, light):
+    payload = json.dumps([full, light], ensure_ascii=False,
+                         separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()
+
+
+def _load_profile_cache(path):
     try:
-        wide = raw[::2].replace(b"\0", b" ")
-        names.update(m.group().decode("ascii", "replace").strip() for m in
-                     PLUGIN_ASCII.finditer(wide))
-    except (IndexError, UnicodeError):
-        return [], False
-    # A valid header with no recognizable plugin-info list is not proof
-    # there are no dependencies. A conservative UNKNOWN refuses rewrite.
-    return sorted(names, key=str.casefold), bool(names)
+        data = json.loads(Path(path).read_text(encoding="utf-8-sig"))
+        if (isinstance(data, dict) and data.get("schema") == CACHE_SCHEMA
+                and isinstance(data.get("entries"), dict)):
+            return data["entries"]
+    except (OSError, ValueError, TypeError):
+        pass
+    return {}
 
 
-def save_blocker(ctx, plugin, *, owner_override=False):
-    """Returns a reason or None; unknown/locked saves are never ignored."""
-    target = plugin.casefold()
+def _from_profile_cache(entry, stat):
+    """Trust only verified, self-consistent lists with unchanged stat keys."""
+    if (not isinstance(entry, dict) or entry.get("verified") is not True or
+            type(entry.get("mtime_ns")) is not int or
+            type(entry.get("size")) is not int or
+            entry["mtime_ns"] != stat.st_mtime_ns or
+            entry["size"] != stat.st_size):
+        return None
+    full, light = entry.get("full"), entry.get("light")
+    if (not isinstance(full, list) or not isinstance(light, list) or
+            len(full) > 255 or len(light) > 4096 or
+            any(not isinstance(name, str) or not name or "\0" in name or
+                not name.casefold().endswith((".esm", ".esp", ".esl"))
+                for name in full + light) or
+            len(set(name.casefold() for name in full + light)) !=
+            len(full) + len(light) or
+            entry.get("names_sha256") != _cache_digest(full, light)):
+        return None
+    return {"verified": True, "full": list(full), "light": list(light)}
+
+
+def collect_save_plugins(ctx):
+    """Every SSE save in both roots, with persistent verified-only profile cache.
+
+    A stale/invalid/missing profile entry always re-parses the original file.
+    Any unknown save fails closed even when an owner override was supplied.
+    """
+    cache_path = Path(ctx.profile_dir) / "modops-save-cache.json"
+    previous = _load_profile_cache(cache_path)
+    latest = {}
+    plugins, unknown, reports = set(), [], []
     for root in save_roots(ctx):
         if not root.is_dir():
             continue
         try:
             files = sorted(root.glob("*.ess"))
         except OSError:
-            return "SAVE_SCAN_FAILED"
+            unknown.append(str(root))
+            continue
         for file in files:
             try:
-                names, verified = parse_ess_plugins(file)
+                stat = file.stat()
+                identity = str(file.resolve())
             except (OSError, ValueError):
-                return "SAVE_HEADER_UNREADABLE"
-            if not verified:
-                return "SAVE_PLUGIN_LIST_UNVERIFIED"
-            if target in {name.casefold() for name in names} and not owner_override:
-                return "SAVE_REFERENCES_PLUGIN"
+                unknown.append(str(file))
+                reports.append({"path": file, "verified": False,
+                                "full": 0, "light": 0})
+                continue
+            detail = _from_profile_cache(previous.get(identity), stat)
+            if detail is None:
+                detail = save_details(file)
+                try:
+                    after = file.stat()
+                    if (after.st_mtime_ns != stat.st_mtime_ns or
+                            after.st_size != stat.st_size):
+                        detail = {"verified": False, "full": [], "light": []}
+                except OSError:
+                    detail = {"verified": False, "full": [], "light": []}
+            reports.append({"path": file, "verified": detail["verified"],
+                            "full": len(detail["full"]), "light": len(detail["light"])})
+            if not detail["verified"]:
+                unknown.append(str(file))
+                continue
+            latest[identity] = {
+                "verified": True, "mtime_ns": stat.st_mtime_ns,
+                "size": stat.st_size, "full": detail["full"],
+                "light": detail["light"],
+                "names_sha256": _cache_digest(detail["full"], detail["light"])}
+            plugins.update(name.casefold() for name in detail["full"] + detail["light"])
+    # Cache is derived evidence only; a failed write never changes plugin safety.
+    try:
+        from modops_shared import atomic_replace_bytes
+        cache_data = json.dumps({"schema": CACHE_SCHEMA, "entries": latest},
+                                ensure_ascii=False, indent=2).encode("utf-8") + b"\n"
+        atomic_replace_bytes(cache_path, cache_data, make_parents=True, durable=True)
+    except OSError:
+        pass
+    return plugins, unknown, reports
+
+
+def save_blocker(ctx, plugin, *, owner_override=False, inventory=None):
+    """Unknown/locked save data blocks even an explicit named override."""
+    if inventory is None:
+        inventory = collect_save_plugins(ctx)
+    plugins, unknown, _reports = inventory
+    if unknown:
+        return "SAVE_PLUGIN_LIST_UNVERIFIED"
+    if plugin.casefold() in plugins and not owner_override:
+        return "SAVE_REFERENCES_PLUGIN"
     return None
 
 
-
 def newest_save_plugin_sets(ctx):
-    """SU2: inspect newest .ess in each save root once, reporting uncertainty."""
-    names, unverified = set(), []
-    for root in save_roots(ctx):
-        if not root.is_dir():
-            continue
-        try:
-            candidates = [p for p in root.glob("*.ess") if p.is_file()]
-            if not candidates:
-                continue
-            newest = max(candidates, key=lambda p: p.stat().st_mtime)
-            found, verified = parse_ess_plugins(newest)
-        except (OSError, ValueError):
-            unverified.append(str(root))
-            continue
-        if not verified:
-            unverified.append(str(newest))
-        names.update(name.casefold() for name in found)
-    return names, unverified
+    """Old API now intentionally scans every save in both roots, not newest."""
+    used, unknown, _reports = collect_save_plugins(ctx)
+    return used, unknown

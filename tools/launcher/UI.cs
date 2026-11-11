@@ -290,9 +290,9 @@ namespace DragonBreak { internal static class Look {
                         affected += tier.Value;
                 string warning = lang == "zh" ?
                     "從 " + initial.Size + " 縮小至 " + selectedSize +
-                    " 將停用約 " + affected + " 個模組。確定繼續？" :
+                    " 將停用約 " + affected + " 個模組。確切名單將列於 go 日誌。確定繼續？" :
                     "Reduce size from " + initial.Size + " to " + selectedSize +
-                    "? This disables about " + affected + " mods. Continue?";
+                    "? This disables about " + affected + " mods. The go log lists exact names. Continue?";
                 if (MessageBox.Show(this, warning, "Dragon Break Workshop",
                     MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) return;
             }
@@ -324,10 +324,15 @@ namespace DragonBreak { internal static class Look {
         private readonly SplitContainer split = new SplitContainer();
         private readonly StageRail rail = new StageRail();
         private readonly InstallMeter meter = new InstallMeter(); private bool logHidden;
+        private string sizeStateError;
         internal LauncherForm(string repository, bool preview = false) {
             root = repository; previewing = preview; settings = preview ? new LauncherSettings() :
                        LauncherSettings.Load(root, LauncherSettings.UserFile);
-            if (!preview) settings.Size = SizeListing.ProfileSize(settings);
+            if (!preview) {
+                try { settings.Size = SizeListing.ProfileSize(settings); }
+                catch (InvalidDataException ex) { sizeStateError = ex.Message; }
+                catch (IOException ex) { sizeStateError = ex.Message; }
+            }
             Text = "Dragon Break Workshop"; BackColor = Look.Background; ForeColor = Look.Text;
             Icon = DragonMascot.CreateIcon(); MinimumSize = new Size(880, 560); Size = new Size(1090, 700);
             Font = Look.Body(settings.Language, 10); AutoScaleMode = AutoScaleMode.Dpi;
@@ -393,10 +398,16 @@ namespace DragonBreak { internal static class Look {
             banner.Visible = false; meter.Visible = false;
             refresh.Interval = 100; refresh.Tick += (s, e) => FlushPending(); refresh.Start();
             log.Text = L.Get("empty", settings.Language); log.ForeColor = Look.Muted;
-            UpdateLabels(); SetStatus(L.Get("ready", settings.Language)); FormClosing += OnClosingRun;
+            UpdateLabels(); SetStatus(L.Get("ready", settings.Language));
+            if (sizeStateError != null) { start.Enabled = false;
+                SetStatus("INVALID modops-size.json — Start disabled"); }
+            FormClosing += OnClosingRun;
             FormClosed += (s, e) => { refresh.Stop(); refresh.Dispose(); }; Shown += (s, e) => {
                 try { int dark = 1; DwmSetWindowAttribute(Handle, 20, ref dark, 4); }
-                catch (DllNotFoundException) { } catch (EntryPointNotFoundException) { } }; }
+                catch (DllNotFoundException) { } catch (EntryPointNotFoundException) { }
+                if (sizeStateError != null) MessageBox.Show(this, sizeStateError,
+                    "Dragon Break Workshop", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }; }
         private void UpdateLabels() { string lang = settings.Language;
             Font = Look.Body(lang, 10); rail.Language = lang; rail.Invalidate(); heading.Language = lang; heading.Invalidate();
             status.Language = lang; meter.Language = lang;

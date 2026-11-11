@@ -1,0 +1,179 @@
+"""SSE v12 compressed .ess reader regression tests. No owner file writes."""
+import os
+import struct
+import tempfile
+import unittest
+from unittest import mock
+from pathlib import Path
+from types import SimpleNamespace
+
+import fixture  # adds the repository tools/ path used by all smoke tests
+from fixture_ess import make_sse_save
+from modops_saverefs import (parse_ess_plugins, save_details,
+                             save_blocker, collect_save_plugins,
+                             newest_save_plugin_sets)
+
+
+class SaveRefsSmoke(unittest.TestCase):
+    def test_real_layout_lz4_full_and_light(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "synthetic.ess"
+            path.write_bytes(make_sse_save(
+                full=["Skyrim.esm", "Test Full.esp"],
+                light=["(sgc) Stagger On Hit.esl", "Expansion.esl"]))
+            info = save_details(path)
+            self.assertTrue(info["verified"])
+            self.assertEqual(2, len(info["full"]))
+            self.assertEqual(2, len(info["light"]))
+            self.assertEqual(12, info["version"])
+            self.assertEqual(78, info["form_version"])
+            self.assertEqual(2, info["compression"])
+            names, verified = parse_ess_plugins(path)
+            self.assertTrue(verified)
+            self.assertEqual(4, len(names))
+            self.assertIn("(sgc) Stagger On Hit.esl", names)
+
+    def test_zlib_type_one(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "zlib.ess"
+            path.write_bytes(make_sse_save(
+                full=["Full.esp"], light=["Light.esl"], compression=1))
+            result = save_details(path)
+            self.assertTrue(result["verified"])
+            self.assertEqual(1, len(result["light"]))
+
+    def test_malformed_unknown_truncated_and_bad_plugin_size_fail_closed(self):
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp)
+            good = make_sse_save(full=["Target.esp"], light=["L.esl"])
+            variants = [
+                good[:-8],
+                good[:22],
+                make_sse_save(full=["Target.esp"], bad_plugin_size=True),
+                make_sse_save(full=["Target.esp"], compression=3),
+                make_sse_save(full=["Target.esp"], version=13),
+            ]
+            for i, raw in enumerate(variants):
+                with self.subTest(i=i):
+                    file = folder / f"corrupt-{i}.ess"
+                    file.write_bytes(raw)
+                    self.assertFalse(save_details(file)["verified"])
+                    self.assertEqual(([], False), parse_ess_plugins(file))
+
+    def test_all_saves_both_roots_even_older_and_unknown_blocks(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            ini = root / "ini"
+            profile = root / "profile"
+            for save_root in (ini / "Saves", profile / "saves"):
+                save_root.mkdir(parents=True)
+            ctx = SimpleNamespace(ini=ini, profile_dir=profile)
+            (ini / "Saves" / "old.ess").write_bytes(
+                make_sse_save(light=["FromOld.esl"]))
+            (ini / "Saves" / "new.ess").write_bytes(
+                make_sse_save(full=["FromNew.esp"]))
+            (profile / "saves" / "other.ess").write_bytes(
+                make_sse_save(light=["SecondRoot.esl"]))
+            used, unknown, reports = collect_save_plugins(ctx)
+            self.assertEqual([], unknown)
+            self.assertEqual(3, len(reports))
+            self.assertIn("fromold.esl", used)
+            self.assertIn("secondroot.esl", used)
+            self.assertEqual("SAVE_REFERENCES_PLUGIN",
+                             save_blocker(ctx, "FromOld.esl"))
+            self.assertIsNone(save_blocker(ctx, "NotPresent.esp"))
+            self.assertEqual((used, unknown), newest_save_plugin_sets(ctx))
+            (profile / "saves" / "bad.ess").write_bytes(b"TESV_SAVEGAME")
+            self.assertEqual("SAVE_PLUGIN_LIST_UNVERIFIED",
+                             save_blocker(ctx, "NotPresent.esp",
+                                          owner_override=True))
+            self.assertTrue(newest_save_plugin_sets(ctx)[1])
+
+    def test_first_real_save_consistent_when_present(self):
+        directory = Path.home() / "Documents" / "My Games" / "Skyrim Special Edition" / "Saves"
+        files = sorted(directory.glob("*.ess")) if directory.is_dir() else []
+        if not files:
+            self.skipTest("no locally available real SSE save")
+        result = save_details(files[0])
+        self.assertTrue(result["verified"], "real save format must validate")
+        self.assertLessEqual(len(result["full"]), 255)
+        self.assertLessEqual(len(result["light"]), 4096)
+        # Do not print or report any owner plugin names.
+
+
+    def test_persistent_profile_cache_hit_avoids_decompression(self):
+        import modops_saverefs as sr
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            ctx = SimpleNamespace(ini=folder/"ini", profile_dir=folder/"profile")
+            root = ctx.ini/"Saves"
+            root.mkdir(parents=True)
+            save = root/"Test.ess"
+            save.write_bytes(make_sse_save(
+                full=["Skyrim.esm"], light=["Feature.esl"]))
+            first = sr.collect_save_plugins(ctx)
+            self.assertIn("feature.esl", first[0])
+            cache = ctx.profile_dir/"modops-save-cache.json"
+            self.assertTrue(cache.is_file())
+            with mock.patch.object(sr, "save_details",
+                                   side_effect=AssertionError("must be cache hit")):
+                second = sr.collect_save_plugins(ctx)
+            self.assertEqual(first[0], second[0])
+            data = __import__("json").loads(cache.read_text(encoding="utf-8"))
+            self.assertEqual(1, len(data["entries"]))
+            self.assertTrue(all(e["verified"] for e in data["entries"].values()))
+
+    def test_stale_size_or_mtime_reparses_once(self):
+        import modops_saverefs as sr
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            ctx = SimpleNamespace(ini=folder/"ini", profile_dir=folder/"profile")
+            save = ctx.ini/"Saves"/"Test.ess"
+            save.parent.mkdir(parents=True)
+            save.write_bytes(make_sse_save(full=["Skyrim.esm"]))
+            sr.collect_save_plugins(ctx)
+            save.write_bytes(make_sse_save(full=["Skyrim.esm", "New.esp"]))
+            with mock.patch.object(sr, "save_details", wraps=sr.save_details) as read:
+                result = sr.collect_save_plugins(ctx)
+            read.assert_called_once()
+            self.assertIn("new.esp", result[0])
+            st = save.stat()
+            os.utime(save, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000_000))
+            with mock.patch.object(sr, "save_details", wraps=sr.save_details) as read:
+                sr.collect_save_plugins(ctx)
+            read.assert_called_once()
+
+    def test_corrupt_cache_and_invalid_entry_reparse_fail_closed(self):
+        import modops_saverefs as sr
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            ctx = SimpleNamespace(ini=folder/"ini", profile_dir=folder/"profile")
+            save = ctx.ini/"Saves"/"Test.ess"
+            save.parent.mkdir(parents=True)
+            save.write_bytes(make_sse_save(full=["Skyrim.esm"]))
+            sr.collect_save_plugins(ctx)
+            cache = ctx.profile_dir/"modops-save-cache.json"
+            cache.write_text("{bad json", encoding="utf-8")
+            with mock.patch.object(sr, "save_details", wraps=sr.save_details) as read:
+                result = sr.collect_save_plugins(ctx)
+            read.assert_called_once()
+            self.assertEqual([], result[1])
+            data = __import__("json").loads(cache.read_text(encoding="utf-8"))
+            entry = next(iter(data["entries"].values()))
+            entry["full"] = ["Poisoned.esp"]  # digest no longer matches
+            cache.write_text(__import__("json").dumps(data), encoding="utf-8")
+            with mock.patch.object(sr, "save_details", wraps=sr.save_details) as read:
+                result = sr.collect_save_plugins(ctx)
+            read.assert_called_once()
+            self.assertNotIn("poisoned.esp", result[0])
+            # Unverifiable changed original is never covered by old cached lists.
+            save.write_bytes(b"TESV_SAVEGAME corrupt")
+            result = sr.collect_save_plugins(ctx)
+            self.assertTrue(result[1])
+            self.assertEqual("SAVE_PLUGIN_LIST_UNVERIFIED",
+                             sr.save_blocker(ctx, "NotPresent.esp", owner_override=True))
+
+
+
+if __name__ == "__main__":
+    unittest.main()

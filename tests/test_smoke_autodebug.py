@@ -327,6 +327,17 @@ class TriageSmoke(FakeMO2, unittest.TestCase):
         self.assertEqual(2, restored.call_count)
         self.assertEqual(self.base/"tune",restored.call_args_list[0].args[0])
         self.assertEqual(self.base/"initial",restored.call_args_list[1].args[0])
+        # Exercise the genuine restore() print with closed stdout; the
+        # original go exception must propagate, not the logging OSError.
+        saved = modops.snapshot(self.ctx)
+        self.ctx._extra_snapshots = []
+        with mock.patch.object(sys, "stdout", BrokenStream()):
+            with self.assertRaisesRegex(RuntimeError, "original_go_failure"):
+                try:
+                    raise RuntimeError("original_go_failure")
+                except RuntimeError:
+                    modops.restore_go_failure(self.ctx, None, saved)
+                    raise
 
 
 

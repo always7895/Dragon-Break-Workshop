@@ -305,6 +305,21 @@ internal static class SelfTest { internal static int Run() {
                         Check(distinct.Count > 3, "dragon icon has at least four colours");
                     }
                 }
+                Check(!AddModsDialog.IsSafeUrl("--apply") &&
+                      !AddModsDialog.IsSafeUrl("https://x/y\" --apply") &&
+                      AddModsDialog.IsSafeUrl("https://github.com/a/b"),
+                      "untrusted URLs cannot become CLI flags");
+                string slashQuote = AddModsDialog.Quote(@"https://example.com\x\");
+                Check(slashQuote[slashQuote.Length-1] == '"' &&
+                      slashQuote[slashQuote.Length-2] == '\\' &&
+                      slashQuote[slashQuote.Length-3] == '\\',
+                      "Windows trailing-backslash quote");
+                string embeddedQuote = AddModsDialog.Quote("a\\\"b");
+                int embeddedAt = embeddedQuote.IndexOf('"', 1);
+                Check(embeddedAt >= 4 && embeddedQuote[embeddedAt-1] == '\\' &&
+                      embeddedQuote[embeddedAt-2] == '\\' &&
+                      embeddedQuote[embeddedAt-3] == '\\',
+                      "Windows embedded quote with slash-run");
                 using (var window = new LauncherForm(tmp, true))
                     Check(window.MinimumSize.Width >= 880, "WinForms constructor");
                 Console.WriteLine("SELF-TEST PASS: stage parsing, progress, failure, UI and settings");

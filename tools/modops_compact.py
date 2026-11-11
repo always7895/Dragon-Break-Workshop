@@ -393,7 +393,7 @@ def external_blocker(ctx, path, provider, active_mods=None):
                 if file.name.startswith(".modops-") or ".modops-compact" in file.parts:
                     continue
                 if target in rel:
-                    return "CONFIG_FORMID_REFERENCE"
+                    return "PATH_FILENAME_REFERENCE"
                 if file.stat().st_size > MAX_RECORD:
                     return "CONFIG_UNREADABLE"
                 raw = file.read_bytes()
@@ -426,7 +426,7 @@ def has_cht_translation(ctx, provider):
 
 
 
-def preview_one(ctx, name, *, provider, dependents=()):
+def preview_one(ctx, name, *, provider, dependents=(), reference_index=None):
     """Prove a specific installed conversion without any installed-file writes."""
     path = ctx.mo2 / "mods" / provider / name
     if not path.is_file() or path.is_symlink() or path.suffix.casefold() != ".esp":
@@ -441,9 +441,17 @@ def preview_one(ctx, name, *, provider, dependents=()):
             return False, reason
         if ctx.catalogue.is_file() and has_cht_translation(ctx, provider):
             return False, "CHT_TRANSLATION_DEPENDENCY"
-        blocker = external_blocker(ctx, path, provider)
+        blocker = (external_blocker(ctx, path, provider) if reference_index is None
+                   else reference_index["hits"].get(name.casefold()))
         if blocker:
             return False, blocker
+        from modops_saverefs import save_blocker
+        explicit = {str(value).casefold() for value in
+                    getattr(ctx, "compact_plugins", ())}
+        saved = save_blocker(ctx, name, owner_override=name.casefold() in explicit,
+                             inventory=reference_index["saves"] if reference_index else None)
+        if saved:
+            return False, saved
         original = path.read_bytes()
         mapping = allocation(info)
         proposed, stats = transform(original, mapping, light=True)
@@ -547,7 +555,7 @@ def archive_receipt(directory, name):
 
 
 def compact_one(ctx, name, *, provider, dependents=(), allow=True,
-                verifier=validate_rewrite):
+                verifier=validate_rewrite, reference_index=None):
     """Atomic, receipt-bearing compaction of one proven safe plugin."""
     path = ctx.mo2 / "mods" / provider / name
     if not allow:
@@ -592,14 +600,16 @@ def compact_one(ctx, name, *, provider, dependents=(), allow=True,
             raise CompactSkip("ESM_MASTER")
         if ctx.catalogue.is_file() and has_cht_translation(ctx, provider):
             raise CompactSkip("CHT_TRANSLATION_DEPENDENCY")
-        blocked = external_blocker(ctx, path, provider)
+        blocked = (external_blocker(ctx, path, provider) if reference_index is None
+                   else reference_index["hits"].get(name.casefold()))
         if blocked:
             raise CompactSkip(blocked)
         from modops_saverefs import save_blocker
         explicit = {str(value).casefold() for value in
                     getattr(ctx, "compact_plugins", ())}
         save_reason = save_blocker(ctx, name,
-                                   owner_override=name.casefold() in explicit)
+                                   owner_override=name.casefold() in explicit,
+                                   inventory=reference_index["saves"] if reference_index else None)
         if save_reason:
             raise CompactSkip(save_reason)
         mapping = allocation(info)
@@ -659,14 +669,15 @@ def restore_compacted(path):
             "archived": archived["archive"]}
 
 
-def compact_capacity(ctx, candidates, *, allow=False):
+def compact_capacity(ctx, candidates, *, allow=False, reference_index=None):
     """Result rows are audit-friendly even when all candidates skip."""
     compacted, skipped = [], []
     for c in candidates:
         if c.get("reason") != "NEW_FORMID_OUT_OF_RANGE":
             continue
         result = compact_one(ctx, c["plugin"], provider=c["mod"],
-                             dependents=c.get("dependents") or (), allow=allow)
+                             dependents=c.get("dependents") or (), allow=allow,
+                             reference_index=reference_index)
         print(f"[compact] {result['plugin']}: {result['status']} "
               f"{result.get('reason', '')}")
         (compacted if result["status"] in ("COMPACTED", "ALREADY_COMPACTED")

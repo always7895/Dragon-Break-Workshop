@@ -17,12 +17,12 @@ VERDICTS = ("ACCEPT", "REVIEW", "REJECT", "NEEDS_CHOICE",
             "ALREADY_INSTALLED", "UPDATE_AVAILABLE", "UNSUPPORTED_SOURCE")
 MAIN = {"MAIN", "MAIN FILE", "MAIN FILES", "1"}
 EXCLUSIVE = ("weather", "enb-cs", "skeleton", "body", "ui-skin")
-OK_RUNTIME = re.compile(r"(?i)(?:1\.7\.104|1\.6\.1170\+?|address library|"
-                        r"commonlibsse[-_ ]?ng|\bng\b|\bae\b|anniversary edition)")
-BAD_RUNTIME = re.compile(r"(?i)(?:1\.5\.97(?:\s+only)?|vr only|"
-                         r"special edition only|se only)")
+OK_RUNTIME = re.compile(r"(?i)(?:\b1\.7\.104\b|\b1\.6\.1170\+?\b|"
+                        r"\bNG\b|\bAE\b|anniversary edition)")
+BAD_RUNTIME = re.compile(r"(?i)(?:\b1\.5\.97\s+only\b|\bVR\s+only\b|"
+                         r"\bSE\s+only\b)")
 CHINESE = re.compile(r"(?i)(?:traditional chinese|chinese traditional|"
-                     r"\bzh[-_]tw\b|\bmandarin\b|繁體|繁中)")
+                     r"\bzh[-_]tw\b|繁體|繁中)")
 NEXUS_PATH = re.compile(r"/([a-z0-9_-]+)/mods/([1-9][0-9]*)/?", re.I)
 GITHUB_PATH = re.compile(r"/([a-zA-Z0-9_.-]+)/([a-zA-Z0-9_.-]+)"
                          r"(?:/releases/tag/([a-zA-Z0-9._+%-]+))?/?")
@@ -37,6 +37,10 @@ ZH = {
 def parse_url(value):
     """Parse only canonical safe HTTPS paths; unsupported site is a verdict."""
     original = str(value).strip()
+    if (not original.startswith("https://") or
+            any(ch.isspace() or ch in ('"', "'", "\\") or ord(ch) < 32
+                for ch in original) or original.startswith("-")):
+        return {"verdict": "UNSUPPORTED_SOURCE", "reason": "invalid URL argument"}
     try:
         url = urllib.parse.urlsplit(original)
         host = (url.hostname or "").lower()
@@ -51,7 +55,9 @@ def parse_url(value):
             return {"verdict": "UNSUPPORTED_SOURCE", "reason": "Nexus path must be /<game>/mods/<id>"}
         if match.group(1).lower() != "skyrimspecialedition":
             return {"verdict": "REJECT", "reason": "not Special Edition"}
-        query = urllib.parse.parse_qs(url.query)
+        query = urllib.parse.parse_qs(url.query, keep_blank_values=True)
+        if len(query.get("file_id", [])) > 1:
+            return {"verdict": "UNSUPPORTED_SOURCE", "reason": "repeated file_id not allowed"}
         fileid = (query.get("file_id") or [None])[0]
         if fileid is not None and not (fileid.isdecimal() and int(fileid) > 0):
             return {"verdict": "UNSUPPORTED_SOURCE", "reason": "invalid file_id"}
@@ -62,8 +68,15 @@ def parse_url(value):
     if host == "github.com" and not url.query:
         match = GITHUB_PATH.fullmatch(url.path)
         if match:
-            repo = match.group(1) + "/" + match.group(2).removesuffix(".git")
+            owner = match.group(1)
+            repository = match.group(2).removesuffix(".git")
+            repo = owner + "/" + repository
             tag = urllib.parse.unquote(match.group(3)) if match.group(3) else None
+            if any(part.startswith(".") or part.endswith(".") or part in (".", "..")
+                   for part in (owner, repository) if part) or (
+                    tag and (tag.startswith(".") or tag.endswith("."))):
+                return {"verdict": "UNSUPPORTED_SOURCE",
+                        "reason": "noncanonical GitHub owner/repository/tag"}
             if tag and not re.fullmatch(r"[a-zA-Z0-9._+-]+", tag):
                 return {"verdict": "UNSUPPORTED_SOURCE", "reason": "invalid release tag"}
             return {"kind": "github", "repo": repo, "tag": tag,
@@ -99,7 +112,7 @@ def choose_file(files, selected=None):
 
 def manifest_paths(paths):
     """Archive content index, never inferred from a description."""
-    if paths is None:
+    if not paths:
         return {"known": False, "plugins": [], "dlls": [], "bsa": [],
                 "scripts": [], "fomod": False}
     found = []
@@ -233,24 +246,106 @@ def _translation(info, parent):
     return None
 
 
-def _exclusive(catalogue, rules, modid):
-    group = rules.get("exclusive_groups", []) if isinstance(rules, dict) else []
+def selection_key(row):
+    """Stable exact approved source+file identity, not just a mod page URL."""
+    file_id = row.get("file_id")
+    if type(file_id) is not int:
+        file_id = 0  # GitHub releases do not have Nexus file IDs
+    return str(row.get("url") or "") + "#" + str(file_id)
+
+
+def _translation_screen(base_row, info, parent, existing, target_size):
+    """The translation is another independently selectable, reviewed row."""
+    entry = _translation(info, parent)
+    if entry is None:
+        return None
+    source = next((r for r in info.get("translations") or []
+                   if isinstance(r, dict) and
+                   (r.get("modId") or r.get("modid")) == entry["modid"] and
+                   (r.get("fileId") or r.get("fileid")) == entry["fileid"]), {})
+    fileid, modid = entry["fileid"], entry["modid"]
+    url = ("https://www.nexusmods.com/skyrimspecialedition/mods/" +
+           str(modid) + "?file_id=" + str(fileid))
+    content = source.get("contents")
+    manifest = manifest_paths(content)
+    entry["tier"] = target_size
+    if manifest["known"]:
+        entry["plugins"] = manifest["plugins"]
+    row = {
+        "url": url, "verdict": "ACCEPT",
+        "name": entry["name"], "author": source.get("author", ""),
+        "version": entry.get("version"), "updated": source.get("updated"),
+        "adult": source.get("adult"), "file_id": fileid,
+        "files": [{"file_id": f.get("fileId"), "name": f.get("name"),
+                   "version": f.get("version")}
+                  for f in source.get("files") or [] if isinstance(f, dict)] or
+                 [{"file_id": fileid, "name": entry.get("file_name"),
+                   "version": entry.get("version")}],
+        "reasons": [], "also_needed": [], "manifest": manifest, "entry": entry,
+        "tier": target_size, "kind": "translation",
+        "parent_key": selection_key(base_row),
+    }
+    if modid in existing:
+        _reason(row, "translation Nexus mod ID already installed",
+                "ALREADY_INSTALLED")
+    # Only a verified exact parent's version or matching parent archive filename
+    # is evidence of a compatible translation. 'Mandarin' is not Traditional.
+    version = str(source.get("version") or "").casefold()
+    parent_version = str(parent.get("file_version") or "").casefold()
+    trans_file = str(source.get("file_name") or source.get("name") or "").casefold()
+    base_file = str(parent.get("file_name") or "").casefold()
+    if not ((version and parent_version and version == parent_version) or
+            (base_file and len(base_file) > 5 and base_file in trans_file)):
+        _reason(row, "translation version/file does not match selected parent",
+                "REVIEW")
+    if not manifest["known"]:
+        _reason(row, "translation archive file list unverified", "REVIEW")
+    if source.get("adult"):
+        _reason(row, "translation adult metadata requires review", "REVIEW")
+    return row
+
+
+def _exclusive(catalogue, rules, modid, *, name="", category=""):
+    """One functional rule table shared with future choice-groups.
+
+    Members describe installed primary overhauls, not patches, addons or
+    integration files. Conflicts can only produce REVIEW, never disable.
+    """
+    groups = rules.get("exclusive_groups", []) if isinstance(rules, dict) else []
     entries, _ = _existing(catalogue)
-    for item in group:
+    excluded = re.compile(r"\b(?:patch|refit|addon|skin|integration|compat)\b", re.I)
+    for item in groups:
         if not isinstance(item, dict):
             continue
-        mods = {m for m in item.get("modids", []) if type(m) is int}
-        if modid in mods:
-            other = [e["name"] for e in entries if e.get("enabled", True)
-                     and e.get("modid") in mods and e.get("modid") != modid]
-            if other:
-                return item.get("group", "exclusive"), other[:5]
+        members = {x for x in item.get("modids", ()) if type(x) is int}
+        installed_names = {str(x).casefold() for x in item.get("mod_names", ())}
+        matches = modid in members
+        if not matches and not excluded.search(name):
+            pattern = item.get("match_words") or r"(?!)"
+            cat_pattern = item.get("category_words") or r"(?!)"
+            try:
+                matches = bool(re.search(pattern, name, re.I) or
+                               re.search(cat_pattern, str(category), re.I))
+            except re.error:
+                continue
+        if not matches:
+            continue
+        present = [row.get("name") for row in entries
+                   if row.get("enabled", True) and
+                   (row.get("modid") in members or
+                    str(row.get("name", "")).casefold() in installed_names) and
+                   row.get("modid") != modid]
+        if present:
+            return item.get("group", "exclusive"), present[:5]
     return None, []
 
 
 def _reason(row, message, verdict=None):
-    if message not in row["reasons"] and len(row["reasons"]) < 5:
-        row["reasons"].append(message)
+    if message not in row["reasons"]:
+        if len(row["reasons"]) < 5:
+            row["reasons"].append(message)
+        elif verdict in ("REJECT", "UNSUPPORTED_SOURCE", "NEEDS_CHOICE"):
+            row["reasons"][-1] = message  # never hide the decisive refusal
     order = {"ACCEPT": 0, "REVIEW": 1, "NEEDS_CHOICE": 2,
              "UPDATE_AVAILABLE": 3, "ALREADY_INSTALLED": 3, "REJECT": 4,
              "UNSUPPORTED_SOURCE": 4}
@@ -289,11 +384,15 @@ def _row_from_source(parsed, info, chosen, manifest):
 
 
 def screen_one(url, catalogue, *, nexus=nexus_metadata, github=github_metadata,
-               rules=None, file_id=None, ctx=None, depth=0, visited=None):
+               rules=None, file_id=None, ctx=None, depth=0, visited=None,
+               cache=None):
     """A verdict always contains explicit evidence gaps, never a guessed ACCEPT."""
     import modops
     parsed = parse_url(url)
-    result = {"url": url, "verdict": "ACCEPT", "name": "", "author": "",
+    cache = {} if cache is None else cache
+    from modops_size import selected_size
+    target_size = selected_size(ctx, catalogue)
+    result = {"url": url, "verdict": "ACCEPT", "tier": target_size, "name": "", "author": "",
               "version": "", "updated": None, "adult": None,
               "file_id": None, "files": [], "reasons": [], "also_needed": [],
               "manifest": None, "translation": None, "entry": None}
@@ -309,7 +408,9 @@ def screen_one(url, catalogue, *, nexus=nexus_metadata, github=github_metadata,
             return result
         visited.add(modid)
         try:
-            info = nexus(modid)
+            if ("nexus", modid) not in cache:
+                cache[("nexus", modid)] = nexus(modid)
+            info = cache[("nexus", modid)]
         except (modops.ModopsError, OSError, ValueError) as exc:
             _reason(result, "Nexus metadata unavailable: " + type(exc).__name__, "REVIEW")
             return result
@@ -332,21 +433,33 @@ def screen_one(url, catalogue, *, nexus=nexus_metadata, github=github_metadata,
         manifest = manifest_paths(index)
         result["manifest"] = manifest
         result["entry"] = _row_from_source(parsed, info, chosen, manifest)
+        result["entry"]["tier"] = target_size  # owner-selected tier, never silent 1500
         if chosen.get("light_flag") is True:
             result["entry"]["light"] = True
         if not info.get("metadata_complete", False):
             _reason(result, "mod name, author or metadata not fully verified", "REVIEW")
+        if info.get("requirements_unverified"):
+            _reason(result, "requirements metadata unavailable; cannot prove masters", "REVIEW")
         if not manifest["known"]:
             _reason(result, "archive contents unverified; inspect after owner download", "REVIEW")
         if info.get("adult") is True:
             _reason(result, "adult content requires review", "REVIEW")
-        evidence = " ".join(str(x or "") for x in (
-            info.get("name"), info.get("description"), chosen.get("name"),
-            chosen.get("description"), info.get("requirements")))
+        if manifest["fomod"]:
+            key = f"{modid}:{chosen['fileId']}"
+            pins = rules.get("fomod_choices", {}) if isinstance(rules, dict) else {}
+            if key not in pins or not pins[key]:
+                _reason(result, "FOMOD choices need pinned options before install", "REVIEW")
+        # Only chosen MAIN file metadata is runtime evidence. A page-wide
+        # requirement on Address Library cannot prove DLL compatibility.
+        evidence = " ".join(str(chosen.get(k) or "") for k in
+                            ("name", "description", "version"))
         if manifest["dlls"]:
-            if BAD_RUNTIME.search(evidence):
+            good, bad = bool(OK_RUNTIME.search(evidence)), bool(BAD_RUNTIME.search(evidence))
+            if good and bad:
+                _reason(result, "selected DLL file mixes old and current runtime", "REVIEW")
+            elif bad:
                 _reason(result, "SKSE DLL supports only legacy or VR runtime", "REJECT")
-            elif not OK_RUNTIME.search(evidence):
+            elif not good:
                 _reason(result, "DLL runtime not proven; header gate after download", "REVIEW")
         already = ids.get(modid)
         if already is not None:
@@ -355,25 +468,9 @@ def screen_one(url, catalogue, *, nexus=nexus_metadata, github=github_metadata,
             else:
                 _reason(result, "Nexus mod ID already in catalogue", "ALREADY_INSTALLED")
             return result
-        group, prior = _exclusive(catalogue, rules, modid)
-        if not prior:
-            patterns = {
-                "weather": r"(?i)(?:weather|weathers|climate)",
-                "enb-cs": r"(?i)(?:enb|community shaders)",
-                "skeleton": r"(?i)(?:skeleton|xpmsse|xp32)",
-                "body": r"(?i)(?:cbbe|himbo|bhunp|body replacer)",
-                "ui-skin": r"(?i)(?:nordic ui|infinity ui|dear diary|"
-                           r"interface overhaul|ui skin)"}
-            if not re.search(r"(?i)(?:patch|compat|refit|integration)", result["name"]):
-                for group_name, pattern in patterns.items():
-                    if re.search(pattern, result["name"]):
-                        installed = [e["name"] for e in entries
-                                     if e.get("enabled", True) and
-                                     e.get("kind") not in ("translation", "generated") and
-                                     re.search(pattern, e.get("name", ""))]
-                        if installed:
-                            group, prior = group_name, installed[:5]
-                            break
+        group, prior = _exclusive(
+            catalogue, rules, modid, name=result["name"],
+            category=info.get("category") or info.get("categories") or "")
         if prior:
             _reason(result, "exclusive " + str(group) + ": replaces " +
                     ", ".join(prior), "REVIEW")
@@ -397,7 +494,7 @@ def screen_one(url, catalogue, *, nexus=nexus_metadata, github=github_metadata,
                     sub = screen_one(
                         "https://www.nexusmods.com/skyrimspecialedition/mods/" + str(depid),
                         catalogue, nexus=nexus, github=github, rules=rules,
-                        ctx=ctx, depth=depth + 1, visited=visited)
+                        ctx=ctx, depth=depth + 1, visited=visited, cache=cache)
                     result["also_needed"].append(sub)
                     if sub["verdict"] == "ACCEPT" and sub["entry"]:
                         result["entry"]["requires"].append(sub["entry"]["name"])
@@ -408,7 +505,10 @@ def screen_one(url, catalogue, *, nexus=nexus_metadata, github=github_metadata,
                 result["also_needed"].append({"name": dependency.get("name", "external/DLC"),
                                                "verdict": "REVIEW"})
                 _reason(result, "off-site or DLC requirement", "REVIEW")
-        result["translation"] = _translation(info, result["entry"])
+        result["translation_row"] = _translation_screen(
+            result, info, result["entry"], ids, target_size)
+        result["translation"] = (result["translation_row"]["entry"]
+                                 if result["translation_row"] else None)
         if result["translation"] is None:
             _reason(result, "CHT by fill pipeline; translation unverified", None)
     else:
@@ -434,35 +534,100 @@ def screen_one(url, catalogue, *, nexus=nexus_metadata, github=github_metadata,
         manifest = manifest_paths(info.get("contents"))
         result["manifest"] = manifest
         result["entry"] = _row_from_source(parsed, info, chosen, manifest)
+        result["entry"]["tier"] = target_size
         if not result["entry"].get("sha256"):
             _reason(result, "publisher SHA256 missing", "REVIEW")
         if not manifest["known"]:
             _reason(result, "archive contents unverified", "REVIEW")
         if manifest["dlls"]:
-            evidence = str(info.get("description") or "") + result["name"]
-            if BAD_RUNTIME.search(evidence):
+            evidence = " ".join(str(chosen.get(k) or "") for k in ("name", "version"))
+            evidence += " " + str(info.get("version") or "")
+            good, bad = bool(OK_RUNTIME.search(evidence)), bool(BAD_RUNTIME.search(evidence))
+            if good and bad:
+                _reason(result, "GitHub DLL asset has mixed old/current runtime", "REVIEW")
+            elif bad:
                 _reason(result, "DLL legacy/VR-only", "REJECT")
-            elif not OK_RUNTIME.search(evidence):
+            elif not good:
                 _reason(result, "DLL runtime unverified", "REVIEW")
     if result["entry"] and result["verdict"] in ("ACCEPT", "REVIEW"):
-        try:
-            modops.grow_plan(catalogue, {"entries": [result["entry"]]}, ctx=ctx)
-        except modops.ModopsError as exc:
-            message = str(exc)
-            if "budget exceeded" in message:
-                _reason(result, "capacity exceeded: " + message[-160:], "REJECT")
-            elif "duplicate plugin" in message:
-                _reason(result, "duplicate plugin " + message[-100:], "REJECT")
-            elif "missing" in message and result["also_needed"]:
-                # Report child candidates; the batch is validated together at apply.
-                pass
-            else:
-                _reason(result, "grow validation: " + message[-160:], "REVIEW")
+        from modops_size import tier_budget_table
+        # Header-free budget projection, never a per-dependency grow_plan call.
+        projected = dict(catalogue)
+        projected["entries"] = list(catalogue.get("entries", ())) + [result["entry"]]
+        table = tier_budget_table(projected, ctx=ctx, max_size=target_size)
+        overflow = next((r for r in table if r["over"]), None)
+        if overflow:
+            _reason(result, f"capacity exceeded at selected size {target_size}: "
+                    f"full {overflow['full']}/{overflow['full_limit']}, "
+                    f"light {overflow['light']}/{overflow['light_limit']}; "
+                    "no higher tier can bypass fixed plugin limits; verify installed "
+                    "headers or select an ESL/pluginless variant", "REJECT")
+
     return result
 
 
 def screen_urls(urls, catalogue, **kwargs):
-    return [screen_one(url, catalogue, **kwargs) for url in urls]
+    """Cache all Nexus metadata once and run grow_plan once per complete batch."""
+    import modops
+    cache = {}
+    results = [screen_one(url, catalogue, cache=cache, **kwargs) for url in urls]
+    ctx = kwargs.get("ctx")
+    if ctx is not None:
+        candidates = [dict(row["entry"]) for row in screened_rows(results)
+                      if row.get("entry") and row.get("verdict") in ("ACCEPT", "REVIEW")]
+        if candidates:
+            try:
+                # This call validates the complete set, including dependencies.
+                # It is a plan only and never writes the catalogue.
+                modops.grow_plan(catalogue, {"entries": candidates}, ctx=ctx)
+            except modops.ModopsError as exc:
+                detail = str(exc)
+                verdict = "REJECT" if "budget exceeded" in detail else "REVIEW"
+                for row in results:
+                    if row.get("entry") and row.get("verdict") in ("ACCEPT", "REVIEW"):
+                        _reason(row, "batch grow validation: " + detail[-180:], verdict)
+    return results
+
+
+def screened_rows(results):
+    """Every dependency and translation is visible as its own selectable row.
+
+    Parent selections never imply that a dependent requirement or paired
+    translation has been approved. External requirements are shown but cannot
+    be selected without a valid candidate.
+    """
+    seen, out = set(), []
+    def walk(row, parent=None):
+        for dep in row.get("also_needed") or ():
+            if isinstance(dep, dict):
+                if dep.get("entry") and dep.get("url"):
+                    walk(dep, parent=selection_key(row))
+                else:
+                    out.append({"kind": "external_requirement",
+                                "name": dep.get("name", "Unverified requirement"),
+                                "url": "", "verdict": "REVIEW",
+                                "reasons": ["dependency requires manual verification"],
+                                "entry": None, "file_id": None, "selection_key": None})
+        entry = row.get("entry")
+        if entry is not None and row.get("url"):
+            key = selection_key(row)
+            if key not in seen:
+                seen.add(key)
+                child = dict(row)
+                child["selection_key"] = key
+                child["kind"] = child.get("kind") or "mod"
+                child["tier"] = entry.get("tier", row.get("tier"))
+                if parent and not child.get("parent_key"):
+                    child["parent_key"] = parent
+                out.append(child)
+        elif row.get("url"):
+            out.append({**row, "kind": "mod", "selection_key": None})
+        translated = row.get("translation_row")
+        if isinstance(translated, dict):
+            walk(translated, parent=selection_key(row))
+    for result in results:
+        walk(result)
+    return out
 
 
 def _all_candidates(rows):
@@ -481,35 +646,164 @@ def _all_candidates(rows):
     return output
 
 
-def apply_selected(ctx, catalogue, results, *, include_review=False):
-    """Only caller-approved rows are written; never start a game process."""
+def pending_nexus_click_entries(page):
+    """Preserve previously requested, not-yet-arrived owner-click links."""
+    import html
+    page = Path(page)
+    if not page.is_file():
+        return []
+    markup = page.read_text(encoding="utf-8-sig")
+    entries = []
+    for link, title, status in re.findall(
+            r'<li><a href="([^"]+)"[^>]*>(.*?)</a>(.*?)</li>',
+            markup, flags=re.I | re.S):
+        if "click Files / Slow Download" not in html.unescape(status):
+            continue
+        url = html.unescape(link)
+        parsed = urllib.parse.urlsplit(url)
+        match = NEXUS_PATH.fullmatch(parsed.path)
+        fid = urllib.parse.parse_qs(parsed.query).get("file_id", [])
+        if (parsed.hostname not in ("www.nexusmods.com", "nexusmods.com") or
+                not match or match.group(1).casefold() != "skyrimspecialedition" or
+                len(fid) != 1 or not fid[0].isdecimal()):
+            raise ValueError("previous Nexus click page contains an unverified link")
+        name = html.unescape(re.sub(r"<[^>]*>", "", title)).split(" (", 1)[0]
+        entries.append({"name": name or "Pending Nexus file",
+                        "kind": "nexus", "modid": int(match.group(2)),
+                        "fileid": int(fid[0]), "archive": ""})
+    if "click Files / Slow Download" in markup and not entries:
+        raise ValueError("existing pending Nexus click page could not be preserved")
+    return entries
+
+
+def apply_selected(ctx, catalogue, results, *, include_review=False,
+                   selected_keys=None):
+    """Apply exactly the explicitly selected candidates, never implicit children."""
     import modops
-    allowed = {"ACCEPT", "REVIEW"} if include_review else {"ACCEPT"}
-    chosen = [row for row in _all_candidates(results)
-              if row.get("entry") and row["verdict"] in allowed]
-    new_entries = [dict(item["entry"]) for item in chosen]
-    for row in chosen:
-        if row.get("translation") is not None:
-            new_entries.append(dict(row["translation"]))
+    from modops_size import selected_size
+    target_size = selected_size(ctx, catalogue)
+    if selected_keys is not None:
+        selected = list(selected_keys)
+        if not selected or len(set(selected)) != len(selected):
+            raise modops.ModopsError("add requires unique explicitly selected report rows")
+        selected_set = set(selected)
+    else:
+        # Direct Python callers without a UI selection get top-level ACCEPT only.
+        selected_set = {selection_key(r) for r in results if r.get("entry") and
+                        r.get("verdict") == "ACCEPT" and r.get("url")}
+    visible = screened_rows(results)
+    available = {row["selection_key"]: row for row in visible
+                 if row.get("entry") and row.get("selection_key")}
+    unknown = selected_set - available.keys()
+    if unknown:
+        raise modops.ModopsError("selected report row/file ID no longer exists")
+    chosen = []
+    for row in visible:
+        key = row.get("selection_key")
+        if not key or key not in selected_set:
+            continue
+        if row["verdict"] not in ("ACCEPT", "REVIEW"):
+            raise modops.ModopsError("selected row was not eligible: " + key)
+        if row["verdict"] == "REVIEW" and not include_review:
+            raise modops.ModopsError("REVIEW row requires explicit --include-review: " + key)
+        if type(row.get("file_id")) is int and row["entry"].get("fileid") != row["file_id"]:
+            raise modops.ModopsError("selected report file ID differs from candidate")
+        row_tier = row["entry"].get("tier", target_size)
+        if row_tier != target_size:
+            raise modops.ModopsError(
+                f"selected mod requires size {row_tier}, current size {target_size}")
+        chosen.append(row)
+    if len(chosen) != len(selected_set):
+        raise modops.ModopsError("selected report rows were not unique")
+    new_entries = [dict(row["entry"]) for row in chosen]
     if not new_entries:
-        return {"applied": [], "backup": None, "manual_page": None}
-    known = {e.get("name", "").casefold() for e in catalogue.get("entries", [])}
+        return {"applied": [], "backup": None, "manual_page": None, "size": target_size}
+    known = {e.get("name", "").casefold() for e in catalogue.get("entries", [])
+             if isinstance(e, dict)}
     planned = {e["name"].casefold() for e in new_entries}
-    for item in new_entries:
-        if any(req.casefold() not in known | planned for req in item.get("requires", [])):
-            raise modops.ModopsError("dependency not selected for " + item["name"])
-    updated, additions, _, _ = modops.grow_plan(catalogue, {"entries": new_entries}, ctx=ctx)
+    for entry in new_entries:
+        if any(str(req).casefold() not in known | planned
+               for req in entry.get("requires", ())):
+            raise modops.ModopsError("required dependency was not ticked: " + entry["name"])
+        if any(str(req).casefold() not in known | planned
+               for req in entry.get("patch_for", ())):
+            raise modops.ModopsError("translation parent was not ticked: " + entry["name"])
+        entry["tier"] = target_size
+    # Exactly one grow_plan for this accepted/REVIEW selection as a batch.
+    try:
+        updated, additions, _, _ = modops.grow_plan(
+            catalogue, {"entries": new_entries}, ctx=ctx)
+    except modops.ModopsError as exc:
+        raise modops.ModopsError(
+            f"add at size {target_size} failed its fixed budget/dependency gate: {exc}") from exc
+    needs_size = max((int(e.get("tier", target_size)) for e in additions),
+                     default=target_size)
+    if needs_size > target_size:
+        raise modops.ModopsError(
+            f"selected mods require size {needs_size}; current size {target_size}")
     original = Path(ctx.catalogue)
     backup = original.with_name(original.name + ".backup-" + modops.now() + "-" +
                                 os.urandom(3).hex())
+    page = ctx.downloads / "modops-nexus-click.html"
+    try:
+        pending = pending_nexus_click_entries(page)
+    except (OSError, ValueError) as exc:
+        raise modops.ModopsError("cannot safely merge existing owner-click page") from exc
     shutil.copy2(original, backup)
-    modops.write_catalogue(original, updated)
-    click = None
-    nexus = [e for e in additions if e.get("kind") == "nexus"]
-    if nexus:
-        click = modops.nexus_click_page(nexus, ctx.downloads / "modops-nexus-click.html")
+    old_page = page.read_bytes() if page.is_file() else None
+    try:
+        modops.write_catalogue(original, updated)
+        nexus = [entry for entry in additions if entry.get("kind") == "nexus"]
+        if nexus or pending:
+            modops.nexus_click_page(pending + nexus, page)
+    except BaseException:
+        shutil.copy2(backup, original)
+        if old_page is not None:
+            modops.atomic_replace_bytes(page, old_page)
+        elif page.is_file():
+            page.unlink()
+        raise
     return {"applied": [e["name"] for e in additions],
-            "backup": str(backup), "manual_page": str(click) if click else None}
+            "backup": str(backup),
+            "manual_page": str(page) if pending or nexus else None,
+            "size": target_size}
+
+
+def apply_from_report(ctx, catalogue, report_path, selected, *, include_review=False):
+    """Zero network calls. Re-check catalogue hash, selected key and file ID."""
+    import modops
+    from modops_size import selected_size
+    expected = (Path(ctx.profile_dir) / "modops-add-report.json").resolve()
+    path = Path(report_path).resolve()
+    if path != expected or not path.is_file():
+        raise modops.ModopsError("--from-report must be this profile's review report")
+    data = modops.load_json(path)
+    if (data.get("schema") != "modops.add-report.v1" or
+            data.get("catalogue_sha256") != modops.sha256(ctx.catalogue)):
+        raise modops.ModopsError("catalogue changed since screening; recheck URLs")
+    if data.get("size") != selected_size(ctx, catalogue):
+        raise modops.ModopsError("selected profile size changed since screening")
+    screened = data.get("screened", ())
+    if not isinstance(screened, list):
+        raise modops.ModopsError("invalid screened report rows")
+    for row in screened:
+        if not isinstance(row, dict) or not row.get("selection_key"):
+            continue
+        if row["selection_key"] != selection_key(row):
+            raise modops.ModopsError("report URL/file ID identity changed")
+        entry = row.get("entry")
+        if isinstance(entry, dict):
+            fid = row.get("file_id")
+            if type(fid) is int and entry.get("fileid") != fid:
+                raise modops.ModopsError("report file ID changed since screening")
+            parsed = parse_url(row.get("url"))
+            if ("verdict" in parsed or
+                    parsed["kind"] != entry.get("kind") or
+                    (parsed["kind"] == "nexus" and parsed["modid"] != entry.get("modid")) or
+                    (parsed["kind"] == "github" and parsed["repo"] != entry.get("repo"))):
+                raise modops.ModopsError("report source identity is inconsistent")
+    return apply_selected(ctx, catalogue, screened,
+                          include_review=include_review, selected_keys=selected)
 
 
 def translated_reason(reason):
@@ -533,37 +827,65 @@ def translated_reason(reason):
 
 
 def make_report(ctx, results, *, applied=None, lang="en"):
+    """Persist the exact candidate/file identity and base catalogue hash."""
     import modops
+    from modops_size import selected_size
+    current = modops.load_json(ctx.catalogue)
+    visible = screened_rows(results)
     document = {"schema": "modops.add-report.v1",
                 "created_utc": dt.datetime.now(dt.timezone.utc).isoformat(),
-                "profile": ctx.profile, "size": getattr(ctx, "size", None),
-                "screened": [{**row, "candidate": row["entry"]} for row in results],
+                "profile": ctx.profile,
+                "size": selected_size(ctx, current),
+                "catalogue_sha256": modops.sha256(ctx.catalogue),
+                "screened": [
+                    {**row, "candidate": row.get("entry")}
+                    for row in visible],
                 "applied": [] if applied is None else applied["applied"],
                 "backup": None if applied is None else applied.get("backup"),
                 "manual_page": None if applied is None else applied.get("manual_page")}
     ctx.profile_dir.mkdir(parents=True, exist_ok=True)
     modops.write_json(ctx.profile_dir / "modops-add-report.json", document)
-    for index, row in enumerate(results, 1):
+    for index, row in enumerate(visible, 1):
         verdict = row["verdict"]
         label = ZH.get(verdict, verdict) if lang == "zh" else verdict
-        print(f"[add] {index}: {row['name'] or row['url']}: {label}")
-        for reason in row["reasons"][:5]:
+        print(f"[add] {index}: {row.get('name') or row.get('url')}: {label}")
+        for reason in row.get("reasons", [])[:5]:
             print("[add]   " + (translated_reason(reason) if lang == "zh" else reason))
         if row.get("file_id"):
-            print(f"[add]   file ID {row['file_id']}")
+            print(f"[add]   file ID {row['file_id']}; tier {row.get('tier', '?')}")
     return document
 
 
 def run_add(args):
+    """Review is read-only; apply requires an unchanged saved review report."""
     import modops
     ctx = modops.Context(args)
     catalogue = modops.load_json(ctx.catalogue)
-    screened = screen_urls(args.urls, catalogue, ctx=ctx, rules=ctx.rules,
-                           file_id=args.file_id)
-    applied = (apply_selected(ctx, catalogue, screened,
-                              include_review=args.include_review)
-               if args.apply else None)
-    make_report(ctx, screened, applied=applied, lang=args.lang)
+    urls = list(getattr(args, "urls", ()) or ())
+    if args.apply and any(str(url).startswith("-") for url in urls):
+        raise modops.ModopsError("cannot use option-like positional URLs with --apply")
+    if args.file_id is not None and len(urls) != 1:
+        raise modops.ModopsError("--file-id requires exactly one URL")
     if args.apply:
-        print("[add] run go to install; Nexus website downloads require owner clicks")
+        if urls or not args.from_report or not args.select:
+            raise modops.ModopsError(
+                "add --apply requires --from-report PATH and explicit --select URL#file_id; "
+                "URL arguments are not accepted while applying")
+        outcome = apply_from_report(
+            ctx, catalogue, args.from_report, args.select,
+            include_review=args.include_review)
+        modops.write_json(ctx.profile_dir / "modops-add-apply-result.json", {
+            "schema": "modops.add-applied.v1", "applied": outcome["applied"],
+            "size": outcome["size"], "manual_page": outcome["manual_page"],
+            "source_report": str(args.from_report)})
+        print(f"[add] applied {len(outcome['applied'])} explicit rows at size "
+              f"{outcome['size']}; run go to install")
+        print("[add] Nexus website downloads require owner clicks")
+        return 0
+    if args.from_report or args.select or not urls:
+        raise modops.ModopsError("screening requires one or more explicit URLs, "
+                                "without --from-report/--select")
+    screened = screen_urls(urls, catalogue, ctx=ctx, rules=ctx.rules,
+                           file_id=args.file_id)
+    make_report(ctx, screened, lang=args.lang)
     return 0

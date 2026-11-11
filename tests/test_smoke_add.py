@@ -74,13 +74,17 @@ class AddURLSmoke(FakeMO2, unittest.TestCase):
                       " ".join(self.screen(info=self.info(contents=None))["reasons"]))
 
     def test_skse_dll_runtime_accept_review_reject(self):
-        data = self.info(contents=["SKSE/Plugins/Test.dll"], description="NG Address Library")
+        data = self.info(contents=["SKSE/Plugins/Test.dll"],
+                         files=[{"fileId": 990, "category": "MAIN",
+                                 "name": "NG AE 1.6.1170+ build", "version": "1.2"}])
         self.assertEqual("ACCEPT", self.screen(info=data)["verdict"])
         self.assertEqual("REVIEW", self.screen(info=self.info(
             contents=["SKSE/Plugins/Test.dll"], description="Untested build",
             name="Unknown DLL"))["verdict"])
         self.assertEqual("REJECT", self.screen(info=self.info(
-            contents=["SKSE/Plugins/Test.dll"], description="1.5.97 only"))["verdict"])
+            contents=["SKSE/Plugins/Test.dll"],
+            files=[{"fileId": 990, "category": "MAIN",
+                    "name": "SE 1.5.97 only", "version": "1.2"}]))["verdict"])
 
     def test_duplicate_plugin_and_exclusive_replacement(self):
         existing = self.entry("Installed", modid=14, plugins=["Clean.esp"])
@@ -101,7 +105,7 @@ class AddURLSmoke(FakeMO2, unittest.TestCase):
         mapping = {888: self.info(requirements=[{"modId": 889}],
                                   translations=[{"modId": 890, "fileId": 101,
                                                  "name": "Traditional Chinese"}]),
-                   889: self.info(name="Requirement One", contents=[],
+                   889: self.info(name="Requirement One", contents=["Scripts/Requirement.pex"],
                                   files=[{"fileId": 991, "category": "MAIN",
                                           "name": "Requirement archive"}])}
         result = addon.screen_one(self.url, self.catalogue(),
@@ -123,14 +127,16 @@ class AddURLSmoke(FakeMO2, unittest.TestCase):
 
     def test_screening_report_and_apply_only_accept(self):
         catalogue = self.catalogue()
-        accepted = self.screen(info=self.info(contents=[]))
+        accepted = self.screen(info=self.info(contents=["Textures/example.dds"]))
         review = self.screen(info=self.info(name="Unverified", contents=None),
                              url="https://www.nexusmods.com/skyrimspecialedition/mods/889")
         # Avoid fixture identity collision by making a distinct second mod.
         review["entry"]["modid"] = 889
         review["entry"]["name"] = "Unverified"
         reject = self.screen(info=self.info(
-            contents=["SKSE/Plugins/A.dll"], description="VR only"),
+            contents=["SKSE/Plugins/A.dll"], description="VR only",
+            files=[{"fileId": 990, "category": "MAIN",
+                    "name": "VR only", "version": "1.2"}]),
                              url="https://www.nexusmods.com/skyrimspecialedition/mods/890")
         outcome = addon.apply_selected(self.ctx, catalogue,
                                        [accepted, review, reject])
@@ -156,7 +162,7 @@ class AddURLSmoke(FakeMO2, unittest.TestCase):
                               "digest": "sha256:" + "a" * 64,
                               "browser_download_url":
                               "https://github.com/a/tool/releases/download/v1/tool.zip"}],
-                   "contents": []}
+                   "contents": ["Textures/tool.dds"]}
         catalog = self.catalogue()
         row = addon.screen_one("https://github.com/a/tool/releases/tag/v1",
                                catalog, github=lambda *x: fixture, ctx=self.ctx)
@@ -171,13 +177,18 @@ class AddURLSmoke(FakeMO2, unittest.TestCase):
     def test_apply_paired_translation_and_optional_review(self):
         catalogue = self.catalogue()
         parent = self.screen(info=self.info(
-            contents=[], translations=[{"modId": 891, "fileId": 991,
+            contents=["Textures/example.dds"], translations=[{"modId": 891, "fileId": 991,
                                        "name": "Traditional Chinese"}]))
         reviewed = self.screen(info=self.info(name="Needs Review", contents=None),
             url="https://www.nexusmods.com/skyrimspecialedition/mods/893")
         reviewed["entry"]["name"] = "Needs Review 1.2"
+        # No child/translation is automatically approved; all three are
+        # explicitly ticked, including the two REVIEW rows.
+        chosen = [addon.selection_key(parent), addon.selection_key(reviewed),
+                  addon.selection_key(parent["translation_row"])]
         result = addon.apply_selected(
-            self.ctx, catalogue, [parent, reviewed], include_review=True)
+            self.ctx, catalogue, [parent, reviewed], include_review=True,
+            selected_keys=chosen)
         self.assertEqual(3, len(result["applied"]))
         entries = modops.load_json(self.ctx.catalogue)["entries"]
         self.assertEqual({888, 891, 893}, {e["modid"] for e in entries})

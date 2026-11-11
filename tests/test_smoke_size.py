@@ -175,9 +175,10 @@ class SizeUnitsSmoke(FakeMO2, unittest.TestCase):
         for folder in (self.ini/"Saves",self.ctx.profile_dir/"saves"):
             with self.subTest(folder=str(folder)):
                 folder.mkdir(parents=True,exist_ok=True)
-                data=b"Some.esp\x00Future.esp\x00"
+                from fixture_ess import make_sse_save
                 file=folder/"Newest.ess"
-                file.write_bytes(b"TESV_SAVEGAME"+struct.pack("<I",len(data))+data)
+                file.write_bytes(make_sse_save(
+                    full=["Some.esp"], light=["Future.esp"]))
                 try:
                     with self.assertRaisesRegex(modops.ModopsError,
                         "size 1000 would disable save plugins: future.esp"):
@@ -335,6 +336,44 @@ class SizeUnitsSmoke(FakeMO2, unittest.TestCase):
         self.ctx.command="update"
         self.assertEqual(1500,selected_size(self.ctx,value))
         self.assertEqual(recorded,marker.read_bytes())
+
+
+
+    def test_upsize_profile_state_committed_before_late_failure_and_guarded(self):
+        from modops_size import commit_go_size, describe_go_resize
+        from fixture_ess import make_sse_save
+        import inspect
+        value = self.catalogue([
+            self.entry("Base", priority=0),
+            self.entry("Future", tier=1500, priority=1,
+                       plugins=["Future.esp"])])
+        self.ctx.command = "go"
+        self.ctx.size = 1000
+        commit_go_size(self.ctx, value)
+        self.ctx.size = 1500
+        selected = modops.read_catalogue(self.ctx)
+        modops.write_profile(self.ctx, selected)
+        commit_go_size(self.ctx, value)  # installation succeeded, later QA fails
+        self.assertEqual(1500, modops.load_json(
+            self.ctx.profile_dir / "modops-size.json")["size"])
+        source = inspect.getsource(modops.run_go)
+        self.assertIn("write_profile(ctx,entries)\n        from modops_size import commit_go_size",
+                      source)
+        self.assertLess(source.index("commit_go_size(ctx,"),
+                        source.index("cap=capacity(ctx,fix=True)"))
+        self.ctx.size = None  # next go without --size retains 1500
+        self.assertEqual(1500, selected_size(self.ctx, value))
+        self.assertEqual(2, len(modops.read_catalogue(self.ctx)))
+        save_folder = self.ini / "Saves"
+        save_folder.mkdir(parents=True)
+        (save_folder / "later.ess").write_bytes(make_sse_save(
+            full=["Future.esp"], light=["Later.esl"]))
+        self.ctx.size = 1000
+        smaller = modops.read_catalogue(self.ctx)
+        with self.assertRaisesRegex(modops.ModopsError, "future.esp"):
+            describe_go_resize(self.ctx, value, smaller)
+        self.assertEqual(1500, modops.load_json(
+            self.ctx.profile_dir / "modops-size.json")["size"])
 
 
 
