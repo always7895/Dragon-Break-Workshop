@@ -138,6 +138,20 @@
       ],
       "match_words": "\\b(?:nordic ui|infinity ui|dear diary|interface overhaul)\\b",
       "category_words": "\\b(?:ui skin|ui overhaul|interface overhaul)\\b"
+    },
+    {
+      "group": "behaviour-engine",
+      "modids": [
+        3038,
+        60033
+      ],
+      "mod_names": [
+        "FNIS SE",
+        "Fores New Idles in Skyrim SE - FNIS SE",
+        "Nemesis Unlimited Behavior Engine",
+        "Nemesis",
+        "Pandora Behaviour Engine"
+      ]
     }
   ]
 }

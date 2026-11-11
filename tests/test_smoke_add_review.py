@@ -588,5 +588,32 @@ class AddReviewSmoke(FakeMO2, unittest.TestCase):
                       " ".join(row["reasons"]))
 
 
+    def test_l1_nexus_requirements_query_uses_live_expansion_schema(self):
+        queries = []
+        def fake_nexus_query(query, variables):
+            queries.append(query)
+            if "modRequirements" in query:
+                self.assertIn("dlcRequirements{gameExpansion{name}}", query)
+                self.assertNotIn("dlcName", query)
+                return {"mod": {"modRequirements": {
+                    "nexusRequirements": {"nodes": []},
+                    "dlcRequirements": [
+                        {"gameExpansion": {"name": "Dawnguard"}},
+                        {"gameExpansion": {"name": "Dragonborn"}}]}}}
+            if "translations" in query:
+                return {"mod": {"translations": []}}
+            return {"mod": {"name": "Synthetic", "adultContent": False}}
+        with mock.patch.object(modops, "nexus_files", return_value=[]), \
+             mock.patch.object(modops, "nexus_query",
+                               side_effect=fake_nexus_query):
+            info = add.nexus_metadata(888)
+        self.assertEqual(["Dawnguard", "Dragonborn"],
+                         [row["name"] for row in info["requirements"]])
+        self.assertTrue(all(row["externalRequirement"]
+                            for row in info["requirements"]))
+        self.assertFalse(info.get("requirements_unverified"))
+        self.assertEqual(3, len(queries))
+
+
 if __name__ == "__main__":
     unittest.main()

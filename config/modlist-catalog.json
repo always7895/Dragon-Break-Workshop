@@ -4650,6 +4650,7 @@
   {
    "name": "Open Animation Replacer 3.2.1",
    "enabled": true,
+   "protected_framework": true,
    "priority": 67,
    "kind": "nexus",
    "modid": 92109,
@@ -9834,6 +9835,7 @@
   {
    "name": "CHT - USSEP and Core Fixes",
    "enabled": true,
+   "protected_framework": true,
    "priority": 171,
    "kind": "translation",
    "modid": 0,
@@ -15034,7 +15036,10 @@
    "requires": [],
    "cht": null,
    "runtime_evidence": "Official indexed archive contents:0 DLL files; asset/BOS plugin mod, no custom SKSE DLL requiring1.7.104 build. Existing required framework runtime remains its catalogue responsibility.",
-   "why": "Bucket model and material replacement.",
+   "why": "Bucket model and material replacement; bucket02b.nif references missing Bucket02.dds; vanilla mesh used.",
+   "exclude_files": [
+    "meshes/clutter/bucket02b.nif"
+   ],
    "variants": {
     "4k": 192380,
     "2k": 192381,
@@ -21913,6 +21918,7 @@
   },
   {
    "name": "Pandora Behaviour Engine v5.0.0-beta",
+   "protected_framework": true,
    "enabled": true,
    "priority": 513,
    "kind": "github",
@@ -25587,6 +25593,7 @@
   },
   {
    "name": "Sound Record Distributor 1.5.4",
+   "protected_framework": true,
    "enabled": true,
    "priority": 614,
    "kind": "nexus",
@@ -25996,6 +26003,7 @@
   },
   {
    "name": "FormList Manipulator 1.7.0.1",
+   "protected_framework": true,
    "enabled": true,
    "priority": 621,
    "kind": "nexus",
@@ -26754,6 +26762,7 @@
   {
    "name": "Unofficial Skyrim Special Edition Patch - USSEP",
    "enabled": true,
+   "protected_framework": true,
    "priority": 651,
    "kind": "local",
    "modid": 0,
@@ -27069,6 +27078,7 @@
   },
   {
    "name": "XP32 Maximum Skeleton Special Extended - XPMSSE",
+   "protected_framework": true,
    "enabled": true,
    "priority": 669,
    "kind": "nexus",
@@ -30285,6 +30295,7 @@
   },
   {
    "name": "Community Shaders 1.9.1",
+   "protected_framework": true,
    "enabled": true,
    "priority": 745,
    "kind": "nexus",
@@ -33161,6 +33172,7 @@
   {
    "name": "SkyUI",
    "enabled": true,
+   "protected_framework": true,
    "priority": 824,
    "kind": "nexus",
    "modid": 12604,
@@ -33207,6 +33219,7 @@
   },
   {
    "name": "PGPatcher 2.4.0",
+   "protected_framework": true,
    "enabled": true,
    "priority": 827,
    "kind": "github",
@@ -33534,6 +33547,7 @@
   },
   {
    "name": "Description Framework 3.0.0",
+   "protected_framework": true,
    "kind": "nexus",
    "modid": 105799,
    "fileid": 811979,
@@ -33643,6 +33657,7 @@
   },
   {
    "name": "Scrambled Bugs 21",
+   "protected_framework": true,
    "kind": "nexus",
    "modid": 43532,
    "fileid": 368378,
@@ -36207,6 +36222,7 @@
   {
    "name": "Address Library for SKSE Plugins",
    "enabled": true,
+   "protected_framework": true,
    "priority": 874,
    "kind": "nexus",
    "modid": 32444,
@@ -36949,6 +36965,7 @@
   {
    "name": "powerofthree's Tweaks 1.17.1 1.7.99+",
    "enabled": true,
+   "protected_framework": true,
    "priority": 918,
    "kind": "nexus",
    "modid": 51073,
@@ -37306,6 +37323,7 @@
   {
    "name": "powerofthree's Papyrus Extender 6.5.2 1.7.99+",
    "enabled": true,
+   "protected_framework": true,
    "priority": 932,
    "kind": "nexus",
    "modid": 22854,
@@ -37354,6 +37372,7 @@
   {
    "name": "ConsoleUtilSSE NG",
    "enabled": true,
+   "protected_framework": true,
    "priority": 935,
    "kind": "nexus",
    "modid": 76649,
@@ -37369,6 +37388,7 @@
   {
    "name": "PapyrusUtil AE SE - Scripting Utility Functions 4.8",
    "enabled": true,
+   "protected_framework": true,
    "priority": 936,
    "kind": "nexus",
    "modid": 13048,
@@ -37384,6 +37404,7 @@
   {
    "name": "MCM Helper 1.6.3",
    "enabled": true,
+   "protected_framework": true,
    "priority": 937,
    "kind": "nexus",
    "modid": 53000,
@@ -37463,6 +37484,7 @@
   {
    "name": "SSE Engine Fixes 7.0.21",
    "enabled": true,
+   "protected_framework": true,
    "priority": 942,
    "kind": "github",
    "modid": 17230,
@@ -37490,6 +37512,7 @@
   },
   {
    "name": "SKSE Menu Framework 3.23 1.7.104",
+   "protected_framework": true,
    "enabled": true,
    "priority": 944,
    "kind": "nexus",
@@ -37596,6 +37619,7 @@
   {
    "name": "JContainers SE 4.3.2 1.7.104",
    "enabled": true,
+   "protected_framework": true,
    "priority": 951,
    "kind": "nexus",
    "modid": 16495,
@@ -39230,6 +39254,7 @@
   {
    "name": "Spell Perk Item Distributor 7.3.3",
    "enabled": true,
+   "protected_framework": true,
    "priority": 1004,
    "kind": "nexus",
    "modid": 36869,
@@ -39362,6 +39387,7 @@
   },
   {
    "name": "Keyword Item Distributor 4.1.0 1.7.99+",
+   "protected_framework": true,
    "enabled": true,
    "priority": 1008,
    "kind": "github",
@@ -39678,6 +39704,7 @@
   },
   {
    "name": "Base Object Swapper 3.5.0 1.7.99+",
+   "protected_framework": true,
    "enabled": true,
    "priority": 1014,
    "kind": "nexus",
@@ -39693,6 +39720,7 @@
   },
   {
    "name": "SkyPatcher 8.0.1",
+   "protected_framework": true,
    "enabled": true,
    "priority": 1015,
    "kind": "nexus",
@@ -40361,6 +40389,7 @@
   {
    "name": "Bug Fixes SSE 10",
    "enabled": true,
+   "protected_framework": true,
    "priority": 1055,
    "kind": "nexus",
    "modid": 33261,

@@ -165,13 +165,15 @@ def nexus_metadata(modid):
             "query($id:ID!){mod(modId:$id,gameId:1704)"
             "{modRequirements{nexusRequirements(count:40)"
             "{nodes{modId modName url externalRequirement}}"
-            "dlcRequirements{dlcName}}}}",
+            "dlcRequirements{gameExpansion{name}}}}}",
             {"id": str(modid)})
         item = (result.get("mod") or {}).get("modRequirements") or {}
         nexus = item.get("nexusRequirements") or {}
         info["requirements"] = (nexus.get("nodes") or []) if isinstance(nexus, dict) else []
         info["requirements"] += [
-            {"name": d.get("dlcName", "DLC"), "externalRequirement": True}
+            {"name": (d.get("gameExpansion") or {}).get("name") or "DLC",
+             "dlcName": (d.get("gameExpansion") or {}).get("name") or "DLC",
+             "externalRequirement": True}
             for d in item.get("dlcRequirements") or [] if isinstance(d, dict)]
     except (modops.ModopsError, ValueError, TypeError, KeyError):
         info["requirements_unverified"] = True

@@ -1047,6 +1047,89 @@ def assemble_fomod(extracted: Path, target: Path, rules: dict, entry: dict, acti
     return answers
 
 
+def normalized_exclusions(entry):
+    """Validate Data-relative, post-FOMOD loose-asset exclusions.
+
+    Paths refer to the staged Data root after FOMOD/variant selections,
+    not to paths inside an unexpanded archive. No plugins, required payloads,
+    executable/script binaries or archive containers may be excluded.
+    """
+    raw = entry.get("exclude_files", [])
+    if not isinstance(raw, list):
+        raise ModopsError("INVALID_EXCLUDE_FILES: expected a list")
+    declared = {archive_member(name).casefold()
+                for key in ("plugins", "required_files")
+                for name in entry.get(key, ())}
+    forbidden = {".esp", ".esm", ".esl", ".bsa", ".ba2", ".dll", ".pex"}
+    paths, seen = [], set()
+    for item in raw:
+        if not isinstance(item, str) or "\\" in item:
+            raise ModopsError("INVALID_EXCLUDE_FILES: forward-slash relative paths only")
+        try:
+            normalized = archive_member(item)
+        except ModopsError as exc:
+            raise ModopsError("INVALID_EXCLUDE_FILES: " + str(exc)) from exc
+        if (normalized.casefold() in declared or
+                Path(normalized).suffix.casefold() in forbidden):
+            raise ModopsError("INVALID_EXCLUDE_FILES: required or executable path " +
+                              normalized)
+        if normalized.casefold() in seen:
+            raise ModopsError("INVALID_EXCLUDE_FILES: duplicate path " + normalized)
+        seen.add(normalized.casefold())
+        paths.append(normalized)
+    return paths
+
+
+def _remove_excluded_files(staged: Path, entry: dict):
+    """Delete only existing, fully validated staged files before publication."""
+    exclusions = normalized_exclusions(entry)
+    if not exclusions:
+        return []  # no new staged payload walk for ordinary installs
+    files = {}
+    for file in staged.rglob("*"):
+        if _is_link(file):
+            raise ModopsError("EXCLUDE_UNVERIFIED: staged payload contains a link")
+        if file.is_file():
+            files[file.relative_to(staged).as_posix().casefold()] = file
+    selected = []
+    for name in exclusions:
+        path = files.get(name.casefold())
+        if path is None:
+            # The new archive no longer ships the undesired asset. Keeping
+            # its exclusion in the receipt avoids a perpetual reinstall.
+            print("[install] EXCLUDE_FILE_NOT_IN_ARCHIVE: " + name +
+                  " (already absent; skip)")
+            continue
+        selected.append(path)
+    for path in selected:
+        path.unlink()
+    return exclusions
+
+
+def _excluded_payload_reappeared(folder: Path, entry: dict):
+    """Case-insensitive read-only presence test; errors fail closed to reinstall."""
+    for relative in normalized_exclusions(entry):
+        path = folder
+        try:
+            for part in relative.split("/"):
+                if _is_link(path):
+                    return True
+                if not path.is_dir():
+                    path = None
+                    break
+                path = next((child for child in path.iterdir()
+                             if child.name.casefold() == part.casefold()), None)
+                if path is None:
+                    break
+            if path is not None and (path.exists() or _is_link(path)):
+                return True
+        except (OSError, ValueError) as exc:
+            print(f"[install] {entry['name']}: excluded path unverifiable "
+                  f"({type(exc).__name__}: {exc}); reinstalling")
+            return True
+    return False
+
+
 def installed_meta(ctx: Context, entry: dict):
     folder = ctx.mo2 / "mods" / entry["name"]
     meta = folder / ".modops-install.json"
@@ -1062,6 +1145,7 @@ def missing_payload(folder: Path, entry: dict):
     """Check this mod's own root plugins and declared paths, case-insensitively."""
     missing = []
     paths = list(entry.get("plugins", [])) + list(entry.get("required_files", []))
+    normalized_exclusions(entry)  # validate even without requested omissions
     seen = set()
     for relative in paths:
         parts = archive_member(relative).split("/")
@@ -1121,6 +1205,18 @@ def requires_install(ctx: Context, entry: dict, *, update=False):
         if missing_payload(folder, entry):
             return True
         meta = installed_meta(ctx, entry)
+        if sorted(p.casefold() for p in meta.get("excluded", [])) != sorted(
+                p.casefold() for p in normalized_exclusions(entry)):
+            return True
+        if _excluded_payload_reappeared(folder, entry):
+            notified = getattr(ctx, "_exclusion_reinstall_notified", None)
+            if notified is None:
+                notified = set()
+                ctx._exclusion_reinstall_notified = notified
+            if entry["name"].casefold() not in notified:
+                print(f"[install] {entry['name']}: excluded loose asset returned; reinstalling")
+                notified.add(entry["name"].casefold())
+            return True
         if "reinstall" in entry and meta.get("reinstall") != entry["reinstall"]:
             return True
         if (entry.get("kind") == "nexus" and meta.get("fileid") is not None
@@ -1326,6 +1422,7 @@ def install_one(ctx: Context, entry: dict, archive: Path, *, expected_sha256=Non
         staged.mkdir()
         choices = assemble_fomod(unpacked, staged, ctx.rules, entry,
                                  active_file=lambda rel: fomod_file_active(ctx, rel))
+        excluded = _remove_excluded_files(staged, entry)
         if choices:
             print(f"  {name}: FOMOD " + "; ".join(choices))
         if not any(p.is_file() for p in staged.rglob("*")):
@@ -1334,7 +1431,7 @@ def install_one(ctx: Context, entry: dict, archive: Path, *, expected_sha256=Non
             "name": name, "kind": entry.get("kind"), "modid": entry.get("modid"),
             "fileid": entry.get("fileid"), "version": entry.get("version"),
             "archive": archive.name, "sha256": digest, "fomod": choices,
-            "reinstall": entry.get("reinstall"),
+            "reinstall": entry.get("reinstall"), "excluded": excluded,
         })
         if target.exists():
             shutil.rmtree(target)
@@ -1523,6 +1620,7 @@ def resolve_nexus(ctx: Context, entries, wait_seconds=None, excluded=(), *, on_r
     print(f"[acquire] {len(entries)} Nexus files; manual download only")
     deadline=(time.monotonic()+wait_seconds) if wait_seconds is not None else None
     last_missing=None
+    last_page_missing=None
     opened=False
     excluded={str(Path(x).resolve()).casefold() for x in excluded}
     while len(resolved)<len(pending):
@@ -1592,10 +1690,11 @@ def resolve_nexus(ctx: Context, entries, wait_seconds=None, excluded=(), *, on_r
             print(f"[acquire] identified {len(resolved)}/{len(pending)} Nexus archives by MD5")
             last_missing=missing
         page=ctx.downloads/"modops-nexus-click.html"
-        if len(pending) > 25:
+        if last_page_missing is None or missing != last_page_missing:
+            # Full-page progress includes verified and still-missing entries,
+            # including the final MD5-verified arrival.
             nexus_click_page(entries, page, arrived=resolved)
-        elif missing:
-            nexus_click_page([e for e in entries if (int(e["modid"]), int(e["fileid"])) in missing], page)
+            last_page_missing = set(missing)
         if not missing:
             # Recheck the final handoff as well as install_one's pre-extraction check.
             for key, archive in resolved.items():
@@ -3729,6 +3828,145 @@ def post_cht_capacity_gate(ctx, capacity_fn):
     return result
 
 
+def run_texture_qa(ctx, entries, *, changed_mods=()):
+    """Best-effort advisory: never let texture QA interrupt a go."""
+    try:
+        from modops_textures import texture_qa, summary as textures_summary
+        texture_report = texture_qa(ctx, entries, changed_mods=changed_mods)
+        write_json(ctx.profile_dir / "modops-textures.json", texture_report)
+        print(textures_summary(texture_report))
+        return texture_report
+    except Exception as exc:
+        print(f"[textures] QA skipped: {type(exc).__name__}: {exc}")
+        report = {"schema": "modops.textures.v2", "status": "ERROR",
+                  "error_type": type(exc).__name__, "reason": str(exc),
+                  "rows": [], "purple_count": 0,
+                  "degraded_count": 0, "unreachable_count": 0}
+        try:
+            write_json(ctx.profile_dir / "modops-textures.json", report)
+        except Exception:
+            pass
+        return report
+
+
+def _go_process_start(pid):
+    """Return Windows process creation FILETIME, None when gone, or unknown.
+
+    Never call os.kill(pid, 0) on Windows: the OS signal backend may terminate
+    the target instead of merely probing its existence.
+    """
+    if type(pid) is not int or pid < 1:
+        return "unknown"
+    if os.name == "nt":
+        from ctypes import wintypes
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        kernel.OpenProcess.restype = wintypes.HANDLE
+        handle = kernel.OpenProcess(0x1000, False, pid)
+        if not handle:
+            return None if ctypes.get_last_error() in (87, 1168) else "unknown"
+        try:
+            created, exited, kernel_time, user_time = (wintypes.FILETIME(),
+                wintypes.FILETIME(), wintypes.FILETIME(), wintypes.FILETIME())
+            kernel.GetProcessTimes.argtypes = [wintypes.HANDLE,
+                ctypes.POINTER(wintypes.FILETIME), ctypes.POINTER(wintypes.FILETIME),
+                ctypes.POINTER(wintypes.FILETIME), ctypes.POINTER(wintypes.FILETIME)]
+            kernel.GetProcessTimes.restype = wintypes.BOOL
+            kernel.GetExitCodeProcess.argtypes = [wintypes.HANDLE,
+                                                  ctypes.POINTER(wintypes.DWORD)]
+            kernel.GetExitCodeProcess.restype = wintypes.BOOL
+            status = wintypes.DWORD()
+            if (not kernel.GetExitCodeProcess(handle, ctypes.byref(status)) or
+                    not kernel.GetProcessTimes(handle, ctypes.byref(created),
+                        ctypes.byref(exited), ctypes.byref(kernel_time),
+                        ctypes.byref(user_time))):
+                return "unknown"
+            if status.value != 259:  # STILL_ACTIVE
+                return None
+            return (created.dwHighDateTime << 32) | created.dwLowDateTime
+        finally:
+            kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+            kernel.CloseHandle(handle)
+    # POSIX test/runtime fallback: /proc stat field 22 is process start time.
+    try:
+        raw = (Path("/proc") / str(pid) / "stat").read_text(encoding="ascii")
+        return int(raw.rsplit(")", 1)[1].split()[19])
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError, IndexError):
+        return "unknown"
+
+
+def _go_lock_paths(ctx):
+    """Stable OS-lock path, outside the profile snapshot/restore boundary."""
+    stem = hashlib.sha256(ctx.profile.casefold().encode("utf-8")).hexdigest()[:20]
+    folder = ctx.mo2 / "modops" / "locks"
+    return folder / (stem + ".lock"), folder / (stem + ".json")
+
+
+def _exclusive_go_profile(run):
+    """OS-held one-byte profile lock; never unlink or PID-reclaim the lock."""
+    from functools import wraps
+
+    @wraps(run)
+    def locked(args):
+        context = Context(args)
+        if context.dry:
+            return run(args)  # dry-run is read-only
+        lock, info = _go_lock_paths(context)
+        lock.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(str(lock), os.O_RDWR | os.O_CREAT |
+                     getattr(os, "O_BINARY", 0), 0o600)
+        held = False
+        try:
+            # The OS kernel, not a JSON PID record, owns the critical section.
+            os.lseek(fd, 0, os.SEEK_SET)
+            try:
+                if os.name == "nt":
+                    import msvcrt
+                    msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                held = True
+            except OSError as exc:
+                try:
+                    record = load_json(info)
+                    pid = record.get("pid") if isinstance(record, dict) else None
+                except (OSError, ValueError, TypeError):
+                    pid = None
+                label = str(pid) if type(pid) is int and pid > 0 else "unknown"
+                message = ("[go] another go is running for profile " +
+                           context.profile + " (pid " + label + ")")
+                safe_go_failure_notice(message)
+                raise ModopsError(message) from exc
+            # Diagnostic record only; invalid, partial, stale, or inaccessible
+            # .json is NEVER lock evidence and never prevents a future go.
+            try:
+                write_json(info, {
+                    "pid": os.getpid(),
+                    "process_start": _go_process_start(os.getpid()),
+                    "started_utc": now()})
+            except (OSError, ValueError, TypeError):
+                safe_go_failure_notice("[go] warning: optional lock metadata unavailable")
+            return run(args)
+        finally:
+            try:
+                if held:
+                    os.lseek(fd, 0, os.SEEK_SET)
+                    if os.name == "nt":
+                        import msvcrt
+                        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+                    else:
+                        import fcntl
+                        fcntl.flock(fd, fcntl.LOCK_UN)
+            finally:
+                os.close(fd)  # process death also releases the byte lock
+
+    return locked
+
+
+@_exclusive_go_profile
 def run_go(args):
     from modops_stability import (
         baseline_status, capacity, tune, skse_scan, loot_sort, LOOT_PIN,
@@ -3738,6 +3976,16 @@ def run_go(args):
     entries = read_catalogue(ctx)
     print("[build] " + build_identity())
     if ctx.dry:
+        # Only recorded metadata may be consulted on an offline dry run.
+        requirement_cache = ctx.profile_dir / "modops-requirements-cache.json"
+        if requirement_cache.is_file():
+            try:
+                from modops_requirements import audit as requirements_audit, print_summary
+                _, requirement_preview = requirements_audit(
+                    ctx, offline=True, persist=False)
+                print(print_summary(requirement_preview))
+            except Exception as exc:
+                print("[requirements] audit unavailable: " + type(exc).__name__)
         print(f"DRY-RUN: {len(entries)} enabled entries for Skyrim {RUNTIME}; nothing written")
         for index,phase in enumerate(STEPS,1):
             print(f"{index}. {phase}")
@@ -3760,6 +4008,22 @@ def run_go(args):
     observed=file_version(ctx.game/"SkyrimSE.exe")
     if not (observed==RUNTIME or observed.startswith(RUNTIME+".")):
         raise ModopsError(f"game runtime {observed} is not {RUNTIME}")
+    from modops_requirements import curated_only
+    requirements_report = {"summary": {"satisfied": 0, "auto_added": 0,
+                           "waiting_for_download": 0, "blocked": 0},
+                           "parents": [], "fallback": True}
+    try:
+        from modops_requirements import audit as requirements_audit, print_summary
+        audited, requirements_report = requirements_audit(ctx)
+        entries = audited
+        print(print_summary(requirements_report))
+    except Exception as exc:
+        print("[requirements] audit unavailable: " + type(exc).__name__)
+        entries = curated_only(ctx, read_catalogue(ctx))
+    # A capacity failure is a safety gate, never an optional audit failure.
+    # Recheck both audited candidates and any curated fallback, including
+    # candidates published before a failed audit.
+    enforce_install_budget(ctx, entries)
     skylink_found=modops_worldqa.skylink_profile_warning(ctx)
     if skylink_found:
         print("[warning] SkyLink plugin active outside the QA launch ("+", ".join(skylink_found)+"): disable it; it is QA-only.")
@@ -3843,18 +4107,113 @@ def run_go(args):
                   "use grass --execute to generate it or enable its consumer configuration")
         return grass
 
+    waiting_parents = []
+    waiting_refusal = None
+    refused_names = set()
     try:
         print("[install] import verified arrivals into original MO2/new owned profile")
+        if not requirements_report.get("fallback"):
+            from modops_requirements import deactivate_waiting_parents
+            try:
+                waiting_parents = deactivate_waiting_parents(ctx, entries)
+            except ModopsError as exc:
+                # Do not touch the active profile, but do not strand a newly
+                # accepted Nexus prerequisite without its manual click page.
+                waiting_refusal = str(exc)
+                refused_names = set(getattr(exc, "affected", ()))
+                print("[requirements] REFUSED unsafe deactivation: " +
+                      waiting_refusal + "; offering required Nexus downloads")
+        if waiting_refusal is not None:
+            # H1: refusing a dangerous *deactivation* is not refusing go.
+            # Keep the installed parent/CHT owners as-is and let the normal
+            # verified on_ready installer receive new dependencies.
+            print("[requirements] WARNING: unsafe deactivation skipped; " +
+                  "parents kept as they were: " + waiting_refusal)
         (ctx.mo2/"mods").mkdir(parents=True,exist_ok=True)
         ensure_skse(ctx)
         ensure_engine_part2(ctx)
 
+        waiting_arrivals = {}
+        installed_arrivals = set()
+        # A stale directory is not proof of a verified prerequisite. Build the
+        # readiness set from existing receipts; mark each arrival ready only
+        # after install_one succeeds and validates its archive.
+        ready_mods = {row["name"].casefold() for row in entries
+                      if not requires_install(ctx, row)}
         def install_arrival(entry, archive):
-            install_one(ctx, entry, archive,
-                        replace=(ctx.mo2/"mods"/entry["name"]).is_dir())
+            waiting_arrivals[entry["name"]] = (entry, archive)
+            # Do not install a parent while any selected requirement is awaiting
+            # its verified archive. The normal Nexus click page is unchanged.
+            changed = True
+            while changed:
+                changed = False
+                for name, (candidate, payload_archive) in list(waiting_arrivals.items()):
+                    if not all(str(required).casefold() in ready_mods
+                               for required in candidate.get("requires", ())):
+                        continue
+                    install_one(ctx, candidate, payload_archive,
+                                replace=(ctx.mo2 / "mods" / candidate["name"]).is_dir())
+                    ready_mods.add(name.casefold())
+                    installed_arrivals.add(name)
+                    del waiting_arrivals[name]
+                    changed = True
 
-        incoming=acquire(ctx,entries,wait_seconds=args.wait_seconds,on_ready=install_arrival)
-        to_install=[e for e in entries if e["name"] in incoming]
+        try:
+            incoming=acquire(
+                ctx, entries,
+                wait_seconds=args.wait_seconds,
+                on_ready=install_arrival)
+        except ModopsError as exc:
+            if (waiting_refusal is None or
+                    not str(exc).startswith("waiting for ") or
+                    "manually clicked Nexus downloads" not in str(exc)):
+                raise
+            # Swallow only when every unresolved exact Nexus archive is a
+            # newly auto-added prerequisite of the specifically refused
+            # parent(s). Unrelated downloads keep normal timeout/rollback.
+            verified = getattr(ctx, "verified_nexus_md5", {})
+            outstanding = [e for e in entries
+                           if e.get("kind") == "nexus" and
+                           e["name"] not in verified and
+                           requires_install(ctx, e)]
+            safe_only = bool(outstanding and refused_names) and all(
+                e.get("auto_requirement_of") and
+                all(str(parent).casefold() in refused_names
+                    for parent in e["auto_requirement_of"])
+                for e in outstanding)
+            if not safe_only:
+                raise
+            incoming = {}
+            print("[requirements] WARNING: " + str(exc))
+        if waiting_arrivals:
+            if waiting_refusal is None:
+                raise ModopsError(
+                    "downloaded parent(s) waiting for required installed mods: " +
+                    ", ".join(sorted(waiting_arrivals)))
+            print("[requirements] WARNING: downloaded mods held for dependencies: " +
+                  ", ".join(sorted(waiting_arrivals)))
+        if waiting_refusal is not None:
+            missing_requirements = [
+                e["name"] for e in entries
+                if e.get("auto_requirement_of") and
+                not (ctx.mo2/"mods"/e["name"]).is_dir()]
+            print("[requirements] waiting for " + str(len(missing_requirements)) +
+                  " new requirement(s): " +
+                  (", ".join(sorted(missing_requirements)) or "none") +
+                  " (parents kept as they were)")
+            if missing_requirements:
+                print("[requirements] WARNING: manual Nexus files outstanding; " +
+                      "review modops-nexus-click.html")
+        if not requirements_report.get("fallback"):
+            try:
+                from modops_requirements import audit_installed_masters, print_summary
+                entries = audit_installed_masters(ctx, entries, requirements_report)
+                print(print_summary(requirements_report))
+            except Exception as exc:
+                print("[requirements] audit unavailable: " + type(exc).__name__)
+                entries = curated_only(ctx, entries)
+        to_install=[e for e in entries
+                    if e["name"] in incoming or e["name"] in installed_arrivals]
         payload = payload_report(ctx, entries, (e["name"] for e in to_install))
         print_incomplete_payload([row for row in payload if row.get("reason")])
         repair_mod_acls(ctx)
@@ -3866,6 +4225,8 @@ def run_go(args):
         write_profile(ctx,entries)
         from modops_size import commit_go_size
         commit_go_size(ctx, load_json(ctx.catalogue))  # same snapshot as profile
+        # Advisory only: errors are reported, never fail installation.
+        run_texture_qa(ctx, entries, changed_mods=touched)
         refresh_grass()
         print("[capacity] 254 full / 4096 light; flag only safe ESPs")
         cap=capacity(ctx,fix=True)
@@ -3971,7 +4332,16 @@ def run_go(args):
         except Exception as exc:
             print(f"[compat] warning: report failed: {exc}")
     except BaseException:
+        # A refused deactivation now continues into the ordinary go path;
+        # a later real install failure still needs the normal snapshot restore.
         restore_go_failure(ctx, tuning, snap)
+        if waiting_parents:
+            try:
+                from modops_requirements import deactivate_waiting_parents
+                deactivate_waiting_parents(ctx, entries)
+            except Exception as exc:
+                print("[requirements] waiting parent re-deactivation failed: " +
+                      type(exc).__name__)
         raise
     print("[baseline] every listed stability component must be installed/enabled")
     baseline=baseline_status(ctx,entries)
@@ -4807,6 +5177,68 @@ def run_plan(args):
     return 0
 
 
+def run_requirements_dry_run(args, *, adapter=None):
+    """Live-metadata audit preview; only its requirements cache may be saved."""
+    if not getattr(args, "dry_run", False):
+        raise ModopsError("requirements command requires --dry-run")
+    from modops_requirements import (
+        audit as requirements_audit, deactivate_waiting_parents)
+    ctx = Context(args)
+    entries, report = requirements_audit(
+        ctx, adapter=adapter, persist=False, cache_only=True,
+        full=bool(getattr(args, "full", False)))
+    print("[requirements] DRY-RUN: catalogue/profile unchanged; cache only" +
+          (" (full coverage until quota)" if getattr(args, "full", False) else ""))
+    for item in report["auto_added"]:
+        print("[requirements] would add " + item["name"] +
+              " for " + item["required_by"])
+    classes = {"keep": 0, "hold": 0, "skip": 0, "warn": 0,
+               "add": len(report["auto_added"])}
+    for item in report["parents"]:
+        state, action, name = item["state"], item.get("action"), item["name"]
+        if state == "BLOCKED":
+            classes["skip"] += 1
+            reasons = item.get("blocking") or [
+                r.get("reason") for r in item.get("requirements", ())
+                if r.get("state") == "UNRESOLVABLE"]
+            print("[requirements] would skip (blocked: " +
+                  (str(reasons[0]) if reasons else "unverified dependency") +
+                  ") " + name)
+        elif action == "KEEP_LAST_GOOD":
+            classes["keep"] += 1
+            print("[requirements] would keep (metadata unavailable) " + name)
+        elif state == "REVIEW":
+            classes["warn"] += 1
+            first = next((r.get("reason") for r in item.get("requirements", ())
+                          if r.get("state") == "REVIEW"), "unverified metadata")
+            print("[requirements] would warn " + name + " (" + str(first) + ")")
+        elif action == "SKIP_THIS_RUN":
+            classes["hold"] += 1
+            print("[requirements] would hold " + name +
+                  " (" + state + ")")
+    mapping = {"keep": "keep_last_good", "hold": "unverified_this_run",
+               "skip": "blocked", "warn": "warned", "add": "auto_added"}
+    for kind, field in mapping.items():
+        if classes[kind] != report["summary"].get(field, classes[kind]):
+            raise ModopsError("requirements dry-run class/summary mismatch: " + field)
+    print("[requirements] dry-run classes: would keep " +
+          str(classes["keep"]) + ", would hold " +
+          str(classes["hold"]) + ", would skip " + str(classes["skip"]) +
+          ", would warn " + str(classes["warn"]) + ", would add " +
+          str(classes["add"]))
+    try:
+        names = deactivate_waiting_parents(ctx, entries, dry_run=True)
+    except ModopsError as exc:
+        print("[requirements] would refuse deactivation: " + str(exc))
+    else:
+        for name in names:
+            print("[requirements] would deactivate " + name)
+    print("[requirements] DRY-RUN summary: " +
+          ", ".join(k + "=" + str(v)
+                    for k, v in sorted(report["summary"].items())))
+    return 0
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     size_parent = argparse.ArgumentParser(add_help=False)
@@ -4899,6 +5331,19 @@ def main(argv=None):
     sort.add_argument("--downloads")
     sort.add_argument("--backup-dir")
     sort.add_argument("--tools-dir")
+    requirements = subs.add_parser(
+        "requirements", parents=[size_parent],
+        help="budgeted metadata audit preview; never applies profile or catalogue edits")
+    requirements.add_argument("--dry-run", action="store_true", required=False)
+    requirements.add_argument("--full", action="store_true",
+                              help="audit all metadata beyond the normal per-run window; "
+                                   "separate full cursor, still stops on Nexus quota")
+    requirements.add_argument("--profile", default="ModOps-Main")
+    requirements.add_argument("--catalog",
+                              default=str(ROOT / "config" / "modlist-catalog.json"))
+    for setting in ("mo2", "game-root", "ini-dir", "downloads",
+                    "backup-dir", "tools-dir"):
+        requirements.add_argument("--" + setting)
     add = subs.add_parser("add", parents=[size_parent],
                           help="screen owner-pasted mod URLs; --apply writes only vetted entries")
     add.add_argument("urls", nargs="*", help="Nexus Skyrim SE or GitHub release URLs")
@@ -4941,6 +5386,8 @@ def main(argv=None):
         if args.command == "add":
             from modops_add import run_add
             return run_add(args)
+        if args.command == "requirements":
+            return run_requirements_dry_run(args)
         if args.command == "restore-compact":
             from modops_compact import restore_compact_cli
             print(json.dumps(restore_compact_cli(Context(args), args.plugin,
