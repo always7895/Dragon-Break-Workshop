@@ -10,45 +10,52 @@ using System.Windows.Forms;
 namespace DragonBreak {
     internal sealed partial class SettingsDialog {
         private readonly CheckBox startup = new CheckBox();
-        private bool? originalStartup;
+        private bool originalStartup;
         private bool startupMismatch;
         private void InitStartupCheck(TableLayoutPanel grid) {
-            // No schtasks query on the WinForms UI thread.
-            startup.Enabled = false;
-            startup.Text = L.Get("signInService", lang) + " (檢查中)";
+            originalStartup = initial.ServiceAutostart;
+            startup.Checked = originalStartup; // default ON even when task is missing
+            startup.Enabled = true;
+            startup.Text = L.Get("signInService", lang);
             startup.AccessibleName = L.Get("signInService", lang);
             startup.ForeColor = Look.Text; startup.BackColor = Look.Background;
             startup.Dock = DockStyle.Fill; startup.TabIndex = 7;
             grid.Controls.Add(startup, 1, 7); grid.SetColumnSpan(startup, 2);
+            if (!originalStartup) return; // explicit opt-out is never queried/registered
             Shown += (sender, e) => {
                 string exe = Application.ExecutablePath;
                 ThreadPool.QueueUserWorkItem(delegate {
-                    StartupTask.TaskState state = StartupTask.TaskState.Unknown;
-                    try { state = StartupTask.Inspect(StartupTask.Run, exe); }
-                    catch (Exception) { }
+                    StartupTask.Inspection inspected = StartupTask.InspectDetail(
+                        StartupTask.Run, exe, StartupTask.CurrentUser);
                     try {
                         BeginInvoke(new Action(delegate {
                             if (IsDisposed) return;
-                            originalStartup = state == StartupTask.TaskState.Unknown ?
-                                (bool?)null : (state != StartupTask.TaskState.Missing);
-                            startupMismatch = state == StartupTask.TaskState.Mismatch;
-                            startup.Checked = originalStartup == true;
-                            startup.Enabled = originalStartup.HasValue;
-                            startup.Text = L.Get("signInService", lang) +
-                                (startupMismatch ? " (需要重新註冊)" :
-                                 !originalStartup.HasValue ? " (Task Scheduler query failed)" : "");
+                            startupMismatch = inspected.State ==
+                                StartupTask.TaskState.Missing ||
+                                inspected.State == StartupTask.TaskState.Mismatch;
+                            if (inspected.State == StartupTask.TaskState.Unknown) {
+                                StartupTask.LastProblem = inspected.Problem;
+                                startup.Text = L.Get("signInService", lang) +
+                                    " (排程狀態未知: " + inspected.Problem + ")";
+                            } else {
+                                startup.Text = L.Get("signInService", lang) +
+                                    (startupMismatch ? " (等待自動重新註冊)" : "");
+                            }
                         }));
                     } catch (InvalidOperationException) { }
                 });
             };
         }
         private bool ApplyStartupPreference() {
-            if (!originalStartup.HasValue ||
-                (!startupMismatch && startup.Checked == originalStartup.Value))
+            if (!startupMismatch && startup.Checked == originalStartup)
                 return true;
-            try { StartupTask.Set(startup.Checked, Application.ExecutablePath, StartupTask.Run); }
-            catch (Exception ex) {
-                MessageBox.Show(this, ex.Message, "Dragon Break Workshop");
+            try {
+                StartupTask.Set(startup.Checked, Application.ExecutablePath, StartupTask.Run);
+                StartupTask.LastProblem = "";
+            } catch (Exception ex) {
+                StartupTask.LastProblem = ex.Message;
+                startup.Text = L.Get("signInService", lang) +
+                    " (排程失敗: " + ex.Message + ")";
                 return false;
             }
             return true;
@@ -82,6 +89,8 @@ namespace DragonBreak {
                 bool available = !service.Running && !searchingPython && sizeStateError == null;
                 start.Enabled = available; addMods.Enabled = available;
                 if (sizeStateError != null) SetStatus("INVALID modops-size.json — Start/Add disabled");
+                else if (!String.IsNullOrWhiteSpace(StartupTask.LastProblem))
+                    SetStatus("自動啟動排程狀態未知: " + StartupTask.LastProblem);
                 else if (service.Running || service.Enabled) SetStatus(service.Status);
                 else SetStatus(L.Get("ready", settings.Language));
             }
@@ -146,9 +155,13 @@ namespace DragonBreak {
             });
         }
         private void OnClosingRun(object sender, FormClosingEventArgs e) {
-            if (e.CloseReason == CloseReason.WindowsShutDown ||
-                e.CloseReason == CloseReason.TaskManagerClosing) {
-                if (service != null) service.NoteWindowsShutdown();
+            if (e.CloseReason == CloseReason.WindowsShutDown) {
+                // QueryEndSession may be cancelled. Wait for WM_ENDSESSION(TRUE)
+                // on the hidden activation window before recording shutdown.
+                return;
+            }
+            if (e.CloseReason == CloseReason.TaskManagerClosing) {
+                if (service != null) service.NoteTaskManagerClose();
                 return;
             }
             if (HideForVerification(e)) return;
@@ -161,9 +174,12 @@ namespace DragonBreak {
             closeAfterStop = true; StopRun(false);
         }
         private bool HideForVerification(FormClosingEventArgs e) {
-            if (e.CloseReason == CloseReason.WindowsShutDown ||
-                e.CloseReason == CloseReason.TaskManagerClosing) {
-                if (service != null) service.NoteWindowsShutdown();
+            if (e.CloseReason == CloseReason.WindowsShutDown) {
+                // A query is not a committed Windows shutdown.
+                return false;
+            }
+            if (e.CloseReason == CloseReason.TaskManagerClosing) {
+                if (service != null) service.NoteTaskManagerClose();
                 return false;
             }
             if ((hideOnClose || (service != null && service.Enabled)) &&

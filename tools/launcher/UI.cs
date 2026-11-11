@@ -304,7 +304,8 @@ namespace DragonBreak { internal static class Look {
             Result = new LauncherSettings { Profile = name, Mo2Root = mo2.Text.Trim(),
                 GameData = game.Text.Trim(), BackupDir = backup.Text.Trim(),
                 Language = language.SelectedIndex == 1 ? "en" : "zh", Play = play.Checked,
-                Size = selectedSize, Service = initial.Service };
+                Size = selectedSize, Service = initial.Service,
+                ServiceAutostart = startup.Checked };
             DialogResult = DialogResult.OK; Close(); } } internal sealed partial class LauncherForm : Form {
         [DllImport("dwmapi.dll")] private static extern int DwmSetWindowAttribute(
             IntPtr window, int attribute, ref int value, int size); private readonly string root;

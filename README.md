@@ -30,33 +30,47 @@ Use `go.cmd --console` for the original elevated Python console; saves are backe
 
 ## 自動驗證服務
 
-在 Dragon Break Workshop 按 **自動驗證** 即開始監看佇列；再次按下可停止監看。
+**預設自動啟動，無須手動執行 runner。** 首次以系統管理員權限啟動
+DragonBreak.exe（UI 或 --service），會自動為目前 Windows 使用者建立
+**DragonBreak Verification Service** 登入工作；往後每次該使用者登入 Windows，
+排程工作自動啟動內建的 DragonBreak.exe --service。當 UI 開啟且
+服務的獨立 Mutex 尚未被持有，UI 也會透過 schtasks /Run 啟動工作。
+服務不依附 UI 行程，因此關閉 UI 不會終止服務。
+
+登入工作從暫存 XML 註冊：使用者 LogonTrigger、HighestAvailable 權限、
+InteractiveToken（不儲存密碼）、IgnoreNew 重複執行政策、
+ExecutionTimeLimit PT0S（**沒有 72 小時執行上限**）、
+電池供電允許啟動與繼續執行，失敗時每 1 分鐘重新啟動（最多 3 次），
+並使用目前 DragonBreak.exe 的絕對路徑及其所在資料夾作為工作目錄。
+日後啟動若發現工作遺失或路徑、設定不相符，會自動重新註冊，
+不需要點選修復或手動建立工作；若排程器回報權限或未知錯誤，
+顯示原因，不會刪除既有工作。
+
+在「設定」中，**登入 Windows 時自動啟動驗證服務** 預設勾選。
+取消勾選時刪除登入工作，並將 service_autostart: false 保存在未追蹤的
+config/local-settings.json；之後啟動不會再自動註冊或執行該工作。
+重新勾選會建立工作並儲存 true。只有已確認的工作狀態才會執行刪除；
+查詢失敗時保留現狀並顯示原因。
+
+排程工作建立後，同一位 Windows 使用者可直接從**不需提權**的命令提示字元啟動，
+不會再跳出 UAC：
+
+    schtasks /Run /TN "DragonBreak Verification Service"
+
 工作列通知區提供 **開啟 / 停止服務 / 結束 / 強制停止本次驗證**；
-`DragonBreak.exe --service` 不顯示主視窗，按「開啟」才顯示。
-驗證時關閉視窗僅隱藏；按「結束」預設 **結束於本次執行完成後**，
-不會中斷 `go`。只有另行按「強制停止本次驗證」並再次確認，
-才以 `taskkill /T /F` 終止程序樹；此操作無法回滾未完成的安裝或設定變更，
-必須檢查 `runner.log`、當次 `run-*.log` 的 `[snapshot]` 記錄並視情況還原快照。
-手動「開始」與佇列驗證共用程序內執行鎖；服務也持有
-`service.lock` 跨工作階段的獨佔檔案鎖，檢查舊 `go-runner.ps1` 程序，
-並原子改名 `request` 為 `request.<pid>` 後才啟動，避免重複消費。
-若佇列日誌暫時鎖住或 `.exit` 無法寫入，保留請求／完成狀態並重試，
-而非默默遺失。
+--service 預設不顯示主視窗。強制停止可能留下未回滾的快照，
+必須查閱當次日誌。程式仍保留手動 **自動驗證** 控制，
+供故障排除使用；同一佇列只能有一個持有獨佔鎖的監看者。
 
-預設監看 `D:\t\runner\request`（由控制端建立），並在
-`D:\t\verify-wt` 執行 `python -B -u tools\modops.py go --profile ModOps-Main --wait-seconds 900`。
-路徑、設定檔及等待秒數可在未追蹤的 `config/local-settings.json` 使用
-`"service": {"queue": "...", "worktree": "...", "profile": "ModOps-Main", "wait_seconds": 900}`
-調整。輸出保留在佇列資料夾的 `runner.log`、`run-<stamp>.log`
-及 `run-<stamp>.exit`；控制端建立 `stop` 檔時，服務會在本次執行完成後停止。
-原來的 `D:\t\runner\start-runner.cmd` / `go-runner.ps1` 保留作為備援，
-請勿讓舊 runner 與新服務同時監看同一佇列。
-
-在「設定」勾選 **登入 Windows 時自動啟動驗證服務** 才會為目前使用者建立
-`DragonBreak Verification Service` 登入工作（最高權限、互動式登入、不儲存密碼）。
-取消勾選會刪除該工作；設定視窗以非同步、唯讀的 `schtasks /Query /XML`
-檢查工作命令是否與目前 `DragonBreak.exe` 路徑相符；路徑改變時顯示
-**需要重新註冊**，按儲存才由使用者明確重新建立，不會在讀取時自行註冊。
+控制端仍只需要在 D:\t\runner\request 建立請求；既有
+D:\t\runner 的 request、stop、service.lock、runner.log、
+run-<stamp>.log、run-<stamp>.exit 格式保持不變。服務在
+D:\t\verify-wt 執行
+python -B -u tools\modops.py go --profile ModOps-Main --wait-seconds 900；
+路徑與等待設定可在 config/local-settings.json 的 service 區塊覆寫：
+queue、worktree、profile、wait_seconds。停用訊號 stop 會在本次驗證完成後
+停止監看；如檢查到舊 go-runner.ps1 行程，內建服務會避免同時消費佇列。
+既有日誌鎖住或 .exit 無法寫入時會保留請求與完成狀態，稍後重試。
 
 ## Modlist size
 
@@ -79,6 +93,7 @@ The report is tied to the original catalogue SHA256 and chosen profile size: a c
 Missing metadata, unverified FOMOD selections, DLL runtime evidence, conflicting overhauls and fixed plugin-capacity limits produce explicit REVIEW/REJECT reasons.
 Translation candidates are separate catalogue entries rather than silently editing the parent's `cht`/`cht_fileid` fields, because each has a distinct approved Nexus file, version evidence and an independent owner checkbox; confirmed translations remain compatible with the existing `Translation` category.
 After approved additions, the owner starts the normal `go`; all Nexus website download clicks remain manual.
+Requirement-audit budgets default to 400 calls / 600 seconds (local-settings overrides); the time limit is checked between Nexus calls, so one retrying call can overrun it by about 10 minutes.
 
 ## Go stages, in execution order
 

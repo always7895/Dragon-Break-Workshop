@@ -35,10 +35,12 @@ namespace DragonBreak { internal static class Program {
             string root = AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\', '/');
             if (!File.Exists(Path.Combine(root, "tools", "modops.py"))) {
                 MessageBox.Show("DragonBreak.exe must be beside tools\\modops.py.", "Dragon Break Workshop");
-                return 2; } bool owner;
-            using (var mutex = new System.Threading.Mutex(true, @"Local\DragonBreak-Launcher", out owner)) {
-                if (!owner) { PostMessage(new IntPtr(65535), ActivateMessage, IntPtr.Zero, IntPtr.Zero);
-                    return 0; } Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+                return 2; }
+            StartupTask.PrepareProcess(root, serviceMode); bool owner;
+            using (var mutex = new System.Threading.Mutex(true, serviceMode ?
+                    StartupTask.ServiceMutex : @"Local\DragonBreak-Launcher", out owner)) {
+                if (!owner) { if (!serviceMode) PostMessage(new IntPtr(65535), ActivateMessage, IntPtr.Zero, IntPtr.Zero); return 0; }
+                Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
                 Application.ThreadException += (s, e) => { OwnedJob.Close();
                     MessageBox.Show("Launcher failed; owned child processes were terminated. " +
                                     e.Exception.Message, "Dragon Break Workshop"); Application.Exit(); };
@@ -127,7 +129,7 @@ namespace DragonBreak { internal static class Program {
             return Tags.TryGetValue(tag, out stage) ? stage : -1; } } internal sealed class LauncherSettings {
         internal string Profile = "ModOps-Main"; internal string Mo2Root = @"E:\Modding\Skyrim\MO2";
         internal string GameData = ""; internal string BackupDir = ""; internal string Language = "zh";
-        internal bool Play; internal int Size = 1000;
+        internal bool Play; internal int Size = 1000; internal bool ServiceAutostart = true;
         internal ServiceOptions Service = new ServiceOptions(); internal static string UserFile {
             get { return Path.Combine(Environment.GetFolderPath(
                 Environment.SpecialFolder.LocalApplicationData), "DragonBreak", "launcher.json"); } }
@@ -135,8 +137,7 @@ namespace DragonBreak { internal static class Program {
             object found; return raw.TryGetValue(key, out found) && found != null ?
                 Convert.ToString(found) : fallback; }
         internal static LauncherSettings Load(string root, string userFile) { var s = new LauncherSettings();
-            var local = JsonStore.Read(Path.Combine(root, "config", "local-settings.json"));
-            var ui = JsonStore.Read(userFile);
+            var local = JsonStore.Read(Path.Combine(root, "config", "local-settings.json")); var ui = JsonStore.Read(userFile);
             if (ui.Count == 0 && !File.Exists(userFile) &&
                 String.Equals(userFile, UserFile, StringComparison.OrdinalIgnoreCase))
             {
@@ -144,7 +145,7 @@ namespace DragonBreak { internal static class Program {
                     Environment.SpecialFolder.LocalApplicationData), "SkyrimModOps", "launcher.json");
                 if (File.Exists(oldSettings)) ui = JsonStore.Read(oldSettings); // read-only migration
             }
-            s.Service = ServiceOptions.Read(local);
+            s.Service = ServiceOptions.Read(local); s.ServiceAutostart = StartupTask.Preferred(local);
             s.Mo2Root = Value(local, "mo2_root", s.Mo2Root);
             s.BackupDir = Value(local, "backup_dir", ""); s.GameData = Value(local, "game_data", "");
             if (String.IsNullOrWhiteSpace(s.GameData)) { string gameRoot = Value(local, "game_root", "");
@@ -166,10 +167,10 @@ namespace DragonBreak { internal static class Program {
                 String.Equals(Path.GetFileName(GameData.TrimEnd('\\', '/')), "Data",
                               StringComparison.OrdinalIgnoreCase)) {
                 local["game_root"] = Path.GetDirectoryName(GameData.TrimEnd('\\', '/')); changed = true; }
+            local["service_autostart"] = ServiceAutostart; changed = true;
             if (changed) JsonStore.Write(localFile, local); var ui = JsonStore.Read(userFile);
             ui["profile"] = Profile; ui["language"] = Language; ui["play"] = Play;
-            ui["size"] = Size;
-            JsonStore.Write(userFile, ui); } } internal static class JsonStore {
+            ui["size"] = Size; JsonStore.Write(userFile, ui); } } internal static class JsonStore {
         internal static Dictionary<string, object> Read(string path) {
             if (!File.Exists(path)) return new Dictionary<string, object>(); try {
                 object value = new JavaScriptSerializer().DeserializeObject(
