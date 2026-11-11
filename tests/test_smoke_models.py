@@ -88,6 +88,17 @@ class ModelsSmoke(unittest.TestCase):
         env = mock.patch.dict(os.environ, {"LOCALAPPDATA": str(self.local)})
         env.start()
         self.addCleanup(env.stop)
+        # The tests inject fake runners; a host without these CLIs on PATH
+        # (the CI runner) must still reach the runner, so resolve a fake path.
+        real_direct = models._direct_executable
+        fake_bin = self.root / "bin"
+        direct_patch = mock.patch.object(
+            models, "_direct_executable",
+            side_effect=lambda name: real_direct(name) or (
+                str(fake_bin / (name + ".exe"))
+                if name in ("claude", "omp") else None))
+        direct_patch.start()
+        self.addCleanup(direct_patch.stop)
         self.omp_agent = self.root / ".omp" / "profiles" / "modops" / "agent"
         profile_patch = mock.patch.object(
             models, "_omp_profile_agent", return_value=self.omp_agent)
