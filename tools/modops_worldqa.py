@@ -15,10 +15,12 @@ input and no keyboard-layout dependence. sStartingConsoleCommand is not used: on
 referenced reader (offline scan) runs when the main loop ends, not at the main menu. A launch whose
 CocOnLoad.dll "loaded correctly" ends UNVERIFIED COC_PLUGIN_NOT_LOADED.
 
-World evidence is the Papyrus.0.log pair "VM is freezing..." then "VM is thawing..." written after this
-launch. Whether COC On Load's `coc` writes that pair is uncalibrated (WORLD_SIGNAL_CALIBRATED), so
-until one supervised live run proves it a run that reaches the signal and survives ends UNVERIFIED,
-never PASS.
+COC On Load's actual in-world signal is a dense Papyrus.0.log initialization burst after
+this launch's command[coc riverwood] line in CocOnLoad.log, followed by script activity 20+ seconds
+later; the older "VM is freezing..."/"VM is thawing..." pair does not appear with this plugin.
+Controller service run-20261112-030944 (2026-11-12) reached Riverwood and walked; its captured
+frames, foreground timeline, and idle CPU readings calibrate deterministic WORLD_PASS checks.
+The legacy VM-pair path remains uncalibrated, never automatically promoted to PASS.
 
 With the System One live advisor (LiveAdvisor, `review=True`) the Skyrim window is also judged while it runs;
 the answers are only evidence under "advisor" in modops-world.json and never set a status or a reason.
@@ -36,6 +38,7 @@ import ctypes
 import datetime as dt
 import http.client
 import json
+import math
 import os
 import re
 import shutil
@@ -54,12 +57,9 @@ from modops_shared import atomic_replace_bytes
 # ---- scenario -------------------------------------------------------------------------------
 
 SCENARIO_CELL = "riverwood"
-# False until one supervised live run shows that COC On Load's `coc` from the main menu writes the
-# Papyrus freezing/thawing pair and that the walk then runs in a loaded cell. While False, no run is PASS.
-# Flip rule (read modops-world.json of that run): evidence.coc_on_load.loaded is true; the pair's own
-# Papyrus timestamps (evidence.papyrus.events[].line_t, seconds since launch) fall after the
-# `data_loaded` timeline entry; walk.status == "DONE" with evidence.foreground showing Skyrim during the
-# walk; and the `arrival` screenshot shows Riverwood.
+# Legacy VM freezing/thawing pair only: still uncalibrated because COC On Load
+# does not emit it. The real papyrus_activity path uses evaluate_world_calibration()
+# and the 2026-11-12 service run-20261112-030944 evidence independently.
 WORLD_SIGNAL_CALIBRATED = False
 WORLD_TIMEOUT = 300      # seconds from main-menu settle to the world signal
 WORLD_SETTLE = 20        # seconds after the signal before the walk; calibrate with the live run above
@@ -815,14 +815,9 @@ def coc_command_time(ctx, since):
     COC On Load writes `command[coc riverwood]` to its own CocOnLoad.log beside skse64.log
     (live run 2026-11-12: skse64.log never holds it), so that log is read first.
     """
-    lines = _coc_log_lines(ctx, since)
-    path = Path(ctx.ini) / "SKSE" / "skse64.log"
-    try:
-        if path.stat().st_mtime >= since:
-            lines = lines + path.read_text(encoding="utf-8", errors="replace").splitlines()
-    except OSError:
-        pass
-    for row in reversed(lines):
+    # Never accept skse64.log as proof: the current COC On Load plugin
+    # writes its command only to its own CocOnLoad.log.
+    for row in reversed(_coc_log_lines(ctx, since)):
         if "command[coc riverwood]" not in row.casefold():
             continue
         match = _COC_STAMP.match(row)
@@ -993,6 +988,31 @@ def _skyrim_hwnd(pid):
     return max(found)[1] if found else None
 
 
+def owned_skyrim_window_hung(pid):
+    """Read-only main-thread responsiveness of this PID's own HWND.
+
+    IsHungAppWindow returns true for an unresponsive message pump (roughly 5s).
+    An absent HWND, unsupported platform or Win32 failure is UNKNOWN, never
+    proof of responsiveness.
+    """
+    result = {"source": "IsHungAppWindow", "window_found": False,
+              "hung": None}
+    if os.name != "nt":
+        return dict(result, error="WINDOWS_ONLY")
+    try:
+        from ctypes import wintypes
+        hwnd = _skyrim_hwnd(pid)
+        if not hwnd:
+            return dict(result, error="SKYRIM_HWND_NOT_FOUND")
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        user32.IsHungAppWindow.argtypes = (wintypes.HWND,)
+        user32.IsHungAppWindow.restype = wintypes.BOOL
+        return {"source": "IsHungAppWindow", "window_found": True,
+                "hung": bool(user32.IsHungAppWindow(hwnd))}
+    except (AttributeError, OSError, ValueError, TypeError) as exc:
+        return dict(result, error=type(exc).__name__)
+
+
 def _thread_dpi_aware():
     """Make only the calling (capture) thread report real pixels: no process-wide DPI change.
     PER_MONITOR_AWARE_V2 (-4); on Windows builds without the call the size may be DPI-scaled."""
@@ -1079,6 +1099,307 @@ def _decimate(width, height, rgb, max_width):
     return out_w, -(-height // step), bytes(out)
 
 
+def frame_metrics(width, height, rgb):
+    """Deterministic 16x9 luminance grid from raw RGB before PNG encoding.
+
+    Each cell samples a regular 4x4 sub-grid: 2,304 source pixels total,
+    independent of resolution. The standard-library mean and spread are
+    measurements of that sample, not an image recognition model.
+    """
+    if (type(width) is not int or type(height) is not int or
+            width < 1 or height < 1 or len(rgb) != width * height * 3):
+        raise ValueError("invalid RGB frame for calibration")
+    cells, samples = [], []
+    for gy in range(9):
+        for gx in range(16):
+            values = []
+            for sy in range(4):
+                y = min(height - 1, ((gy * 4 + sy) * 2 + 1) * height // 72)
+                for sx in range(4):
+                    x = min(width - 1, ((gx * 4 + sx) * 2 + 1) * width // 128)
+                    pos = (y * width + x) * 3
+                    lum = (77 * rgb[pos] + 150 * rgb[pos + 1] +
+                           29 * rgb[pos + 2] + 128) // 256
+                    values.append(lum)
+            cells.append(round(sum(values) / 16, 2))
+            samples.extend(values)
+    return {"mean_luma": round(statistics.mean(samples), 2),
+            "spread_luma": round(statistics.pstdev(samples), 2),
+            "grid_size": [16, 9], "grid": cells,
+            "sample_count": len(samples)}
+
+
+def _paired_grids(first, second):
+    """Same-sized finite 16x9 luminance grids; never accept NaN/Inf."""
+    a, b = first.get("grid"), second.get("grid")
+    if (not isinstance(a, list) or not isinstance(b, list) or
+            len(a) != 144 or len(b) != 144 or
+            any(type(v) not in (int, float) or not math.isfinite(v)
+                for v in a + b) or
+            first.get("grid_size") != [16, 9] or
+            second.get("grid_size") != [16, 9]):
+        raise ValueError("missing or incompatible screenshot luminance grids")
+    return a, b
+
+
+def grid_luminance_difference(first, second):
+    """Mean absolute change across corresponding 16x9 cell luminances."""
+    a, b = _paired_grids(first, second)
+    return round(sum(abs(x - y) for x, y in zip(a, b)) / 144, 3)
+
+
+def grid_shape_correlation(first, second):
+    """Pearson correlation of normalized 16x9 grid shapes (brightness invariant).
+
+    A uniform grid has zero spread and cannot provide movement proof.
+    """
+    a, b = _paired_grids(first, second)
+    ma, mb = sum(a) / len(a), sum(b) / len(b)
+    ca, cb = [v - ma for v in a], [v - mb for v in b]
+    va, vb = sum(x * x for x in ca), sum(y * y for y in cb)
+    if va < 1e-8 or vb < 1e-8:
+        raise ValueError("uniform grid cannot prove shape change")
+    corr = sum(x * y for x, y in zip(ca, cb)) / math.sqrt(va * vb)
+    return round(max(-1.0, min(1.0, corr)), 6)
+
+
+# Controller calibration, service run-20261112-030944 (2026-11-12).
+# Arrival: mean 35.88, spread 41.18; real walk grid delta 29.199,
+# normalized shape correlation -0.21. No-input idle delta 24.497 and corr 0.92.
+# A large raw delta alone is not evidence of physical movement.
+WORLD_MIN_LUMA = 15.0               # COC arrival only
+WORLD_MIN_SPREAD = 12.0             # COC arrival only
+WORLD_BLACK_FLOOR_LUMA = 3.0        # after-walk and final
+WORLD_BLACK_FLOOR_SPREAD = 3.0
+WORLD_MIN_GRID_CHANGE = 12.0
+WORLD_MAX_WALK_SHAPE_CORR = 0.6
+WORLD_MIN_IDLE_FRAME_CHANGE = 0.0   # must be strictly greater than zero
+WORLD_MIN_IDLE_CPU_PER_WALL = 0.5   # core seconds / wall second
+
+
+def evaluate_world_calibration(world, *, archival_replay=False):
+    """Fail-closed live Riverwood gate, independent of System One.
+
+    Live callers require a measured IsHungAppWindow reading at idle_end.
+    archival_replay is only for copied historical run-1 artifacts, which
+    predate that measurement; the exception is explicit in checks and MUST
+    NOT be used by the live probe. Live run-2 is the final runtime proof.
+    """
+    evidence = world.get("evidence") or {}
+    timeline = evidence.get("timeline") or []
+    activity = evidence.get("papyrus_activity") or {}
+    coc = evidence.get("coc_on_load") or {}
+    checks = {}
+
+    def check(name, good, actual, required):
+        checks[name] = {"passed": bool(good), "actual": actual,
+                        "required": required}
+
+    def num(value):
+        return float(value) if type(value) in (int, float) and value == value else None
+
+    def moment(name):
+        entries = [num(e.get("t")) for e in timeline
+                   if isinstance(e, dict) and e.get("event") == name]
+        return entries[0] if len(entries) == 1 else None
+
+    try:
+        launched = dt.datetime.fromisoformat(evidence["launched_at"]).timestamp()
+    except (KeyError, TypeError, ValueError, OverflowError):
+        launched = None
+    data_t = moment("data_loaded")
+    signal_t = moment("world_signal")
+    start_t = moment("walk_start")
+    end_t = moment("walk_end")
+    idle_t = moment("idle_end")
+    command = num(coc.get("command_at"))
+    if command is None:
+        # Old run-1 report predates command_at; recover its CocOnLoad.log
+        # timestamp, not a timestamp from skse64.log or the host clock.
+        for line in reversed(coc.get("log_tail") or []):
+            if not isinstance(line, str) or "command[coc riverwood]" not in line.casefold():
+                continue
+            match = _COC_STAMP.match(line)
+            if match:
+                try:
+                    command = dt.datetime.strptime(
+                        match.group(1), "%Y-%m-%d %H:%M:%S").timestamp()
+                except (ValueError, OverflowError):
+                    pass
+            break
+    from_activity = num(activity.get("coc_at"))
+    fresh = (
+        evidence.get("data_loaded") is True and coc.get("loaded") is True and
+        launched is not None and command is not None and
+        from_activity is not None and abs(command - from_activity) <= 1.5 and
+        launched <= command and
+        signal_t is not None and 0 <= command - launched <= signal_t + 1.5
+    )
+    check("coc_current_launch", fresh,
+          {"command_epoch": command, "activity_epoch": from_activity,
+           "launch_epoch": launched}, "CocOnLoad.log command agrees with Papyrus and is after launch")
+    after_data = (fresh and data_t is not None and
+                  command >= launched + data_t - 1.5)
+    check("coc_after_data_loaded", after_data,
+          {"command_t": None if launched is None or command is None else
+           round(command - launched, 2), "data_loaded_t": data_t},
+          "command at or after this launch's data_loaded (-1.5s timestamp precision)")
+    chronology = (all(t is not None for t in
+                      (data_t, signal_t, start_t, end_t, idle_t)) and
+                  0 <= data_t < signal_t < start_t < end_t < idle_t)
+    check("timeline_order", chronology,
+          {"data_loaded": data_t, "world_signal": signal_t,
+           "walk_start": start_t, "walk_end": end_t, "idle_end": idle_t},
+          "data_loaded < signal < walk_start < walk_end < idle_end")
+    burst_at = num(activity.get("burst_at"))
+    followup = num(activity.get("followup_at"))
+    lines = activity.get("burst_lines")
+    papyrus_ok = (
+        activity.get("signal") == "papyrus_activity" and fresh and
+        type(lines) is int and lines >= 25 and burst_at is not None and
+        followup is not None and burst_at > command and
+        followup - burst_at >= 20 and
+        launched is not None and signal_t is not None and
+        followup <= launched + signal_t + 1.5
+    )
+    check("papyrus_burst_followup", papyrus_ok,
+          {"burst_lines": lines, "burst_at": burst_at,
+           "followup_at": followup,
+           "delay_s": None if burst_at is None or followup is None
+           else round(followup - burst_at, 2)},
+          ">=25 lines after COC and another script line >=20s later by world_signal")
+    walk = world.get("walk") or {}
+    walk_ok = (walk.get("status") == "DONE" and walk.get("refused") is False and
+               type(walk.get("actions")) is int and walk["actions"] > 0 and
+               start_t is not None and end_t is not None and end_t - start_t >= 5)
+    check("walk_completed", walk_ok,
+          {"status": walk.get("status"), "refused": walk.get("refused"),
+           "actions": walk.get("actions")}, "DONE, refused=false, actions>0, duration>=5s")
+    foreground = evidence.get("foreground") or []
+    events = [(num(e.get("t")), e.get("skyrim")) for e in foreground
+              if isinstance(e, dict) and type(e.get("skyrim")) is bool]
+    events = sorted((t, value) for t, value in events if t is not None)
+    before = [value for t, value in events if start_t is not None and t <= start_t]
+    lost = [t for t, value in events if start_t is not None and end_t is not None
+            and start_t <= t <= end_t and value is False]
+    fg_ok = bool(before) and before[-1] is True and not lost and chronology
+    check("foreground_entire_walk", fg_ok,
+          {"at_start": before[-1] if before else None, "lost_t": lost},
+          "Skyrim foreground at walk_start; no false transition through walk_end")
+
+    images = {row.get("label"): row.get("image") for row in
+              (world.get("screenshots") or []) if isinstance(row, dict) and
+              "path" in row and isinstance(row.get("image"), dict)}
+    def visible(label):
+        frame = images.get(label) or {}
+        mean, spread = num(frame.get("mean_luma")), num(frame.get("spread_luma"))
+        min_mean = WORLD_MIN_LUMA if label == "arrival" else WORLD_BLACK_FLOOR_LUMA
+        min_spread = WORLD_MIN_SPREAD if label == "arrival" else WORLD_BLACK_FLOOR_SPREAD
+        try:
+            _paired_grids(frame, frame)
+            grid_valid = True
+        except (ValueError, TypeError, AttributeError):
+            grid_valid = False
+        ok = (mean is not None and spread is not None and
+              min_mean <= mean <= 255 and min_spread <= spread <= 128 and
+              grid_valid)
+        check(label.replace("-", "_") + "_visible", ok,
+              {"mean_luma": mean, "spread_luma": spread,
+               "grid_valid": grid_valid},
+              f"mean>={min_mean} and spread>={min_spread} (0-255)")
+        return ok
+    arrival_ok = visible("arrival")
+    after_ok = visible("after-walk")
+    final_ok = visible("final")
+    change = corr = None
+    if arrival_ok and after_ok:
+        try:
+            change = grid_luminance_difference(images["arrival"], images["after-walk"])
+            corr = grid_shape_correlation(images["arrival"], images["after-walk"])
+        except (TypeError, ValueError):
+            pass
+    check("walk_grid_changed", change is not None and change >= WORLD_MIN_GRID_CHANGE,
+          {"mean_absolute_grid_delta": change},
+          f"16x9 mean absolute luminance delta>={WORLD_MIN_GRID_CHANGE}")
+    check("walk_shape_changed", corr is not None and corr <= WORLD_MAX_WALK_SHAPE_CORR,
+          {"normalized_grid_correlation": corr},
+          f"normalized 16x9 grid correlation<={WORLD_MAX_WALK_SHAPE_CORR}")
+    idle_change = None
+    if after_ok and final_ok:
+        try:
+            idle_change = grid_luminance_difference(images["after-walk"], images["final"])
+        except (TypeError, ValueError):
+            pass
+    check("idle_frame_changed", idle_change is not None and
+          idle_change > WORLD_MIN_IDLE_FRAME_CHANGE,
+          {"mean_absolute_grid_delta": idle_change,
+           "after_walk": {k: images["after-walk"].get(k) for k in
+                          ("mean_luma", "spread_luma")} if after_ok else None,
+           "final": {k: images["final"].get(k) for k in
+                     ("mean_luma", "spread_luma")} if final_ok else None},
+          "final frame grid must differ from after-walk (>0 raw delta)")
+
+    samples = (evidence.get("calibration") or {}).get("samples") or []
+    idle_samples = sorted(
+        (num(s.get("t")), num(s.get("cpu_s")))
+        for s in samples if isinstance(s, dict) and
+        num(s.get("t")) is not None and num(s.get("cpu_s")) is not None and
+        end_t is not None and idle_t is not None and
+        end_t <= num(s["t"]) <= idle_t + 1.5)
+    idle_wall = (round(idle_t - end_t, 3)
+                 if idle_t is not None and end_t is not None and idle_t > end_t else None)
+    cpu_delta = (round(idle_samples[-1][1] - idle_samples[0][1], 3)
+                 if len(idle_samples) >= 2 else None)
+    cpu_rate = (round(cpu_delta / idle_wall, 4) if cpu_delta is not None
+                and idle_wall is not None and idle_wall > 0 else None)
+    sample_bounded = (len(idle_samples) >= 2 and idle_wall is not None and
+                      idle_samples[0][0] - end_t <= min(20, idle_wall) and
+                      abs(idle_samples[-1][0] - idle_t) <= 3 and
+                      all(b[0] > a[0] and b[1] >= a[1]
+                          for a, b in zip(idle_samples, idle_samples[1:])))
+    cpu_ok = (sample_bounded and cpu_rate is not None and
+              cpu_rate >= WORLD_MIN_IDLE_CPU_PER_WALL)
+    check("idle_cpu_advanced", cpu_ok,
+          {"cpu_delta_s": cpu_delta, "wall_s": idle_wall,
+           "cpu_per_wall_s": cpu_rate,
+           "first_sample_t": idle_samples[0][0] if idle_samples else None,
+           "last_sample_t": idle_samples[-1][0] if idle_samples else None,
+           "samples": len(idle_samples)},
+          f">={WORLD_MIN_IDLE_CPU_PER_WALL} core seconds per wall second "
+          "across idle, first sample <=20s after walk_end, last <=3s from idle_end")
+
+    window = (evidence.get("calibration") or {}).get("window") or {}
+    measured = (window.get("source") == "IsHungAppWindow" and
+                window.get("window_found") is True and
+                window.get("hung") is False)
+    historical_missing = archival_replay and not window
+    check("idle_window_responsive", measured or historical_missing,
+          {"hung": window.get("hung"), "window_found": window.get("window_found"),
+           "source": window.get("source"),
+           "historical_replay_exception": historical_missing},
+          "owned Skyrim window IsHungAppWindow=false at idle_end; "
+          "explicit archived-run replay exception only")
+    check("process_alive_at_idle_end",
+          world.get("process_alive") is True and idle_t is not None,
+          {"process_alive": world.get("process_alive"), "idle_end": idle_t},
+          "same launched process alive at idle_end")
+    no_crash = (world.get("crashed") is False and not world.get("crash") and
+                not world.get("dialog") and not world.get("dlls"))
+    check("no_new_crash_or_dialog", no_crash,
+          {"crashed": world.get("crashed"), "crash": bool(world.get("crash")),
+           "dialog": bool(world.get("dialog")), "dlls": bool(world.get("dlls"))},
+          "no new crash log and no DLL dialog")
+
+    failed = [name for name, item in checks.items() if not item["passed"]]
+    if not failed:
+        return {"status": "PASS", "reason": "WORLD_PASS", "checks": checks}
+    alone_unattended = all(name in ("walk_completed", "foreground_entire_walk")
+                           for name in failed)
+    return {"status": "PASS_UNATTENDED" if alone_unattended else "UNVERIFIED",
+            "reason": "WORLD_CHECK_" + failed[0].upper(),
+            "checks": checks}
+
+
 def capture_window(pid, path, *, timeout=10, max_width=None, max_bytes=None):
     """PNG of the window of exactly `pid` (never the desktop or another window). A blank
     (single-colour) frame is reported, not published. Runs in a thread so a blocked GDI call
@@ -1103,6 +1424,7 @@ def capture_window(pid, path, *, timeout=10, max_width=None, max_bytes=None):
                     try:
                         if max_width and width > max_width:
                             width, height, rgb = _decimate(width, height, rgb, max_width)
+                        image = frame_metrics(width, height, rgb)
                         png = encode_png(width, height, rgb)
                     except Exception as exc:
                         outcome = {"error": f"SCREENSHOT_PREPARE_FAILED: {type(exc).__name__}: {exc}"}
@@ -1110,7 +1432,8 @@ def capture_window(pid, path, *, timeout=10, max_width=None, max_bytes=None):
                         if max_bytes and len(png) > max_bytes:
                             outcome = {"error": "SCREENSHOT_TOO_LARGE", "bytes": len(png)}
                         else:
-                            outcome = {"path": str(path), "size": [width, height]}
+                            outcome = {"path": str(path), "size": [width, height],
+                                       "image": image}
         except Exception as exc:
             outcome, png = {"error": f"capture failed: {exc}"}, None
         with lock:
@@ -1644,6 +1967,28 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
                  advisor_in_flight=advisor.in_flight if advisor is not None else None))
         state["sampled"] = time.monotonic()
 
+    def finish_papyrus(*, no_foreground=False):
+        """Only the deterministic evidence checks can grant WORLD_PASS."""
+        decision = evaluate_world_calibration(res)
+        record = evidence.setdefault("calibration", {})
+        record["checks"] = decision["checks"]
+        record["thresholds"] = {
+            "arrival_mean_luma": WORLD_MIN_LUMA,
+            "arrival_spread_luma": WORLD_MIN_SPREAD,
+            "post_arrival_black_mean": WORLD_BLACK_FLOOR_LUMA,
+            "post_arrival_black_spread": WORLD_BLACK_FLOOR_SPREAD,
+            "walk_raw_grid_delta": WORLD_MIN_GRID_CHANGE,
+            "walk_shape_correlation_max": WORLD_MAX_WALK_SHAPE_CORR,
+            "idle_frame_raw_delta_min_exclusive": WORLD_MIN_IDLE_FRAME_CHANGE,
+            "idle_cpu_per_wall_s": WORLD_MIN_IDLE_CPU_PER_WALL}
+        evidence["papyrus_activity"]["verified"] = decision["status"] == "PASS"
+        if no_foreground:
+            # Preserve the legacy unattended classification when the owner
+            # retains focus and no walk was even attempted. It is never PASS.
+            return finish("WORLD_CHECK_FOREGROUND_ENTIRE_WALK",
+                          status="PASS_UNATTENDED")
+        return finish(decision["reason"], status=decision["status"])
+
     def skylink_sample(label):
         """Read-only SkyLink sample of the owned game. Evidence only: it never decides the status."""
         sky = evidence["skylink"]
@@ -1823,6 +2168,9 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
                                     "papyrus VM freezing/thawing")
         if activity_mode:
             evidence["papyrus_activity"] = activity
+            # Re-read the current launch's CocOnLoad.log; no skse64.log fallback.
+            evidence["coc_on_load"]["command_at"] = coc_command_time(
+                ctx, state["launched"])
             res["signal"] = "papyrus_activity"
         mark("world_signal")
         sample("signal")
@@ -1849,8 +2197,14 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
                     state["phase"] = "idle"
                     if wait(idle_seconds):
                         return
+                    # A final check closes the <=CHECK_EVERY gap after the
+                    # last wait poll: no stale PID/crash can yield UNATTENDED.
+                    if check():
+                        return
+                    sample("final")
+                    mark("idle_end")
                     res.update(process_alive=True)
-                    finish("PAPYRUS_ACTIVITY_UNATTENDED", status="PASS_UNATTENDED")
+                    finish_papyrus(no_foreground=True)  # no walk/frames: never PASS
                     return
         shot("arrival")
 
@@ -1866,6 +2220,7 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
             return
         shot("after-walk")
         skylink_sample("after_walk")
+        sample("idle_start")
         state["phase"] = "idle"
 
         # -- idle
@@ -1875,6 +2230,9 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
         sample("final")
         skylink_sample("idle")
         mark("idle_end")
+        if activity_mode:
+            evidence.setdefault("calibration", {})["window"] = (
+                owned_skyrim_window_hung(state["pid"]))
         crash = st.latest_crash(ctx, after=baseline_mtime)
         if crash:
             finish("NEW_CRASH_LOG", crash=crash)
@@ -1883,14 +2241,12 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
             finish("PROCESS_EXIT")
             return
         res.update(process_alive=True)
-        if walk["refused"] and activity_mode:
-            finish("PAPYRUS_ACTIVITY_UNATTENDED", status="PASS_UNATTENDED")
+        if activity_mode:
+            finish_papyrus()
         elif walk["refused"]:
             finish("NOT_FOREGROUND", error="the walk was skipped: the foreground window was not Skyrim")
         elif WORLD_SIGNAL_CALIBRATED:
-            finish("ALIVE", status="PASS")
-        elif activity_mode:
-            finish("PAPYRUS_ACTIVITY_UNATTENDED", status="PASS_UNATTENDED")
+            finish("ALIVE", status="PASS")  # legacy VM pair path unchanged
         else:
             finish("WORLD_UNCALIBRATED")
     except DRIVER_ERRORS as exc:

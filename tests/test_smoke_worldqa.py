@@ -1,13 +1,19 @@
+import base64
+import contextlib
+import copy
+import datetime as dt
 import hashlib
 import http.client
 import io
 import json
 import os
+import struct
 import threading
 import time
 import subprocess
 import tempfile
 import zipfile
+import zlib
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -1008,7 +1014,11 @@ class CaptureFramesSmoke(unittest.TestCase):
         rgb = bytes(v for y in range(2) for x in range(4) for v in (x, y, 9))
         out, path = self.capture(rgb, 4, 2, max_width=2)
         data = path.read_bytes()
-        self.assertEqual({"path": str(path), "size": [2, 1]}, out)
+        self.assertEqual(str(path), out["path"])
+        self.assertEqual([2, 1], out["size"])
+        self.assertEqual([16, 9], out["image"]["grid_size"])
+        self.assertEqual(2304, out["image"]["sample_count"])
+        self.assertGreater(out["image"]["spread_luma"], 0)
         self.assertEqual((2, 1), (int.from_bytes(data[16:20], "big"), int.from_bytes(data[20:24], "big")))
 
     def test_a_png_over_the_byte_limit_is_refused_and_no_file_is_written(self):
@@ -2010,6 +2020,435 @@ class WorldQaSmokeRun(WorldQaSmoke):
         self.assertEqual(b"[General]\nsLanguage=ENGLISH\n", ini.read_bytes())
         self.assertEqual([], [p.name for p in self.ini.glob("*.modops-worldqa*")])
         self.assertEqual([], wq.restore_stale_overrides(self.ini))  # nothing left to "repair" over the snapshot
+
+
+# Reproducible 16x9 grids from controller run-20261112-030944 PNGs,
+# sampled with frame_metrics() and packed as zlib(base64(big-endian u16 * 100)).
+# Arrival PNG SHA256 b51bfc8d96bdba706f743b882660841460c9060c4f3bd66f6659d169aeb83b83.
+# After-walk PNG SHA256 8334795dea5db29165a8ac38704443f95b1d023e48ffb400a3fe1817a139ede3.
+# Final PNG SHA256 a54e025ac84269ac06a0956e063c90f24d5fd3b32751ad6277f9e316a42ed906.
+_REAL_RUN1_LUMA = {
+    "arrival": (35.88, 41.18,
+        "eJwBIAHf/h/QM1IzfToIJCITggdZFIgLAxHSFWMTiBVEEt8K6gu+DqAjmC9qPEcjVAxaHNUETAZTCvYR8g+HE6cRSQ7kD7MDUiJBGEQ6xBdXPzUkFgWXBKQL1w48DHQMWgvECg8M2ARMDmgHvQw1DwohkhJcBRQEUgbKBdwEIAHOBZECvAj8C7INZwoVCLcFcgnXCU0FCAYIBl8GygchBrcFcgaeCrgDkARyBMkHFBB7ChwGiwP7AwEFkQg6DS8KpQqMCPYFMwT7BGUEOQTJFCoMSAmxB7EHmANMBOgOkw8jDHQQmg5oBVIE6AQ5AaMEyQpHCsoH6Qm4CRUKpQ6sECMToRCtDmgGkQZZBAcDIAdyEewMZwy+DbINVBBCDXoOWxEEEKARlL87TcY="),
+    "after-walk": (42.19, 26.48,
+        "eJwBIAHf/geLB1kICAlgC58O9w42DYANTg82C7IL5Ai3B8QHGwTWBvUJDwwDDBwK/AsDDMUNYQyTCvYLhgs1C8sOgAv9C4wKVA3SDRwLQRHGDKwLjA2GDZMN2AyACUcMhgymC1oMxQzLDhAO0g5oCowNrA0pEkkKNAsPCyIMjAxtDeQOQg4vC58LQQg6C6wMrBHsEFwLcwoCDfEKNAuGCeMM5As7DEII6QqyD2IREQo0DYAT7A9bFDcOsg/xECMNrAz3EsAP/gqfEaAdBxN1FB4UKhpYFeAXcBVdEkMUbw9CFK4TQxbHCkEPoBhkHQEdBx7oGqkfQBUYF0QZ+hi1G+IX2hJ1FjgObhjOGeEXRBw5HEYdJhy2HFIjnyF5Hn4h9iCeIygfcl11UBA="),
+    "final": (66.50, 38.92,
+        "eJwBIAHf/gqlCsoRsxAQEfIVXRWuFscRzBL4EjARoA2ADNgJ3QUgDBATNxAqESoQhxKIFq4VuhfnFFwU4BNvFFYWnBacEz0UKhnnFj4XMhUkFu0bMhPyFq4ahBSCE64YzhIqEh4V+RcyEboZtRNWFZsRsxPNE/8VRBcAFkQU2hMwEwUXiRgMEPgUUBddF5YY+hCHEsASaBbaEboQ/hUFE+AYfRRvGecW+RVEGUUlNRAQHaocvBlRHgEXyBgGFFwQbheoGWQY1BjCHSAsPSE6IJggmChuIfYiNB1AHSYbthWoHhoPgSBTFMch1iTkLAUk/S26J24x5yC3J40lkyFmLP8j5BywH4sYJR5sKMYk9iO+KioodCr+IHIy9DLuKTYykC/UNJYy9E9XXAY="),
+}
+
+
+def _real_run1_image(label):
+    mean, spread, compressed = _REAL_RUN1_LUMA[label]
+    unpacked = zlib.decompress(base64.b64decode(compressed))
+    assert len(unpacked) == 288  # 144 actual screenshot cell means, hundredths
+    grid = [v / 100 for v in struct.unpack(">144H", unpacked)]
+    return {"mean_luma": mean, "spread_luma": spread, "grid_size": [16, 9],
+            "grid": grid, "sample_count": 2304}
+
+
+class WorldCalibrationSmoke(WorldQaSmoke):
+    """Deterministic in-world gate: synthetic evidence, never a real game run."""
+
+    @staticmethod
+    def synthetic_image(reverse=False):
+        rgb = bytearray()
+        for y in range(36):
+            for x in range(64):
+                shade = 20 + ((x * 9 + y * 7) % 150)
+                value = 230 - shade if reverse else shade
+                rgb.extend((value, value, value))
+        return wq.frame_metrics(64, 36, bytes(rgb))
+
+    def world_fixture(self):
+        epoch = 1700000000.0
+        arrival = self.synthetic_image()
+        after = self.synthetic_image(reverse=True)
+        final = copy.deepcopy(after)
+        final["grid"] = [round(value + 0.25, 2) for value in after["grid"]]
+        final["mean_luma"] = round(after["mean_luma"] + 0.25, 2)
+        world = {
+            "crashed": False, "crash": None, "process_alive": True,
+            "walk": {"status": "DONE", "refused": False,
+                     "actions": 32, "seconds": 40.0},
+            "screenshots": [
+                {"label": "arrival", "path": "synthetic-arrival.png",
+                 "size": [64, 36], "image": arrival},
+                {"label": "after-walk", "path": "synthetic-after.png",
+                 "size": [64, 36], "image": after},
+                {"label": "final", "path": "synthetic-final.png",
+                 "size": [64, 36], "image": final}],
+            "evidence": {
+                "data_loaded": True,
+                "launched_at": dt.datetime.fromtimestamp(
+                    epoch, dt.timezone.utc).isoformat(),
+                "coc_on_load": {"loaded": True, "command_at": epoch + 17},
+                "world_signal": "papyrus_activity",
+                "papyrus_activity": {
+                    "signal": "papyrus_activity", "coc_at": epoch + 17,
+                    "burst_at": epoch + 18, "burst_lines": 80,
+                    "followup_at": epoch + 40, "followup_delay": 22.0},
+                "timeline": [
+                    {"t": 12, "event": "data_loaded"},
+                    {"t": 42, "event": "world_signal"},
+                    {"t": 60, "event": "walk_start"},
+                    {"t": 100, "event": "walk_end"},
+                    {"t": 140, "event": "idle_end"}],
+                "foreground": [{"t": 11, "skyrim": True}],
+                "calibration": {"samples": [
+                    {"t": 102, "cpu_s": 150}, {"t": 120, "cpu_s": 165},
+                    {"t": 140, "cpu_s": 195}],
+                    "window": {"source": "IsHungAppWindow",
+                               "window_found": True, "hung": False}},
+            }}
+        return world
+
+    def test_owned_window_is_hung_checked_on_the_skyrim_hwnd(self):
+        if os.name != "nt":
+            self.skipTest("native IsHungAppWindow is a Windows-only API")
+        user32 = mock.Mock()
+        user32.IsHungAppWindow.return_value = True
+        with mock.patch.object(wq, "_skyrim_hwnd", return_value=1234), \
+             mock.patch.object(wq.ctypes, "WinDLL", return_value=user32):
+            status = wq.owned_skyrim_window_hung(4321)
+        self.assertEqual({"source": "IsHungAppWindow",
+                          "window_found": True, "hung": True}, status)
+        user32.IsHungAppWindow.assert_called_once_with(1234)
+        with mock.patch.object(wq, "_skyrim_hwnd", return_value=None):
+            missing = wq.owned_skyrim_window_hung(4321)
+        self.assertIsNone(missing["hung"])
+        self.assertFalse(missing["window_found"])
+        self.assertEqual("SKYRIM_HWND_NOT_FOUND", missing["error"])
+
+    def test_unattended_idle_end_rechecks_exit_and_crash_before_reporting(self):
+        # Two-pass deterministic clock: inject faults on the EXACT last
+        # health-check iteration, after the normal wait has already returned.
+        class Clock:
+            value = 0.0
+            def monotonic(self):
+                self.value += 0.10
+                return self.value
+            def time(self):
+                return 1762000000 + self.value
+            def sleep(self, seconds):
+                self.value += seconds
+
+        def simulate(*, last_crash=None, last_pid=None):
+            st = mock.Mock()
+            counts = {"crash": 0, "pid": 0}
+            def pids():
+                counts["pid"] += 1
+                if counts["pid"] == 1:
+                    return set()  # no Skyrim at the start
+                return set() if counts["pid"] == last_pid else {4321}
+            def crash(*args, **kwargs):
+                counts["crash"] += 1
+                return ({"log": "new-crash.log"}
+                        if counts["crash"] == last_crash else None)
+            st.skyrim_pids.side_effect = pids
+            st.latest_crash.side_effect = crash
+            st.skyrim_dll_dialog.return_value = None
+            st._data_loaded.return_value = True
+            st._process_cpu_seconds.side_effect = [1.0, 2.5]
+            st._foreground_skyrim.return_value = (False, "owner retained focus")
+            st.MENU_TIMEOUT, st.MENU_SETTLE = 3, 1
+            fake_proc = mock.Mock()
+            fake_proc.poll.return_value = 0
+            watch = mock.Mock(done=False)
+            watch.poll.return_value = False
+            watch.evidence.return_value = {"mock": True}
+            result = wq._base_result()
+            result["evidence"]["skylink_qa"] = {"status": "disabled"}
+            signal = {"signal": "papyrus_activity", "verified": False,
+                      "burst_lines": 26, "followup_delay": 30}
+            with contextlib.ExitStack() as stack:
+                stack.enter_context(mock.patch.object(wq, "time", Clock()))
+                for attr, value in (("CHECK_EVERY", 0.1), ("WORLD_TIMEOUT", 4),
+                                    ("WORLD_SETTLE", 1), ("SAMPLE_EVERY", 9999)):
+                    stack.enter_context(mock.patch.object(wq, attr, value))
+                for attr, value in (
+                        ("SignalWatch", watch), ("InputSender", mock.Mock()),
+                        ("coc_plugin_evidence", {"loaded": True}),
+                        ("coc_command_failure", None),
+                        ("coc_log_tail", []),
+                        ("papyrus_activity_signal", signal),
+                        ("_foreground_pid", 0),
+                        ("calibration_sample", {}),
+                        ("skylink_enabled", False)):
+                    if attr in ("SignalWatch", "InputSender"):
+                        stack.enter_context(mock.patch.object(wq, attr,
+                                                              return_value=value))
+                    else:
+                        stack.enter_context(mock.patch.object(wq, attr,
+                                                              return_value=value))
+                stack.enter_context(mock.patch.object(wq.subprocess, "Popen",
+                                                      return_value=fake_proc))
+                stack.enter_context(mock.patch.object(modops, "skyrim_running",
+                                                      return_value=True))
+                wq._run(self.ctx, st, result, walk_seconds=0, idle_seconds=1,
+                        screenshots=False, run_dir=self.base)
+            return result, counts
+
+        normal, counts = simulate()
+        self.assertEqual("PASS_UNATTENDED", normal["status"])
+        self.assertGreater(counts["crash"], 2)
+        self.assertGreater(counts["pid"], 2)
+        crashing, _ = simulate(last_crash=counts["crash"])
+        self.assertEqual(("CRASH", "NEW_CRASH_LOG"),
+                         (crashing["status"], crashing["reason"]))
+        exited, _ = simulate(last_pid=counts["pid"])
+        self.assertEqual(("CRASH", "PROCESS_EXIT"),
+                         (exited["status"], exited["reason"]))
+
+
+    def test_run1_real_grids_prove_shape_separates_walk_from_idle(self):
+        data = self.world_fixture()
+        for row in data["screenshots"]:
+            row["image"] = _real_run1_image(row["label"])
+        before, walk, final = [row["image"] for row in data["screenshots"]]
+        self.assertAlmostEqual(-0.207310, wq.grid_shape_correlation(before, walk),
+                               delta=0.001)
+        self.assertAlmostEqual(0.921438, wq.grid_shape_correlation(walk, final),
+                               delta=0.001)
+        result = wq.evaluate_world_calibration(data)
+        self.assertEqual(("PASS", "WORLD_PASS"),
+                         (result["status"], result["reason"]))
+        # Reviewer M1 variant A: no input, same scene, brightness drift.
+        data["screenshots"][0]["image"] = walk
+        data["screenshots"][1]["image"] = final
+        data["screenshots"][2]["image"] = before
+        falsely_large = wq.evaluate_world_calibration(data)
+        self.assertTrue(falsely_large["checks"]["walk_grid_changed"]["passed"])
+        self.assertFalse(falsely_large["checks"]["walk_shape_changed"]["passed"])
+        self.assertEqual("UNVERIFIED", falsely_large["status"])
+
+    def test_brightness_scaled_arrival_does_not_prove_walk(self):
+        data = self.world_fixture()
+        before = data["screenshots"][0]["image"]
+        scaled = copy.deepcopy(before)
+        scaled["grid"] = [round(v * 1.15 + 33, 2) for v in before["grid"]]
+        scaled["mean_luma"] = round(before["mean_luma"] * 1.15 + 33, 2)
+        scaled["spread_luma"] = round(before["spread_luma"] * 1.15, 2)
+        data["screenshots"][1]["image"] = scaled
+        decision = wq.evaluate_world_calibration(data)
+        self.assertTrue(decision["checks"]["walk_grid_changed"]["passed"])
+        self.assertGreater(decision["checks"]["walk_shape_changed"]["actual"]
+                           ["normalized_grid_correlation"], 0.99)
+        self.assertFalse(decision["checks"]["walk_shape_changed"]["passed"])
+        self.assertEqual("UNVERIFIED", decision["status"])
+
+    def test_idle_final_identical_or_window_hung_never_pass(self):
+        for variant in ("identical", "hung", "missing_hung"):
+            with self.subTest(variant=variant):
+                data = self.world_fixture()
+                if variant == "identical":
+                    data["screenshots"][2]["image"] = copy.deepcopy(
+                        data["screenshots"][1]["image"])
+                    failed = "idle_frame_changed"
+                else:
+                    calibration = data["evidence"]["calibration"]
+                    if variant == "hung":
+                        calibration["window"]["hung"] = True
+                    else:
+                        del calibration["window"]
+                    failed = "idle_window_responsive"
+                decision = wq.evaluate_world_calibration(data)
+                self.assertEqual("UNVERIFIED", decision["status"])
+                self.assertFalse(decision["checks"][failed]["passed"])
+                self.assertIn(failed.upper(), decision["reason"])
+                if variant == "missing_hung":
+                    archival = wq.evaluate_world_calibration(
+                        data, archival_replay=True)
+                    self.assertEqual("PASS", archival["status"])
+                    self.assertTrue(archival["checks"][failed]["actual"]
+                                    ["historical_replay_exception"])
+
+    def test_idle_four_cpu_seconds_over_sixty_seconds_fails(self):
+        data = self.world_fixture()
+        data["evidence"]["timeline"][-1]["t"] = 160
+        data["evidence"]["calibration"]["samples"] = [
+            {"t": 102, "cpu_s": 100},
+            {"t": 130, "cpu_s": 102},
+            {"t": 160, "cpu_s": 104}]
+        check = wq.evaluate_world_calibration(data)["checks"]["idle_cpu_advanced"]
+        self.assertFalse(check["passed"])
+        self.assertEqual(60.0, check["actual"]["wall_s"])
+        self.assertEqual(4.0, check["actual"]["cpu_delta_s"])
+        self.assertAlmostEqual(0.0667, check["actual"]["cpu_per_wall_s"],
+                               delta=0.0001)
+
+    def test_after_walk_and_final_allow_dim_in_world_with_black_floor(self):
+        data = self.world_fixture()
+        for index in (1, 2):
+            frame = data["screenshots"][index]["image"]
+            factor = 0.12
+            frame["grid"] = [round(v * factor + 0.5 * (index - 1), 2)
+                             for v in frame["grid"]]
+            frame["mean_luma"] = round(frame["mean_luma"] * factor +
+                                       0.5 * (index - 1), 2)
+            frame["spread_luma"] = round(frame["spread_luma"] * factor, 2)
+        decision = wq.evaluate_world_calibration(data)
+        self.assertTrue(decision["checks"]["after_walk_visible"]["passed"])
+        self.assertTrue(decision["checks"]["final_visible"]["passed"])
+        self.assertEqual("PASS", decision["status"])
+        dark = data["screenshots"][2]["image"]
+        dark["mean_luma"], dark["spread_luma"] = 0.0, 0.0
+        self.assertFalse(wq.evaluate_world_calibration(data)
+                         ["checks"]["final_visible"]["passed"])
+
+
+    def test_calibrated_papyrus_world_pass_all_evidence(self):
+        data = self.world_fixture()
+        self.assertGreater(wq.grid_luminance_difference(
+            data["screenshots"][0]["image"], data["screenshots"][1]["image"]),
+            wq.WORLD_MIN_GRID_CHANGE)
+        result = wq.evaluate_world_calibration(data)
+        self.assertEqual(("PASS", "WORLD_PASS"),
+                         (result["status"], result["reason"]))
+        self.assertTrue(all(row["passed"] for row in result["checks"].values()))
+        self.assertEqual(16, len(result["checks"]))
+        self.assertEqual([16, 9], data["screenshots"][0]["image"]["grid_size"])
+        self.assertEqual(2304, data["screenshots"][0]["image"]["sample_count"])
+
+    def test_black_or_uniform_arrival_never_passes(self):
+        for value in (0, 6, 100):
+            with self.subTest(value=value):
+                data = self.world_fixture()
+                data["screenshots"][0]["image"] = wq.frame_metrics(
+                    64, 36, bytes([value, value, value]) * (64 * 36))
+                result = wq.evaluate_world_calibration(data)
+                self.assertEqual("UNVERIFIED", result["status"])
+                self.assertFalse(result["checks"]["arrival_visible"]["passed"])
+                self.assertIn("ARRIVAL_VISIBLE", result["reason"])
+
+    def test_identical_and_nearly_identical_walk_frames_fail(self):
+        for delta in (0.0, 0.5):
+            with self.subTest(delta=delta):
+                data = self.world_fixture()
+                frame = copy.deepcopy(data["screenshots"][0]["image"])
+                frame["grid"] = [v + delta for v in frame["grid"]]
+                data["screenshots"][1]["image"] = frame
+                result = wq.evaluate_world_calibration(data)
+                self.assertFalse(result["checks"]["walk_grid_changed"]["passed"])
+                self.assertEqual("UNVERIFIED", result["status"])
+
+    def test_refused_walk_is_not_pass(self):
+        data = self.world_fixture()
+        data["walk"]["refused"] = True
+        result = wq.evaluate_world_calibration(data)
+        self.assertEqual("PASS_UNATTENDED", result["status"])
+        self.assertFalse(result["checks"]["walk_completed"]["passed"])
+        self.assertIn("WALK_COMPLETED", result["reason"])
+
+    def test_foreground_lost_mid_walk_even_if_recovered_is_not_pass(self):
+        data = self.world_fixture()
+        data["evidence"]["foreground"].extend([
+            {"t": 83, "skyrim": False}, {"t": 88, "skyrim": True}])
+        result = wq.evaluate_world_calibration(data)
+        self.assertEqual("PASS_UNATTENDED", result["status"])
+        self.assertEqual([83.0],
+                         result["checks"]["foreground_entire_walk"]["actual"]["lost_t"])
+        self.assertFalse(result["checks"]["foreground_entire_walk"]["passed"])
+
+    def test_idle_cpu_flat_not_pass_and_end_sample_required(self):
+        for values in ((100, 100, 100), (100, 105, 108)):
+            with self.subTest(values=values):
+                data = self.world_fixture()
+                for sample, value in zip(
+                        data["evidence"]["calibration"]["samples"], values):
+                    sample["cpu_s"] = value
+                if values[-1] != values[0]:
+                    data["evidence"]["calibration"]["samples"][-1]["t"] = 130
+                result = wq.evaluate_world_calibration(data)
+                self.assertFalse(result["checks"]["idle_cpu_advanced"]["passed"])
+                self.assertEqual("UNVERIFIED", result["status"])
+
+    def test_new_crash_log_or_dll_dialog_disallows_pass(self):
+        for key, value in (("crash", {"log": "new-crash.log"}),
+                           ("dialog", {"text": "missing DLL"})):
+            with self.subTest(key=key):
+                data = self.world_fixture()
+                data[key] = value
+                result = wq.evaluate_world_calibration(data)
+                self.assertFalse(result["checks"]["no_new_crash_or_dialog"]["passed"])
+                self.assertEqual("UNVERIFIED", result["status"])
+
+    def test_coc_before_dataloaded_is_unverified(self):
+        data = self.world_fixture()
+        epoch = dt.datetime.fromisoformat(
+            data["evidence"]["launched_at"]).timestamp()
+        data["evidence"]["coc_on_load"]["command_at"] = epoch + 5
+        data["evidence"]["papyrus_activity"].update(
+            coc_at=epoch + 5, burst_at=epoch + 6, followup_at=epoch + 38)
+        result = wq.evaluate_world_calibration(data)
+        self.assertFalse(result["checks"]["coc_after_data_loaded"]["passed"])
+        self.assertEqual("UNVERIFIED", result["status"])
+
+    def test_stale_coconload_line_from_previous_launch_is_not_pass(self):
+        data = self.world_fixture()
+        epoch = dt.datetime.fromisoformat(
+            data["evidence"]["launched_at"]).timestamp()
+        log = self.ctx.ini / "SKSE" / "CocOnLoad.log"
+        log.parent.mkdir(parents=True, exist_ok=True)
+        stale = dt.datetime.fromtimestamp(epoch - 110).strftime("%Y-%m-%d %H:%M:%S")
+        log.write_text(f"[{stale}.0] command[coc riverwood] execute[true]\n",
+                       encoding="utf-8")
+        skse = log.with_name("skse64.log")
+        fresh = dt.datetime.fromtimestamp(epoch + 17).strftime("%Y-%m-%d %H:%M:%S")
+        skse.write_text(f"[{fresh}.0] command[coc riverwood] execute[true]\n",
+                        encoding="utf-8")
+        # The older command in CocOnLoad.log wins over a synthetic line in
+        # skse64.log: the latter is never accepted as current COC evidence.
+        command = wq.coc_command_time(self.ctx, epoch)
+        self.assertEqual(epoch - 110, command)
+        data["evidence"]["coc_on_load"]["command_at"] = command
+        data["evidence"]["papyrus_activity"].update(
+            coc_at=command, burst_at=command + 1, followup_at=command + 30)
+        result = wq.evaluate_world_calibration(data)
+        self.assertFalse(result["checks"]["coc_current_launch"]["passed"])
+        self.assertEqual("UNVERIFIED", result["status"])
+
+    def test_main_menu_only_papyrus_log_not_world_signal(self):
+        data = self.world_fixture()
+        data["evidence"]["papyrus_activity"] = {}
+        result = wq.evaluate_world_calibration(data)
+        self.assertFalse(result["checks"]["papyrus_burst_followup"]["passed"])
+        self.assertEqual("UNVERIFIED", result["status"])
+        # Reproduce a synthetic main-menu-only Papyrus.0.log: no script lines
+        # after COC are allowed to satisfy papyrus_activity_signal.
+        papyrus = self.ctx.ini / "Logs" / "Script" / "Papyrus.0.log"
+        papyrus.parent.mkdir(parents=True, exist_ok=True)
+        since = time.time() - 5
+        old = dt.datetime.fromtimestamp(since - 30).strftime("%m/%d/%Y - %I:%M:%S%p")
+        papyrus.write_text(f"[{old}] main menu script initialized\n",
+                           encoding="utf-8")
+        self.assertIsNone(wq.papyrus_activity_signal(self.ctx, since,
+                          coc_at=since + 1))
+
+    def test_absent_capture_and_dead_process_do_not_pass(self):
+        for case in ("no_shot", "dead"):
+            with self.subTest(case=case):
+                data = self.world_fixture()
+                if case == "no_shot":
+                    data["screenshots"] = []
+                else:
+                    data["process_alive"] = False
+                result = wq.evaluate_world_calibration(data)
+                self.assertEqual("UNVERIFIED", result["status"])
+                failed = "arrival_visible" if case == "no_shot" else \
+                         "process_alive_at_idle_end"
+                self.assertFalse(result["checks"][failed]["passed"])
+
+    def test_systemone_advisor_is_always_advisory(self):
+        data = self.world_fixture()
+        baseline = wq.evaluate_world_calibration(data)
+        data["advisor"] = {
+            "calls": [{"answers": {"screen": {"choice": "black_or_frozen"}},
+                       "error": "synthetic advisor disagrees"}],
+            "status": "ERROR", "recommendation": "BLOCK"}
+        advisory = wq.evaluate_world_calibration(data)
+        self.assertEqual(baseline, advisory)
+        self.assertEqual(("PASS", "WORLD_PASS"),
+                         (advisory["status"], advisory["reason"]))
 
 
 if __name__ == "__main__":
