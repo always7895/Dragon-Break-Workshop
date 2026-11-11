@@ -21,7 +21,7 @@ class LauncherSmoke(unittest.TestCase):
                                    text=True, timeout=120)
             self.assertEqual(0, built.returncode, built.stdout + built.stderr)
             self.assertTrue(app.is_file())
-            # This test-only binary carries no requireAdministrator manifest.
+            # This test-only binary carries no manifest.
             env = dict(os.environ, DRAGONBREAK_SELFTEST="1")
             result = subprocess.run([str(app), "--self-test"], cwd=temp,
                                     env=env, capture_output=True, text=True, timeout=30)
@@ -121,7 +121,7 @@ class LauncherSmoke(unittest.TestCase):
     def test_manifest_and_build_flags(self):
         manifest = (REPO / "tools" / "launcher" / "app.manifest").read_text(encoding="utf-8")
         build = BUILD.read_text(encoding="utf-8-sig")
-        self.assertIn('level="requireAdministrator"', manifest)
+        self.assertIn('level="asInvoker"', manifest)
         self.assertIn("PerMonitorV2", manifest)
         self.assertIn("/target:winexe", build)
         self.assertIn("/optimize+", build)

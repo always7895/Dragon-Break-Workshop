@@ -30,13 +30,13 @@ namespace DragonBreak { internal static class Program {
             if (args.Length > 0 && args[0] == "--render" &&
                 Array.IndexOf(args, "--render-dpi") >= 0) return ServicePreview.RenderDpi(args);
             if (args.Length > 0 && args[0] == "--render") return Render(args);
-            bool serviceMode = args.Length == 1 && args[0] == "--service";
-            if (args.Length != 0 && !serviceMode) return 2;
+            bool serviceMode = args.Length == 1 && args[0] == "--service", installMode = args.Length == 1 && args[0] == "--install-service";
+            if (args.Length != 0 && !serviceMode && !installMode) return 2;
             string root = AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\', '/');
             if (!File.Exists(Path.Combine(root, "tools", "modops.py"))) {
                 MessageBox.Show("DragonBreak.exe must be beside tools\\modops.py.", "Dragon Break Workshop");
                 return 2; }
-            StartupTask.PrepareProcess(root, serviceMode); bool owner;
+            if (installMode) return StartupTask.Install(root); StartupTask.PrepareProcess(root, serviceMode); bool owner;
             using (var mutex = new System.Threading.Mutex(true, serviceMode ?
                     StartupTask.ServiceMutex : @"Local\DragonBreak-Launcher", out owner)) {
                 if (!owner) { if (!serviceMode) PostMessage(new IntPtr(65535), ActivateMessage, IntPtr.Zero, IntPtr.Zero); return 0; }

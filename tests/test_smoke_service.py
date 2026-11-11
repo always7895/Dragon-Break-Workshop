@@ -73,7 +73,7 @@ class VerificationServiceSmoke(unittest.TestCase):
         self.assertIn('"/Create", "/XML"', source)
         self.assertIn('"/Run", "/TN", Name', source)
         self.assertIn('"ExecutionTimeLimit", "PT0S"', source)
-        self.assertIn('"RunLevel", "HighestAvailable"', source)
+        self.assertIn('"RunLevel", "LeastPrivilege"', source)
         self.assertIn('"MultipleInstancesPolicy", "IgnoreNew"', source)
         self.assertIn('"RestartOnFailure"', source)
         self.assertIn('"Interval", "PT1M"', source)

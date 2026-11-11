@@ -71,7 +71,7 @@ namespace DragonBreak {
     }
 
     // Scheduler calls are isolated behind an injected delegate. The only
-    // production call sites are in Program's elevated startup and the settings
+    // production call sites are in Program's startup and the settings
     // opt-out. Test/self-test entry points never invoke schtasks.exe.
     internal static class StartupTask {
         internal const string Name = "DragonBreak Verification Service";
@@ -146,7 +146,9 @@ namespace DragonBreak {
             principal.SetAttribute("id", "Author");
             Add(xml, principal, "UserId", user);
             Add(xml, principal, "LogonType", "InteractiveToken");
-            Add(xml, principal, "RunLevel", "HighestAvailable");
+            // go needs no elevation (MO2, game and saves are user-writable),
+            // so the task never becomes a silent elevation path.
+            Add(xml, principal, "RunLevel", "LeastPrivilege");
             XmlElement settings = Add(xml, task, "Settings");
             Add(xml, settings, "MultipleInstancesPolicy", "IgnoreNew");
             Add(xml, settings, "DisallowStartIfOnBatteries", "false");
@@ -219,7 +221,7 @@ namespace DragonBreak {
                     !EqualPath(ReadTag(xml, "WorkingDirectory"), Path.GetDirectoryName(exe)) ||
                     ReadTag(xml, "Arguments") != "--service" ||
                     ReadTag(xml, "ExecutionTimeLimit") != "PT0S" ||
-                    ReadTag(xml, "RunLevel") != "HighestAvailable" ||
+                    ReadTag(xml, "RunLevel") != "LeastPrivilege" ||
                     ReadTag(xml, "MultipleInstancesPolicy") != "IgnoreNew" ||
                     ReadTag(xml, "DisallowStartIfOnBatteries") != "false" ||
                     ReadTag(xml, "StopIfGoingOnBatteries") != "false" ||
@@ -260,8 +262,8 @@ namespace DragonBreak {
         internal static Inspection Ensure(bool preferred, bool elevated, string exe,
                                           string user, Func<string[], Reply> run) {
             if (!preferred) return new Inspection(TaskState.Missing, "");
-            if (!elevated) return new Inspection(TaskState.Unknown,
-                "First launch must be elevated to register the verification task");
+            // A LeastPrivilege task for the signed-in user needs no elevation;
+            // `elevated` is kept only for the status text of older callers.
             Inspection before = InspectDetail(run, exe, user);
             if (before.State == TaskState.Unknown || before.State == TaskState.Matched)
                 return before;
@@ -307,7 +309,7 @@ namespace DragonBreak {
             return "";
         }
         internal static void PrepareProcess(string root, bool serviceMode) {
-            // Every elevated UI/service start repairs a missing or moved task.
+            // Every UI/service start repairs a missing or moved task.
             // The UI then starts it only when no service process owns its mutex.
             try {
                 bool enabled = Preferred(JsonStore.Read(
@@ -323,6 +325,14 @@ namespace DragonBreak {
             } catch (Exception ex) {
                 LastProblem = "Verification task: " + ex.Message;
             }
+        }
+        // `DragonBreak.exe --install-service`: headless, no elevation. Registers or
+        // repairs the logon task and starts the service unless the owner opted out.
+        internal static int Install(string root) {
+            PrepareProcess(root, false);
+            Console.WriteLine(LastProblem.Length == 0 ? "SERVICE-INSTALL OK" :
+                              "SERVICE-INSTALL PROBLEM: " + LastProblem);
+            return LastProblem.Length == 0 ? 0 : 1;
         }
         internal static bool ServiceIsRunning() {
             // The service holds this mutex throughout its message pump. A UI
@@ -501,7 +511,8 @@ namespace DragonBreak {
                 queueLock = new FileStream(Path.Combine(options.Queue, "service.lock"),
                     FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
                 LegacyState first = CheckLegacy(); // one check on Enable
-                Append(RunnerLog, "[runner] started " + DateTime.Now + ", elevated");
+                Append(RunnerLog, "[runner] started " + DateTime.Now +
+                    (StartupTask.IsElevated() ? ", elevated" : ", standard user"));
                 Enabled = true; StoppedByFile = false; stoppedRecorded = false;
                 NoteLegacy(first);
                 if (first == LegacyState.Clear)
@@ -994,7 +1005,7 @@ namespace DragonBreak {
                 doc.XmlResolver = null; doc.LoadXml(expected);
                 Check(doc.GetElementsByTagName("LogonTrigger", "*").Count == 1 &&
                       doc.GetElementsByTagName("ExecutionTimeLimit", "*")[0].InnerText == "PT0S" &&
-                      doc.GetElementsByTagName("RunLevel", "*")[0].InnerText == "HighestAvailable" &&
+                      doc.GetElementsByTagName("RunLevel", "*")[0].InnerText == "LeastPrivilege" &&
                       doc.GetElementsByTagName("MultipleInstancesPolicy", "*")[0].InnerText == "IgnoreNew" &&
                       doc.GetElementsByTagName("DisallowStartIfOnBatteries", "*")[0].InnerText == "false" &&
                       doc.GetElementsByTagName("StopIfGoingOnBatteries", "*")[0].InnerText == "false" &&
@@ -1043,7 +1054,7 @@ namespace DragonBreak {
                 Check(first.State == StartupTask.TaskState.Matched &&
                       commands.Count == 3 && commands[0][0] == "/Query" &&
                       commands[1][0] == "/Create" && commands[2][0] == "/Query" &&
-                      !File.Exists(lastTempXml), "first elevated start registers and removes XML");
+                      !File.Exists(lastTempXml), "first start registers and removes XML");
                 int beforeMatched = commands.Count;
                 Check(StartupTask.Ensure(true, true, exe, account, fakeScheduler).State ==
                       StartupTask.TaskState.Matched &&

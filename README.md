@@ -30,14 +30,16 @@ Use `go.cmd --console` for the original elevated Python console; saves are backe
 
 ## 自動驗證服務
 
-**預設自動啟動，無須手動執行 runner。** 首次以系統管理員權限啟動
-DragonBreak.exe（UI 或 --service），會自動為目前 Windows 使用者建立
+**預設自動啟動，完全不需人工，也不需系統管理員權限或 UAC。** go 只寫入
+使用者可寫的 MO2、遊戲與存檔資料夾，所以 DragonBreak.exe 以一般權限執行。
+任何一次啟動 DragonBreak.exe（UI、--service，或無視窗的
+`DragonBreak.exe --install-service`）都會自動為目前 Windows 使用者建立
 **DragonBreak Verification Service** 登入工作；往後每次該使用者登入 Windows，
 排程工作自動啟動內建的 DragonBreak.exe --service。當 UI 開啟且
 服務的獨立 Mutex 尚未被持有，UI 也會透過 schtasks /Run 啟動工作。
 服務不依附 UI 行程，因此關閉 UI 不會終止服務。
 
-登入工作從暫存 XML 註冊：使用者 LogonTrigger、HighestAvailable 權限、
+登入工作從暫存 XML 註冊：使用者 LogonTrigger、LeastPrivilege 一般權限（不是提權途徑）、
 InteractiveToken（不儲存密碼）、IgnoreNew 重複執行政策、
 ExecutionTimeLimit PT0S（**沒有 72 小時執行上限**）、
 電池供電允許啟動與繼續執行，失敗時每 1 分鐘重新啟動（最多 3 次），
