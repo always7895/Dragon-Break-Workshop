@@ -230,6 +230,13 @@ def _verified_masters(path):
         return read_tes4(stream, size)["masters"]
 
 
+def _disabled_plugin_names(entry):
+    values = entry.get("disabled_plugins") or ()
+    if isinstance(values, str):
+        values = (values,)
+    return {str(value).casefold() for value in values}
+
+
 def _installed_master_index(ctx, entries, selected):
     """Actual enabled, eligible MO2 root plugin files; never modify or infer files.
 
@@ -246,9 +253,11 @@ def _installed_master_index(ctx, entries, selected):
                 getattr(folder, "is_junction", lambda: False)()):
             continue
         try:
+            disabled_plugins = _disabled_plugin_names(entry)
             for file in folder.iterdir():
                 if (file.suffix.casefold() not in (".esp", ".esm", ".esl")
-                        or not file.is_file() or file.is_symlink()):
+                        or not file.is_file() or file.is_symlink() or
+                        file.name.casefold() in disabled_plugins):
                     continue
                 index.setdefault(file.name.casefold(), []).append((entry, file))
         except OSError:
@@ -275,6 +284,7 @@ def _master_providers(entries, plugin, selected, ctx, *, consumer=None,
     else:
         # Compatibility for direct callers; this is only a catalogue hint.
         iterator = (entry for entry in entries if isinstance(entry, dict) and
+                    str(plugin).casefold() not in _disabled_plugin_names(entry) and
                     any(str(name).casefold() == str(plugin).casefold()
                         for name in entry.get("plugins", ())))
     for index, entry in enumerate(iterator):
@@ -581,10 +591,11 @@ def audit(ctx, *, adapter=None, now=None, offline=False, persist=True,
                 soft_alias_ids.setdefault(key, entry)
             elif isinstance(alias, str):
                 soft_names.setdefault(alias.casefold().strip(), entry)
+        # Catalogue aliases require explicit positive integer identities.
+        # Do not accept booleans/strings here (live Nexus nodes are separate).
         for alias in entry.get("nexus_alias_modids", ()) or ():
-            key = requirement_modid({"modId": alias})
-            if key is not None:
-                soft_alias_ids.setdefault(key, entry)
+            if type(alias) is int and alias > 0:
+                soft_alias_ids.setdefault(alias, entry)
 
     for initial in working["entries"]:
         index_soft(initial)
@@ -1021,6 +1032,8 @@ def audit(ctx, *, adapter=None, now=None, offline=False, persist=True,
             # When an archive has not arrived, leave verification pending until
             # the installed-header guard following acquisition.
             for plugin in entry.get("plugins") or []:
+                if str(plugin).casefold() in _disabled_plugin_names(entry):
+                    continue
                 file = _find_header(ctx, entry, str(plugin))
                 if file is None:
                     evidence_pending.append({"mod": name, "plugin": plugin,
@@ -1299,6 +1312,8 @@ def audit_installed_masters(ctx, entries, report):
         # outputs retain their regenerate advice. They are not proof of a
         # masterless plugin.
         for plugin in entry.get("plugins") or []:
+            if str(plugin).casefold() in _disabled_plugin_names(entry):
+                continue
             if str(plugin).casefold() not in deployed_names:
                 item.setdefault("evidence", []).append(
                     "TES4_HEADER_PENDING_OR_NOT_INSTALLED: " + str(plugin))
@@ -1491,8 +1506,10 @@ def deactivate_waiting_parents(ctx, entries, *, dry_run=False):
             str(req).casefold()
             for key in ("requires", "patch_for")
             for req in entry.get(key, ())}
+        disabled = _disabled_plugin_names(entry)
         for plugin in entry.get("plugins", ()):
-            plugin_owners.setdefault(str(plugin).casefold(), set()).add(name)
+            if str(plugin).casefold() not in disabled:  # a disabled plugin supplies no master
+                plugin_owners.setdefault(str(plugin).casefold(), set()).add(name)
     for name, entry in by_name.items():
         if name not in active:
             continue

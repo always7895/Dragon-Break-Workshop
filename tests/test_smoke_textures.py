@@ -624,5 +624,78 @@ class TextureSmoke(FakeMO2, unittest.TestCase):
                         "changing approved exclusions must trigger one reinstall")
 
 
+    def test_m1_header_node_dds_name_not_texture_slot(self):
+        from modops_textures import texture_slots
+        # Header string table stores the node name foo.dds; only the actual
+        # NiString slot is a texture reference.
+        raw = (b"NiNode\x00" + length_prefixed(b"foo.dds") +
+               b"BSShaderTextureSet\x00" + struct.pack("<I", 1) +
+               length_prefixed(b"textures\x5cx\x5cfoo.dds"))
+        slot = texture_slots(raw)
+        self.assertEqual(["textures/x/foo.dds"], [item["path"] for item in slot])
+        self.assertEqual(["NISTRING"], [item["method"] for item in slot])
+        row = self.add("Books", mesh="meshes/clutter/apobookstack.nif", raw=raw)
+        file = (self.mo2 / "mods" / "Books" / "textures" / "x" / "foo.dds")
+        file.parent.mkdir(parents=True)
+        file.write_bytes(b"present")
+        report = texture_qa(self.ctx, [row])
+        self.assertEqual("COMPLETE", report["status"])
+        self.assertEqual(0, report["purple_count"])
+        self.assertEqual([], report["rows"])
+        self.assertEqual([], texture_slots(length_prefixed(b"foo.dds")),
+                         "bare length-prefixed header text is not a texture")
+
+    def test_m1_pgpatcher_header_mountainslab_name_is_not_texture(self):
+        from modops_textures import texture_slots
+        real_slot = b"textures\x5cpbr\x5clandscape\x5cmountains\x5cmountainslab02.dds"
+        raw = (b"NiNode\x00" +
+               length_prefixed(b"mountainslab01.dds") +
+               b"BSShaderTextureSet\x00" + struct.pack("<I", 1) +
+               length_prefixed(real_slot))
+        slot = texture_slots(raw)
+        self.assertEqual(["textures/pbr/landscape/mountains/mountainslab02.dds"],
+                         [item["path"] for item in slot])
+        row = self.add("PGPatcher Output", raw=raw)
+        tex = (self.mo2 / "mods" / "PGPatcher Output" / "textures" /
+               "pbr" / "landscape" / "mountains" / "mountainslab02.dds")
+        tex.parent.mkdir(parents=True)
+        tex.write_bytes(b"real NISTRING slot")
+        report = texture_qa(self.ctx, [row])
+        self.assertEqual(0, report["purple_count"])
+        self.assertEqual([], report["rows"])
+
+    def test_n1_explicit_false_refits_source_overrides_keyword_guess(self):
+        mesh = "meshes/armor/knightsofthenine/refit.nif"
+        row = self.add("A Source Mod With Refits", mesh=mesh,
+                       raw=b"textures\x5carmor\x5cmissing.dds")
+        row["generated_output"] = False
+        source = texture_qa(self.ctx, [row])
+        self.assertEqual("PURPLE", source["rows"][0]["severity"])
+        self.assertNotIn("unreachable_reason", source["rows"][0])
+        row["generated_output"] = True
+        generated = texture_qa(self.ctx, [row])
+        self.assertEqual("UNREACHABLE", generated["rows"][0]["severity"])
+        self.assertEqual("GENERATED_REFIT_ORPHAN",
+                         generated["rows"][0]["unreachable_reason"])
+        row.pop("generated_output")
+        legacy = texture_qa(self.ctx, [row])
+        self.assertEqual("GENERATED_REFIT_ORPHAN",
+                         legacy["rows"][0]["unreachable_reason"],
+                         "unflagged legacy entries retain name fallback")
+
+    def test_n1_catalogue_generated_flag_manifest(self):
+        entries = modops.load_json(
+            modops.ROOT / "config" / "modlist-catalog.json")["entries"]
+        flagged = {row["name"] for row in entries
+                   if row.get("generated_output") is True}
+        expected = {
+            "BodySlide Output", "HIMBO Creation Club Refits",
+            "HIMBO BG-DG-DB Refits", "PGPatcher Output",
+            "DynDOLOD Output - E115", "EasyNPC Output",
+            "TexGen Output - E114", "xLODGen Terrain Output - E113",
+            "Pandora Output", "ModOps - MCM Presets", "ModOps - CHT Fill"}
+        self.assertTrue(expected <= flagged, sorted(expected - flagged))
+
+
 if __name__ == "__main__":
     unittest.main()

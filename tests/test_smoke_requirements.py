@@ -862,6 +862,32 @@ class RequirementsSmoke(FakeMO2, unittest.TestCase):
                 self.ctx, [requirement] + parents))
         self.assertEqual(before, modlist.read_bytes())
 
+    def test_fix9_n1_disabled_plugin_is_no_surviving_master_owner(self):
+        missing = self.entry("Missing dependency")
+        framework = self.entry("Framework", kind="local", plugins=["Framework.esm"],
+                               requires=["Missing dependency"])
+        spare = self.entry("Spare", kind="local", plugins=["Framework.esm"],
+                           disabled_plugins=["Framework.esm"])
+        child = self.entry("Child", kind="local", plugins=["Child.esp"])
+        self.catalog([missing, framework, spare, child])
+        master = b"MAST" + struct.pack("<H", len(b"Framework.esm\0")) + b"Framework.esm\0"
+        for row, plugin, extra in ((framework, "Framework.esm", b""),
+                                   (spare, "Framework.esm", b""),
+                                   (child, "Child.esp", master)):
+            folder = self.mo2 / "mods" / row["name"]
+            folder.mkdir(parents=True)
+            (folder / plugin).write_bytes(
+                b"TES4" + struct.pack("<I", len(extra)) + bytes(16) + extra)
+        modlist = self.ctx.profile_dir / "modlist.txt"
+        plugins = self.ctx.profile_dir / "plugins.txt"
+        modlist.write_text("-Missing dependency\n+Framework\n+Spare\n+Child\n",
+                           encoding="utf-8")
+        plugins.write_text("*Framework.esm\n*Child.esp\n", encoding="utf-8")
+        affected = requirements.deactivate_waiting_parents(
+            self.ctx, [missing, framework, spare, child])
+        self.assertIn("Child", affected)
+        self.assertIn("-Child", modlist.read_text(encoding="utf-8"))
+
     def test_f1_never_installed_master_cascades_through_tes4_edge(self):
         missing = self.entry("Missing dependency")
         framework = self.entry("Framework", kind="local", plugins=["Framework.esm"],
@@ -2255,6 +2281,100 @@ class RequirementsSmoke(FakeMO2, unittest.TestCase):
         self.assertEqual(0, report["summary"]["auto_added"])
         self.assertEqual(before, self.ctx.catalogue.read_bytes(),
                          "an installed parent's soft evidence must not persist provenance")
+
+
+    def test_fix9_disabled_plugin_missing_master_is_not_a_consumer(self):
+        owner = self.entry("Owner", kind="local",
+                           plugins=["OwnerMain.esp", "OwnerOptional.esp"],
+                           disabled_plugins=["owneroptional.esp"])
+        self.catalog([owner])
+        self._q7_plugin("Owner", "OwnerMain.esp")
+        self._q7_plugin("Owner", "OwnerOptional.esp", ["AbsentMaster.esp"])
+        installed = requirements._installed_master_index(self.ctx, [owner], 1000)
+        self.assertIn("ownermain.esp", installed)
+        self.assertNotIn("owneroptional.esp", installed)
+        entries, report = requirements.audit(self.ctx, adapter=self.adapter({}))
+        self.assertEqual(["Owner"], [row["name"] for row in entries])
+        self.assertEqual(0, report["summary"]["blocked"])
+        selected = requirements.audit_installed_masters(self.ctx, entries, report)
+        self.assertEqual(["Owner"], [row["name"] for row in selected])
+        self.assertEqual(0, report["summary"]["blocked"])
+        self.assertNotIn("AbsentMaster.esp", json.dumps(report))
+        self.assertTrue(modops.load_json(self.ctx.catalogue)["entries"][0]["enabled"])
+
+    def test_fix9_disabled_plugin_cannot_supply_other_master(self):
+        owner = self.entry("Owner", kind="local",
+                           plugins=["OwnerMain.esp", "HiddenMaster.esm"],
+                           disabled_plugins=["HiddenMaster.esm"])
+        consumer = self.entry("Consumer", kind="local", plugins=[])
+        self.catalog([owner, consumer])
+        self._q7_plugin("Owner", "OwnerMain.esp")
+        self._q7_plugin("Owner", "HiddenMaster.esm")
+        self._q7_plugin("Consumer", "FomodSelected.esp", ["HiddenMaster.esm"])
+        installed = requirements._installed_master_index(
+            self.ctx, [owner, consumer], 1000)
+        self.assertNotIn("hiddenmaster.esm", installed)
+        self.assertEqual([], requirements._master_providers(
+            [owner, consumer], "HiddenMaster.esm", 1000, self.ctx),
+            "disabled catalogue hint cannot become a provider")
+        entries, report = requirements.audit(self.ctx, adapter=self.adapter({}))
+        self.assertEqual(2, len(entries))
+        chosen = requirements.audit_installed_masters(self.ctx, entries, report)
+        self.assertEqual(["Owner"], [row["name"] for row in chosen])
+        self.assertEqual(1, report["summary"]["blocked"])
+        rec = next(row for row in report["parents"]
+                   if row["name"] == "Consumer")
+        self.assertTrue(any(r["name"] == "HiddenMaster.esm" and
+                            r["state"] == "UNRESOLVABLE" for r in rec["requirements"]))
+
+
+    def test_fix9_catalogue_nexus_alias_manifest_is_evidence_scoped(self):
+        catalogue = modops.load_json(
+            modops.ROOT / "config" / "modlist-catalog.json")["entries"]
+        expected = {
+            "Keyword Item Distributor 4.1.0 1.7.99+": (55728, "powerof3/Keyword-Item-Distributor"),
+            "Frozen Electrocuted Combustion 6.1.3 1.7.99+": (3532, "powerof3/FEC"),
+            "Pandora Behaviour Engine v5.0.0-beta": (
+                133232, "Monitor221hz/Pandora-Behaviour-Engine-Plus"),
+            "Faster HDT-SMP": (57339, None),
+        }
+        for name, (alias, repo) in expected.items():
+            with self.subTest(name=name):
+                entry = next(e for e in catalogue if e["name"] == name)
+                self.assertEqual([alias], entry["nexus_alias_modids"])
+                self.assertEqual(0, entry.get("modid", 0))
+                if repo is not None:
+                    self.assertEqual("github", entry["kind"])
+                    self.assertEqual(repo, entry["repo"])
+                else:
+                    self.assertEqual("local", entry["kind"])
+        self.assertEqual(4, sum(bool(entry.get("nexus_alias_modids"))
+                                for entry in catalogue))
+
+    def test_fix9_live_shape_cross_kind_aliases_satisfy_without_auto_add(self):
+        aliases = [
+            (55728, "Keyword Item Distributor (KID)"),
+            (3532, "Frozen Electrocuted Combustion"),
+            (133232, "Pandora Behaviour Engine Plus"),
+            (57339, "FSMP - Faster HDT-SMP"),
+        ]
+        providers = [self.entry("Existing " + str(mid), kind="local", modid=0,
+                                nexus_alias_modids=[mid]) for mid, _ in aliases]
+        deps = [{"modId": str(mid), "modName": label, "url": "",
+                 "externalRequirement": False} for mid, label in aliases]
+        rows, report = self.audit(
+            {888: self.info(888, deps=deps)}, providers + [self.parent()])
+        self.assertEqual(5, len(rows))
+        self.assertEqual(0, report["summary"]["blocked"])
+        self.assertEqual(0, report["summary"]["auto_added"])
+        self.assertEqual(0, report["summary"]["warned"])
+        parent = next(row for row in report["parents"] if row["name"] == "Parent")
+        self.assertEqual(["CATALOGUE_ALIAS"] * len(aliases),
+                         [r["action"] for r in parent["requirements"]])
+        self.assertEqual({mid for mid, _ in aliases},
+                         {r["modid"] for r in parent["requirements"]})
+        self.assertNotIn("requires", next(row for row in rows
+                                         if row["name"] == "Parent"))
 
 
 if __name__ == "__main__":

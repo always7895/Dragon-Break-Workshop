@@ -20,7 +20,7 @@ from modops_archive_refs import ArchiveUnverified, bsa_inventory
 # No full-file DDS-path regex: binary NIF data makes nested path regex
 # quadratic and may truncate legitimate !/#/non-ASCII author strings.
 MAX_NIF_SIZE = 32 << 20
-PARSER_VERSION = 3
+PARSER_VERSION = 4
 CACHE_SCHEMA = "modops.textures-cache.v1"
 DEFAULT_BUDGET_SECONDS = 300
 SEVERITY_ORDER = {"PURPLE": 0, "DEGRADED": 1,
@@ -101,6 +101,12 @@ def _length_prefixed_dds(raw):
             if declared != length and not (terminated and declared == length + 1):
                 continue
             candidate = raw[start:end]
+            # The NIF header's length-prefixed string table also contains
+            # node names like "book01paper.dds"; without a directory these
+            # are not DDS texture paths. Valid shader slots still come from
+            # NISTRING, even when their own raw name is bare.
+            if (b"/" not in candidate and b"\\" not in candidate):
+                continue
             if any(ch < 32 or ch == 127 for ch in candidate):
                 continue
             info = _texture_info(candidate)
@@ -411,6 +417,11 @@ def texture_qa(ctx, entries, *, budget_seconds=None, changed_mods=(),
     # Exclude generated-output owners from evidence that another active mod
     # provides an armour/refit texture folder.
     def generated_owner(name):
+        entry = selected.get(name.casefold())
+        if entry is not None and "generated_output" in entry:
+            # An explicit false must override a source mod whose name happens
+            # to contain "Refits". Legacy catalogue entries retain fallback.
+            return entry["generated_output"] is True
         label = name.casefold()
         return any(part in label for part in
                    ("bodyslide output", "outfit studio output", "generated refit",
