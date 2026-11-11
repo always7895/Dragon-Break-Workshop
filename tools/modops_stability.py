@@ -365,7 +365,8 @@ def capacity(ctx, *, fix=False, snapshot_fn=None):
               "candidates": candidates, "merge_candidates": merge,
               "issues": problems, "not_flaggable": notes, "flagged": [],
               "compacted": [], "skipped": [], "snapshot": None,
-              "archive_blocks": [], "symlink_blocks": [], "path_name_blocks": []}
+              "archive_blocks": [], "symlink_blocks": [], "path_name_blocks": [],
+              "unreadable_blocks": []}
     if ctx.catalogue.is_file():
         try:
             result["budget_measurement"] = measure_plugin_budget(ctx, _modops().read_catalogue(ctx))
@@ -395,6 +396,7 @@ def capacity(ctx, *, fix=False, snapshot_fn=None):
             result["symlink_blocks"] = reference_index["symlink_blocks"]
             result["path_name_blocks"] = reference_index["path_name_blocks"]
             result["archive_blocks"] = reference_index["archive_blocks"]
+            result["unreadable_blocks"] = reference_index["unreadable_blocks"]
         if allow:
             for c in potential:
                 if not c.get("mod"):

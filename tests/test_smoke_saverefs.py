@@ -174,6 +174,114 @@ class SaveRefsSmoke(unittest.TestCase):
                              sr.save_blocker(ctx, "NotPresent.esp", owner_override=True))
 
 
+    def test_c3_ctime_mismatch_reparses_verified_cache(self):
+        import json
+        import modops_saverefs as sr
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            ctx = SimpleNamespace(ini=folder / "ini",
+                                  profile_dir=folder / "profile")
+            save = ctx.ini / "Saves" / "Test.ess"
+            save.parent.mkdir(parents=True)
+            save.write_bytes(make_sse_save(full=["Skyrim.esm", "Tracked.esp"]))
+            original = sr.collect_save_plugins(ctx)
+            cache = ctx.profile_dir / "modops-save-cache.json"
+            data = json.loads(cache.read_text(encoding="utf-8"))
+            entry = next(iter(data["entries"].values()))
+            self.assertEqual(save.stat().st_ctime_ns, entry["ctime_ns"])
+            entry["ctime_ns"] -= 1
+            cache.write_text(json.dumps(data), encoding="utf-8")
+            with mock.patch.object(sr, "save_details",
+                                   wraps=sr.save_details) as reparsed:
+                current = sr.collect_save_plugins(ctx)
+            reparsed.assert_called_once()
+            self.assertEqual(original[0], current[0])
+            repaired = json.loads(cache.read_text(encoding="utf-8"))
+            self.assertEqual(save.stat().st_ctime_ns,
+                             next(iter(repaired["entries"].values()))["ctime_ns"])
+
+    def test_c3_unchanged_profile_cache_never_rewrites(self):
+        import modops_saverefs as sr
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            ctx = SimpleNamespace(ini=folder / "ini",
+                                  profile_dir=folder / "profile")
+            save = ctx.ini / "Saves" / "Test.ess"
+            save.parent.mkdir(parents=True)
+            save.write_bytes(make_sse_save(full=["Skyrim.esm"]))
+            first = sr.collect_save_plugins(ctx)
+            cache = ctx.profile_dir / "modops-save-cache.json"
+            before = cache.read_bytes()
+            with mock.patch("modops_shared.atomic_replace_bytes",
+                            side_effect=AssertionError("unchanged cache must not write")):
+                again = sr.collect_save_plugins(ctx)
+            self.assertEqual(first[0], again[0])
+            self.assertEqual(before, cache.read_bytes())
+
+
+    def test_d2_unreadable_ini_subdirectory_is_typed_unknown(self):
+        import modops_saverefs as sr
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            ctx = SimpleNamespace(ini=root / "ini", profile_dir=root / "profile")
+            protected = ctx.ini / "Saves" / "Unreadable"
+            protected.mkdir(parents=True)
+            original_scandir = sr.os.scandir
+
+            def locked(path):
+                if Path(path) == protected:
+                    raise PermissionError(13, "synthetic denied", str(protected))
+                return original_scandir(path)
+
+            with mock.patch.object(sr.os, "scandir", new=locked):
+                used, unknown, _ = sr.collect_save_plugins(ctx)
+            self.assertEqual(set(), used)
+            self.assertEqual(1, len(unknown))
+            self.assertIn("SAVE_DIRECTORY_UNVERIFIED", unknown[0])
+            self.assertIn(str(protected), unknown[0])
+            self.assertEqual("SAVE_PLUGIN_LIST_UNVERIFIED",
+                             sr.save_blocker(ctx, "Any.esp",
+                                             inventory=(used, unknown, [])))
+
+    def test_d3_alternate_save_scopes_keep_other_roots_cached(self):
+        import json
+        import modops_saverefs as sr
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            mo2 = root / "MO2"
+            main = mo2 / "profiles" / "Main" / "saves"
+            other = mo2 / "profiles" / "Other" / "saves"
+            ini = root / "My Games" / "Saves"
+            for directory in (main, other, ini):
+                directory.mkdir(parents=True)
+            ctx = SimpleNamespace(
+                ini=ini.parent, profile_dir=main.parent, mo2=mo2)
+            (ini / "One.ess").write_bytes(make_sse_save(full=["A.esp"]))
+            (main / "Two.ess").write_bytes(make_sse_save(full=["B.esp"]))
+            extra = other / "Three.ess"
+            extra.write_bytes(make_sse_save(full=["C.esp"]))
+            with mock.patch.object(sr, "save_details",
+                                   wraps=sr.save_details) as parsed:
+                current = sr.collect_save_plugins(ctx, all_profiles=False)
+                self.assertEqual(2, parsed.call_count)
+                shared = sr.collect_save_plugins(ctx, all_profiles=True)
+                self.assertEqual(3, parsed.call_count)
+                self.assertEqual({"a.esp", "b.esp"}, current[0])
+                self.assertEqual({"a.esp", "b.esp", "c.esp"}, shared[0])
+            with mock.patch.object(sr, "save_details",
+                                   side_effect=AssertionError("scope cache miss")):
+                current_again = sr.collect_save_plugins(ctx, all_profiles=False)
+                shared_again = sr.collect_save_plugins(ctx, all_profiles=True)
+            self.assertEqual(current[0], current_again[0])
+            self.assertEqual(shared[0], shared_again[0])
+            cache = ctx.profile_dir / "modops-save-cache.json"
+            self.assertEqual(3, len(json.loads(cache.read_text(
+                encoding="utf-8"))["entries"]))
+            extra.unlink()
+            sr.collect_save_plugins(ctx, all_profiles=False)
+            self.assertEqual(2, len(json.loads(cache.read_text(
+                encoding="utf-8"))["entries"]))
+
 
 if __name__ == "__main__":
     unittest.main()

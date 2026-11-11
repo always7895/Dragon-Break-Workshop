@@ -11,6 +11,7 @@ import struct
 import zlib
 import json
 import hashlib
+import os
 from pathlib import Path
 from functools import lru_cache
 
@@ -138,8 +139,8 @@ def _inspect_save(path):
                 "compression": compression}
 
 
-@lru_cache(maxsize=256)
-def _cached_inspect(path, mtime_ns, size):
+@lru_cache(maxsize=4096)
+def _cached_inspect(path, mtime_ns, size, ctime_ns):
     try:
         return _inspect_save(path)
     except (OSError, ValueError, struct.error, zlib.error):
@@ -150,7 +151,8 @@ def save_details(path):
     path = Path(path)
     try:
         stat = path.stat()
-        return _cached_inspect(str(path.resolve()), stat.st_mtime_ns, stat.st_size)
+        return _cached_inspect(str(path.resolve()), stat.st_mtime_ns,
+                               stat.st_size, stat.st_ctime_ns)
     except (OSError, ValueError):
         return {"verified": False, "full": [], "light": []}
 
@@ -161,8 +163,26 @@ def parse_ess_plugins(path):
     return detail["full"] + detail["light"], detail["verified"]
 
 
-def save_roots(ctx):
-    return [Path(ctx.ini) / "Saves", Path(ctx.profile_dir) / "saves"]
+def save_roots(ctx, *, all_profiles=False):
+    """Size checks use only this profile; compaction guards shared MO2 mods."""
+    roots = [Path(ctx.ini) / "Saves", Path(ctx.profile_dir) / "saves"]
+    if all_profiles:
+        profiles = Path(ctx.mo2) / "profiles"
+        if not profiles.is_dir() or profiles.is_symlink():
+            raise OSError("MO2 profiles inventory missing or unsafe")
+        for profile in sorted(profiles.iterdir()):
+            if profile.is_symlink():
+                raise OSError("MO2 profile symlink inventory is unverified")
+            if profile.is_dir():
+                roots.append(profile / "saves")
+    # Shared profile roots may refer to the same path; scan each once.
+    seen, unique = set(), []
+    for root in roots:
+        key = str(root.absolute()).casefold()
+        if key not in seen:
+            seen.add(key)
+            unique.append(root)
+    return unique
 
 
 CACHE_SCHEMA = "modops.save-cache.v1"
@@ -189,8 +209,10 @@ def _from_profile_cache(entry, stat):
     """Trust only verified, self-consistent lists with unchanged stat keys."""
     if (not isinstance(entry, dict) or entry.get("verified") is not True or
             type(entry.get("mtime_ns")) is not int or
+            type(entry.get("ctime_ns")) is not int or
             type(entry.get("size")) is not int or
             entry["mtime_ns"] != stat.st_mtime_ns or
+            entry["ctime_ns"] != stat.st_ctime_ns or
             entry["size"] != stat.st_size):
         return None
     full, light = entry.get("full"), entry.get("light")
@@ -206,25 +228,77 @@ def _from_profile_cache(entry, stat):
     return {"verified": True, "full": list(full), "light": list(light)}
 
 
-def collect_save_plugins(ctx):
-    """Every SSE save in both roots, with persistent verified-only profile cache.
+def _recursive_ini_saves(root):
+    """Walk INI Saves subdirectories, never traverse symlinks or junctions."""
+    files, unknown = [], []
 
-    A stale/invalid/missing profile entry always re-parses the original file.
-    Any unknown save fails closed even when an owner override was supplied.
+    def unreadable(exc):
+        unknown.append("SAVE_DIRECTORY_UNVERIFIED: " +
+                       str(exc.filename or root) + " (" + type(exc).__name__ + ")")
+
+    for current, dirs, filenames in os.walk(
+            root, topdown=True, followlinks=False, onerror=unreadable):
+        for name in list(dirs):
+            child = Path(current) / name
+            try:
+                unsafe = child.is_symlink() or (
+                    hasattr(child, "is_junction") and child.is_junction())
+            except OSError:
+                unsafe = True
+            if unsafe:
+                unknown.append("SAVE_DIRECTORY_UNVERIFIED: " + str(child))
+                dirs.remove(name)
+        files.extend(Path(current) / name for name in filenames
+                     if name.casefold().endswith(".ess"))
+    return sorted(files), unknown
+
+
+def collect_save_plugins(ctx, *, all_profiles=False):
+    """Read all applicable saves; compaction includes every shared MO2 profile.
+
+    A missing or unreadable profile inventory blocks compaction. Size checks
+    retain the original current-profile-only behavior.
     """
     cache_path = Path(ctx.profile_dir) / "modops-save-cache.json"
     previous = _load_profile_cache(cache_path)
-    latest = {}
     plugins, unknown, reports = set(), [], []
-    for root in save_roots(ctx):
+    try:
+        roots = save_roots(ctx, all_profiles=all_profiles)
+    except (OSError, ValueError) as exc:
+        return set(), ["MO2_PROFILE_INVENTORY_UNVERIFIED: " + type(exc).__name__], []
+    # Keep verified cache data for other save roots; only scanned roots are
+    # rebuilt. Removed files are evicted even if outside the current scope.
+    active_roots = [root.resolve() for root in roots]
+    latest = {}
+    for name, cached in previous.items():
+        try:
+            file = Path(name)
+            if (file.is_file() and
+                    not any(file.is_relative_to(root) for root in active_roots)):
+                latest[name] = cached
+        except (OSError, ValueError):
+            continue
+    for index, root in enumerate(roots):
+        if root.is_symlink():
+            unknown.append(str(root))
+            continue
         if not root.is_dir():
             continue
         try:
-            files = sorted(root.glob("*.ess"))
+            if index == 0:  # only the INI Saves folder has custom subpaths
+                files, unsafe = _recursive_ini_saves(root)
+                unknown.extend(unsafe)
+            else:
+                files = sorted(root.glob("*.ess"))
         except OSError:
-            unknown.append(str(root))
+            unknown.append("SAVE_DIRECTORY_UNVERIFIED: " + str(root))
             continue
         for file in files:
+            if file.is_symlink():
+                unknown.append("SAVE_PATH_UNVERIFIED: " + str(file))
+                reports.append({"path": file, "verified": False,
+                                "full": 0, "light": 0})
+                continue
             try:
                 stat = file.stat()
                 identity = str(file.resolve())
@@ -239,6 +313,7 @@ def collect_save_plugins(ctx):
                 try:
                     after = file.stat()
                     if (after.st_mtime_ns != stat.st_mtime_ns or
+                            after.st_ctime_ns != stat.st_ctime_ns or
                             after.st_size != stat.st_size):
                         detail = {"verified": False, "full": [], "light": []}
                 except OSError:
@@ -250,25 +325,34 @@ def collect_save_plugins(ctx):
                 continue
             latest[identity] = {
                 "verified": True, "mtime_ns": stat.st_mtime_ns,
+                "ctime_ns": stat.st_ctime_ns,
                 "size": stat.st_size, "full": detail["full"],
                 "light": detail["light"],
                 "names_sha256": _cache_digest(detail["full"], detail["light"])}
             plugins.update(name.casefold() for name in detail["full"] + detail["light"])
-    # Cache is derived evidence only; a failed write never changes plugin safety.
-    try:
-        from modops_shared import atomic_replace_bytes
-        cache_data = json.dumps({"schema": CACHE_SCHEMA, "entries": latest},
-                                ensure_ascii=False, indent=2).encode("utf-8") + b"\n"
-        atomic_replace_bytes(cache_path, cache_data, make_parents=True, durable=True)
-    except OSError:
-        pass
+    # Derived cache must not mutate a read-only probe when unchanged.
+    # Never cache unverifiable saves; a failed write cannot weaken the guard.
+    if latest != previous:
+        try:
+            from modops_shared import atomic_replace_bytes
+            cache_data = json.dumps({"schema": CACHE_SCHEMA, "entries": latest},
+                                    ensure_ascii=False, indent=2).encode("utf-8") + b"\n"
+            atomic_replace_bytes(cache_path, cache_data, make_parents=True,
+                                 durable=True)
+        except OSError:
+            pass
     return plugins, unknown, reports
 
 
-def save_blocker(ctx, plugin, *, owner_override=False, inventory=None):
-    """Unknown/locked save data blocks even an explicit named override."""
+def save_blocker(ctx, plugin, *, owner_override=False, inventory=None,
+                 all_profiles=False):
+    """Unknown/locked saves block even an explicit named override.
+
+    Callers changing shared ESP FormIDs must set all_profiles=True; profile
+    resize calls retain False.
+    """
     if inventory is None:
-        inventory = collect_save_plugins(ctx)
+        inventory = collect_save_plugins(ctx, all_profiles=all_profiles)
     plugins, unknown, _reports = inventory
     if unknown:
         return "SAVE_PLUGIN_LIST_UNVERIFIED"

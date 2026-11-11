@@ -129,5 +129,155 @@ class ReferenceIndexSmoke(FakeMO2, unittest.TestCase):
         report = modops.load_json(report_path)
         self.assertEqual(str(archive), report["archive_blocks"][0]["path"])
 
+    def test_d1_capacity_json_reports_unreadable_path(self):
+        from modops_stability import capacity
+        blocked = self.folder / "Locked.dat"
+        blocked.write_bytes(b"not readable during indexing")
+        (self.ctx.profile_dir / "plugins.txt").write_text(
+            "*Pack.esp\n", encoding="utf-8")
+        original_read = Path.read_bytes
+
+        def deny_file(path):
+            if path == blocked:
+                raise PermissionError("synthetic locked file")
+            return original_read(path)
+
+        self.ctx.compact = True
+        with mock.patch.object(Path, "read_bytes", new=deny_file):
+            result = capacity(self.ctx, fix=True)
+        self.assertEqual(str(blocked), result["unreadable_blocks"][0]["path"])
+        self.assertIn("PermissionError", result["unreadable_blocks"][0]["reason"])
+        report_path = self.ctx.profile_dir / "modops-capacity.json"
+        modops.write_json(report_path, result)
+        reported = modops.load_json(report_path)
+        self.assertEqual(str(blocked),
+                         reported["unreadable_blocks"][0]["path"])
+
+    def test_d2_custom_ini_save_subfolder_blocks_compaction(self):
+        nested = self.ini / "Saves" / "Custom" / "OtherCharacter.ess"
+        nested.parent.mkdir(parents=True)
+        nested.write_bytes(make_sse_save(
+            full=["Pack.esp"], light=["Other.esl"]))
+        indexed = build_reference_index(self.ctx, self.candidates()[:1])
+        self.assertIn("pack.esp", indexed["saves"][0])
+        self.assertEqual([], indexed["saves"][1])
+        allowed, reason = compact.preview_one(
+            self.ctx, "Pack.esp", provider="Provider",
+            reference_index=indexed)
+        self.assertFalse(allowed)
+        self.assertEqual("SAVE_REFERENCES_PLUGIN", reason)
+
+    def test_d2_symlinked_ini_subdirectory_blocks_without_following(self):
+        import modops_saverefs as sr
+        nested = self.ini / "Saves" / "External"
+        nested.mkdir(parents=True)
+        (nested / "save.ess").write_bytes(make_sse_save(full=["Pack.esp"]))
+        real_is_symlink = Path.is_symlink
+
+        def mark_link(path):
+            return path == nested or real_is_symlink(path)
+
+        with mock.patch.object(Path, "is_symlink", new=mark_link):
+            plugins, unknown, _ = sr.collect_save_plugins(self.ctx)
+        self.assertNotIn("pack.esp", plugins)
+        self.assertTrue(any(str(nested) in item and
+                            "SAVE_DIRECTORY_UNVERIFIED" in item
+                            for item in unknown))
+        self.assertEqual("SAVE_PLUGIN_LIST_UNVERIFIED",
+                         sr.save_blocker(self.ctx, "Pack.esp",
+                                         inventory=(plugins, unknown, [])))
+
+    def test_c1_sparse_file_beyond_128_mib_scans_and_finds_reference(self):
+        size = (129 << 20) + 111
+        blob = self.folder / "LargeDebugSymbols.pdb"
+        with blob.open("wb") as handle:
+            handle.truncate(size)
+            handle.seek((128 << 20) + 45)
+            handle.write(b"\x00Pack.esp\x00")
+        indexed = build_reference_index(self.ctx, self.candidates()[:1])
+        self.assertEqual("CONFIG_FORMID_REFERENCE",
+                         indexed["hits"]["pack.esp"])
+        self.assertEqual([], indexed["unreadable_blocks"])
+        with blob.open("r+b") as handle:
+            handle.seek((128 << 20) + 45)
+            handle.write(bytes(len(b"\x00Pack.esp\x00")))
+        cleared = build_reference_index(self.ctx, self.candidates()[:1])
+        self.assertIsNone(cleared["hits"]["pack.esp"])
+        self.assertEqual([], cleared["unreadable_blocks"])
+
+    def test_c1_unreadable_file_records_path_and_reason(self):
+        blob = self.folder / "Unreadable.txt"
+        blob.write_text("no reference", encoding="utf-8")
+        original_open = Path.open
+
+        def refuse(target, *args, **kwargs):
+            if target == blob:
+                raise PermissionError("synthetic sharing violation")
+            return original_open(target, *args, **kwargs)
+
+        with mock.patch.object(Path, "open", new=refuse):
+            indexed = build_reference_index(self.ctx, self.candidates()[:1])
+        self.assertEqual("CONFIG_UNREADABLE", indexed["hits"]["pack.esp"])
+        self.assertEqual(str(blob), indexed["unreadable_blocks"][0]["path"])
+        self.assertIn("PermissionError",
+                      indexed["unreadable_blocks"][0]["reason"])
+
+    def test_c1_over_4_gib_sparsely_oversized_file_fails_closed(self):
+        blob = self.folder / "OverHardCap.pdb"
+        with blob.open("wb") as handle:
+            handle.truncate((4 << 30) + 1)
+        indexed = build_reference_index(self.ctx, self.candidates()[:1])
+        self.assertEqual("CONFIG_UNREADABLE", indexed["hits"]["pack.esp"])
+        self.assertEqual(str(blob), indexed["unreadable_blocks"][0]["path"])
+        self.assertIn("4_GIB", indexed["unreadable_blocks"][0]["reason"])
+
+    def test_c2_other_profile_save_blocks_shared_mod_compaction(self):
+        other = self.mo2 / "profiles" / "OtherProfile" / "saves"
+        other.mkdir(parents=True, exist_ok=True)
+        (other / "OtherHero.ess").write_bytes(
+            make_sse_save(full=["Pack.esp"], light=["Extra.esl"]))
+        # A size-change guard for the current profile must stay scoped.
+        from modops_saverefs import newest_save_plugin_sets
+        used_current, unknown_current = newest_save_plugin_sets(self.ctx)
+        self.assertNotIn("pack.esp", used_current)
+        self.assertEqual([], unknown_current)
+        indexed = build_reference_index(self.ctx, self.candidates()[:1])
+        self.assertEqual([], indexed["saves"][1])
+        self.assertIn("pack.esp", indexed["saves"][0])
+        approved, reason = compact.preview_one(
+            self.ctx, "Pack.esp", provider="Provider", reference_index=indexed)
+        self.assertFalse(approved)
+        self.assertEqual("SAVE_REFERENCES_PLUGIN", reason)
+        self.assertEqual("SAVE_REFERENCES_PLUGIN",
+                         compact.preview_one(self.ctx, "Pack.esp",
+                                             provider="Provider")[1])
+        result = compact.compact_one(self.ctx, "Pack.esp",
+                                     provider="Provider", allow=True)
+        self.assertEqual("SKIPPED", result["status"])
+        self.assertEqual("SAVE_REFERENCES_PLUGIN", result["reason"])
+
+    def test_c2_unknown_other_profile_save_fails_closed(self):
+        other = self.mo2 / "profiles" / "UnverifiedProfile" / "saves"
+        other.mkdir(parents=True, exist_ok=True)
+        (other / "Unreadable.ess").write_bytes(b"TESV_SAVEGAME" + bytes(30))
+        indexed = build_reference_index(self.ctx, self.candidates()[:1])
+        self.assertTrue(indexed["saves"][1])
+        approved, reason = compact.preview_one(
+            self.ctx, "Pack.esp", provider="Provider", reference_index=indexed)
+        self.assertFalse(approved)
+        self.assertEqual("SAVE_PLUGIN_LIST_UNVERIFIED", reason)
+
+    def test_c4_progress_prints_per_bounded_file_count(self):
+        import contextlib
+        import io
+        capture = io.StringIO()
+        with contextlib.redirect_stdout(capture):
+            indexed = build_reference_index(self.ctx, self.candidates()[:1],
+                                            progress_every=1)
+        self.assertIn("[capacity-index] scanned 1 files", capture.getvalue())
+        self.assertIn("candidates=1", capture.getvalue())
+        self.assertGreaterEqual(indexed["scanned_files"], 2)
+
+
 if __name__ == "__main__":
     unittest.main()

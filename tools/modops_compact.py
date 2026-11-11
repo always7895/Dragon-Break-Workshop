@@ -449,7 +449,8 @@ def preview_one(ctx, name, *, provider, dependents=(), reference_index=None):
         explicit = {str(value).casefold() for value in
                     getattr(ctx, "compact_plugins", ())}
         saved = save_blocker(ctx, name, owner_override=name.casefold() in explicit,
-                             inventory=reference_index["saves"] if reference_index else None)
+                             inventory=reference_index["saves"] if reference_index else None,
+                             all_profiles=True)
         if saved:
             return False, saved
         original = path.read_bytes()
@@ -609,7 +610,8 @@ def compact_one(ctx, name, *, provider, dependents=(), allow=True,
                     getattr(ctx, "compact_plugins", ())}
         save_reason = save_blocker(ctx, name,
                                    owner_override=name.casefold() in explicit,
-                                   inventory=reference_index["saves"] if reference_index else None)
+                                   inventory=reference_index["saves"] if reference_index else None,
+                                   all_profiles=True)
         if save_reason:
             raise CompactSkip(save_reason)
         mapping = allocation(info)
