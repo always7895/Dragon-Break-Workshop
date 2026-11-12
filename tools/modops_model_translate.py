@@ -30,6 +30,9 @@ LEARNED_FILE = "modops-translate-dictionary.json"
 STATE_FILE = "modops-translate-state.json"
 REJECT_FILE = "modops-translate-model-rejected.json"
 CANDIDATE_FILE = "modops-cht-glossary-candidates.json"
+QUEUE_SCHEMA = "modops.translate-queue.v1"
+MAX_QUEUE_FILE = 4 * 1024 * 1024
+MAX_MANIFEST_FILE = 8 * 1024 * 1024
 ROOT = Path(__file__).resolve().parents[1]
 _EXTRA_CODES = re.compile(r"\\[nrt]|\\x[0-9a-fA-F]{2}|\^[0-9a-fA-F]{6}")
 _OPAQUE_IDS = re.compile(
@@ -73,6 +76,35 @@ def _digest(value):
     return hashlib.sha256(json.dumps(
         value, ensure_ascii=False, sort_keys=True, separators=(",", ":")
     ).encode("utf-8")).hexdigest()
+
+
+def _rules_digest(official, entries, hand, overrides, taiwan, s2t):
+    """One rule identity shared by live batches, export and offline import."""
+    return _digest({"official_sources": official.get("sources", []),
+                    "official": _digest(entries), "hand": _digest(hand),
+                    "overrides": _digest(overrides),
+                    "taiwan": _digest(taiwan), "s2t": _digest(s2t)})
+
+
+_VALIDATION_REASONS = (
+    "nonempty string translation required",
+    "authoritative official/hand term differs",
+    "value is not Traditional Chinese",
+    "tags, placeholders, numbers or line breaks differ",
+    "escaped format controls differ",
+    "plugin name, FormID or EditorID changed",
+    "mainland vocabulary:",
+    "ambiguous Simplified conversion differs:",
+    "simplified-only character remains",
+    "glossary term not preserved:",
+    "short player-visible label too long",
+)
+
+
+def _is_validation_rejection(reason):
+    """S1: backend timeouts, quota, missing keys and transport errors never count."""
+    return (isinstance(reason, str) and
+            any(reason.startswith(prefix) for prefix in _VALIDATION_REASONS))
 
 
 def _bsa_member(path, row):
@@ -571,6 +603,612 @@ def _translate_batch(batch, *, choices, deadline, runner, settings, listing,
     return accepted, failures, calls, None
 
 
+def _queue_plan(ctx, profile, *, scan=None, official_loader=None):
+    """Use the exact live-job authority, batching and rules for offline queues."""
+    sc = scan if scan is not None else tr.scan_profile(ctx)
+    harvested = tr.harvest_dictionary(sc)["entries"]
+    hand = tr.load_dictionary(ROOT / "config/cht-dictionary.json")
+    overrides = _overrides()
+    getter = official_loader if official_loader is not None else official_glossary
+    official = getter(ctx.game, profile)
+    official_entries = official.get("entries", {}) if isinstance(official, dict) else {}
+    ambiguous = official.get("ambiguous", {}) if isinstance(official, dict) else {}
+    if not isinstance(official_entries, dict) or not isinstance(ambiguous, dict):
+        raise ValueError("official glossary malformed")
+    learned = _sync_profile_authority(profile, official_entries, hand, overrides)
+    taiwan, s2t = _taiwan_terms(), _ambiguous_examples()
+    fixed = {**harvested, **_authority_tables(
+        official_entries, hand, overrides, {})}
+    fixed_index = tr.glossary_index(fixed)
+    stale = set()
+    for source, translated in learned.items():
+        if source in fixed:
+            continue
+        terms = (tr.glossary_hits(source, fixed_index)
+                 if tr.classify(source) == "EN" else [])
+        if check_answer({"en": source, "terms": terms}, translated,
+                        taiwan=taiwan, ambiguous=s2t):
+            stale.add(source)
+    authority = _authority_tables(official_entries, hand, overrides, learned)
+    dictionary = {**harvested, **authority}
+    fresh = {k: v for k, v in dictionary.items() if k not in stale}
+    todo = _mod_todo(sc, known=fresh, index=tr.glossary_index(fresh))
+    rules_id = _rules_digest(official, official_entries, hand, overrides,
+                             taiwan, s2t)
+    state_path = Path(profile) / STATE_FILE
+    previous = _json(state_path, {})
+    if not isinstance(previous, dict):
+        previous = {}
+    completed = {
+        k: v for k, v in previous.get("completed", {}).items()
+        if isinstance(k, str) and isinstance(v, dict)
+        and v.get("source_sha256") == rules_id
+    } if isinstance(previous.get("completed"), dict) else {}
+    reject_sources = previous.get("rejected_runs", {})
+    if not isinstance(reject_sources, dict):
+        reject_sources = {}
+    rejection_runs = {
+        k: v for k, v in reject_sources.items()
+        if isinstance(k, str) and isinstance(v, dict)
+        and v.get("source_sha256") == rules_id
+        and type(v.get("runs")) is int and 1 <= v["runs"] <= 2}
+    state = dict(previous)
+    state.update({"schema": SCHEMA, "completed": completed,
+                  "rejected_runs": rejection_runs})
+    if state != previous:
+        _save(state_path, state)
+    deferred = [row for row in todo
+                if rejection_runs.get(_digest(row["en"]), {}).get("runs", 0) >= 2]
+    deferred_keys = {row["en"] for row in deferred}
+    active_todo = [row for row in todo if row["en"] not in deferred_keys]
+    batches = _bounded_batches(active_todo)
+    included = {row["en"] for batch in batches for row in batch}
+    oversized = sorted({row["en"] for row in active_todo} - included)
+    return {"scan": sc, "harvested": harvested, "hand": hand,
+            "overrides": overrides, "official": official,
+            "official_entries": official_entries, "ambiguous": ambiguous,
+            "learned": learned, "taiwan": taiwan, "s2t": s2t,
+            "fixed": fixed, "stale": stale, "dictionary": dictionary,
+            "todo": todo, "batches": batches, "rules_id": rules_id,
+            "completed": completed, "rejection_runs": rejection_runs,
+            "state": state, "state_path": state_path, "deferred": deferred,
+            "skipped_large": oversized}
+
+
+def _queue_root(directory, *, for_export=False):
+    """Keep untrusted prompt/answer files outside the source tree and E:."""
+    path = Path(directory).absolute()
+    canonical = path.resolve()
+    if (canonical == ROOT or ROOT in canonical.parents or
+            canonical.drive.casefold() == "e:"):
+        raise ValueError("translation queue must be outside repository and E:")
+    if any(part.is_symlink() or getattr(part, "is_junction", lambda: False)()
+           for part in (path, *path.parents) if part.exists()):
+        raise ValueError("translation queue path contains a link")
+    if not for_export and not path.is_dir():
+        raise ValueError("translation queue directory missing")
+    return path
+
+
+def _checked_queue_file(path, *, size=MAX_QUEUE_FILE):
+    path = Path(path)
+    if (path.is_symlink() or getattr(path, "is_junction", lambda: False)()
+            or not path.is_file() or path.stat().st_size > size):
+        raise ValueError("unsafe or oversized translation queue file")
+    return path.read_bytes()
+
+
+def _strict_json(raw):
+    """Reject duplicate JSON keys, which otherwise silently replace answers."""
+    def pairs(entries):
+        result = {}
+        for key, value in entries:
+            if key in result:
+                raise ValueError("duplicate JSON key")
+            result[key] = value
+        return result
+    return json.loads(raw.decode("utf-8-sig"), object_pairs_hook=pairs)
+
+
+def _queue_manifest(plan, profile):
+    entries, prompts = [], {}
+    for i, batch in enumerate(plan["batches"], 1):
+        filename = f"{i:05d}.json"
+        prompt = _batch_prompt(batch)
+        entries.append({
+            "file": filename, "mod": batch[0].get("mod"),
+            "count": len(batch),
+            "batch_id": _digest([plan["rules_id"],
+                                 [row["en"] for row in batch]]),
+            "prompt_sha256": hashlib.sha256(prompt.encode("utf-8")).hexdigest()})
+        prompts[filename] = prompt.encode("utf-8")
+    return {"schema": QUEUE_SCHEMA, "rules_id": plan["rules_id"],
+            "profile": str(profile), "batches": entries}, prompts
+
+
+def _queue_key(root):
+    """Stable lookup key for a queue folder (not controlled by its manifest)."""
+    location = str(Path(root).resolve())
+    return location.casefold() if os.name == "nt" else location
+
+
+def _save_export_binding(plan, root, manifest):
+    """Pin exactly what was exported in the profile, outside agent reach."""
+    state = plan["state"]
+    old = state.get("exported_queues", {})
+    exports = dict(old) if isinstance(old, dict) else {}
+    exports[_queue_key(root)] = {
+        "schema": QUEUE_SCHEMA, "rules_id": plan["rules_id"],
+        "profile": manifest["profile"],
+        "files": {row["file"]: {
+            "prompt_sha256": row["prompt_sha256"],
+            "batch_id": row["batch_id"],
+            "mod": row["mod"], "count": row["count"]}
+            for row in manifest["batches"]}}
+    state["exported_queues"] = exports
+    _save(plan["state_path"], state)
+
+
+def export_translation_queue(ctx, directory, *, scan=None,
+                             official_loader=None, report=print):
+    """Write an immutable input queue; never call any model or touch answers."""
+    root = _queue_root(directory, for_export=True)
+    plan = _queue_plan(ctx, Path(ctx.profile_dir), scan=scan,
+                       official_loader=official_loader)
+    manifest, prompts = _queue_manifest(plan, ctx.profile)
+    in_dir, out_dir = root / "in", root / "out"
+    if root.exists() and not root.is_dir():
+        raise ValueError("translation queue target is not a directory")
+    for folder in (in_dir, out_dir):
+        if folder.is_symlink() or getattr(folder, "is_junction", lambda: False)():
+            raise ValueError("translation queue contains linked directories")
+        if folder.exists() and not folder.is_dir():
+            raise ValueError("translation queue contains non-directory inputs")
+    # Preflight every existing input BEFORE any write, avoiding a mixed queue.
+    if in_dir.exists():
+        present = {p.name for p in in_dir.iterdir()}
+        unexpected = present - set(prompts)
+        if unexpected:
+            raise ValueError("existing queue contains unexpected input files")
+        for filename, expected in prompts.items():
+            existing = in_dir / filename
+            if existing.exists() or existing.is_symlink():
+                if _checked_queue_file(existing) != expected:
+                    raise ValueError("existing queue prompt differs: " + filename)
+    manifest_path = root / "manifest.json"
+    if manifest_path.exists() or manifest_path.is_symlink():
+        old = _strict_json(_checked_queue_file(
+            manifest_path, size=MAX_MANIFEST_FILE))
+        legacy = [{"file": row["file"], "mod": row["mod"],
+                   "count": row["count"]} for row in manifest["batches"]]
+        if old != manifest and old != legacy:
+            raise ValueError("queue manifest differs; export to a new directory")
+    # Do not overwrite a Gemini pane's out files, including partial answers.
+    root.mkdir(parents=True, exist_ok=True)
+    in_dir.mkdir(exist_ok=True)
+    out_dir.mkdir(exist_ok=True)
+    created = 0
+    for filename, prompt in prompts.items():
+        path = in_dir / filename
+        if not path.exists():
+            path.write_bytes(prompt)
+            created += 1
+    if not manifest_path.is_file() or _strict_json(
+            _checked_queue_file(manifest_path, size=MAX_MANIFEST_FILE)) != manifest:
+        _save(manifest_path, manifest)
+    # Bind after all immutable prompt files and the legacy manifest upgrade
+    # have completed; an agent may rewrite the queue but not this profile file.
+    _save_export_binding(plan, root, manifest)
+    report("[models-translate] queue exported: " + str(len(prompts)) +
+           " batches, " + str(sum(x["count"] for x in manifest["batches"])) +
+           " strings; " + str(created) + " new prompts; no model call")
+    return {"status": "EXPORTED", "batches": len(prompts),
+            "strings": sum(x["count"] for x in manifest["batches"]),
+            "new_prompts": created, "rules_id": plan["rules_id"]}
+
+
+def _queue_current_rules(ctx, profile, *, official_loader=None):
+    loader = official_loader if official_loader is not None else official_glossary
+    official = loader(ctx.game, profile)
+    entries = official.get("entries", {}) if isinstance(official, dict) else {}
+    if not isinstance(entries, dict) or not isinstance(official, dict):
+        raise ValueError("official glossary malformed")
+    hand = tr.load_dictionary(ROOT / "config/cht-dictionary.json")
+    overrides = _overrides()
+    taiwan, s2t = _taiwan_terms(), _ambiguous_examples()
+    return _rules_digest(official, entries, hand, overrides, taiwan, s2t)
+
+
+def _current_scan_rows(plan):
+    """Recompute context and authoritative glossary, never read them from a pane."""
+    index = tr.glossary_index(plan["fixed"])
+    result = {}
+    for row in _mod_todo(plan["scan"], known={}, index=index):
+        source = row["en"]
+        terms = tr.glossary_hits(source, index) if row["class"] == "EN" else []
+        result[(source, row["mod"], row["class"])] = {
+            "en": source, "mod": row["mod"], "class": row["class"],
+            "where": row["where"],
+            "terms": [term for term in terms if _term_appears(source, term[0])]}
+    # A source may occur as both a long description and a short UI label.
+    # Enforce the short-label limit whenever ANY current scan gap uses it,
+    # even if the exported todo's first context was a long description.
+    for gap in plan["scan"].gaps:
+        if not isinstance(gap, dict) or gap.get("subrecord") not in ("FULL", "ITXT"):
+            continue
+        identity = (gap.get("text"), gap.get("mod"), gap.get("class"))
+        if identity in result:
+            result[identity]["where"] = (
+                str(gap.get("record")) + "." + str(gap["subrecord"]) + " " +
+                str(gap.get("plugin", "")))
+    return result
+
+
+def _queue_items(prompt, record, *, source_rows):
+    """Verify against a PROFILE-owned binding; ignore prompt's where and terms."""
+    if not isinstance(prompt, bytes):
+        raise ValueError("queue prompt must be UTF-8 bytes")
+    if len(prompt.decode("utf-8-sig")) > MAX_PROMPT:
+        raise ValueError("queue prompt oversized")
+    if hashlib.sha256(prompt).hexdigest() != record["prompt_sha256"]:
+        raise ValueError("queue prompt SHA256 mismatch")
+    document = _strict_json(prompt)
+    if (not isinstance(document, dict) or
+            not isinstance(document.get("items"), list) or
+            len(document["items"]) != record["count"]):
+        raise ValueError("queue prompt items mismatch")
+    batch, source_keys = [], set()
+    for item in document["items"]:
+        if (not isinstance(item, dict) or
+                type(item.get("text")) is not str or
+                not isinstance(item.get("class"), str) or
+                not isinstance(item.get("where"), str) or
+                not isinstance(item.get("terms"), list)):
+            raise ValueError("queue prompt item invalid")
+        source = item["text"]
+        identity = (source, record["mod"], item["class"])
+        if source in source_keys or identity not in source_rows:
+            raise ValueError("queue prompt source not in current profile")
+        source_keys.add(source)
+        # Only the live scan supplies where; only the current official, hand
+        # and reviewed glossary supplies terms (P1 injection cannot clear it).
+        batch.append(dict(source_rows[identity]))
+    if (_digest([record["rules_id"], [row["en"] for row in batch]])
+            != record["batch_id"]):
+        raise ValueError("queue batch identity mismatch")
+    return batch
+
+
+def _trusted_queue_binding(state, root):
+    """Read only the private profile receipt, never the agent's manifest."""
+    exports = state.get("exported_queues", {})
+    if not isinstance(exports, dict):
+        return None
+    record = exports.get(_queue_key(root))
+    if record is None:
+        return None
+    if (not isinstance(record, dict) or record.get("schema") != QUEUE_SCHEMA
+            or not isinstance(record.get("rules_id"), str)
+            or not isinstance(record.get("profile"), str)
+            or not isinstance(record.get("files"), dict)):
+        raise ValueError("invalid profile-owned queue binding")
+    for name, item in record["files"].items():
+        if (not isinstance(name, str)
+                or re.fullmatch(r"[0-9]{5,8}\.json", name) is None
+                or not isinstance(item, dict)
+                or not isinstance(item.get("mod"), str)
+                or type(item.get("count")) is not int
+                or not 1 <= item["count"] <= DEFAULT_BATCH_SIZE
+                or any(re.fullmatch(r"[0-9a-f]{64}", str(item.get(key))) is None
+                       for key in ("prompt_sha256", "batch_id"))):
+            raise ValueError("invalid profile-owned queue batch")
+    return record
+
+
+def _legacy_queue_records(root):
+    """Unbound legacy metadata is only a filename-to-mod hint, never authority."""
+    try:
+        value = _strict_json(_checked_queue_file(
+            root / "manifest.json", size=MAX_MANIFEST_FILE))
+    except (OSError, UnicodeError, ValueError, TypeError):
+        return None, [], 1
+    if not isinstance(value, list):
+        return None, [], 0
+    if len(value) > 100000:
+        raise ValueError("legacy queue manifest too large")
+    records, malformed, seen = [], 0, set()
+    for row in value:
+        if (not isinstance(row, dict)
+                or not isinstance(row.get("file"), str)
+                or re.fullmatch(r"[0-9]{5,8}\.json", row["file"]) is None
+                or row["file"] in seen
+                or not isinstance(row.get("mod"), str) or not row["mod"]
+                or type(row.get("count")) is not int
+                or not 1 <= row["count"] <= DEFAULT_BATCH_SIZE):
+            malformed += 1
+            continue
+        seen.add(row["file"])
+        records.append({"file": row["file"], "mod": row["mod"],
+                        "count": row["count"]})
+    return "LEGACY", records, malformed
+
+
+def _validated_manifest(root):
+    value = _strict_json(_checked_queue_file(
+        root / "manifest.json", size=MAX_MANIFEST_FILE))
+    if isinstance(value, list):
+        return None, value  # Old unbound manifest: never trust it for import.
+    if (not isinstance(value, dict) or value.get("schema") != QUEUE_SCHEMA
+            or not isinstance(value.get("rules_id"), str)
+            or re.fullmatch(r"[0-9a-f]{64}", value["rules_id"]) is None
+            or not isinstance(value.get("profile"), str)
+            or not isinstance(value.get("batches"), list)
+            or len(value["batches"]) > 100000):
+        raise ValueError("invalid queue manifest")
+    seen = set()
+    for entry in value["batches"]:
+        if (not isinstance(entry, dict) or
+                not isinstance(entry.get("file"), str) or
+                re.fullmatch(r"[0-9]{5,8}\.json", entry["file"]) is None or
+                entry["file"] in seen or
+                not isinstance(entry.get("mod"), str) or
+                type(entry.get("count")) is not int or
+                not 1 <= entry["count"] <= DEFAULT_BATCH_SIZE or
+                any(re.fullmatch(r"[0-9a-f]{64}", str(entry.get(k))) is None
+                    for k in ("batch_id", "prompt_sha256"))):
+            raise ValueError("invalid queue manifest entry")
+        seen.add(entry["file"])
+    return value, value["batches"]
+
+
+def _evaluate_import(batch, answers, plan):
+    """Validate independently; a malformed sibling cannot discard valid keys."""
+    wanted = {row["en"] for row in batch}
+    rejected = [{"en": k, "reason": "UNEXPECTED_SOURCE_KEY"}
+                for k in answers if k not in wanted]
+    accepted, pending = {}, {}
+    for row in batch:
+        key = row["en"]
+        if key not in answers:
+            rejected.append({"en": key, "reason": "MISSING_ANSWER"})
+            continue
+        if key in plan["learned"] and key not in plan["stale"]:
+            continue  # Already accepted by an earlier import; never overwrite.
+        if (plan["rejection_runs"].get(_digest(key), {}).get("runs", 0) >= 2):
+            rejected.append({"en": key, "reason": "SKIPPED_TWO_REJECTED_RUNS"})
+            continue
+        reason = check_answer(
+            row, answers[key], taiwan=plan["taiwan"], ambiguous=plan["s2t"],
+            exact=plan["fixed"].get(key))
+        if reason:
+            rejected.append({"en": key, "reason": reason})
+        else:
+            pending[key] = answers[key]
+    for row in batch:
+        key = row["en"]
+        if key not in pending:
+            continue
+        # Merge once against an empty trial: learned/official priority is
+        # enforced separately, and copying a 80K-key dictionary per string
+        # would make a 2,500-batch import prohibitively expensive.
+        merged = tr.merge_batch([row], {key: pending[key]}, {})
+        if merged["problems"] or merged["added"] != 1:
+            reason = (merged["problems"][0].get("reason", "MERGE_BATCH_REJECTED")
+                      if merged["problems"] else "MERGE_BATCH_REJECTED")
+            rejected.append({"en": key, "reason": reason})
+        else:
+            accepted[key] = pending[key]
+    return accepted, rejected
+
+
+def _print_import_summary(summary, report):
+    report("[models-translate] import: " + ", ".join(
+        str(summary[key]) + " " + key
+        for key in ("accepted", "rejected", "missing", "stale", "malformed")) +
+        "; " + str(summary["unchanged"]) + " unchanged" +
+        "; bound " + str(summary["bound_accepted"]) +
+        " answers/" + str(summary["bound_files"]) + " files" +
+        "; key-fallback " + str(summary["fallback_accepted"]) +
+        " answers/" + str(summary["fallback_files"]) + " files")
+    return summary
+
+
+def import_translation_answers(ctx, directory, *, scan=None,
+                               official_loader=None, report=print):
+    """Offline import: profile-bound batches or tightly scoped legacy key matching."""
+    root = _queue_root(directory)
+    in_dir, out_dir = root / "in", root / "out"
+    if any(p.is_symlink() or getattr(p, "is_junction", lambda: False)()
+           or not p.is_dir() for p in (in_dir, out_dir)):
+        raise ValueError("unsafe translation queue in/out directory")
+    profile = Path(ctx.profile_dir)
+    summary = {"accepted": 0, "rejected": 0, "missing": 0,
+               "stale": 0, "malformed": 0, "unchanged": 0,
+               "bound_accepted": 0, "fallback_accepted": 0,
+               "bound_files": 0, "fallback_files": 0,
+               "status": "COMPLETE"}
+    # A queue manifest and in/ can both be rewritten by a Gemini pane. They
+    # are never the authority for a previously exported bound queue.
+    saved = _json(profile / STATE_FILE, {})
+    binding = _trusted_queue_binding(
+        saved if isinstance(saved, dict) else {}, root)
+    current_rules = _queue_current_rules(
+        ctx, profile, official_loader=official_loader)
+    if binding is not None:
+        if binding["profile"] != ctx.profile:
+            raise ValueError("profile-owned queue belongs to another profile")
+        mode = "BOUND"
+        records = [{"file": name, **item}
+                   for name, item in binding["files"].items()]
+        if binding["rules_id"] != current_rules:
+            for record in records:
+                summary["stale" if (out_dir / record["file"]).exists()
+                        else "missing"] += 1
+            summary["status"] = "STALE_RULES"
+            return _print_import_summary(summary, report)
+    else:
+        mode, records, bad_manifest = _legacy_queue_records(root)
+        summary["malformed"] += bad_manifest
+        if mode != "LEGACY":
+            # A forged versioned manifest without an independently stored
+            # profile binding cannot manufacture authorization.
+            summary["status"] = "UNBOUND_MANIFEST"
+            return _print_import_summary(summary, report)
+    plan = _queue_plan(ctx, profile, scan=scan,
+                       official_loader=official_loader)
+    if plan["rules_id"] != current_rules:
+        raise ValueError("translation rules changed during import")
+    source_rows = _current_scan_rows(plan)
+    # The fallback may import only currently untranslated strings attributed
+    # to the same scan-confirmed mod. It does not use in/ terms or where.
+    todo_keys = {(item["en"], item["mod"]) for item in plan["todo"]}
+    named = {row["file"] for row in records}
+    summary["malformed"] += sum(
+        1 for item in out_dir.iterdir() if item.name not in named)
+    state = plan["state"]
+    prior_receipts = state.get("imported_batches", {})
+    if not isinstance(prior_receipts, dict):
+        prior_receipts = {}
+    receipts = {key: value for key, value in prior_receipts.items()
+                if isinstance(key, str) and isinstance(value, dict)
+                and value.get("source_sha256") == current_rules}
+    completed, rejection_runs = plan["completed"], plan["rejection_runs"]
+    rejected_path = profile / REJECT_FILE
+    old_rejections = _json(rejected_path, {})
+    old_rejections = (old_rejections.get("rejected", [])
+                      if isinstance(old_rejections, dict) else [])
+    rejected_rows = [row for row in old_rejections if isinstance(row, dict)]
+    dirty = dictionary_dirty = any_changes = False
+    pending_batches = 0
+    seen_ids = set()
+
+    def flush():
+        nonlocal dirty, dictionary_dirty, pending_batches
+        if not dirty:
+            return
+        # A crash between the dictionary and receipt writes is harmless:
+        # source values are already cached, and the unchanged answer can be
+        # reprocessed to recover the missing receipt without overwriting them.
+        if dictionary_dirty:
+            plan["dictionary"] = {
+                **plan["harvested"], **_authority_tables(
+                    plan["official_entries"], plan["hand"], plan["overrides"],
+                    plan["learned"])}
+            _save_profile_dictionary(profile / LEARNED_FILE,
+                                     plan["dictionary"])
+        state.update({"schema": SCHEMA, "completed": completed,
+                      "rejected_runs": rejection_runs,
+                      "imported_batches": receipts})
+        _save(plan["state_path"], state)
+        dirty = dictionary_dirty = False
+        pending_batches = 0
+
+    for record in records:
+        filename = record["file"]
+        batch_id = (record["batch_id"] if mode == "BOUND" else
+                    _digest(["legacy-key-import", current_rules,
+                             record["mod"], filename]))
+        if batch_id in seen_ids:
+            summary["malformed"] += 1
+            continue
+        seen_ids.add(batch_id)
+        output_path = out_dir / filename
+        if not output_path.exists() and not output_path.is_symlink():
+            summary["missing"] += 1
+            continue
+        try:
+            raw = _checked_queue_file(output_path)
+            answers = _strict_json(raw)
+            if (not isinstance(answers, dict) or not answers or
+                    len(answers) > 4 * DEFAULT_BATCH_SIZE or
+                    any(not isinstance(k, str) or not isinstance(v, str)
+                        for k, v in answers.items())):
+                raise ValueError("answers must be a bounded {EN: CHT} object")
+            if mode == "BOUND":
+                batch = _queue_items(
+                    _checked_queue_file(in_dir / filename),
+                    {**record, "rules_id": current_rules},
+                    source_rows=source_rows)
+            else:
+                # The legacy manifest gives only a filename and mod *hint*.
+                # A key must exist in today's untranslated todo for that mod.
+                batch = [
+                    source_rows[(key, record["mod"], kind)]
+                    for key in answers
+                    for kind in ("EN", "CHS")
+                    if (key, record["mod"]) in todo_keys and
+                    (key, record["mod"], kind) in source_rows]
+        except (OSError, UnicodeError, ValueError, TypeError):
+            summary["malformed"] += 1
+            continue
+        answer_sha = hashlib.sha256(raw).hexdigest()
+        prior = receipts.get(batch_id, {})
+        if not isinstance(prior, dict):
+            prior = {}
+        if (prior.get("source_sha256") == current_rules and
+                prior.get("answer_sha256") == answer_sha and
+                isinstance(prior.get("accepted_keys"), list) and
+                all(plan["learned"].get(key) == answers.get(key)
+                    for key in prior["accepted_keys"])):
+            summary["unchanged"] += 1
+            continue
+        summary["bound_files" if mode == "BOUND" else "fallback_files"] += 1
+        accepted, failures = _evaluate_import(batch, answers, plan)
+        # The same merge_batch validation as live translate; use a small trial
+        # because the shared learned dictionary can contain >80,000 keys.
+        subset = [row for row in batch if row["en"] in accepted]
+        merged = tr.merge_batch(subset, accepted, {})
+        if merged["problems"] or merged["added"] != len(accepted):
+            for key in accepted:
+                failures.append({"en": key, "reason": "MERGE_BATCH_REJECTED"})
+            accepted = {}
+        if accepted:
+            plan["learned"].update(accepted)
+            plan["stale"].difference_update(accepted)
+            for key in accepted:
+                rejection_runs.pop(_digest(key), None)
+            completed[batch_id] = {
+                "entries": len(accepted), "source_sha256": current_rules,
+                "accepted_sha256": _digest(sorted(accepted))}
+            summary["accepted"] += len(accepted)
+            summary["bound_accepted" if mode == "BOUND"
+                    else "fallback_accepted"] += len(accepted)
+            dictionary_dirty = True
+        for failure in failures:
+            key, reason = failure["en"], failure["reason"]
+            if _is_validation_rejection(reason):
+                digest = _digest(key)
+                prior_count = rejection_runs.get(digest, {}).get("runs", 0)
+                rejection_runs[digest] = {
+                    "source_sha256": current_rules,
+                    "runs": min(2, prior_count + 1), "reason": reason}
+        summary["rejected"] += len(failures)
+        rejected_rows = [
+            row for row in rejected_rows
+            if row.get("batch_sha256") != batch_id
+            and row.get("en") not in accepted]
+        rejected_rows.extend({"batch_sha256": batch_id, **item}
+                             for item in failures)
+        receipts[batch_id] = {
+            "source_sha256": current_rules,
+            "answer_sha256": answer_sha,
+            "accepted_keys": sorted(accepted),
+            "import_path": mode}
+        dirty = any_changes = True
+        pending_batches += 1
+        if pending_batches >= 100:
+            flush()
+    flush()  # At most one full dictionary/state write per 100 batches + tail.
+    if any_changes:
+        _save(rejected_path, {
+            "schema": SCHEMA, "rejected": rejected_rows[:2000],
+            "rejected_count": len(rejected_rows),
+            "official_ambiguous_count": len(plan["ambiguous"])})
+        if summary["accepted"]:
+            _propose_recurring(plan["scan"], plan["learned"], ctx.profile_dir)
+    return _print_import_summary(summary, report)
+
+
 def translate_profile(ctx, *, state_dir=None, settings=None, scan=None,
                       listing=None, runner=None, official_loader=None,
                       max_batches=None, wall_budget=GO_WALL_BUDGET,
@@ -652,11 +1290,8 @@ def translate_profile(ctx, *, state_dir=None, settings=None, scan=None,
     completed = previous.get("completed", {}) if isinstance(previous, dict) else {}
     if not isinstance(completed, dict):
         completed = {}
-    rules = {"official_sources": official.get("sources", []),
-             "official": _digest(official_entries), "hand": _digest(hand),
-             "overrides": _digest(overrides),
-             "taiwan": _digest(taiwan), "s2t": _digest(ambiguous_examples)}
-    rules_id = _digest(rules)
+    rules_id = _rules_digest(official, official_entries, hand, overrides,
+                             taiwan, ambiguous_examples)
     current_completed = {k: v for k, v in completed.items()
                          if isinstance(v, dict) and v.get("source_sha256") == rules_id}
     previous_rejections = previous.get("rejected_runs", {}) if isinstance(previous, dict) else {}
@@ -748,7 +1383,8 @@ def translate_profile(ctx, *, state_dir=None, settings=None, scan=None,
             # One rejection is one failed run, not one failed retry.
             wanted = {row["en"] for row in batch}
             for key, reason in problems.items():
-                if key in wanted and key not in accepted:
+                if (key in wanted and key not in accepted
+                        and _is_validation_rejection(reason)):
                     digest = _digest(key)
                     prior = rejection_runs.get(digest, {}).get("runs", 0)
                     rejection_runs[digest] = {

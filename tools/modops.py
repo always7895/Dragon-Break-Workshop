@@ -5355,10 +5355,11 @@ def _translate_profile_lock(ctx):
 
 
 def run_translate_model_command(args):
-    """Explicit long-running, resumable model translation; never starts game/go."""
-    from modops_model_translate import translate_profile
-    if not args.model_run or not 1 <= args.minutes <= 1440:
-        raise ModopsError("translate requires --model-run and --minutes 1..1440")
+    """Explicit locked model job, offline queue export or verified answer import."""
+    from modops_model_translate import (
+        translate_profile, export_translation_queue, import_translation_answers)
+    if args.model_run and not 1 <= args.minutes <= 1440:
+        raise ModopsError("translate --minutes must be 1..1440")
     ctx = Context(args)
     if not ctx.profile_dir.is_dir():
         raise ModopsError("model translation requires an existing MO2 profile")
@@ -5367,6 +5368,12 @@ def run_translate_model_command(args):
             print("[models-translate] OFF: PROFILE_BUSY (go or another "
                   "translation job holds the profile lock)")
             return 1
+        if args.export_queue is not None:
+            export_translation_queue(ctx, args.export_queue)
+            return 0
+        if args.import_answers is not None:
+            result = import_translation_answers(ctx, args.import_answers)
+            return 0 if result["status"] == "COMPLETE" else 1
         result = translate_profile(ctx, max_batches=100000,
                                    wall_budget=args.minutes * 60,
                                    progress_every=10)
@@ -5391,7 +5398,12 @@ def main(argv=None):
                            help="owned directory for isolated agy canary evidence")
     translate_cli = subs.add_parser(
         "translate", help="explicit bounded resumable model-assisted CHT job")
-    translate_cli.add_argument("--model-run", action="store_true", required=True)
+    mode = translate_cli.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--model-run", action="store_true")
+    mode.add_argument("--export-queue", type=Path, metavar="DIR",
+                      help="export queue; synchronizes profile authority/state under go lock, no model call")
+    mode.add_argument("--import-answers", type=Path, metavar="DIR",
+                      help="validate and import external JSON answers; no model call")
     translate_cli.add_argument("--minutes", type=int, default=60)
     translate_cli.add_argument("--profile", default="ModOps-Main")
     translate_cli.add_argument("--catalog",

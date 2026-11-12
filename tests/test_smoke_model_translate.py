@@ -64,6 +64,435 @@ class ModelTranslationSmoke(unittest.TestCase):
                 official_loader=lambda game, profile: self.official,
                 report=self.prints.append, **overrides)
 
+    def export_queue(self, scan, directory):
+        with mock.patch.object(tr, "harvest_dictionary",
+                               return_value={"entries": {}}):
+            return trans.export_translation_queue(
+                self.ctx, directory, scan=scan,
+                official_loader=lambda game, profile: self.official,
+                report=self.prints.append)
+
+    def import_queue(self, scan, directory):
+        with mock.patch.object(tr, "harvest_dictionary",
+                               return_value={"entries": {}}):
+            return trans.import_translation_answers(
+                self.ctx, directory, scan=scan,
+                official_loader=lambda game, profile: self.official,
+                report=self.prints.append)
+
+    def test_import_export_queue_matches_live_batch_prompts(self):
+        rows = [{"text": "Synthetic viewport " + str(i) +
+                 " glows beside the garden.", "mod": "Synthetic A"}
+                for i in range(43)]
+        rows += [{"text": "A cobalt lantern lights a peaceful room.",
+                  "mod": "Synthetic B"}]
+        scan = fixture_scan(*rows)
+        queue = self.root / "new-queue"
+        with mock.patch.object(models, "run", side_effect=AssertionError(
+                "export must not invoke any model")), \
+             mock.patch.object(models, "detect", side_effect=AssertionError(
+                 "export must not discover any model")):
+            result = self.export_queue(scan, queue)
+        self.assertEqual(3, result["batches"])
+        self.assertEqual(44, result["strings"])
+        manifest = trans._json(queue / "manifest.json")
+        self.assertEqual(trans.QUEUE_SCHEMA, manifest["schema"])
+        self.assertEqual(result["rules_id"], manifest["rules_id"])
+        self.assertEqual(["00001.json", "00002.json", "00003.json"],
+                         [row["file"] for row in manifest["batches"]])
+        self.assertTrue(all(len(row["batch_id"]) == 64
+                            and len(row["prompt_sha256"]) == 64
+                            for row in manifest["batches"]))
+        captured = []
+        def fake(job, prompt, **kwargs):
+            captured.append(prompt)
+            return {"ok": True, "answer": {
+                item["text"]: ("合成視窗 " +
+                               item["text"].split("viewport ")[1].split()[0] +
+                               " 在花園旁發光。")
+                if "viewport " in item["text"] else
+                "鈷藍燈籠照亮安靜的房間。"
+                for item in json.loads(prompt)["items"]}}
+        done = self.run_job(scan, fake)
+        self.assertEqual("COMPLETE", done["status"])
+        self.assertEqual(3, len(captured))
+        self.assertEqual(
+            captured, [(queue / "in" / item["file"]).read_text(encoding="utf-8")
+                       for item in manifest["batches"]])
+
+    def test_import_partial_validations_s1_idempotent_and_go_dictionary(self):
+        self.official["entries"] = {"Cobalt Moth Talon": "鈷藍飛蛾之爪"}
+        sources = (
+            "The azure lantern lights the hall.",
+            "Software settings",
+            "You have %d items",
+            "Take Cobalt Moth Talon",
+            "The copper lever is ready.")
+        scan = fixture_scan(*sources)
+        queue = self.root / "partial-queue"
+        self.export_queue(scan, queue)
+        manifest = trans._json(queue / "manifest.json")
+        filename = manifest["batches"][0]["file"]
+        output = queue / "out" / filename
+        output.write_text(json.dumps({
+            sources[0]: "蔚藍燈籠照亮大廳。",
+            sources[1]: "軟件設置",
+            sources[2]: "你有 %s 個物品",
+            sources[3]: "拿取鐵匕首",
+            "Unexpected source from another mod": "其他模組內容"
+        }, ensure_ascii=False), encoding="utf-8")
+        imported = self.import_queue(scan, queue)
+        self.assertEqual(1, imported["accepted"])
+        self.assertEqual(5, imported["rejected"])
+        self.assertEqual(0, imported["missing"])
+        self.assertEqual(0, imported["malformed"])
+        stored = tr.load_dictionary(self.profile / trans.LEARNED_FILE)
+        self.assertEqual("蔚藍燈籠照亮大廳。", stored[sources[0]])
+        for source in sources[1:]:
+            self.assertNotIn(source, stored)
+        rejected = trans._json(self.profile / trans.REJECT_FILE)["rejected"]
+        self.assertEqual(5, len(rejected))
+        self.assertEqual(1, len([r for r in rejected
+                                if r["reason"] == "MISSING_ANSWER"]))
+        self.assertEqual(1, len([r for r in rejected
+                                if r["reason"] == "UNEXPECTED_SOURCE_KEY"]))
+        counters = trans._json(self.profile / trans.STATE_FILE)["rejected_runs"]
+        self.assertEqual({_digest for _digest in (
+            trans._digest(sources[i]) for i in (1, 2, 3))},
+            set(counters))
+        self.assertEqual({}, {k: v for k, v in counters.items()
+                              if v["runs"] != 1})
+        before_state = (self.profile / trans.STATE_FILE).read_bytes()
+        before_reject = (self.profile / trans.REJECT_FILE).read_bytes()
+        again = self.import_queue(scan, queue)
+        self.assertEqual((0, 0, 1),
+                         (again["accepted"], again["rejected"],
+                          again["unchanged"]))
+        self.assertEqual(before_state,
+                         (self.profile / trans.STATE_FILE).read_bytes())
+        self.assertEqual(before_reject,
+                         (self.profile / trans.REJECT_FILE).read_bytes())
+
+    def test_g1_agent_edits_input_and_manifest_cannot_clear_glossary(self):
+        """Reviewer P1: hashes in the agent folder are NOT independent trust."""
+        source = "Take Cobalt Moth Talon"
+        self.official["entries"] = {"Cobalt Moth Talon": "鈷藍飛蛾之爪"}
+        scan = fixture_scan(source)
+        queue = self.root / "untrusted-prompt-queue"
+        self.export_queue(scan, queue)
+        state = trans._json(self.profile / trans.STATE_FILE)
+        binding = state["exported_queues"][trans._queue_key(queue)]
+        trusted = binding["files"]["00001.json"]
+        self.assertEqual(self.official["schema"], trans.SCHEMA)
+        original = (queue / "in" / "00001.json").read_bytes()
+        prompt = json.loads(original)
+        self.assertTrue(prompt["items"][0]["terms"])
+        prompt["items"][0]["terms"] = []  # agent removes official term
+        poisoned = json.dumps(prompt, ensure_ascii=False,
+                              separators=(",", ":")).encode("utf-8")
+        (queue / "in" / "00001.json").write_bytes(poisoned)
+        forged = trans._json(queue / "manifest.json")
+        forged["batches"][0]["prompt_sha256"] = __import__(
+            "hashlib").sha256(poisoned).hexdigest()
+        forged["batches"][0]["batch_id"] = trans._digest(
+            [forged["rules_id"], [source]])
+        trans._save(queue / "manifest.json", forged)
+        (queue / "out" / "00001.json").write_text(
+            json.dumps({source: "拿取鐵匕首"}, ensure_ascii=False),
+            encoding="utf-8")
+        refused = self.import_queue(scan, queue)
+        self.assertEqual(0, refused["accepted"])
+        self.assertEqual(1, refused["malformed"])
+        self.assertNotIn(source, tr.load_dictionary(
+            self.profile / trans.LEARNED_FILE))
+        self.assertEqual(trusted, trans._json(
+            self.profile / trans.STATE_FILE)["exported_queues"][
+                trans._queue_key(queue)]["files"]["00001.json"])
+        # Even with a restored prompt the forged manifest stays untrusted:
+        # authoritative terms are regenerated from the current profile scan.
+        (queue / "in" / "00001.json").write_bytes(original)
+        checked = self.import_queue(scan, queue)
+        self.assertEqual(0, checked["accepted"])
+        self.assertEqual(1, checked["rejected"])
+        self.assertEqual("glossary term not preserved: Cobalt Moth Talon",
+                         trans._json(self.profile / trans.REJECT_FILE)[
+                             "rejected"][0]["reason"])
+
+    def test_g1_where_is_from_scan_and_full_label_stays_short(self):
+        source = "Light switch"
+        scan = fixture_scan(source)
+        scan.gaps[0]["subrecord"] = "FULL"
+        queue = self.root / "full-label-queue"
+        self.export_queue(scan, queue)
+        long_label = "這個合成測試長標籤" * 20
+        (queue / "out" / "00001.json").write_text(
+            json.dumps({source: long_label}, ensure_ascii=False), encoding="utf-8")
+        result = self.import_queue(scan, queue)
+        self.assertEqual(0, result["accepted"])
+        self.assertEqual(1, result["rejected"])
+        self.assertEqual("short player-visible label too long",
+                         trans._json(self.profile / trans.REJECT_FILE)[
+                             "rejected"][0]["reason"])
+
+    def test_g1_mixed_context_uses_shortest_scan_label(self):
+        source = "Synthetic prompt"
+        scan = fixture_scan(source)
+        second_gap = dict(scan.gaps[0], subrecord="FULL")
+        scan.gaps.append(second_gap)
+        queue = self.root / "multi-context-queue"
+        exported = self.export_queue(scan, queue)
+        self.assertEqual(1, exported["batches"])
+        # Export's representative where may be DESC, but a scan gap is FULL.
+        prompt = trans._json(queue / "in" / "00001.json")
+        self.assertIn("DESC", prompt["items"][0]["where"])
+        (queue / "out" / "00001.json").write_text(
+            json.dumps({source: "合成長標籤" * 30}, ensure_ascii=False),
+            encoding="utf-8")
+        imported = self.import_queue(scan, queue)
+        self.assertEqual(0, imported["accepted"])
+        self.assertEqual("short player-visible label too long",
+                         trans._json(self.profile / trans.REJECT_FILE)[
+                             "rejected"][0]["reason"])
+
+    def test_n1_legacy_key_fallback_after_plan_changes_only_same_mod(self):
+        good = "The synthetic bell rings near the courtyard."
+        named = "Take Cobalt Moth Talon"
+        other = "The soft lantern glows outside."
+        scan = fixture_scan({"text": good, "mod": "Synthetic A"},
+                            {"text": named, "mod": "Synthetic A"},
+                            {"text": other, "mod": "Synthetic B"})
+        queue = self.root / "changed-legacy-queue"
+        self.export_queue(scan, queue)
+        original_manifest = trans._json(queue / "manifest.json")
+        legacy = [{k: row[k] for k in ("file", "mod", "count")}
+                  for row in original_manifest["batches"]]
+        trans._save(queue / "manifest.json", legacy)
+        # Simulate the original pre-fix legacy export: NO profile binding.
+        state_path = self.profile / trans.STATE_FILE
+        state = trans._json(state_path)
+        state.pop("exported_queues", None)
+        trans._save(state_path, state)
+        self.official["entries"] = {"Cobalt Moth Talon": "官方鈷藍飛蛾之爪"}
+        with self.assertRaises(ValueError):
+            self.export_queue(scan, queue)  # current plan no longer matches
+        first = next(row for row in legacy if row["mod"] == "Synthetic A")
+        (queue / "out" / first["file"]).write_text(
+            json.dumps({
+                good: "合成鈴聲在中庭響起。",
+                named: "拿取鐵匕首",
+                other: "柔和燈籠在室外發光。"
+            }, ensure_ascii=False), encoding="utf-8")
+        result = self.import_queue(scan, queue)
+        self.assertEqual("COMPLETE", result["status"])
+        self.assertEqual(1, result["accepted"])
+        self.assertEqual(1, result["fallback_accepted"])
+        self.assertEqual(0, result["bound_accepted"])
+        self.assertEqual(1, result["fallback_files"])
+        self.assertEqual(2, result["rejected"])
+        self.assertEqual(1, result["missing"])
+        stored = tr.load_dictionary(self.profile / trans.LEARNED_FILE)
+        self.assertEqual("合成鈴聲在中庭響起。", stored[good])
+        self.assertNotIn(named, stored)
+        self.assertNotIn(other, stored)
+        reasons = {row["en"]: row["reason"] for row in trans._json(
+            self.profile / trans.REJECT_FILE)["rejected"]}
+        self.assertIn("glossary term not preserved", reasons[named])
+        self.assertEqual("UNEXPECTED_SOURCE_KEY", reasons[other])
+        before = state_path.read_bytes()
+        again = self.import_queue(scan, queue)
+        self.assertEqual(1, again["unchanged"])
+        self.assertEqual(0, again["accepted"])
+        self.assertEqual(before, state_path.read_bytes())
+
+    def test_g1_no_profile_binding_refuses_forged_versioned_manifest(self):
+        source = "A synthetic lamp illuminates the avenue."
+        scan = fixture_scan(source)
+        queue = self.root / "forged-bound-queue"
+        self.export_queue(scan, queue)
+        state_path = self.profile / trans.STATE_FILE
+        state = trans._json(state_path)
+        state.pop("exported_queues")
+        trans._save(state_path, state)
+        (queue / "out" / "00001.json").write_text(json.dumps({
+            source: "合成燈照亮道路。"}, ensure_ascii=False), encoding="utf-8")
+        result = self.import_queue(scan, queue)
+        self.assertEqual("UNBOUND_MANIFEST", result["status"])
+        self.assertEqual(0, result["accepted"])
+        self.assertNotIn(source, tr.load_dictionary(
+            self.profile / trans.LEARNED_FILE))
+
+    def test_n3_import_flushes_dictionary_and_state_per_100_batches(self):
+        """Bounded writes: 205 batches -> exactly 3 durable checkpoints."""
+        import unittest.mock as local_mock
+        texts = [f"Synthetic Zyloran panel {i:03d} is available."
+                 for i in range(205)]
+        scan = fixture_scan(*texts)
+        queue = self.root / "checkpoint-queue"
+        with local_mock.patch.object(trans, "DEFAULT_BATCH_SIZE", 1):
+            exported = self.export_queue(scan, queue)
+        self.assertEqual(205, exported["batches"])
+        for i, source in enumerate(texts, 1):
+            (queue / "out" / f"{i:05d}.json").write_text(
+                json.dumps({
+                    source: "合成 Zyloran 面板 " + f"{i-1:03d}" + " 可以使用。"
+                }, ensure_ascii=False), encoding="utf-8")
+        profile_writes, state_writes = [], []
+        original_dictionary = trans._save_profile_dictionary
+        original_save = trans._save
+
+        def count_dictionary(path, entries):
+            profile_writes.append(len(entries))
+            return original_dictionary(path, entries)
+
+        def count_state(path, data):
+            if Path(path).name == trans.STATE_FILE:
+                state_writes.append(len(data.get("imported_batches", {})))
+            return original_save(path, data)
+
+        with local_mock.patch.object(trans, "DEFAULT_BATCH_SIZE", 1), \
+             local_mock.patch.object(trans, "_save_profile_dictionary",
+                                     side_effect=count_dictionary), \
+             local_mock.patch.object(trans, "_save",
+                                     side_effect=count_state):
+            imported = self.import_queue(scan, queue)
+        self.assertEqual(205, imported["accepted"])
+        self.assertEqual(205, imported["bound_accepted"])
+        self.assertEqual(205, imported["bound_files"])
+        self.assertEqual(3, len(profile_writes))
+        self.assertEqual([100, 200, 205], state_writes)
+        prior_state = (self.profile / trans.STATE_FILE).read_bytes()
+        prior_dictionary = (self.profile / trans.LEARNED_FILE).read_bytes()
+        with local_mock.patch.object(trans, "DEFAULT_BATCH_SIZE", 1):
+            again = self.import_queue(scan, queue)
+        self.assertEqual(205, again["unchanged"])
+        self.assertEqual(0, again["accepted"])
+        self.assertEqual(prior_state,
+                         (self.profile / trans.STATE_FILE).read_bytes())
+        self.assertEqual(prior_dictionary,
+                         (self.profile / trans.LEARNED_FILE).read_bytes())
+
+    def test_import_stale_rules_and_malformed_output_never_merge(self):
+        source = "The synthetic lantern is warm."
+        scan = fixture_scan(source)
+        queue = self.root / "stale-queue"
+        self.export_queue(scan, queue)
+        out = queue / "out" / "00001.json"
+        out.write_text("{ not valid JSON", encoding="utf-8")
+        malformed = self.import_queue(scan, queue)
+        self.assertEqual(1, malformed["malformed"])
+        self.assertEqual(0, malformed["accepted"])
+        out.write_text(json.dumps({source: "合成燈籠很溫暖。"},
+                                  ensure_ascii=False), encoding="utf-8")
+        original = dict(self.official)
+        self.official["sources"] = [{"name": "synthetic-change",
+                                      "sha256": "1" * 64}]
+        stale = self.import_queue(scan, queue)
+        self.assertEqual("STALE_RULES", stale["status"])
+        self.assertEqual(1, stale["stale"])
+        self.assertEqual(0, stale["accepted"])
+        self.official = original
+        valid = self.import_queue(scan, queue)
+        self.assertEqual(1, valid["accepted"])
+        self.assertEqual("合成燈籠很溫暖。",
+                         tr.load_dictionary(self.profile / trans.LEARNED_FILE)[source])
+
+    def test_legacy_queue_upgrades_only_identical_inputs_preserving_outputs(self):
+        source = "The synthetic bell rings softly."
+        scan = fixture_scan(source)
+        queue = self.root / "legacy-queue"
+        self.export_queue(scan, queue)
+        manifest_path = queue / "manifest.json"
+        manifest = trans._json(manifest_path)
+        prompt_path = queue / "in" / "00001.json"
+        original_prompt = prompt_path.read_bytes()
+        answer_path = queue / "out" / "00001.json"
+        answer_path.write_text(json.dumps({source: "合成鈴聲輕柔響起。"},
+                                          ensure_ascii=False), encoding="utf-8")
+        original_answer = answer_path.read_bytes()
+        trans._save(manifest_path, [{k: item[k] for k in ("file", "mod", "count")}
+                                    for item in manifest["batches"]])
+        # The existing PROFILE receipt remains authoritative even if the
+        # agent rewrites the queue manifest. Export upgrades only after
+        # comparing every prior input prompt byte-for-byte.
+        upgraded = self.export_queue(scan, queue)
+        self.assertEqual(0, upgraded["new_prompts"])
+        self.assertEqual(original_prompt, prompt_path.read_bytes())
+        self.assertEqual(original_answer, answer_path.read_bytes())
+        self.assertEqual(manifest["rules_id"],
+                         trans._json(manifest_path)["rules_id"])
+        result = self.import_queue(scan, queue)
+        self.assertEqual(1, result["accepted"])
+        self.assertEqual("合成鈴聲輕柔響起。",
+                         tr.load_dictionary(self.profile / trans.LEARNED_FILE)[source])
+        # An existing prompt cannot be silently replaced by a new queue.
+        prompt_path.write_text("tampered", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "existing queue"):
+            self.export_queue(scan, queue)
+
+    def test_s1_retry_backend_timeout_is_not_quality_rejection(self):
+        original = "The azure lantern lights the synthetic harbor."
+        invalid = "The cobalt compass displays software settings."
+        scan = fixture_scan(original, invalid)
+        calls = []
+        def fake(job, prompt, **kwargs):
+            keys = [item["text"] for item in json.loads(prompt)["items"]]
+            calls.append(keys)
+            if len(calls) == 1:
+                return {"ok": True, "answer": {
+                    original: "蔚藍燈籠照亮合成港口。",
+                    invalid: "軟件設置"}}
+            return {"ok": False, "status": "ERROR",
+                    "error": "TIMEOUT_TREE_TERMINATED"}
+        outcome = self.run_job(scan, fake)
+        self.assertEqual("PAUSED", outcome["status"])
+        self.assertEqual("TIMEOUT", outcome["breaker"])
+        self.assertEqual(1, outcome["accepted_strings"])
+        self.assertEqual(2, outcome["calls"])
+        self.assertEqual([invalid], calls[1])
+        state = trans._json(self.profile / trans.STATE_FILE, {})
+        self.assertNotIn(trans._digest(invalid), state.get("rejected_runs", {}))
+        self.assertEqual("蔚藍燈籠照亮合成港口。",
+                         tr.load_dictionary(self.profile / trans.LEARNED_FILE)[original])
+
+    def test_import_duplicate_json_key_and_tampered_prompt_are_malformed(self):
+        source = "A synthetic reminder appears beside the gate."
+        scan = fixture_scan(source)
+        queue = self.root / "malformed-queue"
+        self.export_queue(scan, queue)
+        output = queue / "out" / "00001.json"
+        value = "合成提醒出現在大門旁。"
+        output.write_text(
+            json.dumps(source) + ":" + json.dumps(value),
+            encoding="utf-8")
+        self.assertEqual(1, self.import_queue(scan, queue)["malformed"])
+        output.write_text("{" + json.dumps(source) + ":" +
+                          json.dumps(value, ensure_ascii=False) + "," +
+                          json.dumps(source) + ":" +
+                          json.dumps(value, ensure_ascii=False) + "}",
+                          encoding="utf-8")
+        self.assertEqual(1, self.import_queue(scan, queue)["malformed"])
+        output.write_text(json.dumps({source: value}, ensure_ascii=False),
+                          encoding="utf-8")
+        prompt = queue / "in" / "00001.json"
+        saved = prompt.read_bytes()
+        prompt.write_text("{}", encoding="utf-8")
+        self.assertEqual(1, self.import_queue(scan, queue)["malformed"])
+        self.assertNotIn(source, tr.load_dictionary(
+            self.profile / trans.LEARNED_FILE))
+        prompt.write_bytes(saved)
+        (queue / "out" / "99999.json").write_text(
+            '{"other":"額外檔案"}', encoding="utf-8")
+        final = self.import_queue(scan, queue)
+        self.assertEqual(1, final["accepted"])
+        self.assertEqual(1, final["malformed"],
+                         "unlisted output must never be ingested")
+
+    def test_export_refuses_queue_inside_repository(self):
+        scan = fixture_scan("A synthetic warning will appear.")
+        with self.assertRaisesRegex(ValueError, "outside repository"):
+            self.export_queue(scan, trans.ROOT / "uncommitted-bethesda-prompt")
+        self.assertFalse((trans.ROOT / "uncommitted-bethesda-prompt").exists())
+
     def test_official_term_authority_and_resumable_profile_only(self):
         self.official["entries"] = {"Cobalt Moth Talon": "鈷藍飛蛾之爪"}
         scan = fixture_scan("Take Cobalt Moth Talon")
@@ -452,6 +881,50 @@ class ModelTranslationSmoke(unittest.TestCase):
         current = trans._json(path, {})
         self.assertNotIn("old-hash", current["completed"])
         self.assertEqual(11, len(current["completed"]))
+
+    def test_queue_cli_export_import_and_lock_refusal_without_model_or_go(self):
+        mo2 = self.root / "MO2-queue-cli"
+        (mo2 / "profiles" / "Synthetic").mkdir(parents=True)
+        queue = self.root / "queue-cli"
+        options = ["--profile", "Synthetic", "--mo2", str(mo2),
+                   "--game-root", str(self.root), "--catalog", str(self.catalog)]
+        for action in ("--export-queue", "--import-answers"):
+            with self.subTest(action=action):
+                command = ["translate", action, str(queue), *options]
+                ctx = SimpleNamespace(mo2=mo2, profile="Synthetic")
+                with modops._translate_profile_lock(ctx) as held:
+                    self.assertTrue(held)
+                    with mock.patch.object(
+                            trans, "export_translation_queue",
+                            side_effect=AssertionError("export ran under lock")), \
+                         mock.patch.object(
+                            trans, "import_translation_answers",
+                            side_effect=AssertionError("import ran under lock")):
+                        buffer = io.StringIO()
+                        with contextlib.redirect_stdout(buffer):
+                            refused = modops.main(command)
+                self.assertEqual(1, refused)
+                self.assertEqual(1, len(buffer.getvalue().splitlines()))
+                self.assertIn("PROFILE_BUSY", buffer.getvalue())
+                self.assertFalse(queue.exists())
+        exported = {"status": "EXPORTED", "batches": 2,
+                    "strings": 4, "new_prompts": 2, "rules_id": "0" * 64}
+        imported = {"status": "COMPLETE", "accepted": 3, "rejected": 0,
+                    "missing": 1, "stale": 0, "malformed": 0}
+        with mock.patch.object(trans, "export_translation_queue",
+                               return_value=exported) as export_call, \
+             mock.patch.object(trans, "import_translation_answers",
+                               return_value=imported) as import_call, \
+             mock.patch.object(trans.models, "run",
+                               side_effect=AssertionError("model call")), \
+             mock.patch.object(modops, "run_go",
+                               side_effect=AssertionError("go call")):
+            self.assertEqual(0, modops.main([
+                "translate", "--export-queue", str(queue), *options]))
+            self.assertEqual(0, modops.main([
+                "translate", "--import-answers", str(queue), *options]))
+        self.assertEqual(1, export_call.call_count)
+        self.assertEqual(1, import_call.call_count)
 
     def test_r3_standalone_refuses_same_nonblocking_go_profile_lock(self):
         mo2 = self.root / "MO2-for-lock"
