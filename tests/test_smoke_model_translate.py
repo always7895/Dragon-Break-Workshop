@@ -80,6 +80,404 @@ class ModelTranslationSmoke(unittest.TestCase):
                 official_loader=lambda game, profile: self.official,
                 report=self.prints.append)
 
+    def test_sentence_and_misaligned_official_pairs_never_become_terms(self):
+        """An old prompt can contain mismatched bilingual dialogue; never force it."""
+        pairs = (
+            ("Friend.", "我需要一點錢。"),
+            ("Thrall", "我會記在心上的。"),
+            ("Fortify Armor", "管好你自己的事。"),
+            ("The Skyforge", "你在這幹什麼呢？"),
+            ("Probably not.", "應該吧。"),
+            ("Oh really?", "石像鬼"),
+        )
+        for en, zh in pairs:
+            with self.subTest(term=en):
+                row = {"en": "Tell me about " + en + " beside the door.",
+                       "class": "EN", "where": "BOOK.DESC Synthetic.esp",
+                       "terms": [[en, zh]]}
+                self.assertIsNone(trans.check_answer(
+                    row, "請直接使用符合語境的繁體中文翻譯。"))
+                prompt = json.loads(trans._batch_prompt([row]))
+                self.assertEqual([], prompt["items"][0]["terms"])
+        for en, zh in (
+                ("S'ariq", "薩里克"), ("Falskaar", "佛斯卡"),
+                ("Thalmor", "梭默"),
+                ("East Empire Company", "東帝國公司")):
+            with self.subTest(protected=en):
+                row = {"en": "Meet " + en + " outside the hall.",
+                       "class": "EN", "terms": [[en, zh]]}
+                self.assertEqual(
+                    "glossary term not preserved: " + en,
+                    trans.check_answer(row, "請在大廳外見面。"))
+                self.assertEqual(
+                    [[en, zh]],
+                    json.loads(trans._batch_prompt([row]))["items"][0]["terms"])
+
+    def test_mainland_official_term_never_contradicts_taiwan_check(self):
+        taiwan = ("字體",)
+        row = {"en": "Adjust Font Size in the settings.",
+               "class": "EN", "terms": [["Font Size", "字體大小"]]}
+        self.assertIsNone(trans.check_answer(
+            row, "請在設定裡調整字型大小。", taiwan=taiwan))
+        self.assertEqual(
+            [], json.loads(trans._batch_prompt(
+                [row], taiwan=taiwan))["items"][0]["terms"])
+        self.assertEqual(
+            "mainland vocabulary: 字體",
+            trans.check_answer(row, "請調整字體大小。", taiwan=taiwan))
+        # The full standalone official key is not allowed to force a form
+        # that the Taiwanese locale validator will reject.
+        self.assertIsNone(trans.check_answer(
+            {"en": "Font Size", "terms": []}, "字型大小",
+            exact="字體大小", taiwan=taiwan))
+        self.assertEqual(
+            "authoritative official/hand term differs",
+            trans.check_answer({"en": "Thalmor", "terms": []},
+                               "普通翻譯", exact="梭默", taiwan=taiwan))
+
+    def synthetic_fill_scan(self, source, *, same_records=1,
+                            actual_mod="Warden", unrelated=False,
+                            fake_owner=False):
+        """One signed old Fill override with verified synthetic record ancestry."""
+        fill_name = "ModOps - CHT Fill - Warden.esp"
+        old = fixture_scan({"text": source, "mod": tr.FILL_MOD})
+        old.gaps[0]["plugin"] = fill_name
+        if unrelated:
+            newer = fixture_scan({"text": source, "mod": actual_mod})
+            newer.gaps[0].update({
+                "origin": "other.esp", "object_id": 0x800, "n": 0})
+            newer.parsed = [{
+                "name": "Other.esp", "mod": actual_mod,
+                "path": self.root / "Other.esp",
+                "record": {"localized": False, "masters": [],
+                           "records": {("other.esp", 0x800)}}}]
+            newer.fill_source_positions = {}
+            newer.record_winners = {("other.esp", 0x800):
+                                    self.root / "Other.esp"}
+            return old, newer
+        source_path = self.root / "Warden.esp"
+        fill_path = self.root / fill_name
+        keys = {("warden.esp", 0x800 + n) for n in range(same_records)}
+        gap_rows = []
+        for n in range(same_records):
+            gap = dict(fixture_scan({"text": source, "mod": actual_mod}).gaps[0])
+            gap.update({"plugin": "Warden.esp",
+                        "origin": "warden.esp", "object_id": 0x800 + n,
+                        "n": 0, "parsed": 0})
+            gap_rows.append(gap)
+        current = SimpleNamespace(
+            gaps=gap_rows,
+            parsed=[
+                {"name": "Warden.esp", "mod": actual_mod,
+                 "path": source_path,
+                 "record": {"localized": False, "masters": [],
+                            "records": keys}},
+                {"name": fill_name,
+                 "mod": "Impostor" if fake_owner else tr.FILL_MOD,
+                 "path": fill_path,
+                 "record": {"localized": False,
+                            "masters": ["Warden.esp"],
+                            "records": keys}}],
+            fill_source_positions={
+                key: 0 for key in keys},
+            record_winners={key: fill_path for key in keys})
+        return old, current
+
+    def test_f1_old_gone_receipt_rechecks_same_signed_fill_answer(self):
+        """Real 19:50 shape: Fill answer marked gone, receipt already written."""
+        import hashlib
+        source, cht = "Back", "返回"
+        old, current = self.synthetic_fill_scan(source)
+        queue = self.root / "f1-gone-then-verified"
+        self.export_queue(old, queue)
+        manifest = trans._json(queue / "manifest.json")
+        row = manifest["batches"][0]
+        prompt_bytes = (queue / "in" / row["file"]).read_bytes()
+        output = queue / "out" / row["file"]
+        output.write_text(
+            json.dumps({source: cht}, ensure_ascii=False), encoding="utf-8")
+        original_output_bytes = output.read_bytes()
+        with mock.patch.object(trans, "_verified_fill_identity_rows",
+                               return_value=({}, set())):
+            first = self.import_queue(current, queue)
+        self.assertEqual((0, 1, 0), (first["accepted"], first["gone"],
+                                    first["unchanged"]))
+        state_path = self.profile / trans.STATE_FILE
+        before = trans._json(state_path)
+        receipt = before["imported_batches"][row["batch_id"]]
+        self.assertEqual([], receipt["accepted_keys"])
+        self.assertEqual({}, receipt["rejected"])
+        self.assertEqual(manifest["rules_id"], receipt["source_sha256"])
+        self.assertEqual(hashlib.sha256(original_output_bytes).hexdigest(),
+                         receipt["answer_sha256"])
+        # The source is NOW a verified current gap under the real mod, but the
+        # receipt, answer bytes, rules digest and original queue are unchanged.
+        bridged = self.import_queue(current, queue)
+        self.assertEqual((1, 0, 0, 0),
+                         (bridged["accepted"], bridged["gone"],
+                          bridged["unchanged"], bridged["malformed"]))
+        self.assertEqual(1, bridged["bound_accepted"])
+        self.assertEqual(cht, tr.load_dictionary(
+            self.profile / trans.LEARNED_FILE)[source])
+        after = trans._json(state_path)["imported_batches"][row["batch_id"]]
+        self.assertEqual([source], after["accepted_keys"])
+        self.assertEqual({}, after["rejected"])
+        self.assertEqual(original_output_bytes, output.read_bytes())
+        self.assertEqual(prompt_bytes,
+                         (queue / "in" / row["file"]).read_bytes())
+        stable = state_path.read_bytes()
+        third = self.import_queue(current, queue)
+        self.assertEqual((0, 1, 1, 0),
+                         (third["accepted"], third["unchanged"],
+                          third["covered"], third["rejected"]))
+        self.assertEqual(stable, state_path.read_bytes())
+
+    def test_f1_previous_rejected_dict_does_not_hide_new_bridged_failure(self):
+        """Only a never-evaluated pending key can accrue its first R1 strike."""
+        newly, previous = "Animal Ally", "An unrelated old Fill line."
+        old, current = self.synthetic_fill_scan(newly)
+        old.gaps.append({**old.gaps[0], "text": previous})
+        queue = self.root / "f1-partial-old-rejection"
+        self.export_queue(old, queue)
+        manifest = trans._json(queue / "manifest.json")
+        record = manifest["batches"][0]
+        output = queue / "out" / record["file"]
+        output.write_text(json.dumps({
+            newly: "軟件設置",
+            previous: "這是舊的合成翻譯。"
+        }, ensure_ascii=False), encoding="utf-8")
+        with mock.patch.object(trans, "_verified_fill_identity_rows",
+                               return_value=({}, set())):
+            first = self.import_queue(current, queue)
+        self.assertEqual((0, 2), (first["accepted"], first["gone"]))
+        state_path = self.profile / trans.STATE_FILE
+        saved = trans._json(state_path)
+        prior = saved["imported_batches"][record["batch_id"]]
+        prior["rejected"] = {
+            previous: "mainland vocabulary: 設置"}
+        trans._save(state_path, saved)
+        recovered = self.import_queue(current, queue)
+        self.assertEqual((0, 1, 1, 0),
+                         (recovered["accepted"], recovered["rejected"],
+                          recovered["gone"], recovered["unchanged"]))
+        state = trans._json(state_path)
+        rejection = state["rejected_runs"][trans._digest(newly)]
+        self.assertEqual("mainland vocabulary: 設置", rejection["reason"])
+        self.assertEqual(1, rejection["runs"])
+        self.assertEqual({newly: "mainland vocabulary: 設置"},
+                         state["imported_batches"][
+                             record["batch_id"]]["rejected"])
+        frozen = state_path.read_bytes()
+        again = self.import_queue(current, queue)
+        self.assertEqual((0, 0, 1),
+                         (again["accepted"], again["rejected"],
+                          again["unchanged"]))
+        self.assertEqual(frozen, state_path.read_bytes())
+
+    def test_p1_official_value_must_equal_reviewed_choice_before_exemption(self):
+        """Override for The Rift cannot revive an unchosen official value."""
+        official = {
+            "The Rift": "裂痕",
+            "A Reviewed City": "審定城"}
+        ambiguous = {
+            "The Rift": {"裂痕": 9, "裂痕領": 2},
+            "Whiterun": {"白漫": 12, "白漫城": 5},
+            "A Reviewed City": {"審定城": 5, "原版城": 2},
+            "Unselected Place": {"無選擇甲": 2, "無選擇乙": 1}}
+        hand = {"Whiterun": "白漫"}
+        overrides = {"The Rift": "裂痕領",
+                     "A Reviewed City": "審定城"}
+        self.official["entries"] = official
+        self.official["ambiguous"] = ambiguous
+        base_load = tr.load_dictionary
+
+        def hand_loader(path):
+            if Path(path).name == "cht-dictionary.json":
+                return dict(hand)
+            return base_load(path)
+
+        source = "Visit Whiterun in The Rift, then A Reviewed City."
+        with mock.patch.object(tr, "load_dictionary",
+                               side_effect=hand_loader), \
+             mock.patch.object(trans, "_overrides",
+                               return_value=overrides), \
+             mock.patch.object(tr, "harvest_dictionary",
+                               return_value={"entries": {}}):
+            plan = trans._queue_plan(
+                self.ctx, self.profile, scan=fixture_scan(source),
+                official_loader=lambda *_: self.official)
+        self.assertIn("the rift", plan["ambiguous_keys"])
+        self.assertNotIn("whiterun", plan["ambiguous_keys"])
+        self.assertNotIn("a reviewed city", plan["ambiguous_keys"])
+        self.assertIn("unselected place", plan["ambiguous_keys"])
+        self.assertEqual(
+            {("Whiterun", "白漫"), ("A Reviewed City", "審定城")},
+            {tuple(pair) for pair in plan["todo"][0]["terms"]})
+        self.assertEqual("裂痕", plan["fixed"]["The Rift"])
+        self.assertNotIn(
+            ["The Rift", "裂痕"], plan["todo"][0]["terms"])
+        expected = trans._rules_digest(
+            self.official, official, hand, overrides,
+            trans._taiwan_terms(), trans._ambiguous_examples())
+        self.assertEqual(expected, plan["rules_id"])
+
+    def test_old_bound_fill_identity_imports_original_mod_once(self):
+        source, cht = "Back", "返回"
+        old, current = self.synthetic_fill_scan(source)
+        queue = self.root / "old-bound-fill"
+        self.export_queue(old, queue)
+        prompt = trans._json(queue / "in" / "00001.json")
+        self.assertEqual("BOOK.DESC ModOps - CHT Fill - Warden.esp",
+                         prompt["items"][0]["where"])
+        (queue / "out" / "00001.json").write_text(
+            json.dumps({source: cht}, ensure_ascii=False), encoding="utf-8")
+        result = self.import_queue(current, queue)
+        self.assertEqual((1, 0, 0, 0),
+                         (result["accepted"], result["gone"],
+                          result["malformed"], result["rejected"]))
+        self.assertEqual(1, result["bound_accepted"])
+        self.assertEqual(cht, tr.load_dictionary(
+            self.profile / trans.LEARNED_FILE)[source])
+        state = (self.profile / trans.STATE_FILE).read_bytes()
+        repeat = self.import_queue(current, queue)
+        self.assertEqual((0, 1, 1),
+                         (repeat["accepted"], repeat["unchanged"],
+                          repeat["covered"]))
+        self.assertEqual(state, (self.profile / trans.STATE_FILE).read_bytes())
+
+    def test_old_bound_fill_ambiguous_text_stays_gone_with_reason(self):
+        source = "Animal Ally"
+        old, current = self.synthetic_fill_scan(source, same_records=2)
+        queue = self.root / "ambiguous-fill"
+        self.export_queue(old, queue)
+        (queue / "out" / "00001.json").write_text(
+            json.dumps({source: "動物盟友"}, ensure_ascii=False),
+            encoding="utf-8")
+        result = self.import_queue(current, queue)
+        self.assertEqual((0, 1, 0),
+                         (result["accepted"], result["gone"], result["malformed"]))
+        self.assertEqual({"AMBIGUOUS_VERIFIED_FILL_SOURCE": 1},
+                         result["gone_reasons"])
+        self.assertNotIn(source, tr.load_dictionary(
+            self.profile / trans.LEARNED_FILE))
+
+    def test_old_bound_fill_unrelated_source_and_spoofed_owner_stay_gone(self):
+        for spoof in (False, True):
+            with self.subTest(spoof=spoof):
+                source = "Exit" if not spoof else "The bright harbor"
+                old, current = self.synthetic_fill_scan(
+                    source, unrelated=not spoof, fake_owner=spoof)
+                queue = self.root / ("spoofed" if spoof else "unrelated")
+                self.export_queue(old, queue)
+                (queue / "out" / "00001.json").write_text(
+                    json.dumps({source: "請離開海港。"}, ensure_ascii=False),
+                    encoding="utf-8")
+                result = self.import_queue(current, queue)
+                self.assertEqual((0, 1, 0),
+                                 (result["accepted"], result["gone"],
+                                  result["malformed"]))
+                self.assertEqual({"NO_VERIFIED_FILL_SOURCE": 1},
+                                 result["gone_reasons"])
+
+    def test_plain_mod_to_mod_duplicate_text_still_gone(self):
+        source = "Enchantment Tome: Turn Undead"
+        old = fixture_scan({"text": source,
+                            "mod": "Enchantment Tomes - Platinum's Cut"})
+        current = fixture_scan({"text": source,
+                                "mod": "Enchantment Tomes - Don't destroy items"})
+        queue = self.root / "plain-move"
+        self.export_queue(old, queue)
+        (queue / "out" / "00001.json").write_text(
+            json.dumps({source: "附魔書：驅散不死生物"}, ensure_ascii=False),
+            encoding="utf-8")
+        result = self.import_queue(current, queue)
+        self.assertEqual((0, 1, 0),
+                         (result["accepted"], result["gone"],
+                          result["malformed"]))
+        self.assertEqual({"MOD_IDENTITY_CHANGED_OR_MISSING": 1},
+                         result["gone_reasons"])
+
+    def test_k1_real_hand_and_override_override_official_ambiguity_in_queue(self):
+        """A hand/override CHOICE revives name terms without reviving collisions."""
+        hand = {"Whiterun": "白漫", "Winterhold": "冬堡",
+                "CREDITS": "製作人員", "credits": "開發名單"}
+        overrides = {"Fortify Health": "強化生命力"}
+        self.official["entries"] = {}
+        self.official["ambiguous"] = {
+            "Whiterun": {"白漫": 12, "白漫城": 5},
+            "Winterhold": {"冬堡": 6, "冬堡學院": 2},
+            "Fortify Health": {"強化生命力": 7, "強化生命值": 3},
+            "Official Variant": {"官方變體甲": 2, "官方變體乙": 2}}
+        self.official["case_counts"] = {
+            "whiterun": [1, 459], "winterhold": [1, 100],
+            "credits": [0, 100]}
+        text1 = "Travel to Whiterun and Winterhold before the meeting."
+        text2 = "Use Fortify Health when you cross the valley."
+        text3 = "Check Official Variant and CREDITS in the journal."
+        scan = fixture_scan(text1, text2, text3)
+        genuine = tr.load_dictionary
+
+        def load_hand_only(path):
+            if Path(path).name == "cht-dictionary.json":
+                return dict(hand)
+            return genuine(path)
+
+        with mock.patch.object(tr, "load_dictionary",
+                               side_effect=load_hand_only), \
+             mock.patch.object(trans, "_overrides",
+                               return_value=overrides), \
+             mock.patch.object(tr, "harvest_dictionary",
+                               return_value={"entries": {}}):
+            plan = trans._queue_plan(
+                self.ctx, self.profile, scan=scan,
+                official_loader=lambda _game, _profile: self.official)
+            self.assertNotIn("whiterun", plan["ambiguous_keys"])
+            self.assertNotIn("winterhold", plan["ambiguous_keys"])
+            self.assertNotIn("fortify health", plan["ambiguous_keys"])
+            self.assertIn("official variant", plan["ambiguous_keys"])
+            self.assertIn("credits", plan["ambiguous_keys"])
+            indexed = {row["en"]: row["terms"] for row in plan["todo"]}
+            self.assertIn(["Whiterun", "白漫"], indexed[text1])
+            self.assertIn(["Winterhold", "冬堡"], indexed[text1])
+            self.assertIn(["Fortify Health", "強化生命力"], indexed[text2])
+            self.assertEqual([], indexed[text3])
+            original_digest = trans._rules_digest(
+                self.official, {}, hand, overrides,
+                trans._taiwan_terms(), trans._ambiguous_examples())
+            self.assertEqual(original_digest, plan["rules_id"])
+            queue = self.root / "k1-chosen-ambiguity"
+            self.export_queue(scan, queue)
+            manifest = trans._json(queue / "manifest.json")
+            self.assertEqual(original_digest, manifest["rules_id"])
+            terms = {
+                item["text"]: item["terms"]
+                for row in manifest["batches"]
+                for item in trans._json(queue / "in" / row["file"])["items"]}
+            self.assertIn(["Whiterun", "白漫"], terms[text1])
+            self.assertIn(["Fortify Health", "強化生命力"], terms[text2])
+            self.assertEqual([], terms[text3])
+
+    def test_k1_live_model_still_enforces_hand_choice(self):
+        source = "Visit Whiterun before sunset."
+        self.official["ambiguous"] = {
+            "Whiterun": {"白漫": 12, "白漫城": 5}}
+        saved_load = tr.load_dictionary
+        def chosen(path):
+            if Path(path).name == "cht-dictionary.json":
+                return {"Whiterun": "白漫"}
+            return saved_load(path)
+        prompts = []
+        def fake(job, prompt, **_kwargs):
+            rows = json.loads(prompt)["items"]
+            prompts.append(rows)
+            return {"ok": True, "answer": {
+                source: "請在日落前到達白漫。"}}
+        with mock.patch.object(tr, "load_dictionary",
+                               side_effect=chosen):
+            outcome = self.run_job(fixture_scan(source), fake)
+        self.assertEqual(1, outcome["accepted_strings"])
+        self.assertEqual([["Whiterun", "白漫"]], prompts[0][0]["terms"])
+
     def test_glossary_stopwords_filter_prompt_and_answer_checks(self):
         entries = {"Your": "你的", "his": "他的", "To": "前往",
                    "her": "她的", "Me.": "我",
@@ -125,6 +523,226 @@ class ModelTranslationSmoke(unittest.TestCase):
                 {"en": source, "where": "BOOK.DESC Dummy.esp",
                  "terms": [[term, chinese]]},
                 "請保留" + chinese + "的官方名稱。"))
+
+    def test_counted_corpus_protects_names_and_suppresses_common_words(self):
+        examples = [
+            "The Whiterun banner hangs near Skyrim and Khajiit.",
+            "I met Whiterun, Skyrim, and Khajiit beside Alduin.",
+            "I saw Dragonborn, Argonian, Nord, and Daedra at Whiterun.",
+            "The Draugr follows Jarl to Solitude.",
+            "The Whiterun guard meets Imperial and Dwemer.",
+            "The khajiit typo was written once beside alduin.",
+            "https://creations.bethesda.net/skyrim",
+            "img:textures/skyrim/khajiit.dds",
+            "<Quest Skyrim Whiterun Khajiit>",
+            "C:/textures/whiterun/skyrim.dds",
+            "They like to go and fight for the hold.",
+            "I like the place; here we go again.",
+            "She likes the place and knows the time.",
+        ]
+        counts = tr.corpus_case_counts(examples)
+        self.assertEqual(0, counts["skyrim"][0])
+        self.assertEqual([1, 2], counts["khajiit"])
+        self.assertEqual([1, 1], counts["alduin"])
+        self.assertEqual([0, 4], counts["whiterun"])
+        self.assertEqual([2, 0], counts["like"])
+        self.assertEqual([2, 0], counts["go"])
+        self.assertEqual([1, 0], counts["fight"])
+        self.assertNotIn("textures", counts)
+        policy = {"case_counts": counts, "lowercase_words": ["skyrim"],
+                  "sources": [], "entries": {}, "ambiguous": {}}
+        digest = "synthetic-rule-id"
+        common = trans._corpus_lowercase_words(policy, digest)
+        self.assertTrue({"like", "go", "fight"} <= common)
+        self.assertFalse({"skyrim", "khajiit", "alduin", "whiterun"} & common)
+        self.assertTrue(tr.is_enforced_glossary_term("Skyrim", common))
+        self.assertFalse(tr.is_enforced_glossary_term("Like", common))
+
+    def test_h2_corpus_memory_cache_cannot_be_poisoned_by_injected_loader(self):
+        rule_id = "identical-rules-across-injected-loaders"
+        old = {"lowercase_words": []}
+        first = trans._corpus_lowercase_words(old, rule_id)
+        self.assertNotIn("like", first)
+        second = {"case_counts": {"like": [50, 1],
+                                  "skyrim": [1, 100]},
+                  "lowercase_words": ["skyrim"]}
+        observed = trans._corpus_lowercase_words(second, rule_id)
+        self.assertIn("like", observed)
+        self.assertNotIn("skyrim", observed)
+        self.assertIs(observed, trans._corpus_lowercase_words(second, rule_id))
+        updated = {"case_counts": {"like": [1, 20],
+                                   "skyrim": [1, 100]}}
+        self.assertNotIn(
+            "like", trans._corpus_lowercase_words(updated, rule_id))
+
+    def test_common_single_word_glossary_uses_official_lowercase_corpus(self):
+        """Ordinary English words do not become mandatory names in dialogue."""
+        candidates = ("Like", "Never", "GO", "Right", "Well", "Place",
+                      "TIME", "Fight", "Here.")
+        proper = ("S'ariq", "Bikhai", "Falskaar")
+        entries = {word: "官方專有翻譯" for word in (*candidates, *proper)}
+        entries.update({"Font Size": "字體大小", "Her Grace": "殿下"})
+        corpus = ("We like to fight and go right. Never say never: "
+                  "the time and place are here, and we are well.")
+        lower = tr.lowercase_corpus_words([corpus])
+        self.assertTrue(all(word.strip(".").casefold() in lower
+                            for word in candidates))
+        index = tr.glossary_index(entries, lowercase_words=lower)
+        for word in candidates:
+            with self.subTest(common=word):
+                self.assertFalse(tr.is_enforced_glossary_term(word, lower))
+                self.assertNotIn(word.strip(".").casefold(), index)
+                source = f"Please {word} beside the blue lantern."
+                row = {"en": source, "where": "BOOK.DESC Test.esp",
+                       "terms": [[word, entries[word]]], "class": "EN"}
+                self.assertIsNone(trans.check_answer(
+                    row, "請到藍色燈籠旁邊。",
+                    lowercase_words=lower))
+                self.assertEqual(
+                    [], json.loads(trans._batch_prompt(
+                        [row], lowercase_words=lower))["items"][0]["terms"])
+        for word in proper:
+            with self.subTest(proper=word):
+                self.assertTrue(tr.is_enforced_glossary_term(word, lower))
+                self.assertIn(word.casefold(), index)
+                source = f"Meet {word} beside the blue lantern."
+                self.assertIn([word, "官方專有翻譯"],
+                              tr.glossary_hits(source, index))
+                self.assertEqual(
+                    "glossary term not preserved: " + word,
+                    trans.check_answer(
+                        {"en": source, "terms": [[word, "官方專有翻譯"]]},
+                        "請在藍色燈籠旁見面。",
+                        lowercase_words=lower))
+        for term in ("Font Size", "Her Grace"):
+            self.assertTrue(tr.is_enforced_glossary_term(term, lower))
+            self.assertIn(term.casefold(), index)
+            source = f"Adjust {term} in the menu."
+            self.assertEqual(
+                "glossary term not preserved: " + term,
+                trans.check_answer(
+                    {"en": source, "terms": [[term, entries[term]]]},
+                    "請在選單調整設定。", lowercase_words=lower))
+        # These are ambiguous names: if used as lowercase ordinary verbs
+        # in official text, do not impose them inside longer sentences.
+        self.assertFalse(tr.is_enforced_glossary_term("Hold", lower | {"hold"}))
+        self.assertFalse(tr.is_enforced_glossary_term("Reach", lower | {"reach"}))
+        # The entire standalone official dictionary key still has authority.
+        self.assertEqual(
+            "authoritative official/hand term differs",
+            trans.check_answer({"en": "GO", "terms": []}, "前往",
+                               exact="執行", lowercase_words=lower))
+
+    def test_old_bound_sentence_and_mainland_rejections_are_rechecked(self):
+        """An unchanged signed batch can regain translations after R1/R3."""
+        import hashlib
+        source_a = "Ask Friend. beside the courtyard gate."
+        source_b = "Meet Thalmor beside the stone gate."
+        source_c = "Adjust Font Size in the menu."
+        pairs = {
+            source_a: "請在中庭入口附近詢問朋友。",
+            source_b: "請在石門旁見面。",
+            source_c: "請在選單裡調整字型大小。"}
+        self.official["entries"] = {
+            "Friend.": "我需要一點錢。", "Thalmor": "梭默",
+            "Font Size": "字體大小"}
+        scan = fixture_scan(source_a, source_b, source_c)
+        queue = self.root / "old-bound-sentence"
+        self.export_queue(scan, queue)
+        manifest = trans._json(queue / "manifest.json")
+        record = manifest["batches"][0]
+        batch_id, rules_id = record["batch_id"], manifest["rules_id"]
+        infile = queue / "in" / record["file"]
+        prompt = json.loads(infile.read_bytes())
+        self.assertEqual(3, len(prompt["items"]))
+        # Construct an authentic *old* prompt containing terms that the new
+        # policy will suppress; only the profile-owned SHA binds it.
+        for item in prompt["items"]:
+            if item["text"] == source_a:
+                item["terms"] = [["Friend.", "我需要一點錢。"]]
+            if item["text"] == source_c:
+                item["terms"] = [["Font Size", "字體大小"]]
+        old_bytes = json.dumps(
+            prompt, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        infile.write_bytes(old_bytes)
+        expected_sha = hashlib.sha256(old_bytes).hexdigest()
+        outfile = queue / "out" / record["file"]
+        outfile.write_text(
+            json.dumps(pairs, ensure_ascii=False), encoding="utf-8")
+        state_path = self.profile / trans.STATE_FILE
+        state = trans._json(state_path)
+        state["exported_queues"][trans._queue_key(queue)]["files"][
+            record["file"]]["prompt_sha256"] = expected_sha
+        old_reasons = {
+            source_a: "glossary term not preserved: Friend.",
+            source_b: "glossary term not preserved: Thalmor",
+            source_c: "glossary term not preserved: Font Size"}
+        state["rejected_runs"] = {
+            trans._digest(source): {
+                "source_sha256": rules_id,
+                "runs": 2 if source != source_b else 1,
+                "reason": reason} for source, reason in old_reasons.items()}
+        state["imported_batches"] = {batch_id: {
+            "source_sha256": rules_id,
+            "answer_sha256": hashlib.sha256(outfile.read_bytes()).hexdigest(),
+            "accepted_keys": [], "rejected": old_reasons,
+            "import_path": "BOUND"}}
+        trans._save(state_path, state)
+        trans._save(self.profile / trans.REJECT_FILE, {
+            "schema": trans.SCHEMA, "rejected": [], "rejected_count": 0})
+        result = self.import_queue(scan, queue)
+        self.assertEqual((2, 1, 0), (result["accepted"], result["rejected"],
+                                    result["malformed"]))
+        learned = tr.load_dictionary(self.profile / trans.LEARNED_FILE)
+        self.assertEqual(pairs[source_a], learned[source_a])
+        self.assertEqual(pairs[source_c], learned[source_c])
+        self.assertNotIn(source_b, learned)
+        state = trans._json(state_path)
+        self.assertEqual({source_b: old_reasons[source_b]},
+                         state["imported_batches"][batch_id]["rejected"])
+        self.assertNotIn(trans._digest(source_a), state["rejected_runs"])
+        self.assertNotIn(trans._digest(source_c), state["rejected_runs"])
+        self.assertEqual(1, state["rejected_runs"][
+            trans._digest(source_b)]["runs"])
+        again = self.import_queue(scan, queue)
+        self.assertEqual((1, 0, 0),
+                         (again["unchanged"], again["accepted"],
+                          again["rejected"]))
+        self.assertEqual(rules_id, trans._queue_current_rules(
+            self.ctx, self.profile, official_loader=lambda *_: self.official))
+
+    def test_live_sentence_rejections_cleanup_without_model_call(self):
+        source = "Ask Friend. beside the courtyard gate."
+        name = "Meet Thalmor beside the stone gate."
+        self.official["entries"] = {
+            "Friend.": "我需要一點錢。", "Thalmor": "梭默"}
+        scan = fixture_scan(source, name)
+        queue = self.root / "live-sentence-cleanup"
+        self.export_queue(scan, queue)
+        state_path = self.profile / trans.STATE_FILE
+        state = trans._json(state_path)
+        rules_id = trans._json(queue / "manifest.json")["rules_id"]
+        state["rejected_runs"] = {
+            trans._digest(source): {
+                "source_sha256": rules_id, "runs": 2,
+                "reason": "glossary term not preserved: Friend."},
+            trans._digest(name): {
+                "source_sha256": rules_id, "runs": 2,
+                "reason": "glossary term not preserved: Thalmor"}}
+        trans._save(state_path, state)
+        prompts = []
+        def fake(job, prompt, **kwargs):
+            prompts.append(json.loads(prompt))
+            return {"ok": True, "answer": {
+                source: "請在中庭入口附近詢問朋友。"}}
+        outcome = self.run_job(scan, fake, max_batches=4)
+        self.assertEqual(1, outcome["accepted_strings"])
+        self.assertEqual([[source]], [[i["text"] for i in p["items"]]
+                                    for p in prompts])
+        self.assertEqual([], prompts[0]["items"][0]["terms"])
+        active = trans._json(state_path)["rejected_runs"]
+        self.assertNotIn(trans._digest(source), active)
+        self.assertEqual(2, active[trans._digest(name)]["runs"])
 
     def test_old_bound_queue_prompt_and_rules_remain_importable(self):
         """Old exported raw prompt bytes remain valid even with stopped terms."""
@@ -1585,6 +2203,158 @@ class ModelTranslationSmoke(unittest.TestCase):
         # Official source material is cached only beneath the user profile,
         # never in the tracked repository.
         self.assertFalse((trans.ROOT / "modops-cht-official.json").exists())
+
+    def test_bound_old_prompt_common_word_rejected_reason_rechecked(self):
+        """Original bound prompt bytes remain authoritative; current glossary wins."""
+        import hashlib
+        old_source = "Like the amber lantern beside the courtyard."
+        named_source = "Meet S'ariq beside the stone gate."
+        mainland_source = "Software settings"
+        answers = {
+            old_source: "琥珀燈籠就在中庭旁邊。",
+            named_source: "在石門旁與旅人見面。",
+            mainland_source: "軟件設置"}
+        self.official["entries"] = {"Like": "喜歡", "S'ariq": "薩里克"}
+        self.official["lowercase_words"] = ["like", "meet", "beside"]
+        scan = fixture_scan(old_source, named_source, mainland_source)
+        queue = self.root / "bound-old-common-terms"
+        self.export_queue(scan, queue)
+        raw_path = queue / "in" / "00001.json"
+        original = json.loads(raw_path.read_text(encoding="utf-8"))
+        original["items"][0]["terms"].append(["Like", "喜歡"])
+        old_raw = json.dumps(original, ensure_ascii=False,
+                             separators=(",", ":")).encode("utf-8")
+        raw_path.write_bytes(old_raw)
+        state_path = self.profile / trans.STATE_FILE
+        state = trans._json(state_path)
+        manifest = trans._json(queue / "manifest.json")
+        batch_id = manifest["batches"][0]["batch_id"]
+        rules_id = manifest["rules_id"]
+        original_rule_id = trans._queue_current_rules(
+            self.ctx, self.profile, official_loader=lambda *a: self.official)
+        self.assertEqual(rules_id, original_rule_id)
+        state["exported_queues"][trans._queue_key(queue)]["files"][
+            "00001.json"]["prompt_sha256"] = hashlib.sha256(old_raw).hexdigest()
+        old_reasons = {
+            old_source: "glossary term not preserved: Like",
+            named_source: "glossary term not preserved: S'ariq",
+            mainland_source: "mainland vocabulary: 設置"}
+        state["rejected_runs"] = {
+            trans._digest(key): {
+                "source_sha256": rules_id, "runs": 2 if key == old_source else 1,
+                "reason": reason} for key, reason in old_reasons.items()}
+        output = queue / "out" / "00001.json"
+        output.write_text(json.dumps(answers, ensure_ascii=False),
+                          encoding="utf-8")
+        state["imported_batches"] = {batch_id: {
+            "source_sha256": rules_id,
+            "answer_sha256": hashlib.sha256(output.read_bytes()).hexdigest(),
+            "accepted_keys": [], "rejected": old_reasons,
+            "import_path": "BOUND"}}
+        trans._save(state_path, state)
+        # A go may have overwritten the report; only the profile receipt
+        # and current verified English corpus may inform accounting.
+        trans._save(self.profile / trans.REJECT_FILE, {
+            "schema": trans.SCHEMA, "rejected": [], "rejected_count": 0})
+        result = self.import_queue(scan, queue)
+        self.assertEqual((1, 2, 0, 0),
+                         (result["accepted"], result["rejected"],
+                          result["malformed"], result["gone"]))
+        self.assertEqual(answers[old_source], tr.load_dictionary(
+            self.profile / trans.LEARNED_FILE)[old_source])
+        latest = trans._json(state_path)
+        self.assertNotIn(trans._digest(old_source), latest["rejected_runs"])
+        self.assertEqual(1, latest["rejected_runs"][
+            trans._digest(named_source)]["runs"])
+        self.assertEqual(1, latest["rejected_runs"][
+            trans._digest(mainland_source)]["runs"])
+        self.assertEqual({k:v for k,v in old_reasons.items() if k != old_source},
+                         latest["imported_batches"][batch_id]["rejected"])
+        again = self.import_queue(scan, queue)
+        self.assertEqual((1, 0, 0),
+                         (again["unchanged"], again["accepted"], again["rejected"]))
+        self.assertEqual(1, trans._json(
+            state_path)["rejected_runs"][trans._digest(named_source)]["runs"])
+
+    def test_live_old_common_word_defer_released_proper_name_still_deferred(self):
+        """No real model: verify the live job's rebuilt deferred selection."""
+        ordinary = "Like the blue lantern at the quiet harbor."
+        proper = "S'ariq examines the silver compass."
+        self.official["entries"] = {"Like": "喜歡", "S'ariq": "薩里克"}
+        self.official["lowercase_words"] = ["like", "blue", "silver"]
+        scan = fixture_scan(ordinary, proper)
+        queue = self.root / "live-common-word"
+        self.export_queue(scan, queue)
+        state_path = self.profile / trans.STATE_FILE
+        state = trans._json(state_path)
+        rules_id = trans._json(queue / "manifest.json")["rules_id"]
+        state["rejected_runs"] = {
+            trans._digest(ordinary): {
+                "source_sha256": rules_id, "runs": 2,
+                "reason": "glossary term not preserved: Like"},
+            trans._digest(proper): {
+                "source_sha256": rules_id, "runs": 2,
+                "reason": "glossary term not preserved: S'ariq"}}
+        trans._save(state_path, state)
+        seen = []
+        def fake(job, prompt, **kwargs):
+            items = json.loads(prompt)["items"]
+            seen.extend(row["text"] for row in items)
+            self.assertFalse(items[0]["terms"])
+            return {"ok": True, "answer": {
+                ordinary: "藍色燈籠位於寧靜港灣旁。"}}
+        result = self.run_job(scan, fake, max_batches=3)
+        self.assertEqual(1, result["accepted_strings"])
+        self.assertEqual([ordinary], seen)
+        latest = trans._json(state_path)["rejected_runs"]
+        self.assertNotIn(trans._digest(ordinary), latest)
+        self.assertEqual(2, latest[trans._digest(proper)]["runs"])
+
+    def test_official_bsa_lowercase_corpus_cache_does_not_change_rules_digest(self):
+        """Unpaired official English text still supplies common-word evidence."""
+        data = self.root / "Data"
+        data.mkdir()
+        archive = data / "Skyrim - Interface.bsa"
+        archive.write_bytes(bsa_file({
+            "strings/skyrim_english.strings": strings_file([
+                (10, "Cobalt Moth Talon"), (11, "Like"),
+                (12, "Please like to fight and go right at the time and place."),
+                (13, "never well here")]),
+            "strings/skyrim_chinese.strings": strings_file([
+                (10, "鈷藍飛蛾之爪"), (11, "喜歡")])
+        }, version=105, compressed=True))
+        first = trans.official_glossary(self.root, self.profile)
+        self.assertEqual("喜歡", first["entries"]["Like"])
+        words = set(first["lowercase_words"])
+        self.assertTrue({"like", "fight", "go", "right", "time", "place",
+                         "never", "well", "here"} <= words)
+        self.assertNotIn("cobalt", words)
+        initial_rules = trans._rules_digest(
+            first, first["entries"], {}, {}, (), ())
+        original_words = trans._corpus_lowercase_words(first, initial_rules)
+        self.assertIs(original_words, trans._corpus_lowercase_words(
+            first, initial_rules), "corpus set is cached per rules digest")
+        self.assertEqual(1, len(trans._OFFICIAL_CORPUS_CACHE))
+        index = tr.glossary_index(first["entries"],
+                                  lowercase_words=original_words)
+        self.assertNotIn("like", index)
+        self.assertIn("cobalt moth talon", index)
+        # Migration of the pre-rule official cache rebuilds just this new
+        # field, without changing any source or translated-entry identity.
+        legacy = dict(first)
+        legacy.pop("lowercase_words")
+        trans._save(self.profile / trans.OFFICIAL_FILE, legacy)
+        upgraded = trans.official_glossary(self.root, self.profile)
+        self.assertEqual(first["lowercase_words"], upgraded["lowercase_words"])
+        self.assertEqual(
+            initial_rules,
+            trans._rules_digest(upgraded, upgraded["entries"], {}, {}, (), ()))
+        saved = (self.profile / trans.OFFICIAL_FILE).read_bytes()
+        with mock.patch.object(trans, "_archive_pairs",
+                               side_effect=AssertionError("cache miss")):
+            cached = trans.official_glossary(self.root, self.profile)
+        self.assertEqual(upgraded, cached)
+        self.assertEqual(saved, (self.profile / trans.OFFICIAL_FILE).read_bytes())
 
     def test_authority_priority_and_ambiguous_official_variants(self):
         combined = trans._authority_tables(

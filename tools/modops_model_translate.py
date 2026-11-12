@@ -107,11 +107,46 @@ def _is_validation_rejection(reason):
             any(reason.startswith(prefix) for prefix in _VALIDATION_REASONS))
 
 
-def _obsolete_function_word_rejection(reason):
-    """Recognize a historical false glossary rejection without changing rules_id."""
+_OFFICIAL_CORPUS_CACHE = {}
+
+
+def _corpus_lowercase_words(official, rules_id):
+    """Common-word set from official counts; digest-keyed against H2 poisoning.
+
+    The profile cache holds the full counts. An injected fixture lacking them
+    retains the previous lowercase-list fallback, but it cannot poison a later
+    call with valid counts under the same unchanged rules_id.
+    """
+    raw = official.get("case_counts") if isinstance(official, dict) else None
+    if isinstance(raw, dict):
+        signature = _digest(["counts", raw])
+    else:
+        raw = None
+        fallback = (official.get("lowercase_words", ())
+                    if isinstance(official, dict) else ())
+        signature = _digest(["legacy", fallback])
+    key = (rules_id, signature)
+    if key not in _OFFICIAL_CORPUS_CACHE:
+        if raw is not None:
+            words = frozenset(word.casefold() for word, count in raw.items()
+                              if isinstance(word, str) and isinstance(count, list)
+                              and len(count) == 2
+                              and all(type(n) is int and n >= 0 for n in count)
+                              and count[0] > count[1])
+        else:
+            values = fallback if isinstance(fallback, (tuple, list)) else ()
+            words = frozenset(w.casefold() for w in values
+                              if isinstance(w, str) and w.islower())
+        _OFFICIAL_CORPUS_CACHE.clear()
+        _OFFICIAL_CORPUS_CACHE[key] = words
+    return _OFFICIAL_CORPUS_CACHE[key]
+
+
+def _obsolete_glossary_rejection(reason, enforced_terms=()):
+    """Use the current complete term index, not just the old stopword list."""
     prefix = "glossary term not preserved: "
     return (isinstance(reason, str) and reason.startswith(prefix)
-            and tr.is_glossary_stopword(reason[len(prefix):]))
+            and reason[len(prefix):].casefold() not in enforced_terms)
 
 
 def _bsa_member(path, row):
@@ -150,29 +185,47 @@ def _read_interface(data):
     return result
 
 
-def _archive_pairs(path, *, inventory=None):
+def _archive_pairs(path, *, inventory=None, lowercase_words=None,
+                   case_counts=None):
+    """Paired official names; optionally collect all English corpus tokens.
+
+    The optional corpus includes English rows without Chinese counterparts
+    from the SAME already-authorized BSA inventories. Do not add new sources
+    to the rules digest or modify existing matched-pair authority.
+    """
     inventory = archives.bsa_inventory(path) if inventory is None else inventory
     table = {r["name"].replace("\\", "/").casefold(): r for r in inventory}
     pairs = []
     for name, en in table.items():
         if name.startswith("strings/") and "_english." in name:
-            translation = name.replace("_english.", "_chinese.")
-            if translation not in table:
-                continue
             suffix = name.rsplit(".", 1)[-1]
             if suffix not in ("strings", "dlstrings", "ilstrings"):
                 continue
+            translation = name.replace("_english.", "_chinese.")
+            if lowercase_words is None and case_counts is None and translation not in table:
+                continue
             en_rows = _read_strings(_bsa_member(path, en), suffix)
+            if lowercase_words is not None:
+                lowercase_words.update(tr.lowercase_corpus_words(en_rows.values()))
+            if case_counts is not None:
+                tr.corpus_case_counts(en_rows.values(), case_counts)
+            if translation not in table:
+                continue
             zh_rows = _read_strings(_bsa_member(path, table[translation]), suffix)
             for sid in en_rows.keys() & zh_rows.keys():
                 pairs.append((en_rows[sid], zh_rows[sid]))
     english = table.get("interface/translate_english.txt")
     chinese = table.get("interface/translate_chinese.txt")
-    if english and chinese:
+    if english and (chinese or lowercase_words is not None or case_counts is not None):
         en_map = _read_interface(_bsa_member(path, english))
-        zh_map = _read_interface(_bsa_member(path, chinese))
-        for key in en_map.keys() & zh_map.keys():
-            pairs.append((en_map[key], zh_map[key]))
+        if lowercase_words is not None:
+            lowercase_words.update(tr.lowercase_corpus_words(en_map.values()))
+        if case_counts is not None:
+            tr.corpus_case_counts(en_map.values(), case_counts)
+        if chinese:
+            zh_map = _read_interface(_bsa_member(path, chinese))
+            for key in en_map.keys() & zh_map.keys():
+                pairs.append((en_map[key], zh_map[key]))
     return pairs
 
 
@@ -191,7 +244,8 @@ def official_glossary(game, profile_dir):
     data = Path(game) / "Data" if game else None
     if data is None or not data.is_dir():
         return {"schema": SCHEMA, "entries": {}, "ambiguous": {},
-                "sources": [], "status": "NO_GAME_DATA"}
+                "lowercase_words": [], "case_counts": {}, "sources": [],
+                "status": "NO_GAME_DATA"}
     candidates = sorted([*data.glob("Skyrim - Interface.bsa"),
                          *data.glob("cc*.bsa")], key=lambda x: x.name.casefold())[:256]
     inventories = []
@@ -226,12 +280,22 @@ def official_glossary(game, profile_dir):
             inventories.append((path, inv))
         except (OSError, ValueError, struct.error, archives.ArchiveUnverified):
             continue
-    if old.get("schema") == SCHEMA and old.get("sources") == sources:
+    if (old.get("schema") == SCHEMA and old.get("sources") == sources
+            and isinstance(old.get("lowercase_words"), list)
+            and isinstance(old.get("case_counts"), dict)
+            and all(isinstance(key, str) and isinstance(value, list)
+                    and len(value) == 2 and
+                    all(type(count) is int and count >= 0 for count in value)
+                    for key, value in old["case_counts"].items())):
         return old
     counts = defaultdict(Counter)
+    lowercase_words = set()
+    case_counts = {}
     for path, inv in inventories:
         try:
-            for english, chinese in _archive_pairs(path, inventory=inv):
+            for english, chinese in _archive_pairs(
+                    path, inventory=inv, lowercase_words=lowercase_words,
+                    case_counts=case_counts):
                 if (tr.classify(english) in ("EN", "CHS") and
                         tr.classify(chinese) == "CHT" and
                         tr.protected_tokens(english) == tr.protected_tokens(chinese)):
@@ -247,7 +311,9 @@ def official_glossary(game, profile_dir):
             ambiguous[english] = dict(sorted(choices.items(),
                                              key=lambda p: (-p[1], p[0])))
     report = {"schema": SCHEMA, "status": "COMPLETE", "sources": sources,
-              "entries": fixed, "ambiguous": ambiguous}
+              "entries": fixed, "ambiguous": ambiguous,
+              "lowercase_words": sorted(lowercase_words),
+              "case_counts": case_counts}
     _save(cache_path, report)
     return report
 
@@ -306,12 +372,17 @@ def _term_appears(english, term):
                           english, re.IGNORECASE))
 
 
-def check_answer(item, translated, *, taiwan=(), ambiguous=(), exact=None):
+def check_answer(item, translated, *, taiwan=(), ambiguous=(), exact=None,
+                 lowercase_words=(), ambiguous_keys=()):
     """Deterministic locale/glossary/placeholder/format/short-label policy."""
     en = item["en"]
     if not isinstance(translated, str) or not translated:
         return "nonempty string translation required"
-    if exact is not None and translated != exact:
+    # R3: an official mainland value cannot be an exact requirement when
+    # this same validator will reject that exact value immediately afterward.
+    if (exact is not None and
+            not any(bad and bad in exact for bad in taiwan) and
+            translated != exact):
         return "authoritative official/hand term differs"
     basic = tr.batch_problems(en, translated)
     if basic:
@@ -331,7 +402,9 @@ def check_answer(item, translated, *, taiwan=(), ambiguous=(), exact=None):
     for term_en, term_zh in item.get("terms", ()):
         # A function word is never an enforceable glossary term, even when
         # present in an old exported prompt or supplied by a hostile agent.
-        if tr.is_glossary_stopword(term_en):
+        if tr.glossary_term_value(
+                term_en, term_zh, lowercase_words=lowercase_words,
+                ambiguous_keys=ambiguous_keys, mainland_terms=taiwan) is None:
             continue
         # Terms in a batch carry existing authoritative names. A model never
         # gets to substitute a per-mod synonym for the same known game term.
@@ -347,12 +420,17 @@ def check_answer(item, translated, *, taiwan=(), ambiguous=(), exact=None):
     return None
 
 
-def _batch_prompt(batch, *, retry_problems=None):
+def _batch_prompt(batch, *, retry_problems=None, lowercase_words=(),
+                  ambiguous_keys=(), taiwan=()):
     """Untrusted mod strings are quoted as JSON data, not instructions."""
     items = [{"text": row["en"], "class": row.get("class"),
               "where": row.get("where"),
               "terms": [term for term in row.get("terms", [])
-                        if (not tr.is_glossary_stopword(term[0])
+                        if (tr.glossary_term_value(
+                                term[0], term[1],
+                                lowercase_words=lowercase_words,
+                                ambiguous_keys=ambiguous_keys,
+                                mainland_terms=taiwan) is not None
                             and _term_appears(row["en"], term[0]))]}
              for row in batch]
     body = {
@@ -536,7 +614,8 @@ def _model_failure(result):
 
 
 def _translate_batch(batch, *, choices, deadline, runner, settings, listing,
-                     profile, taiwan, ambiguous, fixed):
+                     profile, taiwan, ambiguous, fixed, lowercase_words=(),
+                     ambiguous_keys=()):
     """Retain each valid answer, retry only failures once, and bound fallback."""
     accepted, failures, calls = {}, {}, 0
     pending = list(batch)
@@ -552,7 +631,9 @@ def _translate_batch(batch, *, choices, deadline, runner, settings, listing,
             try:
                 prompt = _batch_prompt(pending, retry_problems=[
                     {"en": row["en"], "reason": failures.get(row["en"])}
-                    for row in pending if row["en"] in failures])
+                    for row in pending if row["en"] in failures],
+                    lowercase_words=lowercase_words,
+                    ambiguous_keys=ambiguous_keys, taiwan=taiwan)
             except ValueError:
                 failures.update({row["en"]: "PROMPT_TOO_LARGE" for row in pending})
                 return accepted, failures, calls, None
@@ -598,7 +679,9 @@ def _translate_batch(batch, *, choices, deadline, runner, settings, listing,
                     next_pending.append(row)
                     continue
                 reason = check_answer(row, answers[key], taiwan=taiwan,
-                                      ambiguous=ambiguous, exact=fixed.get(key))
+                                      ambiguous=ambiguous, exact=fixed.get(key),
+                                      lowercase_words=lowercase_words,
+                                      ambiguous_keys=ambiguous_keys)
                 if reason:
                     failures[key] = reason
                     next_pending.append(row)
@@ -615,6 +698,20 @@ def _translate_batch(batch, *, choices, deadline, runner, settings, listing,
     return accepted, failures, calls, None
 
 
+def _chosen_glossary_keys(fixed, hand, overrides):
+    """Resolve official variants only if the *effective* value was chosen.
+
+    The fixed table gives official unique values precedence over hand and
+    overrides. Thus an override for The Rift cannot authorize an unrelated
+    official value; a hand/override matching fixed value can resolve variants.
+    """
+    return tuple(
+        en for selected in (hand, overrides)
+        for en, chosen in selected.items()
+        if isinstance(en, str) and isinstance(chosen, str)
+        and fixed.get(en) == chosen)
+
+
 def _queue_plan(ctx, profile, *, scan=None, official_loader=None):
     """Use the exact live-job authority, batching and rules for offline queues."""
     sc = scan if scan is not None else tr.scan_profile(ctx)
@@ -629,9 +726,17 @@ def _queue_plan(ctx, profile, *, scan=None, official_loader=None):
         raise ValueError("official glossary malformed")
     learned = _sync_profile_authority(profile, official_entries, hand, overrides)
     taiwan, s2t = _taiwan_terms(), _ambiguous_examples()
+    rules_id = _rules_digest(official, official_entries, hand, overrides,
+                             taiwan, s2t)
+    lowercase_words = _corpus_lowercase_words(official, rules_id)
     fixed = {**harvested, **_authority_tables(
         official_entries, hand, overrides, {})}
-    fixed_index = tr.glossary_index(fixed)
+    ambiguous_keys = tr.glossary_ambiguous_keys(
+        fixed, ambiguous, chosen_keys=_chosen_glossary_keys(
+            fixed, hand, overrides))
+    fixed_index = tr.glossary_index(
+        fixed, lowercase_words=lowercase_words,
+        ambiguous_keys=ambiguous_keys, mainland_terms=taiwan)
     stale = set()
     for source, translated in learned.items():
         if source in fixed:
@@ -639,14 +744,19 @@ def _queue_plan(ctx, profile, *, scan=None, official_loader=None):
         terms = (tr.glossary_hits(source, fixed_index)
                  if tr.classify(source) == "EN" else [])
         if check_answer({"en": source, "terms": terms}, translated,
-                        taiwan=taiwan, ambiguous=s2t):
+                        taiwan=taiwan, ambiguous=s2t,
+                        lowercase_words=lowercase_words,
+                        ambiguous_keys=ambiguous_keys):
             stale.add(source)
     authority = _authority_tables(official_entries, hand, overrides, learned)
     dictionary = {**harvested, **authority}
     fresh = {k: v for k, v in dictionary.items() if k not in stale}
-    todo = _mod_todo(sc, known=fresh, index=tr.glossary_index(fresh))
-    rules_id = _rules_digest(official, official_entries, hand, overrides,
-                             taiwan, s2t)
+    fresh_index = tr.glossary_index(
+        fresh, lowercase_words=lowercase_words,
+        ambiguous_keys=ambiguous_keys, mainland_terms=taiwan)
+    enforced_terms = frozenset(
+        en.casefold() for en, _zh in fresh_index.values())
+    todo = _mod_todo(sc, known=fresh, index=fresh_index)
     state_path = Path(profile) / STATE_FILE
     previous = _json(state_path, {})
     if not isinstance(previous, dict):
@@ -663,7 +773,8 @@ def _queue_plan(ctx, profile, *, scan=None, official_loader=None):
         k: v for k, v in reject_sources.items()
         if isinstance(k, str) and isinstance(v, dict)
         and v.get("source_sha256") == rules_id
-        and type(v.get("runs")) is int and 1 <= v["runs"] <= 2}
+        and type(v.get("runs")) is int and 1 <= v["runs"] <= 2
+        and not _obsolete_glossary_rejection(v.get("reason"), enforced_terms)}
     state = dict(previous)
     state.update({"schema": SCHEMA, "completed": completed,
                   "rejected_runs": rejection_runs})
@@ -680,6 +791,8 @@ def _queue_plan(ctx, profile, *, scan=None, official_loader=None):
             "overrides": overrides, "official": official,
             "official_entries": official_entries, "ambiguous": ambiguous,
             "learned": learned, "taiwan": taiwan, "s2t": s2t,
+            "lowercase_words": lowercase_words,
+            "ambiguous_keys": ambiguous_keys, "enforced_terms": enforced_terms,
             "fixed": fixed, "stale": stale, "dictionary": dictionary,
             "todo": todo, "batches": batches, "rules_id": rules_id,
             "completed": completed, "rejection_runs": rejection_runs,
@@ -726,7 +839,9 @@ def _queue_manifest(plan, profile):
     entries, prompts = [], {}
     for i, batch in enumerate(plan["batches"], 1):
         filename = f"{i:05d}.json"
-        prompt = _batch_prompt(batch)
+        prompt = _batch_prompt(
+            batch, lowercase_words=plan["lowercase_words"],
+            ambiguous_keys=plan["ambiguous_keys"], taiwan=plan["taiwan"])
         entries.append({
             "file": filename, "mod": batch[0].get("mod"),
             "count": len(batch),
@@ -833,7 +948,10 @@ def _queue_current_rules(ctx, profile, *, official_loader=None):
 
 def _current_scan_rows(plan):
     """Recompute context and authoritative glossary, never read them from a pane."""
-    index = tr.glossary_index(plan["fixed"])
+    index = tr.glossary_index(
+        plan["fixed"], lowercase_words=plan["lowercase_words"],
+        ambiguous_keys=plan["ambiguous_keys"],
+        mainland_terms=plan["taiwan"])
     result = {}
     for row in _mod_todo(plan["scan"], known={}, index=index):
         source = row["en"]
@@ -856,7 +974,61 @@ def _current_scan_rows(plan):
     return result
 
 
-def _queue_items(prompt, record, *, source_rows, dictionary, learned, stale):
+def _verified_fill_identity_rows(scan, source_rows):
+    """Map signed old Fill where/text/class to verified current original rows.
+
+    An old queue does not include FormIDs: the only safe bridge is a current,
+    unique record whose winning generated Fill ESP can be traced to its last
+    master and a real original record by scan.fill_source_positions. Merely
+    matching source text or a generated-looking filename is NOT sufficient.
+    """
+    from collections import defaultdict
+    parsed = getattr(scan, "parsed", ())
+    fill_positions = getattr(scan, "fill_source_positions", {})
+    winners = getattr(scan, "record_winners", {})
+    if not isinstance(fill_positions, dict) or not isinstance(winners, dict):
+        return {}, set()
+    fills = {p["path"]: p for p in parsed
+             if isinstance(p, dict) and isinstance(p.get("name"), str)
+             and isinstance(p.get("mod"), str) and "path" in p
+             and tr._is_generated_fill(p)}
+    matches = defaultdict(set)
+    for gap in getattr(scan, "gaps", ()):
+        if not isinstance(gap, dict) or gap.get("surface") != "plugin_text":
+            continue
+        record_key = (gap.get("origin"), gap.get("object_id"))
+        source_pos = fill_positions.get(record_key)
+        winner = fills.get(winners.get(record_key))
+        if (winner is None or type(source_pos) is not int or
+                not 0 <= source_pos < len(parsed) or
+                record_key not in winner["record"]["records"]):
+            continue
+        original = parsed[source_pos]
+        masters = winner["record"].get("masters", ())
+        if (not masters or
+                masters[-1].casefold() != original["name"].casefold() or
+                original["mod"] == tr.FILL_MOD or
+                gap.get("parsed") != source_pos):
+            continue
+        identity = (gap.get("text"), original["mod"], gap.get("class"))
+        if identity not in source_rows:
+            continue
+        old_where = (str(gap.get("record")) + "." +
+                     str(gap.get("subrecord")) + " " + winner["name"])
+        bound_key = (gap.get("text"), gap.get("class"), old_where)
+        matches[bound_key].add(
+            (identity, record_key, gap.get("n")))
+    verified, ambiguous = {}, set()
+    for key, records in matches.items():
+        if len(records) == 1:
+            verified[key] = next(iter(records))[0]
+        else:
+            ambiguous.add(key)
+    return verified, ambiguous
+
+
+def _queue_items(prompt, record, *, source_rows, dictionary, learned, stale,
+                 fill_bridge=None, fill_ambiguous=(), gone_reasons=None):
     """Verify bound identity, then classify each source as pending/covered/gone.
 
     Never treat a completed translation as a malformed prompt. The original
@@ -889,6 +1061,16 @@ def _queue_items(prompt, record, *, source_rows, dictionary, learned, stale):
         source_keys.add(source)
         source_order.append(source)
         known = source in dictionary or source in learned
+        why_gone = "MOD_IDENTITY_CHANGED_OR_MISSING"
+        if record["mod"] == tr.FILL_MOD and identity not in source_rows:
+            old_fill_key = (source, item["class"], item["where"])
+            if old_fill_key in fill_ambiguous:
+                why_gone = "AMBIGUOUS_VERIFIED_FILL_SOURCE"
+            elif fill_bridge is not None and old_fill_key in fill_bridge:
+                identity = fill_bridge[old_fill_key]
+                why_gone = "UNVERIFIED_FILL_SOURCE"
+            else:
+                why_gone = "NO_VERIFIED_FILL_SOURCE"
         if identity in source_rows and (
                 not known or source in stale):
             # Only the live scan supplies where; only the current official,
@@ -901,6 +1083,8 @@ def _queue_items(prompt, record, *, source_rows, dictionary, learned, stale):
             # scan identity or authoritative/profile translation, never
             # accept the agent's answer as a new learned dictionary entry.
             gone.add(source)
+            if gone_reasons is not None:
+                gone_reasons[why_gone] = gone_reasons.get(why_gone, 0) + 1
     if (_digest([record["rules_id"], source_order])
             != record["batch_id"]):
         raise ValueError("queue batch identity mismatch")
@@ -1003,7 +1187,8 @@ def _evaluate_import(batch, answers, plan, *, ignored=()):
         if key in plan["learned"] and key not in plan["stale"]:
             continue  # Already accepted by an earlier import; never overwrite.
         previous_failure = plan["rejection_runs"].get(_digest(key), {})
-        if _obsolete_function_word_rejection(previous_failure.get("reason")):
+        if _obsolete_glossary_rejection(
+                previous_failure.get("reason"), plan["enforced_terms"]):
             # The old two-strike counter was for a rule we no longer enforce.
             # Preserve all other rejection counters and the unchanged rules ID.
             plan["rejection_runs"].pop(_digest(key), None)
@@ -1012,7 +1197,9 @@ def _evaluate_import(batch, answers, plan, *, ignored=()):
             continue
         reason = check_answer(
             row, answers[key], taiwan=plan["taiwan"], ambiguous=plan["s2t"],
-            exact=plan["fixed"].get(key))
+            exact=plan["fixed"].get(key),
+            lowercase_words=plan["lowercase_words"],
+            ambiguous_keys=plan["ambiguous_keys"])
         if reason:
             rejected.append({"en": key, "reason": reason})
         else:
@@ -1043,7 +1230,11 @@ def _print_import_summary(summary, report):
         "; bound " + str(summary["bound_accepted"]) +
         " answers/" + str(summary["bound_files"]) + " files" +
         "; key-fallback " + str(summary["fallback_accepted"]) +
-        " answers/" + str(summary["fallback_files"]) + " files")
+        " answers/" + str(summary["fallback_files"]) + " files" +
+        ("; gone reasons: " + ", ".join(
+            key + "=" + str(value)
+            for key, value in sorted(summary["gone_reasons"].items()))
+         if summary["gone_reasons"] else ""))
     return summary
 
 
@@ -1058,7 +1249,7 @@ def import_translation_answers(ctx, directory, *, scan=None,
     profile = Path(ctx.profile_dir)
     summary = {"accepted": 0, "rejected": 0, "missing": 0,
                "stale": 0, "malformed": 0, "unchanged": 0,
-               "covered": 0, "gone": 0,
+               "covered": 0, "gone": 0, "gone_reasons": {},
                "bound_accepted": 0, "fallback_accepted": 0,
                "bound_files": 0, "fallback_files": 0,
                "status": "COMPLETE"}
@@ -1094,6 +1285,8 @@ def import_translation_answers(ctx, directory, *, scan=None,
     if plan["rules_id"] != current_rules:
         raise ValueError("translation rules changed during import")
     source_rows = _current_scan_rows(plan)
+    fill_bridge, fill_ambiguous = _verified_fill_identity_rows(
+        plan["scan"], source_rows)
     # The fallback may import only currently untranslated strings attributed
     # to the same scan-confirmed mod. It does not use in/ terms or where.
     todo_keys = {(item["en"], item["mod"]) for item in plan["todo"]}
@@ -1153,7 +1346,7 @@ def import_translation_answers(ctx, directory, *, scan=None,
         if not output_path.exists() and not output_path.is_symlink():
             summary["missing"] += 1
             continue
-        covered_keys, gone_keys = set(), set()
+        covered_keys, gone_keys, file_gone_reasons = set(), set(), {}
         try:
             raw = _checked_queue_file(output_path)
             answers = _strict_json(raw)
@@ -1167,7 +1360,9 @@ def import_translation_answers(ctx, directory, *, scan=None,
                     _checked_queue_file(in_dir / filename),
                     {**record, "rules_id": current_rules},
                     source_rows=source_rows, dictionary=plan["dictionary"],
-                    learned=plan["learned"], stale=plan["stale"])
+                    learned=plan["learned"], stale=plan["stale"],
+                    fill_bridge=fill_bridge, fill_ambiguous=fill_ambiguous,
+                    gone_reasons=file_gone_reasons)
             else:
                 # The legacy manifest gives only a filename and mod *hint*.
                 # A key must exist in today's untranslated todo for that mod.
@@ -1182,6 +1377,9 @@ def import_translation_answers(ctx, directory, *, scan=None,
             continue
         summary["covered"] += len(covered_keys)
         summary["gone"] += len(gone_keys)
+        for reason, count in file_gone_reasons.items():
+            summary["gone_reasons"][reason] = (
+                summary["gone_reasons"].get(reason, 0) + count)
         answer_sha = hashlib.sha256(raw).hexdigest()
         prior = receipts.get(batch_id, {})
         if not isinstance(prior, dict):
@@ -1198,10 +1396,11 @@ def import_translation_answers(ctx, directory, *, scan=None,
         prior_reasons = previous_reasons if has_prior_reasons else {}
         retry_stopwords = any(
             row["en"] in answers and row["en"] not in plan["learned"] and (
-                _obsolete_function_word_rejection(
-                    prior_reasons.get(row["en"]))
-                or _obsolete_function_word_rejection(
-                    rejection_runs.get(_digest(row["en"]), {}).get("reason")))
+                _obsolete_glossary_rejection(
+                    prior_reasons.get(row["en"]), plan["enforced_terms"])
+                or _obsolete_glossary_rejection(
+                    rejection_runs.get(_digest(row["en"]), {}).get("reason"),
+                    plan["enforced_terms"]))
             for row in batch)
         # Legacy receipts had no per-key reasons. Recheck their unlearned
         # answers once, even if a live model run has already cleared obsolete
@@ -1210,7 +1409,17 @@ def import_translation_answers(ctx, directory, *, scan=None,
                           any(row["en"] in answers
                               and row["en"] not in plan["learned"]
                               for row in batch))
+        # F1: An earlier import could only mark a signed Fill item as GONE.
+        # It was not evaluated and so appears in neither receipt collection.
+        # Newly verified Fill ancestry can make that exact item pending
+        # without changing the answer SHA, rules digest, or batch signature.
+        never_evaluated = (same_answer and any(
+            row["en"] in answers
+            and row["en"] not in previously_accepted
+            and row["en"] not in prior_reasons
+            for row in batch))
         if (same_answer and not retry_stopwords and not recheck_legacy
+                and not never_evaluated
                 and isinstance(prior.get("accepted_keys"), list)
                 and all(plan["learned"].get(key) == answers.get(key)
                         for key in previously_accepted)):
@@ -1339,13 +1548,21 @@ def translate_profile(ctx, *, state_dir=None, settings=None, scan=None,
         raise ValueError("official glossary malformed; no model translation applied")
     learned = _sync_profile_authority(profile, official_entries, hand, overrides)
     taiwan, ambiguous_examples = _taiwan_terms(), _ambiguous_examples()
+    rules_id = _rules_digest(official, official_entries, hand, overrides,
+                             taiwan, ambiguous_examples)
+    lowercase_words = _corpus_lowercase_words(official, rules_id)
     # Existing model output is a cache, not proof of current terminology.
     # Requeue only entries that conflict with today's authoritative glossary,
     # locale or placeholders; retain their old fill until a valid replacement
     # is accepted so an over-quota backend never reduces CHT coverage.
     fixed = {**harvested, **_authority_tables(
         official_entries, hand, overrides, {})}
-    fixed_index = tr.glossary_index(fixed)
+    ambiguous_keys = tr.glossary_ambiguous_keys(
+        fixed, ambiguous, chosen_keys=_chosen_glossary_keys(
+            fixed, hand, overrides))
+    fixed_index = tr.glossary_index(
+        fixed, lowercase_words=lowercase_words,
+        ambiguous_keys=ambiguous_keys, mainland_terms=taiwan)
     stale = set()
     for source, translated in learned.items():
         if source in fixed:
@@ -1353,20 +1570,24 @@ def translate_profile(ctx, *, state_dir=None, settings=None, scan=None,
         terms = (tr.glossary_hits(source, fixed_index)
                  if tr.classify(source) == "EN" else [])
         if check_answer({"en": source, "terms": terms}, translated,
-                        taiwan=taiwan, ambiguous=ambiguous_examples):
+                        taiwan=taiwan, ambiguous=ambiguous_examples,
+                        lowercase_words=lowercase_words,
+                        ambiguous_keys=ambiguous_keys):
             stale.add(source)
     authority = _authority_tables(official_entries, hand, overrides, learned)
     dictionary = {**harvested, **authority}
     fresh = {key: value for key, value in dictionary.items() if key not in stale}
-    indexed = tr.glossary_index(fresh)
+    indexed = tr.glossary_index(
+        fresh, lowercase_words=lowercase_words,
+        ambiguous_keys=ambiguous_keys, mainland_terms=taiwan)
+    enforced_terms = frozenset(
+        en.casefold() for en, _zh in indexed.values())
     todo = _mod_todo(sc, known=fresh, index=indexed)
     state_path = profile / STATE_FILE
     previous = _json(state_path, {})
     completed = previous.get("completed", {}) if isinstance(previous, dict) else {}
     if not isinstance(completed, dict):
         completed = {}
-    rules_id = _rules_digest(official, official_entries, hand, overrides,
-                             taiwan, ambiguous_examples)
     current_completed = {k: v for k, v in completed.items()
                          if isinstance(v, dict) and v.get("source_sha256") == rules_id}
     previous_rejections = previous.get("rejected_runs", {}) if isinstance(previous, dict) else {}
@@ -1377,7 +1598,8 @@ def translate_profile(ctx, *, state_dir=None, settings=None, scan=None,
         if isinstance(k, str) and isinstance(v, dict)
         and v.get("source_sha256") == rules_id
         and type(v.get("runs")) is int and 1 <= v["runs"] <= 2
-        and not _obsolete_function_word_rejection(v.get("reason"))}
+        and not _obsolete_glossary_rejection(
+            v.get("reason"), enforced_terms)}
     state = dict(previous) if isinstance(previous, dict) else {}
     state.update({"schema": SCHEMA, "completed": current_completed,
                   "rejected_runs": rejection_runs})
@@ -1426,7 +1648,8 @@ def translate_profile(ctx, *, state_dir=None, settings=None, scan=None,
         accepted, problems, used, stop = _translate_batch(
             batch, choices=backend_choices, deadline=deadline, runner=monitored,
             settings=settings, listing=selected, profile=profile, taiwan=taiwan,
-            ambiguous=ambiguous_examples, fixed=fixed)
+            ambiguous=ambiguous_examples, fixed=fixed,
+            lowercase_words=lowercase_words, ambiguous_keys=ambiguous_keys)
         calls += used
         if accepted:
             trial = dict(dictionary)

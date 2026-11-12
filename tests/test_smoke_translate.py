@@ -89,6 +89,100 @@ def bsa_file(resources, version=105, compressed=False, embedded=False):
     return header + records + directory + names + payload
 
 
+class GlossarySentencePolicySmoke(unittest.TestCase):
+    def test_k1_hand_and_override_resolve_official_ambiguity_only(self):
+        values = {
+            "Whiterun": "白漫", "Winterhold": "冬堡",
+            "Fortify Health": "強化生命力",
+            "Official Ambiguous": "第一種譯文",
+            "CREDITS": "製作人員", "credits": "開發名單"}
+        official_ambiguous = {
+            "Whiterun": {"白漫": 12, "白漫城": 5},
+            "Winterhold": {"冬堡": 6, "冬堡學院": 2},
+            "Fortify Health": {"強化生命力": 7, "增加生命值": 3},
+            "Official Ambiguous": {"第一種譯文": 2, "第二種譯文": 2}}
+        # Before K1, all the official ambiguous keys were blocked.
+        originally = tr.glossary_ambiguous_keys(values, official_ambiguous)
+        self.assertTrue({"whiterun", "winterhold", "fortify health",
+                         "official ambiguous", "credits"} <= originally)
+        chosen = ("Whiterun", "Winterhold", "Fortify Health", "CREDITS",
+                  "credits")
+        adjusted = tr.glossary_ambiguous_keys(
+            values, official_ambiguous, chosen_keys=chosen)
+        self.assertFalse({"whiterun", "winterhold", "fortify health"} &
+                         adjusted)
+        # Unresolved official variants and fixed casefold collisions remain.
+        self.assertTrue({"official ambiguous", "credits"} <= adjusted)
+        index = tr.glossary_index(values, ambiguous_keys=adjusted)
+        self.assertEqual(("Whiterun", "白漫"), index["whiterun"])
+        self.assertEqual(("Winterhold", "冬堡"), index["winterhold"])
+        self.assertEqual(("Fortify Health", "強化生命力"),
+                         index["fortify health"])
+        self.assertNotIn("official ambiguous", index)
+        self.assertNotIn("credits", index)
+        # R1-R3 still trump an explicit hand or override selection.
+        banned = tr.glossary_index(
+            {"Whiterun.": "白漫", "Winterhold": "你好啊。",
+             "Font Size": "字體大小"},
+            ambiguous_keys=(), mainland_terms=("字體",))
+        self.assertEqual({}, banned)
+
+    def test_r1_sentence_pairs_are_not_enforceable_names(self):
+        pairs = (
+            ("Friend.", "我需要一點錢。"),
+            ("Thrall", "我會記在心上的。"),
+            ("Fortify Armor", "管好你自己的事。"),
+            ("The Skyforge", "你在這幹什麼呢？"),
+            ("Probably not.", "應該吧。"),
+            ("Oh really?", "石像鬼"),
+            ("An alchemist", "狀況如何？"),
+            ("Slen", "！（凍結吐息！）"),
+        )
+        for en, zh in pairs:
+            with self.subTest(source=en):
+                self.assertIsNone(tr.glossary_term_value(en, zh))
+                self.assertEqual({}, tr.glossary_index({en: zh}))
+        # Single character punctuation must not block actual multiword names.
+        correct = {"East Empire Company": "東帝國公司",
+                   "S'ariq": "薩里克", "Thalmor": "梭默",
+                   "Falskaar": "佛斯卡"}
+        self.assertEqual(set(x.casefold() for x in correct),
+                         set(tr.glossary_index(correct)))
+
+    def test_r2_conflicting_bilingual_values_and_implausible_length(self):
+        official = {"Thalmor": "梭默", "THALMOR": "另一個詞義",
+                    "Falskaar": "佛斯卡",
+                    "East Empire Company": "東帝國公司"}
+        index = tr.glossary_index(official)
+        self.assertNotIn("thalmor", index)
+        self.assertIn("falskaar", index)
+        self.assertIn("east empire company", index)
+        # Even one otherwise unambiguous key may be identified as ambiguous
+        # from the separate official bilingual variants dictionary.
+        index = tr.glossary_index(
+            {"Thalmor": "梭默", "Falskaar": "佛斯卡"},
+            ambiguous_keys={"Thalmor"})
+        self.assertNotIn("thalmor", index)
+        self.assertIn("falskaar", index)
+        self.assertIsNone(tr.glossary_term_value(
+            "S'ariq", "這是超過十字且沒有句號但不合理的人名譯法",
+            mainland_terms=()))
+        self.assertIsNone(tr.glossary_term_value(
+            "A Short Name", "這段沒有句號但過度冗長的譯名應當受到上限排除以免產生語義錯配"))
+        self.assertEqual("薩里克", tr.glossary_term_value("S'ariq", "薩里克"))
+
+    def test_r3_mainland_form_must_not_be_enforced(self):
+        entries = {"Font Size": "字體大小",
+                   "East Empire Company": "東帝國公司"}
+        index = tr.glossary_index(entries, mainland_terms=("字體",))
+        self.assertNotIn("font size", index)
+        self.assertIn("east empire company", index)
+        self.assertIsNone(tr.glossary_term_value(
+            "Font Size", "字體大小", mainland_terms=("字體",)))
+        self.assertEqual("字型大小", tr.glossary_term_value(
+            "Font Size", "字型大小", mainland_terms=("字體",)))
+
+
 class ResourceFillSmoke(FakeMO2, unittest.TestCase):
     def mod(self, name, files):
         for rel, data in files.items():

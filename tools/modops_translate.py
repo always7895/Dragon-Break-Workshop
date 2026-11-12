@@ -1765,13 +1765,128 @@ def batch_problems(source, translation):
     return None
 
 
-def glossary_index(entries, limit_words=_MAX_TERM_WORDS):
-    """{casefolded words joined by space: (EN, CHT)} of the short entries of a harvested dictionary."""
+# Do not treat token spellings in URLs, image refs, paths or markup as prose.
+# Preserve spacing/newlines while masking so mid-sentence context remains exact.
+_CORPUS_NONPROSE = re.compile(
+    r"""(?ix)
+    <[^>]*>
+    | https?://[^\s<>"']+
+    | \bwww\.[^\s<>"']+
+    | \b(?:img|image|icon|path|file):[^\s<>"']+
+    | (?<!\w)[A-Za-z]:[\\/][^\s<>"']+
+    | (?<!\w)[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+(?:[/\\][^\s<>"']*)?
+    | (?<!\w)[A-Za-z0-9_-]+(?:[/\\][A-Za-z0-9_.-]+)+
+    """)
+
+
+def corpus_case_counts(texts, counts=None):
+    """Count lowercase and *mid-sentence* capitalised official English tokens.
+
+    Each key maps to [lowercase_count, mid_sentence_capital_count]. A single
+    typo or a font/asset token cannot override hundreds of proper-name uses.
+    """
+    counts = {} if counts is None else counts
+    for text in texts:
+        if not isinstance(text, str):
+            continue
+        clean = _CORPUS_NONPROSE.sub(
+            lambda match: " " * len(match.group()), text)
+        for token in _WORD.finditer(clean):
+            word = token.group()
+            key = word.casefold()
+            if word.islower():
+                counts.setdefault(key, [0, 0])[0] += 1
+            elif word[:1].isupper():
+                prefix = clean[:token.start()].rstrip(" \t")
+                if prefix and prefix[-1] not in ".!?…\n\r\"'“”‘’<>:)]}":
+                    counts.setdefault(key, [0, 0])[1] += 1
+    return counts
+
+
+def lowercase_corpus_words(texts):
+    """Legacy convenience view; the enforceable rule uses case counts."""
+    return {key for key, (low, _cap) in corpus_case_counts(texts).items()
+            if low}
+
+
+def is_enforced_glossary_term(term, lowercase_words=()):
+    """Long terms survive; an ambiguous single common word is not a proper name.
+
+    A one-word dictionary *key* still has an exact= authority check when that
+    entire key is translated. Only enforcing it inside longer text is relaxed.
+    Mixed-use proper names such as Hold/Reach are intentionally suppressed
+    when observed lowercase in the official corpus: sentence-initial capitals
+    are not sufficient proof of a proper name.
+    """
+    if not isinstance(term, str) or is_glossary_stopword(term):
+        return False
+    words = _WORD.findall(term)
+    return bool(words) and (len(words) != 1 or
+                            words[0].casefold() not in lowercase_words)
+
+
+_GLOSSARY_EN_ENDINGS = (".", "?", "!", "…")
+_GLOSSARY_ZH_SENTENCE = frozenset("。？！；，…")
+
+
+def glossary_ambiguous_keys(entries, official_ambiguous=(), chosen_keys=()):
+    """Block fixed-dictionary collisions; respect reviewed hand/override choices.
+
+    An official key with multiple variants has no official single value. If a
+    hand dictionary or explicit override supplies one, that choice resolves
+    *official* ambiguity. Different translations for casefold-colliding keys
+    inside the merged dictionary remain blocked, even when chosen manually.
+    """
+    values = defaultdict(set)
+    for en, zh in entries.items():
+        if isinstance(en, str) and isinstance(zh, str):
+            values[en.casefold()].add(zh)
+    collisions = {en for en, variants in values.items() if len(variants) > 1}
+    chosen = {en.casefold() for en in chosen_keys if isinstance(en, str)}
+    official = {en.casefold() for en in official_ambiguous
+                if isinstance(en, str)}
+    return frozenset(collisions | (official - chosen))
+
+
+def glossary_term_value(en, zh, *, lowercase_words=(),
+                        ambiguous_keys=(), mainland_terms=()):
+    """Return the enforceable CHT term or None; one policy for prompts/QA.
+
+    R1 rejects sentence-like pairs, R2 rejects ambiguous or implausibly long
+    bilingual matches, R3 rejects mainland values that QA itself would veto.
+    The conservative size ceiling is based on official name-like pairs:
+    p99 Chinese lengths for one/two/three/four English words are about
+    5/9/14/11 chars. Permit at least 10, then 4 extra per English word
+    plus six; ignore runtime <Alias=...> markup in the length comparison.
+    """
+    if (not isinstance(zh, str) or not zh or
+            not is_enforced_glossary_term(en, lowercase_words)):
+        return None
+    words = _WORD.findall(en)
+    if (not words or len(words) > 4 or
+            en.rstrip().endswith(_GLOSSARY_EN_ENDINGS) or
+            any(mark in zh for mark in _GLOSSARY_ZH_SENTENCE) or
+            en.casefold() in ambiguous_keys or
+            any(bad and bad in zh for bad in mainland_terms)):
+        return None
+    display = re.sub(r"<[^>]*>", "", zh)
+    if len("".join(display.split())) > max(10, 4 * len(words) + 6):
+        return None
+    return zh
+
+
+def glossary_index(entries, limit_words=_MAX_TERM_WORDS, *,
+                   lowercase_words=(), ambiguous_keys=(), mainland_terms=()):
+    """Casefolded names only; reject conflicting bilingual keys, not arbitrarily choose."""
+    blocked = glossary_ambiguous_keys(entries, ambiguous_keys)
     index = {}
     for en, cht in entries.items():
         words = _WORD.findall(en)
         if (0 < len(words) <= limit_words and len(en) <= 80
-                and en.strip() == en and not is_glossary_stopword(en)):
+                and en.strip() == en and
+                glossary_term_value(en, cht, lowercase_words=lowercase_words,
+                                    ambiguous_keys=blocked,
+                                    mainland_terms=mainland_terms) is not None):
             index.setdefault(" ".join(w.casefold() for w in words), (en, cht))
     return index
 
