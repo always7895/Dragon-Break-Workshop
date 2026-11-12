@@ -856,8 +856,13 @@ def _current_scan_rows(plan):
     return result
 
 
-def _queue_items(prompt, record, *, source_rows):
-    """Verify against a PROFILE-owned binding; ignore prompt's where and terms."""
+def _queue_items(prompt, record, *, source_rows, dictionary, learned, stale):
+    """Verify bound identity, then classify each source as pending/covered/gone.
+
+    Never treat a completed translation as a malformed prompt. The original
+    source order still supplies the bound batch digest; only current scan rows
+    supply validation context for pending strings.
+    """
     if not isinstance(prompt, bytes):
         raise ValueError("queue prompt must be UTF-8 bytes")
     if len(prompt.decode("utf-8-sig")) > MAX_PROMPT:
@@ -869,7 +874,7 @@ def _queue_items(prompt, record, *, source_rows):
             not isinstance(document.get("items"), list) or
             len(document["items"]) != record["count"]):
         raise ValueError("queue prompt items mismatch")
-    batch, source_keys = [], set()
+    batch, covered, gone, source_keys, source_order = [], set(), set(), set(), []
     for item in document["items"]:
         if (not isinstance(item, dict) or
                 type(item.get("text")) is not str or
@@ -879,16 +884,27 @@ def _queue_items(prompt, record, *, source_rows):
             raise ValueError("queue prompt item invalid")
         source = item["text"]
         identity = (source, record["mod"], item["class"])
-        if source in source_keys or identity not in source_rows:
-            raise ValueError("queue prompt source not in current profile")
+        if source in source_keys:
+            raise ValueError("duplicate bound queue source")
         source_keys.add(source)
-        # Only the live scan supplies where; only the current official, hand
-        # and reviewed glossary supplies terms (P1 injection cannot clear it).
-        batch.append(dict(source_rows[identity]))
-    if (_digest([record["rules_id"], [row["en"] for row in batch]])
+        source_order.append(source)
+        known = source in dictionary or source in learned
+        if identity in source_rows and (
+                not known or source in stale):
+            # Only the live scan supplies where; only the current official,
+            # hand and reviewed glossary supplies terms.
+            batch.append(dict(source_rows[identity]))
+        elif known:
+            covered.add(source)
+        else:
+            # A mod may have been removed since export. Without a current
+            # scan identity or authoritative/profile translation, never
+            # accept the agent's answer as a new learned dictionary entry.
+            gone.add(source)
+    if (_digest([record["rules_id"], source_order])
             != record["batch_id"]):
         raise ValueError("queue batch identity mismatch")
-    return batch
+    return batch, covered, gone
 
 
 def _trusted_queue_binding(state, root):
@@ -973,9 +989,9 @@ def _validated_manifest(root):
     return value, value["batches"]
 
 
-def _evaluate_import(batch, answers, plan):
-    """Validate independently; a malformed sibling cannot discard valid keys."""
-    wanted = {row["en"] for row in batch}
+def _evaluate_import(batch, answers, plan, *, ignored=()):
+    """Validate pending keys; covered/gone bound keys are not unexpected."""
+    wanted = {row["en"] for row in batch} | set(ignored)
     rejected = [{"en": k, "reason": "UNEXPECTED_SOURCE_KEY"}
                 for k in answers if k not in wanted]
     accepted, pending = {}, {}
@@ -1021,7 +1037,8 @@ def _evaluate_import(batch, answers, plan):
 def _print_import_summary(summary, report):
     report("[models-translate] import: " + ", ".join(
         str(summary[key]) + " " + key
-        for key in ("accepted", "rejected", "missing", "stale", "malformed")) +
+        for key in ("accepted", "rejected", "missing", "stale", "malformed",
+                    "covered", "gone")) +
         "; " + str(summary["unchanged"]) + " unchanged" +
         "; bound " + str(summary["bound_accepted"]) +
         " answers/" + str(summary["bound_files"]) + " files" +
@@ -1041,6 +1058,7 @@ def import_translation_answers(ctx, directory, *, scan=None,
     profile = Path(ctx.profile_dir)
     summary = {"accepted": 0, "rejected": 0, "missing": 0,
                "stale": 0, "malformed": 0, "unchanged": 0,
+               "covered": 0, "gone": 0,
                "bound_accepted": 0, "fallback_accepted": 0,
                "bound_files": 0, "fallback_files": 0,
                "status": "COMPLETE"}
@@ -1135,6 +1153,7 @@ def import_translation_answers(ctx, directory, *, scan=None,
         if not output_path.exists() and not output_path.is_symlink():
             summary["missing"] += 1
             continue
+        covered_keys, gone_keys = set(), set()
         try:
             raw = _checked_queue_file(output_path)
             answers = _strict_json(raw)
@@ -1144,10 +1163,11 @@ def import_translation_answers(ctx, directory, *, scan=None,
                         for k, v in answers.items())):
                 raise ValueError("answers must be a bounded {EN: CHT} object")
             if mode == "BOUND":
-                batch = _queue_items(
+                batch, covered_keys, gone_keys = _queue_items(
                     _checked_queue_file(in_dir / filename),
                     {**record, "rules_id": current_rules},
-                    source_rows=source_rows)
+                    source_rows=source_rows, dictionary=plan["dictionary"],
+                    learned=plan["learned"], stale=plan["stale"])
             else:
                 # The legacy manifest gives only a filename and mod *hint*.
                 # A key must exist in today's untranslated todo for that mod.
@@ -1160,6 +1180,8 @@ def import_translation_answers(ctx, directory, *, scan=None,
         except (OSError, UnicodeError, ValueError, TypeError):
             summary["malformed"] += 1
             continue
+        summary["covered"] += len(covered_keys)
+        summary["gone"] += len(gone_keys)
         answer_sha = hashlib.sha256(raw).hexdigest()
         prior = receipts.get(batch_id, {})
         if not isinstance(prior, dict):
@@ -1175,11 +1197,12 @@ def import_translation_answers(ctx, directory, *, scan=None,
         has_prior_reasons = isinstance(previous_reasons, dict)
         prior_reasons = previous_reasons if has_prior_reasons else {}
         retry_stopwords = any(
-            key in answers and key not in plan["learned"] and (
-                _obsolete_function_word_rejection(prior_reasons.get(key))
+            row["en"] in answers and row["en"] not in plan["learned"] and (
+                _obsolete_function_word_rejection(
+                    prior_reasons.get(row["en"]))
                 or _obsolete_function_word_rejection(
-                    rejection_runs.get(_digest(key), {}).get("reason")))
-            for key in answers)
+                    rejection_runs.get(_digest(row["en"]), {}).get("reason")))
+            for row in batch)
         # Legacy receipts had no per-key reasons. Recheck their unlearned
         # answers once, even if a live model run has already cleared obsolete
         # counters. An unchanged legacy answer was already counted.
@@ -1194,7 +1217,8 @@ def import_translation_answers(ctx, directory, *, scan=None,
             summary["unchanged"] += 1
             continue
         summary["bound_files" if mode == "BOUND" else "fallback_files"] += 1
-        accepted, failures = _evaluate_import(batch, answers, plan)
+        accepted, failures = _evaluate_import(
+            batch, answers, plan, ignored=covered_keys | gone_keys)
         # The same merge_batch validation as live translate; use a small trial
         # because the shared learned dictionary can contain >80,000 keys.
         subset = [row for row in batch if row["en"] in accepted]

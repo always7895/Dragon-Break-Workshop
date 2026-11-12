@@ -407,6 +407,145 @@ class ModelTranslationSmoke(unittest.TestCase):
         self.assertEqual(1, trans._json(
             state_path)["rejected_runs"][trans._digest(bad)]["runs"])
 
+    def test_bound_partially_covered_batch_accepts_remaining_item(self):
+        first = "A synthetic amber lantern shines in the valley."
+        second = "The quiet silver clock chimes softly."
+        pending = "A small blue candle burns beside the desk."
+        original = fixture_scan(first, second, pending)
+        queue = self.root / "partly-covered"
+        self.export_queue(original, queue)
+        # Simulate a successful go fill: two original strings are no longer
+        # scan gaps and now live in the profile-local learned dictionary.
+        target = self.profile / trans.LEARNED_FILE
+        known = {first: "合成琥珀燈籠照亮山谷。",
+                 second: "安靜的銀色時鐘輕輕響起。"}
+        trans._save_profile_dictionary(target, known)
+        new_scan = fixture_scan(pending)
+        answers = {first: "這段代理答案不可覆寫已接受的譯文。",
+                   second: "這段代理答案也不可覆寫已接受的譯文。",
+                   pending: "小小的藍色蠟燭在書桌旁燃燒。"}
+        (queue / "out" / "00001.json").write_text(
+            json.dumps(answers, ensure_ascii=False), encoding="utf-8")
+        summary = self.import_queue(new_scan, queue)
+        self.assertEqual((1, 2, 0, 0, 0),
+                         (summary["accepted"], summary["covered"],
+                          summary["gone"], summary["rejected"],
+                          summary["malformed"]))
+        stored = tr.load_dictionary(target)
+        self.assertEqual({**known, pending: answers[pending]}, {
+            key: stored[key] for key in answers})
+        self.assertIn("2 covered", self.prints[-1])
+        self.assertIn("0 gone", self.prints[-1])
+
+    def test_bound_completed_batch_is_unchanged_after_scan_coverage(self):
+        a = "A synthetic beacon glows by the harbor."
+        b = "The emerald banner hangs inside the hall."
+        initial = fixture_scan(a, b)
+        queue = self.root / "fully-learned"
+        self.export_queue(initial, queue)
+        answers = {a: "合成信標在港灣旁發光。",
+                   b: "翠綠旗幟掛在大廳裡。"}
+        (queue / "out" / "00001.json").write_text(
+            json.dumps(answers, ensure_ascii=False), encoding="utf-8")
+        first = self.import_queue(initial, queue)
+        self.assertEqual(2, first["accepted"])
+        state_file = self.profile / trans.STATE_FILE
+        learned_file = self.profile / trans.LEARNED_FILE
+        before = state_file.read_bytes(), learned_file.read_bytes()
+        # All translations now appear in the profile fill; no scan gaps.
+        empty = fixture_scan()
+        second = self.import_queue(empty, queue)
+        self.assertEqual((0, 1, 2, 0, 0),
+                         (second["accepted"], second["unchanged"],
+                          second["covered"], second["gone"],
+                          second["malformed"]))
+        self.assertEqual(before, (state_file.read_bytes(),
+                                  learned_file.read_bytes()),
+                         "unchanged fully covered batch must not rewrite receipts")
+        self.assertEqual(0, second["rejected"])
+
+    def test_bound_removed_mod_is_gone_and_cannot_be_imported(self):
+        removed = "The vanished amber urn contains a secret."
+        current = "A little compass points toward the harbor."
+        original = fixture_scan(
+            {"text":removed, "mod":"RemovedMod"},
+            {"text":current, "mod":"SurvivingMod"})
+        queue = self.root / "gone-mod-queue"
+        self.export_queue(original, queue)
+        manifest = trans._json(queue / "manifest.json")
+        for record in manifest["batches"]:
+            source, translated = (
+                (removed, "消失的琥珀甕中藏著秘密。")
+                if record["mod"] == "RemovedMod"
+                else (current, "小羅盤指向港灣。"))
+            (queue / "out" / record["file"]).write_text(
+                json.dumps({source:translated}, ensure_ascii=False),
+                encoding="utf-8")
+        now = fixture_scan({"text":current, "mod":"SurvivingMod"})
+        result = self.import_queue(now, queue)
+        self.assertEqual((1, 1, 0, 0, 0),
+                         (result["accepted"], result["gone"],
+                          result["covered"], result["malformed"],
+                          result["rejected"]))
+        stored = tr.load_dictionary(self.profile / trans.LEARNED_FILE)
+        self.assertEqual("小羅盤指向港灣。", stored[current])
+        self.assertNotIn(removed, stored)
+        self.assertIn("1 gone", self.prints[-1])
+        again = self.import_queue(now, queue)
+        self.assertEqual(0, again["accepted"])
+        self.assertEqual(1, again["gone"])
+        self.assertEqual(1, again["covered"],
+                         "the newly accepted current mod item is covered")
+
+    def test_bound_stopword_rejection_rechecked_amid_covered_items(self):
+        import hashlib
+        already = "An amber lantern shines near the courtyard."
+        rejected = "Your velvet pouch rests on the table."
+        self.official["entries"] = {"Your": "你的"}
+        original = fixture_scan(already, rejected)
+        queue = self.root / "stopword-partly-covered"
+        self.export_queue(original, queue)
+        answer = {already: "琥珀燈籠照亮中庭附近。",
+                  rejected: "天鵝絨袋子放在桌上。"}
+        outfile = queue / "out" / "00001.json"
+        outfile.write_text(json.dumps(answer, ensure_ascii=False),
+                           encoding="utf-8")
+        target = self.profile / trans.LEARNED_FILE
+        trans._save_profile_dictionary(target, {already: answer[already]})
+        manifest = trans._json(queue / "manifest.json")
+        batch_id = manifest["batches"][0]["batch_id"]
+        rules = manifest["rules_id"]
+        statepath = self.profile / trans.STATE_FILE
+        state = trans._json(statepath)
+        state["rejected_runs"] = {trans._digest(rejected): {
+            "source_sha256": rules, "runs": 2,
+            "reason": "glossary term not preserved: Your"}}
+        state["imported_batches"] = {batch_id: {
+            "source_sha256": rules,
+            "answer_sha256": hashlib.sha256(outfile.read_bytes()).hexdigest(),
+            "accepted_keys": [already],
+            "rejected": {rejected: "glossary term not preserved: Your"},
+            "import_path": "BOUND"}}
+        trans._save(statepath, state)
+        # This matches the real failure: one accepted key has disappeared
+        # from the scan while a rejected key still needs a new rule check.
+        current = fixture_scan(rejected)
+        recovered = self.import_queue(current, queue)
+        self.assertEqual((1, 1, 0, 0, 0),
+                         (recovered["accepted"], recovered["covered"],
+                          recovered["gone"], recovered["malformed"],
+                          recovered["rejected"]))
+        self.assertEqual(answer[rejected], tr.load_dictionary(target)[rejected])
+        after = trans._json(statepath)
+        self.assertNotIn(trans._digest(rejected), after["rejected_runs"])
+        self.assertEqual(sorted((already, rejected)),
+                         sorted(after["imported_batches"][batch_id][
+                             "accepted_keys"]))
+        finished = self.import_queue(fixture_scan(), queue)
+        self.assertEqual((0, 1, 2, 0),
+                         (finished["accepted"], finished["unchanged"],
+                          finished["covered"], finished["malformed"]))
+
     def test_import_export_queue_matches_live_batch_prompts(self):
         rows = [{"text": "Synthetic viewport " + str(i) +
                  " glows beside the garden.", "mod": "Synthetic A"}
