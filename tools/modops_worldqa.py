@@ -1990,6 +1990,55 @@ def _base_result():
                     "method": None, "status": "IME_UNVERIFIED", "error": "NOT_LAUNCHED"}}
 
 
+def await_go_skyrim_close(ctx, st, original_pids, launched_pid=None, *,
+                          clock=None, sleep=None, timeout_s=30.0, poll_s=0.5):
+    """After MO2 exits, await taskkill's asynchronous process-list removal.
+
+    The owned launch PID is never a 'late' game. A genuinely new PID is
+    recorded and stopped once; all polling is bounded, with no new launch.
+    """
+    import modops
+    clock = clock or time.monotonic
+    sleep = sleep or time.sleep
+    original = set(original_pids)
+    # Only the actual launched PID is exempt; do not launder a second PID
+    # that the budget happened to observe earlier into a "known" launch.
+    known = {launched_pid} if launched_pid is not None else set()
+    started = clock()
+    deadline = started + max(0.0, timeout_s)
+    late_seen = set()
+    errors = []
+    polls = 0
+    while True:
+        remaining = set(st.skyrim_pids()) - original
+        polls += 1
+        new_late = remaining - known - late_seen
+        if new_late:
+            late_seen.update(new_late)
+            try:
+                modops.game_pid_observed(ctx, new_late)
+            except modops.ModopsError as exc:
+                errors.append(f"late PID budget violation: {exc}")
+            try:
+                st.stop_owned_skyrim(original)
+            except DRIVER_ERRORS as exc:
+                errors.append(f"late Skyrim cleanup: {type(exc).__name__}: {exc}")
+            # The second stop may complete immediately; observe its effect
+            # before testing the shared deadline or assigning game_closed.
+            remaining = set(st.skyrim_pids()) - original
+            polls += 1
+        if not remaining:
+            break
+        now = clock()
+        if now >= deadline:
+            break
+        sleep(min(poll_s, max(0.0, deadline - now)))
+    return {"game_closed": not remaining, "remaining_pids": sorted(remaining),
+            "late_game_pids": sorted(late_seen), "polls": polls,
+            "wait_seconds": round(max(0.0, clock() - started), 2),
+            "errors": errors}
+
+
 def mo2_running():
     """True when any ModOrganizer.exe process exists (tasklist, no console window)."""
     if os.name != "nt":
@@ -2078,6 +2127,27 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
                                   "method": None, "status": "IME_UNVERIFIED",
                                   "error": f"{type(exc).__name__}: {exc}"}
         return False
+
+    def retry_ime_when_responsive(phase):
+        """Retry a failed IME close only at a confirmed responsive game phase.
+
+        The first loading-time attempt may time out while the message pump is
+        busy. Never change other HWNDs or a Windows-global keyboard setting.
+        """
+        if ime_guard is None or state["pid"] is None or (
+                res.get("ime") or {}).get("status") == "IME_CLOSED":
+            return
+        pid = state["pid"]
+        try:
+            responsiveness = owned_skyrim_window_hung(pid)
+            evidence.setdefault("ime_responsiveness", []).append(
+                dict(responsiveness, phase=phase, t=since_launch()))
+            if responsiveness.get("window_found") and responsiveness.get("hung") is False:
+                res["ime"] = ime_guard.ensure(
+                    hwnd=_skyrim_hwnd(pid), retry=True, phase=phase)
+        except (OSError, ValueError, AttributeError, TypeError) as exc:
+            evidence.setdefault("ime_retry_errors", []).append(
+                {"phase": phase, "error": f"{type(exc).__name__}: {exc}"})
 
     def sample(label):
         evidence.setdefault("calibration", {}).setdefault("samples", []).append(
@@ -2271,6 +2341,7 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
             return
         sample("menu")
         mark("menu_settled")
+        retry_ime_when_responsive("menu_settled")
         # Current-launch kDataLoaded, dialog/crash checks and the settled
         # live process are the startup gate. This is NOT a menu-only soak.
         res["startup"] = {"status": "PASS", "reason": "STARTUP_PASS",
@@ -2358,6 +2429,7 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
                     finish_papyrus(no_foreground=True)  # no walk/frames: never PASS
                     return
         shot("arrival")
+        retry_ime_when_responsive("arrival")
 
         # -- walk
         mark("walk_start")
@@ -2424,31 +2496,27 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
                         mo2.wait(timeout=10)
                     except subprocess.TimeoutExpired:
                         mo2.kill()
-            # A slow SKSE child may appear only AFTER MO2 exits. The closure
-            # receipt is therefore sampled last, not before mo2.wait().
-            # Standalone world QA keeps its original PID-probe count.
+            # taskkill /T returns before the launched PID disappears from
+            # tasklist. Wait boundedly AFTER mo2.wait; it is never a late PID.
+            # Standalone world QA retains its original PID sampling behavior.
             if getattr(ctx, "_go_launch_budget", None) is not None:
                 try:
-                    late = st.skyrim_pids() - original_pids
-                    if late:
-                        evidence["late_game_pids"] = sorted(late)
-                        try:
-                            import modops
-                            modops.game_pid_observed(ctx, late)
-                        except modops.ModopsError as exc:
-                            evidence.setdefault("cleanup_error",
-                                                f"late PID budget violation: {exc}")
-                        try:
-                            st.stop_owned_skyrim(original_pids)
-                        except DRIVER_ERRORS as exc:
-                            evidence.setdefault("cleanup_error",
-                                                f"late Skyrim cleanup: {type(exc).__name__}: {exc}")
-                    remaining = st.skyrim_pids() - original_pids
-                    res["game_closed"] = not remaining
-                    if remaining:
-                        evidence.setdefault("cleanup_error", "Skyrim still running: " +
-                                            repr(sorted(remaining)))
+                    closure = await_go_skyrim_close(
+                        ctx, st, original_pids, launched_pid=state["pid"])
+                    res["game_closed"] = closure["game_closed"]
+                    evidence["cleanup_wait"] = {
+                        "polls": closure["polls"],
+                        "seconds": closure["wait_seconds"]}
+                    if closure["late_game_pids"]:
+                        evidence["late_game_pids"] = closure["late_game_pids"]
+                    for error in closure["errors"]:
+                        evidence.setdefault("cleanup_error", error)
+                    if not closure["game_closed"]:
+                        evidence.setdefault(
+                            "cleanup_error", "Skyrim still running: " +
+                            repr(closure["remaining_pids"]))
                 except DRIVER_ERRORS as exc:
+                    res["game_closed"] = False
                     evidence.setdefault("cleanup_error", "game closure unverified: " +
                                         type(exc).__name__)
         finally:

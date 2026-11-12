@@ -220,5 +220,72 @@ class ImeSmoke(unittest.TestCase):
         self.assertEqual(200, guard.last["hwnd"])
         self.assertEqual(before_enumerations + 1, state["enumerations"])
 
+    def test_loading_timeout_then_responsive_retry_verifies_closed_readback(self):
+        backend = Backend()
+        backend.context = None  # cross-process IMM32 unavailable
+        backend.default = 200    # owned window-local WM_IME_CONTROL fallback
+        original_message = backend.message
+        failures = {"remaining": 1}
+
+        def first_timeout_then_reply(*args, **kwargs):
+            if failures["remaining"]:
+                failures["remaining"] -= 1
+                raise TimeoutError("main game message pump loading")
+            return original_message(*args, **kwargs)
+
+        backend.message = first_timeout_then_reply
+        guard = ime.GameImeGuard(4242, backend=backend, main_hwnd=lambda _pid: 100)
+        first = guard.ensure(hwnd=100, phase="loading")
+        self.assertEqual("IME_UNVERIFIED", first["status"])
+        self.assertEqual(1, first["attempt_count"])
+        self.assertIn("TimeoutError", first["attempts"][0]["error"])
+        call_count = len(backend.calls)
+        guard.ensure(hwnd=100)  # health checks never retry while loading
+        self.assertEqual(call_count, len(backend.calls))
+
+        second = guard.ensure(hwnd=100, retry=True, phase="menu_settled")
+        self.assertEqual("IME_CLOSED", second["status"])
+        self.assertEqual(2, second["attempt_count"])
+        self.assertEqual(["loading", "menu_settled"],
+                         [r["phase"] for r in second["attempts"]])
+        self.assertEqual(["IME_UNVERIFIED", "IME_CLOSED"],
+                         [r["status"] for r in second["attempts"]])
+        self.assertEqual(False, second["after"])
+        before = len(backend.calls)
+        guard.ensure(hwnd=100, retry=True, phase="arrival")
+        self.assertEqual(before, len(backend.calls))  # already verified
+
+    def test_three_failed_window_local_attempts_remain_unverified(self):
+        backend = Backend()
+        backend.context = None
+        backend.default = 200
+        backend.timeout = True
+        guard = ime.GameImeGuard(4242, backend=backend, main_hwnd=lambda _pid: 100)
+        for phase in ("loading", "menu_settled", "arrival"):
+            outcome = guard.ensure(hwnd=100, retry=True, phase=phase)
+            self.assertEqual("IME_UNVERIFIED", outcome["status"])
+        self.assertEqual(3, outcome["attempt_count"])
+        self.assertTrue(all("TimeoutError" in a["error"]
+                            for a in outcome["attempts"]))
+        self.assertEqual(["loading", "menu_settled", "arrival"],
+                         [a["phase"] for a in outcome["attempts"]])
+        count = len(backend.calls)
+        guard.ensure(hwnd=100, retry=True, phase="idle")
+        self.assertEqual(count, len(backend.calls))
+        self.assertEqual(3, guard.last["attempt_count"])
+
+    def test_retries_never_message_foreign_default_ime_hwnd(self):
+        backend = Backend()
+        backend.context = None
+        backend.default = 200
+        backend.owners[200] = 9999
+        guard = ime.GameImeGuard(4242, backend=backend, main_hwnd=lambda _pid: 100)
+        for phase in ("loading", "menu_settled", "arrival"):
+            self.assertEqual("IME_UNVERIFIED",
+                             guard.ensure(hwnd=100, retry=True, phase=phase)["status"])
+        self.assertFalse(any(c[0] == "timeout_message" for c in backend.calls))
+        self.assertEqual(3, guard.last["attempt_count"])
+
+
 if __name__ == "__main__":
     unittest.main()

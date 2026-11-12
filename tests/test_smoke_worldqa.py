@@ -1123,7 +1123,8 @@ class ProbeFlowSmoke(WorldQaSmoke):
     def run_probe(self, *, pids, foreground=4242, signal=True, crash=None, dialog=None, calibrated=False,
                   loaded=True, forbid_win32=False, dump_files=None, stop=None, walk_hook=None, coc=None,
                   qa_error=None, stale=False, mo2_busy=False, coc_failure=None, advisor_client=None,
-                  settle=0, idle=0, flip_foreground_on_enter=False, report=False):
+                  settle=0, idle=0, flip_foreground_on_enter=False, report=False,
+                  ime_guard_factory=None, responsive=None):
         calls = {"scan": [], "mouse": []}
         profile = self.ctx.profile_dir
         for name, data in (("modlist.txt", b"# header\n+ModA\n-ModC\n"), ("plugins.txt", b"*A.esp\n")):
@@ -1198,11 +1199,11 @@ class ProbeFlowSmoke(WorldQaSmoke):
                 self.last = {"status": "IME_UNVERIFIED", "pid": pid, "hwnd": None,
                              "error": "FAKE_TEST_ONLY"}
 
-            def ensure(self, *, hwnd=None, refresh=False):
+            def ensure(self, *, hwnd=None, refresh=False, retry=False, phase=None):
                 return dict(self.last)
 
         patches = [
-            mock.patch("modops_ime.GameImeGuard", FakeImeGuard),
+            mock.patch("modops_ime.GameImeGuard", ime_guard_factory or FakeImeGuard),
             mock.patch.object(stability, "FocusRecovery", FakeFocus),
             mock.patch.object(stability, "_skyrim_hwnd", return_value=100),
             mock.patch.object(stability, "_last_input_tick", return_value=1000),
@@ -1247,6 +1248,9 @@ class ProbeFlowSmoke(WorldQaSmoke):
             mock.patch.object(wq, "_send_scan", send_scan),
             mock.patch.object(wq, "_send_mouse", lambda *a: calls["mouse"].append(a)),
         ]
+        if responsive is not None:
+            patches.append(mock.patch.object(wq, "owned_skyrim_window_hung",
+                                             return_value=responsive))
         if forbid_win32:
             patches.append(mock.patch.object(wq.ctypes, "WinDLL", create=True,
                                              side_effect=AssertionError("no Win32 call on this path")))
@@ -1266,6 +1270,57 @@ class ProbeFlowSmoke(WorldQaSmoke):
                      screenshots=advisor_client is not None, review=advisor_client is not None,
                      advisor_client=advisor_client)
         return result, calls
+
+    def test_ime_retry_at_responsive_menu_settle_succeeds_before_walk(self):
+        import modops_ime as ime
+
+        class FakeBackend:
+            def __init__(self):
+                self.reads = 0
+                self.open = True
+                self.messages = []
+
+            def pid_of(self, hwnd):
+                return 4242 if hwnd in (100, 200) else None
+
+            def get_context(self, hwnd):
+                return None  # the real cross-process path may not expose HIMC
+
+            def default_ime_hwnd(self, hwnd):
+                return 200
+
+            def message(self, hwnd, command, value=0, timeout_ms=300):
+                self.messages.append((hwnd, command, timeout_ms))
+                if command == 5:
+                    self.reads += 1
+                    if self.reads == 1:
+                        raise TimeoutError("loading thread is busy")
+                    return int(self.open)
+                self.open = False
+                return 1
+
+        backend = FakeBackend()
+        real_guard = ime.GameImeGuard  # capture before run_probe patches the symbol
+        def factory(pid):
+            return real_guard(pid, backend=backend,
+                                    main_hwnd=lambda _pid: 100)
+        result, _ = self.run_probe(
+            pids=lambda: {4242},
+            ime_guard_factory=factory,
+            responsive={"source": "IsHungAppWindow",
+                        "window_found": True, "hung": False})
+        self.assertEqual("IME_CLOSED", result["ime"]["status"])
+        self.assertEqual(2, result["ime"]["attempt_count"])
+        self.assertEqual(["first_seen", "menu_settled"],
+                         [entry["phase"] for entry in result["ime"]["attempts"]])
+        self.assertEqual(["IME_UNVERIFIED", "IME_CLOSED"],
+                         [entry["status"] for entry in result["ime"]["attempts"]])
+        self.assertEqual(False, result["ime"]["after"])
+        self.assertTrue(all(hwnd == 200 and timeout <= 300
+                            for hwnd, _, timeout in backend.messages))
+        self.assertTrue(result["evidence"]["ime_responsiveness"])
+        self.assertEqual("menu_settled",
+                         result["evidence"]["ime_responsiveness"][0]["phase"])
 
     def assert_inis_restored(self):
         for name in wq.PROFILE_INIS:

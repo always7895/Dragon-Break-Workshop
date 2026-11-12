@@ -2906,6 +2906,17 @@ def launch(ctx: Context, timeout=180, keep_open=False, *, play_session=False):
                 # Guardian cleanup failure cannot terminate an owned PLAY game.
                 ctx._last_game_launch["play_supervision"]["guardian_stop_error"] = (
                     f"{type(exc).__name__}: {exc}")
+            if play_session:
+                try:
+                    guardian_evidence = guardian.evidence()
+                    if isinstance(guardian_evidence, dict):
+                        if (guardian_evidence.get("status") == "STOPPED_BY_CALLER" and
+                                ctx._last_game_launch["play_supervision"]["status"] == "GAME_EXITED"):
+                            guardian_evidence["status"] = "RUNNING_UNTIL_GAME_EXIT"
+                        ctx._last_game_launch["play_supervision"]["guardian"] = guardian_evidence
+                except Exception as exc:
+                    ctx._last_game_launch["play_supervision"]["guardian_evidence_error"] = (
+                        f"{type(exc).__name__}: {exc}")
         if play_session and ime_guard is not None:
             try:
                 ctx._last_game_launch["ime"] = dict(ime_guard.last)
@@ -4245,6 +4256,13 @@ def run_one_game_stage(ctx, args, entries):
     report["world_status"] = world.get("status", "UNVERIFIED")
     report["focus_incidents"] = (world.get("evidence") or {}).get("focus_incidents") or []
     report["ime"] = world.get("ime") or report["ime"]
+    ime = report["ime"]
+    print(f"[ime] {ime.get('status', 'IME_UNVERIFIED')} "
+          f"(method={ime.get('method') or 'none'}, "
+          f"attempts={ime.get('attempt_count', len(ime.get('attempts') or []))}, "
+          f"readback={ime.get('after')}, error={ime.get('error') or 'none'})")
+    # IME_UNVERIFIED is visual QA evidence, not a VERIFY_PASS veto:
+    # Win32/TSF may refuse cross-process IMM32 even with no visible indicator.
     report["profile_restored"] = world.get("profile_restored") is True
     report["game_closed"] = world.get("game_closed") is True
     report["plain_profile_boot"] = "NOT_RUN_IN_VERIFY"

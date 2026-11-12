@@ -139,7 +139,14 @@ def close_window_ime(pid, hwnd, *, backend=None, main_hwnd=None):
 
 
 class GameImeGuard:
-    """Apply once per new main game HWND. A failed old HWND is not retried."""
+    """Cached window-local IME evidence, with explicit bounded retry at safe phases.
+
+    Normal ensure() never retries or enumerates repeatedly; world QA may request
+    a retry only after an independent window-responsive check. Every attempt
+    revalidates exact owned main HWND and same-PID default IME window.
+    """
+    MAX_ATTEMPTS = 3
+
     def __init__(self, pid, *, backend=None, main_hwnd=None):
         self.pid = pid
         self.backend = backend
@@ -149,14 +156,14 @@ class GameImeGuard:
                      "method": None, "status": "IME_UNVERIFIED",
                      "error": "GAME_HWND_NOT_READY"}
 
-    def ensure(self, *, hwnd=None, refresh=False):
-        """Cached after the first attempt; explicit HWND/refresh checks replacement.
+    def ensure(self, *, hwnd=None, refresh=False, retry=False, phase=None):
+        """Return cached evidence unless an explicit, bounded retry is allowed.
 
-        World QA passes the HWND it already looked up for focus telemetry, so
-        an ordinary health check does not enumerate Windows a second time.
-        T2 play wiring can call refresh=True on a window-change notification.
+        World QA supplies its already-selected HWND and calls retry=True only
+        at settled, responsive phases. Normal health checks remain cache-only.
+        A new HWND has an independent maximum of three bounded attempts.
         """
-        if self._attempted and hwnd is None and not refresh:
+        if self._attempted and hwnd is None and not (refresh or retry):
             return dict(self.last)
         if self.main_hwnd is None:
             from modops_stability import _skyrim_hwnd
@@ -164,9 +171,20 @@ class GameImeGuard:
         else:
             main = self.main_hwnd
         observed = main(self.pid) if hwnd is None else hwnd
-        if observed:
-            if observed not in self._attempted:
-                self._attempted[observed] = close_window_ime(
-                    self.pid, observed, backend=self.backend, main_hwnd=main)
-            self.last = self._attempted[observed]
+        if not observed:
+            return dict(self.last)
+        prior = self._attempted.get(observed)
+        history = prior.get("attempts", []) if prior else []
+        if prior is None or (retry and prior["status"] != "IME_CLOSED"
+                              and len(history) < self.MAX_ATTEMPTS):
+            attempt = close_window_ime(
+                self.pid, observed, backend=self.backend, main_hwnd=main)
+            record = {key: attempt.get(key) for key in
+                      ("hwnd", "pid", "before", "after", "method",
+                       "status", "error", "changed")}
+            record.update(number=len(history) + 1, phase=phase or "first_seen")
+            attempt["attempts"] = [*history, record]
+            attempt["attempt_count"] = len(attempt["attempts"])
+            self._attempted[observed] = attempt
+        self.last = self._attempted[observed]
         return dict(self.last)

@@ -2574,32 +2574,60 @@ class PlayFocusGuardian:
         self._stamp = stamp or time.monotonic
         self._stop = threading.Event()
         self._thread = None
+        self._status = "NOT_STARTED"
+        self._consecutive_errors = 0
+        self._error_count = 0
+        self._errors = []
+
+    def evidence(self):
+        """JSON-safe status snapshot for modops-verify.json; no Win32 calls."""
+        return {"status": self._status,
+                "consecutive_errors": self._consecutive_errors,
+                "error_count": self._error_count,
+                "errors": list(self._errors),
+                "poll_seconds": self._poll}
 
     def run(self):
         seen_front = False
         loss_active = False
+        self._status = "RUNNING"
         while not self._stop.is_set():
-            if self.pid not in self._pids():
-                break
-            if self.recovery.is_front():
-                if loss_active and self.recovery.events:
-                    incident = self.recovery.events[-1]
-                    if incident.get("phase") == "play" and incident.get("back_t") is None:
-                        # The owner may return minutes after a refused wait.
-                        # Close the SAME episode without changing its reason.
-                        incident["back_t"] = self._stamp()
-                        incident["returned_after_refusal"] = True
-                seen_front = True
-                loss_active = False  # only the actual return re-arms recovery
-            elif seen_front and not loss_active:
-                loss_active = True  # sticky owner activity for this loss episode
-                self.recovery.wait(
-                    check=lambda: self.pid not in self._pids(),
-                    phase="play", limit_s=FocusRecovery.RETURN_SECONDS,
-                    stamp=self._stamp)
-                # A refused/timeout loss must not start a new 10s incident.
-                # Gamepad activity is not observable by GetLastInputInfo.
+            try:
+                if self.pid not in self._pids():
+                    self._status = "GAME_EXITED"
+                    break
+                if self.recovery.is_front():
+                    if loss_active and self.recovery.events:
+                        incident = self.recovery.events[-1]
+                        if incident.get("phase") == "play" and incident.get("back_t") is None:
+                            # Close the SAME episode without changing its reason.
+                            incident["back_t"] = self._stamp()
+                            incident["returned_after_refusal"] = True
+                    seen_front = True
+                    loss_active = False  # only an actual return re-arms D4
+                elif seen_front and not loss_active:
+                    loss_active = True  # sticky owner activity for this episode
+                    self.recovery.wait(
+                        check=lambda: self.pid not in self._pids(),
+                        phase="play", limit_s=FocusRecovery.RETURN_SECONDS,
+                        stamp=self._stamp)
+                    # A failed poll does not reset loss_active: no focus fight.
+                    # GetLastInputInfo cannot observe gamepad/controller input.
+            except Exception as exc:
+                self._consecutive_errors += 1
+                self._error_count += 1
+                message = f"{type(exc).__name__}: {exc}"
+                self._errors = (self._errors + [message])[-5:]
+                print(f"[play] guardian warning {self._consecutive_errors}/5: {message}")
+                if self._consecutive_errors >= 5:
+                    self._status = "STOPPED_AFTER_ERRORS"
+                    print("[play] guardian stopped after 5 errors; owner's game left running")
+                    break
+            else:
+                self._consecutive_errors = 0
             self._stop.wait(self._poll)
+        if self._status == "RUNNING":
+            self._status = "STOPPED_BY_CALLER"
 
     def start(self):
         if self._thread is not None:
