@@ -154,6 +154,95 @@ class GlossaryCaseVariantsSmoke(unittest.TestCase):
             tr.glossary_hits("Meet East Empire Company representatives.", index))
 
 
+class LearnedGlossaryPolicySmoke(unittest.TestCase):
+    def test_l1_corpus_consistency_and_supported_names(self):
+        entries = {
+            "Black Marsh": "黑沼死池術", "NPC": "大家",
+            "Auri": "悠璃", "Scotti": "斯科蒂",
+            "Shield": "盾牌", "Zyra": "紫拉",
+            "Khajiit": "虎人", "Red Mountain": "紅山"}
+        index = tr.glossary_index(entries)
+        corpus = dict(entries)
+        for i in range(9):
+            corpus[f"Auri says message {i}."] = (
+                "悠璃說了這句話。" if i < 6 else "她說了這句話。")
+            corpus[f"The Shield recipe {i} is found."] = (
+                "盾牌配方在這裡。" if i < 5 else "配方在這裡。")
+        for i in range(5):
+            corpus[f"Scotti visits village {i}."] = (
+                "斯科蒂抵達村莊。" if i < 4 else "旅人到達村莊。")
+            corpus[f"The NPC dialog {i} is available."] = "請查看選項。"
+            corpus[f"An explorer reached Black Marsh {i}."] = (
+                "黑沼死池術出現。" if i == 0 else "探險家到達黑沼。")
+        supported, evidence = tr.glossary_supported_keys(
+            index, corpus, authoritative_keys=("Khajiit", "Red Mountain"))
+        self.assertIn("khajiit", supported)
+        self.assertIn("red mountain", supported)
+        self.assertIn("auri", supported)
+        self.assertIn("scotti", supported)
+        self.assertNotIn("shield", supported)
+        self.assertNotIn("black marsh", supported)
+        self.assertNotIn("npc", supported)
+        self.assertNotIn("zyra", supported)
+        self.assertEqual((9, 6), (
+            evidence["total"]["auri"], evidence["agree"]["auri"]))
+        self.assertEqual((9, 5), (
+            evidence["total"]["shield"], evidence["agree"]["shield"]))
+        self.assertEqual(5, evidence["total"]["black marsh"])
+        filtered = tr.glossary_filter_supported(index, supported)
+        self.assertEqual(
+            [["Auri", "悠璃"], ["Khajiit", "虎人"]],
+            tr.glossary_hits("Auri met Khajiit merchant.", filtered))
+        self.assertNotIn("shield", filtered)
+        self.assertNotIn("npc", filtered)
+        # No glossary entry may count its own English/Chinese pair as
+        # independent proof of a new proper name.
+        own = tr.glossary_index({"Zyra": "紫拉"})
+        self.assertNotIn("zyra", tr.glossary_supported_keys(
+            own, {"Zyra": "紫拉"})[0])
+
+    def test_l2_hyphen_compounds_and_longest_name_first(self):
+        index = tr.glossary_index({
+            "Black": "黑色", "Stone": "岩石",
+            "Black-Briar": "黑荊", "Stone-Fire": "石焰",
+            "Red": "紅色", "Red Mountain": "紅山"})
+        self.assertFalse(tr.glossary_term_occurs(
+            "the Black-Briar family", "Black"))
+        self.assertFalse(tr.glossary_term_occurs(
+            "Stone-Fire forge", "Stone"))
+        self.assertFalse(tr.glossary_term_occurs(
+            "near Black-Briar", "Briar"))
+        self.assertEqual(
+            [["Black-Briar", "黑荊"]],
+            tr.glossary_hits("The Black-Briar family appears.", index))
+        self.assertEqual(
+            [["Stone-Fire", "石焰"]],
+            tr.glossary_hits("A Stone-Fire forge is active.", index))
+        self.assertEqual(
+            [["Red Mountain", "紅山"]],
+            tr.glossary_hits("Travel to Red Mountain now.", index))
+        self.assertEqual(
+            [["Red", "紅色"]],
+            tr.glossary_hits("The Red banner flies.", index))
+
+    def test_l3_protected_only_source_allows_identical_translation(self):
+        for source in (
+                "[Invisible]", "<Alias=Player>",
+                "$PLAYER", "%s", "[Invisible] <mag> %03d"):
+            with self.subTest(source=source):
+                self.assertTrue(tr.protected_only_source(source))
+                self.assertIsNone(tr.batch_problems(source, source))
+                learned = {}
+                result = tr.merge_batch(
+                    [{"en": source}], {source: source}, learned)
+                self.assertEqual(1, result["added"])
+                self.assertEqual(source, learned[source])
+        for source in ("Invisible", "Please [Invisible]", "Visible <mag>"):
+            with self.subTest(unprotected=source):
+                self.assertFalse(tr.protected_only_source(source))
+                self.assertIsNotNone(tr.batch_problems(source, source))
+
+
 class GlossarySentencePolicySmoke(unittest.TestCase):
     def test_case_exact_names_in_glossary_and_ordinary_lowercase(self):
         entries = {

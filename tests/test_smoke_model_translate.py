@@ -381,6 +381,235 @@ class ModelTranslationSmoke(unittest.TestCase):
                           again["rejected"]))
         self.assertEqual(recorded, state_path.read_bytes())
 
+    def test_l1_derived_noise_filtered_but_supported_name_and_official_kept(self):
+        """Source-specific translations are not automatically game-wide names."""
+        learned = {"Black Marsh": "黑沼死池術", "Auri": "悠璃"}
+        for i in range(6):
+            learned[f"Auri shares a secret {chr(97 + i)}."] = (
+                "悠璃分享了秘密。" if i < 4 else "有人分享了秘密。")
+        for i in range(5):
+            learned[f"The Black Marsh landscape {chr(97 + i)}."] = (
+                "黑沼死池術的研究。" if i == 0 else "黑沼的景色。")
+        trans._save_profile_dictionary(
+            self.profile / trans.LEARNED_FILE, learned)
+        self.official["entries"] = {"Khajiit": "虎人"}
+        source = "Visit Black Marsh with Auri and Khajiit."
+        scan = fixture_scan(source)
+        with mock.patch.object(tr, "harvest_dictionary",
+                               return_value={"entries": {}}):
+            plan = trans._queue_plan(
+                self.ctx, self.profile, scan=scan,
+                official_loader=lambda *_: self.official)
+        self.assertNotIn("black marsh", plan["learned_supported"])
+        diagnostic = tr.glossary_index(
+            plan["dictionary"], lowercase_words=plan["lowercase_words"],
+            ambiguous_keys=plan["ambiguous_keys"],
+            mainland_terms=plan["taiwan"])
+        self.assertIn("auri", diagnostic)
+        self.assertIn("Auri shares a secret a.", plan["dictionary"])
+        subset = {"Auri": plan["dictionary"]["Auri"]}
+        direct = tr.glossary_index(subset)
+        support_direct, evidence_direct = tr.glossary_supported_keys(
+            direct, plan["dictionary"])
+        self.assertIn("auri", support_direct, (
+            evidence_direct["total"].get("auri"),
+            evidence_direct["agree"].get("auri")))
+        self.assertIn("auri", plan["learned_supported"],
+                      (plan["support_evidence"]["total"].get("auri"),
+                       plan["support_evidence"]["agree"].get("auri")))
+        self.assertIn("khajiit", plan["learned_supported"])
+        self.assertEqual(
+            {("Auri", "悠璃"), ("Khajiit", "虎人")},
+            {tuple(pair) for pair in plan["todo"][0]["terms"]})
+        self.assertEqual(
+            "glossary term not preserved: Auri",
+            trans.check_answer(
+                plan["todo"][0], "請與虎人前往黑沼。",
+                taiwan=plan["taiwan"],
+                ambiguous=plan["s2t"]))
+        self.assertIsNone(trans.check_answer(
+            plan["todo"][0], "請與悠璃和虎人前往黑沼。",
+            taiwan=plan["taiwan"], ambiguous=plan["s2t"]))
+
+    def test_l3_protected_only_bound_response_reopens_old_not_cht_strike(self):
+        import hashlib
+        source = "[Invisible]"
+        scan = fixture_scan(source)
+        queue = self.root / "protected-only-bound"
+        self.export_queue(scan, queue)
+        manifest = trans._json(queue / "manifest.json")
+        row = manifest["batches"][0]
+        output = queue / "out" / row["file"]
+        output.write_text(json.dumps({source: source}, ensure_ascii=False),
+                          encoding="utf-8")
+        reason = "value is not Traditional Chinese"
+        state_path = self.profile / trans.STATE_FILE
+        state = trans._json(state_path)
+        state["rejected_runs"] = {trans._digest(source): {
+            "source_sha256": manifest["rules_id"],
+            "runs": 2, "reason": reason}}
+        state["imported_batches"] = {row["batch_id"]: {
+            "source_sha256": manifest["rules_id"],
+            "answer_sha256": hashlib.sha256(output.read_bytes()).hexdigest(),
+            "accepted_keys": [], "rejected": {source: reason},
+            "import_path": "BOUND"}}
+        trans._save(state_path, state)
+        restored = self.import_queue(scan, queue)
+        self.assertEqual((1, 0), (restored["accepted"], restored["rejected"]))
+        self.assertEqual(source, tr.load_dictionary(
+            self.profile / trans.LEARNED_FILE)[source])
+        self.assertNotIn(trans._digest(source),
+                         trans._json(state_path)["rejected_runs"])
+        stable = state_path.read_bytes()
+        again = self.import_queue(scan, queue)
+        self.assertEqual((0, 1), (again["accepted"], again["unchanged"]))
+        self.assertEqual(stable, state_path.read_bytes())
+
+    def test_l3_invalid_unchanged_protected_answer_stays_deferred_until_fixed(self):
+        """L3 never retries a still-invalid English answer on every import."""
+        import hashlib
+        source, bad = "[Invisible]", "Invisible"
+        scan = fixture_scan(source)
+        queue = self.root / "protected-invalid-until-repaired"
+        self.export_queue(scan, queue)
+        manifest = trans._json(queue / "manifest.json")
+        record = manifest["batches"][0]
+        output = queue / "out" / record["file"]
+        output.write_text(
+            json.dumps({source: bad}, ensure_ascii=False), encoding="utf-8")
+        reason = "value is not Traditional Chinese"
+        state_path = self.profile / trans.STATE_FILE
+        state = trans._json(state_path)
+        state["rejected_runs"] = {trans._digest(source): {
+            "source_sha256": manifest["rules_id"], "runs": 2,
+            "reason": reason}}
+        state["imported_batches"] = {record["batch_id"]: {
+            "source_sha256": manifest["rules_id"],
+            "answer_sha256": hashlib.sha256(output.read_bytes()).hexdigest(),
+            "accepted_keys": [], "rejected": {source: reason},
+            "import_path": "BOUND"}}
+        trans._save(state_path, state)
+        frozen = state_path.read_bytes()
+        for _ in range(2):
+            same = self.import_queue(scan, queue)
+            self.assertEqual((0, 1, 0), (
+                same["accepted"], same["unchanged"], same["rejected"]))
+            self.assertEqual(frozen, state_path.read_bytes())
+            self.assertEqual(
+                2, trans._json(state_path)["rejected_runs"][
+                    trans._digest(source)]["runs"])
+        output.write_text(
+            json.dumps({source: source}, ensure_ascii=False), encoding="utf-8")
+        fixed = self.import_queue(scan, queue)
+        self.assertEqual(1, fixed["accepted"])
+        self.assertNotIn(trans._digest(source),
+                         trans._json(state_path)["rejected_runs"])
+        stable = state_path.read_bytes()
+        again = self.import_queue(scan, queue)
+        self.assertEqual((0, 1), (again["accepted"], again["unchanged"]))
+        self.assertEqual(stable, state_path.read_bytes())
+
+    def test_l4_changed_manual_answer_retries_two_strikes_and_is_idempotent(self):
+        import hashlib
+        source = "The lantern stands beside the bridge."
+        scan = fixture_scan(source)
+        queue = self.root / "manual-repair-two-strikes"
+        self.export_queue(scan, queue)
+        manifest = trans._json(queue / "manifest.json")
+        row = manifest["batches"][0]
+        old_answer = "軟件設置"
+        new_answer = "燈籠立在橋邊。"
+        output = queue / "out" / row["file"]
+        output.write_text(json.dumps({source: old_answer}, ensure_ascii=False),
+                          encoding="utf-8")
+        reason = "mainland vocabulary: 設置"
+        state_path = self.profile / trans.STATE_FILE
+        state = trans._json(state_path)
+        state["rejected_runs"] = {trans._digest(source): {
+            "source_sha256": manifest["rules_id"], "runs": 2,
+            "reason": reason}}
+        state["imported_batches"] = {row["batch_id"]: {
+            "source_sha256": manifest["rules_id"],
+            "answer_sha256": hashlib.sha256(output.read_bytes()).hexdigest(),
+            "accepted_keys": [], "rejected": {source: reason},
+            "import_path": "BOUND"}}
+        trans._save(state_path, state)
+        before = state_path.read_bytes()
+        unchanged = self.import_queue(scan, queue)
+        self.assertEqual((0, 1, 0), (
+            unchanged["accepted"], unchanged["unchanged"],
+            unchanged["rejected"]))
+        self.assertEqual(before, state_path.read_bytes())
+        output.write_text(json.dumps({source: new_answer}, ensure_ascii=False),
+                          encoding="utf-8")
+        repaired = self.import_queue(scan, queue)
+        self.assertEqual((1, 0, 0), (
+            repaired["accepted"], repaired["rejected"],
+            repaired["malformed"]))
+        self.assertEqual(new_answer, tr.load_dictionary(
+            self.profile / trans.LEARNED_FILE)[source])
+        fixed = trans._json(state_path)
+        self.assertNotIn(trans._digest(source), fixed["rejected_runs"])
+        self.assertEqual(
+            trans._digest(new_answer),
+            fixed["imported_batches"][row["batch_id"]][
+                "answer_value_hashes"][source])
+        stable = state_path.read_bytes()
+        repeat = self.import_queue(scan, queue)
+        self.assertEqual((0, 1), (repeat["accepted"], repeat["unchanged"]))
+        self.assertEqual(stable, state_path.read_bytes())
+
+    def test_l4_changed_sibling_does_not_reopen_same_unchanged_bad_answer(self):
+        """Modern per-key hashes distinguish a manual edit from its sibling."""
+        import hashlib
+        a = "The green lantern is beside the harbor."
+        b = "The blue banner hangs above the doorway."
+        original_bad = "軟件設置"
+        repaired = "綠色燈籠在港灣旁邊。"
+        scan = fixture_scan(a, b)
+        queue = self.root / "l4-partial-manual-repair"
+        self.export_queue(scan, queue)
+        manifest = trans._json(queue / "manifest.json")
+        row = manifest["batches"][0]
+        output = queue / "out" / row["file"]
+        old_answers = {a: original_bad, b: original_bad}
+        output.write_text(json.dumps(old_answers, ensure_ascii=False),
+                          encoding="utf-8")
+        reason = "mainland vocabulary: 設置"
+        state_path = self.profile / trans.STATE_FILE
+        state = trans._json(state_path)
+        state["rejected_runs"] = {
+            trans._digest(key): {
+                "source_sha256": manifest["rules_id"], "runs": 2,
+                "reason": reason}
+            for key in (a, b)}
+        state["imported_batches"] = {row["batch_id"]: {
+            "source_sha256": manifest["rules_id"],
+            "answer_sha256": hashlib.sha256(output.read_bytes()).hexdigest(),
+            "accepted_keys": [], "rejected": {a: reason, b: reason},
+            "answer_value_hashes": {
+                key: trans._digest(value) for key, value in old_answers.items()},
+            "import_path": "BOUND"}}
+        trans._save(state_path, state)
+        new_answers = {a: repaired, b: original_bad}
+        output.write_text(json.dumps(new_answers, ensure_ascii=False),
+                          encoding="utf-8")
+        changed = self.import_queue(scan, queue)
+        self.assertEqual(1, changed["accepted"])
+        self.assertEqual(1, changed["rejected"])
+        saved = trans._json(state_path)
+        self.assertEqual(
+            2, saved["rejected_runs"][trans._digest(b)]["runs"])
+        self.assertNotIn(trans._digest(a), saved["rejected_runs"])
+        self.assertEqual(
+            "SKIPPED_TWO_REJECTED_RUNS",
+            saved["imported_batches"][row["batch_id"]]["rejected"][b])
+        stable = state_path.read_bytes()
+        repeat = self.import_queue(scan, queue)
+        self.assertEqual((0, 1, 0), (
+            repeat["accepted"], repeat["unchanged"], repeat["rejected"]))
+        self.assertEqual(stable, state_path.read_bytes())
+
     def test_sentence_and_misaligned_official_pairs_never_become_terms(self):
         """An old prompt can contain mismatched bilingual dialogue; never force it."""
         pairs = (

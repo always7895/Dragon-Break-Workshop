@@ -1758,7 +1758,8 @@ def protected_tokens(text):
 
 def batch_problems(source, translation):
     """Why `translation` may not stand for `source` in the dictionary, or None when it may."""
-    if classify(translation) != "CHT":
+    if (classify(translation) != "CHT" and
+            not (source == translation and protected_only_source(source))):
         return "value is not Traditional Chinese"
     if protected_tokens(source) != protected_tokens(translation):
         return "tags, placeholders, numbers or line breaks differ"
@@ -1916,6 +1917,14 @@ _GLOSSARY_HIDDEN = re.compile(
     r"|\$[A-Za-z_][A-Za-z0-9_]*|\{[0-9]+\}")
 
 
+def protected_only_source(text):
+    """A literal tag/metadata/control string has no translatable prose letters."""
+    return (isinstance(text, str)
+            and _GLOSSARY_HIDDEN.search(text) is not None
+            and all(re.search(r"[A-Za-z]", span) is None
+                    for span in _glossary_visible_segments(text)))
+
+
 def _glossary_visible_segments(text):
     """Yield contiguous, non-placeholder spans; terms cannot cross a gap."""
     previous = 0
@@ -1944,10 +1953,32 @@ def glossary_term_occurs(text, term, surface_forms=()):
         tokens = _WORD.findall(form)
         if len(tokens) == 1 and tokens[0].islower():
             continue
-        expression = re.compile(r"(?<!\w)" + re.escape(form) + r"(?!\w)")
+        expression = re.compile(
+            r"(?<!\w)(?<![A-Za-z]-)" + re.escape(form) +
+            r"(?!\w)(?!-[A-Za-z])")
         if any(expression.search(part) for part in visible):
             return True
     return False
+
+
+def _glossary_surface_at(segment, start, end, forms):
+    """Exact surface spelling at one visible span, including hyphen guards."""
+    if ((start and (segment[start - 1].isalnum() or
+                    segment[start - 1] == "_")) or
+            (end < len(segment) and (
+                segment[end].isalnum() or segment[end] == "_")) or
+            (start >= 2 and segment[start - 1] == "-" and
+             segment[start - 2].isalpha()) or
+            (end + 1 < len(segment) and segment[end] == "-" and
+             segment[end + 1].isalpha())):
+        return None
+    surface = segment[start:end]
+    for form in forms:
+        words = _WORD.findall(form)
+        if (form == surface and words and
+                not (len(words) == 1 and words[0].islower())):
+            return form
+    return None
 
 
 def glossary_hits(text, index, limit=14):
@@ -1967,13 +1998,13 @@ def glossary_hits(text, index, limit=14):
                 found = index.get(surface)
                 if not found or is_glossary_stopword(found[0]):
                     continue
-                fragment = segment[words[start].start():words[start + size - 1].end()]
+                start_at = words[start].start()
+                end_at = words[start + size - 1].end()
                 forms = getattr(index, "forms", {}).get(surface, (found[0],))
-                # Report only the actual matching source spelling; this
-                # becomes a single term pair in the live/exported prompt.
-                matched = next(
-                    (form for form in forms
-                     if glossary_term_occurs(fragment, form)), None)
+                # This span-level guard also rejects Black inside Black-Briar
+                # and Stone inside Stone-Fire without hiding their compounds.
+                matched = _glossary_surface_at(
+                    segment, start_at, end_at, forms)
                 if (matched is None or
                         text.strip().casefold() == found[0].casefold()):
                     continue
@@ -1983,6 +2014,75 @@ def glossary_hits(text, index, limit=14):
                 if len(hits) >= limit:
                     return hits
     return hits
+
+
+def glossary_supported_keys(index, known_pairs, authoritative_keys=(),
+                            min_contexts=3, consensus_pct=60):
+    """L1: independently corroborate derived names across other source pairs.
+
+    Index has already passed R1-R3, case and official ambiguity filters.
+    Official/hand/override keys bypass this check. Learned/harvested-only
+    terms need at least min_contexts DISTINCT other English sources, and
+    the term's exact CHT must appear in the threshold share of translations.
+
+    The 3/60 threshold retains genuine names such as Auri, Scotti and Athyn
+    after hyphen-linked different names (e.g. Auri-El) are excluded. No term's
+    own English entry may provide evidence for itself.
+    """
+    trusted = {
+        " ".join(word.casefold() for word in _WORD.findall(en))
+        for en in authoritative_keys if isinstance(en, str)}
+    candidates = set(index) - trusted
+    total, agree = defaultdict(int), defaultdict(int)
+    if not candidates:
+        return set(index), {"tested": 0, "supported": 0,
+                            "total": {}, "agree": {}}
+    max_words = max(len(key.split(" ")) for key in candidates)
+    forms = getattr(index, "forms", {})
+    for english, chinese in known_pairs.items():
+        if not isinstance(english, str) or not isinstance(chinese, str):
+            continue
+        observed = set()
+        for segment in _glossary_visible_segments(english):
+            words = list(_WORD.finditer(segment))
+            for start in range(len(words)):
+                part = []
+                for length in range(1, min(max_words, len(words)-start) + 1):
+                    part.append(words[start + length - 1].group().casefold())
+                    key = " ".join(part)
+                    if (key not in candidates or key in observed or
+                            english.casefold() == index[key][0].casefold()):
+                        continue
+                    end = words[start + length - 1].end()
+                    if _glossary_surface_at(
+                            segment, words[start].start(), end,
+                            forms.get(key, (index[key][0],))) is not None:
+                        observed.add(key)
+        for key in observed:
+            total[key] += 1
+            if index[key][1] in chinese:
+                agree[key] += 1
+    supported = set(index) & trusted
+    for key in candidates:
+        denominator = total[key]
+        if denominator < min_contexts:
+            continue
+        if agree[key] * 100 >= denominator * consensus_pct:
+            supported.add(key)
+    return supported, {"tested": len(candidates),
+                       "supported": len(supported - trusted),
+                       "total": dict(total), "agree": dict(agree)}
+
+
+def glossary_filter_supported(index, supported):
+    """Keep the same case-exact surface forms for L1-approved term keys."""
+    selected = _GlossaryIndex()
+    for key, pair in index.items():
+        if key in supported:
+            selected[key] = pair
+            if key in index.forms:
+                selected.forms[key] = list(index.forms[key])
+    return selected
 
 
 def todo_batches(sc, known=(), skip_mods=(), size=300, index=None):
