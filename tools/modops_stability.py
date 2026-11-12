@@ -21,7 +21,7 @@ import time
 from collections import defaultdict
 from pathlib import Path
 
-from modops_shared import atomic_replace_bytes, terminate_tree
+from modops_shared import atomic_replace_bytes, hash_file, terminate_tree
 
 FULL_LIMIT = 254
 LIGHT_LIMIT = 4096
@@ -33,6 +33,25 @@ LOOT_PIN = {
     "sha256": "10685b03a43a77a7644b5c417eb757f6b405425f3c4d9abeaab4faaa967fb6e0",
     "url": "https://github.com/loot/loot/releases/download/0.29.2/loot_0.29.2-win64.7z",
 }
+# Immutable GitHub commit IDs resolved from the v0.29 refs on 2026-11-12.
+# The SHA256 values are from the raw content at those exact commits.
+LOOT_MASTERLIST_PIN = {
+    "commit": "86055b8651fe6b17ef10e641172f6a75434a4d60",
+    "sha256": "143506305430371d0ae8ed9694884a772dc7a7056bf78b0aec8b653f084bae94",
+    "url": "https://raw.githubusercontent.com/loot/skyrimse/86055b8651fe6b17ef10e641172f6a75434a4d60/masterlist.yaml",
+}
+LOOT_PRELUDE_PIN = {
+    "commit": "3ae09f060500468d937f38bf23ffc40b2c950d13",
+    "sha256": "d766b2d98565c2147bfeedf8df8385aae1c32731fc0b14b1bdb1ee54d1729711",
+    "url": "https://raw.githubusercontent.com/loot/prelude/3ae09f060500468d937f38bf23ffc40b2c950d13/prelude.yaml",
+}
+# 863 active plugins over MO2 USVFS took longer than 150 seconds in prior runs.
+LOOT_TIMEOUT_SECONDS = 600
+LOOT_POLL_SECONDS = 2  # poll the isolated log and owned windows while GUI is alive
+LOOT_CANCEL_TEXT = "auto-sort has been cancelled"
+# No unobserved debug-log text is accepted as proof of an unchanged sort.
+# Populate only after a separately authorised live run confirms exact markers.
+LOOT_SORT_COMPLETE_MARKERS = ()
 
 
 def _modops():
@@ -1416,58 +1435,280 @@ def ensure_loot(ctx):
     return matches[0]
 
 
+def ensure_loot_data(ctx):
+    """Isolated LOOT state with immutable, SHA256-checked masterlist and prelude."""
+    if ctx.game is None or not (ctx.game / "SkyrimSE.exe").is_file():
+        raise ValueError("LOOT requires a configured Skyrim Special Edition game path")
+    data = ctx.tools / "loot-data"
+    for pin, relative in (
+        (LOOT_MASTERLIST_PIN, Path("games/Skyrim Special Edition/masterlist.yaml")),
+        (LOOT_PRELUDE_PIN, Path("prelude/prelude.yaml")),
+    ):
+        target = data / relative
+        _modops().download_verified(pin["url"], target, pin["sha256"])
+        if not target.is_file() or hash_file(target) != pin["sha256"]:
+            raise ValueError(f"LOOT pinned {relative.name}: SHA256 mismatch; refusing launch")
+    settings = (
+        "enableDebugLogging = true\n"
+        "enableLootUpdateCheck = false\n"
+        "game = 'Skyrim Special Edition'\n"
+        "language = 'en'\n"
+        f"preludeSource = {json.dumps(LOOT_PRELUDE_PIN['url'])}\n"
+        "updateMasterlist = false\n"
+        "useNoSortingChangesDialog = false\n"
+        "\n[[games]]\n"
+        "folder = 'Skyrim Special Edition'\n"
+        "gameId = 'Skyrim Special Edition'\n"
+        "master = 'Skyrim.esm'\n"
+        f"masterlistSource = {json.dumps(LOOT_MASTERLIST_PIN['url'])}\n"
+        "minimumHeaderVersion = 1.7\n"
+        "name = 'TES V: Skyrim Special Edition'\n"
+        f"path = {json.dumps(str(ctx.game), ensure_ascii=False)}\n"
+    ).encode("utf-8")
+    settings_file = data / "settings.toml"
+    if not settings_file.is_file() or settings_file.read_bytes() != settings:
+        atomic_replace_bytes(settings_file, settings, make_parents=True, durable=True)
+    return data
+
+
+def _loot_log_evidence(data):
+    """Bounded evidence from isolated LOOT state, not the owner's global log."""
+    log = data / "LOOTDebugLog.txt"
+    if not log.is_file():
+        return {"log_tail": [], "log_errors": []}
+    try:
+        with log.open("rb") as handle:
+            handle.seek(0, 2)
+            handle.seek(max(0, handle.tell() - 256 * 1024))
+            lines = handle.read().decode("utf-8-sig", "replace").splitlines()
+    except OSError as exc:
+        return {"log_tail": [f"LOOT log unreadable: {type(exc).__name__}"], "log_errors": []}
+    return {"log_tail": lines[-60:],
+            "log_errors": [line for line in lines if "[error]" in line.casefold()][-60:]}
+
+
+def _loot_stop_signal(data, windows):
+    """Fail closed only on fresh cancel text or a blocking owned modal window."""
+    log = data / "LOOTDebugLog.txt"
+    try:
+        if log.is_file():
+            with log.open("rb") as stream:
+                stream.seek(0, 2)
+                stream.seek(max(0, stream.tell() - 512 * 1024))
+                lines = stream.read().decode("utf-8-sig", "replace").splitlines()
+            for line in reversed(lines):
+                if LOOT_CANCEL_TEXT in line.casefold():
+                    return {"source": "log", "message": line[:500]}
+    except OSError:
+        pass  # Log reading is diagnostic; the normal deadline still applies.
+    for win in windows:
+        title = str(win.get("title", ""))
+        if LOOT_CANCEL_TEXT in title.casefold():
+            return {"source": "window", "message": title[:500]}
+        if win.get("modal") and win.get("visible"):
+            return {"source": "blocking_modal", "message": title[:500],
+                    "pid": win.get("pid"), "class": win.get("class")}
+    return None
+
+
+def _loot_order_digest(path):
+    return hash_file(path) if path.is_file() else None
+
+
+def _loot_windows(mo2_pid):
+    """Read-only top-level windows for the owned MO2/LOOT process tree."""
+    if os.name != "nt":
+        return []
+    from ctypes import wintypes
+
+    class PROCESSENTRY32W(ctypes.Structure):
+        _fields_ = [
+            ("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD),
+            ("th32ProcessID", wintypes.DWORD), ("th32DefaultHeapID", ctypes.c_size_t),
+            ("th32ModuleID", wintypes.DWORD), ("cntThreads", wintypes.DWORD),
+            ("th32ParentProcessID", wintypes.DWORD), ("pcPriClassBase", wintypes.LONG),
+            ("dwFlags", wintypes.DWORD), ("szExeFile", wintypes.WCHAR * 260),
+        ]
+
+    try:
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        user = ctypes.WinDLL("user32", use_last_error=True)
+        kernel.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+        kernel.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+        kernel.Process32FirstW.argtypes = [wintypes.HANDLE, ctypes.POINTER(PROCESSENTRY32W)]
+        kernel.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.POINTER(PROCESSENTRY32W)]
+        kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+        handle = kernel.CreateToolhelp32Snapshot(0x00000002, 0)
+        if handle == ctypes.c_void_p(-1).value:
+            return []
+        processes = {}
+        try:
+            item = PROCESSENTRY32W()
+            item.dwSize = ctypes.sizeof(item)
+            ok = kernel.Process32FirstW(handle, ctypes.byref(item))
+            while ok:
+                processes[int(item.th32ProcessID)] = (
+                    int(item.th32ParentProcessID), str(item.szExeFile))
+                ok = kernel.Process32NextW(handle, ctypes.byref(item))
+        finally:
+            kernel.CloseHandle(handle)
+
+        owned = {int(mo2_pid)}
+        for _ in range(len(processes)):
+            new = {pid for pid, (parent, _) in processes.items() if parent in owned}
+            if new <= owned:
+                break
+            owned.update(new)
+        watched = {pid for pid in owned if
+                   pid == int(mo2_pid) or
+                   processes.get(pid, (0, ""))[1].casefold() == "loot.exe"}
+        result = []
+        callback_type = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+        user.EnumWindows.argtypes = [callback_type, wintypes.LPARAM]
+        user.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+        user.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+        user.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+        user.IsWindowVisible.argtypes = [wintypes.HWND]
+
+        @callback_type
+        def visit(hwnd, _param):
+            pid = wintypes.DWORD()
+            user.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+            if pid.value in watched:
+                title = ctypes.create_unicode_buffer(512)
+                klass = ctypes.create_unicode_buffer(128)
+                user.GetWindowTextW(hwnd, title, len(title))
+                user.GetClassNameW(hwnd, klass, len(klass))
+                if title.value or klass.value == "#32770":
+                    result.append({
+                        "pid": pid.value, "exe": processes.get(pid.value, (0, ""))[1],
+                        "title": title.value[:300], "class": klass.value,
+                        "modal": klass.value == "#32770",
+                        "visible": bool(user.IsWindowVisible(hwnd)),
+                    })
+            return True
+
+        user.EnumWindows(visit, 0)
+        return result[:60]
+    except (OSError, AttributeError, ValueError) as exc:
+        return [{"inspection_error": type(exc).__name__}]
+
+
 class LootCleanupError(RuntimeError):
     """An owned LOOT/MO2 process was not verifiably stopped; abort the go transaction."""
 
 
-def loot_sort(ctx, *, exe=None, runner=None, provision=True):
-    """Run LOOT official CLI through MO2 VFS; do not launch per mod."""
-    popen = runner or subprocess.Popen
+def _loot_cleanup_owned(proc):
+    """Preserve strict owned-tree cleanup; never silently continue if uncertain."""
+    if proc is None:
+        return
+    try:
+        if proc.poll() is None:
+            killed = terminate_tree(proc.pid, runner=subprocess.run)
+            if killed.returncode:
+                raise LootCleanupError(
+                    f"LOOT owned tree kill failed (exit {killed.returncode}); aborting go")
+            proc.wait(timeout=20)
+        if proc.poll() is None:
+            raise LootCleanupError("LOOT process still alive after cleanup; aborting go")
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise LootCleanupError(
+            f"LOOT owned process cleanup unverified: {type(exc).__name__}; aborting go") from exc
+
+
+def loot_sort(ctx, *, exe=None, runner=None, provision=True, order_digest=None,
+              clock=None):
+    """Run pinned-data LOOT via MO2; accept PASS only with completed-sort evidence."""
     if exe is None:
         if not provision:
-            return {"status": "UNAVAILABLE", "dirty_plugins": [], "missing_requirements": []}
+            return {"status": "UNAVAILABLE", "reason": "LOOT executable not provisioned"}
         exe = ensure_loot(ctx)
-    args = ["--game", "Skyrim Special Edition", "--auto-sort"]
+    # Verification is mandatory even with an injected executable/runner.
+    data = ensure_loot_data(ctx)
+    args = ["--loot-data-path=" + str(data), "--game-path=" + str(ctx.game),
+            "--game", "Skyrim Special Edition", "--auto-sort"]
     command = [str(ctx.mo2 / "ModOrganizer.exe"), "-p", ctx.profile,
                "run", "--arguments", subprocess.list2cmdline(args), str(exe)]
+    digest = order_digest or _loot_order_digest
     order_file = ctx.profile_dir / "loadorder.txt"
-    before = order_file.stat().st_mtime_ns if order_file.is_file() else None
-    hint = ("LOOT auto-sort cancels on any error message (missing requirement or master); "
-            "see %LOCALAPPDATA%\\LOOT\\LOOTDebugLog.txt")
-    proc = None
+    before = digest(order_file)
+    hint = ("LOOT cancels auto-sort on any error message "
+            "(masterlist, missing master, plugin check); inspect isolated LOOT log")
+    meta = {
+        "version": LOOT_PIN["tag"], "args": command,
+        "timeout_seconds": LOOT_TIMEOUT_SECONDS,
+        "masterlist": {"commit": LOOT_MASTERLIST_PIN["commit"],
+                       "sha256": LOOT_MASTERLIST_PIN["sha256"]},
+        "prelude": {"commit": LOOT_PRELUDE_PIN["commit"],
+                    "sha256": LOOT_PRELUDE_PIN["sha256"]},
+        "loadorder_sha256_before": before,
+        "dirty_plugins": [], "missing_requirements": [],
+        "diagnostics_available": False,
+    }
+    proc, windows, stdout, stderr, failure = None, [], "", "", None
+    signal = None
+    # Never let yesterday's cancellation message trigger a new run.
+    atomic_replace_bytes(data / "LOOTDebugLog.txt", b"", make_parents=True, durable=True)
+    monotonic = clock or time.monotonic
     try:
-        proc = popen(command, cwd=ctx.mo2, stdout=subprocess.PIPE,
-                     stderr=subprocess.PIPE, text=True)
-        stdout, stderr = proc.communicate(timeout=150)
-    except (OSError, subprocess.SubprocessError) as exc:
-        if proc is not None:
+        proc = (runner or subprocess.Popen)(
+            command, cwd=ctx.mo2, stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE, text=True)
+        deadline = monotonic() + LOOT_TIMEOUT_SECONDS
+        while True:
+            remaining = deadline - monotonic()
+            if remaining <= 0:
+                windows = _loot_windows(proc.pid)
+                _loot_cleanup_owned(proc)
+                failure = f"LOOT TimeoutExpired after {LOOT_TIMEOUT_SECONDS}s; {hint}"
+                break
             try:
-                if proc.poll() is None:
-                    result = terminate_tree(proc.pid, runner=subprocess.run)
-                    if result.returncode:
-                        raise LootCleanupError(
-                            f"LOOT owned tree kill failed (exit {result.returncode}); aborting go")
-                    proc.wait(timeout=20)
-                if proc.poll() is None:
-                    raise LootCleanupError("LOOT process still alive after cleanup; aborting go")
-            except (OSError, subprocess.SubprocessError) as cleanup_error:
-                raise LootCleanupError(
-                    f"LOOT owned process cleanup unverified: {type(cleanup_error).__name__}; aborting go"
-                ) from cleanup_error
-        raise ValueError(f"LOOT failed: {type(exc).__name__}; {hint}") from exc
-    output = (stdout or "") + "\n" + (stderr or "")
-    if proc.returncode:
-        raise ValueError(f"LOOT exited {proc.returncode}: {output[-250:]}")
-    if runner is None and before is not None and order_file.stat().st_mtime_ns == before:
-        raise ValueError("LOOT exited without applying a sorted load order; " + hint)
-    # LOOT human-oriented CLI can log diagnostics in different formats:
-    # Report only grounded lines; do not invent dirty flags.
-    dirty = set(re.findall(r"(?im)^.*?\b([A-Za-z0-9 _.-]+\.(?:esp|esm|esl))\b.*(?:dirty|ITM|UDR).*?$", output))
-    missing = [line.strip()[:220] for line in output.splitlines()
-               if re.search(r"(?i)missing (?:master|requirement)|requires mod", line)]
-    return {"status": "PASS", "version": LOOT_PIN["tag"],
-            "args": command, "dirty_plugins": sorted(dirty),
-            "missing_requirements": missing[:40]}
+                stdout, stderr = proc.communicate(timeout=min(LOOT_POLL_SECONDS, remaining))
+                break
+            except subprocess.TimeoutExpired:
+                windows = _loot_windows(proc.pid)
+                signal = _loot_stop_signal(data, windows)
+                if signal:
+                    # This branch cannot return PASS even if the load order changed.
+                    _loot_cleanup_owned(proc)
+                    failure = f"LOOT stopped early ({signal['source']}): {signal['message']}; {hint}"
+                    break
+    except (OSError, subprocess.SubprocessError) as exc:
+        windows = _loot_windows(proc.pid) if proc is not None else []
+        _loot_cleanup_owned(proc)
+        failure = f"LOOT failed: {type(exc).__name__}; {hint}"
+
+    evidence = _loot_log_evidence(data)
+    if signal is None:
+        signal = _loot_stop_signal(data, windows)
+    if signal and not failure:
+        failure = f"LOOT auto-sort completion cancelled/blocked ({signal['source']}): {signal['message']}"
+    result = {**meta, **evidence, "windows": windows,
+              "stdout_tail": (stdout or "")[-1000:],
+              "stderr_tail": (stderr or "")[-1000:]}
+    if signal:
+        result["stop_signal"] = signal
+    if failure:
+        return {**result, "status": "FALLBACK", "reason": failure}
+    if proc.returncode != 0:
+        return {**result, "status": "FALLBACK",
+                "reason": f"LOOT exited {proc.returncode}; {hint}"}
+    after = digest(order_file)
+    result["loadorder_sha256_after"] = after
+    # A legitimate no-change sort needs a marker observed in a later live run.
+    # The marker set stays empty until that exact LOOT version's text is verified.
+    markers = [m for m in LOOT_SORT_COMPLETE_MARKERS
+               if any(m in line for line in evidence["log_tail"])]
+    if before is not None and after is not None and before != after:
+        result["completion_evidence"] = "loadorder_sha256_changed"
+    elif markers:
+        result["completion_evidence"] = "verified_loot_debug_marker"
+    else:
+        return {**result, "status": "FALLBACK",
+                "reason_code": "UNCHANGED_UNVERIFIED",
+                "reason": "LOOT exited 0: load order unchanged (or missing); "
+                          "LOOT completion unverified without a confirmed sort marker"}
+    return {**result, "status": "PASS"}
 
 
 class GrassSafetyError(OSError):

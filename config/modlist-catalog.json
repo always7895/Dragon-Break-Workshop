@@ -39813,7 +39813,9 @@
    "resolution": null,
    "plugins": [
     "SSE-Terrain-Tamriel-Extend.esm"
-   ]
+   ],
+   "profile_disabled": true,
+   "profile_disabled_reason": "LOOT sees inactive plugins; hide this xLODGen generation resource by disabling its whole MO2 mod until manual LOD generation"
   },
   {
    "name": "Camera Persistence Fixes 1.2.0 1.7.99+",

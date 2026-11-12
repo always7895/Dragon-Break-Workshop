@@ -1562,14 +1562,30 @@ def identify_nexus_downloads(entries, folder: Path, hash_lookup=None):
 
 
 def go_loot(ctx: Context, loot_sort):
-    """LOOT improves order but must not block an unattended run: when its
-    auto-sort is cancelled, keep the master-respecting deterministic order."""
+    """Use LOOT only on proven success; otherwise retain deterministic order."""
+    from modops_stability import LOOT_MASTERLIST_PIN, LOOT_PRELUDE_PIN
     try:
-        return loot_sort(ctx)
-    except (ValueError, ModopsError) as exc:
-        # loot_sort owns and cleans up its MO2 process; never kill other sessions.
-        print(f"[loot] WARNING: {exc}; keeping deterministic load order")
-        return {"status": "SKIPPED", "reason": str(exc)}
+        result = loot_sort(ctx)
+    except (ValueError, ModopsError, OSError) as exc:
+        # LootCleanupError deliberately propagates: owned process cleanup is a hard gate.
+        result = {"status": "FALLBACK", "reason": str(exc)}
+    if result.get("status") == "PASS":
+        return result
+    result = dict(result)
+    result["status"] = "FALLBACK"
+    result.setdefault("reason", "LOOT sort completion not verified")
+    result.setdefault("windows", [])
+    result.setdefault("log_errors", [])
+    result.setdefault("log_tail", [])
+    result.setdefault("masterlist", {
+        "commit": LOOT_MASTERLIST_PIN["commit"], "sha256": LOOT_MASTERLIST_PIN["sha256"]})
+    result.setdefault("prelude", {
+        "commit": LOOT_PRELUDE_PIN["commit"], "sha256": LOOT_PRELUDE_PIN["sha256"]})
+    note = ("load order unchanged; LOOT completion unverified"
+            if result.get("reason_code") == "UNCHANGED_UNVERIFIED"
+            else "deterministic load order kept (not LOOT-sorted)")
+    print(f"[loot] FALLBACK: {result['reason']}; {note}")
+    return result
 
 
 def require_job_breakaway():
@@ -2284,7 +2300,11 @@ def write_profile(ctx: Context, entries):
     quarantine = load_json(quarantine_file) if quarantine_file.is_file() else {}
     if not isinstance(quarantine, dict):
         raise ModopsError("invalid startup-dialog quarantine")
-    disabled = set()
+    # Catalogue keeps selected resources installed but hides profile-disabled
+    # mods from MO2's VFS (and therefore from LOOT), using the existing -Name path.
+    forced_off = {e["name"].casefold() for e in entries
+                  if e.get("profile_disabled") is True}
+    disabled = {name for name in available if name.casefold() in forced_off}
     if grass_output and not grass_enabled:
         disabled.update(name for name in available if name.casefold() == grass_output.casefold())
     if synthesis_name and not any(line.startswith("+") and

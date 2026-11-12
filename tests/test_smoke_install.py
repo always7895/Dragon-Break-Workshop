@@ -460,23 +460,31 @@ class ScaleTuneBaselineSmoke(FakeMO2, unittest.TestCase):
         self.assertTrue(report["ready"])
         self.assertEqual(["Engine"],report["unverified"])
 
-    def test_loot_official_argv_and_dirty_plugin_summary(self):
-        from modops_stability import loot_sort,LOOT_PIN
-        exe=self.base/"LOOT.exe"
+    def test_loot_official_argv_requires_verified_sort_evidence(self):
+        from modops_stability import loot_sort, LOOT_PIN
+        exe = self.base / "LOOT.exe"
         exe.write_bytes(b"fake")
-        observed=[]
-        def popen(cmd,**kw):
-            observed.append(cmd)
+        observed = []
+        def popen(cmd, **kw):
+            observed.append((cmd, kw))
             return SimpleNamespace(returncode=0, communicate=lambda timeout: (
-              "Plugin.esp: dirty ITM records\nRequires mod Other.esp missing master", ""))
-        result=loot_sort(self.ctx,exe=exe,runner=popen)
-        self.assertEqual("PASS",result["status"])
+                "Plugin.esp: dirty ITM records\nRequires mod Other.esp missing master", ""))
+        hashes = iter(("old-sha", "new-sha"))
+        with mock.patch.object(modops_stability, "ensure_loot_data",
+                               return_value=self.base / "loot-data"):
+            result = loot_sort(self.ctx, exe=exe, runner=popen,
+                               order_digest=lambda _p: next(hashes))
+        self.assertEqual("PASS", result["status"])
+        self.assertEqual("loadorder_sha256_changed", result["completion_evidence"])
         self.assertEqual(LOOT_PIN["sha256"],
                          "10685b03a43a77a7644b5c417eb757f6b405425f3c4d9abeaab4faaa967fb6e0")
-        self.assertIn("--auto-sort",observed[0][5])
-        self.assertIn("Skyrim Special Edition",observed[0][5])
-        self.assertIn("Plugin.esp",result["dirty_plugins"])
-        self.assertTrue(result["missing_requirements"])
+        self.assertIn("--auto-sort", observed[0][0][5])
+        self.assertIn("--loot-data-path=", observed[0][0][5])
+        self.assertIn("--game-path=", observed[0][0][5])
+        self.assertIn("Skyrim Special Edition", observed[0][0][5])
+        self.assertFalse(result["diagnostics_available"])
+        self.assertEqual([], result["dirty_plugins"])
+        self.assertEqual([], result["missing_requirements"])
 
     def test_disk_preflight_warning_at_archive_bytes_times_two_point_five(self):
         from modops_stability import disk_preflight
@@ -504,11 +512,16 @@ class OwnedProcessCleanupSmoke(FakeMO2, unittest.TestCase):
         loot_process=mock.Mock(pid=4101)
         loot_process.poll.side_effect=[None,0]  # tree exited after the owned cleanup
         loot_process.communicate.side_effect=subprocess.TimeoutExpired("MO2",150)
-        with mock.patch.object(modops_stability.subprocess,"Popen",return_value=loot_process), \
+        with mock.patch.object(modops_stability, "ensure_loot_data",
+                               return_value=self.base / "loot-data"), \
+             mock.patch.object(modops_stability.subprocess,"Popen",return_value=loot_process), \
              mock.patch.object(modops_stability.subprocess,"run") as killed:
             killed.return_value.returncode=0
-            with self.assertRaisesRegex(ValueError,"LOOT failed"):
-                modops_stability.loot_sort(self.ctx,exe=self.base/"LOOT.exe")
+            result = modops_stability.loot_sort(
+                self.ctx, exe=self.base/"LOOT.exe",
+                clock=iter((0, 0, 601)).__next__)
+            self.assertEqual("FALLBACK", result["status"])
+            self.assertIn("TimeoutExpired", result["reason"])
             self.assertEqual(["taskkill","/PID","4101","/T","/F"],killed.call_args.args[0])
         generator_process=mock.Mock(pid=4102)
         generator_process.poll.return_value=None
@@ -521,7 +534,7 @@ class OwnedProcessCleanupSmoke(FakeMO2, unittest.TestCase):
             self.assertEqual(["taskkill","/PID","4102","/T","/F"],killed.call_args.args[0])
         with mock.patch.object(modops.subprocess,"run") as killed:
             result=modops.go_loot(self.ctx,lambda ctx: (_ for _ in ()).throw(ValueError("bad")))
-            self.assertEqual("SKIPPED",result["status"])
+            self.assertEqual("FALLBACK",result["status"])
             killed.assert_not_called()
 
 

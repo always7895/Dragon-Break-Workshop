@@ -24,10 +24,12 @@ class OfflineFinishGates(FakeMO2, unittest.TestCase):
         proc.poll.return_value = None
         proc.communicate.side_effect = subprocess.TimeoutExpired("MO2-LOOT", 150)
         proc.wait.side_effect = subprocess.TimeoutExpired("taskkill wait", 20)
-        with mock.patch.object(stability, "terminate_tree", return_value=mock.Mock(returncode=0)) as killed:
+        with mock.patch.object(stability, "ensure_loot_data", return_value=self.base / "loot-data"), \
+             mock.patch.object(stability, "terminate_tree", return_value=mock.Mock(returncode=0)) as killed:
             with self.assertRaisesRegex(stability.LootCleanupError, "cleanup unverified"):
                 modops.go_loot(self.ctx, lambda _ctx: stability.loot_sort(
-                    self.ctx, exe=self.base / "LOOT.exe", runner=lambda *a, **k: proc))
+                    self.ctx, exe=self.base / "LOOT.exe", runner=lambda *a, **k: proc,
+                    clock=iter((0, 0, 601)).__next__))
         killed.assert_called_once()
         self.assertEqual(4837, killed.call_args.args[0])
 
@@ -36,10 +38,12 @@ class OfflineFinishGates(FakeMO2, unittest.TestCase):
         proc.poll.side_effect = [None, 0]
         proc.communicate.side_effect = subprocess.TimeoutExpired("MO2-LOOT", 150)
         proc.wait.return_value = 0
-        with mock.patch.object(stability, "terminate_tree", return_value=mock.Mock(returncode=0)) as killed:
+        with mock.patch.object(stability, "ensure_loot_data", return_value=self.base / "loot-data"), \
+             mock.patch.object(stability, "terminate_tree", return_value=mock.Mock(returncode=0)) as killed:
             result = modops.go_loot(self.ctx, lambda _ctx: stability.loot_sort(
-                self.ctx, exe=self.base / "LOOT.exe", runner=lambda *a, **k: proc))
-        self.assertEqual("SKIPPED", result["status"])
+                self.ctx, exe=self.base / "LOOT.exe", runner=lambda *a, **k: proc,
+                    clock=iter((0, 0, 601)).__next__))
+        self.assertEqual("FALLBACK", result["status"])
         self.assertIn("TimeoutExpired", result["reason"])
         killed.assert_called_once()
 
@@ -47,10 +51,12 @@ class OfflineFinishGates(FakeMO2, unittest.TestCase):
         proc = mock.Mock(pid=4839)
         proc.poll.return_value = None
         proc.communicate.side_effect = subprocess.TimeoutExpired("MO2-LOOT", 150)
-        with mock.patch.object(stability, "terminate_tree", return_value=mock.Mock(returncode=1)):
+        with mock.patch.object(stability, "ensure_loot_data", return_value=self.base / "loot-data"), \
+             mock.patch.object(stability, "terminate_tree", return_value=mock.Mock(returncode=1)):
             with self.assertRaisesRegex(stability.LootCleanupError, "tree kill failed"):
                 modops.go_loot(self.ctx, lambda _ctx: stability.loot_sort(
-                    self.ctx, exe=self.base / "LOOT.exe", runner=lambda *a, **k: proc))
+                    self.ctx, exe=self.base / "LOOT.exe", runner=lambda *a, **k: proc,
+                    clock=iter((0, 0, 601)).__next__))
         proc.wait.assert_not_called()
 
 
