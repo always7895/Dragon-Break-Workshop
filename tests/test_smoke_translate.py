@@ -89,7 +89,128 @@ def bsa_file(resources, version=105, compressed=False, embedded=False):
     return header + records + directory + names + payload
 
 
+class GlossaryCaseVariantsSmoke(unittest.TestCase):
+    def test_all_approved_spellings_share_one_term_key(self):
+        variants = {
+            "AETHERIUM": "神光水晶", "Aetherium": "神光水晶",
+            "STALHRIM": "魔冰", "Stalhrim": "魔冰",
+            "SOUL GEMS": "靈魂石", "Soul Gems": "靈魂石",
+            "ARMOR": "護甲", "Armor": "護甲",
+            "SHOUTS": "龍吼", "Shouts": "龍吼",
+            "WHITE": "白色", "White": "白色",
+            "CREATIONS": "創作內容", "Creations": "創作內容",
+            "MISCELLANEOUS": "雜項", "Miscellaneous": "雜項",
+            "QUICKSAVE": "快速儲存", "Quicksave": "快速儲存",
+            "Call Of The Wild": "野性呼喚",
+            "Call of the Wild": "野性呼喚",
+            "Wall of Flames": "火焰之牆",
+            "Wall Of Flames": "火焰之牆",
+        }
+        index = tr.glossary_index(variants)
+        self.assertEqual(11, len(index))
+        self.assertEqual(
+            ["AETHERIUM", "Aetherium"], index.forms["aetherium"])
+        self.assertEqual(
+            [["Aetherium", "神光水晶"]],
+            tr.glossary_hits("forged from Aetherium", index))
+        self.assertEqual(
+            [["AETHERIUM", "神光水晶"]],
+            tr.glossary_hits("FORGED FROM AETHERIUM", index))
+        self.assertEqual([], tr.glossary_hits("a aetherium shard", index))
+        for term, display in (
+                ("STALHRIM", "Stalhrim"), ("SOUL GEMS", "Soul Gems"),
+                ("ARMOR", "Armor"), ("SHOUTS", "Shouts"),
+                ("WHITE", "White"), ("CREATIONS", "Creations"),
+                ("MISCELLANEOUS", "Miscellaneous"),
+                ("QUICKSAVE", "Quicksave"),
+                ("Call Of The Wild", "Call of the Wild"),
+                ("Wall of Flames", "Wall Of Flames")):
+            with self.subTest(term=term, display=display):
+                actual = tr.glossary_hits(f"Inspect {display} now.", index)
+                self.assertEqual(
+                    [[display, variants[display]]], actual)
+                self.assertTrue(
+                    tr.glossary_term_occurs(
+                        f"Inspect {display} now.", term,
+                        index.forms[" ".join(
+                            word.casefold() for word in tr._WORD.findall(term))]))
+        # Two spellings of the same term never produce duplicate hints.
+        self.assertEqual(1, len(tr.glossary_hits(
+            "Aetherium with AETHERIUM", index)))
+        self.assertEqual([], tr.glossary_hits(
+            "Call <tag> of the Wild", index))
+        self.assertEqual([], tr.glossary_hits(
+            "Call [tag] of the Wild", index))
+
+    def test_conflicting_translation_variants_still_fail_closed(self):
+        index = tr.glossary_index({
+            "AETHERIUM": "神光水晶",
+            "Aetherium": "另一個中文譯名",
+            "East Empire Company": "東帝國公司"})
+        self.assertNotIn("aetherium", index)
+        self.assertNotIn("aetherium", index.forms)
+        self.assertEqual(
+            [["East Empire Company", "東帝國公司"]],
+            tr.glossary_hits("Meet East Empire Company representatives.", index))
+
+
 class GlossarySentencePolicySmoke(unittest.TestCase):
+    def test_case_exact_names_in_glossary_and_ordinary_lowercase(self):
+        entries = {
+            "Khajiit": "虎人", "Black": "黑色",
+            "HOUSE": "房屋", "Tail": "尾巴",
+            "In combat": "戰鬥中", "East Empire Company": "東帝國公司"}
+        index = tr.glossary_index(entries)
+        negative = (
+            ("a khajiit with blue fur", "Khajiit"),
+            ("a little black bird", "Black"),
+            ("The pitter-patter of something in the house", "HOUSE"),
+            ("a wagging tail", "Tail"),
+            ("move faster in combat", "In combat"),
+            ("the east empire company", "East Empire Company"),
+            ("KHAJIIT trader", "Khajiit"))
+        for source, term in negative:
+            with self.subTest(source=source, term=term):
+                self.assertFalse(tr.glossary_term_occurs(source, term))
+                self.assertNotIn(term, [pair[0] for pair in
+                                        tr.glossary_hits(source, index)])
+        positive = (
+            ("Khajiit merchant sells goods.", "Khajiit"),
+            ("A Khajiit merchant sells goods.", "Khajiit"),
+            ("Black Marsh", "Black"),
+            ("The HOUSE stands nearby.", "HOUSE"),
+            ("Tail feather belongs to a raven.", "Tail"),
+            ("In combat, move slowly.", "In combat"),
+            ("Meet East Empire Company traders.", "East Empire Company"))
+        for source, term in positive:
+            with self.subTest(source=source, term=term):
+                self.assertTrue(tr.glossary_term_occurs(source, term))
+                self.assertIn(term, [pair[0] for pair in
+                                     tr.glossary_hits(source, index)])
+
+    def test_glossary_ignores_tag_brackets_printf_and_cross_boundary(self):
+        index = tr.glossary_index({
+            "MAG": "魔法", "DUR": "持續", "Khajiit": "虎人",
+            "East Empire Company": "東帝國公司", "S": "字母S",
+            "Health": "生命"})
+        source = "heals <mag> points of Health for <dur> seconds"
+        self.assertEqual([["Health", "生命"]], tr.glossary_hits(source, index))
+        for text, word in (
+                ("heals <MAG> quickly", "MAG"),
+                ("some [Khajiit] traders", "Khajiit"),
+                ("Value %s and %1$s today", "S"),
+                ("<Khajiit> is a tag", "Khajiit"),
+                ("East <mag> Empire Company", "East Empire Company"),
+                ("East [missing] Empire Company", "East Empire Company"),
+                ("East %s Empire Company", "East Empire Company"),
+                ("$Khajiit will arrive", "Khajiit"),
+                ("{1} Khajiit %03d", "MAG")):
+            with self.subTest(source=text, term=word):
+                self.assertFalse(tr.glossary_term_occurs(text, word))
+        self.assertTrue(tr.glossary_term_occurs(
+            "The Khajiit dealer said %s", "Khajiit"))
+
+
     def test_k1_hand_and_override_resolve_official_ambiguity_only(self):
         values = {
             "Whiterun": "白漫", "Winterhold": "冬堡",
@@ -743,6 +864,8 @@ class BatchSmoke(unittest.TestCase):
         index = tr.glossary_index({"Frost Resistance": "寒霜抵抗", "Frost": "寒霜", "Resistance": "抵抗",
                                    "Whiterun": "白漫", "Iron Sword": "鐵劍", "a" * 90: "x"})
         self.assertEqual([["Frost Resistance", "寒霜抵抗"], ["Whiterun", "白漫"]],
+                         tr.glossary_hits("Frost Resistance of Whiterun!", index))
+        self.assertEqual([["Frost", "寒霜"], ["Whiterun", "白漫"]],
                          tr.glossary_hits("Frost resistance of Whiterun!", index))
         self.assertEqual([], tr.glossary_hits("Iron Sword", index))  # the whole text is no hint
 

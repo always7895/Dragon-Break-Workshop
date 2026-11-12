@@ -1875,11 +1875,22 @@ def glossary_term_value(en, zh, *, lowercase_words=(),
     return zh
 
 
+class _GlossaryIndex(dict):
+    """Keep a single canonical (EN, CHT) per key plus all valid case forms.
+
+    Existing callers can still access index[key] and index.values() as before.
+    Form variants are not separate dictionary terms or prompt entries.
+    """
+    def __init__(self):
+        super().__init__()
+        self.forms = {}
+
+
 def glossary_index(entries, limit_words=_MAX_TERM_WORDS, *,
                    lowercase_words=(), ambiguous_keys=(), mainland_terms=()):
-    """Casefolded names only; reject conflicting bilingual keys, not arbitrarily choose."""
+    """Casefolded index with every approved same-translation surface form."""
     blocked = glossary_ambiguous_keys(entries, ambiguous_keys)
-    index = {}
+    index = _GlossaryIndex()
     for en, cht in entries.items():
         words = _WORD.findall(en)
         if (0 < len(words) <= limit_words and len(en) <= 80
@@ -1887,26 +1898,91 @@ def glossary_index(entries, limit_words=_MAX_TERM_WORDS, *,
                 glossary_term_value(en, cht, lowercase_words=lowercase_words,
                                     ambiguous_keys=blocked,
                                     mainland_terms=mainland_terms) is not None):
-            index.setdefault(" ".join(w.casefold() for w in words), (en, cht))
+            key = " ".join(w.casefold() for w in words)
+            previous = index.setdefault(key, (en, cht))
+            # A casefold collision with another CHT value remains rejected
+            # by glossary_ambiguous_keys; never mix translations as aliases.
+            if previous[1] == cht:
+                variants = index.forms.setdefault(key, [])
+                if en not in variants:
+                    variants.append(en)
     return index
 
 
+# Glossary names are never inferred from a tag, bracketed metadata or a
+# formatting control. The original validation of placeholders remains separate.
+_GLOSSARY_HIDDEN = re.compile(
+    r"<[^>]*>|\[[^\]]*\]|%(?:[0-9]+\$)?[-+#0-9.]*[A-Za-z%]"
+    r"|\$[A-Za-z_][A-Za-z0-9_]*|\{[0-9]+\}")
+
+
+def _glossary_visible_segments(text):
+    """Yield contiguous, non-placeholder spans; terms cannot cross a gap."""
+    previous = 0
+    for match in _GLOSSARY_HIDDEN.finditer(text):
+        if previous < match.start():
+            yield text[previous:match.start()]
+        previous = match.end()
+    if previous < len(text):
+        yield text[previous:]
+
+
+def glossary_term_occurs(text, term, surface_forms=()):
+    """Case-exact match of one approved spelling or any same-value variant.
+
+    A single lowercase-only word never enforces a glossary translation.
+    Tags, bracketed metadata and formatting codes stay invisible, and a term
+    cannot bridge across a protected span.
+    """
+    if not isinstance(text, str) or not isinstance(term, str) or not term:
+        return False
+    candidates = (term, *surface_forms)
+    visible = tuple(_glossary_visible_segments(text))
+    for form in candidates:
+        if not isinstance(form, str) or not form:
+            continue
+        tokens = _WORD.findall(form)
+        if len(tokens) == 1 and tokens[0].islower():
+            continue
+        expression = re.compile(r"(?<!\w)" + re.escape(form) + r"(?!\w)")
+        if any(expression.search(part) for part in visible):
+            return True
+    return False
+
+
 def glossary_hits(text, index, limit=14):
-    """Glossary terms that occur in `text` (longest first, no term inside an already taken longer one).
-    Returns [[EN, CHT], ...] so a translator reuses established names."""
-    words = [w.casefold() for w in _WORD.findall(text)]
-    taken = [False] * len(words)
-    hits = []
-    for size in range(min(_MAX_TERM_WORDS, len(words)), 0, -1):
-        for start in range(len(words) - size + 1):
-            if any(taken[start:start + size]):
-                continue
-            found = index.get(" ".join(words[start:start + size]))
-            if (found and not is_glossary_stopword(found[0])
-                    and found[0].casefold() != " ".join(words).casefold()):
-                hits.append(list(found))
+    """Case-exact glossary hits, one pair per canonical key across all forms."""
+    hits, seen_keys = [], set()
+    for segment in _glossary_visible_segments(text):
+        words = list(_WORD.finditer(segment))
+        taken = [False] * len(words)
+        for size in range(min(_MAX_TERM_WORDS, len(words)), 0, -1):
+            for start in range(len(words) - size + 1):
+                if any(taken[start:start + size]):
+                    continue
+                surface = " ".join(m.group().casefold()
+                                   for m in words[start:start + size])
+                if surface in seen_keys:
+                    continue
+                found = index.get(surface)
+                if not found or is_glossary_stopword(found[0]):
+                    continue
+                fragment = segment[words[start].start():words[start + size - 1].end()]
+                forms = getattr(index, "forms", {}).get(surface, (found[0],))
+                # Report only the actual matching source spelling; this
+                # becomes a single term pair in the live/exported prompt.
+                matched = next(
+                    (form for form in forms
+                     if glossary_term_occurs(fragment, form)), None)
+                if (matched is None or
+                        text.strip().casefold() == found[0].casefold()):
+                    continue
+                hits.append([matched, found[1]])
+                seen_keys.add(surface)
                 taken[start:start + size] = [True] * size
-    return hits[:limit]
+                if len(hits) >= limit:
+                    return hits
+    return hits
 
 
 def todo_batches(sc, known=(), skip_mods=(), size=300, index=None):

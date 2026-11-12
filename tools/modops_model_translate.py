@@ -142,11 +142,27 @@ def _corpus_lowercase_words(official, rules_id):
     return _OFFICIAL_CORPUS_CACHE[key]
 
 
-def _obsolete_glossary_rejection(reason, enforced_terms=()):
-    """Use the current complete term index, not just the old stopword list."""
+def _obsolete_glossary_rejection(reason, enforced_terms=(), source=None,
+                                 surface_forms=None):
+    """Rerun the current source matcher with all approved same-value forms.
+
+    A stored AETHERIUM rejection is still enforceable if the source contains
+    its reviewed Aetherium form. False matches inside tags, percent codes or
+    lowercase prose remain obsolete without altering the rules digest.
+    """
     prefix = "glossary term not preserved: "
-    return (isinstance(reason, str) and reason.startswith(prefix)
-            and reason[len(prefix):].casefold() not in enforced_terms)
+    if not isinstance(reason, str) or not reason.startswith(prefix):
+        return False
+    term = reason[len(prefix):]
+    if term.casefold() not in enforced_terms:
+        return True
+    if isinstance(source, str):
+        forms = ()
+        if surface_forms is not None:
+            key = " ".join(w.casefold() for w in tr._WORD.findall(term))
+            forms = surface_forms.get(key, ())
+        return not tr.glossary_term_occurs(source, term, forms)
+    return False
 
 
 def _bsa_member(path, row):
@@ -367,9 +383,8 @@ def _ambiguous_examples(path=None):
 
 
 def _term_appears(english, term):
-    """Glossary must match the exact source spelling, not word-only tokenization."""
-    return bool(re.search(r"(?<!\w)" + re.escape(term) + r"(?!\w)",
-                          english, re.IGNORECASE))
+    """Share the case-exact, protected-span matcher with glossary_hits."""
+    return tr.glossary_term_occurs(english, term)
 
 
 def check_answer(item, translated, *, taiwan=(), ambiguous=(), exact=None,
@@ -756,6 +771,7 @@ def _queue_plan(ctx, profile, *, scan=None, official_loader=None):
         ambiguous_keys=ambiguous_keys, mainland_terms=taiwan)
     enforced_terms = frozenset(
         en.casefold() for en, _zh in fresh_index.values())
+    enforced_forms = fresh_index.forms
     todo = _mod_todo(sc, known=fresh, index=fresh_index)
     state_path = Path(profile) / STATE_FILE
     previous = _json(state_path, {})
@@ -775,6 +791,15 @@ def _queue_plan(ctx, profile, *, scan=None, official_loader=None):
         and v.get("source_sha256") == rules_id
         and type(v.get("runs")) is int and 1 <= v["runs"] <= 2
         and not _obsolete_glossary_rejection(v.get("reason"), enforced_terms)}
+    # Whether a previously enforced name still matches is source-specific.
+    # Only current pending rows may trigger a deferred translator attempt.
+    for row in todo:
+        digest = _digest(row["en"])
+        failure = rejection_runs.get(digest)
+        if failure and _obsolete_glossary_rejection(
+                failure.get("reason"), enforced_terms, source=row["en"],
+                surface_forms=enforced_forms):
+            rejection_runs.pop(digest, None)
     state = dict(previous)
     state.update({"schema": SCHEMA, "completed": completed,
                   "rejected_runs": rejection_runs})
@@ -793,7 +818,7 @@ def _queue_plan(ctx, profile, *, scan=None, official_loader=None):
             "learned": learned, "taiwan": taiwan, "s2t": s2t,
             "lowercase_words": lowercase_words,
             "ambiguous_keys": ambiguous_keys, "enforced_terms": enforced_terms,
-            "fixed": fixed, "stale": stale, "dictionary": dictionary,
+            "enforced_forms": enforced_forms, "fixed": fixed, "stale": stale, "dictionary": dictionary,
             "todo": todo, "batches": batches, "rules_id": rules_id,
             "completed": completed, "rejection_runs": rejection_runs,
             "state": state, "state_path": state_path, "deferred": deferred,
@@ -1188,7 +1213,8 @@ def _evaluate_import(batch, answers, plan, *, ignored=()):
             continue  # Already accepted by an earlier import; never overwrite.
         previous_failure = plan["rejection_runs"].get(_digest(key), {})
         if _obsolete_glossary_rejection(
-                previous_failure.get("reason"), plan["enforced_terms"]):
+                previous_failure.get("reason"), plan["enforced_terms"],
+                source=key, surface_forms=plan["enforced_forms"]):
             # The old two-strike counter was for a rule we no longer enforce.
             # Preserve all other rejection counters and the unchanged rules ID.
             plan["rejection_runs"].pop(_digest(key), None)
@@ -1397,10 +1423,12 @@ def import_translation_answers(ctx, directory, *, scan=None,
         retry_stopwords = any(
             row["en"] in answers and row["en"] not in plan["learned"] and (
                 _obsolete_glossary_rejection(
-                    prior_reasons.get(row["en"]), plan["enforced_terms"])
+                    prior_reasons.get(row["en"]), plan["enforced_terms"],
+                    source=row["en"], surface_forms=plan["enforced_forms"])
                 or _obsolete_glossary_rejection(
                     rejection_runs.get(_digest(row["en"]), {}).get("reason"),
-                    plan["enforced_terms"]))
+                    plan["enforced_terms"], source=row["en"],
+                    surface_forms=plan["enforced_forms"]))
             for row in batch)
         # Legacy receipts had no per-key reasons. Recheck their unlearned
         # answers once, even if a live model run has already cleared obsolete
@@ -1582,6 +1610,7 @@ def translate_profile(ctx, *, state_dir=None, settings=None, scan=None,
         ambiguous_keys=ambiguous_keys, mainland_terms=taiwan)
     enforced_terms = frozenset(
         en.casefold() for en, _zh in indexed.values())
+    enforced_forms = indexed.forms
     todo = _mod_todo(sc, known=fresh, index=indexed)
     state_path = profile / STATE_FILE
     previous = _json(state_path, {})
@@ -1600,6 +1629,13 @@ def translate_profile(ctx, *, state_dir=None, settings=None, scan=None,
         and type(v.get("runs")) is int and 1 <= v["runs"] <= 2
         and not _obsolete_glossary_rejection(
             v.get("reason"), enforced_terms)}
+    for row in todo:
+        digest = _digest(row["en"])
+        failure = rejection_runs.get(digest)
+        if failure and _obsolete_glossary_rejection(
+                failure.get("reason"), enforced_terms, source=row["en"],
+                surface_forms=enforced_forms):
+            rejection_runs.pop(digest, None)
     state = dict(previous) if isinstance(previous, dict) else {}
     state.update({"schema": SCHEMA, "completed": current_completed,
                   "rejected_runs": rejection_runs})

@@ -80,6 +80,307 @@ class ModelTranslationSmoke(unittest.TestCase):
                 official_loader=lambda game, profile: self.official,
                 report=self.prints.append)
 
+    def test_match_case_skips_tags_brackets_and_lowercase_but_keeps_names(self):
+        entries = {"MAG": "魔法", "DUR": "持續", "Health": "生命",
+                   "Khajiit": "虎人", "Black": "黑色",
+                   "HOUSE": "房屋", "In combat": "戰鬥中"}
+        index = tr.glossary_index(entries)
+        heals = "heals <mag> points of Health for <dur> seconds"
+        self.assertEqual([["Health", "生命"]],
+                         tr.glossary_hits(heals, index))
+        row = {"en": heals, "class": "EN",
+               "terms": [["MAG", "魔法"], ["DUR", "持續"],
+                         ["Health", "生命"]]}
+        self.assertEqual(
+            [["Health", "生命"]],
+            json.loads(trans._batch_prompt([row]))["items"][0]["terms"])
+        self.assertIsNone(trans.check_answer(
+            row, "在 <dur> 秒內治療 <mag> 點生命。"))
+        cases = [
+            ("a khajiit with blue fur", "Khajiit", "虎人"),
+            ("a little black bird", "Black", "黑色"),
+            ("The pitter-patter of something in the house", "HOUSE", "房屋"),
+            ("move faster in combat", "In combat", "戰鬥中"),
+            ("a sign says [Khajiit] %s", "Khajiit", "虎人"),
+            ("the name <Khajiit> is shown", "Khajiit", "虎人")]
+        for english, term, cht in cases:
+            with self.subTest(english=english, term=term):
+                row = {"en": english, "class": "EN",
+                       "terms": [[term, cht]]}
+                self.assertEqual([], json.loads(
+                    trans._batch_prompt([row]))["items"][0]["terms"])
+                translation = "這是有效的繁體中文翻譯。"
+                if "%s" in english:
+                    translation += " %s"
+                if "<Khajiit>" in english:
+                    translation += " <Khajiit>"
+                self.assertIsNone(trans.check_answer(row, translation))
+        named = {"en": "Khajiit merchant sells blue cloth.",
+                 "class": "EN", "terms": [["Khajiit", "虎人"]]}
+        self.assertEqual([["Khajiit", "虎人"]],
+                         json.loads(trans._batch_prompt(
+                             [named]))["items"][0]["terms"])
+        self.assertEqual("glossary term not preserved: Khajiit",
+                         trans.check_answer(
+                             named, "商人販售藍色布料。"))
+        self.assertIsNone(trans.check_answer(
+            named, "虎人商人販售藍色布料。"))
+
+    def test_match_case_rechecks_same_answer_receipt_once(self):
+        """Old two-strike Khajiit/MAG false hits are reopened exactly once."""
+        import hashlib
+        common = "a khajiit with blue fur"
+        tagged = "heals <mag> points for <dur> seconds"
+        proper = "Khajiit merchant sells blue cloth."
+        scan = fixture_scan(common, tagged, proper)
+        self.official["entries"] = {"Khajiit": "虎人", "MAG": "魔法"}
+        self.official["case_counts"] = {
+            "khajiit": [1, 300], "mag": [0, 30]}
+        queue = self.root / "case-old-bound"
+        self.export_queue(scan, queue)
+        manifest = trans._json(queue / "manifest.json")
+        rec = manifest["batches"][0]
+        infile = queue / "in" / rec["file"]
+        original = trans._json(infile)
+        by_source = {item["text"]: item for item in original["items"]}
+        by_source[common]["terms"] = [["Khajiit", "虎人"]]
+        by_source[tagged]["terms"] = [["MAG", "魔法"]]
+        old_bytes = json.dumps(
+            original, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        infile.write_bytes(old_bytes)
+        answers = {
+            common: "一位藍毛旅人在附近。",
+            tagged: "在 <dur> 秒內治療 <mag> 點。",
+            proper: "商人販售藍色布料。"}
+        outfile = queue / "out" / rec["file"]
+        outfile.write_text(json.dumps(answers, ensure_ascii=False),
+                           encoding="utf-8")
+        state_path = self.profile / trans.STATE_FILE
+        state = trans._json(state_path)
+        old_reasons = {
+            common: "glossary term not preserved: Khajiit",
+            tagged: "glossary term not preserved: MAG",
+            proper: "glossary term not preserved: Khajiit"}
+        state["exported_queues"][trans._queue_key(queue)]["files"][
+            rec["file"]]["prompt_sha256"] = hashlib.sha256(old_bytes).hexdigest()
+        state["rejected_runs"] = {
+            trans._digest(key): {
+                "source_sha256": manifest["rules_id"],
+                "runs": 1 if key == proper else 2,
+                "reason": reason}
+            for key, reason in old_reasons.items()}
+        state["imported_batches"] = {rec["batch_id"]: {
+            "source_sha256": manifest["rules_id"],
+            "answer_sha256": hashlib.sha256(outfile.read_bytes()).hexdigest(),
+            "accepted_keys": [], "rejected": old_reasons,
+            "import_path": "BOUND"}}
+        trans._save(state_path, state)
+        result = self.import_queue(scan, queue)
+        self.assertEqual((2, 1, 0),
+                         (result["accepted"], result["rejected"],
+                          result["malformed"]))
+        stored = tr.load_dictionary(self.profile / trans.LEARNED_FILE)
+        self.assertEqual(answers[common], stored[common])
+        self.assertEqual(answers[tagged], stored[tagged])
+        self.assertNotIn(proper, stored)
+        latest = trans._json(state_path)
+        self.assertNotIn(trans._digest(common), latest["rejected_runs"])
+        self.assertNotIn(trans._digest(tagged), latest["rejected_runs"])
+        self.assertEqual(1, latest["rejected_runs"][
+            trans._digest(proper)]["runs"])
+        before = state_path.read_bytes()
+        again = self.import_queue(scan, queue)
+        self.assertEqual((0, 1, 0),
+                         (again["accepted"], again["unchanged"],
+                          again["rejected"]))
+        self.assertEqual(before, state_path.read_bytes())
+        self.assertEqual(old_bytes, infile.read_bytes())
+
+    def test_match_case_live_deferred_only_releases_false_case_hit(self):
+        common = "a khajiit with blue fur"
+        real_name = "Khajiit merchant sells blue cloth."
+        self.official["entries"] = {"Khajiit": "虎人"}
+        self.official["case_counts"] = {"khajiit": [1, 300]}
+        scan = fixture_scan(common, real_name)
+        queue = self.root / "case-live"
+        self.export_queue(scan, queue)
+        rules = trans._json(queue / "manifest.json")["rules_id"]
+        state_path = self.profile / trans.STATE_FILE
+        state = trans._json(state_path)
+        state["rejected_runs"] = {
+            trans._digest(source): {
+                "source_sha256": rules, "runs": 2,
+                "reason": "glossary term not preserved: Khajiit"}
+            for source in (common, real_name)}
+        trans._save(state_path, state)
+        prompts = []
+        def fake(job, prompt, **_kwargs):
+            prompts.append(json.loads(prompt)["items"])
+            return {"ok": True, "answer": {
+                common: "一位藍毛旅人在附近。"}}
+        result = self.run_job(scan, fake, max_batches=3)
+        self.assertEqual(1, result["accepted_strings"])
+        self.assertEqual([[common]], [[item["text"] for item in batch]
+                                       for batch in prompts])
+        self.assertEqual([], prompts[0][0]["terms"])
+        latest = trans._json(state_path)["rejected_runs"]
+        self.assertNotIn(trans._digest(common), latest)
+        self.assertEqual(2, latest[trans._digest(real_name)]["runs"])
+
+    def test_g1_case_variant_queue_has_one_actual_surface_term_and_imports(self):
+        """Case variants share one reviewed CHT value and emit one signed hint."""
+        from hashlib import sha256
+        upper = "FORGED FROM AETHERIUM in the mountain."
+        title = "The blade was forged from Aetherium."
+        phrase = "A map called Call of the Wild lies on the table."
+        lower = "a aetherium shard is in the chest."
+        self.official["entries"] = {
+            "AETHERIUM": "神光水晶", "Aetherium": "神光水晶",
+            "Call Of The Wild": "野性呼喚",
+            "Call of the Wild": "野性呼喚"}
+        self.official["case_counts"] = {"aetherium": [0, 140]}
+        scan = fixture_scan(upper, title, phrase, lower)
+        queue = self.root / "g1-variant-export"
+        exported = self.export_queue(scan, queue)
+        self.assertEqual("EXPORTED", exported["status"])
+        manifest = trans._json(queue / "manifest.json")
+        self.assertEqual(1, len(manifest["batches"]))
+        record = manifest["batches"][0]
+        prompt_bytes = (queue / "in" / record["file"]).read_bytes()
+        self.assertEqual(sha256(prompt_bytes).hexdigest(),
+                         record["prompt_sha256"])
+        items = {
+            row["text"]: row["terms"]
+            for row in json.loads(prompt_bytes)["items"]}
+        self.assertEqual([["AETHERIUM", "神光水晶"]], items[upper])
+        self.assertEqual([["Aetherium", "神光水晶"]], items[title])
+        self.assertEqual([["Call of the Wild", "野性呼喚"]], items[phrase])
+        self.assertEqual([], items[lower])
+        self.assertEqual(
+            "glossary term not preserved: Aetherium",
+            trans.check_answer(
+                {"en": title, "terms": items[title]},
+                "這把刀是在遠山中打造的。"))
+        self.assertIsNone(trans.check_answer(
+            {"en": title, "terms": items[title]},
+            "這把刀是用神光水晶打造的。"))
+        answers = {
+            upper: "山上的神光水晶被拿去鍛造武器。",
+            title: "這把刀是用神光水晶打造的。",
+            phrase: "桌上的地圖名叫野性呼喚。",
+            lower: "箱子裡有一塊罕見的碎片。"}
+        output = queue / "out" / record["file"]
+        output.write_text(json.dumps(answers, ensure_ascii=False),
+                          encoding="utf-8")
+        accepted = self.import_queue(scan, queue)
+        self.assertEqual((4, 0, 0), (accepted["accepted"],
+                                    accepted["rejected"],
+                                    accepted["malformed"]))
+        self.assertEqual(
+            answers, {k: tr.load_dictionary(
+                self.profile / trans.LEARNED_FILE)[k]
+                for k in answers})
+        saved = (self.profile / trans.STATE_FILE).read_bytes()
+        again = self.import_queue(scan, queue)
+        self.assertEqual((0, 1, 0), (again["accepted"], again["unchanged"],
+                                    again["rejected"]))
+        self.assertEqual(saved, (self.profile / trans.STATE_FILE).read_bytes())
+        self.assertEqual(prompt_bytes, (queue / "in" / record["file"]).read_bytes())
+
+    def test_g1_variant_historical_strike_is_not_falsely_obsolete(self):
+        """An old AETHERIUM strike still applies to actual Aetherium spelling."""
+        import hashlib
+        source = "Aetherium gleams on the mountaintop."
+        self.official["entries"] = {
+            "AETHERIUM": "神光水晶", "Aetherium": "神光水晶"}
+        self.official["case_counts"] = {"aetherium": [0, 140]}
+        scan = fixture_scan(source)
+        queue = self.root / "g1-variant-existing-receipt"
+        self.export_queue(scan, queue)
+        manifest = trans._json(queue / "manifest.json")
+        record = manifest["batches"][0]
+        output = queue / "out" / record["file"]
+        output.write_text(
+            json.dumps({source: "山頂上發出耀眼的光芒。"},
+                       ensure_ascii=False), encoding="utf-8")
+        old_reason = "glossary term not preserved: AETHERIUM"
+        state_path = self.profile / trans.STATE_FILE
+        state = trans._json(state_path)
+        state["rejected_runs"] = {
+            trans._digest(source): {
+                "source_sha256": manifest["rules_id"],
+                "runs": 2, "reason": old_reason}}
+        state["imported_batches"] = {record["batch_id"]: {
+            "source_sha256": manifest["rules_id"],
+            "answer_sha256": hashlib.sha256(output.read_bytes()).hexdigest(),
+            "accepted_keys": [], "rejected": {source: old_reason},
+            "import_path": "BOUND"}}
+        trans._save(state_path, state)
+        with mock.patch.object(tr, "harvest_dictionary",
+                               return_value={"entries": {}}):
+            plan = trans._queue_plan(
+                self.ctx, self.profile, scan=scan,
+                official_loader=lambda *_: self.official)
+        self.assertEqual(2, plan["rejection_runs"][
+            trans._digest(source)]["runs"])
+        self.assertFalse(trans._obsolete_glossary_rejection(
+            old_reason, plan["enforced_terms"], source=source,
+            surface_forms=plan["enforced_forms"]))
+        self.assertEqual(
+            "glossary term not preserved: Aetherium",
+            trans.check_answer(
+                {"en": source, "terms": tr.glossary_hits(
+                    source, tr.glossary_index(self.official["entries"]))},
+                "山頂上發出耀眼的光芒。"))
+        stable = state_path.read_bytes()
+        same = self.import_queue(scan, queue)
+        self.assertEqual((0, 1, 0), (same["accepted"], same["unchanged"],
+                                    same["rejected"]))
+        self.assertEqual(stable, state_path.read_bytes())
+        self.assertNotIn(source, tr.load_dictionary(
+            self.profile / trans.LEARNED_FILE))
+
+    def test_g1_variant_old_false_lowercase_hit_reopens_once(self):
+        """A lowercased name still cannot become enforceable through aliases."""
+        import hashlib
+        source = "a aetherium shard is in the chest."
+        self.official["entries"] = {
+            "AETHERIUM": "神光水晶", "Aetherium": "神光水晶"}
+        self.official["case_counts"] = {"aetherium": [0, 140]}
+        scan = fixture_scan(source)
+        queue = self.root / "g1-variant-old-lowercase"
+        self.export_queue(scan, queue)
+        manifest = trans._json(queue / "manifest.json")
+        record = manifest["batches"][0]
+        output = queue / "out" / record["file"]
+        output.write_text(
+            json.dumps({source: "箱子裡有一塊罕見的碎片。"},
+                       ensure_ascii=False), encoding="utf-8")
+        old_reason = "glossary term not preserved: AETHERIUM"
+        state_path = self.profile / trans.STATE_FILE
+        state = trans._json(state_path)
+        state["rejected_runs"] = {
+            trans._digest(source): {
+                "source_sha256": manifest["rules_id"],
+                "runs": 2, "reason": old_reason}}
+        state["imported_batches"] = {record["batch_id"]: {
+            "source_sha256": manifest["rules_id"],
+            "answer_sha256": hashlib.sha256(output.read_bytes()).hexdigest(),
+            "accepted_keys": [], "rejected": {source: old_reason},
+            "import_path": "BOUND"}}
+        trans._save(state_path, state)
+        first = self.import_queue(scan, queue)
+        self.assertEqual((1, 0), (first["accepted"], first["rejected"]))
+        self.assertEqual(
+            "箱子裡有一塊罕見的碎片。",
+            tr.load_dictionary(self.profile / trans.LEARNED_FILE)[source])
+        recorded = state_path.read_bytes()
+        again = self.import_queue(scan, queue)
+        self.assertEqual((0, 1, 0),
+                         (again["accepted"], again["unchanged"],
+                          again["rejected"]))
+        self.assertEqual(recorded, state_path.read_bytes())
+
     def test_sentence_and_misaligned_official_pairs_never_become_terms(self):
         """An old prompt can contain mismatched bilingual dialogue; never force it."""
         pairs = (
