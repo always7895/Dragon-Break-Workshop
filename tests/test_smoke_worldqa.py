@@ -428,6 +428,51 @@ class GuardSmoke(unittest.TestCase):
         self.assertEqual(0, result["actions"])
         self.assertEqual([], events)
 
+    def popup_sender(self, popups):
+        """Skyrim (4242) in front except for `popups` windows of other programs, each in front
+        for 3 foreground reads; events record what was sent and which PID was in front."""
+        state = {"reads": 0, "popups": list(popups)}
+        events = []
+        def foreground():
+            state["reads"] += 1
+            if state["popups"] and state["reads"] % 40 == 0:
+                state["popup_left"] = 3
+                state["popup_pid"] = state["popups"].pop(0)
+            if state.get("popup_left"):
+                state["popup_left"] -= 1
+                return state["popup_pid"]
+            return 4242
+        sender = wq.InputSender(4242, foreground_pid=foreground,
+                                send_scan=lambda code, up: events.append(("key", code, up, state.get("popup_left"))),
+                                send_mouse=lambda dx, dy: events.append(("mouse", dx, dy, state.get("popup_left"))),
+                                sleep=lambda s: None)
+        return sender, events
+
+    def test_a_brief_popup_pauses_the_walk_and_it_goes_on_when_skyrim_is_back(self):
+        sender, events = self.popup_sender([555])
+        result = wq.walk_phase(sender, wq.WALK_SECONDS, lambda: False)
+        self.assertEqual("DONE", result["status"])
+        self.assertFalse(result["refused"])
+        self.assertEqual(1, len(result["interruptions"]))
+        self.assertEqual(555, result["interruptions"][0]["thief_pid"])
+        # every key down was sent while Skyrim was in front
+        self.assertFalse([e for e in events if e[0] == "key" and e[2] is False and e[3]])
+
+    def test_more_popups_than_allowed_end_the_walk_as_not_foreground(self):
+        sender, _ = self.popup_sender([555] * (wq.WALK_MAX_INTERRUPTIONS + 1))
+        result = wq.walk_phase(sender, wq.WALK_SECONDS, lambda: False)
+        self.assertEqual("NOT_FOREGROUND", result["status"])
+        self.assertEqual(wq.WALK_MAX_INTERRUPTIONS, len(result["interruptions"]))
+
+    def test_a_health_failure_during_a_pause_fails_the_walk(self):
+        sender, _ = self.popup_sender([555])
+        # the guard counts each refusal: the process "exits" once the popup took the foreground
+        result = wq.walk_phase(sender, wq.WALK_SECONDS,
+                               lambda: "PROCESS_EXIT" if sender.refused else False)
+        self.assertEqual("FAILED", result["status"])
+        self.assertEqual("PROCESS_EXIT", result["failure"])
+        self.assertEqual([], result["interruptions"])
+
     def test_the_walk_holds_only_w_and_never_a_modifier_key(self):
         sender, events = self.sender(foreground=4242)
         result = wq.walk_phase(sender, wq.WALK_SECONDS, lambda: False)
@@ -2347,6 +2392,40 @@ class WorldCalibrationSmoke(WorldQaSmoke):
         self.assertEqual("PASS_UNATTENDED", result["status"])
         self.assertEqual([83.0],
                          result["checks"]["foreground_entire_walk"]["actual"]["lost_t"])
+        self.assertFalse(result["checks"]["foreground_entire_walk"]["passed"])
+
+    def test_a_loss_inside_a_recorded_pause_is_excused_and_passes(self):
+        data = self.world_fixture()
+        data["evidence"]["foreground"].extend([
+            {"t": 83, "skyrim": False}, {"t": 86, "skyrim": True}])
+        data["walk"]["interruptions"] = [{"lost_t": 82.6, "back_t": 85.9, "action": "forward",
+                                          "thief_pid": 555}]
+        result = wq.evaluate_world_calibration(data)
+        self.assertTrue(result["checks"]["foreground_entire_walk"]["passed"])
+        self.assertEqual("PASS", result["status"])
+
+    def test_pauses_that_do_not_cover_the_loss_or_run_long_are_not_pass(self):
+        cases = {
+            "outside": [{"lost_t": 60.0, "back_t": 62.0}],
+            "too_long": [{"lost_t": 82.0, "back_t": 82.0 + wq.WALK_FOREGROUND_RETURN_S + 5}],
+            "too_many": [{"lost_t": 82.6, "back_t": 85.9}] * (wq.WALK_MAX_INTERRUPTIONS + 1),
+            "malformed": [{"lost_t": "x", "back_t": 85.9}, {"lost_t": 82.6, "back_t": 85.9}],
+        }
+        for name, pauses in cases.items():
+            with self.subTest(name=name):
+                data = self.world_fixture()
+                data["evidence"]["foreground"].extend([
+                    {"t": 83, "skyrim": False}, {"t": 86, "skyrim": True}])
+                data["walk"]["interruptions"] = pauses
+                result = wq.evaluate_world_calibration(data)
+                self.assertFalse(result["checks"]["foreground_entire_walk"]["passed"])
+                self.assertNotEqual("PASS", result["status"])
+
+    def test_a_pause_does_not_excuse_skyrim_still_lost_at_walk_end(self):
+        data = self.world_fixture()
+        data["evidence"]["foreground"].append({"t": 83, "skyrim": False})
+        data["walk"]["interruptions"] = [{"lost_t": 82.6, "back_t": 85.9}]
+        result = wq.evaluate_world_calibration(data)
         self.assertFalse(result["checks"]["foreground_entire_walk"]["passed"])
 
     def test_idle_cpu_flat_not_pass_and_end_sample_required(self):

@@ -1282,10 +1282,33 @@ def evaluate_world_calibration(world, *, archival_replay=False):
     before = [value for t, value in events if start_t is not None and t <= start_t]
     lost = [t for t, value in events if start_t is not None and end_t is not None
             and start_t <= t <= end_t and value is False]
-    fg_ok = bool(before) and before[-1] is True and not lost and chronology
+    # A loss is excused only inside a pause the walker recorded: nothing was sent, Skyrim came
+    # back by itself within WALK_FOREGROUND_RETURN_S, and the tracker saw it back before walk_end.
+    pauses = []
+    raw_pauses = walk.get("interruptions")
+    pauses_ok = raw_pauses is None or (isinstance(raw_pauses, list) and
+                                       len(raw_pauses) <= WALK_MAX_INTERRUPTIONS)
+    for row in raw_pauses if isinstance(raw_pauses, list) else []:
+        lost_at = num(row.get("lost_t")) if isinstance(row, dict) else None
+        back_at = num(row.get("back_t")) if isinstance(row, dict) else None
+        if (lost_at is None or back_at is None or back_at < lost_at or
+                back_at - lost_at > WALK_FOREGROUND_RETURN_S + 2.0):
+            pauses_ok = False
+            continue
+        pauses.append((lost_at, back_at))
+    def excused(t):
+        return any(a - 1.5 <= t <= b + 1.5 for a, b in pauses)
+    unexcused = [t for t in lost if not excused(t)]
+    final_on = [value for t, value in events if end_t is not None and t <= end_t]
+    fg_ok = (bool(before) and before[-1] is True and not unexcused and pauses_ok and
+             (not lost or (final_on and final_on[-1] is True)) and chronology)
     check("foreground_entire_walk", fg_ok,
-          {"at_start": before[-1] if before else None, "lost_t": lost},
-          "Skyrim foreground at walk_start; no false transition through walk_end")
+          {"at_start": before[-1] if before else None, "lost_t": lost,
+           "excused_pauses": [[a, b] for a, b in pauses], "unexcused_lost_t": unexcused,
+           "pauses_valid": pauses_ok},
+          "Skyrim foreground at walk_start; every false transition through walk_end lies in a "
+          f"recorded pause of <= {WALK_FOREGROUND_RETURN_S:g}s that ended with Skyrim in front "
+          f"(at most {WALK_MAX_INTERRUPTIONS})")
 
     images = {row.get("label"): row.get("image") for row in
               (world.get("screenshots") or []) if isinstance(row, dict) and
@@ -1794,17 +1817,45 @@ WALK_PLAN = [("forward", lambda s: s.key("W", 2500), 2.5),
              ("turn-left", lambda s: s.mouse(-250, 0), 0.1),
              ("forward", lambda s: s.key("W", 2000), 2.0),
              ("turn-right-wide", lambda s: s.mouse(900, 0), 0.1)]
+# Another program may pop a window over Skyrim for a moment (the owner's own scheduled tasks
+# open a console every 5 minutes). The walk pauses, sends nothing, and goes on only when Skyrim
+# comes back to the foreground by itself; focus is never taken back.
+WALK_FOREGROUND_RETURN_S = 10.0
+WALK_MAX_INTERRUPTIONS = 3
+
+
+def _await_foreground(sender, check, limit_s, poll_s=0.25):
+    """After a ForegroundLost, wait up to `limit_s` for Skyrim to come back to the foreground on
+    its own. Nothing is sent and focus is never taken back: a brief window popped by another
+    program (a scheduled console, a toast) ends the pause; an owner who keeps another window in
+    front ends the walk. Returns (back, failure, thief_pid); `check` keeps running meanwhile."""
+    thief = sender._foreground_pid()
+    waited = 0.0
+    while waited < limit_s:
+        failure = check()
+        if failure:
+            return False, failure, thief
+        if sender._foreground_pid() == sender.pid:
+            return True, None, thief
+        sender._sleep(poll_s)
+        waited += poll_s
+    return sender._foreground_pid() == sender.pid, None, thief
 
 
 def walk_phase(sender, seconds, check, *, stamp=None, on_action=None):
     """Walk and turn for `seconds` (nominal), calling `check` after every action. Only W is held:
     no modifier key, so the owner's physical keys cannot combine with an injected one.
 
-    Returns {"seconds", "actions", "refused", "failure", "status", "log"}; refused=True means the
-    foreground guard stopped input (nothing was sent for the refused action) and status is
-    NOT_FOREGROUND. `log` has one {"t", "action"} per action (t from `stamp()`, when given); `on_action(name)`
-    is called before each action."""
-    result = {"seconds": 0.0, "actions": 0, "refused": False, "failure": None, "status": "DONE", "log": []}
+    Returns {"seconds", "actions", "refused", "failure", "status", "log", "interruptions"};
+    refused=True means the foreground guard stopped input (nothing was sent for the refused
+    action) and Skyrim did not return to the foreground within WALK_FOREGROUND_RETURN_S, or
+    more than WALK_MAX_INTERRUPTIONS pauses happened; status is then NOT_FOREGROUND. A pause
+    that ends with Skyrim back in front is recorded in `interruptions` ({"lost_t", "back_t",
+    "action", "thief_pid"}) and the walk goes on; the interrupted action is not counted. `log`
+    has one {"t", "action"} per action (t from `stamp()`, when given); `on_action(name)` is
+    called before each action."""
+    result = {"seconds": 0.0, "actions": 0, "refused": False, "failure": None, "status": "DONE",
+              "log": [], "interruptions": []}
     elapsed = 0.0
     while elapsed < seconds and not (result["refused"] or result["failure"]):
         for name, act, cost in WALK_PLAN:
@@ -1816,6 +1867,18 @@ def walk_phase(sender, seconds, check, *, stamp=None, on_action=None):
             try:
                 act(sender)
             except ForegroundLost:
+                lost_t = stamp() if stamp else None
+                if len(result["interruptions"]) < WALK_MAX_INTERRUPTIONS:
+                    back, failure, thief = _await_foreground(sender, check, WALK_FOREGROUND_RETURN_S)
+                    if failure:
+                        result["failure"] = failure
+                        break
+                    if back:
+                        result["interruptions"].append(
+                            {"lost_t": lost_t, "back_t": stamp() if stamp else None,
+                             "action": name, "thief_pid": thief})
+                        result["log"].append(dict(entry, interrupted=True))
+                        continue
                 result["refused"] = True
                 result["log"].append(dict(entry, refused=True))
                 break
@@ -2214,7 +2277,8 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
         walk = walk_phase(sender, walk_seconds, walk_check, stamp=since_launch,
                           on_action=lambda name: state.update(walk_action=name))
         state["walk_action"] = None
-        res["walk"] = {k: walk[k] for k in ("seconds", "actions", "refused", "status", "log")}
+        res["walk"] = {k: walk[k] for k in ("seconds", "actions", "refused", "status", "log",
+                                            "interruptions")}
         mark("walk_end")
         if walk["failure"]:
             return
