@@ -1573,6 +1573,41 @@ _PROTECTED = re.compile(r"<[^>]*>|%[-+#0-9.]*[a-zA-Z%]|\$[A-Za-z_][A-Za-z0-9_]*|
 _WORD = re.compile(r"[A-Za-z0-9']+")
 _MAX_TERM_WORDS = 8
 
+# Closed list of unambiguous English *function* words; only individual words
+# are suppressed. A multi-word term such as "Font Size" is never filtered
+# just because it contains one of these words. No fuzzy stemming or model
+# judgement: the rule is deterministic and version-independent.
+_GLOSSARY_STOPWORDS = frozenset("""
+    a an the i me my mine myself we us our ours ourselves you your yours
+    yourself yourselves he him his himself she her hers herself it its itself
+    they them their theirs themselves this these that those who whom whose
+    whoever what which whatever whichever someone anyone everyone nobody
+    somebody anybody everybody something anything everything nothing
+    each every either neither both all any some none few many much more most
+    another other others such several enough less little
+    of in on at to for from with by as into onto upon out off up down
+    over under above below across through between among around about
+    along against beside besides behind beyond before after during since
+    until till within without toward towards throughout underneath
+    and or but nor yet if than then because although though unless while
+    whereas whether so lest
+    am is are was were be been being do does did doing done have has had
+    having can could may might must shall should will would
+    not no yes oh ah uh um hmm hey hi okay ok oops alas aye
+""".split())
+
+
+def is_glossary_stopword(term):
+    """True only for a standalone function word (trailing punctuation ignored).
+
+    The original glossary may contain "Me." or "Your:"; neither may force a
+    literal translation in a long sentence. Proper/multiword names remain.
+    """
+    if not isinstance(term, str):
+        return False
+    word = term.strip().rstrip(".,!?;:…'\"’”)]}")
+    return word.casefold() in _GLOSSARY_STOPWORDS
+
 
 def protected_tokens(text):
     """Tokens a translation must keep: tags, printf/$KEY/{n} placeholders and numbers (sorted), plus
@@ -1594,7 +1629,8 @@ def glossary_index(entries, limit_words=_MAX_TERM_WORDS):
     index = {}
     for en, cht in entries.items():
         words = _WORD.findall(en)
-        if 0 < len(words) <= limit_words and len(en) <= 80 and en.strip() == en:
+        if (0 < len(words) <= limit_words and len(en) <= 80
+                and en.strip() == en and not is_glossary_stopword(en)):
             index.setdefault(" ".join(w.casefold() for w in words), (en, cht))
     return index
 
@@ -1610,7 +1646,8 @@ def glossary_hits(text, index, limit=14):
             if any(taken[start:start + size]):
                 continue
             found = index.get(" ".join(words[start:start + size]))
-            if found and found[0].casefold() != " ".join(words).casefold():
+            if (found and not is_glossary_stopword(found[0])
+                    and found[0].casefold() != " ".join(words).casefold()):
                 hits.append(list(found))
                 taken[start:start + size] = [True] * size
     return hits[:limit]

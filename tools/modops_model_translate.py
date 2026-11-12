@@ -107,6 +107,13 @@ def _is_validation_rejection(reason):
             any(reason.startswith(prefix) for prefix in _VALIDATION_REASONS))
 
 
+def _obsolete_function_word_rejection(reason):
+    """Recognize a historical false glossary rejection without changing rules_id."""
+    prefix = "glossary term not preserved: "
+    return (isinstance(reason, str) and reason.startswith(prefix)
+            and tr.is_glossary_stopword(reason[len(prefix):]))
+
+
 def _bsa_member(path, row):
     """Reuse the v105/LZ4 reader; never write extracted members to game Data."""
     packed = row["length"]
@@ -322,6 +329,10 @@ def check_answer(item, translated, *, taiwan=(), ambiguous=(), exact=None):
     if any(ch in tr.SIMPLIFIED_ONLY for ch in translated):
         return "simplified-only character remains"
     for term_en, term_zh in item.get("terms", ()):
+        # A function word is never an enforceable glossary term, even when
+        # present in an old exported prompt or supplied by a hostile agent.
+        if tr.is_glossary_stopword(term_en):
+            continue
         # Terms in a batch carry existing authoritative names. A model never
         # gets to substitute a per-mod synonym for the same known game term.
         # The word-token index can match "(Take)" against bare "Take".
@@ -341,7 +352,8 @@ def _batch_prompt(batch, *, retry_problems=None):
     items = [{"text": row["en"], "class": row.get("class"),
               "where": row.get("where"),
               "terms": [term for term in row.get("terms", [])
-                        if _term_appears(row["en"], term[0])]}
+                        if (not tr.is_glossary_stopword(term[0])
+                            and _term_appears(row["en"], term[0]))]}
              for row in batch]
     body = {
         "task": ("Translate player-visible Skyrim mod strings to Traditional "
@@ -974,7 +986,12 @@ def _evaluate_import(batch, answers, plan):
             continue
         if key in plan["learned"] and key not in plan["stale"]:
             continue  # Already accepted by an earlier import; never overwrite.
-        if (plan["rejection_runs"].get(_digest(key), {}).get("runs", 0) >= 2):
+        previous_failure = plan["rejection_runs"].get(_digest(key), {})
+        if _obsolete_function_word_rejection(previous_failure.get("reason")):
+            # The old two-strike counter was for a rule we no longer enforce.
+            # Preserve all other rejection counters and the unchanged rules ID.
+            plan["rejection_runs"].pop(_digest(key), None)
+        elif previous_failure.get("runs", 0) >= 2:
             rejected.append({"en": key, "reason": "SKIPPED_TWO_REJECTED_RUNS"})
             continue
         reason = check_answer(
@@ -1078,6 +1095,8 @@ def import_translation_answers(ctx, directory, *, scan=None,
     old_rejections = (old_rejections.get("rejected", [])
                       if isinstance(old_rejections, dict) else [])
     rejected_rows = [row for row in old_rejections if isinstance(row, dict)]
+    # The rejected file is a capped, replaceable REPORT, not accounting
+    # evidence: a live go may overwrite it between two identical imports.
     dirty = dictionary_dirty = any_changes = False
     pending_batches = 0
     seen_ids = set()
@@ -1145,11 +1164,33 @@ def import_translation_answers(ctx, directory, *, scan=None,
         prior = receipts.get(batch_id, {})
         if not isinstance(prior, dict):
             prior = {}
-        if (prior.get("source_sha256") == current_rules and
-                prior.get("answer_sha256") == answer_sha and
-                isinstance(prior.get("accepted_keys"), list) and
-                all(plan["learned"].get(key) == answers.get(key)
-                    for key in prior["accepted_keys"])):
+        same_answer = (prior.get("source_sha256") == current_rules
+                       and prior.get("answer_sha256") == answer_sha)
+        previously_accepted = (prior.get("accepted_keys", [])
+                               if same_answer and isinstance(
+                                   prior.get("accepted_keys"), list) else [])
+        # Only the profile receipt and rejected_runs are trusted. The queue's
+        # rejection report can be capped or replaced by a later live go.
+        previous_reasons = prior.get("rejected")
+        has_prior_reasons = isinstance(previous_reasons, dict)
+        prior_reasons = previous_reasons if has_prior_reasons else {}
+        retry_stopwords = any(
+            key in answers and key not in plan["learned"] and (
+                _obsolete_function_word_rejection(prior_reasons.get(key))
+                or _obsolete_function_word_rejection(
+                    rejection_runs.get(_digest(key), {}).get("reason")))
+            for key in answers)
+        # Legacy receipts had no per-key reasons. Recheck their unlearned
+        # answers once, even if a live model run has already cleared obsolete
+        # counters. An unchanged legacy answer was already counted.
+        recheck_legacy = (same_answer and not has_prior_reasons and
+                          any(row["en"] in answers
+                              and row["en"] not in plan["learned"]
+                              for row in batch))
+        if (same_answer and not retry_stopwords and not recheck_legacy
+                and isinstance(prior.get("accepted_keys"), list)
+                and all(plan["learned"].get(key) == answers.get(key)
+                        for key in previously_accepted)):
             summary["unchanged"] += 1
             continue
         summary["bound_files" if mode == "BOUND" else "fallback_files"] += 1
@@ -1167,16 +1208,23 @@ def import_translation_answers(ctx, directory, *, scan=None,
             plan["stale"].difference_update(accepted)
             for key in accepted:
                 rejection_runs.pop(_digest(key), None)
+            all_accepted = sorted(set(previously_accepted) | set(accepted))
             completed[batch_id] = {
-                "entries": len(accepted), "source_sha256": current_rules,
-                "accepted_sha256": _digest(sorted(accepted))}
+                "entries": len(all_accepted), "source_sha256": current_rules,
+                "accepted_sha256": _digest(all_accepted)}
             summary["accepted"] += len(accepted)
             summary["bound_accepted" if mode == "BOUND"
                     else "fallback_accepted"] += len(accepted)
             dictionary_dirty = True
         for failure in failures:
             key, reason = failure["en"], failure["reason"]
-            if _is_validation_rejection(reason):
+            if (_is_validation_rejection(reason) and not (
+                    same_answer and (
+                        not has_prior_reasons
+                        or prior_reasons.get(key) == reason))):
+                # A repeated answer cannot use up another R1 attempt for
+                # an identical reason. Historical receipts without reasons
+                # are conservatively exempt for all unchanged answers.
                 digest = _digest(key)
                 prior_count = rejection_runs.get(digest, {}).get("runs", 0)
                 rejection_runs[digest] = {
@@ -1192,7 +1240,10 @@ def import_translation_answers(ctx, directory, *, scan=None,
         receipts[batch_id] = {
             "source_sha256": current_rules,
             "answer_sha256": answer_sha,
-            "accepted_keys": sorted(accepted),
+            "accepted_keys": sorted(set(previously_accepted) | set(accepted)),
+            "rejected": {row["en"]: row["reason"] for row in failures
+                         if isinstance(row.get("en"), str)
+                         and isinstance(row.get("reason"), str)},
             "import_path": mode}
         dirty = any_changes = True
         pending_batches += 1
@@ -1301,7 +1352,8 @@ def translate_profile(ctx, *, state_dir=None, settings=None, scan=None,
         k: v for k, v in previous_rejections.items()
         if isinstance(k, str) and isinstance(v, dict)
         and v.get("source_sha256") == rules_id
-        and type(v.get("runs")) is int and 1 <= v["runs"] <= 2}
+        and type(v.get("runs")) is int and 1 <= v["runs"] <= 2
+        and not _obsolete_function_word_rejection(v.get("reason"))}
     state = dict(previous) if isinstance(previous, dict) else {}
     state.update({"schema": SCHEMA, "completed": current_completed,
                   "rejected_runs": rejection_runs})

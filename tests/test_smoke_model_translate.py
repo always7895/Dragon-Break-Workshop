@@ -80,6 +80,333 @@ class ModelTranslationSmoke(unittest.TestCase):
                 official_loader=lambda game, profile: self.official,
                 report=self.prints.append)
 
+    def test_glossary_stopwords_filter_prompt_and_answer_checks(self):
+        entries = {"Your": "你的", "his": "他的", "To": "前往",
+                   "her": "她的", "Me.": "我",
+                   "Font Size": "字體大小",
+                   "Cobalt Moth Talon": "鈷藍飛蛾之爪"}
+        index = tr.glossary_index(entries)
+        samples = [
+            ("Your", "Your lantern is ready."),
+            ("his", "his book is open on the table."),  # dropped illuminated T
+            ("To", "To enter the room, press the lever."),
+            ("her", "The candle is beside her."),
+            ("Me.", "Me. I want to read the story.")]
+        for word, source in samples:
+            with self.subTest(word=word):
+                self.assertTrue(tr.is_glossary_stopword(word))
+                self.assertNotIn(" ".join(word.lower().split()),
+                                 index)
+                self.assertFalse(any(
+                    tr.is_glossary_stopword(term[0])
+                    for term in tr.glossary_hits(source, index)))
+                # Even an older queue that contains a now-suppressed term
+                # cannot enforce it in check_answer.
+                row = {"en": source, "where": "BOOK.DESC Synthetic.esp",
+                       "terms": [[word, entries[word]]]}
+                self.assertIsNone(trans.check_answer(
+                    row, "這是正確且完整的繁體中文合成句子。"))
+                prompt = json.loads(trans._batch_prompt([{
+                    **row, "class": "EN"}]))
+                self.assertEqual([], prompt["items"][0]["terms"])
+        # Multiword phrases and proper names remain mandatory.
+        for term, source, chinese in (
+                ("Font Size", "Adjust Font Size in the menu.", "字體大小"),
+                ("Cobalt Moth Talon", "Take Cobalt Moth Talon.", "鈷藍飛蛾之爪")):
+            self.assertFalse(tr.is_glossary_stopword(term))
+            self.assertTrue(any(hit[0] == term
+                                for hit in tr.glossary_hits(source, index)))
+            self.assertEqual("glossary term not preserved: " + term,
+                             trans.check_answer(
+                                 {"en": source, "where": "BOOK.DESC Dummy.esp",
+                                  "terms": [[term, chinese]]},
+                                 "請使用替代說法而不加入專用名稱。"))
+            self.assertIsNone(trans.check_answer(
+                {"en": source, "where": "BOOK.DESC Dummy.esp",
+                 "terms": [[term, chinese]]},
+                "請保留" + chinese + "的官方名稱。"))
+
+    def test_old_bound_queue_prompt_and_rules_remain_importable(self):
+        """Old exported raw prompt bytes remain valid even with stopped terms."""
+        import hashlib
+        source = "Your Cobalt Moth Talon is ready."
+        self.official["entries"] = {
+            "Your": "你的", "Cobalt Moth Talon": "鈷藍飛蛾之爪"}
+        scan = fixture_scan(source)
+        queue = self.root / "old-prompt-bound"
+        self.export_queue(scan, queue)
+        in_file = queue / "in" / "00001.json"
+        old = json.loads(in_file.read_bytes().decode("utf-8"))
+        self.assertEqual(
+            [["Cobalt Moth Talon", "鈷藍飛蛾之爪"]],
+            old["items"][0]["terms"])
+        # Simulate an actual pre-stoplist export. The file and the hash in
+        # the profile are immutable evidence of that original old prompt.
+        old["items"][0]["terms"].insert(0, ["Your", "你的"])
+        old_bytes = json.dumps(old, ensure_ascii=False,
+                               separators=(",", ":")).encode("utf-8")
+        in_file.write_bytes(old_bytes)
+        state_file = self.profile / trans.STATE_FILE
+        state = trans._json(state_file)
+        trusted = state["exported_queues"][trans._queue_key(queue)]
+        original_rules = trusted["rules_id"]
+        trusted["files"]["00001.json"]["prompt_sha256"] = (
+            hashlib.sha256(old_bytes).hexdigest())
+        trans._save(state_file, state)
+        manifest = trans._json(queue / "manifest.json")
+        manifest["batches"][0]["prompt_sha256"] = (
+            hashlib.sha256(old_bytes).hexdigest())
+        trans._save(queue / "manifest.json", manifest)
+        (queue / "out" / "00001.json").write_text(
+            json.dumps({source: "鈷藍飛蛾之爪已準備就緒。"},
+                       ensure_ascii=False), encoding="utf-8")
+        self.assertEqual(original_rules,
+                         trans._queue_current_rules(
+                             self.ctx, self.profile,
+                             official_loader=lambda *a: self.official))
+        imported = self.import_queue(scan, queue)
+        self.assertEqual(1, imported["accepted"])
+        self.assertEqual(0, imported["malformed"])
+        self.assertEqual(
+            "鈷藍飛蛾之爪已準備就緒。",
+            tr.load_dictionary(self.profile / trans.LEARNED_FILE)[source])
+
+    def test_reimport_rechecks_old_function_word_rejections_idempotently(self):
+        """The same response SHA may gain an accepted string under a fixed rule."""
+        import hashlib
+        stale_source = "Your lantern is beside the synthetic lake."
+        already_good = "A zyloran qyrcan skellum is ready."
+        still_invalid = "Software settings"
+        answers = {
+            stale_source: "燈籠就在合成湖泊旁邊。",
+            already_good: "合成裝置已經準備就緒。",
+            still_invalid: "軟件設置"}
+        self.official["entries"] = {"Your": "你的"}
+        scan = fixture_scan(stale_source, already_good, still_invalid)
+        queue = self.root / "previously-rejected-queue"
+        self.export_queue(scan, queue)
+        output = queue / "out" / "00001.json"
+        output.write_text(json.dumps(answers, ensure_ascii=False),
+                          encoding="utf-8")
+        manifest = trans._json(queue / "manifest.json")
+        batch_id = manifest["batches"][0]["batch_id"]
+        rules_id = manifest["rules_id"]
+        old_glossary = "glossary term not preserved: Your"
+        current_bad_reason = trans.check_answer(
+            {"en": still_invalid, "terms": []}, answers[still_invalid],
+            taiwan=trans._taiwan_terms(), ambiguous=trans._ambiguous_examples())
+        self.assertIsNotNone(current_bad_reason)
+        self.assertTrue(trans._is_validation_rejection(current_bad_reason))
+        trans._save_profile_dictionary(
+            self.profile / trans.LEARNED_FILE,
+            {already_good: answers[already_good]})
+        state_path = self.profile / trans.STATE_FILE
+        state = trans._json(state_path)
+        state["rejected_runs"] = {
+            trans._digest(stale_source): {
+                "source_sha256": rules_id, "runs": 2, "reason": old_glossary},
+            trans._digest(still_invalid): {
+                "source_sha256": rules_id, "runs": 1,
+                "reason": current_bad_reason}}
+        state["imported_batches"] = {batch_id: {
+            "source_sha256": rules_id,
+            "answer_sha256": hashlib.sha256(output.read_bytes()).hexdigest(),
+            "accepted_keys": [already_good], "import_path": "BOUND"}}
+        trans._save(state_path, state)
+        rejected_path = self.profile / trans.REJECT_FILE
+        # A live go has since overwritten the capped rejection REPORT, as
+        # happened on the real profile at 16:16. Only profile state survives.
+        trans._save(rejected_path, {
+            "schema": trans.SCHEMA, "rejected_count": 0, "rejected": []})
+        first = self.import_queue(scan, queue)
+        self.assertEqual(1, first["accepted"])
+        self.assertEqual(1, first["rejected"],
+                         trans._json(rejected_path))
+        learned = tr.load_dictionary(self.profile / trans.LEARNED_FILE)
+        self.assertEqual(answers[stale_source], learned[stale_source])
+        self.assertEqual(answers[already_good], learned[already_good])
+        self.assertNotIn(still_invalid, learned)
+        after = trans._json(state_path)
+        self.assertNotIn(trans._digest(stale_source), after["rejected_runs"])
+        self.assertEqual(
+            1, after["rejected_runs"][trans._digest(still_invalid)]["runs"],
+            "same answer must not consume another rejection attempt")
+        self.assertEqual(
+            sorted((stale_source, already_good)),
+            sorted(after["imported_batches"][batch_id]["accepted_keys"]))
+        self.assertEqual(
+            {still_invalid: current_bad_reason},
+            after["imported_batches"][batch_id]["rejected"],
+            "future same-answer exemptions must live in the profile receipt")
+        rejection_after = trans._json(rejected_path)["rejected"]
+        self.assertEqual([still_invalid], [r["en"] for r in rejection_after])
+        state_bytes, rejected_bytes = state_path.read_bytes(), rejected_path.read_bytes()
+        again = self.import_queue(scan, queue)
+        self.assertEqual(1, again["unchanged"])
+        self.assertEqual(0, again["accepted"])
+        self.assertEqual(0, again["rejected"])
+        self.assertEqual(state_bytes, state_path.read_bytes())
+        self.assertEqual(rejected_bytes, rejected_path.read_bytes())
+
+    def test_g1_profile_receipt_survives_rejected_report_overwrite(self):
+        """A later go overwrote the reject report, but a modern receipt is authoritative."""
+        import hashlib
+        rescued = "his book is open near the fireplace."
+        bad = "Software settings"
+        previously_good = "A zyloran qyrcan skellum is ready."
+        translations = {
+            rescued: "這本書在壁爐旁打開著。",
+            bad: "軟件設置",
+            previously_good: "合成裝置已經準備就緒。"}
+        self.official["entries"] = {"his": "他的"}
+        scan = fixture_scan(rescued, bad, previously_good)
+        queue = self.root / "modern-profile-receipt"
+        self.export_queue(scan, queue)
+        manifest = trans._json(queue / "manifest.json")
+        batch_id, rules_id = (manifest["batches"][0]["batch_id"],
+                              manifest["rules_id"])
+        output = queue / "out" / "00001.json"
+        output.write_text(json.dumps(translations, ensure_ascii=False),
+                          encoding="utf-8")
+        old_bad_reason = trans.check_answer(
+            {"en": bad, "terms": []}, translations[bad],
+            taiwan=trans._taiwan_terms(), ambiguous=trans._ambiguous_examples())
+        old_function_reason = "glossary term not preserved: his"
+        self.assertTrue(trans._is_validation_rejection(old_bad_reason))
+        trans._save_profile_dictionary(self.profile / trans.LEARNED_FILE, {
+            previously_good: translations[previously_good]})
+        state_path = self.profile / trans.STATE_FILE
+        state = trans._json(state_path)
+        state["rejected_runs"] = {
+            trans._digest(rescued): {
+                "source_sha256": rules_id, "runs": 2,
+                "reason": old_function_reason},
+            trans._digest(bad): {
+                "source_sha256": rules_id, "runs": 1,
+                "reason": old_bad_reason}}
+        state["imported_batches"] = {batch_id: {
+            "source_sha256": rules_id,
+            "answer_sha256": hashlib.sha256(output.read_bytes()).hexdigest(),
+            "accepted_keys": [previously_good],
+            "rejected": {rescued: old_function_reason, bad: old_bad_reason},
+            "import_path": "BOUND"}}
+        trans._save(state_path, state)
+        # A later model run's report has no matching rows at all.
+        rejected_path = self.profile / trans.REJECT_FILE
+        trans._save(rejected_path, {
+            "schema": trans.SCHEMA, "rejected_count": 1,
+            "rejected": [{"batch_sha256": "unrelated",
+                          "en": "Another synthetic string",
+                          "reason": "UNEXPECTED_SOURCE_KEY"}]})
+        imported = self.import_queue(scan, queue)
+        self.assertEqual((1, 1), (imported["accepted"], imported["rejected"]))
+        saved = trans._json(state_path)
+        self.assertEqual(1, saved["rejected_runs"][trans._digest(bad)]["runs"])
+        self.assertNotIn(trans._digest(rescued), saved["rejected_runs"])
+        self.assertEqual({bad: old_bad_reason},
+                         saved["imported_batches"][batch_id]["rejected"])
+        again = self.import_queue(scan, queue)
+        self.assertEqual((1, 0, 0),
+                         (again["unchanged"], again["accepted"], again["rejected"]))
+        self.assertEqual(1, trans._json(
+            state_path)["rejected_runs"][trans._digest(bad)]["runs"])
+        # A new valid answer is a different SHA and may replace the previous
+        # rejection without weakening the previous successful translations.
+        translations[bad] = "軟體設定"
+        output.write_text(json.dumps(translations, ensure_ascii=False),
+                          encoding="utf-8")
+        changed = self.import_queue(scan, queue)
+        self.assertEqual(1, changed["accepted"])
+        self.assertNotIn(trans._digest(bad), trans._json(
+            state_path)["rejected_runs"])
+        self.assertEqual("軟體設定", tr.load_dictionary(
+            self.profile / trans.LEARNED_FILE)[bad])
+
+    def test_n2_live_model_releases_obsolete_stopword_defer(self):
+        """No live backend call; use a fake model to check deferred selection."""
+        source = "his book is open near the fireplace."
+        other = "Software settings"
+        self.official["entries"] = {"his": "他的"}
+        scan = fixture_scan(source, other)
+        queue = self.root / "live-clear-obsolete"
+        self.export_queue(scan, queue)
+        state_path = self.profile / trans.STATE_FILE
+        state = trans._json(state_path)
+        rules_id = trans._json(queue / "manifest.json")["rules_id"]
+        state["rejected_runs"] = {
+            trans._digest(source): {
+                "source_sha256": rules_id, "runs": 2,
+                "reason": "glossary term not preserved: his"},
+            trans._digest(other): {
+                "source_sha256": rules_id, "runs": 2,
+                "reason": "mainland vocabulary: 設置"}}
+        trans._save(state_path, state)
+        requested = []
+        def fake(job, prompt, **kwargs):
+            items = json.loads(prompt)["items"]
+            requested.extend(row["text"] for row in items)
+            return {"ok": True, "answer": {
+                source: "這本書在壁爐旁打開著。"}}
+        result = self.run_job(scan, fake, max_batches=5)
+        self.assertEqual(1, result["accepted_strings"])
+        self.assertEqual([source], requested,
+                         "obsolete stopword defer is cleared; mainland defer stays")
+        latest = trans._json(state_path)["rejected_runs"]
+        self.assertNotIn(trans._digest(source), latest)
+        self.assertEqual(2, latest[trans._digest(other)]["runs"])
+        self.assertEqual("這本書在壁爐旁打開著。", tr.load_dictionary(
+            self.profile / trans.LEARNED_FILE)[source])
+
+    def test_g1_legacy_receipt_after_live_cleared_stopword_counter(self):
+        """After live go cleared the obsolete counter, a legacy receipt still reopens."""
+        import hashlib
+        source = "Your lantern is beside the synthetic lake."
+        bad = "Software settings"
+        self.official["entries"] = {"Your": "你的"}
+        scan = fixture_scan(source, bad)
+        queue = self.root / "old-receipt-after-live"
+        self.export_queue(scan, queue)
+        manifest = trans._json(queue / "manifest.json")
+        batch_id, rules_id = (manifest["batches"][0]["batch_id"],
+                              manifest["rules_id"])
+        translations = {source: "燈籠就在合成湖泊旁邊。",
+                        bad: "軟件設置"}
+        output = queue / "out" / "00001.json"
+        output.write_text(json.dumps(translations, ensure_ascii=False),
+                          encoding="utf-8")
+        bad_reason = trans.check_answer(
+            {"en": bad, "terms": []}, translations[bad],
+            taiwan=trans._taiwan_terms(), ambiguous=trans._ambiguous_examples())
+        state_path = self.profile / trans.STATE_FILE
+        state = trans._json(state_path)
+        # The intervening live run removed the obsolete stopword entry;
+        # the different quality rejection and old receipt still survive.
+        state["rejected_runs"] = {
+            trans._digest(bad): {
+                "source_sha256": rules_id, "runs": 1,
+                "reason": bad_reason}}
+        state["imported_batches"] = {batch_id: {
+            "source_sha256": rules_id,
+            "answer_sha256": hashlib.sha256(output.read_bytes()).hexdigest(),
+            "accepted_keys": [], "import_path": "BOUND"}}
+        trans._save(state_path, state)
+        trans._save(self.profile / trans.REJECT_FILE, {
+            "schema": trans.SCHEMA, "rejected_count": 0, "rejected": []})
+        updated = self.import_queue(scan, queue)
+        self.assertEqual((1, 1), (updated["accepted"], updated["rejected"]))
+        latest = trans._json(state_path)
+        self.assertEqual(1, latest["rejected_runs"][trans._digest(bad)]["runs"])
+        self.assertEqual({bad: bad_reason},
+                         latest["imported_batches"][batch_id]["rejected"])
+        self.assertEqual(translations[source], tr.load_dictionary(
+            self.profile / trans.LEARNED_FILE)[source])
+        repeated = self.import_queue(scan, queue)
+        self.assertEqual((1, 0, 0),
+                         (repeated["unchanged"], repeated["accepted"],
+                          repeated["rejected"]))
+        self.assertEqual(1, trans._json(
+            state_path)["rejected_runs"][trans._digest(bad)]["runs"])
+
     def test_import_export_queue_matches_live_batch_prompts(self):
         rows = [{"text": "Synthetic viewport " + str(i) +
                  " glows beside the garden.", "mod": "Synthetic A"}
