@@ -28024,7 +28024,9 @@
    "version": "0.6",
    "file_name": "Water Effects Brightness and Reflection Fix-63862-0-6-1753307796.7z",
    "file_version": "0.6",
-   "plugins": [],
+   "plugins": [
+    "nchardak waterfall fix.esp"
+   ],
    "light": null,
    "category": "4 Lighting, weather, water, sky",
    "requires": [],
@@ -28038,8 +28040,8 @@
     "https://www.nexusmods.com/skyrimspecialedition/mods/63862",
     "https://api.nexusmods.com/v2/graphql"
    ],
-   "plugin_evidence": "Official modFileContents query, fileId649686, complete 85 records. No ESP/ESM/ESL or DLL indexed.",
-   "cht_evidence": "Official search 繁體 returned no hits; Traditional Chinese/CHT plus scoped Azurite/Morning Fogs/Lighting/Storm Lightning searches reviewed. Asset-only mods do not introduce readable text.",
+   "plugin_evidence": "Installed MO2 mod folder Water Effects Brightness and Reflection Fix 0.6 includes nchardak waterfall fix.esp and meshes (read-only inventory 2026-11-12); earlier official modFileContents fileId649686 index omitted the ESP.",
+   "cht_evidence": "Official search 繁體 returned no hits; Traditional Chinese/CHT plus scoped Azurite/Morning Fogs/Lighting/Storm Lightning searches reviewed. Plugin nchardak waterfall fix.esp is installed; no translation coverage is asserted.",
    "compatibility_notes": "Install before Slightly Brighter Water FX Fix126683. Keep existing Rally Water Foam textures; these are mesh fixes.",
    "enabled": true,
    "archive": "",

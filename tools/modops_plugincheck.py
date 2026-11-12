@@ -126,8 +126,9 @@ def scan_plugin(path):
     """Scan the entire TES4 structure and compressed payloads; no profile writes."""
     path = Path(path)
     report = {"plugin": path.name, "path": str(path), "errors": [], "review": [],
-              "records": 0, "vmad": 0, "compressed": 0, "masters": [],
-              "vmad_errors": []}
+              "watch": [], "records": 0, "form43_records": 0,
+              "tes4_form_version": None, "hedr_version": None,
+              "vmad": 0, "compressed": 0, "masters": [], "vmad_errors": []}
     try:
         size = path.stat().st_size
         with path.open("rb") as f:
@@ -135,13 +136,27 @@ def scan_plugin(path):
             report["masters"] = header["masters"]
             f.seek(0)
             header_bytes = f.read(24)
-            if len(header_bytes) == 24 and struct.unpack_from("<H", header_bytes, 20)[0] == 43:
+            tes4_form = struct.unpack_from("<H", header_bytes, 20)[0]
+            hedr = header["version"]
+            report["tes4_form_version"] = tes4_form
+            report["hedr_version"] = hedr
+            # HEDR 0.94 is the classic Skyrim LE header; >=1.7 is SE.
+            # A TES4 record with form <44 but HEDR >=1.7 is an SE port
+            # needing an informational WATCH, not an Oldrim REVIEW.
+            if hedr is not None and hedr < 1.7:
                 report["review"].append("FORM_VERSION_43_OLDRIM")
+            elif tes4_form < 44:
+                if hedr is not None and hedr >= 1.7:
+                    report["watch"].append("TES4_FORM_BELOW_44_WITH_SSE_HEDR")
+                else:
+                    report["review"].append("FORM_VERSION_43_OLDRIM")
             with mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as mm:
                 for pos, kind, flags, formid, end, _ in iter_records(mm, size, header["start"]):
                     report["records"] += 1
-                    if struct.unpack_from("<H", mm, pos + 20)[0] == 43 and not report["review"]:
-                        report["review"].append("FORM_VERSION_43_OLDRIM")
+                    # Existing Skyrim SE records may retain vanilla form <44,
+                    # including NAVM, NPC_ and overrides: informational only.
+                    if struct.unpack_from("<H", mm, pos + 20)[0] < 44:
+                        report["form43_records"] += 1
                     raw = mm[pos + 24:end]
                     try:
                         if flags & COMPRESSED:
@@ -168,7 +183,8 @@ def scan_plugin(path):
     except (OSError, ValueError, PluginError, struct.error) as exc:
         report["errors"].append(f"SCAN_UNREADABLE: {type(exc).__name__}: {exc}")
     report["status"] = ("MALFORMED" if report["errors"] else
-                        "REVIEW" if report["review"] else "PASS")
+                        "REVIEW" if report["review"] else
+                        "WATCH" if report["watch"] else "PASS")
     return report
 
 
@@ -204,6 +220,12 @@ def gate(ctx, *, fix=False, scan_one=scan_plugin, output=True, sleeper=time.slee
     """
     import modops
     active, visible = profile_winners(ctx)
+    # go runs several safety gates on the same Context; their identical
+    # advisory lines should appear once, while every pass still scans/writes.
+    reported = getattr(ctx, "_plugincheck_logged", None)
+    if reported is None:
+        reported = set()
+        ctx._plugincheck_logged = reported
     scanned = []
     for name in active:
         winner = visible.get(name.casefold())
@@ -229,9 +251,16 @@ def gate(ctx, *, fix=False, scan_one=scan_plugin, output=True, sleeper=time.slee
                     row.setdefault("review", []).append(
                         "SCAN_UNREADABLE_OR_NON_VMAD_STRUCTURE_NOT_DEACTIVATED")
         scanned.append(row)
-        if row.get("status") != "PASS":
+        # Log identical findings once per go, but surface status OR reason
+        # changes on subsequent gates (for example WATCH -> MALFORMED).
+        reasons = tuple(str(reason) for field in ("errors", "review", "watch")
+                        for reason in (row.get(field) or ()))
+        finding = (name.casefold(), row.get("status"), reasons)
+        if row.get("status") != "PASS" and finding not in reported:
             print(f"[plugincheck] {name}: {row['status']} "
-                  + "; ".join(row.get("errors") or row.get("review") or []))
+                  + "; ".join(row.get("errors") or row.get("review") or
+                              row.get("watch") or []))
+            reported.add(finding)
     to_disable = [row for row in scanned if _deactivatable(row)]
     blocked = []
     for row in to_disable:
@@ -250,6 +279,8 @@ def gate(ctx, *, fix=False, scan_one=scan_plugin, output=True, sleeper=time.slee
         "disabled_plugins": [],
         "disabled_providers": [],
         "review": [row["plugin"] for row in scanned if row.get("status") == "REVIEW"],
+        "watch": [row["plugin"] for row in scanned if row.get("status") == "WATCH"],
+        "form43_records": sum(row.get("form43_records", 0) for row in scanned),
         "status": "BLOCKED_DEPENDENCY" if blocked and fix else "PASS"
     }
     if blocked and fix:
@@ -278,8 +309,11 @@ def gate(ctx, *, fix=False, scan_one=scan_plugin, output=True, sleeper=time.slee
                 if row["plugin"].casefold() in {p.casefold() for p in report["disabled"]}
             ]
             report["status"] = "DEACTIVATED"
-    if report["status"] == "PASS" and (report["review"] or to_disable):
-        report["status"] = "REVIEW"
+    if report["status"] == "PASS":
+        if report["review"] or to_disable:
+            report["status"] = "REVIEW"
+        elif report["watch"]:
+            report["status"] = "WATCH"
     if output:
         modops.write_json(Path(ctx.profile_dir) / "modops-plugincheck.json", report)
     return report

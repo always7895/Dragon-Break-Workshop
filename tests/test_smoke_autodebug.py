@@ -113,8 +113,57 @@ class VmadParser(unittest.TestCase):
             self.assertEqual("MALFORMED", pc.scan_plugin(path)["status"])
             binary = bytearray(plugin_bytes(sub(b"VMAD", script())))
             struct.pack_into("<H", binary, 20, 43)
+            # A legacy TES4 form with genuinely Oldrim HEDR still reviews.
+            # HEDR is the TES4 subrecord payload at offset 24 + 6.
+            struct.pack_into("<f", binary, 30, 0.94)
             path.write_bytes(binary)
             self.assertEqual("REVIEW", pc.scan_plugin(path)["status"])
+
+    def test_sse_tes4_with_old_form_records_is_pass_and_informational(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "Override.esp"
+            binary = bytearray(plugin_bytes(sub(b"VMAD", script())))
+            tes4_data_size = struct.unpack_from("<I", binary, 4)[0]
+            # One ordinary record copied from an SSE master retains form 43.
+            struct.pack_into("<H", binary, 24 + tes4_data_size + 20, 43)
+            path.write_bytes(binary)
+            report = pc.scan_plugin(path)
+            self.assertEqual("PASS", report["status"], report)
+            self.assertEqual([], report["review"])
+            self.assertEqual([], report["watch"])
+            self.assertEqual(44, report["tes4_form_version"])
+            self.assertGreaterEqual(report["hedr_version"], 1.7)
+            self.assertEqual(1, report["records"])
+            self.assertEqual(1, report["form43_records"])
+
+    def test_sse_tes4_with_oldrim_hedr_is_review(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "OldrimHedr.esp"
+            binary = bytearray(plugin_bytes(sub(b"VMAD", script())))
+            # HEDR is a float at the first TES4 subrecord payload.
+            struct.pack_into("<f", binary, 24 + 6, 0.94)
+            path.write_bytes(binary)
+            report = pc.scan_plugin(path)
+            self.assertEqual("REVIEW", report["status"])
+            self.assertIn("FORM_VERSION_43_OLDRIM", report["review"])
+            self.assertEqual([], report["watch"])
+            self.assertEqual(44, report["tes4_form_version"])
+            self.assertLess(report["hedr_version"], 1.7)
+            self.assertEqual(0, report["form43_records"])
+
+    def test_header_form43_sse_hedr_is_watch_not_oldrim_review(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "HeaderPort.esp"
+            binary = bytearray(plugin_bytes(sub(b"VMAD", script())))
+            struct.pack_into("<H", binary, 20, 43)
+            path.write_bytes(binary)
+            report = pc.scan_plugin(path)
+            self.assertEqual("WATCH", report["status"])
+            self.assertEqual([], report["review"])
+            self.assertEqual(["TES4_FORM_BELOW_44_WITH_SSE_HEDR"], report["watch"])
+            self.assertEqual(43, report["tes4_form_version"])
+            self.assertGreaterEqual(report["hedr_version"], 1.7)
+            self.assertEqual(0, report["form43_records"])
 
     def test_master_dependency_blocks_deactivation(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -360,6 +409,75 @@ class GateFixSmoke(FakeMO2, unittest.TestCase):
             result = pc.gate(self.ctx, fix=fix, scan_one=inspect,
                              sleeper=sleeper or (lambda seconds: None))
         return result
+
+    def test_sse_header_watch_is_nonblocking_reported_once_per_go(self):
+        watch = {"status": "WATCH", "watch": ["TES4_FORM_BELOW_44_WITH_SSE_HEDR"],
+                 "errors": [], "review": [], "masters": [], "vmad_errors": [],
+                 "form43_records": 1428, "records": 1428}
+        with mock.patch("builtins.print") as printed:
+            first = self.fake_gate({"Bad.esp": watch}, fix=False)
+            second = self.fake_gate({"Bad.esp": watch}, fix=False)
+        for report in (first, second):
+            self.assertEqual("WATCH", report["status"])
+            self.assertEqual([], report["review"])
+            self.assertEqual(["Bad.esp"], report["watch"])
+            self.assertEqual(1428, report["form43_records"])
+            self.assertEqual([], report["disabled"])
+        notices = [call.args[0] for call in printed.call_args_list
+                   if call.args and str(call.args[0]).startswith("[plugincheck] Bad.esp:")]
+        self.assertEqual(1, len(notices))  # two go passes, one log line
+        self.assertIn("WATCH", notices[0])
+        self.assertIn("TES4_FORM_BELOW_44_WITH_SSE_HEDR", notices[0])
+        self.assertEqual("WATCH", modops.load_json(
+            self.ctx.profile_dir / "modops-plugincheck.json")["status"])
+
+    def test_changed_plugincheck_finding_logs_watch_then_malformed(self):
+        watch = {"status": "WATCH", "watch": ["TES4_FORM_BELOW_44_WITH_SSE_HEDR"],
+                 "errors": [], "review": [], "masters": [], "vmad_errors": []}
+        malformed = {"status": "MALFORMED", "watch": [], "review": [],
+                     "errors": ["QUST 0x00000800 VmadError: invalid property"],
+                     "vmad_errors": ["QUST 0x00000800 VmadError: invalid property"],
+                     "masters": []}
+        with mock.patch("builtins.print") as printed:
+            first = self.fake_gate({"Bad.esp": watch}, fix=False)
+            self.fake_gate({"Bad.esp": watch}, fix=False)  # identical repeat
+            changed = self.fake_gate({"Bad.esp": malformed}, fix=False)
+            self.fake_gate({"Bad.esp": malformed}, fix=False)  # identical repeat
+        notices = [call.args[0] for call in printed.call_args_list
+                   if call.args and str(call.args[0]).startswith("[plugincheck] Bad.esp:")]
+        self.assertEqual(2, len(notices), notices)
+        self.assertIn("WATCH TES4_FORM_BELOW_44_WITH_SSE_HEDR", notices[0])
+        self.assertIn("MALFORMED QUST 0x00000800 VmadError", notices[1])
+        self.assertEqual("WATCH", first["scanned"][0]["status"])
+        self.assertEqual("MALFORMED", changed["scanned"][0]["status"])
+        self.assertEqual(["Bad.esp"], changed["malformed"])
+        self.assertEqual("MALFORMED", modops.load_json(
+            self.ctx.profile_dir / "modops-plugincheck.json")["scanned"][0]["status"])
+
+    def test_changed_plugincheck_reason_logs_again_without_status_change(self):
+        row = {"status": "WATCH", "errors": [], "review": [], "masters": [],
+               "vmad_errors": [], "watch": ["TES4_FORM_BELOW_44_WITH_SSE_HEDR"]}
+        changed = dict(row, watch=["DIFFERENT_WATCH_REASON"])
+        with mock.patch("builtins.print") as printed:
+            self.fake_gate({"Bad.esp": row}, fix=False)
+            self.fake_gate({"Bad.esp": changed}, fix=False)
+            self.fake_gate({"Bad.esp": changed}, fix=False)
+        notices = [call.args[0] for call in printed.call_args_list
+                   if call.args and str(call.args[0]).startswith("[plugincheck] Bad.esp:")]
+        self.assertEqual(2, len(notices), notices)
+        self.assertIn("TES4_FORM_BELOW_44_WITH_SSE_HEDR", notices[0])
+        self.assertIn("DIFFERENT_WATCH_REASON", notices[1])
+
+    def test_water_effects_plugin_catalogue_matches_verified_install(self):
+        catalogue = modops.load_json(modops.ROOT / "config" / "modlist-catalog.json")
+        rows = [row for row in catalogue["entries"]
+                if row.get("name") == "Water Effects Brightness and Reflection Fix 0.6"]
+        self.assertEqual(1, len(rows))
+        entry = rows[0]
+        self.assertEqual((63862, 649686), (entry["modid"], entry["fileid"]))
+        self.assertEqual(["nchardak waterfall fix.esp"], entry["plugins"])
+        self.assertIn("installed mo2 mod folder",
+                      entry["plugin_evidence"].casefold())
 
     def test_proven_vmad_disables_plugin_not_entire_mod(self):
         row = {"status": "MALFORMED", "errors": ["QUST VmadError: truncated VMAD"],
