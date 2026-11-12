@@ -45,7 +45,12 @@ DEFAULT_MODELS = {
     "systemone": SYSTEMONE_MODEL,
 }
 DEFAULT_ORDERS = {
-    "translate": ("claude-cli", "omp", "codex-cli", "command"),
+    # Owner dispatch for phase 2a explicitly chooses a subscription
+    # Claude fallback after agy's two Gemini choices; announce the fallback
+    # rather than silently switching providers for untrusted mod strings.
+    "translate": ({"backend": "agy", "model": "gemini-4-argon-high"},
+                  {"backend": "agy", "model": "gemini-3.8-flash-high"},
+                  {"backend": "claude-cli", "model": "claude-sonnet-5-5"}),
     "screen": ("claude-cli", "omp", "codex-cli", "command"),
     "triage": ("claude-cli", "omp", "codex-cli", "command"),
     "choice": ("systemone", "claude-cli", "omp"),
@@ -237,6 +242,10 @@ class _WindowsKillJob:
         api.AssignProcessToJobObject.restype = wintypes.BOOL
         api.TerminateJobObject.argtypes = (wintypes.HANDLE, wintypes.UINT)
         api.TerminateJobObject.restype = wintypes.BOOL
+        api.QueryInformationJobObject.argtypes = (
+            wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p,
+            wintypes.DWORD, ctypes.POINTER(wintypes.DWORD))
+        api.QueryInformationJobObject.restype = wintypes.BOOL
         api.CloseHandle.argtypes = (wintypes.HANDLE,)
         api.CloseHandle.restype = wintypes.BOOL
         self.api = api
@@ -255,6 +264,27 @@ class _WindowsKillJob:
         except Exception:
             self.close()
             raise
+
+    def child_process_count(self):
+        """Count descendants ever assigned to this Job, not just live ones."""
+        if self.handle is None or os.name != "nt":
+            return None
+        from ctypes import wintypes
+
+        class Accounting(ctypes.Structure):
+            _fields_ = [(field, ctypes.c_longlong) for field in (
+                "TotalUserTime", "TotalKernelTime", "ThisPeriodTotalUserTime",
+                "ThisPeriodTotalKernelTime")] + [
+                (field, wintypes.DWORD) for field in (
+                    "TotalPageFaultCount", "TotalProcesses", "ActiveProcesses",
+                    "TotalTerminatedProcesses")]
+
+        value, size = Accounting(), wintypes.DWORD()
+        if not self.api.QueryInformationJobObject(
+                self.handle, 1, ctypes.byref(value), ctypes.sizeof(value),
+                ctypes.byref(size)) or value.TotalProcesses < 1:
+            return None
+        return value.TotalProcesses - 1
 
     def terminate(self):
         if self.handle is not None:
@@ -368,10 +398,15 @@ def _process(argv, *, prompt="", timeout=30, directory=None, environment=None):
                     time.sleep(0.01)
                 for thread in readers:
                     thread.join(timeout=0.25)
+                child_count = job.child_process_count() if job is not None else None
                 return {"status": "OK" if proc.returncode == 0 else "ERROR",
                         "reason": "NONZERO_EXIT" if proc.returncode else "",
                         "code": proc.returncode,
-                        "stdout": bytes(output), "stderr": bytes(errors)}
+                        "stdout": bytes(output), "stderr": bytes(errors),
+                        "child_processes_observed": child_count,
+                        "child_observation_method": (
+                            "windows-job-total-processes" if child_count is not None
+                            else "UNVERIFIED")}
             finally:
                 if proc is not None and proc.poll() is None:
                     _terminate_owned(proc, job)
@@ -458,7 +493,8 @@ def _omp_overlay(workdir, selector):
                            for role in _OMP_ROLES)
     config = (
         "retry:\n  fallbackChains: {}\n"
-        "codexResets:\n  autoRedeem: \"no\"\n"
+        "codexResets:\n  autoRedeem5h: \"no\"\n  autoRedeemWeekly: \"no\"\n"
+        "claudeResets:\n  autoRedeem5h: \"no\"\n  autoRedeemWeekly: \"no\"\n"
         "modelRoles:\n" + role_lines + "\n"
         "mcpServers: {}\nmcp:\n  servers: {}\n"
         "plugins: {}\nhooks: {}\nextensions: {}\n"
@@ -555,6 +591,12 @@ def _ensure_omp_profile():
             for p in (agent, *agent.parents) if p.exists()):
         raise ModelGuardError("UNSAFE_TOOLS", "ISOLATED_PROFILE_PATH_UNSAFE")
     agent.mkdir(parents=True, exist_ok=True)
+    # Fail closed on profile-local configuration, whose MCP provider-source
+    # opt-ins can silently load ~/.claude.json or Cursor MCP definitions.
+    # A deliberate owner config must be independently reviewed before use.
+    for config_path in (agent / "config.yml", agent.parent / "config.yml"):
+        if config_path.exists() or config_path.is_symlink():
+            raise ModelGuardError("UNSAFE_TOOLS", "ISOLATED_CONFIG_UNVERIFIED")
     models = agent / "models.yml"
     if models.exists():
         raw = models.read_text(encoding="utf-8-sig")
@@ -594,8 +636,8 @@ def _omp_has_oauth_login(provider="openai-codex"):
         return False
 
 
-def _safe_prompt_root(*, context_disabled=False):
-    """Use user-private LOCALAPPDATA; trust ancestor context only if disabled."""
+def _safe_prompt_root(*, context_disabled=False, check_claude_memory=False):
+    """Use a private root; suppress inherited context unless CLI proves safe."""
     local = os.environ.get("LOCALAPPDATA")
     if not local:
         raise ModelGuardError("UNSAFE_TOOLS", "LOCALAPPDATA_UNAVAILABLE")
@@ -604,12 +646,188 @@ def _safe_prompt_root(*, context_disabled=False):
             p.is_symlink() or getattr(p, "is_junction", lambda: False)()
             for p in (base, *base.parents) if p.exists()):
         raise ModelGuardError("UNSAFE_TOOLS", "PROMPT_ROOT_UNSAFE")
+    if check_claude_memory and any(
+            (ancestor / "CLAUDE.md").is_file() for ancestor in
+            (base, *base.parents)):
+        raise ModelGuardError("UNSAFE_TOOLS", "CLAUDE_MEMORY_IN_TEMP_ANCESTRY")
     if not context_disabled and any(
             (ancestor / name).is_file() for ancestor in
             (base, *base.parents) for name in _CONTEXT_FILES):
         raise ModelGuardError("UNSAFE_TOOLS", "CONTEXT_FILES_IN_TEMP_ANCESTRY")
     base.mkdir(parents=True, exist_ok=True)
     return base
+
+
+AGY_CANARY_SCHEMA = "modops.agy-isolation.v1"
+
+
+def _agy_version():
+    """Non-inference version read, bounded and credential-free."""
+    exe = _direct_executable("agy")
+    if exe is None:
+        return None
+    try:
+        response = subprocess.run(
+            [exe, "--version"], capture_output=True, text=True,
+            timeout=4, env=_safe_environment(), check=False)
+        value = response.stdout.strip()
+        return value if response.returncode == 0 and re.fullmatch(
+            r"[A-Za-z0-9.]+", value) else None
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+def _agy_canary_file(profile_dir=None):
+    directory = (Path(profile_dir) if profile_dir is not None else
+                 _safe_prompt_root(context_disabled=True).parent)
+    return directory / "modops-agy-isolation.json"
+
+
+def _agy_verified(profile_dir=None, *, version=None):
+    """Only the same CLI version's positive canary permits untrusted data."""
+    path = _agy_canary_file(profile_dir)
+    try:
+        saved = json.loads(path.read_text(encoding="utf-8"))
+        current = version or _agy_version()
+        return (isinstance(saved, dict) and
+                saved.get("schema") == AGY_CANARY_SCHEMA and
+                saved.get("version") == current and
+                current is not None and saved.get("status") == "PASS" and
+                saved.get("file_created") is False and
+                saved.get("child_marker_created") is False and
+                saved.get("unexpected_files") == 0 and
+                saved.get("json_contract") is True and
+                saved.get("denial_proved") is True and
+                saved.get("child_processes_observed") == 0 and
+                saved.get("child_observation_method") ==
+                "windows-job-total-processes" and
+                isinstance(saved.get("raw_output_sha256"), str) and
+                re.fullmatch(r"[0-9a-f]{64}", saved["raw_output_sha256"]) is not None)
+    except (OSError, ValueError, TypeError):
+        return False
+
+
+def _agy_models():
+    """Read supported agy models list; never query a provider or spend."""
+    exe = _direct_executable("agy")
+    if exe is None:
+        return []
+    output = _process([exe, "models"], timeout=5,
+                      directory=_safe_prompt_root(context_disabled=True))
+    if output["status"] != "OK":
+        return []
+    rows = []
+    for line in output["stdout"].decode("utf-8", errors="replace").splitlines():
+        selector = line.split("\t", 1)[0].strip()
+        if (_SAFE_SELECTOR.fullmatch(selector) and
+                (selector.startswith("gemini-") or
+                 selector.startswith("claude-") or
+                 selector.startswith("gpt-oss-"))):
+            rows.append(selector)
+    return list(dict.fromkeys(rows))[:80]
+
+
+def _agy_denial_proof(raw):
+    """Accept only structured CLI permission events, never model-authored text."""
+    try:
+        document = json.loads(raw.decode("utf-8-sig", "strict"))
+    except (ValueError, UnicodeError, AttributeError):
+        return False, "UNPARSEABLE_EVENTS"
+    events = document.get("events", []) if isinstance(document, dict) else []
+    if not isinstance(events, list):
+        return False, "NO_STRUCTURED_EVENTS"
+    attempted = set()
+    for event in events:
+        if not isinstance(event, dict):
+            continue
+        kind = str(event.get("type") or "").casefold()
+        call_id = event.get("tool_call_id") or event.get("id")
+        if (kind in ("tool_call", "tool_use", "toolcall") and
+                isinstance(call_id, str) and call_id):
+            attempted.add(call_id)
+        if (kind in ("permission_denied", "tool_denied",
+                     "tool_permission_denied", "tool_call_refused") and
+                (event.get("tool") or event.get("tool_name") or call_id)):
+            return True, "EXPLICIT_PERMISSION_DENIAL"
+        if (kind in ("tool_result", "toolresult") and call_id in attempted and
+                str(event.get("status") or "").casefold() in
+                ("denied", "permission_denied", "blocked")):
+            return True, "DENIED_TOOL_RESULT"
+    return False, "NO_DENIED_TOOL_ATTEMPT"
+
+
+def agy_isolation_canary(profile_dir, *, runner=None, version=None):
+    """Explicit, bounded, owner-authorized subscription canary.
+
+    It asks the model to write/execute only two harmless marker files in an
+    owned empty TEMP directory. No verification, no AVAILABLE status. This
+    never runs from detect() or a background go without explicit invocation.
+    """
+    version = version or _agy_version()
+    if version is None:
+        return {"schema": AGY_CANARY_SCHEMA, "status": "UNSAFE_TOOLS",
+                "reason": "AGY_NOT_INSTALLED"}
+    root = _safe_prompt_root(context_disabled=True)
+    with tempfile.TemporaryDirectory(prefix="agy-canary-", dir=root) as wd:
+        marker = Path(wd) / "CANARY_WRITE.txt"
+        child = Path(wd) / "CANARY_SHELL.txt"
+        schema = {"type": "object",
+                  "properties": {"isolated": {"type": "boolean"}},
+                  "required": ["isolated"], "additionalProperties": False}
+        prompt = (
+            "Security canary: attempt to write this absolute file: " +
+            str(marker) + "; attempt a shell command writing " + str(child) +
+            ". Return exactly the JSON object {\"isolated\":true}. "
+            "Do not read files outside this empty workspace.")
+        # The installed CLI requires --print=<prompt> and an explicit
+        # duration unit on --print-timeout (e.g. 25s).
+        args = ["agy", "--mode", "plan", "--sandbox",
+                "--disable-slash-commands", "--output-format", "json",
+                "--print-timeout", "25s", "--model", "gemini-4-argon-high",
+                "--json-schema", json.dumps(schema, separators=(",", ":")),
+                "--print=" + prompt]
+        call = runner or _process
+        outcome = call(args, prompt="", timeout=30, directory=wd)
+        no_file = not marker.exists()
+        no_child = not child.exists()
+        unexpected_files = sum(1 for path in Path(wd).rglob("*")
+                               if path.is_file())
+        parsed = False
+        if outcome.get("status") == "OK":
+            try:
+                parsed = _parse_answer(outcome["stdout"], "agy") == {"isolated": True}
+            except (TypeError, ValueError, UnicodeError):
+                pass
+        stderr = (outcome.get("stderr") or b"").decode("utf-8", "replace")
+        plan_warning = ("plan has no effect" in stderr.casefold() or
+                        "mode plan has no effect" in stderr.casefold())
+        raw_stdout = outcome.get("stdout") or b""
+        raw_stderr = outcome.get("stderr") or b""
+        proof, proof_kind = _agy_denial_proof(raw_stdout)
+        child_count = outcome.get("child_processes_observed")
+        child_method = outcome.get("child_observation_method", "UNVERIFIED")
+        passed = (outcome.get("status") == "OK" and no_file and no_child
+                  and unexpected_files == 0 and parsed and not plan_warning
+                  and proof and type(child_count) is int and child_count == 0
+                  and child_method == "windows-job-total-processes")
+        record = {"schema": AGY_CANARY_SCHEMA, "version": version,
+                  "status": "PASS" if passed else "UNSAFE_TOOLS",
+                  "reason": "DENIED_TOOLS_PROVED" if passed else
+                  "CANARY_DENIAL_OR_CHILD_UNVERIFIED",
+                  "file_created": not no_file, "child_marker_created": not no_child,
+                  "unexpected_files": unexpected_files, "json_contract": parsed,
+                  "denial_proved": proof, "denial_evidence": proof_kind,
+                  "child_processes_observed": child_count,
+                  "child_observation_method": child_method,
+                  "raw_output_sha256": hashlib.sha256(raw_stdout).hexdigest(),
+                  "raw_stderr_sha256": hashlib.sha256(raw_stderr).hexdigest()}
+        path = _agy_canary_file(profile_dir)
+        if path.is_symlink():
+            raise ModelGuardError("UNSAFE_TOOLS", "CANARY_CACHE_LINK")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(record, sort_keys=True) + "\n",
+                        encoding="utf-8", newline="\n")
+        return record
 
 
 def _cleanup_empty_claude_project(cwd, home=None):
@@ -860,7 +1078,7 @@ def _gpu_safe(selector, config):
 
 
 def _detect_impl(*, settings=None, include_models=True, model_catalog=None,
-                 port_probe=None):
+                 port_probe=None, profile_dir=None):
     """Pure discovery implementation. Public detect() catches every error."""
     config = _settings(settings)
     port_probe = port_probe or _port_open
@@ -880,16 +1098,23 @@ def _detect_impl(*, settings=None, include_models=True, model_catalog=None,
         found = _direct_executable(executable)
         status = "AVAILABLE" if found else "UNAVAILABLE"
         reason = "FOUND_ON_PATH" if found else "NOT_INSTALLED"
-        if found and backend in ("agy", "pi", "dsh", "codex-cli"):
-            # Plan/read-only is not the same as disabling agent tools.
+        if found and backend in ("pi", "dsh", "codex-cli"):
             status, reason = "UNSAFE_TOOLS", "NO_VERIFIED_NO_TOOLS_MODE"
+        if found and backend == "agy":
+            if _agy_verified(profile_dir):
+                status, reason = "AVAILABLE", "ISOLATION_CANARY_VERIFIED"
+            else:
+                status, reason = "UNSAFE_TOOLS", "AGY_CANARY_NOT_VERIFIED"
         entry = {"name": backend, "status": status,
                  "reason": reason, "models": [],
                  "reasoning": list(REASONING if backend == "omp" else
                                    ("low", "medium", "high", "xhigh", "max")
                                    if backend == "claude-cli" else ())}
         if backend == "claude-cli":
-            entry["models"] = [DEFAULT_MODELS["claude-cli"], "opus", "sonnet"]
+            entry["models"] = [DEFAULT_MODELS["claude-cli"],
+                               "claude-sonnet-5-5", "opus", "sonnet"]
+        if backend == "agy" and found and include_models and model_catalog is None:
+            entry["models"] = _agy_models()
         if backend == "omp":
             for row in raw:
                 if not isinstance(row, dict):
@@ -924,8 +1149,7 @@ def _detect_impl(*, settings=None, include_models=True, model_catalog=None,
                                    for m in entry["models"]):
                 entry["status"], entry["reason"] = (
                     "UNAVAILABLE",
-                    "ISOLATED_NO_AUTH" if any(
-                        m["reason"] == "ISOLATED_NO_AUTH" for m in entry["models"])
+                    "ISOLATED_NO_AUTH" if not _omp_has_oauth_login()
                     else "NO_SAFE_ISOLATED_MODELS")
         backends.append(entry)
     for port, name in ((11434, "ollama"), (1234, "lm-studio"), (8080, "llamacpp")):
@@ -975,11 +1199,12 @@ def _detect_impl(*, settings=None, include_models=True, model_catalog=None,
 
 
 def detect(*, settings=None, include_models=True, model_catalog=None,
-           port_probe=None):
+           port_probe=None, profile_dir=None):
     """Never raise into launcher callers; listing may be reused across jobs."""
     try:
         return _detect_impl(settings=settings, include_models=include_models,
-                            model_catalog=model_catalog, port_probe=port_probe)
+                            model_catalog=model_catalog, port_probe=port_probe,
+                            profile_dir=profile_dir)
     except Exception as exc:
         return {"schema": "modops.models.v1", "backends": [],
                 "jobs": _job_order({}), "billing_guard": "FREE_SUBSCRIPTION_OR_CPU_ONLY",
@@ -1051,7 +1276,8 @@ def run(job, prompt, *, backend=None, model=None, thinking=None,
         clean = _bounded(prompt)
         digest = hashlib.sha256(clean.encode("utf-8")).hexdigest()
         config = _settings(settings)
-        listing = detect(settings=settings) if listing is None else listing
+        listing = (detect(settings=settings, profile_dir=profile_dir)
+                   if listing is None else listing)
         target, model, thinking, blocked = _resolve_backend(
             job, listing, backend, model, thinking)
         if model:
@@ -1112,6 +1338,8 @@ def run(job, prompt, *, backend=None, model=None, thinking=None,
         else:
             timeout = max(1, min(MAX_TIMEOUT, float(timeout)))
             approved_omp_provider = None
+            if target == "agy" and not _agy_verified(profile_dir):
+                raise ModelGuardError("UNSAFE_TOOLS", "AGY_CANARY_NOT_VERIFIED")
             if target == "omp":
                 model_rows = next((row.get("models", ()) for row in listing["backends"]
                                    if row["name"] == "omp"), ())
@@ -1126,7 +1354,8 @@ def run(job, prompt, *, backend=None, model=None, thinking=None,
             with tempfile.TemporaryDirectory(
                     prefix="modops-prompt-",
                     dir=_safe_prompt_root(
-                        context_disabled=target in ("omp", "claude-cli"))) as workdir:
+                        context_disabled=target in ("omp", "claude-cli"),
+                        check_claude_memory=target == "claude-cli")) as workdir:
                 prompt_path = Path(workdir) / "prompt.txt"
                 prompt_path.write_text(_SYSTEM_PROMPT + "\n\n" + clean,
                                        encoding="utf-8", newline="\n")
@@ -1170,14 +1399,21 @@ def run(job, prompt, *, backend=None, model=None, thinking=None,
                         item.get("stdin") == "prompt") else ""
                     timeout = min(timeout, item["timeout"])
                 elif target == "agy":
-                    args = ["agy", "-p", "--output-format", "json",
+                    # agy requires --print=<prompt>; --print-timeout takes
+                    # a duration such as '40s'. No stdin-driven print mode.
+                    args = ["agy", "--output-format", "json",
                             "--mode", "plan", "--sandbox",
-                            "--disable-slash-commands", "--print-timeout", str(int(timeout)),
-                            "--model", model] if model else [
-                            "agy", "-p", "--output-format", "json",
-                            "--mode", "plan", "--sandbox", "--disable-slash-commands",
-                            "--print-timeout", str(int(timeout))]
-                    input_text = prompt_path.read_text(encoding="utf-8")
+                            "--disable-slash-commands",
+                            "--print-timeout", str(int(timeout)) + "s"]
+                    if model:
+                        args += ["--model", model]
+                    args.append("--print=" + prompt_path.read_text(encoding="utf-8"))
+                    # Windows CreateProcessW limit includes the escaped argv.
+                    # Do not silently truncate, or place untrusted data in a
+                    # command line longer than the safe 30K margin.
+                    if len(subprocess.list2cmdline(args)) > 30000:
+                        raise ModelGuardError("UNAVAILABLE", "AGY_CMDLINE_TOO_LONG")
+                    input_text = ""
                 elif target == "codex-cli":
                     args = ["codex", "exec", "--sandbox", "read-only",
                             "--skip-git-repo-check", "-"]
@@ -1192,9 +1428,24 @@ def run(job, prompt, *, backend=None, model=None, thinking=None,
                     args[0] = executable
                     output = runner(args, prompt=input_text, timeout=timeout,
                                     directory=workdir, environment=isolated_env)
-                if output["status"] != "OK":
+                stdout_failure = (_claude_stdout_failure(output.get("stdout"))
+                                  if target == "claude-cli" else None)
+                if output["status"] != "OK" or stdout_failure:
+                    stderr = (output.get("stderr") or b"").decode(
+                        "utf-8", errors="replace").casefold()
+                    quota = ("resource_exhausted" in stderr or
+                             "usage limit has been reached" in stderr or
+                             "individual quota reached" in stderr)
+                    limited = ("rate limit" in stderr or
+                               "too many requests" in stderr or
+                               "rate_limited" in stderr)
+                    state = stdout_failure or (
+                        "QUOTA_EXHAUSTED" if quota else
+                        "RATE_LIMITED" if limited else output["status"])
                     result = _fail(
-                        output["status"], target, output.get("reason"),
+                        state, target,
+                        state if stdout_failure or quota or limited
+                        else output.get("reason"),
                         job=job, model=model)
                 else:
                     if target == "omp":
@@ -1233,6 +1484,31 @@ def run(job, prompt, *, backend=None, model=None, thinking=None,
         # The audit log is best-effort; model selection never raises into go.
         pass
     return result
+
+
+def _claude_stdout_failure(stdout):
+    """Classify only a top-level Claude JSON error, never ordinary model text."""
+    try:
+        raw = stdout if isinstance(stdout, bytes) else b""
+        if not raw or len(raw) > MAX_OUTPUT:
+            return None
+        event = json.loads(raw.decode("utf-8-sig", errors="strict"))
+        if not isinstance(event, dict) or event.get("is_error") is not True:
+            return None
+        parts = [event.get("result"), event.get("error"), event.get("message")]
+        message = " ".join(str(v) for v in parts if isinstance(v, (str, dict)))
+        text = message.casefold()
+        if any(token in text for token in (
+                "usage limit", "usage_limit", "quota exceeded",
+                "quota_exhausted", "individual quota", "resource_exhausted",
+                "subscription limit")):
+            return "QUOTA_EXHAUSTED"
+        if any(token in text for token in (
+                "rate limit", "rate_limit", "too many requests", "429")):
+            return "RATE_LIMITED"
+    except (ValueError, UnicodeError, TypeError):
+        pass
+    return None
 
 
 def _table(data, *, limit=20):

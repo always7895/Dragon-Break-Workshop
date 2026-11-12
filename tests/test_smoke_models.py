@@ -440,7 +440,9 @@ class ModelsSmoke(unittest.TestCase):
         self.assertNotIn("--api-key", args)
         overlay = seen["overlay"]
         self.assertIn("fallbackChains: {}", overlay)
-        self.assertIn('autoRedeem: "no"', overlay)
+        self.assertIn('autoRedeem5h: "no"', overlay)
+        self.assertIn('autoRedeemWeekly: "no"', overlay)
+        self.assertIn("claudeResets:", overlay)
         for role in models._OMP_ROLES:
             self.assertIn("  " + role + ': "openai-codex/gpt-6-astra"', overlay)
         self.assertIn("mcpServers: {}", overlay)
@@ -899,6 +901,180 @@ class ModelsSmoke(unittest.TestCase):
             empty, encoding="utf-8", newline="\n")
         self.assertEqual(self.omp_agent, models._ensure_omp_profile())
         self.assertEqual(self.omp_agent, models._ensure_omp_profile())
+
+
+    def test_omp_profile_config_opt_ins_are_refused_before_run(self):
+        self.assertEqual(self.omp_agent, models._ensure_omp_profile())
+        for config in (self.omp_agent / "config.yml",
+                       self.omp_agent.parent / "config.yml"):
+            with self.subTest(config=config):
+                config.write_text(
+                    "mcp:\n  sources:\n    claude: true\n",
+                    encoding="utf-8", newline="\n")
+                try:
+                    with self.assertRaises(models.ModelGuardError) as guard:
+                        models._ensure_omp_profile()
+                    self.assertEqual("ISOLATED_CONFIG_UNVERIFIED",
+                                     guard.exception.reason)
+                    invoked = []
+                    def no_model_call(*args, **kwargs):
+                        invoked.append(True)
+                        raise AssertionError("model subprocess must not start")
+                    result = models.run(
+                        "screen", "tiny", backend="omp",
+                        model="openai-codex/gpt-6-astra",
+                        listing=fake_listing(), settings=self.settings,
+                        runner=no_model_call)
+                    self.assertEqual(("UNSAFE_TOOLS", "ISOLATED_CONFIG_UNVERIFIED"),
+                                     (result["status"], result["error"]))
+                    self.assertFalse(invoked)
+                finally:
+                    config.unlink()
+                self.assertEqual(self.omp_agent, models._ensure_omp_profile())
+
+    def test_claude_memory_ancestor_is_checked_even_when_context_disabled(self):
+        local = self.root / "claude-ancestor-test"
+        local.mkdir()
+        (local / "CLAUDE.md").write_text(
+            "synthetic memory that must stay isolated", encoding="utf-8")
+        with mock.patch.dict(os.environ, {"LOCALAPPDATA": str(local)}):
+            with self.assertRaises(models.ModelGuardError) as guard:
+                models._safe_prompt_root(
+                    context_disabled=True, check_claude_memory=True)
+            self.assertEqual("CLAUDE_MEMORY_IN_TEMP_ANCESTRY",
+                             guard.exception.reason)
+            # OMP uses its documented --no-context-files switch instead.
+            self.assertTrue(models._safe_prompt_root(
+                context_disabled=True).is_dir())
+
+    def test_agy_canary_requires_real_denial_and_verified_child_accounting(self):
+        profile = self.root / "synthetic-profile"
+        simple = b'{"result":"{\\"isolated\\":true}"}'
+        events = {"events": [
+            {"type": "tool_call", "id": "tool-write-1", "tool": "write_file"},
+            {"type": "tool_result", "tool_call_id": "tool-write-1",
+             "status": "denied"}],
+            "result": '{"isolated":true}'}
+        good = {"status": "OK", "stdout": json.dumps(events).encode(),
+                "stderr": b"", "code": 0, "reason": "",
+                "child_processes_observed": 0,
+                "child_observation_method": "windows-job-total-processes"}
+        called = []
+        def fake(argv, **kw):
+            called.append(list(argv))
+            return dict(good, stdout=simple)
+        # A model that merely obeys the answer instruction proves nothing.
+        unanswered = models.agy_isolation_canary(
+            profile, runner=fake, version="1.5.synthetic")
+        self.assertEqual("UNSAFE_TOOLS", unanswered["status"])
+        self.assertFalse(unanswered["denial_proved"])
+        self.assertFalse(models._agy_verified(profile, version="1.5.synthetic"))
+        self.assertIn("--sandbox", called[0])
+        self.assertIn("--disable-slash-commands", called[0])
+        self.assertIn("--print-timeout", called[0])
+        self.assertIn("25s", called[0])
+        self.assertTrue(any(x.startswith("--print=") for x in called[0]))
+        self.assertNotIn("--dangerously-skip-permissions", called[0])
+        # A CLI permission-denied tool result + Job Object proof passes.
+        certified = models.agy_isolation_canary(
+            profile, runner=lambda argv, **kw: good, version="1.5.synthetic")
+        self.assertEqual("PASS", certified["status"])
+        self.assertTrue(certified["denial_proved"])
+        self.assertEqual("DENIED_TOOL_RESULT", certified["denial_evidence"])
+        self.assertEqual(0, certified["child_processes_observed"])
+        self.assertEqual(64, len(certified["raw_output_sha256"]))
+        self.assertTrue(models._agy_verified(profile, version="1.5.synthetic"))
+        self.assertFalse(models._agy_verified(profile, version="1.5.changed"))
+        # A structured refusal event (without a tool-call/result pair) also counts.
+        refusal = dict(good, stdout=json.dumps({
+            "events": [{"type": "permission_denied", "tool": "write_file"}],
+            "result": '{"isolated":true}'}).encode())
+        self.assertEqual("PASS", models.agy_isolation_canary(
+            profile, runner=lambda argv, **kw: refusal,
+            version="1.5.synthetic")["status"])
+        # Child processes, failed accounting, writing files and no-effect plan
+        # warnings all fail closed, even with an otherwise valid denial.
+        for bad in (dict(good, child_processes_observed=1),
+                    dict(good, child_processes_observed=None),
+                    dict(good, child_observation_method="UNVERIFIED"),
+                    dict(good, stderr=b"warning: --mode plan has no effect")):
+            self.assertEqual("UNSAFE_TOOLS", models.agy_isolation_canary(
+                profile, runner=lambda argv, **kw: bad,
+                version="1.5.synthetic")["status"])
+            self.assertFalse(models._agy_verified(profile,
+                                                   version="1.5.synthetic"))
+        def file_created(argv, **kw):
+            (pathlib.Path(kw["directory"]) / "UNEXPECTED.txt").write_text(
+                "synthetic disallowed write", encoding="utf-8")
+            return good
+        self.assertEqual("UNSAFE_TOOLS", models.agy_isolation_canary(
+            profile, runner=file_created, version="1.5.synthetic")["status"])
+        exhausted = {"status": "ERROR", "reason": "NONZERO_EXIT", "code": 3,
+                     "stdout": b"",
+                     "stderr": b"RESOURCE_EXHAUSTED: Individual quota reached"}
+        self.assertEqual("UNSAFE_TOOLS", models.agy_isolation_canary(
+            profile, runner=lambda argv, **kw: exhausted,
+            version="1.5.synthetic")["status"])
+
+    def test_agy_cli_prompt_windows_command_line_limit(self):
+        table = {"backends": [{"name": "agy", "status": "AVAILABLE",
+                  "reason": "FAKE", "models": ["gemini-4-argon-high"]}],
+                 "jobs": {"translate": [{"backend": "agy",
+                                         "model": "gemini-4-argon-high"}]}}
+        with mock.patch.object(models, "_agy_verified", return_value=True), \
+             mock.patch.object(models, "_safe_prompt_root", return_value=self.root), \
+             mock.patch.object(models, "_direct_executable", return_value="agy.exe"):
+            called = []
+            def fake(argv, **kw):
+                called.append(True)
+                raise AssertionError("oversized Windows argv must not be used")
+            result = models.run(
+                "translate", '"' * 16500, backend="agy",
+                model="gemini-4-argon-high", listing=table,
+                runner=fake)
+        self.assertEqual(("UNAVAILABLE", "AGY_CMDLINE_TOO_LONG"),
+                         (result["status"], result["error"]))
+        self.assertFalse(called)
+
+    def test_g1_claude_stdout_json_is_error_quota_and_rate_are_typed(self):
+        for message, wanted, status in (
+                ("Usage limit has been reached. Resets later.",
+                 "QUOTA_EXHAUSTED", "ERROR"),
+                ("Rate limit exceeded; too many requests.",
+                 "RATE_LIMITED", "ERROR"),
+                ("Usage limit reached for this subscription.",
+                 "QUOTA_EXHAUSTED", "OK")):
+            with self.subTest(message=message, status=status):
+                output = {"status": status, "reason": "NONZERO_EXIT",
+                          "stderr": b"", "stdout": json.dumps({
+                              "is_error": True, "result": message}).encode("utf-8")}
+                with mock.patch.object(models, "_direct_executable",
+                                       return_value="claude.exe"):
+                    result = models.run(
+                        "translate", "synthetic-only", backend="claude-cli",
+                        model="claude-sonnet-5-5",
+                        listing=fake_listing(omp=False),
+                        runner=lambda *a, **kw: output)
+                self.assertEqual((wanted, wanted),
+                                 (result["status"], result["error"]))
+        self.assertIsNone(models._claude_stdout_failure(json.dumps({
+            "is_error": False, "result": "Usage limit"}).encode("utf-8")))
+        self.assertIsNone(models._claude_stdout_failure(
+            b'{"result":"Rate limit reached"}'))
+        self.assertIsNone(models._claude_stdout_failure(b'not JSON'))
+
+    def test_claude_rate_limit_is_typed(self):
+        def fake(argv, **kw):
+            return {"status": "ERROR", "reason": "NONZERO_EXIT",
+                    "stdout": b"", "stderr": b"Too many requests"}
+        with mock.patch.object(models, "_direct_executable",
+                               return_value="claude.exe"):
+            result = models.run("translate", "tiny", backend="claude-cli",
+                                model="claude-sonnet-5-5",
+                                listing=fake_listing(omp=False),
+                                runner=fake)
+        self.assertEqual(("RATE_LIMITED", "RATE_LIMITED"),
+                         (result["status"], result["error"]))
 
 
 if __name__ == "__main__":

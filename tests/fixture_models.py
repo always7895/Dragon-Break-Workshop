@@ -101,7 +101,9 @@ def main():
                     "--no-skills" in args and "--no-rules" in args and
                     "--no-lsp" in args and "--no-pty" in args and
                     "fallbackChains: {}" in text and
-                    'autoRedeem: "no"' in text and
+                    'autoRedeem5h: "no"' in text and
+                    'autoRedeemWeekly: "no"' in text and
+                    'claudeResets:' in text and
                     "mcpServers: {}" in text and
                     mcp.is_file() and
                     json.loads(mcp.read_text(encoding="utf-8")) ==

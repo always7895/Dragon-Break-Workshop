@@ -3363,11 +3363,21 @@ def generate_cht_fill(ctx):
         for chain in tr.resource_providers(ctx.mo2, enabled).values():
             for mod, path in chain:
                 add("mods/" + mod + "/" + path.relative_to(ctx.mo2 / "mods" / mod).as_posix(), path)
-        dictionary = ROOT / "config" / "cht-dictionary.json"
+        # Generate a profile-local, evidence-checked model dictionary
+        # before computing the fill fingerprint. The model is optional:
+        # a missing/unsafe/over-quota backend leaves the existing fill intact.
+        import modops_model_translate as model_translate
+        # Explicitly authorized by a validated, non-dry-run go only. Direct
+        # fill previews and offline smoke fixtures never invoke a cloud model.
+        if getattr(ctx, "_model_translation_authorized", False):
+            model_translate.go_model_translation(view, state_dir=ctx.profile_dir)
+        learned = ctx.profile_dir / model_translate.LEARNED_FILE
+        dictionary = (learned if learned.is_file() else
+                      ROOT / "config" / "cht-dictionary.json")
         add("dictionary", dictionary)
         if ctx.game:
             add("game/Skyrim.ccc", ctx.game / "Skyrim.ccc")
-        for module in (tr, conflicts, sys.modules[__name__]):
+        for module in (tr, conflicts, model_translate, sys.modules[__name__]):
             add("implementation/" + Path(module.__file__).name, Path(module.__file__))
         pipeline_inputs = tr.cht_pipeline_inputs(view, dictionary_path=dictionary)
         ini_inputs = pipeline_inputs["runtime"]["ini_inputs"]
@@ -4008,6 +4018,9 @@ def run_go(args):
     observed=file_version(ctx.game/"SkyrimSE.exe")
     if not (observed==RUNTIME or observed.startswith(RUNTIME+".")):
         raise ModopsError(f"game runtime {observed} is not {RUNTIME}")
+    # Permit bounded model translation only after real go's live safety gates.
+    # A bare generate_cht_fill/preview or test fixture has no authorization.
+    ctx._model_translation_authorized = True
     from modops_requirements import curated_only
     requirements_report = {"summary": {"satisfied": 0, "auto_added": 0,
                            "waiting_for_download": 0, "blocked": 0},
@@ -5239,12 +5252,153 @@ def run_requirements_dry_run(args, *, adapter=None):
     return 0
 
 
+def run_models_command(args):
+    """Model discovery and optional one tiny test for each *free* safe backend."""
+    import modops_models as models
+    profile = Path(args.profile_dir) if args.profile_dir else None
+    if args.agy_canary:
+        result = models.agy_isolation_canary(profile)
+        print("[models-canary] recorded for profile_dir=" +
+              (str(profile) if profile is not None else "<default cache>") +
+              "; go reads this record from the MO2 profile_dir; " +
+              "use --profile-dir <MO2 profile path> for go")
+        print(json.dumps(result, ensure_ascii=False, sort_keys=True))
+        return 0 if result.get("status") == "PASS" else 1
+    listing = models.detect(profile_dir=profile)
+    if not args.test:
+        if args.json:
+            print(json.dumps(listing, ensure_ascii=False, indent=2))
+        else:
+            models._table(listing)
+        return 0
+    statuses = []
+    for entry in listing.get("backends", []):
+        if entry["status"] != "AVAILABLE":
+            continue
+        name = entry["name"]
+        # No arbitrary configured commands or metered API provider can be
+        # tested implicitly. A user may test those outside the toolkit.
+        if name not in ("claude-cli", "agy", "omp", "systemone"):
+            continue
+        if name == "omp":
+            eligible = [r for r in entry["models"]
+                        if r.get("status") == "AVAILABLE" and
+                        (r.get("provider") == "openai-codex" or
+                         r.get("provider", "").endswith("-local"))]
+            if not eligible:
+                continue
+            model = eligible[0]["id"]
+        elif name == "agy":
+            if not entry["models"]:
+                continue
+            model = entry["models"][0]
+        elif name == "systemone":
+            model = models.SYSTEMONE_MODEL
+        else:
+            model = next(
+                (item.get("model") for item in listing.get("jobs", {}).get(
+                    "translate", ()) if item.get("backend") == "claude-cli"
+                 and item.get("model")),
+                "claude-sonnet-5-5")
+        job = "choice" if name == "systemone" else "translate"
+        result = models.run(
+            job, '{"ok":true}', backend=name, model=model, listing=listing,
+            profile_dir=profile, timeout=15)
+        statuses.append({"backend": name, "model": model,
+                         "status": result["status"], "seconds": result.get("seconds"),
+                         "reason": result.get("error")})
+    if args.json:
+        print(json.dumps({"tests": statuses}, ensure_ascii=False, indent=2))
+    else:
+        for row in statuses:
+            print("[models-test] " + row["backend"] + ": " + row["status"] +
+                  " (" + str(row["reason"] or "OK") + ")")
+        if not statuses:
+            print("[models-test] No verified free backend is available")
+    return 0 if all(row["status"] == "OK" for row in statuses) else 1
+
+
+@contextlib.contextmanager
+def _translate_profile_lock(ctx):
+    """Use go's exact kernel-held byte lock; never wait or reclaim by PID."""
+    lock, _info = _go_lock_paths(ctx)
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(str(lock), os.O_RDWR | os.O_CREAT |
+                 getattr(os, "O_BINARY", 0), 0o600)
+    held = False
+    try:
+        os.lseek(fd, 0, os.SEEK_SET)
+        try:
+            if os.name == "nt":
+                import msvcrt
+                msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            held = True
+        except OSError:
+            yield False
+        else:
+            yield True
+    finally:
+        try:
+            if held:
+                os.lseek(fd, 0, os.SEEK_SET)
+                if os.name == "nt":
+                    import msvcrt
+                    msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+                else:
+                    import fcntl
+                    fcntl.flock(fd, fcntl.LOCK_UN)
+        finally:
+            os.close(fd)
+
+
+def run_translate_model_command(args):
+    """Explicit long-running, resumable model translation; never starts game/go."""
+    from modops_model_translate import translate_profile
+    if not args.model_run or not 1 <= args.minutes <= 1440:
+        raise ModopsError("translate requires --model-run and --minutes 1..1440")
+    ctx = Context(args)
+    if not ctx.profile_dir.is_dir():
+        raise ModopsError("model translation requires an existing MO2 profile")
+    with _translate_profile_lock(ctx) as acquired:
+        if not acquired:
+            print("[models-translate] OFF: PROFILE_BUSY (go or another "
+                  "translation job holds the profile lock)")
+            return 1
+        result = translate_profile(ctx, max_batches=100000,
+                                   wall_budget=args.minutes * 60,
+                                   progress_every=10)
+        print("[models-translate] standalone: " + result["status"] +
+              ", remaining=" + str(result.get("remaining_strings", "?")) +
+              ", calls=" + str(result.get("calls", 0)))
+        return 1 if result["status"] == "OFF" else 0
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     size_parent = argparse.ArgumentParser(add_help=False)
     size_parent.add_argument("--size", type=int, default=None,
                              help="modlist size 1000..10000 in 500-mod steps")
     subs = parser.add_subparsers(dest="command", required=True)
+    model_cli = subs.add_parser("models", help="safe model catalogue and tiny test")
+    model_cli.add_argument("--json", action="store_true")
+    model_cli.add_argument("--test", action="store_true")
+    model_cli.add_argument("--agy-canary", action="store_true",
+                           help="explicit subscription isolation test (not automatic)")
+    model_cli.add_argument("--profile-dir",
+                           help="owned directory for isolated agy canary evidence")
+    translate_cli = subs.add_parser(
+        "translate", help="explicit bounded resumable model-assisted CHT job")
+    translate_cli.add_argument("--model-run", action="store_true", required=True)
+    translate_cli.add_argument("--minutes", type=int, default=60)
+    translate_cli.add_argument("--profile", default="ModOps-Main")
+    translate_cli.add_argument("--catalog",
+                               default=str(ROOT / "config" / "modlist-catalog.json"))
+    for option in ("mo2", "game-root", "ini-dir", "downloads",
+                   "backup-dir", "tools-dir"):
+        translate_cli.add_argument("--" + option)
     stability = {"capacity", "tune", "skse-scan", "loot", "soak",
                  "grass", "baseline", "preflight", "compat"}
     for command in ("go", "update", "conflicts", "xedit-check", *sorted(stability)):
@@ -5374,6 +5528,10 @@ def main(argv=None):
     rest.add_argument("--snapshot", required=True, type=Path)
     args = parser.parse_args(argv)
     try:
+        if args.command == "models":
+            return run_models_command(args)
+        if args.command == "translate":
+            return run_translate_model_command(args)
         if args.command == "plan":
             return run_plan(args)
         if args.command == "sort":
