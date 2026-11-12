@@ -886,6 +886,264 @@ class GapSmoke(FakeMO2, unittest.TestCase):
         plain_subs = list(iter_subrecords(by_id[0x01000800][2]))
         self.assertEqual(z("Not in the dictionary"), dict(plain_subs)[b"DESC"])
 
+    def test_installed_fill_english_gap_attributed_to_real_source_and_refilled(self):
+        """Regression: a generated winner must not own the untranslated DESC."""
+        source_mod, source_plugin = "Warden of the Coast", "Warden.esp"
+        full = "The guiding crystal lantern shines."
+        desc = "The traveller records the coastal journey."
+        first_zh = "指引水晶燈籠閃耀。"
+        desc_zh = "旅人記錄海岸旅程。"
+        self.mod(source_mod, {source_plugin: self.plugin(
+            self.weap(0x800, FULL=full, DESC=desc))})
+        self.profile([source_mod], [source_plugin])
+        initial = tr.scan_profile(self.ctx)
+        self.assertEqual({source_mod}, {g["mod"] for g in initial.gaps})
+        first = self.fill({full: first_zh}, initial)
+        self.assertEqual(1, first["strings"])
+        original_fill = Path(first["files"][0]["path"])
+        self.assertEqual(tr.FILL_NAME, original_fill.name)
+        self.mod(tr.FILL_MOD, {original_fill.name: original_fill.read_bytes()})
+        self.profile([tr.FILL_MOD, source_mod],
+                     [source_plugin, original_fill.name])
+        scan = tr.scan_profile(self.ctx)
+        self.assertEqual([desc], [g["text"] for g in scan.gaps])
+        self.assertEqual([source_mod], [g["mod"] for g in scan.gaps])
+        self.assertEqual([source_plugin], [g["plugin"] for g in scan.gaps])
+        self.assertEqual(source_mod, scan.parsed[
+            scan.gaps[0]["parsed"]]["mod"])
+        self.assertEqual({full, desc}, {g["text"] for g in scan.refill_gaps})
+        self.assertEqual(1, scan.report["overall"]["untranslated"])
+        self.assertEqual(1, scan.report["overall"]["CHT"])
+        self.assertNotIn(full, tr.harvest_dictionary(scan)["entries"],
+                         "our old generated fill is not an external glossary source")
+
+        # The next go must regenerate both old and newly learned values, not
+        # build a fill whose master is the previous generated Fill plugin.
+        next_fill = self.fill({full: first_zh, desc: desc_zh}, scan)
+        self.assertEqual((2, {0}), (next_fill["strings"], next_fill["filled"]))
+        result_plugin = Path(next_fill["files"][0]["path"])
+        self.assertEqual([source_plugin],
+                         tr.plugin_header(result_plugin)["masters"])
+        self.assertEqual(source_mod, next_fill["files"][0]["source_mod"])
+        self.assertEqual(source_plugin, next_fill["files"][0]["source"])
+        after = tr.scan_profile(
+            self.ctx, extra=[(result_plugin.name, result_plugin)])
+        self.assertEqual([], after.gaps)
+        self.assertEqual(0, after.report["overall"]["untranslated"])
+        self.assertEqual(2, after.report["overall"]["CHT"])
+        output_texts = [tr.decode_text(v) for *_, v in
+                        tr.read_plugin_text(result_plugin)["texts"]]
+        self.assertEqual({first_zh, desc_zh}, set(output_texts))
+
+    def test_generated_multifill_sources_stay_mod_local_with_correct_masters(self):
+        """Two generated ESPs must not collapse all pending text under Fill."""
+        cases = (
+            ("Warden of the Coast", "Warden.esp",
+             "The ancient chart shows an island.", "An unread map sits on the desk.",
+             "古老海圖描繪一座島嶼。", "未讀地圖放在桌上。"),
+            ("Remiel", "Remiel.esp",
+             "The silver compass moves gently.", "A quiet voice echoes through the hall.",
+             "銀色羅盤輕輕轉動。", "安靜的聲音迴盪在大廳中。"))
+        for mod, plugin, full, desc, _translated, _future in cases:
+            self.mod(mod, {plugin: self.plugin(
+                self.weap(0x800, FULL=full, DESC=desc))})
+        self.profile([x[0] for x in cases], [x[1] for x in cases])
+        previous_dictionary = {full: zh for (_mod, _p, full, _d, zh, _f) in cases}
+        previous = self.fill(previous_dictionary)
+        self.assertEqual(2, len(previous["files"]))
+        self.mod(tr.FILL_MOD, {
+            Path(item["path"]).name: Path(item["path"]).read_bytes()
+            for item in previous["files"]})
+        self.profile([tr.FILL_MOD, *(x[0] for x in cases)],
+                     [*(x[1] for x in cases),
+                      *(Path(item["path"]).name for item in previous["files"])])
+        scanned = tr.scan_profile(self.ctx)
+        self.assertEqual({x[0] for x in cases},
+                         {g["mod"] for g in scanned.gaps})
+        self.assertEqual({x[3] for x in cases},
+                         {g["text"] for g in scanned.gaps})
+        self.assertEqual({x[1] for x in cases},
+                         {g["plugin"] for g in scanned.gaps})
+        self.assertNotIn(tr.FILL_MOD, {g["mod"] for g in scanned.gaps})
+        import modops_model_translate as mt
+        pending = mt._mod_todo(scanned, known={}, index=tr.glossary_index({}))
+        batches = mt._bounded_batches(pending)
+        self.assertEqual({x[0] for x in cases},
+                         {batch[0]["mod"] for batch in batches})
+        self.assertTrue(all(len({row["mod"] for row in batch}) == 1
+                            for batch in batches))
+
+        rebuilt_dict = {**previous_dictionary, **{
+            desc: cht for (_mod, _p, _full, desc, _zh, cht) in cases}}
+        rebuilt = self.fill(rebuilt_dict, scanned)
+        self.assertEqual((2, 4), (len(rebuilt["files"]), rebuilt["strings"]))
+        self.assertEqual({x[1] for x in cases},
+                         {item["source"] for item in rebuilt["files"]})
+        for item in rebuilt["files"]:
+            self.assertEqual([item["source"]],
+                             tr.plugin_header(Path(item["path"]))["masters"])
+            self.assertNotIn(tr.FILL_NAME,
+                             tr.plugin_header(Path(item["path"]))["masters"])
+        projected = tr.scan_profile(
+            self.ctx, extra=[(Path(item["path"]).name, item["path"])
+                             for item in rebuilt["files"]])
+        self.assertEqual(0, projected.report["overall"]["untranslated"])
+        self.assertEqual([], projected.gaps)
+
+    def test_bound_import_after_generated_fill_still_matches_original_mod(self):
+        """Actual ESP override + queue: old covered, new gap imported and refilled."""
+        import modops_model_translate as mt
+        source_mod, source_plugin = "Apothecary Plus", "Apothecary.esp"
+        full = "The azure apothecary vessel shines."
+        desc = "A traveller writes beside a waterfall."
+        full_zh = "蔚藍藥劑容器閃耀。"
+        desc_zh = "旅人在瀑布旁寫作。"
+        self.mod(source_mod, {source_plugin: self.plugin(
+            self.weap(0x800, FULL=full, DESC=desc))})
+        self.profile([source_mod], [source_plugin])
+        queue = self.base / "translation-queue"
+        official = {"schema": mt.SCHEMA, "entries": {},
+                    "ambiguous": {}, "sources": []}
+        loader = lambda _game, _profile: official
+        before = tr.scan_profile(self.ctx)
+        exported = mt.export_translation_queue(
+            self.ctx, queue, scan=before,
+            official_loader=loader, report=lambda _line: None)
+        self.assertEqual(2, exported["strings"])
+        previous = self.fill({full: full_zh}, before)
+        old_path = Path(previous["files"][0]["path"])
+        self.mod(tr.FILL_MOD, {old_path.name: old_path.read_bytes()})
+        self.profile([tr.FILL_MOD, source_mod],
+                     [source_plugin, old_path.name])
+        mt._save_profile_dictionary(
+            self.ctx.profile_dir / mt.LEARNED_FILE, {full: full_zh})
+        live = tr.scan_profile(self.ctx)
+        self.assertEqual([(desc, source_mod)],
+                         [(g["text"], g["mod"]) for g in live.gaps])
+        plan = mt._queue_plan(self.ctx, self.ctx.profile_dir,
+                              scan=live, official_loader=loader)
+        self.assertEqual([desc], [row["en"] for row in plan["todo"]])
+        (queue / "out" / "00001.json").write_text(
+            json.dumps({full: "不應覆寫已存在譯文。",
+                        desc: desc_zh}, ensure_ascii=False),
+            encoding="utf-8")
+        imported = mt.import_translation_answers(
+            self.ctx, queue, scan=live,
+            official_loader=loader, report=lambda _line: None)
+        self.assertEqual((1, 1, 0, 0, 0),
+                         (imported["accepted"], imported["covered"],
+                          imported["gone"], imported["malformed"],
+                          imported["rejected"]))
+        learned = tr.load_dictionary(
+            self.ctx.profile_dir / mt.LEARNED_FILE)
+        self.assertEqual(full_zh, learned[full])
+        self.assertEqual(desc_zh, learned[desc])
+        refreshed = self.fill(learned, live)
+        self.assertEqual(2, refreshed["strings"])
+        self.assertEqual([source_plugin],
+                         tr.plugin_header(Path(refreshed["files"][0]["path"]))["masters"])
+        after = tr.scan_profile(
+            self.ctx, extra=[(Path(refreshed["files"][0]["path"]).name,
+                              refreshed["files"][0]["path"])])
+        self.assertEqual([], after.gaps)
+        self.assertEqual(0, after.report["overall"]["untranslated"])
+
+    def test_rebuild_fill_with_previous_generated_parent_preserves_nested_child(self):
+        """An old generated CELL parent must not block a new child override."""
+        u32 = lambda n: struct.pack("<I", n)
+        world = record("WRLD", 0x800, [sub("FULL", z("World"))])
+        cell = record("CELL", 0x801, [sub("FULL", z("Room"))])
+        child = record("REFR", 0x802, [sub("FULL", z("Marker"))])
+        source = plugin_bytes([group("WRLD", world +
+            group(u32(0x800), cell +
+                  group(u32(0x801), group(u32(0x801), child, 8), 6), 1))])
+        self.mod("Original", {"Original.esp": source})
+        self.profile(["Original"], ["Original.esp"])
+        first = self.fill({"Room": "房間"})
+        self.assertEqual((2, 1), (first["records"], first["strings"]))
+        old = Path(first["files"][0]["path"])
+        self.mod(tr.FILL_MOD, {old.name: old.read_bytes()})
+        self.profile([tr.FILL_MOD, "Original"], ["Original.esp", old.name])
+        scanned = tr.scan_profile(self.ctx)
+        self.assertEqual("Original",
+                         next(g["mod"] for g in scanned.gaps
+                              if g["text"] == "Marker"))
+        self.assertEqual(
+            self.mo2 / "mods" / "Original" / "Original.esp",
+            scanned.fill_record_winners[("original.esp", 0x801)])
+        # Room was translated in the old fill and is no longer a gap.
+        self.assertIn("Room", {g["text"] for g in scanned.refill_gaps})
+        rebuilt = self.fill({"Room": "房間", "Marker": "標記"}, scanned)
+        self.assertEqual(2, rebuilt["strings"])
+        self.assertEqual(["Original.esp"],
+                         tr.plugin_header(Path(rebuilt["files"][0]["path"]))["masters"])
+        self.assertEqual([], rebuilt["skipped"]["records"])
+        refreshed = tr.scan_profile(
+            self.ctx, extra=[(Path(rebuilt["files"][0]["path"]).name,
+                              rebuilt["files"][0]["path"])])
+        self.assertEqual({"World"},
+                         {g["text"] for g in refreshed.gaps})
+        self.assertEqual(2, refreshed.report["overall"]["CHT"])
+
+    def test_orphan_generated_fill_does_not_create_false_mod_gap(self):
+        """Do not guess owners when the generated ESP's source master is gone."""
+        ghost = "The abandoned silver monument shines."
+        plugin = plugin_bytes([
+            group("WEAP", record("WEAP", 0x00000800,
+                                 [sub("FULL", z(ghost))]))],
+            masters=["NotInstalled.esp"])
+        self.mod(tr.FILL_MOD, {tr.FILL_NAME: plugin})
+        self.profile([tr.FILL_MOD], [tr.FILL_NAME])
+        scan = tr.scan_profile(self.ctx)
+        self.assertEqual([], scan.gaps)
+        self.assertEqual([], scan.refill_gaps)
+        self.assertEqual(1, scan.report["overall"]["unresolved"])
+        self.assertEqual({}, tr.harvest_dictionary(scan)["entries"])
+        self.assertNotIn(tr.FILL_MOD, {g["mod"] for g in scan.gaps})
+        self.assertEqual([], self.fill({ghost: "被遺棄的銀色紀念碑閃耀。"},
+                                       scan)["files"])
+
+    def test_rebuild_localized_strings_from_original_not_generated_resource(self):
+        """A prior loose CHT fill cannot be used as the next source table."""
+        full, desc = "The gentle amber flower glows.", "A silver leaf falls slowly."
+        translations = {full: "溫柔琥珀色花朵發光。", desc: "銀色葉片緩緩飄落。"}
+        localized = plugin_bytes([group("WEAP",
+            record("WEAP", 0x800, [sub("FULL", struct.pack("<I", 7))]) +
+            record("WEAP", 0x801, [sub("FULL", struct.pack("<I", 8))]))],
+            localized=True)
+        self.mod("Herbs", {
+            "Herbs.esp": localized,
+            "Strings/Herbs_english.STRINGS":
+                strings_file([(7, full), (8, desc)])})
+        self.profile(["Herbs"], ["Herbs.esp"])
+        previous = self.fill({full: translations[full]})
+        self.assertEqual([], previous["files"])
+        self.assertEqual(1, previous["strings"])
+        resource = previous["resource_files"][0]
+        generated_path = Path(resource["path"])
+        self.mod(tr.FILL_MOD, {
+            resource["relative"]: generated_path.read_bytes()})
+        self.profile([tr.FILL_MOD, "Herbs"], ["Herbs.esp"])
+        current = tr.scan_profile(self.ctx)
+        self.assertEqual([desc], [g["text"] for g in current.gaps])
+        self.assertEqual(["Herbs"], [g["mod"] for g in current.gaps])
+        # Its CHT resource was derived from this program's dictionary, not
+        # harvested as a fresh independent translation provider.
+        self.assertNotIn(full, tr.harvest_dictionary(current)["entries"])
+        refreshed = self.fill(translations, current)
+        self.assertEqual((0, 2), (len(refreshed["files"]),
+                                  refreshed["strings"]))
+        newest = refreshed["resource_files"][0]
+        self.assertEqual("Herbs", newest["source_mod"])
+        values = tr.parse_strings(
+            Path(newest["path"]).read_bytes(), "strings")
+        self.assertEqual({7: z(translations[full])[:-1],
+                          8: z(translations[desc])[:-1]}, values)
+        after = tr.scan_profile(
+            self.ctx, extra_resources=[(newest["relative"], newest["path"])])
+        self.assertEqual([], after.gaps)
+        self.assertEqual(0, after.report["overall"]["untranslated"])
+
     def test_fill_is_deterministic_and_the_rescan_counts_it_as_chinese(self):
         self.mod("A", {"A.esp": self.plugin(self.weap(0x800, FULL="Iron Sword"), self.weap(0x801, FULL="Iron Sword"))})
         self.profile(["A"], ["A.esp"])

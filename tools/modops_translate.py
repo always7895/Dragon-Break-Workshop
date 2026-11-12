@@ -758,6 +758,41 @@ FILL_NAME = "ModOps - CHT Fill.esp"
 _PLACEHOLDER = _TAG
 
 
+def _is_generated_fill(plugin):
+    """Only our generated ESPs, not similarly named user translation mods."""
+    stem = Path(FILL_NAME).stem.casefold()
+    name = plugin["name"].casefold()
+    return (plugin["mod"] == FILL_MOD and
+            (name == FILL_NAME.casefold() or
+             (name.startswith(stem + " - ") and name.endswith(".esp"))))
+
+
+def _original_fill_sources(parsed, final):
+    """Map winning generated records to their verified non-fill source.
+
+    Generated fill files contain their copied source plugin as the last TES4
+    master. Verify that exact active non-fill plugin also wins the record when
+    generated fill overrides are ignored; never guess a source by FormID alone.
+    """
+    original = {}
+    for position, plugin in enumerate(parsed):
+        if _is_generated_fill(plugin):
+            continue
+        for key in plugin["record"]["records"]:
+            original[key] = position
+    sources = {}
+    for key, position in final.items():
+        winner = parsed[position]
+        if not _is_generated_fill(winner):
+            continue
+        masters = winner["record"]["masters"]
+        previous = original.get(key)
+        if (masters and previous is not None and
+                parsed[previous]["name"].casefold() == masters[-1].casefold()):
+            sources[key] = previous
+    return sources
+
+
 def _placeholders(text):
     return sorted(_PLACEHOLDER.findall(text))
 
@@ -862,6 +897,31 @@ def scan_profile(ctx, extra=(), extra_resources=()):
         for key in plugin["record"]["records"]:
             final[key] = position
     sc.record_winners = {key: sc.parsed[position]["path"] for key, position in final.items()}
+    sc.fill_source_positions = _original_fill_sources(sc.parsed, final)
+    # Nested-parent safety checks must compare the original source rather
+    # than an already installed generated fill, which will be replaced.
+    sc.fill_record_winners = dict(sc.record_winners)
+    for key, position in sc.fill_source_positions.items():
+        sc.fill_record_winners[key] = sc.parsed[position]["path"]
+
+    # Refill inputs are English source fields that a generated CHT override
+    # already translated. They are not runtime gaps, but must be rebuilt on
+    # the next go so the previous successful translations are not lost.
+    sc.refill_gaps = []
+
+    def source_gap(plugin, position, origin, object_id, rtype, sub, n, value,
+                   text, cls, strings_file):
+        """Record physical translation provenance, not a generated fill owner."""
+        name = plugin["name"]
+        return {"mod": plugin["mod"], "surface": "plugin_text", "plugin": name,
+                "formid": f"{origin}:{object_id:06X}", "record": rtype,
+                "subrecord": sub, "n": n, "text": text, "class": cls,
+                "strings": strings_file, "parsed": position,
+                "origin": origin, "object_id": object_id,
+                "string_id": value if isinstance(value, int) else None,
+                "strings_path": (
+                    f"strings/{Path(name).stem}_english.{strings_kind(rtype, sub)}".casefold()
+                    if isinstance(value, int) else None)}
 
     # Pass 2: classify winning strings.
     sc.gaps = []
@@ -870,38 +930,73 @@ def scan_profile(ctx, extra=(), extra_resources=()):
         target = row(plugin["mod"])
         name = plugin["name"]
         for origin, object_id, rtype, sub, n, value in plugin["record"]["texts"]:
+            record_key = (origin, object_id)
             key = (origin, object_id, sub, n)
+            source_position = sc.fill_source_positions.get(record_key)
+            is_fill = _is_generated_fill(plugin)
             source = None
             if isinstance(value, int):
                 raw, source = sc.strings.lookup(name, value, strings_kind(rtype, sub))
                 if raw is None:
-                    if final[(origin, object_id)] == position:
+                    if final[record_key] == position:
                         target.count("plugin_text", "unresolved")
                     continue
             else:
                 raw = value
             text = decode_text(raw)
             cls = classify(text)
-            if cls in ("EN", "ID", "CHT"):
+            # Generated outputs cannot be mined as independent translation
+            # evidence: their CHT text originated in our own dictionary.
+            if cls in ("EN", "ID", "CHT") and not is_fill:
                 sc.occurrences[key].append((cls, text))
-            if final[(origin, object_id)] != position:
+            if final[record_key] != position:
+                if (source_position == position and cls in ("EN", "CHS")):
+                    # A previous fill may already have translated this source.
+                    # Preserve it as a refill input for the next complete fill,
+                    # without counting it as a runtime untranslated gap.
+                    sc.refill_gaps.append(source_gap(
+                        plugin, position, origin, object_id, rtype, sub, n,
+                        value, text, cls, source))
                 target.count("plugin_text", "overridden")
                 continue
+            if is_fill:
+                if source_position is None:
+                    # Do not invent an owner for an orphan/stale fill record.
+                    # EN/CHS remains unverified rather than being attributed
+                    # to ModOps - CHT Fill as if it were a translation source.
+                    if cls in ("EN", "CHS"):
+                        target.count("plugin_text", "unresolved")
+                        if not target.problems:
+                            target.problems.append(
+                                f"{name}: generated override has no verified active source")
+                    else:
+                        target.count("plugin_text", cls)
+                    continue
+                origin_plugin = sc.parsed[source_position]
+                current_gap = source_gap(
+                    origin_plugin, source_position, origin, object_id, rtype,
+                    sub, n, value, text, cls, source)
+                target = row(origin_plugin["mod"])
+            else:
+                current_gap = source_gap(
+                    plugin, position, origin, object_id, rtype, sub, n,
+                    value, text, cls, source)
             target.count("plugin_text", cls)
             if cls in ("EN", "CHS"):
-                formid = f"{origin}:{object_id:06X}"
-                target.sample(name, formid, rtype, sub, text, source)
-                sc.gaps.append({"mod": plugin["mod"], "surface": "plugin_text", "plugin": name,
-                                "formid": formid, "record": rtype, "subrecord": sub, "n": n,
-                                "text": text, "class": cls, "strings": source, "parsed": position,
-                                "origin": origin, "object_id": object_id,
-                                "string_id": value if isinstance(value, int) else None,
-                                "strings_path": (f"strings/{Path(name).stem}_english.{strings_kind(rtype, sub)}".casefold()
-                                                 if isinstance(value, int) else None)})
+                target.sample(current_gap["plugin"], current_gap["formid"],
+                              rtype, sub, text, source)
+                sc.gaps.append(current_gap)
 
     # English is the runtime file; Chinese-suffixed files are comparison/harvest sources only.
     translations = []
     for rel, (mod, path) in sorted(sc.winners.items()):
+        if mod == FILL_MOD:
+            source = next((name for name, _path in
+                           reversed(sc.providers.get(rel, ()))
+                           if name != FILL_MOD), None)
+            if source is None:
+                continue
+            mod = source
         match = _TRANSLATION_FILE.match(rel)
         if not match or match.group(2) != "english":
             continue
@@ -939,6 +1034,13 @@ def scan_profile(ctx, extra=(), extra_resources=()):
     for rel, (mod, path) in sorted(sc.winners.items()):
         if not rel.startswith("mcm/config/"):
             continue
+        if mod == FILL_MOD:
+            source = next((name for name, _path in
+                           reversed(sc.providers.get(rel, ()))
+                           if name != FILL_MOD), None)
+            if source is None:
+                continue
+            mod = source
         entry = {"file": rel, "provider": mod, "strings": 0, "cjk": 0, "keyed": 0}
         try:
             data = json.loads(_decode_file(path))
@@ -1237,6 +1339,8 @@ def harvest_dictionary(sc):
     merged = defaultdict(list)
     for chain in plugin_copies(sc).values():
         for copy in chain:
+            if copy["mod"] == FILL_MOD:
+                continue  # own generated fill is never external CHT evidence
             for key, item in _decoded_copy(sc, copy)["texts"].items():
                 if item[0] in ("EN", "ID", "CHT"):
                     merged[(chain[0]["name"].casefold(),) + key].append(item)
@@ -1248,6 +1352,8 @@ def harvest_dictionary(sc):
         if not match:
             continue
         for _mod, path in chain:
+            if _mod == FILL_MOD:
+                continue  # generated loose translations are derived outputs
             try:
                 values = parse_translation_txt(path)
             except (OSError, ValueError):
@@ -1421,7 +1527,8 @@ def _fill_one(plugin, items, record_winners):
                 selected.setdefault(parent_pos, parent)
             selected[pos] = (path, _record_bytes(bytes(mm[pos:pos + 24]), built[0]))
             out["strings"] += len(replacements)
-            out["filled"].update(i for i, _c in wanted[key].values())
+            out["filled"].update(i for i, _c in wanted[key].values()
+                                 if i is not None)
         # Retain only selected branches; parent records do not drag in their siblings/children.
         for pos, (path, data) in selected.items():
             branch = tree
@@ -1459,6 +1566,16 @@ def _resource_fills(sc, dictionary):
     localized = {Path(p["name"]).stem.casefold() for p in sc.parsed if p["record"]["localized"]}
     prepared = []
     for rel, (owner, source) in sorted(sc.winners.items()):
+        if owner == FILL_MOD:
+            # A previous generated loose fill is not a source for the next
+            # generation. Start from the latest actual non-generated provider
+            # so old dictionary entries are rebuilt instead of inherited.
+            original = next(((mod, path) for mod, path in
+                             reversed(sc.providers.get(rel, ()))
+                             if mod != FILL_MOD), None)
+            if original is None:
+                continue
+            owner, source = original
         match = _TRANSLATION_FILE.match(rel)
         if match and match.group(2) == "english":
             if not any(classify(v) in ("EN", "CHS") and v in dictionary
@@ -1518,17 +1635,41 @@ def build_cht_fill(ctx, dictionary, out_path, scan=None):
     by_plugin = defaultdict(list)
     skipped = {"localized": defaultdict(int), "unsupported_record": defaultdict(int),
                "no_dictionary_entry": 0, "records": []}
+    # A previously installed fill overrides entire records. Some of its
+    # already-translated fields are absent from sc.gaps, but must be rebuilt
+    # from the non-generated source on every new go. Never copy a fill plugin
+    # as the master of its successor.
+    source_overrides = {
+        (g["origin"], g["object_id"], g["subrecord"], g["n"]): g
+        for g in getattr(sc, "refill_gaps", ())}
+    candidates = {}
     for index, gap in enumerate(sc.gaps):
         if gap["surface"] != "plugin_text":
             continue
+        key = (gap["origin"], gap["object_id"], gap["subrecord"], gap["n"])
+        original = source_overrides.get(key)
+        # The current runtime gap index counts as filled only if its text
+        # still matches the physical source that we will actually copy.
+        if original is not None:
+            candidates[key] = (index if original["text"] == gap["text"]
+                               else None, original)
+        else:
+            candidates[key] = (index, gap)
+    for key, gap in source_overrides.items():
+        candidates.setdefault(key, (None, gap))
+    for index, gap in candidates.values():
         cht = usable.get(gap["text"])
         if cht is None:
-            skipped["no_dictionary_entry"] += 1
+            if index is not None:
+                skipped["no_dictionary_entry"] += 1
         elif sc.parsed[gap["parsed"]]["record"]["localized"]:
             continue  # handled by whole-table resource fills, without adding an ESP
         else:
             by_plugin[gap["parsed"]].append((index, gap, cht))
-    built = [(sc.parsed[position], _fill_one(sc.parsed[position], items, sc.record_winners))
+    # For nested CELL/WRLD/DIAL records, the verified original source must
+    # win the parent check rather than the generated fill being replaced.
+    winners = getattr(sc, "fill_record_winners", sc.record_winners)
+    built = [(sc.parsed[position], _fill_one(sc.parsed[position], items, winners))
              for position, items in sorted(by_plugin.items())]
     for _p, b in built:
         skipped["records"].extend(b["skipped"])
