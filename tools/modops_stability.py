@@ -16,6 +16,7 @@ import shutil
 import struct
 import subprocess
 import tempfile
+import threading
 import time
 from collections import defaultdict
 from pathlib import Path
@@ -2251,44 +2252,365 @@ def _process_cpu_seconds(pid):
         return None
 
 
-def _foreground_skyrim(pid):
-    """Restore a visible top-level Skyrim window and request foreground focus."""
+# Focus recovery is deliberately session-local; these helpers never touch a
+# foreign window or the system language/desktop settings.
+FOCUS_UNSAFE_EXES = frozenset({
+    "consent.exe", "logonui.exe", "winlogon.exe", "lockapp.exe",
+    "taskmgr.exe", "systemsettings.exe", "shellexperiencehost.exe",
+    "searchhost.exe", "textinputhost.exe", "smartscreen.exe",
+    "explorer.exe", "dwm.exe", "credentialuibroker.exe",
+    "applicationframehost.exe",
+})
+
+
+def _window_pid(hwnd):
+    if os.name != "nt" or not hwnd:
+        return None
+    from ctypes import wintypes
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    user32.GetWindowThreadProcessId.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.DWORD))
+    user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+    owner = wintypes.DWORD()
+    return int(owner.value) if user32.GetWindowThreadProcessId(hwnd, ctypes.byref(owner)) and owner.value else None
+
+
+def _foreground_hwnd():
     if os.name != "nt":
+        return None
+    from ctypes import wintypes
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    user32.GetForegroundWindow.restype = wintypes.HWND
+    return user32.GetForegroundWindow() or None
+
+
+def _skyrim_hwnd(pid):
+    """Largest visible non-dialog top-level HWND of the *owned* Skyrim PID."""
+    if os.name != "nt" or not isinstance(pid, int) or pid <= 0:
+        return None
+    from ctypes import wintypes
+    u = ctypes.WinDLL("user32", use_last_error=True)
+    cb_type = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    u.EnumWindows.argtypes = (cb_type, wintypes.LPARAM)
+    u.IsWindowVisible.argtypes = (wintypes.HWND,)
+    u.GetWindowRect.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.RECT))
+    u.GetClassNameW.argtypes = (wintypes.HWND, wintypes.LPWSTR, ctypes.c_int)
+    found = []
+
+    @cb_type
+    def visit(hwnd, _):
+        if _window_pid(hwnd) != pid or not u.IsWindowVisible(hwnd):
+            return True
+        cls = ctypes.create_unicode_buffer(64)
+        rect = wintypes.RECT()
+        if (u.GetClassNameW(hwnd, cls, len(cls)) and cls.value != "#32770"
+                and u.GetWindowRect(hwnd, ctypes.byref(rect))):
+            area = (rect.right - rect.left) * (rect.bottom - rect.top)
+            if area > 0:
+                found.append((area, int(hwnd)))
+        return True
+
+    u.EnumWindows(visit, 0)
+    return max(found)[1] if found else None
+
+
+def _foreground_window_info():
+    """Bounded Win32 lookup; unknown identity is unsafe for activation."""
+    result = {"hwnd": _foreground_hwnd(), "pid": None, "exe": None, "class": None}
+    hwnd = result["hwnd"]
+    if os.name != "nt" or not hwnd:
+        return result
+    from ctypes import wintypes
+    result["pid"] = _window_pid(hwnd)
+    try:
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        user32.GetClassNameW.argtypes = (wintypes.HWND, wintypes.LPWSTR, ctypes.c_int)
+        cls = ctypes.create_unicode_buffer(128)
+        if user32.GetClassNameW(hwnd, cls, len(cls)):
+            result["class"] = cls.value
+        pid = result["pid"]
+        if pid:
+            k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            k32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+            k32.OpenProcess.restype = wintypes.HANDLE
+            k32.QueryFullProcessImageNameW.argtypes = (
+                wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD))
+            k32.CloseHandle.argtypes = (wintypes.HANDLE,)
+            handle = k32.OpenProcess(0x1000, False, pid)
+            if handle:
+                try:
+                    name = ctypes.create_unicode_buffer(1024)
+                    size = wintypes.DWORD(len(name))
+                    if k32.QueryFullProcessImageNameW(handle, 0, name, ctypes.byref(size)):
+                        result["exe"] = os.path.basename(name.value).casefold()
+                finally:
+                    k32.CloseHandle(handle)
+    except (OSError, ValueError, AttributeError, TypeError):
+        pass
+    return result
+
+
+def _last_input_tick():
+    """GetLastInputInfo's 32-bit system input tick; None means unsafe/unknown."""
+    if os.name != "nt":
+        return None
+    from ctypes import wintypes
+    class LASTINPUTINFO(ctypes.Structure):
+        _fields_ = [("cbSize", wintypes.UINT), ("dwTime", wintypes.DWORD)]
+    u = ctypes.WinDLL("user32", use_last_error=True)
+    u.GetLastInputInfo.argtypes = (ctypes.POINTER(LASTINPUTINFO),)
+    u.GetLastInputInfo.restype = wintypes.BOOL
+    info = LASTINPUTINFO(ctypes.sizeof(LASTINPUTINFO), 0)
+    return int(info.dwTime) if u.GetLastInputInfo(ctypes.byref(info)) else None
+
+
+def _tick_ms():
+    if os.name != "nt":
+        return None
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.GetTickCount.restype = ctypes.c_uint32
+    return int(k32.GetTickCount())
+
+
+def _foreground_skyrim(pid, *, trace=None, user32=None, allow_alt=False):
+    """One D4-authorized activation: first no input, then one bounded Alt fallback.
+
+    FocusRecovery decides whether activation is allowed and alone passes
+    allow_alt=True. A diagnostic direct caller never gets an Alt fallback.
+    An Alt key-down/up to a foreign foreground window is the one documented
+    activation exception; no Alt is sent if foreground or input changed.
+    The default two-item return stays compatible with stall diagnostics.
+    """
+    if trace is not None:
+        trace["activation_input"] = "none"
+    if os.name != "nt" and user32 is None:
         return False, "foreground activation requires Windows"
     try:
         from ctypes import wintypes
-        user32 = ctypes.WinDLL("user32", use_last_error=True)
-        callback_type = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
-        user32.EnumWindows.argtypes = (callback_type, wintypes.LPARAM)
-        user32.GetWindowThreadProcessId.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.DWORD))
-        user32.IsWindowVisible.argtypes = (wintypes.HWND,)
-        user32.ShowWindow.argtypes = (wintypes.HWND, ctypes.c_int)
-        user32.SetForegroundWindow.argtypes = (wintypes.HWND,)
-        user32.GetForegroundWindow.restype = wintypes.HWND
-        user32.keybd_event.argtypes = (wintypes.BYTE, wintypes.BYTE, wintypes.DWORD, ctypes.c_size_t)
-        windows = []
-        @callback_type
-        def visit(hwnd, _):
-            owner = wintypes.DWORD()
-            if user32.GetWindowThreadProcessId(hwnd, ctypes.byref(owner)) and owner.value == pid and user32.IsWindowVisible(hwnd):
-                windows.append(hwnd)
-                return False
-            return True
-        if not user32.EnumWindows(visit, 0) and not windows:
-            return False, "EnumWindows failed or no visible Skyrim window"
-        if not windows:
-            return False, "no visible Skyrim window"
-        user32.ShowWindow(windows[0], 9)  # SW_RESTORE; return value is previous visibility.
-        user32.keybd_event(0x12, 0, 0, 0)  # Alt tap permits foreground activation.
-        user32.keybd_event(0x12, 0, 2, 0)
-        user32.SetForegroundWindow(windows[0])
-        owner = wintypes.DWORD()
-        hwnd = user32.GetForegroundWindow()
-        if not hwnd or not user32.GetWindowThreadProcessId(hwnd, ctypes.byref(owner)) or owner.value != pid:
-            return False, "Skyrim window did not become foreground"
+        hwnd = _skyrim_hwnd(pid)
+        if not hwnd or _window_pid(hwnd) != pid:
+            return False, "owned main Skyrim HWND unavailable"
+        foreground_before = _foreground_hwnd()
+        tick_before = _last_input_tick()
+        u = user32 if user32 is not None else ctypes.WinDLL("user32", use_last_error=True)
+        u.ShowWindow.argtypes = (wintypes.HWND, ctypes.c_int)
+        u.SetForegroundWindow.argtypes = (wintypes.HWND,)
+        u.keybd_event.argtypes = (wintypes.BYTE, wintypes.BYTE, wintypes.DWORD, ctypes.c_size_t)
+        u.ShowWindow(hwnd, 9)
+        u.SetForegroundWindow(hwnd)  # first try: no synthetic keyboard input
+        if _foreground_hwnd() == hwnd and _window_pid(hwnd) == pid:
+            return True, None
+        if not allow_alt:
+            return False, "SetForegroundWindow refused; Alt fallback not authorized"
+        if (not foreground_before or foreground_before == hwnd or
+                _foreground_hwnd() != foreground_before or
+                tick_before is None or _last_input_tick() != tick_before or
+                _skyrim_hwnd(pid) != hwnd or _window_pid(hwnd) != pid):
+            return False, "foreground/input changed; refusing Alt fallback"
+        if trace is not None:
+            trace["activation_input"] = "alt_tap"
+        try:
+            u.keybd_event(0x12, 0, 0, 0)
+        finally:
+            u.keybd_event(0x12, 0, 2, 0)
+        u.SetForegroundWindow(hwnd)  # exactly one retry
+        if _foreground_hwnd() != hwnd or _window_pid(hwnd) != pid:
+            return False, "main Skyrim HWND did not become foreground"
         return True, None
-    except Exception as exc:
+    except (OSError, ValueError, AttributeError, TypeError) as exc:
         return False, f"foreground activation failed: {exc}"
+
+
+class FocusRecovery:
+    """One bounded focus incident at a time, never a focus fight.
+
+    GetLastInputInfo includes injected events; injected_tick supplied by our
+    guarded sender excludes only the known last event. It does NOT detect
+    gamepad/controller input, so an owner using a controller can appear idle.
+    Unknown owner intent forbids activation.
+    """
+    RETURN_SECONDS = 10.0
+    SETTLE_SECONDS = 1.0
+    MAX_VERIFY_INCIDENTS = 3
+
+    def __init__(self, pid, *, mode="verify", main_hwnd=None, foreground=None,
+                 last_input=None, tick_ms=None, activate=None, alive=None,
+                 clock=None, sleep=None):
+        if mode not in ("verify", "play"):
+            raise ValueError("focus mode must be verify or play")
+        self.pid = int(pid)
+        self.mode = mode
+        self._main = main_hwnd or _skyrim_hwnd
+        self._front = foreground or _foreground_window_info
+        self._input = last_input or _last_input_tick
+        self._tick = tick_ms or _tick_ms
+        self._activate = activate or _foreground_skyrim
+        self._alive = alive or (lambda pid: pid in skyrim_pids())
+        self._clock = clock or time.monotonic
+        self._sleep = sleep or time.sleep
+        self.events = []
+        self.disabled = False
+        self._recovered_at = None
+
+    def is_front(self):
+        target = self._main(self.pid)
+        front = self._front()
+        return bool(target and front.get("hwnd") == target and front.get("pid") == self.pid)
+
+    def _record(self, event):
+        self.events.append(event)
+        if len(self.events) > 50:
+            del self.events[:-50]  # bounded evidence, including long play sessions
+
+    def wait(self, *, check=None, limit_s=RETURN_SECONDS, stamp=None,
+             phase="walk", owner_input_at_loss=False, injected_tick=None):
+        """Return {back,failure,event}. Health checks continue during the pause."""
+        clock, sleep = self._clock, self._sleep
+        now = clock()
+        mark = stamp or clock
+        target = self._main(self.pid)
+        foreign = self._front()
+        initial_tick, uptime = self._input(), self._tick()
+        event = {
+            "lost_t": mark(), "back_t": None, "phase": phase,
+            "thief_pid": foreign.get("pid"), "thief_exe": foreign.get("exe"),
+            "thief_hwnd": foreign.get("hwnd"), "owner_input": False,
+            "action": "refused", "reason": None, "activation_input": "none",
+        }
+        failure = None
+        if self.is_front():
+            event.update(back_t=mark(), action="natural", reason="already_returned")
+            self._record(event)
+            return {"back": True, "failure": None, "event": event}
+        age = ((uptime - initial_tick) & 0xffffffff
+               if uptime is not None and initial_tick is not None else None)
+        owner = bool(owner_input_at_loss or age is None or
+                     (age <= 2000 and initial_tick != injected_tick))
+        unsafe = (not target or not foreign.get("hwnd") or not foreign.get("pid")
+                  or foreign.get("pid") == self.pid or not foreign.get("exe")
+                  or not foreign.get("class") or foreign.get("class") == "#32770"
+                  or foreign["exe"].casefold() in FOCUS_UNSAFE_EXES)
+        rapidly_lost = (self._recovered_at is not None
+                        and 0 <= now - self._recovered_at < 2.0)
+        if rapidly_lost:
+            self.disabled = True
+        cooldown = (self.mode == "play" and self._recovered_at is not None
+                    and now - self._recovered_at < 60.0)
+        over_limit = self.mode == "verify" and len(self.events) >= self.MAX_VERIFY_INCIDENTS
+        can_recover = not (unsafe or owner or self.disabled or cooldown or over_limit)
+        reason = ("rapid_reloss" if rapidly_lost else "focus_recovery_disabled" if self.disabled
+                  else "owner_input" if owner else "unsafe_foreground" if unsafe
+                  else "verify_incident_limit" if over_limit else "play_cooldown" if cooldown else None)
+        attempted = False
+        deadline = now + max(0.0, limit_s)
+        while clock() < deadline:
+            if check:
+                failure = check()
+                if failure:
+                    reason = "health_failure"
+                    break
+            if not self._alive(self.pid):
+                reason = "game_exited"
+                failure = failure or "PROCESS_EXIT"
+                break
+            if self.is_front():
+                event.update(back_t=mark(), action="natural", reason=None)
+                break
+            if can_recover and not attempted:
+                last = self._input()
+                if last is None or (initial_tick is not None and last != initial_tick
+                                    and last != injected_tick):
+                    owner = True
+                    can_recover = False
+                    reason = "owner_input"
+            if (can_recover and not attempted and clock() - now >= self.SETTLE_SECONDS):
+                attempted = True
+                current = self._front()
+                if (current.get("hwnd") != foreign.get("hwnd") or
+                        self._main(self.pid) != target or
+                        self._input() not in (initial_tick, injected_tick)):
+                    reason, can_recover = "foreground_or_input_changed", False
+                else:
+                    trace = {"activation_input": "none"}
+                    try:
+                        if self._activate is _foreground_skyrim:
+                            accepted, error = self._activate(self.pid, trace=trace,
+                                                              allow_alt=True)
+                        else:
+                            outcome = self._activate(self.pid)
+                            if len(outcome) == 3:  # mock may report the Alt exception
+                                accepted, error, trace["activation_input"] = outcome
+                            else:
+                                accepted, error = outcome
+                    except Exception as exc:
+                        accepted, error = False, type(exc).__name__
+                    event["activation_input"] = trace["activation_input"]
+                    # The optional Alt fallback changes GetLastInputInfo. Treat
+                    # that observed tick as our injected baseline, not owner input.
+                    after_attempt_tick = self._input()
+                    if after_attempt_tick is not None:
+                        injected_tick = after_attempt_tick
+                    if accepted and self.is_front():
+                        self._recovered_at = clock()
+                        event.update(back_t=mark(), action="recaptured", reason=None)
+                        break
+                    reason, can_recover = error or "activation_refused", False
+            sleep(min(0.25, max(0, deadline - clock())))
+        event["owner_input"] = owner
+        if event["back_t"] is None and self.is_front() and not failure:
+            event.update(back_t=mark(), action="natural", reason=None)
+        elif event["back_t"] is None:
+            event["reason"] = reason or "foreground_timeout"
+        self._record(event)
+        return {"back": event["back_t"] is not None, "failure": failure, "event": event}
+
+
+class PlayFocusGuardian:
+    """Session-bound guardian. T2 must keep go alive until play closes."""
+    def __init__(self, pid, *, recovery=None, pids=None, poll_s=0.5):
+        self.pid = int(pid)
+        self.recovery = recovery or FocusRecovery(pid, mode="play")
+        self._pids = pids or skyrim_pids
+        self._poll = poll_s
+        self._stop = threading.Event()
+        self._thread = None
+
+    def run(self):
+        seen_front = False
+        loss_active = False
+        while not self._stop.is_set():
+            if self.pid not in self._pids():
+                break
+            if self.recovery.is_front():
+                if loss_active and self.recovery.events:
+                    incident = self.recovery.events[-1]
+                    if incident.get("phase") == "play" and incident.get("back_t") is None:
+                        # The owner may return minutes after a refused wait.
+                        # Close the SAME episode without changing its reason.
+                        incident["back_t"] = self.recovery._clock()
+                        incident["returned_after_refusal"] = True
+                seen_front = True
+                loss_active = False  # only the actual return re-arms recovery
+            elif seen_front and not loss_active:
+                loss_active = True  # sticky owner activity for this loss episode
+                self.recovery.wait(
+                    check=lambda: self.pid not in self._pids(),
+                    phase="play", limit_s=FocusRecovery.RETURN_SECONDS)
+                # A refused/timeout loss must not start a new 10s incident.
+                # Gamepad activity is not observable by GetLastInputInfo.
+            self._stop.wait(self._poll)
+
+    def start(self):
+        if self._thread is not None:
+            raise RuntimeError("play guardian already started")
+        self._thread = threading.Thread(target=self.run, name="SkyrimPlayFocus", daemon=True)
+        self._thread.start()
+        return self
+
+    def stop(self):
+        self._stop.set()
+        if self._thread is not None and threading.current_thread() is not self._thread:
+            self._thread.join(timeout=FocusRecovery.RETURN_SECONDS + 2)
+        return list(self.recovery.events)
 
 
 def _send_thread_dump_hotkey(pid):

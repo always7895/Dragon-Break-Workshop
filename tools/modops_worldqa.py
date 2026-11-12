@@ -427,7 +427,11 @@ def skylink_pinned_archive(ctx):
 # ---- guarded input --------------------------------------------------------------------------
 
 class ForegroundLost(Exception):
-    """Skyrim is not the foreground window: nothing was sent."""
+    """Skyrim is not the owned main foreground HWND; no new key-down is sent."""
+
+    def __init__(self, message, *, owner_input_at_loss=False):
+        super().__init__(message)
+        self.owner_input_at_loss = owner_input_at_loss
 
 
 SCAN = {"W": 0x11, "LShift": 0x2A, "LCtrl": 0x1D, "F12": 0x58, "Enter": 0x1C}
@@ -490,17 +494,27 @@ def _send_mouse(dx, dy):
 
 
 class InputSender:
-    """Keyboard/mouse input for exactly one Skyrim PID.
+    """Owned game input: check both PID and exact main HWND before every send.
 
-    Every key press and mouse move first checks that the foreground window belongs to that PID
-    and raises ForegroundLost without sending anything otherwise (the owner may be using the
-    desktop). A held key re-checks every HOLD_SLICE_MS and is released as soon as focus is lost;
-    every press is released in a finally, so a key never stays down (also on Ctrl+C)."""
+    Explicit foreground_pid injection is for legacy offline tests only. Production
+    always uses the full HWND guard. Emergency key-ups remain unconditional
+    and may reach a foreign window; the ONLY other foreign keyboard exception
+    is one policy-gated Alt tap by FocusRecovery's activation helper after an
+    input-free SetForegroundWindow attempt fails. Game movement never sends a
+    deliberate key-down/mouse event to a foreign HWND; SendInput has a race.
+    """
 
-    def __init__(self, pid, *, foreground_pid=None, send_scan=None,
+    def __init__(self, pid, *, foreground_pid=None, foreground_hwnd=None,
+                 main_hwnd=None, last_input=None, send_scan=None,
                  send_mouse=None, sleep=None):
         self.pid = pid
         self._foreground_pid = foreground_pid or _foreground_pid
+        self._foreground_hwnd = foreground_hwnd or _foreground_hwnd
+        self._main_hwnd = main_hwnd or _skyrim_hwnd
+        self._strict_hwnd = (foreground_pid is None or foreground_hwnd is not None
+                             or main_hwnd is not None)
+        self._last_input = last_input or _stability()._last_input_tick
+        self._last_injected_tick = None
         self._send_scan = send_scan or _send_scan
         self._send_mouse = send_mouse or _send_mouse
         self._sleep = sleep or time.sleep
@@ -508,12 +522,25 @@ class InputSender:
         self.sent = 0
 
     def guard(self):
-        if self._foreground_pid() != self.pid:
+        wrong_pid = self._foreground_pid() != self.pid
+        target = self._main_hwnd(self.pid) if self._strict_hwnd else None
+        wrong_hwnd = self._strict_hwnd and (
+            not target or self._foreground_hwnd() != target)
+        if wrong_pid or wrong_hwnd:
             self.refused += 1
-            raise ForegroundLost(f"foreground window is not Skyrim PID {self.pid}")
+            last = self._last_input() if self._strict_hwnd else None
+            owner = (last is not None and self._last_injected_tick is not None
+                     and last != self._last_injected_tick)
+            raise ForegroundLost(f"foreground is not the main HWND of Skyrim PID {self.pid}",
+                                 owner_input_at_loss=owner)
+
+    def _mark_sent(self):
+        if self._strict_hwnd:
+            self._last_injected_tick = self._last_input()
 
     def _up(self, code):
         self._send_scan(code, True)
+        self._mark_sent()
 
     def _hold(self, ms):
         remaining = ms
@@ -524,7 +551,7 @@ class InputSender:
             self.guard()
 
     def _release(self, codes):
-        """Release every key even when one release raises (Ctrl+C); the first error is re-raised."""
+        """Release every key even when one release raises (Ctrl+C)."""
         error = None
         for code in reversed(codes):
             try:
@@ -539,9 +566,12 @@ class InputSender:
         try:
             for code in codes:
                 self.guard()
-                pressed.append(code)  # recorded before the send: releasing an unpressed key is harmless
+                pressed.append(code)
                 self._send_scan(code, False)
                 self.sent += 1
+                self._mark_sent()
+                if self._strict_hwnd:
+                    self.guard()  # detect a focus switch in the guard/send race
             self._hold(hold_ms)
         finally:
             self._release(pressed)
@@ -557,6 +587,9 @@ class InputSender:
             self.guard()
             self._send_mouse(dx // steps, dy // steps)
             self.sent += 1
+            self._mark_sent()
+            if self._strict_hwnd:
+                self.guard()
             self._sleep(0.01)
 
 
@@ -963,29 +996,12 @@ def encode_png(width, height, rgb):
 
 
 def _skyrim_hwnd(pid):
-    """Largest visible top-level non-dialog window of exactly this PID."""
-    from ctypes import wintypes
-    user32 = ctypes.WinDLL("user32", use_last_error=True)
-    callback_type = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
-    user32.EnumWindows.argtypes = (callback_type, wintypes.LPARAM)
-    user32.GetWindowThreadProcessId.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.DWORD))
-    user32.IsWindowVisible.argtypes = (wintypes.HWND,)
-    user32.GetWindowRect.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.RECT))
-    found = []
+    """One shared main-HWND selector for screenshots, IME, focus, and input."""
+    return _stability()._skyrim_hwnd(pid)
 
-    @callback_type
-    def visit(hwnd, _):
-        owner = wintypes.DWORD()
-        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
-        if owner.value == pid and user32.IsWindowVisible(hwnd):
-            cls = ctypes.create_unicode_buffer(64)
-            user32.GetClassNameW(hwnd, cls, 64)
-            rect = wintypes.RECT()
-            if cls.value != "#32770" and user32.GetWindowRect(hwnd, ctypes.byref(rect)):
-                found.append(((rect.right - rect.left) * (rect.bottom - rect.top), hwnd))
-        return True
-    user32.EnumWindows(visit, 0)
-    return max(found)[1] if found else None
+
+def _foreground_hwnd():
+    return _stability()._foreground_hwnd()
 
 
 def owned_skyrim_window_hung(pid):
@@ -1292,7 +1308,8 @@ def evaluate_world_calibration(world, *, archival_replay=False):
         lost_at = num(row.get("lost_t")) if isinstance(row, dict) else None
         back_at = num(row.get("back_t")) if isinstance(row, dict) else None
         if (lost_at is None or back_at is None or back_at < lost_at or
-                back_at - lost_at > WALK_FOREGROUND_RETURN_S + 2.0):
+                back_at - lost_at > WALK_FOREGROUND_RETURN_S + 2.0 or
+                row.get("action") not in ("recaptured", "natural")):
             pauses_ok = False
             continue
         pauses.append((lost_at, back_at))
@@ -1824,11 +1841,18 @@ WALK_FOREGROUND_RETURN_S = 10.0
 WALK_MAX_INTERRUPTIONS = 3
 
 
-def _await_foreground(sender, check, limit_s, poll_s=0.25):
-    """After a ForegroundLost, wait up to `limit_s` for Skyrim to come back to the foreground on
-    its own. Nothing is sent and focus is never taken back: a brief window popped by another
-    program (a scheduled console, a toast) ends the pause; an owner who keeps another window in
-    front ends the walk. Returns (back, failure, thief_pid); `check` keeps running meanwhile."""
+def _await_foreground(sender, check, limit_s, poll_s=0.25, *,
+                      recovery=None, stamp=None, owner_input_at_loss=False):
+    """Health-checked pause; policy-gated recovery if a controller is provided.
+
+    The legacy no-controller branch remains for standalone offline probes.
+    Emergency key-ups have already been emitted by InputSender before this call.
+    """
+    if recovery is not None:
+        out = recovery.wait(check=check, limit_s=limit_s, stamp=stamp,
+                            phase="walk", owner_input_at_loss=owner_input_at_loss,
+                            injected_tick=sender._last_injected_tick)
+        return out["back"], out["failure"], out["event"]
     thief = sender._foreground_pid()
     waited = 0.0
     while waited < limit_s:
@@ -1842,7 +1866,7 @@ def _await_foreground(sender, check, limit_s, poll_s=0.25):
     return sender._foreground_pid() == sender.pid, None, thief
 
 
-def walk_phase(sender, seconds, check, *, stamp=None, on_action=None):
+def walk_phase(sender, seconds, check, *, stamp=None, on_action=None, recovery=None):
     """Walk and turn for `seconds` (nominal), calling `check` after every action. Only W is held:
     no modifier key, so the owner's physical keys cannot combine with an injected one.
 
@@ -1866,17 +1890,23 @@ def walk_phase(sender, seconds, check, *, stamp=None, on_action=None):
                 on_action(name)
             try:
                 act(sender)
-            except ForegroundLost:
+            except ForegroundLost as loss:
                 lost_t = stamp() if stamp else None
                 if len(result["interruptions"]) < WALK_MAX_INTERRUPTIONS:
-                    back, failure, thief = _await_foreground(sender, check, WALK_FOREGROUND_RETURN_S)
+                    back, failure, detail = _await_foreground(
+                        sender, check, WALK_FOREGROUND_RETURN_S,
+                        recovery=recovery, stamp=stamp,
+                        owner_input_at_loss=loss.owner_input_at_loss)
                     if failure:
                         result["failure"] = failure
                         break
                     if back:
-                        result["interruptions"].append(
-                            {"lost_t": lost_t, "back_t": stamp() if stamp else None,
-                             "action": name, "thief_pid": thief})
+                        if isinstance(detail, dict):
+                            pause = dict(detail, lost_t=lost_t, walk_action=name)
+                        else:
+                            pause = {"lost_t": lost_t, "back_t": stamp() if stamp else None,
+                                     "action": "natural", "walk_action": name, "thief_pid": detail}
+                        result["interruptions"].append(pause)
                         result["log"].append(dict(entry, interrupted=True))
                         continue
                 result["refused"] = True
@@ -1953,7 +1983,9 @@ def stall_evidence(ctx, st, pid, since, *, sender=None):
 def _base_result():
     return {"schema": "modops.worldqa.v5", "status": "UNVERIFIED", "crashed": False, "verified": False,
             "process_alive": False, "reason": None, "stage": "loading", "cell": SCENARIO_CELL,
-            "mode": COC_TOOL, "evidence": {}, "screenshots": [], "crash": None}
+            "mode": COC_TOOL, "evidence": {}, "screenshots": [], "crash": None,
+            "ime": {"hwnd": None, "pid": None, "before": None, "after": None,
+                    "method": None, "status": "IME_UNVERIFIED", "error": "NOT_LAUNCHED"}}
 
 
 def mo2_running():
@@ -1992,8 +2024,11 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
     baseline_mtime = baseline["mtime"] + 0.0001 if baseline else time.time()
     command = [str(ctx.mo2 / "ModOrganizer.exe"), "-p", ctx.profile, "moshortcut://:SKSE"]
     mo2 = None
+    focus = None
+    ime_guard = None
     state = {"pid": None, "launched": 0.0, "watch": None, "sampled": 0.0, "foreground": None,
-             "phase": "launch", "signal": None, "walk_action": None, "advised": float("-inf"), "advice_n": 0}
+             "phase": "launch", "signal": None, "walk_action": None, "advised": float("-inf"),
+             "advice_n": 0, "idle_loss_handled": False}
 
     def since_launch():
         return round(time.time() - state["launched"], 1)
@@ -2004,10 +2039,12 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
 
     def track_foreground():
         """Record every change of 'Skyrim is the foreground window' (calibration evidence)."""
-        on = _foreground_pid() == state["pid"]
+        main = _skyrim_hwnd(state["pid"]) if state["pid"] else None
+        on = bool(main and _foreground_pid() == state["pid"] and _foreground_hwnd() == main)
         if on != state["foreground"]:
             state["foreground"] = on
             evidence.setdefault("foreground", []).append({"t": since_launch(), "skyrim": on})
+        return main  # reuse this HWND for IME: no second EnumWindows per check
 
     def check():
         """Health check; True after recording the failure into `res`."""
@@ -2021,7 +2058,14 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
         if crash:
             return finish("NEW_CRASH_LOG", crash=crash)
         if pid is not None:
-            track_foreground()
+            main_hwnd = track_foreground()
+            if ime_guard is not None:
+                try:
+                    res["ime"] = ime_guard.ensure(hwnd=main_hwnd)
+                except (OSError, ValueError, AttributeError, TypeError) as exc:
+                    res["ime"] = {"pid": pid, "hwnd": None, "before": None, "after": None,
+                                  "method": None, "status": "IME_UNVERIFIED",
+                                  "error": f"{type(exc).__name__}: {exc}"}
         return False
 
     def sample(label):
@@ -2072,6 +2116,15 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
             time.sleep(min(CHECK_EVERY, max(0, end - time.monotonic())))
             if check():
                 return True
+            if state["phase"] == "idle" and focus is not None:
+                if focus.is_front():
+                    state["idle_loss_handled"] = False
+                elif not state["idle_loss_handled"]:
+                    state["idle_loss_handled"] = True
+                    paused = focus.wait(check=check, limit_s=WALK_FOREGROUND_RETURN_S,
+                                        stamp=since_launch, phase="idle")
+                    if paused["failure"]:
+                        return True
             if state["watch"]:
                 state["watch"].poll()
             if time.monotonic() - state["sampled"] >= SAMPLE_EVERY:
@@ -2155,6 +2208,14 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
             finish("QA_DRIVER_UNVERIFIED", error="no new SkyrimSE.exe PID after launch")
             return
         mark("skyrim_started")
+        from modops_ime import GameImeGuard
+        ime_guard = GameImeGuard(state["pid"])
+        focus = st.FocusRecovery(state["pid"], mode="verify")
+        # Offline callers may inject a bare Mock stability backend. Without
+        # a real incident ledger the only safe policy is no focus activation.
+        if not isinstance(getattr(focus, "events", None), list):
+            focus = None
+        res["ime"] = dict(ime_guard.last)
         state["watch"] = SignalWatch(ctx, state["launched"])
         sender = InputSender(state["pid"])
         state["phase"] = "main_menu_wait"
@@ -2250,10 +2311,18 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
                     state["pid"] not in st.skyrim_pids()):
                 finish("WORLD_ACTIVITY_CPU_NOT_ADVANCING")
                 return
-            if _foreground_pid() != state["pid"]:
-                focused, error = st._foreground_skyrim(state["pid"])
-                evidence["foreground_attempt"] = {"focused": focused, "error": error}
-                if not focused:
+            if focus is None or not focus.is_front():
+                recovery = (focus.wait(check=check, limit_s=WALK_FOREGROUND_RETURN_S,
+                                       stamp=since_launch, phase="prewalk",
+                                       injected_tick=sender._last_injected_tick)
+                            if focus is not None else
+                            {"back": False, "failure": None,
+                             "event": {"action": "refused", "reason": "NO_FOCUS_CONTROLLER"}})
+                evidence["foreground_attempt"] = {
+                    "focused": recovery["back"], "event": recovery["event"]}
+                if recovery["failure"]:
+                    return
+                if not recovery["back"]:
                     res["walk"] = {"seconds": 0.0, "actions": 0,
                                    "refused": True, "status": "NOT_FOREGROUND", "log": []}
                     res["evidence"]["walk_skipped"] = "owner window retained focus"
@@ -2275,7 +2344,7 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
         mark("walk_start")
         state["phase"] = "walk"
         walk = walk_phase(sender, walk_seconds, walk_check, stamp=since_launch,
-                          on_action=lambda name: state.update(walk_action=name))
+                          on_action=lambda name: state.update(walk_action=name), recovery=focus)
         state["walk_action"] = None
         res["walk"] = {k: walk[k] for k in ("seconds", "actions", "refused", "status", "log",
                                             "interruptions")}
@@ -2317,6 +2386,7 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
         finish("QA_DRIVER_UNVERIFIED", error=f"{type(exc).__name__}: {exc}",
                crash=st.latest_crash(ctx, after=baseline_mtime))
     finally:
+        evidence["focus_incidents"] = list(focus.events) if focus is not None else []
         if advisor is not None:
             advisor.stop()  # no frames and no input from here on
         if state["watch"]:

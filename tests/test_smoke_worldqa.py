@@ -1178,7 +1178,37 @@ class ProbeFlowSmoke(WorldQaSmoke):
             if flip_foreground_on_enter and a == (wq.SCAN["Enter"], False):
                 flip["lost"] = True
 
+        class FakeFocus:
+            def __init__(self, pid, *, mode="verify"):
+                self.pid = pid
+                self.events = []
+
+            def is_front(self):
+                return foreground_pid() == self.pid
+
+            def wait(self, **_kwargs):
+                event = {"lost_t": 0, "back_t": None, "thief_pid": foreground_pid(),
+                         "thief_exe": "synthetic.exe", "owner_input": True,
+                         "action": "refused", "reason": "owner_input"}
+                self.events.append(event)
+                return {"back": False, "failure": None, "event": event}
+
+        class FakeImeGuard:
+            def __init__(self, pid):
+                self.last = {"status": "IME_UNVERIFIED", "pid": pid, "hwnd": None,
+                             "error": "FAKE_TEST_ONLY"}
+
+            def ensure(self, *, hwnd=None, refresh=False):
+                return dict(self.last)
+
         patches = [
+            mock.patch("modops_ime.GameImeGuard", FakeImeGuard),
+            mock.patch.object(stability, "FocusRecovery", FakeFocus),
+            mock.patch.object(stability, "_skyrim_hwnd", return_value=100),
+            mock.patch.object(stability, "_last_input_tick", return_value=1000),
+            mock.patch.object(wq, "_skyrim_hwnd", return_value=100),
+            mock.patch.object(wq, "_foreground_hwnd",
+                              side_effect=lambda: 100 if foreground_pid() == 4242 else 200),
             mock.patch.object(wq.subprocess, "Popen", side_effect=start),
             mock.patch.object(wq.time, "sleep", lambda _s: None),
             mock.patch.object(modops, "skyrim_running", lambda: launched["yes"]),
@@ -2195,6 +2225,12 @@ class WorldCalibrationSmoke(WorldQaSmoke):
             st._data_loaded.return_value = True
             st._process_cpu_seconds.side_effect = [1.0, 2.5]
             st._foreground_skyrim.return_value = (False, "owner retained focus")
+            focus = mock.Mock()
+            focus.is_front.return_value = False
+            focus.events = []
+            focus.wait.return_value = {
+                "back": False, "failure": None, "event": {"action": "refused", "reason": "owner_input"}}
+            st.FocusRecovery.return_value = focus
             st.MENU_TIMEOUT, st.MENU_SETTLE = 3, 1
             fake_proc = mock.Mock()
             fake_proc.poll.return_value = 0
@@ -2398,8 +2434,8 @@ class WorldCalibrationSmoke(WorldQaSmoke):
         data = self.world_fixture()
         data["evidence"]["foreground"].extend([
             {"t": 83, "skyrim": False}, {"t": 86, "skyrim": True}])
-        data["walk"]["interruptions"] = [{"lost_t": 82.6, "back_t": 85.9, "action": "forward",
-                                          "thief_pid": 555}]
+        data["walk"]["interruptions"] = [{"lost_t": 82.6, "back_t": 85.9, "action": "natural",
+                                          "walk_action": "forward", "thief_pid": 555}]
         result = wq.evaluate_world_calibration(data)
         self.assertTrue(result["checks"]["foreground_entire_walk"]["passed"])
         self.assertEqual("PASS", result["status"])
@@ -2528,6 +2564,380 @@ class WorldCalibrationSmoke(WorldQaSmoke):
         self.assertEqual(baseline, advisory)
         self.assertEqual(("PASS", "WORLD_PASS"),
                          (advisory["status"], advisory["reason"]))
+
+
+class FocusRecoverySmoke(unittest.TestCase):
+    """All Win32, clocks and process state injected: never touch real focus."""
+    def fixture(self, *, mode="verify"):
+        state = {
+            "front": {"hwnd": 200, "pid": 555, "exe": "windowsterminal.exe",
+                      "class": "CASCADIA_HOSTING_WINDOW_CLASS"},
+            "last": 100, "uptime": 10000, "alive": True, "attempts": 0,
+        }
+
+        class Clock:
+            t = 0.0
+            callback = None
+            def monotonic(self):
+                return self.t
+            def sleep(self, seconds):
+                self.t += seconds
+                if self.callback:
+                    self.callback(self.t)
+        clock = Clock()
+
+        def activate(pid):
+            self.assertEqual(4242, pid)
+            state["attempts"] += 1
+            state["front"] = {"hwnd": 100, "pid": 4242, "exe": "skyrimse.exe", "class": "Skyrim"}
+            return True, None
+
+        recovery = stability.FocusRecovery(
+            4242, mode=mode, main_hwnd=lambda _pid: 100,
+            foreground=lambda: dict(state["front"]),
+            last_input=lambda: state["last"], tick_ms=lambda: state["uptime"],
+            activate=activate, alive=lambda _pid: state["alive"],
+            clock=clock.monotonic, sleep=clock.sleep)
+        return recovery, state, clock
+
+    def test_natural_return_records_event_without_stealing_focus(self):
+        recovery, state, clock = self.fixture()
+        clock.callback = lambda t: state.update(front={
+            "hwnd": 100, "pid": 4242, "exe": "skyrimse.exe", "class": "Skyrim"}) if t >= .5 else None
+        result = recovery.wait(limit_s=3, phase="walk")
+        self.assertTrue(result["back"])
+        self.assertEqual("natural", result["event"]["action"])
+        self.assertEqual("windowsterminal.exe", result["event"]["thief_exe"])
+        self.assertEqual(0, state["attempts"])
+
+    def test_quiet_popup_allows_one_attempt_after_one_second(self):
+        recovery, state, clock = self.fixture()
+        result = recovery.wait(limit_s=3)
+        self.assertTrue(result["back"])
+        self.assertEqual("recaptured", result["event"]["action"])
+        self.assertGreaterEqual(clock.t, 1)
+        self.assertEqual(1, state["attempts"])
+        self.assertEqual(555, result["event"]["thief_pid"])
+        self.assertFalse(result["event"]["owner_input"])
+
+    def test_physical_input_since_loss_refuses_activation(self):
+        recovery, state, clock = self.fixture()
+        clock.callback = lambda t: state.update(last=110) if t >= .5 else None
+        out = recovery.wait(limit_s=2)
+        self.assertEqual("refused", out["event"]["action"])
+        self.assertEqual("owner_input", out["event"]["reason"])
+        self.assertEqual(0, state["attempts"])
+
+    def test_user_input_already_detected_at_loss_refuses_activation(self):
+        recovery, state, clock = self.fixture()
+        out = recovery.wait(limit_s=1.5, owner_input_at_loss=True)
+        self.assertEqual("owner_input", out["event"]["reason"])
+        self.assertEqual(0, state["attempts"])
+
+    def test_uac_system_and_unknown_windows_never_recaptured(self):
+        for exe, cls in (("consent.exe", "#32770"), ("explorer.exe", "CabinetWClass"),
+                         ("credentialuibroker.exe", "CredentialUI"),
+                         ("applicationframehost.exe", "ApplicationFrameWindow"),
+                         (None, "some_class"), ("windowsterminal.exe", None)):
+            recovery, state, _ = self.fixture()
+            state["front"].update(exe=exe, **{"class": cls})
+            out = recovery.wait(limit_s=2)
+            self.assertEqual("refused", out["event"]["action"])
+            self.assertEqual(0, state["attempts"])
+
+    def test_same_pid_dialog_is_never_selected_or_recaptured(self):
+        recovery, state, _ = self.fixture()
+        state["front"] = {"hwnd": 200, "pid": 4242, "exe": "skyrimse.exe", "class": "#32770"}
+        out = recovery.wait(limit_s=2)
+        self.assertEqual("unsafe_foreground", out["event"]["reason"])
+        self.assertEqual(0, state["attempts"])
+
+    def test_rapid_reloss_disables_the_remainder_of_launch(self):
+        recovery, state, clock = self.fixture()
+        self.assertEqual("recaptured", recovery.wait(limit_s=3)["event"]["action"])
+        clock.t += 0.3
+        state["front"] = {"hwnd": 200, "pid": 555, "exe": "windowsterminal.exe",
+                          "class": "terminal"}
+        second = recovery.wait(limit_s=1)
+        self.assertFalse(second["back"])
+        self.assertTrue(recovery.disabled)
+        self.assertEqual("rapid_reloss", second["event"]["reason"])
+        self.assertEqual(1, state["attempts"])
+
+    def test_fourth_verify_incident_never_attempts_activation(self):
+        recovery, state, clock = self.fixture()
+        for _ in range(3):
+            clock.callback = lambda t: state.update(front={
+                "hwnd": 100, "pid": 4242, "exe": "skyrimse.exe",
+                "class": "Skyrim"}) if t - int(t) >= .5 else None
+            # Simpler explicit return through an injected timer.
+            base = clock.t
+            clock.callback = lambda t, base=base: state.update(front={
+                "hwnd": 100, "pid": 4242, "exe": "skyrimse.exe", "class": "Skyrim"}) if t >= base + .5 else None
+            self.assertTrue(recovery.wait(limit_s=1)["back"])
+            state["front"] = {"hwnd": 200, "pid": 555, "exe": "windowsterminal.exe",
+                              "class": "terminal"}
+            clock.t += 3
+        clock.callback = None
+        fourth = recovery.wait(limit_s=2)
+        self.assertEqual("verify_incident_limit", fourth["event"]["reason"])
+        self.assertEqual(0, state["attempts"])
+
+    def test_activation_refused_never_loops(self):
+        recovery, state, _ = self.fixture()
+        def refused(_pid):
+            state["attempts"] += 1
+            return False, "WINDOWS_REFUSED"
+        recovery._activate = refused
+        out = recovery.wait(limit_s=2)
+        self.assertFalse(out["back"])
+        self.assertEqual("WINDOWS_REFUSED", out["event"]["reason"])
+        self.assertEqual(1, state["attempts"])
+
+    def test_failed_alt_attempt_keeps_original_failure_not_owner_input(self):
+        recovery, state, _clock = self.fixture()
+        def refused(_pid):
+            state["attempts"] += 1
+            state["last"] = 105  # simulated synthetic Alt tap changes the input tick
+            return False, "WINDOWS_REFUSED", "alt_tap"
+        recovery._activate = refused
+        out = recovery.wait(limit_s=3)
+        self.assertFalse(out["back"])
+        self.assertEqual("WINDOWS_REFUSED", out["event"]["reason"])
+        self.assertEqual("alt_tap", out["event"]["activation_input"])
+        self.assertFalse(out["event"]["owner_input"])
+        self.assertEqual(1, state["attempts"])
+
+    def test_successful_activation_reports_no_input_when_direct(self):
+        recovery, state, _ = self.fixture()
+        out = recovery.wait(limit_s=3)
+        self.assertTrue(out["back"])
+        self.assertEqual("none", out["event"]["activation_input"])
+        self.assertEqual(1, state["attempts"])
+
+    def test_low_level_activation_tries_no_input_before_one_alt_fallback(self):
+        def simulate(*, direct=False, retry=False, interference=None,
+                     authorized=True):
+            state = {"hwnd": 200, "tick": 100, "calls": 0}
+            user32 = mock.Mock()
+
+            def set_front(hwnd):
+                self.assertEqual(100, hwnd)
+                state["calls"] += 1
+                if direct or (retry and state["calls"] == 2):
+                    state["hwnd"] = hwnd
+                if interference == "foreign_window":
+                    state["hwnd"] = 300
+                if interference == "physical_input":
+                    state["tick"] = 101
+
+            def key(vk, scan, flags, extra):
+                self.assertEqual(0x12, vk)
+                state["tick"] = 105  # synthetic Alt changes GetLastInputInfo
+            user32.SetForegroundWindow.side_effect = set_front
+            user32.keybd_event.side_effect = key
+            trace = {}
+            with mock.patch.object(stability, "_skyrim_hwnd", return_value=100), \
+                 mock.patch.object(stability, "_window_pid",
+                                   side_effect=lambda h: 4242 if h == 100 else 555), \
+                 mock.patch.object(stability, "_foreground_hwnd",
+                                   side_effect=lambda: state["hwnd"]), \
+                 mock.patch.object(stability, "_last_input_tick",
+                                   side_effect=lambda: state["tick"]):
+                outcome = stability._foreground_skyrim(4242, trace=trace, user32=user32,
+                                                       allow_alt=authorized)
+            return outcome, trace, state, user32
+
+        result, trace, state, user32 = simulate(direct=True)
+        self.assertEqual((True, None), result)
+        self.assertEqual("none", trace["activation_input"])
+        self.assertEqual(1, state["calls"])
+        user32.keybd_event.assert_not_called()
+
+        # A diagnostic caller without D4 authorization never sends Alt.
+        result, trace, state, user32 = simulate(authorized=False)
+        self.assertFalse(result[0])
+        self.assertEqual("none", trace["activation_input"])
+        self.assertEqual(1, state["calls"])
+        user32.keybd_event.assert_not_called()
+
+        result, trace, state, user32 = simulate(retry=True)
+        self.assertEqual((True, None), result)
+        self.assertEqual("alt_tap", trace["activation_input"])
+        self.assertEqual(2, state["calls"])
+        self.assertEqual([0, 2], [a.args[2] for a in user32.keybd_event.call_args_list])
+
+        result, trace, state, user32 = simulate()
+        self.assertFalse(result[0])
+        self.assertEqual("alt_tap", trace["activation_input"])
+        self.assertEqual(2, state["calls"])
+        self.assertEqual(2, user32.keybd_event.call_count)
+
+        for interference in ("foreign_window", "physical_input"):
+            with self.subTest(interference=interference):
+                result, trace, state, user32 = simulate(interference=interference)
+                self.assertFalse(result[0])
+                self.assertEqual("none", trace["activation_input"])
+                self.assertEqual(1, state["calls"])
+                user32.keybd_event.assert_not_called()
+
+    def test_d4_denial_never_invokes_activator_or_alt(self):
+        for situation in ("owner", "credential", "appframe", "dialog",
+                          "unknown", "disabled", "rapid", "limit"):
+            with self.subTest(situation=situation):
+                recovery, state, _clock = self.fixture()
+                if situation == "credential":
+                    state["front"]["exe"] = "credentialuibroker.exe"
+                elif situation == "appframe":
+                    state["front"]["exe"] = "applicationframehost.exe"
+                elif situation == "dialog":
+                    state["front"].update(pid=4242, **{"class": "#32770"})
+                elif situation == "unknown":
+                    state["front"]["exe"] = None
+                elif situation == "disabled":
+                    recovery.disabled = True
+                elif situation == "rapid":
+                    recovery._recovered_at = 0.0
+                elif situation == "limit":
+                    recovery.events = [{}, {}, {}]
+                recovery._activate = mock.Mock(
+                    side_effect=AssertionError("activator/Alt must never run"))
+                out = recovery.wait(limit_s=1.5,
+                                    owner_input_at_loss=situation == "owner")
+                self.assertFalse(out["back"])
+                recovery._activate.assert_not_called()
+                self.assertEqual("none", out["event"]["activation_input"])
+
+    def test_process_exit_during_pause_stops_recovery(self):
+        recovery, state, clock = self.fixture()
+        clock.callback = lambda t: state.update(alive=False) if t >= .5 else None
+        out = recovery.wait(limit_s=5)
+        self.assertEqual("PROCESS_EXIT", out["failure"])
+        self.assertEqual(0, state["attempts"])
+
+    def test_play_guardian_cooldown_and_exit(self):
+        recovery, state, clock = self.fixture(mode="play")
+        self.assertTrue(recovery.wait(limit_s=3)["back"])
+        clock.t += 4
+        state["front"] = {"hwnd": 200, "pid": 555, "exe": "windowsterminal.exe",
+                          "class": "terminal"}
+        out = recovery.wait(limit_s=2)
+        self.assertEqual("play_cooldown", out["event"]["reason"])
+        self.assertEqual(1, state["attempts"])
+        # A thread never outlives its owned game process.
+        sequence = iter([{4242}, set()])
+        guardian = stability.PlayFocusGuardian(
+            4242, recovery=recovery, pids=lambda: next(sequence, set()), poll_s=0)
+        guardian.run()
+        guardian.stop()
+        self.assertIsNone(guardian._thread)
+
+    def test_play_owner_alt_tabs_then_reads_for_120_seconds_one_incident(self):
+        recovery, state, clock = self.fixture(mode="play")
+        state["front"] = {"hwnd": 100, "pid": 4242, "exe": "skyrimse.exe",
+                          "class": "Skyrim"}
+        foreign = {"hwnd": 200, "pid": 555, "exe": "browser.exe",
+                   "class": "Chrome_WidgetWin_1"}
+
+        def advance(t):
+            state["uptime"] = 10000 + int(t * 1000)
+            if t >= 5:
+                state["front"] = foreign
+                state["last"] = 15000  # real owner input exactly when focus is lost
+        clock.callback = advance
+
+        class SimulatedStop:
+            def is_set(self):
+                return clock.t >= 125
+
+            def wait(self, seconds):
+                clock.sleep(max(seconds, .5))
+
+        guardian = stability.PlayFocusGuardian(
+            4242, recovery=recovery, pids=lambda: {4242}, poll_s=.5)
+        guardian._stop = SimulatedStop()
+        guardian.run()  # deterministic fake clock, no threads or real windows
+        self.assertGreaterEqual(clock.t, 125)
+        self.assertEqual(0, state["attempts"])
+        self.assertEqual(1, len(recovery.events))
+        self.assertTrue(recovery.events[0]["owner_input"])
+        self.assertEqual("owner_input", recovery.events[0]["reason"])
+        self.assertEqual("refused", recovery.events[0]["action"])
+
+    def test_play_late_owner_return_closes_the_original_loss_event(self):
+        recovery, state, clock = self.fixture(mode="play")
+        game = {"hwnd": 100, "pid": 4242, "exe": "skyrimse.exe", "class": "Skyrim"}
+        browser = {"hwnd": 200, "pid": 555, "exe": "browser.exe",
+                   "class": "Chrome_WidgetWin_1"}
+        state["front"] = game
+
+        def advance(t):
+            state["uptime"] = 10000 + int(t * 1000)
+            if 5 <= t < 125:
+                state["front"], state["last"] = browser, 15000
+            elif t >= 125:
+                state["front"] = game
+        clock.callback = advance
+
+        class FakeStop:
+            def is_set(self):
+                return clock.t >= 130
+            def wait(self, interval):
+                clock.sleep(max(.5, interval))
+
+        guardian = stability.PlayFocusGuardian(
+            4242, recovery=recovery, pids=lambda: {4242}, poll_s=.5)
+        guardian._stop = FakeStop()
+        guardian.run()
+        self.assertEqual(1, len(recovery.events))
+        incident = recovery.events[0]
+        self.assertTrue(incident["owner_input"])
+        self.assertEqual("owner_input", incident["reason"])
+        self.assertEqual("refused", incident["action"])
+        self.assertGreaterEqual(incident["back_t"], 125)
+        self.assertTrue(incident["returned_after_refusal"])
+        self.assertEqual(0, state["attempts"])
+
+    def test_event_memory_caps_at_last_fifty_records(self):
+        recovery, state, clock = self.fixture(mode="play")
+        state["front"] = {"hwnd": 100, "pid": 4242, "exe": "skyrimse.exe",
+                          "class": "Skyrim"}
+        for index in range(65):
+            clock.t = float(index)
+            self.assertTrue(recovery.wait(limit_s=0)["back"])
+        self.assertEqual(50, len(recovery.events))
+        self.assertEqual(15, recovery.events[0]["lost_t"])
+        self.assertEqual(64, recovery.events[-1]["lost_t"])
+
+    def test_hwnd_guard_refuses_same_pid_dialog_and_different_pid(self):
+        for foreground_pid, hwnd in ((4242, 200), (9999, 100)):
+            events = []
+            sender = wq.InputSender(
+                4242, foreground_pid=lambda: foreground_pid,
+                foreground_hwnd=lambda: hwnd, main_hwnd=lambda _pid: 100,
+                last_input=lambda: 101,
+                send_scan=lambda code, up: events.append(("key", code, up)),
+                send_mouse=lambda dx, dy: events.append(("mouse", dx, dy)),
+                sleep=lambda _: None)
+            with self.assertRaises(wq.ForegroundLost):
+                sender.key("W")
+            with self.assertRaises(wq.ForegroundLost):
+                sender.mouse(10, 0)
+            self.assertEqual([], events)
+
+    def test_held_key_released_when_main_hwnd_loses_focus(self):
+        events = []
+        state = {"hwnd": 100}
+        sender = wq.InputSender(
+            4242, foreground_pid=lambda: 4242,
+            foreground_hwnd=lambda: state["hwnd"], main_hwnd=lambda _pid: 100,
+            last_input=lambda: 101,
+            send_scan=lambda code, up: events.append((code, up)),
+            send_mouse=lambda *_: None,
+            sleep=lambda _: state.update(hwnd=200))
+        with self.assertRaises(wq.ForegroundLost):
+            sender.key("W", hold_ms=300)
+        self.assertEqual([(0x11, False), (0x11, True)], events)
 
 
 if __name__ == "__main__":
