@@ -1984,6 +1984,8 @@ def _base_result():
     return {"schema": "modops.worldqa.v5", "status": "UNVERIFIED", "crashed": False, "verified": False,
             "process_alive": False, "reason": None, "stage": "loading", "cell": SCENARIO_CELL,
             "mode": COC_TOOL, "evidence": {}, "screenshots": [], "crash": None,
+            "startup": {"status": "STARTUP_UNVERIFIED", "reason": "NOT_REACHED"},
+            "profile_restored": False, "game_closed": False,
             "ime": {"hwnd": None, "pid": None, "before": None, "after": None,
                     "method": None, "status": "IME_UNVERIFIED", "error": "NOT_LAUNCHED"}}
 
@@ -2009,6 +2011,8 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
 
     def finish(reason, status=None, **extra):
         status = status or ("CRASH" if reason in CRASH_REASONS else "UNVERIFIED")
+        if res["startup"]["status"] != "PASS":
+            res["startup"]["reason"] = reason
         res.update(status=status, crashed=status == "CRASH", verified=status == "PASS", reason=reason, **extra)
         return True
 
@@ -2049,8 +2053,15 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
     def check():
         """Health check; True after recording the failure into `res`."""
         pid = state["pid"]
-        if pid is not None and pid not in st.skyrim_pids():
-            return finish("PROCESS_EXIT", crash=st.latest_crash(ctx, after=baseline_mtime))
+        if pid is not None:
+            current_pids = st.skyrim_pids()
+            if getattr(ctx, "_go_launch_budget", None) is not None:
+                # The first PID is not enough: reject a replacement or second
+                # process at every world health check without another launch.
+                import modops
+                modops.game_pid_observed(ctx, current_pids - original_pids)
+            if pid not in current_pids:
+                return finish("PROCESS_EXIT", crash=st.latest_crash(ctx, after=baseline_mtime))
         dialog = st.skyrim_dll_dialog()
         if dialog:
             return finish("DLL_DIALOG", dlls=st._dialog_dlls(ctx, dialog), dialog=dialog)
@@ -2195,6 +2206,8 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
         state["sampled"] = time.monotonic()
         evidence["launched_at"] = dt.datetime.fromtimestamp(state["launched"], dt.timezone.utc).isoformat()
         evidence["launched_at_local"] = dt.datetime.fromtimestamp(state["launched"]).astimezone().isoformat()
+        import modops
+        modops.game_launch_claim(ctx)  # immediately before the only SKSE request
         mo2 = subprocess.Popen(command, cwd=ctx.mo2)
         deadline = time.monotonic() + 90
         while time.monotonic() < deadline and not skyrim_running():
@@ -2203,6 +2216,7 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
             finish("GAME_NOT_LAUNCHED", crash=st.latest_crash(ctx, after=baseline_mtime))
             return
         owned = sorted(st.skyrim_pids() - original_pids)
+        modops.game_pid_observed(ctx, owned)
         state["pid"] = owned[0] if owned else None
         if state["pid"] is None:
             finish("QA_DRIVER_UNVERIFIED", error="no new SkyrimSE.exe PID after launch")
@@ -2257,6 +2271,11 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
             return
         sample("menu")
         mark("menu_settled")
+        # Current-launch kDataLoaded, dialog/crash checks and the settled
+        # live process are the startup gate. This is NOT a menu-only soak.
+        res["startup"] = {"status": "PASS", "reason": "STARTUP_PASS",
+                          "pid": state["pid"], "data_loaded": True,
+                          "settle_seconds": st.MENU_SETTLE}
         if advisor is not None:
             advisor.start()  # the advisor judges the world stages, so it starts once the menu has settled
 
@@ -2395,10 +2414,9 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
             evidence["coc_on_load"]["log_tail"] = coc_log_tail(ctx, state["launched"])
         try:
             try:
-                try:
-                    st.stop_owned_skyrim(original_pids)
-                except DRIVER_ERRORS as exc:
-                    evidence["cleanup_error"] = f"stop_owned_skyrim: {type(exc).__name__}: {exc}"
+                st.stop_owned_skyrim(original_pids)
+            except DRIVER_ERRORS as exc:
+                evidence["cleanup_error"] = f"stop_owned_skyrim: {type(exc).__name__}: {exc}"
             finally:
                 if mo2 is not None and mo2.poll() is None:
                     mo2.terminate()
@@ -2406,6 +2424,33 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
                         mo2.wait(timeout=10)
                     except subprocess.TimeoutExpired:
                         mo2.kill()
+            # A slow SKSE child may appear only AFTER MO2 exits. The closure
+            # receipt is therefore sampled last, not before mo2.wait().
+            # Standalone world QA keeps its original PID-probe count.
+            if getattr(ctx, "_go_launch_budget", None) is not None:
+                try:
+                    late = st.skyrim_pids() - original_pids
+                    if late:
+                        evidence["late_game_pids"] = sorted(late)
+                        try:
+                            import modops
+                            modops.game_pid_observed(ctx, late)
+                        except modops.ModopsError as exc:
+                            evidence.setdefault("cleanup_error",
+                                                f"late PID budget violation: {exc}")
+                        try:
+                            st.stop_owned_skyrim(original_pids)
+                        except DRIVER_ERRORS as exc:
+                            evidence.setdefault("cleanup_error",
+                                                f"late Skyrim cleanup: {type(exc).__name__}: {exc}")
+                    remaining = st.skyrim_pids() - original_pids
+                    res["game_closed"] = not remaining
+                    if remaining:
+                        evidence.setdefault("cleanup_error", "Skyrim still running: " +
+                                            repr(sorted(remaining)))
+                except DRIVER_ERRORS as exc:
+                    evidence.setdefault("cleanup_error", "game closure unverified: " +
+                                        type(exc).__name__)
         finally:
             if advisor is not None:
                 advisor.join(ADVISOR_JOIN)
@@ -2449,6 +2494,11 @@ def live_world_probe(ctx, *, walk_seconds=WALK_SECONDS, idle_seconds=IDLE_SECOND
                    error="ModOrganizer.exe is already running; close MO2 and run go again. Nothing was modified.")
         return res
     restore_stale_overrides(profile)
+    # Fail closed if a temporary QA override cannot be restored byte-for-byte.
+    # Capture AFTER stale-sidecar recovery, before any new QA-only edit.
+    original_profile = {
+        name: (profile / name).read_bytes() if (profile / name).is_file() else None
+        for name in PROFILE_INIS + PROFILE_LISTS}
     warning = skylink_profile_warning(ctx)  # before QaModList: reads the owner's own modlist.txt
     if warning:
         res["evidence"]["skylink_profile_warning"] = warning
@@ -2488,7 +2538,16 @@ def live_world_probe(ctx, *, walk_seconds=WALK_SECONDS, idle_seconds=IDLE_SECOND
                         ctx, launch_epoch, crash_mapping=res.get("crash"))
                     res["probable_mod"] = res["triage"]["probable_mod"]
     finally:
-        # The game is stopped and the profile files restored: now the crash mapping.
+        # ExitStack has restored every QA-only INI/list override, or raised.
+        # Never certify a PASS from a partially restored profile.
+        try:
+            res["profile_restored"] = all(
+                ((profile / name).read_bytes() if (profile / name).is_file() else None) == original
+                and not any(_sidecars(profile / name)[i].exists() for i in (0, 1))
+                for name, original in original_profile.items())
+        except OSError as exc:
+            res["profile_restored"] = False
+            res["evidence"]["restore_verification_error"] = str(exc)
         res["crash"] = crash_mod_report(ctx, res.get("crash"))
     return res
 
@@ -2534,7 +2593,7 @@ def world_qa(ctx, **kwargs):
     attempts, aborted, res = [], None, None
     probe = {}  # live_world_probe stores its result here before the run, so a raise keeps the evidence
     try:
-        modops.backup_saves(ctx)
+        modops.game_save_backup(ctx)
         res = live_world_probe(ctx, holder=probe, **kwargs)
         attempts.append({"mode": COC_TOOL, "status": res["status"], "reason": res["reason"],
                          "evidence": res["evidence"]})

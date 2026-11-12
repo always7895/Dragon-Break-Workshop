@@ -10,6 +10,17 @@ from fixture import FakeMO2, modops
 import modops_stability
 
 
+def fake_plain_single_launch(ctx, **_kwargs):
+    """Mocked BOOT_ONLY/PLAY hand-off with a real synthetic budget receipt."""
+    modops.game_save_backup(ctx)
+    modops.game_launch_claim(ctx)
+    modops.game_pid_observed(ctx, {4242})
+    ctx._last_game_launch = {
+        "booted": True, "game_closed": True,
+        "focus_incidents": [], "ime": {"status": "IME_UNVERIFIED"}}
+    return True
+
+
 class InstallSmoke(FakeMO2, unittest.TestCase):
     def test_zip_install_and_idempotence(self):
         archive = self.base / "fake.zip"
@@ -33,13 +44,13 @@ class InstallSmoke(FakeMO2, unittest.TestCase):
         args = ["go", "--profile", "Smoke", "--mo2", str(self.mo2), "--game-root", str(self.game),
                 "--ini-dir", str(self.ini), "--backup-dir", str(self.base / "backups"),
                 "--tools-dir", str(self.base / "tools"), "--catalog", str(self.base / "catalog.json"),
-                "--wait-seconds", "0", "--qa-save", str(self.mo2 / "profiles" / "Smoke" / "saves" / "QA.ess"), "--no-world-qa"]
+                "--wait-seconds", "0", "--no-world-qa"]
         fake_exe = self.base / "7za.exe"
         fake_exe.write_bytes(b"fake")
         with mock.patch.object(modops, "download_verified", return_value=archive), \
              mock.patch.object(modops, "repair_mod_acls"), \
              mock.patch.object(modops, "ensure_7zip", return_value=fake_exe), \
-             mock.patch.object(modops, "launch", return_value=True) as launch, \
+             mock.patch.object(modops, "launch", side_effect=fake_plain_single_launch) as launch, \
              mock.patch.object(modops_stability, "capacity",
                 return_value={"over_capacity": False}), \
              mock.patch.object(modops_stability, "tune", return_value={"status":"PASS"}), \
@@ -53,6 +64,15 @@ class InstallSmoke(FakeMO2, unittest.TestCase):
         launch.assert_called_once()
         self.assertTrue((self.mo2 / "mods" / "Fixture" / "Smoke.esp").is_file())
         self.assertTrue((self.mo2 / "profiles" / "Smoke" / "plugins.txt").is_file())
+        report = modops.load_json(self.mo2 / "profiles" / "Smoke" / "modops-verify.json")
+        self.assertEqual("modops.verify.v1", report["schema"])
+        self.assertEqual("BOOT_ONLY", report["mode"])
+        self.assertEqual("BOOT_ONLY_PASS", report["result"])
+        self.assertEqual(1, report["launch_attempts"])
+        self.assertEqual([4242], report["game_pids"])
+        self.assertTrue(report["game_closed"])
+        self.assertFalse(report["prune"]["ran"])
+        self.assertTrue(Path(report["backup"]["manifest"]).is_file())
 
     def test_failed_final_launch_skips_prune(self):
         self.catalog([])
@@ -506,10 +526,10 @@ class OwnedProcessCleanupSmoke(FakeMO2, unittest.TestCase):
 
 
 class HotPathSmoke(FakeMO2, unittest.TestCase):
-    def test_go_empty_conflicts_skips_full_scan_and_accepts_booted(self):
+    def test_go_empty_conflicts_skips_full_scan_and_boots_once(self):
         self.catalog([])
-        self.args.soak_minutes=1
-        self.args.qa_save=None
+        self.args.no_world_qa = True
+        self.args.qa_save = None
         with mock.patch.object(modops.Context,"validate_live"), \
              mock.patch.object(modops, "repair_mod_acls"), \
              mock.patch.object(modops,"ensure_7zip",return_value=self.base/"7za.exe"), \
@@ -520,7 +540,7 @@ class HotPathSmoke(FakeMO2, unittest.TestCase):
              mock.patch.object(modops,"go_loot",return_value={"status":"SKIPPED"}), \
              mock.patch.object(modops,"run_conflicts") as scanned, \
              mock.patch.object(modops,"generate",return_value=False), \
-             mock.patch.object(modops,"launch",return_value=True), \
+             mock.patch.object(modops,"launch",side_effect=fake_plain_single_launch), \
              mock.patch.object(modops_stability,"capacity",return_value={"over_capacity":False}), \
              mock.patch.object(modops_stability,"tune",return_value={}), \
              mock.patch.object(modops_stability,"skse_scan",return_value={}), \
@@ -532,7 +552,7 @@ class HotPathSmoke(FakeMO2, unittest.TestCase):
             self.assertEqual(0,modops.run_go(self.args))
             scanned.assert_not_called()
             out.assert_any_call("[conflicts] skipped (no patches, dirty plugins or Synthesis configured)")
-            out.assert_any_call("[soak] BOOTED (console commands not delivered; gameplay not verified)")
+            out.assert_any_call("[launch] single plain-profile BOOT_ONLY")
 
     def go_with_world(self, world, **flags):
         """run_go with every stage mocked; returns (world_qa mock, prune mock, printed lines, exit code)."""
@@ -552,7 +572,7 @@ class HotPathSmoke(FakeMO2, unittest.TestCase):
                  mock.patch.object(modops,"acquire",return_value={}),
                  mock.patch.object(modops,"go_loot",return_value={"status":"SKIPPED"}),
                  mock.patch.object(modops,"generate",return_value=False),
-                 mock.patch.object(modops,"launch",return_value=True),
+                 mock.patch.object(modops,"launch",side_effect=fake_plain_single_launch),
                  mock.patch.object(modops_stability,"capacity",return_value={"over_capacity":False}),
                  mock.patch.object(modops_stability,"tune",return_value={}),
                  mock.patch.object(modops_stability,"skse_scan",return_value={}),
@@ -560,7 +580,16 @@ class HotPathSmoke(FakeMO2, unittest.TestCase):
                  mock.patch.object(modops_stability,"baseline_status",
                                    return_value={"ready":True,"blockers":[],"unverified":[]}),
                  mock.patch.object(modops_stability,"soak",return_value={"status":"PASS"})]
-        world_qa=mock.Mock(return_value=world)
+        def single_world(ctx, **_kwargs):
+            modops.game_save_backup(ctx)
+            modops.game_launch_claim(ctx)
+            modops.game_pid_observed(ctx, {4242})
+            outcome = dict(world)
+            outcome.setdefault("startup", {"status": "PASS", "reason": "STARTUP_PASS"})
+            outcome.setdefault("profile_restored", True)
+            outcome.setdefault("game_closed", True)
+            return outcome
+        world_qa=mock.Mock(side_effect=single_world)
         prune=mock.Mock()
         lines=[]
         with contextlib.ExitStack() as stack:
@@ -579,13 +608,13 @@ class HotPathSmoke(FakeMO2, unittest.TestCase):
                                     r"NEW_CRASH_LOG\); probable mod: Dynamic String Distributor \(stack-scan frame\)"):
             self.go_with_world(world)
 
-    def test_go_world_unverified_continues_and_still_prunes_archives(self):
+    def test_go_world_unverified_fails_and_never_prunes_archives(self):
         world={"status":"UNVERIFIED","reason":"WORLD_UNCALIBRATED","advisory":[],
                "attempts":[{"mode":"ini","reason":"WORLD_UNCALIBRATED"}]}
         world_qa,prune,lines,code=self.go_with_world(world)
-        self.assertEqual(0,code)
+        self.assertEqual(1,code)
         self.assertEqual(False,world_qa.call_args.kwargs["review"])
-        self.assertTrue(prune.call_args.kwargs["archives"])
+        prune.assert_not_called()
         self.assertIn("[world] UNVERIFIED (WORLD_UNCALIBRATED; attempts ini: WORLD_UNCALIBRATED): "
                       "in-world stability not proven; see modops-world.json",lines)
 
@@ -593,7 +622,7 @@ class HotPathSmoke(FakeMO2, unittest.TestCase):
         world_qa,prune,_lines,code=self.go_with_world({},no_world_qa=True)
         self.assertEqual(0,code)
         world_qa.assert_not_called()
-        self.assertTrue(prune.call_args.kwargs["archives"])
+        prune.assert_not_called()
         world_qa,_prune,_lines,_code=self.go_with_world(
             {"status":"PASS","reason":"ALIVE","advisory":[],"attempts":[]},no_world_qa=False,world_review=True)
         self.assertEqual(True,world_qa.call_args.kwargs["review"])

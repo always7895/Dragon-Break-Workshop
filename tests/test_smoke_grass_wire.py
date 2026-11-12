@@ -95,7 +95,7 @@ class GrassWiringSmoke(FakeMO2, unittest.TestCase):
                 self.assertTrue(grass.call_args.kwargs['execute'])
                 self.assertEqual(expected, grass.call_args.kwargs['timeout_seconds'])
 
-    def run_go_mocked(self, grass, *, cht=None, repair=None, soak=None):
+    def run_go_mocked(self, grass, *, cht=None, repair=None):
         patches = [
             mock.patch.object(modops.Context, 'validate_live'),
             mock.patch.object(modops, 'require_owned_profile'),
@@ -111,8 +111,11 @@ class GrassWiringSmoke(FakeMO2, unittest.TestCase):
             mock.patch.object(modops, 'localize'),
             mock.patch.object(modops, 'go_cht_fill', side_effect=cht),
             mock.patch.object(modops, 'repair_active_masters', side_effect=repair),
-            mock.patch.object(modops, 'launch', return_value=True),
-            mock.patch.object(modops, 'prune'),
+            # Grass tests concern pre-launch cache freshness; the one-game
+            # stage is independently covered by test_smoke_single_launch.py.
+            mock.patch.object(modops, 'run_one_game_stage', return_value=0),
+            mock.patch.object(modops, 'prune',
+                              side_effect=AssertionError("no prune in this mocked stage")),
             mock.patch.object(modops_mcm, 'apply'),
             mock.patch.object(stability, 'capacity', return_value={'over_capacity': False}),
             mock.patch.object(stability, 'tune', return_value={}),
@@ -120,14 +123,15 @@ class GrassWiringSmoke(FakeMO2, unittest.TestCase):
             mock.patch.object(stability, 'grass_precache', side_effect=grass),
             mock.patch.object(stability, 'baseline_status',
                               return_value={'ready': True, 'blockers': [], 'unverified': []}),
-            mock.patch.object(stability, 'soak', side_effect=soak or (lambda *a, **k: {'status': 'PASS'})),
+            mock.patch.object(stability, 'soak',
+                              side_effect=AssertionError("default go must not soak")),
         ]
         with contextlib.ExitStack() as stack:
             for patch in patches:
                 stack.enter_context(patch)
             return modops.run_go(self.args)
 
-    def test_go_rechecks_after_cht_master_and_isolation_mutations(self):
+    def test_go_rechecks_after_cht_and_prelaunch_master_mutations(self):
         self.configure(timeout=251)
         plugins = self.profile / 'plugins.txt'
         cached = {'value': plugins.read_text(encoding='utf-8')}
@@ -150,19 +154,18 @@ class GrassWiringSmoke(FakeMO2, unittest.TestCase):
         def cht(ctx):
             append('CHT')
 
-        repairs = iter(['Sort', 'MasterBefore', 'MasterAfter'])
+        repairs = iter(['Sort', 'MasterBefore'])
         def repair(ctx):
             append(next(repairs))
 
-        def soak(ctx, **kwargs):
-            append('Isolated')
-            return {'status': 'PASS', 'dll_dialog_disabled': ['synthetic']}
-
-        self.assertEqual(0, self.run_go_mocked(grass, cht=cht, repair=repair, soak=soak))
+        self.assertEqual(0, self.run_go_mocked(grass, cht=cht, repair=repair))
         self.assertTrue(any('CHT.esp' in current and execute for current, execute, _ in calls))
         self.assertTrue(any('MasterBefore.esp' in current and execute for current, execute, _ in calls))
-        self.assertTrue(any('Isolated.esp' in current and 'MasterAfter.esp' in current
-                            and execute for current, execute, _ in calls))
+        # Without standalone soak there is no post-QA isolation mutation.
+        # The last prelaunch master change must nevertheless be recached.
+        self.assertTrue(any('MasterBefore.esp' in current and execute
+                            for current, execute, _ in calls), calls)
+        self.assertFalse(any('Isolated.esp' in current for current, _, _ in calls))
         self.assertTrue(all(timeout == 251 for _, execute, timeout in calls if execute))
         status = modops.load_json(self.profile / 'modops-grass-status.json')
         self.assertIn(status['status'], ('PASS', 'ALREADY_DONE'))

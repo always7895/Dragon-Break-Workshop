@@ -245,7 +245,7 @@ class SynthesisControllerSmoke(FakeMO2, unittest.TestCase):
             mock.patch.object(modops, "run_xedit_checks", side_effect=stage(
                 "xedit", {"status": "NO_TARGETS", "targets": [], "disabled": []})),
             mock.patch.object(modops, "repair_active_masters", return_value=[]),
-            mock.patch.object(modops, "launch", return_value=True),
+            mock.patch.object(modops, "run_one_game_stage", return_value=0),
             mock.patch.object(modops, "prune"),
             mock.patch.object(modops_mcm, "apply"),
             mock.patch.object(modops_compat, "compat", return_value={}),
@@ -310,7 +310,7 @@ class SynthesisControllerSmoke(FakeMO2, unittest.TestCase):
             mock.patch.object(modops, "run_synthesis", side_effect=checked_runner),
             mock.patch.object(modops, "run_xedit_checks", return_value={
                 "status": "NO_TARGETS", "targets": [], "disabled": []}),
-            mock.patch.object(modops, "launch", return_value=True),
+            mock.patch.object(modops, "run_one_game_stage", return_value=0),
             mock.patch.object(modops, "prune"),
             mock.patch.object(modops_mcm, "apply"),
             mock.patch.object(modops_compat, "compat", return_value={}),

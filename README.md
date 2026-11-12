@@ -28,6 +28,8 @@ Click **Start** to run `go`; configure profile, MO2, game Data, backups and lang
 The UI saves `logs/go-*.log`, tracks stages and requests owner-only Nexus download clicks.
 Use `go.cmd --console` for the original elevated Python console; saves are backed up before launches.
 
+**單次遊戲啟動驗證：** 預設 `go` 現在只啟動 Skyrim 一次，依序確認目前 SKSE 主選單載入（不是六分鐘獨立 soak）、以 QA 專用 COC On Load 進入 Riverwood、步行及閒置，最後關閉遊戲並還原 QA 設定；只有啟動、世界與清理都通過的 `VERIFY_PASS` 才清除過期資料，結果寫入 `modops-verify.json`。`--no-world-qa` 僅執行一次乾淨設定的啟動檢查；`--play` 僅啟動一次正式遊戲並持續附掛安全焦點守護與遊戲視窗 IME 控制直到關閉，不會進行 QA COC、步行或自動清理。System One 預設關閉，只有 `--world-review` 明確啟用；獨立 soak 仍可作為故障診斷單獨執行。
+
 ## 自動驗證服務
 
 **預設自動啟動，完全不需人工，也不需系統管理員權限或 UAC。** go 只寫入

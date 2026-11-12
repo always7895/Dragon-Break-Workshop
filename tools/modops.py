@@ -3,7 +3,8 @@
 
 go stages: tools, plan, disk-preflight, acquire, install, sort, capacity,
 tune, skse-scan, loot, conflicts, generate, grass, localize, cht,
-synthesis, xedit-check, baseline, soak, launch; successful runs then prune.
+synthesis, xedit-check, baseline, verify (one game launch), then prune
+only after a deterministic startup/world/cleanup VERIFY_PASS.
 update reports versions and optionally applies changes; restore undoes a snapshot.
 Nexus website downloads always require manual owner clicks.
 """
@@ -53,7 +54,7 @@ PANDORA_EXES = ("Pandora Behaviour Engine+.exe", "Pandora Behaviour Engine.exe",
 PANDORA_SHA256 = "44e295ff246ae1f8f61918828a1114c0a477ccd926cfdd0d5ca10c1ab15b91e3"
 STEPS = ("tools", "plan", "disk-preflight", "acquire", "install", "sort",
          "capacity", "tune", "skse-scan", "loot", "conflicts",
-         "generate", "grass", "localize", "cht", "synthesis", "xedit-check", "baseline", "soak", "launch")
+         "generate", "grass", "localize", "cht", "synthesis", "xedit-check", "baseline", "verify")
 DOWNLOAD_SUFFIXES = {".zip", ".7z", ".rar"}
 BASE_MASTERS = ("Skyrim.esm", "Update.esm", "Dawnguard.esm", "HearthFires.esm", "Dragonborn.esm")
 MAX_JSON = 8 * 1024 * 1024
@@ -1855,6 +1856,60 @@ def backup_saves(ctx: Context):
     return backup
 
 
+class GameLaunchBudget:
+    """One SKSE launch request and one new Skyrim PID per live go invocation."""
+    def __init__(self):
+        self.launch_attempts = 0
+        self.game_pids = set()
+        self.backup = None
+
+    def claim(self):
+        if self.launch_attempts:
+            raise ModopsError("single-launch budget exhausted: second SKSE launch refused")
+        if self.backup is None or not (Path(self.backup) / "manifest.json").is_file():
+            raise ModopsError("single-launch backup receipt missing before SKSE launch")
+        self.launch_attempts = 1
+
+    def observe(self, pids):
+        for pid in pids:
+            if type(pid) is not int or pid <= 0:
+                raise ModopsError("invalid Skyrim PID in single-launch receipt")
+            self.game_pids.add(pid)
+        if len(self.game_pids) > 1:
+            raise ModopsError("single-launch budget violated: multiple Skyrim PIDs")
+        if self.game_pids and not self.launch_attempts:
+            raise ModopsError("Skyrim observed without SKSE launch authorization")
+
+    def record(self):
+        return {"launch_attempts": self.launch_attempts,
+                "game_pids": sorted(self.game_pids)}
+
+
+def game_save_backup(ctx):
+    """One verified backup before the game Popen; standalone commands unchanged."""
+    budget = getattr(ctx, "_go_launch_budget", None)
+    if budget is None:
+        return backup_saves(ctx)
+    if budget.backup is None:
+        path = backup_saves(ctx)
+        if not (Path(path) / "manifest.json").is_file():
+            raise ModopsError("game backup manifest missing; refusing SKSE launch")
+        budget.backup = Path(path)
+    return budget.backup
+
+
+def game_launch_claim(ctx):
+    budget = getattr(ctx, "_go_launch_budget", None)
+    if budget is not None:
+        budget.claim()
+
+
+def game_pid_observed(ctx, pids):
+    budget = getattr(ctx, "_go_launch_budget", None)
+    if budget is not None:
+        budget.observe(pids)
+
+
 def check_skse_sources(ctx: Context):
     """Return root SKSE files that will be replaced if a manual official archive is supplied."""
     archive = os.environ.get("MODOPS_SKSE_ARCHIVE")
@@ -2710,47 +2765,162 @@ def skyrim_running():
     return "skyrimse.exe" in result.stdout.lower()
 
 
-def launch(ctx: Context, timeout=180, keep_open=False):
-    """Boot check of the final profile. The game is closed after it boots
-    unless keep_open (owner 2026-11-09: close the game after testing)."""
-    from modops_stability import skyrim_pids, skyrim_dll_dialog, stop_owned_skyrim
-    # The soak's QA session was just force-stopped; give it time to exit.
+def launch(ctx: Context, timeout=180, keep_open=False, *, play_session=False):
+    """One plain-profile MO2/SKSE boot, optionally watched until play exits.
+
+    go --play explicitly enables the PID-bound focus guardian and local IME
+    guard. Standalone launch() retains its legacy keep_open=True behavior.
+    """
+    from modops_stability import skyrim_pids, skyrim_dll_dialog, stop_owned_skyrim, _skyrim_hwnd
+    if play_session and not keep_open:
+        raise ModopsError("play guardian requires keep_open=True")
+    ctx._last_game_launch = {"booted": False, "game_closed": False,
+                             "ime": {"status": "IME_UNVERIFIED", "error": "NOT_RUN"},
+                             "focus_incidents": [], "game_pids": [],
+                             "extra_game_pids": [], "crash": None,
+                             "play_supervision": {"status": "NOT_STARTED",
+                                                  "errors": [], "consecutive_errors": 0}}
+    # Never boot plain-profile mode with a stale QA-only overlay still enabled.
+    import modops_worldqa
+    modops_worldqa.restore_stale_overrides(ctx.profile_dir)
+    modlist = ctx.profile_dir / "modlist.txt"
+    if modlist.is_file() and any(
+            line.startswith("+") and line[1:].strip().casefold().startswith(
+                modops_worldqa.QA_MOD_PREFIX.casefold())
+            for line in modlist.read_text(encoding="utf-8-sig").splitlines()):
+        raise ModopsError("plain-profile boot refuses an enabled QA-only mod")
+    # An existing game must not be adopted as a new go launch.
     for _ in range(15):
         if not (skyrim_running() or skyrim_pids()):
             break
         time.sleep(2)
     else:
         raise ModopsError("[launch] SkyrimSE.exe already running; refusing second launch")
-    backup_saves(ctx)  # mandatory immediately before EVERY launch
+    game_save_backup(ctx)  # required before claiming the sole SKSE Popen
     cmd = [str(ctx.mo2 / "ModOrganizer.exe"), "-p", ctx.profile, "moshortcut://:SKSE"]
     print("[launch] " + subprocess.list2cmdline(cmd))
+    launched_mono = time.monotonic() if play_session else None
+    launched_wall = time.time() if play_session else None
+    game_launch_claim(ctx)
     mo2 = subprocess.Popen(cmd, cwd=ctx.mo2)
-    deadline = time.monotonic() + timeout
-    started = set()
-    while time.monotonic() < deadline:
-        started = skyrim_pids()
-        if started:
-            break
-        time.sleep(2)
-    if not started:
-        raise ModopsError("[launch] SkyrimSE.exe not observed; crash: " + newest_crash(ctx))
-    boot_deadline = time.monotonic() + 60
-    while time.monotonic() < boot_deadline:
-        dialog = skyrim_dll_dialog()
-        if dialog:
-            raise ModopsError(f"[launch] DLL dialog: {dialog}")
-        if not (skyrim_pids() & started):
-            raise ModopsError("[launch] SkyrimSE.exe exited during 60 s boot check: " + newest_crash(ctx))
-        time.sleep(2)
-    print("[launch] BOOTED")
-    if not keep_open:
-        stop_owned_skyrim(set())  # launch refuses to start while any Skyrim runs
-        try:
-            mo2.wait(timeout=30)
-        except subprocess.TimeoutExpired:
-            mo2.terminate()
-        print("[launch] game closed after the boot check (--play keeps it open)")
-    return True
+    guardian = ime_guard = None
+    try:
+        deadline = time.monotonic() + timeout
+        started = set()
+        while time.monotonic() < deadline:
+            current = skyrim_pids()
+            game_pid_observed(ctx, current)
+            started = current
+            if started:
+                break
+            time.sleep(2)
+        if not started:
+            raise ModopsError("[launch] SkyrimSE.exe not observed; crash: " + newest_crash(ctx))
+        if len(started) != 1:
+            raise ModopsError("[launch] expected exactly one new Skyrim PID")
+        pid = next(iter(started))
+        ctx._last_game_launch["game_pids"] = [pid]
+        if play_session:
+            from modops_stability import PlayFocusGuardian
+            from modops_ime import GameImeGuard
+            guardian = PlayFocusGuardian(
+                pid, stamp=lambda: round(time.monotonic() - launched_mono, 2)).start()
+            ime_guard = GameImeGuard(pid)
+        boot_deadline = time.monotonic() + 60
+        while time.monotonic() < boot_deadline:
+            dialog = skyrim_dll_dialog()
+            if dialog:
+                raise ModopsError(f"[launch] DLL dialog: {dialog}")
+            current = skyrim_pids()
+            game_pid_observed(ctx, current)
+            if not (current & started):
+                raise ModopsError("[launch] SkyrimSE.exe exited during 60 s boot check: " + newest_crash(ctx))
+            if ime_guard is not None:
+                ctx._last_game_launch["ime"] = ime_guard.ensure()
+            time.sleep(2)
+        ctx._last_game_launch["booted"] = True
+        print("[launch] BOOTED")
+        if play_session:
+            # PLAY belongs to the owner once BOOTED. A transient tasklist/IME
+            # failure may detach supervision, but must NEVER kill their game.
+            info = ctx._last_game_launch
+            supervision = info["play_supervision"]
+            supervision["status"] = "ACTIVE"
+            consecutive_errors = 0
+            while True:
+                try:
+                    current = skyrim_pids()
+                    extra = current - {pid}
+                    if extra:
+                        seen = set(info["extra_game_pids"])
+                        newly_seen = extra - seen
+                        info["extra_game_pids"] = sorted(seen | extra)
+                        if newly_seen:
+                            print("[play] additional Skyrim PID(s) observed; leaving games untouched: " +
+                                  repr(sorted(newly_seen)))
+                    consecutive_errors = 0
+                    supervision["consecutive_errors"] = 0
+                    if pid not in current:
+                        info["game_closed"] = not current
+                        supervision["status"] = ("GAME_EXITED" if not current else
+                                                 "DETACHED_OTHER_PIDS")
+                        break
+                    info["ime"] = ime_guard.ensure(hwnd=_skyrim_hwnd(pid))
+                except Exception as exc:
+                    consecutive_errors += 1
+                    supervision["consecutive_errors"] = consecutive_errors
+                    message = f"{type(exc).__name__}: {exc}"
+                    supervision["errors"].append(message)
+                    supervision["errors"] = supervision["errors"][-5:]
+                    print(f"[play] supervision warning {consecutive_errors}/5: {message}")
+                    if consecutive_errors >= 5:
+                        supervision["status"] = "DETACHED_AFTER_ERRORS"
+                        info["game_closed"] = None  # no proof of exit
+                        print("[play] supervision detached after 5 errors; owner's game left running")
+                        break
+                time.sleep(2)
+        elif not keep_open:
+            stop_owned_skyrim(set())  # no preexisting Skyrim was allowed
+            if getattr(ctx, "_go_launch_budget", None) is not None:
+                ctx._last_game_launch["game_closed"] = not skyrim_pids()
+                if not ctx._last_game_launch["game_closed"]:
+                    raise ModopsError("[launch] Skyrim did not close after boot check")
+            try:
+                mo2.wait(timeout=30)
+            except subprocess.TimeoutExpired:
+                mo2.terminate()
+            print("[launch] game closed after the boot check (--play keeps it open)")
+        return True
+    except BaseException:
+        # Before BOOTED, an incomplete go launch is still ours to clean up.
+        # After BOOTED in PLAY, the owner controls Skyrim: NEVER kill it here.
+        if (getattr(ctx, "_go_launch_budget", None) is not None and
+                not (play_session and ctx._last_game_launch["booted"])):
+            stop_owned_skyrim(set())
+        raise
+    finally:
+        if guardian is not None:
+            try:
+                ctx._last_game_launch["focus_incidents"] = guardian.stop()
+            except Exception as exc:
+                # Guardian cleanup failure cannot terminate an owned PLAY game.
+                ctx._last_game_launch["play_supervision"]["guardian_stop_error"] = (
+                    f"{type(exc).__name__}: {exc}")
+        if play_session and ime_guard is not None:
+            try:
+                ctx._last_game_launch["ime"] = dict(ime_guard.last)
+            except Exception as exc:
+                ctx._last_game_launch["play_supervision"]["ime_evidence_error"] = (
+                    f"{type(exc).__name__}: {exc}")
+        if play_session and ctx._last_game_launch["booted"]:
+            # Evidence since this one launch, including crashes while playing.
+            # A log-reading failure must not become a reason to kill the game.
+            try:
+                from modops_stability import latest_crash
+                ctx._last_game_launch["crash"] = latest_crash(ctx, after=launched_wall)
+            except Exception as exc:
+                ctx._last_game_launch["crash_check_error"] = (
+                    f"{type(exc).__name__}: {exc}")
 
 
 def installed_versions(ctx: Context, entries):
@@ -3976,12 +4146,150 @@ def _exclusive_go_profile(run):
     return locked
 
 
+def _go_verify_record(args):
+    mode = "PLAY" if getattr(args, "play", False) else (
+        "BOOT_ONLY" if getattr(args, "no_world_qa", False) else "VERIFY")
+    return {"schema": "modops.verify.v1", "mode": mode,
+            "launch_attempts": 0, "game_pids": [], "backup": None,
+            "startup": {"status": "STARTUP_UNVERIFIED", "reason": "NOT_RUN"},
+            "world_status": "NOT_RUN", "menu_only_soak": "NOT_RUN_SINGLE_LAUNCH",
+            "plain_profile_boot": "NOT_RUN_IN_VERIFY" if mode == "VERIFY" else "NOT_RUN",
+            "focus_incidents": [], "ime": {"status": "IME_UNVERIFIED", "error": "NOT_RUN"},
+            "advisor_enabled": False, "profile_restored": None,
+            "game_closed": None, "crash": None, "extra_game_pids": [],
+            "play_supervision": None, "result": "PRELAUNCH",
+            "prune": {"ran": False, "reason": "NOT_VERIFY_PASS"}}
+
+
+def _record_go_verification(run):
+    """Persist the one-run receipt, including preflight refusals after ownership."""
+    from functools import wraps
+
+    @wraps(run)
+    def tracked(args):
+        args._go_receipt_context = None
+        error = None
+        try:
+            return run(args)
+        except BaseException as exc:
+            error = exc
+            ctx = getattr(args, "_go_receipt_context", None)
+            if ctx is not None:
+                report = ctx._go_report
+                report["result"] = "FAILED"
+                report["error"] = f"{type(exc).__name__}: {exc}"
+            raise
+        finally:
+            ctx = getattr(args, "_go_receipt_context", None)
+            if ctx is not None and getattr(ctx, "_go_report_writable", False):
+                report = ctx._go_report
+                budget = ctx._go_launch_budget
+                report.update(budget.record())
+                if budget.backup is not None:
+                    manifest = Path(budget.backup) / "manifest.json"
+                    if manifest.is_file():
+                        receipt = load_json(manifest)
+                        report["backup"] = {"path": str(budget.backup),
+                                            "manifest": str(manifest),
+                                            "count": receipt.get("count")}
+                if report["result"] == "PRELAUNCH":
+                    report["result"] = "FAILED" if error else "INCOMPLETE"
+                try:
+                    write_json(ctx.profile_dir / "modops-verify.json", report)
+                except (OSError, ValueError, TypeError) as write_error:
+                    if error is None:
+                        raise
+                    safe_go_failure_notice("[verify] report write failed: " +
+                                           type(write_error).__name__)
+    return tracked
+
+
+def run_one_game_stage(ctx, args, entries):
+    """One mutually exclusive VERIFY, PLAY or BOOT_ONLY game session."""
+    import modops_worldqa
+    report = ctx._go_report
+    budget = ctx._go_launch_budget
+    if report["mode"] in ("PLAY", "BOOT_ONLY"):
+        play = report["mode"] == "PLAY"
+        print("[launch] single plain-profile " + ("PLAY" if play else "BOOT_ONLY"))
+        success = launch(ctx, timeout=args.launch_timeout, keep_open=play,
+                         play_session=play)
+        info = getattr(ctx, "_last_game_launch", {})
+        report["plain_profile_boot"] = "PASS" if info.get("booted") else "UNVERIFIED"
+        report["startup"] = {"status": "PASS" if info.get("booted") else "STARTUP_UNVERIFIED",
+                             "reason": "PLAIN_PROFILE_BOOT" if info.get("booted") else "BOOT_FAILED"}
+        report["game_closed"] = info.get("game_closed")
+        report["profile_restored"] = True  # no QA-only overrides were installed
+        report["ime"] = info.get("ime") or report["ime"]
+        report["focus_incidents"] = info.get("focus_incidents") or []
+        if play:
+            report["play_supervision"] = info.get("play_supervision")
+            report["extra_game_pids"] = info.get("extra_game_pids", [])
+            report["crash"] = info.get("crash")  # new crash log since this PLAY launch
+            if info.get("crash_check_error"):
+                report["crash_check_error"] = info["crash_check_error"]
+        if not (success and info.get("booted") and
+                (play or info.get("game_closed")) and
+                budget.launch_attempts == 1 and len(budget.game_pids) == 1):
+            report["result"] = "BOOT_UNVERIFIED"
+            return 1
+        report["result"] = "PLAY_COMPLETE" if play else "BOOT_ONLY_PASS"
+        report["prune"]["reason"] = "PLAY_MODE" if play else "BOOT_ONLY_MODE"
+        return 0
+
+    review = modops_worldqa.advisor_wanted(ctx, args)
+    report["advisor_enabled"] = review
+    print("[verify] one game: kDataLoaded -> COC Riverwood -> walk 120 s -> idle 60 s")
+    world = modops_worldqa.world_qa(ctx, review=review)
+    report["startup"] = world.get("startup") or report["startup"]
+    report["world_status"] = world.get("status", "UNVERIFIED")
+    report["focus_incidents"] = (world.get("evidence") or {}).get("focus_incidents") or []
+    report["ime"] = world.get("ime") or report["ime"]
+    report["profile_restored"] = world.get("profile_restored") is True
+    report["game_closed"] = world.get("game_closed") is True
+    report["plain_profile_boot"] = "NOT_RUN_IN_VERIFY"
+    print(f"[world] {report['world_status']} ({world.get('reason')}; "
+          f"attempts {modops_worldqa.attempt_chain(world)}): "
+          "in-world stability " +
+          ("verified" if world.get("status") == "PASS" else "not proven") +
+          "; see modops-world.json")
+    advisor_line = modops_worldqa.advisor_line(world)
+    if advisor_line:
+        print(advisor_line)
+    gate = (world.get("status") == "PASS" and
+            report["startup"].get("status") == "PASS" and
+            world.get("profile_restored") is True and
+            world.get("game_closed") is True and
+            not world.get("aborted") and
+            not (world.get("evidence") or {}).get("cleanup_error") and
+            budget.launch_attempts == 1 and len(budget.game_pids) == 1)
+    if not gate:
+        report["result"] = "VERIFY_UNVERIFIED"
+        report["prune"]["reason"] = "STARTUP_WORLD_OR_CLEANUP_NOT_PASS"
+        if world.get("status") == "CRASH":
+            raise ModopsError(modops_worldqa.crash_message(world))
+        return 1
+    report["result"] = "VERIFY_PASS"
+    # D2: prune has no independent pass path. Never prune after UNVERIFIED,
+    # PASS_UNATTENDED, CRASH, an unclosed game or unrestored QA profile.
+    print("[prune] VERIFY_PASS: remove obsolete mods, archives and old backups")
+    report["prune"] = {"ran": True, "reason": "VERIFY_PASS"}
+    prune(ctx, entries, archives=True)
+    # The unchanged launcher accepts exit=0 only with a [launch] BOOTED tag.
+    # Emit exactly once, only after the complete VERIFY_PASS and prune.
+    print("[launch] BOOTED: single verify launch (startup PASS, world PASS, game closed)")
+    return 0
+
+
 @_exclusive_go_profile
+@_record_go_verification
 def run_go(args):
     from modops_stability import (
         baseline_status, capacity, tune, skse_scan, loot_sort, LOOT_PIN,
         grass_precache, GrassSafetyError, soak, hardware_report, disk_preflight,
         _sync_active_plugins_after_isolation)
+    if getattr(args, "qa_save", None) is not None:
+        raise ModopsError("go --qa-save is obsolete; use standalone soak")
     ctx = Context(args)
     entries = read_catalogue(ctx)
     print("[build] " + build_identity())
@@ -4006,11 +4314,16 @@ def run_go(args):
         print("Nexus is manual-click only; no website download automation")
         return 0
 
+    ctx._go_launch_budget = GameLaunchBudget()
+    ctx._go_report = _go_verify_record(args)
+    ctx._go_report_writable = False
+    args._go_receipt_context = ctx
     from modops_size import describe_go_resize
     describe_go_resize(ctx, load_json(ctx.catalogue), entries,
                        allow_save_loss=bool(getattr(args, "allow_save_loss", False)))
     enforce_install_budget(ctx, entries)  # fail before snapshots/acquisition/profile writes
     require_owned_profile(ctx)
+    ctx._go_report_writable = True
     require_job_breakaway()
     print("[tools] verify game 1.7.104, prepare pinned 7-Zip/Pandora")
     ctx.validate_live()
@@ -4371,55 +4684,9 @@ def run_go(args):
     if synthesis_order_hash and sha256(ctx.profile_dir / "plugins.txt") != synthesis_order_hash:
         raise ModopsError("plugin activation changed after Synthesis; rerun go to rebuild before QA")
     refresh_grass(generate=True)
-    print(f"[soak] main menu plus alive window, no keyboard, at most {sys.modules['modops_stability'].MAX_LAUNCHES} launches")
-    result=soak(ctx,minutes=args.soak_minutes,qa_save=args.qa_save)
-    refresh_grass()
-    if result["status"] not in ("PASS", "BOOTED"):
-        raise ModopsError(f"QA soak did not pass ({result['status']}); see modops-soak.json")
-    if result["status"] == "BOOTED":
-        print("[soak] BOOTED (console commands not delivered; gameplay not verified)")
-    for mod in result.get("dll_dialog_disabled") or []:
-        print(f"[soak] WARNING: disabled {mod}; it raised an error dialog at startup")
-    # Soak may disable a crash culprit: never launch if it was a required
-    # baseline component, even when the prior baseline had passed.
-    post_soak=baseline_status(ctx,entries)
-    if not post_soak["ready"]:
-        write_json(ctx.profile_dir/"modops-baseline.json",post_soak)
-        raise ModopsError("QA isolation disabled a mandatory stability component; see modops-baseline.json")
-    repair_active_masters(ctx)
-    if synthesis_order_hash and sha256(ctx.profile_dir / "plugins.txt") != synthesis_order_hash:
-        raise ModopsError("QA changed Synthesis inputs; rerun go to rebuild and repeat QA before launch")
-    refresh_grass(generate=True)
-    world_status="SKIPPED"
-    if not args.no_world_qa:
-        print("[world] in-world QA: Riverwood, walk 120 s, idle 60 s (saves backed up and none loaded, engine autosave off)")
-        world=modops_worldqa.world_qa(ctx,review=modops_worldqa.advisor_wanted(ctx,args))
-        refresh_grass()
-        world_status=world["status"]
-        if world_status=="CRASH":
-            import modops_autodebug
-            world=modops_autodebug.retry_world_after_crash(
-                ctx, world, entries,
-                lambda: modops_worldqa.world_qa(
-                    ctx, review=modops_worldqa.advisor_wanted(ctx,args)))
-            world_status=world["status"]
-        refresh_grass(generate=True)
-        print(f"[world] {world_status} ({world['reason']}; attempts {modops_worldqa.attempt_chain(world)}): "
-              "in-world stability "+("verified" if world_status=="PASS" else "not proven")+"; see modops-world.json")
-        advisor_line=modops_worldqa.advisor_line(world)
-        if advisor_line:
-            print(advisor_line)
-    print("[launch] formal-save backup and MO2/SKSE startup")
-    if not launch(ctx,timeout=args.launch_timeout,keep_open=getattr(args,"play",False)):
-        return 1
-    # Prune only after the final launch booted, so rollback sources survive a
-    # failed launch.
-    print("[prune] delete mods, archives and old backups the catalogue no longer needs")
-    # Archives are the only way to reinstall without new Nexus clicks: drop them only once the soak
-    # passed with nothing quarantined and the in-world stage did not crash (UNVERIFIED in-world is allowed).
-    prune(ctx,entries,archives=result["status"]=="PASS" and world_status!="CRASH"
-          and not result.get("dll_dialog_disabled"))
-    return 0
+    # Single SKSE request in all go modes. Once QA starts, no regeneration,
+    # soak, recovery retry or plain-profile final boot can change the inputs.
+    return run_one_game_stage(ctx, args, entries)
 
 
 KEEP_BACKUPS = 3
@@ -5435,8 +5702,9 @@ def main(argv=None):
             sub.add_argument("--allow-save-loss", action="store_true",
                              help="acknowledge missing save plugins when downsizing")
             sub.add_argument("--launch-timeout", type=int, default=180)
-            sub.add_argument("--qa-save", help="existing disposable MO2 profile-local .ess for soak")
-            sub.add_argument("--soak-minutes", type=int, default=6)
+            sub.add_argument("--qa-save", help="obsolete for go; use standalone soak instead")
+            sub.add_argument("--soak-minutes", type=int, default=None,
+                             help="obsolete for go; use standalone soak --minutes")
             sub.add_argument("--no-world-qa", action="store_true", help="skip the in-world QA stage")
             sub.add_argument("--play", action="store_true", help="leave the game running after the final boot check")
             sub.add_argument("--world-review", action="store_true",
@@ -5564,6 +5832,12 @@ def main(argv=None):
                                                  provider=args.provider)))
             return 0
         if args.command == "go":
+            # Obsolete two-/three-launch QA flags are rejected before even
+            # constructing a live Context or running install/generator stages.
+            if args.qa_save is not None:
+                raise ModopsError("go --qa-save is obsolete; use standalone soak")
+            if args.soak_minutes is not None:
+                raise ModopsError("go --soak-minutes is obsolete; use standalone soak --minutes")
             return run_go(args)
         if args.command == "update":
             return run_update(args)

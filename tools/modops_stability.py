@@ -2566,11 +2566,12 @@ class FocusRecovery:
 
 class PlayFocusGuardian:
     """Session-bound guardian. T2 must keep go alive until play closes."""
-    def __init__(self, pid, *, recovery=None, pids=None, poll_s=0.5):
+    def __init__(self, pid, *, recovery=None, pids=None, poll_s=2.0, stamp=None):
         self.pid = int(pid)
         self.recovery = recovery or FocusRecovery(pid, mode="play")
         self._pids = pids or skyrim_pids
         self._poll = poll_s
+        self._stamp = stamp or time.monotonic
         self._stop = threading.Event()
         self._thread = None
 
@@ -2586,7 +2587,7 @@ class PlayFocusGuardian:
                     if incident.get("phase") == "play" and incident.get("back_t") is None:
                         # The owner may return minutes after a refused wait.
                         # Close the SAME episode without changing its reason.
-                        incident["back_t"] = self.recovery._clock()
+                        incident["back_t"] = self._stamp()
                         incident["returned_after_refusal"] = True
                 seen_front = True
                 loss_active = False  # only the actual return re-arms recovery
@@ -2594,7 +2595,8 @@ class PlayFocusGuardian:
                 loss_active = True  # sticky owner activity for this loss episode
                 self.recovery.wait(
                     check=lambda: self.pid not in self._pids(),
-                    phase="play", limit_s=FocusRecovery.RETURN_SECONDS)
+                    phase="play", limit_s=FocusRecovery.RETURN_SECONDS,
+                    stamp=self._stamp)
                 # A refused/timeout loss must not start a new 10s incident.
                 # Gamepad activity is not observable by GetLastInputInfo.
             self._stop.wait(self._poll)
@@ -2725,9 +2727,12 @@ def _stall_evidence(ctx, since):
     minidump = None
     if pids:
         pid = pids[0]
-        focused, error = _foreground_skyrim(pid)
-        if error:
-            errors.append(error)
+        # A stalled game is not proof the owner permits focus theft. Do not
+        # run SetForegroundWindow or the Alt fallback from diagnostics.
+        main = _skyrim_hwnd(pid)
+        focused = bool(main and _foreground_hwnd() == main and _window_pid(main) == pid)
+        if not focused:
+            errors.append("D4 focus recovery skipped during stall; not already foreground")
         if focused:
             try:
                 existing = _thread_dump_files(ctx)

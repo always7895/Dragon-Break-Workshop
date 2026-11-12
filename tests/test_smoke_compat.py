@@ -974,7 +974,7 @@ class GoCompatReportSmoke(FakeMO2, unittest.TestCase):
                 stack.enter_context(mock.patch.object(modops, "ensure_7zip", return_value=self.base / "7za.exe"))
                 stack.enter_context(mock.patch.object(modops, "repair_mod_acls"))
                 restore = stack.enter_context(mock.patch.object(modops, "restore"))
-                launch = stack.enter_context(mock.patch.object(modops, "launch", return_value=True))
+                stage = stack.enter_context(mock.patch.object(modops, "run_one_game_stage", return_value=0))
                 stack.enter_context(mock.patch.object(modops_compat, "compat", side_effect=failure))
                 for name, result in {
                     "capacity": {"over_capacity": False}, "tune": {},
@@ -986,7 +986,7 @@ class GoCompatReportSmoke(FakeMO2, unittest.TestCase):
                     stack.enter_context(mock.patch.object(modops_stability, name, return_value=result))
                 self.assertEqual(0, modops.main(args))
                 restore.assert_not_called()
-                launch.assert_called_once()
+                stage.assert_called_once()
                 self.assertEqual(b"installed payload", (self.mo2 / "mods" / "Kept" / "retained.txt").read_bytes())
                 self.assertIn(str(failure), output.getvalue())
 

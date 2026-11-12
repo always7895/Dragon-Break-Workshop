@@ -40605,6 +40605,6 @@
   }
  },
  "world_qa": {
-  "advisor": true
+  "advisor": false
  }
 }

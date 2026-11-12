@@ -460,7 +460,11 @@ class SoakIsolationSmoke(FakeMO2, unittest.TestCase):
         import modops_stability as stability
         with mock.patch.object(stability, "skyrim_pids", return_value={42}), \
              mock.patch.object(stability, "_process_cpu_seconds", side_effect=[1, 3]), \
-             mock.patch.object(stability, "_foreground_skyrim", return_value=(False, "focus denied")), \
+             mock.patch.object(stability, "_skyrim_hwnd", return_value=123), \
+             mock.patch.object(stability, "_foreground_hwnd", return_value=456), \
+             mock.patch.object(stability, "_window_pid", return_value=42), \
+             mock.patch.object(stability, "_foreground_skyrim",
+                               side_effect=AssertionError("stall must not steal focus")), \
              mock.patch.object(stability, "_send_thread_dump_hotkey") as hotkey, \
              mock.patch.object(stability, "_write_minidump",
                                return_value={"path": "fallback.dmp", "size": 123}) as fallback, \
@@ -470,7 +474,7 @@ class SoakIsolationSmoke(FakeMO2, unittest.TestCase):
         fallback.assert_called_once_with(self.ctx, 42)
         self.assertFalse(ev["thread_dump_sent"])
         self.assertEqual({"path": "fallback.dmp", "size": 123}, ev["minidump"])
-        self.assertIn("focus denied", ev["thread_dump_error"])
+        self.assertIn("D4 focus recovery skipped during stall", ev["thread_dump_error"])
         self.assertEqual({"42": 2}, ev["cpu_seconds_in_10s"])
 
     def test_stall_records_new_crash_logger_dump_without_minidump(self):
@@ -486,7 +490,11 @@ class SoakIsolationSmoke(FakeMO2, unittest.TestCase):
             return True, None
         with mock.patch.object(stability, "skyrim_pids", return_value={42}), \
              mock.patch.object(stability, "_process_cpu_seconds", return_value=0), \
-             mock.patch.object(stability, "_foreground_skyrim", return_value=(True, None)), \
+             mock.patch.object(stability, "_skyrim_hwnd", return_value=123), \
+             mock.patch.object(stability, "_foreground_hwnd", return_value=123), \
+             mock.patch.object(stability, "_window_pid", return_value=42), \
+             mock.patch.object(stability, "_foreground_skyrim",
+                               side_effect=AssertionError("stall must not steal focus")), \
              mock.patch.object(stability, "_send_thread_dump_hotkey", side_effect=send), \
              mock.patch.object(stability, "_write_minidump") as fallback, \
              mock.patch.object(stability.time, "time", return_value=2000), \
