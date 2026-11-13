@@ -527,6 +527,64 @@ _BOOK_BREAK = re.compile(r"\[pagebreak\]|\r?\n[ \t]*\r?\n(?:[ \t]*\r?\n)*")
 _BOOK_ATOMIC = re.compile(
     r"<[^>]*>|\[[^\]\r\n]*\]|%[-+#0-9.]*[a-zA-Z%]|"
     r"\$[A-Za-z_][A-Za-z0-9_]*|\{[0-9]+\}")
+# Used for book import and learned-cache QA only. Never modify _BOOK_ATOMIC:
+# existing segment boundaries and signed old queue prompts depend on it.
+_BOOK_EDITORIAL_BRACKET = re.compile(r"""\s|['"“”‘’「」『』]""")
+_BOOK_BRACKET_CONTROL = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+
+
+def _book_import_atoms_match(source, translated):
+    """Keep all technical atoms verbatim, allow editorial [prose] rewrites.
+
+    Technical brackets (including [pagebreak], [SomeToken], [SURV=...])
+    remain exact. An original bracket containing whitespace or quotes may
+    change its interior but must remain one matched [..] pair; the translated
+    interior may be unspaced CHT, so classify prose *on the source side*.
+    """
+    original = _BOOK_ATOMIC.findall(source)
+    output = _BOOK_ATOMIC.findall(translated)
+    brackets = lambda tokens: [x for x in tokens if x.startswith("[")]
+    source_brackets, output_brackets = brackets(original), brackets(output)
+    source_other = sorted(x for x in original if not x.startswith("["))
+    output_other = sorted(x for x in output if not x.startswith("["))
+    if source_other != output_other:
+        return False
+    # Reject omitted/added pairs, including stray unpaired brackets that
+    # would otherwise be invisible to the regex.
+    if (len(source_brackets) != len(output_brackets)
+            or source.count("[") != translated.count("[")
+            or source.count("]") != translated.count("]")):
+        return False
+
+    def technical(token):
+        interior = token[1:-1]
+        return (not _BOOK_EDITORIAL_BRACKET.search(interior)
+                or _BOOK_BRACKET_CONTROL.match(interior) is not None)
+
+    needed = Counter(token for token in source_brackets if technical(token))
+    available = Counter(output_brackets)
+    # A source technical token must be present EXACTLY as many times.
+    # Otherwise a translated editorial bracket could be replaced with a
+    # duplicate [pagebreak] or [SURV=...] while total bracket counts agree.
+    if any(available[token] != count for token, count in needed.items()):
+        return False
+
+    def output_control(token):
+        interior = token[1:-1]
+        # The translated interior of editorial [prose] often has no spaces
+        # in Chinese, e.g. [著重號為筆者所加]. This is not a new technical ID.
+        # Real technical forms: key=value controls, pagebreak in any case,
+        # and unspaced ASCII-style identifiers, e.g. [SomeToken].
+        return (interior.casefold() == "pagebreak"
+                or _BOOK_BRACKET_CONTROL.match(interior) is not None
+                or (not _BOOK_EDITORIAL_BRACKET.search(interior)
+                    and not any(tr._is_cjk(char) for char in interior)))
+
+    # Unknown or extra technical output atoms cannot occupy a source prose
+    # bracket slot. Editorial bracket interiors remain freely translatable.
+    return all(not output_control(token)
+               or count == needed.get(token, 0)
+               for token, count in available.items())
 
 
 def _book_source_hash(source):
@@ -567,8 +625,7 @@ def _learned_answer_is_stale(source, translated, terms, *, book_sources,
     if source in book_sources:
         reason, _advisory = _book_answer_check(item, translated, context)
         if (reason is None and
-                sorted(_BOOK_ATOMIC.findall(source)) !=
-                sorted(_BOOK_ATOMIC.findall(translated))):
+                not _book_import_atoms_match(source, translated)):
             return True
         return bool(reason)
     return bool(check_answer(
@@ -1718,8 +1775,7 @@ def _import_bound_books(records, *, in_dir, out_dir, plan, source_rows,
         translated = answer[key]
         reason, advisory = _book_answer_check(segment_row, translated, plan)
         if (reason is None and
-                sorted(_BOOK_ATOMIC.findall(piece)) !=
-                sorted(_BOOK_ATOMIC.findall(translated))):
+                not _book_import_atoms_match(piece, translated)):
             reason = "protected book bracket/format token changed"
         if reason:
             summary["rejected"] += 1
@@ -1743,8 +1799,7 @@ def _import_bound_books(records, *, in_dir, out_dir, plan, source_rows,
         reason, advisory = _book_answer_check(
             row, joined, plan, exact=plan["fixed"].get(parent))
         if (reason is None and
-                sorted(_BOOK_ATOMIC.findall(parent)) !=
-                sorted(_BOOK_ATOMIC.findall(joined))):
+                not _book_import_atoms_match(parent, joined)):
             reason = "protected book bracket/format token changed"
         if reason:
             summary["rejected"] += 1

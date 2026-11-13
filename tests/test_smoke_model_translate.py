@@ -131,6 +131,173 @@ class ModelTranslationSmoke(unittest.TestCase):
         self.assertEqual(unbroken,
                          "".join(body + sep for body, sep in parts))
 
+    def test_book_prose_brackets_editorial_contents_change_but_pairs_remain(self):
+        """Technical marks stay exact; editorial bracket prose can be localized."""
+        examples = [
+            ('The sage said ["Enlightened One"].',
+             '賢者說[「覺醒者」]。'),
+            ('A note reads [emphasis mine].',
+             '註記為[著重號為筆者所加]。'),
+            ('Read [here Taheritae lists the rest of the 111 Prodigalities].',
+             '閱讀[此處泰赫利泰列出其餘的111種放蕩行為]。'),
+            ('The poem calls this ["bad change"].',
+             '詩中稱之為[「惡變」]。')]
+        for en, zh in examples:
+            with self.subTest(source=en):
+                self.assertTrue(trans._book_import_atoms_match(en, zh))
+                self.assertEqual(en.count("["), zh.count("["))
+                self.assertEqual(en.count("]"), zh.count("]"))
+        for en, zh in [
+            ('A scribble [Dwemer God].', '塗鴉為矮人之神。'),
+            ('A note [the text is worn away].', '註記文字已磨損。'),
+            ('A note [emphasis mine].', '註記為[著重][譯者注]。'),
+            ('A note [emphasis mine].', '註記為[譯者注]]。')]:
+            with self.subTest(dropped=en, result=zh):
+                self.assertFalse(trans._book_import_atoms_match(en, zh))
+
+    def test_book_prose_brackets_technical_atoms_remain_strict(self):
+        technical = (
+            '<font face="Times Roman" size="18"> [pagebreak] '
+            '[SURV=Swim unharmed in freezing cold water.] [SomeToken] '
+            '$PLAYER %s {0} [emphasis mine]')
+        source = "The old parchment reads " + technical
+        translated = (
+            '古老羊皮紙記載<font face="Times Roman" size="18"> '
+            '[pagebreak] [SURV=Swim unharmed in freezing cold water.] '
+            '[SomeToken] $PLAYER %s {0} [著重號為筆者所加]')
+        self.assertTrue(trans._book_import_atoms_match(source, translated))
+        mutations = {
+            "pagebreak": ("[pagebreak]", "[PAGEBREAK]"),
+            "font tag": ('<font face="Times Roman" size="18">',
+                         '<font face="Times Roman" size="19">'),
+            "survival config": (
+                "[SURV=Swim unharmed in freezing cold water.]",
+                "[SURV=Cold water is safe.]"),
+            "id bracket": ("[SomeToken]", "[ChangedToken]"),
+            "variable": ("$PLAYER", "$NPC"),
+            "format": ("%s", "%d"),
+            "numeric parameter": ("{0}", "{1}"),
+        }
+        for name, (before, after) in mutations.items():
+            with self.subTest(technical=name):
+                self.assertFalse(trans._book_import_atoms_match(
+                    source, translated.replace(before, after)))
+
+    def test_book_prose_brackets_g1_technical_counts_and_new_controls(self):
+        """An editorial bracket cannot become a duplicate or new control."""
+        prose = "The note reads [emphasis mine]."
+        control = "[SURV=Swim unharmed in freezing cold water.]"
+        page = "[pagebreak]"
+        source = f"The note reads [emphasis mine] beside {page} and {control}."
+        valid = f"筆記是[著重號為筆者所加]，接著是{page}和{control}。"
+        self.assertTrue(trans._book_import_atoms_match(source, valid))
+        bad = {
+            "duplicate-pagebreak": valid.replace("[著重號為筆者所加]", page),
+            "duplicate-survival": valid.replace("[著重號為筆者所加]",
+                                                 control),
+            "new-pagebreak-other-case": valid.replace("[著重號為筆者所加]",
+                                                        "[PAGEBREAK]"),
+            "new-control": valid.replace("[著重號為筆者所加]",
+                                         "[SURV=Unknown value]"),
+            "new-ascii-identifier": valid.replace("[著重號為筆者所加]",
+                                                  "[UnknownToken]"),
+        }
+        for label, answer in bad.items():
+            with self.subTest(kind=label):
+                self.assertEqual(source.count("["), answer.count("["))
+                self.assertEqual(source.count("]"), answer.count("]"))
+                self.assertIsNone(trans.check_answer(
+                    {"en": source, "terms": []}, answer))
+                self.assertFalse(trans._book_import_atoms_match(source, answer))
+        # No technical source token is required: inserting a control instead
+        # of the only editorial bracket must still fail on its own.
+        for new in ("[pagebreak]", "[PAGEBREAK]",
+                    "[SURV=Additional setting]", "[UnknownToken]"):
+            with self.subTest(unexpected=new):
+                translated = "譯者註記" + new + "。"
+                self.assertIsNone(trans.check_answer(
+                    {"en": prose, "terms": []}, translated))
+                self.assertFalse(
+                    trans._book_import_atoms_match(prose, translated))
+        # An unspaced Chinese editorial translation is still allowed.
+        self.assertTrue(trans._book_import_atoms_match(
+            prose, "譯者註記[著重號為筆者所加]。"))
+
+    def test_book_prose_brackets_g1_rejects_injected_controls_in_signed_import(self):
+        """Both signed segment and rejoined parent reject fake controls."""
+        changes = (
+            ("extra-pagebreak", "[pagebreak]"),
+            ("duplicate-surv", "[SURV=Swim unharmed in freezing cold water.]"),
+            ("unknown-technical", "[SURV=Unverified value]"),
+        )
+        for label, substitute in changes:
+            with self.subTest(kind=label):
+                source = self._book_prose_bracket_fixture().replace(
+                    "ancient archive", "ancient archive " + label, 1)
+                source, scan, queue, pairs = self._book_queue(
+                    book=source, name="book-prose-g1-" + label)
+                self.assertIn("[emphasis mine]", source)
+                self.assertFalse(trans._book_import_atoms_match(
+                    source, source.replace("[emphasis mine]",
+                                           substitute, 1)))
+                changed = 0
+                for rec, item, raw in pairs:
+                    answer = "譯文。" + item["text"]
+                    if changed == 0 and "[emphasis mine]" in answer:
+                        modified = answer.replace(
+                            "[emphasis mine]", substitute, 1)
+                        self.assertEqual(item["text"].count("["),
+                                         modified.count("["))
+                        self.assertFalse(trans._book_import_atoms_match(
+                            item["text"], modified))
+                        answer = modified
+                        changed += 1
+                    self._write_book_answer(queue, rec, item, answer)
+                self.assertEqual(1, changed)
+                result = self.import_queue(scan, queue)
+                self.assertEqual(0, result["accepted"])
+                self.assertGreater(result["rejected"], 0)
+                self.assertNotIn(source, tr.load_dictionary(
+                    self.profile / trans.LEARNED_FILE))
+                # Fixing the one malformed reply must restore the all-or-none
+                # parent import without changing signed prompt bytes.
+                for rec, item, raw in pairs:
+                    self._write_book_answer(queue, rec, item,
+                                            "譯文。" + item["text"])
+                    self.assertEqual(
+                        raw, (queue / "in" / rec["file"]).read_bytes())
+                retried = self.import_queue(scan, queue)
+                self.assertEqual((1, 0), (
+                    retried["accepted"], retried["rejected"]))
+                self.assertIn(source, tr.load_dictionary(
+                    self.profile / trans.LEARNED_FILE))
+
+    def test_book_prose_brackets_splits_and_keys_match_prechange_baseline(self):
+        """The source splitter and signed queue IDs are deliberately untouched."""
+        import hashlib
+        book = self._long_book_fixture()
+        split = trans._split_long_book(book)
+        self.assertEqual(76, len(split["segments"]))
+        self.assertEqual(
+            "6387cd2a5988bf1e401531a82a672740cd5ddef1ca254feae4a097be6f005c1b",
+            trans._book_source_hash(book))
+        segments = [hashlib.sha256(s.encode("utf-8")).hexdigest()
+                    for s in split["segments"]]
+        separators = [hashlib.sha256(s.encode("utf-8")).hexdigest()
+                      for s in split["joiners"]]
+        keys = [trans._book_segment_key(book, i, len(segments))
+                for i in range(len(segments))]
+        self.assertEqual(
+            "818e65a93d4d6ba3114c5e60f484a787c9158e5df8e1ef10d55f1b9633001303",
+            hashlib.sha256("".join(segments).encode()).hexdigest())
+        self.assertEqual(
+            "6216387be435d8a64bc0fe448385bacf088937e6f3e1133c684411e4e0dce01c",
+            hashlib.sha256("".join(separators).encode()).hexdigest())
+        self.assertEqual(
+            "e21944ad2a3b0c2b0528eca0b25c5f01c9d496673b4a7bed8c88e245a6980b0d",
+            hashlib.sha256("".join(keys).encode()).hexdigest())
+        self.assertEqual(book, trans._join_long_book(split, split["segments"]))
+
     def test_b1_long_book_split_preserves_tokens_separators_and_boundaries(self):
         book = self._long_book_fixture()
         split = trans._split_long_book(book)
@@ -185,6 +352,124 @@ class ModelTranslationSmoke(unittest.TestCase):
         (queue / "out" / rec["file"]).write_text(
             json.dumps({item["key"]: answer}, ensure_ascii=False),
             encoding="utf-8")
+
+    def _book_prose_bracket_fixture(self):
+        passage = (
+            'The chronicler called her ["Enlightened One"] in the chronicle. '
+            'A note added [emphasis mine] for the readers. '
+            'The record states [here Taheritae lists the rest of the 111 Prodigalities]. '
+            'The editor described this as ["bad change"] in the manuscript. '
+            'Under <font face="Times Roman" size="18"> the people saw '
+            '[SURV=Swim unharmed in freezing cold water.] and [SomeToken]. '
+            'The archive kept $PLAYER and %s and {0} unchanged. ')
+        book = passage * 8 + '[pagebreak]' + (
+            'The chronicler returned to the ancient archive with his notes. ' * 35)
+        self.assertGreater(len(book), trans.MAX_SOURCE_CHARS)
+        return book
+
+    def test_book_prose_brackets_imports_editorial_translation_as_whole_book(self):
+        """Signed segments and final parent both allow translated prose brackets."""
+        source, scan, queue, pairs = self._book_queue(
+            book=self._book_prose_bracket_fixture(),
+            name="book-prose-bracket-accepted")
+        replacements = [
+            ('["Enlightened One"]', '[「覺醒者」]'),
+            ('[emphasis mine]', '[著重號為筆者所加]'),
+            ('[here Taheritae lists the rest of the 111 Prodigalities]',
+             '[此處泰赫利泰列出其餘的111種放蕩行為]'),
+            ('["bad change"]', '[「惡變」]')]
+        translated_occurrences = 0
+        for rec, item, raw in pairs:
+            result = "譯文。" + item["text"]
+            for old, new in replacements:
+                translated_occurrences += result.count(old)
+                result = result.replace(old, new)
+            self.assertTrue(trans._book_import_atoms_match(
+                item["text"], result))
+            self._write_book_answer(queue, rec, item, result)
+        self.assertGreaterEqual(translated_occurrences, 4)
+        imported = self.import_queue(scan, queue)
+        self.assertEqual((1, 0, 0), (
+            imported["accepted"], imported["rejected"], imported["malformed"]))
+        learned = tr.load_dictionary(self.profile / trans.LEARNED_FILE)
+        parent = learned[source]
+        self.assertTrue(trans._book_import_atoms_match(source, parent))
+        for old, new in replacements:
+            self.assertNotIn(old, parent)
+            self.assertIn(new, parent)
+        for token in ("[pagebreak]", '<font face="Times Roman" size="18">',
+                      "[SURV=Swim unharmed in freezing cold water.]",
+                      "[SomeToken]", "$PLAYER", "%s", "{0}"):
+            self.assertEqual(source.count(token), parent.count(token))
+        self.assertFalse(any(k.startswith("modops.book.") for k in learned))
+        state = self.profile / trans.STATE_FILE
+        before = state.read_bytes()
+        repeated = self.import_queue(scan, queue)
+        self.assertEqual(0, repeated["accepted"])
+        self.assertEqual(before, state.read_bytes())
+        for rec, item, raw in pairs:
+            self.assertEqual(raw, (queue / "in" / rec["file"]).read_bytes())
+
+    def test_book_prose_brackets_dropped_pair_blocks_parent_atomically(self):
+        source, scan, queue, pairs = self._book_queue(
+            book=self._book_prose_bracket_fixture(),
+            name="book-prose-bracket-dropped")
+        dropped = 0
+        for rec, item, raw in pairs:
+            result = "譯文。" + item["text"]
+            if not dropped and "[emphasis mine]" in result:
+                result = result.replace("[emphasis mine]", "著重號為筆者所加", 1)
+                dropped += 1
+            self._write_book_answer(queue, rec, item, result)
+        self.assertEqual(1, dropped)
+        rejected = self.import_queue(scan, queue)
+        self.assertEqual(0, rejected["accepted"])
+        self.assertGreaterEqual(rejected["rejected"], 1)
+        self.assertNotIn(source, tr.load_dictionary(
+            self.profile / trans.LEARNED_FILE))
+        # Repair exactly the missing pair without altering any old prompts.
+        for rec, item, raw in pairs:
+            result = "譯文。" + item["text"]
+            result = result.replace(
+                "[emphasis mine]", "[著重號為筆者所加]")
+            self._write_book_answer(queue, rec, item, result)
+        accepted = self.import_queue(scan, queue)
+        self.assertEqual(1, accepted["accepted"])
+        self.assertIn(source, tr.load_dictionary(
+            self.profile / trans.LEARNED_FILE))
+
+    def test_book_prose_brackets_technical_mutations_reject_import(self):
+        cases = (
+            ("surv", "[SURV=Swim unharmed in freezing cold water.]",
+             "[SURV=Cold water is safe.]"),
+            ("font", '<font face="Times Roman" size="18">',
+             '<font face="Times Roman" size="20">'),
+            ("pagebreak", None, "[PAGEBREAK]"))
+        for label, original, altered in cases:
+            with self.subTest(label=label):
+                # Distinct parent digests prevent one subcase's state from
+                # being mistaken for proof about another parent.
+                variant = self._book_prose_bracket_fixture().replace(
+                    "ancient archive", "ancient archive " + label, 1)
+                source, scan, queue, pairs = self._book_queue(
+                    book=variant, name="book-prose-technical-" + label)
+                changed = 0
+                for rec, item, raw in pairs:
+                    result = "譯文。" + item["text"]
+                    if changed == 0 and (
+                            original is None or original in result):
+                        if original is None:
+                            result += altered
+                        else:
+                            result = result.replace(original, altered, 1)
+                        changed += 1
+                    self._write_book_answer(queue, rec, item, result)
+                self.assertEqual(1, changed)
+                invalid = self.import_queue(scan, queue)
+                self.assertEqual(0, invalid["accepted"])
+                self.assertGreaterEqual(invalid["rejected"], 1)
+                self.assertNotIn(source, tr.load_dictionary(
+                    self.profile / trans.LEARNED_FILE))
 
     def test_b1_bound_book_import_atomic_and_reimport_idempotent(self):
         book, scan, queue, pairs = self._book_queue()
