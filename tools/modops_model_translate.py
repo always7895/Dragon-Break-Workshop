@@ -538,16 +538,17 @@ def _book_segment_key(source, index, count):
 def _book_split_piece(piece, limit):
     """Yield (body, exact separator) without cutting protected spans."""
     while len(piece) > limit:
-        # Prefer a complete whitespace boundary before the hard limit.
+        # Prefer the *last safe* whitespace boundary before the limit.
+        # A later space inside <font ...>, [...] or another protected atom
+        # must not discard earlier word-safe boundaries.
         boundary = None
-        for match in re.finditer(r"\s+", piece[:limit]):
-            if match.start() > 0:
+        atoms = list(_BOOK_ATOMIC.finditer(piece))
+        for match in reversed(list(re.finditer(r"\s+", piece[:limit]))):
+            if (match.start() > 0 and
+                    not any(atom.start() < match.end() and
+                            match.start() < atom.end() for atom in atoms)):
                 boundary = (match.start(), match.end())
-        if boundary is not None:
-            start, end = boundary
-            if any(a.start() < start < a.end()
-                   for a in _BOOK_ATOMIC.finditer(piece)):
-                boundary = None
+                break
         if boundary is None:
             cut = limit
             for atom in _BOOK_ATOMIC.finditer(piece):

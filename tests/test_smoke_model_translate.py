@@ -109,6 +109,28 @@ class ModelTranslationSmoke(unittest.TestCase):
         self.assertGreater(len(source), trans.MAX_SOURCE_CHARS)
         return source
 
+    def test_b1_l1_last_safe_whitespace_precedes_protected_atom(self):
+        """A late space inside markup must not force an earlier word to split."""
+        prefix = "A" + " longword" * 6 + " endword"
+        for atom in ("<font face='source sans' size='18'>",
+                     "[protected a b long name]"):
+            with self.subTest(atom=atom):
+                limit = len(prefix) + 21  # inside the atom, past its spaces
+                piece = prefix + " " + atom + "Z" * 150
+                self.assertLess(len(prefix), limit)
+                self.assertGreater(len(piece), limit)
+                parts = list(trans._book_split_piece(piece, limit))
+                self.assertEqual((prefix, " "), parts[0])
+                self.assertEqual(piece, "".join(body + sep for body, sep in parts))
+                # No protected atom may be divided between bodies/separators.
+                self.assertEqual(1, sum(body.count(atom) for body, _ in parts))
+        # Hard cut is still allowed when there is no valid whitespace.
+        unbroken = "A" * 95 + "<tag value>" + "B" * 20
+        parts = list(trans._book_split_piece(unbroken, 90))
+        self.assertEqual(("A" * 90, ""), parts[0])
+        self.assertEqual(unbroken,
+                         "".join(body + sep for body, sep in parts))
+
     def test_b1_long_book_split_preserves_tokens_separators_and_boundaries(self):
         book = self._long_book_fixture()
         split = trans._split_long_book(book)
