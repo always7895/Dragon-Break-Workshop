@@ -1079,6 +1079,171 @@ class TranslateSmoke(FakeMO2, unittest.TestCase):
         self.assertEqual(1, mods["Base"]["surfaces"]["translation_txt"]["CHT"])  # Solo is already Chinese
         self.assertEqual(1, mods["Base"]["surfaces"]["translation_txt"]["EN"])  # Lonely is not
 
+    def test_b2_skse_font_ini_overlay_uses_local_ofl_cjk_preserving_other_keys(self):
+        dialogue_mod = "Dialogue History 2.5.0 1.7.99+"
+        subtitle_mod = "Floating Subtitles 3.3.5"
+        icons_mod = "ImGui Icons 1.2.0"
+        font = tr._CHT_SKSE_FONT
+        self.mod(icons_mod, {
+            "Interface/ImGuiIcons/Fonts/" + font: b"synthetic-font",
+            "Interface/ImGuiIcons/Fonts/OFL.txt": b"SIL OPEN FONT LICENSE"})
+        dialogue = (
+            "\ufeff[Settings]\r\nbLoadFontsOnce = false\r\n"
+            "[ButtonFont]\r\nsFont = Jost-Medium.ttf\r\niSize = 40\r\n"
+            "[TitleFont]\r\nsFont = Jost-Medium.ttf\r\niSize = 42\r\n"
+            "[LocalHistoryFont]\r\nsFont = Jost-Regular.ttf\r\nfSpacing = -0.5\r\n"
+            "[GlobalHistoryFont]\r\nsFont = Jost-Regular.ttf\r\niSize = 34\r\n")
+        subtitles = (
+            "[FuturaFont]\r\nsFont = \r\niSize = 28\r\n"
+            "[PrimaryFont]\r\nsFont = Jost-Medium.ttf\r\niSize = 31\r\n"
+            "[SecondaryFont]\r\nsFont = NotoSansJP-Medium.ttf\r\niSize = 25\r\n"
+            "[DragonFont]\r\nsFont = Dragon-Script.ttf\r\niSize = 15\r\n")
+        a = "Interface/DialogueHistory/fonts.ini"
+        b = "Interface/FloatingSubtitles/fonts.ini"
+        self.mod(dialogue_mod, {a: dialogue.encode("utf-8")})
+        self.mod(subtitle_mod, {b: subtitles.encode("utf-8")})
+        self.profile([subtitle_mod, dialogue_mod, icons_mod], [])
+        scan = tr.scan_profile(self.ctx)
+        built = tr.build_cht_fill(
+            self.ctx, {}, self.base / "fonts-fill" / "ModOps - CHT Fill.esp",
+            scan=scan)
+        self.assertEqual(2, len(built["resource_files"]))
+        self.assertEqual(5, built["surface_strings"]["font_ini"])
+        for rel, source, original in (
+                (a, dialogue_mod, dialogue.encode("utf-8")),
+                (b, subtitle_mod, subtitles.encode("utf-8"))):
+            output = (self.base / "fonts-fill" / rel).read_bytes()
+            self.assertTrue(output.startswith(b"\xef\xbb\xbf")
+                            if rel == a else not output.startswith(b"\xef\xbb\xbf"))
+            self.assertEqual(original,
+                             (self.mo2 / "mods" / source / rel).read_bytes())
+        content_a = (self.base / "fonts-fill" / a).read_bytes().decode("utf-8-sig")
+        content_b = (self.base / "fonts-fill" / b).read_bytes().decode("utf-8-sig")
+        self.assertEqual(dialogue.lstrip("\ufeff").replace(
+            "Jost-Medium.ttf", font).replace("Jost-Regular.ttf", font),
+            content_a)
+        self.assertEqual(subtitles.replace("Jost-Medium.ttf", font), content_b)
+        self.assertIn("bLoadFontsOnce = false", content_a)
+        self.assertIn("sFont = Dragon-Script.ttf", content_b)
+        self.assertIn("[FuturaFont]\r\nsFont = \r\n", content_b)
+        repeat = tr.build_cht_fill(
+            self.ctx, {}, self.base / "fonts-fill-repeat" / "ModOps - CHT Fill.esp",
+            scan=scan)
+        self.assertEqual(built["surface_strings"]["font_ini"],
+                         repeat["surface_strings"]["font_ini"])
+        self.assertEqual(
+            (self.base / "fonts-fill" / a).read_bytes(),
+            (self.base / "fonts-fill-repeat" / a).read_bytes())
+
+    def test_b2_full_cjk_font_asset_and_all_ofl_notices_ship_together(self):
+        original_mod = "Dialogue History 2.5.0 1.7.99+"
+        imgui_mod = "ImGui Icons 1.2.0"
+        junk_mod = "Junk It - Easy Inventory Management 2.1.4"
+        font_dir = "Interface/ImGuiIcons/Fonts/"
+        src_dir = "Interface/JunkIt/"
+        source = (
+            "[Settings]\nbLoadFontsOnce = false\n"
+            "[ButtonFont]\nsFont = Jost-Medium.ttf\niSize = 40\n"
+            "[TitleFont]\nsFont = Jost-Medium.ttf\niSize = 41\n"
+            "[LocalHistoryFont]\nsFont = Jost-Regular.ttf\niSize = 34\n"
+            "[GlobalHistoryFont]\nsFont = Jost-Regular.ttf\niSize = 35\n")
+        fonts_ini = "Interface/DialogueHistory/fonts.ini"
+        self.mod(original_mod, {fonts_ini: source})
+        self.mod(imgui_mod, {
+            font_dir + "NotoSansJP-Medium.ttf": b"fallback-font",
+            font_dir + "OFL.txt": b"SIL OPEN FONT LICENSE"})
+        upstream = {
+            "OFL.txt": b"SIL OPEN FONT LICENSE - Quicksand",
+            "ResourceHanRounded-OFL.txt": b"SIL OPEN FONT LICENSE - Resource Han",
+            "LICENSE.md": b"JunkItOverlay-CJK.ttf licensed under SIL OFL 1.1"}
+        assets = {src_dir + "JunkItOverlay-CJK.ttf": b"synthetic-full-cjk"}
+        assets.update({src_dir + k: v for k, v in upstream.items()})
+        self.mod(junk_mod, assets)
+        self.profile([junk_mod, original_mod, imgui_mod], [])
+        scan = tr.scan_profile(self.ctx)
+        out_dir = self.base / "b2-full-cjk"
+        report = tr.build_cht_fill(
+            self.ctx, {}, out_dir / "ModOps - CHT Fill.esp", scan=scan)
+        output = (out_dir / fonts_ini).read_text(encoding="utf-8")
+        self.assertEqual(
+            source.replace("Jost-Medium.ttf", "JunkItOverlay-CJK.ttf")
+                  .replace("Jost-Regular.ttf", "JunkItOverlay-CJK.ttf"),
+            output)
+        self.assertEqual(4, report["surface_strings"]["font_ini"])
+        self.assertEqual(5, len(report["resource_files"]))
+        self.assertEqual(0, report["surface_strings"]["font_asset"])
+        self.assertEqual(0, report["surface_strings"]["font_license"])
+        dest = out_dir / font_dir
+        self.assertEqual(b"synthetic-full-cjk",
+                         (dest / "JunkItOverlay-CJK.ttf").read_bytes())
+        for original, name in (
+                ("LICENSE.md", "JunkItOverlay-CJK-LICENSE.md"),
+                ("OFL.txt", "JunkItOverlay-CJK-Quicksand-OFL.txt"),
+                ("ResourceHanRounded-OFL.txt",
+                 "JunkItOverlay-CJK-ResourceHanRounded-OFL.txt")):
+            self.assertEqual(upstream[original], (dest / name).read_bytes())
+        self.assertEqual(source, (
+            self.mo2 / "mods" / original_mod / fonts_ini).read_text(
+                encoding="utf-8"))
+
+    def test_b2_unlicensed_cjk_falls_back_to_existing_noto(self):
+        original_mod = "Dialogue History 2.5.0 1.7.99+"
+        im_mod = "ImGui Icons 1.2.0"
+        junk_mod = "Junk It - Easy Inventory Management 2.1.4"
+        fonts_ini = "Interface/DialogueHistory/fonts.ini"
+        lines = "".join(
+            f"[{section}]\nsFont = Jost-Regular.ttf\n"
+            for section in ("ButtonFont", "TitleFont",
+                            "LocalHistoryFont", "GlobalHistoryFont"))
+        self.mod(original_mod, {fonts_ini: lines})
+        self.mod(im_mod, {
+            "Interface/ImGuiIcons/Fonts/NotoSansJP-Medium.ttf": b"free-font",
+            "Interface/ImGuiIcons/Fonts/OFL.txt": b"SIL OPEN FONT LICENSE"})
+        self.mod(junk_mod, {
+            "Interface/JunkIt/JunkItOverlay-CJK.ttf": b"unlicensed-font"})
+        self.profile([junk_mod, original_mod, im_mod], [])
+        sc = tr.scan_profile(self.ctx)
+        out = self.base / "b2-fallback"
+        report = tr.build_cht_fill(
+            self.ctx, {}, out / "ModOps - CHT Fill.esp", scan=sc)
+        self.assertEqual(1, len(report["resource_files"]))
+        self.assertNotIn("JunkItOverlay-CJK",
+                         (out / fonts_ini).read_text(encoding="utf-8"))
+        self.assertIn("NotoSansJP-Medium.ttf",
+                      (out / fonts_ini).read_text(encoding="utf-8"))
+
+    def test_b2_font_overlay_missing_font_or_bad_ini_fails_closed(self):
+        name = "Dialogue History 2.5.0 1.7.99+"
+        rel = "Interface/DialogueHistory/fonts.ini"
+        self.mod(name, {rel:
+            "[ButtonFont]\nsFont = Jost.ttf\n[TitleFont]\nsFont = Jost.ttf\n"
+            "[LocalHistoryFont]\nsFont = Jost.ttf\n"
+            "[GlobalHistoryFont]\nsFont = Jost.ttf\n"})
+        self.profile([name], [])
+        sc = tr.scan_profile(self.ctx)
+        self.assertEqual([], tr._cht_skse_font_fills(sc))
+        self.mod("ImGui Icons 1.2.0", {
+            "Interface/ImGuiIcons/Fonts/NotoSansJP-Medium.ttf": b"font",
+            "Interface/ImGuiIcons/Fonts/OFL.txt": b"OFL"})
+        self.profile([name, "ImGui Icons 1.2.0"], [])
+        sc = tr.scan_profile(self.ctx)
+        self.assertEqual(1, len(tr._cht_skse_font_fills(sc)))
+        # Duplicate section: strict INI parsing fails before any translation.
+        self.mod(name, {rel:
+            "[ButtonFont]\nsFont = Jost.ttf\n[ButtonFont]\nsFont = Jost.ttf\n"})
+        sc = tr.scan_profile(self.ctx)
+        self.assertEqual([], tr._cht_skse_font_fills(sc))
+        # An overlay in overwrite wins priority and is not silently changed.
+        overwrite = self.mo2 / "overwrite" / rel
+        overwrite.parent.mkdir(parents=True, exist_ok=True)
+        overwrite.write_text("[ButtonFont]\nsFont = Jost.ttf\n", encoding="utf-8")
+        self.mod(name, {rel:
+            "[ButtonFont]\nsFont = Jost.ttf\n[TitleFont]\nsFont = Jost.ttf\n"
+            "[LocalHistoryFont]\nsFont = Jost.ttf\n"
+            "[GlobalHistoryFont]\nsFont = Jost.ttf\n"})
+        sc = tr.scan_profile(self.ctx)
+        self.assertEqual([], tr._cht_skse_font_fills(sc))
+
     def test_mcm_config_display_text_is_classified_and_key_references_are_not(self):
         config = {"modName": "Demo", "pages": [{"pageDisplayName": "$Page", "content": [
             {"id": "x", "type": "text", "text": "Enable the thing", "help": "選項說明"},

@@ -98,6 +98,132 @@ class ModelTranslationSmoke(unittest.TestCase):
                 official_loader=lambda game, profile: self.official,
                 report=self.prints.append)
 
+    def _long_book_fixture(self):
+        source = (
+            "A traveller explored the kingdom in winter. " * 49 +
+            "[pagebreak]" +
+            "\r\n\r\nA mage searched the valley <Alias=Player> for %s and $GOLD. " * 31 +
+            "[pagebreak]" +
+            "\n\nThe author described the forest and a thousand stones. " * 44 +
+            "{0} [note] End of the book.")
+        self.assertGreater(len(source), trans.MAX_SOURCE_CHARS)
+        return source
+
+    def test_b1_long_book_split_preserves_tokens_separators_and_boundaries(self):
+        book = self._long_book_fixture()
+        split = trans._split_long_book(book)
+        self.assertGreater(len(split["segments"]), 1)
+        self.assertTrue(all(
+            0 < len(part) <= trans.MAX_SOURCE_CHARS
+            for part in split["segments"]))
+        self.assertEqual(book, trans._join_long_book(
+            split, split["segments"]))
+        self.assertEqual(book.count("[pagebreak]"),
+                         "".join(split["joiners"]).count("[pagebreak]"))
+        self.assertEqual(book.count("\r\n\r\n"),
+                         "".join(split["joiners"]).count("\r\n\r\n"))
+        self.assertEqual(book.count("<Alias=Player>"), sum(
+            part.count("<Alias=Player>") for part in split["segments"]))
+        for term in ("<Alias=Player>", "%s", "$GOLD", "{0}", "[note]"):
+            self.assertEqual(book.count(term),
+                             "".join(split["segments"]).count(term))
+        with self.assertRaises(ValueError):
+            trans._split_long_book("Text " + "<" + "long" * 1000 +
+                                   "> tail.", limit=64)
+
+    def _book_queue(self, *, book=None, name="segmented-book"):
+        book = book or self._long_book_fixture()
+        scan = fixture_scan(book)
+        queue = self.root / name
+        out = self.export_queue(scan, queue)
+        self.assertEqual("EXPORTED", out["status"])
+        manifest = trans._json(queue / "manifest.json")
+        self.assertTrue(manifest["batches"])
+        self.assertTrue(all(rec.get("kind") == "book_segment"
+                            for rec in manifest["batches"]))
+        pairs = []
+        for rec in manifest["batches"]:
+            prompt = queue / "in" / rec["file"]
+            raw = prompt.read_bytes()
+            item = json.loads(raw)["items"][0]
+            self.assertIn("segment", item)
+            self.assertEqual(
+                trans._book_source_hash(book),
+                item["segment"]["parent_sha256"])
+            self.assertLessEqual(len(item["text"]), trans.MAX_SOURCE_CHARS)
+            self.assertEqual(
+                rec["prompt_sha256"], __import__("hashlib").sha256(raw).hexdigest())
+            pairs.append((rec, item, raw))
+        self.assertEqual(len(pairs), pairs[0][1]["segment"]["count"])
+        return book, scan, queue, pairs
+
+    def _write_book_answer(self, queue, rec, item, answer=None):
+        if answer is None:
+            answer = "翻譯" + item["text"]
+        (queue / "out" / rec["file"]).write_text(
+            json.dumps({item["key"]: answer}, ensure_ascii=False),
+            encoding="utf-8")
+
+    def test_b1_bound_book_import_atomic_and_reimport_idempotent(self):
+        book, scan, queue, pairs = self._book_queue()
+        for rec, item, raw in pairs:
+            self._write_book_answer(queue, rec, item)
+        result = self.import_queue(scan, queue)
+        self.assertEqual((1, 0, 0), (
+            result["accepted"], result["rejected"], result["malformed"]))
+        self.assertEqual(1, result["bound_accepted"])
+        learned = tr.load_dictionary(self.profile / trans.LEARNED_FILE)
+        self.assertIn(book, learned)
+        self.assertTrue(learned[book].startswith("翻譯"))
+        self.assertEqual(book.count("[pagebreak]"),
+                         learned[book].count("[pagebreak]"))
+        self.assertFalse(any(key.startswith("modops.book.")
+                             for key in learned))
+        state_path = self.profile / trans.STATE_FILE
+        state_before = state_path.read_bytes()
+        again = self.import_queue(scan, queue)
+        self.assertEqual(0, again["accepted"])
+        self.assertEqual(state_before, state_path.read_bytes())
+        self.assertEqual(
+            pairs[0][2], (queue / "in" / pairs[0][0]["file"]).read_bytes())
+
+    def test_b1_missing_or_rejected_segment_never_commits_partial_book(self):
+        for kind in ("missing", "invalid"):
+            with self.subTest(kind=kind):
+                variant = self._long_book_fixture().replace(
+                    "traveller", "explorer" if kind == "invalid"
+                    else "traveller", 1)
+                book, scan, queue, pairs = self._book_queue(
+                    book=variant, name="book-" + kind)
+                for rec, item, raw in pairs:
+                    if rec["file"] == pairs[-1][0]["file"]:
+                        if kind == "invalid":
+                            self._write_book_answer(queue, rec, item,
+                                                    "Only English reply.")
+                    else:
+                        self._write_book_answer(queue, rec, item)
+                result = self.import_queue(scan, queue)
+                self.assertEqual(0, result["accepted"])
+                self.assertNotIn(book, tr.load_dictionary(
+                    self.profile / trans.LEARNED_FILE))
+                self._write_book_answer(queue, pairs[-1][0], pairs[-1][1])
+                accepted = self.import_queue(scan, queue)
+                self.assertEqual(1, accepted["accepted"])
+                self.assertIn(book, tr.load_dictionary(
+                    self.profile / trans.LEARNED_FILE))
+
+    def test_b1_stale_parent_digest_blocks_unchanged_signed_parts(self):
+        book, scan, queue, pairs = self._book_queue(
+            name="stale-book")
+        for rec, item, raw in pairs:
+            self._write_book_answer(queue, rec, item)
+        modified = book.replace("traveller", "wizard", 1)
+        result = self.import_queue(fixture_scan(modified), queue)
+        self.assertEqual(0, result["accepted"])
+        self.assertGreater(result["stale"], 0)
+        self.assertNotIn(book, tr.load_dictionary(
+            self.profile / trans.LEARNED_FILE))
+
     def test_match_case_skips_tags_brackets_and_lowercase_but_keeps_names(self):
         entries = {"MAG": "魔法", "DUR": "持續", "Health": "生命",
                    "Khajiit": "虎人", "Black": "黑色",

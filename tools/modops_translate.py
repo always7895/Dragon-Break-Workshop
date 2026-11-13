@@ -1610,6 +1610,160 @@ def _fill_one(plugin, items, record_winners):
     return out
 
 
+_CHT_SKSE_FONT = "NotoSansJP-Medium.ttf"  # Smaller installed OFL fallback.
+_CHT_FULL_CJK_FONT = "JunkItOverlay-CJK.ttf"  # Complete Hant glyph set.
+_CHT_FONT_TARGETS = (
+    ("Dialogue History ", "Interface/DialogueHistory/fonts.ini",
+     frozenset({"buttonfont", "titlefont", "localhistoryfont",
+                "globalhistoryfont"})),
+    ("Floating Subtitles ", "Interface/FloatingSubtitles/fonts.ini",
+     frozenset({"primaryfont", "secondaryfont"})),
+)
+
+
+def _patch_cht_font_ini(raw, sections, *, font=_CHT_SKSE_FONT):
+    """Rewrite only selected sFont values, leaving every other INI byte alone."""
+    bom = b"\xef\xbb\xbf" if raw.startswith(b"\xef\xbb\xbf") else b""
+    try:
+        text = raw.decode("utf-8-sig")
+        parser = configparser.ConfigParser(interpolation=None, strict=True)
+        parser.read_string(text)
+    except (UnicodeError, configparser.Error):
+        return raw, {}
+    present = {section.casefold(): section for section in parser.sections()}
+    if not sections <= set(present):
+        return raw, {}
+    if any(not parser.has_option(present[section], "sFont")
+           for section in sections):
+        return raw, {}
+    changed, current, parts = {}, None, []
+    for line in text.splitlines(keepends=True):
+        ending = "\r\n" if line.endswith("\r\n") else (
+            "\n" if line.endswith("\n") else (
+                "\r" if line.endswith("\r") else ""))
+        body = line[:-len(ending)] if ending else line
+        heading = re.fullmatch(r"\s*\[\s*([^\]\r\n]+?)\s*\]\s*", body)
+        if heading:
+            current = heading.group(1).strip().casefold()
+        match = re.fullmatch(
+            r"(\s*sFont\s*=\s*)([^;#\r\n]*?)(\s*(?:[;#].*)?)",
+            body, flags=re.IGNORECASE)
+        if current in sections and match is not None:
+            before = match.group(2).strip()
+            if before != font:
+                body = match.group(1) + font + match.group(3)
+                changed[current] = font
+        parts.append(body + ending)
+    if not changed:
+        return raw, {}
+    output = bom + "".join(parts).encode("utf-8")
+    return output, changed
+
+
+def _cht_skse_font_fills(sc):
+    """Prepare a last-wins CHT overlay for two installed SKSE font INIs.
+
+    Both mods load sFont filenames from Interface/ImGuiIcons/Fonts (their
+    default Jost files only exist there). Prefer a locally installed,
+    OFL-licensed, full-CJK font, copied into the generated Fill along with
+    the source license notices; otherwise use the smaller installed OFL
+    Noto Sans JP. Never publish a config whose font would be unavailable.
+    """
+    ctx = getattr(sc, "ctx", None)
+    mo2 = getattr(ctx, "mo2", None)
+    enabled = getattr(sc, "enabled", ())
+    if mo2 is None or not enabled:
+        return []
+    base = Path(mo2) / "mods"
+    font_ready = any(
+        (base / mod / "Interface/ImGuiIcons/Fonts" /
+         _CHT_SKSE_FONT).is_file() and
+        (base / mod / "Interface/ImGuiIcons/Fonts/OFL.txt").is_file()
+        for mod in enabled if mod != FILL_MOD)
+    if not font_ready:
+        return []
+    selected_font, cjk_sources = _CHT_SKSE_FONT, None
+    # Noto Sans JP misses several common Traditional Chinese glyphs (e.g.
+    # 嗯/夠/啟). Junk It's OFL-derived overlay provides full CJK coverage;
+    # preserve its two upstream OFL notices when repackaging it.
+    for mod in enabled:
+        if not mod.startswith("Junk It ") or mod == FILL_MOD:
+            continue
+        directory = base / mod / "Interface/JunkIt"
+        names = (_CHT_FULL_CJK_FONT, "LICENSE.md",
+                 "OFL.txt", "ResourceHanRounded-OFL.txt")
+        paths = {name: directory / name for name in names}
+        if not all(path.is_file() for path in paths.values()):
+            continue
+        try:
+            licenses = {name: paths[name].read_bytes() for name in names[1:]}
+            if (b"SIL OPEN FONT LICENSE" not in licenses["OFL.txt"]
+                    or b"SIL OPEN FONT LICENSE" not in
+                    licenses["ResourceHanRounded-OFL.txt"]
+                    or b"JunkItOverlay-CJK.ttf" not in licenses["LICENSE.md"]):
+                continue
+        except OSError:
+            continue
+        selected_font, cjk_sources = _CHT_FULL_CJK_FONT, (
+            mod, paths, licenses)
+        break
+    prepared = []
+    for mod_prefix, relative, sections in _CHT_FONT_TARGETS:
+        installed = any(
+            mod.startswith(mod_prefix) and
+            (base / mod / relative).is_file()
+            for mod in enabled)
+        if not installed:
+            continue
+        if (Path(mo2) / "overwrite" / relative).exists():
+            continue  # MO2 overwrite would beat the generated fill.
+        source = next(
+            ((mod, base / mod / relative) for mod in reversed(enabled)
+             if mod != FILL_MOD and (base / mod / relative).is_file()),
+            None)
+        if source is None:
+            continue
+        owner, path = source
+        try:
+            raw = path.read_bytes()
+            data, changed = _patch_cht_font_ini(
+                raw, sections, font=selected_font)
+        except OSError:
+            continue
+        if not changed:
+            continue
+        info = {
+            "relative": relative, "source": str(path),
+            "source_mod": owner, "surface": "font_ini",
+            "strings": len(changed),
+            "source_sha256": hashlib.sha256(raw).hexdigest(),
+            "sha256": hashlib.sha256(data).hexdigest()}
+        prepared.append((relative.casefold(), info, data, changed))
+    if prepared and cjk_sources is not None:
+        mod, paths, licenses = cjk_sources
+        # ImGui Icons is the consumer's font directory; the original font
+        # remains untouched under JunkIt, and all OFL notices travel with it.
+        asset_names = (
+            (_CHT_FULL_CJK_FONT, _CHT_FULL_CJK_FONT, "font_asset"),
+            ("LICENSE.md", "JunkItOverlay-CJK-LICENSE.md", "font_license"),
+            ("OFL.txt", "JunkItOverlay-CJK-Quicksand-OFL.txt", "font_license"),
+            ("ResourceHanRounded-OFL.txt",
+             "JunkItOverlay-CJK-ResourceHanRounded-OFL.txt",
+             "font_license"))
+        for original, destination, surface in asset_names:
+            path = paths[original]
+            data = (path.read_bytes() if original == _CHT_FULL_CJK_FONT
+                    else licenses[original])
+            relative = "Interface/ImGuiIcons/Fonts/" + destination
+            sha = hashlib.sha256(data).hexdigest()
+            info = {
+                "relative": relative, "source": str(path),
+                "source_mod": mod, "surface": surface, "strings": 0,
+                "source_sha256": sha, "sha256": sha}
+            prepared.append((relative.casefold(), info, data, {}))
+    return prepared
+
+
 def _resource_fills(sc, dictionary):
     """Prepare complete winning resources before any output is written."""
     localized = {Path(p["name"]).stem.casefold() for p in sc.parsed if p["record"]["localized"]}
@@ -1665,6 +1819,7 @@ def _resource_fills(sc, dictionary):
                 "source_sha256": hashlib.sha256(raw).hexdigest(),
                 "sha256": hashlib.sha256(data).hexdigest()}
         prepared.append((rel, info, data, changed))
+    prepared.extend(_cht_skse_font_fills(sc))
     return prepared
 
 
