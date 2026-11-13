@@ -886,12 +886,6 @@
       "source": "official"
     },
     {
-      "english": "The Rift",
-      "official": "裂痕領",
-      "choose": "裂痕領",
-      "source": "official"
-    },
-    {
       "english": "Thieves Guild",
       "official": "盜賊公會",
       "choose": "盜賊公會",
@@ -958,12 +952,6 @@
       "source": "official"
     },
     {
-      "english": "Whiterun",
-      "official": "白漫城",
-      "choose": "白漫城",
-      "source": "official"
-    },
-    {
       "english": "Windhelm",
       "official": "風舵城",
       "choose": "風舵城",
@@ -998,12 +986,6 @@
       "official": null,
       "choose": "狂暴亡靈男巫",
       "source": "consistency"
-    },
-    {
-      "english": "Zombie",
-      "official": "僵屍",
-      "choose": "僵屍",
-      "source": "official"
     }
   ]
 }
