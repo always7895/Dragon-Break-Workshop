@@ -155,6 +155,207 @@ class GlossaryCaseVariantsSmoke(unittest.TestCase):
 
 
 class LearnedGlossaryPolicySmoke(unittest.TestCase):
+    def test_s1_official_support_and_core_fallback(self):
+        official = {
+            "Black": "黑色", "Imperial": "帝國人",
+            "Optional": "其它可選材料", "Khajiit": "虎人",
+            "Tamriel": "泰姆瑞爾大陸", "Skyrim": "天際省",
+            "Magicka": "法力", "Kynesgrove": "凱娜之林"}
+        reviewed = {"Reviewed Hand": "人工定稿",
+                    "Reviewed Override": "審核定稿"}
+        index = tr.glossary_index({**official, **reviewed})
+        corpus = dict(official)
+        for i in range(5):
+            suffix = chr(97 + i)
+            corpus[f"The Black banner {suffix} is visible."] = (
+                "黑色旗幟可見。" if i == 0 else "旗幟已出現。")
+            corpus[f"Imperial guards near the city {suffix}."] = "城外有警衛。"
+            corpus[f"Optional chapter {suffix} is available."] = "可自行選擇章節。"
+            corpus[f"Khajiit traders visit market {suffix}."] = "虎人商人來訪。"
+            corpus[f"Tamriel stories from chapter {suffix}."] = "泰姆瑞爾的故事。"
+            corpus[f"Skyrim history in chapter {suffix}."] = "天際省的歷史。"
+            corpus[f"Magicka research in chapter {suffix}."] = (
+                "法力研究成果。" if i < 4 else "研究成果。")
+            corpus[f"Kynesgrove notes from chapter {suffix}."] = (
+                "凱娜之林記錄。" if i < 4 else "記錄。")
+        supported, evidence = tr.glossary_supported_keys(
+            index, corpus, authoritative_keys=reviewed,
+            official_keys=official,
+            case_counts={"black": [158, 399],
+                         "imperial": [33, 839],
+                         "optional": [0, 69],
+                         "khajiit": [3, 150],
+                         "tamriel": [0, 449],
+                         "skyrim": [1, 1242]})
+        self.assertFalse({"black", "imperial", "optional"} & supported)
+        self.assertTrue({"khajiit", "tamriel", "skyrim", "magicka",
+                         "kynesgrove", "reviewed hand",
+                         "reviewed override"} <= supported)
+        self.assertEqual(
+            "泰姆瑞爾", evidence["enforced_values"]["tamriel"])
+        self.assertEqual("combined-core", evidence["basis"]["tamriel"])
+        self.assertEqual((5, 1),
+                         (evidence["total"]["black"],
+                          evidence["agree"]["black"]))
+        self.assertEqual((5, 4),
+                         (evidence["total"]["magicka"],
+                          evidence["agree"]["magicka"]))
+        filtered = tr.glossary_filter_supported(
+            index, supported, evidence["enforced_values"])
+        self.assertEqual([], tr.glossary_hits(
+            "A Black banner hangs beside Imperial guards.", filtered))
+        self.assertEqual(
+            [["Khajiit", "虎人"], ["Skyrim", "天際省"],
+             ["Tamriel", "泰姆瑞爾"]],
+            tr.glossary_hits("Khajiit traders visit Skyrim and Tamriel.",
+                             filtered))
+
+    def test_v1_official_only_value_support_overrides_bad_harvested(self):
+        official = {"Khajiit": "虎人", "Argonian": "亞龍人",
+                    "Tamriel": "泰姆瑞爾大陸"}
+        for i in range(5):
+            c = chr(97 + i)
+            official[f"Khajiit official report section {c}."] = "虎人發出公告。"
+            official[f"Argonian official report section {c}."] = "亞龍人發出公告。"
+            official[f"Tamriel official history section {c}."] = "泰姆瑞爾的歷史。"
+        all_pairs = dict(official)
+        for i in range(12):
+            c = str(i)
+            all_pairs[f"Khajiit harvested rumor {c}."] = "旅人在路上。"
+            all_pairs[f"Argonian harvested rumor {c}."] = "旅人在路上。"
+            all_pairs[f"Tamriel harvested rumor {c}."] = "大陸的故事。"
+        index = tr.glossary_index({
+            "Khajiit": "虎人", "Argonian": "亞龍人",
+            "Tamriel": "泰姆瑞爾大陸"})
+        supported, evidence = tr.glossary_supported_keys(
+            index, all_pairs, official_keys=official)
+        self.assertEqual({"khajiit", "argonian", "tamriel"}, supported)
+        self.assertEqual("official-full", evidence["basis"]["khajiit"])
+        self.assertEqual("official-full", evidence["basis"]["argonian"])
+        self.assertEqual("official-core", evidence["basis"]["tamriel"])
+        self.assertEqual("泰姆瑞爾", evidence["enforced_values"]["tamriel"])
+        self.assertEqual(5, evidence["official_total"]["tamriel"])
+        self.assertEqual(0, evidence["official_agree"].get("tamriel", 0))
+        selected = tr.glossary_filter_supported(
+            index, supported, evidence["enforced_values"])
+        self.assertEqual([["Tamriel", "泰姆瑞爾"]],
+                         tr.glossary_hits("History of Tamriel.", selected))
+
+    def test_v2_v3_v4_reviewed_values_need_support_or_no_evidence(self):
+        reviewed = {"Alchemy": "鍊金術", "Imperial": "帝國人",
+                    "Shock": "電擊", "Smithing": "鐵匠",
+                    "Conjuration": "召喚系", "Altrius": "艾爾崔斯"}
+        corpus = dict(reviewed)
+        for i in range(5):
+            c = chr(97 + i)
+            corpus[f"Alchemy codex volume {c}."] = "鍊金資料。"
+            corpus[f"Imperial guard patrol {c}."] = "守衛巡邏。"
+            corpus[f"Shock staff volume {c}."] = "閃電法杖。"
+            corpus[f"Smithing handbook {c}."] = "鍛造手冊。"
+            corpus[f"Conjuration scroll {c}."] = "召喚卷軸。"
+        corpus["Alchemy-Tome is written in ink."] = "鍊金書。"
+        corpus["Read [Alchemy] the report."] = "鍊金報告。"
+        index = tr.glossary_index(reviewed)
+        supported, evidence = tr.glossary_supported_keys(
+            index, corpus, authoritative_keys=reviewed)
+        self.assertEqual({"alchemy", "conjuration", "altrius"}, supported)
+        self.assertEqual("鍊金", evidence["enforced_values"]["alchemy"])
+        self.assertEqual("召喚", evidence["enforced_values"]["conjuration"])
+        self.assertEqual("艾爾崔斯", evidence["enforced_values"]["altrius"])
+        self.assertEqual("reviewed-no-evidence", evidence["basis"]["altrius"])
+        self.assertEqual(5, evidence["total"]["alchemy"])
+        selected = tr.glossary_filter_supported(
+            index, supported, evidence["enforced_values"])
+        self.assertEqual([["Alchemy", "鍊金"]],
+                         tr.glossary_hits("Alchemy masters gather.", selected))
+        self.assertEqual([], tr.glossary_hits(
+            "Imperial Shock Smithing masters gather.", selected))
+
+    def test_s2_model_learned_pairs_cannot_create_own_evidence(self):
+        # Only the first 4 source pairs are in independent harvested data.
+        static_pairs = {
+            "Auri": "悠璃", "Black Marsh": "黑沼死池術",
+            "Auri gives a letter.": "悠璃帶來信件。",
+            "Auri listens to you.": "悠璃聆聽。",
+            "Auri returns tomorrow.": "悠璃明天回來。",
+            "Black Marsh appears on the map.": "地圖顯示黑沼。"}
+        index = tr.glossary_index(
+            {"Auri": "悠璃", "Black Marsh": "黑沼死池術"})
+        static_support, baseline = tr.glossary_supported_keys(
+            index, static_pairs)
+        self.assertIn("auri", static_support)
+        self.assertNotIn("black marsh", static_support)
+        # A model can add as many mistaken examples as it wants, but none
+        # are counted in official+harvested evidence.
+        learned = {
+            f"The Black Marsh item {chr(97+i)}.": "黑沼死池術"
+            for i in range(30)}
+        learned.update({"Auri": "錯誤名字"})
+        self.assertEqual(static_support,
+                         tr.glossary_supported_keys(index, static_pairs)[0])
+        self.assertEqual(baseline,
+                         tr.glossary_supported_keys(index, static_pairs)[1])
+        self.assertNotIn("black marsh", static_support)
+        self.assertEqual(30, len([key for key in learned
+                                  if key.startswith("The Black Marsh")]))
+
+    def test_s3_support_cache_content_bound_and_copy_safe(self):
+        from unittest import mock
+        glossary = tr.glossary_index({"Auri": "悠璃",
+                                      "Khajiit": "虎人"})
+        corpus = {"Auri": "悠璃", "Khajiit": "虎人",
+                  "Auri reports from city.": "悠璃回報。",
+                  "Auri finds treasure.": "悠璃找到寶物。",
+                  "Auri travels north.": "悠璃往北。",
+                  "Khajiit merchants trade.": "虎人商人交易。",
+                  "Khajiit guards patrol.": "虎人巡邏。",
+                  "Khajiit travelers rest.": "虎人旅人休息。"}
+        kwargs = {"official_keys": ("Khajiit",)}
+        first, evidence = tr.glossary_supported_keys(
+            glossary, corpus, **kwargs)
+        self.assertIn("auri", first)
+        self.assertIn("khajiit", first)
+        self.assertEqual(1, len(tr._GLOSSARY_SUPPORT_CACHE))
+        evidence["total"]["auri"] = 999
+        evidence["enforced_values"]["auri"] = "錯誤譯名"
+        # A repeat with identical corpus must hit the cache before scanning.
+        with mock.patch.object(tr, "_glossary_visible_segments",
+                               side_effect=AssertionError("recomputed")):
+            second, restored = tr.glossary_supported_keys(
+                glossary, dict(corpus), **kwargs)
+        self.assertEqual(first, second)
+        self.assertEqual(3, restored["total"]["auri"])
+        self.assertEqual("悠璃", restored["enforced_values"]["auri"])
+        # Source content changed: cache misses and the new evidence is read.
+        altered = dict(corpus)
+        altered["Auri travels north."] = "有人往北。"
+        third, changed = tr.glossary_supported_keys(
+            glossary, altered, **kwargs)
+        self.assertEqual(3, changed["total"]["auri"])
+        self.assertEqual(2, changed["agree"]["auri"])
+        self.assertEqual(1, len(tr._GLOSSARY_SUPPORT_CACHE))
+
+    def test_s3_official_partition_change_invalidates_static_cache(self):
+        index = tr.glossary_index({"Khajiit": "虎人"})
+        official = {"Khajiit": "虎人"}
+        for i in range(5):
+            official[f"Khajiit official notice {i}."] = "虎人公告。"
+        static = dict(official)
+        for i in range(12):
+            static[f"Khajiit harvested note {i}."] = "有旅人。"
+        valid, initial = tr.glossary_supported_keys(
+            index, static, official_keys=official)
+        self.assertIn("khajiit", valid)
+        self.assertEqual("official-full", initial["basis"]["khajiit"])
+        # Identical merged pairs but a changed official/harvested partition
+        # must miss the digest cache and drop the weak combined agreement.
+        invalid, changed = tr.glossary_supported_keys(
+            index, static, official_keys={"Khajiit": "虎人"})
+        self.assertNotIn("khajiit", invalid)
+        self.assertEqual(5, changed["agree"]["khajiit"])
+        self.assertEqual(17, changed["total"]["khajiit"])
+        self.assertEqual(1, len(tr._GLOSSARY_SUPPORT_CACHE))
+
     def test_l1_corpus_consistency_and_supported_names(self):
         entries = {
             "Black Marsh": "黑沼死池術", "NPC": "大家",
@@ -181,7 +382,9 @@ class LearnedGlossaryPolicySmoke(unittest.TestCase):
         self.assertIn("auri", supported)
         self.assertIn("scotti", supported)
         self.assertNotIn("shield", supported)
-        self.assertNotIn("black marsh", supported)
+        self.assertIn("black marsh", supported)
+        self.assertEqual("黑沼", evidence["enforced_values"]["black marsh"])
+        self.assertEqual("combined-core", evidence["basis"]["black marsh"])
         self.assertNotIn("npc", supported)
         self.assertNotIn("zyra", supported)
         self.assertEqual((9, 6), (
@@ -189,7 +392,9 @@ class LearnedGlossaryPolicySmoke(unittest.TestCase):
         self.assertEqual((9, 5), (
             evidence["total"]["shield"], evidence["agree"]["shield"]))
         self.assertEqual(5, evidence["total"]["black marsh"])
-        filtered = tr.glossary_filter_supported(index, supported)
+        filtered = tr.glossary_filter_supported(
+            index, supported, evidence["enforced_values"])
+        self.assertEqual(("Black Marsh", "黑沼"), filtered["black marsh"])
         self.assertEqual(
             [["Auri", "悠璃"], ["Khajiit", "虎人"]],
             tr.glossary_hits("Auri met Khajiit merchant.", filtered))

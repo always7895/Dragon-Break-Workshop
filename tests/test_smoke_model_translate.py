@@ -55,9 +55,27 @@ class ModelTranslationSmoke(unittest.TestCase):
         self.official = {"schema": trans.SCHEMA, "entries": {},
                          "ambiguous": {}, "sources": []}
 
+    def synthetic_official_support(self):
+        """Other translated source rows corroborate the tiny synthetic BSA.
+
+        Most older tests exercise signed queues or locale validation rather
+        than corpus statistics. Make those tests' official names legitimate
+        under S1 with three independent *harvested* examples, without using
+        learned/model text for any supporting votes. Dedicated S1 tests use
+        _queue_plan directly with their own explicit corpus.
+        """
+        corpus = {}
+        for english, chinese in self.official.get("entries", {}).items():
+            if not isinstance(english, str) or not isinstance(chinese, str):
+                continue
+            for n in range(3):
+                corpus[f"Journal entry about {english} in section {chr(97+n)}."] = (
+                    f"日誌章節說明{chinese}的記錄。")
+        return {"entries": corpus}
+
     def run_job(self, scan, runner, **overrides):
         with mock.patch.object(tr, "harvest_dictionary",
-                               return_value={"entries": {}}):
+                               return_value=self.synthetic_official_support()):
             return trans.translate_profile(
                 self.ctx, state_dir=self.profile, scan=scan,
                 runner=runner, listing=overrides.pop("listing", listing()),
@@ -66,7 +84,7 @@ class ModelTranslationSmoke(unittest.TestCase):
 
     def export_queue(self, scan, directory):
         with mock.patch.object(tr, "harvest_dictionary",
-                               return_value={"entries": {}}):
+                               return_value=self.synthetic_official_support()):
             return trans.export_translation_queue(
                 self.ctx, directory, scan=scan,
                 official_loader=lambda game, profile: self.official,
@@ -74,7 +92,7 @@ class ModelTranslationSmoke(unittest.TestCase):
 
     def import_queue(self, scan, directory):
         with mock.patch.object(tr, "harvest_dictionary",
-                               return_value={"entries": {}}):
+                               return_value=self.synthetic_official_support()):
             return trans.import_translation_answers(
                 self.ctx, directory, scan=scan,
                 official_loader=lambda game, profile: self.official,
@@ -317,7 +335,7 @@ class ModelTranslationSmoke(unittest.TestCase):
             "import_path": "BOUND"}}
         trans._save(state_path, state)
         with mock.patch.object(tr, "harvest_dictionary",
-                               return_value={"entries": {}}):
+                               return_value=self.synthetic_official_support()):
             plan = trans._queue_plan(
                 self.ctx, self.profile, scan=scan,
                 official_loader=lambda *_: self.official)
@@ -381,6 +399,311 @@ class ModelTranslationSmoke(unittest.TestCase):
                           again["rejected"]))
         self.assertEqual(recorded, state_path.read_bytes())
 
+    def _h1_signed_full_value_strike(self, source, answer, queue_name):
+        """Build a synthetic historical receipt, preserving a signed FULL prompt."""
+        import hashlib
+        self.official["entries"] = {"Tamriel": "泰姆瑞爾大陸"}
+        static = {
+            f"Tamriel historical entry {i}.": "泰姆瑞爾的舊事。"
+            for i in range(5)}
+        scan = fixture_scan(source)
+        queue = self.root / queue_name
+        with mock.patch.object(tr, "harvest_dictionary",
+                               return_value={"entries": static}):
+            trans.export_translation_queue(
+                self.ctx, queue, scan=scan,
+                official_loader=lambda *_: self.official,
+                report=self.prints.append)
+        manifest = trans._json(queue / "manifest.json")
+        rec = manifest["batches"][0]
+        infile = queue / "in" / rec["file"]
+        original = json.loads(infile.read_text(encoding="utf-8"))
+        self.assertEqual([["Tamriel", "泰姆瑞爾"]],
+                         original["items"][0]["terms"])
+        # Old signed prompt requires a FULL value; the current plan will
+        # independently regenerate the shorter core without changing rules_id.
+        original["items"][0]["terms"] = [["Tamriel", "泰姆瑞爾大陸"]]
+        old_prompt = json.dumps(
+            original, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        infile.write_bytes(old_prompt)
+        outfile = queue / "out" / rec["file"]
+        outfile.write_text(json.dumps({source: answer}, ensure_ascii=False),
+                           encoding="utf-8")
+        state_path = self.profile / trans.STATE_FILE
+        state = trans._json(state_path)
+        state["exported_queues"][trans._queue_key(queue)]["files"][
+            rec["file"]]["prompt_sha256"] = hashlib.sha256(old_prompt).hexdigest()
+        reason = "glossary term not preserved: Tamriel"
+        state["rejected_runs"] = {
+            trans._digest(source): {
+                "source_sha256": manifest["rules_id"], "runs": 2,
+                "reason": reason}}
+        state["imported_batches"] = {rec["batch_id"]: {
+            "source_sha256": manifest["rules_id"],
+            "answer_sha256": hashlib.sha256(outfile.read_bytes()).hexdigest(),
+            "accepted_keys": [], "rejected": {source: reason},
+            "import_path": "BOUND"}}
+        trans._save(state_path, state)
+        return scan, queue, static, state_path, infile, old_prompt
+
+    def _h1_import_same_signed_answer(self, scan, queue, static):
+        with mock.patch.object(tr, "harvest_dictionary",
+                               return_value={"entries": static}):
+            return trans.import_translation_answers(
+                self.ctx, queue, scan=scan,
+                official_loader=lambda *_: self.official,
+                report=self.prints.append)
+
+    def test_h1_bound_two_strike_full_value_rechecks_core_once(self):
+        source = "Tamriel has many provinces."
+        answer = "泰姆瑞爾有許多省份。"
+        scan, queue, static, state_path, infile, old_prompt = (
+            self._h1_signed_full_value_strike(
+                source, answer, "h1-old-full-correct-core"))
+        # A current signed import must use current QA, not the old prompt's
+        # full term or the old two-strike summary.
+        first = self._h1_import_same_signed_answer(scan, queue, static)
+        self.assertEqual((1, 0, 0), (
+            first["accepted"], first["rejected"], first["malformed"]))
+        self.assertEqual(
+            answer, tr.load_dictionary(
+                self.profile / trans.LEARNED_FILE)[source])
+        state = trans._json(state_path)
+        self.assertNotIn(trans._digest(source), state["rejected_runs"])
+        self.assertNotIn(
+            source, state["imported_batches"][
+                next(iter(state["imported_batches"]))]["rejected"])
+        stable = state_path.read_bytes()
+        again = self._h1_import_same_signed_answer(scan, queue, static)
+        self.assertEqual((0, 1, 0), (
+            again["accepted"], again["unchanged"], again["rejected"]))
+        self.assertEqual(stable, state_path.read_bytes())
+        self.assertEqual(old_prompt, infile.read_bytes())
+
+    def test_h1_still_wrong_unchanged_full_value_strike_is_exempt(self):
+        source = "Tamriel has many provinces."
+        bad = "這片土地有許多省份。"
+        scan, queue, static, state_path, infile, old_prompt = (
+            self._h1_signed_full_value_strike(
+                source, bad, "h1-old-full-still-wrong"))
+        before = state_path.read_bytes()
+        for _ in range(2):
+            again = self._h1_import_same_signed_answer(scan, queue, static)
+            self.assertEqual((0, 1, 0), (
+                again["accepted"], again["unchanged"], again["rejected"]))
+            self.assertEqual(before, state_path.read_bytes())
+        self.assertEqual(2, trans._json(state_path)["rejected_runs"][
+            trans._digest(source)]["runs"])
+        self.assertNotIn(source, tr.load_dictionary(
+            self.profile / trans.LEARNED_FILE))
+        self.assertEqual(old_prompt, infile.read_bytes())
+
+    def test_h1_live_strike_tracks_value_change_but_legacy_stays_deferred(self):
+        """A new live two-strike record reopens on corpus-core change once."""
+        first = "Tamriel has many provinces."
+        legacy = "Tamriel has a long history."
+        self.official["entries"] = {"Tamriel": "泰姆瑞爾大陸"}
+        full_pairs = {
+            f"Tamriel full note {i}.": "泰姆瑞爾大陸的歷史。"
+            for i in range(5)}
+        core_pairs = {
+            f"Tamriel core note {i}.": "泰姆瑞爾的歷史。"
+            for i in range(5)}
+        scan = fixture_scan(first, legacy)
+
+        def fake(_job, _prompt, **_kwargs):
+            return {"ok": True, "answer": {
+                first: "這個地方有許多省份。",
+                legacy: "這個地方歷史悠久。"}}
+
+        def live_full():
+            with mock.patch.object(tr, "harvest_dictionary",
+                                   return_value={"entries": full_pairs}):
+                return trans.translate_profile(
+                    self.ctx, scan=scan, listing=listing(), runner=fake,
+                    official_loader=lambda *_: self.official,
+                    max_batches=1, report=self.prints.append)
+
+        state_path = self.profile / trans.STATE_FILE
+        first_job = live_full()
+        self.assertEqual(0, first_job["accepted_strings"])
+        self.assertEqual(1, trans._json(state_path)["rejected_runs"][
+            trans._digest(first)]["runs"])
+        second_job = live_full()
+        self.assertEqual(0, second_job["accepted_strings"])
+        state = trans._json(state_path)
+        digest_first, digest_legacy = trans._digest(first), trans._digest(legacy)
+        self.assertEqual(2, state["rejected_runs"][digest_first]["runs"])
+        self.assertEqual(2, state["rejected_runs"][digest_legacy]["runs"])
+        self.assertEqual("泰姆瑞爾大陸",
+                         state["rejected_runs"][digest_first]["enforced_value"])
+        self.assertEqual("泰姆瑞爾大陸",
+                         state["rejected_runs"][digest_legacy]["enforced_value"])
+        # A pre-fix2 legacy record has no evidence of the previous enforced
+        # value; do not release it simply because the current value is shorter.
+        state["rejected_runs"][digest_legacy].pop("enforced_value")
+        trans._save(state_path, state)
+        with mock.patch.object(tr, "harvest_dictionary",
+                               return_value={"entries": core_pairs}):
+            plan = trans._queue_plan(
+                self.ctx, self.profile, scan=scan,
+                official_loader=lambda *_: self.official)
+            self.assertEqual(
+                "泰姆瑞爾",
+                plan["support_evidence"]["enforced_values"]["tamriel"])
+            self.assertNotIn(digest_first, plan["rejection_runs"])
+            self.assertEqual(2, plan["rejection_runs"][digest_legacy]["runs"])
+            self.assertIn(first, {row["en"] for batch in plan["batches"]
+                                  for row in batch})
+            self.assertNotIn(legacy, {row["en"] for batch in plan["batches"]
+                                      for row in batch})
+            stable = state_path.read_bytes()
+            again = trans._queue_plan(
+                self.ctx, self.profile, scan=scan,
+                official_loader=lambda *_: self.official)
+        self.assertEqual(stable, state_path.read_bytes())
+        self.assertEqual(plan["rules_id"], again["rules_id"])
+
+    def test_s1_official_terms_use_corpus_but_retain_real_names_and_hand(self):
+        """End-to-end queue plan: noisy official values must not be imposed."""
+        official = {
+            "Black": "黑色", "Optional": "其它可選材料",
+            "Khajiit": "虎人", "Skyrim": "天際省",
+            "Tamriel": "泰姆瑞爾大陸", "Magicka": "法力"}
+        self.official["entries"] = official
+        self.official["case_counts"] = {
+            "black": [158, 399], "optional": [0, 69],
+            "khajiit": [3, 150], "skyrim": [1, 1242],
+            "tamriel": [0, 449], "magicka": [189, 347]}
+        static = {}
+        for n in range(5):
+            c = chr(97 + n)
+            static[f"Black Books chapter {c} is ready."] = "古代書籍已完成。"
+            static[f"Optional quest {c} has a note."] = "任務備註。"
+            static[f"Khajiit trader {c} visits."] = "虎人來訪。"
+            static[f"Skyrim travel notes {c} are ready."] = "天際省旅行筆記。"
+            static[f"Tamriel atlas {c} is on the table."] = "泰姆瑞爾地圖。"
+            static[f"Magicka study {c} begins."] = (
+                "法力研究開始。" if n < 4 else "研究開始。")
+        source = "Black Optional Khajiit Skyrim Tamriel Magicka travels."
+        scan = fixture_scan(source)
+        original_loader = tr.load_dictionary
+
+        def empty_hand(path):
+            if Path(path).name == "cht-dictionary.json":
+                return {"Reviewed Name": "手工地名"}
+            return original_loader(path)
+
+        with mock.patch.object(tr, "harvest_dictionary",
+                               return_value={"entries": static}), \
+             mock.patch.object(tr, "load_dictionary",
+                               side_effect=empty_hand), \
+             mock.patch.object(trans, "_overrides",
+                               return_value={"Reviewed Spell": "審核魔法"}):
+            plan = trans._queue_plan(
+                self.ctx, self.profile, scan=scan,
+                official_loader=lambda *_: self.official)
+            self.assertFalse({"black", "optional"} &
+                             plan["learned_supported"])
+            self.assertTrue({"khajiit", "skyrim", "tamriel", "magicka",
+                             "reviewed name", "reviewed spell"} <=
+                            plan["learned_supported"])
+            self.assertEqual(
+                "泰姆瑞爾",
+                plan["support_evidence"]["enforced_values"]["tamriel"])
+            terms = {tuple(item) for item in plan["todo"][0]["terms"]}
+            self.assertEqual(
+                {("Khajiit", "虎人"), ("Skyrim", "天際省"),
+                 ("Tamriel", "泰姆瑞爾"), ("Magicka", "法力")},
+                terms)
+            row = plan["todo"][0]
+            # Only the corpus-supported core is mandatory in another string.
+            self.assertIsNone(trans.check_answer(
+                row, "虎人在天際省研究泰姆瑞爾法力。",
+                taiwan=plan["taiwan"], ambiguous=plan["s2t"]))
+            self.assertEqual(
+                "glossary term not preserved: Tamriel",
+                trans.check_answer(
+                    row, "虎人在天際省研究法力。",
+                    taiwan=plan["taiwan"], ambiguous=plan["s2t"]))
+            queue = self.root / "s1-official-queue"
+            exported = trans.export_translation_queue(
+                self.ctx, queue, scan=scan,
+                official_loader=lambda *_: self.official,
+                report=lambda _msg: None)
+            self.assertEqual(plan["rules_id"], exported["rules_id"])
+            manifest = trans._json(queue / "manifest.json")
+            item = trans._json(
+                queue / "in" / manifest["batches"][0]["file"])["items"][0]
+            self.assertEqual(terms, {tuple(term) for term in item["terms"]})
+
+    def test_s2_learned_answer_changes_do_not_inflate_official_support(self):
+        """Changing model output must not affect S1 evidence or queue rules."""
+        self.official["entries"] = {
+            "Black": "黑色", "Khajiit": "虎人"}
+        self.official["case_counts"] = {
+            "black": [158, 399], "khajiit": [3, 150]}
+        static = {
+            "Black Book is open.": "古代書籍已打開。",
+            "Black guard is outside.": "守衛在外面。",
+            "Black sign is shown.": "標誌已顯示。",
+            "Khajiit market report.": "虎人來到市集。",
+            "Khajiit officer report.": "虎人官員回報。",
+            "Khajiit guard report.": "虎人守衛回報。",
+            "Scotti visits village a.": "斯科蒂來到村莊。",
+            "Scotti visits village b.": "斯科蒂來到村莊。",
+            "Scotti visits village c.": "斯科蒂來到村莊。"}
+        scan = fixture_scan("Black Khajiit dialogue is displayed.")
+        original_loader = tr.load_dictionary
+
+        def empty_hand(path):
+            if Path(path).name == "cht-dictionary.json":
+                return {}
+            return original_loader(path)
+
+        def plan():
+            with mock.patch.object(tr, "harvest_dictionary",
+                                   return_value={"entries": static}), \
+                 mock.patch.object(tr, "load_dictionary",
+                                   side_effect=empty_hand), \
+                 mock.patch.object(trans, "_overrides", return_value={}):
+                return trans._queue_plan(
+                    self.ctx, self.profile, scan=scan,
+                    official_loader=lambda *_: self.official)
+
+        first = plan()
+        self.assertNotIn("black", first["learned_supported"])
+        self.assertNotIn("scotti", first["learned_supported"])
+        self.assertIn("khajiit", first["learned_supported"])
+        before = (first["learned_supported"],
+                  first["support_evidence"]["total"],
+                  first["support_evidence"]["agree"],
+                  first["rules_id"])
+        self.assertEqual(1, len(tr._GLOSSARY_SUPPORT_CACHE))
+        learned = {
+            f"The Black trial {chr(97+i)}.": "黑色"
+            for i in range(30)}
+        # Static harvested prose independently supports the name Scotti,
+        # but a newly model-learned standalone Scotti term alone must NOT
+        # add a new supported key under S3.
+        learned["Scotti"] = "斯科蒂"
+        trans._save_profile_dictionary(
+            self.profile / trans.LEARNED_FILE, learned)
+        second = plan()
+        after = (second["learned_supported"],
+                 second["support_evidence"]["total"],
+                 second["support_evidence"]["agree"],
+                 second["rules_id"])
+        self.assertEqual(before, after)
+        self.assertNotIn("black", second["learned_supported"])
+        self.assertNotIn("scotti", second["learned_supported"])
+        self.assertEqual(1, len(tr._GLOSSARY_SUPPORT_CACHE))
+        # Cached corpus decisions remain immutable to caller mutation.
+        second["support_evidence"]["total"]["black"] = -999
+        third = plan()
+        self.assertEqual(first["support_evidence"]["total"]["black"],
+                         third["support_evidence"]["total"]["black"])
+
     def test_l1_derived_noise_filtered_but_supported_name_and_official_kept(self):
         """Source-specific translations are not automatically game-wide names."""
         learned = {"Black Marsh": "黑沼死池術", "Auri": "悠璃"}
@@ -395,8 +718,20 @@ class ModelTranslationSmoke(unittest.TestCase):
         self.official["entries"] = {"Khajiit": "虎人"}
         source = "Visit Black Marsh with Auri and Khajiit."
         scan = fixture_scan(source)
+        # S2: Auri support comes from independently harvested mod CHT, not
+        # the learned sentences above. Black Marsh stays inconsistent.
+        harvested_support = self.synthetic_official_support()["entries"]
+        # Auri is independently present as a harvested mod-name pair, not
+        # merely a new model-learned name inferred from surrounding text.
+        harvested_support["Auri"] = "悠璃"
+        for i in range(5):
+            letter = chr(97 + i)
+            harvested_support[f"Auri walks along the road {letter}."] = (
+                "悠璃沿路前進。")
+            harvested_support[f"Black Marsh atlas page {letter}."] = (
+                "黑沼死池術圖譜。" if i == 0 else "黑沼地圖。")
         with mock.patch.object(tr, "harvest_dictionary",
-                               return_value={"entries": {}}):
+                               return_value={"entries": harvested_support}):
             plan = trans._queue_plan(
                 self.ctx, self.profile, scan=scan,
                 official_loader=lambda *_: self.official)

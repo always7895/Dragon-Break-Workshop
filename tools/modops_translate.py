@@ -2016,29 +2016,88 @@ def glossary_hits(text, index, limit=14):
     return hits
 
 
+_GLOSSARY_SUPPORT_CACHE = {}
+
+
+def _glossary_support_signature(index, known_pairs, trusted, official_keys,
+                                case_counts, min_contexts, consensus_pct,
+                                official_pairs):
+    """Content-address both evidence pools and the value/core policy."""
+    h = hashlib.sha256()
+
+    def put(*values):
+        for value in values:
+            payload = str(value).encode("utf-8")
+            h.update(len(payload).to_bytes(4, "big"))
+            h.update(payload)
+
+    put("support.v3.value-core.official-or-combined", min_contexts, consensus_pct)
+    for key in sorted(trusted):
+        put("reviewed", key)
+    for key in sorted(official_keys):
+        put("official", key)
+    for key, (en, zh) in sorted(index.items()):
+        put("term", key, en, zh)
+        for form in getattr(index, "forms", {}).get(key, ()):
+            put("form", form)
+        if key in official_keys:
+            put("caps", key, repr(case_counts.get(key)))
+    for en, zh in sorted(known_pairs.items()):
+        if isinstance(en, str) and isinstance(zh, str):
+            put("pair", en, zh)
+    # Two official/harvested partitions may have identical merged pairs,
+    # but different official-only consensus. Both must invalidate the cache.
+    for en, zh in sorted(official_pairs.items()):
+        if isinstance(en, str) and isinstance(zh, str):
+            put("official-pair", en, zh)
+    return h.digest()
+
+
+def _glossary_support_copy(evidence):
+    return {
+        key: (value.copy() if isinstance(value, dict)
+              else list(value) if isinstance(value, list) else value)
+        for key, value in evidence.items()}
+
+
 def glossary_supported_keys(index, known_pairs, authoritative_keys=(),
-                            min_contexts=3, consensus_pct=60):
-    """L1: independently corroborate derived names across other source pairs.
+                            min_contexts=3, consensus_pct=60,
+                            *, official_keys=(), case_counts=None):
+    """V1-V5: enforce a term's *value* inside other strings only if supported.
 
-    Index has already passed R1-R3, case and official ambiguity filters.
-    Official/hand/override keys bypass this check. Learned/harvested-only
-    terms need at least min_contexts DISTINCT other English sources, and
-    the term's exact CHT must appear in the threshold share of translations.
-
-    The 3/60 threshold retains genuine names such as Auri, Scotti and Athyn
-    after hyphen-linked different names (e.g. Auri-El) are excluded. No term's
-    own English entry may provide evidence for itself.
+    Other distinct, case-exact EN sources (never the term's own standalone
+    translation) vote from static official+harvested pairs. A full value
+    passes with >=3 contexts and >=60% agreement in either all static pairs
+    or the official-only subset. Otherwise, the longest proper all-CJK
+    prefix of >=2 characters meeting that same rule becomes the enforceable
+    core. Reviewed hand/override terms with <3 contexts retain their full
+    value; other unsupported terms are dropped. No TitleCase exception and
+    no learned/model evidence. Exact whole-string dictionary authority is
+    unaffected because only the returned term index is adjusted.
     """
     trusted = {
         " ".join(word.casefold() for word in _WORD.findall(en))
         for en in authoritative_keys if isinstance(en, str)}
-    candidates = set(index) - trusted
+    official_pairs = official_keys if isinstance(official_keys, dict) else {}
+    official_keys = frozenset(
+        " ".join(word.casefold() for word in _WORD.findall(en))
+        for en in official_keys if isinstance(en, str))
+    case_counts = case_counts if isinstance(case_counts, dict) else {}
+    cache_key = _glossary_support_signature(
+        index, known_pairs, trusted, official_keys, case_counts,
+        min_contexts, consensus_pct, official_pairs)
+    cached = _GLOSSARY_SUPPORT_CACHE.get(cache_key)
+    if cached is not None:
+        keys, evidence = cached
+        return set(keys), _glossary_support_copy(evidence)
+
+    # Lists hold references to existing static CHT values, not model output.
+    # A term is counted once per OTHER source even if it appears repeatedly.
+    values, official_values = defaultdict(list), defaultdict(list)
     total, agree = defaultdict(int), defaultdict(int)
-    if not candidates:
-        return set(index), {"tested": 0, "supported": 0,
-                            "total": {}, "agree": {}}
-    max_words = max(len(key.split(" ")) for key in candidates)
+    official_total, official_agree = defaultdict(int), defaultdict(int)
     forms = getattr(index, "forms", {})
+    max_words = max((len(key.split(" ")) for key in index), default=0)
     for english, chinese in known_pairs.items():
         if not isinstance(english, str) or not isinstance(chinese, str):
             continue
@@ -2050,7 +2109,7 @@ def glossary_supported_keys(index, known_pairs, authoritative_keys=(),
                 for length in range(1, min(max_words, len(words)-start) + 1):
                     part.append(words[start + length - 1].group().casefold())
                     key = " ".join(part)
-                    if (key not in candidates or key in observed or
+                    if (key not in index or key in observed or
                             english.casefold() == index[key][0].casefold()):
                         continue
                     end = words[start + length - 1].end()
@@ -2058,28 +2117,79 @@ def glossary_supported_keys(index, known_pairs, authoritative_keys=(),
                             segment, words[start].start(), end,
                             forms.get(key, (index[key][0],))) is not None:
                         observed.add(key)
+        official = english in official_pairs and official_pairs[english] == chinese
         for key in observed:
+            full = index[key][1]
+            values[key].append(chinese)
             total[key] += 1
-            if index[key][1] in chinese:
+            if full in chinese:
                 agree[key] += 1
-    supported = set(index) & trusted
-    for key in candidates:
-        denominator = total[key]
-        if denominator < min_contexts:
+            if official:
+                official_values[key].append(chinese)
+                official_total[key] += 1
+                if full in chinese:
+                    official_agree[key] += 1
+
+    def passes(count, matches):
+        return (count >= min_contexts and
+                matches * 100 >= count * consensus_pct)
+
+    supported, enforced_values, basis = set(), {}, {}
+    for key, (_en, full) in index.items():
+        n = total[key]
+        if n < min_contexts:
+            if key in trusted:
+                supported.add(key)
+                enforced_values[key] = full
+                basis[key] = "reviewed-no-evidence"
             continue
-        if agree[key] * 100 >= denominator * consensus_pct:
+        if passes(official_total[key], official_agree[key]):
+            chosen, why = full, "official-full"
+        elif passes(n, agree[key]):
+            chosen, why = full, "combined-full"
+        else:
+            chosen, why = None, None
+            # Accept only proper prefixes made entirely of CJK ideographs.
+            # The first passing prefix is the longest valid core.
+            for length in range(len(full) - 1, 1, -1):
+                core = full[:length]
+                if not all(
+                        0x3400 <= ord(c) <= 0x9fff or
+                        0xf900 <= ord(c) <= 0xfaff or
+                        0x20000 <= ord(c) <= 0x2ebef for c in core):
+                    continue
+                if passes(official_total[key], sum(
+                        core in text for text in official_values[key])):
+                    chosen, why = core, "official-core"
+                    break
+                if passes(n, sum(core in text for text in values[key])):
+                    chosen, why = core, "combined-core"
+                    break
+        if chosen is not None:
             supported.add(key)
-    return supported, {"tested": len(candidates),
-                       "supported": len(supported - trusted),
-                       "total": dict(total), "agree": dict(agree)}
+            enforced_values[key] = chosen
+            basis[key] = why
+
+    evidence = {"tested": len(index), "supported": len(supported),
+                "total": dict(total), "agree": dict(agree),
+                "official_total": dict(official_total),
+                "official_agree": dict(official_agree),
+                "enforced_values": enforced_values,
+                "basis": basis}
+    # S3: one bounded content-addressed cache entry; callers get fresh maps.
+    _GLOSSARY_SUPPORT_CACHE.clear()
+    _GLOSSARY_SUPPORT_CACHE[cache_key] = (
+        frozenset(supported), _glossary_support_copy(evidence))
+    return supported, evidence
 
 
-def glossary_filter_supported(index, supported):
-    """Keep the same case-exact surface forms for L1-approved term keys."""
+def glossary_filter_supported(index, supported, enforced_values=None):
+    """Return enforcement-only terms; never change whole-string authority."""
+    enforced_values = enforced_values or {}
     selected = _GlossaryIndex()
     for key, pair in index.items():
         if key in supported:
-            selected[key] = pair
+            selected[key] = (pair[0], enforced_values.get(key, pair[1]))
             if key in index.forms:
                 selected.forms[key] = list(index.forms[key])
     return selected

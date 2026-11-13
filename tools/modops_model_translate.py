@@ -164,22 +164,50 @@ def _obsolete_glossary_rejection(reason, enforced_terms=(), source=None,
     return False
 
 
+def _enforced_glossary_value(reason, source, current_index):
+    """Find the current full/core for the historically struck source term.
+
+    Consult current, case-exact, longest-match hits rather than an untrusted
+    old prompt or a bare glossary key that no longer appears in the source.
+    """
+    prefix = "glossary term not preserved: "
+    if (not isinstance(reason, str) or not reason.startswith(prefix)
+            or not isinstance(source, str) or current_index is None):
+        return None
+    key = " ".join(w.casefold() for w in tr._WORD.findall(reason[len(prefix):]))
+    if not key:
+        return None
+    for term_en, term_zh in tr.glossary_hits(source, current_index,
+                                            limit=1 << 30):
+        if " ".join(w.casefold() for w in tr._WORD.findall(term_en)) == key:
+            return term_zh
+    return None
+
+
 def _obsolete_quality_rejection(reason, enforced_terms=(), source=None,
                                 surface_forms=None, current_index=None,
-                                translated=None):
-    """Reopen old quality strikes only when today's answer can correct them.
+                                translated=None, recorded_value=None):
+    """Reopen only strikes made obsolete by current, source-scoped QA.
 
-    A protected-only source makes a *matching* literal response legal, not
-    arbitrary English prose. Without an available answer (e.g. a live model
-    defer scan), retain the strike until a signed, repaired bound answer can
-    be verified; this prevents an unchanged invalid answer from reopening
-    on every import and preserves the live two-strike guard.
+    On a signed imported answer, reopen a historical glossary strike if the
+    current enforced value (possibly a shorter core) is already present.
+    Without an answer, only a *new* strike with its stored enforced value can
+    be reopened on a subsequent policy-value change. Legacy strikes lacking
+    such a value remain deferred until an answer can actually be checked.
     """
     if (reason == "value is not Traditional Chinese" and
             isinstance(source, str) and isinstance(translated, str) and
             tr.protected_only_source(source) and
             tr.batch_problems(source, translated) is None):
         return True
+    enforced = _enforced_glossary_value(reason, source, current_index)
+    if enforced:
+        if isinstance(translated, str):
+            if enforced in translated:
+                return True
+        elif (isinstance(recorded_value, str) and recorded_value
+              and recorded_value != enforced):
+            return True
     return _obsolete_glossary_rejection(
         reason, enforced_terms, source=source, surface_forms=surface_forms,
         current_index=current_index)
@@ -772,18 +800,21 @@ def _queue_plan(ctx, profile, *, scan=None, official_loader=None):
     fixed_index = tr.glossary_index(
         fixed, lowercase_words=lowercase_words,
         ambiguous_keys=ambiguous_keys, mainland_terms=taiwan)
-    # The fixed dictionary intentionally excludes model-learned entries;
-    # build L1 evidence against the full current dictionary so supported
-    # learned names can enter prompts while unsupported values cannot.
-    all_index = tr.glossary_index(
-        {**harvested, **_authority_tables(
-            official_entries, hand, overrides, learned)},
-        lowercase_words=lowercase_words,
-        ambiguous_keys=ambiguous_keys, mainland_terms=taiwan)
+    # S2/S3: both the support candidates and supporting EN/CHT evidence
+    # come exclusively from stable official, harvested, hand and override
+    # sources. Model-learned values may be reused as complete strings, but
+    # cannot introduce a new globally enforced term merely by being accepted.
+    all_index = fixed_index
+    # V1-V5: all term values, including reviewed hand/override choices,
+    # use the same static corpus test. Only reviewed terms without enough
+    # contexts retain their chosen full values. Never count learned output.
     supported, support_evidence = tr.glossary_supported_keys(
-        all_index, {**learned, **harvested, **official_entries},
-        authoritative_keys=(*official_entries, *hand, *overrides))
-    fixed_index = tr.glossary_filter_supported(fixed_index, supported)
+        all_index, {**harvested, **official_entries},
+        authoritative_keys=(*hand, *overrides),
+        official_keys=official_entries,
+        case_counts=official.get("case_counts"))
+    fixed_index = tr.glossary_filter_supported(
+        fixed_index, supported, support_evidence["enforced_values"])
     stale = set()
     for source, translated in learned.items():
         if source in fixed:
@@ -801,7 +832,8 @@ def _queue_plan(ctx, profile, *, scan=None, official_loader=None):
     fresh_index = tr.glossary_index(
         fresh, lowercase_words=lowercase_words,
         ambiguous_keys=ambiguous_keys, mainland_terms=taiwan)
-    fresh_index = tr.glossary_filter_supported(fresh_index, supported)
+    fresh_index = tr.glossary_filter_supported(
+        fresh_index, supported, support_evidence["enforced_values"])
     enforced_terms = frozenset(
         en.casefold() for en, _zh in fresh_index.values())
     enforced_forms = fresh_index.forms
@@ -832,7 +864,8 @@ def _queue_plan(ctx, profile, *, scan=None, official_loader=None):
         failure = rejection_runs.get(digest)
         if failure and _obsolete_quality_rejection(
                 failure.get("reason"), enforced_terms, source=row["en"],
-                surface_forms=enforced_forms, current_index=active_index):
+                surface_forms=enforced_forms, current_index=active_index,
+                recorded_value=failure.get("enforced_value")):
             rejection_runs.pop(digest, None)
     state = dict(previous)
     state.update({"schema": SCHEMA, "completed": completed,
@@ -1016,7 +1049,8 @@ def _current_scan_rows(plan):
         ambiguous_keys=plan["ambiguous_keys"],
         mainland_terms=plan["taiwan"])
     index = tr.glossary_filter_supported(
-        index, plan["learned_supported"])
+        index, plan["learned_supported"],
+        plan["support_evidence"]["enforced_values"])
     result = {}
     for row in _mod_todo(plan["scan"], known={}, index=index):
         source = row["en"]
@@ -1547,9 +1581,14 @@ def import_translation_answers(ctx, directory, *, scan=None,
                 # are conservatively exempt for all unchanged answers.
                 digest = _digest(key)
                 prior_count = rejection_runs.get(digest, {}).get("runs", 0)
-                rejection_runs[digest] = {
+                strike = {
                     "source_sha256": current_rules,
                     "runs": min(2, prior_count + 1), "reason": reason}
+                value = _enforced_glossary_value(
+                    reason, key, plan["enforced_index"])
+                if value is not None:
+                    strike["enforced_value"] = value
+                rejection_runs[digest] = strike
         summary["rejected"] += len(failures)
         rejected_rows = [
             row for row in rejected_rows
@@ -1652,18 +1691,21 @@ def translate_profile(ctx, *, state_dir=None, settings=None, scan=None,
     fixed_index = tr.glossary_index(
         fixed, lowercase_words=lowercase_words,
         ambiguous_keys=ambiguous_keys, mainland_terms=taiwan)
-    # The fixed dictionary intentionally excludes model-learned entries;
-    # build L1 evidence against the full current dictionary so supported
-    # learned names can enter prompts while unsupported values cannot.
-    all_index = tr.glossary_index(
-        {**harvested, **_authority_tables(
-            official_entries, hand, overrides, learned)},
-        lowercase_words=lowercase_words,
-        ambiguous_keys=ambiguous_keys, mainland_terms=taiwan)
+    # S2/S3: both the support candidates and supporting EN/CHT evidence
+    # come exclusively from stable official, harvested, hand and override
+    # sources. Model-learned values may be reused as complete strings, but
+    # cannot introduce a new globally enforced term merely by being accepted.
+    all_index = fixed_index
+    # V1-V5: all term values, including reviewed hand/override choices,
+    # use the same static corpus test. Only reviewed terms without enough
+    # contexts retain their chosen full values. Never count learned output.
     supported, support_evidence = tr.glossary_supported_keys(
-        all_index, {**learned, **harvested, **official_entries},
-        authoritative_keys=(*official_entries, *hand, *overrides))
-    fixed_index = tr.glossary_filter_supported(fixed_index, supported)
+        all_index, {**harvested, **official_entries},
+        authoritative_keys=(*hand, *overrides),
+        official_keys=official_entries,
+        case_counts=official.get("case_counts"))
+    fixed_index = tr.glossary_filter_supported(
+        fixed_index, supported, support_evidence["enforced_values"])
     stale = set()
     for source, translated in learned.items():
         if source in fixed:
@@ -1681,7 +1723,8 @@ def translate_profile(ctx, *, state_dir=None, settings=None, scan=None,
     indexed = tr.glossary_index(
         fresh, lowercase_words=lowercase_words,
         ambiguous_keys=ambiguous_keys, mainland_terms=taiwan)
-    indexed = tr.glossary_filter_supported(indexed, supported)
+    indexed = tr.glossary_filter_supported(
+        indexed, supported, support_evidence["enforced_values"])
     enforced_terms = frozenset(
         en.casefold() for en, _zh in indexed.values())
     enforced_forms = indexed.forms
@@ -1709,7 +1752,8 @@ def translate_profile(ctx, *, state_dir=None, settings=None, scan=None,
         failure = rejection_runs.get(digest)
         if failure and _obsolete_quality_rejection(
                 failure.get("reason"), enforced_terms, source=row["en"],
-                surface_forms=enforced_forms, current_index=active_index):
+                surface_forms=enforced_forms, current_index=active_index,
+                recorded_value=failure.get("enforced_value")):
             rejection_runs.pop(digest, None)
     state = dict(previous) if isinstance(previous, dict) else {}
     state.update({"schema": SCHEMA, "completed": current_completed,
@@ -1797,9 +1841,13 @@ def translate_profile(ctx, *, state_dir=None, settings=None, scan=None,
                         and _is_validation_rejection(reason)):
                     digest = _digest(key)
                     prior = rejection_runs.get(digest, {}).get("runs", 0)
-                    rejection_runs[digest] = {
+                    strike = {
                         "source_sha256": rules_id, "runs": min(2, prior + 1),
                         "reason": reason}
+                    value = _enforced_glossary_value(reason, key, active_index)
+                    if value is not None:
+                        strike["enforced_value"] = value
+                    rejection_runs[digest] = strike
             state["rejected_runs"] = rejection_runs
             _save(state_path, state)
         if accepted or saw_model_answer[0] or used == 0:
