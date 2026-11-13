@@ -246,6 +246,248 @@ class ModelTranslationSmoke(unittest.TestCase):
         self.assertNotIn(book, tr.load_dictionary(
             self.profile / trans.LEARNED_FILE))
 
+    def test_book_g1_new_hints_use_filtered_static_support_not_raw_hand(self):
+        """Book prompts must not reintroduce unsupported hand/official values."""
+        self.official["entries"] = {
+            "Tamriel": "泰姆瑞爾大陸", "Flames": "火舌術"}
+        hand = {"Imperial": "帝國人"}
+        static = {}
+        for i in range(5):
+            suffix = chr(ord("a") + i)
+            static[f"Imperial garrison notes section {suffix}."] = (
+                "帝國軍團留下的記錄。")
+            static[f"Tamriel history notes section {suffix}."] = (
+                "泰姆瑞爾的古代歷史。")
+            static[f"Flames lit the chamber in section {suffix}."] = (
+                "火光照亮了房間。")
+        book = (
+            "Imperial scribes described Flames over Tamriel in the past. " * 72
+            + "An Invented term appears in the last chapter.")
+        scan = fixture_scan(book)
+        trans._save_profile_dictionary(
+            self.profile / trans.LEARNED_FILE, {"Invented": "杜撰詞"})
+        original_loader = tr.load_dictionary
+
+        def local_dictionary(path):
+            if Path(path).name == "cht-dictionary.json":
+                return hand
+            return original_loader(path)
+
+        queue = self.root / "book-g1-corpus-filtered-prompts"
+        with mock.patch.object(tr, "harvest_dictionary",
+                               return_value={"entries": static}), \
+             mock.patch.object(tr, "load_dictionary",
+                               side_effect=local_dictionary), \
+             mock.patch.object(trans, "_overrides", return_value={}):
+            plan = trans._queue_plan(
+                self.ctx, self.profile, scan=scan,
+                official_loader=lambda *_: self.official)
+            self.assertEqual(
+                "帝國", plan["support_evidence"]["enforced_values"]["imperial"])
+            self.assertEqual(
+                "泰姆瑞爾",
+                plan["support_evidence"]["enforced_values"]["tamriel"])
+            self.assertNotIn("flames", plan["learned_supported"])
+            exported = trans.export_translation_queue(
+                self.ctx, queue, scan=scan,
+                official_loader=lambda *_: self.official,
+                report=self.prints.append)
+        self.assertEqual("EXPORTED", exported["status"])
+        manifest = trans._json(queue / "manifest.json")
+        self.assertTrue(manifest["batches"])
+        self.assertTrue(all(
+            item.get("kind") == "book_segment"
+            for item in manifest["batches"]))
+        hints = []
+        for record in manifest["batches"]:
+            raw = (queue / "in" / record["file"]).read_bytes()
+            self.assertEqual(
+                __import__("hashlib").sha256(raw).hexdigest(),
+                record["prompt_sha256"])
+            document = json.loads(raw)
+            hints.extend(document["items"][0]["terms"])
+        self.assertIn(["Imperial", "帝國"], hints)
+        self.assertIn(["Tamriel", "泰姆瑞爾"], hints)
+        self.assertNotIn(["Imperial", "帝國人"], hints)
+        self.assertNotIn(["Tamriel", "泰姆瑞爾大陸"], hints)
+        self.assertFalse(any(term == "Flames" for term, _ in hints))
+        self.assertFalse(any(term == "Invented" for term, _ in hints))
+        # New hint values cannot change the sealed rules identity.
+        self.assertEqual(plan["rules_id"], manifest["rules_id"])
+
+    def test_book_glossary_advisory_accepts_contextual_queen_and_full_parent(self):
+        self.official["entries"] = {"Queen": "女王"}
+        book = "The Queen spoke about her reign before the court. " * 78
+        book, scan, queue, pairs = self._book_queue(
+            book=book, name="book-contextual-queen")
+        hinted = 0
+        for rec, item, raw in pairs:
+            if "Queen" in item["text"]:
+                self.assertIn(["Queen", "女王"], item["terms"])
+                hinted += 1
+            self._write_book_answer(queue, rec, item,
+                                    "王后在宮廷向臣民講述往事。")
+        self.assertGreaterEqual(hinted, 2, "new signed book prompts need hints")
+        result = self.import_queue(scan, queue)
+        self.assertEqual((1, 0, 0), (
+            result["accepted"], result["rejected"], result["malformed"]))
+        self.assertGreaterEqual(
+            result["book_glossary_advisories"], hinted + 1)
+        self.assertEqual("BOUND_BOOK",
+                         next(value["import_path"]
+                              for value in trans._json(
+                                  self.profile / trans.STATE_FILE
+                              )["imported_batches"].values()
+                              if value.get("import_path") == "BOUND_BOOK"))
+        self.assertIn(book, tr.load_dictionary(
+            self.profile / trans.LEARNED_FILE))
+        stable = (self.profile / trans.STATE_FILE).read_bytes()
+        again = self.import_queue(scan, queue)
+        self.assertEqual((0, 0), (
+            again["accepted"], again["book_glossary_advisories"]))
+        self.assertEqual(stable, (self.profile / trans.STATE_FILE).read_bytes())
+        for rec, item, raw in pairs:
+            self.assertEqual(raw, (queue / "in" / rec["file"]).read_bytes())
+        calls = []
+        def fake_live_model(*_args, **_kwargs):
+            calls.append(True)
+            return {"ok": False, "error": "UNEXPECTED_LIVE_BOOK"}
+        live = self.run_job(scan, fake_live_model, max_batches=1)
+        self.assertEqual(0, live["attempted_batches"])
+        self.assertEqual([], calls)
+
+    def test_book_glossary_advisory_never_weakens_other_qa(self):
+        self.official["entries"] = {"Queen": "女王"}
+        book = ("Queen welcomed <Alias=Player> to the palace. " +
+                "Queen spoke of the court and the distant river. " * 80)
+        book, scan, queue, pairs = self._book_queue(
+            book=book, name="book-advisory-invalid")
+        self.assertGreaterEqual(len(pairs), 2)
+        for rec, item, raw in pairs:
+            self._write_book_answer(queue, rec, item,
+                                    "王后在宮廷談話。" +
+                                    ("<Alias=Wrong>" if
+                                     "<Alias=Player>" in item["text"] else ""))
+        rejected_tag = self.import_queue(scan, queue)
+        self.assertEqual(0, rejected_tag["accepted"])
+        self.assertGreater(rejected_tag["rejected"], 0)
+        self.assertNotIn(book, tr.load_dictionary(
+            self.profile / trans.LEARNED_FILE))
+        for rec, item, raw in pairs:
+            answer = ("王后在宮廷談話。" +
+                      ("<Alias=Player>" if
+                       "<Alias=Player>" in item["text"] else "") +
+                      "軟件設置")
+            self._write_book_answer(queue, rec, item, answer)
+            issue = trans.check_answer(
+                {"en": item["text"], "terms": [["Queen", "女王"]]},
+                answer, taiwan=trans._taiwan_terms())
+            self.assertTrue(
+                isinstance(issue, str) and issue.startswith(
+                    "mainland vocabulary: "), issue)
+        rejected_mainland = self.import_queue(scan, queue)
+        self.assertEqual(0, rejected_mainland["accepted"])
+        self.assertGreater(rejected_mainland["rejected"], 0)
+        self.assertNotIn(book, tr.load_dictionary(
+            self.profile / trans.LEARNED_FILE))
+        # Other guarded validation failures (plugin IDs and non-CHT output)
+        # are still handled by the unchanged shared validator.
+        self.assertEqual(
+            "value is not Traditional Chinese",
+            trans.check_answer({"en": "Queen spoke to the guard.",
+                                "terms": [["Queen", "女王"]]},
+                               "The queen spoke to the guard."))
+
+    def test_old_signed_book_prompts_without_hints_import_unchanged(self):
+        """Existing signed prompts remain authoritative despite new hints."""
+        import hashlib
+        self.official["entries"] = {"Queen": "女王"}
+        book = "The Queen walked to the palace with her advisors. " * 78
+        book, scan, queue, pairs = self._book_queue(
+            book=book, name="old-book-signed-no-terms")
+        state_path = self.profile / trans.STATE_FILE
+        saved = trans._json(state_path)
+        private = saved["exported_queues"][trans._queue_key(queue)]["files"]
+        old_task_suffix = (
+            " Book glossary terms are contextual hints, not mandatory "
+            "literal wording; translate the passage's intended meaning.")
+        signed = {}
+        for rec, item, raw in pairs:
+            document = json.loads(raw)
+            self.assertIn(old_task_suffix, document["task"])
+            document["task"] = document["task"].replace(old_task_suffix, "")
+            document["items"][0]["terms"] = []
+            byte_string = json.dumps(
+                document, ensure_ascii=False, separators=(",", ":")
+            ).encode("utf-8")
+            infile = queue / "in" / rec["file"]
+            infile.write_bytes(byte_string)
+            private[rec["file"]]["prompt_sha256"] = (
+                hashlib.sha256(byte_string).hexdigest())
+            signed[rec["file"]] = byte_string
+            self._write_book_answer(
+                queue, rec, item, "王后在宮殿與臣民交談。")
+        trans._save(state_path, saved)  # simulate an older profile-owned seal
+        result = self.import_queue(scan, queue)
+        self.assertEqual((1, 0, 0), (
+            result["accepted"], result["rejected"], result["malformed"]))
+        self.assertIn(book, tr.load_dictionary(
+            self.profile / trans.LEARNED_FILE))
+        for filename, original in signed.items():
+            self.assertEqual(original,
+                             (queue / "in" / filename).read_bytes())
+        stable = state_path.read_bytes()
+        again = self.import_queue(scan, queue)
+        self.assertEqual((0, 0), (again["accepted"], again["rejected"]))
+        self.assertEqual(stable, state_path.read_bytes())
+
+    def test_book_advisory_stays_valid_when_original_is_refill_only(self):
+        book = "The Queen told the court about the old kingdom. " * 85
+        original = fixture_scan(book).gaps[0]
+        current = SimpleNamespace(gaps=[], refill_gaps=[original])
+        valid_books = trans._verified_long_book_sources(current)
+        self.assertIn(book, valid_books)
+        args = {"book_sources": valid_books, "taiwan": ("設置",),
+                "ambiguous": (), "lowercase_words": (),
+                "ambiguous_keys": ()}
+        self.assertFalse(trans._learned_answer_is_stale(
+            book, "王后向朝臣講述往事。", [["Queen", "女王"]], **args))
+        self.assertTrue(trans._learned_answer_is_stale(
+            book, "王后設置朝廷。", [["Queen", "女王"]], **args))
+        # A physically shared non-book use still enforces glossary strictly.
+        also_nonbook = {**original, "record": "QUST"}
+        mixed = SimpleNamespace(gaps=[also_nonbook], refill_gaps=[original])
+        strict_books = trans._verified_long_book_sources(mixed)
+        self.assertNotIn(book, strict_books)
+        self.assertTrue(trans._learned_answer_is_stale(
+            book, "王后向朝臣講述往事。", [["Queen", "女王"]],
+            **{**args, "book_sources": strict_books}))
+
+    def test_nonbook_glossary_enforcement_is_unchanged(self):
+        self.official["entries"] = {"Queen": "女王"}
+        source = "The Queen spoke to the court at dawn."
+        scan = fixture_scan(source)
+        queue = self.root / "nonbook-queen-enforced"
+        self.export_queue(scan, queue)
+        manifest = trans._json(queue / "manifest.json")
+        record = manifest["batches"][0]
+        item = trans._json(queue / "in" / record["file"])["items"][0]
+        self.assertIn(["Queen", "女王"], item["terms"])
+        self.assertEqual(
+            "glossary term not preserved: Queen",
+            trans.check_answer({"en": source,
+                                "terms": [["Queen", "女王"]]},
+                               "王后向朝臣說明情況。"))
+        (queue / "out" / record["file"]).write_text(
+            json.dumps({source: "王后向朝臣說明情況。"}, ensure_ascii=False),
+            encoding="utf-8")
+        result = self.import_queue(scan, queue)
+        self.assertEqual((0, 1, 0), (
+            result["accepted"], result["rejected"],
+            result["book_glossary_advisories"]))
+        self.assertNotIn(source, tr.load_dictionary(
+            self.profile / trans.LEARNED_FILE))
+
     def test_match_case_skips_tags_brackets_and_lowercase_but_keeps_names(self):
         entries = {"MAG": "魔法", "DUR": "持續", "Health": "生命",
                    "Khajiit": "虎人", "Black": "黑色",

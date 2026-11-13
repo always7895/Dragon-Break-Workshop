@@ -511,7 +511,9 @@ def _batch_prompt(batch, *, retry_problems=None, lowercase_words=(),
     if any("segment" in row for row in batch):
         task += (" For a book segment, return its exact opaque item key "
                  "(not its text). Translate only that segment. Do not add "
-                 "pagebreaks or other text absent from the item.")
+                 "pagebreaks or other text absent from the item. "
+                 "Book glossary terms are contextual hints, not mandatory "
+                 "literal wording; translate the passage's intended meaning.")
     body = {"task": task, "items": items, "retry": retry_problems or []}
     raw = json.dumps(body, ensure_ascii=False, separators=(",", ":"))
     if len(raw) > MAX_PROMPT:
@@ -529,6 +531,49 @@ _BOOK_ATOMIC = re.compile(
 
 def _book_source_hash(source):
     return hashlib.sha256(source.encode("utf-8")).hexdigest()
+
+
+def _verified_long_book_sources(scan):
+    """Only current physical oversized BOOK records qualify for advisory QA.
+
+    The same source text on a non-book record must retain normal glossary
+    enforcement, including when it appears on both surfaces.
+    """
+    contexts = defaultdict(set)
+    # An installed generated Fill can hide an English book from scan.gaps.
+    # Its verified original is still present in refill_gaps; use both source
+    # surfaces, never the generated translation as evidence.
+    for gap in (*getattr(scan, "gaps", ()),
+                *getattr(scan, "refill_gaps", ())):
+        if (isinstance(gap, dict) and isinstance(gap.get("text"), str)
+                and len(gap["text"]) > MAX_SOURCE_CHARS):
+            contexts[gap["text"]].add(gap.get("record"))
+    return {source for source, kinds in contexts.items()
+            if kinds == {"BOOK"}}
+
+
+def _learned_answer_is_stale(source, translated, terms, *, book_sources,
+                             taiwan, ambiguous, lowercase_words,
+                             ambiguous_keys):
+    """Do not repeatedly invalidate accepted long books for prose synonyms.
+
+    Other strings retain the original strict validator. A saved book with
+    broken placeholders, scripts, locale or protected atoms is still stale.
+    """
+    item = {"en": source, "terms": terms}
+    context = {"taiwan": taiwan, "s2t": ambiguous,
+               "lowercase_words": lowercase_words,
+               "ambiguous_keys": ambiguous_keys}
+    if source in book_sources:
+        reason, _advisory = _book_answer_check(item, translated, context)
+        if (reason is None and
+                sorted(_BOOK_ATOMIC.findall(source)) !=
+                sorted(_BOOK_ATOMIC.findall(translated))):
+            return True
+        return bool(reason)
+    return bool(check_answer(
+        item, translated, taiwan=taiwan, ambiguous=ambiguous,
+        lowercase_words=lowercase_words, ambiguous_keys=ambiguous_keys))
 
 
 def _book_segment_key(source, index, count):
@@ -962,15 +1007,17 @@ def _queue_plan(ctx, profile, *, scan=None, official_loader=None):
     fixed_index = tr.glossary_filter_supported(
         fixed_index, supported, support_evidence["enforced_values"])
     stale = set()
+    book_sources = _verified_long_book_sources(sc)
     for source, translated in learned.items():
         if source in fixed:
             continue
         terms = (tr.glossary_hits(source, fixed_index)
                  if tr.classify(source) == "EN" else [])
-        if check_answer({"en": source, "terms": terms}, translated,
-                        taiwan=taiwan, ambiguous=s2t,
-                        lowercase_words=lowercase_words,
-                        ambiguous_keys=ambiguous_keys):
+        if _learned_answer_is_stale(
+                source, translated, terms, book_sources=book_sources,
+                taiwan=taiwan, ambiguous=s2t,
+                lowercase_words=lowercase_words,
+                ambiguous_keys=ambiguous_keys):
             stale.add(source)
     authority = _authority_tables(official_entries, hand, overrides, learned)
     dictionary = {**harvested, **authority}
@@ -1026,8 +1073,11 @@ def _queue_plan(ctx, profile, *, scan=None, official_loader=None):
     included = {row["en"] for batch in batches for row in batch}
     # B1: offline queues may include large BOOK pages. Live model runs still
     # use their independent bounded batching path and never write fragments.
+    # Book hints use the already corpus-filtered static-only index.
+    # The index applies V1/V2 supported values/cores and never draws
+    # evidence from model-learned translations.
     book_batches, book_parents = _book_segment_batches(
-        active_todo, index=fresh_index)
+        active_todo, index=fixed_index)
     batches.extend(book_batches)
     oversized = sorted({row["en"] for row in active_todo}
                        - included - book_parents)
@@ -1580,6 +1630,25 @@ def _current_book_segments(source_rows):
     return result
 
 
+def _book_answer_check(item, translated, plan, *, exact=None):
+    """Book-only glossary advisory; all non-glossary checks stay mandatory.
+
+    A first glossary failure must never hide a later format or label error.
+    Re-run the same validator without only the glossary terms, and count an
+    advisory solely if the otherwise-valid book text passes that second run.
+    Ordinary mod strings never use this path.
+    """
+    kwargs = {"taiwan": plan["taiwan"], "ambiguous": plan["s2t"],
+              "exact": exact, "lowercase_words": plan["lowercase_words"],
+              "ambiguous_keys": plan["ambiguous_keys"]}
+    reason = check_answer(item, translated, **kwargs)
+    if not (isinstance(reason, str) and
+            reason.startswith("glossary term not preserved: ")):
+        return reason, 0
+    still_invalid = check_answer({**item, "terms": []}, translated, **kwargs)
+    return still_invalid, int(still_invalid is None)
+
+
 def _import_bound_books(records, *, in_dir, out_dir, plan, source_rows,
                         current_rules, summary, receipts, completed):
     """Verify and stage signed segments; commit only complete valid parents.
@@ -1639,7 +1708,7 @@ def _import_bound_books(records, *, in_dir, out_dir, plan, source_rows,
         if parent in plan["learned"] and parent not in plan["stale"]:
             summary["covered"] += 1
             continue
-        if current["index"] in staged[parent]:
+        if current["index"] in staged.get(parent, {}):
             summary["malformed"] += 1
             continue
         terms = (tr.glossary_hits(piece, plan["enforced_index"])
@@ -1647,11 +1716,7 @@ def _import_bound_books(records, *, in_dir, out_dir, plan, source_rows,
         segment_row = {"en": piece, "where": parent_row["where"],
                        "terms": terms}
         translated = answer[key]
-        reason = check_answer(
-            segment_row, translated, taiwan=plan["taiwan"],
-            ambiguous=plan["s2t"],
-            lowercase_words=plan["lowercase_words"],
-            ambiguous_keys=plan["ambiguous_keys"])
+        reason, advisory = _book_answer_check(segment_row, translated, plan)
         if (reason is None and
                 sorted(_BOOK_ATOMIC.findall(piece)) !=
                 sorted(_BOOK_ATOMIC.findall(translated))):
@@ -1659,6 +1724,7 @@ def _import_bound_books(records, *, in_dir, out_dir, plan, source_rows,
         if reason:
             summary["rejected"] += 1
             continue
+        summary["book_glossary_advisories"] += advisory
         summary["bound_files"] += 1
         staged[parent][current["index"]] = translated
         parents[parent] = current
@@ -1674,11 +1740,8 @@ def _import_bound_books(records, *, in_dir, out_dir, plan, source_rows,
         except (ValueError, KeyError):
             summary["rejected"] += 1
             continue
-        reason = check_answer(
-            row, joined, taiwan=plan["taiwan"], ambiguous=plan["s2t"],
-            exact=plan["fixed"].get(parent),
-            lowercase_words=plan["lowercase_words"],
-            ambiguous_keys=plan["ambiguous_keys"])
+        reason, advisory = _book_answer_check(
+            row, joined, plan, exact=plan["fixed"].get(parent))
         if (reason is None and
                 sorted(_BOOK_ATOMIC.findall(parent)) !=
                 sorted(_BOOK_ATOMIC.findall(joined))):
@@ -1690,6 +1753,7 @@ def _import_bound_books(records, *, in_dir, out_dir, plan, source_rows,
         if merged["problems"] or merged["added"] != 1:
             summary["rejected"] += 1
             continue
+        summary["book_glossary_advisories"] += advisory
         accepted[parent] = joined
 
     if not accepted:
@@ -1737,7 +1801,10 @@ def _print_import_summary(summary, report):
         ("; gone reasons: " + ", ".join(
             key + "=" + str(value)
             for key, value in sorted(summary["gone_reasons"].items()))
-         if summary["gone_reasons"] else ""))
+         if summary["gone_reasons"] else "") +
+        ("; book glossary advisories: " +
+         str(summary["book_glossary_advisories"])
+         if summary["book_glossary_advisories"] else ""))
     return summary
 
 
@@ -1753,6 +1820,7 @@ def import_translation_answers(ctx, directory, *, scan=None,
     summary = {"accepted": 0, "rejected": 0, "missing": 0,
                "stale": 0, "malformed": 0, "unchanged": 0,
                "covered": 0, "gone": 0, "gone_reasons": {},
+               "book_glossary_advisories": 0,
                "bound_accepted": 0, "fallback_accepted": 0,
                "bound_files": 0, "fallback_files": 0,
                "status": "COMPLETE"}
@@ -2114,15 +2182,17 @@ def translate_profile(ctx, *, state_dir=None, settings=None, scan=None,
     fixed_index = tr.glossary_filter_supported(
         fixed_index, supported, support_evidence["enforced_values"])
     stale = set()
+    book_sources = _verified_long_book_sources(sc)
     for source, translated in learned.items():
         if source in fixed:
             continue
         terms = (tr.glossary_hits(source, fixed_index)
                  if tr.classify(source) == "EN" else [])
-        if check_answer({"en": source, "terms": terms}, translated,
-                        taiwan=taiwan, ambiguous=ambiguous_examples,
-                        lowercase_words=lowercase_words,
-                        ambiguous_keys=ambiguous_keys):
+        if _learned_answer_is_stale(
+                source, translated, terms, book_sources=book_sources,
+                taiwan=taiwan, ambiguous=ambiguous_examples,
+                lowercase_words=lowercase_words,
+                ambiguous_keys=ambiguous_keys):
             stale.add(source)
     authority = _authority_tables(official_entries, hand, overrides, learned)
     dictionary = {**harvested, **authority}
