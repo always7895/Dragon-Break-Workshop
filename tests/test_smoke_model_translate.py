@@ -1048,6 +1048,119 @@ class ModelTranslationSmoke(unittest.TestCase):
             record_winners={key: fill_path for key in keys})
         return old, current
 
+    def synthetic_fill_txt_scan(self, source, *, current_value=None,
+                                conflicting=False, forged=False):
+        """Old Fill TXT hint and current winner, with an actual physical TXT."""
+        rel = "interface/translations/hud_english.txt"
+        old = fixture_scan({"text": source, "mod": tr.FILL_MOD})
+        old.gaps[0].update({
+            "surface": "translation_txt", "plugin": (
+                "interface/translations/../hud_english.txt" if forged else rel),
+            "formid": "$BACK", "record": "txt", "subrecord": "value", "n": 0})
+        base = self.root / "source" / "HUD" / "Interface" / "Translations"
+        base.mkdir(parents=True, exist_ok=True)
+        source_path = base / "HUD_english.txt"
+        source_path.write_bytes((
+            "\ufeff$BACK\t" + (current_value or source) + "\r\n"
+        ).encode("utf-16-le"))
+        fill_dir = self.root / "old-fill" / "Interface" / "Translations"
+        fill_dir.mkdir(parents=True, exist_ok=True)
+        fill_path = fill_dir / "HUD_english.txt"
+        fill_path.write_bytes("\ufeff$BACK\t已經翻譯\r\n".encode("utf-16-le"))
+        chain = [("HUD", source_path), (tr.FILL_MOD, fill_path)]
+        if conflicting:
+            other_dir = self.root / "other-provider" / "Interface" / "Translations"
+            other_dir.mkdir(parents=True, exist_ok=True)
+            other_path = other_dir / "HUD_english.txt"
+            other_path.write_bytes("\ufeff$BACK\tOther English\r\n".encode("utf-16-le"))
+            chain.insert(1, ("Newer", other_path))
+        current = fixture_scan()
+        current.parsed = []
+        current.record_winners = {}
+        current.providers = {rel: chain}
+        current.winners = {rel: chain[-1]}
+        return old, current, rel, source_path
+
+    def test_f1_signed_fill_txt_recovers_verified_english_and_emits_utf16(self):
+        source, translated = "Return to game", "返回遊戲"
+        old, current, rel, source_file = self.synthetic_fill_txt_scan(source)
+        queue = self.root / "old-signed-fill-txt"
+        self.export_queue(old, queue)
+        manifest = trans._json(queue / "manifest.json")
+        record = manifest["batches"][0]
+        prompt = queue / "in" / record["file"]
+        original_bytes = prompt.read_bytes()
+        self.assertEqual("txt.value " + rel,
+                         trans._json(prompt)["items"][0]["where"])
+        response = queue / "out" / record["file"]
+        response.write_text(json.dumps({source: translated}, ensure_ascii=False),
+                            encoding="utf-8")
+        answer_bytes = response.read_bytes()
+        # The earlier import has already filed this valid answer as GONE.
+        with mock.patch.object(trans, "_original_fill_txt_sources",
+                               return_value=iter(())):
+            before = self.import_queue(current, queue)
+        self.assertEqual((0, 1), (before["accepted"], before["gone"]))
+        recovered = self.import_queue(current, queue)
+        self.assertEqual((1, 0, 0, 0),
+                         (recovered["accepted"], recovered["gone"],
+                          recovered["rejected"], recovered["malformed"]))
+        self.assertEqual(translated, tr.load_dictionary(
+            self.profile / trans.LEARNED_FILE)[source])
+        self.assertEqual(original_bytes, prompt.read_bytes())
+        self.assertEqual(answer_bytes, response.read_bytes())
+        fill_dir = self.root / "next-cht-fill"
+        fill = tr.build_cht_fill(
+            self.ctx, {source: translated},
+            fill_dir / "ModOps - CHT Fill.esp", scan=current)
+        self.assertEqual(1, fill["surface_strings"]["translation_txt"])
+        self.assertEqual(1, len(fill["resource_files"]))
+        data = (fill_dir / "Interface/Translations/HUD_english.txt").read_bytes()
+        self.assertTrue(data.startswith(b"\xff\xfe"))
+        self.assertIn("$BACK\t" + translated,
+                      data.decode("utf-16"))
+        self.assertIn("$BACK\t" + source,
+                      source_file.read_bytes().decode("utf-16"))
+        state = (self.profile / trans.STATE_FILE).read_bytes()
+        repeated = self.import_queue(current, queue)
+        self.assertEqual((0, 1), (repeated["accepted"], repeated["unchanged"]))
+        self.assertEqual(state, (self.profile / trans.STATE_FILE).read_bytes())
+
+    def test_f1_txt_conflicting_winner_cannot_borrow_losing_provider_text(self):
+        source = "Open interface"
+        old, current, _rel, _path = self.synthetic_fill_txt_scan(
+            source, conflicting=True)
+        queue = self.root / "txt-conflict"
+        self.export_queue(old, queue)
+        (queue / "out" / "00001.json").write_text(
+            json.dumps({source: "開啟介面"}, ensure_ascii=False),
+            encoding="utf-8")
+        result = self.import_queue(current, queue)
+        self.assertEqual((0, 1), (result["accepted"], result["gone"]))
+        self.assertEqual({"NO_VERIFIED_FILL_SOURCE": 1}, result["gone_reasons"])
+        self.assertNotIn(source, tr.load_dictionary(
+            self.profile / trans.LEARNED_FILE))
+
+    def test_f1_txt_missing_english_and_forged_relative_path_fail_closed(self):
+        for source, missing, forged in (
+                ("Close interface", True, False),
+                ("Adjust HUD", False, True)):
+            with self.subTest(source=source):
+                old, current, _rel, _path = self.synthetic_fill_txt_scan(
+                    source, current_value="Different English" if missing else None,
+                    forged=forged)
+                queue = self.root / ("txt-missing" if missing else "txt-forged")
+                self.export_queue(old, queue)
+                (queue / "out" / "00001.json").write_text(
+                    json.dumps({source: "調整介面"}, ensure_ascii=False),
+                    encoding="utf-8")
+                result = self.import_queue(current, queue)
+                self.assertEqual((0, 1), (result["accepted"], result["gone"]))
+                self.assertEqual({"NO_VERIFIED_FILL_SOURCE": 1},
+                                 result["gone_reasons"])
+                self.assertNotIn(source, tr.load_dictionary(
+                    self.profile / trans.LEARNED_FILE))
+
     def test_f1_old_gone_receipt_rechecks_same_signed_fill_answer(self):
         """Real 19:50 shape: Fill answer marked gone, receipt already written."""
         import hashlib
@@ -1210,10 +1323,40 @@ class ModelTranslationSmoke(unittest.TestCase):
                           repeat["covered"]))
         self.assertEqual(state, (self.profile / trans.STATE_FILE).read_bytes())
 
-    def test_old_bound_fill_ambiguous_text_stays_gone_with_reason(self):
+    def test_f2_same_source_identity_on_two_records_is_not_ambiguous(self):
         source = "Animal Ally"
         old, current = self.synthetic_fill_scan(source, same_records=2)
-        queue = self.root / "ambiguous-fill"
+        queue = self.root / "same-identity-fill"
+        self.export_queue(old, queue)
+        prompt_bytes = (queue / "in" / "00001.json").read_bytes()
+        (queue / "out" / "00001.json").write_text(
+            json.dumps({source: "動物盟友"}, ensure_ascii=False),
+            encoding="utf-8")
+        result = self.import_queue(current, queue)
+        self.assertEqual((1, 0, 0),
+                         (result["accepted"], result["gone"], result["malformed"]))
+        self.assertEqual("動物盟友", tr.load_dictionary(
+            self.profile / trans.LEARNED_FILE)[source])
+        stable = (self.profile / trans.STATE_FILE).read_bytes()
+        repeat = self.import_queue(current, queue)
+        self.assertEqual((0, 1), (repeat["accepted"], repeat["unchanged"]))
+        self.assertEqual(stable, (self.profile / trans.STATE_FILE).read_bytes())
+        self.assertEqual(prompt_bytes, (queue / "in" / "00001.json").read_bytes())
+
+    def test_f2_different_source_mods_remain_ambiguous(self):
+        source = "Animal Ally"
+        old, current = self.synthetic_fill_scan(source, same_records=2)
+        second = current.gaps[1]
+        # Two distinct real source mods with the same ESP name are not one
+        # verified dictionary identity, despite sharing the old Fill context.
+        second["mod"], second["parsed"] = "DifferentMod", 1
+        original = current.parsed[0]
+        duplicate = {**original, "mod": "DifferentMod",
+                     "path": self.root / "DifferentMod" / "Warden.esp"}
+        current.parsed.insert(1, duplicate)
+        key = (second["origin"], second["object_id"])
+        current.fill_source_positions[key] = 1
+        queue = self.root / "different-identity-fill"
         self.export_queue(old, queue)
         (queue / "out" / "00001.json").write_text(
             json.dumps({source: "動物盟友"}, ensure_ascii=False),

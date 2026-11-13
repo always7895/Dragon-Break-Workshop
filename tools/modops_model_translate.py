@@ -1040,6 +1040,49 @@ def _queue_current_rules(ctx, profile, *, official_loader=None):
     return _rules_digest(official, entries, hand, overrides, taiwan, s2t)
 
 
+def _original_fill_txt_sources(scan):
+    """Verify the current, winning non-generated English TXT resource.
+
+    A former Fill queue's `txt.value <rel>` hint is never trusted as a path.
+    Only exact, canonical resource names from the current runtime provider
+    chain can supply a translation identity. An old generated Fill may win
+    the runtime file, but its contents never prove a source translation.
+    """
+    providers = getattr(scan, "providers", {})
+    winners = getattr(scan, "winners", {})
+    if not isinstance(providers, dict) or not isinstance(winners, dict):
+        return
+    for rel, chain in sorted(providers.items()):
+        if not isinstance(rel, str):
+            continue
+        match = tr._TRANSLATION_FILE.fullmatch(rel)
+        if not match or match.group(2) != "english":
+            continue
+        try:
+            if tr._resource_path(rel) != rel:
+                continue
+        except ValueError:
+            continue
+        if (not isinstance(chain, (tuple, list)) or not chain or
+                winners.get(rel) != chain[-1]):
+            continue
+        originals = [(mod, path) for mod, path in chain
+                     if isinstance(mod, str) and mod != tr.FILL_MOD]
+        if not originals:
+            continue
+        owner, source = originals[-1]  # Only the last non-Fill provider wins.
+        if owner == "(overwrite)":
+            continue  # A generated Fill cannot override MO2 overwrite.
+        try:
+            raw = source.read_bytes()
+            if not raw.startswith(b"\xff\xfe"):
+                continue  # The Fill writer only emits UTF-16LE BOM TXT.
+            values = tr.parse_translation_txt(source)
+        except (OSError, UnicodeError, ValueError):
+            continue
+        yield rel, owner, values
+
+
 def _current_scan_rows(plan):
     """Recompute context and authoritative glossary, never read them from a pane."""
     index = tr.glossary_index(
@@ -1070,6 +1113,20 @@ def _current_scan_rows(plan):
             result[identity]["where"] = (
                 str(gap.get("record")) + "." + str(gap["subrecord"]) + " " +
                 str(gap.get("plugin", "")))
+    # A previously installed Fill may hide the original English TXT behind
+    # translated text. Its last real provider is still available for the
+    # next resource rebuild, so admit only values physically verified there.
+    for rel, mod, values in _original_fill_txt_sources(plan["scan"]):
+        for value in set(values.values()):
+            kind = tr.classify(value)
+            identity = (value, mod, kind)
+            if kind in ("EN", "CHS") and identity not in result:
+                terms = tr.glossary_hits(value, index) if kind == "EN" else []
+                result[identity] = {
+                    "en": value, "mod": mod, "class": kind,
+                    "where": "txt.value " + rel,
+                    "terms": [term for term in terms
+                              if _term_appears(value, term[0])]}
     return result
 
 
@@ -1110,17 +1167,35 @@ def _verified_fill_identity_rows(scan, source_rows):
                 gap.get("parsed") != source_pos):
             continue
         identity = (gap.get("text"), original["mod"], gap.get("class"))
-        if identity not in source_rows:
-            continue
+        # Keep all proven physical origins when checking ambiguity. The todo
+        # planner deduplicates identical text across mods, which must NOT
+        # conceal a second, different origin during identity verification.
         old_where = (str(gap.get("record")) + "." +
                      str(gap.get("subrecord")) + " " + winner["name"])
         bound_key = (gap.get("text"), gap.get("class"), old_where)
         matches[bound_key].add(
             (identity, record_key, gap.get("n")))
+    # A signed old Fill TXT item supplies no usable original mod identity.
+    # Bind its exact old path+text to the current last non-Fill provider only.
+    # Earlier losing providers (or unrelated files with the same text) cannot
+    # authorize it, and the raw path comes from the scanned provider table.
+    for rel, owner, values in _original_fill_txt_sources(scan):
+        for value in set(values.values()):
+            kind = tr.classify(value)
+            identity = (value, owner, kind)
+            if kind in ("EN", "CHS") and identity in source_rows:
+                matches[(value, kind, "txt.value " + rel)].add(
+                    (identity, rel, 0))
     verified, ambiguous = {}, set()
     for key, records in matches.items():
-        if len(records) == 1:
-            verified[key] = next(iter(records))[0]
+        # Multiple physical occurrences of one (text, mod, class) identity
+        # are safe: dictionary values are keyed by the exact source text.
+        # Different mod/class identities must still fail closed.
+        identities = {record[0] for record in records}
+        if len(identities) == 1:
+            identity = next(iter(identities))
+            if identity in source_rows:
+                verified[key] = identity
         else:
             ambiguous.add(key)
     return verified, ambiguous

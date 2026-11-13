@@ -1087,9 +1087,150 @@ class TranslateSmoke(FakeMO2, unittest.TestCase):
         self.profile(["M"], [])
         report, mods = self.report()
         mcm = report["mcm_configs"][0]
-        self.assertEqual((7, 2, 2), (mcm["strings"], mcm["cjk"], mcm["keyed"]))
-        self.assertEqual({"CHT": 2, "EN": 3}, {k: v for k, v in mods["M"]["surfaces"]["mcm_config"].items()
+        self.assertEqual((6, 2, 2), (mcm["strings"], mcm["cjk"], mcm["keyed"]))
+        self.assertEqual({"CHT": 2, "EN": 2}, {k: v for k, v in mods["M"]["surfaces"]["mcm_config"].items()
                                               if k in ("CHT", "EN") and v})
+
+    def test_g1_mcm_modname_identifier_never_scanned_or_rewritten(self):
+        """modName is a binding ID even when displayName shares its text."""
+        config = {
+            "modName": "Precision", "displayName": "Precision",
+            "pages": [{"pageDisplayName": "Precision settings",
+                       "content": [{"id": "Precision", "type": "toggle",
+                                    "text": "Enable Precision",
+                                    "help": "Precision"}]}]}
+        expected_display = [
+            "Precision", "Precision settings", "Enable Precision", "Precision"]
+        self.assertEqual(expected_display, list(tr.mcm_display_strings(config)))
+        # The duplicate display text is intentional: modName itself is not
+        # part of the list or a queued term.
+        rel = "MCM/Config/Precision/config.json"
+        original = (json.dumps(config, ensure_ascii=False,
+                               separators=(",", ":")) + "\n").encode("utf-8")
+        translations = {
+            "Precision": "精準",
+            "Precision settings": "精準設定",
+            "Enable Precision": "啟用精準"}
+        self.mod("PrecisionMod", {rel: original})
+        self.profile(["PrecisionMod"], [])
+        scan = tr.scan_profile(self.ctx)
+        matching = [row for row in scan.gaps if row["surface"] == "mcm_config"]
+        self.assertEqual(4, len(matching))
+        self.assertEqual(expected_display, [row["text"] for row in matching])
+        self.assertEqual(4, scan.report["mcm_configs"][0]["strings"])
+        result = tr.build_cht_fill(
+            self.ctx, translations,
+            self.base / "g1-mcm-fill" / "ModOps - CHT Fill.esp", scan=scan)
+        self.assertEqual(4, result["surface_strings"]["mcm_config"])
+        self.assertEqual(4, len(result["filled"]))
+        output = (self.base / "g1-mcm-fill" / rel).read_bytes()
+        self.assertIn(b'"modName": "Precision"', output)
+        self.assertNotIn('"modName": "精準"'.encode("utf-8"), output)
+        translated = json.loads(output.decode("utf-8"))
+        self.assertEqual("Precision", translated["modName"])
+        self.assertEqual("精準", translated["displayName"])
+        self.assertEqual("精準設定", translated["pages"][0]["pageDisplayName"])
+        entry = translated["pages"][0]["content"][0]
+        self.assertEqual("Precision", entry["id"])
+        self.assertEqual("啟用精準", entry["text"])
+        self.assertEqual("精準", entry["help"])
+        self.assertEqual(original,
+                         (self.mo2 / "mods/PrecisionMod" / rel).read_bytes())
+
+    def test_f3_mcm_helper_config_emits_display_values_preserving_structure(self):
+        config = {
+            "modName": "Demo", "displayName": "Magic Menu",
+            "pages": [{
+                "pageDisplayName": "Options Page",
+                "content": [
+                    {"id": "Magic Menu", "type": "text",
+                     "text": "Enable Magic", "help": "More Help",
+                     "path": "Enable Magic",
+                     "valueOptions": {"options": [
+                         "First Choice", "Second Choice", "$LeaveKey"]}},
+                    {"id": "Hidden Field", "label": "Magic Menu",
+                     "help": "已設定", "type": "toggle"}]}],
+            "internal": {"id": "First Choice", "path": "Enable Magic"}}
+        translations = {
+            "Magic Menu": "魔法選單", "Options Page": "選項頁面",
+            "Enable Magic": "啟用魔法", "More Help": "更多說明",
+            "First Choice": "第一選項", "Second Choice": "第二選項",
+            "Hidden Field": "隱藏欄位"}
+        rel = "MCM/Config/Demo/config.json"
+        for has_bom in (False, True):
+            with self.subTest(has_bom=has_bom):
+                raw = ((b"\xef\xbb\xbf" if has_bom else b"") +
+                       (json.dumps(config, ensure_ascii=False,
+                                   separators=(",", ":")) + "\n").encode("utf-8"))
+                self.mod("M", {rel: raw})
+                self.profile(["M"], [])
+                source = self.mo2 / "mods/M" / rel
+                scan = tr.scan_profile(self.ctx)
+                gap_indices = [
+                    i for i, item in enumerate(scan.gaps)
+                    if item["surface"] == "mcm_config"]
+                self.assertEqual(7, len(gap_indices))
+                output = self.base / ("mcm-bom" if has_bom else "mcm-plain")
+                built = tr.build_cht_fill(
+                    self.ctx, translations,
+                    output / "ModOps - CHT Fill.esp", scan=scan)
+                self.assertEqual(1, len(built["resource_files"]))
+                self.assertEqual("mcm_config", built["resource_files"][0]["surface"])
+                self.assertEqual(7, built["surface_strings"]["mcm_config"])
+                self.assertEqual(set(gap_indices), built["filled"])
+                target = output / rel
+                produced = target.read_bytes()
+                self.assertEqual(has_bom, produced.startswith(b"\xef\xbb\xbf"))
+                decoded = json.loads(produced.decode("utf-8-sig"))
+                self.assertEqual(list(config), list(decoded))
+                self.assertEqual("Demo", decoded["modName"])
+                self.assertEqual("魔法選單", decoded["displayName"])
+                self.assertEqual("選項頁面", decoded["pages"][0]["pageDisplayName"])
+                first = decoded["pages"][0]["content"][0]
+                self.assertEqual("啟用魔法", first["text"])
+                self.assertEqual("更多說明", first["help"])
+                self.assertEqual(["第一選項", "第二選項", "$LeaveKey"],
+                                 first["valueOptions"]["options"])
+                self.assertEqual("Magic Menu", first["id"])
+                self.assertEqual("text", first["type"])
+                self.assertEqual("Enable Magic", first["path"])
+                second = decoded["pages"][0]["content"][1]
+                self.assertEqual("Hidden Field", second["id"])
+                self.assertEqual("魔法選單", second["label"])
+                self.assertEqual("已設定", second["help"])
+                self.assertEqual(config["internal"], decoded["internal"])
+                self.assertEqual(raw, source.read_bytes())
+                repeat = tr.build_cht_fill(
+                    self.ctx, translations,
+                    (output / "repeat") / "ModOps - CHT Fill.esp", scan=scan)
+                self.assertEqual(1, len(repeat["resource_files"]))
+                self.assertEqual(produced,
+                                 (output / "repeat" / rel).read_bytes())
+
+    def test_f3_only_scanned_display_fields_are_eligible(self):
+        raw = json.dumps({
+            "type": "Enable Magic",
+            "id": "Enable Magic",
+            "metadata": {"path": "Enable Magic"},
+            "pages": [{"content": [
+                {"text": "$Key", "help": "Enable Magic"},
+                {"valueOptions": {"options": [
+                    {"id": "Enable Magic"}, "Enable Magic"]}}]}]
+        }, ensure_ascii=False).encode("utf-8")
+        result, changes = tr.fill_mcm_config(
+            raw, {"Enable Magic": "啟用魔法"})
+        decoded = json.loads(result.decode("utf-8"))
+        self.assertEqual("Enable Magic", decoded["type"])
+        self.assertEqual("Enable Magic", decoded["id"])
+        self.assertEqual("Enable Magic", decoded["metadata"]["path"])
+        item = decoded["pages"][0]["content"][0]
+        self.assertEqual("$Key", item["text"])
+        self.assertEqual("啟用魔法", item["help"])
+        options = decoded["pages"][0]["content"][1]["valueOptions"]["options"]
+        self.assertEqual({"id": "Enable Magic"}, options[0])
+        self.assertEqual("啟用魔法", options[1])
+        self.assertEqual({"Enable Magic": "啟用魔法"}, changes)
+        self.assertEqual((raw, {}), tr.fill_mcm_config(raw, {}))
 
     def test_report_is_sorted_by_untranslated_written_to_out_dir_and_leaves_plugins_alone(self):
         few = record("WEAP", 0x800, [sub("FULL", z("One"))])

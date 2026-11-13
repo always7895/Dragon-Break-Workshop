@@ -729,7 +729,9 @@ def fill_translation_txt(data, dictionary):
     return b"".join(parts), changed
 
 
-_MCM_TEXT_KEYS = frozenset({"text", "help", "pagedisplayname", "displayname", "modname", "label",
+# modName is MCM Helper's stable settings/keybind/Papyrus identifier, not
+# display copy. It must retain its MCM/Config/<folder> spelling verbatim.
+_MCM_TEXT_KEYS = frozenset({"text", "help", "pagedisplayname", "displayname", "label",
                             "title", "description", "tooltip"})
 
 
@@ -749,6 +751,53 @@ def mcm_display_strings(node, parent_key=""):
     elif isinstance(node, list):
         for item in node:
             yield from mcm_display_strings(item, parent_key)
+
+
+def fill_mcm_config(data, dictionary):
+    """Translate only scanner-visible MCM Helper config.json string values.
+
+    Never substitute JSON object keys, IDs, types, data paths or $KEY refs.
+    Preserve the source UTF-8 BOM decision; emit valid JSON with the same
+    field order, structure and non-display values.
+    """
+    bom = b"\xef\xbb\xbf" if data.startswith(b"\xef\xbb\xbf") else b""
+    raw = data.decode("utf-8-sig")
+    document = json.loads(raw)
+    changes = {}
+
+    def value(text):
+        if text.startswith("$") or classify(text) not in ("EN", "CHS"):
+            return text
+        translated = dictionary.get(text)
+        if translated is None:
+            return text
+        if not isinstance(translated, str):
+            raise ValueError("MCM translation is not a string")
+        changes[text] = translated
+        return translated
+
+    def visit(node):
+        if isinstance(node, dict):
+            for key, item in node.items():
+                low = str(key).casefold()
+                if isinstance(item, str) and low in _MCM_TEXT_KEYS:
+                    node[key] = value(item)
+                elif low == "options" and isinstance(item, list):
+                    node[key] = [value(x) if isinstance(x, str) else x
+                                 for x in item]
+                else:
+                    visit(item)
+        elif isinstance(node, list):
+            for item in node:
+                visit(item)
+
+    visit(document)
+    if not changes:
+        return data, {}
+    rendered = json.dumps(document, ensure_ascii=False, indent=2)
+    if raw.endswith("\n"):
+        rendered += "\n"
+    return bom + rendered.encode("utf-8"), changes
 
 
 # ---------------------------------------------------------------- the scan
@@ -1592,14 +1641,27 @@ def _resource_fills(sc, dictionary):
             raw = source.read_bytes()
             data, changed = fill_strings(raw, kind, dictionary)
             relative, surface = "Strings/" + source.name, "localized_strings"
+        elif re.fullmatch(r"mcm/config/[^/]+/config\.json", rel):
+            raw = source.read_bytes()
+            try:
+                data, changed = fill_mcm_config(raw, dictionary)
+            except (UnicodeError, ValueError):
+                continue  # A malformed or non-UTF-8 config cannot be rewritten.
+            relative = "MCM/Config/" + source.parent.name + "/" + source.name
+            surface = "mcm_config"
         else:
             continue
         if not changed:
             continue
         if owner == "(overwrite)":
             raise ValueError(f"MO2 overwrite would outrank the fill mod: {rel}")
+        # TXT/STRINGS changes are keyed by unique physical entries; MCM
+        # changes are keyed by source text and may appear in several labels.
+        occurrences = (sum(text in changed for text in mcm_display_strings(
+            json.loads(raw.decode("utf-8-sig"))))
+            if surface == "mcm_config" else len(changed))
         info = {"relative": relative, "source": str(source), "source_mod": owner,
-                "surface": surface, "strings": len(changed),
+                "surface": surface, "strings": occurrences,
                 "source_sha256": hashlib.sha256(raw).hexdigest(),
                 "sha256": hashlib.sha256(data).hexdigest()}
         prepared.append((rel, info, data, changed))
@@ -1693,14 +1755,19 @@ def build_cht_fill(ctx, dictionary, out_path, scan=None):
         resource_files.append({**info, "path": str(target)})
         changes[rel] = changed
     for index, gap in enumerate(sc.gaps):
-        rel = gap["plugin"] if gap["surface"] == "translation_txt" else gap.get("strings_path")
-        key = gap["formid"] if gap["surface"] == "translation_txt" else gap.get("string_id")
+        if gap["surface"] == "translation_txt":
+            rel, key = gap["plugin"], gap["formid"]
+        elif gap["surface"] == "mcm_config":
+            rel, key = gap["plugin"], gap["text"]
+        else:
+            rel, key = gap.get("strings_path"), gap.get("string_id")
         if key in changes.get(rel, {}) and usable.get(gap["text"]) == changes[rel][key]:
             filled.add(index)
     counts = {"plugin_text": sum(f["strings"] for f in files),
               "translation_txt": 0, "localized_strings": 0}
     for resource in resource_files:
-        counts[resource["surface"]] += resource["strings"]
+        counts[resource["surface"]] = (
+            counts.get(resource["surface"], 0) + resource["strings"])
     skipped["localized"] = dict(skipped["localized"])
     skipped["unsupported_record"] = dict(skipped["unsupported_record"])
     return {"files": files, "resource_files": resource_files, "surface_strings": counts,
