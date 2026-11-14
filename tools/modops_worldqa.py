@@ -340,7 +340,12 @@ def ensure_skylink_qa(ctx):
             _plain_relpath(rel) and isinstance(want, str) and re.fullmatch(r"[0-9a-f]{64}", want)
             for rel, want in files.items())):
         return refused(f"file hashes not pinned: {SKYLINK_DLL} needs a 64-hex sha256")
-    source = Path(ctx.downloads) / archive
+    try:
+        modops.check_download_cache_paths(ctx)
+        cached = modops._verified_cache_archive(ctx, archive, digest)
+    except (modops.ModopsError, OSError) as exc:
+        return refused(f"{archive}: {type(exc).__name__}: {exc}")
+    source = cached or Path(ctx.downloads) / archive
     if not source.is_file():
         return refused(f"archive not in downloads: {archive}")
     qa_tools = Path(ctx.mo2) / "modops" / "qa-tools"

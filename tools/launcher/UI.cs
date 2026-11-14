@@ -492,7 +492,12 @@ namespace DragonBreak { internal static class Look {
             status.Elapsed = elapsed.IsRunning ? elapsed.Elapsed.ToString(@"hh\:mm\:ss") : "00:00:00";
             status.Invalidate(); } private void OpenFolder() { string path = Path.Combine(root, "logs"); Directory.CreateDirectory(path);
             Process.Start(new ProcessStartInfo(path) { UseShellExecute = true }); }
-        private void OpenDownloadPage() { string folder = Path.Combine(settings.Mo2Root, "downloads");
+        private void OpenDownloadPage() {
+            var local = JsonStore.Read(Path.Combine(root, "config", "local-settings.json"));
+            object configured;
+            string folder = local.TryGetValue("downloads_dir", out configured) && configured is string
+                && !String.IsNullOrWhiteSpace((string)configured)
+                ? (string)configured : Path.Combine(settings.Mo2Root, "downloads");
             string path = Path.Combine(folder, "modops-nexus-click.html"); if (!File.Exists(path)) {
                 MessageBox.Show(this, L.Get("logMissing", settings.Language), "Dragon Break Workshop"); return; }
             Process.Start(new ProcessStartInfo(path) { UseShellExecute = true }); } private void ToggleLog() {

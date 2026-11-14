@@ -213,6 +213,23 @@ def config_value(key, envname, settings, default=None):
     return os.environ.get(envname) or settings.get(key) or default
 
 
+def check_download_cache_paths(ctx):
+    """Never let a read-only cache overlap any writable ModOps root."""
+    cache = getattr(ctx, "download_cache", None)
+    if cache is None:
+        return
+    cache_root = cache.resolve()
+    for label, writable in (("downloads_dir", ctx.downloads), ("mo2_root", ctx.mo2),
+                            ("backup_dir", ctx.backup), ("tools_dir", ctx.tools),
+                            ("game_root", ctx.game), ("ini_dir", ctx.ini)):
+        if writable is None:
+            continue
+        writable_root = writable.resolve()
+        if (cache_root == writable_root or cache_root.is_relative_to(writable_root)
+                or writable_root.is_relative_to(cache_root)):
+            raise ModopsError("download_cache_dir overlaps writable " + label)
+
+
 class Context:
     def __init__(self, args):
         settings_path = Path(os.environ.get("MODOPS_LOCAL_SETTINGS", ROOT / "config" / "local-settings.json"))
@@ -229,6 +246,10 @@ class Context:
             str(self.mo2.parent / "ModOps-Tools")))
         self.downloads = Path(args.downloads or config_value("downloads_dir", "MODOPS_DOWNLOADS", settings,
             str(self.mo2 / "downloads")))
+        cache_dir = getattr(args, "download_cache", None) or config_value(
+            "download_cache_dir", "MODOPS_DOWNLOAD_CACHE", settings)
+        self.download_cache = Path(cache_dir) if cache_dir else None
+        check_download_cache_paths(self)
         self.profile = simple_name(getattr(args, "profile", "") or "")
         self.profile_dir = self.mo2 / "profiles" / self.profile
         self.catalogue = Path(getattr(args, "catalog", "") or ROOT / "config" / "modlist-catalog.json")
@@ -797,7 +818,9 @@ def _source_mappings(element, root, target):
         if kind not in ("folder", "file"):
             continue
         raw = node.get("source", "")
-        raw_destination = node.get("destination", "")
+        raw_destination = node.get("destination")
+        if raw_destination is None:
+            raw_destination = raw if kind == "file" else ""
         source = _fomod_path(raw)
         destination = _fomod_path(raw_destination)
         if not source and not (kind == "folder" and raw.strip()):
@@ -1712,18 +1735,47 @@ def require_job_breakaway():
 
 
 def _nexus_watch_files(ctx: Context):
-    """Files in MO2 downloads plus the browser's default Downloads folder."""
+    """Writable downloads, optional read-only cache, then browser Downloads."""
     folders = [ctx.downloads]
+    cache = getattr(ctx, "download_cache", None)
+    if cache is not None:
+        folders.append(cache)
     browser = Path(os.environ.get("MODOPS_BROWSER_DOWNLOADS") or Path.home() / "Downloads")
-    if browser.is_dir() and browser.resolve() != ctx.downloads.resolve():
+    if browser.is_dir():
         folders.append(browser)
+    seen = set()
     for folder in folders:
-        if folder.is_dir():
+        if folder.is_dir() and folder.resolve() not in seen:
+            seen.add(folder.resolve())
             yield from folder.iterdir()
+
+
+def _in_download_cache(ctx: Context, path: Path):
+    cache = getattr(ctx, "download_cache", None)
+    if cache is None:
+        return False
+    root = cache.resolve()
+    return path.parent.resolve().is_relative_to(root) or path.resolve().is_relative_to(root)
+
+
+def _verified_cache_archive(ctx: Context, filename: str, expected: str):
+    """Return a source only after its pinned SHA256 matches, without modifying it."""
+    cache = getattr(ctx, "download_cache", None)
+    if cache is None or not expected:
+        return None
+    path = cache / archive_name(filename)
+    if path.is_file():
+        try:
+            check_hash(path, expected)
+            return path
+        except (ModopsError, OSError):
+            pass
+    return None
 
 
 def resolve_nexus(ctx: Context, entries, wait_seconds=None, excluded=(), *, on_ready=None):
     """Watch local archives and hand each MD5-verified arrival to on_ready(entry, path)."""
+    check_download_cache_paths(ctx)
     pending = {}
     for entry in entries:
         pending.setdefault((int(entry["modid"]), int(entry["fileid"])), []).append(entry)
@@ -1783,7 +1835,8 @@ def resolve_nexus(ctx: Context, entries, wait_seconds=None, excluded=(), *, on_r
                 # Cached metadata is only a hint: verify the bytes before handoff.
                 if md5(archive) != digest:
                     raise ModopsError(f"{archive.name}: MD5 changed during download monitoring")
-                if archive.parent.resolve() != ctx.downloads.resolve():
+                if (archive.parent.resolve() != ctx.downloads.resolve()
+                        and not _in_download_cache(ctx, archive)):
                     target = ctx.downloads / archive.name
                     if target.exists():
                         index = 0
@@ -1833,6 +1886,7 @@ def resolve_nexus(ctx: Context, entries, wait_seconds=None, excluded=(), *, on_r
     return {}
 
 def acquire(ctx: Context, entries, *, wait_seconds=None, force=False, on_ready=None):
+    check_download_cache_paths(ctx)
     ctx.downloads.mkdir(parents=True, exist_ok=True)
     acquired, nexus = {}, []
     for e in entries:
@@ -1842,15 +1896,23 @@ def acquire(ctx: Context, entries, *, wait_seconds=None, force=False, on_ready=N
         if kind == "nexus":
             nexus.append(exact_nexus_file(e))
         elif kind == "github":
+            expected = e.get("sha256")
+            cached = _verified_cache_archive(ctx, e["archive"], expected)
+            if cached is not None:
+                acquired[e["name"]] = cached
+                continue
             asset = github_asset(e["repo"], e["tag"], e["archive"])
-            expected = e.get("sha256") or asset["sha256"]
+            expected = expected or asset["sha256"]
+            cached = _verified_cache_archive(ctx, e["archive"], expected)
             path = ctx.downloads / archive_name(e["archive"])
-            acquired[e["name"]] = download_verified(asset["url"], path, expected)
+            acquired[e["name"]] = cached or download_verified(asset["url"], path, expected)
         elif kind in ("https", "direct"):
             expected = e.get("sha256")
             if not expected:
                 raise ModopsError(f"{e['name']}: direct source requires pinned SHA256")
-            acquired[e["name"]] = download_verified(e["url"], ctx.downloads / archive_name(e["archive"]), expected)
+            cached = _verified_cache_archive(ctx, e["archive"], expected)
+            acquired[e["name"]] = cached or download_verified(
+                e["url"], ctx.downloads / archive_name(e["archive"]), expected)
         elif kind in ("local", "translation", "generated"):
             print(f"[acquire] {kind} entry supplied locally or generated: {e['name']}")
         else:
@@ -2353,6 +2415,9 @@ def _separator_snapshot_names(ctx, entries):
 def write_profile(ctx: Context, entries):
     """Write MO2 modlist highest-first; retain quarantines and owned output state."""
     ctx.profile_dir.mkdir(parents=True, exist_ok=True)
+    if not (ctx.profile_dir / "settings.ini").exists():
+        write_text(ctx.profile_dir / "settings.ini",
+                   "[General]\nLocalSettings=true\nLocalSaves=true\n")
     names = sort_mods(entries)
     available = [n for n in names if (ctx.mo2 / "mods" / n).is_dir()]
     # An MCM settings overlay must be enabled for its read-back to be the
@@ -4888,6 +4953,7 @@ def _rmtree(path: Path):
 
 def prune(ctx: Context, entries, archives=True):
     """Runs only after a passing soak: the kept set is known to boot."""
+    check_download_cache_paths(ctx)
     import modops_worldqa
     from modops_translate import FILL_MOD
     keep = {e["name"].casefold() for e in entries} | {"skse scripts", FILL_MOD.casefold()}
@@ -5863,7 +5929,7 @@ def main(argv=None):
     translate_cli.add_argument("--catalog",
                                default=str(ROOT / "config" / "modlist-catalog.json"))
     for option in ("mo2", "game-root", "ini-dir", "downloads",
-                   "backup-dir", "tools-dir"):
+                   "download-cache", "backup-dir", "tools-dir"):
         translate_cli.add_argument("--" + option)
     stability = {"capacity", "tune", "skse-scan", "loot", "soak",
                  "grass", "baseline", "preflight", "compat"}
@@ -5875,6 +5941,7 @@ def main(argv=None):
         sub.add_argument("--game-root")
         sub.add_argument("--ini-dir")
         sub.add_argument("--downloads")
+        sub.add_argument("--download-cache")
         sub.add_argument("--backup-dir")
         sub.add_argument("--tools-dir")
         sub.add_argument("--wait-seconds", type=int, default=None,
@@ -5927,6 +5994,7 @@ def main(argv=None):
     grow.add_argument("--game-root")
     grow.add_argument("--ini-dir")
     grow.add_argument("--downloads")
+    grow.add_argument("--download-cache")
     grow.add_argument("--backup-dir")
     grow.add_argument("--tools-dir")
     plan = subs.add_parser("plan", parents=[size_parent])
@@ -5938,6 +6006,7 @@ def main(argv=None):
     plan.add_argument("--game-root")
     plan.add_argument("--ini-dir")
     plan.add_argument("--downloads")
+    plan.add_argument("--download-cache")
     plan.add_argument("--backup-dir")
     plan.add_argument("--tools-dir")
     plan.add_argument("--tier", choices=TEXTURE_TIERS)
@@ -5950,6 +6019,7 @@ def main(argv=None):
     sort.add_argument("--game-root")
     sort.add_argument("--ini-dir")
     sort.add_argument("--downloads")
+    sort.add_argument("--download-cache")
     sort.add_argument("--backup-dir")
     sort.add_argument("--tools-dir")
     requirements = subs.add_parser(
@@ -5963,7 +6033,7 @@ def main(argv=None):
     requirements.add_argument("--catalog",
                               default=str(ROOT / "config" / "modlist-catalog.json"))
     for setting in ("mo2", "game-root", "ini-dir", "downloads",
-                    "backup-dir", "tools-dir"):
+                    "download-cache", "backup-dir", "tools-dir"):
         requirements.add_argument("--" + setting)
     add = subs.add_parser("add", parents=[size_parent],
                           help="screen owner-pasted mod URLs; --apply writes only vetted entries")
@@ -5981,7 +6051,7 @@ def main(argv=None):
     add.add_argument("--lang", choices=("en", "zh"), default="en")
     add.add_argument("--profile", default="ModOps-Main")
     add.add_argument("--catalog", default=str(ROOT / "config" / "modlist-catalog.json"))
-    for setting in ("mo2", "game-root", "ini-dir", "downloads", "backup-dir", "tools-dir"):
+    for setting in ("mo2", "game-root", "ini-dir", "downloads", "download-cache", "backup-dir", "tools-dir"):
         add.add_argument("--" + setting)
     compact_restore = subs.add_parser("restore-compact",
                                       help="restore one compacted ESP and archive its receipt")
@@ -5989,7 +6059,7 @@ def main(argv=None):
     compact_restore.add_argument("--mod", dest="provider", default=None)
     compact_restore.add_argument("--profile", default="ModOps-Main")
     compact_restore.add_argument("--catalog", default=str(ROOT / "config" / "modlist-catalog.json"))
-    for setting in ("mo2", "game-root", "ini-dir", "downloads", "backup-dir", "tools-dir"):
+    for setting in ("mo2", "game-root", "ini-dir", "downloads", "download-cache", "backup-dir", "tools-dir"):
         compact_restore.add_argument("--" + setting)
     rest = subs.add_parser("restore")
     rest.add_argument("--snapshot", required=True, type=Path)

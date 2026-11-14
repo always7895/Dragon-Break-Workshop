@@ -1907,6 +1907,50 @@ class SkyLinkQaSmoke(WorldQaSmoke):
         self.assertTrue(wq.SKYLINK_MOD.startswith(wq.QA_MOD_PREFIX))
         self.assertEqual(self.dll, (self.installed / wq.SKYLINK_DLL).read_bytes())
 
+    def test_skylink_uses_verified_shared_cache_read_only_when_downloads_missing(self):
+        cache = self.base / "shared-archives"
+        cache.mkdir()
+        cached = cache / self.archive_name
+        original = self.archive.read_bytes()
+        cached.write_bytes(original)
+        self.archive.unlink()
+        self.ctx.download_cache = cache
+        with mock.patch.object(modops.shutil, "move",
+                               side_effect=AssertionError("cache must not be moved")), \
+             mock.patch.object(modops, "download_verified",
+                               side_effect=AssertionError("cache hit must be offline")):
+            result = wq.ensure_skylink_qa(self.ctx)
+        self.assertEqual(("enabled", wq.SKYLINK_MOD),
+                         (result["status"], result["mod"]))
+        self.assertEqual(self.dll, (self.installed / wq.SKYLINK_DLL).read_bytes())
+        self.assertEqual(original, cached.read_bytes())
+        self.assertFalse(self.archive.exists())
+        self.assertEqual([self.archive_name], sorted(p.name for p in cache.iterdir()))
+
+    def test_skylink_bad_shared_cache_falls_back_to_pinned_downloads(self):
+        cache = self.base / "shared-archives"
+        cache.mkdir()
+        cached = cache / self.archive_name
+        cached.write_bytes(b"wrong shared-cache archive")
+        self.ctx.download_cache = cache
+        result = wq.ensure_skylink_qa(self.ctx)
+        self.assertEqual("enabled", result["status"])
+        self.assertEqual(self.dll, (self.installed / wq.SKYLINK_DLL).read_bytes())
+        self.assertEqual(b"wrong shared-cache archive", cached.read_bytes())
+
+    def test_skylink_bad_shared_cache_without_download_refuses_safely(self):
+        cache = self.base / "shared-archives"
+        cache.mkdir()
+        cached = cache / self.archive_name
+        cached.write_bytes(b"wrong shared-cache archive")
+        self.archive.unlink()
+        self.ctx.download_cache = cache
+        result = wq.ensure_skylink_qa(self.ctx)
+        self.assertEqual("refused", result["status"])
+        self.assertIn("archive not in downloads", result["reason"])
+        self.assertFalse(self.installed.exists())
+        self.assertEqual(b"wrong shared-cache archive", cached.read_bytes())
+
     def test_a_disabled_or_unpinned_skylink_is_refused_and_installs_nothing(self):
         cases = {
             "disabled": {**self.skylink_block, "enabled": False},
