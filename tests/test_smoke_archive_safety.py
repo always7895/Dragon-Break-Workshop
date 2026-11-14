@@ -285,6 +285,51 @@ class ArchiveSafetySmoke(unittest.TestCase):
         self.assertEqual('', modops._fomod_path(''))
         self.assertEqual('a/..', modops._fomod_path('a\\..\\'))
 
+    def test_fomod_file_directory_destinations_preserve_source_filenames(self):
+        source = self.root / 'source'
+        option = source / 'Opt'
+        option.mkdir(parents=True)
+        names = ('Plugin.esp', 'Slash.esp', 'Backslash.esp',
+                 'a.dds', 'b.dds', 'Renamed.dds')
+        for name in names:
+            (option / name).write_bytes(name.encode('ascii'))
+        (option / 'mesh_dir').mkdir()
+        (option / 'mesh_dir' / 'model.nif').write_bytes(b'mesh')
+        nodes = ET.Element('files')
+        for name, destination in (
+                ('Plugin.esp', ''), ('Slash.esp', '/'),
+                ('Backslash.esp', '\\'),
+                ('a.dds', 'textures/sub/'), ('b.dds', 'textures\\sub\\'),
+                ('Renamed.dds', 'textures/new-name.dds')):
+            ET.SubElement(nodes, 'file', source='Opt/' + name,
+                          destination=destination)
+        ET.SubElement(nodes, 'folder', source='Opt/mesh_dir',
+                      destination='meshes/custom/')
+        modops.install_sources(nodes, source, self.out)
+        for name in ('Plugin.esp', 'Slash.esp', 'Backslash.esp'):
+            self.assertEqual(name.encode('ascii'), (self.out / name).read_bytes())
+        self.assertEqual(b'a.dds', (self.out / 'textures/sub/a.dds').read_bytes())
+        self.assertEqual(b'b.dds', (self.out / 'textures/sub/b.dds').read_bytes())
+        self.assertEqual(b'Renamed.dds',
+                         (self.out / 'textures/new-name.dds').read_bytes())
+        self.assertEqual(b'mesh',
+                         (self.out / 'meshes/custom/model.nif').read_bytes())
+        self.assertTrue((self.out / 'textures/sub').is_dir())
+        self.assertFalse((self.out / 'textures/sub/sub').exists())
+
+    def test_fomod_file_directory_destination_traversal_still_rejected(self):
+        source = self.root / 'source'
+        (source / 'Opt').mkdir(parents=True)
+        (source / 'Opt' / 'file.dds').write_bytes(b'bytes')
+        for bad in ('../', '..\\', 'textures/../../',
+                    'NUL/', 'C:/'):
+            target = self.root / ('bad-' + str(len(list(self.root.iterdir()))))
+            node = ET.Element('files')
+            ET.SubElement(node, 'file', source='Opt/file.dds', destination=bad)
+            with self.subTest(destination=bad), self.assertRaises(modops.ModopsError):
+                modops.install_sources(node, source, target)
+            self.assertFalse(target.exists())
+
     def test_seven_zip_listing_preflight(self):
         seven = self.root / '7z.exe'
         seven.touch()

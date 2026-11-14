@@ -796,11 +796,18 @@ def _source_mappings(element, root, target):
         if kind not in ("folder", "file"):
             continue
         raw = node.get("source", "")
+        raw_destination = node.get("destination", "")
         source = _fomod_path(raw)
-        destination = _fomod_path(node.get("destination", ""))
+        destination = _fomod_path(raw_destination)
         if not source and not (kind == "folder" and raw.strip()):
             continue
         src = safe_target(root, source, source=True) if source else root
+        # A FOMOD <file> destination ending in a separator names a directory,
+        # not a file. Preserve its original trailing-separator semantics here;
+        # _fomod_path intentionally strips that separator for other callers.
+        if kind == "file" and not src.is_dir() and (
+                not destination or raw_destination.rstrip().endswith(("/", "\\"))):
+            destination = f"{destination}/{src.name}" if destination else src.name
         dst = safe_target(target, destination) if destination else target
         mappings.append((src, dst))
     return mappings

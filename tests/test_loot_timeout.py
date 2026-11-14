@@ -77,19 +77,26 @@ class LootTimeoutRegression(FakeMO2, unittest.TestCase):
 
         with mock.patch.object(stability, "LOOT_MASTERLIST_PIN", master_pin), \
              mock.patch.object(stability, "LOOT_PRELUDE_PIN", prelude_pin), \
-             mock.patch.object(modops, "download_verified", side_effect=download) as dl:
+             mock.patch.object(modops, "download_verified", side_effect=download) as dl, \
+             mock.patch.object(stability, "atomic_replace_bytes",
+                               wraps=stability.atomic_replace_bytes) as rewrites:
             data = stability.ensure_loot_data(self.ctx)
+            self.assertEqual(1, rewrites.call_count)
+            first_settings_bytes = (data / "settings.toml").read_bytes()
             settings = tomllib.loads((data / "settings.toml").read_text(encoding="utf-8"))
             self.assertEqual(data, self.ctx.tools / "loot-data")
             self.assertTrue(settings["enableDebugLogging"])
             self.assertFalse(settings["updateMasterlist"])
             self.assertFalse(settings["enableLootUpdateCheck"])
             self.assertFalse(settings["useNoSortingChangesDialog"])
+            self.assertEqual(stability.LOOT_PIN["tag"], settings["lastVersion"])
             self.assertEqual(str(self.game), settings["games"][0]["path"])
             self.assertEqual(master_pin["url"], settings["games"][0]["masterlistSource"])
             self.assertEqual(prelude_pin["url"], settings["preludeSource"])
             self.assertEqual(2, dl.call_count)
             self.assertEqual(data, stability.ensure_loot_data(self.ctx))
+            self.assertEqual(first_settings_bytes, (data / "settings.toml").read_bytes())
+            self.assertEqual(1, rewrites.call_count, "unchanged TOML must not be rewritten")
             tampered = data / "games" / "Skyrim Special Edition" / "masterlist.yaml"
             tampered.write_bytes(b"tampered pin")
             with self.assertRaisesRegex(ValueError, "SHA256 mismatch"):
@@ -236,6 +243,66 @@ class LootTimeoutRegression(FakeMO2, unittest.TestCase):
         self.assertEqual("blocking_modal", result["stop_signal"]["source"])
         self.assertEqual(modal, result["windows"])
         killed.assert_called_once()
+
+    def test_qt_secondary_loot_window_detected_without_win32_modal_flag(self):
+        data = self.base / "loot-data"
+        data.mkdir()
+        main = {"pid": 4300, "exe": "LOOT.exe", "title": "LOOT",
+                "class": "Qt6111QWindowIcon", "modal": False, "visible": True}
+        tips = {"pid": 4300, "exe": "LOOT.exe", "title": "First-Time Tips",
+                "class": "Qt6111QWindowIcon", "modal": False, "visible": True}
+        self.assertFalse(stability._loot_qt_dialog(main))
+        self.assertIsNone(stability._loot_stop_signal(data, [main]))
+        self.assertTrue(stability._loot_qt_dialog(tips))
+        signal = stability._loot_stop_signal(data, [main, tips])
+        self.assertEqual("blocking_modal", signal["source"])
+        self.assertEqual("First-Time Tips", signal["message"])
+        self.assertEqual(4300, signal["pid"])
+        self.assertIsNone(stability._loot_stop_signal(
+            data, [main, dict(tips, visible=False)]))
+        self.assertIsNone(stability._loot_stop_signal(
+            data, [main, dict(tips, exe="ModOrganizer.exe")]))
+        win32 = {"pid": 4300, "exe": "LOOT.exe", "title": "Warning",
+                 "class": "#32770", "modal": True, "visible": True}
+        self.assertEqual("blocking_modal",
+                         stability._loot_stop_signal(data, [win32])["source"])
+
+    def test_qt_first_time_tips_early_fallback_through_stubbed_windows(self):
+        data = self.base / "loot-data"
+        data.mkdir()
+        proc = mock.Mock(pid=4300)
+        proc.poll.side_effect = [None, 0]
+        proc.wait.return_value = 0
+        proc.communicate.side_effect = subprocess.TimeoutExpired("MO2", 2)
+        windows = [
+            {"pid": 4300, "exe": "LOOT.exe", "title": "LOOT",
+             "class": "Qt6111QWindowIcon", "modal": False, "visible": True},
+            {"pid": 4300, "exe": "LOOT.exe", "title": "First-Time Tips",
+             "class": "Qt6111QWindowIcon", "modal": False, "visible": True},
+        ]
+        with mock.patch.object(stability, "ensure_loot_data", return_value=data), \
+             mock.patch.object(stability, "_loot_windows", return_value=windows), \
+             mock.patch.object(stability, "terminate_tree",
+                               return_value=SimpleNamespace(returncode=0)) as stop:
+            result = stability.loot_sort(
+                self.ctx, exe=self.base / "LOOT.exe",
+                runner=lambda *_args, **_kw: proc,
+                clock=iter((0, 0, 3)).__next__)
+        self.assertEqual("FALLBACK", result["status"])
+        self.assertEqual("blocking_modal", result["stop_signal"]["source"])
+        self.assertIn("First-Time Tips", result["reason"])
+        self.assertIn("stopped early", result["reason"])
+        stop.assert_called_once()
+        self.assertEqual(4300, stop.call_args.args[0])
+        self.assertEqual(1, proc.communicate.call_count)
+
+    def test_duplicate_general_meta_ini_reads_baseline_version(self):
+        folder = self.base / "Address Library for SKSE Plugins"
+        folder.mkdir()
+        (folder / "meta.ini").write_text(
+            "[General]\nfileid=795954\n[General]\nversion=13\n",
+            encoding="utf-8", newline="\n")
+        self.assertEqual("13", stability._installed_version(folder))
 
     def test_stale_cancel_log_is_cleared_before_launch(self):
         data = self.base / "loot-data"

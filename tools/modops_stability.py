@@ -505,7 +505,7 @@ def _installed_version(folder: Path):
             return ""
     meta = folder / "meta.ini"
     if meta.is_file():
-        cp = configparser.ConfigParser(interpolation=None)
+        cp = configparser.ConfigParser(interpolation=None, strict=False)
         try:
             cp.read(meta, encoding="utf-8-sig")
             return cp.get("General", "version", fallback="")
@@ -1453,6 +1453,7 @@ def ensure_loot_data(ctx):
         "enableLootUpdateCheck = false\n"
         "game = 'Skyrim Special Edition'\n"
         "language = 'en'\n"
+        f"lastVersion = {json.dumps(LOOT_PIN['tag'])}\n"
         f"preludeSource = {json.dumps(LOOT_PRELUDE_PIN['url'])}\n"
         "updateMasterlist = false\n"
         "useNoSortingChangesDialog = false\n"
@@ -1487,8 +1488,21 @@ def _loot_log_evidence(data):
             "log_errors": [line for line in lines if "[error]" in line.casefold()][-60:]}
 
 
+def _loot_qt_dialog(win):
+    """A visible secondary LOOT.exe Qt top-level window blocks auto-sort.
+
+    Qt QMessageBox windows (e.g. First-Time Tips) use Qt*QWindow* rather
+    than Win32 #32770 and may not expose a Win32 modal flag.
+    """
+    title = str(win.get("title", "")).strip()
+    klass = str(win.get("class", "")).casefold()
+    return (win.get("visible") is True and title and title.casefold() != "loot"
+            and str(win.get("exe", "")).casefold() == "loot.exe"
+            and klass.startswith("qt") and "qwindow" in klass)
+
+
 def _loot_stop_signal(data, windows):
-    """Fail closed only on fresh cancel text or a blocking owned modal window."""
+    """Fail closed on fresh cancellation text or a blocking owned window."""
     log = data / "LOOTDebugLog.txt"
     try:
         if log.is_file():
@@ -1505,7 +1519,7 @@ def _loot_stop_signal(data, windows):
         title = str(win.get("title", ""))
         if LOOT_CANCEL_TEXT in title.casefold():
             return {"source": "window", "message": title[:500]}
-        if win.get("modal") and win.get("visible"):
+        if win.get("visible") and (win.get("modal") or _loot_qt_dialog(win)):
             return {"source": "blocking_modal", "message": title[:500],
                     "pid": win.get("pid"), "class": win.get("class")}
     return None
@@ -1580,12 +1594,14 @@ def _loot_windows(mo2_pid):
                 user.GetWindowTextW(hwnd, title, len(title))
                 user.GetClassNameW(hwnd, klass, len(klass))
                 if title.value or klass.value == "#32770":
-                    result.append({
+                    window = {
                         "pid": pid.value, "exe": processes.get(pid.value, (0, ""))[1],
                         "title": title.value[:300], "class": klass.value,
                         "modal": klass.value == "#32770",
                         "visible": bool(user.IsWindowVisible(hwnd)),
-                    })
+                    }
+                    window["modal"] = window["modal"] or _loot_qt_dialog(window)
+                    result.append(window)
             return True
 
         user.EnumWindows(visit, 0)
