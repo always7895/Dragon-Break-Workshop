@@ -33,6 +33,7 @@ import struct
 import time
 import zlib
 from collections import defaultdict
+from functools import lru_cache
 from pathlib import Path
 
 from modops_conflicts import PluginError, iter_records, iter_subrecords, read_tes4
@@ -1978,10 +1979,11 @@ def protected_tokens(text):
     return sorted(_PROTECTED.findall(text)), text.count("\n")
 
 
-def batch_problems(source, translation):
+def batch_problems(source, translation, *, english_words=()):
     """Why `translation` may not stand for `source` in the dictionary, or None when it may."""
     if (classify(translation) != "CHT" and
-            not (source == translation and protected_only_source(source))):
+            not (source == translation and
+                 protected_only_source(source, english_words=english_words))):
         return "value is not Traditional Chinese"
     if protected_tokens(source) != protected_tokens(translation):
         return "tags, placeholders, numbers or line breaks differ"
@@ -2139,12 +2141,122 @@ _GLOSSARY_HIDDEN = re.compile(
     r"|\$[A-Za-z_][A-Za-z0-9_]*|\{[0-9]+\}")
 
 
-def protected_only_source(text):
-    """A literal tag/metadata/control string has no translatable prose letters."""
-    return (isinstance(text, str)
-            and _GLOSSARY_HIDDEN.search(text) is not None
-            and all(re.search(r"[A-Za-z]", span) is None
-                    for span in _glossary_visible_segments(text)))
+# Non-linguistic source text may be kept literally; never decide this
+# category from a model answer or a Chinese dictionary translation.
+_SCRIPT_FONT_FACES = frozenset(
+    ("magescriptfont", "dwemerfont", "daedricfont", "falmerfont", "dragonfont"))
+_SOURCE_TAG = re.compile(r"<!--.*?-->|<[^>]*>", re.DOTALL)
+_FONT_FACE = re.compile(r"""\bface\s*=\s*(['"])\$([A-Za-z]+Font)\1""", re.I)
+# Confirmed opaque tokens in the 2026-11-15 ModOps-Main 38-batch live queue.
+# Do not expand from untrusted model output or ordinary all-caps English text.
+_KEEP_SOURCE_LONG_CODES = frozenset(("NOTUSED", "PDGAXP", "PLAYSTATION", "OohQ", "Th"))
+_KEEP_SOURCE_VOWEL_CODES = frozenset(
+    ("ARMR", "BFCO", "FEC", "MCE", "RIT", "XBOW", "XBOX", "ZAP", "HUD"))
+_KEEP_SOURCE_COMPOUND_CODES = frozenset(("CBBE 3BA",))
+
+
+@lru_cache(maxsize=1)
+def _keep_source_dictionary_words():
+    """Known lexical words block uppercase English prose from passing as codes."""
+    words = set(_GLOSSARY_STOPWORDS)
+    words.update("""
+        sky junk iron sword armor armour bow blade blades load heavy
+        dummy vanilla sack vile maul conditioning inhale shout shouts
+        spell dragon attack press start save cancel open close play
+        yes no hello world word words item items name names page
+        light dark water fire steel gold silver stone music temp teleport
+    """.split())
+    try:
+        document = json.loads((Path(__file__).resolve().parents[1] /
+                               "config/cht-dictionary.json").read_text(encoding="utf-8-sig"))
+        entries = document.get("entries", {}) if isinstance(document, dict) else {}
+        if isinstance(entries, dict):
+            words.update(key.casefold() for key in entries
+                         if isinstance(key, str) and
+                         re.fullmatch(r"[A-Za-z]{2,}", key))
+    except (OSError, UnicodeError, ValueError):
+        pass
+    return frozenset(words)
+
+
+def _script_font_only_source(text):
+    """Every visible letter must be rendered using one of five cipher fonts."""
+    if not isinstance(text, str) or "<font" not in text.casefold():
+        return False
+    active, previous, letters = [], 0, False
+    for tag in _SOURCE_TAG.finditer(text):
+        visible = text[previous:tag.start()]
+        if any(ch.isalpha() for ch in visible):
+            if not active or not active[-1]:
+                return False
+            letters = True
+        markup = tag.group()
+        if re.match(r"<\s*/\s*font\b", markup, re.I):
+            if not active:
+                return False
+            active.pop()
+        elif re.match(r"<\s*font\b", markup, re.I):
+            face = _FONT_FACE.search(markup)
+            inherited = active[-1] if active else False
+            active.append((face.group(2).casefold() in _SCRIPT_FONT_FACES)
+                          if face else inherited if "face" not in markup.casefold()
+                          else False)
+        previous = tag.end()
+    if any(ch.isalpha() for ch in text[previous:]):
+        if not active or not active[-1]:
+            return False
+        letters = True
+    return letters
+
+
+def keep_source_text(text, *, english_words=()):
+    """Source-only exception; known official/dictionary English is not a code."""
+    if _script_font_only_source(text):
+        return True
+    if not isinstance(text, str):
+        return False
+    visible = _GLOSSARY_HIDDEN.sub(" ", text).strip()
+    if (not visible or len("".join(visible.split())) > 12 or
+            not re.fullmatch(r"[A-Za-z0-9]+(?:[ \t-]+[A-Za-z0-9]+)*", visible)):
+        return False
+    if visible in _KEEP_SOURCE_COMPOUND_CODES:
+        return True
+    if (len(visible) == 1 and visible.isupper() or
+            re.fullmatch(r"[IVXLCDM]{1,7}", visible)):
+        return True
+    words = re.findall(r"[A-Za-z]+", visible)
+    if any(len(word) > 1 and word.islower() for word in words):
+        return False
+    ordinary = _keep_source_dictionary_words()
+    corpus = (english_words if isinstance(english_words, (set, frozenset))
+              else frozenset(word.casefold() for word in english_words
+                             if isinstance(word, str)))
+    known_codes = _KEEP_SOURCE_LONG_CODES | _KEEP_SOURCE_VOWEL_CODES
+    if any(word not in known_codes and
+           (word.casefold() in ordinary or word.casefold() in corpus)
+           for word in words):
+        return False
+    # With no corpus, common all-caps UI words must fail closed. A short
+    # consonant acronym, digit-bearing code or reviewed live code may remain.
+    coded = bool(re.search(r"[0-9-]", visible))
+    return all(word in known_codes
+               or (word.isupper() and
+                   (len(word) <= 2 or
+                    (len(word) <= 4 and
+                     (coded or not any(c in "AEIOUY" for c in word)))))
+               or (sum(char.isupper() for char in word) >= 3
+                   and any(char.islower() for char in word)
+                   and re.fullmatch(r"(?:[A-Z][a-z]?){3,6}", word))
+               for word in words)
+
+
+def protected_only_source(text, *, english_words=()):
+    """Non-linguistic source may remain byte-identical without requiring CJK."""
+    return (isinstance(text, str) and (
+            (_GLOSSARY_HIDDEN.search(text) is not None
+             and all(re.search(r"[A-Za-z]", span) is None
+                     for span in _glossary_visible_segments(text)))
+            or keep_source_text(text, english_words=english_words)))
 
 
 def _glossary_visible_segments(text):
@@ -2156,6 +2268,58 @@ def _glossary_visible_segments(text):
         previous = match.end()
     if previous < len(text):
         yield text[previous:]
+
+
+# Same English surface can refer to a material, a UI action, a character,
+# or a compositional name. Only these source-visible alternate senses are
+# advisory; the standalone dictionary and other proper names stay mandatory.
+_GLOSSARY_CONTEXT_VARIANTS = {
+    "iron": (r"\bIron Maiden\b", r"\bMeteoric Iron\b",
+             r"\bAtronach Iron\b", r"\bIron Hearts\b",
+             r"\bHot Iron\b", r"\bIron as Tribute\b"),
+    "load": (r"\bHeavy[- ]Load\b", r"\bHowl Load\b"),
+    "dummy": (r"\b(?:Animal Strength|Animal Vitality|Totem Blessing) Dummy\b",
+              r"\bDummy Ability\b"),
+    "vanilla": (r"\bVanilla (?:Cake|Extract|Bean|Powder|Icing|Cream)\b",
+                r"\bChocolate Vanilla\b",
+                r"\bExtract from Vanilla Plant\b",
+                r"\b(?:tsp|teaspoons?|cups?)\s+(?:of\s+)?Vanilla\b"),
+    "sack": (r"\bSack of Flour\b",),
+    "bow": (r"\bBow down\b",),
+    "the pale": (r"\bthe Pale Lady\b",),
+    "shouts": (r"\bShouts from\b",),
+    "vile": (r"(?:^|[.!?…]\s+)Vile[.!?…]",),
+    "maul": (r"\bSpiked Maul\b",),
+    "conditioning": (r"\bConditioning Kit\b",),
+    "blades": (r"\bBlades of Akatosh\b",),
+    "inhale": (r"\(\s*Inhale\s*\)",),
+}
+_GLOSSARY_CONTEXT_PATTERNS = {
+    key: tuple(re.compile(expr, re.I) for expr in variants)
+    for key, variants in _GLOSSARY_CONTEXT_VARIANTS.items()}
+
+
+def glossary_context_advisory(source, term):
+    """Advisory only when EVERY occurrence has a known alternate sense."""
+    if not isinstance(source, str) or not isinstance(term, str):
+        return False
+    key = " ".join(word.casefold() for word in _WORD.findall(term))
+    contexts = _GLOSSARY_CONTEXT_PATTERNS.get(key)
+    if not contexts:
+        return False
+    words = _WORD.findall(term)
+    find = re.compile(r"(?<![A-Za-z0-9_])" + r"\s+".join(map(re.escape, words)) +
+                      r"(?![A-Za-z0-9_])", re.I)
+    seen = False
+    for segment in _glossary_visible_segments(source):
+        for match in find.finditer(segment):
+            seen = True
+            if not any(candidate.start() <= match.start() and
+                       match.end() <= candidate.end()
+                       for pattern in contexts
+                       for candidate in pattern.finditer(segment)):
+                return False
+    return seen
 
 
 def glossary_term_occurs(text, term, surface_forms=()):
@@ -2228,7 +2392,8 @@ def glossary_hits(text, index, limit=14):
                 matched = _glossary_surface_at(
                     segment, start_at, end_at, forms)
                 if (matched is None or
-                        text.strip().casefold() == found[0].casefold()):
+                        text.strip().casefold() == found[0].casefold()
+                        or glossary_context_advisory(text, matched)):
                     continue
                 hits.append([matched, found[1]])
                 seen_keys.add(surface)
@@ -2417,7 +2582,8 @@ def glossary_filter_supported(index, supported, enforced_values=None):
     return selected
 
 
-def todo_batches(sc, known=(), skip_mods=(), size=300, index=None):
+def todo_batches(sc, known=(), skip_mods=(), size=300, index=None,
+                 include_kept_source=False, english_words=()):
     """Untranslated texts for a translator, in batches of about `size`.
 
     Skips texts already in `known` (a dictionary) and gaps of mods whose names start with
@@ -2428,7 +2594,10 @@ def todo_batches(sc, known=(), skip_mods=(), size=300, index=None):
     known, skip_mods = set(known), tuple(skip_mods)
     items = {}
     for gap in sc.gaps:
-        if gap["text"] in known or (skip_mods and gap["mod"].startswith(skip_mods)):
+        if (gap["text"] in known or
+                (not include_kept_source and keep_source_text(
+                    gap["text"], english_words=english_words)) or
+                (skip_mods and gap["mod"].startswith(skip_mods))):
             continue
         if gap["surface"] != "plugin_text":
             rank = 1
@@ -2480,7 +2649,8 @@ def save_dictionary(path, entries):
 
 # ---------------------------------------------------------------- what is still missing
 
-def cht_todo(sc, filled=(), dictionary=None, *, excluded_texts=()):
+def cht_todo(sc, filled=(), dictionary=None, *, excluded_texts=(),
+             english_words=()):
     """Untranslated strings that remain after a fill, grouped by mod for a translator.
 
     Per mod: unique texts, occurrence counts and one context sample. Optional exact-text
@@ -2492,11 +2662,15 @@ def cht_todo(sc, filled=(), dictionary=None, *, excluded_texts=()):
     filled = set(filled)
     excluded_texts = set(excluded_texts)
     excluded, surfaces, mod_surfaces = defaultdict(int), defaultdict(int), defaultdict(lambda: defaultdict(int))
+    kept_source = defaultdict(int)
     mods = defaultdict(dict)
     for index, gap in enumerate(sc.gaps):
         if index in filled:
             continue
         if gap["class"] not in ("EN", "CHS"):
+            continue
+        if keep_source_text(gap["text"], english_words=english_words):
+            kept_source[gap["text"]] += 1
             continue
         if gap["text"] in excluded_texts:
             excluded[gap["text"]] += 1
@@ -2523,6 +2697,8 @@ def cht_todo(sc, filled=(), dictionary=None, *, excluded_texts=()):
             "strings": sum(r["strings"] for r in rows), "unique": sum(r["unique"] for r in rows),
             "surfaces": dict(sorted(surfaces.items())),
             "excluded": {"strings": sum(excluded.values()), "unique": len(excluded)},
+            "kept_source": {"strings": sum(kept_source.values()),
+                            "unique": len(kept_source)},
             "mods": rows}
 
 

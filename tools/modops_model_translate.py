@@ -447,7 +447,7 @@ def check_answer(item, translated, *, taiwan=(), ambiguous=(), exact=None,
             not any(bad and bad in exact for bad in taiwan) and
             translated != exact):
         return "authoritative official/hand term differs"
-    basic = tr.batch_problems(en, translated)
+    basic = tr.batch_problems(en, translated, english_words=lowercase_words)
     if basic:
         return basic
     if sorted(_EXTRA_CODES.findall(en)) != sorted(_EXTRA_CODES.findall(translated)):
@@ -463,6 +463,9 @@ def check_answer(item, translated, *, taiwan=(), ambiguous=(), exact=None,
     if any(ch in tr.SIMPLIFIED_ONLY for ch in translated):
         return "simplified-only character remains"
     for term_en, term_zh in item.get("terms", ()):
+        if (translated == en and tr.keep_source_text(en)) or (
+                tr.glossary_context_advisory(en, term_en)):
+            continue
         # A function word is never an enforceable glossary term, even when
         # present in an old exported prompt or supplied by a hostile agent.
         if tr.glossary_term_value(
@@ -497,7 +500,8 @@ def _batch_prompt(batch, *, retry_problems=None, lowercase_words=(),
                                   lowercase_words=lowercase_words,
                                   ambiguous_keys=ambiguous_keys,
                                   mainland_terms=taiwan) is not None
-                              and _term_appears(source, term[0]))]}
+                              and _term_appears(source, term[0])
+                              and not tr.glossary_context_advisory(source, term[0]))]}
         if "segment" in row:
             item["key"], item["segment"] = row["en"], row["segment"]
         items.append(item)
@@ -788,8 +792,9 @@ def _bounded_batches(rows):
     return out
 
 
-def _mod_todo(sc, known, index):
-    """Never put distinct mods' untrusted strings in the same model request."""
+def _mod_todo(sc, known, index, *, include_kept_source=False,
+              english_words=()):
+    """Never mix mods; importer may rebind signed old keep-source items."""
     from types import SimpleNamespace
     mods = defaultdict(list)
     for gap in sc.gaps:
@@ -800,7 +805,8 @@ def _mod_todo(sc, known, index):
     for mod, gaps in sorted(mods.items(), key=lambda item: item[0].casefold()):
         scoped = SimpleNamespace(gaps=gaps, parsed=sc.parsed)
         for part in tr.todo_batches(scoped, known=seen, size=DEFAULT_BATCH_SIZE,
-                                    index=index):
+                                    index=index, include_kept_source=include_kept_source,
+                                    english_words=english_words):
             rows = [{**row, "mod": mod} for row in part if row["en"] not in seen]
             result.extend(rows)
             seen.update(row["en"] for row in rows)
@@ -1088,7 +1094,8 @@ def _queue_plan(ctx, profile, *, scan=None, official_loader=None):
         en.casefold() for en, _zh in fresh_index.values())
     enforced_forms = fresh_index.forms
     active_index = fresh_index
-    todo = _mod_todo(sc, known=fresh, index=fresh_index)
+    todo = _mod_todo(sc, known=fresh, index=fresh_index,
+                     english_words=lowercase_words)
     state_path = Path(profile) / STATE_FILE
     previous = _json(state_path, {})
     if not isinstance(previous, dict):
@@ -1358,7 +1365,9 @@ def _current_scan_rows(plan):
         index, plan["learned_supported"],
         plan["support_evidence"]["enforced_values"])
     result = {}
-    for row in _mod_todo(plan["scan"], known={}, index=index):
+    for row in _mod_todo(plan["scan"], known={}, index=index,
+                         include_kept_source=True,
+                         english_words=plan["lowercase_words"]):
         source = row["en"]
         terms = tr.glossary_hits(source, index) if row["class"] == "EN" else []
         result[(source, row["mod"], row["class"])] = {
@@ -1853,6 +1862,7 @@ def _print_import_summary(summary, report):
         " answers/" + str(summary["bound_files"]) + " files" +
         "; key-fallback " + str(summary["fallback_accepted"]) +
         " answers/" + str(summary["fallback_files"]) + " files" +
+        "; kept-source " + str(summary["kept_source"]) +
         ("; gone reasons: " + ", ".join(
             key + "=" + str(value)
             for key, value in sorted(summary["gone_reasons"].items()))
@@ -1872,7 +1882,7 @@ def import_translation_answers(ctx, directory, *, scan=None,
            or not p.is_dir() for p in (in_dir, out_dir)):
         raise ValueError("unsafe translation queue in/out directory")
     profile = Path(ctx.profile_dir)
-    summary = {"accepted": 0, "rejected": 0, "missing": 0,
+    summary = {"accepted": 0, "kept_source": 0, "rejected": 0, "missing": 0,
                "stale": 0, "malformed": 0, "unchanged": 0,
                "covered": 0, "gone": 0, "gone_reasons": {},
                "book_glossary_advisories": 0,
@@ -2082,6 +2092,8 @@ def import_translation_answers(ctx, directory, *, scan=None,
             for key in accepted:
                 failures.append({"en": key, "reason": "MERGE_BATCH_REJECTED"})
             accepted = {}
+        kept_source_keys = sorted(key for key, value in accepted.items()
+                                  if key == value and tr.keep_source_text(key))
         if accepted:
             plan["learned"].update(accepted)
             plan["stale"].difference_update(accepted)
@@ -2092,6 +2104,7 @@ def import_translation_answers(ctx, directory, *, scan=None,
                 "entries": len(all_accepted), "source_sha256": current_rules,
                 "accepted_sha256": _digest(all_accepted)}
             summary["accepted"] += len(accepted)
+            summary["kept_source"] += len(kept_source_keys)
             summary["bound_accepted" if mode == "BOUND"
                     else "fallback_accepted"] += len(accepted)
             dictionary_dirty = True
@@ -2125,6 +2138,10 @@ def import_translation_answers(ctx, directory, *, scan=None,
             "source_sha256": current_rules,
             "answer_sha256": answer_sha,
             "accepted_keys": sorted(set(previously_accepted) | set(accepted)),
+            "kept_source_keys": sorted(set(
+                prior.get("kept_source_keys", ())
+                if isinstance(prior.get("kept_source_keys"), list) else ()
+            ) | set(kept_source_keys)),
             "answer_value_hashes": {key: _digest(value)
                                     for key, value in answers.items()},
             "rejected": {row["en"]: row["reason"] for row in failures
@@ -2261,7 +2278,8 @@ def translate_profile(ctx, *, state_dir=None, settings=None, scan=None,
         en.casefold() for en, _zh in indexed.values())
     enforced_forms = indexed.forms
     active_index = indexed
-    todo = _mod_todo(sc, known=fresh, index=indexed)
+    todo = _mod_todo(sc, known=fresh, index=indexed,
+                     english_words=lowercase_words)
     state_path = profile / STATE_FILE
     previous = _json(state_path, {})
     completed = previous.get("completed", {}) if isinstance(previous, dict) else {}
