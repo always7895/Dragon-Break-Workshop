@@ -1,6 +1,6 @@
 {
   "__policy__": {
-    "commit": "33b6a807409a2ff7163e0352cea5a5f2a141755a",
+    "commit": "ff5f00157d5e2d98da30cb712117376907e7e059",
     "generated_by": "modops.py plugin-light",
     "profile": "ModOps-Main"
   },
@@ -235,7 +235,7 @@
     "Afterlife.esp": {
       "light": true,
       "owners": [
-        "name:Afterlife - Resurrected 2.0.1 1.7.99+|archive:po3-Afterlife-v2.0.1.7z|sha256:",
+        "name:Afterlife - Resurrected 2.0.1 1.7.99+|archive:Afterlife.-.Resurrected.FOMOD.Installer.7z|sha256:",
         "name:zz - FastLean V8 Unified Taiwan CHT Overlay|archive:FastLean V8 Unified Taiwan CHT Overlay|sha256:"
       ],
       "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
@@ -849,7 +849,7 @@
     "DialogueHistory.esp": {
       "light": true,
       "owners": [
-        "name:Dialogue History 2.5.0 1.7.99+|archive:po3-DialogueHistory-v2.5.0.7z|sha256:"
+        "name:Dialogue History 2.5.0 1.7.99+|archive:Dialogue.History.FOMOD.Installer.7z|sha256:"
       ],
       "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
     },
@@ -1148,7 +1148,7 @@
     "FEC.esp": {
       "light": true,
       "owners": [
-        "name:Frozen Electrocuted Combustion 6.1.3 1.7.99+|archive:po3-FEC-v6.1.3.7z|sha256:",
+        "name:Frozen Electrocuted Combustion 6.1.3 1.7.99+|archive:Frozen.Electrocuted.Combustion.FOMOD.Installer.7z|sha256:",
         "name:zz - FastLean V8 Unified Taiwan CHT Overlay|archive:FastLean V8 Unified Taiwan CHT Overlay|sha256:"
       ],
       "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
@@ -2174,7 +2174,7 @@
     "PhotoMode.esp": {
       "light": true,
       "owners": [
-        "name:Photo Mode 3.0.4 1.7.99+|archive:po3-PhotoMode-v3.0.4.7z|sha256:"
+        "name:Photo Mode 3.0.4 1.7.99+|archive:PhotoMode.FOMOD.Installer.7z|sha256:"
       ],
       "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
     },
@@ -2495,7 +2495,7 @@
     "SandboxWhenIdle.esp": {
       "light": true,
       "owners": [
-        "name:Sandbox When Idle 1.5.0 1.7.99+|archive:po3-SandboxWhenIdle-v1.5.0.7z|sha256:",
+        "name:Sandbox When Idle 1.5.0 1.7.99+|archive:Sandbox.When.Idle.FOMOD.Installer.7z|sha256:",
         "name:zz - FastLean V8 Unified Taiwan CHT Overlay|archive:FastLean V8 Unified Taiwan CHT Overlay|sha256:"
       ],
       "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
