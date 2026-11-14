@@ -56,6 +56,7 @@ import zipfile
 from pathlib import Path
 
 import modops
+from modops_shared import inherited_temp_dir
 
 BRIDGE_SHA256 = "2b963bfee092db0c8e745932043e74b574070cd8d67a5ac7275d3e91d0abe35e"
 BRIDGE_VERSION = "2.3.6"
@@ -797,11 +798,11 @@ def install_bridge(archive, mo2_root):
     with _verified_archive(archive) as (package, members):
         plugins, target = _destination(mo2_root)
         paths = [str(plugins.joinpath(*parts)) for _, parts in members]
-        staging = None
+        stages = contextlib.ExitStack()
         try:
             plugins.mkdir(exist_ok=True)
             _no_links(target)
-            staging = Path(tempfile.mkdtemp(prefix=".mo2aibridge-", dir=plugins))
+            staging = stages.enter_context(inherited_temp_dir(plugins, ".mo2aibridge-"))
             for member, parts in members:
                 output = staging.joinpath(*parts)
                 output.parent.mkdir(parents=True, exist_ok=True)
@@ -825,5 +826,4 @@ def install_bridge(archive, mo2_root):
         except (OSError, zipfile.BadZipFile, NotImplementedError, RuntimeError, EOFError):
             raise BridgeError("Cannot safely install local bridge package") from None
         finally:
-            if staging is not None:
-                shutil.rmtree(staging, ignore_errors=True)
+            stages.close()

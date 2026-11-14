@@ -34,7 +34,7 @@ import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
 
-from modops_shared import atomic_replace_bytes, hash_file, read_json, terminate_tree
+from modops_shared import atomic_replace_bytes, hash_file, inherited_temp_dir, read_json, terminate_tree
 from modops_synthesis import run_synthesis
 from modops_synthesis_install import ensure_synthesis_bundle
 
@@ -3662,7 +3662,7 @@ def generate_cht_fill(ctx):
     mod_lines = without_fill(lines("modlist.txt"), True)
     plugin_lines = without_fill(lines("plugins.txt"))
     load_lines = without_fill(lines("loadorder.txt"))
-    with tempfile.TemporaryDirectory(prefix=".modops-cht-", dir=ctx.mo2) as temp:
+    with inherited_temp_dir(ctx.mo2, ".modops-cht-") as temp:
         temp = Path(temp)
         view = copy.copy(ctx)
         view.profile_dir = temp / "profile"
@@ -4053,6 +4053,65 @@ def deactivate_stale_cht_fill(ctx):
     return {"changed": changed, "collisions": sorted(names & other)}
 
 
+def _cht_acl_is_protected(folder):
+    """Query SE_DACL_PROTECTED rather than infer inheritance from ACL text."""
+    from ctypes import wintypes
+    advapi = ctypes.WinDLL("advapi32", use_last_error=True)
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    security = ctypes.c_void_p()
+    get_info = advapi.GetNamedSecurityInfoW
+    get_info.argtypes = (wintypes.LPWSTR, wintypes.DWORD, wintypes.DWORD,
+                         ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
+                         ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p))
+    get_info.restype = wintypes.DWORD
+    status = get_info(str(folder), 1, 4, None, None, None, None,
+                      ctypes.byref(security))
+    if status:
+        raise OSError(status, "GetNamedSecurityInfoW failed")
+    try:
+        control = wintypes.WORD()
+        revision = wintypes.DWORD()
+        get_control = advapi.GetSecurityDescriptorControl
+        get_control.argtypes = (ctypes.c_void_p, ctypes.POINTER(wintypes.WORD),
+                                ctypes.POINTER(wintypes.DWORD))
+        get_control.restype = wintypes.BOOL
+        if not get_control(security, ctypes.byref(control), ctypes.byref(revision)):
+            raise ctypes.WinError()
+        return bool(control.value & 0x1000)
+    finally:
+        local_free = kernel.LocalFree
+        local_free.argtypes = (ctypes.c_void_p,)
+        local_free.restype = ctypes.c_void_p
+        local_free(security)
+
+
+def repair_cht_fill_private_acl(ctx, *, runner=None, detector=None,
+                                windows=None, icacls=None):
+    """One-time advisory repair of an old, privately staged CHT output tree."""
+    folder = ctx.mo2 / "mods" / "ModOps - CHT Fill"
+    if windows is None:
+        windows = os.name == "nt"
+    if not windows or not folder.is_dir():
+        return False
+    executable = Path(icacls) if icacls is not None else (
+        Path(os.environ.get("SystemRoot", "C:/Windows")) / "System32" / "icacls.exe")
+    if not executable.is_file():
+        return False
+    try:
+        if not (detector or _cht_acl_is_protected)(folder):
+            return False
+        result = (runner or subprocess.run)(
+            [str(executable), str(folder), "/reset", "/T", "/Q"],
+            capture_output=True, text=True, timeout=60, check=False)
+        if result.returncode:
+            raise OSError(f"icacls exit {result.returncode}: {result.stderr[-300:]}")
+    except Exception as exc:
+        print(f"[cht] warning: private ACL reset failed: {type(exc).__name__}: {exc}")
+        return False
+    print("[cht] reset private ACL on ModOps - CHT Fill")
+    return True
+
+
 def go_cht_fill(ctx):
     try:
         return generate_cht_fill(ctx)
@@ -4214,9 +4273,34 @@ def restore_go_failure(ctx, tuning, snap):
                           ", ".join(restored))
 
 
-def post_cht_capacity_gate(ctx, capacity_fn):
+def annotate_plugin_light_mismatches(ctx, report, entries=None):
+    """Report cached capacity/header differences; never gate a successful install."""
+    from modops_stability import load_plugin_light_table, plugin_light_mismatches
+    try:
+        if "budget_measurement_error" in report:
+            error = str(report["budget_measurement_error"]).partition(":")[0]
+            print("[capacity] plugin-light mismatch check skipped: " +
+                  (error if error in ("OSError", "ValueError") else "ValueError"))
+            return report
+        if "budget_measurement" not in report:
+            if not load_plugin_light_table():
+                return report
+            raise ValueError("plugin budget measurement unavailable")
+        rows = plugin_light_mismatches(report["budget_measurement"])
+        if rows:
+            report["plugin_light_mismatches"] = rows
+            for row in rows:
+                print(f"[capacity] plugin-light mismatch: {row['plugin']} "
+                      f"recorded {row['recorded']} measured {row['measured']}")
+    except Exception as exc:
+        print(f"[capacity] plugin-light mismatch check skipped: {type(exc).__name__}")
+    return report
+
+
+def post_cht_capacity_gate(ctx, capacity_fn, entries=None):
     """Read-only final capacity check after a translator can change winners."""
     result = capacity_fn(ctx, fix=False)
+    annotate_plugin_light_mismatches(ctx, result, entries)
     write_json(ctx.profile_dir / "modops-capacity-post-cht.json", result)
     if result.get("over_capacity"):
         raise ModopsError("post-CHT plugin capacity exceeded; see modops-capacity-post-cht.json")
@@ -4779,6 +4863,7 @@ def run_go(args):
         print("[capacity] 254 full / 4096 light; flag only safe ESPs")
         cap=capacity(ctx,fix=True)
         refresh_grass()
+        annotate_plugin_light_mismatches(ctx, cap, entries)
         write_json(ctx.profile_dir/"modops-capacity.json",cap)
         if cap["over_capacity"]:
             raise ModopsError("plugin capacity exceeded; see modops-capacity.json")
@@ -4832,6 +4917,7 @@ def run_go(args):
             print("[loot] generated plugins changed; rerun capacity, SKSE gate and LOOT")
             new_cap=capacity(ctx,fix=True)
             refresh_grass()
+            annotate_plugin_light_mismatches(ctx, new_cap, entries)
             write_json(ctx.profile_dir/"modops-capacity.json",new_cap)
             if new_cap["over_capacity"]:
                 raise ModopsError("generated plugins exceed the plugin capacity")
@@ -4847,10 +4933,11 @@ def run_go(args):
         localize(ctx,entries)
         refresh_grass()
         print("[cht] generate Traditional Chinese fill after final LOOT")
+        repair_cht_fill_private_acl(ctx)
         go_cht_fill(ctx)
         refresh_grass()
         print("[capacity] post-translation read-only winner count")
-        post_cht_capacity_gate(ctx, capacity)
+        post_cht_capacity_gate(ctx, capacity, entries)
         entries, synthesis_result = apply_synthesis(ctx, entries, synthesis)
         if _synthesis_configured(synthesis):
             write_json(ctx.profile_dir / "modops-synthesis-status.json", synthesis_result)
@@ -5134,7 +5221,9 @@ def print_plugin_budget(prefix, budget, policy=None):
     print(f"[{prefix}] Plugin budget: full {budget['full']}/{full_limit}, light {budget['light']}/{light_limit}; "
           f"soft full {policy['soft_full']}, hard full {policy['hard_full']}, reserve {policy['reserve_full']}; "
           f"measured {budget['measured']}, assumed {budget['assumed']}, "
-          f"unreadable {budget['unreadable']}")
+          f"unreadable {budget['unreadable']}; "
+          f"recorded {budget.get('recorded', 0)} "
+          f"(full {budget.get('recorded_full', 0)}, light {budget.get('recorded_light', 0)})")
     if budget["full"] >= policy["soft_full"]:
         print(f"[{prefix}] WARNING: full plugin budget reached soft threshold {policy['soft_full']}")
     for name in budget.get("provisional_plugins", []):
@@ -5183,7 +5272,10 @@ def enforce_install_budget(ctx, entries):
           f"assumed {budget.get('assumed', 0)}: "
           f"full {budget.get('assumed_full', 0)}, "
           f"light {budget.get('assumed_light', 0)}; "
-          f"unreadable {budget.get('unreadable', 0)})")
+          f"unreadable {budget.get('unreadable', 0)}) "
+          f"(recorded {budget.get('recorded', 0)}: "
+          f"full {budget.get('recorded_full', 0)}, "
+          f"light {budget.get('recorded_light', 0)})")
     if budget["full"] > full_limit or budget["light"] > light_limit:
         from modops_compact import budget_compaction_projection
         certified = budget_compaction_projection(ctx, entries)
@@ -5903,6 +5995,27 @@ def run_translate_model_command(args):
         return 1 if result["status"] == "OFF" else 0
 
 
+def run_plugin_light_command(args):
+    """Inspect installed catalogue plugins without writing unless --write is explicit."""
+    from modops_stability import plugin_light_inventory, plugin_light_path
+    ctx = Context(args)
+    catalogue = load_json(ctx.catalogue)
+    if not isinstance(catalogue, dict) or not isinstance(catalogue.get("entries"), list):
+        raise ModopsError("plugin-light requires a catalogue entries list")
+    if any(not isinstance(row, dict) for row in catalogue["entries"]):
+        raise ModopsError("plugin-light catalogue contains a non-object entry")
+    entries = [row for row in catalogue["entries"] if row.get("enabled", True)]
+    table, counts = plugin_light_inventory(ctx, entries)
+    print(f"[plugin-light] light {counts['light']}, full {counts['full']}, "
+          f"not found {counts['not_found']}, unreadable {counts['unreadable']}, "
+          f"left out {counts['left_out']}")
+    if args.write:
+        target = plugin_light_path()
+        write_json(target, table)
+        print(f"[plugin-light] wrote {target}")
+    return 0
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     size_parent = argparse.ArgumentParser(add_help=False)
@@ -5931,6 +6044,15 @@ def main(argv=None):
     for option in ("mo2", "game-root", "ini-dir", "downloads",
                    "download-cache", "backup-dir", "tools-dir"):
         translate_cli.add_argument("--" + option)
+    plugin_light = subs.add_parser("plugin-light",
+                                   help="read installed plugin classes; --write records a bound table")
+    plugin_light.add_argument("--write", action="store_true")
+    plugin_light.add_argument("--profile", default="ModOps-Main")
+    plugin_light.add_argument("--catalog",
+                              default=str(ROOT / "config" / "modlist-catalog.json"))
+    for option in ("mo2", "game-root", "ini-dir", "downloads",
+                   "download-cache", "backup-dir", "tools-dir"):
+        plugin_light.add_argument("--" + option)
     stability = {"capacity", "tune", "skse-scan", "loot", "soak",
                  "grass", "baseline", "preflight", "compat"}
     for command in ("go", "update", "conflicts", "xedit-check", *sorted(stability)):
@@ -6083,6 +6205,8 @@ def main(argv=None):
             return run_add(args)
         if args.command == "requirements":
             return run_requirements_dry_run(args)
+        if args.command == "plugin-light":
+            return run_plugin_light_command(args)
         if args.command == "restore-compact":
             from modops_compact import restore_compact_cli
             print(json.dumps(restore_compact_cli(Context(args), args.plugin,

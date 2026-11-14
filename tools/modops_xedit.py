@@ -10,6 +10,7 @@ evidence, not a zero MO2 status alone, is required by the controller.
 from __future__ import annotations
 
 import codecs
+import contextlib
 import hashlib
 import locale
 import os
@@ -23,6 +24,7 @@ import uuid
 
 import modops
 from modops_conflicts import ordered_mods, plugin_paths
+from modops_shared import inherited_temp_dir
 
 
 PIN = {
@@ -81,8 +83,9 @@ def ensure_xedit(ctx) -> Path:
         tools.mkdir(parents=True, exist_ok=True)
         modops.download_verified(PIN["url"], archive, PIN["sha256"])
         modops.check_hash(archive, PIN["sha256"])
-        staging = Path(tempfile.mkdtemp(prefix=".xedit-stage-", dir=tools))
+        stages = contextlib.ExitStack()
         try:
+            staging = stages.enter_context(inherited_temp_dir(tools, ".xedit-stage-"))
             seven_zip = None if archive.suffix.lower() == ".zip" else modops.ensure_7zip(ctx)
             modops.extract(archive, staging, seven_zip)
             candidates = [p for p in staging.rglob("*")
@@ -107,7 +110,7 @@ def ensure_xedit(ctx) -> Path:
                     shutil.copy2(item, destination)
             os.replace(published, exe)
         finally:
-            shutil.rmtree(staging)
+            stages.close()
     modops.check_hash(exe, PIN["exe_sha256"])
     return exe
 

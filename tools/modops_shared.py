@@ -5,9 +5,47 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import secrets
+import shutil
+import stat
 import subprocess
+import sys
 import tempfile
+from contextlib import contextmanager
 from pathlib import Path
+
+
+@contextmanager
+def inherited_temp_dir(parent, prefix):
+    """Stage publishable folders with the parent's DACL, not tempfile's 0o700."""
+    parent = Path(parent)
+    if not isinstance(prefix, str) or not prefix or "/" in prefix or "\\" in prefix:
+        raise ValueError("invalid inherited temporary directory prefix")
+    for _ in range(32):
+        stage = parent / (prefix + secrets.token_hex(10))
+        try:
+            os.mkdir(stage)  # No mode: Windows inherits the parent's security descriptor.
+            break
+        except FileExistsError:
+            continue
+    else:
+        raise FileExistsError("could not allocate inherited temporary directory")
+
+    def unlock(func, path, _exc):
+        os.chmod(path, stat.S_IREAD | stat.S_IWRITE | stat.S_IEXEC)
+        func(path)
+
+    try:
+        yield stage
+    finally:
+        original = sys.exc_info()[1]
+        try:
+            shutil.rmtree(stage, onerror=unlock)
+        except Exception as exc:
+            message = f"could not clean inherited staging directory {stage}: {exc}"
+            if original is not None and hasattr(original, "add_note"):
+                original.add_note(message)
+            print(f"[temp] warning: {message}", file=sys.stderr)
 
 
 def hash_file(path: Path, algorithm: str = "sha256") -> str:

@@ -19,13 +19,15 @@ class PluginBudgetSmoke(FakeMO2, unittest.TestCase):
         (self.ctx.profile_dir / "modlist.txt").write_text(
             "\n".join(lines) + "\n", encoding="utf-8")
 
-    def assert_budget(self, result, *, full, light, measured, assumed, unreadable, safe):
+    def assert_budget(self, result, *, full, light, measured, assumed, unreadable, safe, recorded=0):
         self.assertEqual(full, result["full"])
         self.assertEqual(light, result["light"])
         self.assertEqual(measured, result["measured"])
+        self.assertEqual(recorded, result["recorded"])
         self.assertEqual(assumed, result["assumed"])
         self.assertEqual(unreadable, result["unreadable"])
-        self.assertEqual(full + light, measured + assumed + unreadable)
+        self.assertEqual(recorded, result["recorded_full"] + result["recorded_light"])
+        self.assertEqual(full + light, measured + recorded + assumed + unreadable)
         self.assertEqual(safe, result["safe_esl_candidates"])
         self.assertEqual(full - safe, result["projected_full"])
         self.assertEqual(light + safe, result["projected_light"])

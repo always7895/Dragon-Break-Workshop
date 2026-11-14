@@ -19,6 +19,7 @@ class FakeMO2:
         self.settings = mock.patch.dict(os.environ, {
             "MODOPS_LOCAL_SETTINGS": str(self.base / "absent.json"),
             "MODOPS_RULES": str(self.base / "rules.json"),
+            "MODOPS_PLUGIN_LIGHT": str(self.base / "absent-plugin-light.json"),
             "MODOPS_BROWSER_DOWNLOADS": str(self.base / "BrowserDownloads"),
             "MODOPS_SKIP_JOB_CHECK": "1",
         })

@@ -199,7 +199,7 @@ class ProvisioningTests(unittest.TestCase):
         def build(work, output, manifest):
             self.populate(output)
         with mock.patch.object(installer, "_build", side_effect=build), \
-             mock.patch.object(installer.tempfile.TemporaryDirectory, "cleanup", side_effect=OSError("locked")):
+             mock.patch("modops_shared.shutil.rmtree", side_effect=OSError("locked")):
             spec = installer.ensure_synthesis_bundle(self.ctx)
         root = Path(spec["root"])
         self.assertEqual(installer._tree(root), self.manifest["files"])
@@ -209,7 +209,7 @@ class ProvisioningTests(unittest.TestCase):
             self.populate(output)
             (output / "extra").write_bytes(b"unexpected")
         with mock.patch.object(installer, "_build", side_effect=build), \
-             mock.patch.object(installer.tempfile.TemporaryDirectory, "cleanup", side_effect=OSError("locked")):
+             mock.patch("modops_shared.shutil.rmtree", side_effect=OSError("locked")):
             with self.assertRaises(ValueError) as error:
                 installer.ensure_synthesis_bundle(self.ctx)
         self.assertTrue(error.exception.__notes__)

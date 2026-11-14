@@ -5,6 +5,7 @@ Nothing is downloaded, built or executed until ensure_synthesis_bundle is called
 """
 from __future__ import annotations
 
+import contextlib
 import ctypes
 import errno
 import hashlib
@@ -19,7 +20,7 @@ import tempfile
 import urllib.request
 from xml.sax.saxutils import quoteattr
 
-from modops_shared import hash_file
+from modops_shared import hash_file, inherited_temp_dir
 
 _ROOT = Path(__file__).resolve().parent.parent
 _MANIFEST = _ROOT / "config" / "synthesis-cli-lock.json"
@@ -225,30 +226,15 @@ def ensure_synthesis_bundle(ctx):
         _verify(root, manifest)
         return spec
     tools.mkdir(parents=True, exist_ok=True)
-    stage = tempfile.TemporaryDirectory(prefix=".synthesis-stage-", dir=str(tools))
-    published = False
+    stage = contextlib.ExitStack()
     try:
-        work = Path(stage.name)
+        work = stage.enter_context(inherited_temp_dir(tools, ".synthesis-stage-"))
         output = work / "bundle"
         _build(work, output, manifest)
         _verify(output, manifest)
         if root.exists() or root.is_symlink():
             raise FileExistsError(f"Synthesis destination appeared during provisioning: {root}")
         _publish(output, root)
-        published = True
     finally:
-        failure = sys.exc_info()[1]
-        try:
-            try:
-                stage.cleanup()
-            except OSError:
-                # A transient file lock can disappear before the second attempt.
-                stage.cleanup()
-        except OSError as cleanup_error:
-            if failure is not None:
-                failure.add_note(f"Could not clean Synthesis staging directory {stage.name}: {cleanup_error}")
-            else:
-                state = "published bundle remains at " + str(root) if published else "bundle was not published"
-                print(f"[synthesis] warning: could not clean staging directory {stage.name}; {state}: {cleanup_error}",
-                      file=sys.stderr)
+        stage.__exit__(*sys.exc_info())
     return spec

@@ -21,7 +21,7 @@ import time
 from collections import defaultdict
 from pathlib import Path
 
-from modops_shared import atomic_replace_bytes, hash_file, terminate_tree
+from modops_shared import atomic_replace_bytes, hash_file, inherited_temp_dir, terminate_tree
 
 FULL_LIMIT = 254
 LIGHT_LIMIT = 4096
@@ -108,6 +108,200 @@ def eligibility(info: dict):
     return True, "ELIGIBLE"
 
 
+PLUGIN_LIGHT_RULE_FIELDS = ("clear_esl_flags", "variant_subdir",
+                            "fomod_choices", "fomod_preferences")
+PLUGIN_LIGHT_SUFFIXES = (".esp", ".esm", ".esl")
+
+
+def plugin_owner_id(entry):
+    """Bind a catalogue entry to its exact archive, even without Nexus IDs."""
+    modid, fileid = entry.get("modid"), entry.get("fileid")
+    if modid is not None and fileid is not None:
+        return f"{modid}:{fileid}"
+    return (f"name:{entry.get('name') or ''}|archive:{entry.get('archive') or ''}|"
+            f"sha256:{entry.get('sha256') or ''}")
+
+
+def plugin_light_rules_hash(rules, entries):
+    """Hash only install-byte rule inputs applicable to the plugin's owners."""
+    keyed = defaultdict(list)
+    for entry in entries:
+        scoped = _modops().install_rule_inputs(rules, {"name": "", **entry})
+        values = {name: scoped[name] for name in PLUGIN_LIGHT_RULE_FIELDS if name in scoped}
+        if values:
+            keyed[plugin_owner_id(entry)].append(values)
+    canonical = {}
+    for owner, values in keyed.items():
+        ordered = sorted(values, key=lambda value: json.dumps(
+            value, sort_keys=True, ensure_ascii=False, separators=(",", ":")))
+        canonical[owner] = ordered[0] if len(ordered) == 1 else ordered
+    payload = json.dumps(canonical, sort_keys=True, ensure_ascii=False,
+                         separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()
+
+
+def plugin_light_path():
+    return Path(os.environ.get("MODOPS_PLUGIN_LIGHT") or
+                _modops().ROOT / "config" / "plugin-light.json")
+
+
+def _plugin_light_name(name):
+    return (isinstance(name, str) and bool(name) and "/" not in name and
+            chr(92) not in name and Path(name).suffix.casefold() in PLUGIN_LIGHT_SUFFIXES)
+
+
+def load_plugin_light_table(path=None):
+    """An absent, malformed, or ambiguous optional class table is never trusted."""
+    try:
+        data = json.loads(Path(path or plugin_light_path()).read_text(encoding="utf-8-sig"))
+    except (OSError, UnicodeError, ValueError, TypeError):
+        return {}
+    if not isinstance(data, dict) or not isinstance(data.get("plugins"), dict):
+        return {}
+    rows = data["plugins"]
+    occurrences = defaultdict(int)
+    for name in rows:
+        if _plugin_light_name(name):
+            occurrences[name.casefold()] += 1
+    accepted = {}
+    for name, value in rows.items():
+        if not _plugin_light_name(name) or occurrences[name.casefold()] != 1:
+            continue
+        if (not isinstance(value, dict) or type(value.get("light")) is not bool or
+                not isinstance(value.get("owners"), list) or
+                any(not isinstance(owner, str) for owner in value["owners"]) or
+                not isinstance(value.get("rules"), str)):
+            continue
+        accepted[name.casefold()] = {"name": name, "light": value["light"],
+                                     "owners": list(value["owners"]),
+                                     "rules": value["rules"]}
+    return accepted
+
+
+def installed_plugin_sources(ctx, entries):
+    """Visible winner first; otherwise an installed-but-inactive owner file."""
+    from modops_conflicts import ordered_mods, plugin_paths
+    visible = plugin_paths(ctx.mo2, ctx.game, ordered_mods(ctx.profile_dir))
+    observations = []
+    for row in entries:
+        if not row.get("enabled", True) or not isinstance(row.get("name"), str):
+            continue
+        folder = ctx.mo2 / "mods" / row["name"]
+        if not folder.is_dir():
+            continue
+        present = {p.name.casefold(): p for p in folder.iterdir()
+                   if p.is_file() and p.suffix.casefold() in PLUGIN_LIGHT_SUFFIXES}
+        for plugin in row.get("plugins", []):
+            if not isinstance(plugin, str):
+                continue
+            found = present.get(plugin.casefold())
+            if found is None:
+                continue
+            observations.append((plugin, row["name"], found))
+            visible.setdefault(plugin.casefold(),
+                               {"name": found.name, "path": found, "provider": row["name"]})
+    overwrite = ctx.mo2 / "overwrite"
+    if overwrite.is_dir():
+        for path in sorted(overwrite.iterdir()):
+            if path.is_file() and path.suffix.lower() in PLUGIN_LIGHT_SUFFIXES:
+                visible[path.name.casefold()] = {
+                    "name": path.name, "path": path, "provider": "<overwrite>"}
+    return visible, observations
+
+
+def _plugin_light_commit():
+    """Read HEAD without consulting or changing the Git index."""
+    try:
+        done = subprocess.run(["git", "-C", str(_modops().ROOT), "rev-parse", "HEAD"],
+                              capture_output=True, text=True, timeout=5, check=False)
+        head = done.stdout.strip()
+        if done.returncode == 0 and re.fullmatch(r"[0-9a-fA-F]{40}", head):
+            return head.lower()
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return "unknown"
+
+
+def plugin_light_inventory(ctx, entries):
+    """Read installed catalogue-plugin headers; exclude ambiguous owner classes."""
+    visible, observations = installed_plugin_sources(ctx, entries)
+    owners, names, installed = defaultdict(list), {}, defaultdict(list)
+    for row in entries:
+        if not isinstance(row, dict) or not row.get("enabled", True):
+            continue
+        for name in row.get("plugins", []):
+            if not _plugin_light_name(name):
+                continue
+            key = name.casefold()
+            owners[key].append(row)
+            names.setdefault(key, name)
+    for name, provider, path in observations:
+        installed[name.casefold()].append(path)
+    counts = {"light": 0, "full": 0, "not_found": 0,
+              "unreadable": 0, "left_out": 0}
+    plugins = {}
+    pending_owners = {}
+
+    def pending_owner(row):
+        identity = id(row)
+        if identity not in pending_owners:
+            name = row.get("name")
+            pending = not isinstance(name, str)
+            if not pending:
+                folder = ctx.mo2 / "mods" / name
+                if folder.is_dir():
+                    try:
+                        receipt = folder / ".modops-install.json"
+                        if receipt.is_file():
+                            meta = _modops().load_json(receipt)
+                            if not isinstance(meta, dict):
+                                raise ValueError("invalid install receipt")
+                            pending = (meta.get("install_rule_inputs", {}) !=
+                                       _modops().install_rule_inputs(ctx.rules, row))
+                        if not pending:
+                            pending = _modops().requires_install(ctx, row)
+                    except (OSError, ValueError):
+                        pending = True
+            pending_owners[identity] = pending
+        return pending_owners[identity]
+
+    for key in sorted(names):
+        winner = visible.get(key)
+        if winner is None:
+            counts["not_found"] += 1
+            continue
+        if any(pending_owner(row) for row in owners[key]):
+            counts["left_out"] += 1
+            continue
+        inspected = {}
+        for path in [winner["path"]] + installed[key]:
+            inspected.setdefault(str(path.resolve()).casefold(), path)
+        classes = set()
+        unreadable = False
+        for path in inspected.values():
+            try:
+                _, flags = _read_header(path)
+            except (OSError, ValueError, struct.error):
+                unreadable = True
+                break
+            classes.add(path.suffix.lower() == ".esl" or bool(flags & LIGHT_FLAG))
+        if unreadable or not classes:
+            counts["unreadable"] += 1
+            continue
+        if len(classes) != 1:
+            counts["left_out"] += 1
+            continue
+        light = next(iter(classes))
+        plugins[names[key]] = {
+            "light": light,
+            "owners": sorted(plugin_owner_id(row) for row in owners[key]),
+            "rules": plugin_light_rules_hash(ctx.rules, owners[key])}
+        counts["light" if light else "full"] += 1
+    return {"__policy__": {"generated_by": "modops.py plugin-light",
+                            "commit": _plugin_light_commit(), "profile": ctx.profile},
+            "plugins": plugins}, counts
+
+
 def measure_plugin_budget(ctx, entries):
     """Measure winning headers for selected plugins without changing any files.
 
@@ -115,8 +309,6 @@ def measure_plugin_budget(ctx, entries):
     headers count as full. Only successfully scanned, eligible MO2 ESPs are
     included in the projected safe flags.
     """
-    from modops_conflicts import ordered_mods, plugin_paths
-
     identities = {name.casefold(): {"name": name, "light": False, "unknown": False}
                   for name in _modops().BASE_MASTERS}
     owners = defaultdict(list)
@@ -141,12 +333,12 @@ def measure_plugin_budget(ctx, entries):
                 identities[key] = {"name": name, "light": metadata_light is True,
                                    "unknown": metadata_light is None}
 
-    visible = {}
+    visible, installed_observations = {}, []
     if ctx is not None:
         for name in _modops().implicit_game_plugins(ctx):
             identities.setdefault(name.casefold(),
                                   {"name": name, "light": False, "unknown": False})
-        visible = plugin_paths(ctx.mo2, ctx.game, ordered_mods(ctx.profile_dir))
+        visible, installed_observations = installed_plugin_sources(ctx, entries)
         # Even a manual active plugin outside the catalogue uses an engine
         # slot; a missing header is conservatively assumed full.
         list_file = ctx.profile_dir / "plugins.txt"
@@ -156,44 +348,17 @@ def measure_plugin_budget(ctx, entries):
                     name = line[1:].strip()
                     identities.setdefault(name.casefold(), {
                         "name": name, "light": False, "unknown": True})
-        # Read installed headers regardless of the current profile toggle.
-        # An inactive mod remains physically installed and should not become
-        # a fictitious full-plugin reservation solely because MO2 disabled it.
-        installed_observations = []
-        for row in entries:
-            if not row.get("enabled", True) or not isinstance(row.get("name"), str):
-                continue
-            folder = ctx.mo2 / "mods" / row["name"]
-            if not folder.is_dir():
-                continue
-            present = {p.name.casefold(): p for p in folder.iterdir()
-                       if p.is_file() and p.suffix.casefold() in (".esp", ".esm", ".esl")}
-            for plugin in row.get("plugins", []):
-                if not isinstance(plugin, str):
-                    continue
-                found = present.get(plugin.casefold())
-                if found is None:
-                    continue
-                installed_observations.append((plugin, row["name"], found))
-                # The observed active winner retains precedence. Pending
-                # higher-priority replacements still use the pending test below.
-                visible.setdefault(plugin.casefold(),
-                                   {"name": found.name, "path": found, "provider": row["name"]})
-        overwrite = ctx.mo2 / "overwrite"
-        if overwrite.is_dir():
-            for path in sorted(overwrite.iterdir()):
-                if path.is_file() and path.suffix.lower() in (".esp", ".esm", ".esl"):
-                    visible[path.name.casefold()] = {
-                        "name": path.name, "path": path, "provider": "<overwrite>"}
 
-    result = {"full": 0, "light": 0, "measured": 0, "assumed": 0,
+    recorded_table = load_plugin_light_table() if ctx is not None else {}
+    result = {"full": 0, "light": 0, "measured": 0, "recorded": 0, "assumed": 0,
               "measured_full": 0, "measured_light": 0,
+              "recorded_full": 0, "recorded_light": 0,
               "assumed_full": 0, "assumed_light": 0,
-              "installed_headers_observed": [],
+              "installed_headers_observed": [], "measured_plugin_classes": [],
               "unreadable": 0, "safe_esl_candidates": 0, "scan_failures": [],
               "unreadable_headers": [], "safe_esl_plugins": [],
               "provisional_plugins": []}
-    for plugin, provider, path in locals().get("installed_observations", ()):
+    for plugin, provider, path in installed_observations:
         try:
             _, flags = _read_header(path)
             result["installed_headers_observed"].append({
@@ -237,13 +402,27 @@ def measure_plugin_budget(ctx, entries):
             item = None
             if not pending:
                 pending = owners[key]
+        record = None
         if item is None:
-            result["assumed"] += 1
-            light = (all(row.get("light") is True for row in pending)
-                     if pending else identity["light"])
-            if (any(row.get("light") is None for row in pending)
-                    if pending else identity["unknown"]):
-                result["provisional_plugins"].append(identity["name"])
+            # Explicit catalogue full classifications always override a record.
+            explicit_full = any(row.get("light") is False for row in owners[key])
+            if owners[key] and not explicit_full:
+                candidate = recorded_table.get(key)
+                if (candidate is not None and
+                        candidate["owners"] == sorted(plugin_owner_id(row) for row in owners[key]) and
+                        candidate["rules"] == plugin_light_rules_hash(ctx.rules, owners[key])):
+                    record = candidate
+            if record is not None:
+                result["recorded"] += 1
+                light = record["light"]
+            else:
+                result["assumed"] += 1
+                light = (not explicit_full and
+                         (all(row.get("light") is True for row in pending)
+                          if pending else identity["light"]))
+                if (any(row.get("light") is None for row in pending)
+                        if pending else identity["unknown"]):
+                    result["provisional_plugins"].append(identity["name"])
         else:
             path = item["path"]
             try:
@@ -256,6 +435,8 @@ def measure_plugin_budget(ctx, entries):
             else:
                 result["measured"] += 1
                 light = path.suffix.lower() == ".esl" or bool(flags & LIGHT_FLAG)
+                result["measured_plugin_classes"].append(
+                    {"plugin": identity["name"], "light": light})
                 if not light and not flags & 1 and path.suffix.lower() == ".esp" and item["provider"]:
                     try:
                         info = scan_formids(path)
@@ -269,7 +450,10 @@ def measure_plugin_budget(ctx, entries):
                             result["safe_esl_plugins"].append(identity["name"])
         result["light" if light else "full"] += 1
         if item is None:
-            result["assumed_light" if light else "assumed_full"] += 1
+            if record is None:
+                result["assumed_light" if light else "assumed_full"] += 1
+            else:
+                result["recorded_light" if light else "recorded_full"] += 1
         elif "light" in locals():
             # Header-invalid installed plugins are conservative full, but are
             # neither a successful measurement nor an assumed missing file.
@@ -278,6 +462,26 @@ def measure_plugin_budget(ctx, entries):
     result["projected_full"] = result["full"] - result["safe_esl_candidates"]
     result["projected_light"] = result["light"] + result["safe_esl_candidates"]
     return result
+
+
+def plugin_light_mismatches(measurement):
+    """Compare recorded classes to an existing capacity measurement, without rescanning."""
+    if (not isinstance(measurement, dict) or
+            not isinstance(measurement.get("measured_plugin_classes"), list)):
+        raise ValueError("plugin budget measurement unavailable")
+    table = load_plugin_light_table()
+    if not table:
+        return []
+    measured = measurement["measured_plugin_classes"]
+    differences = []
+    for row in measured:
+        saved = table.get(row["plugin"].casefold())
+        if saved is not None and saved["light"] != row["light"]:
+            differences.append({
+                "plugin": row["plugin"],
+                "recorded": "light" if saved["light"] else "full",
+                "measured": "light" if row["light"] else "full"})
+    return sorted(differences, key=lambda row: row["plugin"].casefold())
 
 
 def _capacity_generated_provider(ctx, provider):
@@ -395,6 +599,8 @@ def capacity(ctx, *, fix=False, snapshot_fn=None):
                                   "light": m["measured_light"]}
             result["assumed"] = {"total": m["assumed"], "full": m["assumed_full"],
                                  "light": m["assumed_light"]}
+            result["recorded"] = {"total": m["recorded"], "full": m["recorded_full"],
+                                  "light": m["recorded_light"]}
         except (OSError, ValueError) as exc:
             result["budget_measurement_error"] = f"{type(exc).__name__}: {exc}"
 
@@ -2229,8 +2435,7 @@ def grass_precache(ctx, *, execute=False, timeout_seconds=3600):
     except FileExistsError as exc:
         raise ValueError("grass generation already owned; inspect stale lock before retrying") from exc
     try:
-        with tempfile.TemporaryDirectory(prefix="grass-", dir=work) as temp:
-            run = Path(temp)
+        with inherited_temp_dir(work, "grass-") as run:
             staged = run / "Grass Cache"
             out = staged / "Grass"
             out.mkdir(parents=True)

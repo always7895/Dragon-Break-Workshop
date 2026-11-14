@@ -69,6 +69,18 @@ class ChtFillGoSmoke(FakeMO2, unittest.TestCase):
         self.assertEqual(expected_plugins, after["plugins.txt"])
         self.assertEqual(before["loadorder.txt"], after["loadorder.txt"])
 
+    def test_publish_stages_with_parent_acl_inheritance(self):
+        from modops_shared import inherited_temp_dir
+        with mock.patch.object(modops, "inherited_temp_dir",
+                               wraps=inherited_temp_dir) as staged:
+            result = modops.generate_cht_fill(self.ctx)
+        self.assertFalse(result["cached"])
+        staged.assert_called_once_with(self.mo2, ".modops-cht-")
+        self.assertEqual(set(result["plugins"]),
+                         {path.name for path in self.output.iterdir()
+                          if path.suffix.lower() in (".esp", ".esm", ".esl")})
+        self.assertTrue(self.output.is_dir())
+
     def test_real_pipeline_cache_and_exclusion(self):
         with mock.patch.object(tr, "cht_pipeline", wraps=tr.cht_pipeline) as pipeline:
             first = modops.generate_cht_fill(self.ctx)

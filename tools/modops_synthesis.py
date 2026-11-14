@@ -28,7 +28,7 @@ import subprocess
 import tempfile
 
 from modops_conflicts import ordered_mods, read_tes4, iter_records
-from modops_shared import terminate_tree
+from modops_shared import inherited_temp_dir, terminate_tree
 
 SOURCE_COMMIT = "d8150fb29d544216081e37e2704e56e3b48460f7"
 CLI_TYPE = "Synthesis.Bethesda.Execution.Settings.CliPatcherSettings, Synthesis.Bethesda.Execution"
@@ -549,8 +549,7 @@ def run_synthesis(ctx, config):
     work.mkdir(parents=True, exist_ok=True)
     owner = _acquire_lock(work)
     try:
-        with tempfile.TemporaryDirectory(prefix="synthesis-", dir=work) as temp:
-            run = Path(temp)
+        with inherited_temp_dir(work, "synthesis-") as run:
             staged = run / "output"
             staged.mkdir()
             snapshot = _modops().snapshot(ctx, mods=[output_name])
