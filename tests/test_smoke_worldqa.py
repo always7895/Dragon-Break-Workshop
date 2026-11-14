@@ -1124,7 +1124,7 @@ class ProbeFlowSmoke(WorldQaSmoke):
                   loaded=True, forbid_win32=False, dump_files=None, stop=None, walk_hook=None, coc=None,
                   qa_error=None, stale=False, mo2_busy=False, coc_failure=None, advisor_client=None,
                   settle=0, idle=0, flip_foreground_on_enter=False, report=False,
-                  ime_guard_factory=None, responsive=None):
+                  ime_guard_factory=None, responsive=None, screenshots_override=None):
         calls = {"scan": [], "mouse": []}
         profile = self.ctx.profile_dir
         for name, data in (("modlist.txt", b"# header\n+ModA\n-ModC\n"), ("plugins.txt", b"*A.esp\n")):
@@ -1267,8 +1267,9 @@ class ProbeFlowSmoke(WorldQaSmoke):
             self.addCleanup(p.stop)
         run = wq.world_qa if report else wq.live_world_probe
         result = run(self.ctx, walk_seconds=7, idle_seconds=idle,
-                     screenshots=advisor_client is not None, review=advisor_client is not None,
-                     advisor_client=advisor_client)
+                     screenshots=(advisor_client is not None if screenshots_override is None
+                                  else screenshots_override),
+                     review=advisor_client is not None, advisor_client=advisor_client)
         return result, calls
 
     def test_ime_retry_at_responsive_menu_settle_succeeds_before_walk(self):
@@ -1360,6 +1361,47 @@ class ProbeFlowSmoke(WorldQaSmoke):
         result, _calls = self.run_probe(pids=lambda: {4242}, calibrated=True)
         self.assertEqual(("PASS", "ALIVE"), (result["status"], result["reason"]))
         self.assertTrue(result["verified"])
+
+    def test_run_recaptures_occluded_walk_before_idle_and_preserves_all_files(self):
+        bright = WorldCalibrationSmoke.synthetic_image(reverse=True)
+        dim = copy.deepcopy(bright)
+        dim["mean_luma"], dim["spread_luma"] = 5.98, 3.01
+        images = {"after-walk": dim, "after-walk-recovery-1": dim,
+                  "after-walk-recovery-2": bright}
+        def fake_capture(pid, path, **kwargs):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"synthetic screenshot")
+            return {"path": str(path), "image": copy.deepcopy(images.get(path.stem, bright)),
+                    "size": [64, 36]}
+        with mock.patch.object(wq, "capture_window", side_effect=fake_capture):
+            result, calls = self.run_probe(pids=lambda: {4242}, calibrated=True,
+                                           screenshots_override=True)
+        self.assertIn("walk", result, repr(result))
+        recovery = result["walk"]["occlusion_recovery"]
+        self.assertEqual((True, 2, True),
+                         (recovery["triggered"], recovery["attempts"], recovery["recovered"]))
+        self.assertEqual(["arrival", "after-walk-occluded-1",
+                          "after-walk-occluded-2", "after-walk", "final"],
+                         [row["label"] for row in result["screenshots"]])
+        self.assertEqual(bright, next(row["image"] for row in result["screenshots"]
+                                      if row["label"] == "after-walk"))
+        self.assertEqual(2, sum((scan, up) == (wq.SCAN["S"], False)
+                                for scan, up in calls["scan"]))
+        self.assertTrue(all(Path(row["path"]).is_file() for row in result["screenshots"]))
+        self.assertEqual("idle_start", result["evidence"]["calibration"]["samples"][-2]["label"]
+                         if len(result["evidence"]["calibration"]["samples"]) >= 2
+                         else "idle_start")
+        self.assert_inis_restored()
+
+    def test_run_without_screenshots_never_attempts_occlusion_recovery(self):
+        with mock.patch.object(wq, "recover_after_walk_occlusion",
+                               side_effect=AssertionError("screenshots are disabled")) as recovery:
+            result, calls = self.run_probe(pids=lambda: {4242}, calibrated=True,
+                                           screenshots_override=False)
+        recovery.assert_not_called()
+        self.assertNotIn("occlusion_recovery", result["walk"])
+        self.assertEqual([], result["screenshots"])
+        self.assertNotIn(wq.SCAN["S"], [code for code, up in calls["scan"]])
 
     def test_no_signal_is_a_timeout_not_a_crash_and_sends_no_input(self):
         result, calls = self.run_probe(pids=lambda: {4242}, signal=False, calibrated=True)

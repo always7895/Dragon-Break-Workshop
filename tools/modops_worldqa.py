@@ -439,7 +439,7 @@ class ForegroundLost(Exception):
         self.owner_input_at_loss = owner_input_at_loss
 
 
-SCAN = {"W": 0x11, "LShift": 0x2A, "LCtrl": 0x1D, "F12": 0x58, "Enter": 0x1C}
+SCAN = {"W": 0x11, "S": 0x1F, "LShift": 0x2A, "LCtrl": 0x1D, "F12": 0x58, "Enter": 0x1C}
 
 
 def _foreground_pid():
@@ -1931,6 +1931,73 @@ def walk_phase(sender, seconds, check, *, stamp=None, on_action=None, recovery=N
     return result
 
 
+def after_walk_occluded(capture):
+    """Only a recovery trigger; calibration acceptance thresholds are unchanged."""
+    if not isinstance(capture, dict) or "path" not in capture:
+        return True
+    frame = capture.get("image")
+    if not isinstance(frame, dict):
+        return True
+    mean, spread = frame.get("mean_luma"), frame.get("spread_luma")
+    if (type(mean) not in (int, float) or type(spread) not in (int, float)
+            or not math.isfinite(mean) or not math.isfinite(spread)):
+        return True
+    try:
+        _paired_grids(frame, frame)
+    except (ValueError, TypeError, AttributeError):
+        return True
+    return (mean < 2 * WORLD_BLACK_FLOOR_LUMA or
+            spread < 2 * WORLD_BLACK_FLOOR_SPREAD)
+
+
+def recover_after_walk_occlusion(sender, first, capture, health_check, settle):
+    """Up to four guarded backoffs and turns. Never steal foreground or relax a gate.
+
+    All captures remain in screenshots and on disk. Only the last captured
+    frame receives the after-walk label evaluated by world calibration.
+    """
+    result = {"triggered": False, "attempts": 0, "frames": [], "recovered": False}
+    if first is None:
+        return result, False
+    captured = [first]
+    failed = False
+    result["triggered"] = after_walk_occluded(first)
+    if result["triggered"]:
+        first["label"] = "after-walk-occluded-1"
+        for attempt in range(1, 5):
+            if health_check():
+                failed = True
+                break
+            try:
+                sender.key("S", 800)
+                if health_check():
+                    failed = True
+                    break
+                sender.mouse(600, 0)
+            except ForegroundLost:
+                result["foreground_lost"] = True
+                break  # no foreground activation and no further game input
+            if health_check() or settle(0.5):
+                failed = True
+                break
+            result["attempts"] = attempt
+            frame = capture(f"after-walk-recovery-{attempt}")
+            if frame is None:
+                break
+            frame["label"] = f"after-walk-occluded-{attempt + 1}"
+            captured.append(frame)
+            if not after_walk_occluded(frame):
+                result["recovered"] = True
+                break
+        captured[-1]["label"] = "after-walk"
+    result["frames"] = [
+        {"label": row.get("label"),
+         "mean_luma": (row.get("image") or {}).get("mean_luma"),
+         "spread_luma": (row.get("image") or {}).get("spread_luma")}
+        for row in captured]
+    return result, failed
+
+
 def stall_evidence(ctx, st, pid, since, *, sender=None):
     """Evidence for a main-menu stall, gathered without ever activating Skyrim: a ten-second CPU
     sample, a Crash Logger thread dump only if Skyrim is already the foreground window (the chord
@@ -2229,6 +2296,7 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
         res["screenshots"].append(out)
         if advisor is not None and "path" in out:
             advisor.submit(out["path"], frame_state())
+        return out
 
     def frame_state():
         """The short state dict System One sees with a frame."""
@@ -2447,7 +2515,15 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
         mark("walk_end")
         if walk["failure"]:
             return
-        shot("after-walk")
+        after_walk = shot("after-walk")
+        if screenshots:
+            recovery, recovery_failed = recover_after_walk_occlusion(
+                sender, after_walk, shot, walk_check, wait)
+            res["walk"]["occlusion_recovery"] = recovery
+            if recovery.get("foreground_lost"):
+                res["walk"].update(refused=True, status="NOT_FOREGROUND")
+            if recovery_failed:
+                return
         skylink_sample("after_walk")
         sample("idle_start")
         state["phase"] = "idle"
