@@ -18214,9 +18214,7 @@
    "version": "7.2",
    "file_name": "Lux (patch hub) 113002 7.2 2026-09-25T16-14Z 9LMpgbhxN.rar",
    "file_version": "7.2",
-   "plugins": [
-    "Lux - EasierRiders Dungeon Pack patch.esp"
-   ],
+   "plugins": [],
    "light": null,
    "category": "4 Lighting, weather, water, sky",
    "requires": [
