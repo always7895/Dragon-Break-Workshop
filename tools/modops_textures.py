@@ -24,10 +24,35 @@ PARSER_VERSION = 4
 CACHE_SCHEMA = "modops.textures-cache.v1"
 DEFAULT_BUDGET_SECONDS = 300
 SEVERITY_ORDER = {"PURPLE": 0, "DEGRADED": 1,
-                  "UNREACHABLE": 2, "UNVERIFIED": 3}
+                  "UNREACHABLE": 2, "UNVERIFIED": 3, "ALLOWED": 4}
 DEGRADED_SUFFIXES = (
     "_n", "_msn", "_e", "_em", "_m", "_p", "_g", "_s", "_b",
     "_sk", "_h", "_r", "_parallax", "_env", "_spec", "_glow")
+
+
+def _allowed_texture_references():
+    """Only the exact data-reviewed mod + mesh + texture triples are exempt."""
+    source = Path(__file__).resolve().parents[1] / "config" / "texture-qa-allowlist.json"
+    data = json.loads(source.read_text(encoding="utf-8"))
+    if (not isinstance(data, dict) or data.get("schema") != "modops.texture-allowlist.v1"
+            or not isinstance(data.get("entries"), list)):
+        raise ValueError("invalid texture QA allowlist schema")
+    allowed = {}
+    for item in data["entries"]:
+        if (not isinstance(item, dict) or
+                set(item) != {"mod", "mesh", "texture", "reason"} or
+                any(not isinstance(item[k], str) or not item[k].strip()
+                    for k in ("mod", "mesh", "texture", "reason"))):
+            raise ValueError("invalid texture QA allowlist record")
+        key = tuple(item[k].replace("\\", "/").casefold()
+                    for k in ("mod", "mesh", "texture"))
+        if (not key[1].startswith("meshes/") or not key[1].endswith(".nif") or
+                not key[2].startswith("textures/") or not key[2].endswith(".dds") or
+                any(part in ("", ".", "..") for rel in key[1:] for part in rel.split("/")) or
+                key in allowed):
+            raise ValueError("unsafe or duplicate texture QA allowlist entry")
+        allowed[key] = item["reason"]
+    return allowed
 
 
 def _texture_info(value):
@@ -265,6 +290,7 @@ def texture_qa(ctx, entries, *, budget_seconds=None, changed_mods=(),
     """
     from modops_conflicts import profile_mods
 
+    allowed_refs = _allowed_texture_references()
     now = clock or time.monotonic
     start_time = now()
     budget = _budget(ctx, budget_seconds)
@@ -335,7 +361,7 @@ def texture_qa(ctx, entries, *, budget_seconds=None, changed_mods=(),
         "limit_seconds": budget, "scanned_meshes": 0,
         "winner_count": 0, "loser_count": 0,
         "cache_hits": 0, "cache_misses": 0,
-        "missing_count": 0, "unverified_count": 0,
+        "missing_count": 0, "unverified_count": 0, "allowed_count": 0,
         "purple_count": 0, "degraded_count": 0, "unreachable_count": 0,
         "mods_not_reached": [], "rows": [], "archive_unverified": [],
         "detection_limit": ("BSShaderTextureSet NiString slots when validated; "
@@ -487,6 +513,20 @@ def texture_qa(ctx, entries, *, budget_seconds=None, changed_mods=(),
             continue
         missing = [item for item in details if item["path"] not in loose
                    and item["path"] not in archive_resources]
+        still_missing = []
+        for item in missing:
+            reason = allowed_refs.get((owner.casefold(), mesh.casefold(),
+                                       item["path"].casefold()))
+            if reason is None:
+                still_missing.append(item)
+                continue
+            result["rows"].append({
+                "status": "ALLOWED", "severity": "ALLOWED",
+                "mesh": mesh, "mod": owner, "source_mod": upstream,
+                "textures": [item["path"]], "reason": reason,
+                "vanilla_mesh": mesh if is_vanilla else None})
+            result["allowed_count"] += 1
+        missing = still_missing
         if not missing:
             continue
         if archive_problems:

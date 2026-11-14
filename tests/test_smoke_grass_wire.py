@@ -116,7 +116,7 @@ class GrassWiringSmoke(FakeMO2, unittest.TestCase):
             mock.patch.object(modops, 'run_one_game_stage', return_value=0),
             mock.patch.object(modops, 'prune',
                               side_effect=AssertionError("no prune in this mocked stage")),
-            mock.patch.object(modops_mcm, 'apply'),
+            mock.patch.object(modops_mcm, 'apply', return_value={'blockers': []}),
             mock.patch.object(stability, 'capacity', return_value={'over_capacity': False}),
             mock.patch.object(stability, 'tune', return_value={}),
             mock.patch.object(stability, 'skse_scan', return_value={}),

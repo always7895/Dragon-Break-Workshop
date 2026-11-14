@@ -32903,7 +32903,7 @@
    "plugins": [
     "SimpleTaxes_Extended.esp"
    ],
-   "light": true,
+   "light": false,
    "category": "8 Gameplay: perks, magic, economy, survival, alchemy, smithing",
    "requires": [
     "Simple Taxes SE 3.5",

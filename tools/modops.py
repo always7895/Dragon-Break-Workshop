@@ -29,6 +29,7 @@ import tempfile
 import time
 import urllib.parse
 import urllib.request
+import unicodedata
 import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
@@ -926,13 +927,57 @@ def fomod_file_active(ctx: Context, rel: str):
     return False
 
 
+def install_rule_inputs(rules: dict, entry: dict):
+    """Snapshot only rule inputs that can change this entry's install bytes.
+
+    A receipt created before this feature has no snapshot. Such a receipt
+    triggers a one-time reinstall only if rules currently apply to the entry.
+    """
+    key = f"{entry.get('modid')}:{entry.get('fileid')}"
+    pins = rules.get("fomod_choices", {})
+    selected = pins.get(key)
+    fallback = entry.get("fomod_choice_fileid")
+    if selected is None and type(fallback) is int:
+        selected = pins.get(f"{entry.get('modid')}:{fallback}")
+    result = {}
+    if selected is not None:
+        result["fomod_choices"] = list(selected)
+    preferences = [
+        {"group": pref.get("group"), "option_substring": pref["option_substring"]}
+        for pref in rules.get("fomod_preferences", [])
+        if fnmatch.fnmatch(entry["name"].lower(), pref.get("mod_glob", "").lower())
+        and pref.get("option_substring")]
+    if preferences:
+        result["fomod_preferences"] = preferences
+    for rule in ("variant_subdir", "clear_esl_flags"):
+        configured = rules.get(rule, {})
+        if key in configured:
+            result[rule] = configured[key]
+    return result
+
+
 def assemble_fomod(extracted: Path, target: Path, rules: dict, entry: dict, active_file=None):
     root = normalize_root(extracted)
     configs = [p for p in root.rglob("ModuleConfig.xml")
                if p.parent.name.lower() == "fomod"]
     mappings = []
+    inputs = install_rule_inputs(rules, entry)
+    variant = inputs.get("variant_subdir")
+    if variant is not None and configs:
+        raise ModopsError(f"{entry['name']}: variant_subdir is only for non-FOMOD archives")
     if not configs:
         data = next((p for p in root.iterdir() if p.is_dir() and p.name.lower() == "data"), root)
+        if variant is not None:
+            if not isinstance(variant, str) or not variant.strip() or any(
+                    sep in variant for sep in ("/", "\\")) or variant in (".", ".."):
+                raise ModopsError(f"{entry['name']}: invalid variant_subdir rule")
+            wanted = unicodedata.normalize("NFC", variant).casefold()
+            matches = [p for p in root.iterdir() if p.is_dir() and
+                       unicodedata.normalize("NFC", p.name).casefold() == wanted]
+            if len(matches) != 1:
+                raise ModopsError(f"{entry['name']}: variant_subdir {variant!r} " +
+                                  f"must match exactly one archive root folder (found {len(matches)})")
+            data = matches[0]
         for src in data.iterdir():
             if src.name.lower() == "fomod":
                 continue
@@ -951,18 +996,11 @@ def assemble_fomod(extracted: Path, target: Path, rules: dict, entry: dict, acti
     doc = ET.parse(configs[0]).getroot()
     root = configs[0].parent.parent
     answers = []
-    pins = rules.get("fomod_choices", {})
-    pref_key = f"{entry.get('modid')}:{entry.get('fileid')}"
-    selected = pins.get(pref_key)
-    # A plan variant swap may retain a formerly pinned file ID as a fallback;
-    # an exact new-file pin always takes precedence over that inherited choice.
-    fallback = entry.get("fomod_choice_fileid")
-    if selected is None and type(fallback) is int:
-        selected = pins.get(f"{entry.get('modid')}:{fallback}")
-    # (group or None, substring of "step / group / option")
-    prefs = [(None, p) for p in (selected or []) if p]
-    prefs += [(p.get("group"), p["option_substring"]) for p in rules.get("fomod_preferences", [])
-              if fnmatch.fnmatch(entry["name"].lower(), p.get("mod_glob", "").lower()) and p.get("option_substring")]
+    # Same effective choices/preferences are saved in the install receipt;
+    # the next go can detect their changes before deciding to reuse the mod.
+    prefs = [(None, p) for p in inputs.get("fomod_choices", []) if p]
+    prefs += [(p.get("group"), p["option_substring"])
+              for p in inputs.get("fomod_preferences", [])]
     flags = {}
     active_file = active_file or (lambda rel: False)
     if not _fomod_deps(doc.find("moduleDependencies"), flags, active_file):
@@ -1209,6 +1247,23 @@ def requires_install(ctx: Context, entry: dict, *, update=False):
         return True
     if update:
         return True
+    receipt = folder / ".modops-install.json"
+    if receipt.is_file():
+        meta = installed_meta(ctx, entry)
+        current_rules = install_rule_inputs(ctx.rules, entry)
+        rule_changed = meta.get("install_rule_inputs", {}) != current_rules
+        if rule_changed:
+            if entry.get("kind") == "nexus":
+                archive_names = {name.casefold() for name in (
+                    meta.get("archive"), entry.get("archive")) if isinstance(name, str) and name}
+                if not any(path.is_file() and path.suffix.lower() in DOWNLOAD_SUFFIXES
+                           and path.name.casefold() in archive_names
+                           for path in _nexus_watch_files(ctx)):
+                    print(f"[install] {entry['name']}: rule change pending archive")
+                    rule_changed = False
+            if rule_changed:
+                print(f"[install] {entry['name']}: install selection rules changed; reinstalling")
+                return True
     if entry.get("kind") in ("nexus", "github", "https", "direct"):
         if missing_payload(folder, entry):
             return True
@@ -1408,6 +1463,44 @@ def repair_mod_acls(ctx: Context):
     print("[acl] reset inheritance under mods (one time)")
 
 
+def apply_declared_esl_flag_clears(staged: Path, rules: dict, entry: dict):
+    """Clear only a declared TES4 light flag in an unpublished install copy."""
+    from modops_compat import _plugin_header
+
+    key = f"{entry.get('modid')}:{entry.get('fileid')}"
+    names = rules.get("clear_esl_flags", {}).get(key, [])
+    if not isinstance(names, list) or any(
+            not isinstance(name, str) or name != Path(name).name or
+            not name.casefold().endswith(".esp") or "/" in name or "\\" in name
+            for name in names):
+        raise ModopsError(f"{entry['name']}: invalid clear_esl_flags rule")
+    changed = []
+    for name in names:
+        path = safe_target(staged, name, source=True)
+        if not path.is_file():
+            raise ModopsError(f"{entry['name']}: declared ESL flag target missing: {name}")
+        before = path.read_bytes()
+        try:
+            info = _plugin_header(path)
+        except (OSError, ValueError, struct.error) as exc:
+            raise ModopsError(f"{entry['name']}: invalid TES4 for {name}: {exc}") from exc
+        original = info["flags"]
+        after_flags = original & ~0x200
+        if after_flags != original:
+            after = bytearray(before)
+            struct.pack_into("<I", after, 8, after_flags)
+            atomic_replace_bytes(path, bytes(after), make_parents=False, durable=True)
+        verified = path.read_bytes()
+        if (_plugin_header(path)["flags"] != after_flags or
+                verified[:8] != before[:8] or verified[12:] != before[12:]):
+            raise ModopsError(f"{entry['name']}: TES4 ESL flag verification failed for {name}")
+        changed.append({"plugin": path.name, "before_sha256": hashlib.sha256(before).hexdigest(),
+                        "after_sha256": hashlib.sha256(verified).hexdigest(),
+                        "before_flags": original, "after_flags": after_flags,
+                        "changed": bool(original & 0x200)})
+    return changed
+
+
 def install_one(ctx: Context, entry: dict, archive: Path, *, expected_sha256=None, replace=False):
     name = entry["name"]
     target = ctx.mo2 / "mods" / name
@@ -1431,6 +1524,7 @@ def install_one(ctx: Context, entry: dict, archive: Path, *, expected_sha256=Non
         choices = assemble_fomod(unpacked, staged, ctx.rules, entry,
                                  active_file=lambda rel: fomod_file_active(ctx, rel))
         excluded = _remove_excluded_files(staged, entry)
+        esl_clears = apply_declared_esl_flag_clears(staged, ctx.rules, entry)
         if choices:
             print(f"  {name}: FOMOD " + "; ".join(choices))
         if not any(p.is_file() for p in staged.rglob("*")):
@@ -1440,6 +1534,8 @@ def install_one(ctx: Context, entry: dict, archive: Path, *, expected_sha256=Non
             "fileid": entry.get("fileid"), "version": entry.get("version"),
             "archive": archive.name, "sha256": digest, "fomod": choices,
             "reinstall": entry.get("reinstall"), "excluded": excluded,
+            "esl_flag_clears": esl_clears,
+            "install_rule_inputs": install_rule_inputs(ctx.rules, entry),
         })
         if target.exists():
             shutil.rmtree(target)
@@ -2259,6 +2355,13 @@ def write_profile(ctx: Context, entries):
     ctx.profile_dir.mkdir(parents=True, exist_ok=True)
     names = sort_mods(entries)
     available = [n for n in names if (ctx.mo2 / "mods" / n).is_dir()]
+    # An MCM settings overlay must be enabled for its read-back to be the
+    # effective MO2 value; install it at high priority, not merely on disk.
+    mcm_folder = ctx.mo2 / "mods" / "ModOps - MCM Presets"
+    if (mcm_folder.is_dir() and not mcm_folder.is_symlink() and
+            not getattr(mcm_folder, "is_junction", lambda: False)() and
+            "modops - mcm presets" not in {name.casefold() for name in available}):
+        available.insert(0, "ModOps - MCM Presets")
     if (ctx.mo2 / "mods" / "SKSE Scripts").is_dir() and "SKSE Scripts" not in available:
         available.append("SKSE Scripts")
     grass_output = _configured_grass_output(ctx)
@@ -4034,7 +4137,16 @@ def restore_go_failure(ctx, tuning, snap):
                 if _separator_managed(folder):
                     _rmtree(folder)
         finally:
-            restore(snap)
+            try:
+                restore(snap)
+            finally:
+                # MCM adoption stores the former overwrite INI inside the
+                # same go snapshot; restore it after ordinary mod rollback.
+                from modops_mcm import restore_overwrite_adoptions
+                restored = restore_overwrite_adoptions(snap, ctx.mo2)
+                if restored:
+                    print("[mcm] restored adopted overwrite: " +
+                          ", ".join(restored))
 
 
 def post_cht_capacity_gate(ctx, capacity_fn):
@@ -4612,10 +4724,15 @@ def run_go(args):
         refresh_grass()
         try:
             import modops_mcm
-            modops_mcm.apply(ctx.mo2, ctx.profile_dir,
-                             load_json(ROOT/"config"/"mcm-presets.json"), dry_run=False)
+            mcm_report = modops_mcm.apply(
+                ctx.mo2, ctx.profile_dir,
+                load_json(ROOT/"config"/"mcm-presets.json"), dry_run=False,
+                snapshot_dir=snap)
+            require_mcm_presets(mcm_report)
+        except ModopsError:
+            raise
         except Exception as exc:
-            print(f"[mcm] warning: preset application failed: {exc}")
+            raise ModopsError(f"[mcm] preset application FAILED: {exc}") from exc
         refresh_grass()
         # Header evidence is advisory; only a current matching-runtime log can
         # establish that a winning DLL was loaded or rejected.
@@ -4699,9 +4816,14 @@ def run_go(args):
                                 if _synthesis_configured(synthesis) else None)
         try:
             from modops_compat import compat, summary
-            print(summary(compat(ctx, entries=entries, payload=payload)))
+            compat_report = compat(ctx, entries=entries, payload=payload)
+            print(summary(compat_report))
+            require_compatible_plugins(compat_report)
+        except ModopsError:
+            raise
         except Exception as exc:
-            print(f"[compat] warning: report failed: {exc}")
+            raise ModopsError(
+                f"[compat] compat check unavailable: {type(exc).__name__}: {exc}") from exc
     except BaseException:
         # A refused deactivation now continues into the ordinary go path;
         # a later real install failure still needs the normal snapshot restore.
@@ -4732,6 +4854,26 @@ def run_go(args):
     # Single SKSE request in all go modes. Once QA starts, no regeneration,
     # soak, recovery retry or plain-profile final boot can change the inputs.
     return run_one_game_stage(ctx, args, entries)
+
+
+def require_mcm_presets(report):
+    """A required MCM preset must resolve to the expected effective value."""
+    blockers = report.get("blockers", [])
+    if blockers:
+        details = "; ".join(
+            f"{item['preset']} ({item['file']}): {item['reason']}"
+            for item in blockers[:12])
+        raise ModopsError(f"[mcm] required preset FAILED: {details}")
+    return True
+
+
+def require_compatible_plugins(report):
+    """Stop go before its game stage when a winning plugin is PLUGIN_BAD."""
+    blockers = report.get("launch_blockers", [])
+    if blockers:
+        names = ", ".join(f"{row['mod']}: {row['plugin']}" for row in blockers[:12])
+        raise ModopsError(f"PLUGIN_BAD launch blocked: {names}; see modops-compat.json")
+    return True
 
 
 KEEP_BACKUPS = 3

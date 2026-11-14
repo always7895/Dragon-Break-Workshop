@@ -216,6 +216,7 @@ class TuneSmoke(FakeMO2, unittest.TestCase):
              mock.patch.object(modops_stability, "disk_preflight", return_value={"warnings": []}), \
              mock.patch.object(modops_stability, "capacity", return_value={"over_capacity": False}), \
              mock.patch.object(modops_stability, "_tune_hardware", return_value=self.hardware), \
+             mock.patch("modops_mcm.apply", return_value={"blockers": []}), \
              mock.patch.object(modops_stability, "skse_scan", side_effect=ValueError("after tune")):
             with self.assertRaisesRegex(ValueError, "after tune"):
                 modops.run_go(self.args)

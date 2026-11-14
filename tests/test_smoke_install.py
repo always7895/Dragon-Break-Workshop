@@ -33,6 +33,315 @@ class InstallSmoke(FakeMO2, unittest.TestCase):
         self.assertFalse(modops.install_one(self.ctx, row, archive))
         self.assertEqual(modops.sha256(archive), modops.installed_meta(self.ctx, row)["sha256"])
 
+    def test_pinned_owner_installed_nexus_without_receipt_is_kept(self):
+        row = self.entry("Owner Pin", kind="nexus", modid=89496, fileid=807132,
+                         archive="unavailable.zip", plugins=["Owner.esp"])
+        folder = self.mo2 / "mods" / row["name"]
+        folder.mkdir()
+        (folder / "Owner.esp").write_bytes(b"TES4")
+        self.ctx.rules = {"fomod_choices": {"89496:807132": ["Pick / Choice"]}}
+        with mock.patch("builtins.print") as output:
+            self.assertFalse(modops.requires_install(self.ctx, row))
+        output.assert_not_called()
+        self.assertEqual({}, modops.acquire(self.ctx, [row], wait_seconds=0))
+        self.assertFalse((self.mo2 / "downloads" / "modops-nexus-click.html").exists())
+        self.assertEqual(b"TES4", (folder / "Owner.esp").read_bytes())
+
+    def test_receipted_nexus_rule_change_requires_local_archive(self):
+        row = self.entry("Nexus Pin", kind="nexus", modid=32, fileid=54,
+                         archive="nexus-pin.zip")
+        archive = self.mo2 / "downloads" / row["archive"]
+        xml = ("<config><installSteps><installStep name='Pick'><optionalFileGroups>"
+               "<group name='Variant' type='SelectExactlyOne'><plugins>"
+               "<plugin name='A'><files><folder source='A' destination=''/></files></plugin>"
+               "<plugin name='B'><files><folder source='B' destination=''/></files></plugin>"
+               "</plugins></group></optionalFileGroups></installStep></installSteps></config>")
+        with zipfile.ZipFile(archive, "w") as z:
+            z.writestr("fomod/ModuleConfig.xml", xml)
+            z.writestr("A/selected.txt", b"A")
+            z.writestr("B/selected.txt", b"B")
+        self.ctx.rules = {"fomod_choices": {"32:54": ["Pick / Variant / A"]}}
+        self.ctx.verified_nexus_md5 = {row["name"]: modops.md5(archive)}
+        self.assertTrue(modops.install_one(self.ctx, row, archive))
+        target = self.mo2 / "mods" / row["name"]
+        selected = target / "selected.txt"
+        self.assertEqual(b"A", selected.read_bytes())
+        self.assertFalse(modops.requires_install(self.ctx, row))
+        self.ctx.rules["fomod_choices"]["32:54"] = ["Pick / Variant / B"]
+        archive_bytes = archive.read_bytes()
+        archive.unlink()
+        with mock.patch("builtins.print") as output:
+            self.assertFalse(modops.requires_install(self.ctx, row))
+        output.assert_any_call("[install] Nexus Pin: rule change pending archive")
+        self.assertEqual({}, modops.acquire(self.ctx, [row], wait_seconds=0))
+        self.assertFalse((self.mo2 / "downloads" / "modops-nexus-click.html").exists())
+        self.assertEqual(b"A", selected.read_bytes())
+        archive.write_bytes(archive_bytes)
+        self.assertTrue(modops.requires_install(self.ctx, row))
+        self.assertTrue(modops.install_one(self.ctx, row, archive, replace=True))
+        self.assertEqual(b"B", selected.read_bytes())
+        self.assertFalse(modops.requires_install(self.ctx, row))
+
+    def test_pending_nexus_rule_change_does_not_mask_missing_payload(self):
+        row = self.entry("Broken Nexus Pin", kind="nexus", modid=401, fileid=501,
+                         archive="missing-broken.zip", plugins=["Required.esp"])
+        archive = self.base / "broken-payload-fixture.zip"
+        with zipfile.ZipFile(archive, "w") as z:
+            z.writestr("Required.esp", b"TES4")
+        self.ctx.rules = {"fomod_choices": {"401:501": ["Original choice"]}}
+        self.ctx.verified_nexus_md5 = {row["name"]: modops.md5(archive)}
+        self.assertTrue(modops.install_one(self.ctx, row, archive))
+        folder = self.mo2 / "mods" / row["name"]
+        self.assertFalse(modops.requires_install(self.ctx, row))
+        (folder / "Required.esp").unlink()
+        self.ctx.rules["fomod_choices"]["401:501"] = ["Changed choice"]
+        with mock.patch("builtins.print") as output:
+            self.assertTrue(modops.requires_install(self.ctx, row))
+        output.assert_any_call("[install] Broken Nexus Pin: rule change pending archive")
+        self.assertFalse((self.ctx.downloads / "modops-nexus-click.html").exists())
+
+    def test_pending_nexus_rule_change_does_not_mask_fileid_update(self):
+        row = self.entry("Updated Nexus Pin", kind="nexus", modid=402, fileid=502,
+                         archive="missing-new-version.zip", plugins=["Current.esp"])
+        archive = self.base / "old-version-fixture.zip"
+        with zipfile.ZipFile(archive, "w") as z:
+            z.writestr("Current.esp", b"TES4")
+        self.ctx.rules = {"fomod_choices": {"402:502": ["Original choice"]}}
+        self.ctx.verified_nexus_md5 = {row["name"]: modops.md5(archive)}
+        self.assertTrue(modops.install_one(self.ctx, row, archive))
+        self.assertFalse(modops.requires_install(self.ctx, row))
+        row["fileid"] = 503
+        self.ctx.rules = {}
+        self.assertTrue((self.mo2 / "mods" / row["name"] / "Current.esp").is_file())
+        with mock.patch("builtins.print") as output:
+            self.assertTrue(modops.requires_install(self.ctx, row))
+        output.assert_any_call("[install] Updated Nexus Pin: rule change pending archive")
+        self.assertFalse((self.ctx.downloads / "modops-nexus-click.html").exists())
+
+    def test_rule_inputs_fomod_pin_change_and_legacy_receipt_reinstall_once(self):
+        row = self.entry("Pin Swap", kind="direct", modid=31, fileid=52)
+        archive = self.base / "pin-swap.zip"
+        xml = ("<config><installSteps><installStep name='Pick'><optionalFileGroups>"
+               "<group name='Variant' type='SelectExactlyOne'><plugins>"
+               "<plugin name='A'><files><folder source='A' destination=''/></files></plugin>"
+               "<plugin name='B'><files><folder source='B' destination=''/></files></plugin>"
+               "</plugins></group></optionalFileGroups></installStep></installSteps></config>")
+        with zipfile.ZipFile(archive, "w") as z:
+            z.writestr("fomod/ModuleConfig.xml", xml)
+            z.writestr("A/selected.txt", b"A")
+            z.writestr("B/selected.txt", b"B")
+        self.ctx.rules = {"fomod_choices": {"31:52": ["Pick / Variant / A"]}}
+        self.assertTrue(modops.install_one(self.ctx, row, archive))
+        target = self.mo2 / "mods" / row["name"]
+        receipt = target / ".modops-install.json"
+        self.assertEqual(["Pick / Variant / A"],
+                         modops.load_json(receipt)["install_rule_inputs"]["fomod_choices"])
+        self.assertFalse(modops.requires_install(self.ctx, row))
+        self.ctx.rules["fomod_choices"]["31:52"] = ["Pick / Variant / B"]
+        self.assertTrue(modops.requires_install(self.ctx, row))
+        self.assertTrue(modops.install_one(self.ctx, row, archive, replace=True))
+        self.assertEqual(b"B", (target / "selected.txt").read_bytes())
+        self.assertFalse(modops.requires_install(self.ctx, row))
+        # Older receipts lack the new field; only pinned mods reinstall.
+        legacy = modops.load_json(receipt)
+        del legacy["install_rule_inputs"]
+        modops.write_json(receipt, legacy)
+        self.assertTrue(modops.requires_install(self.ctx, row))
+        self.assertTrue(modops.install_one(self.ctx, row, archive, replace=True))
+        self.assertFalse(modops.requires_install(self.ctx, row))
+        # Removing a rule also changes the installed payload.
+        self.ctx.rules = {}
+        self.assertTrue(modops.requires_install(self.ctx, row))
+        self.assertTrue(modops.install_one(self.ctx, row, archive, replace=True))
+        self.assertEqual(b"A", (target / "selected.txt").read_bytes())
+        self.assertFalse(modops.requires_install(self.ctx, row))
+        legacy = modops.load_json(receipt)
+        del legacy["install_rule_inputs"]
+        modops.write_json(receipt, legacy)
+        self.assertFalse(modops.requires_install(self.ctx, row),
+                         "old receipt with no current rules must not reinstall")
+
+    def test_variant_change_failed_staged_replacement_keeps_existing_mod(self):
+        row = self.entry("Variant Swap", kind="direct", modid=33, fileid=44)
+        archive = self.base / "variant-swap.zip"
+        with zipfile.ZipFile(archive, "w") as z:
+            z.writestr("A/Example.esp", b"A")
+            z.writestr("B/Example.esp", b"B")
+        self.ctx.rules = {"variant_subdir": {"33:44": "A"}}
+        modops.install_one(self.ctx, row, archive)
+        target = self.mo2 / "mods" / row["name"]
+        self.assertEqual(b"A", (target / "Example.esp").read_bytes())
+        self.ctx.rules["variant_subdir"]["33:44"] = "missing"
+        self.assertTrue(modops.requires_install(self.ctx, row))
+        with self.assertRaisesRegex(modops.ModopsError, "variant_subdir.*found 0"):
+            modops.install_one(self.ctx, row, archive, replace=True)
+        self.assertEqual(b"A", (target / "Example.esp").read_bytes(),
+                         "failed staging must not publish a partial replacement")
+        self.ctx.rules["variant_subdir"]["33:44"] = "B"
+        self.assertTrue(modops.requires_install(self.ctx, row))
+        modops.install_one(self.ctx, row, archive, replace=True)
+        self.assertEqual(b"B", (target / "Example.esp").read_bytes())
+        self.assertFalse(modops.requires_install(self.ctx, row))
+
+    def test_esl_rule_change_reinstalls_once_and_rule_removal_restores_archive(self):
+        row = self.entry("Flag Swap", kind="direct", modid=10, fileid=11)
+        body = b"HEDR" + struct.pack("<HfII", 12, 1.71, 1, 0x800)
+        plugin = struct.pack("<4sIIIII", b"TES4", len(body), 0x200, 0, 0, 44) + body
+        archive = self.base / "flag-swap.zip"
+        with zipfile.ZipFile(archive, "w") as z:
+            z.writestr("SimpleTaxes_Extended.esp", plugin)
+        self.ctx.rules = {}
+        modops.install_one(self.ctx, row, archive)
+        target = self.mo2 / "mods" / row["name"]
+        dst = target / "SimpleTaxes_Extended.esp"
+        self.assertFalse(modops.requires_install(self.ctx, row))
+        self.ctx.rules = {"clear_esl_flags": {"10:11": ["SimpleTaxes_Extended.esp"]}}
+        self.assertTrue(modops.requires_install(self.ctx, row))
+        modops.install_one(self.ctx, row, archive, replace=True)
+        self.assertEqual(0, struct.unpack_from("<I", dst.read_bytes(), 8)[0])
+        self.assertFalse(modops.requires_install(self.ctx, row))
+        self.ctx.rules = {}
+        self.assertTrue(modops.requires_install(self.ctx, row))
+        modops.install_one(self.ctx, row, archive, replace=True)
+        self.assertEqual(0x200, struct.unpack_from("<I", dst.read_bytes(), 8)[0])
+        self.assertFalse(modops.requires_install(self.ctx, row))
+
+    def test_fomod_preference_inputs_reinstall_when_effective_preference_changes(self):
+        row = self.entry("Pref Target", kind="direct", modid=45, fileid=46)
+        archive = self.base / "prefs.zip"
+        xml = ("<config><installSteps><installStep name='Pick'><optionalFileGroups>"
+               "<group name='Variant' type='SelectExactlyOne'><plugins>"
+               "<plugin name='A'><files><folder source='A' destination=''/></files></plugin>"
+               "<plugin name='B'><files><folder source='B' destination=''/></files></plugin>"
+               "</plugins></group></optionalFileGroups></installStep></installSteps></config>")
+        with zipfile.ZipFile(archive, "w") as z:
+            z.writestr("fomod/ModuleConfig.xml", xml)
+            z.writestr("A/selected.txt", b"A")
+            z.writestr("B/selected.txt", b"B")
+        self.ctx.rules = {"fomod_preferences": [
+            {"mod_glob": "Pref*", "group": "Variant", "option_substring": " B"}]}
+        modops.install_one(self.ctx, row, archive)
+        target = self.mo2 / "mods" / row["name"]
+        self.assertEqual(b"B", (target / "selected.txt").read_bytes())
+        self.assertFalse(modops.requires_install(self.ctx, row))
+        self.ctx.rules["fomod_preferences"][0]["option_substring"] = " A"
+        self.assertTrue(modops.requires_install(self.ctx, row))
+        modops.install_one(self.ctx, row, archive, replace=True)
+        self.assertEqual(b"A", (target / "selected.txt").read_bytes())
+        self.assertFalse(modops.requires_install(self.ctx, row))
+
+    def test_declared_environs_variant_subdir_installs_one_root_plugin(self):
+        rules = modops.load_json(modops.ROOT / "config" / "modops-rules.json")
+        self.ctx.rules = rules
+        choices = (
+            (121068, 563859, "預設（Default）", "吼聲之道（The Way of the Voice）",
+             "Environs - Tundra Farmhouse.esp"),
+            (121211, 563867, "Dragon Rising - Pilgrim", "Dragon Rising",
+             "Environs - Greenwood Shack.esp"),
+        )
+        for modid, fileid, selected, other, plugin in choices:
+            with self.subTest(modid=modid):
+                archive = self.base / f"variant-{modid}.zip"
+                with zipfile.ZipFile(archive, "w") as z:
+                    z.writestr(selected + "/" + plugin, b"selected")
+                    z.writestr(other + "/" + plugin, b"other")
+                row = self.entry(f"Environs synthetic {modid}", kind="local",
+                                 modid=modid, fileid=fileid, plugins=[plugin])
+                self.assertTrue(modops.install_one(self.ctx, row, archive))
+                target = self.mo2 / "mods" / row["name"]
+                self.assertEqual(b"selected", (target / plugin).read_bytes())
+                self.assertFalse((target / selected).exists())
+                self.assertFalse((target / other).exists())
+                self.assertFalse(modops.install_one(self.ctx, row, archive))
+                self.assertEqual(modops.sha256(archive),
+                                 modops.load_json(target / ".modops-install.json")["sha256"])
+        self.assertEqual(
+            ["Environs - The Greenwood Shack / Main Files / Default - Pilgrim Version"],
+            rules["fomod_choices"]["73732:529073"])
+
+    def test_variant_subdir_missing_and_unset_behavior(self):
+        archive = self.base / "variants.zip"
+        with zipfile.ZipFile(archive, "w") as z:
+            z.writestr("Dragon Rising/Example.esp", b"normal")
+            z.writestr("Dragon Rising - Pilgrim/Example.esp", b"pilgrim")
+        row = self.entry("Missing variant", kind="local", modid=1, fileid=2)
+        self.ctx.rules = {"variant_subdir": {"1:2": "No such variant"}}
+        with self.assertRaisesRegex(modops.ModopsError, "variant_subdir.*found 0"):
+            modops.install_one(self.ctx, row, archive)
+        self.assertFalse((self.mo2 / "mods" / row["name"]).exists())
+        self.ctx.rules = {}
+        row = self.entry("No pinned variant", kind="local", modid=1, fileid=2)
+        self.assertTrue(modops.install_one(self.ctx, row, archive))
+        target = self.mo2 / "mods" / row["name"]
+        self.assertEqual(b"normal", (target / "Dragon Rising/Example.esp").read_bytes())
+        self.assertEqual(b"pilgrim",
+                         (target / "Dragon Rising - Pilgrim/Example.esp").read_bytes())
+
+    def test_variant_subdir_unicode_nfc_casefold_exact_and_ambiguity(self):
+        archive = self.base / "accent.zip"
+        with zipfile.ZipFile(archive, "w") as z:
+            z.writestr("Cafe\u0301/Selected.esp", b"selected")
+            z.writestr("Other/Wrong.esp", b"wrong")
+        self.ctx.rules = {"variant_subdir": {"9:8": "CAFÉ"}}
+        row = self.entry("Accent", kind="local", modid=9, fileid=8)
+        self.assertTrue(modops.install_one(self.ctx, row, archive))
+        self.assertEqual(b"selected",
+                         (self.mo2 / "mods" / "Accent/Selected.esp").read_bytes())
+
+    def test_declared_esl_flag_cleared_only_on_staged_copy_and_receipted(self):
+        from modops_compat import _plugin_header
+        from modops_stability import measure_plugin_budget
+        body = b"HEDR" + struct.pack("<HfII", 12, 1.71, 1, 0x800)
+        plugin = (struct.pack("<4sIIIII", b"TES4", len(body), 0x200, 0, 0, 44)
+                  + body)
+        archive = self.base / "taxes.zip"
+        with zipfile.ZipFile(archive, "w") as z:
+            z.writestr("SimpleTaxes_Extended.esp", plugin)
+        original_digest = modops.sha256(archive)
+        rules = modops.load_json(modops.ROOT / "config" / "modops-rules.json")
+        self.ctx.rules = rules
+        row = self.entry("Synthetic Taxes", kind="local", modid=179401,
+                         fileid=760053, light=True, plugins=["SimpleTaxes_Extended.esp"])
+        self.assertTrue(modops.install_one(self.ctx, row, archive))
+        target = self.mo2 / "mods" / row["name"]
+        installed = target / "SimpleTaxes_Extended.esp"
+        copy = installed.read_bytes()
+        self.assertEqual(0, _plugin_header(installed)["flags"] & 0x200)
+        self.assertEqual(plugin[:8], copy[:8])
+        self.assertEqual(plugin[12:], copy[12:])
+        self.assertEqual(original_digest, modops.sha256(archive))
+        with zipfile.ZipFile(archive) as z:
+            self.assertEqual(plugin, z.read("SimpleTaxes_Extended.esp"))
+        receipt = modops.load_json(target / ".modops-install.json")
+        record = receipt["esl_flag_clears"][0]
+        self.assertEqual("SimpleTaxes_Extended.esp", record["plugin"])
+        self.assertTrue(record["changed"])
+        self.assertEqual(hashlib.sha256(plugin).hexdigest(), record["before_sha256"])
+        self.assertEqual(hashlib.sha256(copy).hexdigest(), record["after_sha256"])
+        again = modops.apply_declared_esl_flag_clears(target, rules, row)
+        self.assertFalse(again[0]["changed"])
+        self.assertEqual(record["after_sha256"], again[0]["after_sha256"])
+        self.ctx.profile_dir.mkdir(parents=True, exist_ok=True)
+        modops.write_text(self.ctx.profile_dir / "modlist.txt",
+                          "+" + row["name"] + "\n")
+        modops.write_text(self.ctx.profile_dir / "plugins.txt",
+                          "*SimpleTaxes_Extended.esp\n")
+        budget = measure_plugin_budget(self.ctx, [row])
+        matching = [x for x in budget["installed_headers_observed"]
+                    if x["plugin"] == "SimpleTaxes_Extended.esp"]
+        self.assertTrue(matching, budget)
+        self.assertIs(matching[0]["light"], False, "must consume a full slot")
+
+    def test_esl_flag_rule_missing_target_fails_before_publish(self):
+        archive = self.base / "missing-tax.zip"
+        with zipfile.ZipFile(archive, "w") as z:
+            z.writestr("Other.esp", b"TES4" + bytes(20))
+        self.ctx.rules = {"clear_esl_flags": {"1:2": ["Missing.esp"]}}
+        row = self.entry("Missing declared ESL", kind="local", modid=1, fileid=2)
+        with self.assertRaisesRegex(modops.ModopsError, "declared ESL flag target missing"):
+            modops.install_one(self.ctx, row, archive)
+        self.assertFalse((self.mo2 / "mods" / row["name"]).exists())
+
     def test_go_to_prelaunch_on_fake_tree_without_network(self):
         archive = self.base / "fixture.zip"
         with zipfile.ZipFile(archive, "w") as z:
@@ -59,7 +368,8 @@ class InstallSmoke(FakeMO2, unittest.TestCase):
              mock.patch.object(modops_stability, "grass_precache", return_value={"status":"PREGENERATED"}), \
              mock.patch.object(modops_stability, "baseline_status",
                 return_value={"ready":True,"blockers":[],"unverified":[]}), \
-             mock.patch.object(modops_stability, "soak", return_value={"status":"PASS"}):
+             mock.patch.object(modops_stability, "soak", return_value={"status":"PASS"}), \
+             mock.patch("modops_mcm.apply", return_value={"blockers": []}):
             self.assertEqual(0, modops.main(args))
         launch.assert_called_once()
         self.assertTrue((self.mo2 / "mods" / "Fixture" / "Smoke.esp").is_file())
@@ -92,7 +402,8 @@ class InstallSmoke(FakeMO2, unittest.TestCase):
              mock.patch.object(modops_stability, "grass_precache", return_value={"status":"PREGENERATED"}), \
              mock.patch.object(modops_stability, "baseline_status",
                 return_value={"ready":True,"blockers":[],"unverified":[]}), \
-             mock.patch.object(modops_stability, "soak", return_value={"status":"PASS"}):
+             mock.patch.object(modops_stability, "soak", return_value={"status":"PASS"}), \
+             mock.patch("modops_mcm.apply", return_value={"blockers": []}):
             self.assertEqual(1, modops.main(args))
         pruned.assert_not_called()
 
@@ -551,6 +862,7 @@ class HotPathSmoke(FakeMO2, unittest.TestCase):
              mock.patch.object(modops,"check_skse_sources",return_value=[]), \
              mock.patch.object(modops,"acquire",return_value={}), \
              mock.patch.object(modops,"go_loot",return_value={"status":"SKIPPED"}), \
+             mock.patch("modops_mcm.apply", return_value={"blockers": []}), \
              mock.patch.object(modops,"run_conflicts") as scanned, \
              mock.patch.object(modops,"generate",return_value=False), \
              mock.patch.object(modops,"launch",side_effect=fake_plain_single_launch), \
@@ -584,6 +896,7 @@ class HotPathSmoke(FakeMO2, unittest.TestCase):
                  mock.patch.object(modops,"check_skse_sources",return_value=[]),
                  mock.patch.object(modops,"acquire",return_value={}),
                  mock.patch.object(modops,"go_loot",return_value={"status":"SKIPPED"}),
+                 mock.patch("modops_mcm.apply", return_value={"blockers": []}),
                  mock.patch.object(modops,"generate",return_value=False),
                  mock.patch.object(modops,"launch",side_effect=fake_plain_single_launch),
                  mock.patch.object(modops_stability,"capacity",return_value={"over_capacity":False}),

@@ -78,5 +78,21 @@
     "Settings": {
       "bFreezeTimeOnStart": 0
     }
+  },
+  "__policy__": {
+    "required": [
+      "BetterThirdPersonSelection",
+      "Precision",
+      "FEC",
+      "DialogueHistory",
+      "fth_ItJustWorks",
+      "CombatMusicFixNG",
+      "PhotoMode"
+    ],
+    "intentional_owners": {
+      "TrueHUD": [
+        "Nordic UI - TrueHUD Patch Style 2 1.2"
+      ]
+    }
   }
 }

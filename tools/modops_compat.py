@@ -488,6 +488,13 @@ def _implicit_masters(ctx, inventory):
     return list(dict.fromkeys(name.casefold() for name in names))
 
 
+def _fixed_file_version(value):
+    """Parse only a verifiable four-part VS_FIXEDFILEINFO file version."""
+    if not isinstance(value, str) or not re.fullmatch(r"\d+\.\d+\.\d+\.\d+", value):
+        return None
+    return tuple(int(part) for part in value.split("."))
+
+
 def compat(ctx, entries=None, *, fix=False, snapshot_fn=None, write_reports=True, payload=None):
     inventory = _inventory(ctx)
     unreadable = inventory["unreadable"]
@@ -503,6 +510,32 @@ def compat(ctx, entries=None, *, fix=False, snapshot_fn=None, write_reports=True
     for name in enabled:
         selected.setdefault(name.casefold(), {"name": name, "kind": "uncatalogued"})
     dll_report = inspect_dlls(ctx, inventory=inventory)
+    intentional_overrides, unexpected_duplicates = [], []
+    for duplicate in dll_report["duplicates"]:
+        winner = duplicate.get("winner")
+        winner_entry = selected.get(winner.casefold()) if isinstance(winner, str) else None
+        dependencies = winner_entry.get("dependencies", []) if winner_entry else []
+        allowed = {name.casefold() for name in dependencies if isinstance(name, str)} \
+                  if isinstance(dependencies, list) else set()
+        losers = [name for name in duplicate["providers"] if name != winner]
+        rows = [artifact for artifact in dll_report["dlls"]
+                if artifact["dll"].casefold() == duplicate["dll"].casefold()]
+        loaded = next((item for item in rows if item["mod"] == winner and
+                       item["effective"] and item["status"] == "LOADED"), None)
+        winner_version = _fixed_file_version(loaded.get("file_version")) if loaded else None
+        loser_versions = [
+            _fixed_file_version(item.get("file_version"))
+            for item in rows if item["mod"] in losers]
+        if (winner_entry and losers and
+                all(name.casefold() in allowed for name in losers) and
+                winner_version is not None and len(loser_versions) == len(losers) and
+                all(version is not None and winner_version >= version
+                    for version in loser_versions)):
+            intentional_overrides.append({**duplicate, "reason": "declared update overrides base dependency",
+                                          "winner_file_version": loaded["file_version"]})
+        else:
+            unexpected_duplicates.append(duplicate)
+    dll_report["duplicates"] = unexpected_duplicates
     observed, runtime = _runtime(ctx, unreadable)
     by_mod = defaultdict(list)
     for artifact in dll_report["dlls"]:
@@ -599,8 +632,16 @@ def compat(ctx, entries=None, *, fix=False, snapshot_fn=None, write_reports=True
     eligible = [row["name"] for row in mods if row["enabled"] and row["verdict"] == "DOES_NOT_FIT" and
                 any(a.get("effective", True) and a.get("active", True) and
                     (a["status"] == "REJECTED" or a.get("missing_masters")) for a in row["artifacts"])]
+    launch_blockers = [
+        {"mod": row["name"], "plugin": artifact.get("name", ""),
+         "reason": artifact.get("reason", "PLUGIN_BAD")}
+        for row in mods if row["enabled"] for artifact in row["artifacts"]
+        if artifact["status"] == "PLUGIN_BAD" and
+           artifact.get("effective", True) and artifact.get("active", True)]
     result = {"schema": "modops.compat.v1", "runtime": observed, "profile": ctx.profile,
               "mods": mods, "counts": counts, "duplicates": dll_report["duplicates"],
+              "intentional_dll_overrides": intentional_overrides,
+              "launch_blockers": launch_blockers,
               "dll_status_counts": dict(Counter(a["status"] for a in dll_report["dlls"] if a["effective"])),
               "log": dll_report["log"], "address_library": address,
               "unreadable": unreadable, "unreadable_count": len(unreadable),
@@ -626,10 +667,17 @@ def compat(ctx, entries=None, *, fix=False, snapshot_fn=None, write_reports=True
 
 def summary(report):
     counts = report["counts"]
-    return (f"[compat] runtime {report['runtime']}: " + ", ".join(f"{key}={counts[key]}" for key in
+    line = (f"[compat] runtime {report['runtime']}: " + ", ".join(f"{key}={counts[key]}" for key in
             ("FITS", "FITS_UNVERIFIED", "DOES_NOT_FIT", "UNVERIFIED_UNREADABLE")) +
             f"; UNREADABLE paths={report['unreadable_count']}; duplicate DLLs={len(report['duplicates'])}; "
             f"version drift={sum(bool(m['version_drift']) for m in report['mods'])}")
+    overrides = report.get("intentional_dll_overrides", [])
+    if overrides:
+        line += "\n[compat] intentional_dll_overrides: " + "; ".join(
+            f"{item['dll']}: {item['winner']} overrides " +
+            ", ".join(name for name in item["providers"] if name != item["winner"])
+            for item in overrides)
+    return line
 
 
 def _markdown(report):

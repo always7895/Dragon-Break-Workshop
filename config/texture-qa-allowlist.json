@@ -1,0 +1,47 @@
+{
+  "schema": "modops.texture-allowlist.v1",
+  "entries": [
+    {
+      "mod": "Photo Mode 3.0.4 1.7.99+",
+      "mesh": "meshes/photomode/fullscreen01.nif",
+      "texture": "textures/screenshots/screenshot_0.dds",
+      "reason": "Photo Mode runtime-generated screenshot, not a missing shipped DDS"
+    },
+    {
+      "mod": "Emissive Gemstones 1.0 - Subtle",
+      "mesh": "meshes/emissivegemstonesnothing.nif",
+      "texture": "textures/clutter/skyking/potionliquid_g.dds",
+      "reason": "Intentional dummy mesh; texture not used in rendered game assets"
+    },
+    {
+      "mod": "Emissive Gemstones 1.0 - Subtle",
+      "mesh": "meshes/emissivegemstonesnothing.nif",
+      "texture": "textures/clutter/skyking/potionliquid_n.dds",
+      "reason": "Intentional dummy mesh; texture not used in rendered game assets"
+    },
+    {
+      "mod": "Emissive Gemstones 1.0 - Subtle",
+      "mesh": "meshes/emissivegemstonesnothing.nif",
+      "texture": "textures/clutter/skyking/potionliquidpink.dds",
+      "reason": "Intentional dummy mesh; texture not used in rendered game assets"
+    },
+    {
+      "mod": "Emissive Gemstones 1.0 - Subtle",
+      "mesh": "meshes/emissivegemstonesnothing.nif",
+      "texture": "textures/clutter/skyking/skooma.dds",
+      "reason": "Intentional dummy mesh; texture not used in rendered game assets"
+    },
+    {
+      "mod": "Emissive Gemstones 1.0 - Subtle",
+      "mesh": "meshes/emissivegemstonesnothing.nif",
+      "texture": "textures/clutter/skyking/skooma_em.dds",
+      "reason": "Intentional dummy mesh; texture not used in rendered game assets"
+    },
+    {
+      "mod": "Emissive Gemstones 1.0 - Subtle",
+      "mesh": "meshes/emissivegemstonesnothing.nif",
+      "texture": "textures/clutter/skyking/skooma_n.dds",
+      "reason": "Intentional dummy mesh; texture not used in rendered game assets"
+    }
+  ]
+}

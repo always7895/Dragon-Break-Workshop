@@ -136,6 +136,18 @@
     "165298:690553": [
       "Step 1 / Textures / Redesigned",
       "Step 1 / Meshes / Animated"
+    ],
+    "73732:529073": [
+      "Environs - The Greenwood Shack / Main Files / Default - Pilgrim Version"
+    ]
+  },
+  "variant_subdir": {
+    "121068:563859": "預設（Default）",
+    "121211:563867": "Dragon Rising - Pilgrim"
+  },
+  "clear_esl_flags": {
+    "179401:760053": [
+      "SimpleTaxes_Extended.esp"
     ]
   },
   "fomod_preferences": [

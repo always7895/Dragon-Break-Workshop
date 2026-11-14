@@ -73,6 +73,56 @@ class TextureSmoke(FakeMO2, unittest.TestCase):
             b"BSShaderTextureSet\0textures\\clutter\\Bucket02.dds\0"))
         return self.entry(mod)
 
+    def test_exact_photo_mode_runtime_texture_is_allowed(self):
+        mesh = "meshes/photomode/fullscreen01.nif"
+        raw = b"textures\\screenshots\\screenshot_0.dds"
+        row = self.add("Photo Mode 3.0.4 1.7.99+", mesh=mesh, raw=raw)
+        result = texture_qa(self.ctx, [row])
+        self.assertEqual(0, result["missing_count"])
+        self.assertEqual(0, result["purple_count"])
+        self.assertEqual(1, result["allowed_count"])
+        self.assertEqual("ALLOWED", result["rows"][0]["status"])
+        self.assertIn("runtime-generated screenshot", result["rows"][0]["reason"])
+        self.assertEqual(["textures/screenshots/screenshot_0.dds"],
+                         result["rows"][0]["textures"])
+
+    def test_exact_dummy_mesh_six_textures_are_allowed(self):
+        owner = "Emissive Gemstones 1.0 - Subtle"
+        mesh = "meshes/emissivegemstonesnothing.nif"
+        paths = (
+            "potionliquid_g.dds", "potionliquid_n.dds",
+            "potionliquidpink.dds", "skooma.dds", "skooma_em.dds",
+            "skooma_n.dds",
+        )
+        raw = b"BSShaderTextureSet\0" + b"\0".join(
+            ("textures\\clutter\\skyking\\" + path).encode("ascii")
+            for path in paths) + b"\0"
+        row = self.add(owner, mesh=mesh, raw=raw)
+        result = texture_qa(self.ctx, [row])
+        self.assertEqual(0, result["missing_count"])
+        self.assertEqual(0, result["purple_count"])
+        self.assertEqual(6, result["allowed_count"], result)
+        self.assertEqual(6, len(result["rows"]))
+        self.assertEqual({"ALLOWED"}, {r["status"] for r in result["rows"]})
+
+    def test_texture_allowlist_requires_exact_mod_mesh_and_texture(self):
+        allowed = b"textures\\screenshots\\screenshot_0.dds"
+        other = b"textures\\screenshots\\unrelated_missing.dds"
+        mesh = "meshes/photomode/fullscreen01.nif"
+        wrong_mod = self.add("Wrong Photo Mod", mesh=mesh, raw=allowed)
+        wrong = texture_qa(self.ctx, [wrong_mod])
+        self.assertEqual(1, wrong["missing_count"])
+        self.assertEqual(0, wrong["allowed_count"])
+        (self.mo2 / "mods" / "Wrong Photo Mod" / mesh).unlink()
+        actual = self.add("Photo Mode 3.0.4 1.7.99+", mesh=mesh,
+                          raw=allowed + b"\0" + other)
+        report = texture_qa(self.ctx, [actual])
+        self.assertEqual(1, report["allowed_count"])
+        self.assertEqual(1, report["missing_count"])
+        self.assertEqual(["textures/screenshots/unrelated_missing.dds"],
+                         next(r["textures"] for r in report["rows"]
+                              if r["status"] == "MISSING_TEXTURE"))
+
     def test_ascii_shader_paths_present_missing_and_pbr(self):
         row = self.add("Sopa", raw=(b"BSShaderTextureSet\0"
                       b"textures\\clutter\\Have.dds\0"
