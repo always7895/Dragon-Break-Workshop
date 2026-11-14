@@ -2,7 +2,11 @@ using System; using System.ComponentModel; using System.Diagnostics; using Syste
 using System.Drawing.Drawing2D; using System.Drawing.Imaging; using System.IO;
 using System.Runtime.InteropServices; using System.Text; using System.Windows.Forms; namespace DragonBreak {
     // A kill-on-close job prevents an orphan Python process if the launcher crashes.
-    internal static class OwnedJob { private static IntPtr handle;
+    internal static class OwnedJob {
+        private static IntPtr handle;
+        internal static bool HasOwnedProcess {
+            get { return handle != IntPtr.Zero; }
+        }
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
         private static extern IntPtr CreateJobObject(IntPtr security, string name);
         [DllImport("kernel32.dll", SetLastError = true)]
@@ -88,12 +92,12 @@ using System.Runtime.InteropServices; using System.Text; using System.Windows.Fo
                 Button(g,new Rectangle(394,176,205,36),L.Get("openLogs",lang),false,family);
                 Button(g,new Rectangle(608,176,138,36),L.Get("addMods",lang),false,family);
                 Button(g,new Rectangle(760,176,198,36),L.Get("autoVerify",lang),false,family);
-                int top = running && tracker.InstalledCount > 0 ? 277 : 252; if (tracker.InstalledCount > 0) {
+                int top = running && tracker.InstallProgress > 0 ? 277 : 252; if (tracker.InstallProgress > 0) {
                     Label(g,L.Get("install",lang),family,9,Look.Muted,28,239);
                     using (var b = new SolidBrush(Look.Line)) g.FillRectangle(b,185,244,800,8);
-                    float frac = tracker.Total > 0 ? Math.Min(1f,tracker.InstalledCount/(float)tracker.Total) : 0;
+                    float frac = tracker.Total > 0 ? Math.Min(1f,tracker.InstallProgress/(float)tracker.Total) : 0;
                     using (var b = new SolidBrush(Look.Brass)) g.FillRectangle(b,185,244,800*frac,8);
-                    Label(g,Math.Min(tracker.InstalledCount,tracker.Total) + " / " +
+                    Label(g,Math.Min(tracker.InstallProgress,tracker.Total) + " / " +
                           tracker.Total,family,9,Look.Text,1007,235); } int height=710-top-25;
                 using (var surface=new SolidBrush(Look.Surface)) { g.FillRectangle(surface,27,top,250,height);
                     g.FillRectangle(surface,289,top,784,height); } using (var edge = new Pen(Look.Line, 1))

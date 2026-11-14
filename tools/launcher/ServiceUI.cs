@@ -126,6 +126,9 @@ namespace DragonBreak {
                     StartRun();
             }
         }
+        internal string RollbackWarningText() {
+            return L.Get("rollback", settings.Language) + "\n" + SnapshotHint();
+        }
         private string SnapshotHint() {
             if (!String.IsNullOrWhiteSpace(lastSnapshot)) return lastSnapshot;
             if (!String.IsNullOrWhiteSpace(settings.BackupDir)) {

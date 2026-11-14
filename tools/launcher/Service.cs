@@ -491,6 +491,8 @@ namespace DragonBreak {
         private int runs, completedCode;
         private bool stoppedRecorded, ledgerPending, exitWritten;
         private bool forcedByOwner, logWriteFailed, shutdownNoted;
+        private bool logBannerNoted;
+        private string logUnavailableReason;
         private DateTime nextLedgerRetryUtc = DateTime.MinValue;
         internal int LedgerRetryMilliseconds = 750;
         internal enum LegacyState { Clear, Running, Unverified }
@@ -628,6 +630,10 @@ namespace DragonBreak {
             return candidate;
         }
         internal void Poll(bool allowConsume = true) {
+            if (logUnavailableReason != null && !logBannerNoted) {
+                logBannerNoted = true;
+                SetStatus("log file unavailable: " + logUnavailableReason);
+            }
             if (ledgerPending) {
                 if (DateTime.UtcNow < nextLedgerRetryUtc) return;
                 FlushCompletion();
@@ -774,10 +780,16 @@ namespace DragonBreak {
                         if (ChildLineFault != null) ChildLineFault(line);
                         output.WriteLine(line);
                     }
-                    catch (IOException) {
+                    catch (IOException error) {
                         logWriteFailed = true;
-                        // Same kill-on-close policy as the manual go path.
-                        OwnedJob.Close();
+                        logUnavailableReason = error.Message;
+                        // Logging is auxiliary. A broken disk or sharing
+                        // violation must NEVER close the kill-on-close Job.
+                        StreamWriter failed = output;
+                        output = null;
+                        try { failed.Dispose(); }
+                        catch (IOException) { }
+                        catch (ObjectDisposedException) { }
                     }
                 }
             }
@@ -829,8 +841,13 @@ namespace DragonBreak {
                 }
                 ledgerPending = false;
                 logFile = null; exitFile = null;
-                forcedByOwner = false; logWriteFailed = false;
-                forcedNoted = false; snapshotNoted = false; logFailureNoted = false;
+                forcedByOwner = false;
+                logWriteFailed = false;
+                logUnavailableReason = null;
+                logBannerNoted = false;
+                forcedNoted = false;
+                snapshotNoted = false;
+                logFailureNoted = false;
                 if (!Enabled) {
                     RecordStopped(); ReleaseQueueLock();
                     SetStatus("自動驗證：已停止");
@@ -883,6 +900,18 @@ namespace DragonBreak {
         private readonly ActivationWindow activation;
         private LauncherForm window;
         private bool exiting, systemClosing, confirming;
+        internal bool HasActiveOwnedRun {
+            get {
+                return runner != null && runner.Running ||
+                    window != null && !window.IsDisposed && window.ManualRunning;
+            }
+        }
+        internal string RollbackWarningText() {
+            if (window != null && !window.IsDisposed)
+                return window.RollbackWarningText();
+            return L.Get("rollback", "zh") + "\n" +
+                "(see the [snapshot] line in the verification run log)";
+        }
 
         internal VerificationApplication(string repo, bool startAsService) {
             root = repo; serviceMode = startAsService;
@@ -979,8 +1008,8 @@ namespace DragonBreak {
             // An owner can escalate after choosing graceful Exit while a run
             // remains active. This menu item stays available until completion.
             if (!runner.Running || confirming) return;
-            if (!Confirm("強制停止會直接終止 go 程序樹，可能留下未完成的安裝或快照。" +
-                         "需手動檢查並還原快照。仍要強制停止？",
+            if (!Confirm("強制停止會直接終止 go 程序樹。仍要強制停止？\n" +
+                         RollbackWarningText(),
                          MessageBoxIcon.Warning)) return;
             exiting = true;
             runner.Disable();
@@ -1354,6 +1383,11 @@ namespace DragonBreak {
                     Path.Combine(logSettings.Queue, "runner.log"), Encoding.UTF8);
                 Check(badLedger.Contains(" log write failed"),
                       "child output failure explicitly logged");
+                string[] logFaultExits = Directory.GetFiles(
+                    logSettings.Queue, "run-*.exit");
+                Check(logFaultExits.Length == 1 &&
+                      File.ReadAllText(logFaultExits[0], Encoding.ASCII).Trim() == "7",
+                      "a service logfile IOException must not kill the owned child");
                 broken.Disable();
 
                 var shutdownSettings = new ServiceOptions {

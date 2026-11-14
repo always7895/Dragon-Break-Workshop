@@ -310,8 +310,15 @@ namespace DragonBreak { internal static class Look {
         [DllImport("dwmapi.dll")] private static extern int DwmSetWindowAttribute(
             IntPtr window, int attribute, ref int value, int size); private readonly string root;
         private LauncherSettings settings; private StageTracker stages = new StageTracker();
-        private Process child; private StreamWriter output; private readonly object outputLock = new object();
-        private int logLines; private bool stopping, closeAfterStop, finished, searchingPython, forcedKill;
+        private Process child;
+        private StreamWriter output;
+        private readonly object outputLock = new object();
+        private readonly Dictionary<string, Font> languageFonts =
+            new Dictionary<string, Font>(StringComparer.Ordinal);
+        private int logLines;
+        private int logUnavailableSeen;
+        private int exitCallbackFailed;
+        private bool stopping, closeAfterStop, finished, searchingPython, forcedKill;
         private bool previewing; private string logPath, lastMessage = "", lastSnapshot = "";
         private readonly List<string> previewLines = new List<string>();
         private readonly Stopwatch elapsed = new Stopwatch();
@@ -326,7 +333,8 @@ namespace DragonBreak { internal static class Look {
                                     serviceToggle = new FlatButton();
         private readonly Panel banner = new Panel(), logTop = new Panel(), logFrame = new Panel(),
                                logInner = new Panel();
-        private readonly Label bannerText = new Label(), logLabel = new Label(), logSummary = new Label();
+        private readonly Label bannerText = new Label(), logLabel = new Label(),
+                               logSummary = new Label(), logWarningNotice = new Label();
         private readonly RichTextBox log = new RichTextBox();
         private readonly SplitContainer split = new SplitContainer();
         private readonly StageRail rail = new StageRail();
@@ -336,6 +344,17 @@ namespace DragonBreak { internal static class Look {
         private readonly GoGate gate;
         private readonly bool hideOnClose;
         private bool allowClosingAfterManualStop;
+        private Font LanguageFont(string language, bool bold) {
+            string key = language + (bold ? "-primary" : "-body");
+            Font cached;
+            if (languageFonts.TryGetValue(key, out cached)) return cached;
+            cached = bold
+                ? new Font(language == "zh" ? "Microsoft JhengHei UI" : "Segoe UI",
+                           14, FontStyle.Bold)
+                : Look.Body(language, 10);
+            languageFonts[key] = cached;
+            return cached;
+        }
         internal bool ManualRunning { get { return child != null || searchingPython; } }
         internal LauncherForm(string repository, bool preview = false,
                               VerificationRunner background = null, GoGate ownership = null,
@@ -351,7 +370,7 @@ namespace DragonBreak { internal static class Look {
             }
             Text = "Dragon Break Workshop"; BackColor = Look.Background; ForeColor = Look.Text;
             Icon = DragonMascot.CreateIcon(); MinimumSize = new Size(880, 560); Size = new Size(1090, 700);
-            Font = Look.Body(settings.Language, 10); AutoScaleMode = AutoScaleMode.Dpi;
+            Font = LanguageFont(settings.Language, false); AutoScaleMode = AutoScaleMode.Dpi;
             AutoScaleDimensions = new SizeF(96F, 96F); StartPosition = FormStartPosition.CenterScreen;
             heading.Dock = DockStyle.Top; heading.Height = 111; heading.Language = settings.Language;
             var statusPanel = new Panel { Dock = DockStyle.Top, Height = 53, BackColor = Look.Background };
@@ -359,7 +378,7 @@ namespace DragonBreak { internal static class Look {
             statusPanel.Controls.Add(status);
             var actions = new Panel { Dock = DockStyle.Top, Height = 76, BackColor = Look.Background };
             start.Primary = true; start.Location = new Point(25, 9); start.Size = new Size(220, 52);
-            start.Font = new Font("Microsoft JhengHei UI", 14, FontStyle.Bold);
+            start.Font = LanguageFont(settings.Language, true);
             options.Location = new Point(261, 16); options.Size = new Size(119, 36);
             logs.Location = new Point(390, 16); logs.Size = new Size(192, 36);
             addMods.Location = new Point(592, 16); addMods.Size = new Size(155, 36);
@@ -410,9 +429,24 @@ namespace DragonBreak { internal static class Look {
             logSummary.Padding = new Padding(18, 8, 18, 0); logSummary.ForeColor = Look.Muted;
             logSummary.AutoEllipsis = true; logSummary.TextAlign = ContentAlignment.TopLeft;
             split.Panel2.Controls.Add(logSummary); split.Panel2.Controls.Add(logFrame);
-            split.Panel2.Controls.Add(logTop); Controls.Add(split); Controls.Add(meter); Controls.Add(banner);
-            Controls.Add(actions); Controls.Add(statusPanel); Controls.Add(heading);
-            banner.Visible = false; meter.Visible = false;
+            split.Panel2.Controls.Add(logTop);
+            logWarningNotice.Dock = DockStyle.Top;
+            logWarningNotice.Height = 29;
+            logWarningNotice.BackColor = Look.Surface;
+            logWarningNotice.ForeColor = Look.Failure;
+            logWarningNotice.TextAlign = ContentAlignment.MiddleLeft;
+            logWarningNotice.Padding = new Padding(24, 0, 8, 0);
+            logWarningNotice.AutoEllipsis = true;
+            Controls.Add(split);
+            Controls.Add(meter);
+            Controls.Add(logWarningNotice);
+            Controls.Add(banner);
+            Controls.Add(actions);
+            Controls.Add(statusPanel);
+            Controls.Add(heading);
+            banner.Visible = false;
+            meter.Visible = false;
+            logWarningNotice.Visible = false;
             refresh.Interval = 100; refresh.Tick += (s, e) => FlushPending(); refresh.Start();
             log.Text = L.Get("empty", settings.Language); log.ForeColor = Look.Muted;
             UpdateLabels(); SetStatus(L.Get("ready", settings.Language));
@@ -420,16 +454,27 @@ namespace DragonBreak { internal static class Look {
                 addMods.Enabled = false;
                 SetStatus("INVALID modops-size.json — Start/Add disabled"); }
             FormClosing += OnClosingRun;
-            FormClosed += (s, e) => { refresh.Stop(); refresh.Dispose(); }; Shown += (s, e) => {
+            FormClosed += (s, e) => {
+                refresh.Stop();
+                refresh.Dispose();
+                foreach (Font font in languageFonts.Values) font.Dispose();
+                languageFonts.Clear();
+            };
+            Shown += (s, e) => {
                 try { int dark = 1; DwmSetWindowAttribute(Handle, 20, ref dark, 4); }
                 catch (DllNotFoundException) { } catch (EntryPointNotFoundException) { }
                 if (sizeStateError != null) MessageBox.Show(this, sizeStateError,
                     "Dragon Break Workshop", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             }; }
         private void UpdateLabels() { string lang = settings.Language;
-            Font = Look.Body(lang, 10); rail.Language = lang; rail.Invalidate(); heading.Language = lang; heading.Invalidate();
-            status.Language = lang; meter.Language = lang;
-            start.Font = new Font(lang == "zh" ? "Microsoft JhengHei UI" : "Segoe UI", 14, FontStyle.Bold);
+            Font = LanguageFont(lang, false);
+            rail.Language = lang;
+            rail.Invalidate();
+            heading.Language = lang;
+            heading.Invalidate();
+            status.Language = lang;
+            meter.Language = lang;
+            start.Font = LanguageFont(lang, true);
             status.Invalidate(); meter.Invalidate();
             start.Text = child == null ? L.Get("start", lang) : L.Get("stop", lang);
             RefreshToggleLabel();
@@ -474,14 +519,35 @@ namespace DragonBreak { internal static class Look {
                                         "Dragon Break Workshop");
                         ServiceChanged();
                     } else Launch(python); }); }); } private void Launch(string[] python) {
+            Program.ResetThreadExceptionDialog();
+            bool stdoutReaderStarted = false, stderrReaderStarted = false;
             stages = new StageTracker(); rail.Tracker = stages; rail.Invalidate();
             banner.Visible = false; meter.Visible = false; meter.Current = 0; meter.Total = 0;
-            finished = false; stopping = false; closeAfterStop = false; forcedKill = false;
-            logLines = 0; log.Clear(); lastMessage = ""; lastSnapshot = ""; elapsed.Reset(); try {
-                string folder = Path.Combine(root, "logs"); Directory.CreateDirectory(folder);
-                logPath = Path.Combine(folder, "go-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".log");
-                output = new StreamWriter(logPath, false, new UTF8Encoding(false)) {
-                    AutoFlush = true, NewLine = "\n" }; var psi = new ProcessStartInfo(python[0],
+            finished = false;
+            stopping = false;
+            closeAfterStop = false;
+            forcedKill = false;
+            logUnavailableSeen = 0;
+            exitCallbackFailed = 0;
+            logWarningNotice.Visible = false;
+            logLines = 0;
+            log.Clear();
+            lastMessage = "";
+            lastSnapshot = "";
+            elapsed.Reset();
+            try {
+                string folder = Path.Combine(root, "logs");
+                logPath = Path.Combine(folder, "go-" +
+                    DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".log");
+                try {
+                    Directory.CreateDirectory(folder);
+                    output = new StreamWriter(logPath, false, new UTF8Encoding(false)) {
+                        AutoFlush = true, NewLine = "\n"
+                    };
+                }
+                catch (IOException ex) { LogFileUnavailable(ex); }
+                catch (UnauthorizedAccessException ex) { LogFileUnavailable(ex); }
+                var psi = new ProcessStartInfo(python[0],
                     python[1] + "-B -u tools/modops.py go --profile " + Q(settings.Profile) +
                     " --size " + settings.Size + (settings.Play ? " --play" : ""));
                 psi.WorkingDirectory = root; psi.UseShellExecute = false;
@@ -493,36 +559,170 @@ namespace DragonBreak { internal static class Look {
                 child = new Process { StartInfo = psi, EnableRaisingEvents = true }; Process mine = child;
                 mine.OutputDataReceived += (sender, line) => AcceptLine(line.Data);
                 mine.ErrorDataReceived += (sender, line) => AcceptLine(line.Data);
-                mine.Exited += (sender, e) => { try {
-                        mine.WaitForExit(); // Wait for both async pipes to finish before UI completion.
+                mine.Exited += (sender, e) => {
+                    try {
+                        mine.WaitForExit(); // Both redirected pipes must finish first.
                         int exitCode = mine.ExitCode;
-                        PostUi(() => { FlushPending(); RunFinished(exitCode); }); } catch (Exception ex) {
-                        OwnedJob.Close(); PostUi(() => MessageBox.Show(this, ex.Message, "Dragon Break Workshop")); }
-                }; mine.Start(); try { OwnedJob.Assign(mine); } catch {
+                        PostUi(() => { FlushPending(); RunFinished(exitCode); });
+                    }
+                    catch (Exception ex) {
+                        // A failed event callback cannot kill a still-live go.
+                        // The UI timer independently checks for actual exit.
+                        Interlocked.Exchange(ref exitCallbackFailed, 1);
+                        PostUi(() => {
+                            if (!IsDisposed)
+                                SetStatus("exit notification unavailable: " + ex.Message);
+                        });
+                    }
+                };
+                mine.Start();
+                try { OwnedJob.Assign(mine); } catch {
                     try { if (!mine.HasExited) { mine.Kill(); mine.WaitForExit(5000); } }
                     catch (InvalidOperationException) { }
                     throw; // fail closed rather than running without a kill-on-close Job.
-                } mine.BeginOutputReadLine(); mine.BeginErrorReadLine();
+                }
+                mine.BeginOutputReadLine();
+                stdoutReaderStarted = true;
+                mine.BeginErrorReadLine();
+                stderrReaderStarted = true;
                 elapsed.Start(); UpdateLabels(); RunningStatus(); options.Enabled = false;
                 addMods.Enabled = false; rail.Invalidate();
-            } catch (Exception ex) { OwnedJob.Close();
-                lock (outputLock) { if (output != null) { output.Dispose(); output = null; } }
+            }
+            catch (Exception ex) {
                 bool alive = false;
-                try { alive = child != null && !child.HasExited; } catch (InvalidOperationException) { }
-                if (alive) { StopRun(false); MessageBox.Show(this, ex.Message, "Dragon Break Workshop"); return; }
+                try { alive = child != null && !child.HasExited; }
+                catch (InvalidOperationException) { }
+                if (alive) {
+                    if (OwnedJob.HasOwnedProcess &&
+                            !MustStopUnreadPipes(stdoutReaderStarted, stderrReaderStarted)) {
+                        // Both async pipes are drained; a later UI failure
+                        // must not kill a still healthy owned go.
+                        SetStatus("launcher UI unavailable; go is still running");
+                        MessageBox.Show(this, "go is still running. " + ex.Message,
+                                        "Dragon Break Workshop");
+                    }
+                    else {
+                        // Incomplete stdout/stderr setup can deadlock Python
+                        // on a full pipe. Stop fail-closed, with a restore hint.
+                        forcedKill = true;
+                        StopRun(false);
+                        MessageBox.Show(this, "go startup incomplete; stopping run.\n" +
+                            ex.Message + "\n" + RollbackWarningText(),
+                            "Dragon Break Workshop", MessageBoxButtons.OK,
+                            MessageBoxIcon.Warning);
+                    }
+                    return;
+                }
+                // This branch is reached only when there is no live go.
+                OwnedJob.Close();
+                CloseLogWriter();
                 if (child != null) { child.Dispose(); child = null; }
                 if (gate.Holder == "manual") gate.Release("manual");
-                stages.Fail(); UpdateLabels();
+                stages.Fail();
+                UpdateLabels();
                 SetStatus(L.Get("failed", settings.Language) + ": " + stages.FailureStage);
-                MessageBox.Show(this, ex.Message, "Dragon Break Workshop"); } } private void AcceptLine(string line) {
-            if (line == null) return; try { lock (outputLock) { if (output != null) output.WriteLine(line); }
-                lock (queueLock) pending.Enqueue(line); } catch (IOException ex) {
-                OwnedJob.Close(); // A broken logfile must not leave go running uncontrolled.
-                PostUi(() => MessageBox.Show(this, ex.Message, "Dragon Break Workshop")); } }
-        private void FlushPending() { var batch = new List<string>(); lock (queueLock)
+                MessageBox.Show(this, ex.Message, "Dragon Break Workshop");
+            }
+        }
+        private void AcceptLine(string line) {
+            if (line == null) return;
+            WriteLogLine(line);
+            lock (queueLock) pending.Enqueue(line);
+        }
+        private void LogFileUnavailable(Exception error) {
+            StreamWriter bad;
+            lock (outputLock) {
+                bad = output;
+                output = null; // Never write this run's logfile again.
+            }
+            if (bad != null) {
+                try { bad.Dispose(); }
+                catch (IOException) { }
+                catch (ObjectDisposedException) { }
+            }
+            if (Interlocked.Exchange(ref logUnavailableSeen, 1) != 0) return;
+            string reason = error.Message.Replace("\r", " ").Replace("\n", " ");
+            string bannerLine = "log file unavailable: " + reason;
+            lock (queueLock) pending.Enqueue("[launcher] " + bannerLine);
+            Action show = () => {
+                if (IsDisposed) return;
+                logWarningNotice.Text = bannerLine;
+                logWarningNotice.Visible = true;
+            };
+            if (InvokeRequired) PostUi(show);
+            else show();
+        }
+        internal string PreviewLogWriteFailure() {
+            if (!previewing) throw new InvalidOperationException("preview-only test");
+            LogFileUnavailable(new IOException("synthetic disk full"));
+            return logWarningNotice.Text;
+        }
+        internal int PreviewLogFailureCount { get { return logUnavailableSeen; } }
+        internal int PreviewFontCount { get { return languageFonts.Count; } }
+        internal string PreviewNotice { get { return logWarningNotice.Text; } }
+        internal void PreviewRefreshLabels() { UpdateLabels(); }
+        internal void ReportUiException(string message) {
+            if (IsDisposed) return;
+            string reason = (message ?? "unknown").Replace("\r", " ").Replace("\n", " ");
+            string notice = "launcher UI failure: " + reason;
+            logWarningNotice.Text = notice;
+            logWarningNotice.Visible = true;
+            SetStatus(notice);
+        }
+        internal static bool MustStopUnreadPipes(bool stdoutStarted, bool stderrStarted) {
+            return !stdoutStarted || !stderrStarted;
+        }
+        private void WriteLogLine(string line) {
+            Exception failure = null;
+            lock (outputLock) {
+                if (output == null) return;
+                try { output.WriteLine(line); }
+                catch (IOException ex) { failure = ex; }
+                catch (UnauthorizedAccessException ex) { failure = ex; }
+            }
+            if (failure != null) LogFileUnavailable(failure);
+        }
+        private void CloseLogWriter(int? exitCode = null) {
+            Exception failure = null;
+            lock (outputLock) {
+                StreamWriter closing = output;
+                output = null;
+                if (closing != null) {
+                    try {
+                        if (exitCode.HasValue)
+                            closing.WriteLine("[launcher] exit=" + exitCode.Value);
+                    }
+                    catch (IOException ex) { failure = ex; }
+                    catch (UnauthorizedAccessException ex) { failure = ex; }
+                    try { closing.Dispose(); }
+                    catch (IOException ex) { if (failure == null) failure = ex; }
+                    catch (ObjectDisposedException) { }
+                }
+            }
+            if (failure != null) LogFileUnavailable(failure);
+        }
+        private void FlushPending() {
+            var batch = new List<string>();
+            lock (queueLock) {
                 while (pending.Count > 0) batch.Add(pending.Dequeue());
+            }
             if (batch.Count > 0) ReceiveLines(batch);
-            else if (child != null && !finished && !stages.Failed && !stopping) RunningStatus(); }
+            else if (child != null && !finished && !stages.Failed && !stopping)
+                RunningStatus();
+            // A broken Exited callback cannot close the Job while go lives.
+            // Finalize only after HasExited independently confirms completion.
+            if (exitCallbackFailed != 0 && child != null && !finished) {
+                bool ended = false;
+                try { ended = child.HasExited; }
+                catch (InvalidOperationException) { }
+                if (ended) {
+                    int code = -1;
+                    try { child.WaitForExit(); code = child.ExitCode; }
+                    catch (Exception) { }
+                    RunFinished(code);
+                }
+            }
+        }
         internal void PreviewLine(string line) { previewing = true; previewLines.Add(line);
             ReceiveLines(new List<string> { line }); }
         internal StageTracker PreviewStages { get { return stages; } }
@@ -541,7 +741,7 @@ namespace DragonBreak { internal static class Look {
                     lastSnapshot = index < 0 ? path : path.Substring(0, index); } }
             lastMessage = batch[batch.Count - 1]; logSummary.Text = lastMessage;
             banner.Visible = stages.MissingNexus; rail.Invalidate();
-            meter.Total = stages.Total; meter.Current = stages.InstalledCount;
+            meter.Total = stages.Total; meter.Current = stages.InstallProgress;
             meter.Visible = stages.Active == 2 || stages.InstalledCount > 0; meter.Invalidate();
             if (stages.Failed) { status.Label = L.Get("failed", settings.Language) + ": ";
                 status.Stage = stages.FailureStage; status.Invalidate(); }
@@ -560,23 +760,37 @@ namespace DragonBreak { internal static class Look {
         private void AppendGroup(StringBuilder lines, Color color) {
             log.SelectionStart = log.TextLength; log.SelectionLength = 0;
             log.SelectionColor = color; log.AppendText(lines.ToString()); log.SelectionColor = Look.Text; }
-        private void RunFinished(int exitCode) { if (finished) return;
-            finished = true; elapsed.Stop(); FlushPending(); lock (outputLock) {
-                if (output != null) { output.WriteLine("[launcher] exit=" + exitCode); output.Dispose(); output = null; }
-            } bool stoppedByUser = stopping;
-            bool success = exitCode == 0 && stages.Booted && !stages.Failed && !stoppedByUser;
-            if (!stoppedByUser) stages.Complete(success); rail.Invalidate();
+        private void RunFinished(int exitCode) {
+            if (finished) return;
+            finished = true;
+            elapsed.Stop();
+            FlushPending();
+            // Exit status and completion must not fail due to logfile I/O.
+            CloseLogWriter(exitCode);
+            bool stoppedByUser = stopping;
+            bool success = exitCode == 0 && stages.Booted &&
+                           !stages.Failed && !stoppedByUser;
+            if (!stoppedByUser) stages.Complete(success);
+            rail.Invalidate();
             if (stoppedByUser) SetStatus(L.Get("stopped", settings.Language));
             else SetStatus(success ? L.Get("done", settings.Language) :
-                L.Get("failed", settings.Language) + ": " + stages.FailureStage); OwnedJob.Close();
+                L.Get("failed", settings.Language) + ": " + stages.FailureStage);
+            // No process remains alive by the time RunFinished is invoked.
+            OwnedJob.Close();
             if (child != null) { child.Dispose(); child = null; }
             if (gate.Holder == "manual") gate.Release("manual");
-            stopping = false; start.Enabled = true; options.Enabled = true;
-            addMods.Enabled = true; UpdateLabels(); ServiceChanged();
+            stopping = false;
+            start.Enabled = true;
+            options.Enabled = true;
+            addMods.Enabled = true;
+            UpdateLabels();
+            ServiceChanged();
             if (stoppedByUser && forcedKill)
-                MessageBox.Show(this, L.Get("rollback", settings.Language) + "\n" +
-                    SnapshotHint(), "Dragon Break Workshop", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-            if (closeAfterStop) { closeAfterStop = false; Close(); } }
+                MessageBox.Show(this, RollbackWarningText(),
+                    "Dragon Break Workshop", MessageBoxButtons.OK,
+                    MessageBoxIcon.Warning);
+            if (closeAfterStop) { closeAfterStop = false; Close(); }
+        }
         internal bool PreviewShows(Control control) { if (control == banner) return stages.MissingNexus;
             if (control == meter) return stages.InstalledCount > 0;
             if (control == logSummary) return logHidden; if (control == logFrame) return !logHidden;

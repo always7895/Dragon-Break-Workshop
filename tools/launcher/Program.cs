@@ -13,7 +13,16 @@ namespace DragonBreak { internal static class Program {
         [DllImport("user32.dll")] private static extern bool SetWindowPos(
             IntPtr hwnd, IntPtr after, int x, int y, int width, int height, uint flags);
         internal static readonly uint ActivateMessage =
-            RegisterWindowMessage("DragonBreak.Activate.20261110"); [STAThread]
+            RegisterWindowMessage("DragonBreak.Activate.20261110");
+        private static int threadExceptionDialogShown;
+        internal static bool FirstThreadException() {
+            return System.Threading.Interlocked.Exchange(
+                ref threadExceptionDialogShown, 1) == 0;
+        }
+        internal static void ResetThreadExceptionDialog() {
+            System.Threading.Interlocked.Exchange(ref threadExceptionDialogShown, 0);
+        }
+        [STAThread]
         private static int Main(string[] args) {
             // Self-test runs before UI, repo detection, and mutex handling.
             if (args.Length == 1 && args[0] == "--self-test") return SelfTest.Run();
@@ -40,14 +49,55 @@ namespace DragonBreak { internal static class Program {
             using (var mutex = new System.Threading.Mutex(true, serviceMode ?
                     StartupTask.ServiceMutex : @"Local\DragonBreak-Launcher", out owner)) {
                 if (!owner) { if (!serviceMode) PostMessage(new IntPtr(65535), ActivateMessage, IntPtr.Zero, IntPtr.Zero); return 0; }
+                VerificationApplication application = null;
                 Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
-                Application.ThreadException += (s, e) => { OwnedJob.Close();
-                    MessageBox.Show("Launcher failed; owned child processes were terminated. " +
-                                    e.Exception.Message, "Dragon Break Workshop"); Application.Exit(); };
-                AppDomain.CurrentDomain.UnhandledException += (s, e) => OwnedJob.Close();
+                Application.ThreadException += (s, e) => {
+                    // A repeated paint/timer fault must not open nested modal
+                    // dialogs while a go process remains alive.
+                    bool alive = application != null && application.HasActiveOwnedRun;
+                    string message = e.Exception == null ? "unknown UI error" :
+                                     e.Exception.Message;
+                    if (FirstThreadException()) {
+                        try {
+                            MessageBox.Show(alive
+                                ? "Launcher UI failure; go is still running. " + message
+                                : "Launcher UI failure: " + message,
+                                "Dragon Break Workshop", MessageBoxButtons.OK,
+                                MessageBoxIcon.Warning);
+                        }
+                        catch (Exception) { }
+                    } else {
+                        try {
+                            bool shown = false;
+                            foreach (Form form in Application.OpenForms) {
+                                var window = form as LauncherForm;
+                                if (window == null || window.IsDisposed) continue;
+                                window.ReportUiException(message);
+                                shown = true;
+                                break;
+                            }
+                            if (!shown) Console.Error.WriteLine("Launcher UI failure: " + message);
+                        }
+                        catch (Exception) { }
+                    }
+                    if (!alive) Application.Exit();
+                };
+                AppDomain.CurrentDomain.UnhandledException += (s, e) => {
+                    // The CLR is truly terminating; ProcessExit will close
+                    // its job. Warn with the snapshot before that happens.
+                    try {
+                        if (application != null && application.HasActiveOwnedRun)
+                            MessageBox.Show(
+                                "Unrecoverable launcher error. go may be terminated as " +
+                                "the launcher exits.\n" + application.RollbackWarningText(),
+                                "Dragon Break Workshop", MessageBoxButtons.OK,
+                                MessageBoxIcon.Warning);
+                    } catch (Exception) { }
+                };
                 AppDomain.CurrentDomain.ProcessExit += (s, e) => OwnedJob.Close();
-                Application.EnableVisualStyles(); Application.SetCompatibleTextRenderingDefault(false);
-                VerificationApplication application; try {
+                Application.EnableVisualStyles();
+                Application.SetCompatibleTextRenderingDefault(false);
+                try {
                     application = new VerificationApplication(root, serviceMode);
                 } catch (Exception ex) {
                     MessageBox.Show("Cannot load verification settings. No settings were changed.\\n" +
@@ -88,45 +138,95 @@ namespace DragonBreak { internal static class Program {
         private static readonly Regex Count =
             new Regex(@"\[plan\]\s+(\d+)\s+selected catalogue entries", RegexOptions.IgnoreCase);
         private static readonly Regex Installed =
-            new Regex(@"^\[install\]\s+.+:\s+SHA256\s+[0-9a-fA-F]{8,}", RegexOptions.IgnoreCase);
+            new Regex(@"^\[install\]\s+(.+?):\s+SHA256\s+[0-9a-fA-F]{8,}", RegexOptions.IgnoreCase);
         private static readonly Regex Existing =
-            new Regex(@"^\[install\] existing\s+\S", RegexOptions.IgnoreCase);
+            new Regex(@"^\[install\] existing\s+(.+?)\s*$", RegexOptions.IgnoreCase);
         private static readonly Regex NexusTotal =
             new Regex(@"^\[acquire\]\s+(\d+) Nexus files; manual download only");
         private static readonly Regex NexusProgress =
             new Regex(@"^\[acquire\] identified (\d+)/(\d+) Nexus archives by MD5");
         internal readonly int[] State = new int[8]; // pending / active / done / failed
         internal int Active = -1, Planned = 0, ArchiveTotal = 0, InstalledCount = 0;
-        internal int Total { get { return ArchiveTotal > 0 ? ArchiveTotal : Planned; } }
-        internal bool Booted, Failed, MissingNexus; internal string FailureStage = "";
-        internal void Feed(string line) { if (line == null) return; line = line.TrimStart('\uFEFF');
-            Match m = Prefix.Match(line); string tag = m.Success ? m.Groups[1].Value : ""; int next;
+        private readonly HashSet<string> installedNames =
+            new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        private bool acquireComplete;
+        internal int Total { get { return Planned; } }
+        internal int InstallProgress {
+            get {
+                if (Planned <= 0) return 0;
+                // Installation cannot show 100% until its stage truly ends.
+                if (!Failed && State[2] == 2 && Active > 2) return Planned;
+                return Math.Min(InstalledCount, Planned - 1);
+            }
+        }
+        internal bool Booted, Failed, MissingNexus;
+        internal string FailureStage = "";
+        internal void Feed(string line) {
+            if (line == null) return;
+            line = line.TrimStart('\uFEFF');
+            Match m = Prefix.Match(line);
+            string tag = m.Success ? m.Groups[1].Value : "";
+            int next;
             if (Tags.TryGetValue(tag, out next) && next != Active && !Failed) {
-                if (Active >= 0 && State[Active] == 1) State[Active] = 2; Active = next; State[Active] = 1; }
+                if (Active >= 0 && State[Active] == 1) State[Active] = 2;
+                Active = next;
+                State[Active] = 1;
+            }
+            // Snapshot precedes acquisition in the real go pipeline.
+            // Only verified N/N acquisition or a later stage can finish it.
+            if (next >= 3 && Active >= 3 && !Failed) {
+                acquireComplete = true;
+                MissingNexus = false;
+            }
             Match number = Count.Match(line);
             if (number.Success) int.TryParse(number.Groups[1].Value, out Planned);
-            if (Installed.IsMatch(line) || Existing.IsMatch(line)) InstalledCount++;
+            Match installed = Installed.Match(line);
+            Match existing = Existing.Match(line);
+            if (installed.Success)
+                installedNames.Add(installed.Groups[1].Value.Trim());
+            else if (existing.Success)
+                installedNames.Add(existing.Groups[1].Value.Trim());
+            InstalledCount = installedNames.Count;
             Match count = NexusTotal.Match(line);
             if (count.Success) int.TryParse(count.Groups[1].Value, out ArchiveTotal);
-            Match discovered = NexusProgress.Match(line); if (discovered.Success) { int found, expected;
+            Match discovered = NexusProgress.Match(line);
+            if (discovered.Success) {
+                int found, expected;
                 if (int.TryParse(discovered.Groups[1].Value, out found) &&
-                    int.TryParse(discovered.Groups[2].Value, out expected)) MissingNexus = found < expected; }
-            if (line.StartsWith("[install]", StringComparison.OrdinalIgnoreCase)) MissingNexus = false;
+                    int.TryParse(discovered.Groups[2].Value, out expected)) {
+                    acquireComplete = expected > 0 && found == expected;
+                    MissingNexus = found < expected;
+                }
+            }
+            if (acquireComplete && tag.Equals("install", StringComparison.OrdinalIgnoreCase))
+                MissingNexus = false;
             if (tag.Equals("launch", StringComparison.OrdinalIgnoreCase) &&
-                line.IndexOf("BOOTED", StringComparison.OrdinalIgnoreCase) >= 0) Booted = true;
+                line.IndexOf("BOOTED", StringComparison.OrdinalIgnoreCase) >= 0)
+                Booted = true;
             string lower = line.ToLowerInvariant();
             if (line.StartsWith("[acquire] opening ", StringComparison.OrdinalIgnoreCase) &&
                 line.IndexOf("modops-nexus-click.html", StringComparison.OrdinalIgnoreCase) >= 0)
                 MissingNexus = true;
-            if (line.StartsWith("waiting for ", StringComparison.OrdinalIgnoreCase) &&
-                lower.Contains("manually clicked Nexus downloads")) MissingNexus = true;
+            // Actual error is "ERROR: waiting for ..." and is already
+            // handled by the explicit ERROR: failure branch below.
             if (line.StartsWith("ERROR:", StringComparison.OrdinalIgnoreCase) ||
-                lower.StartsWith("[go] failure")) Fail(); } internal void Fail() { if (Failed) return;
-            Failed = true; FailureStage = Active >= 0 ? Names[Active] : "Plan";
-            if (Active >= 0) State[Active] = 3; } internal void Complete(bool okay) {
-            if (!okay) { Fail(); return; } for (int i = 0; i < State.Length; i++) State[i] = 2; }
-        internal static int StageOf(string tag) { int stage;
-            return Tags.TryGetValue(tag, out stage) ? stage : -1; } } internal sealed class LauncherSettings {
+                lower.StartsWith("[go] failure")) Fail();
+        }
+        internal void Fail() {
+            if (Failed) return;
+            Failed = true;
+            FailureStage = Active >= 0 ? Names[Active] : "Plan";
+            if (Active >= 0) State[Active] = 3;
+        }
+        internal void Complete(bool okay) {
+            if (!okay) { Fail(); return; }
+            for (int i = 0; i < State.Length; i++) State[i] = 2;
+        }
+        internal static int StageOf(string tag) {
+            int stage;
+            return Tags.TryGetValue(tag, out stage) ? stage : -1;
+        }
+    } internal sealed class LauncherSettings {
         internal string Profile = "ModOps-Main"; internal string Mo2Root = @"E:\Modding\Skyrim\MO2";
         internal string GameData = ""; internal string BackupDir = ""; internal string Language = "zh";
         internal bool Play; internal int Size = 1000; internal bool ServiceAutostart = true;
@@ -265,23 +365,60 @@ internal static class SelfTest { internal static int Run() {
             string tmp = Path.Combine(Path.GetTempPath(), "DragonBreak-test-" +
                                       Guid.NewGuid().ToString("N")); try { var t = new StageTracker();
                 t.Feed("[capacity-preflight] starting"); Check(t.Active == 0 && t.State[0] == 1, "plan tag");
-                t.Feed("[plan] 671 selected catalogue entries"); Check(t.Planned == 671, "plan count");
+                t.Feed("[plan] 1057 selected catalogue entries");
+                Check(t.Planned == 1057 && t.Total == 1057, "planned-entry denominator");
+                t.Feed("[snapshot] snapshot created");
+                t.Feed("[install] import verified arrivals into original MO2/new owned profile");
+                Check(!t.MissingNexus, "snapshot is before acquisition");
                 t.Feed("[unknown] ignore tag");
-                Check(t.Active == 0 && StageTracker.StageOf("unknown") == -1, "unknown tag");
+                Check(t.Active == 2 && StageTracker.StageOf("unknown") == -1,
+                      "unknown tag keeps install stage");
                 t.Feed("[acquire] 671 Nexus files; manual download only");
-                Check(t.Active == 1 && !t.MissingNexus && t.Total == 671, "normal Nexus line");
-                t.Feed("[acquire] identified 671/671 Nexus archives by MD5");
-                Check(!t.MissingNexus, "all present");
+                Check(t.Active == 1 && !t.MissingNexus &&
+                      t.ArchiveTotal == 671 && t.Total == 1057, "Nexus vs plan totals");
                 t.Feed("[acquire] identified 670/671 Nexus archives by MD5");
                 Check(t.MissingNexus, "real missing report");
                 t.Feed("[acquire] opening E:\\\\Modding\\\\Skyrim\\\\MO2\\\\downloads\\\\modops-nexus-click.html; click each file, go continues automatically");
                 Check(t.MissingNexus, "real click-page report");
                 t.Feed("\uFEFF[install] existing Already Installed");
-                Check(t.Active == 2 && t.InstalledCount == 1 && !t.MissingNexus, "BOM and existing");
+                Check(t.Active == 2 && t.InstalledCount == 1 && t.MissingNexus,
+                      "install during Nexus wait keeps banner");
                 t.Feed("[install] Test Mod: SHA256 abcdef1234");
-                Check(t.InstalledCount == 2, "install SHA256 count"); t.Feed("[launch] BOOTED with SKSE");
-                Check(t.Active == 7 && t.Booted, "booted"); t.Feed("ERROR: test failure");
-                Check(t.Failed && t.State[7] == 3 && t.FailureStage == "Launch", "fail");
+                t.Feed("[install] Test Mod: SHA256 abcdef1234");
+                Check(t.InstalledCount == 2 && t.InstallProgress == 2 &&
+                      t.MissingNexus, "unique installs, no early banner clear");
+                t.Feed("[acquire] identified 671/671 Nexus archives by MD5");
+                Check(!t.MissingNexus, "all Nexus downloads present");
+                t.Feed("[install] existing Other Mod");
+                Check(!t.MissingNexus && t.InstalledCount == 3,
+                      "post-acquire install retains completed banner state");
+                var late = new StageTracker();
+                late.Feed("[plan] 3 selected catalogue entries");
+                late.Feed("[snapshot] saved before acquire");
+                late.Feed("[acquire] identified 1/2 Nexus archives by MD5");
+                late.Feed("[install] Test: SHA256 abcdef1234");
+                Check(late.MissingNexus, "incomplete acquire still blocks after snapshot");
+                late.Feed("[sort] deterministic order");
+                Check(!late.MissingNexus, "later stage proves acquire complete");
+                Check(t.InstallProgress < t.Total, "not 100 percent before sort");
+                t.Feed("[sort] deterministic order");
+                Check(t.InstallProgress == t.Total && t.State[2] == 2,
+                      "install meter completes only at end of stage");
+                t.Feed("[launch] BOOTED with SKSE");
+                Check(t.Active == 7 && t.Booted, "booted");
+                t.Feed("ERROR: waiting for 1 manually clicked Nexus downloads");
+                Check(t.Failed && t.State[7] == 3 && t.FailureStage == "Launch",
+                      "real ERROR waiting-for line fails, no dead branch");
+                Program.ResetThreadExceptionDialog();
+                Check(Program.FirstThreadException() && !Program.FirstThreadException(),
+                      "repeated UI errors show at most one modal");
+                Program.ResetThreadExceptionDialog();
+                Check(Program.FirstThreadException(), "new run resets modal guard");
+                Check(LauncherForm.MustStopUnreadPipes(false, false) &&
+                      LauncherForm.MustStopUnreadPipes(true, false) &&
+                      LauncherForm.MustStopUnreadPipes(false, true) &&
+                      !LauncherForm.MustStopUnreadPipes(true, true),
+                      "missing async reader requires rollback stop");
                 Directory.CreateDirectory(Path.Combine(tmp, "config"));
                 string config = Path.Combine(tmp, "config", "local-settings.json");
                 string ui = Path.Combine(tmp, "ui", "launcher.json");
@@ -336,8 +473,26 @@ internal static class SelfTest { internal static int Run() {
                       embeddedQuote[embeddedAt-2] == '\\' &&
                       embeddedQuote[embeddedAt-3] == '\\',
                       "Windows embedded quote with slash-run");
-                using (var window = new LauncherForm(tmp, true))
+                using (var window = new LauncherForm(tmp, true)) {
                     Check(window.MinimumSize.Width >= 880, "WinForms constructor");
+                    int fonts = window.PreviewFontCount;
+                    window.PreviewRefreshLabels();
+                    window.PreviewRefreshLabels();
+                    Check(fonts == window.PreviewFontCount && fonts >= 2,
+                          "language fonts cached across label updates");
+                    string warning = window.PreviewLogWriteFailure();
+                    Check(warning.StartsWith("log file unavailable: synthetic disk full") &&
+                          window.PreviewLogFailureCount == 1,
+                          "log IO failure becomes one banner, not go termination");
+                    window.PreviewLogWriteFailure();
+                    Check(window.PreviewLogFailureCount == 1,
+                          "repeated log IO failures do not duplicate banner");
+                    window.ReportUiException("synthetic recurring paint fault");
+                    Check(window.PreviewNotice.Contains("synthetic recurring paint fault"),
+                          "repeated UI errors update a nonmodal notice");
+                    Check(window.RollbackWarningText().Contains("[snapshot]"),
+                          "fatal/forced rollback has a snapshot hint");
+                }
                 Console.WriteLine("SELF-TEST PASS: stage parsing, progress, failure, UI and settings");
                 return 0; }
             catch (Exception ex) { Console.Error.WriteLine("SELF-TEST FAIL: " + ex); return 1; } finally {
