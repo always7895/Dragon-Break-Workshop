@@ -256,6 +256,7 @@ class Context:
         self.rules_file = Path(os.environ.get("MODOPS_RULES", ROOT / "config" / "modops-rules.json"))
         self.rules = load_json(self.rules_file) if self.rules_file.is_file() else {}
         self.dry = bool(getattr(args, "dry_run", False))
+        self.acquire_only = bool(getattr(args, "acquire_only", False))
         self.size = getattr(args, "size", None)
         self.command = getattr(args, "command", None)
         self.compact = bool(getattr(args, "compact", False))
@@ -1312,7 +1313,7 @@ def requires_install(ctx: Context, entry: dict, *, update=False):
     if entry.get("kind") == "github" and not github_folder_intact(folder, entry):
         return True  # emptied or replaced folder; the release downloads without a click
     if entry.get("kind") in ("nexus", "github", "https", "direct"):
-        if repair_flattened_skse(folder):
+        if not getattr(ctx, "acquire_only", False) and repair_flattened_skse(folder):
             print(f"[install] {entry['name']}: moved root SKSE plugin files back into SKSE/Plugins")
         if flattened_install(folder):
             print(f"[install] {entry['name']}: files sit outside their Data folders; reinstalling")
@@ -1734,15 +1735,16 @@ def require_job_breakaway():
                           "(error 5); run go from a normal terminal or double-click go.cmd")
 
 
-def _nexus_watch_files(ctx: Context):
+def _nexus_watch_files(ctx: Context, *, include_browser=True):
     """Writable downloads, optional read-only cache, then browser Downloads."""
     folders = [ctx.downloads]
     cache = getattr(ctx, "download_cache", None)
     if cache is not None:
         folders.append(cache)
-    browser = Path(os.environ.get("MODOPS_BROWSER_DOWNLOADS") or Path.home() / "Downloads")
-    if browser.is_dir():
-        folders.append(browser)
+    if include_browser:
+        browser = Path(os.environ.get("MODOPS_BROWSER_DOWNLOADS") or Path.home() / "Downloads")
+        if browser.is_dir():
+            folders.append(browser)
     seen = set()
     for folder in folders:
         if folder.is_dir() and folder.resolve() not in seen:
@@ -1773,8 +1775,11 @@ def _verified_cache_archive(ctx: Context, filename: str, expected: str):
     return None
 
 
-def resolve_nexus(ctx: Context, entries, wait_seconds=None, excluded=(), *, on_ready=None):
-    """Watch local archives and hand each MD5-verified arrival to on_ready(entry, path)."""
+def resolve_nexus(ctx: Context, entries, wait_seconds=None, excluded=(), *,
+                  on_ready=None, inventory_only=False):
+    """Watch MD5-verified Nexus archives; inventory mode returns partial matches."""
+    if inventory_only and on_ready is not None:
+        raise ModopsError("acquire-only cannot accept an install callback")
     check_download_cache_paths(ctx)
     pending = {}
     for entry in entries:
@@ -1798,7 +1803,9 @@ def resolve_nexus(ctx: Context, entries, wait_seconds=None, excluded=(), *, on_r
     while len(resolved)<len(pending):
         archive_by_digest={}
         changed=False
-        for path in _nexus_watch_files(ctx):
+        sources = (_nexus_watch_files(ctx, include_browser=False)
+                   if inventory_only else _nexus_watch_files(ctx))
+        for path in sources:
             if (path.suffix.lower() not in DOWNLOAD_SUFFIXES
                     or str(path.resolve()).casefold() in excluded
                     or not path.is_file()):continue
@@ -1835,7 +1842,7 @@ def resolve_nexus(ctx: Context, entries, wait_seconds=None, excluded=(), *, on_r
                 # Cached metadata is only a hint: verify the bytes before handoff.
                 if md5(archive) != digest:
                     raise ModopsError(f"{archive.name}: MD5 changed during download monitoring")
-                if (archive.parent.resolve() != ctx.downloads.resolve()
+                if (not inventory_only and archive.parent.resolve() != ctx.downloads.resolve()
                         and not _in_download_cache(ctx, archive)):
                     target = ctx.downloads / archive.name
                     if target.exists():
@@ -1881,11 +1888,19 @@ def resolve_nexus(ctx: Context, entries, wait_seconds=None, excluded=(), *, on_r
                 os.startfile(str(page))
             opened = True
         if deadline is not None and time.monotonic()>=deadline:
+            if inventory_only:
+                return {entry["name"]: resolved[key]
+                        for key, rows in pending.items() for entry in rows if key in resolved}
             raise ModopsError(f"waiting for {len(missing)} manually clicked Nexus downloads; open {page} and rerun")
-        time.sleep(5)
+        time.sleep(min(5, max(0, deadline - time.monotonic()))
+                   if inventory_only and deadline is not None else 5)
     return {}
 
-def acquire(ctx: Context, entries, *, wait_seconds=None, force=False, on_ready=None):
+def acquire(ctx: Context, entries, *, wait_seconds=None, force=False, on_ready=None,
+            inventory_only=False):
+    """Acquire archives, or inspect existing verified sources without installing."""
+    if inventory_only and on_ready is not None:
+        raise ModopsError("acquire-only cannot accept an install callback")
     check_download_cache_paths(ctx)
     ctx.downloads.mkdir(parents=True, exist_ok=True)
     acquired, nexus = {}, []
@@ -1895,6 +1910,23 @@ def acquire(ctx: Context, entries, *, wait_seconds=None, force=False, on_ready=N
         kind = e.get("kind")
         if kind == "nexus":
             nexus.append(exact_nexus_file(e))
+        elif inventory_only and kind in ("github", "https", "direct"):
+            expected = e.get("sha256")
+            if kind == "github" and not expected:
+                expected = github_asset(e["repo"], e["tag"], e["archive"])["sha256"]
+            if not expected:
+                raise ModopsError(f"{e['name']}: direct source requires pinned SHA256")
+            cached = _verified_cache_archive(ctx, e["archive"], expected)
+            path = ctx.downloads / archive_name(e["archive"])
+            if cached is not None:
+                acquired[e["name"]] = cached
+            elif path.is_file():
+                try:
+                    check_hash(path, expected)
+                except (ModopsError, OSError):
+                    pass
+                else:
+                    acquired[e["name"]] = path
         elif kind == "github":
             expected = e.get("sha256")
             cached = _verified_cache_archive(ctx, e["archive"], expected)
@@ -1917,6 +1949,10 @@ def acquire(ctx: Context, entries, *, wait_seconds=None, force=False, on_ready=N
             print(f"[acquire] {kind} entry supplied locally or generated: {e['name']}")
         else:
             raise ModopsError(f"{e['name']}: unsupported source kind {kind}")
+    if inventory_only:
+        acquired.update(resolve_nexus(ctx, nexus, wait_seconds=wait_seconds,
+                                      excluded=set(acquired.values()), inventory_only=True))
+        return acquired
     if on_ready is not None:
         for entry in entries:
             if entry["name"] in acquired:
@@ -4587,6 +4623,41 @@ def run_one_game_stage(ctx, args, entries):
     return 0
 
 
+def run_acquire_only_inventory(ctx, entries, *, wait_seconds=None):
+    """Inventory archives without publishing any mod, profile or game payload."""
+    wait = 0 if wait_seconds is None else wait_seconds
+    if wait < 0:
+        raise ModopsError("--acquire-only --wait-seconds must be nonnegative")
+    requested = []
+    for entry in entries:
+        if entry.get("kind") not in ("nexus", "github", "https", "direct"):
+            continue
+        if requires_install(ctx, entry):
+            requested.append(exact_nexus_file(entry) if entry["kind"] == "nexus" else entry)
+    print(f"[acquire-only] inspecting {len(requested)} required archive(s); "
+          f"wait up to {wait}s; no installation")
+    found = acquire(ctx, requested, wait_seconds=wait, force=True,
+                    on_ready=None, inventory_only=True)
+    for entry in requested:
+        name = entry["name"]
+        archive = entry.get("archive") or ""
+        if name in found:
+            path = found[name]
+            source = "cache" if _in_download_cache(ctx, path) else "downloads"
+            print(f"[acquire-only] FOUND entry={name} archive={archive} "
+                  f"source={source} path={path}")
+        else:
+            file_id = (f"{entry['modid']}:{entry['fileid']}"
+                       if entry["kind"] == "nexus" else "-:-")
+            filename = entry.get("file_name") or archive
+            print(f"[acquire-only] MISSING {file_id} file={filename} "
+                  f"archive={archive} entry={name}")
+    missing = len(requested) - len(found)
+    print(f"[acquire-only] found {len(found)}, missing {missing}; "
+          f"exit {3 if missing else 0} (3=missing archives)")
+    return 3 if missing else 0
+
+
 @_exclusive_go_profile
 @_record_go_verification
 def run_go(args):
@@ -4629,8 +4700,9 @@ def run_go(args):
                        allow_save_loss=bool(getattr(args, "allow_save_loss", False)))
     enforce_install_budget(ctx, entries)  # fail before snapshots/acquisition/profile writes
     require_owned_profile(ctx)
-    ctx._go_report_writable = True
-    require_job_breakaway()
+    ctx._go_report_writable = not ctx.acquire_only
+    if not ctx.acquire_only:
+        require_job_breakaway()
     print("[tools] verify game 1.7.104, prepare pinned 7-Zip/Pandora")
     ctx.validate_live()
     import modops_worldqa
@@ -4638,8 +4710,8 @@ def run_go(args):
     if not (observed==RUNTIME or observed.startswith(RUNTIME+".")):
         raise ModopsError(f"game runtime {observed} is not {RUNTIME}")
     # Permit bounded model translation only after real go's live safety gates.
-    # A bare generate_cht_fill/preview or test fixture has no authorization.
-    ctx._model_translation_authorized = True
+    # An archive inventory is never authorization for generation or model calls.
+    ctx._model_translation_authorized = not ctx.acquire_only
     from modops_requirements import curated_only
     requirements_report = {"summary": {"satisfied": 0, "auto_added": 0,
                            "waiting_for_download": 0, "blocked": 0},
@@ -4656,6 +4728,8 @@ def run_go(args):
     # Recheck both audited candidates and any curated fallback, including
     # candidates published before a failed audit.
     enforce_install_budget(ctx, entries)
+    if ctx.acquire_only:
+        return run_acquire_only_inventory(ctx, entries, wait_seconds=args.wait_seconds)
     skylink_found=modops_worldqa.skylink_profile_warning(ctx)
     if skylink_found:
         print("[warning] SkyLink plugin active outside the QA launch ("+", ".join(skylink_found)+"): disable it; it is QA-only.")
@@ -6075,6 +6149,8 @@ def main(argv=None):
                              help="exact plugin name exempt from save-file blocker (requires --compact)")
         if command == "go":
             sub.add_argument("--dry-run", action="store_true")
+            sub.add_argument("--acquire-only", action="store_true",
+                             help="inventory verified archives without installing; exit 3 if missing")
             sub.add_argument("--allow-save-loss", action="store_true",
                              help="acknowledge missing save plugins when downsizing")
             sub.add_argument("--launch-timeout", type=int, default=180)
@@ -6186,6 +6262,9 @@ def main(argv=None):
     rest = subs.add_parser("restore")
     rest.add_argument("--snapshot", required=True, type=Path)
     args = parser.parse_args(argv)
+    if (args.command == "go" and args.acquire_only and
+            (args.dry_run or args.play or args.compact)):
+        parser.error("go --acquire-only cannot be combined with --dry-run, --play or --compact")
     try:
         if args.command == "models":
             return run_models_command(args)
