@@ -78,6 +78,11 @@ class AcquireOnlySmoke(FakeMO2, unittest.TestCase):
         for item in stacks:
             item.assert_not_called()
         self.assertFalse((self.ctx.profile_dir / "modops-verify.json").exists())
+        self.assertEqual([".modops-minimal-profile.json"],
+                         [p.name for p in self.ctx.profile_dir.iterdir()])
+        self.assertEqual({"schema": "modops.minimal-profile.v1", "profile": "Smoke"},
+                         modops.load_json(self.ctx.profile_dir /
+                                         ".modops-minimal-profile.json"))
         return exit_code, outputs.getvalue(), acquired.call_args.kwargs
 
     def test_mixed_nexus_click_page_found_and_missing_exit_3(self):
@@ -101,7 +106,7 @@ class AcquireOnlySmoke(FakeMO2, unittest.TestCase):
         self.assertIn("click Files / Slow Download", page)
         self.assertEqual(before_game, self.file_snapshot(self.game))
         self.assertEqual([], list((self.mo2 / "mods").iterdir()))
-        self.assertFalse(self.ctx.profile_dir.exists())
+        self.assertTrue((self.ctx.profile_dir / ".modops-minimal-profile.json").is_file())
 
     def test_all_nexus_verified_cache_and_downloads_exit_0(self):
         cache = self.base / "SharedCache"
@@ -125,7 +130,7 @@ class AcquireOnlySmoke(FakeMO2, unittest.TestCase):
         page = (self.ctx.downloads / "modops-nexus-click.html").read_text(encoding="utf-8")
         self.assertEqual(2, page.count("arrived (MD5 verified)"))
         self.assertNotIn("Slow Download</", page)
-        self.assertFalse(self.ctx.profile_dir.exists())
+        self.assertTrue((self.ctx.profile_dir / ".modops-minimal-profile.json").is_file())
 
     def test_browser_download_is_not_moved_and_default_wait_is_one_scan(self):
         row = self.row("Browser Only", 501, 502, "browser.zip")

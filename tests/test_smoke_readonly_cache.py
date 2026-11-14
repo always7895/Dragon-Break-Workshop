@@ -223,7 +223,7 @@ class ProfileIsolationSmoke(FakeMO2, unittest.TestCase):
         modops.write_profile(self.ctx, [])
         self.assertEqual(expected, settings.read_bytes())
 
-    def test_go_requirements_audit_creates_directory_before_profile_settings(self):
+    def test_go_marker_precedes_requirements_audit_and_profile_settings(self):
         import contextlib
         import modops_requirements
         import modops_stability
@@ -239,7 +239,13 @@ class ProfileIsolationSmoke(FakeMO2, unittest.TestCase):
         real_profile = modops.write_profile
 
         def audit_in_real_order(ctx, **kwargs):
-            self.assertFalse(ctx.profile_dir.exists())
+            self.assertTrue(ctx.profile_dir.is_dir())
+            self.assertEqual({"schema": "modops.minimal-profile.v1",
+                              "profile": ctx.profile},
+                             modops.load_json(ctx.profile_dir /
+                                             ".modops-minimal-profile.json"))
+            self.assertEqual([".modops-minimal-profile.json"],
+                             [p.name for p in ctx.profile_dir.iterdir()])
             selected, report = real_audit(ctx, **kwargs)
             self.assertTrue((ctx.profile_dir / "modops-requirements.json").is_file())
             self.assertFalse((ctx.profile_dir / "settings.ini").exists())

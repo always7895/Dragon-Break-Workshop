@@ -3222,6 +3222,32 @@ def detect_updates(ctx: Context, entries, *, nexus_lookup=None, github_lookup=No
     return rows
 
 
+def initialize_go_profile_marker(ctx: Context):
+    """Claim a fresh go profile before audits can leave unowned output behind."""
+    if ctx.dry:
+        return
+    marker = ctx.profile_dir / ".modops-minimal-profile.json"
+    ownership = {"schema": "modops.minimal-profile.v1", "profile": ctx.profile}
+    try:
+        ctx.profile_dir.mkdir(parents=True, exist_ok=False)
+    except FileExistsError:
+        # Only exact audit leftovers can be adopted. An empty or foreign
+        # directory is not evidence that ModOps created the profile.
+        folder = ctx.profile_dir
+        if (not folder.is_dir() or folder.is_symlink() or folder.is_junction()
+                or marker.exists() or marker.is_symlink()):
+            return
+        leftovers = list(folder.iterdir())
+        permitted = {"modops-requirements.json", "modops-requirements-cache.json"}
+        if (leftovers and all(
+                path.name in permitted and path.is_file()
+                and not path.is_symlink() for path in leftovers)):
+            write_json(marker, ownership)
+            print(f"[profile] adopted aborted go leftovers in {ctx.profile}")
+        return
+    write_json(marker, ownership)
+
+
 def require_owned_profile(ctx: Context):
     marker = ctx.profile_dir / ".modops-minimal-profile.json"
     if ctx.profile_dir.exists():
@@ -4699,6 +4725,7 @@ def run_go(args):
     describe_go_resize(ctx, load_json(ctx.catalogue), entries,
                        allow_save_loss=bool(getattr(args, "allow_save_loss", False)))
     enforce_install_budget(ctx, entries)  # fail before snapshots/acquisition/profile writes
+    initialize_go_profile_marker(ctx)
     require_owned_profile(ctx)
     ctx._go_report_writable = not ctx.acquire_only
     if not ctx.acquire_only:
