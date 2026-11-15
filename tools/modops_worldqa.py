@@ -32,6 +32,7 @@ belongs to the Skyrim process this module launched (Skyrim is never activated); 
 """
 from __future__ import annotations
 
+import base64
 import contextlib
 import copy
 import ctypes
@@ -655,31 +656,109 @@ class InputSender:
             self._sleep(0.01)
 
 
-def resend_coc_from_menu(sender):
-    """One console command using only the existing guarded main-HWND scan sender.
+def resend_coc_from_menu(sender, *, menu_frame=None, capture=None, sleep=None):
+    """Attempt one guarded COC only on the *unobscured* proven main menu.
 
-    Each key-down checks the same foreground PID and HWND; if focus changes,
-    the command is NOT retried or sent to another application. Emergency key
-    releases remain the sender's responsibility.
+    A Bethesda-news or open-console overlay cannot be safely dismissed from
+    a 16x9 brightness grid. Do NOT guess Escape, Enter or other menu actions.
+    Such frames return MAIN_MENU_NEWS_BLOCKING without sending any keys.
+    A clean menu can use the only permitted console toggle, Grave, but the
+    opened/paused and typed console screenshots must prove it is still open
+    before submitting Enter. COC starts loading: NEVER send a trailing Grave.
     """
-    keys = ["Grave"] + ["Space" if c == " " else c.upper()
-                        for c in "coc riverwood"] + ["Enter", "Grave"]
-    before = sender.sent
-    sent_at = None
+    command = "coc riverwood"
+    before_sent = sender.sent
+    evidence = {"command": command, "screenshots": {}, "menu_visual": None,
+                "console_open_proof": None, "typed_console_proof": None,
+                "news_overlay_checks": {},
+                "keys": 0, "command_at": None}
+
+    def finish(status, reason, **details):
+        evidence.update(status=status, reason=reason,
+                        keys=sender.sent - before_sent,
+                        partial=sender.sent > before_sent, **details)
+        return evidence
+
+    preview = menu_stall_visual_proof(menu_frame)
+    evidence["menu_visual"] = preview
+    if preview["state"] != "MAIN_MENU":
+        return finish("REFUSED", "MAIN_MENU_NOT_PROVEN")
+    if not preview["unobscured"]:
+        return finish("REFUSED", "MAIN_MENU_NEWS_BLOCKING")
+    if capture is None:
+        return finish("REFUSED", "MAIN_MENU_NOT_PROVEN")
+    sleep = sleep or time.sleep
+
+    def shot(label):
+        frame = capture("menu-resend-" + label)
+        frame = frame if isinstance(frame, dict) else {"error": "CAPTURE_UNAVAILABLE"}
+        evidence["screenshots"][label] = frame.get("path")
+        if frame.get("error"):
+            evidence.setdefault("screenshot_errors", {})[label] = frame["error"]
+        return frame
+
     try:
         sender.guard()
-        for key in keys:
-            if key == "Enter":
-                sent_at = time.time()
-            sender.key(key)
+        original = shot("before")
+        ready = menu_stall_visual_proof(original)
+        evidence["fresh_menu_visual"] = ready
+        if ready["state"] != "MAIN_MENU":
+            return finish("REFUSED", "MAIN_MENU_NOT_PROVEN")
+        if not ready["unobscured"]:
+            return finish("REFUSED", "MAIN_MENU_NEWS_BLOCKING")
+        sender.guard()
+        sender.key("Grave")
+        sleep(0.6)
+        sender.guard()
+        opened = shot("open")
+        news = menu_stall_news_overlay_proof(opened)
+        evidence["news_overlay_checks"]["open"] = news
+        if news["matched"]:
+            # The observed news overlay can appear *after* Grave and mimic
+            # the still/dim console. Never type a menu-navigation letter.
+            return finish("REFUSED", "MAIN_MENU_NEWS_BLOCKING")
+        sleep(1.5)
+        sender.guard()
+        paused = shot("open-paused")
+        news = menu_stall_news_overlay_proof(paused)
+        evidence["news_overlay_checks"]["open-paused"] = news
+        if news["matched"]:
+            return finish("REFUSED", "MAIN_MENU_NEWS_BLOCKING")
+        proof = _console_open_proof(
+            original, opened, paused, {"verified": True,
+                                       "source": "unobscured_main_menu"})
+        evidence["console_open_proof"] = proof
+        if proof["reason"] != "OPEN_PROOF":
+            return finish("REFUSED", "MAIN_MENU_CONSOLE_NOT_PROVEN")
+
+        for i, char in enumerate(command):
+            sender.guard()
+            sender.key("Space" if char == " " else char.upper())
+            if i + 1 < len(command):
+                sleep(0.04)
+                sender.guard()
+        sender.guard()
+        typed = shot("typed")
+        news = menu_stall_news_overlay_proof(typed)
+        evidence["news_overlay_checks"]["typed"] = news
+        if news["matched"]:
+            # Some letters may already have gone to the panel, but never
+            # send Enter which could select Continue/Load/news content.
+            return finish("REFUSED", "MAIN_MENU_NEWS_BLOCKING")
+        typed_proof = _console_still_open_proof(
+            original["image"], opened["image"], typed)
+        evidence["typed_console_proof"] = typed_proof
+        if not typed_proof["open"]:
+            return finish("REFUSED", "MAIN_MENU_CONSOLE_NOT_PROVEN")
+        sender.guard()
+        sent_at = time.time()
+        sender.key("Enter")
     except ForegroundLost as exc:
-        return {"status": "REFUSED_FOREGROUND", "partial": sender.sent > before,
-                "error": str(exc)}
-    except (OSError, ValueError, KeyError) as exc:
-        return {"status": "SEND_ERROR", "partial": sender.sent > before,
-                "error": f"{type(exc).__name__}: {exc}"}
-    return {"status": "SENT", "command": "coc riverwood",
-            "keys": len(keys), "command_at": sent_at}
+        return finish("REFUSED_FOREGROUND", "FOREGROUND_LOST", error=str(exc))
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        return finish("SEND_ERROR", "CONSOLE_SEND_ERROR",
+                      error=f"{type(exc).__name__}: {exc}")
+    return finish("SENT", "COC_SUBMITTED", command_at=sent_at)
 
 
 # ---- opt-in save/reload verification ----------------------------------------------------------
@@ -1719,22 +1798,112 @@ def _papyrus_marker(ctx, since):
         return None
 
 
-def classify_menu_stall(ctx, since, menu_papyrus, window):
-    """Conservative *stage* classifier, not image-based proof of world entry.
+# Read-only visual anchor from the verified *unobscured* menu-background
+# screenshot in the 2026-11-16 04:14 live run (menu-stall-120.png). The
+# quantized 16x9 luminance cells are pinned evidence, NOT a generic Skyrim
+# screen recognizer. A different modded menu/background must fail closed.
+_MENU_STALL_BG_CELLS_B64 = (
+    "iX6HycStenSVxca/wrixqJWLdFBqaFhNXnqBipGWnGxZTEZLX1xlV1haXG54jJxh"
+    "EDZSaXlkaHh2bXuDdI5RXAgLKEN2YHN9gnJuVDlXLUQJBAwXWWZtb0kxRDYlDQgx"
+    "CAUDAgMTExwZIFx4NwsHAgMDAgICAhkeGhouGwcGAwIAAgMCAQEDEBAaFAUEBAMC"
+)
+_MENU_STALL_BG = {"grid_size": [16, 9],
+                  "grid": list(base64.b64decode(_MENU_STALL_BG_CELLS_B64))}
+_MENU_STALL_MIN_SHAPE_CORR = 0.94
+# Tight gate for *unobscured* news-free, console-free rescue. The observed
+# 120 s screenshot differs from this integer-quantized anchor by ~0.25,
+# while the actual news/console screen differs by ~17. No blind dismissal.
+_MENU_STALL_MAX_CLEAN_DELTA = 0.9
 
-    CocOnLoad command or new Papyrus bytes imply the game started loading;
-    unchanged logs + responsive HWND imply a menu stall. Unknown HWND state
-    never authorizes input. Ambiguous screen luminance is not trusted.
+# Independently pinned 16x9 grid from the live 2026-11-16 04:14 news
+# overlay (menu-stall-300.png). Screenshots at 151–300 s varied by only
+# ~0.1–0.5 mean absolute grid luma. Compare at every post-Grave stage:
+# the news panel can arrive *after* the clean pre-Grave screenshot.
+_MENU_STALL_NEWS_OVERLAY_CELLS_B64 = (
+    "b2hznZaJZmR2lpWUmJKKfXRvY0xfXVJLV2hqdoaaf1xSS0VJWFVaUlRUVmBmcXhY"
+    "ETJQXmVaXWZlYGhYTl9AMgUJJ0dgVWBna2JgRzpHLj0HAQsPNz8+PS4hKh0UBAIc"
+    "AQAAAAADAwQEBQ0QBgECAwIAAAAAAAMEBAQIAwEAAQIEAgAAAAAAAgMEAwAAAAAA"
+)
+_MENU_STALL_NEWS_OVERLAY = {
+    "grid_size": [16, 9],
+    "grid": list(base64.b64decode(_MENU_STALL_NEWS_OVERLAY_CELLS_B64))}
+_MENU_STALL_NEWS_MIN_CORR = 0.98
+_MENU_STALL_NEWS_MAX_DELTA = 3.0
+
+
+def menu_stall_news_overlay_proof(frame):
+    """Tight match to the observed news/console overlay, not any overlay.
+
+    An independently observed console-only frame must not be rejected just
+    because it dims the menu background. Keep metrics on every sampled stage
+    so a different layout is diagnosable and can fail through other guards.
+    """
+    proof = {"matched": False, "correlation": None, "grid_delta": None,
+             "min_correlation": _MENU_STALL_NEWS_MIN_CORR,
+             "max_grid_delta": _MENU_STALL_NEWS_MAX_DELTA,
+             "source": "pinned_20261116_menu_news_300"}
+    if not _save_check_world_frame(frame):
+        return proof
+    try:
+        correlation = grid_shape_correlation(
+            _MENU_STALL_NEWS_OVERLAY, frame["image"])
+        delta = grid_luminance_difference(
+            _MENU_STALL_NEWS_OVERLAY, frame["image"])
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return proof
+    proof.update(correlation=correlation, grid_delta=delta,
+                 matched=(correlation >= _MENU_STALL_NEWS_MIN_CORR and
+                          delta <= _MENU_STALL_NEWS_MAX_DELTA))
+    return proof
+
+
+def menu_stall_visual_proof(frame):
+    """Recognize this known main-menu BACKGROUND through news/console overlays.
+
+    A positive menu match allows stage classification but never, by itself,
+    authorizes keys. Rescue needs an independently clean, unobscured match.
+    """
+    result = {"state": "UNKNOWN", "correlation": None, "grid_delta": None,
+              "unobscured": False, "overlay_blocking": False,
+              "source": "pinned_20261116_menu_background"}
+    if not _save_check_world_frame(frame):
+        return result
+    try:
+        image = frame["image"]
+        corr = grid_shape_correlation(_MENU_STALL_BG, image)
+        delta = grid_luminance_difference(_MENU_STALL_BG, image)
+    except (KeyError, TypeError, AttributeError, ValueError):
+        return result
+    result.update(correlation=corr, grid_delta=delta)
+    if corr >= _MENU_STALL_MIN_SHAPE_CORR:
+        clean = delta <= _MENU_STALL_MAX_CLEAN_DELTA
+        result.update(state="MAIN_MENU", unobscured=clean,
+                      overlay_blocking=not clean)
+    return result
+
+
+def classify_menu_stall(ctx, since, menu_papyrus, window, frame=None):
+    """Use owned-window visual proof, NOT a CocOnLoad command as loading proof.
+
+    The plugin can log execute[true] while Skyrim remains on the main menu.
+    A strongly matching menu backdrop remains MAIN_MENU even with console or
+    news overlays; it is never silently promoted to permission to resend.
+    A genuinely different frame after a COC attempt stays LOADING_SCREEN,
+    with no keyboard intervention. Missing images and unknown HWND fail closed.
     """
     if window.get("hung") is True:
         return "MENU_HUNG"
+    if window.get("window_found") is not True or window.get("hung") is not False:
+        return "UNKNOWN"
+    visual = menu_stall_visual_proof(frame)
+    if visual["state"] == "MAIN_MENU":
+        return "MAIN_MENU"
     papyrus = _papyrus_marker(ctx, since)
     if (any("command[coc riverwood]" in line.casefold()
             for line in _coc_log_lines(ctx, since)) or
             (papyrus is not None and papyrus != menu_papyrus)):
         return "LOADING_SCREEN"
-    return "STILL_AT_MENU" if (window.get("window_found") is True and
-                               window.get("hung") is False) else "UNKNOWN"
+    return "UNKNOWN"
 
 
 _COC_FAILURE = re.compile(r"console menu not found|msgQueue not found|empty command", re.IGNORECASE)
@@ -2020,11 +2189,11 @@ def evaluate_world_calibration(world, *, archival_replay=False):
     samples = evidence.get("menu_stall_samples") or []
     authenticated_resend = (
         manual.get("status") == "SENT" and manual.get("command") == "coc riverwood" and
-        manual.get("keys") == len("coc riverwood") + 3 and
+        manual.get("keys") == len("coc riverwood") + 2 and
         resend.get("reason") == "STILL_AT_MENU after 120 s" and
         manual_t is not None and settled_t is not None and
         manual_t - settled_t >= MENU_COC_RESEND_AT - CHECK_EVERY and
-        any(isinstance(row, dict) and row.get("screen_state") == "STILL_AT_MENU" and
+        any(isinstance(row, dict) and row.get("screen_state") == "MAIN_MENU" and
             (row.get("window") or {}).get("window_found") is True and
             (row.get("window") or {}).get("hung") is False and
             num(row.get("t")) is not None and abs(num(row["t"]) - manual_t) <= 4
@@ -2353,12 +2522,14 @@ def menu_stall_sample(ctx, st, pid, since, menu_papyrus, run_dir, elapsed,
     tail = coc_log_tail(ctx, since, lines=1)
     picture = capture_window(pid, run_dir / f"menu-stall-{int(elapsed):03d}.png",
                              timeout=3, max_width=640, max_bytes=1_000_000)
+    visual = menu_stall_visual_proof(picture)
     return {"since_menu_s": round(elapsed, 1), "window": window,
             "cpu_s": cpu, "cpu_delta_s": delta,
             "coc_last_line": tail[-1] if tail else None,
             "papyrus_changed": (_papyrus_marker(ctx, since) not in (None, menu_papyrus)),
-            "screen_state": classify_menu_stall(ctx, since, menu_papyrus, window),
-            "screenshot": picture}
+            "screen_state": classify_menu_stall(ctx, since, menu_papyrus, window,
+                                                 frame=picture),
+            "menu_visual": visual, "screenshot": picture}
 
 
 # ---- System One live advisor ----------------------------------------------------------------
@@ -3333,9 +3504,10 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
                     if WORLD_TIMEOUT >= MENU_STALL_SAMPLE_EVERY else None)
         next_menu_sample = MENU_STALL_SAMPLE_EVERY
         resend_decided = False
+        resend_blocked_reason = None
 
         def menu_tick():
-            nonlocal menu_cpu, next_menu_sample, resend_decided
+            nonlocal menu_cpu, next_menu_sample, resend_decided, resend_blocked_reason
             elapsed = time.monotonic() - menu_start
             if elapsed < next_menu_sample:
                 return
@@ -3347,18 +3519,40 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
             next_menu_sample += MENU_STALL_SAMPLE_EVERY
             if not resend_decided and elapsed >= MENU_COC_RESEND_AT:
                 resend_decided = True
-                if row["screen_state"] == "STILL_AT_MENU":
-                    outcome = resend_coc_from_menu(sender)
+                if row["screen_state"] == "MAIN_MENU":
+                    def capture_resend(label):
+                        return capture_window(
+                            state["pid"], run_dir / f"{label}.png",
+                            timeout=3, max_width=640, max_bytes=1_000_000)
+                    outcome = resend_coc_from_menu(
+                        sender, menu_frame=row["screenshot"],
+                        capture=capture_resend)
                     evidence["coc_resend"] = {
-                        "t": since_launch(), "reason": "STILL_AT_MENU after 120 s",
+                        # The authenticated resend starts at this proven menu
+                        # sample. Screen captures/guarded typing can take >4 s;
+                        # retain the actual Enter time separately as command_at.
+                        "t": row["t"], "finished_at": since_launch(),
+                        "reason": "STILL_AT_MENU after 120 s",
                         "result": outcome}
                     if outcome.get("status") == "SENT":
                         evidence["coc_resend"]["command_at"] = outcome["command_at"]
+                    else:
+                        # No unsafe retry, news dismissal, or blind console
+                        # toggling. Stop with the exact safety blocker.
+                        resend_blocked_reason = outcome.get("reason", "MAIN_MENU_NOT_PROVEN")
                 else:
                     row["resend_skipped"] = row["screen_state"]
 
-        if wait(WORLD_TIMEOUT, until=lambda: watch.done or world_activity() or bool(coc_failure()),
+        if wait(WORLD_TIMEOUT, until=lambda: (watch.done or world_activity() or
+                                               bool(coc_failure()) or
+                                               bool(resend_blocked_reason)),
                 on_tick=menu_tick):
+            return
+        if resend_blocked_reason:
+            evidence["menu_stall_final"] = {
+                "t": since_launch(), "screen_state": "MAIN_MENU",
+                "reason": resend_blocked_reason}
+            finish(resend_blocked_reason)
             return
         failure_line = None if watch.done or activity else coc_failure()
         if failure_line:
@@ -3368,11 +3562,19 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
             return
         if not (watch.done or activity or watch.poll()):
             window = owned_skyrim_window_hung(state["pid"])
-            stage = classify_menu_stall(ctx, state["launched"], menu_papyrus, window)
-            evidence["menu_stall_final"] = {"t": since_launch(),
-                                             "screen_state": stage, "window": window}
+            rows = evidence.get("menu_stall_samples") or []
+            frame = rows[-1].get("screenshot") if rows else None
+            stage = classify_menu_stall(
+                ctx, state["launched"], menu_papyrus, window, frame=frame)
+            visual = menu_stall_visual_proof(frame)
+            evidence["menu_stall_final"] = {
+                "t": since_launch(), "screen_state": stage,
+                "menu_visual": visual, "window": window}
             reason = ("MENU_HUNG" if stage == "MENU_HUNG" else
                       "LOADING_STALL" if stage == "LOADING_SCREEN" else
+                      "MAIN_MENU_NEWS_BLOCKING" if
+                      stage == "MAIN_MENU" and visual["overlay_blocking"] else
+                      "MAIN_MENU_STALL" if stage == "MAIN_MENU" else
                       "WORLD_TIMEOUT")
             finish(reason, crash=st.latest_crash(ctx, after=baseline_mtime))
             return

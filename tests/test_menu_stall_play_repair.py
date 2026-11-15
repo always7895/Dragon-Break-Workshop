@@ -1,4 +1,5 @@
 """Offline menu-stall and PLAY crash-safety regressions; no real launch."""
+import base64
 import contextlib
 import copy
 import datetime as dt
@@ -13,6 +14,51 @@ from fixture import modops
 import modops_autodebug as ad
 import modops_stability as stability
 import modops_worldqa as wq
+
+
+# Independently pinned 16x9 cell values (rounded to the nearest luminance
+# level) from the READ-ONLY live report modops-world.json, 20261116-041427:
+# menu-stall-120.png (plain menu background, 73.63 mean) and
+# menu-stall-300.png (same menu with Bethesda news + console, 56.87 mean).
+# Test fixtures never access E: at test runtime.
+_LIVE_MENU_120 = (
+    "iX6HycStenSVxca/wrixqJWLdFBqaFhNXnqBipGWnGxZTEZLX1xlV1haXG54jJxh"
+    "EDZSaXlkaHh2bXuDdI5RXAgLKEN2YHN9gnJuVDlXLUQJBAwXWWZtb0kxRDYlDQgx"
+    "CAUDAgMTExwZIFx4NwsHAgMDAgICAhkeGhouGwcGAwIAAgMCAQEDEBAaFAUEBAMC"
+)
+_LIVE_NEWS_CONSOLE_300 = (
+    "b2hznZaJZmR2lpWUmJKKfXRvY0xfXVJLV2hqdoaaf1xSS0VJWFVaUlRUVmBmcXhY"
+    "ETJQXmVaXWZlYGhYTl9AMgUJJ0dgVWBna2JgRzpHLj0HAQsPNz8+PS4hKh0UBAIc"
+    "AQAAAAADAwQEBQ0QBgECAwIAAAAAAAMEBAQIAwEAAQIEAgAAAAAAAgMEAwAAAAAA"
+)
+_LIVE_NEWS_CONSOLE_151 = (
+    "b2h0npaJZmV2lpWUl5KKfXRuY01fXVJMV2hqdYWaflxVS0RIWFVaUVRUVmBmcXdZE"
+    "TNPXmVaXmVlYWhYTl9CMwUJJkZhVWBna2JgSDlGKkAHAQsQNT8+PS4gKRwUBQIZAQ"
+    "AAAAADAwQEBQ0QBwECAwIAAAAAAAQEBAQIAwEAAQIEAgAAAAAAAgIEAwAAAAAA"
+)
+
+
+def live_menu_frame(kind="plain"):
+    label, encoded, mean, spread = (
+        ("menu-stall-151", _LIVE_NEWS_CONSOLE_151, 56.87, 54.04)
+        if kind == "news151" else
+        ("menu-stall-300", _LIVE_NEWS_CONSOLE_300, 56.87, 54.01)
+        if kind == "news" else
+        ("menu-stall-120", _LIVE_MENU_120, 73.63, 62.79))
+    cells = list(base64.b64decode(encoded))
+    assert len(cells) == 144
+    return {"path": "offline-fixture/" + label + ".png",
+            "image": {"mean_luma": mean, "spread_luma": spread,
+                      "grid_size": [16, 9], "grid": cells}}
+
+
+def loading_frame():
+    """Distinct 3D-object/loading-artwork grid, not the known mountain menu."""
+    cells = [(15 + (i * 71 % 145)) for i in range(144)]
+    return {"path": "offline-fixture/loading.png",
+            "image": {"mean_luma": 79.0, "spread_luma": 40.0,
+                      "grid_size": [16, 9], "grid": cells}}
+
 
 
 class Clock:
@@ -44,7 +90,7 @@ class MenuStallFlow(unittest.TestCase):
 
     def simulate(self, screen="menu", *, signal=False):
         clock = Clock()
-        game = {"started": False}
+        game = {"started": False, "console_open": False, "typed": []}
         sent = []
         shots = []
         cpu = {"value": 0}
@@ -68,8 +114,14 @@ class MenuStallFlow(unittest.TestCase):
             def key(self, name):
                 self.sent += 1
                 sent.append(name)
-                if name == "Enter":
-                    game["resend"] = True
+                if name == "Grave":
+                    game["console_open"] = not game["console_open"]
+                elif name == "Enter":
+                    if game["console_open"] and "".join(game["typed"]) == "coc riverwood":
+                        game["resend"] = True
+                        game["console_open"] = False  # loading closes the console
+                elif game["console_open"]:
+                    game["typed"].append(" " if name == "Space" else name.lower())
 
         class Ime:
             def __init__(self, pid):
@@ -82,12 +134,29 @@ class MenuStallFlow(unittest.TestCase):
             return float(cpu["value"])
 
         def screenshot(pid, path, **kwargs):
+            if screen == "slow_capture" and path.name.startswith("menu-resend-"):
+                clock.sleep(1.5)  # guarded GDI frames may require multiple seconds
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(b"offline-fake")
             shots.append(path)
-            return {"path": str(path), "size": [64, 36], "image": {
-                "mean_luma": 40, "spread_luma": 20,
-                "grid_size": [16, 9], "grid": [40] * 144}}
+            if screen in ("command_loading", "papyrus_loading"):
+                frame = loading_frame()
+            elif screen in ("news", "news_then_console"):
+                frame = live_menu_frame("news")
+            else:
+                frame = live_menu_frame("plain")
+            if game["console_open"]:
+                # Known clean menu after guarded Grave. The new dark console
+                # shades only the bottom rows; its stillness is independently
+                # verified by the two post-Grave captures.
+                grid = frame["image"]["grid"]
+                frame["image"]["grid"] = [
+                    max(0, value - 35) if i >= 80 else value * 0.75
+                    for i, value in enumerate(grid)]
+                frame["image"]["mean_luma"] = (
+                    sum(frame["image"]["grid"]) / len(grid))
+            frame["path"] = str(path)
+            return frame
 
         def activity(ctx, since, *, coc_at=None):
             if signal and game.get("resend") and clock.now >= 150:
@@ -101,8 +170,8 @@ class MenuStallFlow(unittest.TestCase):
             return (100, 1) if screen == "papyrus_loading" and clock.now >= 30 else None
 
         def coc_lines(*args):
-            if screen == "command_loading":
-                return ["[2026-11-15 08:00:00] command[coc riverwood] execute[true]"]
+            if screen in ("command_loading", "news", "menu_coc_logged"):
+                return ["[2026-11-16 04:15:11] command[coc riverwood] execute[true]"]
             if screen == "late_command" and game.get("walked"):
                 stamp = dt.datetime.fromtimestamp(1762000000 + 154).strftime(
                     "%Y-%m-%d %H:%M:%S")
@@ -179,7 +248,7 @@ class MenuStallFlow(unittest.TestCase):
             if row["event"] == "menu_settled"), 120)
         self.assertEqual("SENT", resend["result"]["status"])
         self.assertEqual(["Grave"] + [("Space" if x == " " else x.upper())
-                         for x in "coc riverwood"] + ["Enter", "Grave"], sent)
+                         for x in "coc riverwood"] + ["Enter"], sent)
         rows = out["evidence"]["menu_stall_samples"]
         self.assertGreaterEqual(len(rows), 4)
         self.assertEqual([30, 60, 90, 120],
@@ -187,10 +256,260 @@ class MenuStallFlow(unittest.TestCase):
         self.assertTrue(all(row["window"]["hung"] is False and
                             row["cpu_delta_s"] is not None and
                             row["coc_last_line"] is None and
+                            row["screen_state"] == "MAIN_MENU" and
+                            row["menu_visual"]["unobscured"] is True and
                             Path(row["screenshot"]["path"]).is_file()
                             for row in rows))
         self.assertTrue(shots)
         self.assertGreaterEqual(clock.now, 150)
+
+    def test_live_saved_120_and_300_grids_are_both_main_menu_not_loading(self):
+        # Both sets are independent, quantized copies of real saved 16x9
+        # luminance grids, not a fixture built from the production signature.
+        plain, news = live_menu_frame("plain"), live_menu_frame("news")
+        normal = wq.menu_stall_visual_proof(plain)
+        blocked = wq.menu_stall_visual_proof(news)
+        self.assertEqual("MAIN_MENU", normal["state"])
+        self.assertTrue(normal["unobscured"])
+        self.assertEqual("MAIN_MENU", blocked["state"])
+        self.assertFalse(blocked["unobscured"])
+        self.assertTrue(blocked["overlay_blocking"])
+        self.assertGreater(blocked["grid_delta"], 16)
+        self.assertGreater(blocked["correlation"], 0.96)
+        self.assertLess(blocked["correlation"], 0.97)
+        self.assertAlmostEqual(0, normal["grid_delta"], delta=0.5)
+        window = {"window_found": True, "hung": False}
+        with mock.patch.object(wq, "_coc_log_lines", return_value=[
+                "command[coc riverwood] execute[true]"]), \
+             mock.patch.object(wq, "_papyrus_marker", return_value=(100, 100)):
+            for frame in (plain, news):
+                self.assertEqual("MAIN_MENU", wq.classify_menu_stall(
+                    self.ctx, 1, None, window, frame=frame))
+
+    def test_menu_with_console_overlay_alone_is_still_main_menu(self):
+        frame = live_menu_frame("plain")
+        grid = frame["image"]["grid"]
+        frame["image"]["grid"] = [
+            max(0, value - 35) if index >= 80 else value * 0.75
+            for index, value in enumerate(grid)]
+        frame["image"]["mean_luma"] = (
+            sum(frame["image"]["grid"]) / len(grid))
+        proof = wq.menu_stall_visual_proof(frame)
+        self.assertEqual("MAIN_MENU", proof["state"], proof)
+        self.assertTrue(proof["overlay_blocking"])
+        self.assertFalse(proof["unobscured"])
+        self.assertGreater(proof["correlation"], 0.94)
+        self.assertGreater(proof["grid_delta"], 1.0)
+        with mock.patch.object(wq, "_coc_log_lines", return_value=[
+                "command[coc riverwood] execute[true]"]):
+            state = wq.classify_menu_stall(
+                self.ctx, 1, None, {"window_found": True, "hung": False},
+                frame=frame)
+        self.assertEqual("MAIN_MENU", state)
+
+    def test_genuine_loading_grid_remains_loading_after_coc_log(self):
+        frame = loading_frame()
+        self.assertNotEqual("MAIN_MENU", wq.menu_stall_visual_proof(frame)["state"])
+        with mock.patch.object(wq, "_coc_log_lines", return_value=[
+                "command[coc riverwood] execute[true]"]), \
+             mock.patch.object(wq, "_papyrus_marker", return_value=None):
+            self.assertEqual("LOADING_SCREEN", wq.classify_menu_stall(
+                self.ctx, 1, None,
+                {"window_found": True, "hung": False}, frame=frame))
+        self.assertEqual("UNKNOWN", wq.classify_menu_stall(
+            self.ctx, 1, None,
+            {"window_found": False, "hung": None}, frame=live_menu_frame()))
+
+    def test_logged_coc_but_clean_menu_resends_once_with_proven_console(self):
+        out, sent, shots, _ = self.simulate("menu_coc_logged", signal=True)
+        self.assertEqual(("PASS", "WORLD_PASS"), (out["status"], out["reason"]))
+        rows = out["evidence"]["menu_stall_samples"]
+        self.assertTrue(all(r["screen_state"] == "MAIN_MENU" for r in rows))
+        self.assertTrue(all("command[coc riverwood]" in r["coc_last_line"]
+                            for r in rows))
+        resend = out["evidence"]["coc_resend"]["result"]
+        self.assertEqual(("SENT", "COC_SUBMITTED"),
+                         (resend["status"], resend["reason"]))
+        self.assertEqual(len("coc riverwood") + 2, resend["keys"])
+        self.assertEqual(1, sent.count("Grave"))
+        self.assertEqual(1, sent.count("Enter"))
+        self.assertTrue(resend["console_open_proof"]["reason"] == "OPEN_PROOF")
+        self.assertTrue(resend["typed_console_proof"]["open"])
+        self.assertTrue(any(path.name == "menu-resend-typed.png" for path in shots))
+
+    def test_slow_guarded_resend_timestamp_still_authenticates_menu_sample(self):
+        out, sent, _, _ = self.simulate("slow_capture", signal=True)
+        self.assertEqual(("PASS", "WORLD_PASS"), (out["status"], out["reason"]))
+        rows = out["evidence"]["menu_stall_samples"]
+        resend = out["evidence"]["coc_resend"]
+        self.assertEqual(rows[3]["t"], resend["t"])
+        self.assertGreater(resend["finished_at"] - resend["t"], 4)
+        self.assertEqual("SENT", resend["result"]["status"])
+        self.assertEqual(1, sent.count("Enter"))
+
+    def test_news_and_console_menu_block_resend_without_a_single_key(self):
+        out, sent, _, clock = self.simulate("news")
+        self.assertEqual(("UNVERIFIED", "MAIN_MENU_NEWS_BLOCKING"),
+                         (out["status"], out["reason"]))
+        self.assertEqual([], sent)
+        rows = out["evidence"]["menu_stall_samples"]
+        self.assertTrue(rows)
+        self.assertTrue(all(row["screen_state"] == "MAIN_MENU" for row in rows))
+        self.assertTrue(all(row["menu_visual"]["overlay_blocking"] for row in rows))
+        resend = out["evidence"]["coc_resend"]["result"]
+        self.assertEqual(("REFUSED", "MAIN_MENU_NEWS_BLOCKING"),
+                         (resend["status"], resend["reason"]))
+        self.assertEqual(0, resend["keys"])
+        self.assertEqual(0, resend["partial"])
+        self.assertLess(clock.now, 200)
+        self.assertEqual("MAIN_MENU", out["evidence"]["menu_stall_final"]["screen_state"])
+
+    def test_news_panel_appearing_between_sampling_and_resend_is_refused(self):
+        class Sender:
+            sent = 0
+            def guard(self):
+                pass
+            def key(self, _key):
+                self.sent += 1
+        sender = Sender()
+        seen = []
+        def capture(label):
+            seen.append(label)
+            return live_menu_frame("news")  # fresh owned-window evidence
+        outcome = wq.resend_coc_from_menu(
+            sender, menu_frame=live_menu_frame("plain"), capture=capture)
+        self.assertEqual(("REFUSED", "MAIN_MENU_NEWS_BLOCKING"),
+                         (outcome["status"], outcome["reason"]))
+        self.assertEqual(["menu-resend-before"], seen)
+        self.assertEqual(0, sender.sent)
+
+    def staged_resend(self, *, news_stage=None):
+        """Clean menu before Grave, then a known news or console-only frame."""
+        keys, captures = [], []
+
+        class Sender:
+            sent = 0
+
+            def guard(self):
+                pass
+
+            def key(self, name):
+                self.sent += 1
+                keys.append(name)
+
+        def capture(label):
+            captures.append(label)
+            stage = label.removeprefix("menu-resend-")
+            if stage == "before":
+                return live_menu_frame("plain")
+            if stage == news_stage:
+                return live_menu_frame("news")
+            # Opening the console dims its actual menu, but its visual
+            # signature must NOT be confused with Bethesda's news panel.
+            frame = live_menu_frame("plain")
+            cells = frame["image"]["grid"]
+            frame["image"]["grid"] = [
+                max(0, value - 35) if index >= 80 else value * 0.75
+                for index, value in enumerate(cells)]
+            frame["image"]["mean_luma"] = sum(frame["image"]["grid"]) / 144
+            return frame
+
+        sender = Sender()
+        result = wq.resend_coc_from_menu(
+            sender, menu_frame=live_menu_frame("plain"),
+            capture=capture, sleep=lambda _: None)
+        self.assertEqual(sender.sent, len(keys))
+        return result, keys, captures
+
+    def test_live_news_signature_matches_151_and_300_not_console_only(self):
+        for kind in ("news151", "news"):
+            with self.subTest(kind=kind):
+                frame = live_menu_frame(kind)
+                proof = wq.menu_stall_news_overlay_proof(frame)
+                self.assertTrue(proof["matched"], proof)
+                self.assertGreaterEqual(proof["correlation"], 0.98)
+                self.assertLessEqual(proof["grid_delta"], 3.0)
+                self.assertEqual("pinned_20261116_menu_news_300",
+                                 proof["source"])
+        outcome, keys, _ = self.staged_resend()
+        self.assertEqual("SENT", outcome["status"], outcome)
+        for stage in ("open", "open-paused", "typed"):
+            proof = outcome["news_overlay_checks"][stage]
+            self.assertFalse(proof["matched"], proof)
+            self.assertTrue(proof["correlation"] is not None)
+            self.assertTrue(proof["grid_delta"] is not None)
+        self.assertEqual(1, keys.count("Grave"))
+        self.assertEqual(1, keys.count("Enter"))
+
+    def test_news_after_grave_at_open_or_paused_blocks_before_letters(self):
+        for stage, expected_captures in (
+                ("open", ["menu-resend-before", "menu-resend-open"]),
+                ("open-paused", ["menu-resend-before", "menu-resend-open",
+                                 "menu-resend-open-paused"])):
+            with self.subTest(news_at=stage):
+                result, keys, captures = self.staged_resend(news_stage=stage)
+                self.assertEqual(("REFUSED", "MAIN_MENU_NEWS_BLOCKING"),
+                                 (result["status"], result["reason"]))
+                self.assertEqual(["Grave"], keys)  # no letters, no Enter
+                self.assertEqual(expected_captures, captures)
+                self.assertEqual(1, result["keys"])
+                proof = result["news_overlay_checks"][stage]
+                self.assertTrue(proof["matched"])
+                self.assertGreaterEqual(proof["correlation"], 0.98)
+                self.assertLessEqual(proof["grid_delta"], 3.0)
+                self.assertIsNone(result["command_at"])
+
+    def test_news_first_appearing_in_typed_frame_blocks_enter(self):
+        result, keys, captures = self.staged_resend(news_stage="typed")
+        self.assertEqual(("REFUSED", "MAIN_MENU_NEWS_BLOCKING"),
+                         (result["status"], result["reason"]))
+        self.assertEqual(["Grave"] + [
+            "Space" if letter == " " else letter.upper()
+            for letter in "coc riverwood"], keys)
+        self.assertNotIn("Enter", keys)
+        self.assertEqual(["menu-resend-before", "menu-resend-open",
+                          "menu-resend-open-paused", "menu-resend-typed"],
+                         captures)
+        self.assertIsNone(result["command_at"])
+        self.assertEqual(len("coc riverwood") + 1, result["keys"])
+        self.assertTrue(result["news_overlay_checks"]["typed"]["matched"])
+        self.assertFalse(result["news_overlay_checks"]["open"]["matched"])
+        self.assertFalse(result["news_overlay_checks"]["open-paused"]["matched"])
+        self.assertGreaterEqual(
+            result["news_overlay_checks"]["typed"]["correlation"], 0.98)
+        self.assertLessEqual(
+            result["news_overlay_checks"]["typed"]["grid_delta"], 3.0)
+
+    def test_console_only_open_frames_still_allow_one_coc_resend(self):
+        result, keys, _ = self.staged_resend(news_stage=None)
+        self.assertEqual(("SENT", "COC_SUBMITTED"),
+                         (result["status"], result["reason"]))
+        self.assertEqual(["Grave"] + [
+            "Space" if letter == " " else letter.upper()
+            for letter in "coc riverwood"] + ["Enter"], keys)
+        self.assertTrue(result["console_open_proof"]["reason"] == "OPEN_PROOF")
+        self.assertTrue(result["typed_console_proof"]["open"])
+        self.assertTrue(all(not row["matched"]
+                            for row in result["news_overlay_checks"].values()))
+        self.assertEqual({"open", "open-paused", "typed"},
+                         set(result["news_overlay_checks"]))
+
+    def test_missing_or_unknown_menu_does_not_send_any_keys(self):
+        class Sender:
+            sent = 0
+            def guard(self):
+                pass
+            def key(self, _key):
+                self.sent += 1
+        sender = Sender()
+        for frame in (None, loading_frame(), {"error": "SCREENSHOT_BLANK"}):
+            with self.subTest(frame=bool(frame)):
+                outcome = wq.resend_coc_from_menu(
+                    sender, menu_frame=frame,
+                    capture=lambda _: live_menu_frame("plain"))
+                self.assertEqual(("REFUSED", "MAIN_MENU_NOT_PROVEN"),
+                                 (outcome["status"], outcome["reason"]))
+                self.assertEqual(0, sender.sent)
 
     def test_late_coc_logged_at_idle_end_after_resend(self):
         # The fake plugin emits its delayed command during the synthetic walk.
@@ -254,14 +573,14 @@ class MenuStallFlow(unittest.TestCase):
             row["t"] = new_t
         proof["menu_stall_samples"] = [{
             "t": 133, "since_menu_s": 120,
-            "screen_state": "STILL_AT_MENU",
+            "screen_state": "MAIN_MENU",
             "window": {"source": "IsHungAppWindow",
                        "window_found": True, "hung": False}}]
         proof["coc_resend"] = {
             "t": 133, "command_at": launch + 133,
             "reason": "STILL_AT_MENU after 120 s",
             "result": {"status": "SENT", "command": "coc riverwood",
-                       "keys": len("coc riverwood") + 3},
+                       "keys": len("coc riverwood") + 2},
             "coc_log_at_idle_end": {"checked": True, "commands": [],
                                     "late_line": None}}
         return world
