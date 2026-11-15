@@ -234,6 +234,7 @@ class Context:
     def __init__(self, args):
         settings_path = Path(os.environ.get("MODOPS_LOCAL_SETTINGS", ROOT / "config" / "local-settings.json"))
         settings = load_json(settings_path) if settings_path.is_file() else {}
+        self.local_settings = settings  # Shared with go's optional save/reload check.
         self.mo2 = Path(args.mo2 or config_value("mo2_root", "MODOPS_MO2_ROOT", settings, r"E:\Modding\Skyrim\MO2"))
         game_data = config_value("game_data", "MODOPS_GAME_DATA", settings)
         game_root = args.game_root or config_value("game_root", "MODOPS_GAME_ROOT", settings)
@@ -4718,6 +4719,21 @@ def run_acquire_only_inventory(ctx, entries, *, wait_seconds=None):
     return 3 if missing else 0
 
 
+def _go_save_check_enabled(args, settings):
+    """Resolve CLI and persistent opt-in before any go installation stages."""
+    configured = settings.get("save_check", False)
+    if type(configured) is not bool:
+        raise ModopsError("local-settings save_check must be boolean (true or false)")
+    explicit = bool(getattr(args, "save_check", False))
+    if getattr(args, "no_save_check", False) or not (explicit or configured):
+        return False
+    if getattr(args, "play", False) or getattr(args, "no_world_qa", False):
+        print("[save-check] ignored outside VERIFY (--play or --no-world-qa)")
+        return False
+    print("[save-check] enabled by " + ("--save-check" if explicit else "local-settings"))
+    return True
+
+
 @_exclusive_go_profile
 @_record_go_verification
 def run_go(args):
@@ -4727,10 +4743,8 @@ def run_go(args):
         _sync_active_plugins_after_isolation)
     if getattr(args, "qa_save", None) is not None:
         raise ModopsError("go --qa-save is obsolete; use standalone soak")
-    if getattr(args, "save_check", False) and (
-            getattr(args, "play", False) or getattr(args, "no_world_qa", False)):
-        raise ModopsError("go --save-check requires VERIFY (not --play or --no-world-qa)")
     ctx = Context(args)
+    args.save_check = _go_save_check_enabled(args, ctx.local_settings)
     entries = read_catalogue(ctx)
     print("[build] " + build_identity())
     if ctx.dry:
@@ -6223,8 +6237,11 @@ def main(argv=None):
             sub.add_argument("--soak-minutes", type=int, default=None,
                              help="obsolete for go; use standalone soak --minutes")
             sub.add_argument("--no-world-qa", action="store_true", help="skip the in-world QA stage")
-            sub.add_argument("--save-check", action="store_true",
-                             help="opt in to save/reload verification after the Riverwood walk and idle")
+            save_check_mode = sub.add_mutually_exclusive_group()
+            save_check_mode.add_argument("--save-check", action="store_true",
+                                         help="opt in to save/reload verification after the Riverwood walk and idle")
+            save_check_mode.add_argument("--no-save-check", action="store_true",
+                                         help="disable local-settings save_check for this run")
             sub.add_argument("--play", action="store_true", help="leave the game running after the final boot check")
             sub.add_argument("--world-review", action="store_true",
                              help="run the System One live advisor during the in-world QA even when the "

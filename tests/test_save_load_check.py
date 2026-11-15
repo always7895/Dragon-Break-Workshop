@@ -1,5 +1,7 @@
 """Offline save/load verification: no MO2, Skyrim, Windows input or real game files."""
 import argparse
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
 import json
 import tempfile
 import time
@@ -256,6 +258,79 @@ class VerifyGateOffline(FakeMO2, unittest.TestCase):
         self.assertTrue(seen[0]["save_check"])
         self.assertEqual("VERIFY_PASS", self.ctx._go_report["result"])
         prune.assert_called_once()
+
+
+class GoSaveCheckSettingOffline(FakeMO2, unittest.TestCase):
+    """Exercise the real go CLI in read-only dry-run mode, never a game launch."""
+    ABSENT = object()
+
+    def dry_go(self, setting=ABSENT, *, flags=()):
+        if setting is not self.ABSENT:
+            (self.base / "absent.json").write_text(
+                json.dumps({"save_check": setting}), encoding="utf-8")
+        seen = []
+        resolve = modops._go_save_check_enabled
+
+        def capture(args, local_settings):
+            effective = resolve(args, local_settings)
+            seen.append(effective)
+            return effective
+
+        out, err = StringIO(), StringIO()
+        argv = ["go", "--profile", "Smoke", "--mo2", str(self.mo2),
+                "--game-root", str(self.game), "--ini-dir", str(self.ini),
+                "--catalog", str(self.base / "catalog.json"), "--dry-run", *flags]
+        with mock.patch.object(modops, "read_catalogue", return_value=[]), \
+             mock.patch.object(modops, "build_identity", return_value="offline"), \
+             mock.patch.object(modops, "_go_save_check_enabled", side_effect=capture), \
+             redirect_stdout(out), redirect_stderr(err):
+            code = modops.main(argv)
+        return code, seen, out.getvalue(), err.getvalue()
+
+    def test_local_setting_true_enables_service_default_go(self):
+        code, seen, out, err = self.dry_go(True)
+        self.assertEqual((0, [True], ""), (code, seen, err))
+        self.assertIn("[save-check] enabled by local-settings", out)
+        self.assertIn("DRY-RUN", out)
+
+    def test_absent_and_false_setting_disable(self):
+        code, seen, out, err = self.dry_go()
+        self.assertEqual((0, [False], ""), (code, seen, err))
+        self.assertNotIn("[save-check] enabled", out)
+        code, seen, out, err = self.dry_go(False)
+        self.assertEqual((0, [False], ""), (code, seen, err))
+        self.assertNotIn("[save-check] enabled", out)
+
+    def test_no_save_check_overrides_true_setting(self):
+        code, seen, out, err = self.dry_go(True, flags=("--no-save-check",))
+        self.assertEqual((0, [False], ""), (code, seen, err))
+        self.assertNotIn("[save-check] enabled", out)
+        self.assertNotIn("[save-check] ignored", out)
+
+    def test_play_ignores_persistent_setting_with_one_note(self):
+        code, seen, out, err = self.dry_go(True, flags=("--play",))
+        self.assertEqual((0, [False], ""), (code, seen, err))
+        self.assertEqual(1, out.count("[save-check] ignored outside VERIFY"))
+        self.assertNotIn("[save-check] enabled", out)
+
+    def test_no_world_qa_ignores_persistent_setting(self):
+        code, seen, out, err = self.dry_go(True, flags=("--no-world-qa",))
+        self.assertEqual((0, [False], ""), (code, seen, err))
+        self.assertEqual(1, out.count("[save-check] ignored outside VERIFY"))
+
+    def test_cli_flag_still_works_and_takes_source_precedence(self):
+        code, seen, out, err = self.dry_go(True, flags=("--save-check",))
+        self.assertEqual((0, [True], ""), (code, seen, err))
+        self.assertIn("[save-check] enabled by --save-check", out)
+        self.assertNotIn("[save-check] enabled by local-settings", out)
+
+    def test_non_boolean_local_setting_fails_before_dry_run(self):
+        for bad_value in ("true", 1, None, {}):
+            with self.subTest(bad_value=bad_value):
+                code, seen, out, err = self.dry_go(bad_value)
+                self.assertEqual((1, []), (code, seen))
+                self.assertIn("local-settings save_check must be boolean", err)
+                self.assertNotIn("DRY-RUN", out)
 
 
 if __name__ == "__main__":
