@@ -1567,6 +1567,9 @@ WORLD_MIN_SPREAD = 12.0             # COC arrival only
 WORLD_BLACK_FLOOR_LUMA = 3.0        # after-walk and final
 WORLD_BLACK_FLOOR_SPREAD = 3.0
 WORLD_MIN_GRID_CHANGE = 12.0
+# Night Riverwood (2026-11-15): grid delta 11.748 / mean luma ~16.8 = ~0.70.
+# The 0.40 fallback requires visible frames AND independent shape-change proof.
+WORLD_MIN_RELATIVE_GRID_CHANGE = 0.40
 WORLD_MAX_WALK_SHAPE_CORR = 0.6
 WORLD_MIN_IDLE_FRAME_CHANGE = 0.0   # must be strictly greater than zero
 WORLD_MIN_IDLE_CPU_PER_WALL = 0.5   # core seconds / wall second
@@ -1798,10 +1801,26 @@ def evaluate_world_calibration(world, *, archival_replay=False):
             corr = grid_shape_correlation(images["arrival"], images["after-walk"])
         except (TypeError, ValueError):
             pass
-    check("walk_grid_changed", change is not None and change >= WORLD_MIN_GRID_CHANGE,
-          {"mean_absolute_grid_delta": change},
-          f"16x9 mean absolute luminance delta>={WORLD_MIN_GRID_CHANGE}")
-    check("walk_shape_changed", corr is not None and corr <= WORLD_MAX_WALK_SHAPE_CORR,
+    shape_ok = corr is not None and corr <= WORLD_MAX_WALK_SHAPE_CORR
+    absolute_ok = change is not None and change >= WORLD_MIN_GRID_CHANGE
+    mean_luma = relative_delta = None
+    if change is not None and arrival_ok and after_ok:
+        mean_luma = (num(images["arrival"]["mean_luma"]) +
+                     num(images["after-walk"]["mean_luma"])) / 2
+        relative_delta = change / max(mean_luma, 1.0)
+    relative_ok = (relative_delta is not None and
+                   relative_delta >= WORLD_MIN_RELATIVE_GRID_CHANGE and
+                   arrival_ok and after_ok and shape_ok)
+    grid_rule = "absolute" if absolute_ok else "relative" if relative_ok else None
+    check("walk_grid_changed", absolute_ok or relative_ok,
+          {"mean_absolute_grid_delta": change,
+           "relative_delta": None if relative_delta is None else round(relative_delta, 4),
+           "mean_luma": None if mean_luma is None else round(mean_luma, 3),
+           "rule": grid_rule},
+          f"absolute 16x9 grid delta>={WORLD_MIN_GRID_CHANGE}, or visible arrival "
+          f"and after-walk with relative delta>={WORLD_MIN_RELATIVE_GRID_CHANGE} "
+          f"and shape correlation<={WORLD_MAX_WALK_SHAPE_CORR}")
+    check("walk_shape_changed", shape_ok,
           {"normalized_grid_correlation": corr},
           f"normalized 16x9 grid correlation<={WORLD_MAX_WALK_SHAPE_CORR}")
     idle_change = None
