@@ -4613,7 +4613,18 @@ def run_one_game_stage(ctx, args, entries):
     review = modops_worldqa.advisor_wanted(ctx, args)
     report["advisor_enabled"] = review
     print("[verify] one game: kDataLoaded -> COC Riverwood -> walk 120 s -> idle 60 s")
-    world = modops_worldqa.world_qa(ctx, review=review)
+    check_requested = bool(getattr(args, "save_check", False))
+    world = modops_worldqa.world_qa(ctx, review=review, save_check=check_requested)
+    if check_requested:
+        save = world.get("save_check") or {
+            "status": "UNVERIFIED", "reason": "NO_SAVE_CHECK_EVIDENCE"}
+        report["save_check"] = save
+        if save.get("status") == "PASS":
+            print(f"[save-check] PASS (save {save.get('size', 0) / (1024 * 1024):.1f} MB, "
+                  f"reload {save.get('timings', {}).get('reload_s', 0):g} s)")
+        else:
+            print(f"[save-check] {save.get('status', 'UNVERIFIED')} "
+                  f"({save.get('reason', 'NO_SAVE_CHECK_EVIDENCE')})")
     report["startup"] = world.get("startup") or report["startup"]
     report["world_status"] = world.get("status", "UNVERIFIED")
     report["focus_incidents"] = (world.get("evidence") or {}).get("focus_incidents") or []
@@ -4647,6 +4658,7 @@ def run_one_game_stage(ctx, args, entries):
     if advisor_line:
         print(advisor_line)
     gate = (world.get("status") == "PASS" and
+            (not check_requested or report["save_check"].get("status") == "PASS") and
             report["startup"].get("status") == "PASS" and
             world.get("profile_restored") is True and
             world.get("game_closed") is True and
@@ -4715,6 +4727,9 @@ def run_go(args):
         _sync_active_plugins_after_isolation)
     if getattr(args, "qa_save", None) is not None:
         raise ModopsError("go --qa-save is obsolete; use standalone soak")
+    if getattr(args, "save_check", False) and (
+            getattr(args, "play", False) or getattr(args, "no_world_qa", False)):
+        raise ModopsError("go --save-check requires VERIFY (not --play or --no-world-qa)")
     ctx = Context(args)
     entries = read_catalogue(ctx)
     print("[build] " + build_identity())
@@ -6208,6 +6223,8 @@ def main(argv=None):
             sub.add_argument("--soak-minutes", type=int, default=None,
                              help="obsolete for go; use standalone soak --minutes")
             sub.add_argument("--no-world-qa", action="store_true", help="skip the in-world QA stage")
+            sub.add_argument("--save-check", action="store_true",
+                             help="opt in to save/reload verification after the Riverwood walk and idle")
             sub.add_argument("--play", action="store_true", help="leave the game running after the final boot check")
             sub.add_argument("--world-review", action="store_true",
                              help="run the System One live advisor during the in-world QA even when the "

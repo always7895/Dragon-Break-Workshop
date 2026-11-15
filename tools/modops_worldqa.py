@@ -68,9 +68,9 @@ WORLD_SETTLE = 20        # seconds after the signal before the walk; calibrate w
 WALK_SECONDS = 120       # nominal: the sum of the planned action durations
 IDLE_SECONDS = 60
 # My Minimalistic AutoSave Mod (and its 10 Minute Addon, both enabled in the catalogue) saves from a
-# Papyrus timer that bSaveOn*/fAutosaveEveryXMins do not control. Keep the time in the world
-# (WORLD_SETTLE + WALK_SECONDS + IDLE_SECONDS, plus the load) well under 10 minutes so no QA save is
-# written. [INFERENCE] the mod's timer starts when the world loads.
+# Papyrus timer that bSaveOn*/fAutosaveEveryXMins do not control. The default world QA stays
+# well under 10 minutes. The optional save/load probe may run longer and does not delete any
+# unrelated autosave. [INFERENCE] the mod's timer starts when the world loads.
 CHECK_EVERY = 3          # seconds between health checks while waiting
 SAMPLE_EVERY = 15        # seconds between CPU / log-size calibration samples while waiting
 DUMP_WAIT = 20           # seconds to wait for the Crash Logger thread dump after its hotkey
@@ -494,7 +494,9 @@ class ForegroundLost(Exception):
 
 SCAN = {"W": 0x11, "S": 0x1F, "LShift": 0x2A, "LCtrl": 0x1D, "F12": 0x58, "Enter": 0x1C,
         "Grave": 0x29, "C": 0x2E, "O": 0x18, "Space": 0x39, "R": 0x13,
-        "I": 0x17, "V": 0x2F, "E": 0x12, "D": 0x20}
+        "I": 0x17, "V": 0x2F, "E": 0x12, "D": 0x20,
+        "A": 0x1E, "M": 0x32, "P": 0x19, "Q": 0x10, "H": 0x23,
+        "K": 0x25, "L": 0x26, "Minus": 0x0C}
 
 
 def _foreground_pid():
@@ -678,6 +680,249 @@ def resend_coc_from_menu(sender):
                 "error": f"{type(exc).__name__}: {exc}"}
     return {"status": "SENT", "command": "coc riverwood",
             "keys": len(keys), "command_at": sent_at}
+
+
+# ---- opt-in save/reload verification ----------------------------------------------------------
+
+QA_SAVE_NAME = "ModOpsQA_SaveCheck"
+SAVE_CHECK_SAVE_TIMEOUT = 90.0
+SAVE_CHECK_LOAD_TIMEOUT = 180.0
+SAVE_CHECK_STABLE_SECONDS = 2.0
+SAVE_CHECK_POST_SECONDS = 20.0
+
+
+def _qa_save_paths(ctx):
+    """Use the same two save locations as modops.backup_saves (local profile and My Games)."""
+    return tuple(
+        (folder / (QA_SAVE_NAME + ".ess"), folder / (QA_SAVE_NAME + ".skse"))
+        for folder in (Path(ctx.ini) / "Saves", Path(ctx.profile_dir) / "saves")
+    )
+
+
+def send_guarded_console_command(sender, command, *, epoch=None):
+    """Type exactly a QA save/load command through the foreground/HWND-guarded scan sender.
+
+    Shifted scancodes preserve the save's mixed case and underscore. An interrupted
+    command is never retried or directed to a different foreground window.
+    """
+    if command not in ("save " + QA_SAVE_NAME, "load " + QA_SAVE_NAME):
+        raise ValueError("only the fixed QA save/load commands are allowed")
+    epoch = epoch or time.time
+    before = sender.sent
+    entered_at = None
+    try:
+        sender.guard()
+        sender.key("Grave")
+        for char in command:
+            if char == " ":
+                sender.key("Space")
+            elif char == "_":
+                sender.chord(("LShift", "Minus"), 80)
+            elif "A" <= char <= "Z":
+                sender.chord(("LShift", char), 80)
+            elif "a" <= char <= "z":
+                sender.key(char.upper())
+            else:
+                raise ValueError("unsupported QA console character")
+        entered_at = epoch()  # immediately before the Enter key that submits the command
+        sender.key("Enter")
+        sender.key("Grave")
+    except ForegroundLost as exc:
+        return {"status": "REFUSED_FOREGROUND", "partial": sender.sent > before,
+                "error": str(exc), "command_at": entered_at}
+    except (OSError, ValueError, KeyError) as exc:
+        return {"status": "SEND_ERROR", "partial": sender.sent > before,
+                "error": f"{type(exc).__name__}: {exc}", "command_at": entered_at}
+    return {"status": "SENT", "command": command, "command_at": entered_at,
+            "keys": sender.sent - before}
+
+
+def _save_check_world_frame(frame):
+    """Apply the existing world-QA luminance-grid/black-floor checks, not image recognition."""
+    if not isinstance(frame, dict) or "path" not in frame:
+        return False
+    image = frame.get("image") or {}
+    try:
+        _paired_grids(image, image)
+        mean, spread = image["mean_luma"], image["spread_luma"]
+        return (type(mean) in (int, float) and type(spread) in (int, float) and
+                math.isfinite(mean) and math.isfinite(spread) and
+                WORLD_BLACK_FLOOR_LUMA <= mean <= 255 and
+                WORLD_BLACK_FLOOR_SPREAD <= spread <= 128)
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return False
+
+
+def run_save_load_check(ctx, sender, pid, *, health_check, process_alive,
+                        window_state, capture, cpu_seconds, load_frame=None,
+                        load_signal=None, clock=None, sleep=None, epoch=None,
+                        save_timeout=SAVE_CHECK_SAVE_TIMEOUT,
+                        load_timeout=SAVE_CHECK_LOAD_TIMEOUT,
+                        post_seconds=SAVE_CHECK_POST_SECONDS):
+    """One in-process, fail-closed save/load probe; no second launch or other save edits.
+
+    Injected callbacks make every path testable without Windows, MO2 or Skyrim.
+    health_check is the world probe's crash/PID/dialog checker; when it reports a
+    failure its original CRASH evidence remains authoritative.
+    """
+    clock = clock or time.monotonic
+    sleep = sleep or time.sleep
+    epoch = epoch or time.time
+    load_signal = load_signal or (
+        lambda at: papyrus_activity_signal(ctx, at, coc_at=at))
+    result = {"status": "UNVERIFIED", "reason": "NOT_STARTED",
+              "save_path": None, "size": 0, "timings": {},
+              "screenshot_after_load": None, "commands": {},
+              "load_signal": None, "cleanup": {"removed": [], "errors": []}}
+    candidates = _qa_save_paths(ctx)
+    paths = [path for pair in candidates for path in pair]
+    started_at = epoch()
+    preexisting = [str(path) for path in paths if path.exists() or path.is_symlink()]
+
+    def stop(status, reason, **details):
+        result.update(status=status, reason=reason, **details)
+        return result
+
+    if preexisting:
+        # A QA-named owner file is never overwritten and never deleted.
+        return stop("UNVERIFIED", "SAVE_NAME_ALREADY_EXISTS", existing=preexisting)
+
+    try:
+        command = send_guarded_console_command(
+            sender, "save " + QA_SAVE_NAME, epoch=epoch)
+        result["commands"]["save"] = command
+        if command["status"] != "SENT":
+            return stop("UNVERIFIED", "SAVE_INPUT_" + command["status"])
+        sent_at = command["command_at"]
+        save_started = clock()
+        deadline = save_started + save_timeout
+        candidate, fingerprint, unchanged_since = None, None, None
+        while clock() < deadline:
+            if health_check() or not process_alive():
+                return stop("FAIL", "GAME_HEALTH_FAILED_DURING_SAVE")
+            for ess, _cosave in candidates:
+                if ess.is_symlink():
+                    return stop("FAIL", "SAVE_FILE_IS_SYMLINK")
+                try:
+                    info = ess.stat()
+                except FileNotFoundError:
+                    continue
+                if info.st_size <= 0 or info.st_mtime <= sent_at:
+                    continue
+                current = (str(ess), info.st_size, info.st_mtime_ns)
+                if current != fingerprint:
+                    fingerprint, candidate, unchanged_since = current, ess, clock()
+                if clock() - unchanged_since >= SAVE_CHECK_STABLE_SECONDS:
+                    result["save_path"], result["size"] = str(ess), info.st_size
+                    result["timings"]["save_s"] = round(clock() - save_started, 2)
+                    break
+            if result["save_path"]:
+                break
+            sleep(min(0.5, max(0.0, deadline - clock())))
+        if not result["save_path"]:
+            return stop("FAIL", "SAVE_FILE_NOT_CREATED_OR_NOT_STABLE")
+
+        before = capture("save-check-before-load")
+        if not _save_check_world_frame(before):
+            return stop("FAIL", "PRELOAD_WORLD_FRAME_UNVERIFIED")
+
+        command = send_guarded_console_command(
+            sender, "load " + QA_SAVE_NAME, epoch=epoch)
+        result["commands"]["load"] = command
+        if command["status"] != "SENT":
+            return stop("UNVERIFIED", "LOAD_INPUT_" + command["status"])
+        started = clock()
+        deadline = started + load_timeout
+        loading_seen = False
+        last_frame_at = float("-inf")
+        samples = []
+        while clock() < deadline:
+            if health_check() or not process_alive():
+                return stop("FAIL", "GAME_HEALTH_FAILED_DURING_LOAD")
+            signal = load_signal(command["command_at"])
+            if signal:
+                result["load_signal"] = {"source": "papyrus_activity",
+                                         "evidence": signal}
+                break
+            if load_frame is not None and clock() - last_frame_at >= 5:
+                last_frame_at = clock()
+                frame = load_frame()
+                visible = _save_check_world_frame(frame)
+                if not visible and (frame.get("error") == "SCREENSHOT_BLANK" or
+                                    ("path" in frame and "image" in frame)):
+                    loading_seen = True
+                samples.append({"t": round(clock() - started, 2),
+                                "visible": visible, "path": frame.get("path"),
+                                "error": frame.get("error")})
+                if loading_seen and visible:
+                    result["load_signal"] = {"source": "loading_then_world_frames"}
+                    break
+            sleep(min(2.0, max(0.0, deadline - clock())))
+        result["loading_samples"] = samples
+        if result["load_signal"] is None:
+            return stop("FAIL", "LOAD_WORLD_TIMEOUT")
+        result["timings"]["reload_s"] = round(clock() - started, 2)
+
+        first = capture("save-check-after-load")
+        result["screenshot_after_load"] = first
+        if not _save_check_world_frame(first):
+            return stop("FAIL", "POSTLOAD_WORLD_FRAME_UNVERIFIED")
+        first_cpu = cpu_seconds()
+        if first_cpu is None:
+            return stop("FAIL", "POSTLOAD_CPU_UNVERIFIED")
+        post_started = clock()
+        while clock() - post_started < post_seconds:
+            if health_check() or not process_alive():
+                return stop("FAIL", "GAME_HEALTH_FAILED_AFTER_LOAD")
+            window = window_state()
+            if window.get("window_found") is not True or window.get("hung") is not False:
+                return stop("FAIL", "POSTLOAD_WINDOW_UNRESPONSIVE", window=window)
+            sleep(min(2.0, max(0.0, post_seconds - (clock() - post_started))))
+        if health_check() or not process_alive():
+            return stop("FAIL", "GAME_HEALTH_FAILED_AFTER_LOAD")
+        window = window_state()
+        if window.get("window_found") is not True or window.get("hung") is not False:
+            return stop("FAIL", "POSTLOAD_WINDOW_UNRESPONSIVE", window=window)
+        last = capture("save-check-post-20s")
+        result["post_load_screenshot"] = last
+        if not _save_check_world_frame(last):
+            return stop("FAIL", "POSTLOAD_WORLD_FRAME_UNVERIFIED")
+        last_cpu = cpu_seconds()
+        wall = clock() - post_started
+        delta = (last_cpu - first_cpu) if last_cpu is not None else None
+        try:
+            frame_change = grid_luminance_difference(first["image"], last["image"])
+        except (ValueError, TypeError, KeyError):
+            frame_change = None
+        result["timings"]["post_load_s"] = round(wall, 2)
+        result["post_load_checks"] = {
+            "frame_grid_delta": frame_change, "cpu_delta_s": delta,
+            "window": window, "process_alive": True}
+        if (delta is None or wall < post_seconds or
+                delta / wall < WORLD_MIN_IDLE_CPU_PER_WALL or
+                frame_change is None or frame_change <= WORLD_MIN_IDLE_FRAME_CHANGE):
+            return stop("FAIL", "POSTLOAD_WORLD_NOT_STABLE")
+        return stop("PASS", "SAVE_RELOAD_VERIFIED")
+    except (OSError, ValueError, TypeError, AttributeError) as exc:
+        return stop("FAIL", "SAVE_CHECK_DRIVER_ERROR",
+                    error=f"{type(exc).__name__}: {exc}")
+    finally:
+        # Only paths that were absent before this opt-in check are eligible.
+        # Never glob, recurse, or touch a save with another stem.
+        for path in paths:
+            try:
+                if path.is_symlink():
+                    result["cleanup"]["errors"].append(f"symlink preserved: {path}")
+                elif path.is_file():
+                    if path.stat().st_mtime <= started_at:
+                        result["cleanup"]["errors"].append(f"older file preserved: {path}")
+                    else:
+                        path.unlink()
+                        result["cleanup"]["removed"].append(str(path))
+            except OSError as exc:
+                result["cleanup"]["errors"].append(f"{path}: {type(exc).__name__}: {exc}")
+        if result["cleanup"]["errors"]:
+            result["status"], result["reason"] = "FAIL", "QA_SAVE_CLEANUP_FAILED"
 
 
 # ---- crash log -> mod -----------------------------------------------------------------------
@@ -2333,7 +2578,8 @@ def mo2_running():
     return "modorganizer.exe" in result.stdout.lower()
 
 
-def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advisor=None):
+def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
+         advisor=None, save_check=False):
     """The launch and the phases. Fills `res`; returns when done or on the first failure.
 
     res["evidence"] is the calibration record: launch time, a timeline (seconds since launch) of every
@@ -2830,6 +3076,29 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
             finish("ALIVE", status="PASS")  # legacy VM pair path unchanged
         else:
             finish("WORLD_UNCALIBRATED")
+        # The original walk/idle calibration must pass before any save is written.
+        # The check runs while this exact game PID is still alive, before cleanup.
+        if save_check and res["status"] == "PASS":
+            state["phase"] = "save_check"
+            res["stage"] = "save_check"
+            load_sample_n = 0
+
+            def loading_sample():
+                nonlocal load_sample_n
+                load_sample_n += 1
+                return capture_window(
+                    state["pid"], run_dir / f"save-check-loading-{load_sample_n:02d}.png",
+                    timeout=3, max_width=640, max_bytes=1_000_000)
+
+            outcome = run_save_load_check(
+                ctx, sender, state["pid"], health_check=check,
+                process_alive=lambda: state["pid"] in st.skyrim_pids(),
+                window_state=lambda: owned_skyrim_window_hung(state["pid"]),
+                capture=shot, cpu_seconds=lambda: st._process_cpu_seconds(state["pid"]),
+                load_frame=loading_sample)
+            res["save_check"] = outcome
+            if outcome["status"] != "PASS" and res["status"] != "CRASH":
+                finish("SAVE_CHECK_" + outcome["reason"], status="UNVERIFIED")
     except DRIVER_ERRORS as exc:
         finish("QA_DRIVER_UNVERIFIED", error=f"{type(exc).__name__}: {exc}",
                crash=st.latest_crash(ctx, after=baseline_mtime))
@@ -2883,7 +3152,8 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
 
 
 def live_world_probe(ctx, *, walk_seconds=WALK_SECONDS, idle_seconds=IDLE_SECONDS,
-                     screenshots=True, review=False, advisor_client=None, holder=None):
+                     screenshots=True, review=False, advisor_client=None, holder=None,
+                     save_check=False):
     """One QA launch: main menu -> disposable Riverwood -> walk -> idle -> stop.
 
     The world is entered by the QA mod COC On Load (ensure_qa_mod), enabled in modlist.txt for this
@@ -2892,7 +3162,8 @@ def live_world_probe(ctx, *, walk_seconds=WALK_SECONDS, idle_seconds=IDLE_SECOND
     inis are restored on every path. Returns a dict with status (PASS | CRASH | UNVERIFIED), reason,
     stage, cell, evidence, screenshots, the crash-to-mod mapping and, with review=True, the System One
     live advisor's evidence under "advisor" (advisory only, see LiveAdvisor; needs screenshots=True;
-    advisor_client replaces the studio client). No saves are loaded; the engine autosaves are switched off
+    advisor_client replaces the studio client). Only save_check=True writes and reloads the fixed
+    QA-named save; otherwise no saves are loaded. Engine autosaves are switched off
     for the launch. A stale
     override from a killed run is restored first, but a running ModOrganizer.exe ends the call before
     anything is touched (UNVERIFIED MO2_ALREADY_RUNNING, setup stage). A QA plugin that is not pinned,
@@ -2904,6 +3175,11 @@ def live_world_probe(ctx, *, walk_seconds=WALK_SECONDS, idle_seconds=IDLE_SECOND
     profile = Path(ctx.profile_dir)
     run_dir = profile / "modops-worldqa" / dt.datetime.now().strftime("%Y%m%d-%H%M%S")
     res = _base_result()
+    if save_check:
+        res["save_check"] = {
+            "status": "UNVERIFIED", "reason": "WORLD_QA_NOT_YET_PASS",
+            "save_path": None, "size": 0, "timings": {},
+            "screenshot_after_load": None}
     if holder is not None:
         holder["res"] = res  # the dict the run fills: still there when the run raises
     res["evidence_dir"] = str(run_dir)
@@ -2952,7 +3228,8 @@ def live_world_probe(ctx, *, walk_seconds=WALK_SECONDS, idle_seconds=IDLE_SECOND
                 launch_before_run = time.time()  # before _run can start Skyrim
                 _run(ctx, st, res, walk_seconds=walk_seconds, idle_seconds=idle_seconds,
                      screenshots=screenshots, run_dir=run_dir,
-                     advisor=LiveAdvisor(advisor_client) if review and screenshots else None)
+                     advisor=LiveAdvisor(advisor_client) if review and screenshots else None,
+                     save_check=save_check)
                 res["crash"] = crash_mod_report(ctx, res.get("crash"))
                 if res.get("status") == "CRASH":
                     import modops_autodebug
