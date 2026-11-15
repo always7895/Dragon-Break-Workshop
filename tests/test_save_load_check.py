@@ -763,6 +763,62 @@ class SaveLoadOffline(unittest.TestCase):
         self.assertEqual(0, self.sender.sent)
         self.assertEqual([], self.frames)
 
+    def test_lowercase_qa_save_and_load_never_send_modifier_scan_codes(self):
+        self.assertEqual("modopsqasavecheck", wq.QA_SAVE_NAME)
+        self.assertTrue(wq.QA_SAVE_NAME.isascii())
+        self.assertTrue(wq.QA_SAVE_NAME.isalpha())
+        self.assertTrue(wq.QA_SAVE_NAME.islower())
+        with mock.patch.object(self.sender, "chord",
+                               side_effect=AssertionError("modifier chord forbidden")) as chord:
+            result = self.run_check()
+        self.assertEqual("PASS", result["status"], result)
+        self.assertEqual(["save modopsqasavecheck", "load modopsqasavecheck"],
+                         self.sender.commands)
+        chord.assert_not_called()
+        self.assertTrue(self.sender.keys)
+        forbidden = {"LShift", "RShift", "LControl", "RControl",
+                     "LCtrl", "RCtrl", "LAlt", "RAlt", "LWin", "RWin"}
+        self.assertTrue(forbidden.isdisjoint(self.sender.keys),
+                        self.sender.keys)
+        self.assertTrue(all(key in {"Grave", "Enter", "Space"} or
+                            len(key) == 1 and "A" <= key <= "Z"
+                            for key in self.sender.keys), self.sender.keys)
+
+    def test_uppercase_and_underscore_console_commands_refuse_before_any_keys(self):
+        # This is a scan-code safety rule, not only the current exact-name
+        # whitelist: a future QA name requiring Shift must fail closed too.
+        commands = ["save ModOpsQA_SaveCheck", "save modopsqa_savecheck",
+                    "load modopsqasavecheck_", "SAVE modopsqasavecheck",
+                    "load MODOPSQASAVECHECK"]
+        for command in commands:
+            with self.subTest(command=command):
+                with self.assertRaisesRegex(ValueError, "modifier-required"):
+                    wq.send_guarded_console_command(
+                        self.sender, command, capture=self.capture,
+                        epoch=self.clock.epoch, clock=self.clock.monotonic,
+                        sleep=self.clock.sleep,
+                        closed_world_reference=self.closed_world_reference())
+                self.assertEqual(0, self.sender.sent)
+                self.assertEqual([], self.sender.keys)
+                self.assertEqual([], self.sender.commands)
+                self.assertEqual([], self.frames)
+
+    def test_future_whitelisted_name_still_rejects_modifier_characters(self):
+        # Simulate a later code change which reintroduces a shifted character
+        # into the *fixed* whitelist. Validation must precede even Grave.
+        for future_name in ("modopsqa_SaveCheck", "ModOpsqasavecheck",
+                            "modopsqa_savecheck"):
+            with self.subTest(future_name=future_name):
+                with mock.patch.object(wq, "QA_SAVE_NAME", future_name):
+                    with self.assertRaisesRegex(ValueError, "modifier-required"):
+                        wq.send_guarded_console_command(
+                            self.sender, "save " + wq.QA_SAVE_NAME,
+                            capture=self.capture, epoch=self.clock.epoch,
+                            clock=self.clock.monotonic, sleep=self.clock.sleep,
+                            closed_world_reference=self.closed_world_reference())
+                self.assertEqual(0, self.sender.sent)
+                self.assertEqual([], self.frames)
+
     def test_interkey_sleep_applied_after_console_open(self):
         command = "save " + wq.QA_SAVE_NAME
         evidence = wq.send_guarded_console_command(
@@ -927,9 +983,13 @@ class SaveLoadOffline(unittest.TestCase):
 
     def test_cleanup_removes_exact_qa_names_only(self):
         self.ess.parent.mkdir(parents=True, exist_ok=True)
-        preserved = [self.ess.parent / ("ModOpsQA_SaveCheck2.ess"),
-                     self.ess.parent / ("ModOpsQA_SaveCheck.ess.bak"),
-                     self.ess.parent / ("modops-owner.skse"),
+        self.assertEqual("modopsqasavecheck", wq.QA_SAVE_NAME)
+        preserved = [self.ess.parent / (wq.QA_SAVE_NAME + "2.ess"),
+                     self.ess.parent / (wq.QA_SAVE_NAME + ".ess.bak"),
+                     self.ess.parent / (wq.QA_SAVE_NAME + ".skse.bak"),
+                     self.ess.parent / "ModOpsQA_SaveCheck.ess",
+                     self.ess.parent / "ModOpsQA_SaveCheck.skse",
+                     self.ess.parent / "modops-owner.skse",
                      self.ctx.ini / "Saves" / "Unrelated.ess"]
         for path in preserved:
             path.parent.mkdir(parents=True, exist_ok=True)

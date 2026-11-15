@@ -684,7 +684,7 @@ def resend_coc_from_menu(sender):
 
 # ---- opt-in save/reload verification ----------------------------------------------------------
 
-QA_SAVE_NAME = "ModOpsQA_SaveCheck"
+QA_SAVE_NAME = "modopsqasavecheck"
 SAVE_CHECK_SAVE_TIMEOUT = 90.0
 SAVE_CHECK_LOAD_TIMEOUT = 180.0
 SAVE_CHECK_STABLE_SECONDS = 2.0
@@ -867,6 +867,12 @@ def send_guarded_console_command(sender, command, *, capture=None, epoch=None,
     Standing still is valid. After Grave, a visible transition and paused
     console frames remain mandatory, regardless of panel colour.
     """
+    # Validate the entire scan-code sequence before even opening the console.
+    # A shifted letter (e.g. Shift+O) can trigger an SKSE ImGui hotkey, and
+    # underscore also needs Shift. Only unmodified ASCII letters/space are safe.
+    if (not isinstance(command, str) or not command or
+            any(char != " " and not ("a" <= char <= "z") for char in command)):
+        raise ValueError("QA console command has modifier-required or unsupported characters")
     if command not in ("save " + QA_SAVE_NAME, "load " + QA_SAVE_NAME):
         raise ValueError("only the fixed QA save/load commands are allowed")
     epoch = epoch or time.time
@@ -938,14 +944,10 @@ def send_guarded_console_command(sender, command, *, capture=None, epoch=None,
         for index, char in enumerate(command):
             if char == " ":
                 sender.key("Space")
-            elif char == "_":
-                sender.chord(("LShift", "Minus"), 80)
-            elif "A" <= char <= "Z":
-                sender.chord(("LShift", char), 80)
-            elif "a" <= char <= "z":
-                sender.key(char.upper())
             else:
-                raise ValueError("unsupported QA console character")
+                # The uppercase *SCAN table name* is an unshifted physical
+                # letter key. Never hold Shift/Ctrl/Alt for console text.
+                sender.key(char.upper())
             if index + 1 < len(command):
                 sleep(0.04)
                 sender.guard()
