@@ -13,6 +13,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import struct
 import subprocess
 import tempfile
@@ -2355,6 +2356,119 @@ with open(status, "w") as out:
 '''
 
 
+def _grass_windows_descendant_handles(root_pid):
+    """Pin waitable descendant handles before taskkill can reap the MO2 shim.
+
+    A process-tree snapshot alone is insufficient: process IDs may disappear
+    before the wait, while an open handle keeps the process object observable.
+    """
+    from ctypes import wintypes
+
+    class ProcessEntry(ctypes.Structure):
+        _fields_ = [
+            ("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD),
+            ("th32ProcessID", wintypes.DWORD), ("th32DefaultHeapID", ctypes.c_size_t),
+            ("th32ModuleID", wintypes.DWORD), ("cntThreads", wintypes.DWORD),
+            ("th32ParentProcessID", wintypes.DWORD), ("pcPriClassBase", wintypes.LONG),
+            ("dwFlags", wintypes.DWORD), ("szExeFile", wintypes.WCHAR * 260),
+        ]
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateToolhelp32Snapshot.argtypes = (wintypes.DWORD, wintypes.DWORD)
+    kernel.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    for name in ("Process32FirstW", "Process32NextW"):
+        method = getattr(kernel, name)
+        method.argtypes = (wintypes.HANDLE, ctypes.POINTER(ProcessEntry))
+        method.restype = wintypes.BOOL
+    kernel.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    kernel.OpenProcess.restype = wintypes.HANDLE
+    kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
+    kernel.WaitForSingleObject.argtypes = (wintypes.HANDLE, wintypes.DWORD)
+    kernel.WaitForSingleObject.restype = wintypes.DWORD
+    kernel.TerminateProcess.argtypes = (wintypes.HANDLE, wintypes.UINT)
+    kernel.TerminateProcess.restype = wintypes.BOOL
+
+    snapshot = kernel.CreateToolhelp32Snapshot(0x2, 0)  # TH32CS_SNAPPROCESS
+    if snapshot == ctypes.c_void_p(-1).value:
+        raise ctypes.WinError(ctypes.get_last_error())
+    parents = {}
+    try:
+        entry = ProcessEntry()
+        entry.dwSize = ctypes.sizeof(entry)
+        ctypes.set_last_error(0)
+        found = kernel.Process32FirstW(snapshot, ctypes.byref(entry))
+        while found:
+            parents[int(entry.th32ProcessID)] = int(entry.th32ParentProcessID)
+            found = kernel.Process32NextW(snapshot, ctypes.byref(entry))
+        if ctypes.get_last_error() != 18:  # ERROR_NO_MORE_FILES
+            raise ctypes.WinError(ctypes.get_last_error())
+    finally:
+        kernel.CloseHandle(snapshot)
+
+    owned = {root_pid}
+    for _ in range(len(parents)):
+        expanded = owned | {pid for pid, parent in parents.items() if parent in owned}
+        if expanded == owned:
+            break
+        owned = expanded
+    handles = []
+    try:
+        for pid in sorted(owned - {root_pid}):
+            handle = kernel.OpenProcess(0x00100001, False, pid)  # SYNCHRONIZE | TERMINATE
+            if handle:
+                handles.append(handle)
+            elif ctypes.get_last_error() != 87:  # ERROR_INVALID_PARAMETER: already exited
+                raise ctypes.WinError(ctypes.get_last_error())
+    except BaseException:
+        for handle in handles:
+            kernel.CloseHandle(handle)
+        raise
+    return kernel, handles
+
+
+def _grass_stop_windows_tree(proc):
+    """Return only after the owned generator and every captured child have exited.
+
+    taskkill /T /F alone is asynchronous; waiting for proc only can leave a
+    descendant holding fasterngio.log when the run directory is removed.
+    """
+    try:
+        kernel, children = _grass_windows_descendant_handles(proc.pid)
+    except BaseException:
+        # Best-effort shutdown, but do not hide the inability to verify it.
+        if proc.poll() is None:
+            terminate_tree(proc.pid, runner=subprocess.run, timeout=20)
+            proc.communicate(timeout=30)
+        raise
+    try:
+        if proc.poll() is None:
+            try:
+                terminate_tree(proc.pid, runner=subprocess.run, timeout=20)
+            except (OSError, subprocess.TimeoutExpired):
+                pass  # Fall back to terminating the already-pinned children.
+        for child in children:
+            result = kernel.WaitForSingleObject(child, 0)
+            if result == 0x102:  # WAIT_TIMEOUT
+                if not kernel.TerminateProcess(child, 1):
+                    error = ctypes.get_last_error()  # capture before another Win32 call clobbers it
+                    if error != 5:  # ERROR_ACCESS_DENIED: taskkill already terminating the child
+                        raise ctypes.WinError(error)
+                    # The bounded final wait below must still confirm the child exited.
+            elif result != 0:  # WAIT_OBJECT_0
+                raise RuntimeError("cannot inspect timed-out grass generator descendant")
+        if proc.poll() is None:
+            proc.kill()
+        proc.communicate(timeout=30)  # also drain/close our stdout pipe
+        deadline = time.monotonic() + 30
+        for child in children:
+            remaining = max(0, int((deadline - time.monotonic()) * 1000))
+            if kernel.WaitForSingleObject(child, remaining) != 0:
+                raise RuntimeError("timed-out grass generator descendant did not exit")
+    finally:
+        for child in children:
+            kernel.CloseHandle(child)
+
+
 def _grass_run(ctx, exe, arguments, timeout_seconds, run):
     """Run the generator through MO2; return its own log from the file the shim wrote."""
     import sys
@@ -2363,18 +2477,18 @@ def _grass_run(ctx, exe, arguments, timeout_seconds, run):
     command = [str(ctx.mo2 / "ModOrganizer.exe"), "-p", ctx.profile, "run", "--arguments",
                subprocess.list2cmdline([str(shim), str(log), str(status), str(exe), *arguments]),
                sys.executable]
+    options = {} if os.name == "nt" else {"start_new_session": True}
     proc = subprocess.Popen(command, cwd=ctx.mo2, stdin=subprocess.DEVNULL,
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                            text=True, encoding="utf-8", errors="replace")
+                            text=True, encoding="utf-8", errors="replace", **options)
     try:
         stdout, _ = proc.communicate(timeout=timeout_seconds)
     except BaseException:
-        if proc.poll() is None:
-            if os.name == "nt":
-                terminate_tree(proc.pid, runner=subprocess.run)
-            else:
-                proc.kill()
-            proc.wait(timeout=30)
+        if os.name == "nt":
+            _grass_stop_windows_tree(proc)
+        elif proc.poll() is None:
+            os.killpg(proc.pid, signal.SIGKILL)
+            proc.communicate(timeout=30)
         raise
     if proc.returncode:
         raise ValueError(f"MO2 run failed {proc.returncode}: {stdout[-500:]}")

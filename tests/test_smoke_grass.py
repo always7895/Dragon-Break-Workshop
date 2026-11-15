@@ -1,4 +1,5 @@
 """Offline grass tests execute only a locally authored fake generator in TEMP."""
+import contextlib
 import hashlib
 import io
 import json
@@ -17,6 +18,7 @@ import modops_stability as stability
 
 FAKE_GENERATOR = r'''
 import argparse
+import os
 from pathlib import Path
 import sys
 import time
@@ -59,6 +61,7 @@ for world, formid, cells in worlds:
 if mode == 'changed_input':
     (Path(a.data) / 'meshes' / 'terrain.nif').write_bytes(b'changed in generator')
 if mode == 'timeout':
+    (Path(a.data) / 'fake-grass-child.pid').write_text(str(os.getpid()), encoding='ascii')
     time.sleep(60)
 if mode == 'nonzero':
     sys.exit(7)
@@ -273,10 +276,126 @@ class GrassPrecacheSmoke(FakeMO2, unittest.TestCase):
         previous = self.accepted_bytes()
         self.stale()
         self.mode('timeout')
-        with self.assertRaises(subprocess.TimeoutExpired):
-            self.generate(timeout_seconds=0.25)
+        checked_log = []
+        original_temp = stability.inherited_temp_dir
+
+        @contextlib.contextmanager
+        def inspect_log_before_cleanup(*args, **kwargs):
+            with original_temp(*args, **kwargs) as run:
+                try:
+                    yield run
+                finally:
+                    # Probe the real Windows sharing lock before TemporaryDirectory
+                    # removes this file. Do not suppress a failed rename.
+                    log = run / 'fasterngio.log'
+                    self.assertTrue(log.is_file(), 'timeout fake did not reach its log')
+                    probe = log.with_name('fasterngio.rename-check')
+                    log.rename(probe)
+                    probe.rename(log)
+                    checked_log.append(True)
+
+        with mock.patch.object(stability, 'inherited_temp_dir', inspect_log_before_cleanup):
+            with self.assertRaises(subprocess.TimeoutExpired):
+                self.generate(timeout_seconds=1.5)
+        self.assertEqual([True], checked_log)
+        child_pid_file = self.game / 'Data' / 'fake-grass-child.pid'
+        self.assertTrue(child_pid_file.is_file(), 'timeout fake never spawned its child')
+        child_pid = int(child_pid_file.read_text(encoding='ascii'))
+        self.assertGreater(child_pid, 0)
+        if os.name == 'nt':
+            import ctypes
+            from ctypes import wintypes
+            kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+            kernel.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+            kernel.OpenProcess.restype = wintypes.HANDLE
+            kernel.WaitForSingleObject.argtypes = (wintypes.HANDLE, wintypes.DWORD)
+            kernel.WaitForSingleObject.restype = wintypes.DWORD
+            kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
+            handle = kernel.OpenProcess(0x00100000, False, child_pid)  # SYNCHRONIZE
+            if handle:
+                try:
+                    self.assertEqual(0, kernel.WaitForSingleObject(handle, 0),
+                                     'child still holds the log after timeout')
+                finally:
+                    kernel.CloseHandle(handle)
+            else:
+                self.assertEqual(87, ctypes.get_last_error(),
+                                 'child status could not be verified')
         self.assertEqual(previous, self.accepted_bytes())
         self.assertFalse((self.mo2 / 'modops' / '.grass-generation.lock').exists())
+
+    def test_timeout_child_exiting_access_denied_waits_for_verified_exit(self):
+        """ERROR_ACCESS_DENIED during taskkill race must not replace TimeoutExpired."""
+        if os.name != 'nt':
+            self.skipTest('Windows TerminateProcess semantics')
+        import ctypes
+
+        class TimedOutProcess:
+            pid = 424242
+
+            def __init__(self):
+                self.returncode = None
+                self.killed = False
+
+            def poll(self):
+                return self.returncode
+
+            def communicate(self, timeout):
+                if self.returncode is None:
+                    raise subprocess.TimeoutExpired('fake MO2', timeout)
+                return ('', None)
+
+            def kill(self):
+                self.killed = True
+                self.returncode = -9
+
+        class ExitingChildKernel:
+            def __init__(self, exits):
+                self.exits = exits
+                self.waits = []
+                self.terminated = []
+                self.closed = []
+
+            def WaitForSingleObject(self, handle, milliseconds):
+                self.waits.append((handle, milliseconds))
+                # Deliberately overwrite the thread-local Win32 error after
+                # TerminateProcess, as the old buggy second poll could do.
+                ctypes.set_last_error(87)
+                if milliseconds == 0:
+                    return 0x102  # WAIT_TIMEOUT, taskkill still terminating
+                return 0 if self.exits else 0x102
+
+            def TerminateProcess(self, handle, code):
+                self.terminated.append((handle, code))
+                ctypes.set_last_error(5)  # ERROR_ACCESS_DENIED (already exiting)
+                return 0
+
+            def CloseHandle(self, handle):
+                self.closed.append(handle)
+
+        for exits in (True, False):
+            with self.subTest(descendant_exits=exits):
+                process = TimedOutProcess()
+                kernel = ExitingChildKernel(exits)
+                run = self.base / ('grass-timeout-exit' if exits else 'grass-timeout-stuck')
+                run.mkdir()
+                with mock.patch.object(stability.subprocess, 'Popen', return_value=process), \
+                     mock.patch.object(stability, '_grass_windows_descendant_handles',
+                                       return_value=(kernel, [12345])), \
+                     mock.patch.object(stability, 'terminate_tree') as tree:
+                    expected = subprocess.TimeoutExpired if exits else RuntimeError
+                    with self.assertRaises(expected) as raised:
+                        stability._grass_run(self.ctx, self.game / 'fake.exe', [], 0.1, run)
+                if exits:
+                    self.assertIsInstance(raised.exception, subprocess.TimeoutExpired)
+                else:
+                    self.assertIn('descendant did not exit', str(raised.exception))
+                self.assertEqual([(12345, 1)], kernel.terminated)
+                self.assertEqual([12345], kernel.closed)
+                self.assertTrue(any(milliseconds > 0 for _, milliseconds in kernel.waits),
+                                'the bounded final wait must verify child termination')
+                self.assertTrue(process.killed)
+                tree.assert_called_once()
 
     def test_profile_publication_failure_restores_old_cache(self):
         self.generate()
