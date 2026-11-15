@@ -130,6 +130,29 @@ def sample_frame(label, *, console=False, night=False, gray_panel=False):
                       "grid_size": [16, 9], "grid": cells}}
 
 
+def water_like_frame(frame):
+    """Flowing-water luminance: ~4.8 raw delta, ~0.94 shape correlation."""
+    image = frame["image"]
+    image["grid"] = [
+        value + 4.8 + (3.4 if index // 16 < 4 else
+                       -3.4 if index // 16 < 8 else 0.0)
+        for index, value in enumerate(image["grid"])
+    ]
+    image["mean_luma"] = round(sum(image["grid"]) / len(image["grid"]), 2)
+    return frame
+
+
+def panel_overlay_frame(frame):
+    """A large menu/console-shaped overlay disrupts spatial structure."""
+    image = frame["image"]
+    image["grid"] = [
+        max(0.0, value - 30.0) if index // 16 >= 5 else value
+        for index, value in enumerate(image["grid"])
+    ]
+    image["mean_luma"] = round(sum(image["grid"]) / len(image["grid"]), 2)
+    return frame
+
+
 class SaveLoadOffline(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="save-check-")
@@ -353,6 +376,69 @@ class SaveLoadOffline(unittest.TestCase):
         self.assertTrue(proof["verified"])
         self.assertEqual(3, self.sender.keys.count("Grave"))
 
+    def test_flowing_river_delta_48_corr_094_allows_save_without_panel(self):
+        original = self.capture
+
+        def flowing_water(label):
+            frame = original(label)
+            if label == "save-check-save-console-before":
+                water_like_frame(frame)
+            return frame
+
+        self.capture = flowing_water
+        result = self.run_check()
+        self.assertEqual("PASS", result["status"], result)
+        proof = result["commands"]["save"]["before_closed_world_proof"]
+        self.assertTrue(proof["verified"], proof)
+        self.assertAlmostEqual(4.8, proof["grid_delta"], places=3)
+        self.assertGreaterEqual(proof["grid_correlation"], 0.93)
+        self.assertLessEqual(proof["grid_correlation"], 0.96)
+        self.assertEqual(0.85, proof["min_correlation"])
+        self.assertNotIn("max_delta", proof)
+        self.assertEqual("CLOSED_WORLD_REFERENCE_MATCH", proof["reason"])
+        self.assertEqual(["save " + wq.QA_SAVE_NAME, "load " + wq.QA_SAVE_NAME],
+                         self.sender.commands)
+
+    def test_flowing_river_delta_48_corr_094_allows_load_reference(self):
+        original = self.capture
+
+        def flowing_water(label):
+            frame = original(label)
+            if label in ("save-check-before-load", "save-check-load-console-before"):
+                water_like_frame(frame)
+            return frame
+
+        self.capture = flowing_water
+        result = self.run_check()
+        self.assertEqual("PASS", result["status"], result)
+        proof = result["preload_closed_world_proof"]
+        self.assertTrue(proof["verified"], proof)
+        self.assertAlmostEqual(4.8, proof["grid_delta"], places=3)
+        self.assertGreater(proof["grid_correlation"], 0.93)
+        self.assertLess(proof["grid_correlation"], 0.96)
+        self.assertTrue(result["commands"]["load"]["before_world_proof"]["verified"])
+        self.assertEqual(3, self.sender.keys.count("Grave"))
+
+    def test_large_panel_overlay_structure_refuses_before_first_grave(self):
+        original = self.capture
+
+        def menu_on_world(label):
+            frame = original(label)
+            if label == "save-check-save-console-before":
+                panel_overlay_frame(frame)
+            return frame
+
+        self.capture = menu_on_world
+        result = self.run_check()
+        self.assertEqual(("UNVERIFIED", "SAVE_INPUT_CONSOLE_STATE_UNCERTAIN"),
+                         (result["status"], result["reason"]))
+        proof = result["commands"]["save"]["before_closed_world_proof"]
+        self.assertFalse(proof["verified"], proof)
+        self.assertLess(proof["grid_correlation"], 0.85)
+        self.assertGreater(proof["grid_delta"], 1.5)
+        self.assertEqual([], self.sender.keys)  # never send the first Grave
+        self.assertEqual([], self.sender.commands)
+
     def test_keys_after_save_closed_proof_refuse_load_without_grave(self):
         original = self.capture
 
@@ -377,8 +463,7 @@ class SaveLoadOffline(unittest.TestCase):
         def changed_before(label):
             frame = original(label)
             if label == "save-check-save-console-before":
-                frame["image"]["grid"] = [v + 5.0 for v in frame["image"]["grid"]]
-                frame["image"]["mean_luma"] += 5.0
+                panel_overlay_frame(frame)
             return frame
 
         self.capture = changed_before
@@ -388,6 +473,7 @@ class SaveLoadOffline(unittest.TestCase):
         proof = result["commands"]["save"]["before_world_proof"]
         self.assertFalse(proof["verified"])
         self.assertGreater(proof["grid_delta"], 1.5)
+        self.assertLess(proof["grid_correlation"], wq.CONSOLE_CLOSED_MATCH_MIN_CORR)
         self.assertEqual([], self.sender.keys)
         self.assertEqual([], self.sender.commands)
 
@@ -400,7 +486,7 @@ class SaveLoadOffline(unittest.TestCase):
             if label == "save-check-save-console-before":
                 grid = frame["image"]["grid"]
                 frame["image"]["grid"] = [
-                    v + (1.4 if index % 2 else -1.4)
+                    v + (-1.4 if index % 2 else 1.4)
                     for index, v in enumerate(grid)]
             return frame
 
@@ -408,7 +494,7 @@ class SaveLoadOffline(unittest.TestCase):
         result = self.run_check()
         proof = result["commands"]["save"]["before_world_proof"]
         self.assertLessEqual(proof["grid_delta"], 1.5)
-        self.assertLess(proof["grid_correlation"], 0.9)
+        self.assertLess(proof["grid_correlation"], wq.CONSOLE_CLOSED_MATCH_MIN_CORR)
         self.assertEqual(("UNVERIFIED", "SAVE_INPUT_CONSOLE_STATE_UNCERTAIN"),
                          (result["status"], result["reason"]))
         self.assertEqual([], self.sender.keys)
@@ -464,8 +550,7 @@ class SaveLoadOffline(unittest.TestCase):
         def preload_differs(label):
             frame = original(label)
             if label == "save-check-before-load":
-                frame["image"]["grid"] = [v + 6.0 for v in frame["image"]["grid"]]
-                frame["image"]["mean_luma"] += 6.0
+                panel_overlay_frame(frame)
             return frame
 
         self.capture = preload_differs
@@ -473,7 +558,8 @@ class SaveLoadOffline(unittest.TestCase):
         self.assertEqual(("UNVERIFIED", "LOAD_INPUT_CONSOLE_STATE_UNCERTAIN"),
                          (result["status"], result["reason"]))
         self.assertFalse(result["preload_closed_world_proof"]["verified"])
-        self.assertGreater(result["preload_closed_world_proof"]["grid_delta"], 1.5)
+        self.assertLess(result["preload_closed_world_proof"]["grid_correlation"],
+                        wq.CONSOLE_CLOSED_MATCH_MIN_CORR)
         self.assertEqual(["save " + wq.QA_SAVE_NAME], self.sender.commands)
         self.assertEqual(2, self.sender.keys.count("Grave"))
         self.assertFalse(self.ess.exists())
@@ -484,8 +570,7 @@ class SaveLoadOffline(unittest.TestCase):
         def load_before_differs(label):
             frame = original(label)
             if label == "save-check-load-console-before":
-                frame["image"]["grid"] = [v + 4.0 for v in frame["image"]["grid"]]
-                frame["image"]["mean_luma"] += 4.0
+                panel_overlay_frame(frame)
             return frame
 
         self.capture = load_before_differs
@@ -494,6 +579,8 @@ class SaveLoadOffline(unittest.TestCase):
                          (result["status"], result["reason"]))
         self.assertTrue(result["preload_closed_world_proof"]["verified"])
         self.assertFalse(result["commands"]["load"]["before_world_proof"]["verified"])
+        self.assertLess(result["commands"]["load"]["before_world_proof"]["grid_correlation"],
+                        wq.CONSOLE_CLOSED_MATCH_MIN_CORR)
         self.assertEqual(["save " + wq.QA_SAVE_NAME], self.sender.commands)
         self.assertEqual(2, self.sender.keys.count("Grave"))
         self.assertFalse(self.ess.exists())
