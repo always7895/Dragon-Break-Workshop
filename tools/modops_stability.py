@@ -3417,6 +3417,7 @@ def soak(ctx, *, minutes=6, qa_save=None, launcher=None, max_launches=MAX_LAUNCH
     _qa_save_preflight(ctx, None)
     enabled=_enabled_mod_names(ctx.profile_dir)
     snap=_modops().snapshot(ctx)
+    ctx._autodebug_snapshot = snap  # before any verify-only crash quarantine
     last_good=ctx.profile_dir / "modops-soak-good.json"
     good=[]
     if last_good.is_file():
@@ -3507,6 +3508,8 @@ def soak(ctx, *, minutes=6, qa_save=None, launcher=None, max_launches=MAX_LAUNCH
             if not allowed or getattr(ctx,"_autodebug_retries",0)>=3:
                 break
             _quarantine(ctx, allowed)
+            print(f"[triage] auto-disabled DLL-dialog provider(s): {', '.join(allowed)}; "
+                  f"snapshot: {snap}; restore: {modops_autodebug.restore_command(snap)}")
             ctx._autodebug_retries=getattr(ctx,"_autodebug_retries",0)+1
             owners=allowed
             dialog_culprits.extend(owners)
@@ -3550,6 +3553,7 @@ def soak(ctx, *, minutes=6, qa_save=None, launcher=None, max_launches=MAX_LAUNCH
     report={"schema":"modops.soak.v1","status":result["status"] if result else "ERROR",
             "result":result, "launches":launches,"max_launches":max_launches,
             "trace":trace,"qa_save":str(qa_save),"snapshot":str(snap),
+            "restore_command": __import__("modops_autodebug").restore_command(snap),
             "dll_dialog_disabled":dialog_culprits,
             "triage_disabled":triage_culprits,
             "start_command":START_COMMAND,"formal_saves_loaded":False,

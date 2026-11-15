@@ -3011,15 +3011,11 @@ def launch(ctx: Context, timeout=180, keep_open=False, *, play_session=False):
                              "extra_game_pids": [], "crash": None,
                              "play_supervision": {"status": "NOT_STARTED",
                                                   "errors": [], "consecutive_errors": 0}}
-    # Never boot plain-profile mode with a stale QA-only overlay still enabled.
+    # Plain PLAY/BOOT_ONLY never enables QA-only DLLs or their INI; a stale
+    # crash-time QA modlist is snapshotted and disabled before any launch.
     import modops_worldqa
     modops_worldqa.restore_stale_overrides(ctx.profile_dir)
-    modlist = ctx.profile_dir / "modlist.txt"
-    if modlist.is_file() and any(
-            line.startswith("+") and line[1:].strip().casefold().startswith(
-                modops_worldqa.QA_MOD_PREFIX.casefold())
-            for line in modlist.read_text(encoding="utf-8-sig").splitlines()):
-        raise ModopsError("plain-profile boot refuses an enabled QA-only mod")
+    ctx._last_game_launch["qa_safety"] = modops_worldqa.prepare_plain_launch_qa(ctx)
     # An existing game must not be adopted as a new go launch.
     for _ in range(15):
         if not (skyrim_running() or skyrim_pids()):
@@ -3032,6 +3028,7 @@ def launch(ctx: Context, timeout=180, keep_open=False, *, play_session=False):
     print("[launch] " + subprocess.list2cmdline(cmd))
     launched_mono = time.monotonic() if play_session else None
     launched_wall = time.time() if play_session else None
+    ctx._last_game_launch["launched_at"] = launched_wall
     game_launch_claim(ctx)
     mo2 = subprocess.Popen(cmd, cwd=ctx.mo2)
     guardian = ime_guard = None
@@ -4580,13 +4577,28 @@ def run_one_game_stage(ctx, args, entries):
         report["startup"] = {"status": "PASS" if info.get("booted") else "STARTUP_UNVERIFIED",
                              "reason": "PLAIN_PROFILE_BOOT" if info.get("booted") else "BOOT_FAILED"}
         report["game_closed"] = info.get("game_closed")
-        report["profile_restored"] = True  # no QA-only overrides were installed
+        report["profile_restored"] = True  # no temporary QA-only overrides
+        report["qa_safety"] = info.get("qa_safety")
         report["ime"] = info.get("ime") or report["ime"]
         report["focus_incidents"] = info.get("focus_incidents") or []
         if play:
             report["play_supervision"] = info.get("play_supervision")
             report["extra_game_pids"] = info.get("extra_game_pids", [])
             report["crash"] = info.get("crash")  # new crash log since this PLAY launch
+            if info.get("crash"):
+                import modops_autodebug
+                mapped = modops_worldqa.crash_mod_report(ctx, info["crash"])
+                # Preserve the raw crash receipt byte-for-byte in its JSON shape;
+                # enrichment belongs in play_crash_repair, never mutate crash.
+                try:
+                    triage = modops_autodebug.collect(
+                        ctx, info.get("launched_at") or time.time(), crash_mapping=mapped)
+                except (OSError, ValueError, TypeError, subprocess.SubprocessError) as exc:
+                    triage = {"probable_mod": "unknown", "error": f"{type(exc).__name__}: {exc}"}
+                culprit = triage.get("probable_mod") or "unknown"
+                report["play_crash_repair"] = modops_autodebug.play_crash_advice(
+                    ctx, culprit, snapshot=getattr(ctx, "_go_rollback_snapshot", None),
+                    triage=triage)
             if info.get("crash_check_error"):
                 report["crash_check_error"] = info["crash_check_error"]
         if not (success and info.get("booted") and
@@ -4621,6 +4633,16 @@ def run_one_game_stage(ctx, args, entries):
           "in-world stability " +
           ("verified" if world.get("status") == "PASS" else "not proven") +
           "; see modops-world.json")
+    resend = (world.get("evidence") or {}).get("coc_resend")
+    if resend is not None:
+        report["coc_resend"] = resend
+    if (world.get("status") == "PASS" and isinstance(resend, dict)
+            and (resend.get("result") or {}).get("status") == "SENT"):
+        print("[world] PASS WORLD_PASS "
+              "(coc resend: menu stall classified as QA trigger artifact)")
+    if world.get("status") == "UNVERIFIED" and world.get("reason") in ("MENU_HUNG", "LOADING_STALL"):
+        print(f"[world] UNVERIFIED {world['reason']}: "
+              "menu responsiveness or loading stall; no coc resend")
     advisor_line = modops_worldqa.advisor_line(world)
     if advisor_line:
         print(advisor_line)
@@ -4791,6 +4813,7 @@ def run_go(args):
     touched.extend(_separator_snapshot_names(ctx, entries))
     ctx._modops_created_separators = set()
     snap=snapshot(ctx,mods=touched,game_files=root_files)
+    ctx._go_rollback_snapshot = snap
     tuning = None
     scale = load_json(ctx.catalogue).get("scale", {})
     grass_generation_error = None

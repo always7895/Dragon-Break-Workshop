@@ -231,7 +231,10 @@ def select_evidence_culprit(ctx, triage, *, gate_report=None, crash_mapping=None
                 and plugin in active and plugin not in deactivated):
             reasons.append(("MALFORMED_PLUGIN", row["provider"]))
     mapping = (crash_mapping or {}).get("mapping") or crash_mapping or {}
-    if mapping.get("probable_mod") and mapping.get("stack_source") != "S":
+    # Only an explicitly [P]robable call-stack frame is attribution.
+    # Loaded-plugin tables, FormIDs, and [S]tack-scan frames are context,
+    # never sufficient reason to disable a played-save dependency.
+    if mapping.get("probable_mod") and mapping.get("stack_source") == "P":
         reasons.append(("CRASHLOGGER_PROBABLE", mapping["probable_mod"]))
     names = set(name for _, name in reasons)
     triage["probable_mod"] = next(iter(names)) if len(names) == 1 else "unknown"
@@ -361,15 +364,70 @@ def can_quarantine(ctx, culprit, entries):
         return False, detail
     return True, "EVIDENCE_SINGLE_MOD"
 
+def played_save_evidence(ctx):
+    """Protect a profile after its first played .ess, not just after a QA backup.
+
+    The immutable minimal-profile ownership marker is the install anchor. If
+    it is unavailable, any .ess conservatively counts as a played save.
+    """
+    profile = Path(ctx.profile_dir)
+    marker = profile / ".modops-minimal-profile.json"
+    try:
+        installed = marker.stat().st_mtime
+    except OSError:
+        installed = None
+    saves = profile / "saves"
+    try:
+        newer = sorted((p for p in saves.rglob("*")
+                        if p.is_file() and p.suffix.casefold() == ".ess"
+                        and (installed is None or p.stat().st_mtime > installed)),
+                       key=lambda p: p.stat().st_mtime, reverse=True)
+    except OSError:
+        newer = []
+    return {"played_save": bool(newer), "latest_save": str(newer[0]) if newer else None,
+            "install_marker": str(marker) if installed is not None else None,
+            "install_epoch": installed}
+
+
+def restore_command(snapshot):
+    return (f'python -B "{Path(__file__).with_name("modops.py")}" restore '
+            f'--snapshot "{snapshot}"') if snapshot else None
+
+
+def play_crash_advice(ctx, culprit, *, snapshot=None, triage=None):
+    """Report probable culprit and non-mutating repair path for PLAY/BOOT_ONLY."""
+    report = {"schema": "modops.play-crash-repair.v1", "status": "REPORT_ONLY",
+              "probable_mod": culprit if culprit and culprit != "unknown" else "unknown",
+              "auto_disabled": [], "save_protection": played_save_evidence(ctx),
+              "snapshot": str(snapshot) if snapshot else None,
+              "restore_command": restore_command(snapshot),
+              "triage": triage,
+              "advice": "Review crash evidence and restore the snapshot before manually changing "
+                        "plugins; do not remove a master from a played save."}
+    import modops
+    modops.write_json(Path(ctx.profile_dir) / "modops-play-crash-repair.json", report)
+    print(f"[play] crash probable mod: {report['probable_mod']}; NO plugin auto-disabled; "
+          f"restore: {report['restore_command'] or 'no snapshot available'}")
+    return report
+
 
 def quarantine(ctx, culprit, entries):
     import modops_stability as st
+    mode = (getattr(ctx, "_go_report", None) or {}).get(
+        "mode", getattr(ctx, "_launch_mode", "VERIFY"))
+    if mode != "VERIFY":
+        return play_crash_advice(ctx, culprit,
+                                 snapshot=getattr(ctx, "_go_rollback_snapshot", None))
     okay, reason = can_quarantine(ctx, culprit, entries)
     if not okay:
         return {"status": "REFUSED", "reason": reason, "mod": culprit}
     enabled = st._enabled_mod_names(ctx.profile_dir)
     if culprit not in enabled:
         return {"status": "ALREADY_DISABLED", "mod": culprit}
+    import modops
+    snap = getattr(ctx, "_autodebug_snapshot", None)
+    if snap is None:
+        snap = modops.snapshot(ctx)  # before changing a played profile's active plugins
     st._quarantine(ctx, [culprit])
     st._set_mods(ctx, [x for x in enabled if x != culprit])
     st._sync_active_plugins_after_isolation(ctx)
@@ -381,8 +439,11 @@ def quarantine(ctx, culprit, entries):
     if dropped:
         print("[triage] active plugins removed by master safety net: " +
               ", ".join(dropped))
+    command = restore_command(snap)
+    print(f"[triage] auto-disabled {culprit}; snapshot: {snap}; restore: {command}")
     return {"status": "QUARANTINED", "mod": culprit, "reason": reason,
-            "dropped_plugins": dropped}
+            "dropped_plugins": dropped, "snapshot": str(snap),
+            "restore_command": command}
 
 
 

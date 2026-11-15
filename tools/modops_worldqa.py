@@ -7,7 +7,7 @@ with a foreground-guarded input sender, then idles. Every check looks at the own
 DLL dialogs and new Crash Logger logs. A crash log is mapped to the MO2 mod that provides the faulting
 DLL/plugin by the modlist.txt winner rule.
 
-World entry is the QA-only SKSE plugin COC On Load (GPL, pinned by commit and SHA256 in the catalogue's
+World entry normally uses the QA-only SKSE plugin COC On Load (GPL, pinned by commit and SHA256 in the catalogue's
 "qa_tools" block). It is installed as the MO2 mod "ModOps QA - COC On Load" and enabled in modlist.txt
 for the QA launch only; after kDataLoaded it opens the console through the UI message queue, writes
 `coc riverwood` into the Scaleform field and sends the Enter to that movie itself, so no OS keyboard
@@ -62,6 +62,8 @@ SCENARIO_CELL = "riverwood"
 # and the 2026-11-12 service run-20261112-030944 evidence independently.
 WORLD_SIGNAL_CALIBRATED = False
 WORLD_TIMEOUT = 300      # seconds from main-menu settle to the world signal
+MENU_STALL_SAMPLE_EVERY = 30  # bounded diagnostic screenshot, CPU, HWND, log tail
+MENU_COC_RESEND_AT = 120      # one foreground-guarded rescue, NEVER while loading/hung
 WORLD_SETTLE = 20        # seconds after the signal before the walk; calibrate with the live run above
 WALK_SECONDS = 120       # nominal: the sum of the planned action durations
 IDLE_SECONDS = 60
@@ -417,6 +419,57 @@ def skylink_profile_warning(ctx):
         found.append("game Data")
     return found
 
+def prepare_plain_launch_qa(ctx):
+    """Disable only owned QA mods for plain PLAY/BOOT_ONLY, never install QA.
+
+    A QA DLL in MO2 overwrite, game Data, or a mixed-purpose provider cannot
+    be safely switched off by a modlist edit: refuse the launch instead of
+    exposing the QA DLL or removing a potentially save-critical provider.
+    """
+    import modops
+    rels = (COC_DLL, COC_INI, SKYLINK_DLL)
+    if getattr(ctx, "game", None) is None:
+        raise modops.ModopsError("plain-profile QA safety requires a verified game root")
+    loose = [str(root / rel) for root in
+             (Path(ctx.mo2) / "overwrite", Path(ctx.game) / "Data")
+             for rel in rels if (root / rel).is_file()]
+    if loose:
+        raise modops.ModopsError("plain-profile QA files outside owned QA mods: " +
+                                ", ".join(loose) + "; remove or isolate them before PLAY")
+    modlist = Path(ctx.profile_dir) / "modlist.txt"
+    try:
+        before = modlist.read_bytes()
+    except FileNotFoundError:
+        return {"disabled": [], "snapshot": None, "restore_command": None}
+    bom = b"\xef\xbb\xbf" if before.startswith(b"\xef\xbb\xbf") else b""
+    lines = before[len(bom):].splitlines(keepends=True)
+    modified, disabled = [], []
+    for line in lines:
+        if not line.startswith(b"+"):
+            modified.append(line)
+            continue
+        name = line[1:].strip().decode("utf-8-sig", "replace")
+        owned = name.casefold().startswith(QA_MOD_PREFIX.casefold())
+        contents = [rel for rel in rels if (Path(ctx.mo2) / "mods" / name / rel).is_file()]
+        if contents and not owned:
+            raise modops.ModopsError(
+                "QA payload in non-QA mod " + name + ": " + ", ".join(contents) +
+                "; refusing to disable a possibly save-critical mod automatically")
+        if owned:
+            modified.append(b"-" + line[1:])
+            disabled.append(name)
+        else:
+            modified.append(line)
+    if not disabled:
+        return {"disabled": [], "snapshot": None, "restore_command": None}
+    snap = modops.snapshot(ctx)
+    atomic_replace_bytes(modlist, bom + b"".join(modified))
+    command = (f'python -B "{Path(modops.__file__)}" restore '
+               f'--snapshot "{snap}"')
+    print(f"[play] disabled QA-only mods: {', '.join(disabled)}; "
+          f"snapshot: {snap}; restore: {command}")
+    return {"disabled": disabled, "snapshot": str(snap), "restore_command": command}
+
 
 def skylink_pinned_archive(ctx):
     """The archive name pinned for SkyLink in the catalogue, or None. prune keeps it, so a pruned download
@@ -439,7 +492,9 @@ class ForegroundLost(Exception):
         self.owner_input_at_loss = owner_input_at_loss
 
 
-SCAN = {"W": 0x11, "S": 0x1F, "LShift": 0x2A, "LCtrl": 0x1D, "F12": 0x58, "Enter": 0x1C}
+SCAN = {"W": 0x11, "S": 0x1F, "LShift": 0x2A, "LCtrl": 0x1D, "F12": 0x58, "Enter": 0x1C,
+        "Grave": 0x29, "C": 0x2E, "O": 0x18, "Space": 0x39, "R": 0x13,
+        "I": 0x17, "V": 0x2F, "E": 0x12, "D": 0x20}
 
 
 def _foreground_pid():
@@ -596,6 +651,33 @@ class InputSender:
             if self._strict_hwnd:
                 self.guard()
             self._sleep(0.01)
+
+
+def resend_coc_from_menu(sender):
+    """One console command using only the existing guarded main-HWND scan sender.
+
+    Each key-down checks the same foreground PID and HWND; if focus changes,
+    the command is NOT retried or sent to another application. Emergency key
+    releases remain the sender's responsibility.
+    """
+    keys = ["Grave"] + ["Space" if c == " " else c.upper()
+                        for c in "coc riverwood"] + ["Enter", "Grave"]
+    before = sender.sent
+    sent_at = None
+    try:
+        sender.guard()
+        for key in keys:
+            if key == "Enter":
+                sent_at = time.time()
+            sender.key(key)
+    except ForegroundLost as exc:
+        return {"status": "REFUSED_FOREGROUND", "partial": sender.sent > before,
+                "error": str(exc)}
+    except (OSError, ValueError, KeyError) as exc:
+        return {"status": "SEND_ERROR", "partial": sender.sent > before,
+                "error": f"{type(exc).__name__}: {exc}"}
+    return {"status": "SENT", "command": "coc riverwood",
+            "keys": len(keys), "command_at": sent_at}
 
 
 # ---- crash log -> mod -----------------------------------------------------------------------
@@ -976,6 +1058,53 @@ def coc_log_tail(ctx, since, lines=12):
     return _coc_log_lines(ctx, since)[-lines:]
 
 
+def coc_command_rows(ctx, since):
+    """Read this launch's actual CocOnLoad commands, with local-clock log timestamps."""
+    commands = []
+    for line in _coc_log_lines(ctx, since):
+        if "command[coc riverwood]" not in line.casefold():
+            continue
+        stamp = _COC_STAMP.match(line)
+        at = None
+        if stamp:
+            try:
+                at = dt.datetime.strptime(stamp.group(1), "%Y-%m-%d %H:%M:%S").timestamp()
+            except ValueError:
+                pass
+        commands.append({"line": line, "at": at})
+    return commands
+
+
+def _papyrus_marker(ctx, since):
+    """Cheap size/mtime stamp, restricted to this launch's Papyrus log."""
+    path = Path(ctx.ini) / "Logs" / "Script" / "Papyrus.0.log"
+    try:
+        info = path.stat()
+        if info.st_mtime < since:
+            return None
+        return (info.st_size, info.st_mtime_ns)
+    except OSError:
+        return None
+
+
+def classify_menu_stall(ctx, since, menu_papyrus, window):
+    """Conservative *stage* classifier, not image-based proof of world entry.
+
+    CocOnLoad command or new Papyrus bytes imply the game started loading;
+    unchanged logs + responsive HWND imply a menu stall. Unknown HWND state
+    never authorizes input. Ambiguous screen luminance is not trusted.
+    """
+    if window.get("hung") is True:
+        return "MENU_HUNG"
+    papyrus = _papyrus_marker(ctx, since)
+    if (any("command[coc riverwood]" in line.casefold()
+            for line in _coc_log_lines(ctx, since)) or
+            (papyrus is not None and papyrus != menu_papyrus)):
+        return "LOADING_SCREEN"
+    return "STILL_AT_MENU" if (window.get("window_found") is True and
+                               window.get("hung") is False) else "UNKNOWN"
+
+
 _COC_FAILURE = re.compile(r"console menu not found|msgQueue not found|empty command", re.IGNORECASE)
 
 
@@ -1249,16 +1378,77 @@ def evaluate_world_calibration(world, *, archival_replay=False):
                     pass
             break
     from_activity = num(activity.get("coc_at"))
+    resend = evidence.get("coc_resend") or {}
+    manual = resend.get("result") or {}
+    manual_t = num(resend.get("t"))
+    settled_t = moment("menu_settled")
+    samples = evidence.get("menu_stall_samples") or []
+    authenticated_resend = (
+        manual.get("status") == "SENT" and manual.get("command") == "coc riverwood" and
+        manual.get("keys") == len("coc riverwood") + 3 and
+        resend.get("reason") == "STILL_AT_MENU after 120 s" and
+        manual_t is not None and settled_t is not None and
+        manual_t - settled_t >= MENU_COC_RESEND_AT - CHECK_EVERY and
+        any(isinstance(row, dict) and row.get("screen_state") == "STILL_AT_MENU" and
+            (row.get("window") or {}).get("window_found") is True and
+            (row.get("window") or {}).get("hung") is False and
+            num(row.get("t")) is not None and abs(num(row["t"]) - manual_t) <= 4
+            for row in samples))
+    manual_command = num(resend.get("command_at")) if authenticated_resend else None
+    # A guarded console resend has an independently timestamped Enter press;
+    # the original SKSE plugin log can remain silent. Preserve the same fresh
+    # command, post-data, Papyrus, walk/idle, and no-crash gates on this path.
+    source = "CocOnLoad.log"
+    if manual_command is not None:
+        command, source = manual_command, "foreground_guarded_console"
+    # On resend, Papyrus.coc_at was supplied from the Enter press. It is NOT
+    # an independent timestamp agreement; the burst/follow-up below is proof.
+    source_time_ok = (from_activity is not None and
+                      (source == "foreground_guarded_console" or
+                       (command is not None and abs(command - from_activity) <= 1.5)))
     fresh = (
         evidence.get("data_loaded") is True and coc.get("loaded") is True and
-        launched is not None and command is not None and
-        from_activity is not None and abs(command - from_activity) <= 1.5 and
+        launched is not None and command is not None and source_time_ok and
         launched <= command and
         signal_t is not None and 0 <= command - launched <= signal_t + 1.5
     )
     check("coc_current_launch", fresh,
           {"command_epoch": command, "activity_epoch": from_activity,
-           "launch_epoch": launched}, "CocOnLoad.log command agrees with Papyrus and is after launch")
+           "launch_epoch": launched, "command_source": source,
+           "resend_authenticated": authenticated_resend},
+          "fresh CocOnLoad.log command agrees with Papyrus coc_at; on guarded "
+          "resend the timestamp is the Enter press, and a >=25-line Papyrus "
+          "burst after the press with a >=20s follow-up is required below")
+    # The QA plugin can issue its own delayed COC while the manually entered
+    # world is already walking. Do not certify a walk spanning two loads.
+    resend_sent = manual.get("status") == "SENT"
+    idle_log = resend.get("coc_log_at_idle_end") or {}
+    rows = idle_log.get("commands")
+    idle_epoch = launched + idle_t if launched is not None and idle_t is not None else None
+    late_line = None
+    unparseable = None
+    if isinstance(rows, list):
+        for row in rows:
+            at = num(row.get("at")) if isinstance(row, dict) else None
+            line = row.get("line") if isinstance(row, dict) else None
+            if at is None or not isinstance(line, str):
+                unparseable = line if isinstance(line, str) else repr(row)
+                break
+            if (manual_command is not None and idle_epoch is not None and
+                    manual_command + 1.5 < at <= idle_epoch):
+                late_line = line
+                break
+    no_second = (not resend_sent or (
+        idle_log.get("checked") is True and isinstance(rows, list) and
+        manual_command is not None and idle_epoch is not None and
+        late_line is None and unparseable is None))
+    if resend_sent:
+        check("no_second_coc", no_second,
+              {"idle_log_checked": idle_log.get("checked") is True,
+               "late_command_line": late_line, "unparseable_command_line": unparseable,
+               "command_epoch": manual_command, "idle_epoch": idle_epoch},
+              "after SENT resend, an idle_end CocOnLoad.log re-read must show no "
+              "second coc riverwood command stamped > press+1.5s and <= idle_end")
     after_data = (fresh and data_t is not None and
                   command >= launched + data_t - 1.5)
     check("coc_after_data_loaded", after_data,
@@ -1496,6 +1686,28 @@ def capture_window(pid, path, *, timeout=10, max_width=None, max_bytes=None):
             abandoned.append(True)
             return {"error": "capture timed out"}
         return dict(box)
+
+
+def menu_stall_sample(ctx, st, pid, since, menu_papyrus, run_dir, elapsed,
+                      previous_cpu=None):
+    """One 30-second bounded diagnostic, persisted by the caller in modops-world.json.
+
+    Capture uses the owned Skyrim HWND, never a desktop screenshot. A capture
+    failure is retained as evidence rather than changing the stage decision.
+    """
+    window = owned_skyrim_window_hung(pid)
+    cpu = st._process_cpu_seconds(pid)
+    delta = (round(cpu - previous_cpu, 3) if cpu is not None and
+             previous_cpu is not None else None)
+    tail = coc_log_tail(ctx, since, lines=1)
+    picture = capture_window(pid, run_dir / f"menu-stall-{int(elapsed):03d}.png",
+                             timeout=3, max_width=640, max_bytes=1_000_000)
+    return {"since_menu_s": round(elapsed, 1), "window": window,
+            "cpu_s": cpu, "cpu_delta_s": delta,
+            "coc_last_line": tail[-1] if tail else None,
+            "papyrus_changed": (_papyrus_marker(ctx, since) not in (None, menu_papyrus)),
+            "screen_state": classify_menu_stall(ctx, since, menu_papyrus, window),
+            "screenshot": picture}
 
 
 # ---- System One live advisor ----------------------------------------------------------------
@@ -2227,6 +2439,24 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
                  advisor_in_flight=advisor.in_flight if advisor is not None else None))
         state["sampled"] = time.monotonic()
 
+    def record_resend_coc_at_idle():
+        """Re-read COC log at idle_end; retain stamped command rows and any late reload."""
+        resend = evidence.get("coc_resend") or {}
+        if (resend.get("result") or {}).get("status") != "SENT":
+            return
+        commands = coc_command_rows(ctx, state["launched"])
+        pressed = resend.get("command_at")
+        idle_epoch = state["launched"] + evidence["timeline"][-1]["t"]
+        late = next((row for row in commands
+                     if (isinstance(row["at"], (int, float)) and
+                         isinstance(pressed, (int, float)) and
+                         pressed + 1.5 < row["at"] <= idle_epoch)), None)
+        resend["coc_log_at_idle_end"] = {
+            "checked": True, "commands": commands,
+            "idle_epoch": idle_epoch, "late_line": late["line"] if late else None}
+        if late:
+            resend["late_command_line"] = late["line"]
+
     def finish_papyrus(*, no_foreground=False):
         """Only the deterministic evidence checks can grant WORLD_PASS."""
         decision = evaluate_world_calibration(res)
@@ -2261,9 +2491,9 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
             reply = {"status": "UNVERIFIED", "reason": f"sampler raised {type(exc).__name__}", "loaded": False}
         sky["samples"].append(dict(reply, t=round(since_launch(), 1), label=label))
 
-    def wait(seconds, until=None):
+    def wait(seconds, until=None, on_tick=None):
         """Sleep in CHECK_EVERY steps with health checks; True means a failure was recorded.
-        `until` ends the wait early without a failure."""
+        `until` ends the wait early; optional on_tick is a read-only world-wait sampler."""
         end = time.monotonic() + seconds
         while time.monotonic() < end:
             time.sleep(min(CHECK_EVERY, max(0, end - time.monotonic())))
@@ -2285,6 +2515,8 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
             advise()
             if until and until():
                 break
+            if on_tick:
+                on_tick()
         return False
 
     def shot(label):
@@ -2423,9 +2655,9 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
         if advisor is not None:
             advisor.start()  # the advisor judges the world stages, so it starts once the menu has settled
 
-        # -- the world: COC On Load enters it by itself (this module sends nothing), so the run keeps
-        # waiting for the world even when the owner is on the desktop; only the walk needs the
-        # foreground. Skyrim is never activated.
+        # -- the world: COC On Load normally enters without OS input. If the
+        # responsive main menu demonstrably stalls for 120 s, the only rescue
+        # is one strictly foreground-guarded console command. Never activate Skyrim.
         res["stage"] = "world"
         state["phase"] = "world_wait"
         watch = state["watch"]
@@ -2437,9 +2669,44 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
                 return True
             if time.monotonic() - last_activity_check >= 5:
                 last_activity_check = time.monotonic()
-                activity = papyrus_activity_signal(ctx, state["launched"])
+                resend = evidence.get("coc_resend") or {}
+                manual_at = (resend.get("command_at") if
+                             (resend.get("result") or {}).get("status") == "SENT" else None)
+                activity = papyrus_activity_signal(ctx, state["launched"],
+                                                    coc_at=manual_at)
             return activity is not None
-        if wait(WORLD_TIMEOUT, until=lambda: watch.done or world_activity() or bool(coc_failure())):
+        menu_start = time.monotonic()
+        menu_papyrus = _papyrus_marker(ctx, state["launched"])
+        menu_cpu = (st._process_cpu_seconds(state["pid"])
+                    if WORLD_TIMEOUT >= MENU_STALL_SAMPLE_EVERY else None)
+        next_menu_sample = MENU_STALL_SAMPLE_EVERY
+        resend_decided = False
+
+        def menu_tick():
+            nonlocal menu_cpu, next_menu_sample, resend_decided
+            elapsed = time.monotonic() - menu_start
+            if elapsed < next_menu_sample:
+                return
+            row = menu_stall_sample(ctx, st, state["pid"], state["launched"],
+                                    menu_papyrus, run_dir, elapsed, menu_cpu)
+            row["t"] = since_launch()
+            evidence.setdefault("menu_stall_samples", []).append(row)
+            menu_cpu = row["cpu_s"]
+            next_menu_sample += MENU_STALL_SAMPLE_EVERY
+            if not resend_decided and elapsed >= MENU_COC_RESEND_AT:
+                resend_decided = True
+                if row["screen_state"] == "STILL_AT_MENU":
+                    outcome = resend_coc_from_menu(sender)
+                    evidence["coc_resend"] = {
+                        "t": since_launch(), "reason": "STILL_AT_MENU after 120 s",
+                        "result": outcome}
+                    if outcome.get("status") == "SENT":
+                        evidence["coc_resend"]["command_at"] = outcome["command_at"]
+                else:
+                    row["resend_skipped"] = row["screen_state"]
+
+        if wait(WORLD_TIMEOUT, until=lambda: watch.done or world_activity() or bool(coc_failure()),
+                on_tick=menu_tick):
             return
         failure_line = None if watch.done or activity else coc_failure()
         if failure_line:
@@ -2448,7 +2715,14 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
             finish("COC_COMMAND_NOT_DELIVERED")
             return
         if not (watch.done or activity or watch.poll()):
-            finish("WORLD_TIMEOUT", crash=st.latest_crash(ctx, after=baseline_mtime))
+            window = owned_skyrim_window_hung(state["pid"])
+            stage = classify_menu_stall(ctx, state["launched"], menu_papyrus, window)
+            evidence["menu_stall_final"] = {"t": since_launch(),
+                                             "screen_state": stage, "window": window}
+            reason = ("MENU_HUNG" if stage == "MENU_HUNG" else
+                      "LOADING_STALL" if stage == "LOADING_SCREEN" else
+                      "WORLD_TIMEOUT")
+            finish(reason, crash=st.latest_crash(ctx, after=baseline_mtime))
             return
         activity_mode = activity is not None and not watch.done
         evidence["world_signal"] = ("papyrus_activity" if activity_mode else
@@ -2498,6 +2772,7 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
                         return
                     sample("final")
                     mark("idle_end")
+                    record_resend_coc_at_idle()
                     res.update(process_alive=True)
                     finish_papyrus(no_foreground=True)  # no walk/frames: never PASS
                     return
@@ -2535,6 +2810,7 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir, advi
         sample("final")
         skylink_sample("idle")
         mark("idle_end")
+        record_resend_coc_at_idle()
         if activity_mode:
             evidence.setdefault("calibration", {})["window"] = (
                 owned_skyrim_window_hung(state["pid"]))
@@ -2735,8 +3011,8 @@ def prune_runs(profile_dir, keep):
 def world_qa(ctx, **kwargs):
     """live_world_probe once (kwargs go to it). Saves are backed up before the launch. Keeps the newest
     KEEP_BACKUPS run folders. Writes the one result file <profile>/modops-world.json, also when the probe
-    raises (then with "aborted": the exception) before the exception propagates. A main-menu stall or a
-    world timeout is never retried: the same mods stall the same menu."""
+    raises (then with "aborted": the exception) before the exception propagates. There is never a second
+    game launch: at most one guarded console COC rescue is allowed inside the existing launch."""
     import modops
     prune_runs(ctx.profile_dir, modops.KEEP_BACKUPS)
     attempts, aborted, res = [], None, None
