@@ -2159,12 +2159,24 @@ class GapSmoke(FakeMO2, unittest.TestCase):
                                             masters=["A.esp"])})
         self.profile(["B", "A"], ["A.esp", "B.esp"])
         result = self.fill({"Room": "房間", "Steel Sword": "鋼劍"})
-        self.assertEqual((1, 1), (result["records"], result["strings"]))
+        self.assertEqual((3, 2), (result["records"], result["strings"]))
         path = Path(result["files"][0]["path"])
-        self.assertEqual({("a.esp", 0x802): "WEAP"}, tr.plugin_index(path)["overrides"])
-        self.assertEqual("a.esp:000800", result["skipped"]["records"][0]["parent"])
+        self.assertEqual({("a.esp", 0x800): "WRLD",
+                          ("a.esp", 0x801): "CELL",
+                          ("a.esp", 0x802): "WEAP"},
+                         tr.plugin_index(path)["overrides"])
+        self.assertEqual([], result["skipped"]["records"])
+        # The override's winning DATA is retained, not replaced by A's DATA.
+        def parent(mm, size):
+            header = tr.read_tes4(mm, size)
+            for pos, kind, flags, form, end, _dial in tr.iter_records(
+                    mm, size, header["start"]):
+                if kind == b"WRLD" and form == 0x800:
+                    return dict(iter_subrecords(
+                        tr._record_body(mm, pos, end, flags)))[b"DATA"]
+        self.assertEqual(b"\x09", tr._open_plugin(path, parent))
         after = tr.scan_profile(self.ctx, extra=[(path.name, path)])
-        self.assertEqual(["Room"], [g["text"] for g in after.gaps])
+        self.assertNotIn("Room", {g["text"] for g in after.gaps})
 
     def test_fill_preserves_raw_accented_master_names_without_reencoding(self):
         raw_master = b"M\xe9tal.esm\0\0"

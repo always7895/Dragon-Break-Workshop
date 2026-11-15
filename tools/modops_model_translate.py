@@ -1405,10 +1405,10 @@ def _current_scan_rows(plan):
 def _verified_fill_identity_rows(scan, source_rows):
     """Map signed old Fill where/text/class to verified current original rows.
 
-    An old queue does not include FormIDs: the only safe bridge is a current,
-    unique record whose winning generated Fill ESP can be traced to its last
-    master and a real original record by scan.fill_source_positions. Merely
-    matching source text or a generated-looking filename is NOT sufficient.
+    Old queues have no FormIDs. Bind only physical originals proven by
+    scan.fill_source_positions and the fill's source-master prefix at index
+    len(source's own masters), cross-checked against its source filename.
+    Never infer identity from a trailing appended winning-parent master.
     """
     from collections import defaultdict
     parsed = getattr(scan, "parsed", ())
@@ -1420,6 +1420,8 @@ def _verified_fill_identity_rows(scan, source_rows):
              if isinstance(p, dict) and isinstance(p.get("name"), str)
              and isinstance(p.get("mod"), str) and "path" in p
              and tr._is_generated_fill(p)}
+    # The scan's source pointers are trusted only after independent
+    # source-prefix and filename checks below. Do not guess from MAST[-1].
     matches = defaultdict(set)
     for gap in getattr(scan, "gaps", ()):
         if not isinstance(gap, dict) or gap.get("surface") != "plugin_text":
@@ -1432,9 +1434,7 @@ def _verified_fill_identity_rows(scan, source_rows):
                 record_key not in winner["record"]["records"]):
             continue
         original = parsed[source_pos]
-        masters = winner["record"].get("masters", ())
-        if (not masters or
-                masters[-1].casefold() != original["name"].casefold() or
+        if (not tr._fill_source_prefix_matches(winner, original) or
                 original["mod"] == tr.FILL_MOD or
                 gap.get("parsed") != source_pos):
             continue

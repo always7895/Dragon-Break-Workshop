@@ -817,12 +817,66 @@ def _is_generated_fill(plugin):
              (name.startswith(stem + " - ") and name.endswith(".esp"))))
 
 
-def _original_fill_sources(parsed, final):
-    """Map winning generated records to their verified non-fill source.
+def _fill_source_prefix_matches(fill, source):
+    """Verify a source MAST at its original index and exact fill filename."""
+    if (not isinstance(fill, dict) or not isinstance(source, dict) or
+            not all(k in source for k in ("name", "mod", "record")) or
+            not _is_generated_fill(fill) or _is_generated_fill(source)):
+        return False
+    masters = fill["record"].get("masters", ())
+    own = source["record"].get("masters", ())
+    index = len(own)
+    if (index >= len(masters) or
+            tuple(n.casefold() for n in masters[:index]) !=
+            tuple(n.casefold() for n in own) or
+            masters[index].casefold() != source["name"].casefold()):
+        return False
+    name = fill["name"].casefold()
+    if name == FILL_NAME.casefold():
+        return True  # Single-fill file has no source stem.
+    expected = (Path(FILL_NAME).stem + " - " +
+                Path(source["name"]).stem + Path(FILL_NAME).suffix).casefold()
+    return name == expected
 
-    Generated fill files contain their copied source plugin as the last TES4
-    master. Verify that exact active non-fill plugin also wins the record when
-    generated fill overrides are ignored; never guess a source by FormID alone.
+
+def _verified_fill_source_position(fill, parsed, original):
+    """Identify one fill source from its prefix MAST index and exact filename.
+
+    The fill's source master is at index len(source.record.masters);
+    extra winning-parent masters may follow it. For a named multi-fill ESP,
+    the source stem must also match the fill's filename exactly. A single
+    ModOps - CHT Fill.esp has no stem; choose the earliest prefix-valid
+    source with a non-fill winning record inside the fill. Never infer a
+    source from the trailing MAST or an unverified FormID alone.
+    """
+    if not _is_generated_fill(fill):
+        return None
+    candidates = []
+    for position, source in enumerate(parsed):
+        if not _fill_source_prefix_matches(fill, source):
+            continue
+        support = sum(original.get(key) == position for key in
+                      fill["record"]["records"])
+        if support:
+            candidates.append((len(source["record"]["masters"]), position))
+    if not candidates:
+        return None
+    candidates.sort()
+    # For the unnamed single-fill case, an appended winning patch can
+    # itself appear to be a later prefix-valid source. The first real
+    # contributing source precedes any appended patch by construction.
+    if len(candidates) > 1 and candidates[0][0] == candidates[1][0]:
+        return None
+    return candidates[0][1]
+
+
+def _original_fill_sources(parsed, final):
+    """Map generated overrides only to verified original non-fill winners.
+
+    Source MAST is at len(source's own masters), not masters[-1].
+    A copied winning parent belongs to the real non-fill winner W only
+    when W is in the verified fill's appended master suffix; it must
+    never be attributed to the obsolete losing source.
     """
     original = {}
     for position, plugin in enumerate(parsed):
@@ -830,16 +884,32 @@ def _original_fill_sources(parsed, final):
             continue
         for key in plugin["record"]["records"]:
             original[key] = position
+    fill_sources = {}
     sources = {}
     for key, position in final.items():
-        winner = parsed[position]
-        if not _is_generated_fill(winner):
+        fill = parsed[position]
+        if not _is_generated_fill(fill):
             continue
-        masters = winner["record"]["masters"]
-        previous = original.get(key)
-        if (masters and previous is not None and
-                parsed[previous]["name"].casefold() == masters[-1].casefold()):
-            sources[key] = previous
+        if position not in fill_sources:
+            fill_sources[position] = _verified_fill_source_position(
+                fill, parsed, original)
+        source_position = fill_sources[position]
+        if source_position is None:
+            continue
+        original_position = original.get(key)
+        if original_position == source_position:
+            sources[key] = source_position
+        elif original_position is not None:
+            # Only a real non-fill winner copied as a parent may use the
+            # appended MAST suffix. Never attribute W's English FULL to
+            # the source whose obsolete parent lost to W.
+            source = parsed[source_position]
+            fill_masters = fill["record"]["masters"]
+            appended = {name.casefold() for name in
+                        fill_masters[len(source["record"]["masters"]) + 1:]}
+            winner = parsed[original_position]
+            if winner["name"].casefold() in appended:
+                sources[key] = original_position
     return sources
 
 
@@ -948,11 +1018,15 @@ def scan_profile(ctx, extra=(), extra_resources=()):
             final[key] = position
     sc.record_winners = {key: sc.parsed[position]["path"] for key, position in final.items()}
     sc.fill_source_positions = _original_fill_sources(sc.parsed, final)
-    # Nested-parent safety checks must compare the original source rather
-    # than an already installed generated fill, which will be replaced.
-    sc.fill_record_winners = dict(sc.record_winners)
-    for key, position in sc.fill_source_positions.items():
-        sc.fill_record_winners[key] = sc.parsed[position]["path"]
+    # For *every* copied parent, recover the actual non-generated winner,
+    # not the generated Fill and not a losing source parent. Refill provenance
+    # is narrower: only physical records whose own source wins without Fill.
+    sc.fill_record_winners = {}
+    for plugin in sc.parsed:
+        if _is_generated_fill(plugin):
+            continue
+        for key in plugin["record"]["records"]:
+            sc.fill_record_winners[key] = plugin["path"]
 
     # Refill inputs are English source fields that a generated CHT override
     # already translated. They are not runtime gaps, but must be rebuilt on
@@ -1498,11 +1572,270 @@ def _record_paths(mm, size, start):
         cursor = rec[4]
 
 
-def _fill_one(plugin, items, record_winners):
+# Skyrim SE parent records: explicit subrecord classification for FormID
+# rewriting. A name not in either set is NOT safe to copy. In particular,
+# VMAD and water-current structures require dedicated decoders, rather
+# than a generic 4-byte substitution. WRLD RNAM has one below.
+_PARENT_FORM_IDS = {
+    b"DIAL": frozenset((b"BNAM", b"QNAM")),  # branch, owning quest
+    b"CELL": frozenset((b"LTMP", b"XLCN", b"XCWT", b"XOWN",
+                        b"XILL", b"XCCM", b"XCAS", b"XEZN",
+                        b"XCMO", b"XCIM")),
+    b"WRLD": frozenset((b"LTMP", b"XEZN", b"XLCN", b"WNAM",
+                        b"CNAM", b"NAM2", b"NAM3", b"INAM",
+                        b"ZNAM")),
+}
+_PARENT_FORM_ID_ARRAYS = {
+    b"DIAL": frozenset(),
+    b"CELL": frozenset((b"XCLR",)),  # four-byte REGN FormIDs
+    b"WRLD": frozenset(),
+}
+_PARENT_NON_FORM_IDS = {
+    b"DIAL": frozenset((b"EDID", b"FULL", b"PNAM", b"DATA",
+                        b"SNAM", b"TIFC")),
+    b"CELL": frozenset((b"EDID", b"FULL", b"DATA", b"XCLC",
+                        b"XCLL", b"XCLW", b"XNAM", b"XWEM",
+                        b"XRNK", b"TVDT", b"MHDT")),
+    b"WRLD": frozenset((b"EDID", b"FULL", b"WCTR", b"PNAM",
+                        b"NAM4", b"DNAM", b"ICON", b"MICO",
+                        b"MODL", b"MODT", b"MNAM", b"ONAM",
+                        b"NAMA", b"DATA", b"NAM0", b"NAM9",
+                        b"TNAM", b"UNAM", b"XWEM", b"NNAM",
+                        b"XNAM", b"MHDT")),
+}
+# Fixed-size *non*-FormID values that could otherwise be mistaken for IDs.
+_PARENT_FIXED_NO_IDS = {
+    b"DIAL": {b"PNAM": (4,), b"DATA": (4,), b"SNAM": (4,),
+              b"TIFC": (4,)},
+    b"CELL": {b"DATA": (1, 2), b"XCLW": (4,), b"XRNK": (4,)},
+    b"WRLD": {b"PNAM": (2,), b"NAM4": (4,), b"DNAM": (8,),
+              b"ONAM": (16,), b"NAMA": (4,), b"DATA": (1,),
+              b"NAM0": (8,), b"NAM9": (8,)},
+}
+
+
+def _winning_parent_index(path, cache):
+    """One read-only lookup per winner file; never copy its child GRUPs."""
+    if path not in cache:
+        def collect(mm, size):
+            header = read_tes4(mm, size)
+            origins = _origins(header["masters"], path)
+            rows = {}
+            for (pos, kind, flags, form, end, _dial), _groups in _record_paths(
+                    mm, size, header["start"]):
+                if kind not in _PARENT_FORM_IDS or not form:
+                    continue
+                index = form >> 24
+                if index >= len(origins):
+                    continue
+                key = (kind, (origins[index], form & 0xFFFFFF))
+                # A duplicate record header within one winning file is
+                # ambiguous. Never take an arbitrary first/last candidate.
+                rows[key] = None if key in rows else bytes(mm[pos:end])
+            return (header["masters"], header["raw_masters"],
+                    bool(header["flags"] & 0x80), rows)
+        cache[path] = _open_plugin(path, collect)
+    return cache[path]
+
+
+def _remap_winning_parent(path, kind, identity, master_names, raw_masters,
+                          load_order, cache):
+    """Return (uncompressed winning record, additional MAST pairs).
+
+    Prefix masters are fixed because source child bytes use their indices.
+    Both the header FormID and the only explicitly typed FormID subrecords
+    are remapped. Unknown structures fail closed, never guessed by alignment.
+    """
+    wmasters, wraw, localized, entries = _winning_parent_index(path, cache)
+    winner = entries.get((kind, identity))
+    if winner is None:
+        raise ValueError("winning parent record missing or ambiguous")
+    if localized:
+        raise ValueError("winning parent is localized")
+    origins = [*(name.casefold() for name in wmasters), path.name.casefold()]
+    if len(set(origins)) != len(origins):
+        raise ValueError("winning parent has duplicate master names")
+    header = winner[:24]
+    if header[:4] != kind:
+        raise ValueError("winning parent record type differs")
+    compressed = bool(struct.unpack_from("<I", header, 8)[0] & 0x00040000)
+    body = winner[24:]
+    if compressed:
+        if len(body) < 4:
+            raise ValueError("winning parent compressed data too short")
+        length = struct.unpack_from("<I", body)[0]
+        body = zlib.decompress(body[4:])
+        if len(body) != length:
+            raise ValueError("winning parent decompressed size differs")
+    values = [struct.unpack_from("<I", header, 12)[0]]
+    chunks = []
+    for tag, payload in iter_subrecords(body):
+        if kind == b"WRLD" and tag == b"RNAM":
+            # One RNAM: grid Y:i16, grid X:i16, count:u32, then
+            # count entries of (ref:FormID, y:i16, x:i16). The first
+            # eight bytes hold no FormID. Never rewrite grid/count.
+            if len(payload) < 8:
+                raise ValueError("winning parent malformed subrecord RNAM")
+            count = struct.unpack_from("<I", payload, 4)[0]
+            if len(payload) != 8 + 8 * count:
+                raise ValueError("winning parent malformed subrecord RNAM")
+            offsets = range(8, len(payload), 8)
+        elif tag in _PARENT_FORM_IDS[kind]:
+            if len(payload) != 4:
+                raise ValueError("winning parent malformed subrecord " +
+                                 tag.decode("latin-1"))
+            offsets = (0,)
+        elif tag in _PARENT_FORM_ID_ARRAYS[kind]:
+            if len(payload) % 4:
+                raise ValueError("winning parent malformed subrecord " +
+                                 tag.decode("latin-1"))
+            offsets = range(0, len(payload), 4)
+        elif tag in _PARENT_NON_FORM_IDS[kind]:
+            allowed = _PARENT_FIXED_NO_IDS[kind].get(tag)
+            if allowed and len(payload) not in allowed:
+                raise ValueError("winning parent malformed subrecord " +
+                                 tag.decode("latin-1"))
+            offsets = ()
+        else:
+            raise ValueError("winning parent has unmapped subrecord " +
+                             tag.decode("latin-1"))
+        chunks.append((tag, payload, offsets))
+        values.extend(struct.unpack_from("<I", payload, offset)[0]
+                      for offset in offsets)
+    required = {path.name.casefold()}  # Explicitly depend on winning patch.
+    for value in values:
+        if value == 0:
+            continue
+        index = value >> 24
+        if index >= 0xFE:
+            raise ValueError(f"winning parent unsupported light/dynamic FormID {value:08X}")
+        if index >= len(origins):
+            raise ValueError(f"winning parent unresolved FormID {value:08X}")
+        required.add(origins[index])
+    names = {name.casefold() for name in master_names}
+    choices = {name.casefold(): (name, raw)
+               for name, raw in zip(wmasters, wraw)}
+    choices[path.name.casefold()] = (
+        path.name, path.name.encode("cp1252") + b"\0")
+    order = {name.casefold(): i for i, name in enumerate(load_order)}
+    missing = required - names
+    if any(name not in order for name in missing):
+        raise ValueError("winning parent required master not in load order: " +
+                         ", ".join(sorted(missing - order.keys())))
+    if len(master_names) + len(missing) > 254:
+        raise ValueError("winning parent exceeds 254 full-master limit")
+    extra = [choices[name] for name in sorted(missing, key=order.__getitem__)]
+    final = {name.casefold(): i for i, name in enumerate(
+        (*master_names, *(name for name, _raw in extra)))}
+
+    def remap(value):
+        if value == 0:
+            return 0
+        origin = origins[value >> 24]
+        return (final[origin] << 24) | (value & 0xFFFFFF)
+
+    rebuilt = []
+    for tag, payload, offsets in chunks:
+        if offsets:
+            data = bytearray(payload)
+            for offset in offsets:
+                value = struct.unpack_from("<I", data, offset)[0]
+                struct.pack_into("<I", data, offset, remap(value))
+            payload = bytes(data)
+        rebuilt.append(_encode_sub(tag, payload))
+    updated = bytearray(header)
+    struct.pack_into("<I", updated, 12, remap(values[0]))
+    return _record_bytes(bytes(updated), b"".join(rebuilt)), extra
+
+
+def _parent_semantic_record(raw, kind, master_names):
+    """Compare full parent content modulo verified FormID-index remapping.
+
+    Every subrecord stays byte-identical except explicitly classified
+    FormID slots. Decode slots to (origin plugin, object ID), including
+    the header FormID; never regard an unknown tag as opaque safe data.
+    """
+    if len(raw) < 24 or raw[:4] != kind:
+        raise ValueError("winning parent integrity mismatch: record header")
+    size, flags, form = struct.unpack_from("<III", raw, 4)
+    if size != len(raw) - 24:
+        raise ValueError("winning parent integrity mismatch: record length")
+    body = raw[24:]
+    if flags & 0x00040000:
+        if len(body) < 4:
+            raise ValueError("winning parent integrity mismatch: compressed size")
+        expected = struct.unpack_from("<I", body)[0]
+        body = zlib.decompress(body[4:])
+        if len(body) != expected:
+            raise ValueError("winning parent integrity mismatch: decompressed size")
+    names = tuple(name.casefold() for name in master_names)
+    if len(names) > 254 or len(set(names)) != len(names):
+        raise ValueError("winning parent integrity mismatch: full-master limit or duplicates")
+
+    def reference(value):
+        if not value:
+            return None
+        index = value >> 24
+        if index >= len(names) or index >= 0xFE:
+            raise ValueError("winning parent integrity mismatch: FormID master index")
+        return names[index], value & 0xFFFFFF
+
+    fields = []
+    for tag, payload in iter_subrecords(body):
+        if kind == b"WRLD" and tag == b"RNAM":
+            if len(payload) < 8 or len(payload) != (
+                    8 + 8 * struct.unpack_from("<I", payload, 4)[0]):
+                raise ValueError("winning parent integrity mismatch: RNAM layout")
+            offsets = range(8, len(payload), 8)
+        elif tag in _PARENT_FORM_IDS[kind]:
+            if len(payload) != 4:
+                raise ValueError("winning parent integrity mismatch: FormID size")
+            offsets = (0,)
+        elif tag in _PARENT_FORM_ID_ARRAYS[kind]:
+            if len(payload) % 4:
+                raise ValueError("winning parent integrity mismatch: FormID array")
+            offsets = range(0, len(payload), 4)
+        elif tag in _PARENT_NON_FORM_IDS[kind]:
+            allowed = _PARENT_FIXED_NO_IDS[kind].get(tag)
+            if allowed and len(payload) not in allowed:
+                raise ValueError("winning parent integrity mismatch: fixed subrecord")
+            offsets = ()
+        else:
+            raise ValueError("winning parent has unmapped subrecord " +
+                             tag.decode("latin-1"))
+        template = bytearray(payload)
+        references = []
+        for offset in offsets:
+            references.append(reference(struct.unpack_from("<I", payload, offset)[0]))
+            template[offset:offset + 4] = b"\0" * 4
+        fields.append((tag, bytes(template), tuple(references)))
+    return (kind, flags & ~0x00040000, raw[16:24],
+            reference(form), tuple(fields))
+
+
+def _assert_winning_parent_integrity(path, kind, identity, rewritten,
+                                     master_names, extra, cache):
+    """Independent build-time comparison with the real W record; fail closed."""
+    masters, _raw, _localized, rows = _winning_parent_index(path, cache)
+    original = rows.get((kind, identity))
+    if original is None:
+        raise ValueError("winning parent integrity mismatch: missing original")
+    target_names = [*master_names, *(name for name, _raw in extra)]
+    if len(target_names) > 254:
+        raise ValueError("winning parent integrity mismatch: exceeds 254 full masters")
+    before = _parent_semantic_record(original, kind, [*masters, path.name])
+    after = _parent_semantic_record(rewritten, kind, target_names)
+    if before != after:
+        raise ValueError("winning parent integrity mismatch: subrecord or FormID differs")
+
+
+def _fill_one(plugin, items, record_winners, *, load_order=(),
+              winning_cache=None):
     """Build one fill plugin for one source plugin.
 
-    `items` is [(gap index, gap, CHT text)]. The fill carries the source plugin's master chain plus
-    the source plugin itself, so every FormID in a copied record keeps its meaning with no rewriting.
+    `items` is [(gap index, gap, CHT text)]. Source masters + source remain
+    an immutable prefix (source child FormIDs unchanged). A winning parent may
+    append masters and have only its own FormIDs remapped to the fill indices.
     Returns {"data", "records", "strings", "filled": {gap index}, "skipped": [...]}.
     """
     wanted = defaultdict(dict)
@@ -1510,6 +1843,7 @@ def _fill_one(plugin, items, record_winners):
         wanted[(gap["origin"], gap["object_id"])][(gap["subrecord"], gap["n"])] = (index, cht)
     out = {"records": 0, "strings": 0, "filled": set(), "skipped": []}
     selected, parents, tree = {}, {}, {}
+    winning_cache = {} if winning_cache is None else winning_cache
 
     def build(mm, size):
         header = read_tes4(mm, size)
@@ -1549,6 +1883,10 @@ def _fill_one(plugin, items, record_winners):
             if not path:
                 raise ValueError(f"fill record has no top-level GRUP at {pos}")
             required, losing_parent = {}, None
+            # Work on tentative master additions: an unsafe parent must not
+            # change the fill's MAST list or count a child as translated.
+            next_names = list(out["masters"])
+            next_raw = list(out["raw_masters"])
             for depth, group_pos in enumerate(path):
                 label, group_type = struct.unpack_from("<II", mm, group_pos + 8)
                 parent_kind = {1: b"WRLD", 6: b"CELL", 7: b"DIAL"}.get(group_type)
@@ -1561,18 +1899,43 @@ def _fill_one(plugin, items, record_winners):
                         raise ValueError(f"unresolved parent FormID {label:08X} at {p_pos}")
                     parent_key = (origins[label >> 24], label & 0xFFFFFF)
                     winner = record_winners.get(parent_key)
-                    if winner != plugin["path"]:
-                        losing_parent = {"formid": f"{key[0]}:{key[1]:06X}", "record": kind.decode(),
-                                         "parent": f"{parent_key[0]}:{parent_key[1]:06X}",
-                                         "reason": f"required parent loses to {winner}"}
-                        break
-                    required[p_pos] = (p_path, bytes(mm[p_pos:p_end]))
+                    if winner == plugin["path"]:
+                        required[p_pos] = (p_path, bytes(mm[p_pos:p_end]))
+                    elif p_pos in selected:
+                        # This parent has already been remapped and emitted
+                        # by a previous selected child.
+                        required[p_pos] = selected[p_pos]
+                    else:
+                        try:
+                            if (not isinstance(winner, Path) or
+                                    (winner.name.casefold().startswith(
+                                        Path(FILL_NAME).stem.casefold()) and
+                                     winner.parent.name == FILL_MOD)):
+                                raise ValueError("winning parent is not a real active plugin")
+                            data, extra = _remap_winning_parent(
+                                winner, parent_kind, parent_key, next_names,
+                                next_raw, load_order, winning_cache)
+                            _assert_winning_parent_integrity(
+                                winner, parent_kind, parent_key, data,
+                                next_names, extra, winning_cache)
+                            next_names.extend(name for name, _raw in extra)
+                            next_raw.extend(raw for _name, raw in extra)
+                            required[p_pos] = (p_path, data)
+                        except (OSError, UnicodeError, ValueError, struct.error,
+                                zlib.error, PluginError) as exc:
+                            losing_parent = {
+                                "formid": f"{key[0]}:{key[1]:06X}",
+                                "record": kind.decode(),
+                                "parent": f"{parent_key[0]}:{parent_key[1]:06X}",
+                                "winner": str(winner), "reason": str(exc)}
+                            break
                 elif group_type in (8, 9, 10):
                     if depth == 0 or struct.unpack_from("<II", mm, path[depth - 1] + 8) != (label, 6):
                         raise ValueError(f"CELL child GRUP has a mismatched parent at {group_pos}")
             if losing_parent:
                 out["skipped"].append(losing_parent)
                 continue
+            out["masters"], out["raw_masters"] = next_names, next_raw
             for parent_pos, parent in required.items():
                 selected.setdefault(parent_pos, parent)
             selected[pos] = (path, _record_bytes(bytes(mm[pos:pos + 24]), built[0]))
@@ -1839,8 +2202,10 @@ def build_cht_fill(ctx, dictionary, out_path, scan=None):
     otherwise "<out stem> - <source stem><suffix>" next to it. Every fill must load last (after the
     plugin it copies and anything that overrides it). Output preserves source group/record order;
     unselected children and siblings are not copied.
-    A required parent that loses to another plugin is not resurrected: its child fill is
-    skipped with provenance. Unencodable source master names skip only that source plugin.
+    When a required parent loses, copy the winner's parent (not the source's
+    obsolete version), remap its known FormIDs and append only proven masters.
+    Unknown parent layouts and unsafe master dependencies skip that child with
+    provenance. Unencodable source master names skip only that source plugin.
     Malformed record bodies fail closed before publication and include plugin/FormID/file offset.
 
     Returns plugin-only `files` plus separate `resource_files`, per-surface counts, total strings,
@@ -1887,7 +2252,11 @@ def build_cht_fill(ctx, dictionary, out_path, scan=None):
     # For nested CELL/WRLD/DIAL records, the verified original source must
     # win the parent check rather than the generated fill being replaced.
     winners = getattr(sc, "fill_record_winners", sc.record_winners)
-    built = [(sc.parsed[position], _fill_one(sc.parsed[position], items, winners))
+    order = [p["name"] for p in sc.parsed if not _is_generated_fill(p)]
+    winning_cache = {}
+    built = [(sc.parsed[position], _fill_one(
+        sc.parsed[position], items, winners, load_order=order,
+        winning_cache=winning_cache))
              for position, items in sorted(by_plugin.items())]
     for _p, b in built:
         skipped["records"].extend(b["skipped"])
