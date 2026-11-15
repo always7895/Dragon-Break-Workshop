@@ -3818,12 +3818,7 @@
     "[Wink]": "[眨眼示意]",
     "[Yawn]": "[打哈欠]",
     "[Zavok drinks potion]": "[札沃克喝下藥水]",
-    "[/AttackCombE/]": "[/AttackCombE/]",
-    "[/bp/]": "[/bp/]",
-    "[BFCO-BaseTweaks-STYLE1]": "[BFCO-BaseTweaks-STYLE1]",
     "[Realistic Room Rental Workaround - Still may run into a conflict at Silver-Blood Inn]": "[寫實房間租賃相容修正——在銀血客棧仍可能發生衝突]",
-    "[isDWequipFX-perk]": "[isDWequipFX-perk]",
-    "[isPowerAttackE]": "[isPowerAttackE]",
     "[Hushed cries]": "[壓抑的哭喊聲]",
     "[Hushed crying]": "[低聲啜泣]",
     "[Cough]": "[咳嗽]",
@@ -3838,7 +3833,6 @@
     "[Ri'zakh opens the book]": "[里札克翻開書本]",
     "[Sigh]": "[嘆氣]",
     "[Insert pained noise?]": "[加入痛苦的呻吟聲？]",
-    "[pagebreak]<font face='$HandwrittenFont'>\r\n...\r\n</font>": "[pagebreak]<font face='$HandwrittenFont'>\r\n...\r\n</font>",
     "SKY UI": "SkyUI 介面"
   }
 }

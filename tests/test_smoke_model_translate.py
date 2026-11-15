@@ -1443,7 +1443,7 @@ class ModelTranslationSmoke(unittest.TestCase):
 
     def test_l3_protected_only_bound_response_reopens_old_not_cht_strike(self):
         import hashlib
-        source = "[Invisible]"
+        source = "[Unshippedmarker]"
         scan = fixture_scan(source)
         queue = self.root / "protected-only-bound"
         self.export_queue(scan, queue)
@@ -1478,7 +1478,7 @@ class ModelTranslationSmoke(unittest.TestCase):
     def test_l3_invalid_unchanged_protected_answer_stays_deferred_until_fixed(self):
         """L3 never retries a still-invalid English answer on every import."""
         import hashlib
-        source, bad = "[Invisible]", "Invisible"
+        source, bad = "[Unshippedmarker]", "Unshippedmarker"
         scan = fixture_scan(source)
         queue = self.root / "protected-invalid-until-repaired"
         self.export_queue(scan, queue)
