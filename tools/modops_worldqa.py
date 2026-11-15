@@ -937,6 +937,52 @@ def _console_closed_proof(before_image, open_image, frame):
             "baseline_error": round(before_error, 3), "open_error": round(open_error, 3)}
 
 
+def _postload_console_panel_proof(frame):
+    """Detect the console's bottom panel + separator in ONE current frame.
+
+    The reloaded world can be a completely different scene after 20 seconds:
+    comparing to pre-load pixels would reject genuine gameplay. Detect only
+    the horizontal panel boundary (grid row 4 -> 5), lower-region brightness
+    and its three flat rows. Signed contrasts allow dark or bright panels.
+    All inputs are the owned-window 16x9 screenshot grid, not OCR or a menu key.
+    """
+    verdict = {"closed": False, "reason": "CONSOLE_LEFT_OPEN",
+               "method": "current_frame_panel_region"}
+    if not _save_check_world_frame(frame):
+        return dict(verdict, detail="POSTLOAD_FRAME_UNVERIFIED")
+    try:
+        cells, _ = _paired_grids(frame["image"], frame["image"])
+        rows = [sum(cells[i:i + 16]) / 16 for i in range(0, 144, 16)]
+        upper = sum(rows[:4]) / 4
+        lower = sum(rows[6:]) / 3
+        if upper <= 0 or rows[4] <= 0:
+            return dict(verdict, detail="INVALID_PANEL_REFERENCE")
+        band_ratio = rows[5] / rows[4]
+        lower_ratio = lower / upper
+        separator = rows[4] - rows[5]
+        lower_range = max(rows[6:]) - min(rows[6:])
+        flat_limit = max(2.5, lower * 0.2)
+        # Dark console in run17: band 0.458, bottom/top 0.208;
+        # run16: 0.308 and 0.186. Light translucent panels remain
+        # detectable with an inverted separator, independently of scene.
+        dark_panel = band_ratio <= 0.72 and lower_ratio <= 0.78
+        lighter_panel = (band_ratio <= 0.93 and lower_ratio <= 0.93)
+        bright_panel = band_ratio >= 1.3 and lower_ratio >= 1.3
+        panel = (abs(separator) >= 3.0 and lower_range <= flat_limit and
+                 (dark_panel or lighter_panel or bright_panel))
+    except (ValueError, KeyError, TypeError, AttributeError, ZeroDivisionError):
+        return dict(verdict, detail="INVALID_PANEL_GRID")
+    return {"closed": not panel,
+            "reason": "CONSOLE_LEFT_OPEN" if panel else "CLOSED_VERIFIED",
+            "method": "current_frame_panel_region",
+            "separator_step": round(separator, 3),
+            "separator_band_ratio": round(band_ratio, 3),
+            "bottom_to_top_ratio": round(lower_ratio, 3),
+            "bottom_row_range": round(lower_range, 3),
+            "bottom_flat_limit": round(flat_limit, 3),
+            "panel_detected": bool(panel)}
+
+
 def send_guarded_console_command(sender, command, *, capture=None, epoch=None,
                                  clock=None, sleep=None, closed_world_reference=None):
     """One whitelisted command with same-launch, foreground-guarded console proof.
@@ -1276,11 +1322,9 @@ def run_save_load_check(ctx, sender, pid, *, health_check, process_alive,
         result["screenshot_after_load"] = first
         if not _save_check_world_frame(first):
             return stop("FAIL", "POSTLOAD_WORLD_FRAME_UNVERIFIED")
-        # A valid in-world screenshot alone does not exclude an open console.
-        # Compare the post-load world with this command's before/open signature.
-        reference = command.get("console_reference") or {}
-        first_closed = _console_closed_proof(reference.get("before"),
-                                             reference.get("open"), first)
+        # Post-load gameplay can differ from the pre-load scene. Judge the
+        # console solely by the current bottom panel and separator signature.
+        first_closed = _postload_console_panel_proof(first)
         command["screenshots"]["post_load_closed"] = first.get("path")
         command["console_close_proof"] = {"after_load": first_closed}
         if not first_closed["closed"]:
@@ -1305,8 +1349,7 @@ def run_save_load_check(ctx, sender, pid, *, health_check, process_alive,
         result["post_load_screenshot"] = last
         if not _save_check_world_frame(last):
             return stop("FAIL", "POSTLOAD_WORLD_FRAME_UNVERIFIED")
-        final_closed = _console_closed_proof(reference.get("before"),
-                                             reference.get("open"), last)
+        final_closed = _postload_console_panel_proof(last)
         command["screenshots"]["post_20s_closed"] = last.get("path")
         command["console_close_proof"]["post_20s"] = final_closed
         if not final_closed["closed"]:
@@ -1340,6 +1383,7 @@ def run_save_load_check(ctx, sender, pid, *, health_check, process_alive,
         entered = saved.get("enter_attempted", False)
         observed = cleanup.get("save_observation") or {}
         unsettled = False
+        not_created = False
         if entered and observed.get("status") != "STABLE":
             waited_at = clock()
             try:
@@ -1354,7 +1398,17 @@ def run_save_load_check(ctx, sender, pid, *, health_check, process_alive,
                 cleanup["late_save_stable"] = observed["path"]
                 result["save_path"], result["size"] = observed["path"], observed["size"]
             else:
-                unsettled = True
+                # A rejected in-game save (e.g. "cannot save now") leaves no
+                # QA file at all. That is NOT an unstable-file cleanup race.
+                # An existing .ess or .skse (even zero-byte) stays uncertain.
+                try:
+                    not_created = (observed["status"] == "NOT_WRITTEN" and
+                                   not any(p.exists() or p.is_symlink()
+                                           for p in paths))
+                except OSError:
+                    not_created = False
+                unsettled = not not_created
+                cleanup["absence_verified"] = bool(not_created)
         # Only paths absent before this opt-in check are eligible. Never glob,
         # recurse, retry input, or delete owner saves with a different stem.
         for path in paths:
@@ -1365,7 +1419,11 @@ def run_save_load_check(ctx, sender, pid, *, health_check, process_alive,
                     info = path.stat()
                     if info.st_mtime <= started_at:
                         cleanup["errors"].append(f"older file preserved: {path}")
-                    elif unsettled:
+                    elif unsettled or not_created:
+                        # If a file appeared between the absence check and
+                        # cleanup, never delete it without stable proof.
+                        unsettled = True
+                        not_created = False
                         cleanup.setdefault("preserved_unstable", []).append(str(path))
                     elif (entered and path.suffix.casefold() == ".ess" and
                           observed.get("status") == "STABLE" and
@@ -1387,6 +1445,11 @@ def run_save_load_check(ctx, sender, pid, *, health_check, process_alive,
             cleanup["prior_status"], cleanup["prior_reason"] = (
                 result["status"], result["reason"])
             result["status"], result["reason"] = "UNVERIFIED", "QA_SAVE_CLEANUP_UNCERTAIN"
+        elif not_created:
+            cleanup["status"] = "NOT_CREATED"
+            cleanup["prior_status"], cleanup["prior_reason"] = (
+                result["status"], result["reason"])
+            result["status"], result["reason"] = "UNVERIFIED", "SAVE_FILE_NOT_CREATED"
         else:
             cleanup["status"] = "VERIFIED" if entered else "NOT_REQUIRED"
 
@@ -3934,6 +3997,19 @@ def world_qa(ctx, **kwargs):
             with path.open("w", encoding="utf-8", newline="\n") as f:
                 json.dump(out, f, indent=1, ensure_ascii=False, default=str)
                 f.write("\n")
+            # Preserve an identical run-scoped snapshot. The profile-level
+            # report is overwritten on the next run; screenshots alone cannot
+            # reconstruct the final save-check reason or close-proof evidence.
+            run_ref = out.get("evidence_dir")
+            if run_ref:
+                run_dir = Path(run_ref)
+                expected_root = Path(ctx.profile_dir) / "modops-worldqa"
+                if (run_dir.parent.resolve() != expected_root.resolve() or
+                        not re.fullmatch(r"\d{8}-\d{6}", run_dir.name) or
+                        run_dir.is_symlink()):
+                    raise OSError("untrusted world-QA run report directory")
+                run_dir.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(path, run_dir / "modops-world.json")
         except OSError:
             if not aborted:
                 raise  # the original exception outranks a failed report write

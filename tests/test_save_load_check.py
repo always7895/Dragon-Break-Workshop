@@ -1,5 +1,7 @@
 """Offline save/load verification: no MO2, Skyrim, Windows input or real game files."""
 import argparse
+import base64
+import statistics
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 import json
@@ -128,6 +130,52 @@ def sample_frame(label, *, console=False, night=False, gray_panel=False):
             "image": {"mean_luma": round(sum(cells) / len(cells), 2),
                       "spread_luma": 5.0 if night else 30.0,
                       "grid_size": [16, 9], "grid": cells}}
+
+
+# Read-only authored fixture cells from the actual 3840x2160 screenshots,
+# quantized to 8-bit 16x9 luminance. Offline tests never read E:.
+# 17 = run 20261116-060942; 16 = run 20261116-055119.
+_REAL_SAVE_FRAMES = {
+    "post17": (
+        "JyIcJxMTExYTDg4PEhsfHx8dEQ0PCAUGBAUSHA8RGyEaHRQGExkRCAsZLkg0"
+        "ISUUKSIWDiIlOyUvNTYsIyoxOC0nGRoZFQ4lOS07NBEvJUc3KBUYCwwOKi46"
+        "OSoYLB4QJiwUFA4VHhcyHiAdCAwiKCojFRAdJRkbIxctLQ0NHS4xMSUpKi4t"
+        "HTYqNyshERYj"),
+    "after17": (
+        "JjMhGgoJCw0ICAUGBwwQECwvCgYHBAICAgIIDwYGDRANEwwECQ0LBQYNFyca"
+        "DxIJGRIMDBcYIBQZGxsVDxQYHRgSDxMSDAYTHRYcGQYWESYZEgwNBQcJGBYc"
+        "GxMKFg4HERILCQYOFA4YDQ4NAgUQFBIOCAYMFRIREAoWFQUFDhcVFA8SEhcc"
+        "EhwTGhMOBgkQ"),
+    "open17": (
+        "HhwZHg0MDQ8LCQcICA4SEhUYDQkJBQQEAgMJDwcIEBMRGA8FCw4LBQYOGiod"
+        "EhUMHhYODRkaIhUbHh4ZExgcIR4WEhYWEAgXITQhHQkaFSwSDAkJBAUEEhAT"
+        "Ew4IEQwEDQQCAgEDBAMFAwMCAAEDBBYDAgECBAMDAwIEBAEBAwQEBAMDAwQF"
+        "AwUEBQQDAQID"),
+    "typed17": (
+        "HxwZHg0MDhALCQcICQ4SExUYDQkKBQQEAgMJDwcIEBMSGA8GCw4LBQYOGiod"
+        "EhUMHhYODRkaIxUbHh8ZExgcIR4WExYWEAgXITQhHgkbFSwSDQoJBAUEEhAT"
+        "FA4IEQwEDQQCAgEDBAMFAwMCAAEDBBYDAgECBAMDAwIEBAEBAwQEBAMDAwQF"
+        "AwUEBQQDAQID"),
+    "open16": (
+        "DRMTDgwQFhQcEhYQFxQeHg0NDQ0LEAwVHhITEhUZGBYODhEQCgwYEhkWIRgP"
+        "IB8fDREPEAgOAh0QAxMUDhIUGwwOEA0JIkgBKSkNFBAVHSQJCQoFBAIBAQED"
+        "DAgMEQsOHQECAQEBAgQEBAMDAgMDAhoCAgEBAQIEBAQDBAQCAQIBAgICAgEC"
+        "BAUFBAMCAQIC"),
+    "typed16": (
+        "DRMTDgwQFhQcExYRGBQfHg0NDQ0LEAwVHhIUEhYaGBYODhEQCgwZEhkXIhkP"
+        "IR8gDREPEAgPAh0QAxMUDxIVGwwOEA0JIkgBKSkNFBAVHSQJCQoFBAIBAQED"
+        "DAgMEQwOHQECAQEBAgQEBAMDAgMDAhoCAgEBAQIEBAQDBAQDAQIBAgICAgEC"
+        "BAUFBAMCAQIC"),
+}
+
+
+def real_save_frame(label):
+    grid = list(base64.b64decode(_REAL_SAVE_FRAMES[label]))
+    assert len(grid) == 144, (label, len(grid))
+    return {"path": "offline-real-grid/" + label + ".png",
+            "image": {"grid_size": [16, 9], "grid": grid,
+                      "mean_luma": statistics.mean(grid),
+                      "spread_luma": statistics.pstdev(grid)}}
 
 
 def water_like_frame(frame):
@@ -692,6 +740,63 @@ class SaveLoadOffline(unittest.TestCase):
         self.assertTrue(self.sender.in_console)
         self.assertFalse(self.ess.exists())
 
+    def test_run17_postload_frames_with_different_world_are_closed(self):
+        # Run 17: after-load and 20s frames are quite different scenes.
+        # The old pre-load baseline proof falsely reported CONSOLE_LEFT_OPEN.
+        original = self.capture
+
+        def scene_changes(label):
+            if label == "save-check-after-load":
+                return real_save_frame("after17")
+            if label == "save-check-post-20s":
+                return real_save_frame("post17")
+            return original(label)
+
+        self.capture = scene_changes
+        result = self.run_check()
+        self.assertEqual(("PASS", "SAVE_RELOAD_VERIFIED"),
+                         (result["status"], result["reason"]), result)
+        proofs = result["commands"]["load"]["console_close_proof"]
+        for stage in ("after_load", "post_20s"):
+            self.assertTrue(proofs[stage]["closed"], proofs[stage])
+            self.assertEqual("CLOSED_VERIFIED", proofs[stage]["reason"])
+            self.assertEqual("current_frame_panel_region", proofs[stage]["method"])
+            self.assertFalse(proofs[stage]["panel_detected"])
+        self.assertGreater(result["post_load_checks"]["frame_grid_delta"], 1)
+        self.assertFalse(self.ess.exists())
+
+    def test_real_open_typed_console_panels_from_runs_16_and_17_fail(self):
+        # Fixture grids come directly from the saved 3840x2160 PNG metrics.
+        for name in ("open17", "typed17", "open16", "typed16"):
+            with self.subTest(name=name):
+                proof = wq._postload_console_panel_proof(real_save_frame(name))
+                self.assertEqual(("CONSOLE_LEFT_OPEN", False),
+                                 (proof["reason"], proof["closed"]), proof)
+                self.assertTrue(proof["panel_detected"])
+                self.assertLess(proof["separator_band_ratio"], 0.5)
+                self.assertLess(proof["bottom_to_top_ratio"], 0.3)
+                self.assertGreater(proof["separator_step"], 10)
+
+    def test_real_open_console_panel_after_load_blocks_pass(self):
+        original = self.capture
+        for label, name in (("save-check-after-load", "typed16"),
+                            ("save-check-post-20s", "open17")):
+            with self.subTest(label=label, name=name):
+                def panel_on_screen(step):
+                    if step == label:
+                        return real_save_frame(name)
+                    return original(step)
+
+                self.capture = panel_on_screen
+                result = self.run_check()
+                self.assertEqual(("FAIL", "CONSOLE_LEFT_OPEN"),
+                                 (result["status"], result["reason"]))
+                load = result["commands"]["load"]["console_close_proof"]
+                target = "after_load" if label == "save-check-after-load" else "post_20s"
+                self.assertFalse(load[target]["closed"])
+                self.assertEqual("current_frame_panel_region", load[target]["method"])
+                self.assertFalse(self.ess.exists())
+
     def test_console_reappearing_after_load_blocks_pass_at_final_frame(self):
         original = self.capture
 
@@ -852,11 +957,11 @@ class SaveLoadOffline(unittest.TestCase):
         self.capture = lambda label: ({"error": "capture timed out"}
                                       if label.endswith("console-after-enter") else original(label))
         result = self.run_check()
-        self.assertEqual(("UNVERIFIED", "QA_SAVE_CLEANUP_UNCERTAIN"),
+        self.assertEqual(("UNVERIFIED", "SAVE_FILE_NOT_CREATED"),
                          (result["status"], result["reason"]))
         self.assertEqual("SAVE_INPUT_CONSOLE_LEFT_OPEN",
                          result["cleanup"]["prior_reason"])
-        self.assertEqual("UNCERTAIN", result["cleanup"]["status"])
+        self.assertEqual("NOT_CREATED", result["cleanup"]["status"])
         evidence = result["commands"]["save"]
         self.assertEqual(("REFUSED", "CONSOLE_LEFT_OPEN"),
                          (evidence["status"], evidence["reason"]))
@@ -936,23 +1041,65 @@ class SaveLoadOffline(unittest.TestCase):
         self.assertFalse(global_save.exists())
         self.assertFalse(global_save.with_suffix(".skse").exists())
 
-    def test_missing_save_after_enter_timeout_is_cleanup_uncertain(self):
+    def test_missing_save_after_enter_timeout_is_not_created(self):
         self.sender.delayed_save_seconds = 30.0  # later than the 8 s cleanup horizon
         self.sender.close_blocked = True
         result = self.run_check()
-        self.assertEqual(("UNVERIFIED", "QA_SAVE_CLEANUP_UNCERTAIN"),
+        self.assertEqual(("UNVERIFIED", "SAVE_FILE_NOT_CREATED"),
                          (result["status"], result["reason"]))
-        self.assertEqual("UNCERTAIN", result["cleanup"]["status"])
+        self.assertEqual("NOT_CREATED", result["cleanup"]["status"])
         self.assertEqual("SAVE_INPUT_CONSOLE_LEFT_OPEN",
                          result["cleanup"]["prior_reason"])
         self.assertEqual("NOT_WRITTEN", result["cleanup"]["save_observation"]["status"])
         self.assertFalse(self.ess.exists())
 
-    def test_save_never_appears_is_fail(self):
+    def test_save_created_just_before_timeout_stays_cleanup_uncertain(self):
+        # A fresh .ess exists, but has had less than the 2-second stability
+        # window. Do not mistake it for a rejected "cannot save now" action.
+        self.sender.delayed_save_seconds = 7.5
+        result = self.run_check()
+        self.assertEqual(("UNVERIFIED", "QA_SAVE_CLEANUP_UNCERTAIN"),
+                         (result["status"], result["reason"]), result)
+        self.assertEqual("UNCERTAIN", result["cleanup"]["status"])
+        self.assertEqual("NOT_STABLE", result["cleanup"]["save_observation"]["status"])
+        self.assertFalse(result["cleanup"]["absence_verified"])
+        self.assertTrue(self.ess.is_file())
+        self.assertEqual([str(self.ess), str(self.ess.with_suffix(".skse"))],
+                         result["cleanup"]["preserved_unstable"])
+        self.assertEqual(["save " + wq.QA_SAVE_NAME], self.sender.commands)
+        self.assertEqual(1, self.sender.keys.count("Enter"))
+
+    def test_zero_byte_qa_file_without_stability_is_uncertain(self):
         self.sender.make_save = False
+        original = self.sender.key
+
+        def create_empty_save(name, hold_ms=80):
+            original(name, hold_ms)
+            if name == "Enter" and self.sender.commands == [
+                    "save " + wq.QA_SAVE_NAME]:
+                self.ess.parent.mkdir(parents=True, exist_ok=True)
+                self.ess.write_bytes(b"")  # exists, but never a complete save
+
+        self.sender.key = create_empty_save
         result = self.run_check()
         self.assertEqual(("UNVERIFIED", "QA_SAVE_CLEANUP_UNCERTAIN"),
                          (result["status"], result["reason"]))
+        self.assertEqual("UNCERTAIN", result["cleanup"]["status"])
+        self.assertTrue(self.ess.exists())
+        self.assertEqual([str(self.ess)], result["cleanup"]["preserved_unstable"])
+        self.assertEqual(1, self.sender.keys.count("Enter"))
+
+    def test_save_never_appears_is_not_created_without_retry(self):
+        self.sender.make_save = False
+        result = self.run_check()
+        self.assertEqual(("UNVERIFIED", "SAVE_FILE_NOT_CREATED"),
+                         (result["status"], result["reason"]))
+        self.assertEqual("NOT_CREATED", result["cleanup"]["status"])
+        self.assertTrue(result["cleanup"]["absence_verified"])
+        self.assertEqual(1, self.sender.keys.count("Enter"))
+        self.assertEqual(1, self.sender.keys.count("Grave") - 1)
+        self.assertGreaterEqual(self.clock.monotonic(),
+                                result["commands"]["save"]["enter_clock"] + 8.0)
         self.assertEqual("SAVE_NOT_WRITTEN_AFTER_CONSOLE_TYPED",
                          result["cleanup"]["prior_reason"])
         self.assertEqual("NOT_WRITTEN", result["cleanup"]["save_observation"]["status"])
@@ -1026,6 +1173,65 @@ class SaveLoadOffline(unittest.TestCase):
         result = self.run_check(signal=False, load_frame=lambda: next(seen))
         self.assertEqual("PASS", result["status"], result)
         self.assertEqual("loading_then_world_frames", result["load_signal"]["source"])
+
+
+class WorldReportCopyOffline(unittest.TestCase):
+    """Run-scoped report snapshots use only a temporary profile, no game."""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(prefix="world-report-copy-")
+        self.addCleanup(temp.cleanup)
+        self.profile = Path(temp.name) / "profiles" / "Smoke"
+        self.profile.mkdir(parents=True)
+        self.ctx = SimpleNamespace(profile_dir=self.profile)
+
+    def _result(self, stamp, reason):
+        return {"status": "UNVERIFIED", "reason": reason,
+                "evidence": {"source": "offline_fixture"},
+                "evidence_dir": str(self.profile / "modops-worldqa" / stamp)}
+
+    def test_every_run_copies_report_and_next_run_cannot_overwrite_it(self):
+        a = self._result("20261116-060942", "FIRST_RUN_REASON")
+        b = self._result("20261116-061942", "SECOND_RUN_REASON")
+        with mock.patch.object(wq, "prune_runs", return_value=[]), \
+             mock.patch.object(modops, "game_save_backup"), \
+             mock.patch.object(wq, "live_world_probe", side_effect=[a, b]):
+            wq.world_qa(self.ctx)
+            first = (self.profile / "modops-worldqa" / "20261116-060942" /
+                     "modops-world.json")
+            original_bytes = first.read_bytes()
+            self.assertEqual("FIRST_RUN_REASON",
+                             json.loads(original_bytes)["reason"])
+            wq.world_qa(self.ctx)
+        second = (self.profile / "modops-worldqa" / "20261116-061942" /
+                  "modops-world.json")
+        latest = self.profile / "modops-world.json"
+        self.assertEqual(original_bytes, first.read_bytes())
+        self.assertEqual(second.read_bytes(), latest.read_bytes())
+        self.assertNotEqual(original_bytes, second.read_bytes())
+        self.assertEqual("SECOND_RUN_REASON",
+                         json.loads(second.read_text(encoding="utf-8"))["reason"])
+
+    def test_aborted_run_also_preserves_full_report_in_run_folder(self):
+        failure = self._result("20261116-062042", "BEFORE_ABORT")
+
+        def fail_after_creating_result(_ctx, *, holder, **_kwargs):
+            holder["res"] = failure
+            raise RuntimeError("simulated offline abort")
+
+        with mock.patch.object(wq, "prune_runs", return_value=[]), \
+             mock.patch.object(modops, "game_save_backup"), \
+             mock.patch.object(wq, "live_world_probe", side_effect=fail_after_creating_result):
+            with self.assertRaisesRegex(RuntimeError, "simulated offline abort"):
+                wq.world_qa(self.ctx)
+        latest = self.profile / "modops-world.json"
+        snapshot = (self.profile / "modops-worldqa" / "20261116-062042" /
+                    "modops-world.json")
+        self.assertEqual(latest.read_bytes(), snapshot.read_bytes())
+        data = json.loads(snapshot.read_text(encoding="utf-8"))
+        self.assertEqual("UNVERIFIED", data["status"])
+        self.assertIn("RuntimeError: simulated offline abort", data["aborted"])
+        self.assertEqual("BEFORE_ABORT", data["reason"])
 
 
 class VerifyGateOffline(FakeMO2, unittest.TestCase):
