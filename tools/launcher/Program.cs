@@ -24,6 +24,10 @@ namespace DragonBreak { internal static class Program {
         }
         [STAThread]
         private static int Main(string[] args) {
+            // Version is always headless: no settings, mutex, service or game access.
+            if (args.Length == 1 && args[0] == "--version") {
+                Console.WriteLine(BuildInfo.CommitSha); return 0;
+            }
             // Self-test runs before UI, repo detection, and mutex handling.
             if (args.Length == 1 && args[0] == "--self-test") return SelfTest.Run();
             if (args.Length == 1 && Environment.GetEnvironmentVariable("DRAGONBREAK_SELFTEST") == "1") {

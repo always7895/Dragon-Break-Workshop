@@ -2,7 +2,8 @@
 param(
     [string]$OutputFile = "",
     [switch]$NoManifest,
-    [switch]$IfStale
+    [switch]$IfStale,
+    [string]$CommitSha = ""
 )
 $ErrorActionPreference = "Stop"
 $compiler = "C:/Windows/Microsoft.NET/Framework64/v4.0.30319/csc.exe"
@@ -21,20 +22,50 @@ $targetDir = [IO.Path]::GetDirectoryName($OutputFile)
 # Test/explicit builds are self-contained, including their generated ICO.
 $bin = if ($defaultOutput) { Join-Path $PSScriptRoot "bin" } else { Join-Path $targetDir "bin" }
 $icon = Join-Path $bin "dragonbreak.ico"
-if ($IfStale -and (Test-Path -LiteralPath $OutputFile) -and (Test-Path -LiteralPath $icon)) {
-    $latest = (Get-Item -LiteralPath $OutputFile).LastWriteTimeUtc
-    $sources = @($inputs) + @($manifest, $artwork, $MyInvocation.MyCommand.Path)
-    $stale = @($sources | Where-Object {
-        (Get-Item -LiteralPath $_).LastWriteTimeUtc -gt $latest
-    }).Count -gt 0
-    if (-not $stale) { Write-Output "UP_TO_DATE: $OutputFile"; exit 0 }
+# Releases provide -CommitSha; explicit parameter/environment SHAs must be valid.
+# An unpacked source tree or a reduced-PATH test runner can build without Git.
+if (-not $CommitSha) { $CommitSha = $env:DRAGONBREAK_COMMIT_SHA }
+if ($CommitSha) {
+    $CommitSha = $CommitSha.Trim().ToLowerInvariant()
+    if ($CommitSha -cnotmatch '^[0-9a-f]{40}$') { throw "CommitSha must be a 40-hex commit SHA." }
+} else {
+    $CommitSha = "unknown"
+    if ((Test-Path -LiteralPath (Join-Path $repo ".git")) -and
+        (Get-Command git -ErrorAction SilentlyContinue)) {
+        try {
+            $gitSha = & git -C $repo rev-parse HEAD 2>$null
+            if ($LASTEXITCODE -eq 0 -and @($gitSha).Count -eq 1) {
+                $candidate = ([string]$gitSha).Trim().ToLowerInvariant()
+                if ($candidate -cmatch '^[0-9a-f]{40}$') { $CommitSha = $candidate }
+            }
+        } catch { } # Git missing, inaccessible, or failed: this is a dev build.
+    }
+    if ($CommitSha -eq "unknown") {
+        Write-Warning "Build commit SHA unknown (Git unavailable or HEAD unreadable); releases must pass -CommitSha."
+    }
 }
-$targetDir = [IO.Path]::GetDirectoryName($OutputFile)
 if (-not (Test-Path -LiteralPath $targetDir)) {
     New-Item -ItemType Directory -Path $targetDir -Force | Out-Null
 }
 if (-not (Test-Path -LiteralPath $bin)) {
     New-Item -ItemType Directory -Path $bin -Force | Out-Null
+}
+# Generated outside source control; this is compiled into both build passes.
+$buildCommit = Join-Path $bin "BuildCommit.g.cs"
+$buildSource = '[assembly: System.Reflection.AssemblyInformationalVersion("' + $CommitSha + '")]' + "`n" +
+    'namespace DragonBreak { internal static class BuildInfo { internal const string CommitSha = "' +
+    $CommitSha + '"; internal static string DisplayName { get { return "Dragon Break Workshop " + (CommitSha.Length == 40 ? CommitSha.Substring(0, 8) : CommitSha); } } } }' + "`n"
+if (-not (Test-Path -LiteralPath $buildCommit) -or
+    [IO.File]::ReadAllText($buildCommit) -cne $buildSource) {
+    [IO.File]::WriteAllText($buildCommit, $buildSource, (New-Object System.Text.UTF8Encoding($false)))
+}
+if ($IfStale -and (Test-Path -LiteralPath $OutputFile) -and (Test-Path -LiteralPath $icon)) {
+    $latest = (Get-Item -LiteralPath $OutputFile).LastWriteTimeUtc
+    $sources = @($inputs) + @($manifest, $artwork, $MyInvocation.MyCommand.Path, $buildCommit)
+    $stale = @($sources | Where-Object {
+        (Get-Item -LiteralPath $_).LastWriteTimeUtc -gt $latest
+    }).Count -gt 0
+    if (-not $stale) { Write-Output "UP_TO_DATE: $OutputFile"; exit 0 }
 }
 $refs = @("/reference:System.Windows.Forms.dll", "/reference:System.Drawing.dll",
           "/reference:System.Web.Extensions.dll", "/reference:System.Core.dll",
@@ -42,7 +73,7 @@ $refs = @("/reference:System.Windows.Forms.dll", "/reference:System.Drawing.dll"
 # First pass never elevates and never starts go; it only draws a local multi-size ICO.
 $helper = Join-Path $bin "dragonbreak-icon-helper.exe"
 $helperArgs = @("/nologo", "/target:winexe", "/optimize+",
-                "/nowin32manifest", "/out:$helper") + $refs + @($resource) + $inputs
+                "/nowin32manifest", "/out:$helper") + $refs + @($resource) + $inputs + @($buildCommit)
 & $compiler @helperArgs
 if ($LASTEXITCODE -ne 0) { throw "Icon helper compilation failed: $LASTEXITCODE" }
 try {
@@ -62,7 +93,7 @@ $arguments = @("/nologo", "/target:winexe", "/optimize+", "/platform:anycpu",
                "/out:$OutputFile", "/win32icon:$icon") + $refs + @($resource)
 if ($NoManifest) { $arguments += "/nowin32manifest" }
 else { $arguments += "/win32manifest:$manifest" }
-$arguments += $inputs
+$arguments += $inputs + @($buildCommit)
 & $compiler @arguments
 if ($LASTEXITCODE -ne 0) { throw "C# compiler failed with exit code $LASTEXITCODE" }
 if (-not (Test-Path -LiteralPath $OutputFile)) { throw "No DragonBreak.exe output" }

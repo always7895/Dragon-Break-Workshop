@@ -194,7 +194,7 @@ namespace DragonBreak { internal static class Look {
         private readonly CheckBox play = new CheckBox(); private int selectedSize;
         private readonly Dictionary<int,int> tierCounts = new Dictionary<int,int>();
         private readonly string lang; internal SettingsDialog(LauncherSettings source, string root) {
-            initial = source; lang = source.Language; Text = "Dragon Break Workshop · " + L.Get("settings", lang);
+            initial = source; lang = source.Language; Text = BuildInfo.DisplayName + " · " + L.Get("settings", lang);
             BackColor = Look.Background; ForeColor = Look.Text;
             Font = Look.Body(lang, 10); Size = new Size(730, 540);
             MinimumSize = new Size(700, 520); StartPosition = FormStartPosition.CenterParent;
@@ -368,7 +368,7 @@ namespace DragonBreak { internal static class Look {
                 catch (InvalidDataException ex) { sizeStateError = ex.Message; }
                 catch (IOException ex) { sizeStateError = ex.Message; }
             }
-            Text = "Dragon Break Workshop"; BackColor = Look.Background; ForeColor = Look.Text;
+            Text = BuildInfo.DisplayName; BackColor = Look.Background; ForeColor = Look.Text;
             Icon = DragonMascot.CreateIcon(); MinimumSize = new Size(880, 560); Size = new Size(1090, 700);
             Font = LanguageFont(settings.Language, false); AutoScaleMode = AutoScaleMode.Dpi;
             AutoScaleDimensions = new SizeF(96F, 96F); StartPosition = FormStartPosition.CenterScreen;

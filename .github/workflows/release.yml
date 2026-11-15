@@ -1,0 +1,240 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag (v...)
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    if: github.actor != 'dependabot[bot]'
+    runs-on: [self-hosted, Windows, X64, skyrim-modops-dev]
+    timeout-minutes: 30
+    env:
+      RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+    steps:
+      - name: Check authorized runner
+        shell: powershell
+        run: |
+          if ($env:RUNNER_NAME -cne 'Skyrim-ModOps-Dev-Windows') { throw 'Unexpected runner' }
+      - name: Checkout exact tag
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+      - name: Verify tag resolves to checked-out commit
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tag = $env:RELEASE_TAG
+          if ($tag -cnotmatch '^v[A-Za-z0-9][A-Za-z0-9._-]*$') { throw 'Unsafe or invalid release tag' }
+          $tagObject = 'refs/tags/' + $tag + '^{commit}'
+          $sha = (& git rev-parse --verify $tagObject).Trim().ToLowerInvariant()
+          if ($LASTEXITCODE -ne 0 -or $sha -cnotmatch '^[0-9a-f]{40}$') { throw 'Cannot resolve tag commit' }
+          $head = (& git rev-parse --verify HEAD).Trim().ToLowerInvariant()
+          if ($LASTEXITCODE -ne 0 -or $head -cne $sha) { throw 'Checkout is not the tagged commit' }
+          [IO.File]::AppendAllText($env:GITHUB_ENV, "RELEASE_SHA=$sha`n",
+            (New-Object System.Text.UTF8Encoding($false)))
+      - name: Provision pinned portable Python
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $zip = Join-Path $env:RUNNER_TEMP 'python-3.13.15-embed-amd64.zip'
+          Invoke-WebRequest -Uri 'https://www.python.org/ftp/python/3.13.15/python-3.13.15-embed-amd64.zip' -OutFile $zip -UseBasicParsing
+          if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne 'D1F04D990AEE1253D8569E8E5104E30FA9F5FA830899F14843448872D936A2CF') { throw 'Python SHA256 mismatch' }
+          $dir = Join-Path $env:RUNNER_TEMP 'python-3.13.15'
+          Expand-Archive -LiteralPath $zip -DestinationPath $dir -Force
+          Get-ChildItem -LiteralPath $dir -Filter '*._pth' | Remove-Item
+          Add-Content -LiteralPath $env:GITHUB_PATH -Value $dir
+      - name: Python syntax
+        shell: powershell
+        run: |
+          $files = @('.\tools\modops.py', '.\tools\modops_sort.py', '.\tools\modops_conflicts.py', '.\tools\modops_stability.py') + @(Get-ChildItem .\tests -Filter '*.py' -File | ForEach-Object { $_.FullName })
+          python -B -m py_compile @files
+          if ($LASTEXITCODE -ne 0) { throw 'py_compile failed' }
+      - name: PowerShell 5.1 parse and BOM
+        shell: powershell
+        run: |
+          $bad = @()
+          foreach ($file in (Get-ChildItem . -Recurse -File -Filter '*.ps1')) {
+            $bytes = [IO.File]::ReadAllBytes($file.FullName)
+            if ($bytes.Length -lt 3 -or $bytes[0] -ne 0xEF -or $bytes[1] -ne 0xBB -or $bytes[2] -ne 0xBF) { $bad += "missing BOM: $file" }
+            $parseErrors = $null
+            [void][Management.Automation.Language.Parser]::ParseFile($file.FullName, [ref]$null, [ref]$parseErrors)
+            if ($parseErrors) { $bad += $parseErrors }
+            if ((Get-Content -LiteralPath $file.FullName -Raw) -match 'Invoke-Expression|\biex\b') { $bad += "unsafe syntax: $file" }
+          }
+          if ($bad) { $bad; throw 'PowerShell validation failed' }
+      - name: Offline test suite
+        shell: powershell
+        run: |
+          Get-ChildItem Env: | Where-Object { $_.Name -match '^(CLAUDE|ANTHROPIC)' -or $_.Name -eq 'CI' } | ForEach-Object { Remove-Item ('Env:' + $_.Name) }
+          $env:MODOPS_NO_MODEL_CONFIG='1'
+          $env:PYTHONDONTWRITEBYTECODE='1'
+          $env:TEMP='C:\t\LONGTE~1'
+          $env:TMP='C:\t\LONGTE~1'
+          $env:MODOPS_TEST_ROOT=(Get-Location).Path
+          python -B -m unittest discover -s tests -p 'test_*.py'
+          if ($LASTEXITCODE -ne 0) { throw 'tests failed' }
+      - name: Build SHA-stamped DragonBreak.exe
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $releaseDir = Join-Path $env:RUNNER_TEMP ("dragonbreak-release-" + $env:GITHUB_RUN_ID + "-" + $env:GITHUB_RUN_ATTEMPT)
+          New-Item -ItemType Directory -Path $releaseDir -Force | Out-Null
+          $exe = Join-Path $releaseDir 'DragonBreak.exe'
+          & .\tools\launcher\build.ps1 -CommitSha $env:RELEASE_SHA -OutputFile $exe
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $exe)) { throw 'Launcher build failed' }
+          [IO.File]::AppendAllText($env:GITHUB_ENV, "RELEASE_DIR=$releaseDir`n",
+            (New-Object System.Text.UTF8Encoding($false)))
+      - name: Package allowlisted source files
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Add-Type -AssemblyName System.IO.Compression
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $repo = (Get-Location).Path.TrimEnd('\')
+          $tag = $env:RELEASE_TAG
+          $zipPath = Join-Path $env:RELEASE_DIR ("DragonBreak-Workshop-" + $tag + ".zip")
+          $shaPath = $zipPath + '.sha256'
+          # Source bytes and names are taken only from the verified tagged commit,
+          # never from the mutable self-hosted checkout after tests have run.
+          $sourceArchivePath = Join-Path $env:RELEASE_DIR 'tagged-source.zip'
+          & git -C $repo archive --format=zip "--output=$sourceArchivePath" $env:RELEASE_SHA
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $sourceArchivePath)) {
+            throw 'Cannot archive tagged commit for release'
+          }
+          $sourceArchive = [IO.Compression.ZipFile]::OpenRead($sourceArchivePath)
+          $included = @{}
+          $zip = [IO.Compression.ZipFile]::Open($zipPath, [IO.Compression.ZipArchiveMode]::Create)
+          try {
+            $exe = Join-Path $env:RELEASE_DIR 'DragonBreak.exe'
+            [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, $exe,
+              'DragonBreak.exe', [IO.Compression.CompressionLevel]::Optimal)
+            $included['DragonBreak.exe'] = $true
+            foreach ($entry in $sourceArchive.Entries) {
+              $relative = $entry.FullName
+              if ($relative.EndsWith('/')) { continue }
+              if ($relative -match '^/' -or $relative -match '\\' -or
+                  $relative -match '(^|/)\.\.?(/|$)') { throw "Unsafe tagged path: $relative" }
+              # Reject symbolic links encoded in Git's ZIP external Unix mode.
+              if ((($entry.ExternalAttributes -shr 16) -band 0xF000) -eq 0xA000) {
+                throw "Symlink in release source: $relative"
+              }
+              if ($relative -cnotmatch '^(go\.cmd|README\.md|LICENSE|tools/.+|config/.+|docs/.+)$') { continue }
+              # The deny list is a second filter, even for tracked source.
+              if ($relative -match '(^|/)(__pycache__|bin|obj|\.pi|\.git|tests|archives?)(/|$)' -or
+                  $relative -match '\.(esp|esm|esl|bsa|ba2|zip|7z|rar|tar|gz|xz|bz2|zst|tgz|tbz|tbz2|cab|iso|omod|fomod|pak|vpk|pyc|pyo|strings|dlstrings|ilstrings|pex|psc|dds|nif)$' -or
+                  $relative -ieq 'config/local-settings.json' -or
+                  $relative -match '(^|/)(skyrim|bethesda)[^/]*\.(txt|strings|dlstrings|ilstrings)$') { continue }
+              if ($included.ContainsKey($relative)) { throw "Duplicate release path: $relative" }
+              $outEntry = $zip.CreateEntry($relative, [IO.Compression.CompressionLevel]::Optimal)
+              $sourceStream = $entry.Open()
+              try {
+                $destStream = $outEntry.Open()
+                try { $sourceStream.CopyTo($destStream) } finally { $destStream.Dispose() }
+              } finally { $sourceStream.Dispose() }
+              $included[$relative] = $true
+            }
+          } finally { $zip.Dispose(); $sourceArchive.Dispose() }
+          $hash = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          [IO.File]::WriteAllText($shaPath, ($hash + ' *' + [IO.Path]::GetFileName($zipPath) + "`n"),
+            (New-Object System.Text.UTF8Encoding($false)))
+          [IO.File]::AppendAllText($env:GITHUB_ENV, "RELEASE_ZIP=$zipPath`nRELEASE_SHA256=$shaPath`n",
+            (New-Object System.Text.UTF8Encoding($false)))
+      - name: Verify archive contents and embedded tag SHA
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Add-Type -AssemblyName System.IO.Compression
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          # Independently reconstruct the tracked path set from the immutable tag.
+          $repo = (Get-Location).Path.TrimEnd('\')
+          $trackedArchivePath = Join-Path $env:RELEASE_DIR 'tagged-source-verify.zip'
+          & git -C $repo archive --format=zip "--output=$trackedArchivePath" $env:RELEASE_SHA
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $trackedArchivePath)) {
+            throw 'Cannot read tracked files of tagged commit'
+          }
+          $tracked = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+          $trackedArchive = [IO.Compression.ZipFile]::OpenRead($trackedArchivePath)
+          try {
+            foreach ($sourceEntry in $trackedArchive.Entries) {
+              if ($sourceEntry.FullName.EndsWith('/')) { continue }
+              if (-not $tracked.Add($sourceEntry.FullName)) {
+                throw "Duplicate tracked path: $($sourceEntry.FullName)"
+              }
+            }
+          } finally { $trackedArchive.Dispose() }
+          $zip = [IO.Compression.ZipFile]::OpenRead($env:RELEASE_ZIP)
+          $names = @{}
+          try {
+            foreach ($entry in $zip.Entries) {
+              $name = $entry.FullName
+              if ($name -match '^/' -or $name -match '\\' -or $name -match '(^|/)\.\.?(/|$)') {
+                throw "Unsafe archive entry: $name"
+              }
+              if ($name -cne 'DragonBreak.exe' -and -not $tracked.Contains($name)) {
+                throw "Untracked release content: $name"
+              }
+              if ($name -notmatch '^(DragonBreak\.exe|go\.cmd|README\.md|LICENSE|tools/.+|config/.+|docs/.+)$') {
+                throw "Not on release allowlist: $name"
+              }
+              if ($name -match '(^|/)(__pycache__|bin|obj|\.pi|\.git|tests|archives?)(/|$)' -or
+                  $name -match '\.(esp|esm|esl|bsa|ba2|zip|7z|rar|tar|gz|xz|bz2|zst|tgz|tbz|tbz2|cab|iso|omod|fomod|pak|vpk|pyc|pyo|strings|dlstrings|ilstrings|pex|psc|dds|nif)$' -or
+                  $name -ieq 'config/local-settings.json' -or
+                  $name -match '(^|/)(skyrim|bethesda)[^/]*\.(txt|strings|dlstrings|ilstrings)$') {
+                throw "Forbidden release content: $name"
+              }
+              if ($names.ContainsKey($name)) { throw "Duplicate archive entry: $name" }
+              $names[$name] = $true
+            }
+          } finally { $zip.Dispose() }
+          foreach ($required in @('DragonBreak.exe', 'go.cmd', 'tools/modops.py',
+                                  'tools/launcher/build.ps1', 'config/local-settings.example.json', 'README.md')) {
+            if (-not $names.ContainsKey($required)) { throw "Missing release content: $required" }
+          }
+          if (@($names.Keys | Where-Object { $_ -like 'docs/*' }).Count -eq 0) { throw 'No docs packaged' }
+          $expected = $env:RELEASE_SHA
+          $exe = Join-Path $env:RELEASE_DIR 'DragonBreak.exe'
+          # WinForms /target:winexe needs redirected stdout; direct PowerShell invocation drops it.
+          $psi = New-Object System.Diagnostics.ProcessStartInfo
+          $psi.FileName = $exe
+          $psi.Arguments = '--version'
+          $psi.UseShellExecute = $false
+          $psi.CreateNoWindow = $true
+          $psi.RedirectStandardOutput = $true
+          $psi.RedirectStandardError = $true
+          $process = [Diagnostics.Process]::Start($psi)
+          try {
+            if (-not $process.WaitForExit(15000)) {
+              $process.Kill()
+              throw 'DragonBreak.exe --version timed out'
+            }
+            $reported = $process.StandardOutput.ReadToEnd().Trim()
+            if ($process.ExitCode -ne 0 -or $reported -cne $expected) {
+              throw "DragonBreak.exe --version did not return tagged SHA $expected"
+            }
+          } finally { $process.Dispose() }
+          $hash = (Get-FileHash -LiteralPath $env:RELEASE_ZIP -Algorithm SHA256).Hash.ToLowerInvariant()
+          $record = [IO.File]::ReadAllText($env:RELEASE_SHA256).Trim()
+          if ($record -cne ($hash + ' *' + [IO.Path]::GetFileName($env:RELEASE_ZIP))) {
+            throw 'Zip checksum file mismatch'
+          }
+      - name: Publish GitHub Release
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & gh release create $env:RELEASE_TAG $env:RELEASE_ZIP $env:RELEASE_SHA256 --verify-tag --title ("Dragon Break Workshop " + $env:RELEASE_TAG) --generate-notes
+          if ($LASTEXITCODE -ne 0) { throw 'GitHub release creation or upload failed' }
