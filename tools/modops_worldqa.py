@@ -705,43 +705,73 @@ def _qa_save_paths(ctx):
 CONSOLE_STILL_GRID_NOISE = 0.48
 
 
-def _console_world_motion_proof(earlier, before):
-    """A closed-world prerequisite independent of console panel colour.
+CONSOLE_CLOSED_MATCH_MAX_DELTA = 1.5
+CONSOLE_CLOSED_MATCH_MIN_CORR = 0.9
+CONSOLE_REQUIRED_WALK_CHECKS = (
+    "walk_completed", "walk_grid_changed", "walk_shape_changed",
+    "foreground_entire_walk",
+)
 
-    Consecutive owned world frames must change by more than the observed
-    stationary-noise envelope before the first Grave is allowed. A paused
-    already-open console cannot establish that prerequisite.
+
+def _console_closed_reference_proof(reference, before, sender):
+    """Tie a closed world to a passed walk and a *prior* frame in this launch.
+
+    No post-walk world motion is required: idle standing is legitimate. Require
+    all calibrated walk gates, an owned PID, no sender keystroke since the
+    checkpoint, and grid agreement with the verified closed-world reference.
+    Missing, stale or inconsistent evidence cannot authorize the first Grave.
     """
-    proof = {"verified": False, "grid_delta": None, "required_delta":
-             round(3 * CONSOLE_STILL_GRID_NOISE, 3),
-             "reason": "CONSOLE_STATE_UNCERTAIN"}
-    if not (_save_check_world_frame(earlier) and _save_check_world_frame(before)):
+    proof = {"verified": False, "grid_delta": None, "grid_correlation": None,
+             "max_delta": CONSOLE_CLOSED_MATCH_MAX_DELTA,
+             "min_correlation": CONSOLE_CLOSED_MATCH_MIN_CORR,
+             "reason": "CONSOLE_STATE_UNCERTAIN",
+             "source": reference.get("source") if isinstance(reference, dict) else None}
+    if not isinstance(reference, dict):
+        return proof
+    checks = reference.get("walk_checks")
+    required = {name: isinstance(checks, dict) and
+                checks.get(name) is True for name in CONSOLE_REQUIRED_WALK_CHECKS}
+    proof["walk_checks"] = required
+    if not (reference.get("world_qa_passed") is True and all(required.values())):
+        return proof
+    if (reference.get("source") not in ("world_qa_final", "pre_load_closed") or
+            reference.get("pid") != getattr(sender, "pid", None) or
+            type(reference.get("sent_at_checkpoint")) is not int or
+            reference["sent_at_checkpoint"] != sender.sent):
+        return proof
+    if (reference["source"] == "pre_load_closed" and
+            reference.get("save_close_verified") is not True):
+        return proof
+    trusted = reference.get("frame")
+    if not (_save_check_world_frame(trusted) and _save_check_world_frame(before)):
         return proof
     try:
-        delta = grid_luminance_difference(earlier["image"], before["image"])
-    except (ValueError, KeyError, TypeError, AttributeError):
+        delta = grid_luminance_difference(trusted["image"], before["image"])
+        correlation = grid_shape_correlation(trusted["image"], before["image"])
+    except (ValueError, TypeError, KeyError, AttributeError):
         return proof
-    proof["grid_delta"] = delta
-    proof["verified"] = delta > proof["required_delta"]
+    proof.update(grid_delta=delta, grid_correlation=correlation)
+    proof["verified"] = (delta <= CONSOLE_CLOSED_MATCH_MAX_DELTA and
+                         correlation >= CONSOLE_CLOSED_MATCH_MIN_CORR)
     if proof["verified"]:
-        proof["reason"] = "WORLD_MOTION_VERIFIED"
+        proof["reason"] = "CLOSED_WORLD_REFERENCE_MATCH"
     return proof
 
 
-def _console_open_proof(before, after, paused, world_motion):
-    """Prove a world-to-paused-console transition regardless of panel colour.
+def _console_open_proof(before, after, paused, world_closed):
+    """Prove a verified closed-world-to-paused-console transition.
 
-    The prerequisite is a moving world BEFORE Grave. Once Grave is sent,
-    the paired owned console frames must be still, and the toggle must
-    produce a measurable UI change above the night-calibrated noise floor.
-    A dark-gray panel can brighten a night scene; colour is diagnostic only.
+    The previously passed same-launch walk and matching world-final frame
+    establish that the console was closed *before* Grave, without requiring
+    movement from an idle player. After Grave, a visible change and a stable
+    pair are required; panel brightness/direction is diagnostic only.
     """
     info = {"direction": "unverified", "grid_delta": None,
             "signed_grid_delta": None, "threshold": None,
             "paused_grid_delta": None,
             "pause_limit": round(3 * CONSOLE_STILL_GRID_NOISE, 3),
-            "world_motion": world_motion, "reason": "CONSOLE_STATE_UNCERTAIN"}
-    if not world_motion.get("verified"):
+            "world_reference": world_closed, "reason": "CONSOLE_STATE_UNCERTAIN"}
+    if not world_closed.get("verified"):
         return info
     if not (_save_check_world_frame(before) and _save_check_world_frame(after)):
         info["reason"] = "CONSOLE_NOT_OPEN"
@@ -762,8 +792,7 @@ def _console_open_proof(before, after, paused, world_motion):
     info.update(grid_delta=raw_delta, signed_grid_delta=signed_delta,
                 paused_grid_delta=paused_delta, direction=direction,
                 threshold=threshold, noise_floor=CONSOLE_STILL_GRID_NOISE)
-    if (paused_delta > info["pause_limit"] or
-            world_motion["grid_delta"] <= 2 * paused_delta):
+    if paused_delta > info["pause_limit"]:
         info["reason"] = "CONSOLE_STATE_UNCERTAIN"
     elif raw_delta <= threshold:
         info["reason"] = "CONSOLE_NOT_OPEN"
@@ -829,13 +858,13 @@ def _console_closed_proof(before_image, open_image, frame):
 
 
 def send_guarded_console_command(sender, command, *, capture=None, epoch=None,
-                                 clock=None, sleep=None):
-    """One whitelisted command, with foreground-guarded console proof before typing.
+                                 clock=None, sleep=None, closed_world_reference=None):
+    """One whitelisted command with same-launch, foreground-guarded console proof.
 
-    Require moving owned-world frames BEFORE the first Grave, then a
-    measurable UI transition followed by paused console frames AFTER Grave.
-    This is independent of panel colour. All uncertain cases refuse typing;
-    load never blindly toggles and saves wait for cleanup after Enter.
+    The before frame must match a prior trusted, closed in-world screenshot,
+    with all calibrated walk gates passing and no intervening sender input.
+    Standing still is valid. After Grave, a visible transition and paused
+    console frames remain mandatory, regardless of panel colour.
     """
     if command not in ("save " + QA_SAVE_NAME, "load " + QA_SAVE_NAME):
         raise ValueError("only the fixed QA save/load commands are allowed")
@@ -871,16 +900,13 @@ def send_guarded_console_command(sender, command, *, capture=None, epoch=None,
 
     try:
         sender.guard()
-        earlier = snapshot("before_motion")
-        phase = "proving_world_motion"
-        earlier_at = clock()
-        sleep(1.5)
-        sender.guard()
-        outcome["timings"]["world_motion_sample_s"] = round(clock() - earlier_at, 3)
+        phase = "proving_closed_world"
         original = snapshot("before")
-        motion = _console_world_motion_proof(earlier, original)
-        outcome["before_world_proof"] = motion
-        if not motion["verified"]:
+        closed = _console_closed_reference_proof(
+            closed_world_reference, original, sender)
+        outcome["before_world_proof"] = closed  # stable evidence key for review
+        outcome["before_closed_world_proof"] = closed
+        if not closed["verified"]:
             return result("REFUSED", "CONSOLE_STATE_UNCERTAIN")
         phase = "opening"
         sender.guard()
@@ -897,7 +923,7 @@ def send_guarded_console_command(sender, command, *, capture=None, epoch=None,
         sender.guard()
         outcome["timings"]["console_pause_sample_s"] = round(clock() - open_at, 3)
         paused = snapshot("open_paused")
-        proof = _console_open_proof(original, opened, paused, motion)
+        proof = _console_open_proof(original, opened, paused, closed)
         outcome["console_open_proof"] = proof
         outcome["open_grid_delta"] = proof["grid_delta"]
         outcome["open_signed_grid_delta"] = proof["signed_grid_delta"]
@@ -963,10 +989,13 @@ def send_guarded_console_command(sender, command, *, capture=None, epoch=None,
             closed = snapshot("closed")
             verification = _console_closed_proof(original["image"],
                                                   opened["image"], closed)
+            if _save_check_world_frame(closed):
+                outcome["console_reference"]["closed"] = closed
             outcome["console_close_proof"] = verification
             outcome["close_strategy"] = "guarded_grave_verified"
             if not verification["closed"]:
                 return result("REFUSED", "CONSOLE_LEFT_OPEN")
+            outcome["sent_at_verified_close"] = sender.sent
         else:
             # The load closes menus on its own; another Grave during loading
             # can re-open the console after the new world appears.
@@ -1003,7 +1032,7 @@ def run_save_load_check(ctx, sender, pid, *, health_check, process_alive,
                         load_signal=None, clock=None, sleep=None, epoch=None,
                         save_timeout=SAVE_CHECK_SAVE_TIMEOUT,
                         load_timeout=SAVE_CHECK_LOAD_TIMEOUT,
-                        post_seconds=SAVE_CHECK_POST_SECONDS):
+                        post_seconds=SAVE_CHECK_POST_SECONDS, closed_world_reference=None):
     """One in-process, fail-closed save/load probe; no second launch or other save edits.
 
     Injected callbacks make every path testable without Windows, MO2 or Skyrim.
@@ -1066,7 +1095,8 @@ def run_save_load_check(ctx, sender, pid, *, health_check, process_alive,
     try:
         command = send_guarded_console_command(
             sender, "save " + QA_SAVE_NAME, capture=capture,
-            epoch=epoch, clock=clock, sleep=sleep)
+            epoch=epoch, clock=clock, sleep=sleep,
+            closed_world_reference=closed_world_reference)
         result["commands"]["save"] = command
         if command["status"] != "SENT":
             detail = command.get("reason") if command["status"] == "REFUSED" else command["status"]
@@ -1098,10 +1128,32 @@ def run_save_load_check(ctx, sender, pid, *, health_check, process_alive,
         before = capture("save-check-before-load")
         if not _save_check_world_frame(before):
             return stop("FAIL", "PRELOAD_WORLD_FRAME_UNVERIFIED")
-
+        # The save command has already proved its own closing Grave. Ensure the
+        # pre-load closed-world frame still matches that verified frame before
+        # trusting it as the load command's baseline. No input in between.
+        save_command = result["commands"]["save"]
+        verified_close = ((save_command.get("console_close_proof") or {}).get("closed") is True
+                          and save_command.get("sent_at_verified_close") == sender.sent)
+        save_closed = (save_command.get("console_reference") or {}).get("closed")
+        load_reference = {
+            "source": "pre_load_closed", "frame": save_closed,
+            "pid": pid, "sent_at_checkpoint": sender.sent,
+            "world_qa_passed": (closed_world_reference or {}).get("world_qa_passed"),
+            "walk_checks": (closed_world_reference or {}).get("walk_checks"),
+            "save_close_verified": verified_close,
+        }
+        preload_proof = _console_closed_reference_proof(load_reference, before, sender)
+        result["preload_closed_world_proof"] = preload_proof
+        if not preload_proof["verified"]:
+            return stop("UNVERIFIED", "LOAD_INPUT_CONSOLE_STATE_UNCERTAIN")
+        # This second checkpoint binds the load's own pre-Grave screenshot to
+        # the most recently verified closed world. No key may intervene.
+        load_reference["frame"] = before
+        load_reference["sent_at_checkpoint"] = sender.sent
         command = send_guarded_console_command(
             sender, "load " + QA_SAVE_NAME, capture=capture,
-            epoch=epoch, clock=clock, sleep=sleep)
+            epoch=epoch, clock=clock, sleep=sleep,
+            closed_world_reference=load_reference)
         result["commands"]["load"] = command
         if command["status"] != "SENT":
             detail = command.get("reason") if command["status"] == "REFUSED" else command["status"]
@@ -3403,7 +3455,8 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
         # -- idle
         if wait(idle_seconds):
             return
-        shot("final")
+        final_world_frame = shot("final")
+        final_sender_sent = sender.sent  # no later console input may precede save-check
         sample("final")
         skylink_sample("idle")
         mark("idle_end")
@@ -3441,12 +3494,21 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
                     state["pid"], run_dir / f"save-check-loading-{load_sample_n:02d}.png",
                     timeout=3, max_width=640, max_bytes=1_000_000)
 
+            checks = (evidence.get("calibration") or {}).get("checks") or {}
+            closed_world_reference = {
+                "source": "world_qa_final", "pid": state["pid"],
+                "frame": final_world_frame, "sent_at_checkpoint": final_sender_sent,
+                "world_qa_passed": res["status"] == "PASS",
+                "walk_checks": {key: (checks.get(key) or {}).get("passed")
+                                for key in CONSOLE_REQUIRED_WALK_CHECKS},
+            }
             outcome = run_save_load_check(
                 ctx, sender, state["pid"], health_check=check,
                 process_alive=lambda: state["pid"] in st.skyrim_pids(),
                 window_state=lambda: owned_skyrim_window_hung(state["pid"]),
                 capture=shot, cpu_seconds=lambda: st._process_cpu_seconds(state["pid"]),
-                load_frame=loading_sample)
+                load_frame=loading_sample,
+                closed_world_reference=closed_world_reference)
             res["save_check"] = outcome
             if outcome["status"] != "PASS" and res["status"] != "CRASH":
                 finish("SAVE_CHECK_" + outcome["reason"], status="UNVERIFIED")

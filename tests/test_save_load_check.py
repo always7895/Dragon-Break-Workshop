@@ -42,6 +42,7 @@ class FakeConsole:
         self.make_save = make_save
         self.lose_at = lose_at
         self.sent = 0
+        self.pid = 4242
         self.commands = []
         self.keys = []
         self.buffer = []
@@ -150,10 +151,19 @@ class SaveLoadOffline(unittest.TestCase):
         return sample_frame(label, console=self.sender.in_console, night=self.night,
                             gray_panel=self.sender.gray_panel)
 
+    def closed_world_reference(self):
+        return {
+            "source": "world_qa_final", "pid": 4242,
+            "frame": sample_frame("world-qa-final", night=self.night),
+            "sent_at_checkpoint": self.sender.sent, "world_qa_passed": True,
+            "walk_checks": {key: True for key in wq.CONSOLE_REQUIRED_WALK_CHECKS},
+        }
+
     def run_check(self, *, signal=True, **kwargs):
         def load_signal(_at):
             return {"burst_lines": 30, "followup_delay": 20} if (
                 signal and self.clock.now >= 6) else None
+        kwargs.setdefault("closed_world_reference", self.closed_world_reference())
         return wq.run_save_load_check(
             self.ctx, self.sender, 4242, health_check=lambda: False,
             process_alive=lambda: True,
@@ -251,7 +261,7 @@ class SaveLoadOffline(unittest.TestCase):
         self.assertEqual(("REFUSED", "CONSOLE_STATE_UNCERTAIN"),
                          (evidence["status"], evidence["reason"]))
         self.assertFalse(evidence["before_world_proof"]["verified"])
-        self.assertEqual(0.0, evidence["before_world_proof"]["grid_delta"])
+        self.assertGreater(evidence["before_world_proof"]["grid_delta"], 1.5)
         self.assertIsNone(evidence["console_open_proof"])
         self.assertEqual([], self.sender.keys)  # even Grave must not be sent
         self.assertEqual([], self.sender.commands)
@@ -273,6 +283,7 @@ class SaveLoadOffline(unittest.TestCase):
                          (result["status"], result["reason"]))
         evidence = result["commands"]["save"]
         self.assertFalse(evidence["before_world_proof"]["verified"])
+        self.assertGreater(evidence["before_world_proof"]["grid_delta"], 1.5)
         self.assertEqual([], self.sender.keys)
         self.assertEqual([], self.sender.commands)
         self.assertFalse(self.ess.exists())
@@ -289,39 +300,203 @@ class SaveLoadOffline(unittest.TestCase):
         self.assertEqual("OPEN_PROOF", evidence["console_open_proof"]["reason"])
         self.assertTrue(evidence["console_close_proof"]["closed"])
 
-    def test_world_idle_motion_must_be_proven_before_first_grave(self):
-        original = self.capture
-
-        def frozen_before(label):
-            if label.endswith("console-before-motion"):
-                return sample_frame("save-check-save-console-before")
-            return original(label)
-
-        self.capture = frozen_before
+    def test_static_idle_world_matching_final_proceeds_without_motion(self):
+        # A standing character may have essentially no movement after QA walk.
         result = self.run_check()
-        self.assertEqual(("UNVERIFIED", "SAVE_INPUT_CONSOLE_STATE_UNCERTAIN"),
-                         (result["status"], result["reason"]))
-        self.assertEqual(0.0, result["commands"]["save"]["before_world_proof"]["grid_delta"])
-        self.assertEqual([], self.sender.keys)
-        self.assertFalse(self.ess.exists())
+        self.assertEqual("PASS", result["status"], result)
+        proof = result["commands"]["save"]["before_world_proof"]
+        self.assertTrue(proof["verified"])
+        self.assertEqual(0.0, proof["grid_delta"])
+        self.assertEqual(1.0, proof["grid_correlation"])
+        self.assertEqual("world_qa_final", proof["source"])
+        self.assertEqual("CLOSED_WORLD_REFERENCE_MATCH", proof["reason"])
+        self.assertNotIn("before_motion", result["commands"]["save"]["screenshots"])
+        self.assertEqual(["save " + wq.QA_SAVE_NAME, "load " + wq.QA_SAVE_NAME],
+                         self.sender.commands)
 
-    def test_world_noise_048_cannot_establish_pre_grave_motion(self):
+    def test_idle_048_noise_relative_to_world_final_is_allowed(self):
         original = self.capture
 
         def noisy_before(label):
-            if label.endswith("console-before-motion"):
-                frame = sample_frame("save-check-save-console-before")
+            frame = original(label)
+            if label == "save-check-save-console-before":
                 frame["image"]["grid"] = [v + 0.48 for v in frame["image"]["grid"]]
                 frame["image"]["mean_luma"] += 0.48
-                return frame
-            return original(label)
+            return frame
 
         self.capture = noisy_before
         result = self.run_check()
+        self.assertEqual("PASS", result["status"], result)
+        proof = result["commands"]["save"]["before_world_proof"]
+        self.assertTrue(proof["verified"])
+        self.assertEqual(0.48, proof["grid_delta"])
+        self.assertGreaterEqual(proof["grid_correlation"], 0.9)
+
+    def test_live_like_idle_grid_delta_0558_matches_final_and_proceeds(self):
+        # The live 2026-11-16 Riverwood player stood idle: 0.558 is below
+        # the retired >1.44 world-motion premise but valid final-frame noise.
+        original = self.capture
+
+        def standing_player(label):
+            frame = original(label)
+            if label == "save-check-save-console-before":
+                frame["image"]["grid"] = [v + 0.558 for v in frame["image"]["grid"]]
+                frame["image"]["mean_luma"] += 0.558
+            return frame
+
+        self.capture = standing_player
+        result = self.run_check()
+        self.assertEqual("PASS", result["status"], result)
+        proof = result["commands"]["save"]["before_closed_world_proof"]
+        self.assertEqual(0.558, proof["grid_delta"])
+        self.assertGreaterEqual(proof["grid_correlation"], 0.9)
+        self.assertTrue(proof["verified"])
+        self.assertEqual(3, self.sender.keys.count("Grave"))
+
+    def test_keys_after_save_closed_proof_refuse_load_without_grave(self):
+        original = self.capture
+
+        def extra_sender_input(label):
+            frame = original(label)
+            if label == "save-check-before-load":
+                self.sender.sent += 1  # changed since save's verified close
+            return frame
+
+        self.capture = extra_sender_input
+        result = self.run_check()
+        self.assertEqual(("UNVERIFIED", "LOAD_INPUT_CONSOLE_STATE_UNCERTAIN"),
+                         (result["status"], result["reason"]))
+        self.assertFalse(result["preload_closed_world_proof"]["verified"])
+        self.assertEqual(["save " + wq.QA_SAVE_NAME], self.sender.commands)
+        self.assertEqual(2, self.sender.keys.count("Grave"))
+        self.assertFalse(self.ess.exists())
+
+    def test_world_qa_final_mismatch_refuses_before_any_grave(self):
+        original = self.capture
+
+        def changed_before(label):
+            frame = original(label)
+            if label == "save-check-save-console-before":
+                frame["image"]["grid"] = [v + 5.0 for v in frame["image"]["grid"]]
+                frame["image"]["mean_luma"] += 5.0
+            return frame
+
+        self.capture = changed_before
+        result = self.run_check()
         self.assertEqual(("UNVERIFIED", "SAVE_INPUT_CONSOLE_STATE_UNCERTAIN"),
                          (result["status"], result["reason"]))
-        self.assertLess(result["commands"]["save"]["before_world_proof"]["grid_delta"], 1.5)
+        proof = result["commands"]["save"]["before_world_proof"]
+        self.assertFalse(proof["verified"])
+        self.assertGreater(proof["grid_delta"], 1.5)
         self.assertEqual([], self.sender.keys)
+        self.assertEqual([], self.sender.commands)
+
+    def test_low_shape_correlation_refuses_even_if_delta_within_noise_limit(self):
+        self.night = True
+        original = self.capture
+
+        def scrambled_before(label):
+            frame = original(label)
+            if label == "save-check-save-console-before":
+                grid = frame["image"]["grid"]
+                frame["image"]["grid"] = [
+                    v + (1.4 if index % 2 else -1.4)
+                    for index, v in enumerate(grid)]
+            return frame
+
+        self.capture = scrambled_before
+        result = self.run_check()
+        proof = result["commands"]["save"]["before_world_proof"]
+        self.assertLessEqual(proof["grid_delta"], 1.5)
+        self.assertLess(proof["grid_correlation"], 0.9)
+        self.assertEqual(("UNVERIFIED", "SAVE_INPUT_CONSOLE_STATE_UNCERTAIN"),
+                         (result["status"], result["reason"]))
+        self.assertEqual([], self.sender.keys)
+
+    def test_missing_same_launch_walk_gate_refuses_before_grave(self):
+        for gate in wq.CONSOLE_REQUIRED_WALK_CHECKS:
+            with self.subTest(gate=gate):
+                reference = self.closed_world_reference()
+                reference["walk_checks"][gate] = False
+                result = self.run_check(closed_world_reference=reference)
+                self.assertEqual(("UNVERIFIED", "SAVE_INPUT_CONSOLE_STATE_UNCERTAIN"),
+                                 (result["status"], result["reason"]))
+                self.assertFalse(result["commands"]["save"]["before_world_proof"]
+                                 ["walk_checks"][gate])
+                self.assertEqual([], self.sender.keys)
+        reference = self.closed_world_reference()
+        reference["world_qa_passed"] = False
+        result = self.run_check(closed_world_reference=reference)
+        self.assertEqual(("UNVERIFIED", "SAVE_INPUT_CONSOLE_STATE_UNCERTAIN"),
+                         (result["status"], result["reason"]))
+        self.assertEqual([], self.sender.keys)
+
+    def test_input_since_world_final_refuses_even_with_identical_frame(self):
+        reference = self.closed_world_reference()
+        self.sender.sent += 1  # a later sender key-down invalidates the checkpoint
+        result = self.run_check(closed_world_reference=reference)
+        self.assertEqual(("UNVERIFIED", "SAVE_INPUT_CONSOLE_STATE_UNCERTAIN"),
+                         (result["status"], result["reason"]))
+        proof = result["commands"]["save"]["before_world_proof"]
+        self.assertFalse(proof["verified"])
+        self.assertEqual("CONSOLE_STATE_UNCERTAIN", proof["reason"])
+        self.assertEqual([], self.sender.keys)
+        self.assertEqual([], self.sender.commands)
+
+    def test_invalid_reference_pid_or_missing_final_frame_refuses(self):
+        for kind in ("pid", "frame", "none"):
+            with self.subTest(kind=kind):
+                reference = self.closed_world_reference()
+                if kind == "pid":
+                    reference["pid"] = 9999
+                elif kind == "frame":
+                    reference["frame"] = {"error": "MISSING_WORLD_QA_FINAL"}
+                else:
+                    reference = None
+                result = self.run_check(closed_world_reference=reference)
+                self.assertEqual(("UNVERIFIED", "SAVE_INPUT_CONSOLE_STATE_UNCERTAIN"),
+                                 (result["status"], result["reason"]))
+                self.assertEqual([], self.sender.keys)
+
+    def test_preload_closed_world_mismatch_refuses_without_load_grave(self):
+        original = self.capture
+
+        def preload_differs(label):
+            frame = original(label)
+            if label == "save-check-before-load":
+                frame["image"]["grid"] = [v + 6.0 for v in frame["image"]["grid"]]
+                frame["image"]["mean_luma"] += 6.0
+            return frame
+
+        self.capture = preload_differs
+        result = self.run_check()
+        self.assertEqual(("UNVERIFIED", "LOAD_INPUT_CONSOLE_STATE_UNCERTAIN"),
+                         (result["status"], result["reason"]))
+        self.assertFalse(result["preload_closed_world_proof"]["verified"])
+        self.assertGreater(result["preload_closed_world_proof"]["grid_delta"], 1.5)
+        self.assertEqual(["save " + wq.QA_SAVE_NAME], self.sender.commands)
+        self.assertEqual(2, self.sender.keys.count("Grave"))
+        self.assertFalse(self.ess.exists())
+
+    def test_load_before_frame_drift_refuses_without_load_grave(self):
+        original = self.capture
+
+        def load_before_differs(label):
+            frame = original(label)
+            if label == "save-check-load-console-before":
+                frame["image"]["grid"] = [v + 4.0 for v in frame["image"]["grid"]]
+                frame["image"]["mean_luma"] += 4.0
+            return frame
+
+        self.capture = load_before_differs
+        result = self.run_check()
+        self.assertEqual(("UNVERIFIED", "LOAD_INPUT_CONSOLE_STATE_UNCERTAIN"),
+                         (result["status"], result["reason"]))
+        self.assertTrue(result["preload_closed_world_proof"]["verified"])
+        self.assertFalse(result["commands"]["load"]["before_world_proof"]["verified"])
+        self.assertEqual(["save " + wq.QA_SAVE_NAME], self.sender.commands)
+        self.assertEqual(2, self.sender.keys.count("Grave"))
+        self.assertFalse(self.ess.exists())
 
     def test_console_remains_animated_after_grave_refuses_typing(self):
         original = self.capture
@@ -505,7 +680,8 @@ class SaveLoadOffline(unittest.TestCase):
         command = "save " + wq.QA_SAVE_NAME
         evidence = wq.send_guarded_console_command(
             self.sender, command, capture=self.capture,
-            epoch=self.clock.epoch, clock=self.clock.monotonic, sleep=self.clock.sleep)
+            epoch=self.clock.epoch, clock=self.clock.monotonic, sleep=self.clock.sleep,
+            closed_world_reference=self.closed_world_reference())
         self.assertEqual("SENT", evidence["status"])
         delays = [value for value in self.clock.sleeps if abs(value - 0.04) < 1e-9]
         self.assertEqual(len(command) - 1, len(delays))
