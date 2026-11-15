@@ -51,10 +51,10 @@ class DryRunSmoke(FakeMO2, unittest.TestCase):
         self.assertIn(b'Start "" "%~dp0DragonBreak.exe"'.lower(), data.lower())
         self.assertIn(b"python -B -u tools\\modops.py go --profile ModOps-Main\r\n", data)
 
-    def test_readme_documents_soak_statuses(self):
-        readme=(ROOT/"README.md").read_text(encoding="utf-8")
-        self.assertIn("Soak status **PASS**",readme)
-        self.assertIn("**BOOTED**",readme)
+    def test_readme_documents_verify_and_play_modes(self):
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        self.assertIn("VERIFY_PASS", readme)
+        self.assertIn("`--play`", readme)
 
 if __name__ == "__main__":
     unittest.main()

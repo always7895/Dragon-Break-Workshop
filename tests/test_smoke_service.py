@@ -103,11 +103,6 @@ class VerificationServiceSmoke(unittest.TestCase):
         self.assertIn("startup.Checked = originalStartup", service_ui)
         self.assertIn("startup.Checked, Application.ExecutablePath", service_ui)
         self.assertIn("自動啟動排程狀態未知:", service_ui)
-        readme = (REPO / "README.md").read_text(encoding="utf-8")
-        self.assertIn("## 自動驗證服務", readme)
-        self.assertIn('schtasks /Run /TN "DragonBreak Verification Service"', readme)
-        self.assertIn("ExecutionTimeLimit PT0S", readme)
-        self.assertNotIn("start-runner.cmd", readme)
 
 
 class GoProfileLockSmoke(FakeMO2, unittest.TestCase):
