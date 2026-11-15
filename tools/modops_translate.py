@@ -2609,6 +2609,43 @@ _KEEP_SOURCE_LONG_CODES = frozenset(("NOTUSED", "PDGAXP", "PLAYSTATION", "OohQ",
 _KEEP_SOURCE_VOWEL_CODES = frozenset(
     ("ARMR", "BFCO", "FEC", "MCE", "RIT", "XBOW", "XBOX", "ZAP", "HUD"))
 _KEEP_SOURCE_COMPOUND_CODES = frozenset(("CBBE 3BA",))
+_KEEP_SOURCE_BRACKET_TOKEN = re.compile(r"\[([A-Za-z0-9_/-]+)\]\Z")
+# Only actual book layout tags, not arbitrary [stage directions].
+_KEEP_SOURCE_BOOK_TAG = re.compile(
+    r"\[pagebreak\]|<\s*/?\s*(?:font|p|br|b|i|u|div|span|center|strong|em|img|hr)\b[^>]*>",
+    re.I)
+
+
+def _keep_source_bracket_token(text):
+    """Recognize compact animation/keyword identifiers, not spoken directions."""
+    match = _KEEP_SOURCE_BRACKET_TOKEN.fullmatch(text)
+    if not match:
+        return False
+    token = match.group(1)
+    if re.fullmatch(r"/[A-Za-z_][A-Za-z0-9_-]*/", token):
+        return True
+    if re.fullmatch(r"(?:is|has)[A-Z][A-Za-z0-9_]*", token):
+        return True
+    # Lower-camel animation tags such as [staggerN] are deliberately kept.
+    if re.fullmatch(r"[a-z][A-Za-z0-9_]*[A-Z][A-Za-z0-9_]*", token):
+        return True
+    parts = token.split("-")
+    return (len(parts) > 1
+            and all(re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", part)
+                    for part in parts)
+            and any(re.search(r"[a-z][A-Z]|[0-9]|_", part)
+                    for part in parts))
+
+
+def _keep_source_book_punctuation(text):
+    """Keep marked-up book pages only when their visible content is punctuation."""
+    if not _KEEP_SOURCE_BOOK_TAG.search(text):
+        return False
+    visible = "".join(_KEEP_SOURCE_BOOK_TAG.sub("", text).split())
+    if not visible:
+        return False
+    import unicodedata
+    return all(unicodedata.category(char).startswith("P") for char in visible)
 
 
 @lru_cache(maxsize=1)
@@ -2671,6 +2708,8 @@ def keep_source_text(text, *, english_words=()):
         return True
     if not isinstance(text, str):
         return False
+    if _keep_source_bracket_token(text) or _keep_source_book_punctuation(text):
+        return True
     visible = _GLOSSARY_HIDDEN.sub(" ", text).strip()
     if (not visible or len("".join(visible.split())) > 12 or
             not re.fullmatch(r"[A-Za-z0-9]+(?:[ \t-]+[A-Za-z0-9]+)*", visible)):
