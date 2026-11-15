@@ -1830,7 +1830,7 @@ def _assert_winning_parent_integrity(path, kind, identity, rewritten,
 
 
 def _fill_one(plugin, items, record_winners, *, load_order=(),
-              winning_cache=None):
+              winning_cache=None, localized_lookup=None, dictionary=None):
     """Build one fill plugin for one source plugin.
 
     `items` is [(gap index, gap, CHT text)]. Source masters + source remain
@@ -1844,6 +1844,14 @@ def _fill_one(plugin, items, record_winners, *, load_order=(),
     out = {"records": 0, "strings": 0, "filled": set(), "skipped": []}
     selected, parents, tree = {}, {}, {}
     winning_cache = {} if winning_cache is None else winning_cache
+    localized_fields = defaultdict(dict)
+    if plugin["record"]["localized"]:
+        # A localized ESP may still contain inline MGEF.DNAM / ACTI.RNAM /
+        # FLOR.RNAM. The fill ESP is intentionally nonlocalized, so any
+        # accompanying string IDs must be resolved and inlined as well.
+        for origin, oid, kind, sub, n, value in plugin["record"]["texts"]:
+            if isinstance(value, int):
+                localized_fields[(origin, oid, kind)][(sub, n)] = value
 
     def build(mm, size):
         header = read_tes4(mm, size)
@@ -1871,6 +1879,36 @@ def _fill_one(plugin, items, record_winners, *, load_order=(),
             if key not in wanted:
                 continue
             replacements = {sub: cht for sub, (_i, cht) in wanted[key].items()}
+            if plugin["record"]["localized"]:
+                # Fail closed for unfamiliar localized inline records. Only
+                # these record types have audited inline/ID text layouts.
+                if kind not in (b"MGEF", b"ACTI", b"FLOR"):
+                    out["skipped"].append({"formid": f"{key[0]}:{key[1]:06X}",
+                                           "record": kind.decode(),
+                                           "reason": "localized inline record type not audited"})
+                    continue
+                unresolved = None
+                for field, sid in localized_fields.get(
+                        (key[0], key[1], kind.decode()), {}).items():
+                    if field in replacements:
+                        continue
+                    if localized_lookup is None:
+                        unresolved = f"{field[0]} ID {sid}: no localized resource resolver"
+                        break
+                    raw, _source = localized_lookup(
+                        plugin["name"], sid, strings_kind(kind.decode(), field[0]))
+                    if raw is None:
+                        unresolved = f"{field[0]} ID {sid}: localized resource unavailable"
+                        break
+                    text = decode_text(raw)
+                    if "\0" in text:
+                        unresolved = f"{field[0]} ID {sid}: invalid localized text"
+                        break
+                    replacements[field] = (dictionary or {}).get(text, text)
+                if unresolved:
+                    out["skipped"].append({"formid": f"{key[0]}:{key[1]:06X}",
+                                           "record": kind.decode(), "reason": unresolved})
+                    continue
             try:
                 built = _rebuild_body(_record_body(mm, pos, end, flags), subs, replacements)
             except (ValueError, struct.error, zlib.error) as exc:
@@ -1939,7 +1977,7 @@ def _fill_one(plugin, items, record_winners, *, load_order=(),
             for parent_pos, parent in required.items():
                 selected.setdefault(parent_pos, parent)
             selected[pos] = (path, _record_bytes(bytes(mm[pos:pos + 24]), built[0]))
-            out["strings"] += len(replacements)
+            out["strings"] += len(wanted[key])
             out["filled"].update(i for i, _c in wanted[key].values()
                                  if i is not None)
         # Retain only selected branches; parent records do not drag in their siblings/children.
@@ -2245,8 +2283,12 @@ def build_cht_fill(ctx, dictionary, out_path, scan=None):
         if cht is None:
             if index is not None:
                 skipped["no_dictionary_entry"] += 1
-        elif sc.parsed[gap["parsed"]]["record"]["localized"]:
-            continue  # handled by whole-table resource fills, without adding an ESP
+        elif (sc.parsed[gap["parsed"]]["record"]["localized"] and
+              gap.get("string_id") is not None):
+            # Only a real localized string ID belongs to the loose STRINGS
+            # resource path. A localized plugin can also contain inline
+            # MGEF.DNAM / ACTI.RNAM / FLOR.RNAM that needs a record override.
+            continue
         else:
             by_plugin[gap["parsed"]].append((index, gap, cht))
     # For nested CELL/WRLD/DIAL records, the verified original source must
@@ -2256,10 +2298,18 @@ def build_cht_fill(ctx, dictionary, out_path, scan=None):
     winning_cache = {}
     built = [(sc.parsed[position], _fill_one(
         sc.parsed[position], items, winners, load_order=order,
-        winning_cache=winning_cache))
+        winning_cache=winning_cache, localized_lookup=sc.strings.lookup,
+        dictionary=usable))
              for position, items in sorted(by_plugin.items())]
-    for _p, b in built:
-        skipped["records"].extend(b["skipped"])
+    record_refusals = defaultdict(list)
+    for p, result in built:
+        skipped["records"].extend(result["skipped"])
+        for entry in result["skipped"]:
+            formid = entry.get("formid")
+            if formid:
+                record_refusals[(p["name"].casefold(), formid)].append(entry["reason"])
+            elif entry.get("plugin"):
+                record_refusals[(p["name"].casefold(), None)].append(entry["reason"])
     built = [(p, b) for p, b in built if b["records"]]
     resources = _resource_fills(sc, usable)
     files, filled = [], set()
@@ -2293,6 +2343,43 @@ def build_cht_fill(ctx, dictionary, out_path, scan=None):
     for resource in resource_files:
         counts[resource["surface"]] = (
             counts.get(resource["surface"], 0) + resource["strings"])
+    # Account for every remaining runtime gap. In particular, a usable
+    # dictionary key must never disappear between candidate selection,
+    # localized-table preparation, record emission and final scan projection.
+    rejected_by_text = {row["en"]: row["reason"] for row in rejected}
+    skipped_gaps, reasons, by_mod = [], defaultdict(int), defaultdict(lambda: defaultdict(int))
+    for index, gap in enumerate(sc.gaps):
+        if index in filled:
+            continue
+        text = gap["text"]
+        if text in usable:
+            if gap["surface"] != "plugin_text":
+                reason = "resource not emitted or source text mismatch"
+            elif gap.get("string_id") is not None:
+                reason = "localized STRINGS resource not emitted or ID missing"
+            else:
+                parsed = sc.parsed[gap["parsed"]]
+                refusals = record_refusals.get(
+                    (parsed["name"].casefold(), gap["formid"]), ())
+                refusals = refusals or record_refusals.get(
+                    (parsed["name"].casefold(), None), ())
+                reason = "; ".join(dict.fromkeys(refusals)) if refusals else (
+                    "plugin record not emitted despite usable dictionary")
+        elif text in rejected_by_text:
+            reason = "dictionary rejected: " + rejected_by_text[text]
+        else:
+            reason = "no_dictionary_entry"
+        item = {k: gap.get(k) for k in (
+            "mod", "plugin", "formid", "record", "subrecord", "n",
+            "surface", "text", "string_id", "strings_path")}
+        item["reason"] = reason
+        skipped_gaps.append(item)
+        reasons[reason] += 1
+        by_mod[gap["mod"]][reason] += 1
+    skipped["gaps"] = skipped_gaps
+    skipped["by_reason"] = dict(sorted(reasons.items()))
+    skipped["by_mod"] = {name: dict(sorted(counts.items()))
+                         for name, counts in sorted(by_mod.items())}
     skipped["localized"] = dict(skipped["localized"])
     skipped["unsupported_record"] = dict(skipped["unsupported_record"])
     return {"files": files, "resource_files": resource_files, "surface_strings": counts,
