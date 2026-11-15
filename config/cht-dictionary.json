@@ -3756,6 +3756,9 @@
     "<font size='18'> ig t  a k\r\n</font>\r\n\r\n<!--To Translators: This spells 'Fight Back\" with EVGSirenDaydream2-->": "<font size='18'> ig t  a k\r\n</font>\r\n\r\n<!--To Translators: This spells 'Fight Back\" with EVGSirenDaydream2-->（拼字謎題殘片：與另一張紙條疊合閱讀）",
     "<font size='18'>f  h  b c\r\n</font>\r\n\r\n<!--To Translators: This spells 'Fight Back\" with EVGSirenDaydream3-->": "<font size='18'>f  h  b c\r\n</font>\r\n\r\n<!--To Translators: This spells 'Fight Back\" with EVGSirenDaydream3-->（拼字謎題殘片：與另一張紙條疊合閱讀）",
     "Fury_Rampage Stack Enemy": "Fury_Rampage 敵人疊層",
+    "You are Cold, which reduces your total Health and causes you to move more slowly. Warm up near a fire or move to a warmer area. An icon near the compass will appear while your temperature changes. Slow down how quickly you become cold by wearing armor with high Warmth, eating hot soup, or holding a torch.": "你正處於寒冷狀態，生命值上限會降低，移動速度也會變慢。靠近火源取暖，或前往較溫暖的地區。當體溫變化時，羅盤旁會顯示圖示。穿著保暖度較高的護甲、喝熱湯或手持火把，可以減緩受寒的速度。",
+    "You are Fatigued, which reduces your total available Magicka and decreases how quickly you recover Magicka and Stamina, and the effectiveness of potions. Sleep in a bed to reduce your Fatigue. Sleeping indoors allows for more restful sleep than sleeping outdoors.": "你正處於疲勞狀態，可用法力總量會降低，法力與精力的恢復速度及藥水效果也會減弱。睡在床上可減輕疲勞。在室內睡覺比在戶外更能獲得充分休息。",
+    "You are Hungry, which reduces your total Stamina and affects how quickly you can attack with weapons. Eat food to reduce your Hunger. Cooked meals are better at restoring hunger than raw, uncooked food. Eating raw meat may lead to contracting food poisoning.": "你正處於飢餓狀態，精力總量會降低，武器攻擊速度也會受到影響。進食可減輕飢餓。熟食比未烹調的食物更能緩解飢餓。食用生肉可能導致食物中毒。",
     "SKY UI": "SkyUI 介面"
   }
 }
