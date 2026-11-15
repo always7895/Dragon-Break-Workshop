@@ -376,6 +376,111 @@ with open(status, "w", encoding="ascii") as out:
 '''
 
 
+
+def _windows_descendant_handles(root_pid):
+    """Pin waitable child handles before a taskkill /T can reap the parent."""
+    import ctypes
+    from ctypes import wintypes
+
+    class ProcessEntry(ctypes.Structure):
+        _fields_ = [
+            ("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD),
+            ("th32ProcessID", wintypes.DWORD), ("th32DefaultHeapID", ctypes.c_size_t),
+            ("th32ModuleID", wintypes.DWORD), ("cntThreads", wintypes.DWORD),
+            ("th32ParentProcessID", wintypes.DWORD), ("pcPriClassBase", wintypes.LONG),
+            ("dwFlags", wintypes.DWORD), ("szExeFile", wintypes.WCHAR * 260),
+        ]
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateToolhelp32Snapshot.argtypes = (wintypes.DWORD, wintypes.DWORD)
+    kernel.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    for name in ("Process32FirstW", "Process32NextW"):
+        getattr(kernel, name).argtypes = (wintypes.HANDLE, ctypes.POINTER(ProcessEntry))
+        getattr(kernel, name).restype = wintypes.BOOL
+    kernel.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    kernel.OpenProcess.restype = wintypes.HANDLE
+    kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
+    kernel.WaitForSingleObject.argtypes = (wintypes.HANDLE, wintypes.DWORD)
+    kernel.WaitForSingleObject.restype = wintypes.DWORD
+    kernel.TerminateProcess.argtypes = (wintypes.HANDLE, wintypes.UINT)
+    kernel.TerminateProcess.restype = wintypes.BOOL
+
+    snapshot = kernel.CreateToolhelp32Snapshot(0x2, 0)
+    if snapshot == ctypes.c_void_p(-1).value:
+        raise ctypes.WinError(ctypes.get_last_error())
+    parents = {}
+    try:
+        entry = ProcessEntry()
+        entry.dwSize = ctypes.sizeof(entry)
+        ok = kernel.Process32FirstW(snapshot, ctypes.byref(entry))
+        while ok:
+            parents[int(entry.th32ProcessID)] = int(entry.th32ParentProcessID)
+            ok = kernel.Process32NextW(snapshot, ctypes.byref(entry))
+        if ctypes.get_last_error() != 18:  # ERROR_NO_MORE_FILES
+            raise ctypes.WinError(ctypes.get_last_error())
+    finally:
+        kernel.CloseHandle(snapshot)
+
+    owned = {root_pid}
+    for _ in range(len(parents)):
+        expanded = owned | {pid for pid, parent in parents.items() if parent in owned}
+        if expanded == owned:
+            break
+        owned = expanded
+    handles = []
+    try:
+        for pid in owned - {root_pid}:
+            handle = kernel.OpenProcess(0x00100001, False, pid)  # SYNCHRONIZE | TERMINATE
+            if handle:
+                handles.append(handle)
+            elif ctypes.get_last_error() != 87:  # Already exited
+                raise ctypes.WinError(ctypes.get_last_error())
+    except BaseException:
+        for handle in handles:
+            kernel.CloseHandle(handle)
+        raise
+    return kernel, handles
+
+
+def _stop_windows_tree(proc):
+    """Do not return while an owned descendant can still hold synthesis.log."""
+    import ctypes
+    try:
+        kernel, children = _windows_descendant_handles(proc.pid)
+    except BaseException:
+        if proc.poll() is None:
+            terminate_tree(proc.pid, runner=subprocess.run, timeout=20)
+            proc.wait(timeout=30)
+        raise
+    try:
+        if proc.poll() is None:
+            try:
+                terminate_tree(proc.pid, runner=subprocess.run, timeout=20)
+            except (OSError, subprocess.TimeoutExpired):
+                pass  # Individually terminate and join the captured children below.
+        for child in children:
+            state = kernel.WaitForSingleObject(child, 0)
+            if state == 0x102:  # WAIT_TIMEOUT
+                if not kernel.TerminateProcess(child, 1):
+                    error = ctypes.get_last_error()  # Before any other WinAPI call.
+                    # taskkill may already be terminating this child (ERROR_ACCESS_DENIED).
+                    # The bounded final wait below must still prove it has exited.
+                    if error != 5:
+                        raise ctypes.WinError(error)
+            elif state != 0:  # WAIT_OBJECT_0
+                raise RuntimeError("cannot inspect timed-out Synthesis child")
+        if proc.poll() is None:
+            proc.kill()
+        proc.wait(timeout=30)
+        deadline = time.monotonic() + 30
+        for child in children:
+            remaining = max(0, int((deadline - time.monotonic()) * 1000))
+            if kernel.WaitForSingleObject(child, remaining) != 0:
+                raise RuntimeError("timed-out Synthesis descendant did not exit")
+    finally:
+        for child in children:
+            kernel.CloseHandle(child)
+
 def _execute(ctx, exe, args, env, timeout, log):
     # Place the script/status in the private run directory, not in the snapshot.
     with tempfile.TemporaryDirectory(prefix="synthesis-shim-", dir=ctx.mo2 / "modops") as temp:
@@ -390,11 +495,10 @@ def _execute(ctx, exe, args, env, timeout, log):
         try:
             code = proc.wait(timeout=timeout)
         except BaseException:
-            if proc.poll() is None:
-                if os.name == "nt":
-                    terminate_tree(proc.pid, runner=subprocess.run, timeout=20)
-                else:
-                    os.killpg(proc.pid, signal.SIGKILL)
+            if os.name == "nt":
+                _stop_windows_tree(proc)
+            elif proc.poll() is None:
+                os.killpg(proc.pid, signal.SIGKILL)
                 proc.wait(timeout=30)
             raise
         if code:

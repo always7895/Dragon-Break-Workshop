@@ -26,6 +26,8 @@ mode = settings.get('mode', 'ok')
 if profile['UpdateLoadOrderAfterRun'] or profile['IgnoreMissingMods']:
     raise RuntimeError('unsafe profile')
 if mode == 'timeout':
+    if settings.get('child_pid_file'):
+        pathlib.Path(settings['child_pid_file']).write_text(str(os.getpid()), encoding='ascii')
     time.sleep(10)
 if mode == 'missing':
     sys.exit(0)
@@ -455,12 +457,77 @@ class LockedSynthesisSmoke(FakeMO2, unittest.TestCase):
     def test_timeout_preserves_prior_output_and_releases_lock(self):
         self.run_patch()
         accepted = synthesis._tree(self.output)
-        self.mode("timeout")
-        self.config["timeout_seconds"] = 0.2
+        child_pid_file = self.base / "timeout-child.pid"
+        self.mode("timeout", child_pid_file=str(child_pid_file))
+        self.config["timeout_seconds"] = 1.0
         with self.assertRaises(subprocess.TimeoutExpired):
             self.run_patch()
         self.assertEqual(accepted, synthesis._tree(self.output))
         self.assertFalse((self.mo2 / "modops" / synthesis.LOCK_NAME).exists())
+        self.assertTrue(child_pid_file.is_file(), "timeout did not reach the log-writing child")
+        if os.name == "nt":
+            self.assertIsNone(synthesis._process_start(int(child_pid_file.read_text(encoding="ascii"))))
+        # On Windows, rename fails with WinError 32 if the shim/child still owns this log.
+        logs = list(self.ctx.backup.glob("snapshot-*/synthesis.log"))
+        self.assertTrue(logs)
+        for log in logs:
+            probe = log.with_name(log.name + ".probe")
+            log.rename(probe)
+            probe.rename(log)
+
+    @unittest.skipUnless(os.name == "nt", "Windows process termination semantics")
+    def test_timeout_child_already_terminating_access_denied(self):
+        """ERROR_ACCESS_DENIED from TerminateProcess must not mask TimeoutExpired."""
+        import ctypes
+
+        (self.mo2 / "modops").mkdir()
+        child_handle = 12345  # A mocked HANDLE; never touches a real process.
+        last_error = {"code": 0}
+        error_reads = []
+        waits = []
+        kernel = mock.Mock()
+
+        def wait_for_child(handle, timeout_ms):
+            self.assertEqual(child_handle, handle)
+            waits.append(timeout_ms)
+            last_error["code"] = 87  # Simulate an unrelated WinAPI error.
+            return 0x102 if timeout_ms == 0 else 0  # Exit during the final wait.
+
+        def already_terminating(handle, exit_code):
+            self.assertEqual((child_handle, 1), (handle, exit_code))
+            last_error["code"] = 5  # ERROR_ACCESS_DENIED from this exact call.
+            return 0
+
+        def get_last_error():
+            error_reads.append(last_error["code"])
+            return last_error["code"]
+
+        kernel.WaitForSingleObject.side_effect = wait_for_child
+        kernel.TerminateProcess.side_effect = already_terminating
+        parent = mock.Mock(pid=424242)
+        parent.poll.return_value = None
+        parent.wait.side_effect = [
+            subprocess.TimeoutExpired("offline fake", 0.2), 0,
+        ]
+        with mock.patch.object(synthesis.subprocess, "Popen", return_value=parent), \
+             mock.patch.object(synthesis, "_windows_descendant_handles",
+                               return_value=(kernel, [child_handle])), \
+             mock.patch.object(synthesis, "terminate_tree") as taskkill, \
+             mock.patch.object(ctypes, "get_last_error", side_effect=get_last_error):
+            with self.assertRaises(subprocess.TimeoutExpired):
+                synthesis._execute(self.ctx, "offline-fake.exe", [], {}, 0.2,
+                                   self.base / "synthesis.log")
+
+        self.assertEqual([5], error_reads, "read TerminateProcess error immediately")
+        self.assertEqual(2, len(waits), "only initial probe and bounded final wait")
+        self.assertEqual(0, waits[0])
+        self.assertGreater(waits[1], 0)
+        kernel.TerminateProcess.assert_called_once_with(child_handle, 1)
+        kernel.CloseHandle.assert_called_once_with(child_handle)
+        taskkill.assert_called_once()
+        parent.kill.assert_called_once()
+        self.assertEqual(2, parent.wait.call_count)
+        self.assertEqual([], list((self.mo2 / "modops").glob("synthesis-shim-*")))
 
     def test_corrupt_accepted_output_is_not_certified_current(self):
         self.run_patch()
