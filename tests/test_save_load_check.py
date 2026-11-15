@@ -18,6 +18,8 @@ class FakeClock:
     def __init__(self):
         self.now = 0.0
         self.base = time.time()
+        self.sleeps = []
+        self.on_advance = None
 
     def monotonic(self):
         return self.now
@@ -26,7 +28,10 @@ class FakeClock:
         return self.base + self.now
 
     def sleep(self, seconds):
+        self.sleeps.append(seconds)
         self.now += seconds
+        if self.on_advance is not None:
+            self.on_advance()
 
 
 class FakeConsole:
@@ -38,33 +43,60 @@ class FakeConsole:
         self.lose_at = lose_at
         self.sent = 0
         self.commands = []
+        self.keys = []
         self.buffer = []
         self.in_console = False
+        self.close_blocked = False
+        self.load_keeps_console = False
+        self.ready_for_load = False
+        self.gray_panel = False
+        self.delayed_save_seconds = 0
+        self.pending_save_at = None
+
+    def _write_save(self):
+        self.ess.parent.mkdir(parents=True, exist_ok=True)
+        self.ess.write_bytes(b"save contents" * 4000)
+        (self.ess.parent / (wq.QA_SAVE_NAME + ".skse")).write_bytes(b"cosave")
+        stamp = self.clock.epoch() + 0.5
+        for name in (wq.QA_SAVE_NAME + ".ess", wq.QA_SAVE_NAME + ".skse"):
+            path = self.ess.parent / name
+            import os
+            os.utime(path, (stamp, stamp))
+
+    def finish_pending_save(self):
+        if self.pending_save_at is not None and self.clock.now >= self.pending_save_at:
+            self.pending_save_at = None
+            self._write_save()
 
     def guard(self):
+        if self.lose_at == "after_open" and self.in_console:
+            raise wq.ForegroundLost("Skyrim focus lost after Grave")
+        if (self.lose_at == "after_save_enter" and self.commands and
+                self.commands[-1] == "save " + wq.QA_SAVE_NAME):
+            raise wq.ForegroundLost("Skyrim focus lost after save Enter")
         if self.lose_at == "save" and not self.commands:
             raise wq.ForegroundLost("Skyrim focus lost during save")
-        if self.lose_at == "load" and self.commands and not self.in_console:
+        if self.lose_at == "load" and self.ready_for_load and not self.in_console:
             raise wq.ForegroundLost("Skyrim focus lost during load")
 
     def key(self, name, hold_ms=80):
         self.guard()
         self.sent += 1
+        self.keys.append(name)
         if name == "Grave":
-            self.in_console = not self.in_console
+            if not (self.close_blocked and self.in_console and self.commands):
+                self.in_console = not self.in_console
         elif name == "Enter":
             command = "".join(self.buffer)
             self.commands.append(command)
             self.buffer = []
+            if command == "load " + wq.QA_SAVE_NAME and not self.load_keeps_console:
+                self.in_console = False  # the engine normally closes menus on load
             if command == "save " + wq.QA_SAVE_NAME and self.make_save:
-                self.ess.parent.mkdir(parents=True, exist_ok=True)
-                self.ess.write_bytes(b"save contents" * 4000)
-                (self.ess.parent / (wq.QA_SAVE_NAME + ".skse")).write_bytes(b"cosave")
-                stamp = self.clock.epoch() + 0.5
-                for name in (wq.QA_SAVE_NAME + ".ess", wq.QA_SAVE_NAME + ".skse"):
-                    path = self.ess.parent / name
-                    import os
-                    os.utime(path, (stamp, stamp))
+                if self.delayed_save_seconds:
+                    self.pending_save_at = self.clock.now + self.delayed_save_seconds
+                else:
+                    self._write_save()
         elif name == "Space":
             self.buffer.append(" ")
         else:
@@ -76,12 +108,24 @@ class FakeConsole:
         self.buffer.append("_" if names[-1] == "Minus" else names[-1].upper())
 
 
-def sample_frame(label):
-    cells = [35.0 + (index % 16) * 2.0 for index in range(144)]
+def sample_frame(label, *, console=False, night=False, gray_panel=False):
+    """Synthetic 16x9 world: moving when closed, paused for a console."""
+    cells = ([12.5 + (index % 16) * 0.5 for index in range(144)] if night
+             else [35.0 + (index % 16) * 2.0 for index in range(144)])
+    if label.endswith("console-before-motion") and not console:
+        # Nonuniform idle/motion frame, >3x the 0.48 stationary noise floor.
+        cells = [value + (4.0 if index % 2 == 0 else 0.0)
+                 for index, value in enumerate(cells)]
+    if console:
+        opacity = 8.0 if night else 18.0
+        cells = [(0.5 * value + 20.0) if gray_panel and index >= 16 * 5
+                 else max(0.0, value - opacity) if index >= 16 * 5 else value
+                 for index, value in enumerate(cells)]
     if label == "save-check-post-20s":
         cells = [value + 1.0 for value in cells]
     return {"path": "fake/" + label + ".png",
-            "image": {"mean_luma": 65.0, "spread_luma": 30.0,
+            "image": {"mean_luma": round(sum(cells) / len(cells), 2),
+                      "spread_luma": 5.0 if night else 30.0,
                       "grid_size": [16, 9], "grid": cells}}
 
 
@@ -95,11 +139,16 @@ class SaveLoadOffline(unittest.TestCase):
         self.clock = FakeClock()
         self.ess = self.ctx.profile_dir / "saves" / (wq.QA_SAVE_NAME + ".ess")
         self.sender = FakeConsole(self.ess, self.clock)
+        self.clock.on_advance = self.sender.finish_pending_save
         self.frames = []
+        self.night = False
 
     def capture(self, label):
         self.frames.append(label)
-        return sample_frame(label)
+        if label == "save-check-before-load":
+            self.sender.ready_for_load = True
+        return sample_frame(label, console=self.sender.in_console, night=self.night,
+                            gray_panel=self.sender.gray_panel)
 
     def run_check(self, *, signal=True, **kwargs):
         def load_signal(_at):
@@ -113,7 +162,7 @@ class SaveLoadOffline(unittest.TestCase):
             capture=self.capture, cpu_seconds=lambda: 100 + self.clock.now,
             load_signal=load_signal, clock=self.clock.monotonic,
             sleep=self.clock.sleep, epoch=self.clock.epoch,
-            save_timeout=3, load_timeout=8, post_seconds=20, **kwargs)
+            save_timeout=8, load_timeout=8, post_seconds=20, **kwargs)
 
     def test_pass_save_stable_reload_world_for_20s_and_cleanup(self):
         other = self.ess.parent / "MyRealSave.ess"
@@ -134,11 +183,460 @@ class SaveLoadOffline(unittest.TestCase):
         self.assertEqual(b"untouched", other.read_bytes())
         self.assertEqual(2, len(result["cleanup"]["removed"]))
 
+    def test_console_evidence_paths_and_settle_timing_on_pass(self):
+        result = self.run_check()
+        self.assertEqual("PASS", result["status"], result)
+        for verb in ("save", "load"):
+            evidence = result["commands"][verb]
+            self.assertEqual("SENT", evidence["status"])
+            self.assertEqual("COMMAND_SUBMITTED", evidence["reason"])
+            for step in ("before", "open", "typed", "after_enter"):
+                self.assertEqual(
+                    f"fake/save-check-{verb}-console-{step.replace('_', '-')}.png",
+                    evidence["screenshots"][step])
+                self.assertIn(step + "_capture_s", evidence["timings"])
+            self.assertGreaterEqual(evidence["open_grid_delta"],
+                                    evidence["console_open_proof"]["threshold"])
+            self.assertLess(evidence["open_signed_grid_delta"], 0)
+            self.assertEqual("darkening", evidence["console_open_proof"]["direction"])
+            self.assertGreaterEqual(evidence["timings"]["open_settle_s"], 0.6)
+            self.assertGreaterEqual(evidence["timings"]["after_enter_settle_s"], 1.0)
+            for key in ("open_key_s", "enter_key_s", "total_s"):
+                self.assertIn(key, evidence["timings"])
+            if verb == "save":
+                self.assertEqual("guarded_grave_verified", evidence["close_strategy"])
+                self.assertTrue(evidence["console_close_proof"]["closed"])
+                self.assertIn("close_key_s", evidence["timings"])
+                self.assertIn("close_settle_s", evidence["timings"])
+                self.assertIn("closed", evidence["screenshots"])
+            else:
+                self.assertEqual("load_auto_close_verify_after_world",
+                                 evidence["close_strategy"])
+                self.assertNotIn("close_key_s", evidence["timings"])
+                self.assertTrue(evidence["console_close_proof"]["after_load"]["closed"])
+                self.assertTrue(evidence["console_close_proof"]["post_20s"]["closed"])
+            self.assertGreaterEqual(evidence["timings"]["typing_s"],
+                                    0.04 * (len(verb + " " + wq.QA_SAVE_NAME) - 1) - 0.001)
+        self.assertIn("save-check-save-console-typed", self.frames)
+        self.assertIn("save-check-load-console-after-enter", self.frames)
+
+    def test_console_does_not_open_refuses_without_typing(self):
+        original = self.capture
+
+        def no_open_change(label):
+            if label.endswith(("console-open", "console-open-paused")):
+                return sample_frame("save-check-save-console-before")
+            return original(label)
+
+        self.capture = no_open_change
+        result = self.run_check()
+        self.assertEqual(("UNVERIFIED", "SAVE_INPUT_CONSOLE_NOT_OPEN"),
+                         (result["status"], result["reason"]))
+        evidence = result["commands"]["save"]
+        self.assertEqual(("REFUSED", "CONSOLE_NOT_OPEN"),
+                         (evidence["status"], evidence["reason"]))
+        self.assertEqual(0.0, evidence["open_grid_delta"])
+        self.assertEqual(1, self.sender.sent)  # Grave only; no typed keys or Enter
+        self.assertEqual([], self.sender.commands)
+        self.assertNotIn("typed", evidence["screenshots"])
+        self.assertFalse(self.ess.exists())
+
+    def test_already_open_console_brightens_on_grave_and_refuses_without_typing(self):
+        # An already-open console is paused BEFORE the first Grave: no toggle.
+        self.sender.in_console = True
+        result = self.run_check()
+        self.assertEqual(("UNVERIFIED", "SAVE_INPUT_CONSOLE_STATE_UNCERTAIN"),
+                         (result["status"], result["reason"]))
+        evidence = result["commands"]["save"]
+        self.assertEqual(("REFUSED", "CONSOLE_STATE_UNCERTAIN"),
+                         (evidence["status"], evidence["reason"]))
+        self.assertFalse(evidence["before_world_proof"]["verified"])
+        self.assertEqual(0.0, evidence["before_world_proof"]["grid_delta"])
+        self.assertIsNone(evidence["console_open_proof"])
+        self.assertEqual([], self.sender.keys)  # even Grave must not be sent
+        self.assertEqual([], self.sender.commands)
+        self.assertFalse(self.ess.exists())
+
+    def test_night_dark_gray_console_already_open_darkens_on_close_no_input(self):
+        # The old signed-darkening proof would have *accepted* the first
+        # Grave CLOSING a light-gray panel over a dark Riverwood scene.
+        self.night = True
+        self.sender.gray_panel = True
+        self.sender.in_console = True
+        opened = sample_frame("gray-open", console=True, night=True, gray_panel=True)
+        closed = sample_frame("gray-closed", console=False, night=True)
+        signed = sum(a - b for a, b in zip(closed["image"]["grid"],
+                                          opened["image"]["grid"])) / 144
+        self.assertLess(signed, -1.5)  # closing panel darkens the night scene
+        result = self.run_check()
+        self.assertEqual(("UNVERIFIED", "SAVE_INPUT_CONSOLE_STATE_UNCERTAIN"),
+                         (result["status"], result["reason"]))
+        evidence = result["commands"]["save"]
+        self.assertFalse(evidence["before_world_proof"]["verified"])
+        self.assertEqual([], self.sender.keys)
+        self.assertEqual([], self.sender.commands)
+        self.assertFalse(self.ess.exists())
+
+    def test_night_dark_gray_panel_opens_and_closes_without_colour_assumption(self):
+        self.night = True
+        self.sender.gray_panel = True
+        result = self.run_check()
+        self.assertEqual("PASS", result["status"], result)
+        evidence = result["commands"]["save"]
+        self.assertEqual("brightening", evidence["console_open_proof"]["direction"])
+        self.assertGreater(evidence["open_signed_grid_delta"], 0)
+        self.assertTrue(evidence["before_world_proof"]["verified"])
+        self.assertEqual("OPEN_PROOF", evidence["console_open_proof"]["reason"])
+        self.assertTrue(evidence["console_close_proof"]["closed"])
+
+    def test_world_idle_motion_must_be_proven_before_first_grave(self):
+        original = self.capture
+
+        def frozen_before(label):
+            if label.endswith("console-before-motion"):
+                return sample_frame("save-check-save-console-before")
+            return original(label)
+
+        self.capture = frozen_before
+        result = self.run_check()
+        self.assertEqual(("UNVERIFIED", "SAVE_INPUT_CONSOLE_STATE_UNCERTAIN"),
+                         (result["status"], result["reason"]))
+        self.assertEqual(0.0, result["commands"]["save"]["before_world_proof"]["grid_delta"])
+        self.assertEqual([], self.sender.keys)
+        self.assertFalse(self.ess.exists())
+
+    def test_world_noise_048_cannot_establish_pre_grave_motion(self):
+        original = self.capture
+
+        def noisy_before(label):
+            if label.endswith("console-before-motion"):
+                frame = sample_frame("save-check-save-console-before")
+                frame["image"]["grid"] = [v + 0.48 for v in frame["image"]["grid"]]
+                frame["image"]["mean_luma"] += 0.48
+                return frame
+            return original(label)
+
+        self.capture = noisy_before
+        result = self.run_check()
+        self.assertEqual(("UNVERIFIED", "SAVE_INPUT_CONSOLE_STATE_UNCERTAIN"),
+                         (result["status"], result["reason"]))
+        self.assertLess(result["commands"]["save"]["before_world_proof"]["grid_delta"], 1.5)
+        self.assertEqual([], self.sender.keys)
+
+    def test_console_remains_animated_after_grave_refuses_typing(self):
+        original = self.capture
+
+        def animated_console(label):
+            if label.endswith("console-open-paused"):
+                frame = original(label)
+                frame["image"]["grid"] = [v + (4.0 if index % 2 else 0.0)
+                                          for index, v in enumerate(frame["image"]["grid"])]
+                frame["image"]["mean_luma"] += 2.0
+                return frame
+            return original(label)
+
+        self.capture = animated_console
+        result = self.run_check()
+        self.assertEqual(("UNVERIFIED", "SAVE_INPUT_CONSOLE_STATE_UNCERTAIN"),
+                         (result["status"], result["reason"]))
+        self.assertGreater(result["commands"]["save"]["console_open_proof"]
+                           ["paused_grid_delta"], 1.44)
+        self.assertEqual(["Grave"], self.sender.keys)
+        self.assertEqual([], self.sender.commands)
+
+    def test_real_darker_open_panel_proceeds_and_closes(self):
+        result = self.run_check()
+        self.assertEqual("PASS", result["status"], result)
+        evidence = result["commands"]["save"]
+        self.assertEqual("darkening", evidence["console_open_proof"]["direction"])
+        self.assertLess(evidence["open_signed_grid_delta"], 0)
+        self.assertEqual("guarded_grave_verified", evidence["close_strategy"])
+        self.assertTrue(evidence["console_close_proof"]["closed"])
+        self.assertEqual("fake/save-check-save-console-closed.png",
+                         evidence["screenshots"]["closed"])
+        self.assertFalse(self.sender.in_console)
+
+    def test_night_luma_console_panel_passes_below_old_twelve_gate(self):
+        # A translucent panel over the lower four grid rows of a night scene.
+        self.night = True
+        result = self.run_check()
+        self.assertEqual("PASS", result["status"], result)
+        evidence = result["commands"]["save"]
+        delta = evidence["open_grid_delta"]
+        self.assertGreater(delta, 2.8)
+        self.assertLess(delta, 7.3)
+        self.assertLess(delta, wq.WORLD_MIN_GRID_CHANGE)
+        self.assertLess(evidence["open_signed_grid_delta"], 0)
+        self.assertGreater(delta, evidence["console_open_proof"]["threshold"])
+        self.assertGreater(evidence["console_open_proof"]["threshold"],
+                           3 * wq.CONSOLE_STILL_GRID_NOISE)
+
+    def test_stationary_noise_floor_cannot_prove_console_open(self):
+        original = self.capture
+
+        def noisy_open(label):
+            if label.endswith(("console-open", "console-open-paused")):
+                frame = sample_frame("save-check-save-console-before")
+                frame["image"]["grid"] = [v - 0.48 for v in frame["image"]["grid"]]
+                frame["image"]["mean_luma"] -= 0.48
+                return frame
+            return original(label)
+
+        self.capture = noisy_open
+        result = self.run_check()
+        self.assertEqual(("UNVERIFIED", "SAVE_INPUT_CONSOLE_NOT_OPEN"),
+                         (result["status"], result["reason"]))
+        self.assertLess(result["commands"]["save"]["open_grid_delta"], 1.5)
+        self.assertEqual(["Grave"], self.sender.keys)
+        self.assertEqual([], self.sender.commands)
+
+    def test_save_close_still_open_blocks_pass_and_cleans_exact_qa_files(self):
+        self.sender.close_blocked = True
+        result = self.run_check()
+        self.assertEqual(("UNVERIFIED", "SAVE_INPUT_CONSOLE_LEFT_OPEN"),
+                         (result["status"], result["reason"]))
+        evidence = result["commands"]["save"]
+        self.assertEqual(("REFUSED", "CONSOLE_LEFT_OPEN"),
+                         (evidence["status"], evidence["reason"]))
+        self.assertEqual("guarded_grave_verified", evidence["close_strategy"])
+        self.assertFalse(evidence["console_close_proof"]["closed"])
+        self.assertTrue(evidence["screenshots"]["closed"])
+        self.assertEqual(["save " + wq.QA_SAVE_NAME], self.sender.commands)
+        self.assertTrue(self.sender.in_console)
+        self.assertFalse(self.ess.exists())
+        self.assertFalse(self.ess.with_suffix(".skse").exists())
+
+    def test_load_does_not_send_trailing_grave_and_checks_closed_world(self):
+        result = self.run_check()
+        self.assertEqual("PASS", result["status"], result)
+        load = result["commands"]["load"]
+        self.assertEqual("load_auto_close_verify_after_world", load["close_strategy"])
+        self.assertEqual(3, self.sender.keys.count("Grave"))  # 2 save, 1 load
+        self.assertNotIn("close_key_s", load["timings"])
+        self.assertNotIn("closed", load["screenshots"])
+        self.assertTrue(load["console_close_proof"]["after_load"]["closed"])
+        self.assertTrue(load["console_close_proof"]["post_20s"]["closed"])
+        self.assertFalse(self.sender.in_console)
+
+    def test_load_that_keeps_console_open_blocks_pass_without_grave(self):
+        self.sender.load_keeps_console = True
+        result = self.run_check()
+        self.assertEqual(("FAIL", "CONSOLE_LEFT_OPEN"),
+                         (result["status"], result["reason"]))
+        load = result["commands"]["load"]
+        self.assertEqual("SENT", load["status"])
+        self.assertFalse(load["console_close_proof"]["after_load"]["closed"])
+        self.assertEqual(3, self.sender.keys.count("Grave"))
+        self.assertTrue(self.sender.in_console)
+        self.assertFalse(self.ess.exists())
+
+    def test_console_reappearing_after_load_blocks_pass_at_final_frame(self):
+        original = self.capture
+
+        def console_returns(label):
+            if label == "save-check-post-20s":
+                return sample_frame(label, console=True)
+            return original(label)
+
+        self.capture = console_returns
+        result = self.run_check()
+        self.assertEqual(("FAIL", "CONSOLE_LEFT_OPEN"),
+                         (result["status"], result["reason"]))
+        close = result["commands"]["load"]["console_close_proof"]
+        self.assertTrue(close["after_load"]["closed"])
+        self.assertFalse(close["post_20s"]["closed"])
+        self.assertEqual(3, self.sender.keys.count("Grave"))
+
+    def test_console_open_frame_without_saved_image_refuses(self):
+        original = self.capture
+
+        def no_image_path(label):
+            frame = original(label)
+            if label.endswith("console-open"):
+                frame.pop("path", None)
+            return frame
+
+        self.capture = no_image_path
+        result = self.run_check()
+        self.assertEqual(("UNVERIFIED", "SAVE_INPUT_CONSOLE_NOT_OPEN"),
+                         (result["status"], result["reason"]))
+        self.assertIsNone(result["commands"]["save"]["screenshots"]["open"])
+        self.assertEqual([], self.sender.commands)
+        self.assertEqual(1, self.sender.sent)
+
+    def test_console_open_empty_image_path_refuses_before_typing(self):
+        original = self.capture
+
+        def empty_path(label):
+            frame = original(label)
+            if label.endswith("console-open"):
+                frame["path"] = ""
+            return frame
+
+        self.capture = empty_path
+        result = self.run_check()
+        self.assertEqual(("UNVERIFIED", "SAVE_INPUT_CONSOLE_NOT_OPEN"),
+                         (result["status"], result["reason"]))
+        self.assertEqual([], self.sender.commands)
+        self.assertEqual(["Grave"], self.sender.keys)
+
+    def test_foreground_lost_during_open_settle_refuses_without_typing(self):
+        self.sender.lose_at = "after_open"
+        result = self.run_check()
+        self.assertEqual(("UNVERIFIED", "SAVE_INPUT_REFUSED_FOREGROUND"),
+                         (result["status"], result["reason"]))
+        command = result["commands"]["save"]
+        self.assertEqual("REFUSED_FOREGROUND", command["status"])
+        self.assertEqual("opening", command["phase"])
+        self.assertEqual(1, self.sender.sent)  # opening Grave only
+        self.assertEqual([], self.sender.commands)
+        self.assertFalse(self.ess.exists())
+
+    def test_console_command_whitelist_rejects_before_input(self):
+        with self.assertRaisesRegex(ValueError, "fixed QA save/load commands"):
+            wq.send_guarded_console_command(
+                self.sender, "coc riverwood", capture=self.capture,
+                epoch=self.clock.epoch, clock=self.clock.monotonic,
+                sleep=self.clock.sleep)
+        self.assertEqual(0, self.sender.sent)
+        self.assertEqual([], self.frames)
+
+    def test_interkey_sleep_applied_after_console_open(self):
+        command = "save " + wq.QA_SAVE_NAME
+        evidence = wq.send_guarded_console_command(
+            self.sender, command, capture=self.capture,
+            epoch=self.clock.epoch, clock=self.clock.monotonic, sleep=self.clock.sleep)
+        self.assertEqual("SENT", evidence["status"])
+        delays = [value for value in self.clock.sleeps if abs(value - 0.04) < 1e-9]
+        self.assertEqual(len(command) - 1, len(delays))
+        self.assertEqual([command], self.sender.commands)
+        self.assertEqual(0.6, evidence["timings"]["open_settle_s"])
+        self.assertEqual(1.0, evidence["timings"]["after_enter_settle_s"])
+
+    def test_missing_typed_frame_refuses_before_enter(self):
+        original = self.capture
+        self.capture = lambda label: ({"error": "SCREENSHOT_PREPARE_FAILED"}
+                                      if label.endswith("console-typed") else original(label))
+        result = self.run_check()
+        self.assertEqual(("UNVERIFIED", "SAVE_INPUT_CONSOLE_TYPED_EVIDENCE_MISSING"),
+                         (result["status"], result["reason"]))
+        command = result["commands"]["save"]
+        self.assertEqual("REFUSED", command["status"])
+        self.assertIsNone(command["screenshots"]["typed"])
+        self.assertEqual("SCREENSHOT_PREPARE_FAILED",
+                         command["screenshot_errors"]["typed"])
+        self.assertEqual([], self.sender.commands)
+
+    def test_missing_after_enter_screenshot_reflected_in_save_timeout(self):
+        self.sender.make_save = False
+        original = self.capture
+        self.capture = lambda label: ({"error": "capture timed out"}
+                                      if label.endswith("console-after-enter") else original(label))
+        result = self.run_check()
+        self.assertEqual(("UNVERIFIED", "QA_SAVE_CLEANUP_UNCERTAIN"),
+                         (result["status"], result["reason"]))
+        self.assertEqual("SAVE_INPUT_CONSOLE_LEFT_OPEN",
+                         result["cleanup"]["prior_reason"])
+        self.assertEqual("UNCERTAIN", result["cleanup"]["status"])
+        evidence = result["commands"]["save"]
+        self.assertEqual(("REFUSED", "CONSOLE_LEFT_OPEN"),
+                         (evidence["status"], evidence["reason"]))
+        self.assertTrue(evidence["screenshots"]["typed"])
+        self.assertIsNone(evidence["screenshots"]["after_enter"])
+        self.assertEqual("capture timed out", evidence["screenshot_errors"]["after_enter"])
+
+    def test_delayed_save_after_enter_close_proof_refusal_is_cleaned(self):
+        self.sender.close_blocked = True
+        self.sender.delayed_save_seconds = 3.0
+        foreign = self.ess.parent / "MyRealSave.ess"
+        foreign.parent.mkdir(parents=True, exist_ok=True)
+        foreign.write_bytes(b"owner data")
+        result = self.run_check()
+        self.assertEqual(("UNVERIFIED", "SAVE_INPUT_CONSOLE_LEFT_OPEN"),
+                         (result["status"], result["reason"]))
+        self.assertTrue(result["commands"]["save"]["enter_sent"])
+        self.assertEqual("VERIFIED", result["cleanup"]["status"])
+        self.assertEqual("STABLE", result["cleanup"]["save_observation"]["status"])
+        self.assertEqual(str(self.ess), result["cleanup"]["late_save_stable"])
+        self.assertEqual({str(self.ess), str(self.ess.with_suffix(".skse"))},
+                         set(result["cleanup"]["removed"]))
+        self.assertFalse(self.ess.exists())
+        self.assertFalse(self.ess.with_suffix(".skse").exists())
+        self.assertEqual(b"owner data", foreign.read_bytes())
+        # Second run cannot be blocked by a leftover test .ess.
+        self.sender = FakeConsole(self.ess, self.clock)
+        self.clock.on_advance = self.sender.finish_pending_save
+        again = self.run_check()
+        self.assertEqual("PASS", again["status"], again)
+
+    def test_delayed_save_after_enter_screenshot_failure_is_cleaned(self):
+        self.sender.delayed_save_seconds = 3.0
+        original = self.capture
+        self.capture = lambda label: ({"error": "post-Enter capture failed"}
+                                      if label.endswith("console-after-enter")
+                                      else original(label))
+        result = self.run_check()
+        self.assertEqual(("UNVERIFIED", "SAVE_INPUT_CONSOLE_LEFT_OPEN"),
+                         (result["status"], result["reason"]))
+        self.assertEqual("STABLE", result["cleanup"]["save_observation"]["status"])
+        self.assertEqual("VERIFIED", result["cleanup"]["status"])
+        self.assertFalse(self.ess.exists())
+        self.assertFalse(self.ess.with_suffix(".skse").exists())
+        self.sender = FakeConsole(self.ess, self.clock)
+        self.clock.on_advance = self.sender.finish_pending_save
+        self.capture = original
+        again = self.run_check()
+        self.assertEqual("PASS", again["status"], again)
+
+    def test_delayed_save_after_enter_foreground_loss_is_cleaned(self):
+        self.sender.delayed_save_seconds = 3.0
+        self.sender.lose_at = "after_save_enter"
+        result = self.run_check()
+        self.assertEqual(("UNVERIFIED", "SAVE_INPUT_REFUSED_FOREGROUND"),
+                         (result["status"], result["reason"]))
+        command = result["commands"]["save"]
+        self.assertTrue(command["enter_attempted"])
+        self.assertTrue(command["enter_sent"])
+        self.assertEqual("STABLE", result["cleanup"]["save_observation"]["status"])
+        self.assertEqual("VERIFIED", result["cleanup"]["status"])
+        self.assertFalse(self.ess.exists())
+        self.assertFalse(self.ess.with_suffix(".skse").exists())
+        self.assertEqual([str(self.ess), str(self.ess.with_suffix(".skse"))],
+                         result["cleanup"]["removed"])
+
+    def test_delayed_save_in_mygames_exact_paths_is_cleaned(self):
+        self.sender.delayed_save_seconds = 3.0
+        self.sender.close_blocked = True
+        global_save = self.ctx.ini / "Saves" / (wq.QA_SAVE_NAME + ".ess")
+        self.sender.ess = global_save
+        result = self.run_check()
+        self.assertEqual(("UNVERIFIED", "SAVE_INPUT_CONSOLE_LEFT_OPEN"),
+                         (result["status"], result["reason"]))
+        self.assertEqual({str(global_save), str(global_save.with_suffix(".skse"))},
+                         set(result["cleanup"]["removed"]))
+        self.assertFalse(global_save.exists())
+        self.assertFalse(global_save.with_suffix(".skse").exists())
+
+    def test_missing_save_after_enter_timeout_is_cleanup_uncertain(self):
+        self.sender.delayed_save_seconds = 30.0  # later than the 8 s cleanup horizon
+        self.sender.close_blocked = True
+        result = self.run_check()
+        self.assertEqual(("UNVERIFIED", "QA_SAVE_CLEANUP_UNCERTAIN"),
+                         (result["status"], result["reason"]))
+        self.assertEqual("UNCERTAIN", result["cleanup"]["status"])
+        self.assertEqual("SAVE_INPUT_CONSOLE_LEFT_OPEN",
+                         result["cleanup"]["prior_reason"])
+        self.assertEqual("NOT_WRITTEN", result["cleanup"]["save_observation"]["status"])
+        self.assertFalse(self.ess.exists())
+
     def test_save_never_appears_is_fail(self):
         self.sender.make_save = False
         result = self.run_check()
-        self.assertEqual(("FAIL", "SAVE_FILE_NOT_CREATED_OR_NOT_STABLE"),
+        self.assertEqual(("UNVERIFIED", "QA_SAVE_CLEANUP_UNCERTAIN"),
                          (result["status"], result["reason"]))
+        self.assertEqual("SAVE_NOT_WRITTEN_AFTER_CONSOLE_TYPED",
+                         result["cleanup"]["prior_reason"])
+        self.assertEqual("NOT_WRITTEN", result["cleanup"]["save_observation"]["status"])
         self.assertEqual(["save " + wq.QA_SAVE_NAME], self.sender.commands)
         self.assertFalse(self.ess.exists())
 
@@ -189,7 +687,10 @@ class SaveLoadOffline(unittest.TestCase):
         self.assertFalse(self.sender.commands)
 
     def test_frame_or_cpu_not_stable_blocks_pass(self):
-        self.capture = lambda label: sample_frame("save-check-before-load")
+        regular_capture = self.capture
+        self.capture = lambda label: (sample_frame("save-check-before-load")
+                                      if label in ("save-check-after-load", "save-check-post-20s")
+                                      else regular_capture(label))
         result = self.run_check()
         self.assertEqual(("FAIL", "POSTLOAD_WORLD_NOT_STABLE"),
                          (result["status"], result["reason"]))

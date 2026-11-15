@@ -699,21 +699,216 @@ def _qa_save_paths(ctx):
     )
 
 
-def send_guarded_console_command(sender, command, *, epoch=None):
-    """Type exactly a QA save/load command through the foreground/HWND-guarded scan sender.
+# Stationary night-Riverwood raw-grid movement measured 0.48 over 60 s.
+# Requiring >3x that baseline filters ordinary noise while a translucent
+# console panel with observed/simulated night delta 2.8-7.3 can be seen.
+CONSOLE_STILL_GRID_NOISE = 0.48
 
-    Shifted scancodes preserve the save's mixed case and underscore. An interrupted
-    command is never retried or directed to a different foreground window.
+
+def _console_world_motion_proof(earlier, before):
+    """A closed-world prerequisite independent of console panel colour.
+
+    Consecutive owned world frames must change by more than the observed
+    stationary-noise envelope before the first Grave is allowed. A paused
+    already-open console cannot establish that prerequisite.
+    """
+    proof = {"verified": False, "grid_delta": None, "required_delta":
+             round(3 * CONSOLE_STILL_GRID_NOISE, 3),
+             "reason": "CONSOLE_STATE_UNCERTAIN"}
+    if not (_save_check_world_frame(earlier) and _save_check_world_frame(before)):
+        return proof
+    try:
+        delta = grid_luminance_difference(earlier["image"], before["image"])
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return proof
+    proof["grid_delta"] = delta
+    proof["verified"] = delta > proof["required_delta"]
+    if proof["verified"]:
+        proof["reason"] = "WORLD_MOTION_VERIFIED"
+    return proof
+
+
+def _console_open_proof(before, after, paused, world_motion):
+    """Prove a world-to-paused-console transition regardless of panel colour.
+
+    The prerequisite is a moving world BEFORE Grave. Once Grave is sent,
+    the paired owned console frames must be still, and the toggle must
+    produce a measurable UI change above the night-calibrated noise floor.
+    A dark-gray panel can brighten a night scene; colour is diagnostic only.
+    """
+    info = {"direction": "unverified", "grid_delta": None,
+            "signed_grid_delta": None, "threshold": None,
+            "paused_grid_delta": None,
+            "pause_limit": round(3 * CONSOLE_STILL_GRID_NOISE, 3),
+            "world_motion": world_motion, "reason": "CONSOLE_STATE_UNCERTAIN"}
+    if not world_motion.get("verified"):
+        return info
+    if not (_save_check_world_frame(before) and _save_check_world_frame(after)):
+        info["reason"] = "CONSOLE_NOT_OPEN"
+        return info
+    if not _save_check_world_frame(paused):
+        return info
+    try:
+        base, shown = _paired_grids(before["image"], after["image"])
+        raw_delta = grid_luminance_difference(before["image"], after["image"])
+        signed_delta = round(sum(b - a for a, b in zip(base, shown)) / len(base), 3)
+        paused_delta = grid_luminance_difference(after["image"], paused["image"])
+        mean = before["image"]["mean_luma"]
+        threshold = round(max(1.5, min(8.0, 0.12 * mean)), 3)
+    except (KeyError, ValueError, TypeError, AttributeError):
+        return info
+    direction = ("darkening" if signed_delta < -threshold else
+                 "brightening" if signed_delta > threshold else "mixed")
+    info.update(grid_delta=raw_delta, signed_grid_delta=signed_delta,
+                paused_grid_delta=paused_delta, direction=direction,
+                threshold=threshold, noise_floor=CONSOLE_STILL_GRID_NOISE)
+    if (paused_delta > info["pause_limit"] or
+            world_motion["grid_delta"] <= 2 * paused_delta):
+        info["reason"] = "CONSOLE_STATE_UNCERTAIN"
+    elif raw_delta <= threshold:
+        info["reason"] = "CONSOLE_NOT_OPEN"
+    else:
+        info["reason"] = "OPEN_PROOF"
+    return info
+
+
+def _console_still_open_proof(before_image, opened_image, frame):
+    """Avoid a blind save-close Grave unless Enter left the panel visible."""
+    proof = {"open": False, "reason": "CONSOLE_STATE_UNCERTAIN"}
+    if not _save_check_world_frame(frame):
+        return proof
+    try:
+        baseline, opened = _paired_grids(before_image, opened_image)
+        _, current = _paired_grids(before_image, frame["image"])
+        cells = [i for i, (a, b) in enumerate(zip(baseline, opened))
+                 if abs(a - b) > 3 * CONSOLE_STILL_GRID_NOISE]
+        if len(cells) < 12:
+            return proof
+        contrast = sum(abs(opened[i] - baseline[i]) for i in cells) / len(cells)
+        open_error = sum(abs(current[i] - opened[i]) for i in cells) / len(cells)
+        baseline_error = sum(abs(current[i] - baseline[i]) for i in cells) / len(cells)
+    except (KeyError, ValueError, TypeError, AttributeError):
+        return proof
+    proof.update(open=open_error < baseline_error and open_error <= contrast * 0.5,
+                 panel_cells=len(cells), open_error=round(open_error, 3),
+                 baseline_error=round(baseline_error, 3),
+                 panel_contrast=round(contrast, 3))
+    proof["reason"] = "OPEN_PROOF" if proof["open"] else "CONSOLE_STATE_UNCERTAIN"
+    return proof
+
+
+def _console_closed_proof(before_image, open_image, frame):
+    """Colour-independent return-to-world proof on panel-sensitive cells.
+
+    The evidence must return near the original world, whether a console panel
+    brightened or darkened it. Unrelated scene changes fail closed.
+    """
+    verdict = {"closed": False, "reason": "CONSOLE_LEFT_OPEN"}
+    if not _save_check_world_frame(frame):
+        return dict(verdict, detail="CLOSED_FRAME_UNVERIFIED")
+    try:
+        original, opened = _paired_grids(before_image, open_image)
+        _, current = _paired_grids(before_image, frame["image"])
+        cells = [i for i, (a, b) in enumerate(zip(original, opened))
+                 if abs(a - b) > 3 * CONSOLE_STILL_GRID_NOISE]
+        if len(cells) < 12:
+            return dict(verdict, detail="INSUFFICIENT_PANEL_CELLS")
+        contrast = sum(abs(original[i] - opened[i]) for i in cells) / len(cells)
+        rebound = sum(abs(current[i] - opened[i]) for i in cells) / len(cells)
+        before_error = sum(abs(current[i] - original[i]) for i in cells) / len(cells)
+        open_error = sum(abs(current[i] - opened[i]) for i in cells) / len(cells)
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return dict(verdict, detail="INVALID_FRAME_GRID")
+    required = max(3 * CONSOLE_STILL_GRID_NOISE, contrast * 0.5)
+    closed = (rebound >= required and before_error < open_error and
+              before_error <= contrast * 0.5)
+    return {"closed": bool(closed), "reason": "CLOSED_VERIFIED" if closed else "CONSOLE_LEFT_OPEN",
+            "panel_cells": len(cells), "panel_contrast": round(contrast, 3),
+            "rebound": round(rebound, 3), "required_rebound": round(required, 3),
+            "baseline_error": round(before_error, 3), "open_error": round(open_error, 3)}
+
+
+def send_guarded_console_command(sender, command, *, capture=None, epoch=None,
+                                 clock=None, sleep=None):
+    """One whitelisted command, with foreground-guarded console proof before typing.
+
+    Require moving owned-world frames BEFORE the first Grave, then a
+    measurable UI transition followed by paused console frames AFTER Grave.
+    This is independent of panel colour. All uncertain cases refuse typing;
+    load never blindly toggles and saves wait for cleanup after Enter.
     """
     if command not in ("save " + QA_SAVE_NAME, "load " + QA_SAVE_NAME):
         raise ValueError("only the fixed QA save/load commands are allowed")
     epoch = epoch or time.time
-    before = sender.sent
-    entered_at = None
+    clock = clock or time.monotonic
+    sleep = sleep or time.sleep
+    kind = command.split(" ", 1)[0]
+    before_sent, start = sender.sent, clock()
+    outcome = {"status": "REFUSED", "reason": "NOT_STARTED", "command": command,
+               "command_at": None, "keys": 0, "partial": False,
+               "screenshots": {}, "timings": {}, "open_grid_delta": None,
+               "open_signed_grid_delta": None, "console_open_proof": None,
+               "console_close_proof": None, "close_strategy": None,
+               "enter_attempted": False, "enter_sent": False, "enter_clock": None}
+    phase = "pre_open"
+
+    def snapshot(step):
+        began = clock()
+        frame = capture(f"save-check-{kind}-console-{step.replace('_', '-')}") if capture else None
+        frame = frame if isinstance(frame, dict) else {"error": "CAPTURE_UNAVAILABLE"}
+        outcome["screenshots"][step] = frame.get("path")
+        if frame.get("error"):
+            outcome.setdefault("screenshot_errors", {})[step] = frame["error"]
+        outcome["timings"][step + "_capture_s"] = round(clock() - began, 3)
+        return frame
+
+    def result(status, reason):
+        outcome.update(status=status, reason=reason, keys=sender.sent - before_sent,
+                       partial=sender.sent > before_sent)
+        outcome["timings"]["total_s"] = round(clock() - start, 3)
+        outcome["phase"] = phase
+        return outcome
+
     try:
         sender.guard()
+        earlier = snapshot("before_motion")
+        phase = "proving_world_motion"
+        earlier_at = clock()
+        sleep(1.5)
+        sender.guard()
+        outcome["timings"]["world_motion_sample_s"] = round(clock() - earlier_at, 3)
+        original = snapshot("before")
+        motion = _console_world_motion_proof(earlier, original)
+        outcome["before_world_proof"] = motion
+        if not motion["verified"]:
+            return result("REFUSED", "CONSOLE_STATE_UNCERTAIN")
+        phase = "opening"
+        sender.guard()
+        opening_at = clock()
         sender.key("Grave")
-        for char in command:
+        outcome["timings"]["open_key_s"] = round(clock() - opening_at, 3)
+        opened_at = clock()
+        sleep(0.6)
+        sender.guard()
+        outcome["timings"]["open_settle_s"] = round(clock() - opened_at, 3)
+        opened = snapshot("open")
+        open_at = clock()
+        sleep(1.5)
+        sender.guard()
+        outcome["timings"]["console_pause_sample_s"] = round(clock() - open_at, 3)
+        paused = snapshot("open_paused")
+        proof = _console_open_proof(original, opened, paused, motion)
+        outcome["console_open_proof"] = proof
+        outcome["open_grid_delta"] = proof["grid_delta"]
+        outcome["open_signed_grid_delta"] = proof["signed_grid_delta"]
+        if proof["reason"] != "OPEN_PROOF":
+            return result("REFUSED", proof["reason"])
+        # Only calibrated, saved screenshots may authorize console keystrokes.
+        outcome["console_reference"] = {
+            "before": original["image"], "open": opened["image"]}
+        phase = "typing"
+        typing_at = clock()
+        for index, char in enumerate(command):
             if char == " ":
                 sender.key("Space")
             elif char == "_":
@@ -724,22 +919,72 @@ def send_guarded_console_command(sender, command, *, epoch=None):
                 sender.key(char.upper())
             else:
                 raise ValueError("unsupported QA console character")
-        entered_at = epoch()  # immediately before the Enter key that submits the command
+            if index + 1 < len(command):
+                sleep(0.04)
+                sender.guard()
+        outcome["timings"]["typing_s"] = round(clock() - typing_at, 3)
+        phase = "typed_frame"
+        sender.guard()
+        typed = snapshot("typed")
+        if not _save_check_world_frame(typed):
+            return result("REFUSED", "CONSOLE_TYPED_EVIDENCE_MISSING")
+        phase = "submitting"
+        sender.guard()
+        outcome["command_at"] = epoch()  # immediately before the submitting Enter
+        submitted_at = clock()
+        outcome["enter_clock"] = submitted_at
+        outcome["enter_attempted"] = True  # conservatively settle even if key raises
         sender.key("Enter")
-        sender.key("Grave")
+        outcome["enter_sent"] = True
+        outcome["timings"]["enter_key_s"] = round(clock() - submitted_at, 3)
+        phase = "after_enter"
+        entered_at = clock()
+        sleep(1.0)
+        sender.guard()
+        outcome["timings"]["after_enter_settle_s"] = round(clock() - entered_at, 3)
+        after_enter = snapshot("after_enter")
+        if kind == "save":
+            # Save should leave the console open after Enter. Refuse a blind
+            # toggle when that state or its screenshot cannot be established.
+            after_proof = _console_still_open_proof(original["image"],
+                                                         opened["image"], after_enter)
+            outcome["after_enter_console_proof"] = after_proof
+            if not after_proof["open"]:
+                return result("REFUSED", "CONSOLE_LEFT_OPEN")
+            phase = "closing"
+            sender.guard()
+            closing_at = clock()
+            sender.key("Grave")
+            outcome["timings"]["close_key_s"] = round(clock() - closing_at, 3)
+            closed_at = clock()
+            sleep(0.6)
+            sender.guard()
+            outcome["timings"]["close_settle_s"] = round(clock() - closed_at, 3)
+            closed = snapshot("closed")
+            verification = _console_closed_proof(original["image"],
+                                                  opened["image"], closed)
+            outcome["console_close_proof"] = verification
+            outcome["close_strategy"] = "guarded_grave_verified"
+            if not verification["closed"]:
+                return result("REFUSED", "CONSOLE_LEFT_OPEN")
+        else:
+            # The load closes menus on its own; another Grave during loading
+            # can re-open the console after the new world appears.
+            outcome["close_strategy"] = "load_auto_close_verify_after_world"
+            outcome["console_close_proof"] = {"closed": None, "reason": "AWAIT_POSTLOAD"}
     except ForegroundLost as exc:
-        return {"status": "REFUSED_FOREGROUND", "partial": sender.sent > before,
-                "error": str(exc), "command_at": entered_at}
+        outcome["error"] = str(exc)
+        return result("REFUSED_FOREGROUND", "FOREGROUND_LOST")
     except (OSError, ValueError, KeyError) as exc:
-        return {"status": "SEND_ERROR", "partial": sender.sent > before,
-                "error": f"{type(exc).__name__}: {exc}", "command_at": entered_at}
-    return {"status": "SENT", "command": command, "command_at": entered_at,
-            "keys": sender.sent - before}
+        outcome["error"] = f"{type(exc).__name__}: {exc}"
+        return result("SEND_ERROR", "CONSOLE_SEND_ERROR")
+    return result("SENT", "COMMAND_SUBMITTED")
 
 
 def _save_check_world_frame(frame):
     """Apply the existing world-QA luminance-grid/black-floor checks, not image recognition."""
-    if not isinstance(frame, dict) or "path" not in frame:
+    if (not isinstance(frame, dict) or
+            not isinstance(frame.get("path"), str) or not frame["path"]):
         return False
     image = frame.get("image") or {}
     try:
@@ -783,54 +1028,84 @@ def run_save_load_check(ctx, sender, pid, *, health_check, process_alive,
         result.update(status=status, reason=reason, **details)
         return result
 
+    def wait_for_owned_save(deadline, submitted_at, *, check_health=False):
+        """Wait only for the exact fresh QA .ess, nonempty and unchanged for 2s.
+
+        Used both in the ordinary verification path and in finally after any
+        attempted Enter, including failed screenshots, foreground loss and
+        errors. No broad save glob, no retry of console input.
+        """
+        fingerprint, candidate, unchanged_since = None, None, None
+        while True:
+            if check_health and (health_check() or not process_alive()):
+                return {"status": "HEALTH_FAILED"}
+            for ess, _cosave in candidates:
+                if ess.is_symlink():
+                    return {"status": "SYMLINK", "path": str(ess)}
+                try:
+                    info = ess.stat()
+                except FileNotFoundError:
+                    continue
+                if info.st_size <= 0 or info.st_mtime <= submitted_at:
+                    continue
+                current = (str(ess), info.st_size, info.st_mtime_ns)
+                if current != fingerprint:
+                    fingerprint, candidate, unchanged_since = current, ess, clock()
+                if clock() - unchanged_since >= SAVE_CHECK_STABLE_SECONDS:
+                    return {"status": "STABLE", "path": str(ess),
+                            "size": info.st_size, "mtime_ns": info.st_mtime_ns}
+            if clock() >= deadline:
+                return {"status": "NOT_STABLE" if candidate is not None else "NOT_WRITTEN",
+                        "path": str(candidate) if candidate else None}
+            sleep(min(0.5, max(0.0, deadline - clock())))
+
     if preexisting:
         # A QA-named owner file is never overwritten and never deleted.
         return stop("UNVERIFIED", "SAVE_NAME_ALREADY_EXISTS", existing=preexisting)
 
     try:
         command = send_guarded_console_command(
-            sender, "save " + QA_SAVE_NAME, epoch=epoch)
+            sender, "save " + QA_SAVE_NAME, capture=capture,
+            epoch=epoch, clock=clock, sleep=sleep)
         result["commands"]["save"] = command
         if command["status"] != "SENT":
-            return stop("UNVERIFIED", "SAVE_INPUT_" + command["status"])
+            detail = command.get("reason") if command["status"] == "REFUSED" else command["status"]
+            return stop("UNVERIFIED", "SAVE_INPUT_" + detail)
         sent_at = command["command_at"]
         save_started = clock()
-        deadline = save_started + save_timeout
-        candidate, fingerprint, unchanged_since = None, None, None
-        while clock() < deadline:
-            if health_check() or not process_alive():
-                return stop("FAIL", "GAME_HEALTH_FAILED_DURING_SAVE")
-            for ess, _cosave in candidates:
-                if ess.is_symlink():
-                    return stop("FAIL", "SAVE_FILE_IS_SYMLINK")
-                try:
-                    info = ess.stat()
-                except FileNotFoundError:
-                    continue
-                if info.st_size <= 0 or info.st_mtime <= sent_at:
-                    continue
-                current = (str(ess), info.st_size, info.st_mtime_ns)
-                if current != fingerprint:
-                    fingerprint, candidate, unchanged_since = current, ess, clock()
-                if clock() - unchanged_since >= SAVE_CHECK_STABLE_SECONDS:
-                    result["save_path"], result["size"] = str(ess), info.st_size
-                    result["timings"]["save_s"] = round(clock() - save_started, 2)
-                    break
-            if result["save_path"]:
-                break
-            sleep(min(0.5, max(0.0, deadline - clock())))
-        if not result["save_path"]:
-            return stop("FAIL", "SAVE_FILE_NOT_CREATED_OR_NOT_STABLE")
+        # The timeout starts with Enter, not after screenshot/console cleanup.
+        deadline = command["enter_clock"] + save_timeout
+        if health_check() or not process_alive():
+            return stop("FAIL", "GAME_HEALTH_FAILED_DURING_SAVE")
+        observed = wait_for_owned_save(deadline, sent_at, check_health=True)
+        result["cleanup"]["save_observation"] = observed
+        if observed["status"] == "HEALTH_FAILED":
+            return stop("FAIL", "GAME_HEALTH_FAILED_DURING_SAVE")
+        if observed["status"] == "SYMLINK":
+            return stop("FAIL", "SAVE_FILE_IS_SYMLINK")
+        if observed["status"] != "STABLE":
+            screens = command.get("screenshots") or {}
+            if not screens.get("typed"):
+                return stop("FAIL", "SAVE_NOT_WRITTEN_CONSOLE_TYPED_EVIDENCE_MISSING")
+            if not screens.get("after_enter"):
+                return stop("FAIL", "SAVE_NOT_WRITTEN_CONSOLE_AFTER_ENTER_EVIDENCE_MISSING")
+            if observed["status"] == "NOT_STABLE":
+                return stop("FAIL", "SAVE_FILE_NOT_STABLE_AFTER_CONSOLE_TYPED")
+            return stop("FAIL", "SAVE_NOT_WRITTEN_AFTER_CONSOLE_TYPED")
+        result["save_path"], result["size"] = observed["path"], observed["size"]
+        result["timings"]["save_s"] = round(clock() - save_started, 2)
 
         before = capture("save-check-before-load")
         if not _save_check_world_frame(before):
             return stop("FAIL", "PRELOAD_WORLD_FRAME_UNVERIFIED")
 
         command = send_guarded_console_command(
-            sender, "load " + QA_SAVE_NAME, epoch=epoch)
+            sender, "load " + QA_SAVE_NAME, capture=capture,
+            epoch=epoch, clock=clock, sleep=sleep)
         result["commands"]["load"] = command
         if command["status"] != "SENT":
-            return stop("UNVERIFIED", "LOAD_INPUT_" + command["status"])
+            detail = command.get("reason") if command["status"] == "REFUSED" else command["status"]
+            return stop("UNVERIFIED", "LOAD_INPUT_" + detail)
         started = clock()
         deadline = started + load_timeout
         loading_seen = False
@@ -867,6 +1142,15 @@ def run_save_load_check(ctx, sender, pid, *, health_check, process_alive,
         result["screenshot_after_load"] = first
         if not _save_check_world_frame(first):
             return stop("FAIL", "POSTLOAD_WORLD_FRAME_UNVERIFIED")
+        # A valid in-world screenshot alone does not exclude an open console.
+        # Compare the post-load world with this command's before/open signature.
+        reference = command.get("console_reference") or {}
+        first_closed = _console_closed_proof(reference.get("before"),
+                                             reference.get("open"), first)
+        command["screenshots"]["post_load_closed"] = first.get("path")
+        command["console_close_proof"] = {"after_load": first_closed}
+        if not first_closed["closed"]:
+            return stop("FAIL", "CONSOLE_LEFT_OPEN")
         first_cpu = cpu_seconds()
         if first_cpu is None:
             return stop("FAIL", "POSTLOAD_CPU_UNVERIFIED")
@@ -887,6 +1171,12 @@ def run_save_load_check(ctx, sender, pid, *, health_check, process_alive,
         result["post_load_screenshot"] = last
         if not _save_check_world_frame(last):
             return stop("FAIL", "POSTLOAD_WORLD_FRAME_UNVERIFIED")
+        final_closed = _console_closed_proof(reference.get("before"),
+                                             reference.get("open"), last)
+        command["screenshots"]["post_20s_closed"] = last.get("path")
+        command["console_close_proof"]["post_20s"] = final_closed
+        if not final_closed["closed"]:
+            return stop("FAIL", "CONSOLE_LEFT_OPEN")
         last_cpu = cpu_seconds()
         wall = clock() - post_started
         delta = (last_cpu - first_cpu) if last_cpu is not None else None
@@ -907,22 +1197,64 @@ def run_save_load_check(ctx, sender, pid, *, health_check, process_alive,
         return stop("FAIL", "SAVE_CHECK_DRIVER_ERROR",
                     error=f"{type(exc).__name__}: {exc}")
     finally:
-        # Only paths that were absent before this opt-in check are eligible.
-        # Never glob, recurse, or touch a save with another stem.
+        # Enter may have been delivered even when the sender later refuses on
+        # focus loss or a post-Enter screenshot/close proof. The game can write
+        # the exact QA save *after* that early return. Never exit immediately
+        # and let a delayed file poison the next SAVE_NAME_ALREADY_EXISTS check.
+        cleanup = result["cleanup"]
+        saved = result["commands"].get("save") or {}
+        entered = saved.get("enter_attempted", False)
+        observed = cleanup.get("save_observation") or {}
+        unsettled = False
+        if entered and observed.get("status") != "STABLE":
+            waited_at = clock()
+            try:
+                observed = wait_for_owned_save(
+                    saved["enter_clock"] + save_timeout, saved["command_at"])
+            except (OSError, ValueError, TypeError) as exc:
+                observed = {"status": "CHECK_ERROR",
+                            "error": f"{type(exc).__name__}: {exc}"}
+            cleanup["settle_wait_s"] = round(clock() - waited_at, 2)
+            cleanup["save_observation"] = observed
+            if observed["status"] == "STABLE":
+                cleanup["late_save_stable"] = observed["path"]
+                result["save_path"], result["size"] = observed["path"], observed["size"]
+            else:
+                unsettled = True
+        # Only paths absent before this opt-in check are eligible. Never glob,
+        # recurse, retry input, or delete owner saves with a different stem.
         for path in paths:
             try:
                 if path.is_symlink():
-                    result["cleanup"]["errors"].append(f"symlink preserved: {path}")
+                    cleanup["errors"].append(f"symlink preserved: {path}")
                 elif path.is_file():
-                    if path.stat().st_mtime <= started_at:
-                        result["cleanup"]["errors"].append(f"older file preserved: {path}")
+                    info = path.stat()
+                    if info.st_mtime <= started_at:
+                        cleanup["errors"].append(f"older file preserved: {path}")
+                    elif unsettled:
+                        cleanup.setdefault("preserved_unstable", []).append(str(path))
+                    elif (entered and path.suffix.casefold() == ".ess" and
+                          observed.get("status") == "STABLE" and
+                          str(path) == observed["path"] and
+                          (info.st_size != observed["size"] or
+                           info.st_mtime_ns != observed["mtime_ns"])):
+                        unsettled = True
+                        cleanup.setdefault("preserved_unstable", []).append(str(path))
                     else:
                         path.unlink()
-                        result["cleanup"]["removed"].append(str(path))
+                        cleanup["removed"].append(str(path))
             except OSError as exc:
-                result["cleanup"]["errors"].append(f"{path}: {type(exc).__name__}: {exc}")
-        if result["cleanup"]["errors"]:
+                cleanup["errors"].append(f"{path}: {type(exc).__name__}: {exc}")
+        if cleanup["errors"]:
+            cleanup["status"] = "FAILED"
             result["status"], result["reason"] = "FAIL", "QA_SAVE_CLEANUP_FAILED"
+        elif unsettled:
+            cleanup["status"] = "UNCERTAIN"
+            cleanup["prior_status"], cleanup["prior_reason"] = (
+                result["status"], result["reason"])
+            result["status"], result["reason"] = "UNVERIFIED", "QA_SAVE_CLEANUP_UNCERTAIN"
+        else:
+            cleanup["status"] = "VERIFIED" if entered else "NOT_REQUIRED"
 
 
 # ---- crash log -> mod -----------------------------------------------------------------------
