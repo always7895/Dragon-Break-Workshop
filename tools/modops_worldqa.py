@@ -1164,6 +1164,19 @@ def qa_native_ready(state):
             state.get("in_combat") is False and state.get("menu_blocked") is False)
 
 
+def qa_native_restored_ready(state):
+    """Verify original player settings and the same input/combat gates before saving."""
+    return (state.get("ok") is True and state.get("ready") is True and
+            state.get("restored") is True and state.get("equipment_restored") is True and
+            type(state.get("original_protected")) is bool and
+            type(state.get("original_tutorials")) is bool and
+            type(state.get("protected")) is bool and type(state.get("tutorials_disabled")) is bool and
+            state.get("protected") == state["original_protected"] and
+            state.get("tutorials_disabled") == (not state["original_tutorials"]) and
+            state.get("bindings_standard") is True and state.get("in_combat") is False and
+            state.get("menu_blocked") is False)
+
+
 def protect_qa_player(sender, arrival, capture, *, native=None):
     """Set and read back VERIFY state; never toggle invulnerability."""
     result = {"status": "REFUSED", "command": "prepare", "claim": "qa_state_isolation_only"}
@@ -1868,7 +1881,7 @@ def run_save_load_check(ctx, sender, pid, *, health_check, process_alive,
                         save_timeout=SAVE_CHECK_SAVE_TIMEOUT,
                         load_timeout=SAVE_CHECK_LOAD_TIMEOUT,
                         post_seconds=SAVE_CHECK_POST_SECONDS, closed_world_reference=None,
-                        run_dir=None, launched_at=None, pre_save_state=None):
+                        run_dir=None, launched_at=None, pre_save_state=None, pre_save_restored=False):
     """One in-process, fail-closed save/load probe; no second launch or other save edits.
 
     Injected callbacks make every path testable without Windows, MO2 or Skyrim.
@@ -1934,7 +1947,9 @@ def run_save_load_check(ctx, sender, pid, *, health_check, process_alive,
             if pre_save_state is not None:
                 state = pre_save_state()
                 result.setdefault("pre_save_states", []).append(state)
-                if not qa_native_ready(state) or state.get("equipment_restored") is not True:
+                ready = (qa_native_restored_ready(state) if pre_save_restored else
+                         qa_native_ready(state) and state.get("equipment_restored") is True)
+                if not ready:
                     return stop("UNVERIFIED", "PRE_SAVE_STATE_UNVERIFIED")
             save_capture = capture if attempt == 0 else lambda label: capture("retry-" + label)
             command = send_guarded_console_command(
@@ -4086,6 +4101,7 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
     focus = None
     ime_guard = None
     native = None
+    native_restored = False
     state = {"pid": None, "launched": 0.0, "watch": None, "sampled": 0.0, "foreground": None,
              "phase": "launch", "signal": None, "walk_action": None, "advised": float("-inf"),
              "advice_n": 0, "idle_loss_handled": False}
@@ -4560,6 +4576,38 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
             finish("QA_PLAYER_PROTECTION_UNVERIFIED", status="UNVERIFIED")
             return
 
+        state["phase"] = "actions"
+        log_baseline = action_log_baseline(ctx)
+        baseline_errors = {name: value for name, value in log_baseline.items() if isinstance(value, dict)}
+        if baseline_errors:
+            evidence["action_log_baseline_errors"] = baseline_errors
+        mark("actions_start")
+        actions = run_action_qa(sender, native,
+            capture=lambda label: capture_window(state["pid"], run_dir / (label+".png"),
+                                                  timeout=3, max_width=1280, max_bytes=3_000_000),
+            health_check=check, process_alive=lambda: state["pid"] in st.skyrim_pids(),
+            window_state=lambda: owned_skyrim_window_hung(state["pid"]),
+            logs=lambda: action_runtime_logs(ctx, state["launched"], log_baseline))
+        res["actions"] = actions
+        mark("actions_end")
+        if actions["status"] != "PASS":
+            if check():
+                return
+            finish("ACTION_QA_" + actions["reason"], status="UNVERIFIED")
+            return
+        # Restore and verify the original player state before unprotected walk/idle.
+        try:
+            restored = native.restore(alive=lambda: state["pid"] in st.skyrim_pids())
+        except (NativeQAError, OSError, ValueError) as exc:
+            restored = {"status": "UNVERIFIED", "error": str(exc)}
+        res["qa_player_restore"] = restored
+        if restored["status"] != "VERIFIED":
+            if check():
+                return
+            finish("QA_PLAYER_RESTORE_UNVERIFIED", status="UNVERIFIED")
+            return
+        native_restored = True
+
         # -- walk
         mark("walk_start")
         state["phase"] = "walk"
@@ -4581,25 +4629,6 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
             if recovery_failed:
                 return
         skylink_sample("after_walk")
-        state["phase"] = "actions"
-        log_baseline = action_log_baseline(ctx)
-        baseline_errors = {name: value for name, value in log_baseline.items() if isinstance(value, dict)}
-        if baseline_errors:
-            evidence["action_log_baseline_errors"] = baseline_errors
-        mark("actions_start")
-        actions = run_action_qa(sender, native,
-            capture=lambda label: capture_window(state["pid"], run_dir / (label+".png"),
-                                                  timeout=3, max_width=1280, max_bytes=3_000_000),
-            health_check=check, process_alive=lambda: state["pid"] in st.skyrim_pids(),
-            window_state=lambda: owned_skyrim_window_hung(state["pid"]),
-            logs=lambda: action_runtime_logs(ctx, state["launched"], log_baseline))
-        res["actions"] = actions
-        mark("actions_end")
-        if actions["status"] != "PASS":
-            if check():
-                return
-            finish("ACTION_QA_" + actions["reason"], status="UNVERIFIED")
-            return
         mark("idle_start")
         sample("idle_start")
         state["phase"] = "idle"
@@ -4662,7 +4691,7 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
                 load_frame=loading_sample,
                 closed_world_reference=closed_world_reference,
                 run_dir=run_dir, launched_at=state["launched"],
-                pre_save_state=lambda: native.request("state", guard=sender.guard))
+                pre_save_state=lambda: native.request("state", guard=sender.guard), pre_save_restored=True)
             res["save_check"] = outcome
             if outcome["status"] != "PASS" and res["status"] != "CRASH":
                 finish("SAVE_CHECK_" + outcome["reason"], status="UNVERIFIED")
@@ -4671,14 +4700,15 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
                crash=st.latest_crash(ctx, after=baseline_mtime))
     finally:
         if native is not None:
-            try:
-                restored = native.restore(alive=lambda: state["pid"] in st.skyrim_pids())
-            except (NativeQAError, OSError, ValueError) as exc:
-                restored = {"status": "UNVERIFIED", "error": str(exc)}
-            res["qa_player_restore"] = restored
+            if not native_restored:
+                try:
+                    restored = native.restore(alive=lambda: state["pid"] in st.skyrim_pids())
+                except (NativeQAError, OSError, ValueError) as exc:
+                    restored = {"status": "UNVERIFIED", "error": str(exc)}
+                res["qa_player_restore"] = restored
             if isinstance(getattr(native, "receipts", None), list):
                 evidence["qa_native_control"] = list(native.receipts)
-            if restored["status"] == "UNVERIFIED" and res["status"] != "CRASH":
+            if res["qa_player_restore"]["status"] == "UNVERIFIED" and res["status"] != "CRASH":
                 finish("QA_PLAYER_RESTORE_UNVERIFIED", status="UNVERIFIED")
         evidence["focus_incidents"] = list(focus.events) if focus is not None else []
         if advisor is not None:

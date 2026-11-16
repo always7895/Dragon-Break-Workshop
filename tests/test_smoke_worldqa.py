@@ -1110,7 +1110,8 @@ class ProbeFlowSmoke(WorldQaSmoke):
                   qa_error=None, stale=False, mo2_busy=False, coc_failure=None, advisor_client=None,
                   settle=0, idle=0, flip_foreground_on_enter=False, report=False,
                   ime_guard_factory=None, responsive=None, screenshots_override=None, protection_result=None,
-                  protection_hook=None, action_result=None, action_hook=None, restore_result=None):
+                  protection_hook=None, action_result=None, action_hook=None, restore_result=None,
+                  restore_hook=None, before_walk_hook=None):
         calls = {"scan": [], "mouse": []}
         profile = self.ctx.profile_dir
         for name, data in (("modlist.txt", b"# header\n+ModA\n-ModC\n"), ("plugins.txt", b"*A.esp\n")):
@@ -1197,8 +1198,9 @@ class ProbeFlowSmoke(WorldQaSmoke):
 
         patches = [
             mock.patch.object(wq, "NativeQAControl", return_value=mock.Mock(
-                cleanup=mock.Mock(return_value=[]), restore=mock.Mock(
-                    return_value=restore_result or {"status": "VERIFIED"}))),
+                 cleanup=mock.Mock(return_value=[]), restore=mock.Mock(
+                     side_effect=lambda **kw: (restore_hook() if restore_hook else None) or
+                     restore_result or {"status": "VERIFIED"}))),
             mock.patch.object(wq, "run_action_qa", side_effect=lambda *a, **kw:
                               (action_hook() if action_hook else None) or action_result or {"status": "PASS"}),
             mock.patch.object(wq, "protect_qa_player", side_effect=protect),
@@ -1253,12 +1255,15 @@ class ProbeFlowSmoke(WorldQaSmoke):
         if forbid_win32:
             patches.append(mock.patch.object(wq.ctypes, "WinDLL", create=True,
                                              side_effect=AssertionError("no Win32 call on this path")))
-        if walk_hook:
+        if walk_hook or before_walk_hook:
             real_walk = wq.walk_phase
 
             def walk(*a, **k):
+                if before_walk_hook:
+                    before_walk_hook()
                 out = real_walk(*a, **k)
-                walk_hook()
+                if walk_hook:
+                    walk_hook()
                 return out
             patches.append(mock.patch.object(wq, "walk_phase", walk))
         for p in patches:
@@ -1319,6 +1324,7 @@ class ProbeFlowSmoke(WorldQaSmoke):
             action_result={"status": "FAIL", "reason": "ACTION_WINDOW_HUNG"})
         self.assertEqual("UNVERIFIED", result["status"])
         self.assertEqual("ACTION_QA_ACTION_WINDOW_HUNG", result["reason"])
+        self.assertNotIn("walk", result)
         self.assertNotIn("idle_end", [r["event"] for r in result["evidence"]["timeline"]])
         self.assert_inis_restored()
 
@@ -1335,7 +1341,20 @@ class ProbeFlowSmoke(WorldQaSmoke):
                                   restore_result={"status": "UNVERIFIED"})
         self.assertEqual(("UNVERIFIED", "QA_PLAYER_RESTORE_UNVERIFIED"),
                          (result["status"], result["reason"]))
+        self.assertNotIn("walk", result)
         self.assert_inis_restored()
+
+    def test_prepare_actions_restore_verified_before_walk(self):
+        order = []
+        result, _ = self.run_probe(
+            pids=lambda: {4242}, calibrated=True,
+            protection_hook=lambda: order.append("prepare"),
+            action_hook=lambda: order.append("actions"),
+            restore_hook=lambda: order.append("restore"),
+            before_walk_hook=lambda: order.append("walk"))
+        self.assertEqual(["prepare", "actions", "restore", "walk"], order)
+        self.assertEqual("VERIFIED", result["qa_player_restore"]["status"])
+        self.assertTrue(result["walk"]["actions"])
 
     def test_ime_retry_at_responsive_menu_settle_succeeds_before_walk(self):
         import modops_ime as ime
@@ -1415,7 +1434,7 @@ class ProbeFlowSmoke(WorldQaSmoke):
         self.assertEqual([True], [f["skyrim"] for f in result["evidence"]["foreground"]])
         timeline = [e["event"] for e in result["evidence"]["timeline"]]
         self.assertEqual(["skyrim_started", "data_loaded", "coc_plugin_loaded", "menu_settled", "world_signal",
-                          "walk_start", "walk_end", "actions_start", "actions_end", "idle_start", "idle_end"], timeline)
+                          "actions_start", "actions_end", "walk_start", "walk_end", "idle_start", "idle_end"], timeline)
         self.assertIn("launched_at", result["evidence"])
         self.assertEqual({"done": True, "events": []}, result["evidence"]["papyrus"])
         self.assertEqual("forward", result["walk"]["log"][0]["action"])

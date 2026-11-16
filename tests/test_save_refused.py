@@ -61,6 +61,24 @@ class SaveRefusedOffline(unittest.TestCase):
         self.assertEqual(("UNVERIFIED", "PRE_SAVE_STATE_UNVERIFIED"), (result["status"], result["reason"]))
         self.assertEqual([], self.case.sender.commands)
 
+    def test_save_requires_verified_original_player_state_after_actions(self):
+        from test_action_qa import ready
+        restored = ready()
+        restored.update(restored=True, equipment_restored=True, protected=False,
+                        original_protected=False, tutorials_disabled=False, original_tutorials=True)
+        for field, value in (("restored", False), ("equipment_restored", False),
+                             ("protected", True), ("original_protected", None),
+                             ("tutorials_disabled", True), ("original_tutorials", None),
+                             ("in_combat", True), ("menu_blocked", True),
+                             ("bindings_standard", False)):
+            with self.subTest(field=field):
+                state = dict(restored, **{field: value})
+                result = self.case.run_check(pre_save_state=lambda: state, pre_save_restored=True)
+                self.assertEqual("PRE_SAVE_STATE_UNVERIFIED", result["reason"])
+                self.assertEqual([], self.case.sender.commands)
+        result = self.case.run_check(pre_save_state=lambda: restored, pre_save_restored=True)
+        self.assertEqual(("PASS", "SAVE_RELOAD_VERIFIED"), (result["status"], result["reason"]))
+
     def test_combat_readback_is_fresh_for_retry_after_verified_dismissal(self):
         from test_action_qa import ready
         c = self.case
