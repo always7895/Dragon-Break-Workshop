@@ -197,26 +197,26 @@ COMMIT = "7b27b1c44659d5e67e94e733d0800eda02b6ac49"
 
 
 class QaModSmoke(WorldQaSmoke):
-    """The QA-only COC On Load mod: pinned download, modlist/plugins restore, write_profile and prune."""
+    """VERIFY-only local DLL/source pin, owned modlist restore, and prune."""
 
     def setUp(self):
         super().setUp()
-        self.genuine = {wq.COC_DLL: DLL_BYTES, wq.COC_INI: INI_TEXT.encode()}
-        self.served = dict(self.genuine)
-        self.urls = []
+        self.source = self.base / "ModOpsQACoc.cpp"
+        self.built = self.base / "ModOpsQACoc.dll"
+        self.source.write_bytes(b"synthetic pinned plugin source")
+        self.built.write_bytes(DLL_BYTES)
         self.pin()
-
-        def urlopen(request, timeout=None):
-            self.urls.append(request.full_url)
-            return io.BytesIO(self.served[request.full_url.split("/Data/", 1)[1]])
-        for patcher in (mock.patch.object(modops.urllib.request, "urlopen", urlopen),
+        for patcher in (mock.patch.object(wq, "QA_COC_SOURCE", self.source),
+                        mock.patch.object(wq, "QA_COC_BUILT_DLL", self.built),
                         mock.patch.object(stability, "parse_skse_version", return_value=dict(HEADER_OK))):
             patcher.start()
             self.addCleanup(patcher.stop)
 
     def pin(self, **changes):
-        block = {"repo": "Owner/Repo", "commit": COMMIT, "source": "https://example.invalid/",
-                 "files": {rel: hashlib.sha256(data).hexdigest() for rel, data in self.genuine.items()}}
+        block = {"upstream_commit": wq.QA_COC_UPSTREAM_COMMIT,
+                 "commonlib_commit": wq.QA_COC_COMMONLIB_COMMIT,
+                 "dll_sha256": hashlib.sha256(DLL_BYTES).hexdigest(),
+                 "source_sha256": hashlib.sha256(self.source.read_bytes()).hexdigest()}
         block.update(changes)
         catalogue = {"schema": "modops.modlist-catalog.v1", "entries": []}
         catalogue["qa_tools"] = {wq.COC_TOOL: block}
@@ -226,62 +226,48 @@ class QaModSmoke(WorldQaSmoke):
     def mod(self):
         return self.mo2 / "mods" / wq.COC_MOD
 
-    def test_the_mod_is_built_from_the_pinned_commit_with_the_qa_settings_and_the_distributed_keys(self):
+    def test_the_mod_is_installed_from_pinned_local_source_and_dll(self):
         info = wq.ensure_qa_mod(self.ctx)
-        base = f"https://raw.githubusercontent.com/Owner/Repo/{COMMIT}/Data/"
-        self.assertEqual([base + wq.COC_DLL, base + wq.COC_INI], sorted(self.urls))
         self.assertEqual(DLL_BYTES, (self.mod / wq.COC_DLL).read_bytes())
-        ini = (self.mod / wq.COC_INI).read_text(encoding="utf-8")
-        for line in ("sCocLocation = riverwood", "bAutoExecute = 1", "bAutoSetCocLocation = 0",
-                     ";coc location, eg Riverwood", "sSetCocLocationConsoleCommand=SetCocOnLoadLocation to",
-                     "[LOG]\niMinLevel=1"):
-            self.assertIn(line, ini)
+        self.assertEqual([wq.COC_DLL], [str(x.relative_to(self.mod)).replace("\\", "/")
+                                        for x in self.mod.rglob("*") if x.is_file()])
         self.assertEqual((wq.COC_MOD, COMMIT), (info["mod"], info["commit"]))
         self.assertEqual(("HEADER_OK", True), (info["header"]["status"], info["header"]["address_library_independent"]))
 
-    def test_a_second_run_uses_the_cache_and_repairs_a_tampered_mod(self):
+    def test_a_second_run_repairs_a_tampered_owned_mod(self):
         wq.ensure_qa_mod(self.ctx)
-        fetched = len(self.urls)
         (self.mod / wq.COC_DLL).write_bytes(b"tampered")
-        (self.mod / wq.COC_INI).write_text("junk", encoding="utf-8")
         wq.ensure_qa_mod(self.ctx)
-        self.assertEqual(fetched, len(self.urls))
         self.assertEqual(DLL_BYTES, (self.mod / wq.COC_DLL).read_bytes())
-        self.assertIn("sCocLocation = riverwood", (self.mod / wq.COC_INI).read_text(encoding="utf-8"))
 
-    def test_a_damaged_cache_entry_is_downloaded_again_not_trusted(self):
-        wq.ensure_qa_mod(self.ctx)
-        cached = next((self.mo2 / "modops" / "qa-tools").rglob("CocOnLoad.dll"))
-        cached.write_bytes(b"damaged")
-        (self.mod / wq.COC_DLL).unlink()
-        wq.ensure_qa_mod(self.ctx)
-        self.assertEqual(3, len(self.urls))
-        self.assertEqual(DLL_BYTES, (self.mod / wq.COC_DLL).read_bytes())
+    def test_a_missing_local_build_refuses_before_installing(self):
+        self.built.unlink()
+        with self.assertRaisesRegex(wq.QaToolError, "missing"):
+            wq.ensure_qa_mod(self.ctx)
+        self.assertFalse(self.mod.exists())
 
     def test_a_hash_mismatch_refuses_and_installs_nothing(self):
-        for rel in (wq.COC_DLL, wq.COC_INI):
-            with self.subTest(file=rel):
-                self.served[rel] = b"not what the catalogue pins"
-                with self.assertRaises(wq.QaToolError) as raised:
+        for path in (self.source, self.built):
+            with self.subTest(path=path):
+                genuine = path.read_bytes()
+                path.write_bytes(b"not what the catalogue pins")
+                with self.assertRaisesRegex(wq.QaToolError, "SHA256 mismatch"):
                     wq.ensure_qa_mod(self.ctx)
-                self.assertIn("SHA256 mismatch", str(raised.exception))
                 self.assertFalse(self.mod.exists())
-                cache = self.mo2 / "modops" / "qa-tools" / f"{wq.COC_TOOL}-{COMMIT[:12]}"
-                self.assertFalse((cache / rel).exists())  # the mismatching file is never cached
-                self.assertEqual([], list(cache.rglob("*.part")))
-                self.served[rel] = self.genuine[rel]
+                path.write_bytes(genuine)
 
-    def test_a_truncated_or_failed_download_refuses_instead_of_escaping(self):
-        for error in (http.client.IncompleteRead(b"ab", 10), http.client.BadStatusLine("x"),
-                      ConnectionResetError("reset"), TimeoutError("timed out")):
-            with self.subTest(error=type(error).__name__):
-                response = mock.MagicMock()
-                response.__enter__.return_value.read.side_effect = error
-                with mock.patch.object(modops.urllib.request, "urlopen", return_value=response):
-                    with self.assertRaises(wq.QaToolError) as raised:
-                        wq.ensure_qa_mod(self.ctx)
-                self.assertIn(type(error).__name__, str(raised.exception))
-                self.assertFalse(self.mod.exists())
+    def test_a_verify_install_never_downloads_or_uses_network(self):
+        with mock.patch.object(modops, "download_verified",
+                               side_effect=AssertionError("network prohibited")):
+            wq.ensure_qa_mod(self.ctx)
+        self.assertEqual(DLL_BYTES, (self.mod / wq.COC_DLL).read_bytes())
+
+    def test_owned_qa_mod_refuses_unpinned_extra_files(self):
+        wq.ensure_qa_mod(self.ctx)
+        extra = self.mod / "SKSE" / "Plugins" / "extra.dll"
+        extra.write_bytes(b"rogue")
+        with self.assertRaisesRegex(wq.QaToolError, "unexpected file"):
+            wq.ensure_qa_mod(self.ctx)
 
     def test_a_header_that_does_not_declare_this_runtime_refuses_before_installing(self):
         stability.parse_skse_version.return_value = {
@@ -291,20 +277,18 @@ class QaModSmoke(WorldQaSmoke):
         self.assertIn("HEADER_BAD", str(raised.exception))
         self.assertFalse(self.mod.exists())
 
-    def test_a_missing_or_malformed_catalogue_pin_refuses_without_any_download(self):
-        good = {rel: hashlib.sha256(data).hexdigest() for rel, data in self.genuine.items()}
-        for label, changes in (("short commit", {"commit": "7b27b1c4"}),
-                               ("bad hash", {"files": {**good, wq.COC_DLL: "abc"}}),
-                               ("missing file", {"files": {wq.COC_DLL: good[wq.COC_DLL]}}),
-                               ("bad repo", {"repo": "../x"})):
-            with self.subTest(label):
+    def test_a_missing_or_malformed_catalogue_pin_refuses_without_any_install(self):
+        for label, changes in (("wrong source commit", {"upstream_commit": "7b27b1c4"}),
+                               ("wrong CommonLib", {"commonlib_commit": "wrong"}),
+                               ("bad DLL hash", {"dll_sha256": "abc"}),
+                               ("bad source hash", {"source_sha256": None})):
+            with self.subTest(label=label):
                 self.pin(**changes)
                 with self.assertRaises(wq.QaToolError):
                     wq.ensure_qa_mod(self.ctx)
         modops.write_json(self.base / "catalog.json", {"schema": "modops.modlist-catalog.v1", "entries": []})
         with self.assertRaises(wq.QaToolError):
             wq.ensure_qa_mod(self.ctx)
-        self.assertEqual([], self.urls)
         self.assertFalse(self.mod.exists())
 
     def test_the_qa_line_goes_first_after_the_header_and_replaces_a_leftover_line(self):
@@ -370,14 +354,14 @@ class QaModSmoke(WorldQaSmoke):
         self.assertTrue((self.mod / wq.COC_DLL).is_file())
 
     def test_the_log_shows_whether_this_launch_loaded_the_plugin(self):
-        loaded = "plugin CocOnLoad.dll (00000001 CocOnLoad 01000010) loaded correctly (handle 7)"
+        loaded = "plugin ModOpsQACoc.dll (00000001 ModOpsQACoc 01000010) loaded correctly (handle 7)"
         init = "SKSE64 runtime: initialize (version = 2.3.1 01070680 01DC0000)\n"
         other = "plugin Other.dll (00000001 Other 00000001) loaded correctly (handle 1)\n"
-        rejected = "plugin CocOnLoad.dll (00000001 CocOnLoad 01000010) reported as incompatible during load 0 (handle 0)"
+        rejected = "plugin ModOpsQACoc.dll (00000001 ModOpsQACoc 01000010) reported as incompatible during load 0 (handle 0)"
         log = self.ini / "SKSE" / "skse64.log"
         log.parent.mkdir(parents=True, exist_ok=True)
         since = time.time() - 100
-        cases = (("loaded", init + "checking plugin C:\\Data\\SKSE\\Plugins\\CocOnLoad.dll\n" + loaded + "\n", True),
+        cases = (("loaded", init + "checking plugin C:\\Data\\SKSE\\Plugins\\ModOpsQACoc.dll\n" + loaded + "\n", True),
                  ("absent", init + other, False),
                  ("rejected", init + rejected + "\n", False),
                  ("only the previous launch loaded it", init + loaded + "\n" + init + other, False))
@@ -1604,7 +1588,7 @@ class ProbeFlowSmoke(WorldQaSmoke):
         log = self.ini / "SKSE" / "crash-qa.log"
         log.parent.mkdir(parents=True)
         log.write_text(crash_log("CALL STACK ([P]robable / [S]tack scan):\n" + frames([
-            ("P", "SkyrimSE.exe", "+0D2B8D8"), ("P", "CocOnLoad.dll", "+0001234")])), encoding="utf-8")
+            ("P", "SkyrimSE.exe", "+0D2B8D8"), ("P", "ModOpsQACoc.dll", "+0001234")])), encoding="utf-8")
         crash = {"log": str(log), "mtime": 1.0, "suspects": {}}
         seen = iter([{4242}])
         result, _calls = self.run_probe(pids=lambda: next(seen, set()), crash=crash)
@@ -1765,11 +1749,11 @@ class ProbeFlowSmoke(WorldQaSmoke):
         self.assertEqual("WORLD_UNCALIBRATED", result["reason"])
 
     def test_the_coc_log_failure_scan_reads_only_this_launchs_log(self):
-        log = self.ini / "SKSE" / "CocOnLoad.log"
+        log = self.ini / "SKSE" / wq.COC_LOG
         log.parent.mkdir(parents=True)
-        log.write_text("[info] started\n[error] msgQueue not found\n[error] empty command\n", encoding="utf-8")
+        log.write_text("[info] started\n[error] event=QA_CONSOLE_NOT_READY\n", encoding="utf-8")
         mtime = log.stat().st_mtime
-        self.assertEqual("[error] msgQueue not found", wq.coc_command_failure(self.ctx, mtime - 1))
+        self.assertEqual("[error] event=QA_CONSOLE_NOT_READY", wq.coc_command_failure(self.ctx, mtime - 1))
         self.assertIsNone(wq.coc_command_failure(self.ctx, mtime + 5))  # an older launch's log
         log.write_text("[info] command sent\n", encoding="utf-8")
         self.assertIsNone(wq.coc_command_failure(self.ctx, 0))
@@ -2063,9 +2047,10 @@ class SkyLinkQaSmoke(WorldQaSmoke):
         original = b"# Mod list\r\n+Alpha\r\n-Beta\r\n+ModOps QA - COC On Load\r\n+Gamma\r\n"
         path = self.ctx.profile_dir / "modlist.txt"
         path.write_bytes(original)
-        with wq.QaModList(path, [wq.SKYLINK_MOD, wq.COC_MOD]):
+        with wq.QaModList(path, [wq.SKYLINK_MOD, wq.COC_MOD],
+                              disable=(wq.LEGACY_COC_MOD,)):
             self.assertEqual(
-                f"# Mod list\r\n+{wq.SKYLINK_MOD}\r\n+{wq.COC_MOD}\r\n+Alpha\r\n-Beta\r\n+Gamma\r\n".encode(),
+                f"# Mod list\r\n+{wq.SKYLINK_MOD}\r\n+{wq.COC_MOD}\r\n+Alpha\r\n-Beta\r\n-{wq.LEGACY_COC_MOD}\r\n+Gamma\r\n".encode(),
                 path.read_bytes())
         self.assertEqual(original, path.read_bytes())
 
@@ -2103,7 +2088,7 @@ class WorldQaSmokeRun(WorldQaSmoke):
              mock.patch.object(modops, "backup_saves", side_effect=lambda _ctx: events.append("backup")):
             result = wq.world_qa(self.ctx, review=False)
         self.assertEqual(["backup", "launch"], events)
-        self.assertEqual("coc_on_load: WORLD_UNCALIBRATED", wq.attempt_chain(result))
+        self.assertEqual("modops_qa_coc: WORLD_UNCALIBRATED", wq.attempt_chain(result))
         saved = json.loads((self.ctx.profile_dir / "modops-world.json").read_text(encoding="utf-8"))
         self.assertEqual("WORLD_UNCALIBRATED", saved["reason"])
         self.assertEqual({"x": 1}, saved["attempts"][0]["evidence"])
@@ -2643,17 +2628,17 @@ class WorldCalibrationSmoke(WorldQaSmoke):
         data = self.world_fixture()
         epoch = dt.datetime.fromisoformat(
             data["evidence"]["launched_at"]).timestamp()
-        log = self.ctx.ini / "SKSE" / "CocOnLoad.log"
+        log = self.ctx.ini / "SKSE" / wq.COC_LOG
         log.parent.mkdir(parents=True, exist_ok=True)
         stale = dt.datetime.fromtimestamp(epoch - 110).strftime("%Y-%m-%d %H:%M:%S")
-        log.write_text(f"[{stale}.0] command[coc riverwood] execute[true]\n",
-                       encoding="utf-8")
+        log.write_text(f"[{stale}.0] [tid=99] event=COC_SUBMITTED "
+                       "command[coc riverwood] execute[true]\n", encoding="utf-8")
         skse = log.with_name("skse64.log")
         fresh = dt.datetime.fromtimestamp(epoch + 17).strftime("%Y-%m-%d %H:%M:%S")
-        skse.write_text(f"[{fresh}.0] command[coc riverwood] execute[true]\n",
+        skse.write_text(f"[{fresh}.0] event=COC_SUBMITTED command[coc riverwood]\n",
                         encoding="utf-8")
-        # The older command in CocOnLoad.log wins over a synthetic line in
-        # skse64.log: the latter is never accepted as current COC evidence.
+        # Old native QA log timestamp is stale; an SKSE log imitation
+        # never counts as current COC provenance.
         command = wq.coc_command_time(self.ctx, epoch)
         self.assertEqual(epoch - 110, command)
         data["evidence"]["coc_on_load"]["command_at"] = command

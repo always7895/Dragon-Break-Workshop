@@ -170,13 +170,26 @@ class MenuStallFlow(unittest.TestCase):
             return (100, 1) if screen == "papyrus_loading" and clock.now >= 30 else None
 
         def coc_lines(*args):
-            if screen in ("command_loading", "news", "menu_coc_logged"):
-                return ["[2026-11-16 04:15:11] command[coc riverwood] execute[true]"]
+            # The new plugin never permits keyboard rescue while still armed.
+            # Synthetic native timeout occurs only after its full 180 s window.
+            if screen == "command_loading":
+                return ["[2026-11-16 04:15:11] event=COC_SUBMITTED "
+                        "command[coc riverwood] execute[true]"]
+            events = []
+            if screen == "menu_coc_logged":
+                events.append("[2026-11-16 04:15:11] event=QA_DATA_LOADED_ARMED")
+            if clock.now >= 180 and screen not in ("hung", "papyrus_loading"):
+                events.append("[2026-11-16 04:18:11] event=QA_MENU_NOT_READY timeout_180s")
             if screen == "late_command" and game.get("walked"):
-                stamp = dt.datetime.fromtimestamp(1762000000 + 154).strftime(
+                stamp = dt.datetime.fromtimestamp(1762000000 + clock.now - 1).strftime(
                     "%Y-%m-%d %H:%M:%S")
-                return [f"[{stamp}] command[coc riverwood] execute[true]"]
-            return []
+                events.append(f"[{stamp}] event=COC_SUBMITTED "
+                              "command[coc riverwood] execute[true]")
+            return events
+
+        def coc_failure(*args):
+            return next((line for line in coc_lines()
+                         if "event=QA_MENU_NOT_READY" in line), None)
 
         def launch(*args, **kwargs):
             game["started"] = True
@@ -212,7 +225,7 @@ class MenuStallFlow(unittest.TestCase):
                     (wq, "SignalWatch", Watch),
                     (wq, "InputSender", Sender),
                     (wq, "coc_plugin_evidence", lambda *a: {"loaded": True}),
-                    (wq, "coc_command_failure", lambda *a: None),
+                    (wq, "coc_command_failure", coc_failure),
                     (wq, "skylink_enabled", lambda *a: False),
                     (wq, "_papyrus_marker", papyrus_marker),
                     (wq, "_coc_log_lines", coc_lines),
@@ -228,7 +241,7 @@ class MenuStallFlow(unittest.TestCase):
                     (wq, "evaluate_world_calibration",
                      lambda *a, **kw: {"status": "PASS",
                                       "reason": "WORLD_PASS", "checks": {}}),
-                    (wq, "WORLD_TIMEOUT", 156),
+                    (wq, "WORLD_TIMEOUT", 240),
                     (wq, "WORLD_SETTLE", 0),
                     (wq, "SAMPLE_EVERY", 9999),
                     (wq, "CHECK_EVERY", 3),
@@ -259,7 +272,10 @@ class MenuStallFlow(unittest.TestCase):
                             row["screen_state"] == "MAIN_MENU" and
                             row["menu_visual"]["unobscured"] is True and
                             Path(row["screenshot"]["path"]).is_file()
-                            for row in rows))
+                            for row in rows[:4]))
+        self.assertTrue(all(row.get("resend_deferred") == "QA_COC_STILL_ARMED"
+                            for row in rows[3:5]))
+        self.assertIn("QA_MENU_NOT_READY", rows[-1]["coc_last_line"])
         self.assertTrue(shots)
         self.assertGreaterEqual(clock.now, 150)
 
@@ -311,7 +327,7 @@ class MenuStallFlow(unittest.TestCase):
         frame = loading_frame()
         self.assertNotEqual("MAIN_MENU", wq.menu_stall_visual_proof(frame)["state"])
         with mock.patch.object(wq, "_coc_log_lines", return_value=[
-                "command[coc riverwood] execute[true]"]), \
+                "event=COC_SUBMITTED command[coc riverwood] execute[true]"]), \
              mock.patch.object(wq, "_papyrus_marker", return_value=None):
             self.assertEqual("LOADING_SCREEN", wq.classify_menu_stall(
                 self.ctx, 1, None,
@@ -325,7 +341,9 @@ class MenuStallFlow(unittest.TestCase):
         self.assertEqual(("PASS", "WORLD_PASS"), (out["status"], out["reason"]))
         rows = out["evidence"]["menu_stall_samples"]
         self.assertTrue(all(r["screen_state"] == "MAIN_MENU" for r in rows))
-        self.assertTrue(all("command[coc riverwood]" in r["coc_last_line"]
+        self.assertTrue(any("QA_MENU_NOT_READY" in (r["coc_last_line"] or "")
+                            for r in rows))
+        self.assertTrue(all("COC_SUBMITTED" not in (r["coc_last_line"] or "")
                             for r in rows))
         resend = out["evidence"]["coc_resend"]["result"]
         self.assertEqual(("SENT", "COC_SUBMITTED"),
@@ -342,7 +360,7 @@ class MenuStallFlow(unittest.TestCase):
         self.assertEqual(("PASS", "WORLD_PASS"), (out["status"], out["reason"]))
         rows = out["evidence"]["menu_stall_samples"]
         resend = out["evidence"]["coc_resend"]
-        self.assertEqual(rows[3]["t"], resend["t"])
+        self.assertEqual(rows[5]["t"], resend["t"])
         self.assertGreater(resend["finished_at"] - resend["t"], 4)
         self.assertEqual("SENT", resend["result"]["status"])
         self.assertEqual(1, sent.count("Enter"))
@@ -628,7 +646,7 @@ class MenuStallFlow(unittest.TestCase):
     def test_coc_log_stamp_parser_preserves_delayed_command_line(self):
         launch = 1700000000
         line = (f"[{dt.datetime.fromtimestamp(launch + 210):%Y-%m-%d %H:%M:%S}] "
-                "command[coc riverwood] execute[true]")
+                "event=COC_SUBMITTED command[coc riverwood] execute[true]")
         with mock.patch.object(wq, "_coc_log_lines", return_value=[
                 "plugin initialized", line]):
             self.assertEqual([{"line": line, "at": float(launch + 210)}],
@@ -724,9 +742,9 @@ class PlayCrashSafety(unittest.TestCase):
         # The first +QA line is preceded by a UTF-8 BOM in real MO2 profiles.
         modlist.write_bytes(("\ufeff+" + wq.COC_MOD + "\n+NormalMod\n+" +
                              wq.SKYLINK_MOD + "\n-Other\n").encode("utf-8"))
-        qa = self.ctx.mo2 / "mods" / wq.COC_MOD / wq.COC_INI
+        qa = self.ctx.mo2 / "mods" / wq.COC_MOD / wq.COC_DLL
         qa.parent.mkdir(parents=True)
-        qa.write_text("[Main]\nbAutoExecute=1\n", encoding="utf-8")
+        qa.write_bytes(b"fixture only")
         snapshot = self.ctx.backup / "qa-before-play"
         with mock.patch.object(modops, "snapshot", return_value=snapshot) as snap, \
              mock.patch.object(wq, "ensure_qa_mod",

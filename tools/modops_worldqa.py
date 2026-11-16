@@ -94,12 +94,18 @@ PROFILE_LISTS = ("modlist.txt", "plugins.txt")  # backed up around the QA mod's 
 # its mods folder, so the QA mod lives there between runs. It is enabled in modlist.txt only inside
 # QaModList; modops.write_profile builds modlist.txt from the catalogue entries and never lists it.
 QA_MOD_PREFIX = "ModOps QA - "
-COC_TOOL = "coc_on_load"
-COC_MOD = QA_MOD_PREFIX + "COC On Load"
-COC_DLL = "SKSE/Plugins/CocOnLoad.dll"
-COC_INI = "SKSE/Plugins/CocOnLoad.ini"
-COC_SETTINGS = {("Main", "sCocLocation"): SCENARIO_CELL, ("Main", "bAutoExecute"): "1",
-                ("Main", "bAutoSetCocLocation"): "0"}  # the other distributed keys stay as shipped
+COC_TOOL = "modops_qa_coc"
+COC_MOD = QA_MOD_PREFIX + "ModOpsQACoc"
+COC_DLL = "SKSE/Plugins/ModOpsQACoc.dll"
+COC_LOG = "ModOpsQACoc.log"
+QA_COC_ROOT = Path(__file__).resolve().parent / "qa_coc"
+QA_COC_SOURCE = QA_COC_ROOT / "ModOpsQACoc.cpp"
+QA_COC_BUILT_DLL = QA_COC_ROOT / "dist" / "ModOpsQACoc.dll"
+LEGACY_COC_MOD = QA_MOD_PREFIX + "COC On Load"
+LEGACY_COC_DLL = "SKSE/Plugins/CocOnLoad.dll"
+LEGACY_COC_INI = "SKSE/Plugins/CocOnLoad.ini"
+QA_COC_UPSTREAM_COMMIT = "7b27b1c44659d5e67e94e733d0800eda02b6ac49"
+QA_COC_COMMONLIB_COMMIT = "786b514953853a9a75bd8fe990d1e6b977d7809d"
 _COC_REJECTED = re.compile(r"(?i)disabled|incompatible|could(?:n't| not) load|failed to load|"
                            r"must be recompiled|no version data|not a valid plugin|crashed during")
 # SkyLink (read-only evidence; on only when catalogue qa_tools.skylink.enabled is true). Its plugin is
@@ -254,18 +260,23 @@ class QaToolError(Exception):
 
 
 def qa_tool(ctx):
-    """The validated catalogue block qa_tools.coc_on_load: repo, 40-hex commit, SHA256 per file."""
+    """Validate the immutable local QA DLL/source pin (no runtime downloads)."""
     import modops
     try:
         block = modops.load_json(ctx.catalogue)["qa_tools"][COC_TOOL]
-        repo, commit, files = block["repo"], block["commit"], block["files"]
-        if not (re.fullmatch(r"\w[\w.-]*/\w[\w.-]*", repo, re.A) and re.fullmatch(r"[0-9a-f]{40}", commit)
-                and set(files) == {COC_DLL, COC_INI}
-                and all(re.fullmatch(r"[0-9a-f]{64}", str(v)) for v in files.values())):
-            raise ValueError("repo, commit or file hashes are malformed")
+        upstream = block["upstream_commit"]
+        commonlib = block["commonlib_commit"]
+        dll_sha = block["dll_sha256"]
+        source_sha = block["source_sha256"]
+        if (upstream != QA_COC_UPSTREAM_COMMIT or
+                commonlib != QA_COC_COMMONLIB_COMMIT or
+                not all(isinstance(v, str) and re.fullmatch(r"[0-9a-f]{64}", v)
+                        for v in (dll_sha, source_sha))):
+            raise ValueError("invalid local DLL/source SHA256 or source commit pin")
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
         raise QaToolError(f"catalogue qa_tools.{COC_TOOL} is unusable: {type(exc).__name__}: {exc}") from exc
-    return {"repo": repo, "commit": commit, "files": dict(files)}
+    return {"commit": upstream, "commonlib_commit": commonlib,
+            "dll_sha256": dll_sha, "source_sha256": source_sha}
 
 
 def _write_atomic(path: Path, data: bytes):
@@ -273,43 +284,39 @@ def _write_atomic(path: Path, data: bytes):
 
 
 def ensure_qa_mod(ctx):
-    """Create or refresh the MO2 mod COC_MOD from the pinned commit: download, verify both SHA256
-    values (a mismatch raises QaToolError and nothing is installed), check that the DLL's SKSE header
-    declares this runtime, write the DLL and the distributed ini with COC_SETTINGS. Returns the
-    evidence {mod, commit, header}. The mod is NOT enabled here (QaModList does that for the launch)."""
+    """Verify local pinned source + DLL, then install the VERIFY-only QA mod.
+
+    Never download or compile during go. A missing/tampered source or binary
+    fails before any MO2 file is changed. No legacy CocOnLoad DLL is installed.
+    """
     import modops
-    st = _stability()
     tool = qa_tool(ctx)
-    cache = Path(ctx.mo2) / "modops" / "qa-tools" / f"{COC_TOOL}-{tool['commit'][:12]}"
-    for rel, digest in tool["files"].items():
-        path = cache / rel
-        try:
-            if path.is_file() and modops.sha256(path) != digest:
-                path.unlink()  # a damaged cache entry is fetched again, never trusted
-            modops.download_verified(
-                f"https://raw.githubusercontent.com/{tool['repo']}/{tool['commit']}/Data/{rel}", path, digest)
-        except modops.ModopsError as exc:
-            raise QaToolError(f"{rel}: {exc}") from exc
-        except (OSError, http.client.HTTPException) as exc:
-            raise QaToolError(f"{rel}: {type(exc).__name__}: {exc}") from exc
-    info = st.parse_skse_version(cache / COC_DLL)
+    for path, digest in ((QA_COC_SOURCE, tool["source_sha256"]),
+                         (QA_COC_BUILT_DLL, tool["dll_sha256"])):
+        if not path.is_file():
+            raise QaToolError(f"pinned local QA file is missing: {path}")
+        if modops.sha256(path) != digest:
+            raise QaToolError(f"SHA256 mismatch for pinned local QA file: {path}")
+    info = _stability().parse_skse_version(QA_COC_BUILT_DLL)
     header = {k: info.get(k) for k in ("status", "reason", "address_library_independent",
                                        "signature_independent", "exact_runtime_match")}
     header["runtime_versions"] = sorted(set(info.get("runtime_versions") or []))
     if info.get("status") != "HEADER_OK" or not info.get("compatible"):
         raise QaToolError(f"{COC_DLL}: SKSE header does not declare this runtime ({info.get('status')}: "
                           f"{info.get('reason')})")
+
     target = Path(ctx.mo2) / "mods" / COC_MOD
-    dll, ini = target / COC_DLL, target / COC_INI
-    dll.parent.mkdir(parents=True, exist_ok=True)
-    if not dll.is_file() or modops.sha256(dll) != tool["files"][COC_DLL]:
-        _write_atomic(dll, (cache / COC_DLL).read_bytes())
-    from modops_stability import _section_values
-    text = (cache / COC_INI).read_text(encoding="utf-8-sig")
-    wanted = _section_values(text, COC_SETTINGS).encode("utf-8")
-    if not ini.is_file() or ini.read_bytes() != wanted:
-        _write_atomic(ini, wanted)
-    return {"mod": COC_MOD, "commit": tool["commit"], "header": header}
+    dll = target / COC_DLL
+    if target.is_dir():
+        unexpected = [p for p in target.rglob("*") if p.is_file() and p != dll]
+        if unexpected:
+            raise QaToolError("unexpected file inside owned QA mod: " + str(unexpected[0]))
+    if not dll.is_file() or modops.sha256(dll) != tool["dll_sha256"]:
+        dll.parent.mkdir(parents=True, exist_ok=True)
+        _write_atomic(dll, QA_COC_BUILT_DLL.read_bytes())
+    return {"mod": COC_MOD, "commit": tool["commit"],
+            "commonlib_commit": tool["commonlib_commit"],
+            "sha256": tool["dll_sha256"], "header": header}
 
 
 def _plain_relpath(rel):
@@ -428,7 +435,7 @@ def prepare_plain_launch_qa(ctx):
     exposing the QA DLL or removing a potentially save-critical provider.
     """
     import modops
-    rels = (COC_DLL, COC_INI, SKYLINK_DLL)
+    rels = (COC_DLL, LEGACY_COC_DLL, LEGACY_COC_INI, SKYLINK_DLL)
     if getattr(ctx, "game", None) is None:
         raise modops.ModopsError("plain-profile QA safety requires a verified game root")
     loose = [str(root / rel) for root in
@@ -1704,22 +1711,14 @@ _COC_STAMP = re.compile(r"^\[(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})")
 
 
 def coc_command_time(ctx, since):
-    """Actual local-clock timestamp of a COC command emitted during this launch.
+    """Timestamp of this launch's one-shot UI-task COC_SUBMITTED event.
 
-    COC On Load writes `command[coc riverwood]` to its own CocOnLoad.log beside skse64.log
-    (live run 2026-11-12: skse64.log never holds it), so that log is read first.
+    The native plugin logs transitions before and after opening the console.
+    Only a completed submission may anchor the Papyrus world-signal gate.
     """
-    # Never accept skse64.log as proof: the current COC On Load plugin
-    # writes its command only to its own CocOnLoad.log.
-    for row in reversed(_coc_log_lines(ctx, since)):
-        if "command[coc riverwood]" not in row.casefold():
-            continue
-        match = _COC_STAMP.match(row)
-        if match:
-            try:
-                return dt.datetime.strptime(match.group(1), "%Y-%m-%d %H:%M:%S").timestamp()
-            except ValueError:
-                continue
+    for command in reversed(coc_command_rows(ctx, since)):
+        if command["at"] is not None:
+            return command["at"]
     return None
 
 
@@ -1802,8 +1801,8 @@ def skse_plugin_loaded(ctx, since, marker):
 
 
 def coc_plugin_evidence(ctx, since):
-    """Whether this launch's skse64.log shows CocOnLoad.dll loaded (see skse_plugin_loaded)."""
-    return skse_plugin_loaded(ctx, since, "coconload.dll")
+    """Whether this launch loaded the distinct, pinned ModOpsQACoc.dll."""
+    return skse_plugin_loaded(ctx, since, "modopsqacoc.dll")
 
 
 def skylink_enabled(ctx):
@@ -1817,26 +1816,48 @@ def skylink_enabled(ctx):
 
 
 def _coc_log_lines(ctx, since):
-    """Lines of this launch's CocOnLoad.log (written by the plugin next to skse64.log), or []."""
-    log = Path(ctx.ini) / "SKSE" / "CocOnLoad.log"
+    """Read only this VERIFY launch's ModOpsQACoc.log, never legacy CocOnLoad."""
+    log = Path(ctx.ini) / "SKSE" / COC_LOG
     try:
         if log.stat().st_mtime < since:
             return []
-        return log.read_text(encoding="utf-8", errors="replace").splitlines()
+        return log.read_text(encoding="utf-8-sig", errors="replace").splitlines()
     except OSError:
         return []
 
 
 def coc_log_tail(ctx, since, lines=12):
-    """Last lines of this launch's CocOnLoad.log, or []."""
+    """Bounded QA transition evidence from the new named SKSE plugin log."""
     return _coc_log_lines(ctx, since)[-lines:]
 
 
+def qa_coc_events(ctx, since):
+    """Parse timed, thread-tagged native transitions for the world QA receipt."""
+    events = []
+    for line in _coc_log_lines(ctx, since):
+        event = re.search(r"\bevent=(QA_[A-Z_]+|COC_SUBMITTED)\b", line)
+        stamp = _COC_STAMP.match(line)
+        if not (event and stamp):
+            continue
+        try:
+            at = dt.datetime.strptime(stamp.group(1), "%Y-%m-%d %H:%M:%S").timestamp()
+        except (ValueError, OverflowError):
+            continue
+        tid = re.search(r"\btid=(\d+)\b", line)
+        events.append({"event": event.group(1), "at": at,
+                       "thread_id": int(tid.group(1)) if tid else None,
+                       "line": line})
+        if len(events) >= 256:
+            break
+    return events
+
+
 def coc_command_rows(ctx, since):
-    """Read this launch's actual CocOnLoad commands, with local-clock log timestamps."""
+    """Only a one-shot COC_SUBMITTED event can establish command provenance."""
     commands = []
     for line in _coc_log_lines(ctx, since):
-        if "command[coc riverwood]" not in line.casefold():
+        if ("event=COC_SUBMITTED" not in line or
+                "command[coc riverwood]" not in line.casefold()):
             continue
         stamp = _COC_STAMP.match(line)
         at = None
@@ -1962,19 +1983,17 @@ def classify_menu_stall(ctx, since, menu_papyrus, window, frame=None):
     if visual["state"] == "MAIN_MENU":
         return "MAIN_MENU"
     papyrus = _papyrus_marker(ctx, since)
-    if (any("command[coc riverwood]" in line.casefold()
-            for line in _coc_log_lines(ctx, since)) or
+    if (coc_command_rows(ctx, since) or
             (papyrus is not None and papyrus != menu_papyrus)):
         return "LOADING_SCREEN"
     return "UNKNOWN"
 
 
-_COC_FAILURE = re.compile(r"console menu not found|msgQueue not found|empty command", re.IGNORECASE)
+_COC_FAILURE = re.compile(r"QA_MENU_NOT_READY|QA_CONSOLE_NOT_READY|QA_PLUGIN_INIT_FAILED")
 
 
 def coc_command_failure(ctx, since):
-    """The first CocOnLoad.log line of this launch saying the plugin could not deliver its command
-    (upstream logs these and returns without a retry), or None."""
+    """First named fail-closed ModOpsQACoc transition in this launch, if any."""
     for line in _coc_log_lines(ctx, since):
         if _COC_FAILURE.search(line):
             return line.strip()
@@ -2231,10 +2250,10 @@ def evaluate_world_calibration(world, *, archival_replay=False):
     idle_t = moment("idle_end")
     command = num(coc.get("command_at"))
     if command is None:
-        # Old run-1 report predates command_at; recover its CocOnLoad.log
-        # timestamp, not a timestamp from skse64.log or the host clock.
+        # Never infer a submitted command from an earlier log transition.
         for line in reversed(coc.get("log_tail") or []):
-            if not isinstance(line, str) or "command[coc riverwood]" not in line.casefold():
+            if not (isinstance(line, str) and "event=COC_SUBMITTED" in line and
+                    "command[coc riverwood]" in line.casefold()):
                 continue
             match = _COC_STAMP.match(line)
             if match:
@@ -2265,7 +2284,7 @@ def evaluate_world_calibration(world, *, archival_replay=False):
     # A guarded console resend has an independently timestamped Enter press;
     # the original SKSE plugin log can remain silent. Preserve the same fresh
     # command, post-data, Papyrus, walk/idle, and no-crash gates on this path.
-    source = "CocOnLoad.log"
+    source = COC_LOG
     if manual_command is not None:
         command, source = manual_command, "foreground_guarded_console"
     # On resend, Papyrus.coc_at was supplied from the Enter press. It is NOT
@@ -3581,6 +3600,18 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
             menu_cpu = row["cpu_s"]
             next_menu_sample += MENU_STALL_SAMPLE_EVERY
             if not resend_decided and elapsed >= MENU_COC_RESEND_AT:
+                # Native COC has priority. Do NOT race a still-armed UI task:
+                # guarded keyboard rescue is only after a named terminal failure.
+                failed = coc_failure()
+                if failed is None:
+                    row["resend_deferred"] = "QA_COC_STILL_ARMED"
+                    return
+                native_log = _coc_log_lines(ctx, state["launched"])
+                if any("event=QA_COMMAND_SET" in line or
+                       "event=COC_SUBMITTED" in line for line in native_log):
+                    resend_decided = True
+                    resend_blocked_reason = "QA_COMMAND_MAY_HAVE_EXECUTED"
+                    return
                 resend_decided = True
                 if row["screen_state"] == "MAIN_MENU":
                     def capture_resend(label):
@@ -3607,7 +3638,6 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
                     row["resend_skipped"] = row["screen_state"]
 
         if wait(WORLD_TIMEOUT, until=lambda: (watch.done or world_activity() or
-                                               bool(coc_failure()) or
                                                bool(resend_blocked_reason)),
                 on_tick=menu_tick):
             return
@@ -3791,6 +3821,7 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
             evidence["papyrus"] = state["watch"].evidence()
         if "coc_on_load" in evidence:
             evidence["coc_on_load"]["log_tail"] = coc_log_tail(ctx, state["launched"])
+            evidence["coc_on_load"]["qa_events"] = qa_coc_events(ctx, state["launched"])
         try:
             try:
                 st.stop_owned_skyrim(original_pids)
@@ -3896,9 +3927,11 @@ def live_world_probe(ctx, *, walk_seconds=WALK_SECONDS, idle_seconds=IDLE_SECOND
                 sky_on = sky_qa["status"] == "enabled"
                 qa_mods = [SKYLINK_MOD, COC_MOD] if sky_on else [COC_MOD]
                 stack.enter_context(ProfileFile(profile / "plugins.txt"))
-                # a refused SkyLink is force-disabled: an owner-enabled line must not load it
+                # Disable legacy CocOnLoad even if left enabled by an interrupted run.
+                # A refused SkyLink is also force-disabled for the VERIFY launch.
+                disabled_qa = (LEGACY_COC_MOD,) if sky_on else (LEGACY_COC_MOD, SKYLINK_MOD)
                 stack.enter_context(QaModList(profile / "modlist.txt", qa_mods,
-                                              disable=() if sky_on else (SKYLINK_MOD,)))
+                                              disable=disabled_qa))
             except RestoreFailed:
                 raise
             except QaToolError as exc:

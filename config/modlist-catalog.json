@@ -40596,14 +40596,17 @@
    "repo": "jarvann/SkryimMCM",
    "commit": "82a0a80d31ae7d2254d40c129650d1e260da38a2"
   },
-  "coc_on_load": {
-   "repo": "Dylbill-Iroh/Skyrim_CocOnLoad",
-   "commit": "7b27b1c44659d5e67e94e733d0800eda02b6ac49",
-   "files": {
-    "SKSE/Plugins/CocOnLoad.dll": "c8899687e083913484be68d26ffe138f134777a92fb083788d65efcd3482c72d",
-    "SKSE/Plugins/CocOnLoad.ini": "87a1a7e12a4eae5c703b31388fb46c8a24f1d83bd7dc42c9407d95cf1bfdfc22"
-   },
-   "source": "https://github.com/Dylbill-Iroh/Skyrim_CocOnLoad/tree/7b27b1c44659d5e67e94e733d0800eda02b6ac49"
+  "modops_qa_coc": {
+   "upstream_repo": "Dylbill-Iroh/Skyrim_CocOnLoad",
+   "upstream_commit": "7b27b1c44659d5e67e94e733d0800eda02b6ac49",
+   "commonlib_repo": "alandtse/CommonLibSSE-NG",
+   "commonlib_commit": "786b514953853a9a75bd8fe990d1e6b977d7809d",
+   "bundle_sha256": "8e3aedbd037fa0de9500676fb580544cd9bc7f7df1cad23e4506846c2f2426bb",
+   "vcpkg_commit": "ee12231b20c95013c6638d845d04c91559a1d1ff",
+   "source": "tools/qa_coc/ModOpsQACoc.cpp",
+   "source_sha256": "f3a7005ff0e434783601380f145f3059d7f7cfe576281a2bc524b74dc182ae64",
+   "dll": "tools/qa_coc/dist/ModOpsQACoc.dll",
+   "dll_sha256": "435b9140ded50469aa35e97be23eb96faad8335bae0aa928d8f5e1e670395c06"
   }
  },
  "world_qa": {

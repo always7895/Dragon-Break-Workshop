@@ -1,0 +1,157 @@
+"""Read-only/offline regression for the pinned VERIFY-only ModOpsQACoc DLL."""
+
+import hashlib
+import json
+import re
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from fixture import FakeMO2, ROOT, modops
+import modops_worldqa as wq
+import modops_stability as stability
+
+
+class QACocForkOffline(FakeMO2, unittest.TestCase):
+    def setUp(self):
+        super().setUp()
+        catalog = json.loads((ROOT / "config" / "modlist-catalog.json").read_text(encoding="utf-8"))
+        self.pin = catalog["qa_tools"]["modops_qa_coc"]
+        modops.write_json(self.base / "catalog.json",
+                          {"schema": "modops.modlist-catalog.v1", "entries": [],
+                           "qa_tools": {wq.COC_TOOL: self.pin}})
+        self.ctx.profile_dir.mkdir(parents=True, exist_ok=True)
+
+    def test_catalog_pin_source_and_dll_are_exact(self):
+        self.assertEqual("modops_qa_coc", wq.COC_TOOL)
+        self.assertEqual("SKSE/Plugins/ModOpsQACoc.dll", wq.COC_DLL)
+        self.assertEqual(wq.QA_COC_UPSTREAM_COMMIT, self.pin["upstream_commit"])
+        self.assertEqual(wq.QA_COC_COMMONLIB_COMMIT, self.pin["commonlib_commit"])
+        for path, digest in ((wq.QA_COC_SOURCE, self.pin["source_sha256"]),
+                             (wq.QA_COC_BUILT_DLL, self.pin["dll_sha256"])):
+            self.assertTrue(path.is_file(), path)
+            self.assertEqual(digest, hashlib.sha256(path.read_bytes()).hexdigest())
+        self.assertEqual(self.pin["dll_sha256"], wq.qa_tool(self.ctx)["dll_sha256"])
+
+    def test_native_source_uses_nonblocking_task_queues_and_one_shot_latch(self):
+        src = wq.QA_COC_SOURCE.read_text(encoding="utf-8")
+        for required in ("kDataLoaded", "AddTask(", "AddUITask(", "AwaitMainMenu",
+                         "AwaitConsole", "Submitting", "QA_MENU_NOT_READY",
+                         "QA_CONSOLE_NOT_READY", "COC_SUBMITTED", "GetCurrentThreadId",
+                         "std::chrono::seconds(180)", "compare_exchange_strong"):
+            self.assertIn(required, src)
+        self.assertIn("std::thread poster(", src)  # timer only, no game/UI access
+        self.assertIn("std::this_thread::sleep_for(std::chrono::milliseconds(100))", src)
+        self.assertNotIn("CenterOnCell(", src)
+        self.assertNotIn("ExecuteCommand(", src)
+
+    def test_no_task_requeues_itself_while_skse_drains_the_queue(self):
+        """SKSE BSTaskPool::ProcessTasks drains the queue until empty.
+
+        A Poll -> AddTask(Poll) cycle would busy-loop on the game thread.
+        An external clock/event poster must initiate each subsequent check.
+        """
+        src = wq.QA_COC_SOURCE.read_text(encoding="utf-8")
+        poll = src.split("    void Poll()\n    {", 1)[1].split(
+            "    void OnMessage(", 1)[0]
+        poster = src.split("    void StartClockPoster()\n    {", 1)[1].split(
+            "    void SubmitOnUI()", 1)[0]
+        post_poll = src.split("    void PostPoll()\n    {", 1)[1].split(
+            "    class MenuSignal", 1)[0]
+
+        self.assertNotIn("NextTick(", src)
+        self.assertNotIn("AddTask(", poll)
+        self.assertNotIn("PostPoll(", poll)
+        self.assertNotIn("sleep_for(", poll)
+        self.assertIn("pollPending.compare_exchange_strong", post_poll)
+        self.assertIn("taskInterface->AddTask(", post_poll)
+        self.assertIn("std::thread poster(", poster)
+        self.assertIn("PostPoll();", poster)
+        self.assertIn("std::this_thread::sleep_for(", poster)
+        self.assertNotIn("RE::", poster)
+        self.assertNotIn("GetSingleton(", poster)
+        self.assertIn("AddEventSink<RE::MenuOpenCloseEvent>", poll)
+        self.assertIn("!ui->IsMenuOpen(RE::LoadWaitSpinner::MENU_NAME)", poll)
+        self.assertIn("ui->IsMenuOpen(RE::MainMenu::MENU_NAME)", poll)
+
+    def test_real_header_is_skse_compatible_and_installs_without_network(self):
+        header = stability.parse_skse_version(wq.QA_COC_BUILT_DLL)
+        self.assertEqual("HEADER_OK", header["status"], header)
+        self.assertTrue(header["compatible"], header)
+        with mock.patch.object(modops, "download_verified",
+                               side_effect=AssertionError("not permitted")):
+            receipt = wq.ensure_qa_mod(self.ctx)
+        installed = self.mo2 / "mods" / wq.COC_MOD / wq.COC_DLL
+        self.assertEqual(self.pin["dll_sha256"], hashlib.sha256(installed.read_bytes()).hexdigest())
+        self.assertEqual(wq.COC_MOD, receipt["mod"])
+        self.assertFalse((self.mo2 / "mods" / wq.LEGACY_COC_MOD).exists())
+
+    def test_missing_or_tampered_pin_refuses_without_installing(self):
+        for field in ("dll_sha256", "source_sha256", "commonlib_commit", "upstream_commit"):
+            with self.subTest(field=field):
+                malformed = dict(self.pin, **{field: "0" * 64})
+                modops.write_json(self.base / "catalog.json",
+                                  {"qa_tools": {wq.COC_TOOL: malformed}})
+                with self.assertRaises(wq.QaToolError):
+                    wq.ensure_qa_mod(self.ctx)
+                self.assertFalse((self.mo2 / "mods" / wq.COC_MOD).exists())
+        modops.write_json(self.base / "catalog.json",
+                          {"qa_tools": {wq.COC_TOOL: self.pin}})
+
+    def test_log_parser_requires_coc_submitted_not_earlier_transition(self):
+        folder = self.ini / "SKSE"
+        folder.mkdir(parents=True, exist_ok=True)
+        native = folder / wq.COC_LOG
+        legacy = folder / "CocOnLoad.log"
+        legacy.write_text("[2026-11-16 07:28:13] command[coc riverwood] execute[true]\n",
+                          encoding="utf-8")
+        native.write_text(
+            "[2026-11-16 07:28:09.000] [tid=101] [info] event=QA_DATA_LOADED_ARMED tid=101\n"
+            "[2026-11-16 07:28:11.000] [tid=202] [info] event=QA_COMMAND_SET tid=202\n",
+            encoding="utf-8")
+        since = time.time() - 10
+        self.assertEqual([], wq.coc_command_rows(self.ctx, since))
+        self.assertIsNone(wq.coc_command_time(self.ctx, since))
+        native.write_text(native.read_text(encoding="utf-8") +
+                          "[2026-11-16 07:28:12.250] [tid=202] [info] "
+                          "event=COC_SUBMITTED command[coc riverwood] execute[true] tid=202\n",
+                          encoding="utf-8")
+        self.assertEqual(1, len(wq.coc_command_rows(self.ctx, since)))
+        self.assertIsNotNone(wq.coc_command_time(self.ctx, since))
+        events = wq.qa_coc_events(self.ctx, since)
+        self.assertEqual(["QA_DATA_LOADED_ARMED", "QA_COMMAND_SET", "COC_SUBMITTED"],
+                         [e["event"] for e in events])
+        self.assertEqual([101, 202, 202], [e["thread_id"] for e in events])
+
+    def test_named_timeout_log_is_diagnostic_not_command_proof(self):
+        folder = self.ini / "SKSE"
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / wq.COC_LOG).write_text(
+            "[2026-11-16 07:30:00.200] [tid=99] [info] "
+            "event=QA_MENU_NOT_READY tid=99 timeout_180s\n", encoding="utf-8")
+        since = time.time() - 10
+        self.assertIn("QA_MENU_NOT_READY", wq.coc_command_failure(self.ctx, since))
+        self.assertIsNone(wq.coc_command_time(self.ctx, since))
+
+    def test_play_and_boot_only_disable_both_qa_plugin_generations(self):
+        folder = self.ctx.profile_dir
+        (folder / "modlist.txt").write_text(
+            "+ModOps QA - COC On Load\n+ModOps QA - ModOpsQACoc\n+NormalMod\n",
+            encoding="utf-8")
+        for name, dll in ((wq.LEGACY_COC_MOD, wq.LEGACY_COC_DLL),
+                          (wq.COC_MOD, wq.COC_DLL)):
+            p = self.mo2 / "mods" / name / dll
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_bytes(b"fake")
+        with mock.patch.object(modops, "snapshot", return_value=self.base / "test-snapshot"):
+            receipt = wq.prepare_plain_launch_qa(self.ctx)
+        self.assertEqual({wq.COC_MOD, wq.LEGACY_COC_MOD}, set(receipt["disabled"]))
+        lines = (folder / "modlist.txt").read_text(encoding="utf-8").splitlines()
+        self.assertIn("-" + wq.COC_MOD, lines)
+        self.assertIn("-" + wq.LEGACY_COC_MOD, lines)
+        self.assertIn("+NormalMod", lines)
+
+
+if __name__ == "__main__":
+    unittest.main()
