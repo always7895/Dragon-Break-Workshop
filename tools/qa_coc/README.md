@@ -70,9 +70,9 @@ GPL-3.0-or-later.
   local compiler is MSVC 19.44; the verified source is built locally to
   avoid ABI mismatch.
 - Built artifact SHA-256:
-  `f852160208736ffa232723d738e17da9f4c87a7c27eaacea56af3da0975916c8`.
+  `e60d3c38eb65cbef9f8dde9a9050bea65b9628764865d544aaec8c6cb7cfaadc`.
   Source SHA-256:
-  `ea0f6cd4999a1adab43cce33812930058372689acbaeb6afc136ab697d25ec7e`.
+  `bf51b608e7dc3742041df26a1c2515055544dc8d277595cbdfc66fe4f1768456`.
 
 Build: `powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/qa_coc/build.ps1`.
 Dependencies are cached outside the Git working tree at

@@ -70,6 +70,15 @@ namespace
         auto* settings = RE::INISettingCollection::GetSingleton();
         return settings ? settings->GetSetting("bShowTutorials:Interface") : nullptr;
     }
+    bool SetVerifiedGodMode(RE::PlayerCharacter* player, bool enabled) {
+        player->SetGodMode(enabled);
+        if (RE::PlayerCharacter::IsGodMode() != enabled) {
+            // This is the same global read by CommonLibSSE-NG's IsGodMode().
+            static REL::Relocation<bool*> godMode{ RELOCATION_ID(517711, 404238) };
+            *godMode = enabled;
+        }
+        return RE::PlayerCharacter::IsGodMode() == enabled;
+    }
     std::int32_t SwordCount(RE::PlayerCharacter* player) {
         auto counts = player->GetInventoryCounts();
         const auto found = counts.find(Sword());
@@ -118,7 +127,7 @@ namespace
         if (!player || !tutorials) return false;
         const bool equipment = RestoreEquipment(player);
         if (!original.restoreRequested) {
-            player->SetGodMode(original.god);
+            SetVerifiedGodMode(player, original.god);
             tutorials->SetBool(original.tutorials);
             original.restoreRequested = true;
         }
@@ -142,8 +151,10 @@ namespace
         original.drawn = player->IsWeaponDrawn();
         original.knowsFlames = player->HasSpell(Flames());
         original.swordCount = SwordCount(player);
-        player->SetGodMode(true); tutorials->SetBool(false);
+        const bool protectedPlayer = SetVerifiedGodMode(player, true);
+        tutorials->SetBool(false);
         Log("QA_PROTECTION_SET_REQUESTED");
+        if (!protectedPlayer) return false;
         if (original.swordCount == 0) {
             player->AddObjectToContainer(Sword(), nullptr, 1, nullptr);
             original.addedSword = true; Log("QA_SWORD_ADDED");
@@ -181,21 +192,22 @@ namespace
         auto* ui = RE::UI::GetSingleton();
         const bool ready = player && player->GetParentCell() && player->Is3DLoaded() && ui &&
             !ui->IsMenuOpen(RE::MainMenu::MENU_NAME) && !ui->IsMenuOpen(RE::LoadingMenu::MENU_NAME);
+        bool protectionVerified = true;
         if (ready && original.captured && !original.restoreRequested) {
             auto* tutorials = TutorialSetting();
             if (!RE::PlayerCharacter::IsGodMode() || (tutorials && tutorials->GetBool())) {
-                player->SetGodMode(true);
+                protectionVerified = SetVerifiedGodMode(player, true);
                 if (tutorials) tutorials->SetBool(false);
                 Log("QA_PROTECTION_REESTABLISHED");
             }
         }
-        bool ok = ready;
+        bool ok = ready && protectionVerified;
         if (command == "restore") ok = RestoreAll();
         else if (command == "state" && original.restoreRequested) ok = RestoreAll();
-        else if (ready && command == "state" && original.equipmentRestoreRequested) ok = RestoreEquipment(player);
-        else if (ready && command == "prepare") ok = PreparePlayer(player);
-        else if (ready && command == "equipment_restore") ok = RestoreEquipment(player);
-        else if (ready && command == "flames") {
+        else if (ready && command == "state" && original.equipmentRestoreRequested) ok = RestoreEquipment(player) && protectionVerified;
+        else if (ready && protectionVerified && command == "prepare") ok = PreparePlayer(player);
+        else if (ready && command == "equipment_restore") ok = RestoreEquipment(player) && protectionVerified;
+        else if (ready && protectionVerified && command == "flames") {
             ok = original.captured && !original.equipmentRestored && !player->IsInCombat() && Flames() && Slot(true);
             if (ok) {
                 if (!player->HasSpell(Flames())) { player->AddSpell(Flames()); Log("QA_FLAMES_ADDED"); }

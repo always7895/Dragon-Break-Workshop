@@ -1186,7 +1186,7 @@ class ActionQAError(RuntimeError):
 
 
 def action_log_baseline(ctx):
-    """Record read failures for later component filtering, without aborting the launch."""
+    """Snapshot in-game logs immediately before actions, recording read failures."""
     result = {}
     for name in ("skse64.log", COC_LOG, "OpenAnimationReplacer.log"):
         path = Path(ctx.ini) / "SKSE" / name
@@ -1211,7 +1211,7 @@ def action_runtime_logs(ctx, launched_at, baseline):
     required = {"SKSE": "skse64.log", "ModOpsQACoc": COC_LOG}
     if "openanimationreplacer.dll" in plugins:
         required["OpenAnimationReplacer"] = "OpenAnimationReplacer.log"
-    result = {"components": {}, "errors": [], "missing": [],
+    result = {"components": {}, "errors": [], "warnings": [], "missing": [],
               "generators": {"status": "N/A", "reason": "generation_phase_evidence"}}
     if "OpenAnimationReplacer" not in required:
         result["components"]["OpenAnimationReplacer"] = {"status": "N/A", "reason": "not_enabled"}
@@ -1220,7 +1220,7 @@ def action_runtime_logs(ctx, launched_at, baseline):
             result["components"]["OpenAnimationReplacer"]["baseline_error"] = old
     for component, filename in required.items():
         path = Path(ctx.ini) / "SKSE" / filename
-        row = {"path": str(path), "status": "UNVERIFIED", "errors": []}
+        row = {"path": str(path), "status": "UNVERIFIED", "errors": [], "warnings": []}
         old = baseline.get(filename)
         if isinstance(old, dict):
             row["baseline_error"] = old
@@ -1233,20 +1233,39 @@ def action_runtime_logs(ctx, launched_at, baseline):
             data = path.read_bytes()
             if old is None or isinstance(old, dict):
                 raise ValueError("LOG_BASELINE_UNVERIFIED")
-            if old and data.startswith(old):
-                data = data[len(old):]
-            text = data.decode("utf-8-sig", errors="replace")
+            full_text = data.decode("utf-8-sig", errors="replace")
             if component == "SKSE":
                 marker = "SKSE64 runtime: initialize"
-                if marker not in text:
+                if marker not in full_text:
                     raise ValueError("CURRENT_LAUNCH_MARKER_MISSING")
-                text = marker + text.rsplit(marker, 1)[1]
-            if not text.strip():
+            if not full_text.strip():
                 raise ValueError("EMPTY_LOG")
-            row["errors"] = [line[:500] for line in text.splitlines()
-                             if re.search(r"\b(error|fatal|exception|failed)\b", line, re.I)][:30]
-            row["status"] = "FAIL" if row["errors"] else "PASS"
+            if not data.startswith(old):
+                raise ValueError("ACTION_LOG_CHANGED_SINCE_BASELINE")
+            appended = data[len(old):]
+            boundary = old.rsplit(b"\n", 1)[-1] if old and not old.endswith(b"\n") else b""
+            if boundary and not appended:
+                raise ValueError("ACTION_LOG_BASELINE_LINE_INCOMPLETE")
+            # Classify the whole boundary line when it spans the snapshot, not
+            # just the appended suffix; older complete lines remain excluded.
+            text = (boundary + appended).decode("utf-8-sig", errors="replace")
+            for line in text.splitlines():
+                level = re.search(r"\[(trace|debug|info|warn(?:ing)?|error|critical|fatal|[TDIWECF])\]", line, re.I)
+                severity = level.group(1).lower() if level else None
+                if severity in ("w", "warn", "warning"):
+                    row["warnings"].append(line[:500])
+                elif severity in ("e", "c", "f", "error", "critical", "fatal") or (
+                        severity is None and re.search(r"\b(error|fatal|exception|failed)\b", line, re.I)):
+                    row["errors"].append(line[:500])
+            row["errors"] = row["errors"][:30]
+            row["warnings"] = row["warnings"][:30]
+            if boundary and b"\n" not in appended and not row["errors"]:
+                row["error"] = "ACTION_LOG_BASELINE_LINE_INCOMPLETE"
+                result["missing"].append(component)
+            else:
+                row["status"] = "FAIL" if row["errors"] else "PASS"
             result["errors"].extend({"component": component, "line": line} for line in row["errors"])
+            result["warnings"].extend({"component": component, "line": line} for line in row["warnings"])
         except (OSError, ValueError) as exc:
             row["error"] = str(exc)
             result["missing"].append(component)
@@ -4067,10 +4086,6 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
     focus = None
     ime_guard = None
     native = None
-    log_baseline = action_log_baseline(ctx)
-    baseline_errors = {name: value for name, value in log_baseline.items() if isinstance(value, dict)}
-    if baseline_errors:
-        evidence["action_log_baseline_errors"] = baseline_errors
     state = {"pid": None, "launched": 0.0, "watch": None, "sampled": 0.0, "foreground": None,
              "phase": "launch", "signal": None, "walk_action": None, "advised": float("-inf"),
              "advice_n": 0, "idle_loss_handled": False}
@@ -4567,6 +4582,10 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
                 return
         skylink_sample("after_walk")
         state["phase"] = "actions"
+        log_baseline = action_log_baseline(ctx)
+        baseline_errors = {name: value for name, value in log_baseline.items() if isinstance(value, dict)}
+        if baseline_errors:
+            evidence["action_log_baseline_errors"] = baseline_errors
         mark("actions_start")
         actions = run_action_qa(sender, native,
             capture=lambda label: capture_window(state["pid"], run_dir / (label+".png"),

@@ -76,7 +76,8 @@ class QACocForkOffline(FakeMO2, unittest.TestCase):
 
     def test_fixed_native_action_channel_sets_reads_back_and_restores_state(self):
         src = wq.QA_COC_SOURCE.read_text(encoding="utf-8")
-        for required in ('SetGodMode(true)', 'SetGodMode(original.god)',
+        for required in ('SetVerifiedGodMode(player, true)', 'SetVerifiedGodMode(player, original.god)',
+                         'RELOCATION_ID(517711, 404238)', '*godMode = enabled',
                          'tutorials->SetBool(false)', 'tutorials->SetBool(original.tutorials)',
                          'original.right', 'original.left', 'QA_EQUIPMENT_RESTORED_VERIFIED',
                          'QA_PREPARE_VERIFIED', 'QA_FLAMES_EQUIP_VERIFIED',

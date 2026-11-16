@@ -282,8 +282,8 @@ class NativeTransportOffline(FakeMO2, unittest.TestCase):
                 plugin.write_bytes(b"fixture")
             for error in (PermissionError("stale OAR denied"), OSError("stale OAR I/O error")):
                 with self.subTest(installed_but_disabled=installed, error=type(error).__name__):
-                    for filename in ("skse64.log", wq.COC_LOG):
-                        (skse/filename).write_text("old ERROR\n", encoding="utf-8")
+                    (skse/"skse64.log").write_text("SKSE64 runtime: initialize\nloaded correctly\n")
+                    (skse/wq.COC_LOG).write_text("event=QA_PREPARE_VERIFIED\n")
                     reads = []
                     def read(path):
                         if path == oar:
@@ -292,8 +292,6 @@ class NativeTransportOffline(FakeMO2, unittest.TestCase):
                         return read_bytes(path)
                     with mock.patch.object(Path, "read_bytes", read):
                         baseline = wq.action_log_baseline(self.ctx)
-                        (skse/"skse64.log").write_text("SKSE64 runtime: initialize\nloaded correctly\n")
-                        (skse/wq.COC_LOG).write_text("event=QA_PREPARE_VERIFIED\n")
                         result = wq.action_runtime_logs(self.ctx, time.time()-1, baseline)
                     self.assertEqual("PASS", result["status"], result)
                     row = result["components"]["OpenAnimationReplacer"]
@@ -319,7 +317,7 @@ class NativeTransportOffline(FakeMO2, unittest.TestCase):
             for stays_unreadable in (False, True):
                 with self.subTest(component=component, stays_unreadable=stays_unreadable):
                     for name in filenames.values():
-                        (skse/name).write_text("old ERROR\n", encoding="utf-8")
+                        (skse/name).write_text("SKSE64 runtime: initialize\ncurrent launch ready\n", encoding="utf-8")
                     blocked = [True]
                     def read(path):
                         if path == skse/filename and blocked[0]:
@@ -327,8 +325,6 @@ class NativeTransportOffline(FakeMO2, unittest.TestCase):
                         return read_bytes(path)
                     with mock.patch.object(Path, "read_bytes", read):
                         baseline = wq.action_log_baseline(self.ctx)
-                        for name in filenames.values():
-                            (skse/name).write_text("SKSE64 runtime: initialize\ncurrent launch ready\n")
                         blocked[0] = stays_unreadable
                         result = wq.action_runtime_logs(self.ctx, time.time()-1, baseline)
                     self.assertEqual("UNVERIFIED", result["status"], result)
@@ -338,6 +334,102 @@ class NativeTransportOffline(FakeMO2, unittest.TestCase):
                     self.assertEqual("required log denied", row["baseline_error"]["error"])
                     self.assertEqual("required log denied" if stays_unreadable else
                                      "LOG_BASELINE_UNVERIFIED", row["error"])
+
+    def test_action_baseline_excludes_startup_errors_and_keeps_warnings_diagnostic(self):
+        skse = Path(self.ctx.ini)/"SKSE"
+        self.ctx.profile_dir.mkdir(parents=True, exist_ok=True)
+        (self.ctx.profile_dir/"modlist.txt").write_text("+OAR\n")
+        plugin = self.ctx.mo2/"mods/OAR/SKSE/Plugins/OpenAnimationReplacer.dll"
+        plugin.parent.mkdir(parents=True, exist_ok=True)
+        plugin.write_bytes(b"fixture")
+        (skse/"skse64.log").write_text("SKSE64 runtime: initialize\n[E] startup error\n")
+        (skse/wq.COC_LOG).write_text("event=QA_PREPARE_VERIFIED\n")
+        oar = skse/"OpenAnimationReplacer.log"
+        oar.write_text("old log that is rewritten at launch\n")
+        oar.write_text("[03:24:08.037] [W] Failed to dispatch message to MergeMapper\n[E] startup error\n")
+        baseline = wq.action_log_baseline(self.ctx)
+        warning = "[03:24:08.037] [W] Failed to dispatch message to MergeMapper"
+        with oar.open("a") as stream:
+            stream.write(warning + "\n")
+        result = wq.action_runtime_logs(self.ctx, time.time()-1, baseline)
+        self.assertEqual("PASS", result["status"], result)
+        self.assertEqual([warning], result["components"]["OpenAnimationReplacer"]["warnings"])
+        with oar.open("a") as stream:
+            stream.write("[E] action-time failure\n")
+        self.assertEqual("FAIL", wq.action_runtime_logs(self.ctx, time.time()-1, baseline)["status"])
+        with oar.open("a") as stream:
+            stream.write("[critical] action-time critical event\n")
+        result = wq.action_runtime_logs(self.ctx, time.time()-1, baseline)
+        self.assertEqual("FAIL", result["status"])
+        self.assertEqual(2, len(result["components"]["OpenAnimationReplacer"]["errors"]))
+        oar.write_text("[E] rewritten after baseline\n")
+        result = wq.action_runtime_logs(self.ctx, time.time()-1, baseline)
+        self.assertEqual("UNVERIFIED", result["status"], result)
+        self.assertEqual("ACTION_LOG_CHANGED_SINCE_BASELINE", result["components"]["OpenAnimationReplacer"]["error"])
+
+    def test_action_baseline_preserves_incomplete_severity_line(self):
+        skse = Path(self.ctx.ini)/"SKSE"
+        self.ctx.profile_dir.mkdir(parents=True, exist_ok=True)
+        (self.ctx.profile_dir/"modlist.txt").write_text("+OAR\n")
+        plugin = self.ctx.mo2/"mods/OAR/SKSE/Plugins/OpenAnimationReplacer.dll"
+        plugin.parent.mkdir(parents=True, exist_ok=True)
+        plugin.write_bytes(b"fixture")
+        (skse/"skse64.log").write_text("SKSE64 runtime: initialize\n[E] old error\n")
+        (skse/wq.COC_LOG).write_text("event=QA_PREPARE_VERIFIED\n")
+        oar = skse/"OpenAnimationReplacer.log"
+        oar.write_text("[E] old complete error\n[12:00:00.001] [E]", encoding="utf-8")
+        baseline = wq.action_log_baseline(self.ctx)
+        result = wq.action_runtime_logs(self.ctx, time.time()-1, baseline)
+        self.assertEqual("UNVERIFIED", result["status"], result)
+        with oar.open("a", encoding="utf-8") as stream:
+            stream.write(" animation state corrupted\n")
+        result = wq.action_runtime_logs(self.ctx, time.time()-1, baseline)
+        self.assertEqual("FAIL", result["status"], result)
+        self.assertEqual(["[12:00:00.001] [E] animation state corrupted"],
+                         result["components"]["OpenAnimationReplacer"]["errors"])
+
+        oar.write_text("[E] old complete error\n[03:24:08.037] [W]", encoding="utf-8")
+        baseline = wq.action_log_baseline(self.ctx)
+        with oar.open("a", encoding="utf-8") as stream:
+            stream.write(" Failed to dispatch message to MergeMapper")
+        result = wq.action_runtime_logs(self.ctx, time.time()-1, baseline)
+        self.assertEqual("UNVERIFIED", result["status"], result)
+        with oar.open("a", encoding="utf-8") as stream:
+            stream.write("\n")
+        result = wq.action_runtime_logs(self.ctx, time.time()-1, baseline)
+        self.assertEqual("PASS", result["status"], result)
+        self.assertEqual(["[03:24:08.037] [W] Failed to dispatch message to MergeMapper"],
+                         result["components"]["OpenAnimationReplacer"]["warnings"])
+
+    def test_incomplete_error_completed_during_action_fails_action_runner(self):
+        skse = Path(self.ctx.ini)/"SKSE"
+        self.ctx.profile_dir.mkdir(parents=True, exist_ok=True)
+        (self.ctx.profile_dir/"modlist.txt").write_text("+OAR\n")
+        plugin = self.ctx.mo2/"mods/OAR/SKSE/Plugins/OpenAnimationReplacer.dll"
+        plugin.parent.mkdir(parents=True, exist_ok=True)
+        plugin.write_bytes(b"fixture")
+        (skse/"skse64.log").write_text("SKSE64 runtime: initialize\n")
+        (skse/wq.COC_LOG).write_text("event=QA_PREPARE_VERIFIED\n")
+        oar = skse/"OpenAnimationReplacer.log"
+        oar.write_bytes(b"startup complete\n[12:00:00.001] [E]")
+        baseline = wq.action_log_baseline(self.ctx)
+        launched = time.time()-1
+        original_action, original_run = Sender.action, wq.run_action_qa
+        completed = []
+        def action(sender, event, ms, during=None):
+            if not completed:
+                with oar.open("ab") as stream:
+                    stream.write(b" animation state corrupted\n")
+                completed.append(event)
+            return original_action(sender, event, ms, during)
+        def run(*args, **kwargs):
+            kwargs["logs"] = lambda: wq.action_runtime_logs(self.ctx, launched, baseline)
+            return original_run(*args, **kwargs)
+        with mock.patch.object(Sender, "action", action), mock.patch.object(wq, "run_action_qa", run):
+            result, _, _ = ActionQAOffline().run_actions()
+        self.assertTrue(completed)
+        self.assertEqual("FAIL", result["status"], result)
+        self.assertEqual("ACTION_RUNTIME_LOGS_FAIL", result["groups"][0]["reason"])
 
 
 if __name__ == "__main__":
