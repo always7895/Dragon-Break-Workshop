@@ -175,8 +175,9 @@ class ProfileIniSmoke(WorldQaSmoke):
 
 
 class ScenarioSmoke(unittest.TestCase):
-    def test_the_ini_override_only_enables_papyrus_logging_and_never_sets_a_startup_command(self):
-        self.assertEqual({("Papyrus", "bEnableLogging"): "1"}, wq.ini_overrides()["Skyrim.ini"])
+    def test_qa_ini_overrides_enable_logging_disable_tutorials_without_startup_command(self):
+        self.assertEqual({("Papyrus", "bEnableLogging"): "1", ("Interface", "bShowTutorials"): "0"},
+                         wq.ini_overrides()["Skyrim.ini"])
 
     def test_qa_launch_stops_autosaves_and_never_redirects_the_save_path(self):
         overrides = wq.ini_overrides()
@@ -1108,7 +1109,8 @@ class ProbeFlowSmoke(WorldQaSmoke):
                   loaded=True, forbid_win32=False, dump_files=None, stop=None, walk_hook=None, coc=None,
                   qa_error=None, stale=False, mo2_busy=False, coc_failure=None, advisor_client=None,
                   settle=0, idle=0, flip_foreground_on_enter=False, report=False,
-                  ime_guard_factory=None, responsive=None, screenshots_override=None):
+                  ime_guard_factory=None, responsive=None, screenshots_override=None, protection_result=None,
+                  protection_hook=None, action_result=None, action_hook=None, restore_result=None):
         calls = {"scan": [], "mouse": []}
         profile = self.ctx.profile_dir
         for name, data in (("modlist.txt", b"# header\n+ModA\n-ModC\n"), ("plugins.txt", b"*A.esp\n")):
@@ -1186,7 +1188,20 @@ class ProbeFlowSmoke(WorldQaSmoke):
             def ensure(self, *, hwnd=None, refresh=False, retry=False, phase=None):
                 return dict(self.last)
 
+        self.protection_calls = []
+        def protect(*args, **kwargs):
+            self.protection_calls.append(args)
+            if protection_hook:
+                protection_hook()
+            return protection_result or {"status": "SENT", "command": "prepare"}
+
         patches = [
+            mock.patch.object(wq, "NativeQAControl", return_value=mock.Mock(
+                cleanup=mock.Mock(return_value=[]), restore=mock.Mock(
+                    return_value=restore_result or {"status": "VERIFIED"}))),
+            mock.patch.object(wq, "run_action_qa", side_effect=lambda *a, **kw:
+                              (action_hook() if action_hook else None) or action_result or {"status": "PASS"}),
+            mock.patch.object(wq, "protect_qa_player", side_effect=protect),
             mock.patch("modops_ime.GameImeGuard", ime_guard_factory or FakeImeGuard),
             mock.patch.object(stability, "FocusRecovery", FakeFocus),
             mock.patch.object(stability, "_skyrim_hwnd", return_value=100),
@@ -1255,6 +1270,72 @@ class ProbeFlowSmoke(WorldQaSmoke):
                                   else screenshots_override),
                      review=advisor_client is not None, advisor_client=advisor_client)
         return result, calls
+
+    def test_unreadable_stale_absent_oar_log_does_not_abort_probe(self):
+        oar = self.ini/"SKSE/OpenAnimationReplacer.log"
+        oar.parent.mkdir(parents=True, exist_ok=True)
+        oar.write_text("old FATAL\n", encoding="utf-8")
+        os.utime(oar, (1, 1))
+        read_bytes = Path.read_bytes
+        def read(path):
+            if path == oar:
+                raise PermissionError("stale absent OAR log denied")
+            return read_bytes(path)
+        with mock.patch.object(Path, "read_bytes", read):
+            result, _ = self.run_probe(pids=lambda: {4242}, calibrated=True)
+        self.assertTrue(result["walk"]["actions"])
+        self.assertEqual("PASS", result["actions"]["status"])
+        error = result["evidence"]["action_log_baseline_errors"][oar.name]
+        self.assertEqual("PermissionError", error["type"])
+        self.assertEqual("stale absent OAR log denied", error["error"])
+        self.assertEqual(str(oar), error["path"])
+        self.assert_inis_restored()
+
+    def test_health_protection_is_once_before_walk_and_recorded(self):
+        def before_walk():
+            self.assertEqual(1, len(self.protection_calls))
+        result, _ = self.run_probe(pids=lambda: {4242}, walk_hook=before_walk)
+        self.assertEqual(1, len(self.protection_calls))
+        self.assertEqual("prepare", result["qa_player_protection"]["command"])
+        self.assertTrue(result["walk"]["actions"])
+        self.assert_inis_restored()
+
+    def test_refused_health_protection_stops_before_walk(self):
+        result, _ = self.run_probe(pids=lambda: {4242}, protection_result={"status": "REFUSED"})
+        self.assertEqual("QA_PLAYER_PROTECTION_UNVERIFIED", result["reason"])
+        self.assertEqual("UNVERIFIED", result["status"])
+        self.assertNotIn("walk", result)
+        self.assert_inis_restored()
+
+    def test_exit_during_health_protection_keeps_the_crash_reason(self):
+        alive = {"value": True}
+        result, _ = self.run_probe(pids=lambda: {4242} if alive["value"] else set(),
+            protection_result={"status": "REFUSED"}, protection_hook=lambda: alive.update(value=False))
+        self.assertEqual(("CRASH", "PROCESS_EXIT"), (result["status"], result["reason"]))
+        self.assert_inis_restored()
+
+    def test_action_failure_blocks_world_pass_and_idle(self):
+        result, _ = self.run_probe(pids=lambda: {4242}, calibrated=True,
+            action_result={"status": "FAIL", "reason": "ACTION_WINDOW_HUNG"})
+        self.assertEqual("UNVERIFIED", result["status"])
+        self.assertEqual("ACTION_QA_ACTION_WINDOW_HUNG", result["reason"])
+        self.assertNotIn("idle_end", [r["event"] for r in result["evidence"]["timeline"]])
+        self.assert_inis_restored()
+
+    def test_action_crash_preserves_crash_and_native_restore_failure_blocks_pass(self):
+        alive = {"value": True}
+        result, _ = self.run_probe(pids=lambda: {4242} if alive["value"] else set(), calibrated=True,
+            action_result={"status": "FAIL", "reason": "GAME_HEALTH_FAILED"},
+            action_hook=lambda: alive.update(value=False))
+        self.assertEqual(("CRASH", "PROCESS_EXIT"), (result["status"], result["reason"]))
+        self.assert_inis_restored()
+
+    def test_native_restore_failure_cannot_certify_world(self):
+        result, _ = self.run_probe(pids=lambda: {4242}, calibrated=True,
+                                  restore_result={"status": "UNVERIFIED"})
+        self.assertEqual(("UNVERIFIED", "QA_PLAYER_RESTORE_UNVERIFIED"),
+                         (result["status"], result["reason"]))
+        self.assert_inis_restored()
 
     def test_ime_retry_at_responsive_menu_settle_succeeds_before_walk(self):
         import modops_ime as ime
@@ -1334,7 +1415,7 @@ class ProbeFlowSmoke(WorldQaSmoke):
         self.assertEqual([True], [f["skyrim"] for f in result["evidence"]["foreground"]])
         timeline = [e["event"] for e in result["evidence"]["timeline"]]
         self.assertEqual(["skyrim_started", "data_loaded", "coc_plugin_loaded", "menu_settled", "world_signal",
-                          "walk_start", "walk_end", "idle_end"], timeline)
+                          "walk_start", "walk_end", "actions_start", "actions_end", "idle_start", "idle_end"], timeline)
         self.assertIn("launched_at", result["evidence"])
         self.assertEqual({"done": True, "events": []}, result["evidence"]["papyrus"])
         self.assertEqual("forward", result["walk"]["log"][0]["action"])
@@ -2482,6 +2563,18 @@ class WorldCalibrationSmoke(WorldQaSmoke):
         self.assertEqual(4.0, check["actual"]["cpu_delta_s"])
         self.assertAlmostEqual(0.0667, check["actual"]["cpu_per_wall_s"],
                                delta=0.0001)
+
+    def test_action_cpu_and_duration_do_not_count_as_idle(self):
+        data = self.world_fixture()
+        data["evidence"]["timeline"].insert(-1, {"event": "idle_start", "t": 150})
+        data["evidence"]["timeline"][-1]["t"] = 210
+        data["evidence"]["calibration"]["samples"] = [
+            {"t": 100, "cpu_s": 0}, {"t": 140, "cpu_s": 1000},
+            {"t": 150, "cpu_s": 1000}, {"t": 210, "cpu_s": 1004}]
+        check = wq.evaluate_world_calibration(data)["checks"]["idle_cpu_advanced"]
+        self.assertFalse(check["passed"])
+        self.assertEqual(60., check["actual"]["wall_s"])
+        self.assertEqual(4., check["actual"]["cpu_delta_s"])
 
     def test_after_walk_and_final_allow_dim_in_world_with_black_floor(self):
         data = self.world_fixture()

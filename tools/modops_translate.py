@@ -62,6 +62,17 @@ RECORD_SUBRECORDS = {
     "SHOU": ("FULL", "DESC"), "WOOP": ("FULL", "TNAM"), "EXPL": ("FULL",), "HAZD": ("FULL",),
 }
 _SUBS = {k.encode(): frozenset(s.encode() for s in v) for k, v in RECORD_SUBRECORDS.items()}
+# Localized records in these types have an audited text-field layout. Any IDs
+# in these fields must resolve through strings_kind() before the copied record
+# can be emitted as nonlocalized; all other record types remain fail-closed.
+_LOCALIZED_TEXT_LAYOUTS = {
+    b"MGEF": frozenset((b"FULL", b"DESC", b"DNAM")),
+    b"ACTI": frozenset((b"FULL", b"RNAM")),
+    b"FLOR": frozenset((b"FULL", b"RNAM")),
+    # NPC FULL/SHRT are both STRINGS; other fields such as RNAM stay opaque
+    # binary data and are retained byte-for-byte by _rebuild_body().
+    b"NPC_": frozenset((b"FULL", b"SHRT")),
+}
 # INFO and REFR are nested under DIAL and CELL/WRLD, never separate top-level groups.
 _TOP_GROUPS = frozenset(_SUBS) - {b"INFO", b"REFR"}
 
@@ -113,16 +124,34 @@ def _translation_for(text, dictionary):
     return converted if converted != text else None
 
 
+def _verified_target_pair(source, target, dictionary):
+    """Whether a target is the exact validated output for an untranslated source."""
+    return (isinstance(source, str) and isinstance(target, str) and
+            source != target and classify_source(source) in ("EN", "CHS") and
+            classify(target) == "CHT" and
+            _translation_for(source, dictionary) == target)
+
+
+def _validated_output_class(text, pair):
+    """Classify as target only when its source-to-target replacement was validated."""
+    if (isinstance(pair, tuple) and len(pair) == 2 and
+            pair[1] == text and pair[0] != pair[1] and
+            classify_source(pair[0]) in ("EN", "CHS") and
+            classify(pair[1]) == "CHT"):
+        return classify(text)
+    return classify_source(text)
+
+
 def _classify(text, *, source=False):
     cjk = False
-    for ch in text:
+    script_text = _TAG.sub(" ", text) if source else text
+    for ch in script_text:
         if _is_cjk(ch):
             cjk = True
             if ch in SIMPLIFIED_ONLY:
                 return "CHS"
     if cjk:
-        if source and (s2twp.has_simplified_phrase_difference(text) or
-                       s2twp.has_taiwan_phrase_difference(text)):
+        if source and _s2twp_output(text) != text:
             return "CHS"
         return "CHT"
     plain = _TAG.sub(" ", text)
@@ -143,7 +172,7 @@ def classify(text):
 
 
 def classify_source(text):
-    """Classify source text, including Simplified forms disambiguated by conversion phrases."""
+    """Classify source text using script characters and the protected full CHT conversion."""
     return _classify(text, source=True)
 
 
@@ -713,8 +742,7 @@ class _ModRow:
                 "problems": self.problems}
 
 
-def _decode_file(path):
-    raw = path.read_bytes()
+def _decode_data(raw):
     if raw[:2] in (b"\xff\xfe", b"\xfe\xff"):
         return raw.decode("utf-16")
     if b"\0" in raw[:200]:
@@ -725,16 +753,25 @@ def _decode_file(path):
         return decode_text(raw)
 
 
-def parse_translation_txt(path):
-    """{casefolded key: value} of a '$KEY<TAB>value' interface translation file."""
+def _decode_file(path):
+    return _decode_data(Path(path).read_bytes())
+
+
+def _parse_translation_txt_data(data):
+    """{casefolded key: value} of a '$KEY<TAB>value' translation file's bytes."""
     keys = {}
-    for line in _decode_file(path).splitlines():
+    for line in _decode_data(data).splitlines():
         line = line.lstrip("\ufeff")
         if not line.startswith("$"):
             continue
         key, _, value = line.partition("\t")
         keys[key.strip().casefold()] = value.rstrip("\r\n")
     return keys
+
+
+def parse_translation_txt(path):
+    """{casefolded key: value} of a '$KEY<TAB>value' Interface file."""
+    return _parse_translation_txt_data(path.read_bytes())
 
 
 def fill_translation_txt(data, dictionary):
@@ -996,11 +1033,12 @@ class Scan:
     """
 
 
-def scan_profile(ctx, extra=(), extra_resources=()):
+def scan_profile(ctx, extra=(), extra_resources=(), *, validated_targets=None):
     """Read the runtime English resource view. Simulated fill plugins/resources append last.
 
     `extra` contains (plugin name, path); `extra_resources` contains (relative path, path).
-    Neither changes the profile nor installs the generated files.
+    Neither changes the profile nor installs the generated files. `validated_targets` is produced
+    by build_cht_fill and maps only source/conversion-checked replacements to their targets.
     """
     from modops import BASE_MASTERS
     from modops_conflicts import ordered_mods, plugin_paths
@@ -1025,6 +1063,7 @@ def scan_profile(ctx, extra=(), extra_resources=()):
         sc.providers.setdefault(_resource_path(relative), []).append((FILL_MOD, Path(path)))
     sc.winners = {rel: chain[-1] for rel, chain in sc.providers.items()}
     sc.strings = _Strings(sc.providers)
+    validated_targets = validated_targets or {}
     rows = {}
 
     def row(mod):
@@ -1103,7 +1142,14 @@ def scan_profile(ctx, extra=(), extra_resources=()):
             else:
                 raw = value
             text = decode_text(raw)
-            cls = classify_source(text)
+            pair = validated_targets.get("plugin_text", {}).get(key)
+            if isinstance(value, int):
+                strings_path = (
+                    f"strings/{Path(name).stem}_english."
+                    f"{strings_kind(rtype, sub)}".casefold())
+                pair = validated_targets.get("localized_strings", {}).get(
+                    (strings_path, value), pair)
+            cls = _validated_output_class(text, pair)
             # Generated outputs cannot be mined as independent translation
             # evidence: their CHT text originated in our own dictionary.
             if cls in ("EN", "ID", "CHT") and not is_fill:
@@ -1149,7 +1195,8 @@ def scan_profile(ctx, extra=(), extra_resources=()):
     # English is the runtime file; Chinese-suffixed files are comparison/harvest sources only.
     translations = []
     for rel, (mod, path) in sorted(sc.winners.items()):
-        if mod == FILL_MOD:
+        is_fill = mod == FILL_MOD
+        if is_fill:
             source = next((name for name, _path in
                            reversed(sc.providers.get(rel, ()))
                            if name != FILL_MOD), None)
@@ -1178,7 +1225,9 @@ def scan_profile(ctx, extra=(), extra_resources=()):
                 entry["missing_in_chinese"] += 1
                 if len(entry["missing_samples"]) < 10:
                     entry["missing_samples"].append(key)
-            cls = classify_source(value)
+            cls = _validated_output_class(
+                value, validated_targets.get("translation_txt", {}).get(
+                    (rel, key)))
             target.count("translation_txt", cls)
             if cls in ("EN", "CHS"):
                 target.sample(rel, key, "txt", "value", value)
@@ -1193,7 +1242,8 @@ def scan_profile(ctx, extra=(), extra_resources=()):
     for rel, (mod, path) in sorted(sc.winners.items()):
         if not rel.startswith("mcm/config/"):
             continue
-        if mod == FILL_MOD:
+        is_fill = mod == FILL_MOD
+        if is_fill:
             source = next((name for name, _path in
                            reversed(sc.providers.get(rel, ()))
                            if name != FILL_MOD), None)
@@ -1209,14 +1259,16 @@ def scan_profile(ctx, extra=(), extra_resources=()):
             mcm.append(entry)
             continue
         target = row(mod)
-        for text in mcm_display_strings(data):
+        for ordinal, text in enumerate(mcm_display_strings(data)):
             if not text.strip():
                 continue
             entry["strings"] += 1
             if text.startswith("$"):
                 entry["keyed"] += 1  # a key into Interface/Translations, judged there
                 continue
-            cls = classify_source(text)
+            cls = _validated_output_class(
+                text, validated_targets.get("mcm_config", {}).get(
+                    (rel, ordinal)))
             target.count("mcm_config", cls)
             if cls in ("CHT", "CHS"):
                 entry["cjk"] += 1
@@ -1463,6 +1515,19 @@ def usable_dictionary(entries):
         else:
             usable[en] = cht
     return usable, rejected
+
+
+def _usable_fill_dictionary(sc, dictionary):
+    """Apply deterministic fallback to current gaps, then enforce fill acceptance rules."""
+    fallback = dict(dictionary)
+    for gap in (*sc.gaps, *getattr(sc, "refill_gaps", ())):
+        text = gap.get("text")
+        if not isinstance(text, str) or text in fallback:
+            continue
+        converted = _translation_for(text, {})
+        if converted is not None:
+            fallback[text] = converted
+    return usable_dictionary(fallback)
 
 
 def harvest_dictionary(sc):
@@ -1875,8 +1940,9 @@ def _fill_one(plugin, items, record_winners, *, load_order=(),
     """
     wanted = defaultdict(dict)
     for index, gap, cht in items:
-        wanted[(gap["origin"], gap["object_id"])][(gap["subrecord"], gap["n"])] = (index, cht)
-    out = {"records": 0, "strings": 0, "filled": set(), "skipped": []}
+        wanted[(gap["origin"], gap["object_id"])][(gap["subrecord"], gap["n"])] = (index, gap, cht)
+    out = {"records": 0, "strings": 0, "filled": set(), "skipped": [],
+           "validated_targets": {}}
     selected, parents, tree = {}, {}, {}
     winning_cache = {} if winning_cache is None else winning_cache
     localized_fields = defaultdict(dict)
@@ -1913,18 +1979,26 @@ def _fill_one(plugin, items, record_winners, *, load_order=(),
             key = (origins[index], form_id & 0xFFFFFF) if index < len(origins) else None
             if key not in wanted:
                 continue
-            replacements = {sub: cht for sub, (_i, cht) in wanted[key].items()}
+            replacements = {sub: cht for sub, (_i, _gap, cht) in wanted[key].items()}
+            localized_targets = {}
             if plugin["record"]["localized"]:
-                # Fail closed for unfamiliar localized inline records. Only
-                # these record types have audited inline/ID text layouts.
-                if kind not in (b"MGEF", b"ACTI", b"FLOR"):
+                # Fail closed for unfamiliar localized inline layouts. Every
+                # selected field and every localized ID in the record must be
+                # in the audited schema before IDs are resolved and inlined.
+                audited_fields = _LOCALIZED_TEXT_LAYOUTS.get(kind)
+                localized_record_fields = localized_fields.get(
+                    (key[0], key[1], kind.decode()), {})
+                selected_fields = {sub.encode() for sub, _n in replacements}
+                if (audited_fields is None or
+                        not selected_fields <= audited_fields or
+                        any(sub.encode() not in audited_fields
+                            for sub, _n in localized_record_fields)):
                     out["skipped"].append({"formid": f"{key[0]}:{key[1]:06X}",
                                            "record": kind.decode(),
                                            "reason": "localized inline record type not audited"})
                     continue
                 unresolved = None
-                for field, sid in localized_fields.get(
-                        (key[0], key[1], kind.decode()), {}).items():
+                for field, sid in localized_record_fields.items():
                     if field in replacements:
                         continue
                     if localized_lookup is None:
@@ -1939,7 +2013,10 @@ def _fill_one(plugin, items, record_winners, *, load_order=(),
                     if "\0" in text:
                         unresolved = f"{field[0]} ID {sid}: invalid localized text"
                         break
-                    replacements[field] = (dictionary or {}).get(text, text)
+                    target = (dictionary or {}).get(text, text)
+                    replacements[field] = target
+                    if _verified_target_pair(text, target, dictionary or {}):
+                        localized_targets[field] = (text, target)
                 if unresolved:
                     out["skipped"].append({"formid": f"{key[0]}:{key[1]:06X}",
                                            "record": kind.decode(), "reason": unresolved})
@@ -2013,8 +2090,15 @@ def _fill_one(plugin, items, record_winners, *, load_order=(),
                 selected.setdefault(parent_pos, parent)
             selected[pos] = (path, _record_bytes(bytes(mm[pos:pos + 24]), built[0]))
             out["strings"] += len(wanted[key])
-            out["filled"].update(i for i, _c in wanted[key].values()
+            out["filled"].update(i for i, _gap, _c in wanted[key].values()
                                  if i is not None)
+            for (sub, n), (_index, gap, target) in wanted[key].items():
+                source = gap["text"]
+                if _verified_target_pair(source, target, dictionary or {}):
+                    out["validated_targets"][(key[0], key[1], sub, n)] = (
+                        source, target)
+            for (sub, n), pair in localized_targets.items():
+                out["validated_targets"][(key[0], key[1], sub, n)] = pair
         # Retain only selected branches; parent records do not drag in their siblings/children.
         for pos, (path, data) in selected.items():
             branch = tree
@@ -2218,7 +2302,12 @@ def _resource_fills(sc, dictionary):
             owner, source = original
         match = _TRANSLATION_FILE.match(rel)
         if match and match.group(2) == "english":
-            if not any(classify_source(v) in ("EN", "CHS") and v in dictionary
+            # Use the same resolver as the writer: CHS values can be converted
+            # by the deterministic S2TWP fallback even without a dictionary
+            # key. Requiring exact dictionary membership here made a repeat
+            # build omit files whose only prior translations came from that
+            # fallback.
+            if not any(_translation_for(v, dictionary) is not None
                        for v in parse_translation_txt(source).values()):
                 continue
             raw = source.read_bytes()
@@ -2255,9 +2344,153 @@ def _resource_fills(sc, dictionary):
                 "surface": surface, "strings": occurrences,
                 "source_sha256": hashlib.sha256(raw).hexdigest(),
                 "sha256": hashlib.sha256(data).hexdigest()}
-        prepared.append((rel, info, data, changed))
+        prepared.append((rel, info, data, changed, raw))
     prepared.extend(_cht_skse_font_fills(sc))
     return prepared
+
+
+def _validated_resource_targets(rel, info, data, changed, dictionary,
+                                source_data=None):
+    """Validate resource replacements against their unchanged source and exact conversion."""
+    surface = info.get("surface")
+    if surface not in ("translation_txt", "localized_strings", "mcm_config"):
+        return {}
+    if source_data is None:
+        source_data = Path(info["source"]).read_bytes()
+    if hashlib.sha256(source_data).hexdigest() != info["source_sha256"]:
+        raise ValueError(f"fill source changed during generation: {info['source']}")
+    if hashlib.sha256(data).hexdigest() != info["sha256"]:
+        raise ValueError(f"fill output digest mismatch: {info['relative']}")
+    result = {}
+    if surface == "translation_txt":
+        source_values = _parse_translation_txt_data(source_data)
+        output_values = _parse_translation_txt_data(data)
+        for key, target in changed.items():
+            source = source_values.get(key)
+            if (output_values.get(key) == target and
+                    _verified_target_pair(source, target, dictionary)):
+                result[(rel, key)] = (source, target)
+    elif surface == "localized_strings":
+        kind = rel.rsplit(".", 1)[-1]
+        source_values = parse_strings(source_data, kind)
+        output_values = parse_strings(data, kind)
+        for string_id, target in changed.items():
+            source_raw = source_values.get(string_id)
+            output_raw = output_values.get(string_id)
+            if source_raw is None or output_raw is None:
+                continue
+            source, output = decode_text(source_raw), decode_text(output_raw)
+            if (output == target and
+                    _verified_target_pair(source, target, dictionary)):
+                result[(rel, string_id)] = (source, target)
+    else:
+        source_doc = json.loads(source_data.decode("utf-8-sig"))
+        output_doc = json.loads(data.decode("utf-8-sig"))
+        source_values = list(mcm_display_strings(source_doc))
+        output_values = list(mcm_display_strings(output_doc))
+        if len(source_values) != len(output_values):
+            return result
+        for ordinal, (source, target) in enumerate(zip(source_values, output_values)):
+            if (target != source and changed.get(source) == target and
+                    _verified_target_pair(source, target, dictionary)):
+                result[(rel, ordinal)] = (source, target)
+    return result
+
+
+def _plugin_field_text(sc, plugin, identity, *, original=False):
+    """Read one field from a parsed plugin, resolving IDs from the right resource view."""
+    for origin, object_id, rtype, sub, n, value in plugin["record"]["texts"]:
+        if (origin, object_id, sub, n) != identity:
+            continue
+        if isinstance(value, int):
+            kind = strings_kind(rtype, sub)
+            owner = None
+            if original:
+                rel = (f"strings/{Path(plugin['name']).stem}_english."
+                       f"{kind}".casefold())
+                owner = next((name for name, _path in
+                              reversed(sc.providers.get(rel, ()))
+                              if name != FILL_MOD), None)
+                if owner is None:
+                    return None
+            raw, _source = sc.strings.lookup(
+                plugin["name"], value, kind, owner)
+            if raw is None:
+                return None
+        else:
+            raw = value
+        return decode_text(raw)
+    return None
+
+
+def _validated_installed_fill_targets(sc, dictionary):
+    """Recover prior-fill targets only when source and exact conversion still match."""
+    targets = {"plugin_text": {}, "localized_strings": {},
+               "translation_txt": {}, "mcm_config": {}}
+    for fill in sc.parsed:
+        if not _is_generated_fill(fill):
+            continue
+        for origin, object_id, _rtype, sub, n, _value in fill["record"]["texts"]:
+            identity = (origin, object_id, sub, n)
+            source_position = sc.fill_source_positions.get((origin, object_id))
+            if source_position is None:
+                continue
+            source = _plugin_field_text(
+                sc, sc.parsed[source_position], identity, original=True)
+            target = _plugin_field_text(sc, fill, identity)
+            if (source is not None and target is not None and
+                    _verified_target_pair(source, target, dictionary)):
+                targets["plugin_text"][identity] = (source, target)
+
+    for rel, (owner, output_path) in sc.winners.items():
+        if owner != FILL_MOD:
+            continue
+        source = next(((name, path) for name, path in
+                       reversed(sc.providers.get(rel, ()))
+                       if name != FILL_MOD), None)
+        if source is None:
+            continue
+        try:
+            source_data, output_data = source[1].read_bytes(), output_path.read_bytes()
+            if _TRANSLATION_FILE.match(rel) and rel.endswith("_english.txt"):
+                source_values = _parse_translation_txt_data(source_data)
+                output_values = _parse_translation_txt_data(output_data)
+                for key, source_text in source_values.items():
+                    target = output_values.get(key)
+                    if (target is not None and target != source_text and
+                            _verified_target_pair(source_text, target, dictionary)):
+                        targets["translation_txt"][(rel, key)] = (
+                            source_text, target)
+            elif rel.startswith("strings/") and "_english." in rel:
+                kind = rel.rsplit(".", 1)[-1]
+                source_values = parse_strings(source_data, kind)
+                output_values = parse_strings(output_data, kind)
+                for string_id, source_raw in source_values.items():
+                    output_raw = output_values.get(string_id)
+                    if output_raw is None:
+                        continue
+                    source_text = decode_text(source_raw)
+                    target = decode_text(output_raw)
+                    if (target != source_text and
+                            _verified_target_pair(source_text, target, dictionary)):
+                        targets["localized_strings"][(rel, string_id)] = (
+                            source_text, target)
+            elif re.fullmatch(r"mcm/config/[^/]+/config\.json", rel):
+                source_values = list(mcm_display_strings(
+                    json.loads(source_data.decode("utf-8-sig"))))
+                output_values = list(mcm_display_strings(
+                    json.loads(output_data.decode("utf-8-sig"))))
+                if len(source_values) == len(output_values):
+                    for ordinal, (source_text, target) in enumerate(
+                            zip(source_values, output_values)):
+                        if (target != source_text and
+                                _verified_target_pair(source_text, target, dictionary)):
+                            targets["mcm_config"][(rel, ordinal)] = (
+                                source_text, target)
+        except (OSError, UnicodeError, ValueError, struct.error, zlib.error):
+            # Unreadable prior output is never evidence of a valid replacement.
+            continue
+    return targets
 
 
 def build_cht_fill(ctx, dictionary, out_path, scan=None):
@@ -2286,15 +2519,7 @@ def build_cht_fill(ctx, dictionary, out_path, scan=None):
     not just its ESPs; its loose English resources must win over earlier providers.
     """
     sc = scan or scan_profile(ctx)
-    fallback_dictionary = dict(dictionary)
-    for gap in (*sc.gaps, *getattr(sc, "refill_gaps", ())):
-        text = gap.get("text")
-        if not isinstance(text, str) or text in fallback_dictionary:
-            continue
-        converted = _translation_for(text, {})
-        if converted is not None:
-            fallback_dictionary[text] = converted
-    usable, rejected = usable_dictionary(fallback_dictionary)
+    usable, rejected = _usable_fill_dictionary(sc, dictionary)
     out_path = Path(out_path)
     by_plugin = defaultdict(list)
     skipped = {"localized": defaultdict(int), "unsupported_record": defaultdict(int),
@@ -2356,17 +2581,42 @@ def build_cht_fill(ctx, dictionary, out_path, scan=None):
     built = [(p, b) for p, b in built if b["records"]]
     resources = _resource_fills(sc, usable)
     files, filled = [], set()
+    validated_targets = {
+        "plugin_text": {}, "localized_strings": {},
+        "translation_txt": {}, "mcm_config": {}}
     if built:
         out_path.parent.mkdir(parents=True, exist_ok=True)
     for plugin, b in built:
         target = out_path if len(built) == 1 else out_path.with_name(
             f"{out_path.stem} - {Path(plugin['name']).stem}{out_path.suffix}")
         target.write_bytes(b["data"])
+        actual = {}
+        for origin, object_id, _rtype, sub, n, value in read_plugin_text(target)["texts"]:
+            if isinstance(value, int):
+                continue
+            actual[(origin, object_id, sub, n)] = decode_text(value)
+        for identity, pair in b["validated_targets"].items():
+            if actual.get(identity) != pair[1]:
+                raise ValueError(
+                    f"fill replacement did not round-trip: {plugin['name']} "
+                    f"{identity[0]}:{identity[1]:06X} {identity[2]}.{identity[3]}")
+            validated_targets["plugin_text"][identity] = pair
         filled |= b["filled"]
         files.append({"path": str(target), "source": plugin["name"], "source_mod": plugin["mod"],
                       "records": b["records"], "strings": b["strings"], "masters": b["masters"]})
     resource_files, changes = [], {}
-    for rel, info, data, changed in resources:
+    for resource in resources:
+        if len(resource) == 5:
+            rel, info, data, changed, source_data = resource
+        else:
+            rel, info, data, changed = resource
+            source_data = None
+        field = {"localized_strings": "localized_strings",
+                 "translation_txt": "translation_txt",
+                 "mcm_config": "mcm_config"}.get(info["surface"])
+        if field:
+            validated_targets[field].update(_validated_resource_targets(
+                rel, info, data, changed, usable, source_data))
         target = out_path.parent / info["relative"]
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(data)
@@ -2427,7 +2677,8 @@ def build_cht_fill(ctx, dictionary, out_path, scan=None):
     skipped["unsupported_record"] = dict(skipped["unsupported_record"])
     return {"files": files, "resource_files": resource_files, "surface_strings": counts,
             "strings": sum(counts.values()), "records": sum(f["records"] for f in files),
-            "skipped": skipped, "rejected_entries": rejected, "filled": filled, "scan": sc}
+            "skipped": skipped, "rejected_entries": rejected, "filled": filled,
+            "validated_targets": validated_targets, "scan": sc}
 
 
 # ---------------------------------------------------------------- translator batches
@@ -3286,18 +3537,23 @@ def cht_pipeline(ctx, out_dir, dictionary_path=None, *, excluded_texts=()):
     """
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    sc = scan_profile(ctx)
+    source_scan = scan_profile(ctx)
     hand_path = Path(dictionary_path) if dictionary_path else Path(__file__).resolve().parents[1] / "config" / "cht-dictionary.json"
     hand = load_dictionary(hand_path)
-    harvested = harvest_dictionary(sc)
+    harvested = harvest_dictionary(source_scan)
     merged = merge_dictionary(hand, harvested["entries"])
+    prior_usable, _prior_rejected = _usable_fill_dictionary(source_scan, merged)
+    prior_targets = _validated_installed_fill_targets(source_scan, prior_usable)
+    sc = (scan_profile(ctx, validated_targets=prior_targets)
+          if any(prior_targets.values()) else source_scan)
     fits = fit_table(sc)
     excluded_texts = tuple(sorted(set(excluded_texts)))
     inputs = cht_pipeline_inputs(ctx, hand_path, sc, excluded_texts=excluded_texts)
     fingerprint = hashlib.sha256(json.dumps(inputs, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()
     fill = build_cht_fill(ctx, merged, out_dir / "fill" / FILL_NAME, scan=sc)
     after = scan_profile(ctx, extra=[(Path(f["path"]).name, f["path"]) for f in fill["files"]],
-                         extra_resources=[(f["relative"], f["path"]) for f in fill["resource_files"]])
+                         extra_resources=[(f["relative"], f["path"]) for f in fill["resource_files"]],
+                         validated_targets=fill["validated_targets"])
     before, now = sc.report["overall"], after.report["overall"]
     todo = cht_todo(after, dictionary=merged, excluded_texts=excluded_texts)
     summary = {

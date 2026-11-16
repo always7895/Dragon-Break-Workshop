@@ -259,6 +259,14 @@ class S2TTaiwanCaseAudit(FakeMO2, unittest.TestCase):
         result = translate.build_cht_fill(
             self.ctx, dictionary, self.base / "out" / translate.FILL_NAME,
             scan=scan)
+        after = translate.scan_profile(
+            self.ctx,
+            extra=[(Path(item["path"]).name, item["path"])
+                   for item in result["files"]],
+            extra_resources=[(item["relative"], item["path"])
+                             for item in result["resource_files"]],
+            validated_targets=result["validated_targets"])
+        self.assertEqual(0, after.report["overall"]["CHS"])
         expected_changed = 2 * sum(source != expected
                                   for _, source, expected in cases)
         self.assertEqual(expected_changed, result["strings"])

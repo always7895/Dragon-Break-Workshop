@@ -1,0 +1,344 @@
+"""Offline state/transport/action regressions; never launch or inject into Skyrim."""
+import copy
+import json
+import os
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from fixture import FakeMO2, ROOT
+import modops_worldqa as wq
+import test_save_load_check as helpers
+
+
+def ready(**changes):
+    return dict(ok=True, ready=True, protected=True, tutorials_disabled=True,
+                bindings_standard=True, in_combat=False, menu_blocked=False,
+                sword_right=True, left_empty=True, flames_left=False,
+                first_person=True, third_person=False, weapon_drawn=False,
+                sprinting=False, blocking=False, casting_flames=False,
+                attack_state=0, pitch=0., aim_known=True, aim_actor=False,
+                equipment_restored=False, **changes)
+
+
+class Bridge:
+    def __init__(self, clock):
+        self.state, self.calls, self.clock = ready(), [], clock
+
+    def request(self, command, *, guard=None, timeout=3):
+        if guard:
+            guard()
+        self.calls.append(command)
+        if command == "flames":
+            self.state.update(flames_left=True, left_empty=False)
+        if command == "equipment_restore":
+            self.state.update(equipment_restored=True)
+        return dict(self.state)
+
+    def await_state(self, reply, predicate, **kwargs):
+        if not predicate(reply):
+            raise wq.NativeQAError("NATIVE_STATE_UNVERIFIED")
+        return reply
+
+
+class Sender:
+    def __init__(self, bridge, clock, fault="none"):
+        self.bridge, self.clock, self.fault = bridge, clock, fault
+        self.sent, self.events = 0, []
+
+    def guard(self):
+        if self.fault == "focus" and self.sent:
+            raise wq.ForegroundLost("focus")
+
+    def action(self, event, ms, during=None):
+        self.guard()
+        self.events.append(event)
+        self.sent += 1
+        self.clock.sleep(ms/1000)
+        if during:
+            during()
+
+    def key(self, name, ms=80, *, during=None):
+        state = self.bridge.state
+        if name == "F":
+            state["first_person"] = not state["first_person"]
+            state["third_person"] = not state["first_person"]
+        if name == "R":
+            state["weapon_drawn"] = not state["weapon_drawn"]
+        self.action(name, ms, during)
+
+    def chord(self, names, ms, *, during=None):
+        self.bridge.state["sprinting"] = self.fault != "unconfirmed_sprint"
+        try:
+            self.action(names, ms, during)
+        finally:
+            self.bridge.state["sprinting"] = False
+
+    def button(self, name, ms, *, during=None):
+        state = self.bridge.state
+        state["attack_state"] = 1 if name == "left" and self.fault != "unconfirmed_attack" else 0
+        state["blocking"] = name == "right" and state["left_empty"] and self.fault != "unconfirmed_block"
+        state["casting_flames"] = name == "right" and state["flames_left"] and self.fault != "unconfirmed_cast"
+        try:
+            self.action(name, ms, during)
+        finally:
+            state.update(attack_state=0, blocking=False, casting_flames=False)
+
+    def mouse(self, dx, dy, steps=10):
+        self.action((dx, dy), 100)
+        self.bridge.state["pitch"] = max(-1.5, min(1.5, self.bridge.state["pitch"]+dy/1000))
+
+
+class ActionQAOffline(unittest.TestCase):
+    def run_actions(self, fault="none"):
+        clock = helpers.FakeClock()
+        bridge = Bridge(clock)
+        sender = Sender(bridge, clock, fault)
+        if fault == "combat":
+            bridge.state["in_combat"] = True
+        if fault == "actor_target":
+            bridge.state["aim_actor"] = True
+        if fault == "nonstandard_keys":
+            bridge.state["bindings_standard"] = False
+        n = [0]
+        def capture(label):
+            n[0] += 1
+            frame = helpers.sample_frame(label)
+            if fault == "unreadable" and n[0] > 1:
+                return {"error": "missing"}
+            if fault != "static":
+                frame["image"]["grid"] = [v+n[0] for v in frame["image"]["grid"]]
+            if fault == "deadline" and n[0] > 1:
+                clock.sleep(81)
+            return frame
+        result = wq.run_action_qa(sender, bridge, capture=capture,
+            health_check=lambda: fault == "crash" and sender.sent > 0,
+            process_alive=lambda: True,
+            window_state=lambda: {"window_found": fault != "unknown_window",
+                                  "hung": fault == "hung"},
+            logs=lambda: {"status": "FAIL" if fault == "log_error" else
+                           "UNVERIFIED" if fault == "missing_log" else "PASS"},
+            clock=clock.monotonic, sleep=clock.sleep)
+        return result, sender, bridge
+
+    def test_fixture_judgements_and_no_unearned_pass(self):
+        cases = json.loads((ROOT/"tests/fixtures/action_qa/cases.json").read_text())["cases"]
+        for case in cases:
+            with self.subTest(fault=case["fault"]):
+                result, sender, bridge = self.run_actions(case["fault"])
+                self.assertEqual(case["status"], result["status"], result.get("reason"))
+                self.assertEqual("REVIEW_REQUIRED", result["animation_review"])
+                if case["fault"] != "deadline":
+                    self.assertLess(result["elapsed_s"], 90)
+
+    def test_order_empty_left_block_then_flames_and_final_restore(self):
+        result, sender, bridge = self.run_actions()
+        self.assertEqual("PASS", result["status"], result.get("reason"))
+        groups = result["groups"]
+        self.assertEqual(["third_person", "jump_sprint", "draw_sword", "light_attacks",
+                          "power_attack", "block", "flames", "sheathe_first_person"],
+                         [r["name"] for r in groups])
+        self.assertTrue(groups[5]["during"]["left_empty"])
+        self.assertTrue(groups[5]["during"]["blocking"])
+        self.assertTrue(groups[6]["during"]["casting_flames"])
+        self.assertTrue(groups[-1]["after"]["first_person"])
+        self.assertFalse(groups[-1]["after"]["weapon_drawn"])
+        self.assertEqual(9, len(result["frame_sequence"]))
+        self.assertEqual("equipment_restore", bridge.calls[-1])
+        self.assertEqual("exercised_actions_observed_stability", result["claim"])
+        for r in groups[3:7]:
+            self.assertLessEqual(r["aim"]["pitch"], -1.1)
+            self.assertFalse(r["aim"]["aim_actor"])
+
+    def test_no_damaging_input_without_safe_aim_or_combat_proof(self):
+        for fault in ("actor_target", "combat"):
+            result, sender, _ = self.run_actions(fault)
+            self.assertNotEqual("PASS", result["status"])
+            self.assertNotIn("left", sender.events)
+            self.assertNotIn("right", sender.events)
+
+    def test_mouse_hold_releases_on_focus_loss_and_interrupt(self):
+        for exception in (wq.ForegroundLost("lost"), KeyboardInterrupt()):
+            sent = []
+            front = [4242]
+            def sleep(_):
+                front[0] = 999
+                if isinstance(exception, KeyboardInterrupt):
+                    raise exception
+            sender = wq.InputSender(4242, foreground_pid=lambda: front[0],
+                send_button=lambda name, up: sent.append((name, up)), sleep=sleep)
+            with self.assertRaises(type(exception)):
+                sender.button("right", 1000)
+            self.assertEqual([("right", False), ("right", True)], sent)
+
+    def test_no_button_down_when_foreign_window_already_has_focus(self):
+        sent = []
+        sender = wq.InputSender(4242, foreground_pid=lambda: 999,
+                               send_button=lambda *a: sent.append(a))
+        with self.assertRaises(wq.ForegroundLost):
+            sender.button("left")
+        self.assertEqual([], sent)
+
+
+class NativeTransportOffline(FakeMO2, unittest.TestCase):
+    def setUp(self):
+        super().setUp()
+        self.clock = helpers.FakeClock()
+        self.client = wq.NativeQAControl(self.ctx, 4242, clock=self.clock.monotonic, sleep=self.clock.sleep)
+        self.client.request_path.parent.mkdir(parents=True, exist_ok=True)
+
+    def reply(self, **changes):
+        ident, cmd = self.client.request_path.read_text().split()
+        body = dict(schema="modops.qa-control.v1", pid=4242, request_id=ident, command=cmd, **ready())
+        body.update(changes)
+        self.client.reply_path.write_text(json.dumps(body), encoding="utf-8")
+
+    def test_correlated_transport_cleanup_and_fixed_command_whitelist(self):
+        self.clock.on_advance = self.reply
+        reply = self.client.request("prepare")
+        self.assertEqual(4242, reply["pid"])
+        self.assertEqual(1, len(self.client.receipts))
+        self.assertEqual([], self.client.cleanup())
+        self.assertFalse(self.client.request_path.exists())
+        with self.assertRaises(wq.NativeQAError):
+            self.client.request("tgm")
+
+    def test_stale_nonce_wrong_pid_and_malformed_reply_cannot_pass(self):
+        for change in ({"pid": 999}, {"request_id": "a"*32}, {"ok": 1}):
+            with self.subTest(change=change):
+                self.client.cleanup()
+                self.clock.on_advance = lambda: self.reply(**change)
+                with self.assertRaises(wq.NativeQAError):
+                    self.client.request("state", timeout=.2)
+        self.clock.on_advance = lambda: self.client.reply_path.write_text("[]")
+        with self.assertRaises(wq.NativeQAError):
+            self.client.request("state", timeout=.2)
+
+    def test_restore_verifies_original_values_and_dead_process_is_explicit(self):
+        self.clock.on_advance = lambda: self.reply(restored=True, equipment_restored=True,
+            protected=False, tutorials_disabled=False, original_protected=False, original_tutorials=True)
+        self.client.started = True
+        restored = self.client.restore(alive=lambda: True)
+        self.assertEqual("VERIFIED", restored["status"])
+        self.assertEqual("PROCESS_GONE", self.client.restore(alive=lambda: False)["status"])
+        self.clock.on_advance = lambda: self.reply(restored=True, equipment_restored=True,
+            protected=True, original_protected=False, original_tutorials=True)
+        self.assertEqual("UNVERIFIED", self.client.restore(alive=lambda: True)["status"])
+
+    def test_foreign_channel_is_preserved_without_writing(self):
+        self.client.request_path.write_text("owner data")
+        with self.assertRaises(wq.NativeQAError):
+            self.client.request("prepare")
+        self.assertEqual("owner data", self.client.request_path.read_text())
+
+    def test_prepare_readback_required_no_console_or_toggle(self):
+        sender = mock.Mock()
+        bridge = Bridge(self.clock)
+        result = wq.protect_qa_player(sender, helpers.sample_frame("arrival"), None, native=bridge)
+        self.assertEqual("SENT", result["status"])
+        self.assertEqual(["prepare"], bridge.calls)
+        sender.key.assert_not_called()
+        bridge.state["protected"] = False
+        result = wq.protect_qa_player(sender, helpers.sample_frame("arrival"), None, native=bridge)
+        self.assertEqual("REFUSED", result["status"])
+
+    def test_enabled_logs_only_and_append_baseline_excludes_previous_errors(self):
+        skse = Path(self.ctx.ini)/"SKSE"
+        (skse/"skse64.log").write_text("old ERROR\n", encoding="utf-8")
+        (skse/wq.COC_LOG).write_text("old ERROR\n", encoding="utf-8")
+        baseline = wq.action_log_baseline(self.ctx)
+        since = time.time()-1
+        with (skse/"skse64.log").open("a") as stream:
+            stream.write("SKSE64 runtime: initialize\nloaded correctly\n")
+        with (skse/wq.COC_LOG).open("a") as stream:
+            stream.write("event=QA_PREPARE_VERIFIED\n")
+        result = wq.action_runtime_logs(self.ctx, since, baseline)
+        self.assertEqual("PASS", result["status"], result)
+        self.assertEqual("N/A", result["components"]["OpenAnimationReplacer"]["status"])
+        self.ctx.profile_dir.mkdir(parents=True, exist_ok=True)
+        (self.ctx.profile_dir/"modlist.txt").write_text("+OAR\n")
+        plugin = self.ctx.mo2/"mods/OAR/SKSE/Plugins/OpenAnimationReplacer.dll"
+        plugin.parent.mkdir(parents=True, exist_ok=True)
+        plugin.write_bytes(b"fixture")
+        result = wq.action_runtime_logs(self.ctx, since, baseline)
+        self.assertEqual("UNVERIFIED", result["status"])
+        (skse/"OpenAnimationReplacer.log").write_text("new FATAL\n")
+        result = wq.action_runtime_logs(self.ctx, since, baseline)
+        self.assertEqual("FAIL", result["status"])
+
+    def test_unreadable_stale_oar_baseline_is_diagnostic_when_absent_or_disabled(self):
+        skse = Path(self.ctx.ini)/"SKSE"
+        oar = skse/"OpenAnimationReplacer.log"
+        oar.write_text("old FATAL\n", encoding="utf-8")
+        os.utime(oar, (1, 1))
+        self.ctx.profile_dir.mkdir(parents=True, exist_ok=True)
+        (self.ctx.profile_dir/"modlist.txt").write_text("-OAR\n")
+        plugin = self.ctx.mo2/"mods/OAR/SKSE/Plugins/OpenAnimationReplacer.dll"
+        read_bytes = Path.read_bytes
+        for installed in (False, True):
+            if installed:
+                plugin.parent.mkdir(parents=True, exist_ok=True)
+                plugin.write_bytes(b"fixture")
+            for error in (PermissionError("stale OAR denied"), OSError("stale OAR I/O error")):
+                with self.subTest(installed_but_disabled=installed, error=type(error).__name__):
+                    for filename in ("skse64.log", wq.COC_LOG):
+                        (skse/filename).write_text("old ERROR\n", encoding="utf-8")
+                    reads = []
+                    def read(path):
+                        if path == oar:
+                            reads.append(path)
+                            raise error
+                        return read_bytes(path)
+                    with mock.patch.object(Path, "read_bytes", read):
+                        baseline = wq.action_log_baseline(self.ctx)
+                        (skse/"skse64.log").write_text("SKSE64 runtime: initialize\nloaded correctly\n")
+                        (skse/wq.COC_LOG).write_text("event=QA_PREPARE_VERIFIED\n")
+                        result = wq.action_runtime_logs(self.ctx, time.time()-1, baseline)
+                    self.assertEqual("PASS", result["status"], result)
+                    row = result["components"]["OpenAnimationReplacer"]
+                    self.assertEqual("N/A", row["status"])
+                    self.assertEqual("not_enabled", row["reason"])
+                    self.assertEqual(str(error), row["baseline_error"]["error"])
+                    self.assertEqual(type(error).__name__, row["baseline_error"]["type"])
+                    self.assertEqual(str(oar), row["baseline_error"]["path"])
+                    self.assertEqual([oar], reads)  # no runtime read for a non-required component
+                    self.assertEqual([], result["missing"])
+
+    def test_unreadable_required_baseline_cannot_pass_even_if_log_becomes_readable(self):
+        skse = Path(self.ctx.ini)/"SKSE"
+        self.ctx.profile_dir.mkdir(parents=True, exist_ok=True)
+        (self.ctx.profile_dir/"modlist.txt").write_text("+OAR\n")
+        plugin = self.ctx.mo2/"mods/OAR/SKSE/Plugins/OpenAnimationReplacer.dll"
+        plugin.parent.mkdir(parents=True, exist_ok=True)
+        plugin.write_bytes(b"fixture")
+        filenames = {"SKSE": "skse64.log", "ModOpsQACoc": wq.COC_LOG,
+                     "OpenAnimationReplacer": "OpenAnimationReplacer.log"}
+        read_bytes = Path.read_bytes
+        for component, filename in filenames.items():
+            for stays_unreadable in (False, True):
+                with self.subTest(component=component, stays_unreadable=stays_unreadable):
+                    for name in filenames.values():
+                        (skse/name).write_text("old ERROR\n", encoding="utf-8")
+                    blocked = [True]
+                    def read(path):
+                        if path == skse/filename and blocked[0]:
+                            raise PermissionError("required log denied")
+                        return read_bytes(path)
+                    with mock.patch.object(Path, "read_bytes", read):
+                        baseline = wq.action_log_baseline(self.ctx)
+                        for name in filenames.values():
+                            (skse/name).write_text("SKSE64 runtime: initialize\ncurrent launch ready\n")
+                        blocked[0] = stays_unreadable
+                        result = wq.action_runtime_logs(self.ctx, time.time()-1, baseline)
+                    self.assertEqual("UNVERIFIED", result["status"], result)
+                    self.assertEqual([component], result["missing"])
+                    row = result["components"][component]
+                    self.assertEqual("UNVERIFIED", row["status"])
+                    self.assertEqual("required log denied", row["baseline_error"]["error"])
+                    self.assertEqual("required log denied" if stays_unreadable else
+                                     "LOG_BASELINE_UNVERIFIED", row["error"])
+
+
+if __name__ == "__main__":
+    unittest.main()

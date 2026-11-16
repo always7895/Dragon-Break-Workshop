@@ -74,6 +74,22 @@ class QACocForkOffline(FakeMO2, unittest.TestCase):
         self.assertEqual("ee12231b20c95013c6638d845d04c91559a1d1ff", manifest["builtin-baseline"])
         self.assertIn("$vcpkgSha = '" + manifest["builtin-baseline"] + "'", script)
 
+    def test_fixed_native_action_channel_sets_reads_back_and_restores_state(self):
+        src = wq.QA_COC_SOURCE.read_text(encoding="utf-8")
+        for required in ('SetGodMode(true)', 'SetGodMode(original.god)',
+                         'tutorials->SetBool(false)', 'tutorials->SetBool(original.tutorials)',
+                         'original.right', 'original.left', 'QA_EQUIPMENT_RESTORED_VERIFIED',
+                         'QA_PREPARE_VERIFIED', 'QA_FLAMES_EQUIP_VERIFIED',
+                         'GetMappedKey', 'IsInCombat()', 'IsCasting(Flames())',
+                         'command != "equipment_restore"', 'command != "restore"',
+                         'requestPath', 'lastRequest', 'id.size() != 32',
+                         '0x12EB7', '0x12FCD', 'left ? 0x13F43 : 0x13F42'):
+            self.assertIn(required, src)
+        control = src.split('    void PollControl()', 1)[1].split('    void PostControl()', 1)[0]
+        self.assertNotIn('sleep_for', control)
+        self.assertNotIn('AddTask', control)
+        self.assertNotIn('ExecuteCommand(', src)
+
     def test_no_task_requeues_itself_while_skse_drains_the_queue(self):
         """SKSE BSTaskPool::ProcessTasks drains the queue until empty.
 

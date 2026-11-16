@@ -224,6 +224,10 @@ class MenuStallFlow(unittest.TestCase):
                     (modops, "skyrim_running", lambda: game["started"]),
                     (wq, "SignalWatch", Watch),
                     (wq, "InputSender", Sender),
+                    (wq, "NativeQAControl", mock.Mock(return_value=mock.Mock(
+                        cleanup=mock.Mock(return_value=[]), restore=mock.Mock(return_value={"status": "VERIFIED"})))),
+                    (wq, "run_action_qa", lambda *a, **kw: {"status": "PASS"}),
+                    (wq, "protect_qa_player", lambda *a, **kw: {"status": "SENT", "command": "prepare"}),
                     (wq, "coc_plugin_evidence", lambda *a: {"loaded": True}),
                     (wq, "coc_command_failure", coc_failure),
                     (wq, "skylink_enabled", lambda *a: False),

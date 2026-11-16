@@ -8,6 +8,10 @@
 
 #include <atomic>
 #include <chrono>
+#include <cmath>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
 #include <system_error>
 #include <thread>
 
@@ -33,11 +37,201 @@ namespace
     Clock::time_point deadline{};
     const SKSE::TaskInterface* taskInterface = nullptr;
     bool menuSinkInstalled = false;  // accessed only by the game task
+    std::atomic<bool> controlPending{ false };
+    std::atomic<bool> controlExpired{ false };
+    std::filesystem::path requestPath, replyPath;
+    std::string lastRequest;
+
+    struct OriginalState {
+        bool captured = false, god = false, tutorials = false, knowsFlames = false;
+        bool addedSword = false, drawn = false, equipmentRestored = false;
+        bool equipmentRestoreRequested = false, restoreRequested = false;
+        RE::FormID right = 0, left = 0;  // IDs survive the disposable save reload.
+        std::int32_t swordCount = 0;
+    } original;
 
     void Log(std::string_view event)
     {
         // SKSE's log pattern includes full wall-clock date/time and task thread id.
         SKSE::log::info("event={} tid={}", event, ::GetCurrentThreadId());
+    }
+
+    // Every function below that touches RE is called exclusively by AddTask.
+    // The PID-scoped, nonce-correlated local protocol has no arbitrary console
+    // command, form id, path, actor or world-edit argument.
+    auto* Sword() { return RE::TESForm::LookupByID<RE::TESObjectWEAP>(0x12EB7); }
+    auto* Flames() { return RE::TESForm::LookupByID<RE::SpellItem>(0x12FCD); }
+    auto* Slot(bool left) { return RE::TESForm::LookupByID<RE::BGSEquipSlot>(left ? 0x13F43 : 0x13F42); }
+    RE::FormID EquippedID(RE::PlayerCharacter* player, bool left) {
+        auto* form = player->GetEquippedObject(left);
+        return form ? form->GetFormID() : 0;
+    }
+    auto* TutorialSetting() {
+        auto* settings = RE::INISettingCollection::GetSingleton();
+        return settings ? settings->GetSetting("bShowTutorials:Interface") : nullptr;
+    }
+    std::int32_t SwordCount(RE::PlayerCharacter* player) {
+        auto counts = player->GetInventoryCounts();
+        const auto found = counts.find(Sword());
+        return found == counts.end() ? 0 : found->second;
+    }
+    void ClearHand(RE::PlayerCharacter* player, bool left) {
+        auto* form = player->GetEquippedObject(left);
+        if (!form) return;
+        if (auto* spell = form->As<RE::SpellItem>()) player->DeselectSpell(spell);
+        else if (auto* item = form->As<RE::TESBoundObject>())
+            RE::ActorEquipManager::GetSingleton()->UnequipObject(player, item, nullptr, 1, Slot(left), false, true, false, true);
+    }
+    void EquipForm(RE::PlayerCharacter* player, RE::TESForm* form, bool left) {
+        if (!form) return;
+        auto* equip = RE::ActorEquipManager::GetSingleton();
+        if (auto* spell = form->As<RE::SpellItem>()) equip->EquipSpell(player, spell, Slot(left));
+        else if (auto* item = form->As<RE::TESBoundObject>())
+            equip->EquipObject(player, item, nullptr, 1, Slot(left), false, true, false, true);
+    }
+    bool RestoreEquipment(RE::PlayerCharacter* player) {
+        if (!original.captured) return true;
+        if (!player->GetParentCell() || !player->Is3DLoaded()) return false;
+        if (!original.equipmentRestoreRequested) {
+            ClearHand(player, true); ClearHand(player, false);
+            EquipForm(player, RE::TESForm::LookupByID(original.right), false);
+            EquipForm(player, RE::TESForm::LookupByID(original.left), true);
+            if (original.addedSword) {
+                player->RemoveItem(Sword(), 1, RE::ITEM_REMOVE_REASON::kRemove, nullptr, nullptr);
+                original.addedSword = false;
+            }
+            if (!original.knowsFlames && player->HasSpell(Flames())) player->RemoveSpell(Flames());
+            player->DrawWeaponMagicHands(original.drawn);
+            original.equipmentRestoreRequested = true;
+        }
+        const bool verified = EquippedID(player, false) == original.right &&
+            EquippedID(player, true) == original.left && SwordCount(player) == original.swordCount &&
+            player->HasSpell(Flames()) == original.knowsFlames && player->IsWeaponDrawn() == original.drawn;
+        original.equipmentRestored = verified;
+        Log(verified ? "QA_EQUIPMENT_RESTORED_VERIFIED" : "QA_EQUIPMENT_RESTORE_UNVERIFIED");
+        return verified;
+    }
+    bool RestoreAll() {
+        if (!original.captured) return true;
+        auto* player = RE::PlayerCharacter::GetSingleton();
+        auto* tutorials = TutorialSetting();
+        if (!player || !tutorials) return false;
+        const bool equipment = RestoreEquipment(player);
+        if (!original.restoreRequested) {
+            player->SetGodMode(original.god);
+            tutorials->SetBool(original.tutorials);
+            original.restoreRequested = true;
+        }
+        const bool verified = equipment && RE::PlayerCharacter::IsGodMode() == original.god &&
+            tutorials->GetBool() == original.tutorials;
+        Log(verified ? "QA_NATIVE_STATE_RESTORED_VERIFIED" : "QA_NATIVE_STATE_RESTORE_UNVERIFIED");
+        if (verified) original.captured = false;
+        return verified;
+    }
+    bool PreparePlayer(RE::PlayerCharacter* player) {
+        auto* tutorials = TutorialSetting();
+        auto* equip = RE::ActorEquipManager::GetSingleton();
+        if (!tutorials || !equip || !Sword() || !Flames() || !Slot(true) || !Slot(false) || original.captured)
+            return false;
+        original = OriginalState{};
+        original.captured = true;
+        original.god = RE::PlayerCharacter::IsGodMode();
+        original.tutorials = tutorials->GetBool();
+        original.right = EquippedID(player, false);
+        original.left = EquippedID(player, true);
+        original.drawn = player->IsWeaponDrawn();
+        original.knowsFlames = player->HasSpell(Flames());
+        original.swordCount = SwordCount(player);
+        player->SetGodMode(true); tutorials->SetBool(false);
+        Log("QA_PROTECTION_SET_REQUESTED");
+        if (original.swordCount == 0) {
+            player->AddObjectToContainer(Sword(), nullptr, 1, nullptr);
+            original.addedSword = true; Log("QA_SWORD_ADDED");
+        }
+        ClearHand(player, true); ClearHand(player, false);
+        equip->EquipObject(player, Sword(), nullptr, 1, Slot(false), false, true, false, true);
+        Log("QA_SWORD_EQUIP_REQUESTED");
+        const bool verified = RE::PlayerCharacter::IsGodMode() && !tutorials->GetBool() &&
+            player->GetEquippedObject(false) == Sword() && player->GetEquippedObject(true) == nullptr;
+        Log(verified ? "QA_PREPARE_VERIFIED" : "QA_PREPARE_UNVERIFIED");
+        return verified;
+    }
+    bool StandardBindings() {
+        auto* map = RE::ControlMap::GetSingleton();
+        if (!map) return false;
+        const auto key = [map](const char* event) { return map->GetMappedKey(event, RE::INPUT_DEVICE::kKeyboard); };
+        return key("Forward") == 0x11 && key("Jump") == 0x39 && key("Sprint") == 0x38 &&
+            key("Ready Weapon") == 0x13 && key("Toggle POV") == 0x21 &&
+            map->GetMappedKey("Right Attack/Block", RE::INPUT_DEVICE::kMouse) == 0 &&
+            map->GetMappedKey("Left Attack/Block", RE::INPUT_DEVICE::kMouse) == 1;
+    }
+    void PollControl() {
+        if (requestPath.empty() || controlExpired.load()) return;
+        std::error_code ec;
+        if (!std::filesystem::is_regular_file(requestPath, ec) || std::filesystem::file_size(requestPath, ec) > 128) return;
+        std::ifstream input(requestPath);
+        std::string id, command, extra;
+        input >> id >> command >> extra;
+        if (id.size() != 32 || !extra.empty() || id == lastRequest ||
+            id.find_first_not_of("0123456789abcdef") != std::string::npos) return;
+        if (command != "prepare" && command != "state" && command != "flames" &&
+            command != "equipment_restore" && command != "restore") return;
+        lastRequest = id;
+        auto* player = RE::PlayerCharacter::GetSingleton();
+        auto* ui = RE::UI::GetSingleton();
+        const bool ready = player && player->GetParentCell() && player->Is3DLoaded() && ui &&
+            !ui->IsMenuOpen(RE::MainMenu::MENU_NAME) && !ui->IsMenuOpen(RE::LoadingMenu::MENU_NAME);
+        if (ready && original.captured && !original.restoreRequested) {
+            auto* tutorials = TutorialSetting();
+            if (!RE::PlayerCharacter::IsGodMode() || (tutorials && tutorials->GetBool())) {
+                player->SetGodMode(true);
+                if (tutorials) tutorials->SetBool(false);
+                Log("QA_PROTECTION_REESTABLISHED");
+            }
+        }
+        bool ok = ready;
+        if (command == "restore") ok = RestoreAll();
+        else if (command == "state" && original.restoreRequested) ok = RestoreAll();
+        else if (ready && command == "state" && original.equipmentRestoreRequested) ok = RestoreEquipment(player);
+        else if (ready && command == "prepare") ok = PreparePlayer(player);
+        else if (ready && command == "equipment_restore") ok = RestoreEquipment(player);
+        else if (ready && command == "flames") {
+            ok = original.captured && !original.equipmentRestored && !player->IsInCombat() && Flames() && Slot(true);
+            if (ok) {
+                if (!player->HasSpell(Flames())) { player->AddSpell(Flames()); Log("QA_FLAMES_ADDED"); }
+                RE::ActorEquipManager::GetSingleton()->EquipSpell(player, Flames(), Slot(true));
+                Log("QA_FLAMES_EQUIP_REQUESTED");
+                ok = player->HasSpell(Flames()) && player->GetEquippedObject(true) == Flames();
+                Log(ok ? "QA_FLAMES_EQUIP_VERIFIED" : "QA_FLAMES_EQUIP_UNVERIFIED");
+            }
+        }
+        auto* tutorials = TutorialSetting();
+        auto* camera = RE::PlayerCamera::GetSingleton();
+        auto* crosshair = RE::CrosshairPickData::GetSingleton();
+        auto target = crosshair ? crosshair->GetActiveTarget().get() : RE::NiPointer<RE::TESObjectREFR>{};
+        const bool aimActor = target && target->As<RE::Actor>();
+        const float pitch = ready ? player->GetAngleX() : 0.0f;
+        const auto body = fmt::format(
+            R"({{"schema":"modops.qa-control.v1","pid":{},"request_id":"{}","command":"{}","ok":{},"ready":{},"protected":{},"tutorials_disabled":{},"sword_right":{},"left_empty":{},"flames_left":{},"in_combat":{},"third_person":{},"first_person":{},"weapon_drawn":{},"sprinting":{},"blocking":{},"casting_flames":{},"attack_state":{},"pitch":{},"aim_actor":{},"aim_known":{},"bindings_standard":{},"equipment_restored":{},"restored":{},"menu_blocked":{},"original_protected":{},"original_tutorials":{},"original_right":{},"original_left":{}}})",
+            ::GetCurrentProcessId(), id, command, ok, ready, RE::PlayerCharacter::IsGodMode(),
+            tutorials && !tutorials->GetBool(), ready && player->GetEquippedObject(false) == Sword(),
+            ready && !player->GetEquippedObject(true), ready && player->GetEquippedObject(true) == Flames(),
+            ready && player->IsInCombat(), camera && camera->IsInThirdPerson(), camera && camera->IsInFirstPerson(),
+            ready && player->IsWeaponDrawn(), ready && player->IsSprinting(), ready && player->IsBlocking(),
+            ready && Flames() && player->IsCasting(Flames()), ready ? static_cast<int>(player->GetAttackState()) : 0,
+            std::isfinite(pitch) ? pitch : 0.0f, aimActor, crosshair != nullptr, StandardBindings(),
+            original.equipmentRestored, !original.captured,
+            ui && (ui->GameIsPaused() || ui->IsMenuOpen(RE::MessageBoxMenu::MENU_NAME) || ui->IsMenuOpen(RE::Console::MENU_NAME)),
+            original.god, original.tutorials, original.right, original.left);
+        const auto temp = replyPath.wstring() + L".tmp";
+        { std::ofstream output(temp); output << body; output.flush(); }
+        ::MoveFileExW(temp.c_str(), replyPath.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
+        SKSE::log::info("event=QA_CONTROL_REPLY request={} command={} ok={} tid={}", id, command, ok, ::GetCurrentThreadId());
+    }
+    void PostControl() {
+        bool expected = false;
+        if (taskInterface && controlPending.compare_exchange_strong(expected, true))
+            taskInterface->AddTask([] { PollControl(); controlPending.store(false); });
     }
 
     void Stop(std::string_view reason)
@@ -92,16 +286,16 @@ namespace
         // Only this detached *timer* thread sleeps. It never accesses UI,
         // movie, queue state or game objects: it only posts one SKSE task at
         // a time from outside the main-thread draining callback.
-        const auto stopAt = Clock::now() + kTimeout + std::chrono::seconds(1);
+        const auto stopAt = Clock::now() + std::chrono::seconds(900);
         std::thread poster([stopAt] {
             while (Clock::now() < stopAt) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(100));
                 const auto current = phase.load();
-                if (current == Phase::Done || current == Phase::Failed) {
-                    return;
-                }
-                PostPoll();
+                if (current != Phase::Done && current != Phase::Failed) PostPoll();
+                PostControl();
             }
+            controlExpired.store(true);
+            taskInterface->AddTask([] { RestoreAll(); Log("QA_NATIVE_SESSION_EXPIRED"); });
         });
         poster.detach();
         Log("QA_CLOCK_POSTER_STARTED");
@@ -225,6 +419,14 @@ namespace
             return;
         }
         deadline = Clock::now() + kTimeout;
+        if (auto directory = SKSE::log::log_directory()) {
+            const auto prefix = "ModOpsQACoc-" + std::to_string(::GetCurrentProcessId());
+            requestPath = *directory / (prefix + ".request");
+            replyPath = *directory / (prefix + ".reply");
+            std::error_code ec;
+            std::filesystem::remove(requestPath, ec);
+            std::filesystem::remove(replyPath, ec);
+        }
         phase.store(Phase::AwaitMainMenu);
         Log("QA_DATA_LOADED_ARMED");
         PostPoll();  // one initial check, never self-queued from Poll()

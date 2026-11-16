@@ -50,6 +50,7 @@ import subprocess
 import sys
 import threading
 import time
+import uuid
 import zipfile
 import zlib
 from pathlib import Path
@@ -253,7 +254,9 @@ class QaModList(ProfileFile):
 def ini_overrides():
     """{ini file name: settings} for one QA launch: Papyrus logging on (the world signal) and the
     engine autosaves off. The world entry is not an ini setting (see the module docstring)."""
-    return {"Skyrim.ini": {("Papyrus", "bEnableLogging"): "1"}, "SkyrimPrefs.ini": dict(AUTOSAVE_OFF)}
+    return {"Skyrim.ini": {("Papyrus", "bEnableLogging"): "1",
+                           ("Interface", "bShowTutorials"): "0"},
+            "SkyrimPrefs.ini": dict(AUTOSAVE_OFF)}
 
 
 class QaToolError(Exception):
@@ -505,7 +508,7 @@ SCAN = {"W": 0x11, "S": 0x1F, "LShift": 0x2A, "LCtrl": 0x1D, "F12": 0x58, "Enter
         "Grave": 0x29, "C": 0x2E, "O": 0x18, "Space": 0x39, "R": 0x13,
         "I": 0x17, "V": 0x2F, "E": 0x12, "D": 0x20,
         "A": 0x1E, "M": 0x32, "P": 0x19, "Q": 0x10, "H": 0x23,
-        "K": 0x25, "L": 0x26, "Minus": 0x0C}
+        "K": 0x25, "L": 0x26, "F": 0x21, "LAlt": 0x38, "Escape": 0x01, "Minus": 0x0C}
 
 
 def _foreground_pid():
@@ -564,6 +567,14 @@ def _send_mouse(dx, dy):
     ctypes.WinDLL("user32", use_last_error=True).SendInput(1, ctypes.byref(inp), ctypes.sizeof(INPUT))
 
 
+def _send_button(name, up):
+    INPUT, _, MOUSEINPUT = _input_types()
+    flags = {"left": (0x2, 0x4), "right": (0x8, 0x10)}[name][bool(up)]
+    inp = INPUT(type=0, mi=MOUSEINPUT(0, 0, 0, flags, 0, 0))
+    if ctypes.WinDLL("user32", use_last_error=True).SendInput(1, ctypes.byref(inp), ctypes.sizeof(INPUT)) != 1:
+        raise OSError("SendInput mouse button failed")
+
+
 class InputSender:
     """Owned game input: check both PID and exact main HWND before every send.
 
@@ -577,7 +588,7 @@ class InputSender:
 
     def __init__(self, pid, *, foreground_pid=None, foreground_hwnd=None,
                  main_hwnd=None, last_input=None, send_scan=None,
-                 send_mouse=None, sleep=None):
+                 send_mouse=None, send_button=None, sleep=None):
         self.pid = pid
         self._foreground_pid = foreground_pid or _foreground_pid
         self._foreground_hwnd = foreground_hwnd or _foreground_hwnd
@@ -588,6 +599,7 @@ class InputSender:
         self._last_injected_tick = None
         self._send_scan = send_scan or _send_scan
         self._send_mouse = send_mouse or _send_mouse
+        self._send_button = send_button or _send_button
         self._sleep = sleep or time.sleep
         self.refused = 0
         self.sent = 0
@@ -632,7 +644,7 @@ class InputSender:
         if error:
             raise error
 
-    def _press(self, codes, hold_ms):
+    def _press(self, codes, hold_ms, during=None):
         pressed = []
         try:
             for code in codes:
@@ -643,15 +655,38 @@ class InputSender:
                 self._mark_sent()
                 if self._strict_hwnd:
                     self.guard()  # detect a focus switch in the guard/send race
-            self._hold(hold_ms)
+            first = min(200, hold_ms) if during else hold_ms
+            self._hold(first)
+            if during:
+                during()
+                self._hold(hold_ms - first)
         finally:
             self._release(pressed)
 
-    def key(self, name, hold_ms=80):
-        self._press([SCAN[name]], hold_ms)
+    def key(self, name, hold_ms=80, *, during=None):
+        self._press([SCAN[name]], hold_ms, during)
 
-    def chord(self, names, hold_ms):
-        self._press([SCAN[n] for n in names], hold_ms)
+    def chord(self, names, hold_ms, *, during=None):
+        self._press([SCAN[n] for n in names], hold_ms, during)
+
+    def button(self, name, hold_ms=80, *, during=None):
+        pressed = False
+        try:
+            self.guard()
+            pressed = True
+            self._send_button(name, False)
+            self.sent += 1
+            self._mark_sent()
+            self.guard()
+            first = min(600, hold_ms) if during else hold_ms
+            self._hold(first)
+            if during:
+                during()
+                self._hold(hold_ms - first)
+        finally:
+            if pressed:
+                self._send_button(name, True)
+                self._mark_sent()
 
     def mouse(self, dx, dy, steps=10):
         for _ in range(steps):
@@ -991,6 +1026,462 @@ def _postload_console_panel_proof(frame):
             "panel_detected": bool(panel)}
 
 
+_QA_MODAL_ANCHOR = base64.b64decode(
+    "CQcEAwIDAwMEBwYEBAMEBAUFBgYEAwQEHgYFAwECAgMFCAo8Ojk6BAQEBQUEBAQFBgUGBAICBAMDBgRENGcDAwMDBAQEAwQGKk9PTk5OTk5OTk5OT05OT05OTk9OTk8qBgUEAztBBD5CLgQFBIEGQkJ4gQUEAwYGBoIEYgIDwEJCgHqBVL2BBQSB/wpDGgYFBAUEAwICAgICAgQEAwIEBAMCAgQGBAQFAgPAgQK5wEJ4gUQj/4IDBAMDBQYFBAQGAQExAQEBAgIDBAQEFwUEBAMCAwQDBAQFAgIBAQECAgICAgMEBAQEBAQDBAYEBAQEAwICAgICAgICAgICAgIDAgIDAwUEAwQGAgICAgICAgICAgICAgICAgICAwQEBAMCAgICAgECAgICAgICAgIDAwICAwQDAgMEISk3OzIiHiI5PCgYLT86MBsfIz89IBgaAAAAAAAAAAAAAAAAAAAAAAAAAhIHAQMGAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAM")
+_QA_SAVE_REFUSAL_ANCHOR = base64.b64decode(
+    "PG2Wqq+xsLCtqqinopyWkpScoKChoaCfnpydnJydm5iXmIR8c2xcODFeiJDC2MKgq7qgubG0jIWWk52go6KgoJ2eoKChn5yam5aSjHRQJCAuSLCWmlLIiYWBMo+4cDhyoHuMnqKioqCeoKKjpJ2VnJmVl3RGHRkZLzys1Jahc6ublIysZHJoWqB9iJugoqKgoKOjpKKUjJiOhmw6HRgUEj02ZHeToIGgr6WkpKSjnJmSlJaZnqOjoaKkoqKbiISKdFQuGxgXFBNBPml5mKZ8mrKqp6ampqSinJaVlpyjpaSop6OhkH50Zj4lGhYWFxQR")
+
+
+def save_refusal_proof(frame):
+    """Conservative menu/notification evidence; never changes a PASS criterion.
+
+    Tight region anchors come from run 24's after-enter screenshot. A generic
+    central dark dialog is blocking too, but only the known modal allows Enter.
+    Missing regional evidence cannot authorize dismissal/retry.
+    """
+    frame = frame if isinstance(frame, dict) else {}
+    image = frame.get("image") if isinstance(frame.get("image"), dict) else {}
+    regions = image.get("qa_menu_regions")
+    regions = regions if isinstance(regions, dict) else {}
+    def numbers(values, count):
+        return (isinstance(values, list) and len(values) == count and
+                all(type(v) in (int, float) and math.isfinite(v) and 0 <= v <= 255 for v in values))
+    available = (numbers(regions.get("modal"), 384) and numbers(regions.get("notification"), 240) and
+                 all(type(regions.get(k)) in (int, float) and math.isfinite(regions[k])
+                     for k in ("modal_dark_fraction", "modal_light_fraction", "modal_contrast")))
+    if not available:
+        regions = {}
+    def match(name, anchor):
+        values = regions.get(name)
+        if (not isinstance(values, list) or len(values) != len(anchor) or
+                any(type(v) not in (int, float) or not math.isfinite(v) or not 0 <= v <= 255 for v in values)):
+            return False
+        a, b = statistics.mean(anchor), statistics.mean(values)
+        denom = math.sqrt(sum((x-a)**2 for x in anchor) * sum((y-b)**2 for y in values))
+        corr = sum((x-a)*(y-b) for x, y in zip(anchor, values)) / denom if denom else 0
+        return corr >= 0.95 and statistics.mean(abs(x-y) for x, y in zip(anchor, values)) <= 6
+    known = match("modal", _QA_MODAL_ANCHOR)
+    notification = match("notification", _QA_SAVE_REFUSAL_ANCHOR)
+    modal = (known or (regions.get("modal_dark_fraction", 0) >= 0.70 and
+                       regions.get("modal_light_fraction", 0) >= 0.02 and
+                       regions.get("modal_contrast", 0) >= 10))
+    return {"blocked": bool(modal or notification), "modal": bool(modal),
+            "known_modal": known, "cannot_save_notification": notification,
+            "regions_available": bool(available), "screenshot": frame.get("path"),
+            "source": "run24_after_enter_regions"}
+
+
+class NativeQAError(RuntimeError):
+    pass
+
+
+class NativeQAControl:
+    """Fixed-command, PID/nonce-correlated main-thread bridge; no console text."""
+    COMMANDS = {"prepare", "state", "flames", "equipment_restore", "restore"}
+
+    def __init__(self, ctx, pid, *, clock=None, sleep=None):
+        self.pid = pid
+        self.request_path = Path(ctx.ini) / "SKSE" / f"ModOpsQACoc-{pid}.request"
+        self.reply_path = self.request_path.with_suffix(".reply")
+        self.clock, self.sleep = clock or time.monotonic, sleep or time.sleep
+        self.started, self.ids, self.receipts = False, set(), []
+
+    def request(self, command, *, guard=None, timeout=3):
+        if command not in self.COMMANDS:
+            raise NativeQAError("NATIVE_COMMAND_REFUSED")
+        for path in (self.request_path, self.reply_path):
+            _save_check_no_symlinks(path)
+        if not self.started and any(p.exists() for p in (self.request_path, self.reply_path)):
+            raise NativeQAError("NATIVE_CHANNEL_ALREADY_EXISTS")
+        self.started = True
+        ident = uuid.uuid4().hex
+        self.ids.add(ident)
+        atomic_replace_bytes(self.request_path, f"{ident} {command}\n".encode("ascii"), make_parents=True)
+        deadline = self.clock() + timeout
+        while self.clock() < deadline:
+            if guard:
+                guard()
+            try:
+                if self.reply_path.stat().st_size > 16384:
+                    raise NativeQAError("NATIVE_REPLY_OVERSIZED")
+                reply = json.loads(self.reply_path.read_text(encoding="utf-8"))
+            except (FileNotFoundError, json.JSONDecodeError):
+                reply = {}
+            if not isinstance(reply, dict):
+                raise NativeQAError("NATIVE_REPLY_MALFORMED")
+            if reply.get("request_id") == ident:
+                if (reply.get("schema") != "modops.qa-control.v1" or reply.get("pid") != self.pid or
+                        reply.get("command") != command or type(reply.get("ok")) is not bool):
+                    raise NativeQAError("NATIVE_REPLY_IDENTITY_UNVERIFIED")
+                self.receipts.append(reply)
+                return reply
+            self.sleep(0.05)
+        raise NativeQAError("NATIVE_REPLY_TIMEOUT")
+
+    def await_state(self, reply, predicate, *, guard=None, timeout=2):
+        deadline = self.clock() + timeout
+        while not predicate(reply):
+            if self.clock() >= deadline:
+                raise NativeQAError("NATIVE_STATE_UNVERIFIED")
+            self.sleep(0.1)
+            reply = self.request("state", guard=guard, timeout=min(1, max(0.05, deadline-self.clock())))
+        return reply
+
+    def restore(self, *, alive):
+        if not self.started:
+            return {"status": "NOT_REQUIRED"}
+        if not alive():
+            return {"status": "PROCESS_GONE", "memory_state": "discarded_with_owned_process"}
+        try:
+            reply = self.await_state(self.request("restore"), lambda s:
+                s.get("ok") is True and s.get("restored") is True and s.get("equipment_restored") is True and
+                type(s.get("original_protected")) is bool and type(s.get("original_tutorials")) is bool and
+                s.get("protected") == s["original_protected"] and s.get("tutorials_disabled") == (not s["original_tutorials"]))
+            return {"status": "VERIFIED", "state": reply}
+        except (NativeQAError, OSError, ValueError) as exc:
+            return {"status": "UNVERIFIED", "error": str(exc)}
+
+    def cleanup(self):
+        errors = []
+        for path in (self.request_path, self.reply_path, self.reply_path.with_suffix(".reply.tmp")):
+            try:
+                _save_check_no_symlinks(path)
+                if path.is_file():
+                    text = path.read_text(encoding="utf-8")
+                    owned = (text.split(" ", 1)[0] in self.ids if path == self.request_path else
+                             json.loads(text).get("request_id") in self.ids)
+                    if not owned:
+                        raise ValueError("foreign control file preserved")
+                    path.unlink()
+            except (OSError, ValueError) as exc:
+                errors.append(f"{path}: {exc}")
+        return errors
+
+
+def qa_native_ready(state):
+    return (state.get("ok") is True and state.get("ready") is True and state.get("protected") is True and
+            state.get("tutorials_disabled") is True and state.get("bindings_standard") is True and
+            state.get("in_combat") is False and state.get("menu_blocked") is False)
+
+
+def protect_qa_player(sender, arrival, capture, *, native=None):
+    """Set and read back VERIFY state; never toggle invulnerability."""
+    result = {"status": "REFUSED", "command": "prepare", "claim": "qa_state_isolation_only"}
+    if native is None or not _save_check_world_frame(arrival):
+        return dict(result, reason="NATIVE_SETUP_UNAVAILABLE")
+    try:
+        sender.guard()
+        reply = native.request("prepare", guard=sender.guard)
+        reply = native.await_state(reply, lambda s: qa_native_ready(s) and s.get("sword_right") is True and
+                                   s.get("left_empty") is True, guard=sender.guard)
+        return dict(result, status="SENT", reason="NATIVE_STATE_VERIFIED", state=reply)
+    except (NativeQAError, ForegroundLost, OSError) as exc:
+        return dict(result, reason="NATIVE_STATE_UNVERIFIED", error=str(exc))
+
+
+class ActionQAError(RuntimeError):
+    def __init__(self, reason, status="UNVERIFIED"):
+        super().__init__(reason)
+        self.status = status
+
+
+def action_log_baseline(ctx):
+    """Record read failures for later component filtering, without aborting the launch."""
+    result = {}
+    for name in ("skse64.log", COC_LOG, "OpenAnimationReplacer.log"):
+        path = Path(ctx.ini) / "SKSE" / name
+        try:
+            data = path.read_bytes()
+            result[name] = data if len(data) <= 8_000_000 else None
+        except FileNotFoundError:
+            result[name] = b""
+        except OSError as exc:
+            result[name] = {"path": str(path), "error": str(exc), "type": type(exc).__name__}
+    return result
+
+
+def action_runtime_logs(ctx, launched_at, baseline):
+    """Only enabled runtime components require current-launch logs; generators are separate."""
+    from modops_conflicts import profile_mods
+    plugins = {p.name.casefold() for name, enabled in profile_mods(ctx.profile_dir) if enabled
+               for p in (Path(ctx.mo2) / "mods" / name / "SKSE" / "Plugins").glob("*.dll")}
+    # Unmanaged game-root plugins also participate in the winning runtime.
+    plugins.update(p.name.casefold() for p in
+                   (Path(ctx.game) / "Data" / "SKSE" / "Plugins").glob("*.dll"))
+    required = {"SKSE": "skse64.log", "ModOpsQACoc": COC_LOG}
+    if "openanimationreplacer.dll" in plugins:
+        required["OpenAnimationReplacer"] = "OpenAnimationReplacer.log"
+    result = {"components": {}, "errors": [], "missing": [],
+              "generators": {"status": "N/A", "reason": "generation_phase_evidence"}}
+    if "OpenAnimationReplacer" not in required:
+        result["components"]["OpenAnimationReplacer"] = {"status": "N/A", "reason": "not_enabled"}
+        old = baseline.get("OpenAnimationReplacer.log")
+        if isinstance(old, dict):
+            result["components"]["OpenAnimationReplacer"]["baseline_error"] = old
+    for component, filename in required.items():
+        path = Path(ctx.ini) / "SKSE" / filename
+        row = {"path": str(path), "status": "UNVERIFIED", "errors": []}
+        old = baseline.get(filename)
+        if isinstance(old, dict):
+            row["baseline_error"] = old
+        try:
+            info = path.stat()
+            if info.st_mtime < launched_at:
+                raise ValueError("STALE_LOG")
+            if info.st_size > 8_000_000:
+                raise ValueError("LOG_EXCEEDS_REVIEW_BOUND")
+            data = path.read_bytes()
+            if old is None or isinstance(old, dict):
+                raise ValueError("LOG_BASELINE_UNVERIFIED")
+            if old and data.startswith(old):
+                data = data[len(old):]
+            text = data.decode("utf-8-sig", errors="replace")
+            if component == "SKSE":
+                marker = "SKSE64 runtime: initialize"
+                if marker not in text:
+                    raise ValueError("CURRENT_LAUNCH_MARKER_MISSING")
+                text = marker + text.rsplit(marker, 1)[1]
+            if not text.strip():
+                raise ValueError("EMPTY_LOG")
+            row["errors"] = [line[:500] for line in text.splitlines()
+                             if re.search(r"\b(error|fatal|exception|failed)\b", line, re.I)][:30]
+            row["status"] = "FAIL" if row["errors"] else "PASS"
+            result["errors"].extend({"component": component, "line": line} for line in row["errors"])
+        except (OSError, ValueError) as exc:
+            row["error"] = str(exc)
+            result["missing"].append(component)
+        result["components"][component] = row
+    result["status"] = "FAIL" if result["errors"] else "UNVERIFIED" if result["missing"] else "PASS"
+    return result
+
+
+def run_action_qa(sender, native, *, capture, health_check, process_alive,
+                  window_state, logs, clock=None, sleep=None):
+    """Exercise fixed VERIFY actions, collect a short sequence, never certify animation quality.
+
+    The 70s work deadline leaves setup/restoration margin below the 90s allowance. Capture runs
+    without input on a daemon worker during holds; the input owner keeps guarding
+    focus and always releases held keys/buttons, even on timeout or interruption.
+    """
+    clock, sleep = clock or time.monotonic, sleep or time.sleep
+    started = clock()
+    result = {"status": "UNVERIFIED", "claim": "exercised_actions_observed_stability",
+              "animation_review": "REVIEW_REQUIRED", "balance_review": "N/A_QA_PROTECTION",
+              "groups": [], "frame_sequence": [], "limit_s": 70}
+    row, pending, previous = None, None, None
+
+    def guard():
+        if clock() - started >= 70:
+            raise ActionQAError("ACTION_TIME_BUDGET")
+        if health_check() or not process_alive():
+            raise ActionQAError("GAME_HEALTH_FAILED", "FAIL")
+        if window_state().get("hung") is True:
+            raise ActionQAError("ACTION_WINDOW_HUNG", "FAIL")
+        sender.guard()
+
+    def state(command="state", predicate=None):
+        guard()
+        reply = native.request(command, guard=guard, timeout=min(1, max(.05, 70-(clock()-started))))
+        if predicate:
+            reply = native.await_state(reply, predicate, guard=guard, timeout=1.5)
+        if not qa_native_ready(reply):
+            raise ActionQAError("NATIVE_ACTION_STATE_UNVERIFIED")
+        return reply
+
+    def start_capture(label):
+        box = {}
+        def worker():
+            try:
+                box["frame"] = capture("action-" + label)
+            except Exception as exc:
+                box["frame"] = {"error": str(exc)}
+        thread = threading.Thread(target=worker, daemon=True)
+        thread.start()
+        return thread, box
+
+    def get_capture(job):
+        thread, box = job
+        deadline = min(started+70, clock()+3.5)
+        while thread.is_alive() and clock() < deadline:
+            guard()
+            thread.join(.05)
+            # Join uses real time; fake clocks must also advance in offline tests.
+            if thread.is_alive():
+                sleep(.01)
+        if thread.is_alive():
+            raise ActionQAError("ACTION_CAPTURE_TIMEOUT")
+        frame = box.get("frame")
+        if not _save_check_world_frame(frame) or frame.get("error"):
+            raise ActionQAError("ACTION_SCREENSHOT_UNREADABLE")
+        return frame
+
+    def held():
+        nonlocal pending
+        guard()
+        pending = start_capture(row["name"])
+        def active(s):
+            name = row["name"]
+            if name == "jump_sprint":
+                return s.get("sprinting") is True
+            if name == "block":
+                return s.get("blocking") is True
+            if name == "flames":
+                return s.get("casting_flames") is True
+            return type(s.get("attack_state")) is int and s["attack_state"] > 0
+        row["during"] = state(predicate=active)
+
+    def aim_safely():
+        current = state()
+        for direction in (-1, 1):
+            if (current.get("aim_known") is True and current.get("aim_actor") is False and
+                    type(current.get("pitch")) in (int, float) and current["pitch"] <= -1.1):
+                return current
+            guard()
+            sender.mouse(0, direction*1600, steps=8)
+            current = state()
+        raise ActionQAError("AIM_AWAY_FROM_NPCS_UNVERIFIED")
+
+    def key(name, ms=80, during=False):
+        row["input"].append({"key": name, "hold_ms": ms})
+        guard()
+        sender.key(name, ms, during=held if during else None)
+
+    def button(name, ms, during=True):
+        row["input"].append({"button": name, "hold_ms": ms})
+        guard()
+        sender.button(name, ms, during=held if during else None)
+
+    try:
+        initial = state()
+        if initial.get("first_person") is not True or initial.get("weapon_drawn") is not False:
+            raise ActionQAError("INITIAL_CAMERA_OR_SHEATH_UNVERIFIED")
+        previous = get_capture(start_capture("baseline"))
+        result["frame_sequence"].append(previous["path"])
+        for name in ("third_person", "jump_sprint", "draw_sword", "light_attacks",
+                     "power_attack", "block", "flames", "sheathe_first_person"):
+            row = {"name": name, "status": "UNVERIFIED", "input": [], "started_s": round(clock()-started, 3)}
+            result["groups"].append(row)
+            pending = None
+            before_sent = sender.sent
+            current = state()
+            if name == "third_person":
+                key("F")
+                current = state(predicate=lambda s: s.get("third_person") is True)
+            elif name == "jump_sprint":
+                key("Space", 150)
+                sleep(1)  # allow the jump to land before checking sprint state
+                guard()
+                row["input"].append({"keys": ["W", "LAlt"], "hold_ms": 2000})
+                guard()
+                sender.chord(["W", "LAlt"], 2000, during=held)
+                if (row.get("during") or {}).get("sprinting") is not True:
+                    raise ActionQAError("SPRINT_STATE_UNVERIFIED")
+            elif name == "draw_sword":
+                if current.get("sword_right") is not True or current.get("left_empty") is not True:
+                    raise ActionQAError("ONE_HANDED_SWORD_STATE_UNVERIFIED")
+                key("R")
+                current = state(predicate=lambda s: s.get("weapon_drawn") is True)
+            elif name in ("light_attacks", "power_attack", "block", "flames"):
+                row["aim"] = aim_safely()
+                if current.get("sword_right") is not True or current.get("left_empty") is not True:
+                    raise ActionQAError("SWORD_BLOCK_SETUP_UNVERIFIED")
+                if name == "flames":
+                    current = state("flames", lambda s: s.get("flames_left") is True and s.get("sword_right") is True)
+                    row["equipment"] = current
+                if name == "light_attacks":
+                    button("left", 80, during=False)
+                    sleep(.6)
+                    button("left", 100)
+                elif name == "power_attack":
+                    button("left", 1400)
+                else:
+                    button("right", 1800 if name == "flames" else 1000)
+                during = row.get("during") or {}
+                if name in ("light_attacks", "power_attack") and not (
+                        type(during.get("attack_state")) is int and during["attack_state"] > 0):
+                    raise ActionQAError("ATTACK_STATE_UNVERIFIED")
+                if name == "block" and during.get("blocking") is not True:
+                    raise ActionQAError("BLOCK_STATE_UNVERIFIED")
+                if name == "flames" and during.get("casting_flames") is not True:
+                    raise ActionQAError("CAST_STATE_UNVERIFIED")
+            else:
+                key("R")
+                state(predicate=lambda s: s.get("weapon_drawn") is False)
+                key("F")
+                current = state(predicate=lambda s: s.get("first_person") is True)
+                original_pitch = initial.get("pitch")
+                if type(original_pitch) not in (int, float) or not math.isfinite(original_pitch):
+                    raise ActionQAError("ORIGINAL_AIM_UNVERIFIED")
+                # Feedback, rather than an assumed mouse sensitivity/invert setting.
+                pixels = 120
+                for _ in range(32):
+                    pitch = current.get("pitch")
+                    if type(pitch) not in (int, float) or not math.isfinite(pitch):
+                        raise ActionQAError("AIM_RESTORE_UNVERIFIED")
+                    error = original_pitch - pitch
+                    if abs(error) <= .12:
+                        break
+                    guard()
+                    sender.mouse(0, pixels if error > 0 else -pixels, steps=2)
+                    updated = state()
+                    if abs(original_pitch-updated.get("pitch", 100)) > abs(error):
+                        sender.mouse(0, -2*pixels if error > 0 else 2*pixels, steps=2)
+                        updated = state()
+                    if abs(original_pitch-updated.get("pitch", 100)) >= abs(error):
+                        pixels = max(2, pixels//2)
+                    current = updated
+                else:
+                    raise ActionQAError("AIM_RESTORE_UNVERIFIED")
+                row["aim_restored"] = current
+            frame = get_capture(pending or start_capture(name))
+            row["screenshot"] = frame
+            result["frame_sequence"].append(frame["path"])
+            row["frame_delta"] = grid_luminance_difference(previous["image"], frame["image"])
+            previous = frame
+            guard()
+            row["after"] = state()
+            row["process_alive"] = process_alive()
+            row["no_new_crash"] = not health_check()
+            row["window"] = window_state()
+            row["runtime_logs"] = logs()
+            row["inputs_sent"] = sender.sent-before_sent
+            if row["window"].get("hung") is True:
+                raise ActionQAError("ACTION_WINDOW_HUNG", "FAIL")
+            if row["window"].get("window_found") is not True or row["window"].get("hung") is not False:
+                raise ActionQAError("ACTION_RESPONSIVENESS_UNVERIFIED")
+            if row["runtime_logs"]["status"] != "PASS":
+                raise ActionQAError("ACTION_RUNTIME_LOGS_"+row["runtime_logs"]["status"], row["runtime_logs"]["status"])
+            if not row["process_alive"] or not row["no_new_crash"]:
+                raise ActionQAError("GAME_HEALTH_FAILED", "FAIL")
+            if row["frame_delta"] <= 0:
+                raise ActionQAError("ACTION_FRAME_UNCHANGED")
+            row.update(status="PASS", reason="EXERCISED_OBSERVED_STABILITY", ended_s=round(clock()-started, 3))
+        restored = state("equipment_restore", lambda s: s.get("equipment_restored") is True)
+        result["equipment_restore"] = restored
+        result.update(status="PASS", reason="EXERCISED_OBSERVED_STABILITY")
+    except (ActionQAError, NativeQAError, ForegroundLost, OSError, ValueError, TypeError) as exc:
+        status = exc.status if isinstance(exc, ActionQAError) else "UNVERIFIED"
+        if row is not None:
+            row.update(status=status, reason=str(exc), ended_s=round(clock()-started, 3))
+            row.setdefault("inputs_sent", sender.sent-before_sent)
+            row.setdefault("process_alive", process_alive())
+            row.setdefault("no_new_crash", not health_check())
+            row.setdefault("window", window_state())
+            row.setdefault("runtime_logs", logs())
+            if pending and not pending[0].is_alive():
+                frame = pending[1].get("frame")
+                row.setdefault("screenshot", frame)
+                if isinstance(frame, dict) and frame.get("path"):
+                    result["frame_sequence"].append(frame["path"])
+        result.update(status=status, reason=str(exc), failed_group=row["name"] if row else "setup")
+    finally:
+        result["elapsed_s"] = round(clock()-started, 3)
+        result["within_budget"] = result["elapsed_s"] < 90
+        if not result["within_budget"]:
+            result.update(status="UNVERIFIED", reason="ACTION_TIME_BUDGET")
+    return result
+
+
 def send_guarded_console_command(sender, command, *, capture=None, epoch=None,
                                  clock=None, sleep=None, closed_world_reference=None):
     """One whitelisted command with same-launch, foreground-guarded console proof.
@@ -1042,8 +1533,12 @@ def send_guarded_console_command(sender, command, *, capture=None, epoch=None,
         sender.guard()
         phase = "proving_closed_world"
         original = snapshot("before")
-        closed = _console_closed_reference_proof(
-            closed_world_reference, original, sender)
+        menu = save_refusal_proof(original)
+        if menu["blocked"]:
+            outcome["save_refusal"] = menu
+            outcome["refusal_frame"] = original
+            return result("REFUSED", "SAVE_REFUSED_BY_GAME" if kind == "save" else "QA_MENU_BLOCKING")
+        closed = _console_closed_reference_proof(closed_world_reference, original, sender)
         outcome["before_world_proof"] = closed  # stable evidence key for review
         outcome["before_closed_world_proof"] = closed
         if not closed["verified"]:
@@ -1111,6 +1606,11 @@ def send_guarded_console_command(sender, command, *, capture=None, epoch=None,
             after_proof = _console_still_open_proof(original["image"],
                                                          opened["image"], after_enter)
             outcome["after_enter_console_proof"] = after_proof
+            refusal = save_refusal_proof(after_enter)
+            if kind == "save" and refusal["blocked"]:
+                outcome["save_refusal"] = refusal
+                outcome["refusal_frame"] = after_enter
+                return result("REFUSED", "SAVE_REFUSED_BY_GAME")
             if not after_proof["open"]:
                 return result("REFUSED", "CONSOLE_LEFT_OPEN")
             phase = "closing"
@@ -1258,13 +1758,98 @@ def _save_check_crash_evidence(ctx, run_dir, observed, started_at, launched_at, 
     return evidence
 
 
+def dismiss_save_refusal(sender, command, capture, sleep, reference=None):
+    """One bounded known-modal dismissal; only guarded Escape/Enter, no blind toggle."""
+    evidence = {"closed": False, "screenshots": [], "keys": [], "reason": "DISMISSAL_UNVERIFIED"}
+    if not (command.get("save_refusal") or {}).get("known_modal"):
+        return evidence
+    original = ((command.get("console_reference") or {}).get("before") or
+                (command.get("refusal_frame") or {}).get("image"))
+    def clear_world(frame):
+        menu = save_refusal_proof(frame)
+        if (not menu["regions_available"] or menu["blocked"] or not _save_check_world_frame(frame)):
+            return False
+        # Only UI dismissal may rebase the save reference. Require the same
+        # world outside the central dialog/notification; an unrelated menu
+        # must not become a fresh trusted world just because its panel moved.
+        a, b = _paired_grids(original, frame["image"])
+        indexes = [i for i in range(144) if not (3 <= i//16 <= 5 and 5 <= i%16 <= 10)
+                   and not (i//16 == 0 and i%16 <= 4)]
+        x, y = [a[i] for i in indexes], [b[i] for i in indexes]
+        mx, my = statistics.mean(x), statistics.mean(y)
+        denominator = math.sqrt(sum((v-mx)**2 for v in x) * sum((v-my)**2 for v in y))
+        return bool(denominator and sum((v-mx)*(w-my) for v,w in zip(x,y)) / denominator >= CONSOLE_CLOSED_MATCH_MIN_CORR)
+    try:
+        def shot(label):
+            sender.guard()
+            frame = capture("save-refusal-" + label)
+            evidence["screenshots"].append(frame)
+            return frame
+        if command.get("enter_sent"):
+            if not (command.get("after_enter_console_proof") or {}).get("open"):
+                return evidence
+            # Waiting for a possibly delayed save can take the full timeout.
+            # Re-prove the current console before Escape; the after-enter shot
+            # alone is stale and must never authorize a menu-navigation key.
+            current = shot("before-console-close")
+            pair = command.get("console_reference") or {}
+            fresh = _console_still_open_proof(pair["before"], pair["open"], current)
+            evidence["console_open_before_escape"] = fresh
+            if not fresh["open"] or not save_refusal_proof(current)["known_modal"]:
+                return evidence
+            sender.guard()
+            sender.key("Escape")
+            evidence["keys"].append("Escape")
+            sleep(0.6)
+        frame = shot("before-dismiss")
+        if command.get("enter_sent"):
+            pair = command.get("console_reference") or {}
+            closed = _console_closed_proof(pair["before"], pair["open"], frame)
+        else:
+            closed = _console_closed_reference_proof(reference, frame, sender)
+            closed = dict(closed, closed=closed["verified"])
+        evidence["console_closed_before_dismissal"] = closed
+        if not closed["closed"]:
+            return evidence
+        menu = save_refusal_proof(frame)
+        if menu["known_modal"]:
+            sender.guard()
+            sender.key("Enter")
+            evidence["keys"].append("Enter")
+            sleep(1)
+        elif menu["blocked"]:
+            return evidence
+        # A fading cannot-save notification is not a reason to press more keys.
+        for index in range(4):
+            frame = shot(f"closed-{index}")
+            menu = save_refusal_proof(frame)
+            if clear_world(frame):
+                sleep(0.5)
+                second = shot("closed-confirmed")
+                proof = save_refusal_proof(second)
+                if clear_world(second):
+                    # Console closure was independently proved BEFORE Enter.
+                    # Only the known modal's Enter was allowed afterwards: no
+                    # console toggle, no letters, and no other menu inputs.
+                    # The absolute post-load detector is diagnostic here; run24
+                    # radial blur falsely resembles its bottom-panel signature.
+                    evidence.update(closed=True, frame=second, reason="MODAL_CLOSED_VERIFIED",
+                                    console_strategy="proven_closed_then_only_modal_enter",
+                                    console_diagnostic=_postload_console_panel_proof(second))
+                    return evidence
+            sleep(1)
+    except (ForegroundLost, OSError, ValueError, KeyError) as exc:
+        evidence["error"] = f"{type(exc).__name__}: {exc}"
+    return evidence
+
+
 def run_save_load_check(ctx, sender, pid, *, health_check, process_alive,
                         window_state, capture, cpu_seconds, load_frame=None,
                         load_signal=None, clock=None, sleep=None, epoch=None,
                         save_timeout=SAVE_CHECK_SAVE_TIMEOUT,
                         load_timeout=SAVE_CHECK_LOAD_TIMEOUT,
                         post_seconds=SAVE_CHECK_POST_SECONDS, closed_world_reference=None,
-                        run_dir=None, launched_at=None):
+                        run_dir=None, launched_at=None, pre_save_state=None):
     """One in-process, fail-closed save/load probe; no second launch or other save edits.
 
     Injected callbacks make every path testable without Windows, MO2 or Skyrim.
@@ -1325,14 +1910,51 @@ def run_save_load_check(ctx, sender, pid, *, health_check, process_alive,
         return stop("UNVERIFIED", "SAVE_NAME_ALREADY_EXISTS", existing=preexisting)
 
     try:
-        command = send_guarded_console_command(
-            sender, "save " + QA_SAVE_NAME, capture=capture,
-            epoch=epoch, clock=clock, sleep=sleep,
-            closed_world_reference=closed_world_reference)
-        result["commands"]["save"] = command
-        if command["status"] != "SENT":
-            detail = command.get("reason") if command["status"] == "REFUSED" else command["status"]
-            return stop("UNVERIFIED", "SAVE_INPUT_" + detail)
+        reference = closed_world_reference
+        for attempt in range(2):
+            if pre_save_state is not None:
+                state = pre_save_state()
+                result.setdefault("pre_save_states", []).append(state)
+                if not qa_native_ready(state) or state.get("equipment_restored") is not True:
+                    return stop("UNVERIFIED", "PRE_SAVE_STATE_UNVERIFIED")
+            save_capture = capture if attempt == 0 else lambda label: capture("retry-" + label)
+            command = send_guarded_console_command(
+                sender, "save " + QA_SAVE_NAME, capture=save_capture,
+                epoch=epoch, clock=clock, sleep=sleep, closed_world_reference=reference)
+            result["commands"]["save"] = command
+            result["commands"].setdefault("save_attempts", []).append(command)
+            if command.get("reason") == "SAVE_REFUSED_BY_GAME":
+                result.setdefault("save_refusals", []).append(command["save_refusal"])
+                if attempt:
+                    return stop("UNVERIFIED", "SAVE_REFUSED_BY_GAME")
+                # Modal handling has the same prior walk/PID provenance as the
+                # console. A visual match alone never authorizes menu input.
+                prior = command.get("before_closed_world_proof")
+                if not prior:
+                    prior = _console_closed_reference_proof(reference, command["refusal_frame"], sender)
+                if not prior.get("verified"):
+                    return stop("UNVERIFIED", "SAVE_REFUSED_BY_GAME")
+                if command.get("enter_attempted"):
+                    settled = wait_for_owned_save(command["enter_clock"] + save_timeout,
+                                                  command["command_at"], check_health=True)
+                    result["cleanup"]["save_observation"] = settled
+                    if settled["status"] != "NOT_WRITTEN":
+                        return stop("UNVERIFIED", "SAVE_REFUSED_BY_GAME")
+                if any(p.exists() or p.is_symlink() for p in paths) or health_check() or not process_alive():
+                    return stop("UNVERIFIED", "SAVE_REFUSED_BY_GAME")
+                dismissal = dismiss_save_refusal(sender, command, capture, sleep, reference)
+                result["save_refusal_dismissal"] = dismissal
+                if not dismissal["closed"]:
+                    return stop("UNVERIFIED", "SAVE_REFUSED_BY_GAME")
+                reference = dict(closed_world_reference or {}, frame=dismissal["frame"],
+                                 sent_at_checkpoint=sender.sent)
+                continue
+            if command["status"] != "SENT":
+                if result.get("save_refusals"):
+                    return stop("UNVERIFIED", "SAVE_REFUSED_BY_GAME")
+                detail = command.get("reason") if command["status"] == "REFUSED" else command["status"]
+                return stop("UNVERIFIED", "SAVE_INPUT_" + detail)
+            break
         sent_at = command["command_at"]
         save_started = clock()
         # The timeout starts with Enter, not after screenshot/console cleanup.
@@ -1346,6 +1968,8 @@ def run_save_load_check(ctx, sender, pid, *, health_check, process_alive,
         if observed["status"] == "SYMLINK":
             return stop("FAIL", "SAVE_FILE_IS_SYMLINK")
         if observed["status"] != "STABLE":
+            if result.get("save_refusals"):
+                return stop("UNVERIFIED", "SAVE_REFUSED_BY_GAME")
             screens = command.get("screenshots") or {}
             if not screens.get("typed"):
                 return stop("FAIL", "SAVE_NOT_WRITTEN_CONSOLE_TYPED_EVIDENCE_MISSING")
@@ -1474,6 +2098,8 @@ def run_save_load_check(ctx, sender, pid, *, health_check, process_alive,
                 frame_change is None or frame_change <= WORLD_MIN_IDLE_FRAME_CHANGE):
             return stop("FAIL", "POSTLOAD_WORLD_NOT_STABLE")
         return stop("PASS", "SAVE_RELOAD_VERIFIED")
+    except (NativeQAError, ForegroundLost) as exc:
+        return stop("UNVERIFIED", "PRE_SAVE_STATE_UNVERIFIED", error=str(exc))
     except (OSError, ValueError, TypeError, AttributeError) as exc:
         return stop("FAIL", "SAVE_CHECK_DRIVER_ERROR",
                     error=f"{type(exc).__name__}: {exc}")
@@ -1599,7 +2225,8 @@ def run_save_load_check(ctx, sender, pid, *, health_check, process_alive,
             cleanup["status"] = "NOT_CREATED"
             cleanup["prior_status"], cleanup["prior_reason"] = (
                 result["status"], result["reason"])
-            result["status"], result["reason"] = "UNVERIFIED", "SAVE_FILE_NOT_CREATED"
+            result["status"], result["reason"] = "UNVERIFIED", (
+                "SAVE_REFUSED_BY_GAME" if result.get("save_refusals") else "SAVE_FILE_NOT_CREATED")
         else:
             cleanup["status"] = "VERIFIED" if entered else "NOT_REQUIRED"
 
@@ -2302,7 +2929,32 @@ def frame_metrics(width, height, rgb):
     return {"mean_luma": round(statistics.mean(samples), 2),
             "spread_luma": round(statistics.pstdev(samples), 2),
             "grid_size": [16, 9], "grid": cells,
-            "sample_count": len(samples)}
+            "sample_count": len(samples),
+            "qa_menu_regions": qa_menu_regions(width, height, rgb)}
+
+
+def qa_menu_regions(width, height, rgb):
+    """Fixed UI regions, sampled from owned-window pixels, never OCR/model advice."""
+    def patch(rect, cols, rows):
+        x0, y0, x1, y1 = rect
+        cells = []
+        for y in range(rows):
+            for x in range(cols):
+                values = []
+                for dy in (0.25, 0.75):
+                    for dx in (0.25, 0.75):
+                        px = min(width - 1, int((x0 + (x + dx) / cols * (x1 - x0)) * width))
+                        py = min(height - 1, int((y0 + (y + dy) / rows * (y1 - y0)) * height))
+                        p = (py * width + px) * 3
+                        values.append((77 * rgb[p] + 150 * rgb[p + 1] + 29 * rgb[p + 2] + 128) // 256)
+                cells.append(round(statistics.mean(values), 2))
+        return cells
+    modal = patch((0.345, 0.345, 0.655, 0.655), 24, 16)
+    surround = patch((0.31, 0.30, 0.69, 0.34), 24, 2)
+    return {"modal": modal, "notification": patch((0, 0.015, 0.22, 0.065), 40, 6),
+            "modal_dark_fraction": sum(v <= 20 for v in modal) / len(modal),
+            "modal_light_fraction": sum(v >= 50 for v in modal) / len(modal),
+            "modal_contrast": statistics.mean(surround) - statistics.mean(modal)}
 
 
 def _paired_grids(first, second):
@@ -2390,6 +3042,9 @@ def evaluate_world_calibration(world, *, archival_replay=False):
     signal_t = moment("world_signal")
     start_t = moment("walk_start")
     end_t = moment("walk_end")
+    idle_start_t = moment("idle_start")
+    if idle_start_t is None:
+        idle_start_t = end_t  # archived pre-action evidence
     idle_t = moment("idle_end")
     command = num(coc.get("command_at"))
     if command is None:
@@ -2486,7 +3141,7 @@ def evaluate_world_calibration(world, *, archival_replay=False):
           "command at or after this launch's data_loaded (-1.5s timestamp precision)")
     chronology = (all(t is not None for t in
                       (data_t, signal_t, start_t, end_t, idle_t)) and
-                  0 <= data_t < signal_t < start_t < end_t < idle_t)
+                  0 <= data_t < signal_t < start_t < end_t <= idle_start_t < idle_t)
     check("timeline_order", chronology,
           {"data_loaded": data_t, "world_signal": signal_t,
            "walk_start": start_t, "walk_end": end_t, "idle_end": idle_t},
@@ -2624,16 +3279,16 @@ def evaluate_world_calibration(world, *, archival_replay=False):
         (num(s.get("t")), num(s.get("cpu_s")))
         for s in samples if isinstance(s, dict) and
         num(s.get("t")) is not None and num(s.get("cpu_s")) is not None and
-        end_t is not None and idle_t is not None and
-        end_t <= num(s["t"]) <= idle_t + 1.5)
-    idle_wall = (round(idle_t - end_t, 3)
-                 if idle_t is not None and end_t is not None and idle_t > end_t else None)
+        idle_start_t is not None and idle_t is not None and
+        idle_start_t <= num(s["t"]) <= idle_t + 1.5)
+    idle_wall = (round(idle_t - idle_start_t, 3)
+                 if idle_t is not None and idle_start_t is not None and idle_t > idle_start_t else None)
     cpu_delta = (round(idle_samples[-1][1] - idle_samples[0][1], 3)
                  if len(idle_samples) >= 2 else None)
     cpu_rate = (round(cpu_delta / idle_wall, 4) if cpu_delta is not None
                 and idle_wall is not None and idle_wall > 0 else None)
     sample_bounded = (len(idle_samples) >= 2 and idle_wall is not None and
-                      idle_samples[0][0] - end_t <= min(20, idle_wall) and
+                      idle_samples[0][0] - idle_start_t <= min(20, idle_wall) and
                       abs(idle_samples[-1][0] - idle_t) <= 3 and
                       all(b[0] > a[0] and b[1] >= a[1]
                           for a, b in zip(idle_samples, idle_samples[1:])))
@@ -2646,7 +3301,7 @@ def evaluate_world_calibration(world, *, archival_replay=False):
            "last_sample_t": idle_samples[-1][0] if idle_samples else None,
            "samples": len(idle_samples)},
           f">={WORLD_MIN_IDLE_CPU_PER_WALL} core seconds per wall second "
-          "across idle, first sample <=20s after walk_end, last <=3s from idle_end")
+          "across idle, first sample <=20s after idle_start (legacy walk_end), last <=3s from idle_end")
 
     window = (evidence.get("calibration") or {}).get("window") or {}
     measured = (window.get("source") == "IsHungAppWindow" and
@@ -3411,6 +4066,11 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
     mo2 = None
     focus = None
     ime_guard = None
+    native = None
+    log_baseline = action_log_baseline(ctx)
+    baseline_errors = {name: value for name, value in log_baseline.items() if isinstance(value, dict)}
+    if baseline_errors:
+        evidence["action_log_baseline_errors"] = baseline_errors
     state = {"pid": None, "launched": 0.0, "watch": None, "sampled": 0.0, "foreground": None,
              "phase": "launch", "signal": None, "walk_action": None, "advised": float("-inf"),
              "advice_n": 0, "idle_loss_handled": False}
@@ -3866,8 +4526,24 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
                     res.update(process_alive=True)
                     finish_papyrus(no_foreground=True)  # no walk/frames: never PASS
                     return
-        shot("arrival")
+        arrival = shot("arrival")
         retry_ime_when_responsive("arrival")
+
+        # This function is the VERIFY-only launch path. Protect this disposable
+        # player once, after arrival and before movement; establish/read back
+        # native state and preserve the original values for verified restoration.
+        protected_capture = shot if screenshots else lambda label: capture_window(
+            state["pid"], run_dir / (label + ".png"))
+        if arrival is None:
+            arrival = protected_capture("arrival-protection")
+        native = NativeQAControl(ctx, state["pid"])
+        protection = protect_qa_player(sender, arrival, protected_capture, native=native)
+        res["qa_player_protection"] = protection
+        if protection["status"] != "SENT":
+            if check():
+                return  # Preserve authoritative process/crash/dialog evidence.
+            finish("QA_PLAYER_PROTECTION_UNVERIFIED", status="UNVERIFIED")
+            return
 
         # -- walk
         mark("walk_start")
@@ -3890,6 +4566,22 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
             if recovery_failed:
                 return
         skylink_sample("after_walk")
+        state["phase"] = "actions"
+        mark("actions_start")
+        actions = run_action_qa(sender, native,
+            capture=lambda label: capture_window(state["pid"], run_dir / (label+".png"),
+                                                  timeout=3, max_width=1280, max_bytes=3_000_000),
+            health_check=check, process_alive=lambda: state["pid"] in st.skyrim_pids(),
+            window_state=lambda: owned_skyrim_window_hung(state["pid"]),
+            logs=lambda: action_runtime_logs(ctx, state["launched"], log_baseline))
+        res["actions"] = actions
+        mark("actions_end")
+        if actions["status"] != "PASS":
+            if check():
+                return
+            finish("ACTION_QA_" + actions["reason"], status="UNVERIFIED")
+            return
+        mark("idle_start")
         sample("idle_start")
         state["phase"] = "idle"
 
@@ -3950,7 +4642,8 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
                 capture=shot, cpu_seconds=lambda: st._process_cpu_seconds(state["pid"]),
                 load_frame=loading_sample,
                 closed_world_reference=closed_world_reference,
-                run_dir=run_dir, launched_at=state["launched"])
+                run_dir=run_dir, launched_at=state["launched"],
+                pre_save_state=lambda: native.request("state", guard=sender.guard))
             res["save_check"] = outcome
             if outcome["status"] != "PASS" and res["status"] != "CRASH":
                 finish("SAVE_CHECK_" + outcome["reason"], status="UNVERIFIED")
@@ -3958,6 +4651,16 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
         finish("QA_DRIVER_UNVERIFIED", error=f"{type(exc).__name__}: {exc}",
                crash=st.latest_crash(ctx, after=baseline_mtime))
     finally:
+        if native is not None:
+            try:
+                restored = native.restore(alive=lambda: state["pid"] in st.skyrim_pids())
+            except (NativeQAError, OSError, ValueError) as exc:
+                restored = {"status": "UNVERIFIED", "error": str(exc)}
+            res["qa_player_restore"] = restored
+            if isinstance(getattr(native, "receipts", None), list):
+                evidence["qa_native_control"] = list(native.receipts)
+            if restored["status"] == "UNVERIFIED" and res["status"] != "CRASH":
+                finish("QA_PLAYER_RESTORE_UNVERIFIED", status="UNVERIFIED")
         evidence["focus_incidents"] = list(focus.events) if focus is not None else []
         if advisor is not None:
             advisor.stop()  # no frames and no input from here on
@@ -3969,6 +4672,12 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
         try:
             try:
                 st.stop_owned_skyrim(original_pids)
+                if native is not None:
+                    errors = native.cleanup()
+                    if errors:
+                        evidence["native_cleanup_errors"] = errors
+                        if res["status"] != "CRASH":
+                            finish("QA_NATIVE_CLEANUP_UNVERIFIED", status="UNVERIFIED")
             except DRIVER_ERRORS as exc:
                 evidence["cleanup_error"] = f"stop_owned_skyrim: {type(exc).__name__}: {exc}"
             finally:
@@ -4027,6 +4736,8 @@ def live_world_probe(ctx, *, walk_seconds=WALK_SECONDS, idle_seconds=IDLE_SECOND
     a failed override
     write is rolled back and reported as QA_DRIVER_UNVERIFIED; a failed restore (RestoreFailed or any
     OSError on exit) propagates."""
+    if getattr(ctx, "play", False) or getattr(ctx, "command", None) == "play":
+        return dict(_base_result(), reason="QA_ONLY_VERIFY", stage="setup")
     st = _stability()
     profile = Path(ctx.profile_dir)
     run_dir = profile / "modops-worldqa" / dt.datetime.now().strftime("%Y%m%d-%H%M%S")

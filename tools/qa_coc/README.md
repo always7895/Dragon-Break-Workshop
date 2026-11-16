@@ -11,7 +11,7 @@ GPL-3.0-or-later.
 
 - Only the temporary VERIFY MO2 mod `ModOps QA - ModOpsQACoc` carries this DLL.
   PLAY and BOOT_ONLY use `prepare_plain_launch_qa` to disable it.
-- One action per launch: after `kDataLoaded`, wait for a positively opened
+- One COC submission per launch: after `kDataLoaded`, wait for a positively opened
   Main Menu with a valid GFx movie and no LoadWaitSpinner, queue a console show,
   await a visible Console and valid GFx movie, set `coc riverwood` and send
   exactly one synthetic Enter on the SKSE UI task queue. No sleeping in
@@ -25,12 +25,30 @@ GPL-3.0-or-later.
   That poster only reads atomics and enqueues at most one outstanding SKSE
   `AddTask(Poll)`; it never touches game state or UI/movie objects. Each
   callback returns control to the game before another clock interval.
-  The timer stops at terminal state or after the bounded 180-second window.
+  The COC state machine expires after 180 seconds. The same external timer
+  services the action-state channel for at most 900 seconds, then queues a
+  failsafe restoration on the main thread.
 - Fail closed after 180 seconds with `QA_MENU_NOT_READY` or
   `QA_CONSOLE_NOT_READY`. The Python guarded rescue remains separately gated.
 - Every transition is logged via SKSE to `SKSE/ModOpsQACoc.log` with timestamps
   and thread ids. The `COC_SUBMITTED command[coc riverwood]` line alone does
   not prove arrival; Papyrus/world-frame calibration remains authoritative.
+- Fixed PID/nonce-correlated `prepare`, `state`, `flames`, `equipment_restore`
+  and `restore` requests use `SKSE/ModOpsQACoc-<pid>.request/.reply`. Only SKSE
+  main-thread tasks access player state. No arbitrary console text or form IDs
+  are accepted. Setup captures original god/tutorial/equipment/inventory/spell
+  values, explicitly enables protection and disables tutorials, equips a right
+  iron sword with empty left hand for blocking, then equips left Flames on
+  request. Each step and readback is logged; restoration verifies the original
+  values before owned-process shutdown. Original equipment uses form IDs so
+  the disposable save/reload cannot leave stale pointers.
+- Python exercises actions only after guarded walking. Inputs require the
+  owned main window and standard bindings; attacks/casting require skyward
+  aim without an actor target and no combat. Native readbacks, responsive/alive
+  process, fresh runtime logs and a short frame sequence establish observed
+  stability. Animation appearance remains `REVIEW_REQUIRED`; damage, stamina
+  and magicka balance are outside this protected QA run. No full suite or
+  live game launch is part of this merged task.
 
 ## Reproducible inputs
 
@@ -52,9 +70,9 @@ GPL-3.0-or-later.
   local compiler is MSVC 19.44; the verified source is built locally to
   avoid ABI mismatch.
 - Built artifact SHA-256:
-  `5817e8cacd76e95c1830b40df5c7e92315a167cf5c7cd83af56f41e7f5711d7e`.
+  `f852160208736ffa232723d738e17da9f4c87a7c27eaacea56af3da0975916c8`.
   Source SHA-256:
-  `f3a7005ff0e434783601380f145f3059d7f7cfe576281a2bc524b74dc182ae64`.
+  `ea0f6cd4999a1adab43cce33812930058372689acbaeb6afc136ab697d25ec7e`.
 
 Build: `powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/qa_coc/build.ps1`.
 Dependencies are cached outside the Git working tree at
@@ -78,11 +96,11 @@ CMake's redundant automatic manifest installation is disabled afterwards.
 Only the dependency source/bundle pins and matching toolchain are accepted;
 `vcpkg.json` must agree with the script's immutable registry baseline.
 
-Recorded 2026-11-16: two independent source/build folders, with dependency-cache
-contents relocated for the second build, produced byte-identical DLLs. A third
-build from this repository's source produced the same SHA-256 shown above.
-Each build compiled CommonLib from its pinned source (523 Ninja steps); cached
-vcpkg library inputs were reused. This validates the recorded inputs/toolchain,
-not arbitrary compiler versions or a Skyrim runtime launch.
+Recorded 2026-11-16 for merged action QA: two distinct build directories
+(`qa-merged-build-a`, `qa-merged-build-b`) produced byte-identical DLLs with
+the SHA-256 shown above. A rebuilt the changed plugin incrementally against
+its existing pinned CommonLib build; B compiled all 523 Ninja steps. Both
+used the same verified dependency cache and exact toolchain. This validates
+these build inputs, not arbitrary compilers or a Skyrim runtime launch.
 
 **Do not launch Skyrim as part of building or testing.**

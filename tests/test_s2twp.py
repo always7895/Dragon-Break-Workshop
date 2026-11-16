@@ -4,6 +4,8 @@ import json
 from pathlib import Path
 import struct
 import sys
+import tempfile
+from types import SimpleNamespace
 import unittest
 
 REPO = Path(__file__).resolve().parents[1]
@@ -64,6 +66,19 @@ class S2TwpTests(unittest.TestCase):
                                  translate.usable_dictionary(
                                      {source: expected})[0])
 
+        # Taiwan phrase detection is a source rule; valid Traditional target
+        # wording must be judged by the target validator.
+        self.assertEqual("CHS", translate.classify_source("我支持你。"))
+        self.assertEqual("CHT", translate.classify("我支持你。"))
+
+    def test_source_detection_uses_full_conversion_not_intermediate_st_stage(self):
+        traditional = (
+            "我發現，如果人們以為你是個神秘法師，那他們就會對你睜一隻眼閉一隻眼。")
+        self.assertTrue(s2twp.has_simplified_phrase_difference(traditional))
+        self.assertEqual(traditional, s2twp.convert(traditional))
+        self.assertEqual("CHT", translate.classify_source(traditional))
+        self.assertIsNone(translate._translation_for(traditional, {}))
+
     def test_translation_and_model_prompt_use_baseline(self):
         self.assertEqual("頭髮", translate._translation_for("头发", {}))
         self.assertEqual("手工譯名", translate._translation_for("头发", {"头发": "手工譯名"}))
@@ -87,6 +102,31 @@ class S2TwpTests(unittest.TestCase):
             raw_mcm, {"unrelated": "詞"})
         self.assertEqual({"头发": "頭髮"}, changed_mcm)
         self.assertEqual("頭髮", json.loads(filled_mcm)["text"])
+
+    def test_resource_rebuild_keeps_s2twp_only_interface_values(self):
+        def txt(value):
+            return b"\xff\xfe" + f"$Phrase\t{value}\r\n".encode("utf-16-le")
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            source = root / "source_english.txt"
+            previous_fill = root / "previous_english.txt"
+            source.write_bytes(txt("信息"))
+            previous_fill.write_bytes(txt("資訊"))
+            relative = "interface/translations/source_english.txt"
+            sc = SimpleNamespace(
+                parsed=[],
+                winners={relative: (translate.FILL_MOD, previous_fill)},
+                providers={relative: [("Source CHT", source),
+                                      (translate.FILL_MOD, previous_fill)]},
+            )
+
+            prepared = translate._resource_fills(sc, {"Unrelated": "詞"})
+
+        self.assertEqual(1, len(prepared))
+        self.assertEqual({"$phrase": "資訊"}, prepared[0][3])
+        self.assertEqual("$Phrase\t資訊\r\n",
+                         prepared[0][2][2:].decode("utf-16-le"))
 
     def test_converter_type_empty_and_cached_tables(self):
         self.assertEqual("", s2twp.convert(""))

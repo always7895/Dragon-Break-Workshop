@@ -89,6 +89,23 @@ def bsa_file(resources, version=105, compressed=False, embedded=False):
     return header + records + directory + names + payload
 
 
+def npc_nontext_payloads(path):
+    """Inspect decompressed NPC records and retain every non-text payload."""
+    def collect(mm, size):
+        header = tr.read_tes4(mm, size)
+        result = {}
+        for row, _path in tr._record_paths(mm, size, header["start"]):
+            pos, kind, flags, form_id, end, _dial = row
+            if kind != b"NPC_":
+                continue
+            body = tr._record_body(mm, pos, end, flags)
+            result[form_id & 0xFFFFFF] = [
+                (tag, payload) for tag, payload in iter_subrecords(body)
+                if tag not in (b"FULL", b"SHRT")]
+        return result
+    return tr._open_plugin(path, collect)
+
+
 class GlossaryCaseVariantsSmoke(unittest.TestCase):
     def test_all_approved_spellings_share_one_term_key(self):
         variants = {
@@ -2294,6 +2311,223 @@ class GapSmoke(FakeMO2, unittest.TestCase):
         self.assertEqual(1, result["coverage"]["after"]["ID"])
         self.assertEqual(["Debug room"], result["inputs"]["excluded_texts"])
         self.assertNotEqual(result["inputs"], tr.cht_pipeline_inputs(self.ctx, hand))
+
+    def test_pipeline_localized_parent_refusal_keeps_chs_and_todo(self):
+        dialog = record("DIAL", 0x800, [sub("FULL", z("Topic"))])
+        response = record("INFO", 0x801, [sub("NAM1", z("干部"))])
+        source = plugin_bytes([group("DIAL", dialog +
+            group(struct.pack("<I", 0x800), response, 7))])
+        localized_parent = plugin_bytes([group("DIAL", record(
+            "DIAL", 0x800, [sub("FULL", struct.pack("<I", 8))]))],
+            masters=["A.esp"], localized=True)
+        self.mod("Base", {"A.esp": source})
+        self.mod("Patch", {
+            "Patch.esp": localized_parent,
+            "Strings/Patch_english.STRINGS": strings_file([(8, "主題")])})
+        self.profile(["Base", "Patch"], ["A.esp", "Patch.esp"])
+        hand = self.base / "empty.json"
+        hand.write_text('{"entries":{}}', encoding="utf-8")
+
+        result = tr.cht_pipeline(self.ctx, self.base / "localized-parent-pipeline", hand)
+        todo = json.loads((self.base / "localized-parent-pipeline/cht-todo.json")
+                          .read_text(encoding="utf-8"))
+        self.assertEqual(1, result["coverage"]["before"]["CHS"])
+        self.assertEqual(1, result["coverage"]["after"]["CHS"])
+        self.assertEqual(1, result["todo"]["strings"])
+        self.assertEqual({"winning parent is localized": 1},
+                         result["fill"]["skipped"]["by_reason"])
+        entries = [entry for mod in todo["mods"] for entry in mod["entries"]]
+        self.assertEqual([("干部", "CHS")],
+                         [(entry["text"], entry["class"]) for entry in entries])
+        self.assertEqual(source, (self.mo2 / "mods/Base/A.esp").read_bytes())
+
+    def test_pipeline_fills_localized_npc_full_fields_and_rebuilds_safely(self):
+        plugin = "NPC Appearances Merged.esp"
+        source_targets = [
+            (0x0F1A49, "矮人高級煉金術士護手", "矮人高階煉金術士護手", 101, "矮人短稱"),
+            (0x045BE0, "精靈高級煉金術士護手", "精靈高階煉金術士護手", 102, "精靈短稱"),
+            (0x102D63, "翠琉璃高級毀滅護甲", "翠琉璃高階毀滅護甲", 103, "琉璃短稱"),
+        ]
+        source_records = []
+        for index, (form_id, source_text, _target, string_id, _short) in enumerate(source_targets):
+            source_records.append(record("NPC_", form_id, [
+                sub("EDID", z(f"Npc_{index}")),
+                sub("FULL", z(source_text)),
+                sub("SHRT", struct.pack("<I", string_id)),
+                sub("RNAM", struct.pack("<I", 0x01000500 + index)),
+                sub("ACBS", bytes((index + 1, 2, 3, 4))),
+                sub("ZZZZ", bytes((9, 8, 7, index))),
+            ], compress=True))
+        source = plugin_bytes([group("NPC_", b"".join(source_records))], localized=True)
+        strings = strings_file([(sid, short) for _form, _src, _dst, sid, short in source_targets])
+        wrong_table = strings_file(
+            [(sid, f"Wrong DLSTRINGS {sid}")
+             for _form, _src, _dst, sid, _short in source_targets], "dlstrings")
+        self.mod("NPC Data", {
+            plugin: source,
+            "Strings/NPC Appearances Merged_english.STRINGS": strings,
+            "Strings/NPC Appearances Merged_english.DLSTRINGS": wrong_table,
+        })
+        self.profile(["NPC Data"], [plugin])
+        source_path = self.mo2 / "mods/NPC Data" / plugin
+        hand = self.base / "npc-hand.json"
+        hand.write_text(json.dumps({"entries": {
+            source_text: target
+            for _form, source_text, target, _sid, _short in source_targets
+        }}), encoding="utf-8")
+
+        def values_by_record(path):
+            values = {}
+            parsed = tr.read_plugin_text(path)
+            self.assertEqual([], parsed["errors"])
+            for _origin, object_id, kind, subrecord, occurrence, value in parsed["texts"]:
+                if kind == "NPC_" and subrecord in ("FULL", "SHRT"):
+                    self.assertIsInstance(value, bytes)
+                    values[(object_id, subrecord, occurrence)] = tr.decode_text(value)
+            return values
+
+        def assert_winning_values(scan, path):
+            values = values_by_record(path)
+            for form_id, _source_text, target, string_id, short in source_targets:
+                self.assertEqual(
+                    path, scan.record_winners[(plugin.casefold(), form_id)])
+                self.assertEqual(target, values[(form_id, "FULL", 0)])
+                self.assertEqual(short, values[(form_id, "SHRT", 0)])
+
+        first = tr.cht_pipeline(self.ctx, self.base / "npc-first-pipeline", hand)
+        self.assertEqual((3, 0), (first["coverage"]["before"]["CHS"],
+                                 first["coverage"]["after"]["CHS"]))
+        self.assertEqual(0, first["todo"]["strings"])
+        self.assertEqual({}, first["fill"]["skipped"]["by_reason"])
+        self.assertEqual(1, len(first["fill"]["files"]))
+        first_item = first["fill"]["files"][0]
+        first_path = Path(first_item["path"])
+        self.assertFalse(tr.plugin_header(first_path)["localized"])
+        assert_winning_values(first["scan_after"], first_path)
+        self.assertEqual(npc_nontext_payloads(source_path),
+                         npc_nontext_payloads(first_path))
+        self.assertEqual(source, source_path.read_bytes())
+
+        first_plugins = {}
+        for item in first["fill"]["files"]:
+            name = Path(item["path"]).name
+            data = Path(item["path"]).read_bytes()
+            first_plugins[name.casefold()] = data
+            self.mod(tr.FILL_MOD, {name: data})
+        for item in first["fill"]["resource_files"]:
+            self.mod(tr.FILL_MOD, {item["relative"]: Path(item["path"]).read_bytes()})
+        self.profile([tr.FILL_MOD, "NPC Data"],
+                     [plugin, *[Path(item["path"]).name
+                                for item in first["fill"]["files"]]])
+
+        second = tr.cht_pipeline(self.ctx, self.base / "npc-second-pipeline", hand)
+        second_plugins = {Path(item["path"]).name.casefold():
+                          Path(item["path"]).read_bytes()
+                          for item in second["fill"]["files"]}
+        self.assertEqual(first_plugins, second_plugins)
+        self.assertEqual((0, 0), (second["coverage"]["before"]["CHS"],
+                                 second["coverage"]["after"]["CHS"]))
+        self.assertEqual(0, second["todo"]["strings"])
+        second_path = Path(second["fill"]["files"][0]["path"])
+        assert_winning_values(second["scan_after"], second_path)
+        self.assertEqual(npc_nontext_payloads(source_path),
+                         npc_nontext_payloads(second_path))
+        self.assertEqual(source, source_path.read_bytes())
+
+    def test_localized_npc_fill_refuses_unresolved_other_string_ids(self):
+        plugin = "NPC Appearances Merged.esp"
+        source = plugin_bytes([group("NPC_", record("NPC_", 0x0F1A49, [
+            sub("FULL", z("矮人高級煉金術士護手")),
+            sub("SHRT", struct.pack("<I", 77)),
+            sub("RNAM", struct.pack("<I", 0x01000500)),
+        ]))], localized=True)
+        self.mod("NPC Data", {plugin: source})
+        self.profile(["NPC Data"], [plugin])
+        hand = self.base / "npc-hand.json"
+        hand.write_text(json.dumps({"entries": {
+            "矮人高級煉金術士護手": "矮人高階煉金術士護手"}}), encoding="utf-8")
+
+        result = tr.cht_pipeline(self.ctx, self.base / "npc-missing-id", hand)
+        self.assertEqual((1, 1), (result["coverage"]["before"]["CHS"],
+                                 result["coverage"]["after"]["CHS"]))
+        self.assertEqual(1, result["todo"]["strings"])
+        self.assertEqual([], result["fill"]["files"])
+        self.assertEqual({"SHRT ID 77: localized resource unavailable": 1},
+                         result["fill"]["skipped"]["by_reason"])
+        self.assertEqual(source, (self.mo2 / "mods/NPC Data" / plugin).read_bytes())
+
+    def test_unsupported_localized_inline_layout_remains_refused(self):
+        plugin = "Localized Weapon.esp"
+        source = plugin_bytes([group("WEAP", record(
+            "WEAP", 0x800, [sub("FULL", z("铁剑"))]))], localized=True)
+        self.mod("Weapons", {plugin: source})
+        self.profile(["Weapons"], [plugin])
+        hand = self.base / "weapon-hand.json"
+        hand.write_text(json.dumps({"entries": {"铁剑": "鐵劍"}}), encoding="utf-8")
+
+        result = tr.cht_pipeline(self.ctx, self.base / "unsupported-localized", hand)
+        self.assertEqual((1, 1), (result["coverage"]["before"]["CHS"],
+                                 result["coverage"]["after"]["CHS"]))
+        self.assertEqual(1, result["todo"]["strings"])
+        self.assertEqual([], result["fill"]["files"])
+        self.assertEqual({"localized inline record type not audited": 1},
+                         result["fill"]["skipped"]["by_reason"])
+        self.assertEqual(source, (self.mo2 / "mods/Weapons" / plugin).read_bytes())
+
+    def test_generated_copied_field_without_validated_replacement_uses_source_class(self):
+        source = plugin_bytes([group("DIAL", record(
+            "DIAL", 0x800, [sub("FULL", z("干部"))]))])
+        copied = plugin_bytes([group("DIAL", record(
+            "DIAL", 0x00000800, [sub("FULL", z("干部"))]))],
+            masters=["A.esp"])
+        self.mod("Base", {"A.esp": source})
+        self.mod(tr.FILL_MOD, {tr.FILL_NAME: copied})
+        self.profile([tr.FILL_MOD, "Base"], ["A.esp", tr.FILL_NAME])
+
+        scan = tr.scan_profile(self.ctx)
+        self.assertEqual(1, scan.report["overall"]["CHS"])
+        self.assertEqual(["干部"], [gap["text"] for gap in scan.gaps])
+        self.assertEqual(["干部"], [gap["text"] for gap in scan.refill_gaps])
+
+    def test_pipeline_rebuild_validates_installed_conversion_and_preserves_fill(self):
+        source_text, target_text = "Moldy Troll Fat", "發霉的巨魔脂肪"
+        self.assertEqual("CHS", tr.classify_source(target_text))
+        self.assertEqual("CHT", tr.classify(target_text))
+        self.mod("Base", {"Base.esp": self.plugin(
+            self.weap(0x800, FULL=source_text))})
+        self.profile(["Base"], ["Base.esp"])
+        hand = self.base / "hand.json"
+        hand.write_text(json.dumps({"entries": {source_text: target_text}}),
+                        encoding="utf-8")
+
+        first = tr.cht_pipeline(self.ctx, self.base / "first-pipeline", hand)
+        self.assertEqual(0, first["coverage"]["after"]["CHS"])
+        first_plugins = {}
+        for item in first["fill"]["files"]:
+            name = Path(item["path"]).name
+            data = Path(item["path"]).read_bytes()
+            first_plugins[name.casefold()] = data
+            self.mod(tr.FILL_MOD, {name: data})
+        first_resources = {}
+        for item in first["fill"]["resource_files"]:
+            relative = item["relative"]
+            data = Path(item["path"]).read_bytes()
+            first_resources[relative.casefold()] = data
+            self.mod(tr.FILL_MOD, {relative: data})
+        self.profile([tr.FILL_MOD, "Base"],
+                     ["Base.esp", *[Path(item["path"]).name
+                                    for item in first["fill"]["files"]]])
+
+        second = tr.cht_pipeline(self.ctx, self.base / "second-pipeline", hand)
+        second_plugins = {Path(item["path"]).name.casefold():
+                          Path(item["path"]).read_bytes()
+                          for item in second["fill"]["files"]}
+        second_resources = {item["relative"].casefold():
+                            Path(item["path"]).read_bytes()
+                            for item in second["fill"]["resource_files"]}
+        self.assertEqual(first_plugins, second_plugins)
+        self.assertEqual(first_resources, second_resources)
+        self.assertEqual(0, second["coverage"]["after"]["CHS"])
 
     def test_pipeline_writes_every_artifact_and_projects_the_new_percentage(self):
         self.mod("Base", {"Same.esp": self.plugin(self.weap(0x800, FULL="Iron Sword"), self.weap(0x801, FULL="Todo me"))})
