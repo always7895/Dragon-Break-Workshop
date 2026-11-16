@@ -5,6 +5,7 @@ import statistics
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 import json
+import os
 import tempfile
 import time
 import unittest
@@ -1079,13 +1080,22 @@ class SaveLoadOffline(unittest.TestCase):
                     "save " + wq.QA_SAVE_NAME]:
                 self.ess.parent.mkdir(parents=True, exist_ok=True)
                 self.ess.write_bytes(b"")  # exists, but never a complete save
+                # Reproduce the Windows/full-suite clock/mtime race exactly:
+                # created after Enter but an on-disk timestamp that can
+                # compare <= started_at (coarse or differing clocks).
+                # The absence-before-run guard already proved it was new.
+                older = self.clock.base - 5.0
+                os.utime(self.ess, (older, older))
 
         self.sender.key = create_empty_save
         result = self.run_check()
         self.assertEqual(("UNVERIFIED", "QA_SAVE_CLEANUP_UNCERTAIN"),
                          (result["status"], result["reason"]))
         self.assertEqual("UNCERTAIN", result["cleanup"]["status"])
+        self.assertEqual([], result["cleanup"]["errors"])
         self.assertTrue(self.ess.exists())
+        self.assertEqual(0, self.ess.stat().st_size)
+        self.assertLess(self.ess.stat().st_mtime, self.clock.base)
         self.assertEqual([str(self.ess)], result["cleanup"]["preserved_unstable"])
         self.assertEqual(1, self.sender.keys.count("Enter"))
 

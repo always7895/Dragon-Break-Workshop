@@ -1424,14 +1424,20 @@ def run_save_load_check(ctx, sender, pid, *, health_check, process_alive,
                     cleanup["errors"].append(f"symlink preserved: {path}")
                 elif path.is_file():
                     info = path.stat()
-                    if info.st_mtime <= started_at:
-                        cleanup["errors"].append(f"older file preserved: {path}")
-                    elif unsettled or not_created:
-                        # If a file appeared between the absence check and
-                        # cleanup, never delete it without stable proof.
+                    if unsettled or not_created:
+                        # No stable proof: preserve even if the filesystem's
+                        # mtime compares <= started_at. The preflight already
+                        # established that this exact QA name was absent.
+                        # Windows timestamp precision or an injected test
+                        # clock must never turn a zero-byte file into a
+                        # cleanup error (nor authorize deleting it).
                         unsettled = True
                         not_created = False
                         cleanup.setdefault("preserved_unstable", []).append(str(path))
+                    elif info.st_mtime <= started_at:
+                        # This ownership check remains mandatory when cleanup
+                        # otherwise has stable evidence to allow unlinking.
+                        cleanup["errors"].append(f"older file preserved: {path}")
                     elif (entered and path.suffix.casefold() == ".ess" and
                           observed.get("status") == "STABLE" and
                           str(path) == observed["path"] and
