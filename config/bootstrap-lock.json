@@ -1,0 +1,63 @@
+{
+  "schema": "dragonbreak.bootstrap-lock.v1",
+  "runtime": "1.7.104",
+  "steam_app_id": "489830",
+  "artifacts": {
+    "mo2": {
+      "version": "2.5.2",
+      "url": "https://github.com/ModOrganizer2/modorganizer/releases/download/v2.5.2/Mod.Organizer-2.5.2.7z",
+      "sha256": "e6376efd87fd5ddd95aee959405e8f067afa526ea6c2c0c5aa03c5108bf4a815",
+      "filename": "Mod.Organizer-2.5.2.7z"
+    },
+    "engine_part2": {
+      "version": "2020.3 (6.0.2 publisher release)",
+      "url": "https://github.com/aers/EngineFixesSkyrim64/releases/download/6.0.2/Part.2.skse64.Preloader.TBB.Lib.7z",
+      "sha256": "84ece4027a93b993894ce9e3b03040e4262310afbf1c199d5c5391eb606520ee",
+      "filename": "Part.2.skse64.Preloader.TBB.Lib.7z",
+      "filename_prefixes": [
+        "Part.2.skse64.Preloader.TBB.Lib",
+        "Part 2 - Engine Fixes",
+        "SSE Engine Fixes Part 2"
+      ]
+    },
+    "sevenzip": {
+      "version": "26.06",
+      "url": "https://github.com/ip7z/7zip/releases/download/26.06/7zr.exe",
+      "sha256": "e80db2dad715a6c5adabe292d31ed54e11f4e9b99ca349827b50573b175891bc",
+      "filename": "7zr.exe"
+    },
+    "python": {
+      "version": "3.13.15",
+      "url": "https://www.python.org/ftp/python/3.13.15/python-3.13.15-embed-amd64.zip",
+      "sha256": "d1f04d990aee1253d8569e8e5104e30fa9f5fa830899f14843448872d936a2cf",
+      "filename": "python-3.13.15-embed-amd64.zip"
+    },
+    "vcredist": {
+      "version": "14.44.35211.0",
+      "url": "https://download.visualstudio.microsoft.com/download/pr/73aabf2e-9532-4f68-99f7-3247081a619c/CC0FF0EB1DC3F5188AE6300FAEF32BF5BEEBA4BDD6E8E445A9184072096B713B/VC_redist.x64.exe",
+      "sha256": "cc0ff0eb1dc3f5188ae6300faef32bf5beeba4bdd6e8e445a9184072096b713b",
+      "filename": "VC_redist.x64.exe"
+    },
+    "skse": {
+      "version": "2.3.1",
+      "url": "https://www.nexusmods.com/skyrimspecialedition/mods/30379?tab=files",
+      "sha256": "7bad616ed360823a027f8828801d91e3a4aa2eacd952023af7f3e31adb2ae250",
+      "filename": "skse64_2_03_01.7z",
+      "owner_click": true,
+      "filename_prefixes": [
+        "skse64_2_03_01",
+        "Skyrim Script Extender (SKSE64) Steam 30379 2.3.1"
+      ]
+    }
+  },
+  "root_packages": [
+    {
+      "artifact": "engine_part2",
+      "files": [
+        "d3dx9_42.dll",
+        "tbb.dll",
+        "tbbmalloc.dll"
+      ]
+    }
+  ]
+}

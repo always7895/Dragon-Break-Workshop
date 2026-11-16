@@ -9,3 +9,6 @@ __pycache__/
 /DragonBreak.exe
 /tools/launcher/bin/
 /logs/
+/.bootstrap/
+/MO2/
+/Backups/

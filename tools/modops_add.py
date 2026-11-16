@@ -1118,6 +1118,9 @@ def run_add(args):
     import modops
     ctx = modops.Context(args)
     catalogue = modops.load_json(ctx.catalogue)
+    from modops_size import selected_size, SMOKE
+    if selected_size(ctx, catalogue) == SMOKE:
+        raise modops.ModopsError("the smoke tier is fixed; select a normal size before adding mods")
     urls = list(getattr(args, "urls", ()) or ())
     if args.apply and any(str(url).startswith("-") for url in urls):
         raise modops.ModopsError("cannot use option-like positional URLs with --apply")

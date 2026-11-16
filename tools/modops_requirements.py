@@ -21,7 +21,7 @@ import modops
 import modops_add as add
 from modops_sources import (
     NexusGithubAdapter, RequirementsSchemaError, requirement_modid)
-from modops_size import selected_size, tier_of, size_policy
+from modops_size import selected_size, tier_of, size_policy, selected_entry, SMOKE
 
 SCHEMA = "modops.requirements.v1"
 CACHE_SCHEMA = "modops.requirements-cache.v2"  # v1 includes schema-poisoned negative rows
@@ -169,7 +169,7 @@ def _eligible(entry, selected, ctx):
                     return "quarantined by startup isolation"
         except (OSError, ValueError, TypeError):
             return "quarantine inventory unverified"
-    if tier_of(entry, size_policy({})) > selected:
+    if not selected_entry(entry, {}, selected):
         return "above selected size"
     if entry.get("enabled") is False:
         return "disabled"
@@ -469,7 +469,7 @@ def audit(ctx, *, adapter=None, now=None, offline=False, persist=True,
                     entry.get("kind") != "nexus" or
                     type(entry.get("modid")) is not int or
                     not entry.get("enabled", True) or
-                    tier_of(entry, size_policy(working)) > chosen):
+                    not selected_entry(entry, working, chosen)):
                 continue
             key = _cache_key(entry["modid"], entry.get("fileid"),
                              str(entry.get("version") or ""))
@@ -786,6 +786,8 @@ def audit(ctx, *, adapter=None, now=None, offline=False, persist=True,
             accepted = add._selected_entry(row)
             if accepted["name"] != name:
                 return None, "screened requirement identity drift"
+            if chosen == SMOKE:
+                return None, "requirement is outside the fixed smoke tier"
             accepted["tier"] = chosen
             accepted["enabled"] = True
             accepted["why"] = "auto-added requirement of " + parent
@@ -1116,7 +1118,7 @@ def audit(ctx, *, adapter=None, now=None, offline=False, persist=True,
     # requirement cascade would silently skip. New prerequisites recurse first.
     originals = [e for e in list(working["entries"]) if isinstance(e, dict)
                  and e.get("enabled", True) and
-                 tier_of(e, size_policy(working)) <= chosen]
+                 selected_entry(e, working, chosen)]
     for row in originals:
         walk(row, 0)
 
@@ -1124,12 +1126,12 @@ def audit(ctx, *, adapter=None, now=None, offline=False, persist=True,
     while True:
         active = {entry["name"].casefold() for entry in working["entries"]
                   if isinstance(entry, dict) and entry.get("enabled", True)
-                  and tier_of(entry, size_policy(working)) <= chosen
+                  and selected_entry(entry, working, chosen)
                   and entry["name"].casefold() not in blocked_names | deferred_names}
         new_blocked = []
         for row in working["entries"]:
             if (not isinstance(row, dict) or not row.get("enabled", True) or
-                    tier_of(row, size_policy(working)) > chosen or
+                    not selected_entry(row, working, chosen) or
                     row["name"].casefold() in blocked_names | deferred_names):
                 continue
             missing = [name for key in ("requires", "patch_for")
@@ -1263,7 +1265,7 @@ def audit(ctx, *, adapter=None, now=None, offline=False, persist=True,
     selected = (modops.read_catalogue(ctx) if persist and not offline else
                 [dict(row) for row in working["entries"]
                  if isinstance(row, dict) and row.get("enabled", True) and
-                 tier_of(row, size_policy(working)) <= chosen])
+                 selected_entry(row, working, chosen)])
     selected = [row for row in selected if
                 row["name"].casefold() not in blocked_names | deferred_names]
     # Presentation belongs to run_requirements_dry_run, not the audit

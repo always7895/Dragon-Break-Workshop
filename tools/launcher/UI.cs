@@ -183,6 +183,7 @@ namespace DragonBreak { internal static class Look {
     internal sealed class SizeChoice {
         internal int Value; internal bool Built, Unknown; internal string Language;
         public override string ToString() {
+            if (Value == 0) return "Smoke test";
             return Value.ToString() + (Unknown ? L.Get("listingUnknown", Language)
                    : Built ? "" : L.Get("unbuilt", Language)); }
     }
@@ -215,17 +216,18 @@ namespace DragonBreak { internal static class Look {
             sizeBox.DropDownStyle = ComboBoxStyle.DropDownList; sizeBox.DrawMode = DrawMode.OwnerDrawFixed;
             sizeBox.AccessibleName = L.Get("modlistSize", lang);
             // Fill on the Shown event: no Python probes on the WinForms UI thread.
+            sizeBox.Items.Add(new SizeChoice { Value=0, Built=true, Language=lang });
             for (int n=1000; n<=10000; n+=500) sizeBox.Items.Add(new SizeChoice {
                 Value=n, Built=false, Unknown=true, Language=lang });
             selectedSize = source.Size; // never silently reset a saved 1500 to 1000
-            sizeBox.SelectedIndex = (selectedSize-1000)/500;
+            sizeBox.SelectedIndex = selectedSize == 0 ? 0 : 1 + (selectedSize-1000)/500;
             Shown += (sender, e) => ThreadPool.QueueUserWorkItem(delegate {
                 SizeInventory inventory = SizeListing.Read(root);
                 // The old SizeListing.Built(root) API remains for consumers;
                 // Read supplies success/failure and tier counts together.
                 try { if (IsHandleCreated && !IsDisposed) BeginInvoke((Action)(() => {
                     foreach (SizeChoice item in sizeBox.Items) {
-                        item.Built = inventory.Built.Contains(item.Value);
+                        item.Built = item.Value == 0 || inventory.Built.Contains(item.Value);
                         item.Unknown = !inventory.Available;
                     }
                     tierCounts.Clear();
@@ -242,7 +244,9 @@ namespace DragonBreak { internal static class Look {
                 var choice=sizeBox.SelectedItem as SizeChoice;
                 if (choice != null && (choice.Built || choice.Value == selectedSize))
                     selectedSize = choice.Value;
-                else sizeBox.SelectedIndex=(selectedSize-1000)/500; };
+                else sizeBox.SelectedIndex=selectedSize == 0 ? 0 : 1 + (selectedSize-1000)/500;
+                play.Enabled = selectedSize != 0;
+                if (!play.Enabled) play.Checked = false; };
             grid.Controls.Add(sizeBox, 1, 4);
             var l = new Label { Text = L.Get("language", lang), Dock = DockStyle.Fill,
                 TextAlign = ContentAlignment.MiddleLeft, ForeColor = Look.Text }; grid.Controls.Add(l, 0, 5);
@@ -269,7 +273,8 @@ namespace DragonBreak { internal static class Look {
             backup.TabIndex = 3; sizeBox.TabIndex = 4; language.TabIndex = 5; play.TabIndex = 6;
             save.TabIndex = 8; cancel.TabIndex = 9; profile.Text = source.Profile; mo2.Text = source.Mo2Root;
             game.Text = source.GameData; backup.Text = source.BackupDir;
-            language.SelectedIndex = source.Language == "en" ? 1 : 0; play.Checked = source.Play; }
+            language.SelectedIndex = source.Language == "en" ? 1 : 0;
+            play.Enabled = source.Size != 0; play.Checked = source.Play && play.Enabled; }
         private void AddField(TableLayoutPanel grid, int row, string key, TextBox text, bool folder) {
             var label = new Label { Text = L.Get(key, lang), TextAlign = ContentAlignment.MiddleLeft,
                 ForeColor = Look.Text, Dock = DockStyle.Fill }; text.AccessibleName = L.Get(key, lang);
@@ -293,9 +298,9 @@ namespace DragonBreak { internal static class Look {
                     if (tier.Key > selectedSize && tier.Key <= initial.Size)
                         affected += tier.Value;
                 string warning = lang == "zh" ?
-                    "從 " + initial.Size + " 縮小至 " + selectedSize +
+                    "從 " + (initial.Size == 0 ? "Smoke test" : initial.Size.ToString()) + " 縮小至 " + (selectedSize == 0 ? "Smoke test" : selectedSize.ToString()) +
                     " 將停用約 " + affected + " 個模組。確切名單將列於 go 日誌。確定繼續？" :
-                    "Reduce size from " + initial.Size + " to " + selectedSize +
+                    "Reduce size from " + (initial.Size == 0 ? "Smoke test" : initial.Size.ToString()) + " to " + (selectedSize == 0 ? "Smoke test" : selectedSize.ToString()) +
                     "? This disables about " + affected + " mods. The go log lists exact names. Continue?";
                 if (MessageBox.Show(this, warning, "Dragon Break Workshop",
                     MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) return;
@@ -303,7 +308,7 @@ namespace DragonBreak { internal static class Look {
             if (!ApplyStartupPreference()) return;
             Result = new LauncherSettings { Profile = name, Mo2Root = mo2.Text.Trim(),
                 GameData = game.Text.Trim(), BackupDir = backup.Text.Trim(),
-                Language = language.SelectedIndex == 1 ? "en" : "zh", Play = play.Checked,
+                Language = language.SelectedIndex == 1 ? "en" : "zh", Play = selectedSize != 0 && play.Checked,
                 Size = selectedSize, Service = initial.Service,
                 ServiceAutostart = startup.Checked };
             DialogResult = DialogResult.OK; Close(); } } internal sealed partial class LauncherForm : Form {
@@ -485,9 +490,9 @@ namespace DragonBreak { internal static class Look {
             start.AccessibleName = start.Text; options.AccessibleName = options.Text;
             logs.AccessibleName = logs.Text; page.AccessibleName = page.Text;
             toggle.AccessibleName = toggle.Text; if (logLines == 0) log.Text = L.Get("empty", lang); }
-        private void SetStatus(string value) { status.Label = value + " · " + settings.Size; status.Stage = ""; status.Elapsed = "";
+        private void SetStatus(string value) { status.Label = value + " · " + (settings.Size == 0 ? "Smoke test" : settings.Size.ToString()); status.Stage = ""; status.Elapsed = "";
             status.Invalidate(); } private void RunningStatus() {
-            status.Label = L.Get("running", settings.Language) + " " + settings.Size + ": ";
+            status.Label = L.Get("running", settings.Language) + " " + (settings.Size == 0 ? "Smoke test" : settings.Size.ToString()) + ": ";
             status.Stage = L.Get("stage" + Math.Max(0, stages.Active), settings.Language);
             status.Elapsed = elapsed.IsRunning ? elapsed.Elapsed.ToString(@"hh\:mm\:ss") : "00:00:00";
             status.Invalidate(); } private void OpenFolder() { string path = Path.Combine(root, "logs"); Directory.CreateDirectory(path);
@@ -516,11 +521,14 @@ namespace DragonBreak { internal static class Look {
                 gate.Release("manual");
                 MessageBox.Show(this, L.Get("badRepo", settings.Language), "Dragon Break Workshop"); return; }
             searchingPython = true; start.Enabled = false; ThreadPool.QueueUserWorkItem(delegate {
-                string[] python = PythonFinder.Find(); PostUi(() => {
+                string[] python = null; string bootstrapError = null;
+                try { python = PythonBootstrap.Ensure(root, message => PostUi(() => SetStatus(message))); }
+                catch (Exception ex) { bootstrapError = ex.Message; }
+                PostUi(() => {
                     searchingPython = false; start.Enabled = true;
                     if (python == null) {
                         gate.Release("manual");
-                        MessageBox.Show(this, L.Get("noPython", settings.Language),
+                        MessageBox.Show(this, bootstrapError ?? L.Get("noPython", settings.Language),
                                         "Dragon Break Workshop");
                         ServiceChanged();
                     } else Launch(python); }); }); } private void Launch(string[] python) {
@@ -553,8 +561,8 @@ namespace DragonBreak { internal static class Look {
                 catch (IOException ex) { LogFileUnavailable(ex); }
                 catch (UnauthorizedAccessException ex) { LogFileUnavailable(ex); }
                 var psi = new ProcessStartInfo(python[0],
-                    python[1] + "-B -u tools/modops.py go --profile " + Q(settings.Profile) +
-                    " --size " + settings.Size + (settings.Play ? " --play" : ""));
+                    python[1] + "-B -u tools/modops_bootstrap.py go --profile " + Q(settings.Profile) +
+                    " --size " + (settings.Size == 0 ? "smoke" : settings.Size.ToString()) + (settings.Play && settings.Size != 0 ? " --play" : ""));
                 psi.WorkingDirectory = root; psi.UseShellExecute = false;
                 psi.CreateNoWindow = true; psi.RedirectStandardOutput = true;
                 psi.RedirectStandardError = true; psi.StandardOutputEncoding = Encoding.UTF8;

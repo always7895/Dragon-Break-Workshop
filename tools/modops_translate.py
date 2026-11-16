@@ -37,6 +37,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from modops_conflicts import PluginError, iter_records, iter_subrecords, read_tes4
+import modops_s2twp as s2twp
 
 CLASSES = ("CHT", "CHS", "EN", "OTHER", "ID")
 SAMPLE_LIMIT = 20
@@ -64,23 +65,22 @@ _SUBS = {k.encode(): frozenset(s.encode() for s in v) for k, v in RECORD_SUBRECO
 # INFO and REFR are nested under DIAL and CELL/WRLD, never separate top-level groups.
 _TOP_GROUPS = frozenset(_SUBS) - {b"INFO", b"REFR"}
 
-# A small, deliberately conservative list: characters that exist only in Simplified Chinese
-# (their Traditional forms are different characters), not characters shared by both scripts.
+def _known_traditional_characters():
+    """Use reviewed shipped CHT targets to recognize Traditional usage absent from OpenCC."""
+    path = Path(__file__).resolve().parents[1] / "config" / "cht-dictionary.json"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, UnicodeError, ValueError):
+        return frozenset()
+    entries = data.get("entries", {}) if isinstance(data, dict) else {}
+    if not isinstance(entries, dict):
+        return frozenset()
+    return frozenset(char for value in entries.values()
+                     if isinstance(value, str) for char in value)
+
+
 SIMPLIFIED_ONLY = frozenset(
-    "们这个来说时为对发过会还与无书东车见长门问间开关闭点电马鸟鱼龙艺乐医药剑级战术师风陆锁钱银铁铜宝"
-    "网络线选项设备热键载图标题讯请该两处经际显继续习写读语话谁访详许论证评译误让调资质费贵赛赢导爱权"
-    "极样现产业进动员团园围国场头实将尔乌万专丛丝严丧临丽举义乡买乱争亏亚亲亿从仓仪价众优传伤伦伪体侠"
-    "侣侦侧债倾偿储儿党兰兴养兽册军农冲决况冻净凉减凤击创删别剂剧劝办务励劲劳势勋华协单卖卫厂历厉压厌"
-    "县参双变叙号叹听启吴员响唤喷嘱圣坏块坚坛垒备够夹夺奋奖妇妈娱婴孙学宁宠审宪宫宽宾寻寿尘尝尽层属"
-    "岁岛币帅帐带帮广庆库应庙废异弃张弹强归当录彻径忆忧怀态总恋恶悬惊惯愿懒戏户扑执扩扫扬护报担拟拥拦"
-    "择挂挡挤挥捡换损摄摆摇敌数斩断旧晋晓暂机杀杂条杨构枪柜栏树桥检楼欢欧殴残毁毕气汇汉济浅测"
-    "浓涂润涨渐温湾满滚灭灯灵灾炉烁烂烟烦烧爷牵牺独狭狮猎献环玛琐电画畅疗疯窍窝竞竖笔筑简类粮紧红纪约"
-    "纯纱纳纵纷纸纹线练组细织终绍结绕绘给绝统绩绪维综绿缓编缘缩罚罗耻聪肤肾胀胁胆脏脑脚脸腾舰艰节苏荐"
-    "荡荣莱获营萨蓝虏虑虚虫蚀补装裤规视览觉计订认讨训议记讲讳设识诈诉试诗诚诞询诸诺课谅谈谊谋谎谓谢谦"
-    "谨谱贝贞负贡财责贤败账货贩贪贫购贯贱贴贷贸贺贼贾赋赌赏赐赔赖赚赞赠赵趋跃踪轨轩转轮软轰轻较辅辆辈"
-    "辉辑输辞边达迁迈运远违连迟适递逻遗邮邻郑释针钉钓钢钥钦钻铃铭销锅锋锐锤锦锯镇镜镰闪闯闷闸闹闻阀阁"
-    "阅队阳阴阵阶陈险随隐隶难雾静页顶顺须顾顿预领频颗颜额飘飞饥饭饮饰饱饲馆驱驶驻驾骂骄验骑骗骤髅鲜鸡"
-    "鸣鸭鸿鹅鹰麦齐齿龄龟")
+    s2twp.simplified_only_characters() - _known_traditional_characters())
 
 _TAG = re.compile(r"<[^>]*>|%[-+#0-9.]*[a-zA-Z%]|\$[A-Za-z_][A-Za-z0-9_]*|\{[0-9]+\}")
 
@@ -91,8 +91,29 @@ def _is_cjk(ch):
             or 0x20000 <= code <= 0x2A6DF)
 
 
-def classify(text):
-    """CHT / CHS / EN / OTHER for one user-facing string."""
+def _s2twp_output(text):
+    """Convert CJK prose while retaining format codes and opaque placeholders."""
+    if not any(_is_cjk(ch) for ch in text):
+        return text
+    output = []
+    position = 0
+    for match in _TAG.finditer(text):
+        output.append(s2twp.convert(text[position:match.start()]))
+        output.append(match.group(0))
+        position = match.end()
+    output.append(s2twp.convert(text[position:]))
+    return "".join(output)
+
+
+def _translation_for(text, dictionary):
+    """Prefer explicit authority, then use deterministic Taiwan S2T for CJK."""
+    if text in dictionary and classify_source(text) in ("EN", "CHS"):
+        return dictionary[text]
+    converted = _s2twp_output(text)
+    return converted if converted != text else None
+
+
+def _classify(text, *, source=False):
     cjk = False
     for ch in text:
         if _is_cjk(ch):
@@ -100,6 +121,9 @@ def classify(text):
             if ch in SIMPLIFIED_ONLY:
                 return "CHS"
     if cjk:
+        if source and (s2twp.has_simplified_phrase_difference(text) or
+                       s2twp.has_taiwan_phrase_difference(text)):
+            return "CHS"
         return "CHT"
     plain = _TAG.sub(" ", text)
     ascii_letters = False
@@ -111,6 +135,16 @@ def classify(text):
     if not ascii_letters:
         return "OTHER"
     return "ID" if is_identifier(text) else "EN"
+
+
+def classify(text):
+    """Classify one user-facing string, accepting valid Traditional variants."""
+    return _classify(text)
+
+
+def classify_source(text):
+    """Classify source text, including Simplified forms disambiguated by conversion phrases."""
+    return _classify(text, source=True)
 
 
 _IDENT_CHARS = re.compile(r"[A-Za-z0-9_.:\-]+")
@@ -184,7 +218,7 @@ def fill_strings(data, kind, dictionary):
     directory, body, changed = bytearray(), bytearray(), {}
     for sid, start, text_start, end in _string_entries(data, kind):
         text = decode_text(data[text_start:end - 1])
-        replacement = dictionary.get(text) if classify(text) in ("EN", "CHS") else None
+        replacement = _translation_for(text, dictionary) if dictionary else None
         directory.extend(struct.pack("<II", sid, len(body)))
         if replacement is None:
             body.extend(data[start:end])
@@ -714,7 +748,8 @@ def fill_translation_txt(data, dictionary):
         encoded = line.encode("utf-16-le")
         content = line.rstrip("\r\n")
         key, sep, value = content.partition("\t")
-        replacement = dictionary.get(value) if key.startswith("$") and sep and classify(value) in ("EN", "CHS") else None
+        replacement = (_translation_for(value, dictionary)
+                       if dictionary and key.startswith("$") and sep else None)
         if replacement is None:
             parts.append(data[offset:offset + len(encoded)])
         else:
@@ -767,9 +802,9 @@ def fill_mcm_config(data, dictionary):
     changes = {}
 
     def value(text):
-        if text.startswith("$") or classify(text) not in ("EN", "CHS"):
+        if text.startswith("$") or not dictionary:
             return text
-        translated = dictionary.get(text)
+        translated = _translation_for(text, dictionary)
         if translated is None:
             return text
         if not isinstance(translated, str):
@@ -1068,7 +1103,7 @@ def scan_profile(ctx, extra=(), extra_resources=()):
             else:
                 raw = value
             text = decode_text(raw)
-            cls = classify(text)
+            cls = classify_source(text)
             # Generated outputs cannot be mined as independent translation
             # evidence: their CHT text originated in our own dictionary.
             if cls in ("EN", "ID", "CHT") and not is_fill:
@@ -1143,7 +1178,7 @@ def scan_profile(ctx, extra=(), extra_resources=()):
                 entry["missing_in_chinese"] += 1
                 if len(entry["missing_samples"]) < 10:
                     entry["missing_samples"].append(key)
-            cls = classify(value)
+            cls = classify_source(value)
             target.count("translation_txt", cls)
             if cls in ("EN", "CHS"):
                 target.sample(rel, key, "txt", "value", value)
@@ -1181,7 +1216,7 @@ def scan_profile(ctx, extra=(), extra_resources=()):
             if text.startswith("$"):
                 entry["keyed"] += 1  # a key into Interface/Translations, judged there
                 continue
-            cls = classify(text)
+            cls = classify_source(text)
             target.count("mcm_config", cls)
             if cls in ("CHT", "CHS"):
                 entry["cjk"] += 1
@@ -1357,7 +1392,7 @@ def _decoded_copy(sc, copy):
         else:
             raw = value
         text = decode_text(raw)
-        cls = classify(text)
+        cls = classify_source(text)
         texts[(origin, object_id, sub, n)] = (cls, text)
         counts[cls] += 1
     copy.update(record=record, texts=texts, cht=counts["CHT"], en=counts["EN"])
@@ -1419,7 +1454,7 @@ def usable_dictionary(entries):
     """
     usable, rejected = {}, []
     for en, cht in entries.items():
-        if classify(en) not in ("EN", "CHS"):
+        if classify_source(en) not in ("EN", "CHS"):
             rejected.append({"en": en, "reason": "key is not plain English or Simplified Chinese text"})
         elif classify(cht) != "CHT":
             rejected.append({"en": en, "reason": "value is not Traditional Chinese"})
@@ -1484,7 +1519,7 @@ def harvest_dictionary(sc):
                 stats["interface_unreadable"] += 1
                 continue
             for key, value in values.items():
-                stems[match.group(1)][key].append((classify(value), value))
+                stems[match.group(1)][key].append((classify_source(value), value))
     for keys in stems.values():
         for items in keys.values():
             feed("interface", items)
@@ -2183,7 +2218,7 @@ def _resource_fills(sc, dictionary):
             owner, source = original
         match = _TRANSLATION_FILE.match(rel)
         if match and match.group(2) == "english":
-            if not any(classify(v) in ("EN", "CHS") and v in dictionary
+            if not any(classify_source(v) in ("EN", "CHS") and v in dictionary
                        for v in parse_translation_txt(source).values()):
                 continue
             raw = source.read_bytes()
@@ -2251,7 +2286,15 @@ def build_cht_fill(ctx, dictionary, out_path, scan=None):
     not just its ESPs; its loose English resources must win over earlier providers.
     """
     sc = scan or scan_profile(ctx)
-    usable, rejected = usable_dictionary(dictionary)
+    fallback_dictionary = dict(dictionary)
+    for gap in (*sc.gaps, *getattr(sc, "refill_gaps", ())):
+        text = gap.get("text")
+        if not isinstance(text, str) or text in fallback_dictionary:
+            continue
+        converted = _translation_for(text, {})
+        if converted is not None:
+            fallback_dictionary[text] = converted
+    usable, rejected = usable_dictionary(fallback_dictionary)
     out_path = Path(out_path)
     by_plugin = defaultdict(list)
     skipped = {"localized": defaultdict(int), "unsupported_record": defaultdict(int),

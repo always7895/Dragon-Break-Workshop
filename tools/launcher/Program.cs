@@ -259,7 +259,7 @@ namespace DragonBreak { internal static class Program {
             s.Play = ui.TryGetValue("play", out play) && play is bool && (bool)play;
             object selected; int size;
             if (ui.TryGetValue("size", out selected) && int.TryParse(Convert.ToString(selected), out size)
-                && size >= 1000 && size <= 10000 && size % 500 == 0) s.Size = size;
+                && (size == 0 || (size >= 1000 && size <= 10000 && size % 500 == 0))) s.Size = size;
             return s; }
         internal void Save(string root, string userFile) {
             string localFile = Path.Combine(root, "config", "local-settings.json");
@@ -290,16 +290,8 @@ namespace DragonBreak { internal static class Program {
                 File.WriteAllText(temp, payload, new UTF8Encoding(false));
                 if (File.Exists(path)) File.Replace(temp, path, null); else File.Move(temp, path); }
             finally { if (File.Exists(temp)) File.Delete(temp); } } } internal static class PythonFinder {
-        internal static string[] Find() { foreach (string command in new[] { "py", "python" }) {
-                string[] prefix = command == "py" ? new[] { "-3" } : new string[0]; try {
-                    var psi = new ProcessStartInfo(command,
-                        (prefix.Length > 0 ? "-3 " : "") + "-c \"import sys; print(sys.executable) if sys.version_info[0] == 3 else sys.exit(1)\"");
-                    psi.UseShellExecute = false; psi.CreateNoWindow = true; psi.RedirectStandardError = true; psi.RedirectStandardOutput = true; psi.StandardOutputEncoding = System.Text.Encoding.UTF8; psi.EnvironmentVariables["PYTHONIOENCODING"] = "utf-8";
-                    using (Process probe = Process.Start(psi)) {
-                        if (!probe.WaitForExit(5000)) { probe.Kill(); continue; } string exe = probe.StandardOutput.ReadToEnd().Trim(); // python.exe itself: py.exe adds a job that blocks MO2 breakaway
-                        if (probe.ExitCode == 0) return File.Exists(exe) ? new[] { exe, "" } : new[] { command, prefix.Length > 0 ? "-3 " : "" }; } }
-                catch (System.ComponentModel.Win32Exception) { } catch (InvalidOperationException) { } }
-            return null; } }     internal sealed class SizeInventory {
+        internal static string[] Find(string root) { return PythonBootstrap.Find(root); }
+    }     internal sealed class SizeInventory {
         internal bool Available;
         internal readonly HashSet<int> Built = new HashSet<int>();
         internal readonly Dictionary<int,int> Counts = new Dictionary<int,int>();
@@ -315,6 +307,7 @@ namespace DragonBreak { internal static class Program {
                 !data.TryGetValue("size", out raw))
                 throw new InvalidDataException("Invalid modops-size.json schema: " + state);
             int size;
+            if (Convert.ToString(raw) == "smoke") return 0;
             if (!Int32.TryParse(Convert.ToString(raw), out size) ||
                 size < 1000 || size > 10000 || size % 500 != 0)
                 throw new InvalidDataException("Invalid saved profile size: " + state);
@@ -322,7 +315,7 @@ namespace DragonBreak { internal static class Program {
         }
         internal static SizeInventory Read(string root) {
             var result = new SizeInventory();
-            string[] python = PythonFinder.Find();
+            string[] python = PythonFinder.Find(root);
             if (python == null) return result;
             try {
                 var psi = new ProcessStartInfo(python[0],
@@ -438,6 +431,15 @@ internal static class SelfTest { internal static int Run() {
                 Check(again.Profile == s.Profile && again.Mo2Root == s.Mo2Root &&
                       again.GameData == s.GameData && again.BackupDir == s.BackupDir &&
                       again.Language == "en" && again.Play, "settings roundtrip");
+                s.Size = 0; s.Save(tmp, ui);
+                Check(LauncherSettings.Load(tmp, ui).Size == 0, "smoke settings roundtrip");
+                var smokeSettings = new LauncherSettings { Mo2Root = Path.Combine(tmp, "mo2"),
+                    Profile = "Smoke", Size = 1000 };
+                string sizeFile = Path.Combine(smokeSettings.Mo2Root, "profiles", "Smoke", "modops-size.json");
+                JsonStore.Write(sizeFile, new Dictionary<string, object> {
+                    {"schema", "modops.size.v1"}, {"size", "smoke"} });
+                Check(SizeListing.ProfileSize(smokeSettings) == 0, "saved smoke profile");
+                Check(new SizeChoice { Value = 0 }.ToString() == "Smoke test", "smoke label");
                 var old = JsonStore.Read(config);
                 Check(Convert.ToString(old["unknown_key"]) == "preserved", "unknown key");
                 Check(Convert.ToString(old["game_root"]) == @"C:\Test\Game", "game root");

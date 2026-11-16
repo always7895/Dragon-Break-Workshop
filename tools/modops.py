@@ -300,17 +300,20 @@ def read_catalogue(ctx: Context):
     value = load_json(ctx.catalogue)
     if not isinstance(value, dict) or not isinstance(value.get("entries"), list):
         raise ModopsError(f"invalid catalogue {ctx.catalogue}")
-    from modops_size import size_policy, selected_size, tier_of
+    from modops_size import size_policy, selected_size, tier_of, smoke_names, SMOKE
     policy = size_policy(value)
     chosen = selected_size(ctx, value)
+    smoke = smoke_names(value) if chosen == SMOKE else None
     ctx._size_selected = chosen
     ctx._size_higher_count = sum(
         isinstance(e, dict) and e.get("enabled", True)
-        and tier_of(e, policy) > chosen for e in value["entries"])
+        and (e.get("name", "").casefold() not in smoke if smoke is not None
+             else tier_of(e, policy) > chosen) for e in value["entries"])
     rows = []
     seen = set()
     for original in value["entries"]:
-        if tier_of(original, policy) > chosen:
+        if (original.get("name", "").casefold() not in smoke if smoke is not None
+                else tier_of(original, policy) > chosen):
             continue
         if not original.get("enabled", True):
             continue
@@ -334,6 +337,11 @@ def read_catalogue(ctx: Context):
         if e.get("archive") and e.get("kind") in ("github", "https", "direct"):
             archive_name(e["archive"])
         rows.append(e)
+    if smoke is not None:
+        missing = smoke - {e["name"].casefold() for e in rows}
+        if missing:
+            raise ModopsError("smoke tier contains incompatible or disabled entries: " +
+                              ", ".join(sorted(missing)))
     # Dependencies must survive runtime and policy filters, including cascades.
     while True:
         enabled = {e["name"].casefold() for e in rows}
@@ -342,6 +350,9 @@ def read_catalogue(ctx: Context):
             for key in ("requires", "patch_for") for name in e.get(key, []))]
         if not skipped:
             break
+        if smoke is not None:
+            raise ModopsError("smoke tier has missing dependencies: " +
+                              ", ".join(e["name"] for e in skipped))
         for entry in skipped:
             if any(name.casefold() not in enabled for name in entry.get("patch_for", [])):
                 print(f"[plan] skipping patch {entry['name']}: target not enabled")
@@ -4614,7 +4625,7 @@ def run_one_game_stage(ctx, args, entries):
     review = modops_worldqa.advisor_wanted(ctx, args)
     report["advisor_enabled"] = review
     print("[verify] one game: kDataLoaded -> COC Riverwood -> walk 120 s -> idle 60 s")
-    check_requested = bool(getattr(args, "save_check", False))
+    check_requested = bool(getattr(args, "save_check", False) or getattr(args, "_smoke", False))
     world = modops_worldqa.world_qa(ctx, review=review, save_check=check_requested)
     if check_requested:
         save = world.get("save_check") or {
@@ -4722,16 +4733,31 @@ def run_acquire_only_inventory(ctx, entries, *, wait_seconds=None):
 def _go_save_check_enabled(args, settings):
     """Resolve CLI and persistent opt-in before any go installation stages."""
     configured = settings.get("save_check", False)
+    smoke = bool(getattr(args, "_smoke", False))
     if type(configured) is not bool:
         raise ModopsError("local-settings save_check must be boolean (true or false)")
     explicit = bool(getattr(args, "save_check", False))
-    if getattr(args, "no_save_check", False) or not (explicit or configured):
+    if smoke and getattr(args, "no_save_check", False):
+        raise ModopsError("smoke requires save-check; --no-save-check is unavailable")
+    if getattr(args, "no_save_check", False) or not (explicit or configured or smoke):
         return False
     if getattr(args, "play", False) or getattr(args, "no_world_qa", False):
         print("[save-check] ignored outside VERIFY (--play or --no-world-qa)")
         return False
-    print("[save-check] enabled by " + ("--save-check" if explicit else "local-settings"))
+    print("[save-check] enabled by " + ("--save-check" if explicit else "smoke" if smoke else "local-settings"))
     return True
+
+
+def _require_smoke_plan(ctx, entries):
+    if getattr(ctx, "_size_selected", None) != 0:
+        return
+    from modops_size import smoke_names
+    expected = smoke_names(load_json(ctx.catalogue))
+    actual = {entry["name"].casefold() for entry in entries}
+    if actual != expected:
+        raise ModopsError("smoke plan changed or incomplete: missing=" +
+                          ", ".join(sorted(expected - actual)) +
+                          "; unexpected=" + ", ".join(sorted(actual - expected)))
 
 
 @_exclusive_go_profile
@@ -4744,6 +4770,11 @@ def run_go(args):
     if getattr(args, "qa_save", None) is not None:
         raise ModopsError("go --qa-save is obsolete; use standalone soak")
     ctx = Context(args)
+    from modops_size import profile_size, SMOKE
+    smoke = (ctx.size == SMOKE if ctx.size is not None else profile_size(ctx) == SMOKE)
+    if smoke and (getattr(args, "play", False) or getattr(args, "no_world_qa", False)):
+        raise ModopsError("smoke requires world QA; --play and --no-world-qa are unavailable")
+    args._smoke = smoke
     args.save_check = _go_save_check_enabled(args, ctx.local_settings)
     entries = read_catalogue(ctx)
     print("[build] " + build_identity())
@@ -4802,6 +4833,7 @@ def run_go(args):
     except Exception as exc:
         print("[requirements] audit unavailable: " + type(exc).__name__)
         entries = curated_only(ctx, read_catalogue(ctx))
+    _require_smoke_plan(ctx, entries)
     # A capacity failure is a safety gate, never an optional audit failure.
     # Recheck both audited candidates and any curated fallback, including
     # candidates published before a failed audit.
@@ -4997,6 +5029,7 @@ def run_go(args):
             except Exception as exc:
                 print("[requirements] audit unavailable: " + type(exc).__name__)
                 entries = curated_only(ctx, entries)
+        _require_smoke_plan(ctx, entries)
         to_install=[e for e in entries
                     if e["name"] in incoming or e["name"] in installed_arrivals]
         payload = payload_report(ctx, entries, (e["name"] for e in to_install))
@@ -6172,8 +6205,9 @@ def run_plugin_light_command(args):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     size_parent = argparse.ArgumentParser(add_help=False)
-    size_parent.add_argument("--size", type=int, default=None,
-                             help="modlist size 1000..10000 in 500-mod steps")
+    from modops_size import parse_size
+    size_parent.add_argument("--size", type=parse_size, default=None,
+                             help="smoke or modlist size 1000..10000 in 500-mod steps")
     subs = parser.add_subparsers(dest="command", required=True)
     model_cli = subs.add_parser("models", help="safe model catalogue and tiny test")
     model_cli.add_argument("--json", action="store_true")

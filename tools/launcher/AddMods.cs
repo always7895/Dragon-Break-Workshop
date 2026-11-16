@@ -170,7 +170,7 @@ namespace DragonBreak
                                               "Reading public metadata...");
             ThreadPool.QueueUserWorkItem(delegate {
                 string error = null;
-                string[] python = PythonFinder.Find();
+                string[] python = PythonFinder.Find(root);
                 if (python == null) error = "Python 3 not found";
                 else {
                     try {

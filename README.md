@@ -4,28 +4,27 @@ Dragon Break Workshop uses **DragonBreak.exe** and Mod Organizer 2 (MO2) to turn
 
 ## Requirements
 
-- Windows; Steam Skyrim Special Edition **1.7.104** with **Dawnguard, HearthFires and Dragonborn** DLC; matching SKSE; portable MO2 containing `ModOrganizer.exe`.
-- Python **3.12+**, using only the standard library; a **free Nexus Mods account**. No Nexus Premium or other paid modding service is required.
-- Copy `config/local-settings.example.json` to `config/local-settings.json`. Set `game_root` (folder with `SkyrimSE.exe`), `mo2_root` (folder with `ModOrganizer.exe`) and `backup_dir`. Adjust `ini_dir`, `downloads_dir` and `tools_dir` if needed.
+- Windows; Steam Skyrim Special Edition **1.7.104** with **Dawnguard, HearthFires and Dragonborn** DLC; an internet connection and a **free Nexus Mods account**. No Nexus Premium or other paid modding service is required.
+- On Start, the launcher uses compatible Python **3.12+** or provisions pinned Python, discovers the game in Steam libraries, and fills missing local settings. It provisions portable MO2 and its instance and SKSE shortcut, SKSE64, the VC++ runtime, missing first-run INIs and Engine Fixes Part 2 as needed. Downloads are verified; root prerequisites can come from the cache or the bootstrap download page.
 - Keep `DragonBreak.exe` in the project root beside `tools/modops.py`. If it is missing or outdated, run `go.cmd` to build and open it.
 
 ## Start
 
-1. Double-click **`DragonBreak.exe`**. In **Settings**, confirm MO2 folder, Game Data folder, backup folder, profile (default `ModOps-Main`), language and the **1,000** tier.
+1. Double-click **`DragonBreak.exe`**. In **Settings**, review the folders, profile (default `ModOps-Main`) and language; choose **1,000** or **Smoke test** (14 entries, save-check always on). Click **Start** to provision missing prerequisites and run the selected tier.
 2. **Verify (default):** Leave **Keep game open after final check (`--play`)** unchecked; click **Start**. One SKSE launch checks startup and in-world QA (Riverwood, walking and idle), closes the game, and restores temporary QA settings. Only a full startup/world/cleanup pass yields `VERIFY_PASS`.
 3. **Play:** Enable **Keep game open after final check (`--play`)** in Settings, then click **Start**. It uses one normal-profile boot without QA COC or automatic QA cleanup; the focus/IME guardian remains attached until the game closes.
-4. If archives are missing, open `<downloads_dir>/modops-nexus-click.html` (default: `<mo2_root>/downloads/modops-nexus-click.html`) (or the GUI **Open download page** button). **You** sign in, handle any CAPTCHA, and click each Nexus **Slow Download** link; Nexus website download automation is not allowed. Acknowledge a Windows UAC prompt only if one appears. After setup, no per-mod installation clicks beyond the Nexus downloads are intended.
+4. If prompted for root prerequisites, open `<downloads_dir>/modops-bootstrap-downloads.html`; for mod archives, open `<downloads_dir>/modops-nexus-click.html` (default: `<mo2_root>/downloads/`; the GUI **Open download page** button opens the mod page). **You** sign in, handle any CAPTCHA, click Nexus downloads and respond to Windows UAC prompts. Nexus website download automation is not allowed. While the run is waiting, it continues automatically when verified downloads arrive; bootstrap waits up to one hour. Click **Start** again only if the run has ended or timed out.
 
-CLI alternative: `python -B tools/modops.py go --profile ModOps-Main` (append `--play` to play). `python -B tools/modops.py update --profile ModOps-Main` previews updates (add `--apply` to apply). For other commands, use `python -B tools/modops.py <command> --help`.
+CLI alternative, for an already provisioned installation with compatible Python and configured game and MO2 paths: `python -B tools/modops.py go --profile ModOps-Main` (append `--play` to play). This direct command does not run bootstrap. `python -B tools/modops.py update --profile ModOps-Main` previews updates (add `--apply` to apply). For other commands, use `python -B tools/modops.py <command> --help`.
 
-Save/reload verification is opt-in: set `"save_check": true` in `config/local-settings.json` or pass `--save-check` to `go`. Use `--no-save-check` to override the setting for one run. It is ignored in play mode or with `--no-world-qa`.
+For the 1,000 tier, save/reload verification is opt-in: set `"save_check": true` in `config/local-settings.json` or pass `--save-check` to `go`. Use `--no-save-check` to override the setting for one run. It is ignored in play mode or with `--no-world-qa`. Smoke test always requires save-check.
 
 ## Recovery
 
 - Before a game launch, saves are backed up to `<backup_dir>/saves-<timestamp>-<id>/`, with a `manifest.json` and `formal/` and/or `profile/` save folders.
 - Before affected files are changed, the profile, INIs and relevant game/mod files are snapshotted under `<backup_dir>/snapshot-<timestamp>-<id>/` with a `manifest.json`.
 - Restore a recorded snapshot with `python -B tools/modops.py restore --snapshot "D:\path\to\snapshot-..."`. **This restores snapshot state, not the separately backed-up saves.**
-- After completing missing manual downloads or restoring, click **Start** again (or rerun `go --profile ModOps-Main`).
+- After completing missing manual downloads, let an active run continue automatically. After a run has ended or timed out, or after restoring, click **Start** again (or rerun `go --profile ModOps-Main` on an already provisioned installation).
 
 ## Evidence
 
@@ -36,9 +35,10 @@ Save/reload verification is opt-in: set `"save_check": true` in `config/local-se
 ## Not verified / exceptions
 
 - **Verified:** 1,000-mod tier (the baseline catalogue has 1,057 entries). **1,500+ tiers are unverified.**
-- **Fresh install from zero is unverified by owner decision.** Verification was performed on the existing live installation.
+- Fresh bootstrap and the 14-entry smoke tier are **pending verification**. Fresh installation of the full 1,000 tier and a clean Windows image are not claimed; live verification used the existing installation.
 - **Runtime crash repair has not been validated against a real crash.** Normal VERIFY collects available crash evidence and stops on a world-QA crash; it does not quarantine a mod or retry. The separate soak command may quarantine an evidence-backed suspect or named DLL-dialog provider and retry, with safety checks and at most three game launches. PLAY crash handling is report-only regardless of whether saves are present.
 - **Grass precache is optional and UNVERIFIED.**
+- OpenCC s2twp is phrase-based and context-blind; ambiguous senses may need review.
 - 87 kept-source strings and two localized-parent INFO strings remain in English.
 - One Rainbows `.pex` message, **“Rainbows Remade initialized”**, remains in English.
 - **SSE Engine Fixes 7.0.21-beta5** is labelled for runtime 1.7.99, and **Papyrus Tweaks NG 4.2.1** is beta/experimental; evidence is limited to live-world passes.

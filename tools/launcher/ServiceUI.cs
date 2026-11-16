@@ -121,6 +121,10 @@ namespace DragonBreak {
         private void OpenAddMods() {
             if (sizeStateError != null || child != null || searchingPython ||
                 (service != null && service.Running)) return;
+            if (settings.Size == 0) {
+                MessageBox.Show(this, "Smoke test uses a fixed mod list. Select a regular size to add mods.", "Dragon Break Workshop");
+                return;
+            }
             using (var dialog = new AddModsDialog(root, settings)) {
                 if (dialog.ShowDialog(this) == DialogResult.OK && dialog.Applied)
                     StartRun();

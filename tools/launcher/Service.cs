@@ -529,7 +529,7 @@ namespace DragonBreak {
         private ProcessStartInfo RealCommand() {
             if (!File.Exists(Path.Combine(options.Worktree, "tools", "modops.py")))
                 throw new IOException("verification worktree lacks tools/modops.py");
-            string[] python = PythonFinder.Find();
+            string[] python = PythonFinder.Find(options.Worktree);
             if (python == null) throw new IOException("Python 3 unavailable for verification service");
             var psi = new ProcessStartInfo(python[0], python[1] +
                 "-B -u tools\\modops.py go --profile " +

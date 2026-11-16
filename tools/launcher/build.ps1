@@ -9,7 +9,7 @@ $ErrorActionPreference = "Stop"
 $compiler = "C:/Windows/Microsoft.NET/Framework64/v4.0.30319/csc.exe"
 if (-not (Test-Path -LiteralPath $compiler)) { throw "Required .NET C# compiler is missing: $compiler" }
 $repo = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot "../.."))
-$inputs = @("Program.cs", "UI.cs", "Runtime.cs", "Icon.cs", "AddMods.cs", "Service.cs", "ServiceUI.cs") |
+$inputs = @("Program.cs", "UI.cs", "Runtime.cs", "Icon.cs", "AddMods.cs", "Service.cs", "ServiceUI.cs", "Bootstrap.cs") |
     ForEach-Object { Join-Path $PSScriptRoot $_ }
 $manifest = Join-Path $PSScriptRoot "app.manifest"
 $artwork = Join-Path $PSScriptRoot "dragonbreak.png"
@@ -68,6 +68,7 @@ if ($IfStale -and (Test-Path -LiteralPath $OutputFile) -and (Test-Path -LiteralP
     if (-not $stale) { Write-Output "UP_TO_DATE: $OutputFile"; exit 0 }
 }
 $refs = @("/reference:System.Windows.Forms.dll", "/reference:System.Drawing.dll",
+          "/reference:System.IO.Compression.dll", "/reference:System.IO.Compression.FileSystem.dll",
           "/reference:System.Web.Extensions.dll", "/reference:System.Core.dll",
           "/reference:System.Management.dll", "/reference:System.Xml.dll")
 # First pass never elevates and never starts go; it only draws a local multi-size ICO.

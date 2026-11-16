@@ -7,7 +7,55 @@ from __future__ import annotations
 
 import json
 import datetime as dt
+from functools import lru_cache
 from pathlib import Path
+
+SMOKE = 0
+SMOKE_FILE = Path(__file__).resolve().parents[1] / "config" / "smoke-tier.json"
+
+
+@lru_cache(maxsize=4)
+def _smoke_file(path, mtime_ns, size):
+    data = json.loads(path.read_text(encoding="utf-8-sig"))
+    names = data["entries"]
+    if (not isinstance(names, list) or not names or
+            any(not isinstance(n, str) or not n for n in names) or
+            len({n.casefold() for n in names}) != len(names)):
+        raise ValueError("invalid names")
+    return frozenset(n.casefold() for n in names)
+
+
+def smoke_names(catalogue=None):
+    try:
+        info = SMOKE_FILE.stat()
+        names = _smoke_file(SMOKE_FILE, info.st_mtime_ns, info.st_size)
+        if catalogue is None:
+            return names
+        available = {r.get("name", "").casefold() for r in catalogue["entries"]
+                     if isinstance(r, dict) and r.get("enabled", True)}
+        if not names <= available:
+            raise ValueError("missing or disabled smoke entry")
+        return names
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        _error(f"invalid smoke tier: {exc}")
+
+
+def selected_entry(entry, catalogue, size):
+    if size == SMOKE:
+        return str(entry.get("name", "")).casefold() in smoke_names()
+    return tier_of(entry, size_policy(catalogue)) <= size
+
+
+def parse_size(value):
+    if str(value).casefold() == "smoke":
+        return SMOKE
+    try:
+        parsed = int(value)
+        if parsed == SMOKE:
+            raise ValueError("use smoke rather than 0")
+        return parsed
+    except (ValueError, TypeError):
+        raise ValueError("size must be smoke or an integer")
 
 
 def _error(message):
@@ -60,6 +108,8 @@ def profile_size(ctx, policy=None):
         _error(f"invalid profile size state {path}: {type(exc).__name__}")
     if not isinstance(data, dict) or data.get("schema") != "modops.size.v1":
         _error(f"invalid profile size state {path}: schema")
+    if data.get("size") == "smoke":
+        return SMOKE
     return validate_tier(data.get("size"), policy or size_policy({}),
                          label="saved profile size")
 
@@ -70,7 +120,7 @@ def selected_size(ctx_or_args, catalogue):
     saved = profile_size(ctx_or_args, policy)
     override = getattr(ctx_or_args, "size", None)
     if override is not None:
-        chosen = validate_tier(override, policy, label="--size")
+        chosen = SMOKE if type(override) is int and override == SMOKE else validate_tier(override, policy, label="--size")
         command = getattr(ctx_or_args, "command", None)
         if (command in ("update", "compat", "conflicts", "capacity", "generate",
                         "skse-scan", "grass", "tune") and
@@ -88,7 +138,7 @@ def commit_go_size(ctx, catalogue, *, clock=None):
     size = selected_size(ctx, catalogue)
     stamp = (clock or (lambda: dt.datetime.now(dt.timezone.utc)))().isoformat()
     path = Path(ctx.profile_dir) / "modops-size.json"
-    write_json(path, {"schema": "modops.size.v1", "size": size,
+    write_json(path, {"schema": "modops.size.v1", "size": "smoke" if size == SMOKE else size,
                       "changed_at": stamp})
     return path
 
@@ -155,7 +205,8 @@ def counts(catalogue):
 
 def sizes_json(catalogue, override=None):
     policy = size_policy(catalogue)
-    size = validate_tier(override, policy, label="--size") if override is not None else policy["size"]
+    size = ("smoke" if type(override) is int and override == SMOKE else
+            validate_tier(override, policy, label="--size") if override is not None else policy["size"])
     return {"size": size, "unit": policy["size_unit"], "max": policy["size_max"],
             "tiers": counts(catalogue)}
 
@@ -260,7 +311,7 @@ def future_size_entries(ctx, catalogue):
     for row in catalogue.get("entries", []):
         if not isinstance(row, dict) or not row.get("enabled", True):
             continue
-        if tier_of(row, policy) <= chosen:
+        if selected_entry(row, catalogue, chosen):
             continue
         name = row.get("name")
         if not isinstance(name, str):
@@ -288,7 +339,7 @@ def cumulative_rows(catalogue, size):
     policy = size_policy(catalogue)
     return [row for row in catalogue.get("entries", [])
             if isinstance(row, dict) and row.get("enabled", True)
-            and tier_of(row, policy) <= size]
+            and selected_entry(row, catalogue, size)]
 
 
 def tier_budget_table(catalogue, *, ctx=None, reporter=None, max_size=None):
@@ -300,6 +351,8 @@ def tier_budget_table(catalogue, *, ctx=None, reporter=None, max_size=None):
     light_limit = budget_policy["light"]
     tiers = sorted(int(tier) for tier in counts(catalogue)
                    if max_size is None or int(tier) <= max_size)
+    if max_size == SMOKE:
+        tiers = [SMOKE]
     result = []
     for size in tiers:
         rows = cumulative_rows(catalogue, size)
