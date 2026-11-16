@@ -43,6 +43,7 @@ import math
 import os
 import re
 import shutil
+import stat
 import statistics
 import struct
 import subprocess
@@ -53,7 +54,7 @@ import zipfile
 import zlib
 from pathlib import Path
 
-from modops_shared import atomic_replace_bytes
+from modops_shared import atomic_replace_bytes, hash_file
 
 # ---- scenario -------------------------------------------------------------------------------
 
@@ -1162,12 +1163,108 @@ def _save_check_world_frame(frame):
         return False
 
 
+def _save_check_no_symlinks(path):
+    for part in (path, *path.parents):
+        if part.is_symlink():
+            raise OSError(f"symlink preserved: {part}")
+
+
+def _save_check_file_stat(path):
+    _save_check_no_symlinks(path)
+    info = path.lstat()
+    if not stat.S_ISREG(info.st_mode):
+        raise OSError(f"not a regular file: {path}")
+    return info
+
+
+def _copy_save_check_evidence(source, directory, *, expected=None, newer_than=None, settle=None):
+    """Copy exclusively; a changing source or mismatched digest never permits cleanup."""
+    target = directory / source.name
+    record = {"source": str(source), "copy": str(target), "size": None,
+              "mtime": None, "mtime_ns": None, "source_sha256": None,
+              "copy_sha256": None, "verified": False}
+    try:
+        before = _save_check_file_stat(source)
+        record.update(size=before.st_size, mtime=before.st_mtime,
+                      mtime_ns=before.st_mtime_ns)
+        if newer_than is not None and before.st_mtime <= newer_than:
+            raise OSError("source is not newly owned by this save check")
+        if expected is not None and (before.st_size, before.st_mtime_ns) != expected:
+            raise OSError("source changed since its stable observation")
+        if settle is not None:
+            settle(SAVE_CHECK_STABLE_SECONDS)
+            stable = _save_check_file_stat(source)
+            if ((before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns) !=
+                    (stable.st_dev, stable.st_ino, stable.st_size, stable.st_mtime_ns)):
+                raise OSError("source changed since its stable observation")
+        _save_check_no_symlinks(target)
+        directory.mkdir(parents=True, exist_ok=True)
+        record["source_sha256"] = hash_file(source)
+        with source.open("rb") as src, target.open("xb") as dst:
+            shutil.copyfileobj(src, dst, 1 << 20)
+        record["copy_sha256"] = hash_file(target)
+        after = _save_check_file_stat(source)
+        if ((before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns) !=
+                (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns) or
+                hash_file(source) != record["source_sha256"]):
+            raise OSError("source changed while copying evidence")
+        if record["source_sha256"] != record["copy_sha256"]:
+            raise OSError("evidence SHA-256 mismatch")
+        record["verified"] = True
+    except (OSError, ValueError) as exc:
+        record["error"] = f"{type(exc).__name__}: {exc}"
+    return record
+
+
+def _save_check_crash_evidence(ctx, run_dir, observed, started_at, launched_at, sleep):
+    directory = run_dir / "save-check-crash"
+    evidence = {"directory": str(directory), "files": [], "errors": [],
+                "crash_log": None}
+    # Only the stable, freshly owned ESS and its exact paired co-save qualify.
+    ess = Path(observed["path"])
+    for path in (ess, ess.with_suffix(".skse")):
+        expected = (observed["size"], observed["mtime_ns"])
+        settle = None
+        if path.suffix == ".skse":
+            if not path.exists() and not path.is_symlink():
+                evidence["missing_cosave"] = str(path)
+                continue
+            expected, settle = None, sleep
+        evidence["files"].append(_copy_save_check_evidence(
+            path, directory, expected=expected, newer_than=started_at, settle=settle))
+    roots = [Path(ctx.ini) / "SKSE", Path(ctx.mo2) / "overwrite" / "SKSE"]
+    if os.environ.get("MODOPS_CRASH_DIR"):
+        roots.insert(0, Path(os.environ["MODOPS_CRASH_DIR"]))
+    logs = []
+    for root in roots:
+        try:
+            _save_check_no_symlinks(root)
+            for path in root.glob("crash-*.log"):
+                if path.is_symlink():
+                    continue
+                info = _save_check_file_stat(path)
+                if info.st_mtime >= launched_at:
+                    logs.append((info.st_mtime_ns, path, info.st_size))
+        except OSError as exc:
+            evidence["errors"].append(f"{root}: {type(exc).__name__}: {exc}")
+    if logs:
+        mtime_ns, path, size = max(logs, key=lambda item: item[0])
+        copied = _copy_save_check_evidence(path, directory, expected=(size, mtime_ns))
+        evidence["files"].append(copied)
+        evidence["crash_log"] = copied["copy"]
+    evidence["status"] = ("VERIFIED" if not evidence["errors"] and
+                          all(item["verified"] for item in evidence["files"])
+                          else "UNCERTAIN")
+    return evidence
+
+
 def run_save_load_check(ctx, sender, pid, *, health_check, process_alive,
                         window_state, capture, cpu_seconds, load_frame=None,
                         load_signal=None, clock=None, sleep=None, epoch=None,
                         save_timeout=SAVE_CHECK_SAVE_TIMEOUT,
                         load_timeout=SAVE_CHECK_LOAD_TIMEOUT,
-                        post_seconds=SAVE_CHECK_POST_SECONDS, closed_world_reference=None):
+                        post_seconds=SAVE_CHECK_POST_SECONDS, closed_world_reference=None,
+                        run_dir=None, launched_at=None):
     """One in-process, fail-closed save/load probe; no second launch or other save edits.
 
     Injected callbacks make every path testable without Windows, MO2 or Skyrim.
@@ -1418,8 +1515,48 @@ def run_save_load_check(ctx, sender, pid, *, health_check, process_alive,
                 cleanup["absence_verified"] = bool(not_created)
         # Only paths absent before this opt-in check are eligible. Never glob,
         # recurse, retry input, or delete owner saves with a different stem.
+        load = result["commands"].get("load") or {}
+        # A crash/focus loss after Enter can surface as an UNVERIFIED sender
+        # refusal before the health check. Every unsuccessful attempt needs evidence.
+        failed_load = (load.get("enter_attempted") and
+                       result["status"] != "PASS" and
+                       observed.get("status") == "STABLE")
+        crash_evidence = None
+        if failed_load:
+            if run_dir is None:
+                run_dir = (Path(ctx.profile_dir) / "modops-worldqa" /
+                           dt.datetime.fromtimestamp(started_at).strftime("%Y%m%d-%H%M%S"))
+            try:
+                run_dir = Path(run_dir)
+                if run_dir.parent != Path(ctx.profile_dir) / "modops-worldqa":
+                    raise ValueError("crash evidence must stay in this profile's world QA run")
+                crash_evidence = _save_check_crash_evidence(
+                    ctx, run_dir, observed, started_at,
+                    started_at if launched_at is None else launched_at, sleep)
+            except (OSError, ValueError, TypeError, AttributeError) as exc:
+                crash_evidence = {"status": "UNCERTAIN", "files": [],
+                                  "errors": [f"{type(exc).__name__}: {exc}"]}
+            result["crash_evidence"] = crash_evidence
+            unsettled = unsettled or crash_evidence["status"] != "VERIFIED"
         for path in paths:
             try:
+                if failed_load and (path.exists() or path.is_symlink()):
+                    copied = next((item for item in crash_evidence["files"]
+                                   if item["source"] == str(path)), None)
+                    if crash_evidence["status"] == "VERIFIED" and copied:
+                        try:
+                            info = _save_check_file_stat(path)
+                            if ((info.st_size, info.st_mtime_ns) !=
+                                    (copied["size"], copied["mtime_ns"]) or
+                                    hash_file(path) != copied["source_sha256"]):
+                                raise OSError("source changed before cleanup")
+                        except OSError as exc:
+                            copied.update(verified=False, error=f"{type(exc).__name__}: {exc}")
+                            crash_evidence["status"] = "UNCERTAIN"
+                    if crash_evidence["status"] != "VERIFIED" or not copied:
+                        unsettled = True
+                        cleanup.setdefault("preserved_evidence", []).append(str(path))
+                        continue
                 if path.is_symlink():
                     cleanup["errors"].append(f"symlink preserved: {path}")
                 elif path.is_file():
@@ -3812,7 +3949,8 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
                 window_state=lambda: owned_skyrim_window_hung(state["pid"]),
                 capture=shot, cpu_seconds=lambda: st._process_cpu_seconds(state["pid"]),
                 load_frame=loading_sample,
-                closed_world_reference=closed_world_reference)
+                closed_world_reference=closed_world_reference,
+                run_dir=run_dir, launched_at=state["launched"])
             res["save_check"] = outcome
             if outcome["status"] != "PASS" and res["status"] != "CRASH":
                 finish("SAVE_CHECK_" + outcome["reason"], status="UNVERIFIED")

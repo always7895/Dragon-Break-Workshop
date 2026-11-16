@@ -1,6 +1,7 @@
 """Offline save/load verification: no MO2, Skyrim, Windows input or real game files."""
 import argparse
 import base64
+import hashlib
 import statistics
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
@@ -208,7 +209,12 @@ class SaveLoadOffline(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         root = Path(self.temp.name)
         self.ctx = SimpleNamespace(ini=root / "MyGames",
+                                   mo2=root / "MO2",
                                    profile_dir=root / "MO2" / "profiles" / "Smoke")
+        self.run_dir = self.ctx.profile_dir / "modops-worldqa" / "20261116-120000"
+        crash_env = mock.patch.dict(os.environ, {"MODOPS_CRASH_DIR": str(root / "CrashLogs")})
+        self.addCleanup(crash_env.stop)
+        crash_env.start()
         self.clock = FakeClock()
         self.ess = self.ctx.profile_dir / "saves" / (wq.QA_SAVE_NAME + ".ess")
         self.sender = FakeConsole(self.ess, self.clock)
@@ -236,9 +242,12 @@ class SaveLoadOffline(unittest.TestCase):
             return {"burst_lines": 30, "followup_delay": 20} if (
                 signal and self.clock.now >= 6) else None
         kwargs.setdefault("closed_world_reference", self.closed_world_reference())
+        kwargs.setdefault("health_check", lambda: False)
+        kwargs.setdefault("process_alive", lambda: True)
+        kwargs.setdefault("run_dir", self.run_dir)
+        kwargs.setdefault("launched_at", self.clock.base - 60)
         return wq.run_save_load_check(
-            self.ctx, self.sender, 4242, health_check=lambda: False,
-            process_alive=lambda: True,
+            self.ctx, self.sender, 4242,
             window_state=lambda: {"source": "IsHungAppWindow",
                                   "window_found": True, "hung": False},
             capture=self.capture, cpu_seconds=lambda: 100 + self.clock.now,
@@ -264,6 +273,231 @@ class SaveLoadOffline(unittest.TestCase):
         self.assertFalse(self.ess.with_suffix(".skse").exists())
         self.assertEqual(b"untouched", other.read_bytes())
         self.assertEqual(2, len(result["cleanup"]["removed"]))
+        self.assertNotIn("crash_evidence", result)
+        self.assertFalse((self.run_dir / "save-check-crash").exists())
+
+    def load_crashes(self):
+        return "load " + wq.QA_SAVE_NAME in self.sender.commands
+
+    def _check_immediate_load_enter_refusal(self, *, process_exits=False, copy_fails=False):
+        owner = self.ess.parent / "OwnerSave.ess"
+        owner.parent.mkdir(parents=True, exist_ok=True)
+        owner.write_bytes(b"owner save")
+        original_guard = self.sender.guard
+
+        def guard_after_enter():
+            if self.load_crashes():
+                raise wq.ForegroundLost("game exited" if process_exits else "focus lost")
+            original_guard()
+
+        self.sender.guard = guard_after_enter
+        with mock.patch.object(wq.shutil, "copyfileobj", wraps=wq.shutil.copyfileobj) as copier:
+            if copy_fails:
+                copier.side_effect = OSError("evidence copy failed")
+            result = self.run_check(process_alive=lambda: not (process_exits and self.load_crashes()))
+        load = result["commands"]["load"]
+        self.assertTrue(load["enter_attempted"])
+        self.assertTrue(load["enter_sent"])
+        self.assertEqual("REFUSED_FOREGROUND", load["status"])
+        self.assertEqual("UNVERIFIED", result["status"])
+        if copy_fails:
+            self.assertEqual("QA_SAVE_CLEANUP_UNCERTAIN", result["reason"])
+            self.assertEqual("LOAD_INPUT_REFUSED_FOREGROUND", result["cleanup"]["prior_reason"])
+            self.assertEqual("UNCERTAIN", result["crash_evidence"]["status"])
+            self.assertEqual([], result["cleanup"]["removed"])
+            self.assertEqual(b"save contents" * 4000, self.ess.read_bytes())
+            self.assertEqual(b"cosave", self.ess.with_suffix(".skse").read_bytes())
+        else:
+            self.assertEqual("LOAD_INPUT_REFUSED_FOREGROUND", result["reason"])
+            self.assertEqual("VERIFIED", result["crash_evidence"]["status"])
+            records = result["crash_evidence"]["files"]
+            self.assertEqual({str(self.ess), str(self.ess.with_suffix(".skse"))},
+                             {r["source"] for r in records})
+            for record in records:
+                self.assertTrue(record["verified"])
+                self.assertEqual(record["source_sha256"], record["copy_sha256"])
+                self.assertEqual(record["copy_sha256"],
+                                 hashlib.sha256(Path(record["copy"]).read_bytes()).hexdigest())
+            self.assertFalse(self.ess.exists())
+            self.assertFalse(self.ess.with_suffix(".skse").exists())
+        self.assertEqual(b"owner save", owner.read_bytes())
+
+    def test_process_exit_immediately_after_load_enter_retains_verified_evidence(self):
+        self._check_immediate_load_enter_refusal(process_exits=True)
+
+    def test_foreground_loss_immediately_after_load_enter_retains_verified_evidence(self):
+        self._check_immediate_load_enter_refusal()
+
+    def test_immediate_load_exit_copy_failure_keeps_originals(self):
+        self._check_immediate_load_enter_refusal(process_exits=True, copy_fails=True)
+
+    def test_load_crash_copies_save_pair_and_newest_launch_log_with_hashes(self):
+        owners = [self.ess.parent / "MyRealSave.ess",
+                  self.ess.parent / "MyRealSave.skse",
+                  self.ess.parent / (wq.QA_SAVE_NAME + "2.ess"),
+                  self.ess.parent / (wq.QA_SAVE_NAME + ".ess.bak"),
+                  self.ess.parent / (wq.QA_SAVE_NAME + ".skse.bak"),
+                  self.ess.parent / "ModOpsQA_SaveCheck.ess",
+                  self.ctx.profile_dir / "save-backups" / (wq.QA_SAVE_NAME + ".ess")]
+        for owner in owners:
+            owner.parent.mkdir(parents=True, exist_ok=True)
+            owner.write_bytes(b"owner data")
+        # The newest in-launch log can predate the save check; an older launch
+        # must not qualify just because its filename sorts last.
+        logs = [(self.ctx.ini / "SKSE" / "crash-old.log", -90, b"previous launch"),
+                (self.ctx.ini / "SKSE" / "crash-first.log", -40, b"first log"),
+                (self.ctx.mo2 / "overwrite" / "SKSE" / "crash-newest.log", -20,
+                 b"newest launch crash")]
+        for path, delta, contents in logs:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(contents)
+            stamp = self.clock.base + delta
+            os.utime(path, (stamp, stamp))
+        result = self.run_check(health_check=self.load_crashes)
+        self.assertEqual(("FAIL", "GAME_HEALTH_FAILED_DURING_LOAD"),
+                         (result["status"], result["reason"]))
+        evidence = result["crash_evidence"]
+        directory = self.run_dir / "save-check-crash"
+        self.assertEqual("VERIFIED", evidence["status"], evidence)
+        self.assertEqual(str(directory), evidence["directory"])
+        self.assertEqual({self.ess.name, self.ess.with_suffix(".skse").name,
+                          logs[-1][0].name}, {p.name for p in directory.iterdir()})
+        expected = {str(self.ess): b"save contents" * 4000,
+                    str(self.ess.with_suffix(".skse")): b"cosave",
+                    str(logs[-1][0]): logs[-1][2]}
+        for record in evidence["files"]:
+            contents = expected[record["source"]]
+            digest = hashlib.sha256(contents).hexdigest()
+            self.assertTrue(record["verified"], record)
+            self.assertEqual(len(contents), record["size"])
+            self.assertIsInstance(record["mtime"], float)
+            self.assertIsInstance(record["mtime_ns"], int)
+            self.assertEqual(digest, record["source_sha256"])
+            self.assertEqual(digest, record["copy_sha256"])
+            self.assertEqual(contents, Path(record["copy"]).read_bytes())
+        self.assertEqual("VERIFIED", result["cleanup"]["status"])
+        self.assertFalse(self.ess.exists())
+        self.assertFalse(self.ess.with_suffix(".skse").exists())
+        self.assertTrue(all(p.read_bytes() == b"owner data" for p in owners))
+        self.assertTrue(all(p.read_bytes() == data for p, _delta, data in logs))
+
+    def test_copy_hash_mismatch_preserves_original_pair_and_reports_uncertain(self):
+        original_hash = wq.hash_file
+
+        def mismatched_copy(path):
+            if Path(path).parent.name == "save-check-crash" and Path(path).suffix == ".skse":
+                return "0" * 64
+            return original_hash(path)
+
+        with mock.patch.object(wq, "hash_file", side_effect=mismatched_copy):
+            result = self.run_check(health_check=self.load_crashes)
+        self.assertEqual(("UNVERIFIED", "QA_SAVE_CLEANUP_UNCERTAIN"),
+                         (result["status"], result["reason"]), result)
+        self.assertEqual("UNCERTAIN", result["cleanup"]["status"])
+        self.assertEqual("GAME_HEALTH_FAILED_DURING_LOAD", result["cleanup"]["prior_reason"])
+        self.assertEqual([], result["cleanup"]["removed"])
+        self.assertEqual(b"save contents" * 4000, self.ess.read_bytes())
+        self.assertEqual(b"cosave", self.ess.with_suffix(".skse").read_bytes())
+        evidence = result["crash_evidence"]
+        self.assertEqual("UNCERTAIN", evidence["status"])
+        cosave = next(r for r in evidence["files"] if r["source"].endswith(".skse"))
+        self.assertFalse(cosave["verified"])
+        self.assertEqual(hashlib.sha256(b"cosave").hexdigest(), cosave["source_sha256"])
+        self.assertNotEqual(cosave["source_sha256"], cosave["copy_sha256"])
+
+    def test_copy_io_failure_keeps_originals_and_records_uncertain(self):
+        with mock.patch.object(wq.shutil, "copyfileobj", side_effect=OSError("copy refused")):
+            result = self.run_check(health_check=self.load_crashes)
+        self.assertEqual("QA_SAVE_CLEANUP_UNCERTAIN", result["reason"], result)
+        self.assertTrue(self.ess.exists())
+        self.assertTrue(self.ess.with_suffix(".skse").exists())
+        self.assertEqual([], result["cleanup"]["removed"])
+        self.assertTrue(all(not r["verified"] and "copy refused" in r["error"]
+                            for r in result["crash_evidence"]["files"]))
+
+    def test_unstable_cosave_is_preserved_without_copying_it(self):
+        def changing_cosave():
+            if self.load_crashes():
+                with self.ess.with_suffix(".skse").open("ab") as handle:
+                    handle.write(b"still writing")
+
+        self.clock.on_advance = changing_cosave
+        result = self.run_check(health_check=self.load_crashes)
+        self.assertEqual("QA_SAVE_CLEANUP_UNCERTAIN", result["reason"], result)
+        cosave = self.ess.with_suffix(".skse")
+        self.assertTrue(self.ess.exists())
+        self.assertTrue(cosave.exists())
+        self.assertFalse((self.run_dir / "save-check-crash" / cosave.name).exists())
+        record = next(r for r in result["crash_evidence"]["files"]
+                      if r["source"] == str(cosave))
+        self.assertFalse(record["verified"])
+        self.assertIn("stable observation", record["error"])
+
+    def test_changed_stable_save_is_preserved_without_copying_it(self):
+        def crash_and_change_save():
+            if self.load_crashes():
+                self.ess.write_bytes(b"changed after stable observation")
+                return True
+            return False
+
+        result = self.run_check(health_check=crash_and_change_save)
+        self.assertEqual("QA_SAVE_CLEANUP_UNCERTAIN", result["reason"], result)
+        self.assertEqual(b"changed after stable observation", self.ess.read_bytes())
+        self.assertFalse((self.run_dir / "save-check-crash" / self.ess.name).exists())
+
+    def test_existing_evidence_is_not_overwritten_and_originals_are_kept(self):
+        directory = self.run_dir / "save-check-crash"
+        directory.mkdir(parents=True)
+        existing = directory / self.ess.name
+        existing.write_bytes(b"earlier evidence")
+        result = self.run_check(health_check=self.load_crashes)
+        self.assertEqual("QA_SAVE_CLEANUP_UNCERTAIN", result["reason"], result)
+        self.assertEqual(b"earlier evidence", existing.read_bytes())
+        self.assertTrue(self.ess.exists())
+        self.assertTrue(self.ess.with_suffix(".skse").exists())
+
+    def test_prelaunch_crash_log_is_not_copied_on_failed_load(self):
+        old = self.ctx.ini / "SKSE" / "crash-old.log"
+        old.parent.mkdir(parents=True)
+        old.write_bytes(b"previous launch")
+        os.utime(old, (self.clock.base - 120, self.clock.base - 120))
+        result = self.run_check(health_check=self.load_crashes)
+        self.assertEqual("GAME_HEALTH_FAILED_DURING_LOAD", result["reason"], result)
+        self.assertIsNone(result["crash_evidence"]["crash_log"])
+        self.assertFalse((self.run_dir / "save-check-crash" / old.name).exists())
+        self.assertEqual(b"previous launch", old.read_bytes())
+
+    def test_failed_load_cosave_symlink_and_owner_target_are_untouched(self):
+        owner = self.ctx.ini / "owner.skse"
+        owner.parent.mkdir(parents=True)
+        owner.write_bytes(b"owner co-save")
+        probe = owner.with_name("symlink-probe")
+        try:
+            probe.symlink_to(owner)
+        except OSError as exc:
+            self.skipTest(f"symlinks unavailable: {exc}")
+        probe.unlink()
+        original_key = self.sender.key
+        cosave = self.ess.with_suffix(".skse")
+
+        def load_with_symlink(name, hold_ms=80):
+            original_key(name, hold_ms)
+            if name == "Enter" and self.load_crashes():
+                cosave.unlink()
+                cosave.symlink_to(owner)
+
+        self.sender.key = load_with_symlink
+        result = self.run_check(health_check=self.load_crashes)
+        self.assertEqual("QA_SAVE_CLEANUP_UNCERTAIN", result["reason"], result)
+        self.assertTrue(cosave.is_symlink())
+        self.assertTrue(self.ess.exists())
+        self.assertEqual(b"owner co-save", owner.read_bytes())
+        self.assertFalse((self.run_dir / "save-check-crash" / cosave.name).exists())
+        record = next(r for r in result["crash_evidence"]["files"]
+                      if r["source"] == str(cosave))
+        self.assertFalse(record["verified"])
+        self.assertIsNone(record["source_sha256"])
+        self.assertIn("symlink preserved", record["error"])
 
     def test_console_evidence_paths_and_settle_timing_on_pass(self):
         result = self.run_check()
@@ -780,8 +1014,8 @@ class SaveLoadOffline(unittest.TestCase):
 
     def test_real_open_console_panel_after_load_blocks_pass(self):
         original = self.capture
-        for label, name in (("save-check-after-load", "typed16"),
-                            ("save-check-post-20s", "open17")):
+        for index, (label, name) in enumerate((("save-check-after-load", "typed16"),
+                                             ("save-check-post-20s", "open17"))):
             with self.subTest(label=label, name=name):
                 def panel_on_screen(step):
                     if step == label:
@@ -789,7 +1023,7 @@ class SaveLoadOffline(unittest.TestCase):
                     return original(step)
 
                 self.capture = panel_on_screen
-                result = self.run_check()
+                result = self.run_check(run_dir=self.run_dir.with_name(f"20261116-12000{index}"))
                 self.assertEqual(("FAIL", "CONSOLE_LEFT_OPEN"),
                                  (result["status"], result["reason"]))
                 load = result["commands"]["load"]["console_close_proof"]
