@@ -1,7 +1,8 @@
 ﻿# PowerShell 5.1; deterministic VERIFY-only ModOpsQACoc build (LF, UTF-8 BOM).
 # All downloads are pinned and validated; never uses a floating branch or latest.
 param(
-    [string] $CacheRoot = 'D:/AI/temp/qa_coc_deps'
+    [string] $CacheRoot = 'D:/AI/temp/qa_coc_deps',
+    [string] $BuildRoot = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -43,7 +44,7 @@ function Get-PinnedRepo([string]$Dir, [string]$Url, [string]$Revision, [string]$
 
 $vswhere = 'C:/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe'
 if (-not (Test-Path $vswhere)) { throw 'Visual Studio Build Tools vswhere missing' }
-$vs = (& $vswhere -latest -products '*' -property installationPath).Trim()
+$vs = (& $vswhere -version '[17.14,17.15)' -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath | Select-Object -First 1).Trim()
 if (-not $vs) { throw 'Visual Studio Build Tools not found' }
 $cmake = Join-Path $vs 'Common7/IDE/CommonExtensions/Microsoft/CMake/CMake/bin/cmake.exe'
 $ninja = Join-Path $vs 'Common7/IDE/CommonExtensions/Microsoft/CMake/Ninja/ninja.exe'
@@ -53,7 +54,7 @@ foreach ($path in @($cmake,$ninja,$vcvars,$vcpkgBinary)) {
     if (-not (Test-Path $path)) { throw "Required free Build Tools component missing: $path" }
 }
 # Import the MSVC + Windows SDK environment into this PowerShell session.
-$lines = & "$env:ComSpec" /d /s /c "`"$vcvars`" >nul && set"
+$lines = & "$env:ComSpec" /d /s /c "`"$vcvars`" 10.0.26100.0 -vcvars_ver=14.44.35207 >nul && set"
 Assert-Exit 'MSVC environment'
 foreach ($line in $lines) {
     if ($line -match '^([^=][^=]*)=(.*)$') {
@@ -61,6 +62,23 @@ foreach ($line in $lines) {
     }
 }
 Write-Output "COMPILER=$((Get-Command cl.exe -ErrorAction Stop).Source)"
+$compilerVersion = (Get-Item (Get-Command cl.exe -ErrorAction Stop).Source).VersionInfo.FileVersion
+if ($compilerVersion -cne '19.44.35228.0' -or $env:VCToolsVersion -cne '14.44.35207') {
+    throw "Pinned MSVC version mismatch: $compilerVersion / $env:VCToolsVersion"
+}
+$cmakeOutput = @(& $cmake --version)
+Assert-Exit 'CMake version check'
+$cmakeVersion = $cmakeOutput[0].Trim()
+if ($cmakeVersion -cne 'cmake version 3.31.6-msvc6') { throw "Pinned CMake version mismatch: $cmakeVersion" }
+$ninjaVersion = (& $ninja --version).Trim()
+Assert-Exit 'Ninja version check'
+if ($ninjaVersion -cne '1.12.1') { throw "Pinned Ninja version mismatch: $ninjaVersion" }
+if ($env:WindowsSDKVersion.TrimEnd('\') -cne '10.0.26100.0') { throw 'Pinned Windows SDK version mismatch' }
+Write-Output "TOOLCHAIN=$compilerVersion / $cmakeVersion / Ninja $ninjaVersion / SDK $env:WindowsSDKVersion"
+# Ambient compiler/linker flags must not silently change the recorded build.
+foreach ($flagEnv in @('CL', '_CL_', 'LINK', '_LINK_')) {
+    [Environment]::SetEnvironmentVariable($flagEnv, $null, 'Process')
+}
 
 $commonSrc = Join-Path $CacheRoot 'commonlib-src-v16.5.0'
 Get-PinnedRepo $commonSrc 'https://github.com/alandtse/CommonLibSSE-NG.git' $commonSha 'v16.5.0'
@@ -68,6 +86,8 @@ $vcpkgRoot = Join-Path $CacheRoot 'vcpkg-ee12231'
 Get-PinnedRepo $vcpkgRoot 'https://github.com/microsoft/vcpkg.git' $vcpkgSha ''
 $env:VCPKG_ROOT = $vcpkgRoot
 $env:VCPKG_DISABLE_METRICS = '1'
+$manifest = Get-Content -LiteralPath (Join-Path $src 'vcpkg.json') -Raw | ConvertFrom-Json
+if ($manifest.'builtin-baseline' -cne $vcpkgSha) { throw 'Pinned vcpkg baseline mismatch' }
 
 $bundleFile = Join-Path $CacheRoot 'commonlibsse-ng-prebuilt-v16.5.0-all-msvc-cmake.zip'
 $bundleUrl = 'https://github.com/alandtse/CommonLibSSE-NG/releases/download/v16.5.0/commonlibsse-ng-prebuilt-v16.5.0-all-msvc-cmake.zip'
@@ -90,19 +110,26 @@ $binary = Join-Path $vcpkgRoot 'vcpkg.exe'
 if (-not (Test-Path $binary)) { Copy-Item $vcpkgBinary $binary }
 $installed = Join-Path $CacheRoot 'vcpkg-installed'
 $triplet = 'x64-windows-static-md'
-& $binary install --triplet $triplet --disable-metrics "--x-manifest-root=$src" "--x-install-root=$installed" | Select-Object -Last 25
+$vcpkgLog = Join-Path $CacheRoot 'vcpkg-install.log'
+& $binary install --triplet $triplet --disable-metrics "--x-manifest-root=$src" "--x-install-root=$installed" | Tee-Object -FilePath $vcpkgLog | Select-Object -Last 25
 Assert-Exit 'pinned vcpkg install'
 
-$build = Join-Path $CacheRoot 'build-msvc-static-md'
+$build = if ($BuildRoot) { $BuildRoot } else { Join-Path $CacheRoot 'build-msvc-repro' }
 New-Item -ItemType Directory -Force -Path $build | Out-Null
 $configLog = Join-Path $CacheRoot 'configure.log'
 $buildLog = Join-Path $CacheRoot 'build.log'
 # Windows PowerShell 5.1 maps native stderr to ErrorRecord: use exit codes,
 # not Stop-on-stderr, to classify CMake's ordinary progress/status messages.
+# CMake applies /pathmap to source, generated code and dependency roots.
 $originalErrorAction = $ErrorActionPreference
 $ErrorActionPreference = 'Continue'
 & $cmake -S $src -B $build -G Ninja '-DCMAKE_BUILD_TYPE=Release' "-DCMAKE_MAKE_PROGRAM=$ninja" `
+    '-DCMAKE_CXX_FLAGS=/DWIN32 /D_WINDOWS /EHsc /Brepro /experimental:deterministic' `
+    '-DCMAKE_SHARED_LINKER_FLAGS=/Brepro /INCREMENTAL:NO /DEBUG:NONE /PDBALTPATH:ModOpsQACoc.pdb' `
+    '-DCMAKE_STATIC_LINKER_FLAGS=/Brepro' `
+    "-DMODOPS_REPRO_ROOT=$CacheRoot" `
     "-DCMAKE_TOOLCHAIN_FILE=$vcpkgRoot/scripts/buildsystems/vcpkg.cmake" `
+    '-DVCPKG_MANIFEST_INSTALL=OFF' `
     "-DVCPKG_INSTALLED_DIR=$installed" `
     "-DVCPKG_TARGET_TRIPLET=$triplet" `
     "-DRAPIDCSV_INCLUDE_DIRS=$installed/$triplet/include" `

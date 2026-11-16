@@ -46,6 +46,34 @@ class QACocForkOffline(FakeMO2, unittest.TestCase):
         self.assertNotIn("CenterOnCell(", src)
         self.assertNotIn("ExecuteCommand(", src)
 
+    def test_reproducible_build_flags_and_exact_toolchain_guards(self):
+        root = ROOT / "tools" / "qa_coc"
+        script = (root / "build.ps1").read_text(encoding="utf-8-sig")
+        self.assertTrue((root / "build.ps1").read_bytes().startswith(b"\xef\xbb\xbf"))
+        for flag in ("/Brepro", "/experimental:deterministic", "/pathmap", "/INCREMENTAL:NO", "/DEBUG:NONE",
+                     "/PDBALTPATH:ModOpsQACoc.pdb", "-DCMAKE_CXX_FLAGS=",
+                     "-DCMAKE_SHARED_LINKER_FLAGS=", "-DCMAKE_STATIC_LINKER_FLAGS="):
+            self.assertIn(flag, script)
+        for guard in ("$compilerVersion -cne '19.44.35228.0'",
+                      "$env:VCToolsVersion -cne '14.44.35207'",
+                      "$cmakeVersion -cne 'cmake version 3.31.6-msvc6'",
+                      "$ninjaVersion -cne '1.12.1'", "'10.0.26100.0'",
+                      "throw 'Pinned vcpkg baseline mismatch'"):
+            self.assertIn(guard, script)
+        self.assertNotIn("vswhere -latest", script)
+        self.assertLess(script.index("Pinned MSVC version mismatch"),
+                        script.index("Get-PinnedRepo $commonSrc"))
+        cmake = (root / "CMakeLists.txt").read_text(encoding="utf-8")
+        self.assertIn('add_compile_options("/pathmap:${pair}")', cmake)
+        for mapped in ("${CMAKE_SOURCE_DIR}=Q:/modops/qa_coc",
+                       "${CMAKE_BINARY_DIR}=Q:/modops/build",
+                       "${MODOPS_REPRO_ROOT}=Q:/modops/deps"):
+            self.assertIn(mapped, cmake)
+        self.assertLess(cmake.index("add_compile_options"), cmake.index("add_subdirectory"))
+        manifest = json.loads((root / "vcpkg.json").read_text(encoding="utf-8"))
+        self.assertEqual("ee12231b20c95013c6638d845d04c91559a1d1ff", manifest["builtin-baseline"])
+        self.assertIn("$vcpkgSha = '" + manifest["builtin-baseline"] + "'", script)
+
     def test_no_task_requeues_itself_while_skse_drains_the_queue(self):
         """SKSE BSTaskPool::ProcessTasks drains the queue until empty.
 

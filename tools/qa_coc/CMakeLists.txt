@@ -6,6 +6,21 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_SOURCE_DIR}/dist")
 
+if(NOT MSVC OR NOT CMAKE_CXX_COMPILER_VERSION VERSION_EQUAL "19.44.35228.0")
+    message(FATAL_ERROR "Reproduction requires MSVC 19.44.35228.0")
+endif()
+if(NOT DEFINED MODOPS_REPRO_ROOT)
+    message(FATAL_ERROR "Pass -DMODOPS_REPRO_ROOT=<verified dependency cache>")
+endif()
+# Apply before adding CommonLib: its std::source_location strings also need
+# stable names. Generated plugin/PCH source paths come from the binary tree.
+foreach(pair IN ITEMS
+        "${CMAKE_SOURCE_DIR}=Q:/modops/qa_coc"
+        "${CMAKE_BINARY_DIR}=Q:/modops/build"
+        "${MODOPS_REPRO_ROOT}=Q:/modops/deps")
+    add_compile_options("/pathmap:${pair}")
+endforeach()
+
 if(NOT DEFINED MODOPS_COMMONLIB_SOURCE OR NOT EXISTS "${MODOPS_COMMONLIB_SOURCE}/CMakeLists.txt")
     message(FATAL_ERROR "Pass verified pinned -DMODOPS_COMMONLIB_SOURCE=<CommonLibSSE-NG v16.5.0>")
 endif()

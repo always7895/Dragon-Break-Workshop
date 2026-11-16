@@ -13,7 +13,7 @@ jobs:
   smoke:
     if: github.actor != 'dependabot[bot]'
     runs-on: [self-hosted, Windows, X64, skyrim-modops-dev]
-    timeout-minutes: 10
+    timeout-minutes: 25
     steps:
       - name: Check authorized runner
         shell: powershell

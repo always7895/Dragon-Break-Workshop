@@ -40606,7 +40606,7 @@
    "source": "tools/qa_coc/ModOpsQACoc.cpp",
    "source_sha256": "f3a7005ff0e434783601380f145f3059d7f7cfe576281a2bc524b74dc182ae64",
    "dll": "tools/qa_coc/dist/ModOpsQACoc.dll",
-   "dll_sha256": "435b9140ded50469aa35e97be23eb96faad8335bae0aa928d8f5e1e670395c06"
+   "dll_sha256": "5817e8cacd76e95c1830b40df5c7e92315a167cf5c7cd83af56f41e7f5711d7e"
   }
  },
  "world_qa": {

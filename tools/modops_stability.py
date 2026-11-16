@@ -1,4 +1,4 @@
-"""Skyrim-ModOps minimal scale and stability checks (Python standard library only).
+"""Dragon Break Workshop minimal scale and stability checks (Python standard library only).
 
 All filesystem operations are parameterized by a synthetic/test MO2 Context.
 The module never reads Windows registry or changes system settings.
@@ -2674,7 +2674,7 @@ def _set_mods(ctx, enabled):
     keep = {name.casefold() for name in enabled}
     items = profile_mods(ctx.profile_dir)
     _modops().write_text(ctx.profile_dir / "modlist.txt",
-                         "# Skyrim ModOps QA isolation\n" + "".join(
+                         "# Dragon Break Workshop QA isolation\n" + "".join(
                              ("+" if name.casefold() in keep else "-") + name + "\n"
                              for name, _ in items))
 

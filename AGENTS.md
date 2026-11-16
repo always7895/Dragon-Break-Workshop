@@ -33,7 +33,7 @@ It byte-compiles Python, parses `.ps1` files with PowerShell 5.1 and runs the sm
 - GitHub Actions are pinned to full commit SHAs.
 
 ## Authority
-The owner authorizes all Skyrim-ModOps actions without asking: MO2, profiles, mods, plugins,
+The owner authorizes all Dragon Break Workshop actions without asking: MO2, profiles, mods, plugins,
 SKSE/DLLs, generators, INIs, localization, game launches and file deletion.
 
 The only protections kept:

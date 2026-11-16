@@ -130,11 +130,15 @@ jobs:
               if ((($entry.ExternalAttributes -shr 16) -band 0xF000) -eq 0xA000) {
                 throw "Symlink in release source: $relative"
               }
-              if ($relative -cnotmatch '^(go\.cmd|README\.md|LICENSE|tools/.+|config/.+|docs/.+)$') { continue }
+              if ($relative -cnotmatch '^(go\.cmd|README\.md|LICENSE(?:[.-][^/]+)?|tools/.+|config/.+|docs/.+)$') { continue }
               # The deny list is a second filter, even for tracked source.
-              if ($relative -match '(^|/)(__pycache__|bin|obj|\.pi|\.git|tests|archives?)(/|$)' -or
+              if ($relative -match '(^|/)(__pycache__|bin|obj|build|out|artifacts|\.pi|\.git|tests|archives?|downloads?|saves?|logs?|backups?|profiles|overwrite|mods|data|modops-worldqa)(/|$)' -or
+                  ($relative -match '(^|/)dist(/|$)' -and $relative -cne 'tools/qa_coc/dist/ModOpsQACoc.dll') -or
+                  ($relative -match '\.(exe|dll|pdb|lib|obj|ilk|exp|idb)$' -and $relative -cne 'tools/qa_coc/dist/ModOpsQACoc.dll') -or
+                  $relative -match '\.(ess|skse|log|dmp|tmp|bak|old)$' -or
                   $relative -match '\.(esp|esm|esl|bsa|ba2|zip|7z|rar|tar|gz|xz|bz2|zst|tgz|tbz|tbz2|cab|iso|omod|fomod|pak|vpk|pyc|pyo|strings|dlstrings|ilstrings|pex|psc|dds|nif)$' -or
                   $relative -ieq 'config/local-settings.json' -or
+                  ($relative -match '(^|/)local-settings(?:[.-][^/]*)?$' -and $relative -cne 'config/local-settings.example.json') -or
                   $relative -match '(^|/)(skyrim|bethesda)[^/]*\.(txt|strings|dlstrings|ilstrings)$') { continue }
               if ($included.ContainsKey($relative)) { throw "Duplicate release path: $relative" }
               $outEntry = $zip.CreateEntry($relative, [IO.Compression.CompressionLevel]::Optimal)
@@ -185,13 +189,18 @@ jobs:
               if ($name -cne 'DragonBreak.exe' -and -not $tracked.Contains($name)) {
                 throw "Untracked release content: $name"
               }
-              if ($name -notmatch '^(DragonBreak\.exe|go\.cmd|README\.md|LICENSE|tools/.+|config/.+|docs/.+)$') {
+              if ($name -cnotmatch '^(DragonBreak\.exe|go\.cmd|README\.md|LICENSE(?:[.-][^/]+)?|tools/.+|config/.+|docs/.+)$') {
                 throw "Not on release allowlist: $name"
               }
-              if ($name -match '(^|/)(__pycache__|bin|obj|\.pi|\.git|tests|archives?)(/|$)' -or
+              if ($name -cne 'DragonBreak.exe' -and (
+                  $name -match '(^|/)(__pycache__|bin|obj|build|out|artifacts|\.pi|\.git|tests|archives?|downloads?|saves?|logs?|backups?|profiles|overwrite|mods|data|modops-worldqa)(/|$)' -or
+                  ($name -match '(^|/)dist(/|$)' -and $name -cne 'tools/qa_coc/dist/ModOpsQACoc.dll') -or
+                  ($name -match '\.(exe|dll|pdb|lib|obj|ilk|exp|idb)$' -and $name -cne 'tools/qa_coc/dist/ModOpsQACoc.dll') -or
+                  $name -match '\.(ess|skse|log|dmp|tmp|bak|old)$' -or
                   $name -match '\.(esp|esm|esl|bsa|ba2|zip|7z|rar|tar|gz|xz|bz2|zst|tgz|tbz|tbz2|cab|iso|omod|fomod|pak|vpk|pyc|pyo|strings|dlstrings|ilstrings|pex|psc|dds|nif)$' -or
                   $name -ieq 'config/local-settings.json' -or
-                  $name -match '(^|/)(skyrim|bethesda)[^/]*\.(txt|strings|dlstrings|ilstrings)$') {
+                  ($name -match '(^|/)local-settings(?:[.-][^/]*)?$' -and $name -cne 'config/local-settings.example.json') -or
+                  $name -match '(^|/)(skyrim|bethesda)[^/]*\.(txt|strings|dlstrings|ilstrings)$')) {
                 throw "Forbidden release content: $name"
               }
               if ($names.ContainsKey($name)) { throw "Duplicate archive entry: $name" }
@@ -199,7 +208,12 @@ jobs:
             }
           } finally { $zip.Dispose() }
           foreach ($required in @('DragonBreak.exe', 'go.cmd', 'tools/modops.py',
-                                  'tools/launcher/build.ps1', 'config/local-settings.example.json', 'README.md')) {
+                                  'tools/launcher/build.ps1', 'config/local-settings.example.json', 'README.md',
+                                  'tools/qa_coc/ModOpsQACoc.cpp', 'tools/qa_coc/PCH.h',
+                                  'tools/qa_coc/CMakeLists.txt', 'tools/qa_coc/vcpkg.json',
+                                  'tools/qa_coc/build.ps1', 'tools/qa_coc/README.md',
+                                  'tools/qa_coc/LICENSE', 'tools/qa_coc/dist/ModOpsQACoc.dll',
+                                  'tools/MO2-API-BRIDGE-LICENSE.txt')) {
             if (-not $names.ContainsKey($required)) { throw "Missing release content: $required" }
           }
           if (@($names.Keys | Where-Object { $_ -like 'docs/*' }).Count -eq 0) { throw 'No docs packaged' }
@@ -236,5 +250,5 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           $ErrorActionPreference = 'Stop'
-          & gh release create $env:RELEASE_TAG $env:RELEASE_ZIP $env:RELEASE_SHA256 --verify-tag --title ("Dragon Break Workshop " + $env:RELEASE_TAG) --generate-notes
+          & gh release create $env:RELEASE_TAG $env:RELEASE_ZIP $env:RELEASE_SHA256 --verify-tag --title ("Dragon Break Workshop " + $env:RELEASE_TAG) --notes ("Build SHA: " + $env:RELEASE_SHA) --generate-notes
           if ($LASTEXITCODE -ne 0) { throw 'GitHub release creation or upload failed' }

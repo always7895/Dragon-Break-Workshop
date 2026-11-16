@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import textwrap
 import unittest
 
 REPO = pathlib.Path(__file__).resolve().parents[1]
@@ -25,6 +26,123 @@ class ReleasePipelineContract(unittest.TestCase):
         cls.release = RELEASE.read_text(encoding="utf-8")
         cls.ci = CI.read_text(encoding="utf-8")
         cls.build = BUILD.read_text(encoding="utf-8-sig")
+        # Parse the named YAML steps' literal run blocks using their indentation;
+        # no YAML dependency and no workflow commands are executed.
+        cls.steps = {}
+        for block in re.split(r"(?m)^      - name: ", cls.release)[1:]:
+            name, body = block.split("\n", 1)
+            run = re.search(r"(?m)^        run: \|\n((?:          [^\n]*(?:\n|$)|\n)+)", body)
+            if run:
+                cls.steps[name] = textwrap.dedent(run.group(1))
+
+    def source_policy(self, step_name, variable):
+        step = self.steps[step_name]
+        allow = re.search(rf"\${variable} -cnotmatch '([^']+)'", step)
+        self.assertIsNotNone(allow)
+        # Read the actual PowerShell deny regexes and exact-path exceptions,
+        # rather than maintaining a second copy of the packaging policy.
+        denies = re.findall(
+            rf"\${variable} -match '([^']+)'(?: -and \${variable} -cne '([^']+)')?",
+            step[allow.end():])
+        self.assertGreaterEqual(len(denies), 6)
+        return allow.group(1), denies
+
+    @staticmethod
+    def included_by_policy(path, allow, denies):
+        return bool(re.search(allow, path)) and not any(
+            re.search(pattern, path, re.I) and path != exception
+            for pattern, exception in denies)
+
+    def test_package_and_verify_path_policies_include_sources_and_exclude_live_artifacts(self):
+        package = self.source_policy("Package allowlisted source files", "relative")
+        verify = self.source_policy("Verify archive contents and embedded tag SHA", "name")
+        self.assertEqual(package[1], verify[1])
+        allowed = (
+            "go.cmd", "README.md", "LICENSE", "LICENSE.txt", "LICENSE-MIT",
+            "tools/modops.py", "tools/launcher/Program.cs", "tools/launcher/build.ps1",
+            "tools/qa_coc/ModOpsQACoc.cpp", "tools/qa_coc/PCH.h",
+            "tools/qa_coc/CMakeLists.txt", "tools/qa_coc/vcpkg.json",
+            "tools/qa_coc/build.ps1", "tools/qa_coc/README.md", "tools/qa_coc/LICENSE",
+            "tools/qa_coc/dist/ModOpsQACoc.dll", "tools/MO2-API-BRIDGE-LICENSE.txt",
+            "config/modlist-catalog.json", "config/local-settings.example.json",
+            "docs/LOCALIZATION.md")
+        forbidden = (
+            ".pi/HANDOFF.md", "tests/test_release_pipeline.py", "DragonBreak.exe",
+            "config/local-settings.json", "config/local-settings.json.bak",
+            "tools/local-settings.json", "tools/launcher/bin/DragonBreak.exe",
+            "tools/qa_coc/build/CMakeCache.txt", "tools/qa_coc/out/generated.cpp",
+            "tools/qa_coc/dist/other.dll", "tools/qa_coc/dist/ModOpsQACoc.pdb",
+            "tools/qa_coc/dist/README.md", "tools/unexpected.dll", "tools/build.pdb",
+            "tools/__pycache__/modops.pyc", "tools/tests/fixture.py",
+            "tools/.pi/task.md", "tools/artifacts/results.json",
+            "config/saves/owner.ess", "docs/saves/owner.skse", "tools/save.ess",
+            "tools/save.skse", "tools/logs/run.json", "tools/crash.log",
+            "tools/save-backups.zip", "tools/backups/manifest.json",
+            "docs/modops-worldqa/run/modops-world.json", "tools/crash.dmp",
+            "tools/archives/mod.7z", "config/downloads/mod.rar",
+            "docs/Data/Dialogue.txt", "docs/Skyrim_English.txt",
+            "docs/Bethesda.txt", "config/Skyrim_English.strings",
+            "tools/Translations/Skyrim.dlstrings", "docs/book.ilstrings",
+            "tools/mods/Generated CHT/ModOps - CHT Fill.esp",
+            "config/generated.esl", "tools/patch.esm", "tools/game.bsa",
+            "tools/game.ba2", "docs/script.pex", "docs/script.psc")
+        for policy_name, policy in (("package", package), ("verify", verify)):
+            for path in allowed:
+                with self.subTest(policy=policy_name, allowed=path):
+                    self.assertTrue(self.included_by_policy(path, *policy))
+            for path in forbidden:
+                if policy_name == "verify" and path == "DragonBreak.exe":
+                    continue  # Built launcher is the verifier's explicit exception.
+                with self.subTest(policy=policy_name, forbidden=path):
+                    self.assertFalse(self.included_by_policy(path, *policy))
+        verify_script = self.steps["Verify archive contents and embedded tag SHA"]
+        self.assertIn("$name -cne 'DragonBreak.exe' -and (", verify_script)
+        for path in allowed:
+            if path.startswith("tools/qa_coc/") or path == "tools/MO2-API-BRIDGE-LICENSE.txt":
+                self.assertIn("'" + path + "'", verify_script)
+
+    @unittest.skipUnless(shutil.which("git"), "Git unavailable for read-only tree audit")
+    def test_current_tag_source_tree_keeps_all_shipped_source_and_licenses(self):
+        tree = subprocess.run(
+            ["git", "ls-tree", "-rz", "--name-only", "HEAD"], cwd=REPO,
+            capture_output=True, text=True, timeout=30, check=True).stdout.split("\0")
+        policy = self.source_policy("Package allowlisted source files", "relative")
+        shipped = [path for path in tree if path.startswith(("tools/", "config/", "docs/"))
+                   or path in ("go.cmd", "README.md") or path.startswith("LICENSE")]
+        self.assertTrue(shipped)
+        self.assertIn("tools/qa_coc/dist/ModOpsQACoc.dll", shipped)
+        for path in shipped:
+            with self.subTest(tracked_source=path):
+                self.assertTrue(self.included_by_policy(path, *policy))
+
+    def test_release_assets_title_and_build_sha_notes(self):
+        package = self.steps["Package allowlisted source files"]
+        self.assertIn('("DragonBreak-Workshop-" + $tag + ".zip")', package)
+        self.assertIn("$shaPath = $zipPath + '.sha256'", package)
+        publish = self.steps["Publish GitHub Release"]
+        create = re.findall(r"(?m)^& gh release create (.+)$", publish)
+        self.assertEqual(1, len(create))
+        args, options = create[0].split(" --verify-tag", 1)
+        self.assertEqual("$env:RELEASE_TAG $env:RELEASE_ZIP $env:RELEASE_SHA256", args)
+        self.assertIn('--title ("Dragon Break Workshop " + $env:RELEASE_TAG)', options)
+        self.assertIn('--notes ("Build SHA: " + $env:RELEASE_SHA)', options)
+        self.assertIn("--generate-notes", options)
+        self.assertNotIn("gh release upload", publish)
+        self.assertNotIn("--notes-file", publish)
+
+    @unittest.skipUnless(shutil.which("powershell.exe"), "PowerShell 5.1 unavailable")
+    def test_workflow_run_blocks_parse_without_executing(self):
+        for name, script in self.steps.items():
+            # ParseInput only: no build, download, git archive, tag or publication.
+            literal = script.replace("'", "''")
+            command = ("$err=$null; [void][Management.Automation.Language.Parser]::ParseInput('"
+                       + literal + "',[ref]$null,[ref]$err); "
+                       "if($err){ $err | Out-String | Write-Output; exit 1 }")
+            with self.subTest(step=name):
+                parsed = subprocess.run(
+                    ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command],
+                    capture_output=True, text=True, timeout=30)
+                self.assertEqual(0, parsed.returncode, parsed.stdout + parsed.stderr)
 
     def test_triggers_runner_and_token(self):
         self.assertRegex(self.release, r"(?m)^  push:\s*$")
