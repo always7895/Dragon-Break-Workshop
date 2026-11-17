@@ -133,21 +133,26 @@ class ActionQAOffline(unittest.TestCase):
                 if case["fault"] != "deadline":
                     self.assertLess(result["elapsed_s"], 90)
 
-    def test_sprint_missing_reply_fails_without_retrying_the_action(self):
+    def test_sprint_timeout_reissues_while_keys_are_held(self):
+        from types import SimpleNamespace
         real_request = Bridge.request
         missed = []
         def request(bridge, command, *, guard=None, timeout=3):
-            if command == "state" and bridge.state["sprinting"]:
+            if command == "state" and bridge.state["sprinting"] and not missed:
                 missed.append(timeout)
                 bridge.clock.sleep(timeout)
                 raise wq.NativeQAError("NATIVE_REPLY_TIMEOUT")
             return real_request(bridge, command, guard=guard, timeout=timeout)
-        with mock.patch.object(Bridge, "request", request):
+        def await_state(bridge, reply, predicate, **kwargs):
+            adapter = SimpleNamespace(clock=bridge.clock.monotonic, sleep=bridge.clock.sleep,
+                                      request=bridge.request)
+            return wq.NativeQAControl.await_state(adapter, reply, predicate, **kwargs)
+        with mock.patch.object(Bridge, "request", request), mock.patch.object(Bridge, "await_state", await_state):
             result, sender, _ = self.run_actions()
-        self.assertEqual("UNVERIFIED", result["status"], result)
-        self.assertEqual("NATIVE_REPLY_TIMEOUT", result["reason"])
+        self.assertEqual("PASS", result["status"], result)
         self.assertEqual([wq.NATIVE_REQUEST_TIMEOUT_S], missed)
         self.assertEqual(1, sender.events.count(["W", "LAlt"]))
+        self.assertIs(result["groups"][1]["during"]["sprinting"], True)
 
     def test_three_to_five_second_replies_pass_all_action_groups_with_latency_evidence(self):
         real_request = Bridge.request
@@ -167,6 +172,27 @@ class ActionQAOffline(unittest.TestCase):
                 self.assertEqual(seconds, result["native_latency"]["max_s"])
                 self.assertEqual(seconds, result["native_latency"]["p50_s"])
                 self.assertIs(result["groups"][1]["during"]["sprinting"], True)
+
+    def test_sprint_persistent_timeout_stays_unverified(self):
+        from types import SimpleNamespace
+        real_request = Bridge.request
+        missed = []
+        def request(bridge, command, *, guard=None, timeout=3):
+            if command == "state" and bridge.state["sprinting"]:
+                missed.append(timeout)
+                bridge.clock.sleep(timeout)
+                raise wq.NativeQAError("NATIVE_REPLY_TIMEOUT")
+            return real_request(bridge, command, guard=guard, timeout=timeout)
+        def await_state(bridge, reply, predicate, **kwargs):
+            adapter = SimpleNamespace(clock=bridge.clock.monotonic, sleep=bridge.clock.sleep,
+                                      request=bridge.request)
+            return wq.NativeQAControl.await_state(adapter, reply, predicate, **kwargs)
+        with mock.patch.object(Bridge, "request", request), mock.patch.object(Bridge, "await_state", await_state):
+            result, sender, _ = self.run_actions()
+        self.assertEqual("UNVERIFIED", result["status"], result)
+        self.assertEqual("NATIVE_STATE_UNVERIFIED", result["reason"])
+        self.assertEqual(2, len(missed))
+        self.assertEqual(1, sender.events.count(["W", "LAlt"]))
 
     def test_order_empty_left_block_then_flames_and_final_restore(self):
         result, sender, bridge = self.run_actions()

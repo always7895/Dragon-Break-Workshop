@@ -2,7 +2,9 @@
 
 import hashlib
 import json
+import os
 import re
+import subprocess
 import time
 import unittest
 from pathlib import Path
@@ -36,7 +38,7 @@ class QACocForkOffline(FakeMO2, unittest.TestCase):
 
     def test_native_source_uses_nonblocking_task_queues_and_one_shot_latch(self):
         src = wq.QA_COC_SOURCE.read_text(encoding="utf-8")
-        for required in ("kDataLoaded", "AddTask(", "AddUITask(", "AwaitMainMenu",
+        for required in ("kDataLoaded", "AddUITask(", "AwaitMainMenu",
                          "AwaitConsole", "Submitting", "QA_MENU_NOT_READY",
                          "QA_CONSOLE_NOT_READY", "COC_SUBMITTED", "GetCurrentThreadId",
                          "std::chrono::seconds(180)", "compare_exchange_strong"):
@@ -86,15 +88,15 @@ class QACocForkOffline(FakeMO2, unittest.TestCase):
                          'requestPath', 'lastRequest', 'id.size() != 32',
                          '0x12EB7', '0x12FCD', 'left ? 0x13F43 : 0x13F42'):
             self.assertIn(required, src)
-        control = src.split('    void PollControl()', 1)[1].split('    void PostControl()', 1)[0]
+        control = src.split('    ControlResult BuildControlReply(', 1)[1].split('    void PostControl()', 1)[0]
         self.assertNotIn('sleep_for', control)
         self.assertNotIn('AddTask', control)
         self.assertNotIn('ExecuteCommand(', src)
 
     def test_native_reply_publication_only_consumes_after_success(self):
         src = wq.QA_COC_SOURCE.read_text(encoding="utf-8")
-        publish = src.split('    bool PublishControlReply()', 1)[1].split('    void PollControl()', 1)[0]
-        poll = src.split('    void PollControl()', 1)[1].split('    void PostControl()', 1)[0]
+        publish = src.split('    bool PublishControlReply()', 1)[1].split('    ControlResult BuildControlReply(', 1)[0]
+        poll = src.split('    void PostControl()', 1)[1].split('    void Stop(', 1)[0]
         self.assertIn('QA_CONTROL_REPLY_MOVE_FAILED', publish)
         self.assertIn('QA_CONTROL_REPLY_WRITE_FAILED', publish)
         self.assertLess(publish.index('if (!::MoveFileExW'), publish.index('lastRequest = pendingRequest'))
@@ -102,12 +104,120 @@ class QACocForkOffline(FakeMO2, unittest.TestCase):
         self.assertNotIn('MOVEFILE_REPLACE_EXISTING', publish)
         self.assertIn('if (id == pendingRequest) { PublishControlReply(); return; }', poll)
         self.assertNotIn('lastRequest = id', poll)
-        self.assertIn('pendingBody = body', poll)
+        self.assertIn('pendingBody = completedControl->body', poll)
+
+    def test_control_dispatch_supersedes_stalled_requests_without_worker_game_access(self):
+        src = wq.QA_COC_SOURCE.read_text(encoding="utf-8")
+        poster = src.split('    void PostControl()', 1)[1].split('    void Stop(', 1)[0]
+        queued = poster.split('taskInterface->AddUITask(', 1)[1]
+        self.assertIn('if (controlPending && controlQueuedId == id) samePending = true;', poster)
+        self.assertIn('if (samePending)', poster)
+        self.assertIn('generation = ++controlGeneration', poster)
+        self.assertIn('generation != controlGeneration', queued)
+        self.assertIn('generation == controlGeneration', queued)
+        self.assertIn('lock(controlResultMutex)', poster)
+        self.assertIn('lock(controlResultMutex)', queued)
+        self.assertLess(queued.index('tid != uiThreadId.load()'), queued.index('BuildControlReply('))
+        self.assertNotIn('RE::', poster.split('taskInterface->AddUITask(', 1)[0])
+        self.assertNotIn('GetSingleton(', poster.split('taskInterface->AddUITask(', 1)[0])
+        for event in ('QA_CONTROL_REQUEST_SEEN', 'QA_CONTROL_TASK_QUEUED', 'QA_CONTROL_TASK_RUN', 'QA_CONTROL_PENDING',
+                      'QA_CONTROL_PENDING_SUPERSEDED', 'QA_CONTROL_TASK_SUPERSEDED'):
+            self.assertIn(event, poster)
+        self.assertIn('run_to_publish_ms', src)
+
+    def test_native_dispatch_stalled_old_task_and_thread_guard(self):
+        vcvars = Path('C:/Program Files (x86)/Microsoft Visual Studio/2022/BuildTools/VC/Auxiliary/Build/vcvars64.bat')
+        compiler = vcvars.parents[2]/'Tools/MSVC/14.44.35207/bin/Hostx64/x64/cl.exe'
+        if not vcvars.is_file() or not compiler.is_file():
+            self.skipTest('Pinned MSVC Build Tools not available for native dispatch fixture')
+        src = wq.QA_COC_SOURCE.read_text(encoding='utf-8')
+        post = 'void PostControl()' + src.split('    void PostControl()', 1)[1].split('    void Stop(', 1)[0]
+        harness = r'''
+#include <Windows.h>
+#include <atomic>
+#include <chrono>
+#include <filesystem>
+#include <fstream>
+#include <functional>
+#include <mutex>
+#include <optional>
+#include <string>
+#include <vector>
+using Clock = std::chrono::steady_clock;
+namespace SKSE { namespace log { template<class... T> void info(const char*, T&&...) {} template<class... T> void error(const char*, T&&...) {} } }
+void Log(const char*) {}
+struct Tasks { std::vector<std::function<void()>> queue; void AddUITask(std::function<void()> t) { queue.push_back(std::move(t)); } } tasks;
+Tasks* taskInterface = &tasks;
+bool controlPending = false;
+std::uint64_t controlGeneration = 0;
+std::string controlQueuedId;
+std::atomic<bool> controlThreadWarned{false}, controlExpired{false};
+std::atomic<DWORD> uiThreadId{0};
+DWORD pluginThreadId = 0;
+std::filesystem::path requestPath;
+std::string lastRequest, pendingRequest, pendingCommand, pendingBody;
+bool pendingOK = false;
+struct ControlResult { std::string id, command, body; bool ok; Clock::time_point seen, queued, run; };
+std::mutex controlResultMutex;
+std::optional<ControlResult> completedControl;
+Clock::time_point pendingRun{};
+std::vector<std::string> processed, published;
+bool PublishControlReply() { lastRequest=pendingRequest; published.push_back(pendingRequest); pendingRequest.clear(); return true; }
+ControlResult BuildControlReply(const std::string& id, const std::string& command, Clock::time_point seen, Clock::time_point queued, Clock::time_point run) {
+    processed.push_back(id); return {id,command,"{}",true,seen,queued,run};
+}
+''' + post + r'''
+int main(int argc, char** argv) {
+    if (argc != 2) return 1;
+    requestPath = argv[1]; uiThreadId = GetCurrentThreadId(); pluginThreadId = GetCurrentThreadId();
+    const std::string a(32,'a'), b(32,'b'), c(32,'c');
+    auto write = [](const std::string& id) { std::ofstream f(requestPath); f << id << " state\n"; };
+    write(a); PostControl();
+    if (tasks.queue.size()!=1 || !processed.empty()) return 2;
+    write(b); PostControl();
+    if (tasks.queue.size()!=2 || !processed.empty()) return 3;
+    tasks.queue[0]();
+    if (!processed.empty()) return 4;
+    tasks.queue[1]();
+    if (processed.size()!=1 || processed[0]!=b) return 5;
+    PostControl();
+    if (published.size()!=1 || published[0]!=b) return 6;
+    uiThreadId=0; write(c); PostControl();
+    if (tasks.queue.size()!=3) return 7;
+    tasks.queue[2]();
+    if (processed.size()!=1 || controlPending) return 8;
+    uiThreadId=GetCurrentThreadId()+1; PostControl();
+    if (tasks.queue.size()!=4) return 9;
+    tasks.queue[3]();
+    if (processed.size()!=1 || controlPending) return 10;
+    uiThreadId=GetCurrentThreadId(); PostControl();
+    if (tasks.queue.size()!=5) return 11;
+    tasks.queue[4](); PostControl();
+    if (processed.size()!=2 || processed[1]!=c || published.size()!=2 || published[1]!=c) return 12;
+    return 0;
+}
+'''
+        source, exe = self.base/'dispatch-fixture.cpp', self.base/'dispatch-fixture.exe'
+        source.write_text(harness, encoding='utf-8')
+        setup = subprocess.run([os.environ['COMSPEC'], '/d', '/c', 'call', str(vcvars),
+                                '10.0.26100.0', '-vcvars_ver=14.44.35207', '>nul', '&&', 'set'], cwd=self.base,
+                               capture_output=True, text=True, timeout=120)
+        self.assertEqual(0, setup.returncode, setup.stderr)
+        env = dict(os.environ)
+        for line in setup.stdout.splitlines():
+            if '=' in line and not line.startswith('='):
+                name, value = line.split('=', 1)
+                env[name] = value
+        built = subprocess.run([str(compiler), '/nologo', '/std:c++17', '/EHsc', '/Fe:' + str(exe), str(source)],
+                               cwd=self.base, env=env, capture_output=True, text=True, timeout=120)
+        self.assertEqual(0, built.returncode, built.stdout + built.stderr)
+        run = subprocess.run([str(exe), str(self.base/'request.txt')], capture_output=True, text=True, timeout=10)
+        self.assertEqual(0, run.returncode, run.stdout + run.stderr)
 
     def test_no_task_requeues_itself_while_skse_drains_the_queue(self):
-        """SKSE BSTaskPool::ProcessTasks drains the queue until empty.
+        """SKSE's task and UI queues drain until empty.
 
-        A Poll -> AddTask(Poll) cycle would busy-loop on the game thread.
+        A Poll -> queued Poll cycle would busy-loop on the game thread.
         An external clock/event poster must initiate each subsequent check.
         """
         src = wq.QA_COC_SOURCE.read_text(encoding="utf-8")
@@ -122,8 +232,10 @@ class QACocForkOffline(FakeMO2, unittest.TestCase):
         self.assertNotIn("AddTask(", poll)
         self.assertNotIn("PostPoll(", poll)
         self.assertNotIn("sleep_for(", poll)
-        self.assertIn("pollPending.compare_exchange_strong", post_poll)
-        self.assertIn("taskInterface->AddTask(", post_poll)
+        self.assertIn("pollPending && now - pollQueuedAt < std::chrono::seconds(1)", post_poll)
+        self.assertIn("generation != pollGeneration", post_poll)
+        self.assertIn("taskInterface->AddUITask(", post_poll)
+        self.assertIn("GetCurrentThreadId() != pluginThreadId", post_poll)
         self.assertIn("std::thread poster(", poster)
         self.assertIn("PostPoll();", poster)
         self.assertIn("std::this_thread::sleep_for(", poster)

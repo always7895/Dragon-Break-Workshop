@@ -1428,7 +1428,8 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive,
             if name == "flames":
                 return s.get("casting_flames") is True
             return type(s.get("attack_state")) is int and s["attack_state"] > 0
-        row["during"] = state(predicate=active, observe_timeout=9.5 if row["name"] == "jump_sprint" else 12)
+        row["during"] = state(predicate=active, observe_timeout=9.5 if row["name"] == "jump_sprint" else 12,
+                              retry_timeouts=row["name"] == "jump_sprint")
 
     def aim_safely():
         current = state()

@@ -16,18 +16,17 @@ GPL-3.0-or-later.
   await a visible Console and valid GFx movie, set `coc riverwood` and send
   exactly one synthetic Enter on the SKSE UI task queue. No sleeping in
   game/UI tasks, no blind Escape/Grave, no retry.
-- **fix1 scheduling:** SKSE64's `BSTaskPool::ProcessTasks` drains its task
-  queue **until empty** (see
-  [Hooks_Threads.cpp](https://github.com/ianpatt/skse64/blob/25b72352/skse64/Hooks_Threads.cpp)).
-  Therefore `Poll()` must **never enqueue itself**. A
-  `MenuOpenCloseEvent` sink gives positive MainMenu/Console opening signals,
-  and one narrowly scoped detached clock-poster sleeps 100 ms between checks.
-  That poster only reads atomics and enqueues at most one outstanding SKSE
-  `AddTask(Poll)`; it never touches game state or UI/movie objects. Each
-  callback returns control to the game before another clock interval.
-  The COC state machine expires after 180 seconds. The same external timer
-  services the action-state channel for at most 900 seconds, then queues a
-  failsafe restoration on the main thread.
+- **Scheduling:** an external poster sleeps 100 ms between checks. It reads
+  and validates requests, queues state work to `AddUITask`, and publishes
+  completed replies; it never reads game objects. UI callbacks verify their
+  thread matches both plugin initialization and the COC UI anchor before
+  accessing game state. A later nonce supersedes a stalled older task, which
+  must not execute after supersession. Request-seen, queue, execution and
+  publication timestamps expose queue and reply delay. The menu poll also
+  runs on the checked UI thread without re-queuing from inside itself; its
+  generation guard retries a dropped task at most once per second. The COC
+  state machine expires after 180 seconds; the timer stops after 900 seconds
+  and queues a thread-checked failsafe restoration.
 - Fail closed after 180 seconds with `QA_MENU_NOT_READY` or
   `QA_CONSOLE_NOT_READY`. The Python guarded rescue remains separately gated.
 - Every transition is logged via SKSE to `SKSE/ModOpsQACoc.log` with timestamps
@@ -43,9 +42,9 @@ GPL-3.0-or-later.
   request. Each step and readback is logged; restoration verifies the original
   values before owned-process shutdown. Original equipment uses form IDs so
   the disposable save/reload cannot leave stale pointers.
-- Python exercises actions only after guarded walking. Inputs require the
+- Python exercises actions at arrival, restores native state, then walks. Inputs require the
   owned main window and standard bindings; attacks/casting require skyward
-  aim without an actor target and no combat. Native readbacks, responsive/alive
+  aim away from actor targets and no combat. Native readbacks, responsive/alive
   process, fresh runtime logs and a short frame sequence establish observed
   stability. Animation appearance remains `REVIEW_REQUIRED`; damage, stamina
   and magicka balance are outside this protected QA run. No full suite or
@@ -71,9 +70,9 @@ GPL-3.0-or-later.
   local compiler is MSVC 19.44; the verified source is built locally to
   avoid ABI mismatch.
 - Built artifact SHA-256:
-  `075df20df5ee0d4ce61726e86af2b4b94b207474959ed6ce83c194228eb60628`.
+  `e68979fafc22b3cd83d4375b3413053f67742da34d165f7dec1d48a32d62e27f`.
   Source SHA-256:
-  `3033d7cc603c6008895f66c1cfc9c1060e8b41d61bce8c4e4fa949545a2821c6`.
+  `d58094f4b2c1007f0a5097c057a4aa5d1a95d8e71d64b1cf820bfcfbfab4e711`.
 
 Build: `powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/qa_coc/build.ps1`.
 Dependencies are cached outside the Git working tree at

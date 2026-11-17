@@ -11,6 +11,8 @@
 #include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <mutex>
+#include <optional>
 #include <sstream>
 #include <system_error>
 #include <thread>
@@ -32,17 +34,33 @@ namespace
     };
 
     std::atomic<Phase> phase{ Phase::Idle };
-    std::atomic<bool> pollPending{ false };
+    std::mutex pollMutex;
+    bool pollPending = false;
+    std::uint64_t pollGeneration = 0;
+    Clock::time_point pollQueuedAt{};
     std::atomic<bool> entered{ false };
     Clock::time_point deadline{};
     const SKSE::TaskInterface* taskInterface = nullptr;
     bool menuSinkInstalled = false;  // accessed only by the game task
-    std::atomic<bool> controlPending{ false };
+    bool controlPending = false;  // protected by controlResultMutex
+    std::uint64_t controlGeneration = 0;
+    std::string controlQueuedId;
+    std::atomic<bool> controlThreadWarned{ false };
     std::atomic<bool> controlExpired{ false };
     std::filesystem::path requestPath, replyPath;
     std::string lastRequest;
     std::string pendingRequest, pendingCommand, pendingBody;
     bool pendingOK = false;
+    std::atomic<DWORD> uiThreadId{ 0 };
+    DWORD pluginThreadId = 0;
+    struct ControlResult {
+        std::string id, command, body;
+        bool ok;
+        Clock::time_point seen, queued, run;
+    };
+    std::mutex controlResultMutex;
+    std::optional<ControlResult> completedControl;
+    Clock::time_point pendingRun{};
 
     struct OriginalState {
         bool captured = false, god = false, tutorials = false, knowsFlames = false;
@@ -58,7 +76,7 @@ namespace
         SKSE::log::info("event={} tid={}", event, ::GetCurrentThreadId());
     }
 
-    // Every function below that touches RE is called exclusively by AddTask.
+    // Player and UI game objects are touched only by thread-checked UI tasks.
     // The PID-scoped, nonce-correlated local protocol has no arbitrary console
     // command, form id, path, actor or world-edit argument.
     auto* Sword() { return RE::TESForm::LookupByID<RE::TESObjectWEAP>(0x12EB7); }
@@ -196,25 +214,14 @@ namespace
             return false;
         }
         lastRequest = pendingRequest;
-        SKSE::log::info("event=QA_CONTROL_REPLY request={} command={} ok={} tid={}",
-                        pendingRequest, pendingCommand, pendingOK, ::GetCurrentThreadId());
+        SKSE::log::info("event=QA_CONTROL_REPLY request={} command={} ok={} tid={} run_to_publish_ms={}",
+                        pendingRequest, pendingCommand, pendingOK, ::GetCurrentThreadId(),
+                        std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now()-pendingRun).count());
         pendingRequest.clear(); pendingCommand.clear(); pendingBody.clear();
         return true;
     }
-    void PollControl() {
-        if (requestPath.empty() || controlExpired.load()) return;
-        std::error_code ec;
-        if (!std::filesystem::is_regular_file(requestPath, ec) || std::filesystem::file_size(requestPath, ec) > 128) return;
-        std::string id, command, extra;
-        { std::ifstream input(requestPath); input >> id >> command >> extra; }
-        if (id.size() != 32 || !extra.empty() || id == lastRequest ||
-            id.find_first_not_of("0123456789abcdef") != std::string::npos) return;
-        if (command != "prepare" && command != "state" && command != "flames" &&
-            command != "equipment_restore" && command != "restore") return;
-        if (id == pendingRequest) { PublishControlReply(); return; }
-        // A timed-out caller can submit a different command (notably restore).
-        // Drop its predecessor's unpublished reply without re-executing it.
-        pendingRequest.clear(); pendingCommand.clear(); pendingBody.clear();
+    ControlResult BuildControlReply(const std::string& id, const std::string& command,
+                                    Clock::time_point seen, Clock::time_point queued, Clock::time_point run) {
         auto* player = RE::PlayerCharacter::GetSingleton();
         auto* ui = RE::UI::GetSingleton();
         const bool ready = player && player->GetParentCell() && player->Is3DLoaded() && ui &&
@@ -262,13 +269,94 @@ namespace
             original.equipmentRestored, !original.captured,
             ui && (ui->GameIsPaused() || ui->IsMenuOpen(RE::MessageBoxMenu::MENU_NAME) || ui->IsMenuOpen(RE::Console::MENU_NAME)),
             original.god, original.tutorials, original.right, original.left);
-        pendingRequest = id; pendingCommand = command; pendingBody = body; pendingOK = ok;
-        PublishControlReply();
+        return { id, command, body, ok, seen, queued, run };
     }
     void PostControl() {
-        bool expected = false;
-        if (taskInterface && controlPending.compare_exchange_strong(expected, true))
-            taskInterface->AddTask([] { PollControl(); controlPending.store(false); });
+        if (!taskInterface || requestPath.empty() || controlExpired.load()) return;
+        {
+            std::lock_guard<std::mutex> lock(controlResultMutex);
+            if (completedControl) {
+                pendingRequest = completedControl->id; pendingCommand = completedControl->command;
+                pendingBody = completedControl->body; pendingOK = completedControl->ok;
+                pendingRun = completedControl->run; completedControl.reset();
+            }
+        }
+        std::error_code ec;
+        if (!std::filesystem::is_regular_file(requestPath, ec) || std::filesystem::file_size(requestPath, ec) > 128) return;
+        std::string id, command, extra;
+        { std::ifstream input(requestPath); input >> id >> command >> extra; }
+        if (id.size() != 32 || !extra.empty() || id.find_first_not_of("0123456789abcdef") != std::string::npos) return;
+        if (command != "prepare" && command != "state" && command != "flames" &&
+            command != "equipment_restore" && command != "restore") return;
+        static std::string seenId;
+        static Clock::time_point seenAt{};
+        static Clock::time_point pendingNoticeAt{};
+        if (id != seenId) {
+            seenId = id; seenAt = Clock::now();
+            SKSE::log::info("event=QA_CONTROL_REQUEST_SEEN request={} command={} tid={}", id, command, ::GetCurrentThreadId());
+        }
+        if (id == pendingRequest) { PublishControlReply(); return; }
+        if (id == lastRequest) return;
+        std::uint64_t generation = 0;
+        std::string superseded;
+        bool samePending = false;
+        {
+            std::lock_guard<std::mutex> lock(controlResultMutex);
+            if (controlPending && controlQueuedId == id) samePending = true;
+            else {
+                if (controlPending) superseded = controlQueuedId;
+                controlQueuedId = id;
+                generation = ++controlGeneration;
+                controlPending = true;
+            }
+        }
+        if (samePending) {
+            const auto now = Clock::now();
+            if (now - pendingNoticeAt >= std::chrono::seconds(1)) {
+                pendingNoticeAt = now;
+                SKSE::log::info("event=QA_CONTROL_PENDING request={} seen_to_now_ms={} tid={}", id,
+                                std::chrono::duration_cast<std::chrono::milliseconds>(now-seenAt).count(), ::GetCurrentThreadId());
+            }
+            return;
+        }
+        if (!superseded.empty())
+            SKSE::log::info("event=QA_CONTROL_PENDING_SUPERSEDED request={} previous={} tid={}", id, superseded, ::GetCurrentThreadId());
+        pendingRequest.clear(); pendingCommand.clear(); pendingBody.clear();
+        const auto queued = Clock::now();
+        SKSE::log::info("event=QA_CONTROL_TASK_QUEUED request={} seen_to_queue_ms={} tid={}", id,
+                        std::chrono::duration_cast<std::chrono::milliseconds>(queued-seenAt).count(), ::GetCurrentThreadId());
+        taskInterface->AddUITask([id, command, seen = seenAt, queued, generation] {
+            const auto run = Clock::now();
+            {
+                std::lock_guard<std::mutex> lock(controlResultMutex);
+                if (generation != controlGeneration) {
+                    SKSE::log::info("event=QA_CONTROL_TASK_SUPERSEDED request={} tid={}", id, ::GetCurrentThreadId());
+                    return;
+                }
+            }
+            const auto tid = ::GetCurrentThreadId();
+            SKSE::log::info("event=QA_CONTROL_TASK_RUN request={} queue_to_run_ms={} tid={} expected_tid={}", id,
+                            std::chrono::duration_cast<std::chrono::milliseconds>(run-queued).count(), tid, uiThreadId.load());
+            if (!uiThreadId.load() || tid != uiThreadId.load() || tid != pluginThreadId) {
+                if (!controlThreadWarned.exchange(true)) Log("QA_CONTROL_THREAD_UNVERIFIED");
+                std::lock_guard<std::mutex> lock(controlResultMutex);
+                if (generation == controlGeneration) controlPending = false;
+                return;
+            }
+            controlThreadWarned.store(false);
+            try {
+                auto result = BuildControlReply(id, command, seen, queued, run);
+                std::lock_guard<std::mutex> lock(controlResultMutex);
+                if (generation == controlGeneration) {
+                    completedControl = std::move(result);
+                    controlPending = false;
+                }
+            } catch (const std::exception& ex) {
+                SKSE::log::error("event=QA_CONTROL_TASK_FAILED request={} error={} tid={}", id, ex.what(), tid);
+                std::lock_guard<std::mutex> lock(controlResultMutex);
+                if (generation == controlGeneration) controlPending = false;
+            }
+        });
     }
 
     void Stop(std::string_view reason)
@@ -281,21 +369,30 @@ namespace
 
     void PostPoll()
     {
-        // SKSE BSTaskPool::ProcessTasks drains until EMPTY. Never call this
-        // from Poll(): only event notifications and the EXTERNAL clock poster
-        // may queue a task. pollPending bounds the queue to one outstanding job.
+        // Never call this from Poll(). Retry a dropped/stalled UI task at most
+        // once per second; stale callbacks cannot run a superseded check.
         const auto current = phase.load();
         if (!taskInterface || current == Phase::Idle ||
             current == Phase::Done || current == Phase::Failed) {
             return;
         }
-        bool expected = false;
-        if (pollPending.compare_exchange_strong(expected, true)) {
-            taskInterface->AddTask([] {
-                Poll();
-                pollPending.store(false);
-            });
+        std::uint64_t generation;
+        {
+            std::lock_guard<std::mutex> lock(pollMutex);
+            const auto now = Clock::now();
+            if (pollPending && now - pollQueuedAt < std::chrono::seconds(1)) return;
+            pollPending = true; pollQueuedAt = now; generation = ++pollGeneration;
         }
+        taskInterface->AddUITask([generation] {
+            {
+                std::lock_guard<std::mutex> lock(pollMutex);
+                if (generation != pollGeneration) return;
+            }
+            if (::GetCurrentThreadId() != pluginThreadId) Stop("QA_MENU_NOT_READY game_thread_mismatch");
+            else Poll();
+            std::lock_guard<std::mutex> lock(pollMutex);
+            if (generation == pollGeneration) pollPending = false;
+        });
     }
 
     class MenuSignal final : public RE::BSTEventSink<RE::MenuOpenCloseEvent>
@@ -310,7 +407,8 @@ namespace
                 if (name == RE::MainMenu::MENU_NAME ||
                     name == RE::Console::MENU_NAME) {
                     Log("QA_MENU_OPEN_EVENT");
-                    PostPoll();  // no game/UI object access in this callback
+                    // The external poster schedules the next check; never
+                    // enqueue back into the UI queue from its event callback.
                 }
             }
             return RE::BSEventNotifyControl::kContinue;
@@ -320,19 +418,23 @@ namespace
 
     void StartClockPoster()
     {
-        // Only this detached *timer* thread sleeps. It never accesses UI,
-        // movie, queue state or game objects: it only posts one SKSE task at
-        // a time from outside the main-thread draining callback.
+        // The poster reads requests and publishes replies without touching game
+        // objects. UI work is queued from outside the draining UI callback.
         const auto stopAt = Clock::now() + std::chrono::seconds(900);
         std::thread poster([stopAt] {
             while (Clock::now() < stopAt) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(100));
                 const auto current = phase.load();
-                if (current != Phase::Done && current != Phase::Failed) PostPoll();
                 PostControl();
+                if (current != Phase::Done && current != Phase::Failed) PostPoll();
             }
             controlExpired.store(true);
-            taskInterface->AddTask([] { RestoreAll(); Log("QA_NATIVE_SESSION_EXPIRED"); });
+            taskInterface->AddUITask([] {
+                if (uiThreadId.load() && ::GetCurrentThreadId() == uiThreadId.load() && uiThreadId.load() == pluginThreadId)
+                    RestoreAll();
+                else Log("QA_CONTROL_THREAD_UNVERIFIED");
+                Log("QA_NATIVE_SESSION_EXPIRED");
+            });
         });
         poster.detach();
         Log("QA_CLOCK_POSTER_STARTED");
@@ -340,6 +442,12 @@ namespace
 
     void SubmitOnUI()
     {
+        if (::GetCurrentThreadId() != pluginThreadId) {
+            Stop("QA_CONSOLE_NOT_READY game_thread_mismatch");
+            return;
+        }
+        uiThreadId.store(::GetCurrentThreadId());
+        SKSE::log::info("event=QA_CONTROL_THREAD_ANCHOR ui_tid={} plugin_tid={}", uiThreadId.load(), pluginThreadId);
         // Only UI-task code may touch Scaleform movie objects or synthesize keys.
         if (phase.load() != Phase::Submitting) {
             return;
@@ -431,17 +539,12 @@ namespace
                 if (menu && menu->uiMovie) {
                     Log("QA_CONSOLE_READY");
                     phase.store(Phase::Submitting);
-                    if (auto* tasks = SKSE::GetTaskInterface()) {
-                        tasks->AddUITask([] { SubmitOnUI(); });
-                        Log("QA_SUBMIT_UI_TASK_QUEUED");
-                    } else {
-                        Stop("QA_CONSOLE_NOT_READY ui_task_interface_missing");
-                        return;
-                    }
+                    Log("QA_SUBMIT_UI_TASK_EXECUTING");
+                    SubmitOnUI();  // Poll is already on the verified UI thread.
                 }
             }
         }
-        // Return to BSTaskPool. The event sink / independent clock poster
+        // Return to the UI queue. The event sink / independent clock poster
         // queues subsequent checks AFTER the current task has completed.
     }
 
@@ -477,6 +580,7 @@ namespace
 
 SKSEPluginLoad(const SKSE::LoadInterface* skse)
 {
+    pluginThreadId = ::GetCurrentThreadId();
     SKSE::Init(skse, SKSE::InitInfo{
         .log = true,
         .logLevel = spdlog::level::info,
