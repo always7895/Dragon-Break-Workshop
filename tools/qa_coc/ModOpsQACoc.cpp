@@ -185,7 +185,7 @@ namespace
         auto* map = RE::ControlMap::GetSingleton();
         if (!map) return false;
         const auto key = [map](const char* event) { return map->GetMappedKey(event, RE::INPUT_DEVICE::kKeyboard); };
-        return key("Forward") == 0x11 && key("Jump") == 0x39 && key("Sprint") == 0x38 &&
+        return key("Forward") == 0x11 && key("Jump") == 0x39 &&
             key("Ready Weapon") == 0x13 && key("Toggle POV") == 0x21 &&
             map->GetMappedKey("Right Attack/Block", RE::INPUT_DEVICE::kMouse) == 0 &&
             map->GetMappedKey("Left Attack/Block", RE::INPUT_DEVICE::kMouse) == 1;
@@ -247,17 +247,19 @@ namespace
         }
         auto* tutorials = TutorialSetting();
         auto* camera = RE::PlayerCamera::GetSingleton();
+        auto* controlMap = RE::ControlMap::GetSingleton();
+        const auto sprintKey = controlMap ? controlMap->GetMappedKey("Sprint", RE::INPUT_DEVICE::kKeyboard) : 0xFFFFFFFFu;
         auto* crosshair = RE::CrosshairPickData::GetSingleton();
         auto target = crosshair ? crosshair->GetActiveTarget().get() : RE::NiPointer<RE::TESObjectREFR>{};
         const bool aimActor = target && target->As<RE::Actor>();
         const float pitch = ready ? player->GetAngleX() : 0.0f;
         const auto body = fmt::format(
-            R"({{"schema":"modops.qa-control.v1","pid":{},"request_id":"{}","command":"{}","ok":{},"ready":{},"protected":{},"tutorials_disabled":{},"sword_right":{},"left_empty":{},"flames_left":{},"in_combat":{},"third_person":{},"first_person":{},"weapon_drawn":{},"sprinting":{},"blocking":{},"casting_flames":{},"attack_state":{},"pitch":{},"aim_actor":{},"aim_known":{},"bindings_standard":{},"equipment_restored":{},"restored":{},"menu_blocked":{},"original_protected":{},"original_tutorials":{},"original_right":{},"original_left":{}}})",
+            R"({{"schema":"modops.qa-control.v1","pid":{},"request_id":"{}","command":"{}","ok":{},"ready":{},"protected":{},"tutorials_disabled":{},"sword_right":{},"left_empty":{},"flames_left":{},"in_combat":{},"third_person":{},"first_person":{},"weapon_drawn":{},"sprinting":{},"running":{},"sprint_scan":{},"blocking":{},"casting_flames":{},"attack_state":{},"pitch":{},"aim_actor":{},"aim_known":{},"bindings_standard":{},"equipment_restored":{},"restored":{},"menu_blocked":{},"original_protected":{},"original_tutorials":{},"original_right":{},"original_left":{}}})",
             ::GetCurrentProcessId(), id, command, ok, ready, RE::PlayerCharacter::IsGodMode(),
             tutorials && !tutorials->GetBool(), ready && player->GetEquippedObject(false) == Sword(),
             ready && !player->GetEquippedObject(true), ready && player->GetEquippedObject(true) == Flames(),
             ready && player->IsInCombat(), camera && camera->IsInThirdPerson(), camera && camera->IsInFirstPerson(),
-            ready && player->IsWeaponDrawn(), ready && player->IsSprinting(), ready && player->IsBlocking(),
+            ready && player->IsWeaponDrawn(), ready && player->IsSprinting(), ready && player->IsRunning(), sprintKey, ready && player->IsBlocking(),
             ready && Flames() && player->IsCasting(Flames()), ready ? static_cast<int>(player->GetAttackState()) : 0,
             std::isfinite(pitch) ? pitch : 0.0f, aimActor, crosshair != nullptr, StandardBindings(),
             original.equipmentRestored, !original.captured,

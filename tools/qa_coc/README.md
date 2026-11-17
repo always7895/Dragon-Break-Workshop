@@ -42,7 +42,8 @@ GPL-3.0-or-later.
   values before owned-process shutdown. Original equipment uses form IDs so
   the disposable save/reload cannot leave stale pointers.
 - Python exercises actions at arrival, restores native state, then walks. Inputs require the
-  owned main window and standard bindings; attacks/casting require skyward
+  owned main window and standard non-sprint bindings; the sprint scan code is
+  read from the runtime control map. Attacks/casting require skyward
   aim away from actor targets and no combat. Native readbacks, responsive/alive
   process, fresh runtime logs and a short frame sequence establish observed
   stability. Animation appearance remains `REVIEW_REQUIRED`; damage, stamina
@@ -69,9 +70,9 @@ GPL-3.0-or-later.
   local compiler is MSVC 19.44; the verified source is built locally to
   avoid ABI mismatch.
 - Built artifact SHA-256:
-  `2313052a9b3187d1c235e2187ec6c2249d80c1598f0519628701f5f83ab94d99`.
+  `cef2cd075a6c1f6a17865a11d1f5947faffb8b5da9a09563c303df29019d064e`.
   Source SHA-256:
-  `d95ae1a45a31e46573d09853379ec000f0cd5c94ce8dc6a7bc7640e86fdc514d`.
+  `b59d6462252b4835a67fca723977e98fc62a7fadb1067fea4875edfc54761e33`.
 
 Build: `powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/qa_coc/build.ps1`.
 Dependencies are cached outside the Git working tree at

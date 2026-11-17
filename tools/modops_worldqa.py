@@ -560,7 +560,8 @@ def _send_scan(code, up):
     INPUT, KEYBDINPUT, _ = _input_types()
     flags = 0x8 | (0x1 if code > 0x7F else 0) | (0x2 if up else 0)
     inp = INPUT(type=1, ki=KEYBDINPUT(0, code & 0x7F, flags, 0, 0))
-    ctypes.WinDLL("user32", use_last_error=True).SendInput(1, ctypes.byref(inp), ctypes.sizeof(INPUT))
+    if ctypes.WinDLL("user32", use_last_error=True).SendInput(1, ctypes.byref(inp), ctypes.sizeof(INPUT)) != 1:
+        raise OSError("SendInput scan code failed")
 
 
 def _send_mouse(dx, dy):
@@ -646,10 +647,10 @@ class InputSender:
         if error:
             raise error
 
-    def _press(self, codes, hold_ms, during=None):
+    def _press(self, codes, hold_ms, during=None, lead_ms=0):
         pressed = []
         try:
-            for code in codes:
+            for index, code in enumerate(codes):
                 self.guard()
                 pressed.append(code)
                 self._send_scan(code, False)
@@ -657,6 +658,8 @@ class InputSender:
                 self._mark_sent()
                 if self._strict_hwnd:
                     self.guard()  # detect a focus switch in the guard/send race
+                if index == 0 and lead_ms:
+                    self._hold(lead_ms)
             first = min(200, hold_ms) if during else hold_ms
             self._hold(first)
             if during:
@@ -672,6 +675,12 @@ class InputSender:
 
     def chord(self, names, hold_ms, *, during=None):
         self._press([SCAN[n] for n in names], hold_ms, during)
+
+    def sprint(self, sprint_scan, hold_ms, *, during=None):
+        # Establish forward movement before pressing the runtime-mapped key.
+        if type(sprint_scan) is not int or not 1 <= sprint_scan < 0xFF or sprint_scan == SCAN["W"]:
+            raise ValueError("invalid sprint scan code")
+        self._press([SCAN["W"], sprint_scan], hold_ms, during, lead_ms=300)
 
     def button(self, name, hold_ms=80, *, during=None):
         pressed = False
@@ -1544,6 +1553,8 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive,
             if row is not None and reply and (not ident or ident not in observed_ids):
                 row["state_samples"].append({"t_s": round(clock()-started, 3),
                     "request_id": ident, "sprinting": reply.get("sprinting"),
+                    "running": reply.get("running"),
+                    "sprint_scan": reply.get("sprint_scan"),
                     "first_person": reply.get("first_person"), "third_person": reply.get("third_person"),
                     "camera": reply.get("camera"),
                     "airborne": reply.get("airborne"), "position": reply.get("position"),
@@ -1580,6 +1591,8 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive,
                         row["state_samples"].append({"t_s": round(stage.get("started_monotonic_s", clock()) +
                             stage.get("elapsed_s", 0) - started, 3), "request_id": stage.get("request_id"),
                             "sprinting": None, "airborne": None, "position": None,
+                            "running": None,
+                            "sprint_scan": None,
                             "first_person": None, "third_person": None, "camera": None,
                             "command": stage.get("command"), "result": stage.get("result"),
                             "error": stage.get("error")})
@@ -1718,9 +1731,15 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive,
                 key("Space", 150)
                 sleep(1)  # allow the jump to land before checking sprint state
                 guard()
-                row["input"].append({"keys": ["W", "LAlt"], "hold_ms": 2000, "observe_limit_ms": 9500})
+                binding = state()
+                sprint_scan = binding.get("sprint_scan")
+                if (type(sprint_scan) is not int or not 1 <= sprint_scan < 0xFF or
+                        sprint_scan in (SCAN["W"], SCAN["Space"], SCAN["R"], SCAN["F"])):
+                    raise ActionQAError("SPRINT_BINDING_UNVERIFIED")
+                row["input"].append({"forward_scan": SCAN["W"], "sprint_scan": sprint_scan,
+                                     "forward_lead_ms": 300, "hold_ms": 2000, "observe_limit_ms": 9500})
                 guard()
-                sender.chord(["W", "LAlt"], 2000, during=held)
+                sender.sprint(sprint_scan, 2000, during=held)
                 completion_safety()
                 if (row.get("during") or {}).get("sprinting") is not True:
                     raise ActionQAError("SPRINT_STATE_UNVERIFIED")

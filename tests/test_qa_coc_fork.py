@@ -89,6 +89,10 @@ class QACocForkOffline(FakeMO2, unittest.TestCase):
                          '0x12EB7', '0x12FCD', 'left ? 0x13F43 : 0x13F42'):
             self.assertIn(required, src)
         control = src.split('    ControlResult BuildControlReply(', 1)[1].split('    void PostControl()', 1)[0]
+        self.assertIn('controlMap->GetMappedKey("Sprint", RE::INPUT_DEVICE::kKeyboard)', control)
+        self.assertIn('"sprint_scan":{}', control)
+        self.assertIn('player->IsSprinting()', control)
+        self.assertIn('player->IsRunning()', control)
         self.assertNotIn('sleep_for', control)
         self.assertNotIn('AddTask', control)
         self.assertNotIn('ExecuteCommand(', src)

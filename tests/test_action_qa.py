@@ -17,7 +17,7 @@ def ready(**changes):
                 bindings_standard=True, in_combat=False, menu_blocked=False,
                 sword_right=True, left_empty=True, flames_left=False,
                 first_person=True, third_person=False, weapon_drawn=False,
-                sprinting=False, blocking=False, casting_flames=False,
+                sprinting=False, sprint_scan=0x38, blocking=False, casting_flames=False,
                 attack_state=0, pitch=0., aim_known=True, aim_actor=False,
                 equipment_restored=False, **changes)
 
@@ -75,6 +75,10 @@ class Sender:
             self.action(names, ms, during)
         finally:
             self.bridge.state["sprinting"] = False
+
+    def sprint(self, sprint_scan, ms, *, during=None):
+        names = ["W", "LAlt"] if sprint_scan == 0x38 else ["W", sprint_scan]
+        self.chord(names, ms, during=during)
 
     def button(self, name, ms, *, during=None):
         state = self.bridge.state
@@ -286,6 +290,72 @@ class ActionQAOffline(unittest.TestCase):
         sprint = result["groups"][1]
         self.assertEqual("sprinting_true", sprint["failing_criterion"])
         self.assertTrue(any(s["sprinting"] is False for s in sprint["state_samples"]))
+
+    def test_sprint_uses_runtime_mapping_and_rejects_invalid_binding(self):
+        for scan in (0x38, 0x2A):
+            with self.subTest(scan=scan):
+                def factory(clock):
+                    bridge = Bridge(clock)
+                    bridge.state["sprint_scan"] = scan
+                    return bridge
+                result, sender, _ = self.run_actions(bridge_factory=factory)
+                self.assertEqual("PASS", result["status"], result)
+                row = result["groups"][1]
+                self.assertEqual(scan, row["input"][-1]["sprint_scan"])
+                self.assertIn(["W", "LAlt"] if scan == 0x38 else ["W", scan], sender.events)
+                self.assertTrue(any(s["sprinting"] is True and s["sprint_scan"] == scan for s in row["state_samples"]))
+        for scan in (None, True, 0, 0xFF, 0xFFFFFFFF, 0x11, 0x39):
+            with self.subTest(invalid=scan):
+                def factory(clock):
+                    bridge = Bridge(clock)
+                    bridge.state["sprint_scan"] = scan
+                    return bridge
+                result, sender, _ = self.run_actions(bridge_factory=factory)
+                self.assertEqual("UNVERIFIED", result["status"], result)
+                self.assertEqual("SPRINT_BINDING_UNVERIFIED", result["reason"])
+                self.assertFalse(any(isinstance(event, list) for event in sender.events))
+
+    def test_sprint_leads_forward_and_observes_before_releasing_keys(self):
+        clock = helpers.FakeClock()
+        events, held = [], set()
+        def send(scan, up):
+            events.append((scan, up, clock.monotonic()))
+            if up: held.discard(scan)
+            else: held.add(scan)
+        sender = wq.InputSender(4242, foreground_pid=lambda: 4242, send_scan=send, sleep=clock.sleep)
+        def observe():
+            self.assertEqual({0x11, 0x2A}, held)
+            events.append(("observe", False, clock.monotonic()))
+        sender.sprint(0x2A, 2000, during=observe)
+        self.assertEqual((0x11, False), events[0][:2])
+        self.assertEqual((0x2A, False), events[1][:2])
+        self.assertGreaterEqual(events[1][2] - events[0][2], .3)
+        self.assertEqual("observe", events[2][0])
+        self.assertEqual([(0x2A, True), (0x11, True)], [e[:2] for e in events[-2:]])
+        self.assertFalse(held)
+
+    def test_sprint_releases_forward_if_mapped_key_delivery_fails(self):
+        events = []
+        def send(scan, up):
+            events.append((scan, up))
+            if scan == 0x38 and not up:
+                raise OSError("injection rejected")
+        sender = wq.InputSender(4242, foreground_pid=lambda: 4242, send_scan=send, sleep=lambda _: None)
+        with self.assertRaisesRegex(OSError, "injection rejected"):
+            sender.sprint(0x38, 2000, during=lambda: None)
+        self.assertEqual([(0x11, False), (0x38, False), (0x38, True), (0x11, True)], events)
+
+    @unittest.skipUnless(os.name == "nt", "Windows SendInput structure")
+    def test_failed_sendinput_is_not_silently_accepted(self):
+        library = mock.Mock()
+        library.SendInput.return_value = 0
+        with mock.patch.object(wq.ctypes, "WinDLL", return_value=library):
+            with self.assertRaisesRegex(OSError, "SendInput scan code failed"):
+                wq._send_scan(0x38, False)
+        event = library.SendInput.call_args.args
+        self.assertEqual(1, event[0])
+        data = event[1]._obj
+        self.assertEqual((0, 0x38, 0x8), (data.ki.wVk, data.ki.wScan, data.ki.dwFlags))
 
     def test_combined_health_and_process_uses_one_snapshot_per_check(self):
         original_run = wq.run_action_qa
