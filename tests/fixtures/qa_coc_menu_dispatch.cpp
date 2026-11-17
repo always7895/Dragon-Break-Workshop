@@ -11,7 +11,7 @@
 #include <string_view>
 #include <vector>
 #include <thread>
-thread_local DWORD simulatedTid=40372;
+thread_local DWORD simulatedTid=63556;
 DWORD SimulatedThreadId(){return simulatedTid;}
 #define GetCurrentThreadId SimulatedThreadId
 using Clock=std::chrono::steady_clock;
@@ -24,16 +24,14 @@ std::vector<std::string> events;
 void Log(std::string_view s){events.emplace_back(s);}
 enum class Phase{Idle,AwaitMainMenu,AwaitConsole,Submitting,Done,Failed};
 std::atomic<Phase>phase{Phase::AwaitMainMenu};
-std::atomic<DWORD>uiThreadId{0};
-std::mutex pollMutex;
-bool pollPending=false,menuSinkInstalled=false;
-std::uint64_t pollGeneration=0;
-Clock::time_point pollQueuedAt{},deadline=Clock::now()+std::chrono::seconds(180);
+std::atomic<bool> pollPending{false};
+bool menuSinkInstalled=false;
+Clock::time_point deadline=Clock::now()+std::chrono::seconds(180);
 constexpr auto kCommand="coc riverwood";
 constexpr auto kCommandEntry="_global.Console.ConsoleInstance.CommandEntry.text";
 int menuSignal=0, gameAccess=0, enters=0;
 std::string command;
-void access(){require(simulatedTid==13136,"game access on wrong thread");++gameAccess;}
+void access(){require(simulatedTid==63556 || simulatedTid==45816 || simulatedTid==13136,"unexpected task thread");++gameAccess;}
 namespace RE{
 struct MainMenu{static constexpr auto MENU_NAME="MainMenu";};
 struct Console{static constexpr auto MENU_NAME="Console";};
@@ -65,43 +63,47 @@ struct UIMessageQueue{
 }
 struct Tasks{
  std::mutex queueMutex;
- std::atomic<bool> entering{false};
  std::vector<std::function<void()>>queue;
- void AddUITask(std::function<void()>task){
-  entering=true;
+ std::vector<std::function<void()>>uiQueue;
+ void AddTask(std::function<void()>task){
   std::lock_guard<std::mutex> lock(queueMutex);
   queue.push_back(std::move(task));
  }
+ void AddUITask(std::function<void()>task){
+  uiQueue.push_back(std::move(task));
+ }
 }tasks;
 Tasks*taskInterface=&tasks;
+namespace SKSE { Tasks* GetTaskInterface() { return &tasks; } }
 void Stop(std::string_view message){Log(message);phase=Phase::Failed;}
 void Poll();
 
 // NATIVE_FUNCTIONS
 
 int main() {
- require(simulatedTid==40372 && uiThreadId==0,"plugin load must not anchor");
- simulatedTid=60836;
+ require(simulatedTid==63556,"unexpected plugin load thread");
+ simulatedTid=67532;
  PostPoll();
- { std::lock_guard<std::mutex> lock(pollMutex); pollQueuedAt=Clock::now()-std::chrono::seconds(2); }
  std::unique_lock<std::mutex> uiLock(tasks.queueMutex);
- tasks.entering=false;
- std::thread poster([] { simulatedTid=60836; PostPoll(); });
- auto until=Clock::now()+std::chrono::seconds(10);
- while(!tasks.entering.load() && Clock::now()<until) std::this_thread::yield();
- require(tasks.entering,"replacement did not wait on UI queue lock");
+ std::this_thread::sleep_for(std::chrono::milliseconds(1100));
+ std::thread poster([] { simulatedTid=67532; PostPoll(); });
+ poster.join();
  auto ready=std::move(tasks.queue); tasks.queue.clear();
- require(ready.size()==1,"original check missing");
- simulatedTid=13136;
+ require(ready.size()==1,"delayed check was replaced or duplicated");
+ simulatedTid=63556;
  ready[0]();
- require(uiThreadId==13136 && phase==Phase::AwaitConsole && gameAccess>0,
-         "original check failed to reach console while enqueue waited");
- uiLock.unlock(); poster.join();
+ require(phase==Phase::AwaitConsole && gameAccess>0,
+         "delayed check failed to reach console");
+ uiLock.unlock();
+ simulatedTid=67532; PostPoll();
  {
   std::lock_guard<std::mutex> lock(tasks.queueMutex);
-  require(tasks.queue.size()==1,"replacement missing");
+  require(tasks.queue.size()==1,"next menu check missing");
+  simulatedTid=45816;
   tasks.queue[0]();
  }
+ require(phase==Phase::Submitting && tasks.uiQueue.size()==1,"console submission not queued");
+ simulatedTid=13136; tasks.uiQueue[0]();
  require(phase==Phase::Done && enters==1 && command=="coc riverwood",
          "console did not submit exactly one COC");
  Poll(); SubmitOnUI();

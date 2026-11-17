@@ -34,10 +34,7 @@ namespace
     };
 
     std::atomic<Phase> phase{ Phase::Idle };
-    std::mutex pollMutex;
-    bool pollPending = false;
-    std::uint64_t pollGeneration = 0;
-    Clock::time_point pollQueuedAt{};
+    std::atomic<bool> pollPending{ false };
     std::atomic<bool> entered{ false };
     Clock::time_point deadline{};
     const SKSE::TaskInterface* taskInterface = nullptr;
@@ -50,7 +47,6 @@ namespace
     std::string lastRequest;
     std::string pendingRequest, pendingCommand, pendingBody;
     bool pendingOK = false;
-    std::atomic<DWORD> uiThreadId{ 0 };
     struct ControlResult {
         std::string id, command, body;
         bool ok;
@@ -74,21 +70,7 @@ namespace
         SKSE::log::info("event={} tid={}", event, ::GetCurrentThreadId());
     }
 
-    // Called only from an AddUITask callback (or synchronously inside one).
-    bool VerifyUIThread(std::string_view context)
-    {
-        const DWORD tid = ::GetCurrentThreadId();
-        DWORD expected = 0;
-        if (uiThreadId.compare_exchange_strong(expected, tid)) {
-            SKSE::log::info("event=QA_UI_THREAD_ANCHORED context={} ui_tid={}", context, tid);
-            return true;
-        }
-        if (expected == tid) return true;
-        SKSE::log::error("event=QA_UI_THREAD_MISMATCH context={} expected_tid={} actual_tid={}", context, expected, tid);
-        return false;
-    }
-
-    // Player and UI game objects are touched only by thread-checked UI tasks.
+    // Player and UI game objects are touched only by SKSE tasks.
     // The PID-scoped, nonce-correlated local protocol has no arbitrary console
     // command, form id, path, actor or world-edit argument.
     auto* Sword() { return RE::TESForm::LookupByID<RE::TESObjectWEAP>(0x12EB7); }
@@ -340,14 +322,8 @@ namespace
         taskInterface->AddUITask([id, command, seen = seenAt, queued, generation] {
             const auto run = Clock::now();
             const auto tid = ::GetCurrentThreadId();
-            SKSE::log::info("event=QA_CONTROL_TASK_RUN request={} queue_to_run_ms={} tid={} expected_tid={}", id,
-                            std::chrono::duration_cast<std::chrono::milliseconds>(run-queued).count(), tid, uiThreadId.load());
-            if (!VerifyUIThread("control")) {
-                Log("QA_CONTROL_THREAD_UNVERIFIED");
-                std::lock_guard<std::mutex> lock(controlResultMutex);
-                if (generation == controlGeneration) controlPending = false;
-                return;
-            }
+            SKSE::log::info("event=QA_CONTROL_TASK_RUN request={} queue_to_run_ms={} tid={}", id,
+                            std::chrono::duration_cast<std::chrono::milliseconds>(run-queued).count(), tid);
             {
                 std::lock_guard<std::mutex> lock(controlResultMutex);
                 if (generation != controlGeneration) {
@@ -380,32 +356,21 @@ namespace
 
     void PostPoll()
     {
-        // Never call this from Poll(). Retry a dropped/stalled UI task at most
-        // once per second. Older queued checks remain eligible: the UI drain
-        // can own its queue lock while a replacement is waiting to enqueue.
+        // SKSE BSTaskPool::ProcessTasks drains until EMPTY. Never call this
+        // from Poll(): only event notifications and the EXTERNAL clock poster
+        // may queue a task. pollPending bounds the queue to one outstanding job.
         const auto current = phase.load();
         if (!taskInterface || current == Phase::Idle ||
             current == Phase::Done || current == Phase::Failed) {
             return;
         }
-        std::uint64_t generation;
-        {
-            std::lock_guard<std::mutex> lock(pollMutex);
-            const auto now = Clock::now();
-            if (pollPending && now - pollQueuedAt < std::chrono::seconds(1)) return;
-            pollPending = true; pollQueuedAt = now; generation = ++pollGeneration;
+        bool expected = false;
+        if (pollPending.compare_exchange_strong(expected, true)) {
+            taskInterface->AddTask([] {
+                Poll();
+                pollPending.store(false);
+            });
         }
-        taskInterface->AddUITask([generation] {
-            if (!VerifyUIThread("menu_poll")) {
-                Stop("QA_MENU_NOT_READY ui_thread_mismatch");
-                std::lock_guard<std::mutex> lock(pollMutex);
-                if (generation == pollGeneration) pollPending = false;
-                return;
-            }
-            Poll();
-            std::lock_guard<std::mutex> lock(pollMutex);
-            if (generation == pollGeneration) pollPending = false;
-        });
     }
 
     class MenuSignal final : public RE::BSTEventSink<RE::MenuOpenCloseEvent>
@@ -420,8 +385,7 @@ namespace
                 if (name == RE::MainMenu::MENU_NAME ||
                     name == RE::Console::MENU_NAME) {
                     Log("QA_MENU_OPEN_EVENT");
-                    // The external poster schedules the next check; never
-                    // enqueue back into the UI queue from its event callback.
+                    PostPoll();  // no game/UI object access in this callback
                 }
             }
             return RE::BSEventNotifyControl::kContinue;
@@ -431,23 +395,19 @@ namespace
 
     void StartClockPoster()
     {
-        // The poster reads requests and publishes replies without touching game
-        // objects. UI work is queued from outside the draining UI callback.
+        // Only this detached *timer* thread sleeps. It never accesses UI,
+        // movie, queue state or game objects: it only posts one SKSE task at
+        // a time from outside the main-thread draining callback.
         const auto stopAt = Clock::now() + std::chrono::seconds(900);
         std::thread poster([stopAt] {
             while (Clock::now() < stopAt) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(100));
                 const auto current = phase.load();
-                PostControl();
                 if (current != Phase::Done && current != Phase::Failed) PostPoll();
+                PostControl();
             }
             controlExpired.store(true);
-            taskInterface->AddUITask([] {
-                if (VerifyUIThread("expiry_restore"))
-                    RestoreAll();
-                else Log("QA_CONTROL_THREAD_UNVERIFIED");
-                Log("QA_NATIVE_SESSION_EXPIRED");
-            });
+            taskInterface->AddTask([] { RestoreAll(); Log("QA_NATIVE_SESSION_EXPIRED"); });
         });
         poster.detach();
         Log("QA_CLOCK_POSTER_STARTED");
@@ -455,10 +415,6 @@ namespace
 
     void SubmitOnUI()
     {
-        if (!VerifyUIThread("console_submit")) {
-            Stop("QA_CONSOLE_NOT_READY ui_thread_mismatch");
-            return;
-        }
         // Only UI-task code may touch Scaleform movie objects or synthesize keys.
         if (phase.load() != Phase::Submitting) {
             return;
@@ -550,12 +506,17 @@ namespace
                 if (menu && menu->uiMovie) {
                     Log("QA_CONSOLE_READY");
                     phase.store(Phase::Submitting);
-                    Log("QA_SUBMIT_UI_TASK_EXECUTING");
-                    SubmitOnUI();  // Poll is already on the verified UI thread.
+                    if (auto* tasks = SKSE::GetTaskInterface()) {
+                        tasks->AddUITask([] { SubmitOnUI(); });
+                        Log("QA_SUBMIT_UI_TASK_QUEUED");
+                    } else {
+                        Stop("QA_CONSOLE_NOT_READY ui_task_interface_missing");
+                        return;
+                    }
                 }
             }
         }
-        // Return to the UI queue. The event sink / independent clock poster
+        // Return to BSTaskPool. The event sink / independent clock poster
         // queues subsequent checks AFTER the current task has completed.
     }
 

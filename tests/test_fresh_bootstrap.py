@@ -156,6 +156,9 @@ class FreshBootstrapOffline(unittest.TestCase):
         ini = configparser.ConfigParser(interpolation=None)
         ini.read(mo2 / "ModOrganizer.ini")
         self.assertEqual(self.game.resolve(), Path(ini["General"]["gamePath"]).resolve())
+        self.assertEqual("Steam", ini["General"]["game_edition"])
+        self.assertEqual("false", ini["General"]["first_start"])
+        self.assertEqual(self.pins["artifacts"]["mo2"]["version"], ini["General"]["version"])
         self.assertEqual("SKSE", ini["customExecutables"]["1\\title"])
         self.assertEqual((self.game / "skse64_loader.exe").resolve(), Path(ini["customExecutables"]["1\\binary"]).resolve())
         self.assertEqual(b"synthetic loader", (self.game / "skse64_loader.exe").read_bytes())
@@ -287,7 +290,8 @@ class FreshBootstrapOffline(unittest.TestCase):
         mo2.mkdir()
         (mo2 / "ModOrganizer.exe").write_bytes(b"owner MO2")
         original = ('[General]\ngameName=Skyrim Special Edition\ngamePath=@ByteArray(' +
-                    self.game.as_posix() + ')\n[customExecutables]\nsize=1\n1\\title=SKSE\n1\\binary=' +
+                    self.game.as_posix() + ')\ngame_edition=Steam\nfirst_start=false\nversion=2.5.2\n'
+                    '[customExecutables]\nsize=1\n1\\title=SKSE\n1\\binary=' +
                     (self.game / "skse64_loader.exe").as_posix() + '\n')
         (mo2 / "ModOrganizer.ini").write_text(original)
         instance.ensure_mo2()
@@ -302,6 +306,7 @@ class FreshBootstrapOffline(unittest.TestCase):
         mo2.mkdir()
         (mo2 / "ModOrganizer.ini").write_text(
             '[General]\ngameName=\ngamePath=@ByteArray()\nselected_profile=\n'
+            'game_edition=\nfirst_start=\nversion=\n'
             '[customExecutables]\nsize=1\n1\\title=SKSE\n1\\binary=' +
             (self.game / "skse64_loader.exe").as_posix() + '\n')
         instance.configure_mo2()
@@ -310,6 +315,83 @@ class FreshBootstrapOffline(unittest.TestCase):
         self.assertEqual(self.game.resolve(), Path(ini["General"]["gamePath"]).resolve())
         self.assertEqual("Smoke", ini["General"]["selected_profile"])
         self.assertEqual("1", ini["customExecutables"]["size"])
+        self.assertEqual("Steam", ini["General"]["game_edition"])
+        self.assertEqual("false", ini["General"]["first_start"])
+        self.assertEqual(self.pins["artifacts"]["mo2"]["version"], ini["General"]["version"])
+
+    def test_registered_bound_mo2_missing_edition_is_repaired(self):
+        instance = self.bootstrap()
+        instance.discover()
+        mo2 = instance.context.mo2
+        mo2.mkdir()
+        original = ('[General]\ngameName=Skyrim Special Edition\ngamePath=' + self.game.as_posix() +
+                    '\nfirst_start=false\nversion=2.5.1\n[customExecutables]\nsize=1\n'
+                    '1\\title=SKSE\n1\\binary=' + (self.game / 'skse64_loader.exe').as_posix() + '\n')
+        file = mo2 / "ModOrganizer.ini"
+        original_bytes = original.replace("\n", "\r\n").encode("utf-8")
+        file.write_bytes(original_bytes)
+        instance.configure_mo2()
+        ini = configparser.ConfigParser(interpolation=None)
+        ini.read(file)
+        self.assertEqual("Steam", ini["General"]["game_edition"])
+        self.assertEqual("2.5.1", ini["General"]["version"])
+        self.assertEqual("1", ini["customExecutables"]["size"])
+        backup = Path(instance.receipt["snapshots"][-1]) / "bootstrap-ModOrganizer.ini"
+        self.assertEqual(original_bytes, backup.read_bytes())
+        before = file.read_bytes()
+        with mock.patch.object(instance, "_snapshot", side_effect=AssertionError("Unnecessary rewrite")):
+            instance.configure_mo2()
+        self.assertEqual(before, file.read_bytes())
+
+    def test_registered_steam_mo2_missing_first_run_keys_is_repaired(self):
+        instance = self.bootstrap()
+        instance.discover()
+        mo2 = instance.context.mo2
+        mo2.mkdir()
+        file = mo2 / "ModOrganizer.ini"
+        file.write_text('[General]\ngameName=Skyrim Special Edition\ngame_edition=Steam\ngamePath=' +
+                        self.game.as_posix() + '\n[customExecutables]\nsize=1\n1\\title=SKSE\n1\\binary=' +
+                        (self.game / 'skse64_loader.exe').as_posix() + '\n')
+        instance.configure_mo2()
+        ini = configparser.ConfigParser(interpolation=None)
+        ini.read(file)
+        self.assertEqual("Steam", ini["General"]["game_edition"])
+        self.assertEqual("false", ini["General"]["first_start"])
+        self.assertEqual(self.pins["artifacts"]["mo2"]["version"], ini["General"]["version"])
+
+    def test_conflicting_mo2_edition_refused_before_snapshot_or_write(self):
+        instance = self.bootstrap()
+        instance.discover()
+        mo2 = instance.context.mo2
+        mo2.mkdir()
+        file = mo2 / "ModOrganizer.ini"
+        for edition in ("GOG", "Epic Games", "Epic"):
+            with self.subTest(edition=edition):
+                original = ('[General]\ngameName=Skyrim Special Edition\ngamePath=' +
+                            self.game.as_posix() + '\ngame_edition=' + edition +
+                            '\n[customExecutables]\nsize=1\n1\\title=SKSE\n1\\binary=' +
+                            (self.game / 'skse64_loader.exe').as_posix() + '\n')
+                file.write_bytes(original.encode())
+                with mock.patch.object(instance, "_snapshot", side_effect=AssertionError("Conflicting instance snapshot")):
+                    with self.assertRaisesRegex(boot.BootstrapError, "conflicting game edition"):
+                        instance.configure_mo2()
+                self.assertEqual(original.encode(), file.read_bytes())
+
+    def test_configured_steam_copy_gets_edition_without_rediscovery(self):
+        copied = self.base / "Isolated Steam Copy"
+        copied.mkdir()
+        shutil.copyfile(self.game / "SkyrimSE.exe", copied / "SkyrimSE.exe")
+        config = self.project / "config"
+        config.mkdir()
+        (config / "local-settings.json").write_text(json.dumps({"game_root": str(copied)}))
+        instance = self.bootstrap()
+        with mock.patch.object(self.ops, "steam_roots", side_effect=AssertionError("Configured copy must stay isolated")):
+            instance.discover()
+            instance.configure_mo2()
+        ini = configparser.ConfigParser(interpolation=None)
+        ini.read(instance.context.mo2 / "ModOrganizer.ini")
+        self.assertEqual("Steam", ini["General"]["game_edition"])
+        self.assertEqual(copied.resolve(), Path(ini["General"]["gamePath"]).resolve())
 
     def test_existing_portable_instance_repair_preserves_marker_exact_bytes(self):
         instance = self.bootstrap()

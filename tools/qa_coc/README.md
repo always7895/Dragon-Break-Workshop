@@ -18,15 +18,14 @@ GPL-3.0-or-later.
   game/UI tasks, no blind Escape/Grave, no retry.
 - **Scheduling:** an external poster sleeps 100 ms between checks. It reads
   and validates requests, queues state work to `AddUITask`, and publishes
-  completed replies; it never reads game objects. The first UI callback anchors
-  its thread; subsequent UI callbacks must match it before accessing game
-  state, or log a mismatch and fail closed. A later nonce supersedes a stalled older task, which
+  completed replies; it never reads game objects. SKSE callbacks may run on
+  different thread IDs. A later nonce supersedes a stalled older task, which
   must not execute after supersession. Request-seen, queue, execution and
-  publication timestamps expose queue and reply delay. The menu poll also
-  runs on the checked UI thread without re-queuing from inside itself; a stalled
-  task is retried at most once per second, without invalidating queued checks. The COC
+  publication timestamps expose queue and reply delay. The menu poll runs on
+  the SKSE task queue without re-queuing from inside itself; one pending check
+  stays eligible until it runs. The COC
   state machine expires after 180 seconds; the timer stops after 900 seconds
-  and queues a thread-checked failsafe restoration.
+  and queues a failsafe restoration on the SKSE task queue.
 - Fail closed after 180 seconds with `QA_MENU_NOT_READY` or
   `QA_CONSOLE_NOT_READY`. The Python guarded rescue remains separately gated.
 - Every transition is logged via SKSE to `SKSE/ModOpsQACoc.log` with timestamps
@@ -70,9 +69,9 @@ GPL-3.0-or-later.
   local compiler is MSVC 19.44; the verified source is built locally to
   avoid ABI mismatch.
 - Built artifact SHA-256:
-  `3aec8388e5a35392ad487f653db2244e109f76c7108c360eaf065b61d3a939af`.
+  `2313052a9b3187d1c235e2187ec6c2249d80c1598f0519628701f5f83ab94d99`.
   Source SHA-256:
-  `00d95d7e5e75576ebf48bef91f0ffa32c1c34dd9d50a90638f26833114b3ef54`.
+  `d95ae1a45a31e46573d09853379ec000f0cd5c94ce8dc6a7bc7640e86fdc514d`.
 
 Build: `powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/qa_coc/build.ps1`.
 Dependencies are cached outside the Git working tree at

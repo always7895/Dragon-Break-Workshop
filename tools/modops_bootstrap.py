@@ -471,6 +471,20 @@ class Bootstrap:
             raise BootstrapError("Existing MO2 instance is bound to a different game folder")
         if general.get("gameName") not in (None, "", "Skyrim Special Edition"):
             raise BootstrapError("Existing MO2 instance manages a different game")
+        # Bootstrap discovers Steam app 489830; configured paths may be isolated
+        # copies of that same game. Use MO2's exact persisted variant name.
+        edition = general.get("game_edition", "")
+        if edition not in ("", "Steam"):
+            raise BootstrapError("Existing MO2 instance uses a conflicting game edition; expected Steam")
+        setup_changed = False
+        # MO2 2.5.2 reads these General keys before starting its UI. Seed the
+        # pinned version too, avoiding the old-version category migration dialog
+        # when first_start=false on a newly provisioned instance.
+        for key, value in (("game_edition", "Steam"), ("first_start", "false"),
+                           ("version", self.pins["artifacts"]["mo2"]["version"])):
+            if not general.get(key, ""):
+                general[key] = value
+                setup_changed = True
         already_bound = bool(actual) and general.get("gameName") == "Skyrim Special Edition"
         for key, value in (("gameName", "Skyrim Special Edition"),
                            ("gamePath", self.game.as_posix()), ("selected_profile", self.profile)):
@@ -497,7 +511,7 @@ class Bootstrap:
             executables[f"{index}\\arguments"] = ""
             executables[f"{index}\\hide"] = "false"
             executables[f"{index}\\steamAppID"] = ""
-        if registered and already_bound:
+        if registered and already_bound and not setup_changed:
             return  # Preserve the complete owner-managed instance byte-for-byte.
         snapshot = self._snapshot()
         if ini.exists():
