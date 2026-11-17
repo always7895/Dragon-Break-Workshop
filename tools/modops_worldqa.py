@@ -78,6 +78,8 @@ CHECK_EVERY = 3          # seconds between health checks while waiting
 SAMPLE_EVERY = 15        # seconds between CPU / log-size calibration samples while waiting
 DUMP_WAIT = 20           # seconds to wait for the Crash Logger thread dump after its hotkey
 HOLD_SLICE_MS = 100      # a held key re-checks the foreground guard at least this often
+NATIVE_REQUEST_TIMEOUT_S = 6.0
+ACTION_QA_BUDGET_S = 300.0  # 45 sequential reads at 3-5 s, plus inputs/captures and headroom
 CRASH_REASONS = {"PROCESS_EXIT", "NEW_CRASH_LOG", "DLL_DIALOG"}
 STUDIO_ROOT = Path("D:/AI_Projects/_studio")
 FREEZING = b"VM is freezing..."
@@ -1114,11 +1116,13 @@ class NativeQAControl:
         self.reply_path = self.request_path.with_suffix(".reply")
         self.clock, self.sleep = clock or time.monotonic, sleep or time.sleep
         self.started, self.ids, self.receipts = False, set(), []
+        self.latencies_s = []
+        self.reply_timeouts = 0
 
     def reply_for(self, ident):
         return self.reply_path.with_name(self.reply_path.name + "." + ident)
 
-    def request(self, command, *, guard=None, timeout=3):
+    def request(self, command, *, guard=None, timeout=NATIVE_REQUEST_TIMEOUT_S):
         if command not in self.COMMANDS:
             raise NativeQAError("NATIVE_COMMAND_REFUSED")
         for path in (self.request_path, self.reply_path):
@@ -1138,6 +1142,7 @@ class NativeQAControl:
                 guard()
             try:
                 atomic_replace_bytes(self.request_path, f"{ident} {command}\n".encode("ascii"), make_parents=True)
+                written_at = self.clock()
                 break
             except OSError as exc:
                 if getattr(exc, "winerror", None) not in (5, 32, 33):
@@ -1159,18 +1164,20 @@ class NativeQAControl:
                         reply.get("command") != command or type(reply.get("ok")) is not bool):
                     raise NativeQAError("NATIVE_REPLY_IDENTITY_UNVERIFIED")
                 self.receipts.append(reply)
+                self.latencies_s.append(max(0.0, self.clock() - written_at))
                 return reply
             self.sleep(0.05)
+        self.reply_timeouts += 1
         raise NativeQAError("NATIVE_REPLY_TIMEOUT")
 
-    def await_state(self, reply, predicate, *, guard=None, timeout=2, retry_timeouts=False):
+    def await_state(self, reply, predicate, *, guard=None, timeout=12, retry_timeouts=False):
         deadline = self.clock() + timeout
         while not predicate(reply):
             if self.clock() >= deadline:
                 raise NativeQAError("NATIVE_STATE_UNVERIFIED")
             self.sleep(0.1)
             try:
-                reply = self.request("state", guard=guard, timeout=min(1, max(0.05, deadline-self.clock())))
+                reply = self.request("state", guard=guard, timeout=min(NATIVE_REQUEST_TIMEOUT_S, max(0.05, deadline-self.clock())))
             except NativeQAError as exc:
                 if not retry_timeouts or str(exc) not in ("NATIVE_REPLY_TIMEOUT", "NATIVE_REQUEST_PUBLISH_TIMEOUT"):
                     raise
@@ -1341,7 +1348,7 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive,
                   window_state, logs, clock=None, sleep=None):
     """Exercise fixed VERIFY actions, collect a short sequence, never certify animation quality.
 
-    The 70s work deadline leaves setup/restoration margin below the 90s allowance. Capture runs
+    The bounded work deadline accommodates 30+ sequential state reads. Capture runs
     without input on a daemon worker during holds; the input owner keeps guarding
     focus and always releases held keys/buttons, even on timeout or interruption.
     """
@@ -1349,11 +1356,13 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive,
     started = clock()
     result = {"status": "UNVERIFIED", "claim": "exercised_actions_observed_stability",
               "animation_review": "REVIEW_REQUIRED", "balance_review": "N/A_QA_PROTECTION",
-              "groups": [], "frame_sequence": [], "limit_s": 70}
+              "groups": [], "frame_sequence": [], "limit_s": ACTION_QA_BUDGET_S}
     row, pending, previous = None, None, None
+    latency_start = len(getattr(native, "latencies_s", ()))
+    timeouts_start = getattr(native, "reply_timeouts", 0)
 
     def guard():
-        if clock() - started >= 70:
+        if clock() - started >= ACTION_QA_BUDGET_S:
             raise ActionQAError("ACTION_TIME_BUDGET")
         if health_check() or not process_alive():
             raise ActionQAError("GAME_HEALTH_FAILED", "FAIL")
@@ -1361,18 +1370,19 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive,
             raise ActionQAError("ACTION_WINDOW_HUNG", "FAIL")
         sender.guard()
 
-    def state(command="state", predicate=None, *, observe_timeout=1.5, retry_timeouts=False):
+    def state(command="state", predicate=None, *, observe_timeout=12, retry_timeouts=False):
         guard()
-        deadline = min(started + 70, clock() + observe_timeout) if retry_timeouts else None
+        deadline = min(started + ACTION_QA_BUDGET_S, clock() + observe_timeout) if predicate else None
         try:
-            reply = native.request(command, guard=guard, timeout=min(1, max(.05, 70-(clock()-started))))
+            reply = native.request(command, guard=guard,
+                                   timeout=min(NATIVE_REQUEST_TIMEOUT_S, max(.05, (deadline or started + ACTION_QA_BUDGET_S)-clock())))
         except NativeQAError as exc:
             if not retry_timeouts or str(exc) not in ("NATIVE_REPLY_TIMEOUT", "NATIVE_REQUEST_PUBLISH_TIMEOUT"):
                 raise
             reply = {}
         if predicate:
             reply = native.await_state(reply, predicate, guard=guard,
-                timeout=max(0, deadline-clock()) if retry_timeouts else observe_timeout,
+                timeout=max(0, deadline-clock()),
                 retry_timeouts=retry_timeouts)
         if not qa_native_ready(reply):
             raise ActionQAError("NATIVE_ACTION_STATE_UNVERIFIED")
@@ -1391,7 +1401,7 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive,
 
     def get_capture(job):
         thread, box = job
-        deadline = min(started+70, clock()+3.5)
+        deadline = min(started+ACTION_QA_BUDGET_S, clock()+3.5)
         while thread.is_alive() and clock() < deadline:
             guard()
             thread.join(.05)
@@ -1418,8 +1428,7 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive,
             if name == "flames":
                 return s.get("casting_flames") is True
             return type(s.get("attack_state")) is int and s["attack_state"] > 0
-        row["during"] = state(predicate=active, observe_timeout=4.5 if row["name"] == "jump_sprint" else 1.5,
-                              retry_timeouts=row["name"] == "jump_sprint")
+        row["during"] = state(predicate=active, observe_timeout=9.5 if row["name"] == "jump_sprint" else 12)
 
     def aim_safely():
         current = state()
@@ -1462,7 +1471,7 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive,
                 key("Space", 150)
                 sleep(1)  # allow the jump to land before checking sprint state
                 guard()
-                row["input"].append({"keys": ["W", "LAlt"], "hold_ms": 2000, "observe_limit_ms": 4500})
+                row["input"].append({"keys": ["W", "LAlt"], "hold_ms": 2000, "observe_limit_ms": 9500})
                 guard()
                 sender.chord(["W", "LAlt"], 2000, during=held)
                 if (row.get("during") or {}).get("sprinting") is not True:
@@ -1567,7 +1576,12 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive,
         result.update(status=status, reason=str(exc), failed_group=row["name"] if row else "setup")
     finally:
         result["elapsed_s"] = round(clock()-started, 3)
-        result["within_budget"] = result["elapsed_s"] < 90
+        latencies = list(getattr(native, "latencies_s", ()))[latency_start:]
+        result["native_latency"] = {"count": len(latencies),
+                                    "max_s": round(max(latencies), 3) if latencies else None,
+                                    "p50_s": round(statistics.median(latencies), 3) if latencies else None,
+                                    "reply_timeouts": getattr(native, "reply_timeouts", 0) - timeouts_start}
+        result["within_budget"] = result["elapsed_s"] < ACTION_QA_BUDGET_S
         if not result["within_budget"]:
             result.update(status="UNVERIFIED", reason="ACTION_TIME_BUDGET")
     return result
