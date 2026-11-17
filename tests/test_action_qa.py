@@ -322,10 +322,12 @@ class ActionQAOffline(unittest.TestCase):
             events.append((scan, up, clock.monotonic()))
             if up: held.discard(scan)
             else: held.add(scan)
-        sender = wq.InputSender(4242, foreground_pid=lambda: 4242, send_scan=send, sleep=clock.sleep)
+        sender = wq.InputSender(4242, foreground_pid=lambda: 4242, send_scan=send, sleep=clock.sleep,
+                                clock=clock.monotonic, epoch=clock.epoch)
         def observe():
             self.assertEqual({0x11, 0x2A}, held)
             events.append(("observe", False, clock.monotonic()))
+            clock.sleep(9.5)
         sender.sprint(0x2A, 2000, during=observe)
         self.assertEqual((0x11, False), events[0][:2])
         self.assertEqual((0x2A, False), events[1][:2])
@@ -333,6 +335,9 @@ class ActionQAOffline(unittest.TestCase):
         self.assertEqual("observe", events[2][0])
         self.assertEqual([(0x2A, True), (0x11, True)], [e[:2] for e in events[-2:]])
         self.assertFalse(held)
+        self.assertEqual(["down", "down", "up", "up"], [e["direction"] for e in sender.key_events])
+        self.assertGreater(sender.key_events[2]["monotonic_s"]-sender.key_events[1]["monotonic_s"], 9.5)
+        self.assertTrue(all(e["result"] == "SENT" and "epoch_s" in e for e in sender.key_events))
 
     def test_sprint_releases_forward_if_mapped_key_delivery_fails(self):
         events = []
@@ -344,6 +349,72 @@ class ActionQAOffline(unittest.TestCase):
         with self.assertRaisesRegex(OSError, "injection rejected"):
             sender.sprint(0x38, 2000, during=lambda: None)
         self.assertEqual([(0x11, False), (0x38, False), (0x38, True), (0x11, True)], events)
+        self.assertEqual(["SENT", "ERROR", "SENT", "SENT"], [e["result"] for e in sender.key_events])
+
+    def test_group_records_key_times_next_to_sprint_samples(self):
+        original = Sender.action
+        def action(sender, event, ms, during=None):
+            if not hasattr(sender, "key_events"):
+                sender.key_events = []
+            codes = [0x11, 0x38] if isinstance(event, list) else []
+            def record(code, direction):
+                sender.key_events.append({"scan": code, "direction": direction, "result": "SENT",
+                                          "monotonic_s": sender.clock.monotonic(), "epoch_s": sender.clock.epoch()})
+            for code in codes: record(code, "down")
+            try:
+                return original(sender, event, ms, during)
+            finally:
+                for code in reversed(codes): record(code, "up")
+        with mock.patch.object(Sender, "action", action):
+            result, _, _ = self.run_actions()
+        self.assertEqual("PASS", result["status"], result)
+        group = result["groups"][1]
+        self.assertEqual(["down", "down", "up", "up"], [e["direction"] for e in group["key_events"]])
+        sample = next(s for s in group["state_samples"] if s["sprinting"] is True)
+        self.assertLessEqual(group["key_events"][1]["t_s"], sample["t_s"])
+        self.assertGreaterEqual(group["key_events"][2]["t_s"], sample["t_s"])
+        self.assertEqual(0, group["key_events_dropped"])
+
+    def test_failed_sprint_preserves_key_release_evidence(self):
+        original = Sender.action
+        def action(sender, event, ms, during=None):
+            if not isinstance(event, list):
+                return original(sender, event, ms, during)
+            sender.key_events = []
+            for code, direction in ((0x11, "down"), (0x38, "down"), (0x38, "up"), (0x11, "up")):
+                sender.key_events.append({"scan": code, "direction": direction, "result": "SENT",
+                                          "monotonic_s": sender.clock.monotonic(), "epoch_s": sender.clock.epoch()})
+            raise OSError("synthetic sprint failure")
+        with mock.patch.object(Sender, "action", action):
+            result, _, _ = self.run_actions()
+        self.assertEqual("UNVERIFIED", result["status"])
+        self.assertEqual(["down", "down", "up", "up"],
+                         [e["direction"] for e in result["groups"][1]["key_events"]])
+
+    def test_sprint_samples_preserve_stamina_and_movement_diagnostics(self):
+        def factory(clock):
+            bridge = Bridge(clock)
+            bridge.state.update(stamina_valid=True, stamina_current=73.0, stamina_max=100.0,
+                                moving_forward=True, walking=False, sneaking=False, swimming=False,
+                                sitting=False, staggered=False, control_map_present=True,
+                                movement_controls_enabled=True)
+            return bridge
+        result, _, _ = self.run_actions(bridge_factory=factory)
+        self.assertEqual("PASS", result["status"], result)
+        sample = next(s for s in result["groups"][1]["state_samples"] if s["sprinting"] is True)
+        self.assertEqual((73.0, 100.0), (sample["stamina_current"], sample["stamina_max"]))
+        self.assertTrue(sample["stamina_valid"] and sample["movement_controls_enabled"] and sample["moving_forward"])
+        self.assertIs(sample["movement_controls_disabled"], False)
+        self.assertIs(sample["stamina_depleted"], False)
+        def unavailable(clock):
+            bridge = Bridge(clock)
+            bridge.state.update(stamina_valid=False, stamina_current=0.0, control_map_present=False,
+                                movement_controls_enabled=False)
+            return bridge
+        result, _, _ = self.run_actions(bridge_factory=unavailable)
+        sample = next(s for s in result["groups"][1]["state_samples"] if s["sprinting"] is True)
+        self.assertIsNone(sample["movement_controls_disabled"])
+        self.assertIsNone(sample["stamina_depleted"])
 
     @unittest.skipUnless(os.name == "nt", "Windows SendInput structure")
     def test_failed_sendinput_is_not_silently_accepted(self):

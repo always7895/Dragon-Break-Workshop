@@ -591,7 +591,7 @@ class InputSender:
 
     def __init__(self, pid, *, foreground_pid=None, foreground_hwnd=None,
                  main_hwnd=None, last_input=None, send_scan=None,
-                 send_mouse=None, send_button=None, sleep=None):
+                 send_mouse=None, send_button=None, sleep=None, clock=None, epoch=None):
         self.pid = pid
         self._foreground_pid = foreground_pid or _foreground_pid
         self._foreground_hwnd = foreground_hwnd or _foreground_hwnd
@@ -604,6 +604,10 @@ class InputSender:
         self._send_mouse = send_mouse or _send_mouse
         self._send_button = send_button or _send_button
         self._sleep = sleep or time.sleep
+        self._clock = clock or time.monotonic
+        self._epoch = epoch or time.time
+        self.key_events = []
+        self.key_events_dropped = 0
         self.refused = 0
         self.sent = 0
 
@@ -624,8 +628,24 @@ class InputSender:
         if self._strict_hwnd:
             self._last_injected_tick = self._last_input()
 
+    def _trace_scan(self, code, up):
+        attempted = self._clock()
+        result = "SENT"
+        try:
+            self._send_scan(code, up)
+        except BaseException:
+            result = "ERROR"
+            raise
+        finally:
+            record = {"scan": code, "direction": "up" if up else "down", "result": result,
+                      "attempted_monotonic_s": attempted, "monotonic_s": self._clock(), "epoch_s": self._epoch()}
+            if len(self.key_events) < 1024:
+                self.key_events.append(record)
+            else:
+                self.key_events_dropped += 1
+
     def _up(self, code):
-        self._send_scan(code, True)
+        self._trace_scan(code, True)
         self._mark_sent()
 
     def _hold(self, ms):
@@ -653,7 +673,7 @@ class InputSender:
             for index, code in enumerate(codes):
                 self.guard()
                 pressed.append(code)
-                self._send_scan(code, False)
+                self._trace_scan(code, False)
                 self.sent += 1
                 self._mark_sent()
                 if self._strict_hwnd:
@@ -663,9 +683,9 @@ class InputSender:
             first = min(200, hold_ms) if during else hold_ms
             self._hold(first)
             if during:
-                observed_at = time.monotonic()
+                observed_at = self._clock()
                 during()
-                elapsed_ms = max(0, int((time.monotonic() - observed_at) * 1000))
+                elapsed_ms = max(0, int((self._clock() - observed_at) * 1000))
                 self._hold(max(0, hold_ms - first - elapsed_ms))
         finally:
             self._release(pressed)
@@ -1555,6 +1575,18 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive,
                     "request_id": ident, "sprinting": reply.get("sprinting"),
                     "running": reply.get("running"),
                     "sprint_scan": reply.get("sprint_scan"),
+                    "moving_forward": reply.get("moving_forward"), "walking": reply.get("walking"),
+                    "sneaking": reply.get("sneaking"), "swimming": reply.get("swimming"),
+                    "sitting": reply.get("sitting"), "staggered": reply.get("staggered"),
+                    "control_map_present": reply.get("control_map_present"),
+                    "movement_controls_enabled": reply.get("movement_controls_enabled"),
+                    "movement_controls_disabled": (not reply["movement_controls_enabled"]
+                        if reply.get("control_map_present") is True and type(reply.get("movement_controls_enabled")) is bool else None),
+                    "stamina_valid": reply.get("stamina_valid"), "stamina_current": reply.get("stamina_current"),
+                    "stamina_max": reply.get("stamina_max"),
+                    "stamina_depleted": (reply["stamina_current"] <= 0
+                        if reply.get("stamina_valid") is True and type(reply.get("stamina_current")) in (int, float)
+                        and math.isfinite(reply["stamina_current"]) else None),
                     "first_person": reply.get("first_person"), "third_person": reply.get("third_person"),
                     "camera": reply.get("camera"),
                     "airborne": reply.get("airborne"), "position": reply.get("position"),
@@ -1723,6 +1755,8 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive,
             result["groups"].append(row)
             pending = None
             before_sent = sender.sent
+            key_trace_start = len(getattr(sender, "key_events", ()))
+            key_trace_dropped = getattr(sender, "key_events_dropped", 0)
             current = (state(predicate=qa_native_ready, retry_timeouts=True, request_guard=camera_guard,
                              criterion="native_ready") if name == "third_person" else state())
             if name == "third_person":
@@ -1808,6 +1842,9 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive,
             row["after"] = state()
             row["runtime_logs"] = logs()
             row["inputs_sent"] = sender.sent-before_sent
+            row["key_events"] = [dict(event, t_s=round(event["monotonic_s"]-started, 3))
+                                 for event in getattr(sender, "key_events", ())[key_trace_start:]]
+            row["key_events_dropped"] = getattr(sender, "key_events_dropped", 0)-key_trace_dropped
             if row["runtime_logs"]["status"] != "PASS":
                 raise ActionQAError("ACTION_RUNTIME_LOGS_"+row["runtime_logs"]["status"], row["runtime_logs"]["status"])
             if row["frame_delta"] <= 0:
@@ -1824,6 +1861,9 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive,
             row.update(status=status, reason=str(exc), ended_s=round(clock()-started, 3))
             row.setdefault("failing_criterion", str(exc))
             row.setdefault("inputs_sent", sender.sent-before_sent)
+            row["key_events"] = [dict(event, t_s=round(event["monotonic_s"]-started, 3))
+                                 for event in getattr(sender, "key_events", ())[key_trace_start:]]
+            row["key_events_dropped"] = getattr(sender, "key_events_dropped", 0)-key_trace_dropped
             row.setdefault("process_alive", timed("process_alive", process_alive))
             row.setdefault("no_new_crash", not timed("health_check", health_check))
             row.setdefault("window", timed("window_state", window_state))
@@ -3007,6 +3047,21 @@ def qa_coc_events(ctx, since):
         if len(events) >= 256:
             break
     return events
+
+
+def qa_input_trace(ctx, since):
+    """Keep the bounded native keyboard trace separately from transition events."""
+    lines = [line for line in _coc_log_lines(ctx, since)
+             if "event=QA_INPUT_" in line or "event=QA_SPRINT_TRACE" in line]
+    trace_log = Path(ctx.ini) / "SKSE" / "ModOpsQACoc.trace.log"
+    try:
+        if trace_log.stat().st_mtime >= since:
+            lines.extend(trace_log.read_text(encoding="utf-8-sig", errors="replace").splitlines())
+    except OSError:
+        pass
+    return {"lines": lines[:520],
+            "truncated": len(lines) > 520 or any("event=QA_INPUT_TRACE_LIMIT_REACHED" in line or
+                                                  "event=QA_INPUT_TRACE_OVERFLOW" in line for line in lines)}
 
 
 def coc_command_rows(ctx, since):
@@ -5091,6 +5146,7 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
         if "coc_on_load" in evidence:
             evidence["coc_on_load"]["log_tail"] = coc_log_tail(ctx, state["launched"])
             evidence["coc_on_load"]["qa_events"] = qa_coc_events(ctx, state["launched"])
+            evidence["coc_on_load"]["input_trace"] = qa_input_trace(ctx, state["launched"])
         try:
             try:
                 st.stop_owned_skyrim(original_pids)

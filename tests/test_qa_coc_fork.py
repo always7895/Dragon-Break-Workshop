@@ -48,6 +48,35 @@ class QACocForkOffline(FakeMO2, unittest.TestCase):
         self.assertNotIn("CenterOnCell(", src)
         self.assertNotIn("ExecuteCommand(", src)
 
+    def test_survival_prompt_outcome_is_preserved_in_qa_events(self):
+        lines = ["[2026-11-18 01:02:03.004] [tid=12] [info] event=" + event + " tid=12"
+                 for event in ("QA_SURVIVAL_PROMPT_MARKED", "QA_SURVIVAL_PROMPT_ABSENT")]
+        with mock.patch.object(wq, "_coc_log_lines", return_value=lines):
+            events = wq.qa_coc_events(self.ctx, 0)
+        self.assertEqual(["QA_SURVIVAL_PROMPT_MARKED", "QA_SURVIVAL_PROMPT_ABSENT"],
+                         [item["event"] for item in events])
+
+    def test_native_input_trace_evidence_is_bounded_and_marks_limit(self):
+        lines = ["event=QA_INPUT_EVENT device=keyboard id_code=56 user_event=[Sprint] value=1 held_duration=0"]
+        lines += ["event=QA_INPUT_TRACE_LIMIT_REACHED", "event=OTHER"]
+        with mock.patch.object(wq, "_coc_log_lines", return_value=lines):
+            trace = wq.qa_input_trace(self.ctx, 0)
+        self.assertEqual(2, len(trace["lines"]))
+        self.assertTrue(trace["truncated"])
+        with mock.patch.object(wq, "_coc_log_lines", return_value=["event=QA_INPUT_TRACE_OVERFLOW dropped=3"]):
+            self.assertTrue(wq.qa_input_trace(self.ctx, 0)["truncated"])
+        trace_file = Path(self.ctx.ini) / "SKSE" / "ModOpsQACoc.trace.log"
+        trace_file.parent.mkdir(parents=True, exist_ok=True)
+        trace_file.write_text("event=QA_INPUT_TRACE_OVERFLOW dropped_at_least=2\n", encoding="utf-8")
+        with mock.patch.object(wq, "_coc_log_lines", return_value=[]):
+            self.assertTrue(wq.qa_input_trace(self.ctx, 0)["truncated"])
+            self.assertEqual([], wq.qa_input_trace(self.ctx, time.time() + 3600)["lines"])
+        trace_file.unlink()
+        with mock.patch.object(wq, "_coc_log_lines", return_value=[lines[0]]*521):
+            trace = wq.qa_input_trace(self.ctx, 0)
+        self.assertEqual(520, len(trace["lines"]))
+        self.assertTrue(trace["truncated"])
+
     def test_reproducible_build_flags_and_exact_toolchain_guards(self):
         root = ROOT / "tools" / "qa_coc"
         script = (root / "build.ps1").read_text(encoding="utf-8-sig")
@@ -93,6 +122,15 @@ class QACocForkOffline(FakeMO2, unittest.TestCase):
         self.assertIn('"sprint_scan":{}', control)
         self.assertIn('player->IsSprinting()', control)
         self.assertIn('player->IsRunning()', control)
+        for field in ('moving_forward', 'stamina_current', 'stamina_max', 'stamina_valid',
+                      'movement_controls_enabled', 'sneaking', 'swimming', 'sitting', 'staggered'):
+            self.assertIn('"' + field + '":{}', control)
+        self.assertIn('ActorState1.running[bit7]', src)
+        self.assertIn('ActorState1.sprinting[bit8]', src)
+        self.assertIn('if (command == "restore" || command == "equipment_restore") StopInputTrace();', control)
+        self.assertIn('if (!ok) StopInputTrace();', control)
+        self.assertIn('inputTraceManager->RemoveEventSink(&inputTraceSink)', src)
+        self.assertIn('inputTraceSinkInstalled.exchange(false)', src)
         self.assertNotIn('sleep_for', control)
         self.assertNotIn('AddTask', control)
         self.assertNotIn('ExecuteCommand(', src)
@@ -114,6 +152,7 @@ class QACocForkOffline(FakeMO2, unittest.TestCase):
         src = wq.QA_COC_SOURCE.read_text(encoding="utf-8")
         poster = src.split('    void PostControl()', 1)[1].split('    void Stop(', 1)[0]
         queued = poster.split('taskInterface->AddUITask(', 1)[1]
+        self.assertIn('StopInputTrace();', queued)
         self.assertIn('if (controlPending && controlQueuedId == id) samePending = true;', poster)
         self.assertIn('if (samePending)', poster)
         self.assertIn('generation = ++controlGeneration', poster)
@@ -128,6 +167,10 @@ class QACocForkOffline(FakeMO2, unittest.TestCase):
                       'QA_CONTROL_PENDING_SUPERSEDED', 'QA_CONTROL_TASK_SUPERSEDED'):
             self.assertIn(event, poster)
         self.assertIn('run_to_publish_ms', src)
+        callback = src.split('    class InputTraceSink final', 1)[1].split('    InputTraceSink inputTraceSink;', 1)[0]
+        self.assertIn('std::try_to_lock', callback)
+        self.assertNotIn('SKSE::log', callback)
+        self.assertNotIn('Log(', callback)
 
     def test_native_dispatch_and_menu_with_changing_thread_ids(self):
         vcvars = Path('C:/Program Files (x86)/Microsoft Visual Studio/2022/BuildTools/VC/Auxiliary/Build/vcvars64.bat')
@@ -155,6 +198,7 @@ DWORD SimulatedThreadId() { return simulatedTid; }
 using Clock = std::chrono::steady_clock;
 namespace SKSE { namespace log { template<class... T> void info(const char*, T&&...) {} template<class... T> void error(const char*, T&&...) {} } }
 void Log(const char*) {}
+void StopInputTrace() {}
 struct Tasks { std::vector<std::function<void()>> queue; void AddUITask(std::function<void()> t) { queue.push_back(std::move(t)); } } tasks;
 Tasks* taskInterface = &tasks;
 bool controlPending = false;
@@ -218,13 +262,39 @@ int main(int argc, char** argv) {
         # Model a delayed task while the UI drain owns the game queue lock.
         # Use actual menu/console code with simulated APIs and thread IDs.
         template = (ROOT/'tests/fixtures/qa_coc_menu_dispatch.cpp').read_text(encoding='utf-8')
+        survival = 'bool PrepareSurvivalPrompt()\n    {' + src.split('    bool PrepareSurvivalPrompt()\n    {', 1)[1].split('    void SubmitOnUI()', 1)[0]
         submit = 'void SubmitOnUI()\n    {' + src.split('    void SubmitOnUI()\n    {', 1)[1].split('    void Poll()\n    {', 1)[0]
         poll = 'void Poll()\n    {' + src.split('    void Poll()\n    {', 1)[1].split('    void OnMessage(', 1)[0]
-        source.write_text(template.replace('// NATIVE_FUNCTIONS', post_poll + submit + poll), encoding='utf-8')
+        source.write_text(template.replace('// NATIVE_FUNCTIONS', post_poll + survival + submit + poll), encoding='utf-8')
+        built = subprocess.run([str(compiler), '/nologo', '/std:c++17', '/EHsc', '/Fe:' + str(exe), str(source)],
+                               cwd=self.base, env=env, capture_output=True, text=True, timeout=120)
+        self.assertEqual(0, built.returncode, built.stdout + built.stderr)
+        for scenario in ('present', 'absent', 'enabled', 'missing_mode', 'missing_data'):
+            with self.subTest(scenario=scenario):
+                run = subprocess.run([str(exe), scenario], capture_output=True, text=True, timeout=20)
+                self.assertEqual(0, run.returncode, run.stdout + run.stderr)
+
+        trace = 'struct InputTraceRecord' + src.split('    struct InputTraceRecord', 1)[1].split('    // Player and UI game objects', 1)[0]
+        template = (ROOT/'tests/fixtures/qa_coc_input_trace.cpp').read_text(encoding='utf-8')
+        source.write_text(template.replace('// NATIVE_FUNCTIONS', trace), encoding='utf-8')
         built = subprocess.run([str(compiler), '/nologo', '/std:c++17', '/EHsc', '/Fe:' + str(exe), str(source)],
                                cwd=self.base, env=env, capture_output=True, text=True, timeout=120)
         self.assertEqual(0, built.returncode, built.stdout + built.stderr)
         run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=20)
+        self.assertEqual(0, run.returncode, run.stdout + run.stderr)
+
+        # Hold the trace writer indefinitely while actual poster/teardown code runs.
+        template = (ROOT/'tests/fixtures/qa_coc_trace_expiry.cpp').read_text(encoding='utf-8')
+        isolated = trace.replace('std::ofstream out(path, std::ios::out | std::ios::trunc);',
+                                 'BlockingStream out;')
+        self.assertNotEqual(isolated, trace)
+        poster = 'void StartClockPoster()\n    {' + src.split('    void StartClockPoster()\n    {', 1)[1].split('    bool PrepareSurvivalPrompt()', 1)[0]
+        poster = poster.replace('std::chrono::seconds(900)', 'std::chrono::milliseconds(120)')
+        source.write_text(template.replace('// NATIVE_FUNCTIONS', isolated).replace('// POSTER_FUNCTION', poster), encoding='utf-8')
+        built = subprocess.run([str(compiler), '/nologo', '/std:c++17', '/EHsc', '/Fe:' + str(exe), str(source)],
+                               cwd=self.base, env=env, capture_output=True, text=True, timeout=120)
+        self.assertEqual(0, built.returncode, built.stdout + built.stderr)
+        run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=10)
         self.assertEqual(0, run.returncode, run.stdout + run.stderr)
 
     def test_no_task_requeues_itself_while_skse_drains_the_queue(self):
@@ -237,7 +307,7 @@ int main(int argc, char** argv) {
         poll = src.split("    void Poll()\n    {", 1)[1].split(
             "    void OnMessage(", 1)[0]
         poster = src.split("    void StartClockPoster()\n    {", 1)[1].split(
-            "    void SubmitOnUI()", 1)[0]
+            "    bool PrepareSurvivalPrompt()", 1)[0]
         post_poll = src.split("    void PostPoll()\n    {", 1)[1].split(
             "    class MenuSignal", 1)[0]
 
@@ -250,6 +320,9 @@ int main(int argc, char** argv) {
         for removed in ("pluginThreadId", "uiThreadId", "QA_UI_THREAD_", "game_thread_mismatch", "VerifyUIThread"):
             self.assertNotIn(removed, src)
         self.assertIn("std::thread poster(", poster)
+        self.assertIn("StopInputTrace();", poster)
+        self.assertNotIn("DrainInputTrace(", poster)
+        self.assertIn("StartInputTraceWriter();", poster)
         self.assertIn("PostPoll();", poster)
         self.assertIn("std::this_thread::sleep_for(", poster)
         self.assertNotIn("RE::", poster)

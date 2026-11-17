@@ -2468,6 +2468,12 @@ def write_profile(ctx: Context, entries):
                    "[General]\nLocalSettings=true\nLocalSaves=true\n")
     names = sort_mods(entries)
     available = [n for n in names if (ctx.mo2 / "mods" / n).is_dir()]
+    from modops_fonts import FONT_MOD, owned_fonts
+    if owned_fonts(ctx.mo2 / "mods" / FONT_MOD):
+        # Fallback fonts stay below every owner overlay; retain explicit off.
+        if FONT_MOD in available:
+            available.remove(FONT_MOD)
+        available.append(FONT_MOD)
     # An MCM settings overlay must be enabled for its read-back to be the
     # effective MO2 value; install it at high priority, not merely on disk.
     mcm_folder = ctx.mo2 / "mods" / "ModOps - MCM Presets"
@@ -2528,6 +2534,9 @@ def write_profile(ctx: Context, entries):
     forced_off = {e["name"].casefold() for e in entries
                   if e.get("profile_disabled") is True}
     disabled = {name for name in available if name.casefold() in forced_off}
+    if any(row[1:].strip().casefold() == FONT_MOD.casefold() and row.startswith("-")
+           for row in old_rows):
+        disabled.add(FONT_MOD)
     if grass_output and not grass_enabled:
         disabled.update(name for name in available if name.casefold() == grass_output.casefold())
     if synthesis_name and not any(line.startswith("+") and
@@ -2965,7 +2974,13 @@ def generate(ctx: Context, entries):
 
 
 def localize(ctx: Context, entries):
-    """Activate existing zh-TW/font overlay mods in the plan (MO2 VFS manages their files)."""
+    """Provision official fresh CHT fonts and retain owner translation overlays."""
+    from modops_fonts import ensure_fonts
+    try:
+        if ensure_fonts(ctx, snapshot, write_json):
+            write_profile(ctx, entries)
+    except (OSError, ValueError) as exc:
+        raise ModopsError(f"CHT font provisioning failed: {exc}") from exc
     chosen = [e for e in entries if e.get("kind") == "translation"]
     missing = [e["name"] for e in chosen if not (ctx.mo2 / "mods" / e["name"]).is_dir()]
     if missing:
@@ -5229,7 +5244,9 @@ def prune(ctx: Context, entries, archives=True):
     check_download_cache_paths(ctx)
     import modops_worldqa
     from modops_translate import FILL_MOD
-    keep = {e["name"].casefold() for e in entries} | {"skse scripts", FILL_MOD.casefold()}
+    from modops_fonts import FONT_MOD
+    keep = {e["name"].casefold() for e in entries} | {
+        "skse scripts", FILL_MOD.casefold(), FONT_MOD.casefold()}
     # Preserve only compatible enabled future-tier mods and their owner-clicked
     # Nexus archives; disabled or runtime-filtered entries keep original prune semantics.
     if ctx.catalogue.is_file():

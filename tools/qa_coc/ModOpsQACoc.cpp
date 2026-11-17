@@ -6,7 +6,9 @@
 #include <SKSE/SKSE.h>
 #include <Windows.h>
 
+#include <algorithm>
 #include <atomic>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <filesystem>
@@ -43,7 +45,7 @@ namespace
     std::uint64_t controlGeneration = 0;
     std::string controlQueuedId;
     std::atomic<bool> controlExpired{ false };
-    std::filesystem::path requestPath, replyPath;
+    std::filesystem::path requestPath, replyPath, inputTracePath;
     std::string lastRequest;
     std::string pendingRequest, pendingCommand, pendingBody;
     bool pendingOK = false;
@@ -68,6 +70,167 @@ namespace
     {
         // SKSE's log pattern includes full wall-clock date/time and task thread id.
         SKSE::log::info("event={} tid={}", event, ::GetCurrentThreadId());
+    }
+
+    struct InputTraceRecord {
+        std::uint32_t id = 0;
+        DWORD tid = 0;
+        float value = 0.0f, held = 0.0f;
+        std::uint64_t epochMs = 0;
+        std::array<char, 64> name{};
+        bool nameTruncated = false;
+    };
+    std::atomic<bool> inputTraceEnabled{ false };
+    std::atomic<bool> inputTraceSinkInstalled{ false };
+    std::atomic<std::uint32_t> inputTraceDropped{ 0 };
+    std::atomic<bool> inputTraceOverflowReported{ false };
+    std::atomic<bool> inputTraceWriterStop{ false };
+    std::atomic<unsigned> inputTraceSignals{ 0 };
+    std::mutex inputTraceMutex, inputTraceLifecycleMutex;
+    std::array<int, 256> inputTraceBuckets{};
+    std::array<InputTraceRecord, 512> inputTraceBuffer{};
+    std::size_t inputTraceHead = 0, inputTraceSize = 0;
+    std::uint32_t inputTraceCount = 0;
+    RE::BSInputDeviceManager* inputTraceManager = nullptr;
+
+    class InputTraceSink final : public RE::BSTEventSink<RE::InputEvent*>
+    {
+    public:
+        RE::BSEventNotifyControl ProcessEvent(RE::InputEvent* const* events,
+            RE::BSTEventSource<RE::InputEvent*>*) override
+        {
+            if (!inputTraceEnabled.load() || !events) return RE::BSEventNotifyControl::kContinue;
+            for (auto* event = *events; event; event = event->next) {
+                if (event->GetDevice() != RE::INPUT_DEVICE::kKeyboard) continue;
+                auto* button = event->AsButtonEvent();
+                if (!button) continue;
+                const auto id = button->GetIDCode();
+                const auto value = button->Value();
+                const auto held = button->HeldDuration();
+                bool emit = false;
+                {
+                    // Never wait on input dispatch. Contention is evidence too.
+                    std::unique_lock<std::mutex> lock(inputTraceMutex, std::try_to_lock);
+                    if (!lock.owns_lock()) { inputTraceDropped.fetch_add(1); continue; }
+                    if (!inputTraceEnabled.load()) break;
+                    if (value <= 0.0f || held <= 0.0f || !std::isfinite(held) || id >= inputTraceBuckets.size()) {
+                        emit = true;
+                        if (id < inputTraceBuckets.size()) inputTraceBuckets[id] = -1;
+                    } else {
+                        const auto bucket = static_cast<int>(std::min(held, 3600.0f));
+                        if (bucket > inputTraceBuckets[id]) { inputTraceBuckets[id] = bucket; emit = true; }
+                    }
+                    if (emit) {
+                        if (inputTraceCount >= inputTraceBuffer.size() || inputTraceSize >= inputTraceBuffer.size()) {
+                            inputTraceDropped.fetch_add(1);
+                        } else {
+                            auto& record = inputTraceBuffer[(inputTraceHead + inputTraceSize) % inputTraceBuffer.size()];
+                            record = InputTraceRecord{};
+                            record.id = id; record.value = value; record.held = held; record.tid = ::GetCurrentThreadId();
+                            FILETIME stamp{};
+                            ::GetSystemTimeAsFileTime(&stamp);
+                            const auto ticks = (static_cast<std::uint64_t>(stamp.dwHighDateTime) << 32) | stamp.dwLowDateTime;
+                            record.epochMs = ticks / 10000ULL - 11644473600000ULL;
+                            const char* name = button->GetUserEvent().c_str();
+                            std::size_t i = 0;
+                            for (; i + 1 < record.name.size() && name[i]; ++i) record.name[i] = name[i];
+                            record.nameTruncated = name[i] != '\0';
+                            ++inputTraceSize; ++inputTraceCount;
+                        }
+                    }
+                }
+            }
+            return RE::BSEventNotifyControl::kContinue;
+        }
+    };
+    InputTraceSink inputTraceSink;
+
+    void InstallInputTraceSink()
+    {
+        std::lock_guard<std::mutex> lifecycle(inputTraceLifecycleMutex);
+        if (controlExpired.load()) return;
+        if (inputTraceSinkInstalled.load()) return;
+        if (auto* manager = RE::BSInputDeviceManager::GetSingleton()) {
+            manager->AddEventSink(&inputTraceSink);
+            inputTraceManager = manager;
+            inputTraceSinkInstalled.store(true);
+            inputTraceSignals.fetch_or(1);
+        } else {
+            inputTraceSignals.fetch_or(2);
+        }
+    }
+
+    void StartInputTrace()
+    {
+        {
+            std::lock_guard<std::mutex> lifecycle(inputTraceLifecycleMutex);
+            if (controlExpired.load() || !inputTraceSinkInstalled.load()) return;
+            std::lock_guard<std::mutex> lock(inputTraceMutex);
+            inputTraceBuckets.fill(-1);
+            inputTraceCount = 0;
+            inputTraceOverflowReported.store(false);
+            inputTraceEnabled.store(true);
+        }
+        inputTraceSignals.fetch_or(4);
+    }
+
+    void StopInputTrace()
+    {
+        bool hadTrace = false;
+        {
+            std::lock_guard<std::mutex> lifecycle(inputTraceLifecycleMutex);
+            hadTrace = inputTraceEnabled.exchange(false);
+            if (inputTraceSinkInstalled.exchange(false)) {
+                if (inputTraceManager) inputTraceManager->RemoveEventSink(&inputTraceSink);
+                inputTraceManager = nullptr;
+                hadTrace = true;
+            }
+        }
+        if (hadTrace) inputTraceSignals.fetch_or(8);
+    }
+
+    void DrainInputTrace(std::ostream& out)
+    {
+        // Only the dedicated trace writer calls this. File I/O never holds a
+        // buffer or lifecycle lock and never shares the SKSE logger's lock.
+        const auto signals = inputTraceSignals.exchange(0);
+        if (signals & 1) out << "event=QA_INPUT_TRACE_SINK_INSTALLED\n";
+        if (signals & 2) out << "event=QA_INPUT_TRACE_SINK_UNAVAILABLE\n";
+        if (signals & 4) out << "event=QA_INPUT_TRACE_STARTED\n"
+                             << "event=QA_SPRINT_TRACE running=ActorState1.running[bit7] sprinting=ActorState1.sprinting[bit8]\n";
+        if (signals & 8) out << "event=QA_INPUT_TRACE_STOPPED\n";
+        for (std::size_t i = 0; i < 512; ++i) {
+            InputTraceRecord record;
+            {
+                std::lock_guard<std::mutex> lock(inputTraceMutex);
+                if (!inputTraceSize) break;
+                record = inputTraceBuffer[inputTraceHead];
+                inputTraceHead = (inputTraceHead + 1) % inputTraceBuffer.size();
+                --inputTraceSize;
+            }
+            out << "event=QA_INPUT_EVENT device=keyboard id_code=" << record.id
+                << " user_event=[" << record.name.data() << "] name_truncated=" << record.nameTruncated
+                << " value=" << record.value << " held_duration=" << record.held
+                << " event_epoch_ms=" << record.epochMs << " tid=" << record.tid << '\n';
+        }
+        const auto dropped = inputTraceDropped.exchange(0);
+        if (dropped && !inputTraceOverflowReported.exchange(true))
+            out << "event=QA_INPUT_TRACE_OVERFLOW dropped_at_least=" << dropped << '\n';
+        out.flush();
+    }
+
+    void StartInputTraceWriter()
+    {
+        const auto path = inputTracePath;
+        std::thread writer([path] {
+            std::ofstream out(path, std::ios::out | std::ios::trunc);
+            while (!inputTraceWriterStop.load()) {
+                DrainInputTrace(out);
+                std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            }
+            DrainInputTrace(out);
+        });
+        writer.detach();  // never joined by control or expiry
     }
 
     // Player and UI game objects are touched only by SKSE tasks.
@@ -230,10 +393,14 @@ namespace
             }
         }
         bool ok = ready && protectionVerified;
+        if (command == "restore" || command == "equipment_restore") StopInputTrace();
         if (command == "restore") ok = RestoreAll();
         else if (command == "state" && original.restoreRequested) ok = RestoreAll();
         else if (ready && command == "state" && original.equipmentRestoreRequested) ok = RestoreEquipment(player) && protectionVerified;
-        else if (ready && protectionVerified && command == "prepare") ok = PreparePlayer(player);
+        else if (ready && protectionVerified && command == "prepare") {
+            ok = PreparePlayer(player);
+            if (ok) { InstallInputTraceSink(); StartInputTrace(); }
+        }
         else if (ready && command == "equipment_restore") ok = RestoreEquipment(player) && protectionVerified;
         else if (ready && protectionVerified && command == "flames") {
             ok = original.captured && !original.equipmentRestored && !player->IsInCombat() && Flames() && Slot(true);
@@ -245,6 +412,7 @@ namespace
                 Log(ok ? "QA_FLAMES_EQUIP_VERIFIED" : "QA_FLAMES_EQUIP_UNVERIFIED");
             }
         }
+        if (!ok) StopInputTrace();
         auto* tutorials = TutorialSetting();
         auto* camera = RE::PlayerCamera::GetSingleton();
         auto* controlMap = RE::ControlMap::GetSingleton();
@@ -253,13 +421,20 @@ namespace
         auto target = crosshair ? crosshair->GetActiveTarget().get() : RE::NiPointer<RE::TESObjectREFR>{};
         const bool aimActor = target && target->As<RE::Actor>();
         const float pitch = ready ? player->GetAngleX() : 0.0f;
+        const float stamina = ready ? player->GetActorValue(RE::ActorValue::kStamina) : 0.0f;
+        const float staminaMax = ready ? player->GetActorValueMax(RE::ActorValue::kStamina) : 0.0f;
+        const bool staminaValid = ready && std::isfinite(stamina) && std::isfinite(staminaMax);
         const auto body = fmt::format(
-            R"({{"schema":"modops.qa-control.v1","pid":{},"request_id":"{}","command":"{}","ok":{},"ready":{},"protected":{},"tutorials_disabled":{},"sword_right":{},"left_empty":{},"flames_left":{},"in_combat":{},"third_person":{},"first_person":{},"weapon_drawn":{},"sprinting":{},"running":{},"sprint_scan":{},"blocking":{},"casting_flames":{},"attack_state":{},"pitch":{},"aim_actor":{},"aim_known":{},"bindings_standard":{},"equipment_restored":{},"restored":{},"menu_blocked":{},"original_protected":{},"original_tutorials":{},"original_right":{},"original_left":{}}})",
+            R"({{"schema":"modops.qa-control.v1","pid":{},"request_id":"{}","command":"{}","ok":{},"ready":{},"protected":{},"tutorials_disabled":{},"sword_right":{},"left_empty":{},"flames_left":{},"in_combat":{},"third_person":{},"first_person":{},"weapon_drawn":{},"sprinting":{},"running":{},"sprint_scan":{},"moving_forward":{},"walking":{},"sneaking":{},"swimming":{},"sitting":{},"staggered":{},"control_map_present":{},"movement_controls_enabled":{},"stamina_valid":{},"stamina_current":{},"stamina_max":{},"blocking":{},"casting_flames":{},"attack_state":{},"pitch":{},"aim_actor":{},"aim_known":{},"bindings_standard":{},"equipment_restored":{},"restored":{},"menu_blocked":{},"original_protected":{},"original_tutorials":{},"original_right":{},"original_left":{}}})",
             ::GetCurrentProcessId(), id, command, ok, ready, RE::PlayerCharacter::IsGodMode(),
             tutorials && !tutorials->GetBool(), ready && player->GetEquippedObject(false) == Sword(),
             ready && !player->GetEquippedObject(true), ready && player->GetEquippedObject(true) == Flames(),
             ready && player->IsInCombat(), camera && camera->IsInThirdPerson(), camera && camera->IsInFirstPerson(),
-            ready && player->IsWeaponDrawn(), ready && player->IsSprinting(), ready && player->IsRunning(), sprintKey, ready && player->IsBlocking(),
+            ready && player->IsWeaponDrawn(), ready && player->IsSprinting(), ready && player->IsRunning(), sprintKey,
+            ready && static_cast<bool>(player->actorState1.movingForward), ready && player->IsWalking(),
+            ready && player->IsSneaking(), ready && player->IsSwimming(), ready && player->IsSitting(),
+            ready && player->IsStaggered(), controlMap != nullptr, controlMap && controlMap->IsMovementControlsEnabled(),
+            staminaValid, staminaValid ? stamina : 0.0f, staminaValid ? staminaMax : 0.0f, ready && player->IsBlocking(),
             ready && Flames() && player->IsCasting(Flames()), ready ? static_cast<int>(player->GetAttackState()) : 0,
             std::isfinite(pitch) ? pitch : 0.0f, aimActor, crosshair != nullptr, StandardBindings(),
             original.equipmentRestored, !original.captured,
@@ -341,6 +516,7 @@ namespace
                     controlPending = false;
                 }
             } catch (const std::exception& ex) {
+                StopInputTrace();
                 SKSE::log::error("event=QA_CONTROL_TASK_FAILED request={} error={} tid={}", id, ex.what(), tid);
                 std::lock_guard<std::mutex> lock(controlResultMutex);
                 if (generation == controlGeneration) controlPending = false;
@@ -400,6 +576,7 @@ namespace
         // Only this detached *timer* thread sleeps. It never accesses UI,
         // movie, queue state or game objects: it only posts one SKSE task at
         // a time from outside the main-thread draining callback.
+        StartInputTraceWriter();
         const auto stopAt = Clock::now() + std::chrono::seconds(900);
         std::thread poster([stopAt] {
             while (Clock::now() < stopAt) {
@@ -409,10 +586,42 @@ namespace
                 PostControl();
             }
             controlExpired.store(true);
+            StopInputTrace();
+            inputTraceWriterStop.store(true);
             taskInterface->AddTask([] { RestoreAll(); Log("QA_NATIVE_SESSION_EXPIRED"); });
         });
         poster.detach();
         Log("QA_CLOCK_POSTER_STARTED");
+    }
+
+    bool PrepareSurvivalPrompt()
+    {
+        // VERIFY-only, before the main-menu COC creates the disposable world.
+        // Resolve by local FormID + file, never by a load-order-dependent ID.
+        auto* data = RE::TESDataHandler::GetSingleton();
+        if (!data) {
+            Log("QA_SURVIVAL_DATA_UNVERIFIED");
+            return false;
+        }
+        constexpr auto file = "ccQDRSSE001-SurvivalMode.esl";
+        auto* prompted = data->LookupForm<RE::TESGlobal>(0x8DF, file);
+        if (!prompted) {
+            Log("QA_SURVIVAL_PROMPT_ABSENT");
+            return true;
+        }
+        auto* enabled = data->LookupForm<RE::TESGlobal>(0x826, file);
+        auto* toggle = data->LookupForm<RE::TESGlobal>(0x828, file);
+        if (!enabled || !toggle) {
+            Log("QA_SURVIVAL_MODE_UNVERIFIED");
+            return false;
+        }
+        if (enabled->value != 0.0f || toggle->value != 0.0f) {
+            Log("QA_SURVIVAL_MODE_NOT_OFF");
+            return false;
+        }
+        prompted->value = 1.0f;
+        Log("QA_SURVIVAL_PROMPT_MARKED");
+        return true;
     }
 
     void SubmitOnUI()
@@ -436,6 +645,10 @@ namespace
         RE::GFxValue field;
         if (!menu->uiMovie->GetVariable(&field, kCommandEntry)) {
             Stop("QA_CONSOLE_NOT_READY command_field_missing");
+            return;
+        }
+        if (!PrepareSurvivalPrompt()) {
+            Stop("QA_CONSOLE_NOT_READY survival_state_unverified");
             return;
         }
         if (!menu->uiMovie->SetVariable(kCommandEntry, kCommand)) {
@@ -535,6 +748,7 @@ namespace
         deadline = Clock::now() + kTimeout;
         if (auto directory = SKSE::log::log_directory()) {
             const auto prefix = "ModOpsQACoc-" + std::to_string(::GetCurrentProcessId());
+            inputTracePath = *directory / "ModOpsQACoc.trace.log";
             requestPath = *directory / (prefix + ".request");
             replyPath = *directory / (prefix + ".reply");
             std::error_code ec;
@@ -547,6 +761,8 @@ namespace
         try {
             StartClockPoster();
         } catch (const std::system_error&) {
+            inputTraceWriterStop.store(true);
+            StopInputTrace();
             Stop("QA_MENU_NOT_READY clock_poster_start_failed");
         }
     }

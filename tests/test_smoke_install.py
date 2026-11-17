@@ -343,6 +343,7 @@ class InstallSmoke(FakeMO2, unittest.TestCase):
         self.assertFalse((self.mo2 / "mods" / row["name"]).exists())
 
     def test_go_to_prelaunch_on_fake_tree_without_network(self):
+        self.official_font_assets()
         archive = self.base / "fixture.zip"
         with zipfile.ZipFile(archive, "w") as z:
             z.writestr("Data/Smoke.esp", b"TES4" + bytes(200))
@@ -385,6 +386,7 @@ class InstallSmoke(FakeMO2, unittest.TestCase):
         self.assertTrue(Path(report["backup"]["manifest"]).is_file())
 
     def test_failed_final_launch_skips_prune(self):
+        self.official_font_assets()
         self.catalog([])
         args = ["go", "--profile", "Smoke", "--mo2", str(self.mo2), "--game-root", str(self.game),
                 "--ini-dir", str(self.ini), "--backup-dir", str(self.base / "backups"),
@@ -392,7 +394,7 @@ class InstallSmoke(FakeMO2, unittest.TestCase):
                 "--wait-seconds", "0", "--no-world-qa"]
         with mock.patch.object(modops, "ensure_7zip", return_value=self.base / "7za.exe"), \
              mock.patch.object(modops, "repair_mod_acls"), \
-             mock.patch.object(modops, "launch", return_value=False), \
+             mock.patch.object(modops, "launch", return_value=False) as launch, \
              mock.patch.object(modops, "prune") as pruned, \
              mock.patch.object(modops_stability, "capacity",
                 return_value={"over_capacity": False}), \
@@ -406,6 +408,7 @@ class InstallSmoke(FakeMO2, unittest.TestCase):
              mock.patch("modops_mcm.apply", return_value={"blockers": []}):
             self.assertEqual(1, modops.main(args))
         pruned.assert_not_called()
+        launch.assert_called_once()
 
     def test_xedit_found_in_versioned_tools_folder(self):
         exe = self.mo2 / "tools" / "xEdit-4.1.5f" / "SSEEdit64.exe"
@@ -850,6 +853,10 @@ class OwnedProcessCleanupSmoke(FakeMO2, unittest.TestCase):
 
 
 class HotPathSmoke(FakeMO2, unittest.TestCase):
+    def setUp(self):
+        super().setUp()
+        self.official_font_assets()
+
     def test_go_empty_conflicts_skips_full_scan_and_boots_once(self):
         self.catalog([])
         self.args.no_world_qa = True
@@ -879,7 +886,7 @@ class HotPathSmoke(FakeMO2, unittest.TestCase):
             out.assert_any_call("[conflicts] skipped (no patches, dirty plugins or Synthesis configured)")
             out.assert_any_call("[launch] single plain-profile BOOT_ONLY")
 
-    def go_with_world(self, world, **flags):
+    def go_with_world(self, world, *, invoke=None, **flags):
         """run_go with every stage mocked; returns (world_qa mock, prune mock, printed lines, exit code)."""
         import contextlib
         import modops_worldqa
@@ -924,7 +931,7 @@ class HotPathSmoke(FakeMO2, unittest.TestCase):
             stack.enter_context(mock.patch.object(modops_worldqa,"world_qa",world_qa))
             stack.enter_context(mock.patch.object(modops,"prune",prune))
             stack.enter_context(mock.patch("builtins.print",lambda *a,**k: lines.append(" ".join(map(str,a)))))
-            code=modops.run_go(self.args)
+            code=(invoke or modops.run_go)(self.args)
         return world_qa,prune,lines,code
 
     def test_go_world_crash_fails_go_and_keeps_archives_and_names_the_mod(self):
@@ -952,6 +959,41 @@ class HotPathSmoke(FakeMO2, unittest.TestCase):
         world_qa,_prune,_lines,_code=self.go_with_world(
             {"status":"PASS","reason":"ALIVE","advisory":[],"attempts":[]},no_world_qa=False,world_review=True)
         self.assertEqual(True,world_qa.call_args.kwargs["review"])
+        self.assertEqual(0, _code)
+        _prune.assert_called_once()
+        self.assertEqual("VERIFY_PASS", modops.load_json(
+            self.ctx.profile_dir / "modops-verify.json")["result"])
+
+    def test_go_missing_cht_fonts_cannot_verify_pass_exit_zero_or_prune(self):
+        args = ["go", "--profile", "Smoke", "--mo2", str(self.mo2),
+                "--game-root", str(self.game), "--ini-dir", str(self.ini),
+                "--backup-dir", str(self.ctx.backup), "--tools-dir", str(self.ctx.tools),
+                "--catalog", str(self.ctx.catalogue), "--wait-seconds", "0"]
+        cases = ("missing_bsa", "interface/fonts_cn.swf", "interface/fontconfig_cn.txt")
+        for missing in cases:
+            with self.subTest(missing=missing):
+                archive = self.official_font_assets(
+                    () if missing == "missing_bsa" else (missing,))
+                if missing == "missing_bsa":
+                    archive.unlink()
+                # Actual CHT input is present; only font resources are missing.
+                text = self.game / "Data/Interface/Translations/Example_english.txt"
+                text.parent.mkdir(parents=True, exist_ok=True)
+                text.write_text("$Prompt\t是否開啟生存模式？\n", encoding="utf-8")
+                world, pruned, lines, code = self.go_with_world(
+                    {"status": "PASS", "reason": "WORLD_PASS", "attempts": []},
+                    invoke=lambda _args: modops.main(args))
+                self.assertEqual(1, code)
+                world.assert_not_called()
+                pruned.assert_not_called()
+                report = modops.load_json(self.ctx.profile_dir / "modops-verify.json")
+                self.assertEqual("VERIFY", report["mode"])
+                self.assertEqual("FAILED", report["result"])
+                self.assertIn("required CHT fonts unavailable", report["error"])
+                self.assertFalse(report["prune"]["ran"])
+                self.assertEqual(0, report["launch_attempts"])
+                self.assertFalse(any("[launch] BOOTED" in line for line in lines))
+                self.assertFalse((self.mo2 / "mods" / "ModOps - CHT Fonts").exists())
 
 if __name__ == "__main__":
     unittest.main()

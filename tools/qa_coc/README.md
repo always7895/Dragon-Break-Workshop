@@ -16,6 +16,19 @@ GPL-3.0-or-later.
   await a visible Console and valid GFx movie, set `coc riverwood` and send
   exactly one synthetic Enter on the SKSE UI task queue. No sleeping in
   game/UI tasks, no blind Escape/Grave, no retry.
+- Before that COC, the VERIFY plugin marks the vanilla Survival first-use
+  prompt as already shown when its global exists. It checks that Survival is
+  off without changing the mode globals; absent creation data is skipped.
+  `QA_SURVIVAL_PROMPT_MARKED` or `QA_SURVIVAL_PROMPT_ABSENT` is retained in
+  the QA event evidence. Unknown or enabled Survival state stops the COC.
+- During the prepared VERIFY action window, a capped keyboard event sink records
+  down/up events and sampled held events with their device, scan code, user
+  event, value, event time and duration. Callbacks use a non-waiting bounded
+  buffer; a separate trace writer writes `SKSE/ModOpsQACoc.trace.log` and reports dropped events. The writer never shares the control logger or blocks the poster; a stalled writer can delay or lose trace evidence. The sink
+  is removed on restoration, failure or expiry. Native state samples include ActorState movement
+  flags (`ActorState1.running` bit 7 and `ActorState1.sprinting` bit 8), control
+  availability and current/max stamina; these are diagnostic
+  observations, not proof of the engine's complete sprint-blocking logic.
 - **Scheduling:** an external poster sleeps 100 ms between checks. It reads
   and validates requests, queues state work to `AddUITask`, and publishes
   completed replies; it never reads game objects. SKSE callbacks may run on
@@ -70,9 +83,9 @@ GPL-3.0-or-later.
   local compiler is MSVC 19.44; the verified source is built locally to
   avoid ABI mismatch.
 - Built artifact SHA-256:
-  `cef2cd075a6c1f6a17865a11d1f5947faffb8b5da9a09563c303df29019d064e`.
+  `f50616c7b7661f0eaed02a6d6a1a5b98113e0e4012022b2c28899020b71c31ab`.
   Source SHA-256:
-  `b59d6462252b4835a67fca723977e98fc62a7fadb1067fea4875edfc54761e33`.
+  `c006d5da568101ac5e6160b04da3eacc8037a309461e749959c017319f8f3c67`.
 
 Build: `powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/qa_coc/build.ps1`.
 Dependencies are cached outside the Git working tree at

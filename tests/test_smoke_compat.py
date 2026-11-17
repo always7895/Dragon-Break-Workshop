@@ -1037,6 +1037,7 @@ class UnreadableProviderSmoke(CompatFixture, unittest.TestCase):
 class GoCompatReportSmoke(FakeMO2, unittest.TestCase):
     def test_compat_or_summary_failure_blocks_game_and_restores_snapshot(self):
         import modops_stability
+        self.official_font_assets()
         archive = self.base / "fixture.zip"
         with zipfile.ZipFile(archive, "w") as stream:
             stream.writestr("Data/retained.txt", b"installed payload")

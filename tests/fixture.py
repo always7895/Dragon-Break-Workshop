@@ -44,6 +44,21 @@ class FakeMO2:
         self.ctx = modops.Context(self.args)
         self.ctx.rules = {}
 
+    def official_font_assets(self, missing=()):
+        """Opt-in official BSA layout for go tests unrelated to font availability."""
+        from test_smoke_translate import bsa_file
+        resources = {
+            "interface/fontconfig_cn.txt": (
+                b'fontlib "Interface\\fonts_cn.swf"\n'
+                b'map "$EverywhereFont" = "DFMing-B5 Otf W9" Normal\n'),
+            "interface/fonts_cn.swf": b"FWSsynthetic-official-font",
+        }
+        for name in missing:
+            del resources[name]
+        path = self.game / "Data" / "Skyrim - Interface.bsa"
+        path.write_bytes(bsa_file(resources, compressed=True, embedded=True))
+        return path
+
     def entry(self, name="Example Mod", **kw):
         data = {"name": name, "enabled": True, "priority": 0, "kind": "local",
                 "modid": 0, "fileid": None, "archive": "", "version": "1.0", "plugins": []}
