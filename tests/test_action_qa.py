@@ -92,9 +92,9 @@ class Sender:
 
 
 class ActionQAOffline(unittest.TestCase):
-    def run_actions(self, fault="none"):
+    def run_actions(self, fault="none", *, bridge_factory=None, slow_health=False):
         clock = helpers.FakeClock()
-        bridge = Bridge(clock)
+        bridge = bridge_factory(clock) if bridge_factory else Bridge(clock)
         sender = Sender(bridge, clock, fault)
         if fault == "combat":
             bridge.state["in_combat"] = True
@@ -113,8 +113,12 @@ class ActionQAOffline(unittest.TestCase):
             if fault == "deadline" and n[0] > 1:
                 clock.sleep(wq.ACTION_QA_BUDGET_S + 1)
             return frame
+        def health():
+            if slow_health:
+                clock.sleep(2)
+            return fault == "crash" and sender.sent > 0
         result = wq.run_action_qa(sender, bridge, capture=capture,
-            health_check=lambda: fault == "crash" and sender.sent > 0,
+            health_check=health,
             process_alive=lambda: True,
             window_state=lambda: {"window_found": fault != "unknown_window",
                                   "hung": fault == "hung"},
@@ -282,6 +286,159 @@ class NativeTransportOffline(FakeMO2, unittest.TestCase):
             self.client.request("state", timeout=.2)
         self.assertEqual(1, self.client.reply_timeouts)
         self.assertEqual([], self.client.latencies_s)
+
+    def test_slow_guard_does_not_delay_fast_reply_and_reports_stages(self):
+        calls = []
+        def guard():
+            calls.append(self.clock.monotonic())
+            self.clock.sleep(2)
+        self.clock.on_advance = lambda: self.reply() if self.client.request_path.exists() and self.clock.monotonic() >= 2.1 else None
+        result = self.client.request("state", guard=guard)
+        self.assertTrue(result["ok"])
+        self.assertEqual(1, len(calls))
+        self.assertLess(self.client.latencies_s[0], .2)
+        stages = self.client.stage_timings[-1]
+        self.assertEqual(2, stages["guard_total_s"])
+        self.assertEqual("REPLY", stages["result"])
+        for key in ("write_s", "first_read_s", "reply_read_s"):
+            self.assertIsNotNone(stages[key])
+
+    def test_slow_guard_fast_reply_completes_native_prepare(self):
+        sender = mock.Mock()
+        sender.guard.side_effect = lambda: self.clock.sleep(2)
+        self.clock.on_advance = lambda: self.reply() if self.client.request_path.exists() and self.clock.monotonic() >= 4.1 else None
+        result = wq.protect_qa_player(sender, helpers.sample_frame("arrival"), None, native=self.client)
+        self.assertEqual("SENT", result["status"], result)
+        self.assertLess(self.client.latencies_s[-1], .2)
+        self.assertEqual(2, self.client.stage_timings[-1]["guard_total_s"])
+
+    def test_reply_is_read_after_guard_crosses_deadline(self):
+        calls = []
+        def guard():
+            calls.append(self.clock.monotonic())
+            if len(calls) == 2:
+                self.clock.sleep(.1)  # Reply appears before the deadline.
+                self.clock.sleep(1.9)  # Guard returns after the deadline.
+        self.clock.on_advance = lambda: self.reply() if self.clock.monotonic() >= 1.1 else None
+        self.assertTrue(self.client.request("state", guard=guard, timeout=1.5)["ok"])
+        self.assertEqual(2, len(calls))
+        self.assertGreater(self.clock.monotonic(), 1.5)
+
+    def test_slow_guard_with_missing_reply_still_times_out(self):
+        def guard():
+            self.clock.sleep(2)
+        with self.assertRaisesRegex(wq.NativeQAError, "NATIVE_REPLY_TIMEOUT"):
+            self.client.request("state", guard=guard, timeout=3)
+        self.assertEqual("TIMEOUT", self.client.stage_timings[-1]["result"])
+        self.assertEqual(1, self.client.reply_timeouts)
+
+    def test_slow_guard_fast_native_action_groups_pass(self):
+        ctx = self.ctx
+        class RealTransportBridge(Bridge):
+            def __init__(bridge, clock):
+                super().__init__(clock)
+                bridge.channel = wq.NativeQAControl(ctx, 4242, clock=clock.monotonic, sleep=clock.sleep)
+                bridge.latencies_s = bridge.channel.latencies_s
+                bridge.stage_timings = bridge.channel.stage_timings
+                bridge.reply_timeouts = 0
+                bridge.seen = {}
+                def respond():
+                    path = bridge.channel.request_path
+                    if not path.exists():
+                        return
+                    ident, command = path.read_text().split()
+                    first = bridge.seen.setdefault(ident, clock.monotonic())
+                    if clock.monotonic() - first >= .1:
+                        body = dict(schema="modops.qa-control.v1", pid=4242,
+                                    request_id=ident, command=command, **bridge.state)
+                        bridge.channel.reply_for(ident).write_text(json.dumps(body), encoding="utf-8")
+                clock.on_advance = respond
+
+            def request(bridge, command, *, guard=None, timeout=3):
+                bridge.calls.append(command)
+                if command == "flames":
+                    bridge.state.update(flames_left=True, left_empty=False)
+                if command == "equipment_restore":
+                    bridge.state.update(equipment_restored=True)
+                def slow_guard():
+                    if guard:
+                        guard()
+                    bridge.clock.sleep(2)
+                return bridge.channel.request(command, guard=slow_guard, timeout=timeout)
+
+        action_case = ActionQAOffline()
+        result, _, bridge = action_case.run_actions(bridge_factory=RealTransportBridge, slow_health=True)
+        self.assertEqual("PASS", result["status"], result)
+        self.assertEqual(["PASS", "PASS"], [g["status"] for g in result["groups"][:2]])
+        self.assertTrue(result["within_budget"])
+        self.assertGreater(result["native_latency"]["guard_components"]["health_check"]["total_s"], 0)
+        self.assertTrue(result["native_latency"]["stages"])
+        self.assertTrue(all(item["guard_total_s"] >= 2 for item in result["native_latency"]["stages"]))
+        self.assertEqual([], bridge.channel.cleanup())
+
+    def test_safety_transitions_during_final_replies_never_pass(self):
+        original_run, original_guard = wq.run_action_qa, Sender.guard
+        for stage in ("group", "restore"):
+            for fault in ("focus", "process_exit", "crash", "hung"):
+                with self.subTest(stage=stage, fault=fault):
+                    flags = {"triggered": False, "focus": True, "alive": True,
+                             "crash": False, "hung": False, "sender": None, "states": 0}
+                    ctx = self.ctx
+                    class TransportBridge(Bridge):
+                        def __init__(bridge, clock):
+                            super().__init__(clock)
+                            bridge.channel = wq.NativeQAControl(ctx, 4242, clock=clock.monotonic, sleep=clock.sleep)
+                            bridge.latencies_s = bridge.channel.latencies_s
+                            bridge.stage_timings = bridge.channel.stage_timings
+                            bridge.seen, bridge.published = {}, set()
+                            def respond():
+                                path = bridge.channel.request_path
+                                if not path.exists():
+                                    return
+                                ident, command = path.read_text().split()
+                                first = bridge.seen.setdefault(ident, clock.monotonic())
+                                if clock.monotonic() - first < .1 or ident in bridge.published:
+                                    return
+                                body = dict(schema="modops.qa-control.v1", pid=4242,
+                                            request_id=ident, command=command, **bridge.state)
+                                bridge.channel.reply_for(ident).write_text(json.dumps(body), encoding="utf-8")
+                                bridge.published.add(ident)
+                                if command == "state" and flags["sender"] and flags["sender"].sent == 1:
+                                    flags["states"] += 1
+                                trigger = (stage == "restore" and command == "equipment_restore") or (
+                                    stage == "group" and command == "state" and flags["states"] == 2)
+                                if trigger and not flags["triggered"]:
+                                    flags["triggered"] = True
+                                    if fault == "focus": flags["focus"] = False
+                                    elif fault == "process_exit": flags["alive"] = False
+                                    else: flags[fault] = True
+                            clock.on_advance = respond
+
+                        def request(bridge, command, *, guard=None, timeout=3):
+                            bridge.calls.append(command)
+                            if command == "flames": bridge.state.update(flames_left=True, left_empty=False)
+                            if command == "equipment_restore": bridge.state.update(equipment_restored=True)
+                            return bridge.channel.request(command, guard=guard, timeout=timeout)
+
+                    def focus_guard(sender):
+                        flags["sender"] = sender
+                        if not flags["focus"]:
+                            raise wq.ForegroundLost("focus lost during reply")
+                        return original_guard(sender)
+                    def run(*args, **kwargs):
+                        kwargs.update(health_check=lambda: flags["crash"], process_alive=lambda: flags["alive"],
+                                      window_state=lambda: {"window_found": True, "hung": flags["hung"]})
+                        return original_run(*args, **kwargs)
+                    with mock.patch.object(Sender, "guard", focus_guard), mock.patch.object(wq, "run_action_qa", run):
+                        result, _, bridge = ActionQAOffline().run_actions(bridge_factory=TransportBridge)
+                    self.assertTrue(flags["triggered"], result)
+                    self.assertEqual("UNVERIFIED" if fault == "focus" else "FAIL", result["status"], result)
+                    self.assertEqual({"focus": "focus lost during reply", "process_exit": "GAME_HEALTH_FAILED",
+                                      "crash": "GAME_HEALTH_FAILED", "hung": "ACTION_WINDOW_HUNG"}[fault],
+                                     result["reason"])
+                    if stage == "group":
+                        self.assertNotEqual("PASS", result["groups"][0]["status"], result)
+                    self.assertEqual([], bridge.channel.cleanup())
 
     def test_request_publish_retries_transient_sharing_failure(self):
         original = wq.atomic_replace_bytes

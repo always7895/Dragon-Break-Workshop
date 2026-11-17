@@ -1118,11 +1118,28 @@ class NativeQAControl:
         self.started, self.ids, self.receipts = False, set(), []
         self.latencies_s = []
         self.reply_timeouts = 0
+        self.stage_timings = []
 
     def reply_for(self, ident):
         return self.reply_path.with_name(self.reply_path.name + "." + ident)
 
     def request(self, command, *, guard=None, timeout=NATIVE_REQUEST_TIMEOUT_S):
+        timings = {"command": command, "preflight_s": None, "write_s": 0.0,
+                   "first_read_s": None, "reply_read_s": 0.0, "reply_observed_s": None,
+                   "guard_total_s": 0.0, "guard_calls": 0, "guard_samples_s": [],
+                   "result": "ERROR"}
+        start = self.clock()
+        try:
+            return self._request(command, guard=guard, timeout=timeout, timings=timings)
+        finally:
+            timings["elapsed_s"] = round(max(0.0, self.clock() - start), 3)
+            for key in ("preflight_s", "write_s", "first_read_s", "reply_read_s", "reply_observed_s", "guard_total_s"):
+                if timings[key] is not None:
+                    timings[key] = round(timings[key], 3)
+            self.stage_timings.append(timings)
+
+    def _request(self, command, *, guard, timeout, timings):
+        preflight_start = self.clock()
         if command not in self.COMMANDS:
             raise NativeQAError("NATIVE_COMMAND_REFUSED")
         for path in (self.request_path, self.reply_path):
@@ -1136,12 +1153,29 @@ class NativeQAControl:
         if reply_path.exists():
             raise NativeQAError("NATIVE_REPLY_ALREADY_EXISTS")
         self.ids.add(ident)
+        timings["preflight_s"] = max(0.0, self.clock() - preflight_start)
         deadline = self.clock() + timeout
+        next_guard = self.clock()
+        def check_guard():
+            nonlocal next_guard
+            if guard and self.clock() >= next_guard:
+                start = self.clock()
+                try:
+                    guard()
+                finally:
+                    elapsed = max(0.0, self.clock() - start)
+                    timings["guard_total_s"] += elapsed
+                    timings["guard_samples_s"].append(round(elapsed, 3))
+                    timings["guard_calls"] += 1
+                    next_guard = self.clock() + 1.0
         while True:
-            if guard:
-                guard()
+            check_guard()
+            write_start = self.clock()
             try:
-                atomic_replace_bytes(self.request_path, f"{ident} {command}\n".encode("ascii"), make_parents=True)
+                try:
+                    atomic_replace_bytes(self.request_path, f"{ident} {command}\n".encode("ascii"), make_parents=True)
+                finally:
+                    timings["write_s"] += max(0.0, self.clock() - write_start)
                 written_at = self.clock()
                 break
             except OSError as exc:
@@ -1150,13 +1184,16 @@ class NativeQAControl:
                 if self.clock() >= deadline:
                     raise NativeQAError("NATIVE_REQUEST_PUBLISH_TIMEOUT") from exc
                 self.sleep(min(.05, max(0, deadline-self.clock())))
-        while self.clock() < deadline:
-            if guard:
-                guard()
+        while True:
+            read_start = self.clock()
+            if timings["first_read_s"] is None:
+                timings["first_read_s"] = max(0.0, read_start - written_at)
             try:
                 reply = json.loads(_read_native_reply(reply_path))
             except (FileNotFoundError, json.JSONDecodeError):
                 reply = {}
+            finally:
+                timings["reply_read_s"] += max(0.0, self.clock() - read_start)
             if not isinstance(reply, dict):
                 raise NativeQAError("NATIVE_REPLY_MALFORMED")
             if reply.get("request_id") == ident:
@@ -1164,11 +1201,18 @@ class NativeQAControl:
                         reply.get("command") != command or type(reply.get("ok")) is not bool):
                     raise NativeQAError("NATIVE_REPLY_IDENTITY_UNVERIFIED")
                 self.receipts.append(reply)
-                self.latencies_s.append(max(0.0, self.clock() - written_at))
+                timings["reply_observed_s"] = max(0.0, self.clock() - written_at)
+                self.latencies_s.append(timings["reply_observed_s"])
+                timings["result"] = "REPLY"
                 return reply
-            self.sleep(0.05)
-        self.reply_timeouts += 1
-        raise NativeQAError("NATIVE_REPLY_TIMEOUT")
+            if self.clock() >= deadline:
+                self.reply_timeouts += 1
+                timings["result"] = "TIMEOUT"
+                raise NativeQAError("NATIVE_REPLY_TIMEOUT")
+            if guard and self.clock() >= next_guard:
+                check_guard()
+                continue  # Always read again, even if the guard passed the deadline.
+            self.sleep(min(.05, max(0, deadline - self.clock())))
 
     def await_state(self, reply, predicate, *, guard=None, timeout=12, retry_timeouts=False):
         deadline = self.clock() + timeout
@@ -1360,15 +1404,55 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive,
     row, pending, previous = None, None, None
     latency_start = len(getattr(native, "latencies_s", ()))
     timeouts_start = getattr(native, "reply_timeouts", 0)
+    stages_start = len(getattr(native, "stage_timings", ()))
+    guard_timings = {}
+    last_heavy_guard = None
 
-    def guard():
+    def timed(name, function):
+        start = clock()
+        try:
+            return function()
+        finally:
+            elapsed = max(0.0, clock() - start)
+            item = guard_timings.setdefault(name, {"count": 0, "total_s": 0.0, "max_s": 0.0, "samples_s": []})
+            item["count"] += 1
+            item["total_s"] += elapsed
+            item["max_s"] = max(item["max_s"], elapsed)
+            item["samples_s"].append(round(elapsed, 3))
+
+    def guard_impl():
+        nonlocal last_heavy_guard
         if clock() - started >= ACTION_QA_BUDGET_S:
             raise ActionQAError("ACTION_TIME_BUDGET")
-        if health_check() or not process_alive():
-            raise ActionQAError("GAME_HEALTH_FAILED", "FAIL")
-        if window_state().get("hung") is True:
+        if last_heavy_guard is None or clock() - last_heavy_guard >= 1.0:
+            if timed("health_check", health_check) or not timed("process_alive", process_alive):
+                raise ActionQAError("GAME_HEALTH_FAILED", "FAIL")
+            if timed("window_state", window_state).get("hung") is True:
+                raise ActionQAError("ACTION_WINDOW_HUNG", "FAIL")
+            last_heavy_guard = clock()
+        timed("focus_guard", sender.guard)
+
+    def guard():
+        return timed("guard", guard_impl)
+
+    def completion_safety():
+        # A reply may arrive after the last periodic check. PASS requires a
+        # fresh check, regardless of the normal heavy-guard cadence.
+        nonlocal last_heavy_guard
+        if clock() - started >= ACTION_QA_BUDGET_S:
+            raise ActionQAError("ACTION_TIME_BUDGET")
+        alive = timed("process_alive", process_alive)
+        no_crash = not timed("health_check", health_check)
+        window = timed("window_state", window_state)
+        if window.get("hung") is True:
             raise ActionQAError("ACTION_WINDOW_HUNG", "FAIL")
-        sender.guard()
+        if window.get("window_found") is not True or window.get("hung") is not False:
+            raise ActionQAError("ACTION_RESPONSIVENESS_UNVERIFIED")
+        if not alive or not no_crash:
+            raise ActionQAError("GAME_HEALTH_FAILED", "FAIL")
+        timed("focus_guard", sender.guard)
+        last_heavy_guard = clock()
+        return {"process_alive": alive, "no_new_crash": no_crash, "window": window}
 
     def state(command="state", predicate=None, *, observe_timeout=12, retry_timeouts=False):
         guard()
@@ -1541,33 +1625,26 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive,
             previous = frame
             guard()
             row["after"] = state()
-            row["process_alive"] = process_alive()
-            row["no_new_crash"] = not health_check()
-            row["window"] = window_state()
             row["runtime_logs"] = logs()
             row["inputs_sent"] = sender.sent-before_sent
-            if row["window"].get("hung") is True:
-                raise ActionQAError("ACTION_WINDOW_HUNG", "FAIL")
-            if row["window"].get("window_found") is not True or row["window"].get("hung") is not False:
-                raise ActionQAError("ACTION_RESPONSIVENESS_UNVERIFIED")
             if row["runtime_logs"]["status"] != "PASS":
                 raise ActionQAError("ACTION_RUNTIME_LOGS_"+row["runtime_logs"]["status"], row["runtime_logs"]["status"])
-            if not row["process_alive"] or not row["no_new_crash"]:
-                raise ActionQAError("GAME_HEALTH_FAILED", "FAIL")
             if row["frame_delta"] <= 0:
                 raise ActionQAError("ACTION_FRAME_UNCHANGED")
+            row.update(completion_safety())
             row.update(status="PASS", reason="EXERCISED_OBSERVED_STABILITY", ended_s=round(clock()-started, 3))
         restored = state("equipment_restore", lambda s: s.get("equipment_restored") is True)
         result["equipment_restore"] = restored
+        result["completion_safety"] = completion_safety()
         result.update(status="PASS", reason="EXERCISED_OBSERVED_STABILITY")
     except (ActionQAError, NativeQAError, ForegroundLost, OSError, ValueError, TypeError) as exc:
         status = exc.status if isinstance(exc, ActionQAError) else "UNVERIFIED"
         if row is not None:
             row.update(status=status, reason=str(exc), ended_s=round(clock()-started, 3))
             row.setdefault("inputs_sent", sender.sent-before_sent)
-            row.setdefault("process_alive", process_alive())
-            row.setdefault("no_new_crash", not health_check())
-            row.setdefault("window", window_state())
+            row.setdefault("process_alive", timed("process_alive", process_alive))
+            row.setdefault("no_new_crash", not timed("health_check", health_check))
+            row.setdefault("window", timed("window_state", window_state))
             row.setdefault("runtime_logs", logs())
             if pending and not pending[0].is_alive():
                 frame = pending[1].get("frame")
@@ -1582,6 +1659,11 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive,
                                     "max_s": round(max(latencies), 3) if latencies else None,
                                     "p50_s": round(statistics.median(latencies), 3) if latencies else None,
                                     "reply_timeouts": getattr(native, "reply_timeouts", 0) - timeouts_start}
+        result["native_latency"]["stages"] = list(getattr(native, "stage_timings", ()))[stages_start:]
+        result["native_latency"]["setup_stages"] = list(getattr(native, "stage_timings", ()))[:stages_start]
+        result["native_latency"]["guard_components"] = {
+            name: {key: round(value, 3) if key in ("total_s", "max_s") else value for key, value in item.items()}
+            for name, item in guard_timings.items()}
         result["within_budget"] = result["elapsed_s"] < ACTION_QA_BUDGET_S
         if not result["within_budget"]:
             result.update(status="UNVERIFIED", reason="ACTION_TIME_BUDGET")
