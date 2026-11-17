@@ -1129,8 +1129,12 @@ class NativeQAControl:
                    "guard_total_s": 0.0, "guard_calls": 0, "guard_samples_s": [],
                    "result": "ERROR"}
         start = self.clock()
+        timings["started_monotonic_s"] = start
         try:
             return self._request(command, guard=guard, timeout=timeout, timings=timings)
+        except (NativeQAError, OSError, ValueError) as exc:
+            timings["error"] = str(exc)
+            raise
         finally:
             timings["elapsed_s"] = round(max(0.0, self.clock() - start), 3)
             for key in ("preflight_s", "write_s", "first_read_s", "reply_read_s", "reply_observed_s", "guard_total_s"):
@@ -1148,6 +1152,7 @@ class NativeQAControl:
             raise NativeQAError("NATIVE_CHANNEL_ALREADY_EXISTS")
         self.started = True
         ident = uuid.uuid4().hex
+        timings["request_id"] = ident
         reply_path = self.reply_for(ident)
         _save_check_no_symlinks(reply_path)
         if reply_path.exists():
@@ -1388,8 +1393,49 @@ def action_runtime_logs(ctx, launched_at, baseline):
     return result
 
 
+def _skyrim_pid_alive(pid, enumerate_pids):
+    """Fresh PID/name check; fall back to tasklist when Windows cannot prove it."""
+    if os.name != "nt":
+        return pid in enumerate_pids()
+    from ctypes import wintypes
+    try:
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+        kernel.OpenProcess.restype = wintypes.HANDLE
+        kernel.WaitForSingleObject.argtypes = (wintypes.HANDLE, wintypes.DWORD)
+        kernel.WaitForSingleObject.restype = wintypes.DWORD
+        kernel.QueryFullProcessImageNameW.argtypes = (wintypes.HANDLE, wintypes.DWORD,
+                                                      wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD))
+        kernel.QueryFullProcessImageNameW.restype = wintypes.BOOL
+        kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
+        kernel.CloseHandle.restype = wintypes.BOOL
+        handle = kernel.OpenProcess(0x1000 | 0x00100000, False, pid)
+        if not handle:
+            return pid in enumerate_pids()
+        try:
+            status = kernel.WaitForSingleObject(handle, 0)
+            if status == 0:
+                return False
+            if status != 0x102:
+                return pid in enumerate_pids()
+            size = wintypes.DWORD(32768)
+            path = ctypes.create_unicode_buffer(size.value)
+            if not kernel.QueryFullProcessImageNameW(handle, 0, path, ctypes.byref(size)):
+                return pid in enumerate_pids()
+            status = kernel.WaitForSingleObject(handle, 0)
+            if status == 0:
+                return False
+            if status != 0x102:
+                return pid in enumerate_pids()
+            return Path(path.value).name.casefold() == "skyrimse.exe"
+        finally:
+            kernel.CloseHandle(handle)
+    except (OSError, AttributeError, ValueError):
+        return pid in enumerate_pids()
+
+
 def run_action_qa(sender, native, *, capture, health_check, process_alive,
-                  window_state, logs, clock=None, sleep=None):
+                  window_state, logs, clock=None, sleep=None, health_and_process=None):
     """Exercise fixed VERIFY actions, collect a short sequence, never certify animation quality.
 
     The bounded work deadline accommodates 30+ sequential state reads. Capture runs
@@ -1425,7 +1471,12 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive,
         if clock() - started >= ACTION_QA_BUDGET_S:
             raise ActionQAError("ACTION_TIME_BUDGET")
         if last_heavy_guard is None or clock() - last_heavy_guard >= 1.0:
-            if timed("health_check", health_check) or not timed("process_alive", process_alive):
+            if health_and_process is not None:
+                failed, alive = timed("health_and_process", health_and_process)
+            else:
+                failed = timed("health_check", health_check)
+                alive = not failed and timed("process_alive", process_alive)
+            if failed or not alive:
                 raise ActionQAError("GAME_HEALTH_FAILED", "FAIL")
             if timed("window_state", window_state).get("hung") is True:
                 raise ActionQAError("ACTION_WINDOW_HUNG", "FAIL")
@@ -1441,8 +1492,12 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive,
         nonlocal last_heavy_guard
         if clock() - started >= ACTION_QA_BUDGET_S:
             raise ActionQAError("ACTION_TIME_BUDGET")
-        alive = timed("process_alive", process_alive)
-        no_crash = not timed("health_check", health_check)
+        if health_and_process is not None:
+            failed, alive = timed("health_and_process", health_and_process)
+            no_crash = not failed
+        else:
+            alive = timed("process_alive", process_alive)
+            no_crash = not timed("health_check", health_check)
         window = timed("window_state", window_state)
         if window.get("hung") is True:
             raise ActionQAError("ACTION_WINDOW_HUNG", "FAIL")
@@ -1454,23 +1509,55 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive,
         last_heavy_guard = clock()
         return {"process_alive": alive, "no_new_crash": no_crash, "window": window}
 
-    def state(command="state", predicate=None, *, observe_timeout=12, retry_timeouts=False):
-        guard()
+    def state(command="state", predicate=None, *, observe_timeout=12, retry_timeouts=False,
+              request_guard=None, criterion=None):
+        request_guard = request_guard or guard
+        request_guard()
         deadline = min(started + ACTION_QA_BUDGET_S, clock() + observe_timeout) if predicate else None
+        stage_index = len(getattr(native, "stage_timings", ()))
+        observed_ids = set()
+        def observe(reply):
+            ident = reply.get("request_id")
+            if row is not None and reply and (not ident or ident not in observed_ids):
+                row["state_samples"].append({"t_s": round(clock()-started, 3),
+                    "request_id": ident, "sprinting": reply.get("sprinting"),
+                    "airborne": reply.get("airborne"), "position": reply.get("position"),
+                    "command": reply.get("command", command), "result": "REPLY"})
+                if ident:
+                    observed_ids.add(ident)
+            return predicate(reply) if predicate else True
         try:
-            reply = native.request(command, guard=guard,
-                                   timeout=min(NATIVE_REQUEST_TIMEOUT_S, max(.05, (deadline or started + ACTION_QA_BUDGET_S)-clock())))
-        except NativeQAError as exc:
-            if not retry_timeouts or str(exc) not in ("NATIVE_REPLY_TIMEOUT", "NATIVE_REQUEST_PUBLISH_TIMEOUT"):
-                raise
-            reply = {}
-        if predicate:
-            reply = native.await_state(reply, predicate, guard=guard,
-                timeout=max(0, deadline-clock()),
-                retry_timeouts=retry_timeouts)
-        if not qa_native_ready(reply):
-            raise ActionQAError("NATIVE_ACTION_STATE_UNVERIFIED")
-        return reply
+            try:
+                reply = native.request(command, guard=request_guard,
+                                       timeout=min(NATIVE_REQUEST_TIMEOUT_S, max(.05, (deadline or started + ACTION_QA_BUDGET_S)-clock())))
+            except NativeQAError as exc:
+                if not retry_timeouts or str(exc) not in ("NATIVE_REPLY_TIMEOUT", "NATIVE_REQUEST_PUBLISH_TIMEOUT"):
+                    raise
+                reply = {}
+            if predicate:
+                reply = native.await_state(reply, observe, guard=request_guard,
+                    timeout=max(0, deadline-clock()), retry_timeouts=retry_timeouts)
+            else:
+                observe(reply)
+            if not qa_native_ready(reply):
+                if row is not None:
+                    row["failing_criterion"] = "native_ready"
+                raise ActionQAError("NATIVE_ACTION_STATE_UNVERIFIED")
+            return reply
+        except (NativeQAError, ActionQAError):
+            if row is not None:
+                row.setdefault("failing_criterion", criterion or ("state_predicate" if predicate else "native_ready"))
+            raise
+        finally:
+            if row is not None:
+                for stage in list(getattr(native, "stage_timings", ()))[stage_index:]:
+                    if stage.get("result") != "REPLY":
+                        row["state_samples"].append({"t_s": round(stage.get("started_monotonic_s", clock()) +
+                            stage.get("elapsed_s", 0) - started, 3), "request_id": stage.get("request_id"),
+                            "sprinting": None, "airborne": None, "position": None,
+                            "command": stage.get("command"), "result": stage.get("result"),
+                            "error": stage.get("error")})
+                row["state_samples"].sort(key=lambda sample: sample["t_s"])
 
     def start_capture(label):
         box = {}
@@ -1501,7 +1588,12 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive,
 
     def held():
         nonlocal pending
-        guard()
+        def held_focus_guard():
+            if clock() - started >= ACTION_QA_BUDGET_S:
+                raise ActionQAError("ACTION_TIME_BUDGET")
+            timed("focus_guard", sender.guard)
+        active_guard = held_focus_guard if row["name"] == "jump_sprint" else guard
+        active_guard()
         pending = start_capture(row["name"])
         def active(s):
             name = row["name"]
@@ -1513,7 +1605,8 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive,
                 return s.get("casting_flames") is True
             return type(s.get("attack_state")) is int and s["attack_state"] > 0
         row["during"] = state(predicate=active, observe_timeout=9.5 if row["name"] == "jump_sprint" else 12,
-                              retry_timeouts=row["name"] == "jump_sprint")
+                              retry_timeouts=row["name"] == "jump_sprint", request_guard=active_guard,
+                              criterion="sprinting_true" if row["name"] == "jump_sprint" else row["name"] + "_active")
 
     def aim_safely():
         current = state()
@@ -1544,7 +1637,7 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive,
         result["frame_sequence"].append(previous["path"])
         for name in ("third_person", "jump_sprint", "draw_sword", "light_attacks",
                      "power_attack", "block", "flames", "sheathe_first_person"):
-            row = {"name": name, "status": "UNVERIFIED", "input": [], "started_s": round(clock()-started, 3)}
+            row = {"name": name, "status": "UNVERIFIED", "input": [], "state_samples": [], "started_s": round(clock()-started, 3)}
             result["groups"].append(row)
             pending = None
             before_sent = sender.sent
@@ -1559,6 +1652,7 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive,
                 row["input"].append({"keys": ["W", "LAlt"], "hold_ms": 2000, "observe_limit_ms": 9500})
                 guard()
                 sender.chord(["W", "LAlt"], 2000, during=held)
+                completion_safety()
                 if (row.get("during") or {}).get("sprinting") is not True:
                     raise ActionQAError("SPRINT_STATE_UNVERIFIED")
             elif name == "draw_sword":
@@ -1641,6 +1735,7 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive,
         status = exc.status if isinstance(exc, ActionQAError) else "UNVERIFIED"
         if row is not None:
             row.update(status=status, reason=str(exc), ended_s=round(clock()-started, 3))
+            row.setdefault("failing_criterion", str(exc))
             row.setdefault("inputs_sent", sender.sent-before_sent)
             row.setdefault("process_alive", timed("process_alive", process_alive))
             row.setdefault("no_new_crash", not timed("health_check", health_check))
@@ -4278,11 +4373,12 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
             evidence.setdefault("foreground", []).append({"t": since_launch(), "skyrim": on})
         return main  # reuse this HWND for IME: no second EnumWindows per check
 
-    def check():
+    def check(current_pids=None):
         """Health check; True after recording the failure into `res`."""
         pid = state["pid"]
         if pid is not None:
-            current_pids = st.skyrim_pids()
+            if current_pids is None:
+                current_pids = st.skyrim_pids()
             if getattr(ctx, "_go_launch_budget", None) is not None:
                 # The first PID is not enough: reject a replacement or second
                 # process at every world health check without another launch.
@@ -4738,10 +4834,16 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
         if baseline_errors:
             evidence["action_log_baseline_errors"] = baseline_errors
         mark("actions_start")
+        def action_health_and_process():
+            # Share one fresh enumeration between the two identical PID tests;
+            # check() still applies all dialog/crash/identity/IME checks.
+            pids = st.skyrim_pids()
+            return check(current_pids=pids), _skyrim_pid_alive(state["pid"], st.skyrim_pids)
         actions = run_action_qa(sender, native,
             capture=lambda label: capture_window(state["pid"], run_dir / (label+".png"),
                                                   timeout=3, max_width=1280, max_bytes=3_000_000),
             health_check=check, process_alive=lambda: state["pid"] in st.skyrim_pids(),
+            health_and_process=action_health_and_process,
             window_state=lambda: owned_skyrim_window_hung(state["pid"]),
             logs=lambda: action_runtime_logs(ctx, state["launched"], log_baseline))
         res["actions"] = actions

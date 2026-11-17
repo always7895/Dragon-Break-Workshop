@@ -92,6 +92,35 @@ class Sender:
 
 
 class ActionQAOffline(unittest.TestCase):
+    @unittest.skipUnless(os.name == "nt", "Windows process handle semantics")
+    def test_fast_pid_probe_and_fallback_preserve_identity_and_exit_checks(self):
+        class Fn:
+            def __init__(self, func): self.func = func
+            def __call__(self, *args): return self.func(*args)
+        def kernel_for(name, statuses, *, open_ok=True, query_ok=True):
+            class Kernel: pass
+            kernel = Kernel()
+            kernel.OpenProcess = Fn(lambda *_: 42 if open_ok else 0)
+            values = iter(statuses)
+            kernel.WaitForSingleObject = Fn(lambda *_: next(values))
+            def query(_handle, _flags, output, _size):
+                if query_ok: output.value = "C:\\Games\\" + name
+                return query_ok
+            kernel.QueryFullProcessImageNameW = Fn(query)
+            kernel.CloseHandle = Fn(lambda *_: True)
+            return kernel
+        for name, statuses, open_ok, query_ok, fallback, expected in (
+                ("SkyrimSE.exe", [0x102, 0x102], True, True, set(), True),
+                ("other.exe", [0x102, 0x102], True, True, {42}, False),
+                ("SkyrimSE.exe", [0], True, True, {42}, False),
+                ("SkyrimSE.exe", [0x102, 0], True, True, {42}, False),
+                ("", [], False, True, {42}, True),
+                ("", [0x102], True, False, set(), False)):
+            with self.subTest(name=name, statuses=statuses, open_ok=open_ok, query_ok=query_ok):
+                kernel = kernel_for(name, statuses, open_ok=open_ok, query_ok=query_ok)
+                with mock.patch.object(wq.ctypes, "WinDLL", return_value=kernel):
+                    self.assertEqual(expected, wq._skyrim_pid_alive(42, lambda: fallback))
+
     def run_actions(self, fault="none", *, bridge_factory=None, slow_health=False):
         clock = helpers.FakeClock()
         bridge = bridge_factory(clock) if bridge_factory else Bridge(clock)
@@ -198,6 +227,101 @@ class ActionQAOffline(unittest.TestCase):
         self.assertEqual(2, len(missed))
         self.assertEqual(1, sender.events.count(["W", "LAlt"]))
 
+    def test_sprint_samples_before_slow_health_and_verifies_after_release(self):
+        original_run = wq.run_action_qa
+        checks = []
+        def run(sender, bridge, **kwargs):
+            def health():
+                checks.append(("health", bridge.state["sprinting"]))
+                bridge.clock.sleep(4.2)
+                return False
+            def alive():
+                checks.append(("alive", bridge.state["sprinting"]))
+                bridge.clock.sleep(1.5)
+                return True
+            kwargs.update(health_check=health, process_alive=alive)
+            return original_run(sender, bridge, **kwargs)
+        with mock.patch.object(wq, "run_action_qa", run):
+            result, _, _ = self.run_actions()
+        self.assertEqual("PASS", result["status"], result)
+        sprint = result["groups"][1]
+        self.assertTrue(any(s["sprinting"] is True for s in sprint["state_samples"]))
+        self.assertTrue(checks)
+        self.assertFalse(any(held for _, held in checks), checks)
+        self.assertTrue(result["within_budget"])
+
+    def test_sprint_timeout_retry_records_nonce_and_state_without_weakening_predicate(self):
+        from types import SimpleNamespace
+        original_request = Bridge.request
+        timeout_id, reply_id = "a" * 32, "b" * 32
+        def request(bridge, command, *, guard=None, timeout=3):
+            if not hasattr(bridge, "stage_timings"):
+                bridge.stage_timings = []
+            if command == "state" and bridge.state["sprinting"] and not getattr(bridge, "missed", False):
+                bridge.missed = True
+                start = bridge.clock.monotonic()
+                bridge.clock.sleep(timeout)
+                bridge.stage_timings.append({"command": command, "request_id": timeout_id, "result": "TIMEOUT",
+                                             "started_monotonic_s": start, "elapsed_s": timeout})
+                raise wq.NativeQAError("NATIVE_REPLY_TIMEOUT")
+            reply = original_request(bridge, command, guard=guard, timeout=timeout)
+            reply.update(request_id=reply_id, command=command)
+            return reply
+        def await_state(bridge, reply, predicate, **kwargs):
+            adapter = SimpleNamespace(clock=bridge.clock.monotonic, sleep=bridge.clock.sleep,
+                                      request=bridge.request)
+            return wq.NativeQAControl.await_state(adapter, reply, predicate, **kwargs)
+        with mock.patch.object(Bridge, "request", request), mock.patch.object(Bridge, "await_state", await_state):
+            result, _, _ = self.run_actions()
+        self.assertEqual("PASS", result["status"], result)
+        samples = result["groups"][1]["state_samples"]
+        self.assertTrue(any(s["result"] == "TIMEOUT" and s["request_id"] == timeout_id for s in samples))
+        self.assertTrue(any(s["sprinting"] is True and s["request_id"] == reply_id for s in samples))
+        self.assertTrue(all("t_s" in s and "airborne" in s and "position" in s for s in samples))
+        self.assertEqual(sorted(s["t_s"] for s in samples), [s["t_s"] for s in samples])
+
+    def test_sprint_false_keeps_criterion_and_samples(self):
+        result, _, _ = self.run_actions("unconfirmed_sprint")
+        self.assertEqual("UNVERIFIED", result["status"])
+        sprint = result["groups"][1]
+        self.assertEqual("sprinting_true", sprint["failing_criterion"])
+        self.assertTrue(any(s["sprinting"] is False for s in sprint["state_samples"]))
+
+    def test_combined_health_and_process_uses_one_snapshot_per_check(self):
+        original_run = wq.run_action_qa
+        snapshots = []
+        def run(sender, bridge, **kwargs):
+            def combined():
+                snapshots.append({4242})
+                return False, 4242 in snapshots[-1]
+            def duplicate():
+                raise AssertionError("separate process/health enumeration")
+            kwargs.update(health_and_process=combined, health_check=duplicate, process_alive=duplicate)
+            return original_run(sender, bridge, **kwargs)
+        with mock.patch.object(wq, "run_action_qa", run):
+            result, _, _ = self.run_actions()
+        self.assertEqual("PASS", result["status"], result)
+        self.assertTrue(snapshots)
+        self.assertEqual(len(snapshots), result["native_latency"]["guard_components"]["health_and_process"]["count"])
+
+    def test_combined_check_does_not_pass_after_process_exits_during_health_check(self):
+        original_run = wq.run_action_qa
+        def run(sender, bridge, **kwargs):
+            def combined():
+                return False, not bridge.state.get("exit_after_health", False)
+            kwargs["health_and_process"] = combined
+            return original_run(sender, bridge, **kwargs)
+        original_request = Bridge.request
+        def request(bridge, command, **kwargs):
+            reply = original_request(bridge, command, **kwargs)
+            if command == "equipment_restore":
+                bridge.state["exit_after_health"] = True
+            return reply
+        with mock.patch.object(wq, "run_action_qa", run), mock.patch.object(Bridge, "request", request):
+            result, _, _ = self.run_actions()
+        self.assertEqual("FAIL", result["status"], result)
+        self.assertEqual("GAME_HEALTH_FAILED", result["reason"])
+
     def test_order_empty_left_block_then_flames_and_final_restore(self):
         result, sender, bridge = self.run_actions()
         self.assertEqual("PASS", result["status"], result.get("reason"))
@@ -300,6 +424,7 @@ class NativeTransportOffline(FakeMO2, unittest.TestCase):
         stages = self.client.stage_timings[-1]
         self.assertEqual(2, stages["guard_total_s"])
         self.assertEqual("REPLY", stages["result"])
+        self.assertEqual(result["request_id"], stages["request_id"])
         for key in ("write_s", "first_read_s", "reply_read_s"):
             self.assertIsNotNone(stages[key])
 
@@ -330,6 +455,7 @@ class NativeTransportOffline(FakeMO2, unittest.TestCase):
         with self.assertRaisesRegex(wq.NativeQAError, "NATIVE_REPLY_TIMEOUT"):
             self.client.request("state", guard=guard, timeout=3)
         self.assertEqual("TIMEOUT", self.client.stage_timings[-1]["result"])
+        self.assertEqual(32, len(self.client.stage_timings[-1]["request_id"]))
         self.assertEqual(1, self.client.reply_timeouts)
 
     def test_slow_guard_fast_native_action_groups_pass(self):
