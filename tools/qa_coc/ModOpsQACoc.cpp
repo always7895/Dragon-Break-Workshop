@@ -41,6 +41,8 @@ namespace
     std::atomic<bool> controlExpired{ false };
     std::filesystem::path requestPath, replyPath;
     std::string lastRequest;
+    std::string pendingRequest, pendingCommand, pendingBody;
+    bool pendingOK = false;
 
     struct OriginalState {
         bool captured = false, god = false, tutorials = false, knowsFlames = false;
@@ -176,18 +178,43 @@ namespace
             map->GetMappedKey("Right Attack/Block", RE::INPUT_DEVICE::kMouse) == 0 &&
             map->GetMappedKey("Left Attack/Block", RE::INPUT_DEVICE::kMouse) == 1;
     }
+    bool PublishControlReply() {
+        const auto destination = replyPath.wstring() + L"." + std::wstring(pendingRequest.begin(), pendingRequest.end());
+        const auto temp = destination + L".tmp";
+        std::ofstream output(temp, std::ios::binary | std::ios::trunc);
+        output << pendingBody;
+        output.flush();
+        const bool written = output.good();
+        output.close();
+        if (!written || output.fail()) {
+            Log("QA_CONTROL_REPLY_WRITE_FAILED");
+            return false;
+        }
+        if (!::MoveFileExW(temp.c_str(), destination.c_str(), MOVEFILE_WRITE_THROUGH)) {
+            SKSE::log::warn("event=QA_CONTROL_REPLY_MOVE_FAILED request={} error={} tid={}",
+                            pendingRequest, ::GetLastError(), ::GetCurrentThreadId());
+            return false;
+        }
+        lastRequest = pendingRequest;
+        SKSE::log::info("event=QA_CONTROL_REPLY request={} command={} ok={} tid={}",
+                        pendingRequest, pendingCommand, pendingOK, ::GetCurrentThreadId());
+        pendingRequest.clear(); pendingCommand.clear(); pendingBody.clear();
+        return true;
+    }
     void PollControl() {
         if (requestPath.empty() || controlExpired.load()) return;
         std::error_code ec;
         if (!std::filesystem::is_regular_file(requestPath, ec) || std::filesystem::file_size(requestPath, ec) > 128) return;
-        std::ifstream input(requestPath);
         std::string id, command, extra;
-        input >> id >> command >> extra;
+        { std::ifstream input(requestPath); input >> id >> command >> extra; }
         if (id.size() != 32 || !extra.empty() || id == lastRequest ||
             id.find_first_not_of("0123456789abcdef") != std::string::npos) return;
         if (command != "prepare" && command != "state" && command != "flames" &&
             command != "equipment_restore" && command != "restore") return;
-        lastRequest = id;
+        if (id == pendingRequest) { PublishControlReply(); return; }
+        // A timed-out caller can submit a different command (notably restore).
+        // Drop its predecessor's unpublished reply without re-executing it.
+        pendingRequest.clear(); pendingCommand.clear(); pendingBody.clear();
         auto* player = RE::PlayerCharacter::GetSingleton();
         auto* ui = RE::UI::GetSingleton();
         const bool ready = player && player->GetParentCell() && player->Is3DLoaded() && ui &&
@@ -235,10 +262,8 @@ namespace
             original.equipmentRestored, !original.captured,
             ui && (ui->GameIsPaused() || ui->IsMenuOpen(RE::MessageBoxMenu::MENU_NAME) || ui->IsMenuOpen(RE::Console::MENU_NAME)),
             original.god, original.tutorials, original.right, original.left);
-        const auto temp = replyPath.wstring() + L".tmp";
-        { std::ofstream output(temp); output << body; output.flush(); }
-        ::MoveFileExW(temp.c_str(), replyPath.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
-        SKSE::log::info("event=QA_CONTROL_REPLY request={} command={} ok={} tid={}", id, command, ok, ::GetCurrentThreadId());
+        pendingRequest = id; pendingCommand = command; pendingBody = body; pendingOK = ok;
+        PublishControlReply();
     }
     void PostControl() {
         bool expected = false;

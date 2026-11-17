@@ -91,6 +91,19 @@ class QACocForkOffline(FakeMO2, unittest.TestCase):
         self.assertNotIn('AddTask', control)
         self.assertNotIn('ExecuteCommand(', src)
 
+    def test_native_reply_publication_only_consumes_after_success(self):
+        src = wq.QA_COC_SOURCE.read_text(encoding="utf-8")
+        publish = src.split('    bool PublishControlReply()', 1)[1].split('    void PollControl()', 1)[0]
+        poll = src.split('    void PollControl()', 1)[1].split('    void PostControl()', 1)[0]
+        self.assertIn('QA_CONTROL_REPLY_MOVE_FAILED', publish)
+        self.assertIn('QA_CONTROL_REPLY_WRITE_FAILED', publish)
+        self.assertLess(publish.index('if (!::MoveFileExW'), publish.index('lastRequest = pendingRequest'))
+        self.assertIn('replyPath.wstring() + L"."', publish)
+        self.assertNotIn('MOVEFILE_REPLACE_EXISTING', publish)
+        self.assertIn('if (id == pendingRequest) { PublishControlReply(); return; }', poll)
+        self.assertNotIn('lastRequest = id', poll)
+        self.assertIn('pendingBody = body', poll)
+
     def test_no_task_requeues_itself_while_skse_drains_the_queue(self):
         """SKSE BSTaskPool::ProcessTasks drains the queue until empty.
 

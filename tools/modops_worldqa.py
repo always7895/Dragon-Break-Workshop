@@ -658,8 +658,10 @@ class InputSender:
             first = min(200, hold_ms) if during else hold_ms
             self._hold(first)
             if during:
+                observed_at = time.monotonic()
                 during()
-                self._hold(hold_ms - first)
+                elapsed_ms = max(0, int((time.monotonic() - observed_at) * 1000))
+                self._hold(max(0, hold_ms - first - elapsed_ms))
         finally:
             self._release(pressed)
 
@@ -1075,6 +1077,33 @@ class NativeQAError(RuntimeError):
     pass
 
 
+def _read_native_reply(path):
+    """Read a bounded nonce-specific reply with delete sharing on Windows."""
+    if os.name != "nt":
+        with path.open("rb") as stream:
+            data = stream.read(16385)
+    else:
+        import msvcrt
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        create = kernel.CreateFileW
+        create.argtypes = [ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p,
+                           ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p]
+        create.restype = ctypes.c_void_p
+        handle = create(str(path), 0x80000000, 0x1 | 0x2 | 0x4, None, 3, 0x80, None)
+        if handle == ctypes.c_void_p(-1).value:
+            raise ctypes.WinError(ctypes.get_last_error())
+        try:
+            fd = msvcrt.open_osfhandle(handle, os.O_RDONLY | os.O_BINARY)
+        except BaseException:
+            kernel.CloseHandle(ctypes.c_void_p(handle))
+            raise
+        with os.fdopen(fd, "rb") as stream:
+            data = stream.read(16385)
+    if len(data) > 16384:
+        raise NativeQAError("NATIVE_REPLY_OVERSIZED")
+    return data.decode("utf-8")
+
+
 class NativeQAControl:
     """Fixed-command, PID/nonce-correlated main-thread bridge; no console text."""
     COMMANDS = {"prepare", "state", "flames", "equipment_restore", "restore"}
@@ -1086,6 +1115,9 @@ class NativeQAControl:
         self.clock, self.sleep = clock or time.monotonic, sleep or time.sleep
         self.started, self.ids, self.receipts = False, set(), []
 
+    def reply_for(self, ident):
+        return self.reply_path.with_name(self.reply_path.name + "." + ident)
+
     def request(self, command, *, guard=None, timeout=3):
         if command not in self.COMMANDS:
             raise NativeQAError("NATIVE_COMMAND_REFUSED")
@@ -1095,16 +1127,29 @@ class NativeQAControl:
             raise NativeQAError("NATIVE_CHANNEL_ALREADY_EXISTS")
         self.started = True
         ident = uuid.uuid4().hex
+        reply_path = self.reply_for(ident)
+        _save_check_no_symlinks(reply_path)
+        if reply_path.exists():
+            raise NativeQAError("NATIVE_REPLY_ALREADY_EXISTS")
         self.ids.add(ident)
-        atomic_replace_bytes(self.request_path, f"{ident} {command}\n".encode("ascii"), make_parents=True)
         deadline = self.clock() + timeout
+        while True:
+            if guard:
+                guard()
+            try:
+                atomic_replace_bytes(self.request_path, f"{ident} {command}\n".encode("ascii"), make_parents=True)
+                break
+            except OSError as exc:
+                if getattr(exc, "winerror", None) not in (5, 32, 33):
+                    raise
+                if self.clock() >= deadline:
+                    raise NativeQAError("NATIVE_REQUEST_PUBLISH_TIMEOUT") from exc
+                self.sleep(min(.05, max(0, deadline-self.clock())))
         while self.clock() < deadline:
             if guard:
                 guard()
             try:
-                if self.reply_path.stat().st_size > 16384:
-                    raise NativeQAError("NATIVE_REPLY_OVERSIZED")
-                reply = json.loads(self.reply_path.read_text(encoding="utf-8"))
+                reply = json.loads(_read_native_reply(reply_path))
             except (FileNotFoundError, json.JSONDecodeError):
                 reply = {}
             if not isinstance(reply, dict):
@@ -1118,13 +1163,17 @@ class NativeQAControl:
             self.sleep(0.05)
         raise NativeQAError("NATIVE_REPLY_TIMEOUT")
 
-    def await_state(self, reply, predicate, *, guard=None, timeout=2):
+    def await_state(self, reply, predicate, *, guard=None, timeout=2, retry_timeouts=False):
         deadline = self.clock() + timeout
         while not predicate(reply):
             if self.clock() >= deadline:
                 raise NativeQAError("NATIVE_STATE_UNVERIFIED")
             self.sleep(0.1)
-            reply = self.request("state", guard=guard, timeout=min(1, max(0.05, deadline-self.clock())))
+            try:
+                reply = self.request("state", guard=guard, timeout=min(1, max(0.05, deadline-self.clock())))
+            except NativeQAError as exc:
+                if not retry_timeouts or str(exc) not in ("NATIVE_REPLY_TIMEOUT", "NATIVE_REQUEST_PUBLISH_TIMEOUT"):
+                    raise
         return reply
 
     def restore(self, *, alive):
@@ -1143,7 +1192,8 @@ class NativeQAControl:
 
     def cleanup(self):
         errors = []
-        for path in (self.request_path, self.reply_path, self.reply_path.with_suffix(".reply.tmp")):
+        replies = [self.reply_for(ident) for ident in self.ids]
+        for path in [self.request_path, self.reply_path] + replies + [p.with_name(p.name + ".tmp") for p in replies]:
             try:
                 _save_check_no_symlinks(path)
                 if path.is_file():
@@ -1311,11 +1361,19 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive,
             raise ActionQAError("ACTION_WINDOW_HUNG", "FAIL")
         sender.guard()
 
-    def state(command="state", predicate=None):
+    def state(command="state", predicate=None, *, observe_timeout=1.5, retry_timeouts=False):
         guard()
-        reply = native.request(command, guard=guard, timeout=min(1, max(.05, 70-(clock()-started))))
+        deadline = min(started + 70, clock() + observe_timeout) if retry_timeouts else None
+        try:
+            reply = native.request(command, guard=guard, timeout=min(1, max(.05, 70-(clock()-started))))
+        except NativeQAError as exc:
+            if not retry_timeouts or str(exc) not in ("NATIVE_REPLY_TIMEOUT", "NATIVE_REQUEST_PUBLISH_TIMEOUT"):
+                raise
+            reply = {}
         if predicate:
-            reply = native.await_state(reply, predicate, guard=guard, timeout=1.5)
+            reply = native.await_state(reply, predicate, guard=guard,
+                timeout=max(0, deadline-clock()) if retry_timeouts else observe_timeout,
+                retry_timeouts=retry_timeouts)
         if not qa_native_ready(reply):
             raise ActionQAError("NATIVE_ACTION_STATE_UNVERIFIED")
         return reply
@@ -1360,7 +1418,8 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive,
             if name == "flames":
                 return s.get("casting_flames") is True
             return type(s.get("attack_state")) is int and s["attack_state"] > 0
-        row["during"] = state(predicate=active)
+        row["during"] = state(predicate=active, observe_timeout=4.5 if row["name"] == "jump_sprint" else 1.5,
+                              retry_timeouts=row["name"] == "jump_sprint")
 
     def aim_safely():
         current = state()
@@ -1403,7 +1462,7 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive,
                 key("Space", 150)
                 sleep(1)  # allow the jump to land before checking sprint state
                 guard()
-                row["input"].append({"keys": ["W", "LAlt"], "hold_ms": 2000})
+                row["input"].append({"keys": ["W", "LAlt"], "hold_ms": 2000, "observe_limit_ms": 4500})
                 guard()
                 sender.chord(["W", "LAlt"], 2000, during=held)
                 if (row.get("during") or {}).get("sprinting") is not True:

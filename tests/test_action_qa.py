@@ -132,6 +132,26 @@ class ActionQAOffline(unittest.TestCase):
                 if case["fault"] != "deadline":
                     self.assertLess(result["elapsed_s"], 90)
 
+    def test_sprint_retries_transient_reply_timeouts_while_keys_are_held(self):
+        from types import SimpleNamespace
+        real_request = Bridge.request
+        missed = []
+        def request(bridge, command, *, guard=None, timeout=3):
+            if command == "state" and bridge.state["sprinting"] and len(missed) < 2:
+                missed.append(timeout)
+                bridge.clock.sleep(timeout)
+                raise wq.NativeQAError("NATIVE_REPLY_TIMEOUT")
+            return real_request(bridge, command, guard=guard, timeout=timeout)
+        def await_state(bridge, reply, predicate, **kwargs):
+            adapter = SimpleNamespace(clock=bridge.clock.monotonic, sleep=bridge.clock.sleep,
+                                      request=bridge.request)
+            return wq.NativeQAControl.await_state(adapter, reply, predicate, **kwargs)
+        with mock.patch.object(Bridge, "request", request), mock.patch.object(Bridge, "await_state", await_state):
+            result, _, _ = self.run_actions()
+        self.assertEqual("PASS", result["status"], result)
+        self.assertEqual(2, len(missed))
+        self.assertIs(result["groups"][1]["during"]["sprinting"], True)
+
     def test_order_empty_left_block_then_flames_and_final_restore(self):
         result, sender, bridge = self.run_actions()
         self.assertEqual("PASS", result["status"], result.get("reason"))
@@ -192,7 +212,7 @@ class NativeTransportOffline(FakeMO2, unittest.TestCase):
         ident, cmd = self.client.request_path.read_text().split()
         body = dict(schema="modops.qa-control.v1", pid=4242, request_id=ident, command=cmd, **ready())
         body.update(changes)
-        self.client.reply_path.write_text(json.dumps(body), encoding="utf-8")
+        self.client.reply_for(ident).write_text(json.dumps(body), encoding="utf-8")
 
     def test_correlated_transport_cleanup_and_fixed_command_whitelist(self):
         self.clock.on_advance = self.reply
@@ -204,6 +224,50 @@ class NativeTransportOffline(FakeMO2, unittest.TestCase):
         with self.assertRaises(wq.NativeQAError):
             self.client.request("tgm")
 
+    def test_request_publish_retries_transient_sharing_failure(self):
+        original = wq.atomic_replace_bytes
+        attempts = []
+        def publish(*args, **kwargs):
+            attempts.append(1)
+            if len(attempts) < 3:
+                error = PermissionError("sharing conflict")
+                error.winerror = 32
+                raise error
+            original(*args, **kwargs)
+            self.clock.on_advance = self.reply
+        with mock.patch.object(wq, "atomic_replace_bytes", side_effect=publish):
+            result = self.client.request("state", timeout=1)
+        self.assertEqual(3, len(attempts))
+        self.assertTrue(result["ok"])
+
+    def test_sprint_observation_timeout_stays_bounded_and_unverified(self):
+        attempts = []
+        def missing(*args, timeout, **kwargs):
+            attempts.append(timeout)
+            self.clock.sleep(timeout)
+            raise wq.NativeQAError("NATIVE_REPLY_TIMEOUT")
+        with mock.patch.object(self.client, "request", side_effect=missing):
+            with self.assertRaisesRegex(wq.NativeQAError, "NATIVE_STATE_UNVERIFIED"):
+                self.client.await_state({}, lambda state: state.get("sprinting") is True,
+                                        timeout=4.5, retry_timeouts=True)
+        self.assertGreater(len(attempts), 1)
+        self.assertLessEqual(self.clock.monotonic(), 4.6)
+
+    @unittest.skipUnless(os.name == "nt", "Windows file-sharing semantics")
+    def test_new_reply_can_be_published_while_old_reply_reader_is_open(self):
+        path = self.client.reply_path
+        path.write_text("old", encoding="utf-8")
+        replacement = path.with_suffix(".replacement")
+        replacement.write_text("new", encoding="utf-8")
+        fdopen = os.fdopen
+        next_reply = self.client.reply_for("a" * 32)
+        def replace_while_open(*args, **kwargs):
+            os.replace(replacement, next_reply)
+            return fdopen(*args, **kwargs)
+        with mock.patch.object(os, "fdopen", side_effect=replace_while_open):
+            self.assertEqual("old", wq._read_native_reply(path))
+        self.assertEqual("new", next_reply.read_text(encoding="utf-8"))
+
     def test_stale_nonce_wrong_pid_and_malformed_reply_cannot_pass(self):
         for change in ({"pid": 999}, {"request_id": "a"*32}, {"ok": 1}):
             with self.subTest(change=change):
@@ -211,7 +275,8 @@ class NativeTransportOffline(FakeMO2, unittest.TestCase):
                 self.clock.on_advance = lambda: self.reply(**change)
                 with self.assertRaises(wq.NativeQAError):
                     self.client.request("state", timeout=.2)
-        self.clock.on_advance = lambda: self.client.reply_path.write_text("[]")
+        self.clock.on_advance = lambda: self.client.reply_for(
+            self.client.request_path.read_text().split()[0]).write_text("[]")
         with self.assertRaises(wq.NativeQAError):
             self.client.request("state", timeout=.2)
 

@@ -34,7 +34,8 @@ GPL-3.0-or-later.
   and thread ids. The `COC_SUBMITTED command[coc riverwood]` line alone does
   not prove arrival; Papyrus/world-frame calibration remains authoritative.
 - Fixed PID/nonce-correlated `prepare`, `state`, `flames`, `equipment_restore`
-  and `restore` requests use `SKSE/ModOpsQACoc-<pid>.request/.reply`. Only SKSE
+  and `restore` requests use `SKSE/ModOpsQACoc-<pid>.request` and unique
+  `SKSE/ModOpsQACoc-<pid>.reply.<request-id>` files. Only SKSE
   main-thread tasks access player state. No arbitrary console text or form IDs
   are accepted. Setup captures original god/tutorial/equipment/inventory/spell
   values, explicitly enables protection and disables tutorials, equips a right
@@ -70,9 +71,9 @@ GPL-3.0-or-later.
   local compiler is MSVC 19.44; the verified source is built locally to
   avoid ABI mismatch.
 - Built artifact SHA-256:
-  `e60d3c38eb65cbef9f8dde9a9050bea65b9628764865d544aaec8c6cb7cfaadc`.
+  `075df20df5ee0d4ce61726e86af2b4b94b207474959ed6ce83c194228eb60628`.
   Source SHA-256:
-  `bf51b608e7dc3742041df26a1c2515055544dc8d277595cbdfc66fe4f1768456`.
+  `3033d7cc603c6008895f66c1cfc9c1060e8b41d61bce8c4e4fa949545a2821c6`.
 
 Build: `powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/qa_coc/build.ps1`.
 Dependencies are cached outside the Git working tree at
