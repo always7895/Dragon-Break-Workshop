@@ -784,7 +784,7 @@ def _section_values(text, settings):
         header = re.match(r"^\s*\[([^]]+)\]\s*(?:[;#].*)?(?:\r?\n)?$", line)
         if header:
             section = header.group(1).strip().casefold()
-        match = re.match(r"^(\s*)([A-Za-z][A-Za-z0-9_ ]*?)\s*=\s*(.*?)(\r?\n)?$", line)
+        match = re.match(r"^(\s*)([A-Za-z][A-Za-z0-9_ -]*?)\s*=\s*(.*?)(\r?\n)?$", line)
         identity = (section, match.group(2).strip().casefold()) if match else None
         if identity not in wanted:
             out.append(line)
@@ -848,7 +848,7 @@ def _tune_values(text):
         header = re.match(r"^\s*\[([^]]+)\]", line)
         if header:
             section = header.group(1).strip().casefold()
-        match = re.match(r"^\s*([A-Za-z][A-Za-z0-9_ ]*?)\s*=\s*(.*)$", line)
+        match = re.match(r"^\s*([A-Za-z][A-Za-z0-9_ -]*?)\s*=\s*(.*)$", line)
         if match:
             value = re.split(r"\s+[;#]", match.group(2), maxsplit=1)[0].strip()
             result.setdefault((section, match.group(1).strip().casefold()), []).append(value)
@@ -1186,6 +1186,17 @@ def tune(ctx, *, fps=None, vrr=None, snapshot_fn=None, dry_run=False, hardware=N
         ini_settings["SkyrimPrefs.ini"].update({("Display", "iSize W"): str(int(width)),
                                                 ("Display", "iSize H"): str(int(height))})
     updates = defaultdict(dict)
+    # NGIO generates this INI only on first launch. Seed its first-run question
+    # marker through the normal snapshotted INI path, retaining existing owner
+    # values and the independent RayCastConfig/Ray-cast-error-message preference.
+    if _find_config(ctx, "SKSE/Plugins/NGIO-NG.dll"):
+        ngio = (_find_config(ctx, "SKSE/Plugins/GrassControl.ini") or
+                ctx.mo2 / "overwrite" / "SKSE" / "Plugins" / "GrassControl.ini")
+        ngio_values = _tune_values(_tune_text(ngio)[0])
+        if ("debug", "asked-enable-raycast-warning") not in ngio_values:
+            updates[ngio][("Debug", "Asked-Enable-Raycast-Warning")] = "true"
+        else:
+            notes.append("NGIO first-run warning preference already exists; owner value retained")
     engine_text, _, _ = _tune_text(engine)
     existing_engine = _tune_values(engine_text)
     updates[engine].update({key: value for key, value in engine_values.items()

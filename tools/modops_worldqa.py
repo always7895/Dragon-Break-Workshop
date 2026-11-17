@@ -1106,6 +1106,14 @@ def _read_native_reply(path):
     return data.decode("utf-8")
 
 
+def _native_poll_guard(guard):
+    """Mark a focus/budget-only callback as safe while a request is pending."""
+    def guarded():
+        return guard()
+    guarded.native_poll_guard = guarded
+    return guarded
+
+
 class NativeQAControl:
     """Fixed-command, PID/nonce-correlated main-thread bridge; no console text."""
     COMMANDS = {"prepare", "state", "flames", "equipment_restore", "restore"}
@@ -1159,22 +1167,25 @@ class NativeQAControl:
             raise NativeQAError("NATIVE_REPLY_ALREADY_EXISTS")
         self.ids.add(ident)
         timings["preflight_s"] = max(0.0, self.clock() - preflight_start)
-        deadline = self.clock() + timeout
         next_guard = self.clock()
-        def check_guard():
+        def check_guard(callback):
             nonlocal next_guard
-            if guard and self.clock() >= next_guard:
+            if callback and self.clock() >= next_guard:
                 start = self.clock()
                 try:
-                    guard()
+                    callback()
                 finally:
                     elapsed = max(0.0, self.clock() - start)
                     timings["guard_total_s"] += elapsed
                     timings["guard_samples_s"].append(round(elapsed, 3))
                     timings["guard_calls"] += 1
                     next_guard = self.clock() + 1.0
+        # An arbitrary guard may perform blocking health checks. Run it before
+        # publishing and start the transport timeout after it has completed.
+        check_guard(guard)
+        deadline = self.clock() + timeout
         while True:
-            check_guard()
+            check_guard(guard)
             write_start = self.clock()
             try:
                 try:
@@ -1189,6 +1200,8 @@ class NativeQAControl:
                 if self.clock() >= deadline:
                     raise NativeQAError("NATIVE_REQUEST_PUBLISH_TIMEOUT") from exc
                 self.sleep(min(.05, max(0, deadline-self.clock())))
+        poll_guard = getattr(guard, "native_poll_guard", None)
+        final_read = False
         while True:
             read_start = self.clock()
             if timings["first_read_s"] is None:
@@ -1211,11 +1224,14 @@ class NativeQAControl:
                 timings["result"] = "REPLY"
                 return reply
             if self.clock() >= deadline:
+                if not final_read:
+                    final_read = True
+                    continue  # Re-open after the deadline, even after descheduling.
                 self.reply_timeouts += 1
                 timings["result"] = "TIMEOUT"
                 raise NativeQAError("NATIVE_REPLY_TIMEOUT")
-            if guard and self.clock() >= next_guard:
-                check_guard()
+            if poll_guard and self.clock() >= next_guard:
+                check_guard(poll_guard)
                 continue  # Always read again, even if the guard passed the deadline.
             self.sleep(min(.05, max(0, deadline - self.clock())))
 
@@ -1290,9 +1306,10 @@ def protect_qa_player(sender, arrival, capture, *, native=None):
         return dict(result, reason="NATIVE_SETUP_UNAVAILABLE")
     try:
         sender.guard()
-        reply = native.request("prepare", guard=sender.guard)
+        focus_guard = _native_poll_guard(sender.guard)
+        reply = native.request("prepare", guard=focus_guard)
         reply = native.await_state(reply, lambda s: qa_native_ready(s) and s.get("sword_right") is True and
-                                   s.get("left_empty") is True, guard=sender.guard)
+                                   s.get("left_empty") is True, guard=focus_guard)
         return dict(result, status="SENT", reason="NATIVE_STATE_VERIFIED", state=reply)
     except (NativeQAError, ForegroundLost, OSError) as exc:
         return dict(result, reason="NATIVE_STATE_UNVERIFIED", error=str(exc))
@@ -1486,6 +1503,12 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive,
     def guard():
         return timed("guard", guard_impl)
 
+    def native_focus_check():
+        if clock() - started >= ACTION_QA_BUDGET_S:
+            raise ActionQAError("ACTION_TIME_BUDGET")
+        timed("focus_guard", sender.guard)
+    native_guard = _native_poll_guard(native_focus_check)
+
     def completion_safety():
         # A reply may arrive after the last periodic check. PASS requires a
         # fresh check, regardless of the normal heavy-guard cadence.
@@ -1521,6 +1544,8 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive,
             if row is not None and reply and (not ident or ident not in observed_ids):
                 row["state_samples"].append({"t_s": round(clock()-started, 3),
                     "request_id": ident, "sprinting": reply.get("sprinting"),
+                    "first_person": reply.get("first_person"), "third_person": reply.get("third_person"),
+                    "camera": reply.get("camera"),
                     "airborne": reply.get("airborne"), "position": reply.get("position"),
                     "command": reply.get("command", command), "result": "REPLY"})
                 if ident:
@@ -1528,14 +1553,14 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive,
             return predicate(reply) if predicate else True
         try:
             try:
-                reply = native.request(command, guard=request_guard,
+                reply = native.request(command, guard=native_guard,
                                        timeout=min(NATIVE_REQUEST_TIMEOUT_S, max(.05, (deadline or started + ACTION_QA_BUDGET_S)-clock())))
             except NativeQAError as exc:
                 if not retry_timeouts or str(exc) not in ("NATIVE_REPLY_TIMEOUT", "NATIVE_REQUEST_PUBLISH_TIMEOUT"):
                     raise
                 reply = {}
             if predicate:
-                reply = native.await_state(reply, observe, guard=request_guard,
+                reply = native.await_state(reply, observe, guard=native_guard,
                     timeout=max(0, deadline-clock()), retry_timeouts=retry_timeouts)
             else:
                 observe(reply)
@@ -1555,6 +1580,7 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive,
                         row["state_samples"].append({"t_s": round(stage.get("started_monotonic_s", clock()) +
                             stage.get("elapsed_s", 0) - started, 3), "request_id": stage.get("request_id"),
                             "sprinting": None, "airborne": None, "position": None,
+                            "first_person": None, "third_person": None, "camera": None,
                             "command": stage.get("command"), "result": stage.get("result"),
                             "error": stage.get("error")})
                 row["state_samples"].sort(key=lambda sample: sample["t_s"])
@@ -1629,9 +1655,52 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive,
         guard()
         sender.button(name, ms, during=held if during else None)
 
+    def camera_is(value, *, first):
+        return (value.get("first_person") is first and value.get("third_person") is (not first))
+
+    def camera_guard():
+        # No input is held while waiting; preserve focus and budget, and run
+        # the full completion safety check before the group can pass.
+        if clock() - started >= ACTION_QA_BUDGET_S:
+            raise ActionQAError("ACTION_TIME_BUDGET")
+        timed("focus_guard", sender.guard)
+
+    def set_camera(current, *, first):
+        deadline = min(started + ACTION_QA_BUDGET_S, clock() + 12)
+        criterion = "first_person_true" if first else "third_person_true"
+        attempts = 0
+        while clock() < deadline:
+            if not camera_is(current, first=first):
+                if not camera_is(current, first=not first):
+                    raise ActionQAError("CAMERA_STATE_UNVERIFIED")
+                if attempts >= 2:
+                    raise NativeQAError("NATIVE_STATE_UNVERIFIED")
+                key("F")
+                attempts += 1
+            remaining = deadline - clock()
+            if remaining <= 0:
+                break
+            try:
+                reply = state(predicate=lambda s: camera_is(s, first=first),
+                              observe_timeout=min(6.5, remaining), retry_timeouts=True,
+                              request_guard=camera_guard, criterion=criterion)
+                row.pop("failing_criterion", None)
+                return reply
+            except NativeQAError as exc:
+                if str(exc) not in ("NATIVE_STATE_UNVERIFIED", "NATIVE_REPLY_TIMEOUT", "NATIVE_REQUEST_PUBLISH_TIMEOUT"):
+                    raise
+                if clock() >= deadline:
+                    raise
+                # The last request could have been lost or delayed. Re-read
+                # before deciding whether another toggle is actually needed.
+                current = state(predicate=qa_native_ready, observe_timeout=deadline-clock(),
+                                retry_timeouts=True, request_guard=camera_guard, criterion=criterion)
+        row["failing_criterion"] = criterion
+        raise NativeQAError("NATIVE_STATE_UNVERIFIED")
+
     try:
         initial = state()
-        if initial.get("first_person") is not True or initial.get("weapon_drawn") is not False:
+        if not (camera_is(initial, first=True) or camera_is(initial, first=False)) or initial.get("weapon_drawn") is not False:
             raise ActionQAError("INITIAL_CAMERA_OR_SHEATH_UNVERIFIED")
         previous = get_capture(start_capture("baseline"))
         result["frame_sequence"].append(previous["path"])
@@ -1641,10 +1710,10 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive,
             result["groups"].append(row)
             pending = None
             before_sent = sender.sent
-            current = state()
+            current = (state(predicate=qa_native_ready, retry_timeouts=True, request_guard=camera_guard,
+                             criterion="native_ready") if name == "third_person" else state())
             if name == "third_person":
-                key("F")
-                current = state(predicate=lambda s: s.get("third_person") is True)
+                current = set_camera(current, first=False)
             elif name == "jump_sprint":
                 key("Space", 150)
                 sleep(1)  # allow the jump to land before checking sprint state
@@ -1685,9 +1754,8 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive,
                     raise ActionQAError("CAST_STATE_UNVERIFIED")
             else:
                 key("R")
-                state(predicate=lambda s: s.get("weapon_drawn") is False)
-                key("F")
-                current = state(predicate=lambda s: s.get("first_person") is True)
+                current = state(predicate=lambda s: s.get("weapon_drawn") is False)
+                current = set_camera(current, first=True)
                 original_pitch = initial.get("pitch")
                 if type(original_pitch) not in (int, float) or not math.isfinite(original_pitch):
                     raise ActionQAError("ORIGINAL_AIM_UNVERIFIED")
@@ -2884,6 +2952,21 @@ def _coc_log_lines(ctx, since):
 def coc_log_tail(ctx, since, lines=12):
     """Bounded QA transition evidence from the new named SKSE plugin log."""
     return _coc_log_lines(ctx, since)[-lines:]
+
+
+def message_box_menu_evidence(ctx, since):
+    """Exact menu events only; legacy menu_blocked/console/pause is ambiguous.
+
+    Requires native QA_MESSAGE_BOX_OPEN_EVENT / CLOSE_EVENT telemetry. The
+    current DLL does not emit it; missing telemetry never proves a message box.
+    """
+    latest = None
+    for line in _coc_log_lines(ctx, since):
+        event = re.search(r"\bevent=QA_MESSAGE_BOX_(OPEN|CLOSE)_EVENT\b", line)
+        if event:
+            latest = {"open": event.group(1) == "OPEN", "line": line.strip(),
+                      "source": "MessageBoxMenu_open_close_event"}
+    return latest if latest and latest["open"] else None
 
 
 def qa_coc_events(ctx, since):
@@ -4393,6 +4476,18 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
         if crash:
             return finish("NEW_CRASH_LOG", crash=crash)
         if pid is not None:
+            message_box = message_box_menu_evidence(ctx, state["launched"])
+            if message_box:
+                if "in_game_message_box" not in evidence:
+                    try:
+                        frame = capture_window(pid, run_dir / "in-game-message-box.png")
+                    except DRIVER_ERRORS as exc:
+                        frame = {"error": f"{type(exc).__name__}: {exc}"}
+                    frame.update(label="in-game-message-box", t=since_launch())
+                    res["screenshots"].append(frame)
+                    evidence["in_game_message_box"] = {
+                        **message_box, "phase": state["phase"], "screenshot": frame}
+                return finish("IN_GAME_MESSAGE_BOX", status="UNVERIFIED")
             main_hwnd = track_foreground()
             if ime_guard is not None:
                 try:
@@ -4949,7 +5044,7 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
                 load_frame=loading_sample,
                 closed_world_reference=closed_world_reference,
                 run_dir=run_dir, launched_at=state["launched"],
-                pre_save_state=lambda: native.request("state", guard=sender.guard), pre_save_restored=True)
+                pre_save_state=lambda: native.request("state", guard=_native_poll_guard(sender.guard)), pre_save_restored=True)
             res["save_check"] = outcome
             if outcome["status"] != "PASS" and res["status"] != "CRASH":
                 finish("SAVE_CHECK_" + outcome["reason"], status="UNVERIFIED")
@@ -4966,7 +5061,8 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
                 res["qa_player_restore"] = restored
             if isinstance(getattr(native, "receipts", None), list):
                 evidence["qa_native_control"] = list(native.receipts)
-            if res["qa_player_restore"]["status"] == "UNVERIFIED" and res["status"] != "CRASH":
+            if (res["qa_player_restore"]["status"] == "UNVERIFIED" and res["status"] != "CRASH"
+                    and res["reason"] != "IN_GAME_MESSAGE_BOX"):
                 finish("QA_PLAYER_RESTORE_UNVERIFIED", status="UNVERIFIED")
         evidence["focus_incidents"] = list(focus.events) if focus is not None else []
         if advisor is not None:

@@ -12,6 +12,74 @@ from modops_stability import tune
 
 
 class TuneSmoke(FakeMO2, unittest.TestCase):
+    def add_ngio(self):
+        dll = self.mo2 / "mods" / "NGIO" / "SKSE" / "Plugins" / "NGIO-NG.dll"
+        dll.parent.mkdir(parents=True)
+        dll.write_bytes(b"fixture NGIO")
+        modlist = self.ctx.profile_dir / "modlist.txt"
+        modlist.write_text("+NGIO\n" + modlist.read_text(encoding="utf-8"), encoding="utf-8")
+        return dll.parent / "GrassControl.ini"
+
+    def test_ngio_fresh_prompt_marker_is_snapshotted_and_restorable(self):
+        self.add_ngio()
+        target = self.mo2 / "overwrite" / "SKSE" / "Plugins" / "GrassControl.ini"
+        result = tune(self.ctx, hardware=self.hardware)
+        self.assertIn(b"Asked-Enable-Raycast-Warning = true", target.read_bytes())
+        self.assertNotIn(b"Ray-cast-error-message", target.read_bytes())
+        manifest = json.loads((Path(result["snapshot"]) / "manifest.json").read_text())
+        self.assertTrue(any(r["rel"] == "overwrite/SKSE/Plugins/GrassControl.ini" and
+                            r["exists"] is False for r in manifest["records"]))
+        before = target.read_bytes()
+        self.assertIsNone(tune(self.ctx, hardware=self.hardware)["snapshot"])
+        self.assertEqual(before, target.read_bytes())
+        modops.restore(Path(result["snapshot"]))
+        self.assertFalse(target.exists())
+
+    def test_ngio_existing_owner_values_are_kept_exactly(self):
+        target = self.add_ngio()
+        for asked, warning in (("true", "false"), ("false", "true")):
+            with self.subTest(asked=asked):
+                raw = ("[Debug]\r\nAsked-Enable-Raycast-Warning = " + asked +
+                       " ; owner\r\n[RayCastConfig]\r\nRay-cast-error-message = " + warning + "\r\n").encode()
+                target.write_bytes(raw)
+                tune(self.ctx, hardware=self.hardware)
+                self.assertEqual(raw, target.read_bytes())
+
+    def test_ngio_missing_marker_preserves_warning_bom_and_comments(self):
+        target = self.add_ngio()
+        raw = b"\xef\xbb\xbf[Debug]\r\n; owner comment\r\n[RayCastConfig]\r\nRay-cast-error-message = false\r\n"
+        target.write_bytes(raw)
+        result = tune(self.ctx, hardware=self.hardware)
+        updated = target.read_bytes()
+        self.assertTrue(updated.startswith(b"\xef\xbb\xbf"))
+        self.assertIn(b"; owner comment\r\n", updated)
+        self.assertIn(b"Ray-cast-error-message = false\r\n", updated)
+        self.assertIn(b"Asked-Enable-Raycast-Warning = true\r\n", updated)
+        modops.restore(Path(result["snapshot"]))
+        self.assertEqual(raw, target.read_bytes())
+
+    def test_ngio_overwrite_precedence_keeps_owner_marker(self):
+        lower = self.add_ngio()
+        lower.write_text("[Debug]\n", encoding="utf-8")
+        target = self.mo2 / "overwrite" / "SKSE" / "Plugins" / "GrassControl.ini"
+        target.parent.mkdir(parents=True)
+        raw = b"[Debug]\nAsked-Enable-Raycast-Warning=false\n"
+        target.write_bytes(raw)
+        tune(self.ctx, hardware=self.hardware)
+        self.assertEqual(raw, target.read_bytes())
+        self.assertEqual("[Debug]\n", lower.read_text(encoding="utf-8"))
+
+    def test_ngio_snapshot_failure_prevents_first_run_ini_creation(self):
+        self.add_ngio()
+        target = self.mo2 / "overwrite" / "SKSE" / "Plugins" / "GrassControl.ini"
+        with self.assertRaisesRegex(OSError, "snapshot denied"):
+            tune(self.ctx, hardware=self.hardware, snapshot_fn=mock.Mock(side_effect=OSError("snapshot denied")))
+        self.assertFalse(target.exists())
+
+    def test_absent_ngio_does_not_create_prompt_preferences(self):
+        tune(self.ctx, hardware=self.hardware)
+        self.assertFalse((self.mo2 / "overwrite" / "SKSE" / "Plugins" / "GrassControl.ini").exists())
+
     def setUp(self):
         super().setUp()
         self.ctx.profile_dir.mkdir()

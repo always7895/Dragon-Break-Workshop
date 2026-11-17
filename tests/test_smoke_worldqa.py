@@ -595,6 +595,23 @@ class CrashMappingSmoke(WorldQaSmoke):
 
 
 class WorldSignalSmoke(WorldQaSmoke):
+    def test_message_box_requires_exact_native_event(self):
+        for lines in ([], ["event=QA_MENU_OPEN_EVENT"], ["menu_blocked=true"],
+                      ["event=QA_MESSAGE_BOX_OPEN_EVENT_OTHER"]):
+            with self.subTest(lines=lines), mock.patch.object(wq, "_coc_log_lines", return_value=lines):
+                self.assertIsNone(wq.message_box_menu_evidence(self.ctx, 1))
+
+    def test_message_box_open_close_and_reopen_events(self):
+        opened = "event=QA_MESSAGE_BOX_OPEN_EVENT tid=4"
+        closed = "event=QA_MESSAGE_BOX_CLOSE_EVENT tid=4"
+        for lines, expected in (([opened], True), ([opened, closed], False),
+                                ([closed, opened], True)):
+            with self.subTest(lines=lines), mock.patch.object(wq, "_coc_log_lines", return_value=lines):
+                value = wq.message_box_menu_evidence(self.ctx, 1)
+                self.assertEqual(expected, bool(value))
+                if expected:
+                    self.assertEqual(opened, value["line"])
+
     STAMP = "[11/09/2026 - 01:00:00PM] "
 
     def append(self, text):
@@ -1104,6 +1121,52 @@ class AdvisorWiringSmoke(WorldQaSmoke):
 
 class ProbeFlowSmoke(WorldQaSmoke):
     """live_world_probe against a fake launcher: no game, no MO2, no real input."""
+
+    def test_in_game_message_box_stops_arrival_with_screenshot_without_input(self):
+        event = {"open": True, "source": "MessageBoxMenu_open_close_event", "line": "opened"}
+        with mock.patch.object(wq, "message_box_menu_evidence", return_value=event), \
+             mock.patch.object(wq, "capture_window", return_value={"path": "message.png"}) as capture:
+            result, calls = self.run_probe(pids=lambda: {4242}, forbid_win32=True)
+        self.assertEqual(("UNVERIFIED", "IN_GAME_MESSAGE_BOX"), (result["status"], result["reason"]))
+        self.assertEqual("message.png", result["evidence"]["in_game_message_box"]["screenshot"]["path"])
+        self.assertEqual(1, capture.call_count)
+        self.assertEqual([], calls["scan"])
+        self.assertEqual([], calls["mouse"])
+        self.assert_inis_restored()
+
+    def test_in_game_message_box_during_walk_has_its_own_reason(self):
+        active = {"open": False}
+        with mock.patch.object(wq, "message_box_menu_evidence", side_effect=lambda *_: (
+                {"open": True, "source": "MessageBoxMenu_open_close_event", "line": "opened"}
+                if active["open"] else None)), \
+             mock.patch.object(wq, "capture_window", return_value={"path": "walk-message.png"}):
+            result, _ = self.run_probe(pids=lambda: {4242},
+                before_walk_hook=lambda: active.update(open=True))
+        self.assertEqual("IN_GAME_MESSAGE_BOX", result["reason"])
+        self.assertEqual("walk-message.png", result["evidence"]["in_game_message_box"]["screenshot"]["path"])
+        self.assert_inis_restored()
+
+    def test_message_box_capture_error_does_not_hide_blocking_reason(self):
+        with mock.patch.object(wq, "message_box_menu_evidence", return_value={"open": True}), \
+             mock.patch.object(wq, "capture_window", side_effect=OSError("capture denied")):
+            result, calls = self.run_probe(pids=lambda: {4242})
+        self.assertEqual("IN_GAME_MESSAGE_BOX", result["reason"])
+        self.assertIn("capture denied", result["evidence"]["in_game_message_box"]["screenshot"]["error"])
+        self.assertEqual([], calls["scan"])
+        self.assert_inis_restored()
+
+    def test_message_box_reason_keeps_native_restore_diagnostic(self):
+        active = {"open": False}
+        with mock.patch.object(wq, "message_box_menu_evidence", side_effect=lambda *_: (
+                {"open": True} if active["open"] else None)), \
+             mock.patch.object(wq, "capture_window", return_value={"path": "action-message.png"}):
+            result, _ = self.run_probe(pids=lambda: {4242}, calibrated=True,
+                action_result={"status": "FAIL", "reason": "GAME_HEALTH_FAILED"},
+                action_hook=lambda: active.update(open=True), restore_result={"status": "UNVERIFIED"})
+        self.assertEqual("IN_GAME_MESSAGE_BOX", result["reason"])
+        self.assertEqual("UNVERIFIED", result["qa_player_restore"]["status"])
+        self.assertEqual("UNVERIFIED", result["status"])
+        self.assert_inis_restored()
 
     def run_probe(self, *, pids, foreground=4242, signal=True, crash=None, dialog=None, calibrated=False,
                   loaded=True, forbid_win32=False, dump_files=None, stop=None, walk_hook=None, coc=None,

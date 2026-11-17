@@ -341,6 +341,78 @@ class ActionQAOffline(unittest.TestCase):
             self.assertLessEqual(r["aim"]["pitch"], -1.1)
             self.assertFalse(r["aim"]["aim_actor"])
 
+    def test_camera_already_third_person_does_not_toggle_away(self):
+        def factory(clock):
+            bridge = Bridge(clock)
+            bridge.state.update(first_person=False, third_person=True)
+            return bridge
+        result, sender, _ = self.run_actions(bridge_factory=factory)
+        self.assertEqual("PASS", result["status"], result)
+        group = result["groups"][0]
+        self.assertEqual([], group["input"])
+        self.assertEqual(0, group["inputs_sent"])
+        self.assertIs(group["after"]["third_person"], True)
+        self.assertTrue(all("first_person" in s and "third_person" in s for s in group["state_samples"]))
+        self.assertEqual(1, sender.events.count("F"))  # final first-person restoration only
+
+    def test_already_third_person_does_not_bypass_frame_check(self):
+        def factory(clock):
+            bridge = Bridge(clock)
+            bridge.state.update(first_person=False, third_person=True)
+            return bridge
+        result, sender, _ = self.run_actions("static", bridge_factory=factory)
+        self.assertEqual("UNVERIFIED", result["status"])
+        self.assertEqual("ACTION_FRAME_UNCHANGED", result["reason"])
+        self.assertNotIn("F", sender.events)
+
+    def test_unknown_camera_state_never_sends_camera_toggle(self):
+        def factory(clock):
+            class UnknownCamera(Bridge):
+                def request(bridge, command, **kwargs):
+                    reply = super(UnknownCamera, bridge).request(command, **kwargs)
+                    if len(bridge.calls) == 2:
+                        reply.update(first_person=False, third_person=False)
+                    return reply
+            return UnknownCamera(clock)
+        result, sender, _ = self.run_actions(bridge_factory=factory)
+        self.assertEqual("UNVERIFIED", result["status"])
+        self.assertEqual("CAMERA_STATE_UNVERIFIED", result["reason"])
+        self.assertNotIn("F", sender.events)
+
+    def test_camera_toggle_retry_is_bounded_when_target_never_arrives(self):
+        original = Sender.key
+        def key(sender, name, ms=80, *, during=None):
+            if name == "F":
+                return sender.action(name, ms, during)
+            return original(sender, name, ms, during=during)
+        with mock.patch.object(Sender, "key", key):
+            result, sender, _ = self.run_actions()
+        self.assertEqual("UNVERIFIED", result["status"])
+        self.assertEqual(2, sender.events.count("F"))
+        self.assertEqual("third_person_true", result["groups"][0]["failing_criterion"])
+
+    def test_camera_retries_once_after_verified_ignored_toggle(self):
+        from types import SimpleNamespace
+        original = Sender.key
+        ignored = []
+        def key(sender, name, ms=80, *, during=None):
+            if name == "F" and not ignored:
+                ignored.append(True)
+                return sender.action(name, ms, during)
+            return original(sender, name, ms, during=during)
+        def await_state(bridge, reply, predicate, **kwargs):
+            adapter = SimpleNamespace(clock=bridge.clock.monotonic, sleep=bridge.clock.sleep,
+                                      request=bridge.request)
+            return wq.NativeQAControl.await_state(adapter, reply, predicate, **kwargs)
+        with mock.patch.object(Sender, "key", key), mock.patch.object(Bridge, "await_state", await_state):
+            result, sender, _ = self.run_actions()
+        self.assertEqual("PASS", result["status"], result)
+        self.assertEqual(3, sender.events.count("F"))  # two to enter, one to restore
+        group = result["groups"][0]
+        self.assertNotIn("failing_criterion", group)
+        self.assertTrue(any(s["third_person"] is False for s in group["state_samples"]))
+        self.assertTrue(any(s["third_person"] is True for s in group["state_samples"]))
+
     def test_no_damaging_input_without_safe_aim_or_combat_proof(self):
         for fault in ("actor_target", "combat"):
             result, sender, _ = self.run_actions(fault)
@@ -411,6 +483,67 @@ class NativeTransportOffline(FakeMO2, unittest.TestCase):
         self.assertEqual(1, self.client.reply_timeouts)
         self.assertEqual([], self.client.latencies_s)
 
+    def test_lost_camera_request_retries_without_repeating_toggle(self):
+        ctx = self.ctx
+        class TransportBridge(Bridge):
+            def __init__(bridge, clock):
+                super().__init__(clock)
+                bridge.channel = wq.NativeQAControl(ctx, 4242, clock=clock.monotonic, sleep=clock.sleep)
+                bridge.latencies_s = bridge.channel.latencies_s
+                bridge.stage_timings = bridge.channel.stage_timings
+                bridge.seen, bridge.lost = {}, None
+                bridge.in_request = False
+                def respond():
+                    path = bridge.channel.request_path
+                    if not path.exists():
+                        return
+                    ident, command = path.read_text().split()
+                    new_request = ident not in bridge.seen
+                    first = bridge.seen.setdefault(ident, clock.monotonic())
+                    if new_request and command == "state" and bridge.state["third_person"] and bridge.lost is None:
+                        bridge.lost = ident
+                    if ident == bridge.lost or clock.monotonic()-first < .1:
+                        return
+                    body = dict(schema="modops.qa-control.v1", pid=4242, request_id=ident,
+                                command=command, **bridge.state)
+                    bridge.channel.reply_for(ident).write_text(json.dumps(body), encoding="utf-8")
+                clock.on_advance = respond
+            @property
+            def reply_timeouts(bridge): return bridge.channel.reply_timeouts
+            def request(bridge, command, *, guard=None, timeout=3):
+                bridge.calls.append(command)
+                if command == "flames": bridge.state.update(flames_left=True, left_empty=False)
+                if command == "equipment_restore": bridge.state.update(equipment_restored=True)
+                bridge.in_request = True
+                try:
+                    return bridge.channel.request(command, guard=guard, timeout=timeout)
+                finally:
+                    bridge.in_request = False
+            def await_state(bridge, reply, predicate, **kwargs):
+                return bridge.channel.await_state(reply, predicate, **kwargs)
+        original_run = wq.run_action_qa
+        def run(sender, bridge, **kwargs):
+            for name in ("health_check", "process_alive", "window_state"):
+                original = kwargs[name]
+                def checked(original=original, name=name):
+                    if bridge.in_request:
+                        raise AssertionError(name + " ran during native request")
+                    return original()
+                kwargs[name] = checked
+            return original_run(sender, bridge, **kwargs)
+        with mock.patch.object(wq, "run_action_qa", run):
+            result, sender, bridge = ActionQAOffline().run_actions(bridge_factory=TransportBridge)
+        self.assertEqual("PASS", result["status"], result)
+        group = result["groups"][0]
+        self.assertEqual("PASS", group["status"])
+        self.assertEqual(2, sender.events.count("F"))  # one toggle each direction
+        self.assertEqual(1, bridge.channel.reply_timeouts)
+        self.assertTrue(any(s["result"] == "TIMEOUT" and s["request_id"] == bridge.lost
+                            for s in group["state_samples"]))
+        self.assertTrue(any(s["result"] == "REPLY" and s["third_person"] is True and
+                            s["request_id"] != bridge.lost for s in group["state_samples"]))
+        self.assertEqual([], bridge.channel.cleanup())
+
     def test_slow_guard_does_not_delay_fast_reply_and_reports_stages(self):
         calls = []
         def guard():
@@ -445,9 +578,48 @@ class NativeTransportOffline(FakeMO2, unittest.TestCase):
                 self.clock.sleep(.1)  # Reply appears before the deadline.
                 self.clock.sleep(1.9)  # Guard returns after the deadline.
         self.clock.on_advance = lambda: self.reply() if self.clock.monotonic() >= 1.1 else None
-        self.assertTrue(self.client.request("state", guard=guard, timeout=1.5)["ok"])
+        self.assertTrue(self.client.request("state", guard=wq._native_poll_guard(guard), timeout=1.5)["ok"])
         self.assertEqual(2, len(calls))
         self.assertGreater(self.clock.monotonic(), 1.5)
+
+    def test_last_read_after_descheduling_finds_published_reply(self):
+        real_read = wq._read_native_reply
+        published = []
+        def read(path):
+            try:
+                return real_read(path)
+            except FileNotFoundError:
+                self.clock.sleep(.5)
+                self.reply()
+                published.append(self.clock.monotonic())
+                self.clock.sleep(.51)
+                raise
+        with mock.patch.object(wq, "_read_native_reply", read):
+            reply = self.client.request("state", timeout=1)
+        self.assertTrue(reply["ok"])
+        self.assertEqual([.5], published)
+        self.assertAlmostEqual(1.01, self.clock.monotonic())
+        self.assertEqual("REPLY", self.client.stage_timings[-1]["result"])
+
+    def test_heavy_guard_runs_before_publish_not_while_pending(self):
+        calls = []
+        def heavy_guard():
+            calls.append((self.clock.monotonic(), self.client.request_path.exists()))
+            self.clock.sleep(3.594)
+        self.clock.on_advance = lambda: self.reply() if self.client.request_path.exists() and self.clock.monotonic() >= 5.1 else None
+        self.assertTrue(self.client.request("state", guard=heavy_guard, timeout=2)["ok"])
+        self.assertEqual([(0.0, False)], calls)
+        self.assertEqual("REPLY", self.client.stage_timings[-1]["result"])
+
+    def test_run34_guard_delay_does_not_consume_native_reply_timeout(self):
+        def heavy_guard():
+            self.clock.sleep(3.594)
+        self.clock.on_advance = lambda: self.reply() if self.client.request_path.exists() and self.clock.monotonic() >= 3.696 else None
+        self.assertTrue(self.client.request("state", guard=heavy_guard, timeout=2)["ok"])
+        stage = self.client.stage_timings[-1]
+        self.assertEqual(3.594, stage["guard_total_s"])
+        self.assertLess(stage["reply_observed_s"], .2)
+        self.assertEqual("REPLY", stage["result"])
 
     def test_slow_guard_with_missing_reply_still_times_out(self):
         def guard():
