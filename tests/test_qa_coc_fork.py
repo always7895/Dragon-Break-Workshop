@@ -117,7 +117,7 @@ class QACocForkOffline(FakeMO2, unittest.TestCase):
         self.assertIn('generation == controlGeneration', queued)
         self.assertIn('lock(controlResultMutex)', poster)
         self.assertIn('lock(controlResultMutex)', queued)
-        self.assertLess(queued.index('tid != uiThreadId.load()'), queued.index('BuildControlReply('))
+        self.assertLess(queued.index('VerifyUIThread("control")'), queued.index('BuildControlReply('))
         self.assertNotIn('RE::', poster.split('taskInterface->AddUITask(', 1)[0])
         self.assertNotIn('GetSingleton(', poster.split('taskInterface->AddUITask(', 1)[0])
         for event in ('QA_CONTROL_REQUEST_SEEN', 'QA_CONTROL_TASK_QUEUED', 'QA_CONTROL_TASK_RUN', 'QA_CONTROL_PENDING',
@@ -132,8 +132,13 @@ class QACocForkOffline(FakeMO2, unittest.TestCase):
             self.skipTest('Pinned MSVC Build Tools not available for native dispatch fixture')
         src = wq.QA_COC_SOURCE.read_text(encoding='utf-8')
         post = 'void PostControl()' + src.split('    void PostControl()', 1)[1].split('    void Stop(', 1)[0]
+        anchor = 'bool VerifyUIThread(' + src.split('    bool VerifyUIThread(', 1)[1].split('    // Player and UI', 1)[0]
+        post_poll = 'void PostPoll()\n    {' + src.split('    void PostPoll()\n    {', 1)[1].split('    class MenuSignal', 1)[0]
         harness = r'''
 #include <Windows.h>
+DWORD simulatedTid = 40372;
+DWORD SimulatedThreadId() { return simulatedTid; }
+#define GetCurrentThreadId SimulatedThreadId
 #include <atomic>
 #include <chrono>
 #include <filesystem>
@@ -142,6 +147,7 @@ class QACocForkOffline(FakeMO2, unittest.TestCase):
 #include <mutex>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 using Clock = std::chrono::steady_clock;
 namespace SKSE { namespace log { template<class... T> void info(const char*, T&&...) {} template<class... T> void error(const char*, T&&...) {} } }
@@ -151,9 +157,8 @@ Tasks* taskInterface = &tasks;
 bool controlPending = false;
 std::uint64_t controlGeneration = 0;
 std::string controlQueuedId;
-std::atomic<bool> controlThreadWarned{false}, controlExpired{false};
+std::atomic<bool> controlExpired{false};
 std::atomic<DWORD> uiThreadId{0};
-DWORD pluginThreadId = 0;
 std::filesystem::path requestPath;
 std::string lastRequest, pendingRequest, pendingCommand, pendingBody;
 bool pendingOK = false;
@@ -166,10 +171,32 @@ bool PublishControlReply() { lastRequest=pendingRequest; published.push_back(pen
 ControlResult BuildControlReply(const std::string& id, const std::string& command, Clock::time_point seen, Clock::time_point queued, Clock::time_point run) {
     processed.push_back(id); return {id,command,"{}",true,seen,queued,run};
 }
-''' + post + r'''
+''' + anchor + r'''
+enum class Phase { Idle, AwaitMainMenu, AwaitConsole, Done, Failed };
+std::atomic<Phase> phase{Phase::AwaitMainMenu};
+std::mutex pollMutex;
+bool pollPending = false;
+std::uint64_t pollGeneration = 0;
+Clock::time_point pollQueuedAt{};
+int submissions = 0;
+void Stop(std::string_view) { phase = Phase::Failed; }
+void Poll() {
+    if (phase == Phase::AwaitMainMenu) phase = Phase::AwaitConsole;
+    else if (phase == Phase::AwaitConsole && VerifyUIThread("console_submit")) { ++submissions; phase = Phase::Done; }
+}
+''' + post_poll + post + r'''
 int main(int argc, char** argv) {
     if (argc != 2) return 1;
-    requestPath = argv[1]; uiThreadId = GetCurrentThreadId(); pluginThreadId = GetCurrentThreadId();
+    requestPath = argv[1];
+    // Run 30: plugin load, data-loaded/poster, and UI callback differ.
+    if (simulatedTid != 40372 || uiThreadId != 0) return 13;
+    simulatedTid = 60836; PostPoll();
+    simulatedTid = 13136; tasks.queue[0]();
+    if (uiThreadId != 13136 || phase != Phase::AwaitConsole) return 14;
+    simulatedTid = 60836; PostPoll();
+    simulatedTid = 13136; tasks.queue[1]();
+    if (submissions != 1 || phase != Phase::Done) return 15;
+    tasks.queue.clear();
     const std::string a(32,'a'), b(32,'b'), c(32,'c');
     auto write = [](const std::string& id) { std::ofstream f(requestPath); f << id << " state\n"; };
     write(a); PostControl();
@@ -182,18 +209,22 @@ int main(int argc, char** argv) {
     if (processed.size()!=1 || processed[0]!=b) return 5;
     PostControl();
     if (published.size()!=1 || published[0]!=b) return 6;
-    uiThreadId=0; write(c); PostControl();
+    simulatedTid=13137; write(c); PostControl();
     if (tasks.queue.size()!=3) return 7;
     tasks.queue[2]();
     if (processed.size()!=1 || controlPending) return 8;
-    uiThreadId=GetCurrentThreadId()+1; PostControl();
+    PostControl();
     if (tasks.queue.size()!=4) return 9;
     tasks.queue[3]();
     if (processed.size()!=1 || controlPending) return 10;
-    uiThreadId=GetCurrentThreadId(); PostControl();
+    simulatedTid=13136; PostControl();
     if (tasks.queue.size()!=5) return 11;
     tasks.queue[4](); PostControl();
     if (processed.size()!=2 || processed[1]!=c || published.size()!=2 || published[1]!=c) return 12;
+    tasks.queue.clear(); phase=Phase::AwaitMainMenu;
+    simulatedTid=60836; PostPoll();
+    simulatedTid=13137; tasks.queue[0]();
+    if (phase != Phase::Failed || uiThreadId != 13136 || submissions != 1) return 16;
     return 0;
 }
 '''
@@ -212,6 +243,19 @@ int main(int argc, char** argv) {
                                cwd=self.base, env=env, capture_output=True, text=True, timeout=120)
         self.assertEqual(0, built.returncode, built.stdout + built.stderr)
         run = subprocess.run([str(exe), str(self.base/'request.txt')], capture_output=True, text=True, timeout=10)
+        self.assertEqual(0, run.returncode, run.stdout + run.stderr)
+
+        # Model SKSE's queue lock: the replacement is blocked inside AddUITask
+        # while the current drain runs the older callback. Use the actual menu
+        # and console code, with only the game APIs and thread IDs simulated.
+        template = (ROOT/'tests/fixtures/qa_coc_menu_dispatch.cpp').read_text(encoding='utf-8')
+        submit = 'void SubmitOnUI()\n    {' + src.split('    void SubmitOnUI()\n    {', 1)[1].split('    void Poll()\n    {', 1)[0]
+        poll = 'void Poll()\n    {' + src.split('    void Poll()\n    {', 1)[1].split('    void OnMessage(', 1)[0]
+        source.write_text(template.replace('// NATIVE_FUNCTIONS', anchor + post_poll + submit + poll), encoding='utf-8')
+        built = subprocess.run([str(compiler), '/nologo', '/std:c++17', '/EHsc', '/Fe:' + str(exe), str(source)],
+                               cwd=self.base, env=env, capture_output=True, text=True, timeout=120)
+        self.assertEqual(0, built.returncode, built.stdout + built.stderr)
+        run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=20)
         self.assertEqual(0, run.returncode, run.stdout + run.stderr)
 
     def test_no_task_requeues_itself_while_skse_drains_the_queue(self):
@@ -233,9 +277,12 @@ int main(int argc, char** argv) {
         self.assertNotIn("PostPoll(", poll)
         self.assertNotIn("sleep_for(", poll)
         self.assertIn("pollPending && now - pollQueuedAt < std::chrono::seconds(1)", post_poll)
-        self.assertIn("generation != pollGeneration", post_poll)
+        self.assertNotIn("generation != pollGeneration", post_poll)
         self.assertIn("taskInterface->AddUITask(", post_poll)
-        self.assertIn("GetCurrentThreadId() != pluginThreadId", post_poll)
+        self.assertIn('VerifyUIThread("menu_poll")', post_poll)
+        self.assertNotIn("pluginThreadId", src)
+        self.assertIn('VerifyUIThread("console_submit")', src)
+        self.assertIn('VerifyUIThread("expiry_restore")', poster)
         self.assertIn("std::thread poster(", poster)
         self.assertIn("PostPoll();", poster)
         self.assertIn("std::this_thread::sleep_for(", poster)
@@ -244,6 +291,12 @@ int main(int argc, char** argv) {
         self.assertIn("AddEventSink<RE::MenuOpenCloseEvent>", poll)
         self.assertIn("!ui->IsMenuOpen(RE::LoadWaitSpinner::MENU_NAME)", poll)
         self.assertIn("ui->IsMenuOpen(RE::MainMenu::MENU_NAME)", poll)
+        self.assertIn("phase.store(Phase::AwaitConsole)", poll)
+        self.assertIn("ui->IsMenuOpen(RE::Console::MENU_NAME)", poll)
+        self.assertIn("SubmitOnUI();", poll)
+        submit = src.split('    void SubmitOnUI()\n    {', 1)[1].split('    void Poll()\n    {', 1)[0]
+        self.assertLess(submit.index('VerifyUIThread("console_submit")'), submit.index('SetVariable(kCommandEntry, kCommand)'))
+        self.assertIn('COC_SUBMITTED command[coc riverwood]', submit)
 
     def test_real_header_is_skse_compatible_and_installs_without_network(self):
         header = stability.parse_skse_version(wq.QA_COC_BUILT_DLL)

@@ -45,14 +45,12 @@ namespace
     bool controlPending = false;  // protected by controlResultMutex
     std::uint64_t controlGeneration = 0;
     std::string controlQueuedId;
-    std::atomic<bool> controlThreadWarned{ false };
     std::atomic<bool> controlExpired{ false };
     std::filesystem::path requestPath, replyPath;
     std::string lastRequest;
     std::string pendingRequest, pendingCommand, pendingBody;
     bool pendingOK = false;
     std::atomic<DWORD> uiThreadId{ 0 };
-    DWORD pluginThreadId = 0;
     struct ControlResult {
         std::string id, command, body;
         bool ok;
@@ -74,6 +72,20 @@ namespace
     {
         // SKSE's log pattern includes full wall-clock date/time and task thread id.
         SKSE::log::info("event={} tid={}", event, ::GetCurrentThreadId());
+    }
+
+    // Called only from an AddUITask callback (or synchronously inside one).
+    bool VerifyUIThread(std::string_view context)
+    {
+        const DWORD tid = ::GetCurrentThreadId();
+        DWORD expected = 0;
+        if (uiThreadId.compare_exchange_strong(expected, tid)) {
+            SKSE::log::info("event=QA_UI_THREAD_ANCHORED context={} ui_tid={}", context, tid);
+            return true;
+        }
+        if (expected == tid) return true;
+        SKSE::log::error("event=QA_UI_THREAD_MISMATCH context={} expected_tid={} actual_tid={}", context, expected, tid);
+        return false;
     }
 
     // Player and UI game objects are touched only by thread-checked UI tasks.
@@ -327,6 +339,15 @@ namespace
                         std::chrono::duration_cast<std::chrono::milliseconds>(queued-seenAt).count(), ::GetCurrentThreadId());
         taskInterface->AddUITask([id, command, seen = seenAt, queued, generation] {
             const auto run = Clock::now();
+            const auto tid = ::GetCurrentThreadId();
+            SKSE::log::info("event=QA_CONTROL_TASK_RUN request={} queue_to_run_ms={} tid={} expected_tid={}", id,
+                            std::chrono::duration_cast<std::chrono::milliseconds>(run-queued).count(), tid, uiThreadId.load());
+            if (!VerifyUIThread("control")) {
+                Log("QA_CONTROL_THREAD_UNVERIFIED");
+                std::lock_guard<std::mutex> lock(controlResultMutex);
+                if (generation == controlGeneration) controlPending = false;
+                return;
+            }
             {
                 std::lock_guard<std::mutex> lock(controlResultMutex);
                 if (generation != controlGeneration) {
@@ -334,16 +355,6 @@ namespace
                     return;
                 }
             }
-            const auto tid = ::GetCurrentThreadId();
-            SKSE::log::info("event=QA_CONTROL_TASK_RUN request={} queue_to_run_ms={} tid={} expected_tid={}", id,
-                            std::chrono::duration_cast<std::chrono::milliseconds>(run-queued).count(), tid, uiThreadId.load());
-            if (!uiThreadId.load() || tid != uiThreadId.load() || tid != pluginThreadId) {
-                if (!controlThreadWarned.exchange(true)) Log("QA_CONTROL_THREAD_UNVERIFIED");
-                std::lock_guard<std::mutex> lock(controlResultMutex);
-                if (generation == controlGeneration) controlPending = false;
-                return;
-            }
-            controlThreadWarned.store(false);
             try {
                 auto result = BuildControlReply(id, command, seen, queued, run);
                 std::lock_guard<std::mutex> lock(controlResultMutex);
@@ -370,7 +381,8 @@ namespace
     void PostPoll()
     {
         // Never call this from Poll(). Retry a dropped/stalled UI task at most
-        // once per second; stale callbacks cannot run a superseded check.
+        // once per second. Older queued checks remain eligible: the UI drain
+        // can own its queue lock while a replacement is waiting to enqueue.
         const auto current = phase.load();
         if (!taskInterface || current == Phase::Idle ||
             current == Phase::Done || current == Phase::Failed) {
@@ -384,12 +396,13 @@ namespace
             pollPending = true; pollQueuedAt = now; generation = ++pollGeneration;
         }
         taskInterface->AddUITask([generation] {
-            {
+            if (!VerifyUIThread("menu_poll")) {
+                Stop("QA_MENU_NOT_READY ui_thread_mismatch");
                 std::lock_guard<std::mutex> lock(pollMutex);
-                if (generation != pollGeneration) return;
+                if (generation == pollGeneration) pollPending = false;
+                return;
             }
-            if (::GetCurrentThreadId() != pluginThreadId) Stop("QA_MENU_NOT_READY game_thread_mismatch");
-            else Poll();
+            Poll();
             std::lock_guard<std::mutex> lock(pollMutex);
             if (generation == pollGeneration) pollPending = false;
         });
@@ -430,7 +443,7 @@ namespace
             }
             controlExpired.store(true);
             taskInterface->AddUITask([] {
-                if (uiThreadId.load() && ::GetCurrentThreadId() == uiThreadId.load() && uiThreadId.load() == pluginThreadId)
+                if (VerifyUIThread("expiry_restore"))
                     RestoreAll();
                 else Log("QA_CONTROL_THREAD_UNVERIFIED");
                 Log("QA_NATIVE_SESSION_EXPIRED");
@@ -442,12 +455,10 @@ namespace
 
     void SubmitOnUI()
     {
-        if (::GetCurrentThreadId() != pluginThreadId) {
-            Stop("QA_CONSOLE_NOT_READY game_thread_mismatch");
+        if (!VerifyUIThread("console_submit")) {
+            Stop("QA_CONSOLE_NOT_READY ui_thread_mismatch");
             return;
         }
-        uiThreadId.store(::GetCurrentThreadId());
-        SKSE::log::info("event=QA_CONTROL_THREAD_ANCHOR ui_tid={} plugin_tid={}", uiThreadId.load(), pluginThreadId);
         // Only UI-task code may touch Scaleform movie objects or synthesize keys.
         if (phase.load() != Phase::Submitting) {
             return;
@@ -580,7 +591,6 @@ namespace
 
 SKSEPluginLoad(const SKSE::LoadInterface* skse)
 {
-    pluginThreadId = ::GetCurrentThreadId();
     SKSE::Init(skse, SKSE::InitInfo{
         .log = true,
         .logLevel = spdlog::level::info,

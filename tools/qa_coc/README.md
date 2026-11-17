@@ -18,13 +18,13 @@ GPL-3.0-or-later.
   game/UI tasks, no blind Escape/Grave, no retry.
 - **Scheduling:** an external poster sleeps 100 ms between checks. It reads
   and validates requests, queues state work to `AddUITask`, and publishes
-  completed replies; it never reads game objects. UI callbacks verify their
-  thread matches both plugin initialization and the COC UI anchor before
-  accessing game state. A later nonce supersedes a stalled older task, which
+  completed replies; it never reads game objects. The first UI callback anchors
+  its thread; subsequent UI callbacks must match it before accessing game
+  state, or log a mismatch and fail closed. A later nonce supersedes a stalled older task, which
   must not execute after supersession. Request-seen, queue, execution and
   publication timestamps expose queue and reply delay. The menu poll also
-  runs on the checked UI thread without re-queuing from inside itself; its
-  generation guard retries a dropped task at most once per second. The COC
+  runs on the checked UI thread without re-queuing from inside itself; a stalled
+  task is retried at most once per second, without invalidating queued checks. The COC
   state machine expires after 180 seconds; the timer stops after 900 seconds
   and queues a thread-checked failsafe restoration.
 - Fail closed after 180 seconds with `QA_MENU_NOT_READY` or
@@ -70,9 +70,9 @@ GPL-3.0-or-later.
   local compiler is MSVC 19.44; the verified source is built locally to
   avoid ABI mismatch.
 - Built artifact SHA-256:
-  `e68979fafc22b3cd83d4375b3413053f67742da34d165f7dec1d48a32d62e27f`.
+  `3aec8388e5a35392ad487f653db2244e109f76c7108c360eaf065b61d3a939af`.
   Source SHA-256:
-  `d58094f4b2c1007f0a5097c057a4aa5d1a95d8e71d64b1cf820bfcfbfab4e711`.
+  `00d95d7e5e75576ebf48bef91f0ffa32c1c34dd9d50a90638f26833114b3ef54`.
 
 Build: `powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/qa_coc/build.ps1`.
 Dependencies are cached outside the Git working tree at
