@@ -12,6 +12,11 @@ It also runs the current dictionary-backed CHT fill pipeline in `tools/modops_tr
 - Review `<profile>/modops-translate/` and `cht-todo.json` for remaining work.
 - Missing owner-created translation mods must come from local backups or owner downloads.
 
+In signed translation queues for long books, standalone bracketed editor's notes
+are translatable. `[pagebreak]`, controls such as `[SURV=...]`, and surrounding
+separators stay intact. If an older queue marks a book with such a note `stale`,
+export to a new directory before translating it. Do not overwrite the old queue.
+
 Inspect coverage without installing:
 
 ```powershell

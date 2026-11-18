@@ -1418,6 +1418,36 @@ class SaveLoadOffline(unittest.TestCase):
         self.assertEqual("PASS", result["status"], result)
         self.assertEqual("loading_then_world_frames", result["load_signal"]["source"])
 
+    def run_visual_reload(self, load_enter_error, *, poll_error=None):
+        original = self.capture
+
+        def capture(label):
+            if label == "save-check-load-console-after-enter":
+                return {"error": load_enter_error}
+            if label == "save-check-loading-sample" and poll_error:
+                return {"error": poll_error}
+            return original(label)
+
+        self.capture = capture
+        return self.run_check(signal=False, load_frame=lambda: capture("save-check-loading-sample"))
+
+    def test_fast_load_blank_at_enter_then_visible_world_completes_postload(self):
+        result = self.run_visual_reload("SCREENSHOT_BLANK")
+        self.assertEqual("PASS", result["status"], result)
+        self.assertIn("save-check-loading-sample", self.frames)
+        self.assertIn("save-check-post-20s", self.frames)
+        self.assertGreaterEqual(result["timings"]["post_load_s"], 20)
+
+    def test_load_enter_capture_error_then_visible_world_is_not_a_transition(self):
+        result = self.run_visual_reload("SCREENSHOT_TOO_LARGE")
+        self.assertEqual(["save " + wq.QA_SAVE_NAME, "load " + wq.QA_SAVE_NAME],
+                         self.sender.commands)
+        self.assertEqual(("FAIL", "LOAD_WORLD_TIMEOUT"), (result["status"], result["reason"]))
+
+    def test_load_enter_blank_without_visible_world_times_out(self):
+        result = self.run_visual_reload("SCREENSHOT_BLANK", poll_error="SCREENSHOT_BLANK")
+        self.assertEqual(("FAIL", "LOAD_WORLD_TIMEOUT"), (result["status"], result["reason"]))
+
 
 class WorldReportCopyOffline(unittest.TestCase):
     """Run-scoped report snapshots use only a temporary profile, no game."""

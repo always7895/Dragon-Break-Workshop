@@ -18,6 +18,7 @@ Dragon Break Workshop uses **DragonBreak.exe** and Mod Organizer 2 (MO2) to turn
 CLI alternative, for an already provisioned installation with compatible Python and configured game and MO2 paths: `python -B tools/modops.py go --profile ModOps-Main` (append `--play` to play). This direct command does not run bootstrap. `python -B tools/modops.py update --profile ModOps-Main` previews updates (add `--apply` to apply). For other commands, use `python -B tools/modops.py <command> --help`.
 
 For the 1,000 tier, save/reload verification is opt-in: set `"save_check": true` in `config/local-settings.json` or pass `--save-check` to `go`. Use `--no-save-check` to override the setting for one run. It is ignored in play mode or with `--no-world-qa`. Smoke test always requires save-check.
+VERIFY can recognize a fast reload when the game window is blank immediately after the load command and the next sample shows the world. It still requires a closed console and a responsive, changing world for 20 seconds after loading. A written save or a submitted load command is not a pass.
 
 ## Recovery
 

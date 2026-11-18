@@ -272,6 +272,20 @@ class ModelTranslationSmoke(unittest.TestCase):
                 self.assertIn(source, tr.load_dictionary(
                     self.profile / trans.LEARNED_FILE))
 
+    def test_signed_import_translates_standalone_editorial_note_after_controls(self):
+        passage = "Mist drifts across the river. " * 60
+        note = "[The editor remained on the island.]"
+        controls = "[pagebreak]\r\n\r\n[SURV=Keep the waters calm.]"
+        source = "\r\n\r\n".join((passage, passage, controls, note))
+        book, scan, queue, pairs = self._book_queue(book=source)
+        answers = {passage: "薄霧飄過河面。", note: "[編者留在島上。]"}
+        for rec, item, _ in pairs:
+            self._write_book_answer(queue, rec, item, answers[item["text"]])
+        self.import_queue(scan, queue)
+        result = tr.load_dictionary(self.profile / trans.LEARNED_FILE)
+        self.assertEqual("\r\n\r\n".join((answers[passage], answers[passage],
+                                          controls, answers[note])), result[book])
+
     def test_book_prose_brackets_splits_and_keys_match_prechange_baseline(self):
         """The source splitter and signed queue IDs are deliberately untouched."""
         import hashlib

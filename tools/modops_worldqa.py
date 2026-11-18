@@ -2438,9 +2438,17 @@ def run_save_load_check(ctx, sender, pid, *, health_check, process_alive,
             return stop("UNVERIFIED", "LOAD_INPUT_" + detail)
         started = clock()
         deadline = started + load_timeout
-        loading_seen = False
-        last_frame_at = float("-inf")
+        # Both capture callbacks target this launch's PID. A fast load can be
+        # blank in the guarded after-Enter capture and visible by the first poll.
         samples = []
+        after_enter_error = (command.get("screenshot_errors") or {}).get("after_enter")
+        if (command.get("enter_sent") is True and after_enter_error == "SCREENSHOT_BLANK"
+                and command["screenshots"].get("after_enter") is None):
+            samples.append({"t": 0.0, "source": "commands.load.screenshot_errors.after_enter",
+                            "pid": pid, "visible": False, "path": None, "error": after_enter_error})
+        result["loading_samples"] = samples
+        loading_seen = bool(samples)
+        last_frame_at = float("-inf")
         while clock() < deadline:
             if health_check() or not process_alive():
                 return stop("FAIL", "GAME_HEALTH_FAILED_DURING_LOAD")
@@ -2463,7 +2471,6 @@ def run_save_load_check(ctx, sender, pid, *, health_check, process_alive,
                     result["load_signal"] = {"source": "loading_then_world_frames"}
                     break
             sleep(min(2.0, max(0.0, deadline - clock())))
-        result["loading_samples"] = samples
         if result["load_signal"] is None:
             return stop("FAIL", "LOAD_WORLD_TIMEOUT")
         result["timings"]["reload_s"] = round(clock() - started, 2)

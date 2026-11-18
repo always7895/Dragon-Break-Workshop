@@ -550,6 +550,14 @@ _BOOK_EDITORIAL_BRACKET = re.compile(r"""\s|['"“”‘’「」『』]""")
 _BOOK_BRACKET_CONTROL = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 
 
+def _book_editorial(token):
+    if not token.startswith("["):
+        return False
+    interior = token[1:-1]
+    return (_BOOK_EDITORIAL_BRACKET.search(interior) is not None
+            and _BOOK_BRACKET_CONTROL.match(interior) is None)
+
+
 def _book_import_atoms_match(source, translated):
     """Keep all technical atoms verbatim, allow editorial [prose] rewrites.
 
@@ -573,12 +581,7 @@ def _book_import_atoms_match(source, translated):
             or source.count("]") != translated.count("]")):
         return False
 
-    def technical(token):
-        interior = token[1:-1]
-        return (not _BOOK_EDITORIAL_BRACKET.search(interior)
-                or _BOOK_BRACKET_CONTROL.match(interior) is not None)
-
-    needed = Counter(token for token in source_brackets if technical(token))
+    needed = Counter(token for token in source_brackets if not _book_editorial(token))
     available = Counter(output_brackets)
     # A source technical token must be present EXACTLY as many times.
     # Otherwise a translated editorial bracket could be replaced with a
@@ -698,8 +701,10 @@ def _split_long_book(source, *, limit=MAX_SOURCE_CHARS):
         nonlocal pending, prefix
         if not body:
             return
-        # Markup-only and whitespace-only fragments never need a model.
-        if not re.search(r"[A-Za-z]", _BOOK_ATOMIC.sub("", body)):
+        # Preserve control-only fragments verbatim; a standalone editor's
+        # note is visible prose and needs a signed answer of its own.
+        prose = _BOOK_ATOMIC.sub(lambda m: m[0] if _book_editorial(m[0]) else "", body)
+        if not re.search(r"[A-Za-z]", prose):
             pending += body
             return
         if segments:
