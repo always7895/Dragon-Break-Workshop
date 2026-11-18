@@ -120,8 +120,9 @@ class QACocForkOffline(FakeMO2, unittest.TestCase):
         control = src.split('    ControlResult BuildControlReply(', 1)[1].split('    void PostControl()', 1)[0]
         self.assertIn('controlMap->GetMappedKey("Sprint", RE::INPUT_DEVICE::kKeyboard)', control)
         self.assertIn('"sprint_scan":{}', control)
-        self.assertIn('player->IsSprinting()', control)
-        self.assertIn('player->IsRunning()', control)
+        self.assertIn('PlayerState(player)->IsSprinting()', control)
+        self.assertIn('PlayerState(player)->IsRunning()', control)
+        self.assertGreater(control.index('ReadStamina(ready ? player : nullptr)'), control.index('PreparePlayer(player)'))
         for field in ('moving_forward', 'stamina_current', 'stamina_max', 'stamina_valid',
                       'movement_controls_enabled', 'sneaking', 'swimming', 'sitting', 'staggered'):
             self.assertIn('"' + field + '":{}', control)
@@ -273,6 +274,21 @@ int main(int argc, char** argv) {
             with self.subTest(scenario=scenario):
                 run = subprocess.run([str(exe), scenario], capture_output=True, text=True, timeout=20)
                 self.assertEqual(0, run.returncode, run.stdout + run.stderr)
+
+        # Use production accessor helpers against deliberately poisoned legacy
+        # base subobjects: only the runtime-selected subobjects are valid.
+        accessor = 'RE::ActorState* PlayerState' + src.split('    RE::ActorState* PlayerState', 1)[1].split('    bool RestoreEquipment(', 1)[0]
+        template = (ROOT/'tests/fixtures/qa_coc_runtime_accessors.cpp').read_text(encoding='utf-8')
+        source.write_text(template.replace('// NATIVE_FUNCTIONS', accessor), encoding='utf-8')
+        built = subprocess.run([str(compiler), '/nologo', '/std:c++17', '/EHsc', '/Fe:' + str(exe), str(source)],
+                               cwd=self.base, env=env, capture_output=True, text=True, timeout=120)
+        self.assertEqual(0, built.returncode, built.stdout + built.stderr)
+        run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=10)
+        self.assertEqual(0, run.returncode, run.stdout + run.stderr)
+        self.assertNotIn('player->GetActorValue(', src)
+        for inherited in ('IsWeaponDrawn', 'IsSprinting', 'IsRunning', 'IsWalking', 'IsSneaking', 'IsSwimming', 'IsSitting', 'IsStaggered', 'GetAttackState'):
+            self.assertNotIn('player->' + inherited + '()', src)
+        self.assertNotIn('player->actorState1', src)
 
         trace = 'struct InputTraceRecord' + src.split('    struct InputTraceRecord', 1)[1].split('    // Player and UI game objects', 1)[0]
         template = (ROOT/'tests/fixtures/qa_coc_input_trace.cpp').read_text(encoding='utf-8')

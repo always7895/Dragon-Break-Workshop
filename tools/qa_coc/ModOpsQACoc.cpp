@@ -275,6 +275,20 @@ namespace
         else if (auto* item = form->As<RE::TESBoundObject>())
             equip->EquipObject(player, item, nullptr, 1, Slot(left), false, true, false, true);
     }
+    // Actor's inherited subobjects move in 1.6.629+; direct inherited
+    // calls/fields use the compile-time SE layout in a multi-runtime build.
+    RE::ActorState* PlayerState(RE::PlayerCharacter* player) {
+        return player ? player->AsActorState() : nullptr;
+    }
+    struct StaminaSample { float current = 0.0f, maximum = 0.0f; bool valid = false; };
+    StaminaSample ReadStamina(RE::PlayerCharacter* player) {
+        if (!player) return {};
+        auto* owner = player->AsActorValueOwner();
+        if (!owner) return {};
+        const float current = owner->GetActorValue(RE::ActorValue::kStamina);
+        const float maximum = player->GetActorValueMax(RE::ActorValue::kStamina);
+        return { current, maximum, std::isfinite(current) && std::isfinite(maximum) };
+    }
     bool RestoreEquipment(RE::PlayerCharacter* player) {
         if (!original.captured) return true;
         if (!player->GetParentCell() || !player->Is3DLoaded()) return false;
@@ -292,7 +306,7 @@ namespace
         }
         const bool verified = EquippedID(player, false) == original.right &&
             EquippedID(player, true) == original.left && SwordCount(player) == original.swordCount &&
-            player->HasSpell(Flames()) == original.knowsFlames && player->IsWeaponDrawn() == original.drawn;
+            player->HasSpell(Flames()) == original.knowsFlames && PlayerState(player)->IsWeaponDrawn() == original.drawn;
         original.equipmentRestored = verified;
         Log(verified ? "QA_EQUIPMENT_RESTORED_VERIFIED" : "QA_EQUIPMENT_RESTORE_UNVERIFIED");
         return verified;
@@ -325,7 +339,7 @@ namespace
         original.tutorials = tutorials->GetBool();
         original.right = EquippedID(player, false);
         original.left = EquippedID(player, true);
-        original.drawn = player->IsWeaponDrawn();
+        original.drawn = PlayerState(player)->IsWeaponDrawn();
         original.knowsFlames = player->HasSpell(Flames());
         original.swordCount = SwordCount(player);
         const bool protectedPlayer = SetVerifiedGodMode(player, true);
@@ -421,21 +435,19 @@ namespace
         auto target = crosshair ? crosshair->GetActiveTarget().get() : RE::NiPointer<RE::TESObjectREFR>{};
         const bool aimActor = target && target->As<RE::Actor>();
         const float pitch = ready ? player->GetAngleX() : 0.0f;
-        const float stamina = ready ? player->GetActorValue(RE::ActorValue::kStamina) : 0.0f;
-        const float staminaMax = ready ? player->GetActorValueMax(RE::ActorValue::kStamina) : 0.0f;
-        const bool staminaValid = ready && std::isfinite(stamina) && std::isfinite(staminaMax);
+        const auto stamina = ReadStamina(ready ? player : nullptr);
         const auto body = fmt::format(
             R"({{"schema":"modops.qa-control.v1","pid":{},"request_id":"{}","command":"{}","ok":{},"ready":{},"protected":{},"tutorials_disabled":{},"sword_right":{},"left_empty":{},"flames_left":{},"in_combat":{},"third_person":{},"first_person":{},"weapon_drawn":{},"sprinting":{},"running":{},"sprint_scan":{},"moving_forward":{},"walking":{},"sneaking":{},"swimming":{},"sitting":{},"staggered":{},"control_map_present":{},"movement_controls_enabled":{},"stamina_valid":{},"stamina_current":{},"stamina_max":{},"blocking":{},"casting_flames":{},"attack_state":{},"pitch":{},"aim_actor":{},"aim_known":{},"bindings_standard":{},"equipment_restored":{},"restored":{},"menu_blocked":{},"original_protected":{},"original_tutorials":{},"original_right":{},"original_left":{}}})",
             ::GetCurrentProcessId(), id, command, ok, ready, RE::PlayerCharacter::IsGodMode(),
             tutorials && !tutorials->GetBool(), ready && player->GetEquippedObject(false) == Sword(),
             ready && !player->GetEquippedObject(true), ready && player->GetEquippedObject(true) == Flames(),
             ready && player->IsInCombat(), camera && camera->IsInThirdPerson(), camera && camera->IsInFirstPerson(),
-            ready && player->IsWeaponDrawn(), ready && player->IsSprinting(), ready && player->IsRunning(), sprintKey,
-            ready && static_cast<bool>(player->actorState1.movingForward), ready && player->IsWalking(),
-            ready && player->IsSneaking(), ready && player->IsSwimming(), ready && player->IsSitting(),
-            ready && player->IsStaggered(), controlMap != nullptr, controlMap && controlMap->IsMovementControlsEnabled(),
-            staminaValid, staminaValid ? stamina : 0.0f, staminaValid ? staminaMax : 0.0f, ready && player->IsBlocking(),
-            ready && Flames() && player->IsCasting(Flames()), ready ? static_cast<int>(player->GetAttackState()) : 0,
+            ready && PlayerState(player)->IsWeaponDrawn(), ready && PlayerState(player)->IsSprinting(), ready && PlayerState(player)->IsRunning(), sprintKey,
+            ready && static_cast<bool>(PlayerState(player)->actorState1.movingForward), ready && PlayerState(player)->IsWalking(),
+            ready && PlayerState(player)->IsSneaking(), ready && PlayerState(player)->IsSwimming(), ready && PlayerState(player)->IsSitting(),
+            ready && PlayerState(player)->IsStaggered(), controlMap != nullptr, controlMap && controlMap->IsMovementControlsEnabled(),
+            stamina.valid, stamina.valid ? stamina.current : 0.0f, stamina.valid ? stamina.maximum : 0.0f, ready && player->IsBlocking(),
+            ready && Flames() && player->IsCasting(Flames()), ready ? static_cast<int>(PlayerState(player)->GetAttackState()) : 0,
             std::isfinite(pitch) ? pitch : 0.0f, aimActor, crosshair != nullptr, StandardBindings(),
             original.equipmentRestored, !original.captured,
             ui && (ui->GameIsPaused() || ui->IsMenuOpen(RE::MessageBoxMenu::MENU_NAME) || ui->IsMenuOpen(RE::Console::MENU_NAME)),

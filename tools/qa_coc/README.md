@@ -28,7 +28,8 @@ GPL-3.0-or-later.
   is removed on restoration, failure or expiry. Native state samples include ActorState movement
   flags (`ActorState1.running` bit 7 and `ActorState1.sprinting` bit 8), control
   availability and current/max stamina; these are diagnostic
-  observations, not proof of the engine's complete sprint-blocking logic.
+  observations, not proof of the engine's complete sprint-blocking logic. Player
+  stamina and movement state use CommonLib runtime-aware subobject accessors.
 - **Scheduling:** an external poster sleeps 100 ms between checks. It reads
   and validates requests, queues state work to `AddUITask`, and publishes
   completed replies; it never reads game objects. SKSE callbacks may run on
@@ -60,8 +61,21 @@ GPL-3.0-or-later.
   aim away from actor targets and no combat. Native readbacks, responsive/alive
   process, fresh runtime logs and a short frame sequence establish observed
   stability. Animation appearance remains `REVIEW_REQUIRED`; damage, stamina
-  and magicka balance are outside this protected QA run. No full suite or
-  live game launch is part of this merged task.
+  and magicka balance are outside this protected QA run.
+
+### RC15: RC14 prepare-reply crash
+
+In `run-20261118-072544`, Skyrim 1.7.104 reached Riverwood and logged
+`QA_PREPARE_VERIFIED` and input-trace start, but no control reply. Crash Logger
+and the matching RC14 DLL put the fault at `ModOpsQACoc.dll+0x1552E`: the
+current-stamina getter dispatched through `[rax+0x08]` after loading a supposed
+vtable from `PlayerCharacter + 0x98`. That yielded `0x20064`, not a vtable.
+
+RC15 calls the getter through CommonLib's `AsActorValueOwner()` (`+0xB8` on
+1.7.104). `Actor::GetActorValueMax()` already uses that accessor internally.
+Equipment capture/restore and movement readbacks use `AsActorState()` (`+0xC0`
+on 1.7.104) rather than the compile-time inherited base. The reply schema and
+input trace are unchanged. Runtime recovery and sprint behavior are unverified.
 
 ## Reproducible inputs
 
@@ -83,9 +97,9 @@ GPL-3.0-or-later.
   local compiler is MSVC 19.44; the verified source is built locally to
   avoid ABI mismatch.
 - Built artifact SHA-256:
-  `f50616c7b7661f0eaed02a6d6a1a5b98113e0e4012022b2c28899020b71c31ab`.
+  `996aeb62d3128c13c6f718e48d84e64a89ea2acdafdffdf887f96176b1045941`.
   Source SHA-256:
-  `c006d5da568101ac5e6160b04da3eacc8037a309461e749959c017319f8f3c67`.
+  `2f84523a3ae6e237c656babe39f31d131e339c0c25c41aa9aba380f087e97fe1`.
 
 Build: `powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/qa_coc/build.ps1`.
 Dependencies are cached outside the Git working tree at
@@ -109,11 +123,8 @@ CMake's redundant automatic manifest installation is disabled afterwards.
 Only the dependency source/bundle pins and matching toolchain are accepted;
 `vcpkg.json` must agree with the script's immutable registry baseline.
 
-Recorded 2026-11-16 for merged action QA: two distinct build directories
-(`qa-merged-build-a`, `qa-merged-build-b`) produced byte-identical DLLs with
-the SHA-256 shown above. A rebuilt the changed plugin incrementally against
-its existing pinned CommonLib build; B compiled all 523 Ninja steps. Both
-used the same verified dependency cache and exact toolchain. This validates
-these build inputs, not arbitrary compilers or a Skyrim runtime launch.
+RC15 verification: the pinned build recompiled `ModOpsQACoc.cpp` and relinked
+the DLL against the cached CommonLib build. The result matched the verified
+RC15 preflight DLL byte-for-byte. This is a rebuild check, not runtime QA.
 
 **Do not launch Skyrim as part of building or testing.**
