@@ -23,8 +23,11 @@ def ready(**changes):
 
 
 class Bridge:
-    def __init__(self, clock):
+    def __init__(self, clock, *, pitch_per_pixel=.001, pitch_floor=-1.5, **initial_state):
         self.state, self.calls, self.clock = ready(), [], clock
+        self.state.update(initial_state)
+        self.pitch_per_pixel, self.pitch_floor = pitch_per_pixel, pitch_floor
+        self.trace = []  # native pitch samples interleaved with delivered inputs
         self.latencies_s = []
 
     def request(self, command, *, guard=None, timeout=3):
@@ -35,6 +38,7 @@ class Bridge:
             self.state.update(flames_left=True, left_empty=False)
         if command == "equipment_restore":
             self.state.update(equipment_restored=True)
+        self.trace.append((command, self.state["pitch"]))
         return dict(self.state)
 
     def await_state(self, reply, predicate, **kwargs):
@@ -51,10 +55,13 @@ class Sender:
     def guard(self):
         if self.fault == "focus" and self.sent:
             raise wq.ForegroundLost("focus")
+        if self.fault == "focus_after_mouse" and self.events and isinstance(self.events[-1], tuple):
+            raise wq.ForegroundLost("focus")
 
     def action(self, event, ms, during=None):
         self.guard()
         self.events.append(event)
+        self.bridge.trace.append(("input", event))
         self.sent += 1
         self.clock.sleep(ms/1000)
         if during:
@@ -92,7 +99,8 @@ class Sender:
 
     def mouse(self, dx, dy, steps=10):
         self.action((dx, dy), 100)
-        self.bridge.state["pitch"] = max(-1.5, min(1.5, self.bridge.state["pitch"]+dy/1000))
+        pitch = self.bridge.state["pitch"] + dy * self.bridge.pitch_per_pixel
+        self.bridge.state["pitch"] = max(self.bridge.pitch_floor, min(1.5, pitch))
 
 
 class ActionQAOffline(unittest.TestCase):
@@ -553,6 +561,61 @@ class ActionQAOffline(unittest.TestCase):
         self.assertNotIn("failing_criterion", group)
         self.assertTrue(any(s["third_person"] is False for s in group["state_samples"]))
         self.assertTrue(any(s["third_person"] is True for s in group["state_samples"]))
+
+    def test_recorded_pitch_feedback_in_both_mouse_orientations(self):
+        start, step = .1984052, 1.1999999
+        # The first improving move reproduces RC15. Later pitch changes,
+        # including the fourth (last permitted) inverted move, are simulated.
+        for orientation, expected_pitches in (
+                (1, [-1.0015947, -1.5]),
+                (-1, [1.3984051, start, -1.0015947, -1.5])):
+            with self.subTest(orientation=orientation):
+                result, _, bridge = self.run_actions(bridge_factory=lambda clock: Bridge(
+                    clock, pitch=start, pitch_per_pixel=orientation * step / 1600))
+                light = next(g for g in result["groups"] if g["name"] == "light_attacks")
+                self.assertEqual("PASS", light["status"], light.get("reason"))
+                before_attack = bridge.trace[:bridge.trace.index(("input", "left"))]
+                moves = [i for i, (kind, event) in enumerate(before_attack)
+                         if kind == "input" and isinstance(event, tuple)]
+                self.assertEqual(len(expected_pitches), len(moves))
+                self.assertEqual(("state", start), before_attack[moves[0] - 1])
+                for i, expected in zip(moves, expected_pitches):
+                    kind, pitch = before_attack[i + 1]
+                    self.assertEqual("state", kind, "each move needs a fresh native readback")
+                    self.assertAlmostEqual(expected, pitch)
+                self.assertEqual(light["aim"]["pitch"], before_attack[-1][1])
+                self.assertIs(light["aim"]["aim_known"], True)
+                self.assertIs(light["aim"]["aim_actor"], False)
+
+    def test_verified_initial_aim_needs_no_mouse_movement(self):
+        result, sender, _ = self.run_actions(bridge_factory=lambda clock: Bridge(clock, pitch=-1.1))
+        self.assertEqual("PASS", result["status"], result.get("reason"))
+        self.assertIn("left", sender.events)
+        self.assertFalse(any(isinstance(event, tuple) for event in sender.events))
+
+    def test_clamped_or_unknown_aim_never_sends_button_down(self):
+        for options in ({"pitch_floor": -1.09}, {"pitch": -1.2, "aim_known": False}):
+            with self.subTest(options=options):
+                result, sender, bridge = self.run_actions(
+                    bridge_factory=lambda clock: Bridge(clock, **options))
+                self.assertEqual("UNVERIFIED", result["status"])
+                self.assertEqual("light_attacks", result["failed_group"])
+                self.assertEqual("AIM_AWAY_FROM_NPCS_UNVERIFIED", result["reason"])
+                moves = [event for event in sender.events if isinstance(event, tuple)]
+                self.assertLessEqual(len(moves), 4)
+                if "pitch_floor" in options:
+                    self.assertIn(("state", options["pitch_floor"]), bridge.trace)
+                self.assertNotIn("left", sender.events)
+                self.assertNotIn("right", sender.events)
+
+    def test_focus_lost_after_aim_move_never_sends_button_down(self):
+        result, sender, bridge = self.run_actions("focus_after_mouse")
+        self.assertEqual("UNVERIFIED", result["status"])
+        self.assertEqual("light_attacks", result["failed_group"])
+        self.assertEqual("focus", result["reason"])
+        self.assertLessEqual(bridge.state["pitch"], -1.1)
+        self.assertNotIn("left", sender.events)
+        self.assertNotIn("right", sender.events)
 
     def test_no_damaging_input_without_safe_aim_or_combat_proof(self):
         for fault in ("actor_target", "combat"):

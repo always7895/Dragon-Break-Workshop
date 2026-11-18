@@ -1680,14 +1680,24 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive,
                               criterion="sprinting_true" if row["name"] == "jump_sprint" else row["name"] + "_active")
 
     def aim_safely():
-        current = state()
-        for direction in (-1, 1):
-            if (current.get("aim_known") is True and current.get("aim_actor") is False and
-                    type(current.get("pitch")) in (int, float) and current["pitch"] <= -1.1):
-                return current
-            guard()
-            sender.mouse(0, direction*1600, steps=8)
+        # Allow one wrong-way probe, one move to undo it, and two useful moves.
+        max_moves = 4
+        dy = -1600
+        previous_pitch = None
+        for moves in range(max_moves + 1):
             current = state()
+            pitch = current.get("pitch")
+            if type(pitch) not in (int, float) or not math.isfinite(pitch):
+                break
+            if pitch <= -1.1 and current.get("aim_known") is True and current.get("aim_actor") is False:
+                return current
+            if moves == max_moves:
+                break
+            if previous_pitch is not None and pitch >= previous_pitch:
+                dy = -dy
+            previous_pitch = pitch
+            guard()
+            sender.mouse(0, dy, steps=8)
         raise ActionQAError("AIM_AWAY_FROM_NPCS_UNVERIFIED")
 
     def key(name, ms=80, during=False):

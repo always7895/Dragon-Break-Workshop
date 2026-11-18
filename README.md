@@ -30,6 +30,7 @@ For the 1,000 tier, save/reload verification is opt-in: set `"save_check": true`
 
 - `<mo2_root>/profiles/<profile>/modops-*.json`, especially `modops-verify.json` and `modops-world.json`.
 - `<mo2_root>/profiles/<profile>/modops-worldqa/<stamp>/` for each in-world QA run's evidence.
+- If an action stops with `AIM_AWAY_FROM_NPCS_UNVERIFIED`, no attack input was sent for that group. QA allows at most four camera moves to establish a downward pitch of −1.1 radians or lower with a known, non-actor crosshair target.
 - `<project>/logs/go-*.log` for GUI runs; `<service.queue>/runner.log` and `run-*.log` for verification service runs (example queue: `D:\t\runner`).
 
 ## Not verified / exceptions
