@@ -1562,10 +1562,14 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive,
         return {"process_alive": alive, "no_new_crash": no_crash, "window": window}
 
     def state(command="state", predicate=None, *, observe_timeout=12, retry_timeouts=False,
-              request_guard=None, criterion=None):
+              request_guard=None, criterion=None, until=None):
         request_guard = request_guard or guard
         request_guard()
         deadline = min(started + ACTION_QA_BUDGET_S, clock() + observe_timeout) if predicate else None
+        if until is not None:
+            deadline = min(deadline, until)
+            if clock() >= deadline:
+                raise ActionQAError("WEAPON_TRANSITION_DEADLINE")
         stage_index = len(getattr(native, "stage_timings", ()))
         observed_ids = set()
         def observe(reply):
@@ -1588,6 +1592,8 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive,
                         if reply.get("stamina_valid") is True and type(reply.get("stamina_current")) in (int, float)
                         and math.isfinite(reply["stamina_current"]) else None),
                     "first_person": reply.get("first_person"), "third_person": reply.get("third_person"),
+                    "weapon_drawn": reply.get("weapon_drawn"),
+                    "ready_weapon_input_enabled": reply.get("ready_weapon_input_enabled"),
                     "camera": reply.get("camera"),
                     "airborne": reply.get("airborne"), "position": reply.get("position"),
                     "command": reply.get("command", command), "result": "REPLY"})
@@ -1700,15 +1706,45 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive,
             sender.mouse(0, dy, steps=8)
         raise ActionQAError("AIM_AWAY_FROM_NPCS_UNVERIFIED")
 
-    def key(name, ms=80, during=False):
-        row["input"].append({"key": name, "hold_ms": ms})
+    def key(name, ms=80, during=False, *, until=None):
         guard()
+        if until is not None and clock() + ms / 1000 >= until:
+            raise ActionQAError("WEAPON_TRANSITION_DEADLINE")
+        row["input"].append({"key": name, "hold_ms": ms})
         sender.key(name, ms, during=held if during else None)
 
     def button(name, ms, during=True):
         row["input"].append({"button": name, "hold_ms": ms})
         guard()
         sender.button(name, ms, during=held if during else None)
+
+    def set_weapon_drawn(current, *, drawn):
+        # R is a toggle. A static binding does not mean its event group is
+        # enabled; wait without input and use one deadline for the transition.
+        deadline = min(started + ACTION_QA_BUDGET_S, clock() + 12)
+
+        def check(s):
+            if not qa_native_ready(s):
+                raise ActionQAError("NATIVE_ACTION_STATE_UNVERIFIED")
+            if s.get("sword_right") is not True or s.get("left_empty" if drawn else "flames_left") is not True:
+                raise ActionQAError("WEAPON_EQUIPMENT_UNVERIFIED")
+            if type(s.get("weapon_drawn")) is not bool:
+                raise ActionQAError("WEAPON_DRAW_STATE_UNVERIFIED")
+            return s["weapon_drawn"]
+
+        def can_toggle(s):
+            if check(s) is drawn:
+                raise ActionQAError("WEAPON_TOGGLE_SOURCE_UNVERIFIED")
+            return s.get("ready_weapon_input_enabled") is True
+
+        if not can_toggle(current):
+            state(predicate=can_toggle, until=deadline, criterion="ready_weapon_input_enabled")
+        key("R", until=deadline)
+        reply = state(predicate=lambda s: check(s) is drawn, until=deadline,
+                      criterion="weapon_drawn" if drawn else "weapon_sheathed")
+        if clock() > deadline:
+            raise ActionQAError("WEAPON_TRANSITION_DEADLINE")
+        return reply
 
     def camera_is(value, *, first):
         return (value.get("first_person") is first and value.get("third_person") is (not first))
@@ -1788,10 +1824,7 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive,
                 if (row.get("during") or {}).get("sprinting") is not True:
                     raise ActionQAError("SPRINT_STATE_UNVERIFIED")
             elif name == "draw_sword":
-                if current.get("sword_right") is not True or current.get("left_empty") is not True:
-                    raise ActionQAError("ONE_HANDED_SWORD_STATE_UNVERIFIED")
-                key("R")
-                current = state(predicate=lambda s: s.get("weapon_drawn") is True)
+                current = set_weapon_drawn(current, drawn=True)
             elif name in ("light_attacks", "power_attack", "block", "flames"):
                 row["aim"] = aim_safely()
                 if current.get("sword_right") is not True or current.get("left_empty") is not True:
@@ -1816,8 +1849,7 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive,
                 if name == "flames" and during.get("casting_flames") is not True:
                     raise ActionQAError("CAST_STATE_UNVERIFIED")
             else:
-                key("R")
-                current = state(predicate=lambda s: s.get("weapon_drawn") is False)
+                current = set_weapon_drawn(current, drawn=False)
                 current = set_camera(current, first=True)
                 original_pitch = initial.get("pitch")
                 if type(original_pitch) not in (int, float) or not math.isfinite(original_pitch):

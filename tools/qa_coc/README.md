@@ -97,9 +97,9 @@ input trace are unchanged. Runtime recovery and sprint behavior are unverified.
   local compiler is MSVC 19.44; the verified source is built locally to
   avoid ABI mismatch.
 - Built artifact SHA-256:
-  `996aeb62d3128c13c6f718e48d84e64a89ea2acdafdffdf887f96176b1045941`.
+  `7a37fc06d8c1af620b4eec0f7e3900338aad3f25c7c44bc71d6839d0be9ee67d`.
   Source SHA-256:
-  `2f84523a3ae6e237c656babe39f31d131e339c0c25c41aa9aba380f087e97fe1`.
+  `477d88b40962175c59949b5f0b733b1fe5ac84faa948522afc15e8412378405c`.
 
 Build: `powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/qa_coc/build.ps1`.
 Dependencies are cached outside the Git working tree at
@@ -123,8 +123,9 @@ CMake's redundant automatic manifest installation is disabled afterwards.
 Only the dependency source/bundle pins and matching toolchain are accepted;
 `vcpkg.json` must agree with the script's immutable registry baseline.
 
-RC15 verification: the pinned build recompiled `ModOpsQACoc.cpp` and relinked
-the DLL against the cached CommonLib build. The result matched the verified
-RC15 preflight DLL byte-for-byte. This is a rebuild check, not runtime QA.
+The `ready_weapon_input_enabled` readback checks the keyboard Ready Weapon
+binding, the fighting controls and the binding's enabled event groups, including
+groups registered by mods. It does not change controls or prove that an input
+was dispatched; only the subsequent native weapon state confirms the transition.
 
 **Do not launch Skyrim as part of building or testing.**

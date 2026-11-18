@@ -14,7 +14,7 @@ import test_save_load_check as helpers
 
 def ready(**changes):
     return dict(ok=True, ready=True, protected=True, tutorials_disabled=True,
-                bindings_standard=True, in_combat=False, menu_blocked=False,
+                bindings_standard=True, ready_weapon_input_enabled=True, in_combat=False, menu_blocked=False,
                 sword_right=True, left_empty=True, flames_left=False,
                 first_person=True, third_person=False, weapon_drawn=False,
                 sprinting=False, sprint_scan=0x38, blocking=False, casting_flames=False,
@@ -47,6 +47,34 @@ class Bridge:
         return reply
 
 
+class WeaponBridge(Bridge):
+    """Replay native samples on fake time after sprint/cast release, not by poll count."""
+    def __init__(self, clock, **scenarios):
+        super().__init__(clock)
+        self.scenarios = scenarios
+        self.phase, self.phase_starts = None, {}
+
+    def request(self, command, **kwargs):
+        reply = super().request(command, **kwargs)
+        if reply["sprinting"]:
+            self.phase = "draw"
+        elif reply["casting_flames"]:
+            self.phase = "sheathe"
+        elif command == "state" and self.phase in self.scenarios:
+            now = self.clock.monotonic()
+            start = self.phase_starts.setdefault(self.phase, now)
+            # A scenario returning no mask represents a missing native field.
+            del reply["ready_weapon_input_enabled"]
+            reply.update(self.scenarios[self.phase](now - start, reply))
+            self.trace.append((self.phase, reply))
+        return reply
+
+    def await_state(self, reply, predicate, **kwargs):
+        from types import SimpleNamespace
+        adapter = SimpleNamespace(clock=self.clock.monotonic, sleep=self.clock.sleep, request=self.request)
+        return wq.NativeQAControl.await_state(adapter, reply, predicate, **kwargs)
+
+
 class Sender:
     def __init__(self, bridge, clock, fault="none"):
         self.bridge, self.clock, self.fault = bridge, clock, fault
@@ -72,7 +100,7 @@ class Sender:
         if name == "F":
             state["first_person"] = not state["first_person"]
             state["third_person"] = not state["first_person"]
-        if name == "R":
+        if name == "R" and self.fault != ("ignored_sheathe" if state["weapon_drawn"] else "ignored_draw"):
             state["weapon_drawn"] = not state["weapon_drawn"]
         self.action(name, ms, during)
 
@@ -489,6 +517,101 @@ class ActionQAOffline(unittest.TestCase):
         for r in groups[3:7]:
             self.assertLessEqual(r["aim"]["pitch"], -1.1)
             self.assertFalse(r["aim"]["aim_actor"])
+
+    def test_weapon_transitions_wait_for_positive_native_mask(self):
+        masked = {"ready_weapon_input_enabled": False}
+        def delayed(initial):
+            return lambda age, reply: initial if age < .75 else {"ready_weapon_input_enabled": True}
+        for draw, sheathe in ((masked, {}), ({}, masked)):
+            with self.subTest(draw_mask=draw, sheathe_mask=sheathe):
+                result, sender, bridge = self.run_actions(bridge_factory=lambda clock:
+                    WeaponBridge(clock, draw=delayed(draw), sheathe=delayed(sheathe)))
+                self.assertEqual("PASS", result["status"], result)
+                toggles = [i for i, entry in enumerate(bridge.trace) if entry == ("input", "R")]
+                self.assertEqual(2, len(toggles), sender.events)
+                for i, phase, source in zip(toggles, ("draw", "sheathe"), (False, True)):
+                    before = [s for kind, s in bridge.trace[:i] if kind == phase]
+                    self.assertTrue(any(s.get("ready_weapon_input_enabled") is not True for s in before))
+                    self.assertIs(before[-1].get("ready_weapon_input_enabled"), True)
+                    self.assertIs(before[-1]["weapon_drawn"], source)
+
+    def test_missing_disabled_or_malformed_weapon_mask_never_sends_toggle(self):
+        for mask in ({}, {"ready_weapon_input_enabled": False}, {"ready_weapon_input_enabled": None},
+                     {"ready_weapon_input_enabled": 1}, {"ready_weapon_input_enabled": "true"}):
+            with self.subTest(mask=mask):
+                result, sender, _ = self.run_actions(bridge_factory=lambda clock:
+                    WeaponBridge(clock, draw=lambda age, reply: mask))
+                self.assertEqual("UNVERIFIED", result["status"], result)
+                self.assertEqual("draw_sword", result["failed_group"])
+                self.assertNotIn("R", sender.events)
+                self.assertLessEqual(result["elapsed_s"] - result["groups"][-1]["started_s"], 12.15)
+
+    def test_delivered_but_ignored_toggle_stops_within_same_observation_window(self):
+        for phase, group, count in (("draw", "draw_sword", 1), ("sheathe", "sheathe_first_person", 2)):
+            with self.subTest(phase=phase):
+                # Spend part of the 12-second window waiting for permission.
+                # A delivered input must not buy a new window or a second attempt.
+                def delayed(age, _reply):
+                    return {"ready_weapon_input_enabled": age >= 5}
+                result, sender, _ = self.run_actions("ignored_" + phase, bridge_factory=lambda clock:
+                    WeaponBridge(clock, **{phase: delayed}))
+                self.assertEqual("UNVERIFIED", result["status"], result)
+                self.assertEqual(group, result["failed_group"])
+                self.assertEqual(count, sender.events.count("R"))
+                self.assertEqual("R", sender.events[-1])
+                self.assertLessEqual(result["elapsed_s"] - result["groups"][-1]["started_s"], 12.15)
+
+    def test_weapon_permission_cannot_outlast_action_budget(self):
+        # Earlier groups leave less than one observation window before the cap.
+        with mock.patch.object(wq, "ACTION_QA_BUDGET_S", 8):
+            result, sender, _ = self.run_actions(bridge_factory=lambda clock:
+                WeaponBridge(clock, draw=lambda age, reply: {"ready_weapon_input_enabled": age >= 6}))
+        self.assertEqual("UNVERIFIED", result["status"], result)
+        self.assertEqual("draw_sword", result["failed_group"])
+        self.assertNotIn("R", sender.events)
+        self.assertLessEqual(result["elapsed_s"], 8.15)
+
+    def test_changed_or_unknown_weapon_source_or_equipment_never_toggles(self):
+        for phase, group, count, invalid in (
+                ("draw", "draw_sword", 0, {"weapon_drawn": True}),
+                ("draw", "draw_sword", 0, {"weapon_drawn": None}),
+                ("draw", "draw_sword", 0, {"left_empty": False}),
+                ("sheathe", "sheathe_first_person", 1, {"weapon_drawn": False}),
+                ("sheathe", "sheathe_first_person", 1, {"sword_right": False}),
+                ("sheathe", "sheathe_first_person", 1, {"flames_left": False})):
+            with self.subTest(phase=phase, invalid=invalid):
+                def changed(age, _reply):
+                    if age < .25:
+                        return {"ready_weapon_input_enabled": False}
+                    return dict(invalid, ready_weapon_input_enabled=True)
+                result, sender, _ = self.run_actions(bridge_factory=lambda clock:
+                    WeaponBridge(clock, **{phase: changed}))
+                self.assertEqual("UNVERIFIED", result["status"], result)
+                self.assertEqual(group, result["failed_group"])
+                self.assertEqual(count, sender.events.count("R"))
+
+    def test_unsafe_sample_during_weapon_wait_stops_all_further_controls(self):
+        for after_toggle in (False, True):
+            with self.subTest(after_toggle=after_toggle):
+                was_unsafe = False
+                def interrupted(age, reply):
+                    nonlocal was_unsafe
+                    if after_toggle and not reply["weapon_drawn"]:
+                        return {"ready_weapon_input_enabled": True}
+                    if not after_toggle and age < .25:
+                        return {"ready_weapon_input_enabled": False}
+                    if not was_unsafe:
+                        was_unsafe = True
+                        # The next reply would be safe and satisfy the predicate.
+                        return {"menu_blocked": True, "weapon_drawn": False, "ready_weapon_input_enabled": False}
+                    return {"ready_weapon_input_enabled": True}
+                result, sender, bridge = self.run_actions(bridge_factory=lambda clock:
+                    WeaponBridge(clock, draw=interrupted))
+                self.assertEqual("UNVERIFIED", result["status"], result)
+                self.assertEqual("draw_sword", result["failed_group"])
+                self.assertEqual(int(after_toggle), sender.events.count("R"))
+                blocked = next(i for i, (kind, s) in enumerate(bridge.trace) if kind == "draw" and s["menu_blocked"])
+                self.assertFalse(any(kind == "input" for kind, _ in bridge.trace[blocked + 1:]))
 
     def test_camera_already_third_person_does_not_toggle_away(self):
         def factory(clock):

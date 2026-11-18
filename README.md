@@ -32,11 +32,12 @@ VERIFY can recognize a fast reload when the game window is blank immediately aft
 - `<mo2_root>/profiles/<profile>/modops-*.json`, especially `modops-verify.json` and `modops-world.json`.
 - `<mo2_root>/profiles/<profile>/modops-worldqa/<stamp>/` for each in-world QA run's evidence.
 - If an action stops with `AIM_AWAY_FROM_NPCS_UNVERIFIED`, no attack input was sent for that group. QA allows at most four camera moves to establish a downward pitch of −1.1 radians or lower with a known, non-actor crosshair target.
+- For draw and sheathe, VERIFY waits for the Ready Weapon input group to be enabled, sends `R` once, and checks the native weapon state. Waiting for permission and confirming the transition share a 12-second limit. A keypress alone does not pass.
 - `<project>/logs/go-*.log` for GUI runs; `<service.queue>/runner.log` and `run-*.log` for verification service runs (example queue: `D:\t\runner`).
 
 ## Not verified / exceptions
 
-- **Verified:** 1,000-mod tier (the baseline catalogue has 1,057 entries). **1,500+ tiers are unverified.**
+- The 1,000 tier (1,057 catalogue entries) has prior successful in-world runs on an existing installation. That does not certify a new candidate; check its own `modops-verify.json`. **1,500+ tiers are unverified.**
 - Fresh bootstrap and the 14-entry smoke tier are **pending verification**. Fresh installation of the full 1,000 tier and a clean Windows image are not claimed; live verification used the existing installation.
 - **Runtime crash repair has not been validated against a real crash.** Normal VERIFY collects available crash evidence and stops on a world-QA crash; it does not quarantine a mod or retry. The separate soak command may quarantine an evidence-backed suspect or named DLL-dialog provider and retry, with safety checks and at most three game launches. PLAY crash handling is report-only regardless of whether saves are present.
 - **Grass precache is optional and UNVERIFIED.**
