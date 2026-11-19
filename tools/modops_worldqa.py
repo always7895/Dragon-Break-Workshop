@@ -2163,6 +2163,8 @@ def send_guarded_console_command(sender, command, *, capture=None, epoch=None,
             # The load closes menus on its own; another Grave during loading
             # can re-open the console after the new world appears.
             outcome["close_strategy"] = "load_auto_close_verify_after_world"
+            if _save_check_black_frame(after_enter):
+                outcome["after_enter_loading_frame"] = after_enter
             outcome["console_close_proof"] = {"closed": None, "reason": "AWAIT_POSTLOAD"}
     except ForegroundLost as exc:
         outcome["error"] = str(exc)
@@ -2186,6 +2188,22 @@ def _save_check_world_frame(frame):
                 math.isfinite(mean) and math.isfinite(spread) and
                 WORLD_BLACK_FLOOR_LUMA <= mean <= 255 and
                 WORLD_BLACK_FLOOR_SPREAD <= spread <= 128)
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return False
+
+
+def _save_check_black_frame(frame):
+    """Recognize a captured near-black transition without treating it as a usable world frame."""
+    if (not isinstance(frame, dict) or frame.get("error") or
+            not isinstance(frame.get("path"), str) or not frame["path"]):
+        return False
+    image = frame.get("image") or {}
+    try:
+        _paired_grids(image, image)
+        mean, spread = image["mean_luma"], image["spread_luma"]
+        return (type(mean) in (int, float) and type(spread) in (int, float) and
+                0 <= mean < WORLD_BLACK_FLOOR_LUMA and
+                0 <= spread < WORLD_BLACK_FLOOR_SPREAD)
     except (KeyError, TypeError, ValueError, AttributeError):
         return False
 
@@ -2549,10 +2567,16 @@ def run_save_load_check(ctx, sender, pid, *, health_check, process_alive,
         # blank in the guarded after-Enter capture and visible by the first poll.
         samples = []
         after_enter_error = (command.get("screenshot_errors") or {}).get("after_enter")
-        if (command.get("enter_sent") is True and after_enter_error == "SCREENSHOT_BLANK"
-                and command["screenshots"].get("after_enter") is None):
-            samples.append({"t": 0.0, "source": "commands.load.screenshot_errors.after_enter",
-                            "pid": pid, "visible": False, "path": None, "error": after_enter_error})
+        after_enter_path = command["screenshots"].get("after_enter")
+        after_enter_frame = command.get("after_enter_loading_frame")
+        if command.get("enter_sent") is True:
+            if after_enter_error == "SCREENSHOT_BLANK" and after_enter_path is None:
+                samples.append({"t": 0.0, "source": "commands.load.screenshot_errors.after_enter",
+                                "pid": pid, "visible": False, "path": None, "error": after_enter_error})
+            elif (not after_enter_error and _save_check_black_frame(after_enter_frame)
+                  and after_enter_path == after_enter_frame["path"]):
+                samples.append({"t": 0.0, "source": "commands.load.after_enter_loading_frame",
+                                "pid": pid, "visible": False, "path": after_enter_path, "error": None})
         result["loading_samples"] = samples
         loading_seen = bool(samples)
         last_frame_at = float("-inf")

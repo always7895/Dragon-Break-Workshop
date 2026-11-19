@@ -1418,12 +1418,12 @@ class SaveLoadOffline(unittest.TestCase):
         self.assertEqual("PASS", result["status"], result)
         self.assertEqual("loading_then_world_frames", result["load_signal"]["source"])
 
-    def run_visual_reload(self, load_enter_error, *, poll_error=None):
+    def run_visual_reload(self, load_enter_frame, *, poll_error=None):
         original = self.capture
 
         def capture(label):
             if label == "save-check-load-console-after-enter":
-                return {"error": load_enter_error}
+                return load_enter_frame
             if label == "save-check-loading-sample" and poll_error:
                 return {"error": poll_error}
             return original(label)
@@ -1432,20 +1432,41 @@ class SaveLoadOffline(unittest.TestCase):
         return self.run_check(signal=False, load_frame=lambda: capture("save-check-loading-sample"))
 
     def test_fast_load_blank_at_enter_then_visible_world_completes_postload(self):
-        result = self.run_visual_reload("SCREENSHOT_BLANK")
+        result = self.run_visual_reload({"error": "SCREENSHOT_BLANK"})
         self.assertEqual("PASS", result["status"], result)
         self.assertIn("save-check-loading-sample", self.frames)
         self.assertIn("save-check-post-20s", self.frames)
         self.assertGreaterEqual(result["timings"]["post_load_s"], 20)
 
+    def test_fast_load_captured_black_at_enter_then_visible_world_completes_postload(self):
+        # The actual fast-load repro wrote a valid PNG with sparse near-black pixels.
+        after_enter = {"path": "fake/after-enter.png", "image": {
+            "mean_luma": 0.00112, "spread_luma": 0.07943,
+            "grid_size": [16, 9], "grid": [0.0] * 144,
+        }}
+        result = self.run_visual_reload(after_enter)
+        self.assertEqual("PASS", result["status"], result)
+        self.assertEqual({"t": 0.0, "source": "commands.load.after_enter_loading_frame",
+                          "pid": self.sender.pid, "visible": False, "path": after_enter["path"],
+                          "error": None}, result["loading_samples"][0])
+        self.assertTrue(result["loading_samples"][1]["visible"])
+        self.assertGreaterEqual(result["timings"]["post_load_s"], 20)
+
+    def test_after_enter_black_without_luminance_grid_does_not_start_transition(self):
+        result = self.run_visual_reload({"path": "fake/incomplete.png", "image": {
+            "mean_luma": 0.0, "spread_luma": 0.0,
+        }})
+        self.assertEqual(("FAIL", "LOAD_WORLD_TIMEOUT"), (result["status"], result["reason"]))
+        self.assertTrue(all(sample["visible"] for sample in result["loading_samples"]))
+
     def test_load_enter_capture_error_then_visible_world_is_not_a_transition(self):
-        result = self.run_visual_reload("SCREENSHOT_TOO_LARGE")
+        result = self.run_visual_reload({"error": "SCREENSHOT_TOO_LARGE"})
         self.assertEqual(["save " + wq.QA_SAVE_NAME, "load " + wq.QA_SAVE_NAME],
                          self.sender.commands)
         self.assertEqual(("FAIL", "LOAD_WORLD_TIMEOUT"), (result["status"], result["reason"]))
 
     def test_load_enter_blank_without_visible_world_times_out(self):
-        result = self.run_visual_reload("SCREENSHOT_BLANK", poll_error="SCREENSHOT_BLANK")
+        result = self.run_visual_reload({"error": "SCREENSHOT_BLANK"}, poll_error="SCREENSHOT_BLANK")
         self.assertEqual(("FAIL", "LOAD_WORLD_TIMEOUT"), (result["status"], result["reason"]))
 
 
