@@ -133,6 +133,7 @@ _LEASE_FIELDS = frozenset((
     "port", "key",
 ))
 _HEX64_RE = re.compile(r"[0-9a-f]{64}\Z")
+_PRIVATE_DESKTOP_RE = re.compile(r"DBWPrivate-[0-9a-f]{32}\Z")
 _LEASE_MAX_TTL = 86400
 _LEASE_IO_TIMEOUT = 0.75
 
@@ -272,8 +273,11 @@ def _no_reparse_file(path: Path) -> Path:
 
 
 def _validate_lease_state(state: object, now: float) -> dict:
-    if type(state) is not dict or state.keys() != _LEASE_FIELDS:
+    if type(state) is not dict or state.keys() not in (_LEASE_FIELDS, _LEASE_FIELDS | {"input_desktop"}):
         raise DesktopLeaseError("Malformed lease state")
+    if "input_desktop" in state and (type(state["input_desktop"]) is not str
+            or not _PRIVATE_DESKTOP_RE.fullmatch(state["input_desktop"])):
+        raise DesktopLeaseError("Invalid isolated desktop name")
     if (any(type(state[k]) is not str or not state[k].strip() or len(state[k]) > 256
             for k in ("run_id", "attempt_id", "user"))
             or state["user"].count("\\") != 1):
@@ -300,6 +304,63 @@ def _desktop_fence_path(session_id: int) -> Path:
         raise DesktopLeaseError("Cannot resolve Windows Local AppData")
     return (Path(folder.value) / "DragonBreak" / "desktop-leases" /
             f".desktop-lease-session-{session_id}.json")
+
+
+def _lease_desktop_names() -> tuple[str, str, str]:
+    """Read the process window station, thread desktop and active input desktop."""
+    user = ctypes.WinDLL("user32", use_last_error=True)
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    thread_id = kernel.GetCurrentThreadId
+    thread_id.argtypes = ()
+    thread_id.restype = wintypes.DWORD
+    station = user.GetProcessWindowStation
+    station.argtypes = ()
+    station.restype = wintypes.HANDLE
+    thread_desktop = user.GetThreadDesktop
+    thread_desktop.argtypes = (wintypes.DWORD,)
+    thread_desktop.restype = wintypes.HANDLE
+    open_input = user.OpenInputDesktop
+    open_input.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    open_input.restype = wintypes.HANDLE
+    close_desktop = user.CloseDesktop
+    close_desktop.argtypes = (wintypes.HANDLE,)
+    close_desktop.restype = wintypes.BOOL
+    query = user.GetUserObjectInformationW
+    query.argtypes = (wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD,
+                      ctypes.POINTER(wintypes.DWORD))
+    query.restype = wintypes.BOOL
+
+    def name(handle):
+        buffer = ctypes.create_unicode_buffer(128)
+        needed = wintypes.DWORD()
+        _checked_win32(query(_checked_win32(handle), 2, buffer, ctypes.sizeof(buffer), ctypes.byref(needed)))
+        return buffer.value
+
+    active = _checked_win32(open_input(0, False, 0x0001))  # DESKTOP_READOBJECTS
+    try:
+        return name(station()), name(thread_desktop(thread_id())), name(active)
+    finally:
+        _checked_win32(close_desktop(active))
+
+
+def _lease_session_active(session_id: int) -> bool:
+    """An input desktop can have a name even when its Windows session is disconnected."""
+    wts = ctypes.WinDLL("wtsapi32", use_last_error=True)
+    query = wts.WTSQuerySessionInformationW
+    query.argtypes = (wintypes.HANDLE, wintypes.DWORD, ctypes.c_int,
+                      ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(wintypes.DWORD))
+    query.restype = wintypes.BOOL
+    free = wts.WTSFreeMemory
+    free.argtypes = (ctypes.c_void_p,)
+    free.restype = None
+    data, count = ctypes.c_void_p(), wintypes.DWORD()
+    _checked_win32(query(None, session_id, 8, ctypes.byref(data), ctypes.byref(count)))  # WTSConnectState
+    try:
+        if not data.value or count.value != ctypes.sizeof(ctypes.c_int):
+            raise DesktopLeaseError("Invalid Windows session state")
+        return ctypes.cast(data, ctypes.POINTER(ctypes.c_int)).contents.value == 0  # WTSActive
+    finally:
+        free(data)
 
 
 def require_desktop_lease(context: str = "") -> dict | None:
@@ -349,6 +410,14 @@ def require_desktop_lease(context: str = "") -> dict | None:
             raise DesktopLeaseError("Lease holder exited or disconnected during handshake")
         if read_json(fence_path, encoding="utf-8") != state:
             raise DesktopLeaseError("Session fence changed during handshake")
+        expected_desktop = state.get("input_desktop")
+        if expected_desktop is not None:
+            station, own, active = _lease_desktop_names()
+            if (station.casefold() != "winsta0" or own.casefold() != expected_desktop.casefold()
+                    or active.casefold() != expected_desktop.casefold()):
+                raise DesktopLeaseError("Isolated input desktop is no longer active")
+            if not _lease_session_active(recv_sid):
+                raise DesktopLeaseError("Isolated Windows session is disconnected")
         return dict(state)
     except DesktopLeaseError as exc:
         raise DesktopLeaseError(f"DESKTOP_LEASE_LOST:{context}: {exc}") from exc

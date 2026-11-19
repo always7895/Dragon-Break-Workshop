@@ -210,6 +210,35 @@ class LeaseGuardTests(unittest.TestCase):
                         modops_shared.require_desktop_lease("revoked")
                     self.assertNotIn("expired", str(failure.exception))
 
+    def test_isolated_lease_uses_the_authenticated_desktop_and_active_session(self):
+        desktop = "DBWPrivate-" + "a" * 32
+        wrong = "DBWPrivate-" + "b" * 32
+        with tempfile.TemporaryDirectory() as tmp, _LiveLoopbackLease(Path(tmp)) as lease:
+            env = _clear_dbw_env() | lease.env()
+            state = dict(lease.state, input_desktop=desktop)
+            lease.write_state(state, state)
+            cases = [
+                (("WinSta0", desktop, desktop), True, None, None),
+                (("WinSta0", desktop, "Default"), True, None, "no longer active"),
+                (("WinSta0", "Default", desktop), True, None, "no longer active"),
+                (("OtherStation", desktop, desktop), True, None, "no longer active"),
+                (("WinSta0", wrong, wrong), True, None, "no longer active"),
+                (("WinSta0", wrong, wrong), True, wrong, "no longer active"),
+                (("WinSta0", desktop, desktop), False, None, "session is disconnected"),
+            ]
+            for names, connected, override, refusal in cases:
+                supplied_env = env if override is None else env | {"DBW_LEASE_INPUT_DESKTOP": override}
+                with (self.subTest(names=names, override=override, connected=connected),
+                      mock.patch.dict(os.environ, supplied_env, clear=True),
+                      mock.patch.object(modops_shared, "_lease_desktop_names", return_value=names),
+                      mock.patch.object(modops_shared, "_lease_session_active", return_value=connected)):
+                    if refusal is None:
+                        result = modops_shared.require_desktop_lease("isolated")
+                        self.assertEqual(result["input_desktop"], desktop)
+                    else:
+                        with self.assertRaisesRegex(modops_shared.DesktopLeaseError, refusal):
+                            modops_shared.require_desktop_lease("isolated")
+
     def test_blank_lease_key_is_not_default_mode(self):
         with mock.patch.dict(os.environ, _clear_dbw_env() | {"DBW_LEASE_RUN_ID": " "}, clear=True):
             with self.assertRaisesRegex(modops_shared.DesktopLeaseError, "incomplete"):
