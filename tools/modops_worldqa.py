@@ -80,6 +80,7 @@ DUMP_WAIT = 20           # seconds to wait for the Crash Logger thread dump afte
 HOLD_SLICE_MS = 100      # a held key re-checks the foreground guard at least this often
 NATIVE_REQUEST_TIMEOUT_S = 6.0
 ACTION_QA_BUDGET_S = 300.0  # 45 sequential reads at 3-5 s, plus inputs/captures and headroom
+SPRINT_OBSERVE_S = 9.5
 CRASH_REASONS = {"PROCESS_EXIT", "NEW_CRASH_LOG", "DLL_DIALOG"}
 STUDIO_ROOT = Path("D:/AI_Projects/_studio")
 FREEZING = b"VM is freezing..."
@@ -667,11 +668,13 @@ class InputSender:
         if error:
             raise error
 
-    def _press(self, codes, hold_ms, during=None, lead_ms=0):
+    def _press(self, codes, hold_ms, during=None, lead_ms=0, until=None):
         pressed = []
         try:
             for index, code in enumerate(codes):
                 self.guard()
+                if until is not None and self._clock() + (lead_ms / 1000 if index == 0 else 0) >= until:
+                    raise ActionQAError("SPRINT_OBSERVATION_DEADLINE")
                 pressed.append(code)
                 self._trace_scan(code, False)
                 self.sent += 1
@@ -696,11 +699,11 @@ class InputSender:
     def chord(self, names, hold_ms, *, during=None):
         self._press([SCAN[n] for n in names], hold_ms, during)
 
-    def sprint(self, sprint_scan, hold_ms, *, during=None):
+    def sprint(self, sprint_scan, hold_ms, *, during=None, until=None):
         # Establish forward movement before pressing the runtime-mapped key.
         if type(sprint_scan) is not int or not 1 <= sprint_scan < 0xFF or sprint_scan == SCAN["W"]:
             raise ValueError("invalid sprint scan code")
-        self._press([SCAN["W"], sprint_scan], hold_ms, during, lead_ms=300)
+        self._press([SCAN["W"], sprint_scan], hold_ms, during, lead_ms=300, until=until)
 
     def button(self, name, hold_ms=80, *, during=None):
         pressed = False
@@ -1569,7 +1572,7 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive,
         if until is not None:
             deadline = min(deadline, until)
             if clock() >= deadline:
-                raise ActionQAError("WEAPON_TRANSITION_DEADLINE")
+                raise ActionQAError("ACTION_OBSERVATION_DEADLINE")
         stage_index = len(getattr(native, "stage_timings", ()))
         observed_ids = set()
         def observe(reply):
@@ -1584,6 +1587,8 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive,
                     "sitting": reply.get("sitting"), "staggered": reply.get("staggered"),
                     "control_map_present": reply.get("control_map_present"),
                     "movement_controls_enabled": reply.get("movement_controls_enabled"),
+                    "jump_input_enabled": reply.get("jump_input_enabled"),
+                    "sprint_input_enabled": reply.get("sprint_input_enabled"),
                     "movement_controls_disabled": (not reply["movement_controls_enabled"]
                         if reply.get("control_map_present") is True and type(reply.get("movement_controls_enabled")) is bool else None),
                     "stamina_valid": reply.get("stamina_valid"), "stamina_current": reply.get("stamina_current"),
@@ -1665,6 +1670,7 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive,
 
     def held():
         nonlocal pending
+        sprint_deadline = deadline if row["name"] == "jump_sprint" else None
         def held_focus_guard():
             if clock() - started >= ACTION_QA_BUDGET_S:
                 raise ActionQAError("ACTION_TIME_BUDGET")
@@ -1675,13 +1681,18 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive,
         def active(s):
             name = row["name"]
             if name == "jump_sprint":
+                if s and not qa_native_ready(s):
+                    raise ActionQAError("NATIVE_ACTION_STATE_UNVERIFIED")
+                # The mailbox's final read can return a real but late reply.
+                if s.get("sprinting") is True and clock() > sprint_deadline:
+                    raise ActionQAError("SPRINT_OBSERVATION_DEADLINE")
                 return s.get("sprinting") is True
             if name == "block":
                 return s.get("blocking") is True
             if name == "flames":
                 return s.get("casting_flames") is True
             return type(s.get("attack_state")) is int and s["attack_state"] > 0
-        row["during"] = state(predicate=active, observe_timeout=9.5 if row["name"] == "jump_sprint" else 12,
+        row["during"] = state(predicate=active, until=sprint_deadline,
                               retry_timeouts=row["name"] == "jump_sprint", request_guard=active_guard,
                               criterion="sprinting_true" if row["name"] == "jump_sprint" else row["name"] + "_active")
 
@@ -1706,10 +1717,23 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive,
             sender.mouse(0, dy, steps=8)
         raise ActionQAError("AIM_AWAY_FROM_NPCS_UNVERIFIED")
 
+    def locomotion_permission(flag, deadline, current=None):
+        deadline = min(deadline, clock() + SPRINT_OBSERVE_S)
+        def enabled(sample):
+            if not qa_native_ready(sample):
+                raise ActionQAError("NATIVE_ACTION_STATE_UNVERIFIED")
+            return sample.get(flag) is True
+
+        if current is None or not enabled(current):
+            current = state(predicate=enabled, until=deadline, criterion=flag, request_guard=camera_guard)
+        if clock() >= deadline:
+            raise ActionQAError("ACTION_OBSERVATION_DEADLINE")
+        return current
+
     def key(name, ms=80, during=False, *, until=None):
         guard()
         if until is not None and clock() + ms / 1000 >= until:
-            raise ActionQAError("WEAPON_TRANSITION_DEADLINE")
+            raise ActionQAError("WEAPON_TRANSITION_DEADLINE" if name == "R" else "ACTION_OBSERVATION_DEADLINE")
         row["input"].append({"key": name, "hold_ms": ms})
         sender.key(name, ms, during=held if during else None)
 
@@ -1808,18 +1832,33 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive,
             if name == "third_person":
                 current = set_camera(current, first=False)
             elif name == "jump_sprint":
-                key("Space", 150)
-                sleep(1)  # allow the jump to land before checking sprint state
-                guard()
-                binding = state()
+                # A key held while its group is masked may acquire its event
+                # name later, without supplying the down edge that starts it.
+                # From the first safe sample, charge every subsequent native
+                # read to one allowance. Only the physical Space hold and the
+                # one-second landing interval are excluded before the chord.
+                deadline = min(started + ACTION_QA_BUDGET_S, clock() + SPRINT_OBSERVE_S)
+                locomotion_permission("jump_input_enabled", deadline, current)
+                # key() rechecks the deadline after its foreground/health guard.
+                key("Space", 150, until=min(started + ACTION_QA_BUDGET_S, deadline + .15))
+                land_at = clock() + 1
+                deadline = min(started + ACTION_QA_BUDGET_S, deadline + 1.15)
+                binding = locomotion_permission("sprint_input_enabled", deadline)
+                if clock() < land_at:
+                    sleep(land_at - clock())
+                    binding = locomotion_permission("sprint_input_enabled", deadline)
                 sprint_scan = binding.get("sprint_scan")
                 if (type(sprint_scan) is not int or not 1 <= sprint_scan < 0xFF or
                         sprint_scan in (SCAN["W"], SCAN["Space"], SCAN["R"], SCAN["F"])):
                     raise ActionQAError("SPRINT_BINDING_UNVERIFIED")
-                row["input"].append({"forward_scan": SCAN["W"], "sprint_scan": sprint_scan,
-                                     "forward_lead_ms": 300, "hold_ms": 2000, "observe_limit_ms": 9500})
                 guard()
-                sender.sprint(sprint_scan, 2000, during=held)
+                sprint_observe_s = deadline - clock()
+                if sprint_observe_s <= 0:
+                    raise ActionQAError("ACTION_OBSERVATION_DEADLINE")
+                row["input"].append({"forward_scan": SCAN["W"], "sprint_scan": sprint_scan,
+                                     "forward_lead_ms": 300, "hold_ms": 2000,
+                                     "observe_limit_ms": int(1000 * sprint_observe_s)})
+                sender.sprint(sprint_scan, 2000, during=held, until=deadline)
                 completion_safety()
                 if (row.get("during") or {}).get("sprinting") is not True:
                     raise ActionQAError("SPRINT_STATE_UNVERIFIED")

@@ -14,7 +14,8 @@ import test_save_load_check as helpers
 
 def ready(**changes):
     return dict(ok=True, ready=True, protected=True, tutorials_disabled=True,
-                bindings_standard=True, ready_weapon_input_enabled=True, in_combat=False, menu_blocked=False,
+                bindings_standard=True, jump_input_enabled=True, sprint_input_enabled=True,
+                ready_weapon_input_enabled=True, in_combat=False, menu_blocked=False,
                 sword_right=True, left_empty=True, flames_left=False,
                 first_person=True, third_person=False, weapon_drawn=False,
                 sprinting=False, sprint_scan=0x38, blocking=False, casting_flames=False,
@@ -47,7 +48,33 @@ class Bridge:
         return reply
 
 
-class WeaponBridge(Bridge):
+class PollingBridge(Bridge):
+    def await_state(self, reply, predicate, **kwargs):
+        from types import SimpleNamespace
+        adapter = SimpleNamespace(clock=self.clock.monotonic, sleep=self.clock.sleep, request=self.request)
+        return wq.NativeQAControl.await_state(adapter, reply, predicate, **kwargs)
+
+
+class LocomotionBridge(PollingBridge):
+    """Replay time-varying native replies, switching phases only on actual inputs."""
+    def __init__(self, clock, **scenarios):
+        super().__init__(clock)
+        self.scenarios, self.phase_starts = scenarios, {}
+
+    def request(self, command, **kwargs):
+        reply = super().request(command, **kwargs)
+        if command == "state" and reply["third_person"]:
+            last = self.last_input
+            phase = ("jump" if last == "F" else "sprint" if last == "Space" else
+                     "held" if isinstance(last, list) else None)
+            if phase in self.scenarios:
+                now = self.clock.monotonic()
+                self.scenarios[phase](now - self.phase_starts.setdefault(phase, now), reply)
+                self.trace.append((phase, reply))
+        return reply
+
+
+class WeaponBridge(PollingBridge):
     """Replay native samples on fake time after sprint/cast release, not by poll count."""
     def __init__(self, clock, **scenarios):
         super().__init__(clock)
@@ -69,16 +96,12 @@ class WeaponBridge(Bridge):
             self.trace.append((self.phase, reply))
         return reply
 
-    def await_state(self, reply, predicate, **kwargs):
-        from types import SimpleNamespace
-        adapter = SimpleNamespace(clock=self.clock.monotonic, sleep=self.clock.sleep, request=self.request)
-        return wq.NativeQAControl.await_state(adapter, reply, predicate, **kwargs)
-
 
 class Sender:
     def __init__(self, bridge, clock, fault="none"):
         self.bridge, self.clock, self.fault = bridge, clock, fault
         self.sent, self.events = 0, []
+        self.bridge.last_input = None
 
     def guard(self):
         if self.fault == "focus" and self.sent:
@@ -89,6 +112,7 @@ class Sender:
     def action(self, event, ms, during=None):
         self.guard()
         self.events.append(event)
+        self.bridge.last_input = event
         self.bridge.trace.append(("input", event))
         self.sent += 1
         self.clock.sleep(ms/1000)
@@ -104,16 +128,24 @@ class Sender:
             state["weapon_drawn"] = not state["weapon_drawn"]
         self.action(name, ms, during)
 
-    def chord(self, names, ms, *, during=None):
-        self.bridge.state["sprinting"] = self.fault != "unconfirmed_sprint"
+    def sprint(self, sprint_scan, ms, *, during=None, until=None):
+        # Use the production key sequence and clock; only OS input is replaced.
+        chord = ["W", "LAlt" if sprint_scan == 0x38 else sprint_scan]
+        def send(scan, up):
+            if scan == sprint_scan:
+                self.bridge.state["sprinting"] = not up and self.fault != "unconfirmed_sprint"
+                if not up:
+                    self.events.append(chord)
+                    self.bridge.last_input = chord
+                    self.bridge.trace.append(("input", chord))
+        sender = wq.InputSender(4242, foreground_pid=lambda: self.guard() or 4242,
+                                send_scan=send, sleep=self.clock.sleep,
+                                clock=self.clock.monotonic, epoch=self.clock.epoch)
         try:
-            self.action(names, ms, during)
+            sender.sprint(sprint_scan, ms, during=during, until=until)
         finally:
-            self.bridge.state["sprinting"] = False
-
-    def sprint(self, sprint_scan, ms, *, during=None):
-        names = ["W", "LAlt"] if sprint_scan == 0x38 else ["W", sprint_scan]
-        self.chord(names, ms, during=during)
+            self.key_events = sender.key_events
+            self.sent += sender.sent
 
     def button(self, name, ms, *, during=None):
         state = self.bridge.state
@@ -161,7 +193,7 @@ class ActionQAOffline(unittest.TestCase):
                 with mock.patch.object(wq.ctypes, "WinDLL", return_value=kernel):
                     self.assertEqual(expected, wq._skyrim_pid_alive(42, lambda: fallback))
 
-    def run_actions(self, fault="none", *, bridge_factory=None, slow_health=False):
+    def run_actions(self, fault="none", *, bridge_factory=None, slow_health=False, logs=None):
         clock = helpers.FakeClock()
         bridge = bridge_factory(clock) if bridge_factory else Bridge(clock)
         sender = Sender(bridge, clock, fault)
@@ -191,10 +223,162 @@ class ActionQAOffline(unittest.TestCase):
             process_alive=lambda: True,
             window_state=lambda: {"window_found": fault != "unknown_window",
                                   "hung": fault == "hung"},
-            logs=lambda: {"status": "FAIL" if fault == "log_error" else
-                           "UNVERIFIED" if fault == "missing_log" else "PASS"},
+            logs=logs or (lambda: {"status": "FAIL" if fault == "log_error" else
+                                   "UNVERIFIED" if fault == "missing_log" else "PASS"}),
             clock=clock.monotonic, sleep=clock.sleep)
         return result, sender, bridge
+
+    def run_locomotion(self, fault="none", *, logs=None, **scenarios):
+        return self.run_actions(fault, logs=logs,
+                                bridge_factory=lambda clock: LocomotionBridge(clock, **scenarios))
+
+    def test_jump_and_sprint_use_fresh_independent_permissions_before_keydown(self):
+        def jump(age, reply):
+            reply.update(jump_input_enabled=age >= 1, sprint_input_enabled=True,
+                         ready_weapon_input_enabled=False)
+        def sprint(age, reply):
+            reply.update(jump_input_enabled=False, sprint_input_enabled=age >= 3,
+                         ready_weapon_input_enabled=False, sprint_scan=0x2A if age >= 3 else 0x38)
+        result, sender, bridge = self.run_locomotion(jump=jump, sprint=sprint)
+        self.assertEqual("PASS", result["status"], result.get("reason"))
+        self.assertLessEqual(result["limit_s"], 300)
+        timing = result["groups"][1]["input"][-1]
+        self.assertEqual((300, 2000), (timing["forward_lead_ms"], timing["hold_ms"]))
+        self.assertLessEqual(timing["observe_limit_ms"], 9500)
+        chord = ["W", 0x2A]
+        self.assertEqual(["F", "Space", chord], sender.events[:3])
+        self.assertEqual(1, sender.events.count("Space"))
+        self.assertEqual([chord], [e for e in sender.events if isinstance(e, list)])
+        for phase, flag, event in (("jump", "jump_input_enabled", "Space"),
+                                   ("sprint", "sprint_input_enabled", chord)):
+            down = bridge.trace.index(("input", event))
+            before = [s for kind, s in bridge.trace[:down] if kind == phase]
+            self.assertIs(before[0][flag], False)
+            self.assertIs(before[-1][flag], True)
+            self.assertIs(before[-1]["ready_weapon_input_enabled"], False)
+        self.assertIs(result["groups"][1]["during"]["sprinting"], True)
+
+    def test_missing_malformed_or_disabled_permission_never_delivers_disallowed_key(self):
+        for phase, field, allowed in (("jump", "jump_input_enabled", ["F"]),
+                                      ("sprint", "sprint_input_enabled", ["F", "Space"])):
+            for mask in ({}, {field: False}, {field: None}, {field: 1}, {field: "true"}):
+                with self.subTest(phase=phase, mask=mask):
+                    def blocked(age, reply):
+                        del reply[field]
+                        reply.update(mask)
+                    result, sender, bridge = self.run_locomotion(**{phase: blocked})
+                    self.assertEqual("UNVERIFIED", result["status"], result.get("reason"))
+                    self.assertEqual("jump_sprint", result["failed_group"])
+                    self.assertEqual(allowed, sender.events)
+                    # No widening the original 9.5 s observation window (poll granularity .1 s).
+                    self.assertLessEqual(result["elapsed_s"] - bridge.phase_starts[phase], 9.65)
+
+    def test_locomotion_gates_share_one_observation_allowance(self):
+        result, sender, _ = self.run_locomotion(
+            jump=lambda age, r: r.update(jump_input_enabled=age >= 4),
+            sprint=lambda age, r: r.update(sprint_input_enabled=age >= 7))
+        self.assertEqual("UNVERIFIED", result["status"], result.get("reason"))
+        self.assertEqual("jump_sprint", result["failed_group"])
+        self.assertEqual(["F", "Space"], sender.events)
+        row = result["groups"][-1]
+        # Only the 150 ms Space and one second of landing time are outside the gate waits.
+        self.assertLessEqual(row["ended_s"] - row["started_s"], .15 + 1 + 9.5 + .15)
+
+    def test_slow_binding_read_after_jump_cannot_extend_permission_budget(self):
+        original = LocomotionBridge.request
+        budgets = []
+
+        def slow_binding(bridge, command, **kwargs):
+            if command == "state" and bridge.last_input == "Space" and not budgets:
+                budgets.append(kwargs["timeout"])
+                bridge.clock.sleep(3)
+            return original(bridge, command, **kwargs)
+
+        with mock.patch.object(LocomotionBridge, "request", slow_binding):
+            result, sender, _ = self.run_locomotion(
+                jump=lambda age, reply: reply.update(jump_input_enabled=age >= 8))
+        self.assertEqual("UNVERIFIED", result["status"])
+        self.assertEqual(["F", "Space"], sender.events)
+        self.assertEqual(1, len(budgets))
+        self.assertLess(budgets[0], 3)
+
+    def test_late_successful_native_reply_cannot_prove_sprint_within_remaining_window(self):
+        original = LocomotionBridge.request
+        deadlines = []
+
+        def late(bridge, command, **kwargs):
+            if command == "state" and bridge.state["sprinting"] and not deadlines:
+                deadlines.append(kwargs["timeout"])
+                # Between the original deadline and one restarted after the
+                # real 300 ms W lead and 200 ms pre-observation hold.
+                bridge.clock.sleep(.45)
+            return original(bridge, command, **kwargs)
+
+        with mock.patch.object(LocomotionBridge, "request", late):
+            result, sender, _ = self.run_locomotion(
+                jump=lambda age, reply: reply.update(jump_input_enabled=age >= 8.7))
+        self.assertEqual("UNVERIFIED", result["status"])
+        self.assertEqual("SPRINT_OBSERVATION_DEADLINE", result["reason"])
+        self.assertEqual(["F", "Space", ["W", "LAlt"]], sender.events)
+        self.assertEqual(1, len(deadlines))
+        self.assertLess(deadlines[0], .4)
+        self.assertGreater(result["groups"][-1]["input"][-1]["observe_limit_ms"], 450)
+
+    def test_locomotion_permission_waits_cannot_outlast_global_budget(self):
+        for phase, field, allowed in (("jump", "jump_input_enabled", ["F"]),
+                                      ("sprint", "sprint_input_enabled", ["F", "Space"])):
+            with self.subTest(phase=phase), mock.patch.object(wq, "ACTION_QA_BUDGET_S", 4):
+                result, sender, _ = self.run_locomotion(**{phase: lambda age, r: r.update({field: age >= 6})})
+                self.assertEqual("UNVERIFIED", result["status"], result.get("reason"))
+                self.assertEqual("jump_sprint", result["failed_group"])
+                self.assertEqual(allowed, sender.events)
+                self.assertLessEqual(result["elapsed_s"], 4.15)
+
+    def test_unsafe_reply_while_waiting_aborts_even_if_next_sample_would_be_safe(self):
+        for phase, field, allowed in (("jump", "jump_input_enabled", ["F"]),
+                                      ("sprint", "sprint_input_enabled", ["F", "Space"])):
+            for unsafe in ("in_combat", "menu_blocked"):
+                with self.subTest(phase=phase, unsafe=unsafe):
+                    interrupted = False
+                    def replay(age, reply):
+                        nonlocal interrupted
+                        reply[field] = interrupted
+                        if age >= .3 and not interrupted:
+                            reply[unsafe] = True
+                            interrupted = True
+                    result, sender, bridge = self.run_locomotion(**{phase: replay})
+                    self.assertEqual("UNVERIFIED", result["status"], result.get("reason"))
+                    self.assertEqual("jump_sprint", result["failed_group"])
+                    self.assertEqual(allowed, sender.events)
+                    self.assertTrue(interrupted)
+                    samples = [s for kind, s in bridge.trace if kind == phase]
+                    self.assertIs(samples[-1][unsafe], True)
+
+    def test_running_and_late_named_held_event_do_not_prove_sprinting_or_retry_chord(self):
+        # Engine trace lines are diagnostics, not state replies or additional key-downs.
+        lines = []
+        def held(age, reply):
+            reply["running"] = True
+            if not lines:
+                lines.append("event=QA_INPUT_EVENT device=keyboard id_code=56 user_event=[] value=1 held_duration=0")
+            if age >= 3 and len(lines) == 1:
+                lines.append("event=QA_INPUT_EVENT device=keyboard id_code=56 user_event=[Sprint] value=1 held_duration=3")
+            if age >= 3.5:
+                reply["sprinting"] = 1  # truthy but not the native boolean true
+        result, sender, _ = self.run_locomotion("unconfirmed_sprint",
+            jump=lambda age, r: r.update(jump_input_enabled=age >= 2),
+            sprint=lambda age, r: r.update(sprint_input_enabled=age >= 2),
+            held=held, logs=lambda: {"status": "PASS", "input_trace": {"lines": list(lines)}})
+        self.assertEqual("UNVERIFIED", result["status"], result.get("reason"))
+        self.assertEqual("jump_sprint", result["failed_group"])
+        self.assertEqual(["F", "Space", ["W", "LAlt"]], sender.events)
+        row = result["groups"][-1]
+        self.assertEqual("sprinting_true", row["failing_criterion"])
+        self.assertEqual(2, len(row["runtime_logs"]["input_trace"]["lines"]))
+        self.assertTrue(any(s["running"] is True and s["sprinting"] is False for s in row["state_samples"]))
+        self.assertFalse(any(s["sprinting"] is True for s in row["state_samples"]))
+        # Pre-input permission waits debit the held observation, not a fresh 9.5 s each.
+        self.assertLessEqual(row["ended_s"] - row["started_s"], .15 + 1 + 9.5 + .15)
 
     def test_fixture_judgements_and_no_unearned_pass(self):
         cases = json.loads((ROOT/"tests/fixtures/action_qa/cases.json").read_text())["cases"]
@@ -232,8 +416,10 @@ class ActionQAOffline(unittest.TestCase):
         for seconds in (3.0, 5.0):
             with self.subTest(seconds=seconds):
                 def request(bridge, command, *, guard=None, timeout=3):
-                    self.assertGreaterEqual(timeout, seconds)
-                    bridge.clock.sleep(seconds)
+                    # Repeated 50 ms key slices are binary floats. Compare at
+                    # nanosecond resolution and never outlive the given budget.
+                    self.assertGreaterEqual(round(timeout * 1e9), round(seconds * 1e9))
+                    bridge.clock.sleep(min(seconds, timeout))
                     reply = real_request(bridge, command, guard=guard, timeout=timeout)
                     bridge.latencies_s.append(seconds)
                     return reply
@@ -375,6 +561,20 @@ class ActionQAOffline(unittest.TestCase):
         self.assertGreater(sender.key_events[2]["monotonic_s"]-sender.key_events[1]["monotonic_s"], 9.5)
         self.assertTrue(all(e["result"] == "SENT" and "epoch_s" in e for e in sender.key_events))
 
+    def test_sprint_deadline_refuses_short_lead_and_releases_forward_after_oversleep(self):
+        for remaining, expected in ((.2, []), (.4, [(0x11, False), (0x11, True)])):
+            with self.subTest(remaining=remaining):
+                clock = helpers.FakeClock()
+                edges = []
+                def oversleep(seconds):
+                    clock.sleep(seconds + .2)
+                sender = wq.InputSender(4242, foreground_pid=lambda: 4242,
+                    send_scan=lambda scan, up: edges.append((scan, up)), sleep=oversleep,
+                    clock=clock.monotonic, epoch=clock.epoch)
+                with self.assertRaisesRegex(wq.ActionQAError, "SPRINT_OBSERVATION_DEADLINE"):
+                    sender.sprint(0x38, 2000, until=clock.monotonic() + remaining)
+                self.assertEqual(expected, edges)
+
     def test_sprint_releases_forward_if_mapped_key_delivery_fails(self):
         events = []
         def send(scan, up):
@@ -388,21 +588,7 @@ class ActionQAOffline(unittest.TestCase):
         self.assertEqual(["SENT", "ERROR", "SENT", "SENT"], [e["result"] for e in sender.key_events])
 
     def test_group_records_key_times_next_to_sprint_samples(self):
-        original = Sender.action
-        def action(sender, event, ms, during=None):
-            if not hasattr(sender, "key_events"):
-                sender.key_events = []
-            codes = [0x11, 0x38] if isinstance(event, list) else []
-            def record(code, direction):
-                sender.key_events.append({"scan": code, "direction": direction, "result": "SENT",
-                                          "monotonic_s": sender.clock.monotonic(), "epoch_s": sender.clock.epoch()})
-            for code in codes: record(code, "down")
-            try:
-                return original(sender, event, ms, during)
-            finally:
-                for code in reversed(codes): record(code, "up")
-        with mock.patch.object(Sender, "action", action):
-            result, _, _ = self.run_actions()
+        result, _, _ = self.run_actions()
         self.assertEqual("PASS", result["status"], result)
         group = result["groups"][1]
         self.assertEqual(["down", "down", "up", "up"], [e["direction"] for e in group["key_events"]])
@@ -412,17 +598,7 @@ class ActionQAOffline(unittest.TestCase):
         self.assertEqual(0, group["key_events_dropped"])
 
     def test_failed_sprint_preserves_key_release_evidence(self):
-        original = Sender.action
-        def action(sender, event, ms, during=None):
-            if not isinstance(event, list):
-                return original(sender, event, ms, during)
-            sender.key_events = []
-            for code, direction in ((0x11, "down"), (0x38, "down"), (0x38, "up"), (0x11, "up")):
-                sender.key_events.append({"scan": code, "direction": direction, "result": "SENT",
-                                          "monotonic_s": sender.clock.monotonic(), "epoch_s": sender.clock.epoch()})
-            raise OSError("synthetic sprint failure")
-        with mock.patch.object(Sender, "action", action):
-            result, _, _ = self.run_actions()
+        result, _, _ = self.run_actions("unconfirmed_sprint")
         self.assertEqual("UNVERIFIED", result["status"])
         self.assertEqual(["down", "down", "up", "up"],
                          [e["direction"] for e in result["groups"][1]["key_events"]])

@@ -97,9 +97,9 @@ input trace are unchanged. Runtime recovery and sprint behavior are unverified.
   local compiler is MSVC 19.44; the verified source is built locally to
   avoid ABI mismatch.
 - Built artifact SHA-256:
-  `7a37fc06d8c1af620b4eec0f7e3900338aad3f25c7c44bc71d6839d0be9ee67d`.
+  `d756e25f0a725a38dbc11b437e71b9c4407ffb9959b9374c390ed64e391aba85`.
   Source SHA-256:
-  `477d88b40962175c59949b5f0b733b1fe5ac84faa948522afc15e8412378405c`.
+  `1850a02cfd170f94cc9e197aa1a8c43bda544e11bc024d12e3c91647fc048787`.
 
 Build: `powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/qa_coc/build.ps1`.
 Dependencies are cached outside the Git working tree at
@@ -127,5 +127,10 @@ The `ready_weapon_input_enabled` readback checks the keyboard Ready Weapon
 binding, the fighting controls and the binding's enabled event groups, including
 groups registered by mods. It does not change controls or prove that an input
 was dispatched; only the subsequent native weapon state confirms the transition.
+`jump_input_enabled` checks the Space mapping and jumping controls;
+`sprint_input_enabled` checks both W and the mapped Sprint key plus movement
+controls. Each checks keyboard suppression and the per-binding event groups.
+Running forward is not sprint evidence: the actor's sprinting flag must be
+observed while the chord is held.
 
 **Do not launch Skyrim as part of building or testing.**

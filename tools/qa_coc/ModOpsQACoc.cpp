@@ -358,11 +358,25 @@ namespace
         Log(verified ? "QA_PREPARE_VERIFIED" : "QA_PREPARE_UNVERIFIED");
         return verified;
     }
-    bool StandardBindings(const RE::ControlMap* map, bool readyWeaponOnR) {
-        if (!map || !readyWeaponOnR) return false;
-        const auto key = [map](const char* event) { return map->GetMappedKey(event, RE::INPUT_DEVICE::kKeyboard); };
-        return key("Forward") == 0x11 && key("Jump") == 0x39 &&
-            key("Toggle POV") == 0x21 &&
+    struct KeyboardBinding {
+        std::uint32_t scan;
+        bool enabled;
+    };
+    KeyboardBinding ReadKeyboardBinding(RE::ControlMap* map, const RE::BSFixedString& event) {
+        if (!map) return { 0xFFFFFFFFu, false };
+        RE::ControlMap::UserEventMapping mapping{};
+        if (!map->GetMappingFromEventName(event, RE::UserEvents::INPUT_CONTEXT_ID::kGameplay,
+                RE::INPUT_DEVICE::kKeyboard, mapping))
+            return { RE::ControlMap::kInvalid, false };
+        // kInvalid is the ungrouped sentinel; preserve every actual group, including plugin-assigned bits.
+        auto groups = mapping.userEventGroupFlag;
+        groups.reset(RE::UserEvents::USER_EVENT_FLAG::kInvalid);
+        return { mapping.inputKey, mapping.inputKey > 0 && mapping.inputKey < RE::ControlMap::kInvalid &&
+            !map->GetRuntimeData().ignoreKeyboardMouse && map->AreControlsEnabled(groups.get()) };
+    }
+    bool StandardBindings(const RE::ControlMap* map, bool readyWeaponOnR, bool forwardOnW, bool jumpOnSpace) {
+        return map && readyWeaponOnR && forwardOnW && jumpOnSpace &&
+            map->GetMappedKey("Toggle POV", RE::INPUT_DEVICE::kKeyboard) == 0x21 &&
             map->GetMappedKey("Right Attack/Block", RE::INPUT_DEVICE::kMouse) == 0 &&
             map->GetMappedKey("Left Attack/Block", RE::INPUT_DEVICE::kMouse) == 1;
     }
@@ -430,35 +444,35 @@ namespace
         auto* camera = RE::PlayerCamera::GetSingleton();
         auto* controlMap = RE::ControlMap::GetSingleton();
         static const RE::BSFixedString readyWeaponEvent("Ready Weapon");
-        RE::ControlMap::UserEventMapping readyWeapon{};
-        const bool readyWeaponOnR = controlMap && controlMap->GetMappingFromEventName(
-            readyWeaponEvent, RE::UserEvents::INPUT_CONTEXT_ID::kGameplay, RE::INPUT_DEVICE::kKeyboard, readyWeapon) &&
-            readyWeapon.inputKey == 0x13;
-        // kInvalid denotes an ungrouped event, not a control that must be enabled.
-        auto requiredGroups = readyWeapon.userEventGroupFlag;
-        requiredGroups.reset(RE::UserEvents::USER_EVENT_FLAG::kInvalid);
-        const bool readyWeaponInputEnabled = readyWeaponOnR && !controlMap->GetRuntimeData().ignoreKeyboardMouse &&
-            controlMap->IsFightingControlsEnabled() && controlMap->AreControlsEnabled(requiredGroups.get());
-        const auto sprintKey = controlMap ? controlMap->GetMappedKey("Sprint", RE::INPUT_DEVICE::kKeyboard) : 0xFFFFFFFFu;
+        static const RE::BSFixedString jumpEvent("Jump"), sprintEvent("Sprint"), forwardEvent("Forward");
+        const auto readyWeapon = ReadKeyboardBinding(controlMap, readyWeaponEvent);
+        const auto jump = ReadKeyboardBinding(controlMap, jumpEvent);
+        const auto sprint = ReadKeyboardBinding(controlMap, sprintEvent);
+        const auto forward = ReadKeyboardBinding(controlMap, forwardEvent);
+        const bool readyWeaponOnR = readyWeapon.scan == 0x13, jumpOnSpace = jump.scan == 0x39, forwardOnW = forward.scan == 0x11;
+        const bool movementEnabled = controlMap && controlMap->IsMovementControlsEnabled();
+        const bool readyWeaponInputEnabled = readyWeaponOnR && readyWeapon.enabled && controlMap->IsFightingControlsEnabled();
+        const bool jumpInputEnabled = jumpOnSpace && jump.enabled && controlMap->IsJumpingControlsEnabled();
+        const bool sprintInputEnabled = forwardOnW && forward.enabled && sprint.enabled && sprint.scan != forward.scan && movementEnabled;
         auto* crosshair = RE::CrosshairPickData::GetSingleton();
         auto target = crosshair ? crosshair->GetActiveTarget().get() : RE::NiPointer<RE::TESObjectREFR>{};
         const bool aimActor = target && target->As<RE::Actor>();
         const float pitch = ready ? player->GetAngleX() : 0.0f;
         const auto stamina = ReadStamina(ready ? player : nullptr);
         const auto body = fmt::format(
-            R"({{"schema":"modops.qa-control.v1","pid":{},"request_id":"{}","command":"{}","ok":{},"ready":{},"protected":{},"tutorials_disabled":{},"sword_right":{},"left_empty":{},"flames_left":{},"in_combat":{},"third_person":{},"first_person":{},"weapon_drawn":{},"sprinting":{},"running":{},"sprint_scan":{},"moving_forward":{},"walking":{},"sneaking":{},"swimming":{},"sitting":{},"staggered":{},"control_map_present":{},"movement_controls_enabled":{},"ready_weapon_input_enabled":{},"stamina_valid":{},"stamina_current":{},"stamina_max":{},"blocking":{},"casting_flames":{},"attack_state":{},"pitch":{},"aim_actor":{},"aim_known":{},"bindings_standard":{},"equipment_restored":{},"restored":{},"menu_blocked":{},"original_protected":{},"original_tutorials":{},"original_right":{},"original_left":{}}})",
+            R"({{"schema":"modops.qa-control.v1","pid":{},"request_id":"{}","command":"{}","ok":{},"ready":{},"protected":{},"tutorials_disabled":{},"sword_right":{},"left_empty":{},"flames_left":{},"in_combat":{},"third_person":{},"first_person":{},"weapon_drawn":{},"sprinting":{},"running":{},"sprint_scan":{},"moving_forward":{},"walking":{},"sneaking":{},"swimming":{},"sitting":{},"staggered":{},"control_map_present":{},"movement_controls_enabled":{},"ready_weapon_input_enabled":{},"jump_input_enabled":{},"sprint_input_enabled":{},"stamina_valid":{},"stamina_current":{},"stamina_max":{},"blocking":{},"casting_flames":{},"attack_state":{},"pitch":{},"aim_actor":{},"aim_known":{},"bindings_standard":{},"equipment_restored":{},"restored":{},"menu_blocked":{},"original_protected":{},"original_tutorials":{},"original_right":{},"original_left":{}}})",
             ::GetCurrentProcessId(), id, command, ok, ready, RE::PlayerCharacter::IsGodMode(),
             tutorials && !tutorials->GetBool(), ready && player->GetEquippedObject(false) == Sword(),
             ready && !player->GetEquippedObject(true), ready && player->GetEquippedObject(true) == Flames(),
             ready && player->IsInCombat(), camera && camera->IsInThirdPerson(), camera && camera->IsInFirstPerson(),
-            ready && PlayerState(player)->IsWeaponDrawn(), ready && PlayerState(player)->IsSprinting(), ready && PlayerState(player)->IsRunning(), sprintKey,
+            ready && PlayerState(player)->IsWeaponDrawn(), ready && PlayerState(player)->IsSprinting(), ready && PlayerState(player)->IsRunning(), sprint.scan,
             ready && static_cast<bool>(PlayerState(player)->actorState1.movingForward), ready && PlayerState(player)->IsWalking(),
             ready && PlayerState(player)->IsSneaking(), ready && PlayerState(player)->IsSwimming(), ready && PlayerState(player)->IsSitting(),
-            ready && PlayerState(player)->IsStaggered(), controlMap != nullptr, controlMap && controlMap->IsMovementControlsEnabled(),
-            readyWeaponInputEnabled,
+            ready && PlayerState(player)->IsStaggered(), controlMap != nullptr, movementEnabled,
+            readyWeaponInputEnabled, jumpInputEnabled, sprintInputEnabled,
             stamina.valid, stamina.valid ? stamina.current : 0.0f, stamina.valid ? stamina.maximum : 0.0f, ready && player->IsBlocking(),
             ready && Flames() && player->IsCasting(Flames()), ready ? static_cast<int>(PlayerState(player)->GetAttackState()) : 0,
-            std::isfinite(pitch) ? pitch : 0.0f, aimActor, crosshair != nullptr, StandardBindings(controlMap, readyWeaponOnR),
+            std::isfinite(pitch) ? pitch : 0.0f, aimActor, crosshair != nullptr, StandardBindings(controlMap, readyWeaponOnR, forwardOnW, jumpOnSpace),
             original.equipmentRestored, !original.captured,
             ui && (ui->GameIsPaused() || ui->IsMenuOpen(RE::MessageBoxMenu::MENU_NAME) || ui->IsMenuOpen(RE::Console::MENU_NAME)),
             original.god, original.tutorials, original.right, original.left);

@@ -33,6 +33,7 @@ VERIFY can recognize a fast reload when the game window is blank immediately aft
 - `<mo2_root>/profiles/<profile>/modops-worldqa/<stamp>/` for each in-world QA run's evidence.
 - If an action stops with `AIM_AWAY_FROM_NPCS_UNVERIFIED`, no attack input was sent for that group. QA allows at most four camera moves to establish a downward pitch of −1.1 radians or lower with a known, non-actor crosshair target.
 - For draw and sheathe, VERIFY waits for the Ready Weapon input group to be enabled, sends `R` once, and checks the native weapon state. Waiting for permission and confirming the transition share a 12-second limit. A keypress alone does not pass.
+- Before sending Space or holding W with the mapped Sprint key, VERIFY checks that the corresponding input bindings are enabled. Waiting for these controls uses time from the existing 9.5-second sprint observation allowance. Running forward does not count as sprinting.
 - `<project>/logs/go-*.log` for GUI runs; `<service.queue>/runner.log` and `run-*.log` for verification service runs (example queue: `D:\t\runner`).
 
 ## Not verified / exceptions
