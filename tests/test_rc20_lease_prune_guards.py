@@ -37,9 +37,13 @@ class _LiveLoopbackLease:
         self.root = root
         self.run_id = run_id
         self.attempt_id = attempt_id
-        self.session_id, self.start_filetime, self.user, alive = modops_shared._lease_process_info(os.getpid())
+        self._native_process_info = modops_shared._lease_process_info
+        native_session, self.start_filetime, self.user, alive = self._native_process_info(os.getpid())
         if not alive:
             raise AssertionError("Current process must be alive")
+        # The CI service runs in session 0. Model one interactive session for
+        # this fixture while retaining actual PID, birth, token and TCP checks.
+        self.session_id = native_session or 1
         self.key = os.urandom(32).hex()
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self.sock.bind(("127.0.0.1", 0))
@@ -118,12 +122,20 @@ class _LiveLoopbackLease:
                 except OSError:
                     continue
 
+    def _process_info(self, pid):
+        session, created, user, alive = self._native_process_info(pid)
+        if session == 0 and pid == os.getpid():
+            session = self.session_id
+        return session, created, user, alive
+
     def __enter__(self):
         # Keep native PID/listener checks, but isolate the fence from the live
         # coordinator's Local AppData namespace.
-        self._fence_override = mock.patch.object(
-            modops_shared, "_desktop_fence_path", return_value=self.fence_path)
-        self._fence_override.start()
+        self._overrides = ExitStack()
+        self._overrides.enter_context(mock.patch.object(
+            modops_shared, "_desktop_fence_path", return_value=self.fence_path))
+        self._overrides.enter_context(mock.patch.object(
+            modops_shared, "_lease_process_info", side_effect=self._process_info))
         self._thread.start()
         return self
 
@@ -134,7 +146,7 @@ class _LiveLoopbackLease:
         except OSError:
             pass
         self._thread.join(2.0)
-        self._fence_override.stop()
+        self._overrides.close()
 
 
 def _clear_dbw_env() -> dict[str, str]:
@@ -160,6 +172,10 @@ class LeaseGuardTests(unittest.TestCase):
                 with mock.patch.dict(os.environ, env, clear=True):
                     verified = modops_shared.require_desktop_lease("live_ok")
                     self.assertEqual(verified["run_id"], "run-rc20")
+
+                    with mock.patch.dict(os.environ, {"DBW_LEASE_SESSION_ID": "0"}):
+                        with self.assertRaisesRegex(modops_shared.DesktopLeaseError, "Invalid DBW_LEASE_SESSION_ID"):
+                            modops_shared.require_desktop_lease("service_session_refused")
 
                     lease.bad_mac = True
                     with self.assertRaises(modops_shared.DesktopLeaseError):
