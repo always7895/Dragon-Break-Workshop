@@ -5461,15 +5461,15 @@ def _prune_kernel():
 class _PruneHandle:
     """An open Windows object whose writers and rename operations are excluded."""
 
-    def __init__(self, kernel, path, *, directory=False):
+    def __init__(self, kernel, path, *, directory=False, protect=False):
         self.kernel = kernel
         name = str(path)
         slash = chr(92)
         prefix = slash * 2 + "?" + slash
         native_name = prefix + ("UNC" + slash + name[2:] if name.startswith(slash * 2) else name)
-        read_and_delete = 0x80010000  # GENERIC_READ | DELETE
+        access = 0x80000000 if protect else 0x80010000  # READ, or READ | DELETE
         open_object = 0x02200000  # FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT
-        self.handle = kernel.CreateFileW(native_name, read_and_delete, 1 if directory else 0,
+        self.handle = kernel.CreateFileW(native_name, access, 1 if directory or protect else 0,
                                          None, 3, open_object, None)  # OPEN_EXISTING
         if self.handle == ctypes.c_void_p(-1).value:
             raise ctypes.WinError(ctypes.get_last_error())
@@ -5557,16 +5557,44 @@ def _pinned_prune_targets(root, expected):
                 target.close()
 
 
-def _remove_preserved_prune_target(path, expected, *, check_inputs):
+@contextmanager
+def _pin_prune_controls(inputs):
+    """Pin control files and their pathname components through each disposition."""
+    kernel = _prune_kernel()
+    paths = {Path(os.path.abspath(path)) for path in inputs}
+    directories = {parent for path in paths for parent in path.parents}
+    handles = []
+    try:
+        for directory in sorted(directories, key=lambda path: len(path.parts)):
+            target = _PruneHandle(kernel, directory, directory=True, protect=True)
+            handles.append(target)
+            with target.reader() as fd:
+                info = os.fstat(fd)
+                if not stat.S_ISDIR(info.st_mode) or getattr(info, "st_file_attributes", 0) & 0x400:
+                    raise RuntimeError(f"Invalid prune control directory: {directory}")
+        for path in sorted(paths):
+            target = _PruneHandle(kernel, path, protect=True)
+            handles.append(target)
+            with target.reader() as fd:
+                info = os.fstat(fd)
+                if not stat.S_ISREG(info.st_mode) or getattr(info, "st_file_attributes", 0) & 0x400:
+                    raise RuntimeError(f"Invalid prune control file: {path}")
+        yield
+    finally:
+        for target in reversed(handles):
+            target.close()
+
+
+def _remove_preserved_prune_target(path, expected, *, inputs, check_inputs):
     """Delete verified members by handle and let NTFS reject nonempty directories."""
     if os.name != "nt":
         raise RuntimeError("Preserved prune requires Windows file disposition support")
     path = path.absolute()
     if path.resolve(strict=True).parent != path.parent.resolve(strict=True):
         raise RuntimeError(f"Prune target escaped its parent: {path}")
-    with _pinned_prune_targets(path, expected) as (kernel, handles):
-        require_desktop_lease("prune_pinned_delete")
+    with _pin_prune_controls(inputs), _pinned_prune_targets(path, expected) as (kernel, handles):
         check_inputs()
+        require_desktop_lease("prune_pinned_delete")
         members = {relative for relative, *_ in expected}
         for relative, _, _, mode, *_ in expected:
             if stat.S_ISDIR(mode):
@@ -5577,7 +5605,6 @@ def _remove_preserved_prune_target(path, expected, *, check_inputs):
             current = target if target is not None else _open_approved_prune_target(kernel, path, row)
             try:
                 require_desktop_lease("prune_disposition")
-                check_inputs()
                 current.remove()
             finally:
                 current.close()
@@ -5609,6 +5636,9 @@ def prune(ctx: Context, entries, archives=True):
     inputs = {}
     if script is not None:
         inputs = {path: _prune_optional_identity(path) for path in _prune_input_files(ctx)}
+        for path, identity in inputs.items():
+            if identity is None:
+                raise RuntimeError(f"Cannot pin missing preserved-prune control: {path}")
         selected_hash = getattr(ctx, "_selected_catalogue_hash", None)
         if selected_hash is not None and (inputs[ctx.catalogue] is None or inputs[ctx.catalogue][1] != selected_hash):
             raise RuntimeError("Selected catalogue changed before prune")
@@ -5648,7 +5678,8 @@ def prune(ctx: Context, entries, archives=True):
             if script is not None:
                 check_inputs()
                 require_desktop_lease("prune_delete")
-                _remove_preserved_prune_target(path, identities[path], check_inputs=check_inputs)
+                _remove_preserved_prune_target(path, identities[path], inputs=inputs,
+                                               check_inputs=check_inputs)
             else:
                 require_desktop_lease("prune_delete")
                 if kind in ("mods", "backups"):

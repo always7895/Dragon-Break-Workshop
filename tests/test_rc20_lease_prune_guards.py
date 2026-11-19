@@ -226,7 +226,6 @@ class PrePruneBarrierTests(unittest.TestCase):
         backup = root / "backups"
         for d in (profile_dir, mods, states, downloads, backup):
             d.mkdir(parents=True, exist_ok=True)
-        (mo2 / "catalogue-absent.json")  # unused sentinel path
         (mods / "KeepMod").mkdir()
         (mods / "ExtraMod").mkdir()
         (states / "keep.json").write_text(json.dumps({"name": "KeepMod"}), encoding="utf-8")
@@ -244,13 +243,17 @@ class PrePruneBarrierTests(unittest.TestCase):
             profile_dir=profile_dir,
             downloads=downloads,
             backup=backup,
-            catalogue=root / "missing-catalogue.json",
+            catalogue=root / "catalogue.json",
             download_cache=None,
             tools=root / "tools",
             game=root / "game",
             ini=root / "ini",
         )
         entries = [{"name": "KeepMod", "kind": "github"}]
+        ctx.catalogue.write_text(json.dumps({"entries": entries}), encoding="utf-8")
+        (profile_dir / "modops-size.json").write_text(
+            json.dumps({"schema": "modops.size.v1", "size": 1000}), encoding="utf-8"
+        )
         return ctx, entries
 
     def _barrier_script(self, path: Path, body: str) -> str:
@@ -483,26 +486,80 @@ os.utime(catalogue, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
             self.assertTrue(preserved.stat().st_file_attributes & 1)  # Read-only remains on the hard link.
             self.assertFalse(victim.exists())
 
-    def test_prune_control_drift_during_disposition_handshake_preserves_first_victim(self):
+    def test_preserved_prune_refuses_missing_controls_before_the_barrier(self):
+        for name in ("catalogue.json", "modops-size.json"):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                ctx, entries = self._build_prune_tree(root)
+                path = ctx.catalogue if name == "catalogue.json" else ctx.profile_dir / name
+                path.unlink()
+                with (mock.patch.object(modops, "pre_prune_barrier_script", return_value=root / "barrier.py"),
+                      mock.patch.object(modops, "run_pre_prune_barrier") as barrier,
+                      mock.patch.dict(os.environ, _clear_dbw_env(), clear=True)):
+                    with self.assertRaisesRegex(RuntimeError, "Cannot pin missing preserved-prune control"):
+                        modops.prune(ctx, entries)
+                barrier.assert_not_called()
+                self._assert_nothing_deleted(ctx)
+
+    @unittest.skipUnless(os.name == "nt", "Windows junction")
+    def test_preserved_prune_refuses_control_through_junction(self):
+        import _winapi
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ctx, entries = self._build_prune_tree(root)
+            profile_junction = root / "profile-junction"
+            _winapi.CreateJunction(str(ctx.profile_dir), str(profile_junction))
+            ctx.profile_dir = profile_junction
+            disposition = "prune_disposition"
+            with (mock.patch.object(modops, "pre_prune_barrier_script", return_value=root / "barrier.py"),
+                  mock.patch.object(modops, "run_pre_prune_barrier"),
+                  mock.patch.object(modops, "require_desktop_lease") as lease,
+                  mock.patch.dict(os.environ, _clear_dbw_env(), clear=True)):
+                with self.assertRaisesRegex(RuntimeError, "Invalid prune control directory"):
+                    modops.prune(ctx, entries)
+                self.assertNotIn(mock.call(disposition), lease.call_args_list)
+            self._assert_nothing_deleted(ctx)
+
+    def test_revocation_during_pinned_control_hash_refuses_deletion(self):
         with tempfile.TemporaryDirectory() as tmp:
             ctx, entries = self._build_prune_tree(Path(tmp))
-            victim = ctx.mo2 / "mods" / "ExtraMod"
-            original = victim / "owner.txt"
-            original.write_bytes(b"owner contents")
+            ctx.catalogue.write_text('{"entries":[]}', encoding="utf-8")
+            pin = modops._pin_prune_controls
+            identity = modops._prune_optional_identity
+            controls_pinned = revoked = False
+
+            @contextmanager
+            def pin_controls(inputs):
+                nonlocal controls_pinned
+                with pin(inputs):
+                    controls_pinned = True
+                    yield
+
+            def hash_control(path):
+                nonlocal revoked
+                value = identity(path)
+                if controls_pinned and path == ctx.catalogue:
+                    with self.assertRaises(PermissionError):
+                        path.write_text("owner edit", encoding="utf-8")
+                    revoked = True
+                return value
 
             def require_lease(where):
-                if where == "prune_disposition":
-                    ctx.catalogue.write_text('{"entries":[]}', encoding="utf-8")
+                if revoked:
+                    raise modops_shared.DesktopLeaseError(f"{where}: revoked")
                 return {}
 
-            with (mock.patch.object(modops, "require_desktop_lease", side_effect=require_lease),
+            with (mock.patch.object(modops, "_pin_prune_controls", side_effect=pin_controls),
+                  mock.patch.object(modops, "_prune_optional_identity", side_effect=hash_control),
+                  mock.patch.object(modops, "require_desktop_lease", side_effect=require_lease),
                   mock.patch.object(modops, "run_pre_prune_barrier", return_value={}),
                   mock.patch.object(modops, "pre_prune_barrier_script", return_value=b"test")):
-                with self.assertRaisesRegex(RuntimeError, "Prune control inputs changed"):
+                with self.assertRaisesRegex(modops_shared.DesktopLeaseError, "prune_pinned_delete: revoked"):
                     modops.prune(ctx, entries)
 
             self._assert_nothing_deleted(ctx)
-            self.assertEqual(b"owner contents", original.read_bytes())
+            self.assertEqual('{"entries":[]}', ctx.catalogue.read_text(encoding="utf-8"))
 
     def test_preserved_prune_handles_more_files_than_crt_slots(self):
         with tempfile.TemporaryDirectory() as tmp:
