@@ -541,6 +541,20 @@ class GateFixSmoke(FakeMO2, unittest.TestCase):
 
 
 class WorldActivitySmoke(FakeMO2, unittest.TestCase):
+    def test_same_second_coc_burst_is_opt_in_and_still_needs_followup(self):
+        coc = dt.datetime(2026, 11, 20, 1, 33, 57).timestamp()
+        log = self.ini / "Logs" / "Script" / "Papyrus.0.log"
+        log.parent.mkdir(parents=True)
+        burst = "[11/20/2026 - 01:33:57AM] New game initialization\n" * 568
+        early = "[11/20/2026 - 01:34:16AM] Premature log line\n"
+        followup = "[11/20/2026 - 01:34:27AM] Follow-up script event\n"
+        log.write_text(burst + early, encoding="utf-8")
+        self.assertIsNone(world.papyrus_activity_signal(self.ctx, 0, coc_at=coc, include_coc_second=True))
+        log.write_text(burst + early + followup, encoding="utf-8")
+        self.assertIsNone(world.papyrus_activity_signal(self.ctx, 0, coc_at=coc))
+        signal = world.papyrus_activity_signal(self.ctx, 0, coc_at=coc, include_coc_second=True)
+        self.assertEqual((coc, 568, 30), (signal['burst_at'], signal['burst_lines'], signal['followup_delay']))
+
     def test_coc_activity_burst_and_delayed_lines(self):
         coc = dt.datetime(2026, 11, 10, 20, 38, 4).timestamp()
         log = self.ini / "Logs" / "Script" / "Papyrus.0.log"

@@ -1338,6 +1338,22 @@ def qa_native_ready(state):
             state.get("in_combat") is False and state.get("menu_blocked") is False)
 
 
+def qa_native_world_observed(state, pid):
+    """Require usable 3D player state from the current native control channel."""
+    if not isinstance(state, dict) or type(pid) is not int or pid <= 0:
+        return False
+    first = state.get("first_person")
+    third = state.get("third_person")
+    return (type(state.get("pid")) is int and state["pid"] == pid
+            and state.get("schema") == "modops.qa-control.v1"
+            and state.get("command") == "state" and isinstance(state.get("request_id"), str)
+            and re.fullmatch(r"[0-9a-f]{32}", state["request_id"]) is not None
+            and all(state.get(key) is True for key in
+                    ("ok", "ready", "control_map_present", "movement_controls_enabled"))
+            and state.get("menu_blocked") is False
+            and type(first) is bool and type(third) is bool and first != third)
+
+
 def qa_native_restored_ready(state):
     """Verify original player settings and the same input/combat gates before saving."""
     return (state.get("ok") is True and state.get("ready") is True and
@@ -3012,11 +3028,12 @@ def coc_command_time(ctx, since):
     return None
 
 
-def papyrus_activity_signal(ctx, since, *, coc_at=None, threshold=25):
+def papyrus_activity_signal(ctx, since, *, coc_at=None, threshold=25, include_coc_second=False):
     """True only after COC, a dense initialization burst and script lines 20+ s later.
 
     The Papyrus line's own timestamp is used, not the host polling time.
-    A main-menu-only log and an immediate loading freeze cannot pass.
+    Native COC and Papyrus have whole-second log timestamps. Callers that
+    include the COC second must separately verify current native world state.
     """
     coc_at = coc_at if coc_at is not None else coc_command_time(ctx, since)
     if coc_at is None:
@@ -3031,7 +3048,7 @@ def papyrus_activity_signal(ctx, since, *, coc_at=None, threshold=25):
     seconds = []
     for raw in raw_lines:
         instant = _line_epoch(raw)
-        if instant is not None and instant > coc_at:
+        if instant is not None and (instant > coc_at or include_coc_second and instant == coc_at):
             seconds.append(instant)
     if len(seconds) < threshold + 1:
         return None
@@ -3699,20 +3716,24 @@ def evaluate_world_calibration(world, *, archival_replay=False):
     burst_at = num(activity.get("burst_at"))
     followup = num(activity.get("followup_at"))
     lines = activity.get("burst_lines")
+    startup = world.get("startup") or {}
+    same_second_observed = (source == COC_LOG and burst_at == command
+                            and qa_native_world_observed(activity.get("native_state"), startup.get("pid")))
     papyrus_ok = (
         activity.get("signal") == "papyrus_activity" and fresh and
         type(lines) is int and lines >= 25 and burst_at is not None and
-        followup is not None and burst_at > command and
+        followup is not None and (burst_at > command or same_second_observed) and
         followup - burst_at >= 20 and
         launched is not None and signal_t is not None and
         followup <= launched + signal_t + 1.5
     )
     check("papyrus_burst_followup", papyrus_ok,
           {"burst_lines": lines, "burst_at": burst_at,
-           "followup_at": followup,
+           "followup_at": followup, "same_second_native_observation": same_second_observed,
            "delay_s": None if burst_at is None or followup is None
            else round(followup - burst_at, 2)},
-          ">=25 lines after COC and another script line >=20s later by world_signal")
+          ">=25 lines after COC, or within its second with native in-world proof; "
+          "another script line >=20s later by world_signal")
     walk = world.get("walk") or {}
     walk_ok = (walk.get("status") == "DONE" and walk.get("refused") is False and
                type(walk.get("actions")) is int and walk["actions"] > 0 and
@@ -4621,6 +4642,7 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
     focus = None
     ime_guard = None
     native = None
+    native_prepared = False
     native_restored = False
     state = {"pid": None, "launched": 0.0, "watch": None, "sampled": 0.0, "foreground": None,
              "phase": "launch", "signal": None, "walk_action": None, "advised": float("-inf"),
@@ -4955,7 +4977,7 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
         activity = None
         last_activity_check = float("-inf")
         def world_activity():
-            nonlocal activity, last_activity_check
+            nonlocal activity, last_activity_check, native
             if activity is not None:
                 return True
             if time.monotonic() - last_activity_check >= 5:
@@ -4963,8 +4985,20 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
                 resend = evidence.get("coc_resend") or {}
                 manual_at = (resend.get("command_at") if
                              (resend.get("result") or {}).get("status") == "SENT" else None)
-                activity = papyrus_activity_signal(ctx, state["launched"],
-                                                    coc_at=manual_at)
+                observed = papyrus_activity_signal(ctx, state["launched"], coc_at=manual_at)
+                if observed is None and manual_at is None:
+                    observed = papyrus_activity_signal(ctx, state["launched"], include_coc_second=True)
+                    if observed is not None:
+                        if native is None:
+                            native = NativeQAControl(ctx, state["pid"])
+                        try:
+                            reply = native.request("state", timeout=1.0)
+                        except (NativeQAError, OSError, ValueError):
+                            return False
+                        if not qa_native_world_observed(reply, state["pid"]):
+                            return False
+                        observed["native_state"] = reply
+                activity = observed
             return activity is not None
         menu_start = time.monotonic()
         menu_papyrus = _papyrus_marker(ctx, state["launched"])
@@ -5119,7 +5153,9 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
             state["pid"], run_dir / (label + ".png"))
         if arrival is None:
             arrival = protected_capture("arrival-protection")
-        native = NativeQAControl(ctx, state["pid"])
+        if native is None:
+            native = NativeQAControl(ctx, state["pid"])
+        native_prepared = True
         protection = protect_qa_player(sender, arrival, protected_capture, native=native)
         res["qa_player_protection"] = protection
         if protection["status"] != "SENT":
@@ -5261,7 +5297,7 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
                crash=st.latest_crash(ctx, after=baseline_mtime))
     finally:
         if native is not None:
-            if not native_restored:
+            if native_prepared and not native_restored:
                 try:
                     restored = native.restore(alive=lambda: state["pid"] in st.skyrim_pids())
                 except (NativeQAError, DesktopLeaseError, OSError, ValueError) as exc:
@@ -5269,7 +5305,7 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
                 res["qa_player_restore"] = restored
             if isinstance(getattr(native, "receipts", None), list):
                 evidence["qa_native_control"] = list(native.receipts)
-            if (res["qa_player_restore"]["status"] == "UNVERIFIED" and res["status"] != "CRASH"
+            if (native_prepared and res["qa_player_restore"]["status"] == "UNVERIFIED" and res["status"] != "CRASH"
                     and res["reason"] not in ("IN_GAME_MESSAGE_BOX", "DESKTOP_LEASE_LOST")):
                 finish("QA_PLAYER_RESTORE_UNVERIFIED", status="UNVERIFIED")
         evidence["focus_incidents"] = list(focus.events) if focus is not None else []

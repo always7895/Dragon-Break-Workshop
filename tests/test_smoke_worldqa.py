@@ -2840,6 +2840,27 @@ class WorldCalibrationSmoke(WorldQaSmoke):
         self.assertIsNone(wq.papyrus_activity_signal(self.ctx, since,
                           coc_at=since + 1))
 
+    def test_same_second_coc_requires_matching_native_world_state(self):
+        data = self.world_fixture()
+        data['startup'] = {'pid': 4321}
+        activity = data['evidence']['papyrus_activity']
+        activity['burst_at'] = activity['coc_at']
+        reply = {'pid': 4321, 'schema': 'modops.qa-control.v1', 'command': 'state',
+                 'request_id': 'a' * 32, 'ok': True, 'ready': True, 'control_map_present': True,
+                 'movement_controls_enabled': True, 'menu_blocked': False,
+                 'first_person': False, 'third_person': True}
+        for change in (None, {'pid': 4322}, {'ready': False}, {'menu_blocked': True},
+                       {'movement_controls_enabled': False}, {'third_person': 1}):
+            with self.subTest(change=change):
+                activity['native_state'] = None if change is None else reply | change
+                result = wq.evaluate_world_calibration(data)
+                self.assertFalse(result['checks']['papyrus_burst_followup']['passed'])
+                self.assertEqual('UNVERIFIED', result['status'])
+        activity['native_state'] = reply
+        result = wq.evaluate_world_calibration(data)
+        self.assertTrue(result['checks']['papyrus_burst_followup']['passed'])
+        self.assertEqual('PASS', result['status'])
+
     def test_absent_capture_and_dead_process_do_not_pass(self):
         for case in ("no_shot", "dead"):
             with self.subTest(case=case):
