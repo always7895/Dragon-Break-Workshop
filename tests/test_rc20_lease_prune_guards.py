@@ -16,7 +16,7 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 
 TOOLS_DIR = Path(__file__).resolve().parents[1] / "tools"
 if str(TOOLS_DIR) not in sys.path:
@@ -399,36 +399,125 @@ os.utime(catalogue, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
                     self._assert_nothing_deleted(ctx)
 
 
-    def test_lease_revoked_during_final_victim_scan_refuses_first_delete(self):
+    def test_lease_revoked_while_victim_is_pinned_refuses_first_delete(self):
         with tempfile.TemporaryDirectory() as tmp:
             ctx, entries = self._build_prune_tree(Path(tmp))
             victim = ctx.mo2 / "mods" / "ExtraMod"
-            identity = modops._prune_victim_identity
-            count = 0
+            pin = modops._pinned_prune_targets
             revoked = False
 
-            def enumerate_tree(path, **kwargs):
-                nonlocal count, revoked
-                result = identity(path, **kwargs)
-                if path == victim:
-                    count += 1
-                    if count == 3:
+            @contextmanager
+            def pin_and_revoke(path, expected):
+                nonlocal revoked
+                with pin(path, expected) as targets:
+                    if path == victim:
                         revoked = True
-                return result
+                    yield targets
 
             def require_lease(where):
                 if revoked:
                     raise modops_shared.DesktopLeaseError(f"{where}: revoked")
                 return {}
 
-            with (mock.patch.object(modops, "_prune_victim_identity", side_effect=enumerate_tree),
+            with (mock.patch.object(modops, "_pinned_prune_targets", side_effect=pin_and_revoke),
                   mock.patch.object(modops, "require_desktop_lease", side_effect=require_lease),
                   mock.patch.object(modops, "run_pre_prune_barrier", return_value={}),
                   mock.patch.object(modops, "pre_prune_barrier_script", return_value=b"test")):
-                with self.assertRaisesRegex(modops_shared.DesktopLeaseError, "prune_delete: revoked"):
+                with self.assertRaisesRegex(modops_shared.DesktopLeaseError, "prune_pinned_delete: revoked"):
                     modops.prune(ctx, entries)
-            self.assertEqual(3, count)
             self._assert_nothing_deleted(ctx)
+
+    def test_successful_handshakes_cannot_delete_unpreserved_files(self):
+        for context in ("prune_delete", "prune_pinned_delete"):
+            with self.subTest(context=context), tempfile.TemporaryDirectory() as tmp:
+                ctx, entries = self._build_prune_tree(Path(tmp))
+                victim = ctx.mo2 / "mods" / "ExtraMod"
+
+                def require_lease(where):
+                    if where == context:
+                        (victim / "added-during-handshake.txt").write_bytes(b"owner data")
+                    return {}
+
+                with (mock.patch.object(modops, "require_desktop_lease", side_effect=require_lease),
+                      mock.patch.object(modops, "run_pre_prune_barrier", return_value={}),
+                      mock.patch.object(modops, "pre_prune_barrier_script", return_value=b"test")):
+                    with self.assertRaisesRegex(RuntimeError, "Pinned prune path changed|Unpreserved file"):
+                        modops.prune(ctx, entries)
+
+                self._assert_nothing_deleted(ctx)
+                self.assertEqual(b"owner data", (victim / "added-during-handshake.txt").read_bytes())
+
+    def test_pinned_victim_refuses_same_name_replacement_after_verification(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ctx, entries = self._build_prune_tree(root)
+            victim = ctx.mo2 / "mods" / "ExtraMod"
+            (victim / "nested").mkdir()
+            (victim / "nested" / "owner.txt").write_bytes(b"preserved contents")
+            (victim / "nested" / "fixture.exe").write_bytes(b"disposable executable-named file")
+            preserved = root / "preserved-copy.exe"
+            source = victim / "nested" / "fixture.exe"
+            os.link(source, preserved)
+            os.link(source, victim / "nested" / "another-approved-link.exe")
+            source.chmod(0o400)
+            replacement = root / "replacement.txt"
+            replacement.write_bytes(b"owner replacement")
+            attempts = []
+
+            def require_lease(where):
+                if where == "prune_pinned_delete" and not attempts:
+                    with self.assertRaises(PermissionError):
+                        replacement.replace(victim / "nested" / "owner.txt")
+                    attempts.append(where)
+                return {}
+
+            with (mock.patch.object(modops, "require_desktop_lease", side_effect=require_lease),
+                  mock.patch.object(modops, "run_pre_prune_barrier", return_value={}),
+                  mock.patch.object(modops, "pre_prune_barrier_script", return_value=b"test")):
+                report = modops.prune(ctx, entries)
+
+            self.assertEqual(["prune_pinned_delete"], attempts)
+            self.assertEqual(["ExtraMod"], report["mods"])
+            self.assertEqual(b"owner replacement", replacement.read_bytes())
+            self.assertEqual(b"disposable executable-named file", preserved.read_bytes())
+            self.assertTrue(preserved.stat().st_file_attributes & 1)  # Read-only remains on the hard link.
+            self.assertFalse(victim.exists())
+
+    def test_prune_control_drift_during_disposition_handshake_preserves_first_victim(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ctx, entries = self._build_prune_tree(Path(tmp))
+            victim = ctx.mo2 / "mods" / "ExtraMod"
+            original = victim / "owner.txt"
+            original.write_bytes(b"owner contents")
+
+            def require_lease(where):
+                if where == "prune_disposition":
+                    ctx.catalogue.write_text('{"entries":[]}', encoding="utf-8")
+                return {}
+
+            with (mock.patch.object(modops, "require_desktop_lease", side_effect=require_lease),
+                  mock.patch.object(modops, "run_pre_prune_barrier", return_value={}),
+                  mock.patch.object(modops, "pre_prune_barrier_script", return_value=b"test")):
+                with self.assertRaisesRegex(RuntimeError, "Prune control inputs changed"):
+                    modops.prune(ctx, entries)
+
+            self._assert_nothing_deleted(ctx)
+            self.assertEqual(b"owner contents", original.read_bytes())
+
+    def test_preserved_prune_handles_more_files_than_crt_slots(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ctx, entries = self._build_prune_tree(Path(tmp))
+            victim = ctx.mo2 / "mods" / "ExtraMod"
+            for number in range(550):
+                (victim / f"{number}.txt").write_bytes(b"disposable payload")
+
+            with (mock.patch.object(modops, "require_desktop_lease", return_value={}),
+                  mock.patch.object(modops, "run_pre_prune_barrier", return_value={}),
+                  mock.patch.object(modops, "pre_prune_barrier_script", return_value=b"test")):
+                report = modops.prune(ctx, entries)
+
+            self.assertEqual(["ExtraMod"], report["mods"])
+            self.assertFalse(victim.exists())
 
     def test_partial_barrier_never_runs_a_script_or_deletes(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -817,6 +906,45 @@ class ManagedSessionResultTests(FakeMO2, unittest.TestCase):
         self.assertEqual(handed_off, ime.ensure.called)
         owned.stop.assert_not_called()
         popen.return_value.terminate.assert_not_called()
+
+    def test_soak_cannot_verify_a_game_that_exits_before_final_sample(self):
+        self.ctx.profile_dir.mkdir(exist_ok=True)
+        sampled = False
+        final = False
+        game = mock.Mock(pid=99)
+
+        def require_lease(where):
+            nonlocal final
+            if where == "soak_result":
+                final = True
+            return {}
+
+        def pids():
+            nonlocal sampled
+            if not sampled:
+                sampled = True
+                return set()
+            return set() if final else {99}
+
+        def prove_identity(current):
+            if current != {99}:
+                raise modops_stability.SkyrimOwnershipError("Fixture game exited")
+            return 99, 1202
+
+        game.diagnostic_identity.side_effect = prove_identity
+        with (mock.patch.object(modops_stability, "skyrim_pids", side_effect=pids),
+              mock.patch.object(modops_stability, "require_desktop_lease", side_effect=require_lease),
+              mock.patch.object(modops_stability, "ManagedSkyrimProcess", return_value=game),
+              mock.patch.object(modops_stability, "latest_crash", return_value=None),
+              mock.patch.object(modops_stability, "skyrim_dll_dialog", return_value=None),
+              mock.patch.object(modops_stability, "_data_loaded", return_value=True),
+              mock.patch.object(modops_stability, "MENU_SETTLE", 0),
+              mock.patch.object(subprocess, "Popen"), mock.patch.object(time, "sleep")):
+            result = modops_stability.live_soak_probe(self.ctx, minutes=0)
+
+        game.diagnostic_identity.assert_called_once_with(set())
+        self.assertEqual("SKYRIM_OWNERSHIP_UNVERIFIED", result["reason"])
+        self.assertFalse(result.get("verified", False))
 
     def test_soak_last_good_is_unchanged_after_lease_loss(self):
         profile = self.ctx.profile_dir

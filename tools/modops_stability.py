@@ -3084,11 +3084,12 @@ def _foreground_skyrim(pid, *, trace=None, user32=None, allow_alt=False):
         u.SetForegroundWindow.argtypes = (wintypes.HWND,)
         u.keybd_event.argtypes = (wintypes.BYTE, wintypes.BYTE, wintypes.DWORD, ctypes.c_size_t)
         try:
-            require_desktop_lease("focus_activate")
+            managed = require_desktop_lease("focus_activate") is not None
         except DesktopLeaseError:
             return False, "desktop_lease_lost"
-        if (_skyrim_hwnd(pid) != hwnd or _window_pid(hwnd) != pid
-                or _foreground_hwnd() != foreground_before or _last_input_tick() != tick_before):
+        if _skyrim_hwnd(pid) != hwnd or _window_pid(hwnd) != pid:
+            return False, "owned main Skyrim HWND changed; refusing activation"
+        if managed and (_foreground_hwnd() != foreground_before or _last_input_tick() != tick_before):
             return False, "foreground/input changed; refusing activation"
         u.ShowWindow(hwnd, 9)
         u.SetForegroundWindow(hwnd)  # first try: no synthetic keyboard input
@@ -3672,9 +3673,9 @@ def live_soak_probe(ctx, *, minutes=6, qa_save=None):
         crash = latest_crash(ctx, after=baseline_mtime)
         if crash:
             return {"crashed": True, "reason": "NEW_CRASH_LOG", "crash": crash}
-        if owned is not None and skyrim_pids() - {owned.pid}:
-            return {"crashed": True, "reason": "SKYRIM_OWNERSHIP_UNVERIFIED"}
         require_desktop_lease("soak_result")
+        if owned is not None:
+            owned.diagnostic_identity(skyrim_pids())
         return {"crashed": False, "process_alive": True, "verified": True,
                 "reason": "ALIVE", "cell": cell}
     except SkyrimOwnershipError as exc:

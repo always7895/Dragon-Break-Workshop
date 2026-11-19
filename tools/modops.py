@@ -33,6 +33,8 @@ import urllib.request
 import unicodedata
 import xml.etree.ElementTree as ET
 import zipfile
+from collections import Counter
+from contextlib import contextmanager
 from pathlib import Path
 
 from modops_shared import (
@@ -5437,6 +5439,150 @@ def _prune_victim_identity(path, *, preserve_links=False):
     return entries
 
 
+def _prune_kernel():
+    from ctypes import wintypes
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateFileW.argtypes = (wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
+                                   ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE)
+    kernel.CreateFileW.restype = wintypes.HANDLE
+    kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
+    kernel.GetCurrentProcess.restype = wintypes.HANDLE
+    kernel.DuplicateHandle.argtypes = (wintypes.HANDLE, wintypes.HANDLE, wintypes.HANDLE,
+                                       ctypes.POINTER(wintypes.HANDLE), wintypes.DWORD,
+                                       wintypes.BOOL, wintypes.DWORD)
+    kernel.DuplicateHandle.restype = wintypes.BOOL
+    kernel.SetFileInformationByHandle.argtypes = (wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p,
+                                                  wintypes.DWORD)
+    kernel.SetFileInformationByHandle.restype = wintypes.BOOL
+    return kernel
+
+
+class _PruneHandle:
+    """An open Windows object whose writers and rename operations are excluded."""
+
+    def __init__(self, kernel, path, *, directory=False):
+        self.kernel = kernel
+        name = str(path)
+        slash = chr(92)
+        prefix = slash * 2 + "?" + slash
+        native_name = prefix + ("UNC" + slash + name[2:] if name.startswith(slash * 2) else name)
+        read_and_delete = 0x80010000  # GENERIC_READ | DELETE
+        open_object = 0x02200000  # FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT
+        self.handle = kernel.CreateFileW(native_name, read_and_delete, 1 if directory else 0,
+                                         None, 3, open_object, None)  # OPEN_EXISTING
+        if self.handle == ctypes.c_void_p(-1).value:
+            raise ctypes.WinError(ctypes.get_last_error())
+
+    @contextmanager
+    def reader(self):
+        """Use a transient CRT descriptor without relinquishing the original pin."""
+        import msvcrt
+        from ctypes import wintypes
+
+        current = self.kernel.GetCurrentProcess()
+        duplicate = wintypes.HANDLE()
+        if not self.kernel.DuplicateHandle(current, self.handle, current, ctypes.byref(duplicate),
+                                           0, False, 2):  # DUPLICATE_SAME_ACCESS
+            raise ctypes.WinError(ctypes.get_last_error())
+        try:
+            fd = msvcrt.open_osfhandle(duplicate.value, os.O_RDONLY | os.O_BINARY)
+        except BaseException:
+            self.kernel.CloseHandle(duplicate)
+            raise
+        try:
+            yield fd
+        finally:
+            os.close(fd)
+
+    def close(self):
+        if self.handle is not None:
+            handle, self.handle = self.handle, None
+            self.kernel.CloseHandle(handle)
+
+    def remove(self):
+        flags = ctypes.c_ulong(0x11)  # DELETE | IGNORE_READONLY_ATTRIBUTE
+        disposition_ex = 21
+        if not self.kernel.SetFileInformationByHandle(self.handle, disposition_ex,
+                                                       ctypes.byref(flags), ctypes.sizeof(flags)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        self.close()
+
+
+def _open_approved_prune_target(kernel, root, row):
+    relative, dev, ino, mode, size, mtime, _, digest = row
+    node = root / relative
+    directory = stat.S_ISDIR(mode)
+    target = _PruneHandle(kernel, node, directory=directory)
+    try:
+        with target.reader() as fd:
+            info = os.fstat(fd)
+            # Path stat adds execute bits for recognized filename extensions.
+            if ((info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
+                    != (dev, ino, size, mtime)
+                    or stat.S_IFMT(info.st_mode) != stat.S_IFMT(mode)
+                    or (info.st_mode & stat.S_IWRITE) != (mode & stat.S_IWRITE)
+                    or getattr(info, "st_file_attributes", 0) & 0x400):
+                raise RuntimeError(f"Pinned prune path changed: {node}")
+            if not directory:
+                with os.fdopen(fd, "rb", closefd=False) as stream:
+                    if hashlib.file_digest(stream, "sha256").hexdigest() != digest:
+                        raise RuntimeError(f"Pinned prune file changed: {node}")
+        return target
+    except BaseException:
+        target.close()
+        raise
+
+
+@contextmanager
+def _pinned_prune_targets(root, expected):
+    """Verify every path, keeping directories and non-aliased files pinned."""
+    kernel = _prune_kernel()
+    aliases = Counter((dev, ino) for _, dev, ino, mode, *_ in expected if stat.S_ISREG(mode))
+    handles = []
+    try:
+        for row in expected:
+            _, dev, ino, mode, *_ = row
+            target = _open_approved_prune_target(kernel, root, row)
+            if stat.S_ISREG(mode) and aliases[dev, ino] > 1:
+                # Exclusive NTFS handles conflict across links to the same file.
+                # Each link is opened and verified again just before disposition.
+                target.close()
+                target = None
+            handles.append((row, target))
+        yield kernel, handles
+    finally:
+        for _, target in reversed(handles):
+            if target is not None:
+                target.close()
+
+
+def _remove_preserved_prune_target(path, expected, *, check_inputs):
+    """Delete verified members by handle and let NTFS reject nonempty directories."""
+    if os.name != "nt":
+        raise RuntimeError("Preserved prune requires Windows file disposition support")
+    path = path.absolute()
+    if path.resolve(strict=True).parent != path.parent.resolve(strict=True):
+        raise RuntimeError(f"Prune target escaped its parent: {path}")
+    with _pinned_prune_targets(path, expected) as (kernel, handles):
+        require_desktop_lease("prune_pinned_delete")
+        check_inputs()
+        members = {relative for relative, *_ in expected}
+        for relative, _, _, mode, *_ in expected:
+            if stat.S_ISDIR(mode):
+                node = path / relative
+                if any(child.relative_to(path) not in members for child in node.iterdir()):
+                    raise RuntimeError(f"Unpreserved file found in pinned prune directory: {node}")
+        for row, target in reversed(handles):
+            current = target if target is not None else _open_approved_prune_target(kernel, path, row)
+            try:
+                require_desktop_lease("prune_disposition")
+                check_inputs()
+                current.remove()
+            finally:
+                current.close()
+
+
 def _prune_input_files(ctx):
     return [path for path in (
         ctx.catalogue, getattr(ctx, "rules_file", None), ctx.profile_dir / "modops-size.json",
@@ -5492,21 +5638,23 @@ def prune(ctx: Context, entries, archives=True):
                        for kind, paths in victims.items() for path in paths)):
             raise RuntimeError("Prune plan changed during pre-prune preservation")
 
+    def check_inputs():
+        if any(_prune_optional_identity(p) != identity for p, identity in inputs.items()):
+            raise RuntimeError("Prune control inputs changed before deletion")
+
     report = {"schema": "modops.prune.v1", "mods": [], "states": [], "archives": [], "backups": []}
     for kind, paths in victims.items():
         for path in paths:
             if script is not None:
-                if _prune_victim_identity(path, preserve_links=kind == "backups") != identities[path]:
-                    raise RuntimeError(f"Prune target changed before deletion: {path}")
-            if script is not None and any(_prune_optional_identity(p) != identity for p, identity in inputs.items()):
-                raise RuntimeError("Prune control inputs changed before deletion")
-            require_desktop_lease("prune_delete")
-            if kind in ("mods", "backups"):
-                _rmtree(path)
+                check_inputs()
+                require_desktop_lease("prune_delete")
+                _remove_preserved_prune_target(path, identities[path], check_inputs=check_inputs)
             else:
-                if script is None and kind == "archives" and path.name.endswith(".meta") and not path.is_file():
-                    continue
-                path.unlink()
+                require_desktop_lease("prune_delete")
+                if kind in ("mods", "backups"):
+                    _rmtree(path)
+                elif kind != "archives" or not path.name.endswith(".meta") or path.is_file():
+                    path.unlink()
             if kind != "archives" or not path.name.endswith(".meta"):
                 report[kind].append(path.name)
     write_json(ctx.profile_dir / "modops-prune.json", report)
