@@ -217,6 +217,24 @@ class LeaseGuardTests(unittest.TestCase):
 
 
 class PrePruneBarrierTests(unittest.TestCase):
+    def test_managed_backup_completion_binds_created_directory_and_manifest(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            ctx, _ = self._build_prune_tree(root)
+            ctx.profile = ctx.profile_dir.name
+            with _LiveLoopbackLease(root) as lease:
+                env = _clear_dbw_env() | lease.env()
+                with mock.patch.dict(os.environ, env, clear=True):
+                    targets = (modops.snapshot(ctx), modops.backup_saves(ctx))
+            self.assertEqual(set(ctx._backup_completions), {target.name for target in targets})
+            for target in targets:
+                self.assertEqual(ctx._backup_completions[target.name], {
+                    **modops_shared.backup_completion_identity(target),
+                    "run_id": env["DBW_LEASE_RUN_ID"],
+                    "attempt_id": env["DBW_LEASE_ATTEMPT_ID"],
+                    "product_sha256": modops_shared.hash_file(Path(modops.__file__)),
+                })
+
     def _build_prune_tree(self, root: Path):
         mo2 = root / "mo2"
         profile_dir = mo2 / "profiles" / "ModOps-Main"

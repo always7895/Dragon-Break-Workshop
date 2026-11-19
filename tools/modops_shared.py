@@ -368,6 +368,25 @@ def direct_backup_manifests(backup_dir: Path) -> dict[str, str]:
     return result
 
 
+def backup_directory_identity(backup: Path) -> dict:
+    info = backup.lstat()
+    if (not stat.S_ISDIR(info.st_mode) or info.st_ino <= 0
+            or getattr(info, "st_file_attributes", 0) & 0x400):
+        raise RuntimeError(f"Backup does not have a stable directory identity: {backup}")
+    return {"device": info.st_dev, "file_id": info.st_ino,
+            "birth_ns": getattr(info, "st_birthtime_ns", None)}
+
+
+def backup_completion_identity(backup: Path) -> dict:
+    """Bind a completed direct backup to its directory and manifest bytes."""
+    before = backup_directory_identity(backup)
+    manifest = _no_reparse_file(backup / "manifest.json")
+    digest = hash_file(manifest)
+    if before != backup_directory_identity(backup):
+        raise RuntimeError(f"Backup changed while recording completion: {backup}")
+    return {**before, "manifest_sha256": digest}
+
+
 _PRUNE_BARRIER_KEYS = (
     "DBW_PRUNE_BARRIER_REQUIRED", "DBW_PRUNE_BARRIER_SCRIPT", "DBW_PRUNE_BARRIER_SHA256",
 )
@@ -420,6 +439,7 @@ def run_pre_prune_barrier(
                 "inputs_verified": True,
             },
             "direct_backups": dict(direct_backups),
+            "completed_backups": dict(getattr(ctx, "_backup_completions", {})),
             "victims": dict(victims),
         }
         with request_path.open("x", encoding="utf-8", newline="\n") as out:

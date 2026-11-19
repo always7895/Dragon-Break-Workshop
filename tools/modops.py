@@ -40,6 +40,8 @@ from pathlib import Path
 from modops_shared import (
     DesktopLeaseError,
     atomic_replace_bytes,
+    backup_completion_identity,
+    backup_directory_identity,
     direct_backup_manifests,
     hash_file,
     inherited_temp_dir,
@@ -1995,11 +1997,33 @@ def acquire(ctx: Context, entries, *, wait_seconds=None, force=False, on_ready=N
 
 
 
+def _record_backup_completion(ctx: Context, backup: Path, lease, created_identity):
+    if lease is None:
+        return
+    current = require_desktop_lease("backup_completion")
+    if current is None or any(current[key] != lease[key] for key in
+                              ("run_id", "attempt_id", "session_id", "pid", "start_filetime")):
+        raise RuntimeError("Desktop lease changed while creating a backup")
+    completed = backup_completion_identity(backup)
+    if any(completed[key] != value for key, value in created_identity.items()):
+        raise RuntimeError(f"Backup identity changed after creation: {backup}")
+    if not hasattr(ctx, "_backup_completions"):
+        ctx._backup_completions = {}
+    ctx._backup_completions[backup.name] = {
+        **completed,
+        "run_id": lease["run_id"],
+        "attempt_id": lease["attempt_id"],
+        "product_sha256": sha256(Path(__file__)),
+    }
+
+
 def snapshot(ctx: Context, mods=(), game_files=(), mod_files=(), include_profile=True):
     """Only affected profile, INIs, root files and modified mod folders/files."""
+    lease = require_desktop_lease("snapshot_start")
     stamp = now()
     target = ctx.backup / f"snapshot-{stamp}-{os.urandom(3).hex()}"
     target.mkdir(parents=True, exist_ok=False)
+    created_identity = backup_directory_identity(target) if lease is not None else None
     roots = {"profile": str(ctx.mo2 / "profiles"),
              "ini": str(ctx.ini), "game": str(ctx.game or ""),
              "mods": str(ctx.mo2 / "mods"), "states": str(ctx.mo2 / "modops" / "states")}
@@ -2041,6 +2065,7 @@ def snapshot(ctx: Context, mods=(), game_files=(), mod_files=(), include_profile
     write_json(target / "manifest.json", {
         "schema": "modops.minimal-snapshot.v1", "created": stamp,
         "roots": roots, "records": records})
+    _record_backup_completion(ctx, target, lease, created_identity)
     print(f"[snapshot] {target} ({len(records)} paths)")
     return target
 
@@ -2085,7 +2110,10 @@ def restore(snapshot_dir: Path):
 
 
 def backup_saves(ctx: Context):
+    lease = require_desktop_lease("save_backup_start")
     backup = ctx.backup / f"saves-{now()}-{os.urandom(3).hex()}"
+    backup.mkdir(parents=True, exist_ok=False)
+    created_identity = backup_directory_identity(backup) if lease is not None else None
     sources = (ctx.ini / "Saves", ctx.profile_dir / "saves")
     count = 0
     for index, folder in enumerate(sources):
@@ -2093,10 +2121,10 @@ def backup_saves(ctx: Context):
             dst = backup / ("formal" if index == 0 else "profile")
             shutil.copytree(folder, dst)
             count += sum(p.is_file() for p in dst.rglob("*"))
-    backup.mkdir(parents=True, exist_ok=True)
     write_json(backup / "manifest.json",
                {"schema": "modops.minimal-save-backup.v1", "count": count,
                 "sources": [str(p) for p in sources if p.is_dir()]})
+    _record_backup_completion(ctx, backup, lease, created_identity)
     print(f"[saves] backed up {count} files to {backup}")
     return backup
 
