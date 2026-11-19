@@ -1465,9 +1465,134 @@ class SaveLoadOffline(unittest.TestCase):
                          self.sender.commands)
         self.assertEqual(("FAIL", "LOAD_WORLD_TIMEOUT"), (result["status"], result["reason"]))
 
+    def test_focus_loss_after_reading_save_history_never_publishes_checkpoint(self):
+        root = self.ctx.ini / "Saves"
+        original = root / "ConversationHistory" / (wq.QA_SAVE_NAME + ".json")
+        new = root / "DialogueHistory" / (wq.QA_SAVE_NAME + ".json")
+        for path in (original, new):
+            path.parent.mkdir(parents=True, exist_ok=True)
+        original.write_bytes(b"owner baseline")
+        initial = wq._qa_history_snapshot(self.ctx)
+        snapshot = wq._qa_history_snapshot
+        observed = {}
+
+        def lose_after_read(ctx):
+            original.write_bytes(b"game history")
+            new.write_bytes(b"new game history")
+            result = snapshot(ctx)
+            self.sender.lose_at = "after_save_enter"
+            return result
+
+        with mock.patch.object(wq, "_qa_history_snapshot", side_effect=lose_after_read):
+            result = self.run_check(history_checkpoint=observed)
+        self.assertNotEqual("PASS", result["status"])
+        self.assertEqual(observed, {})
+        self.assertTrue(result["commands"]["save"]["enter_sent"])
+        with self.assertRaisesRegex(OSError, "differs from the owned save checkpoint"):
+            wq._restore_qa_history(initial, observed, game_closed=True,
+                                   save_command=result["commands"]["save"], run_dir=root / "evidence")
+        self.assertEqual(original.read_bytes(), b"game history")
+        self.assertEqual(new.read_bytes(), b"new game history")
+
     def test_load_enter_blank_without_visible_world_times_out(self):
         result = self.run_visual_reload({"error": "SCREENSHOT_BLANK"}, poll_error="SCREENSHOT_BLANK")
         self.assertEqual(("FAIL", "LOAD_WORLD_TIMEOUT"), (result["status"], result["reason"]))
+
+
+class SaveHistoryOffline(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.ctx = SimpleNamespace(ini=self.root / "ini", profile_dir=self.root / "profile")
+        self.original = self.ctx.ini / "Saves" / "ConversationHistory" / (wq.QA_SAVE_NAME + ".json")
+        self.original.parent.mkdir(parents=True)
+        self.original.write_bytes(b"[]")
+        self.created = self.ctx.profile_dir / "saves" / "DialogueHistory" / (wq.QA_SAVE_NAME + ".json")
+        self.created.parent.mkdir(parents=True)
+        self.unrelated = self.created.with_name("owner.json")
+        self.unrelated.write_bytes(b"owner")
+        self.command = {"command": "save " + wq.QA_SAVE_NAME, "enter_sent": True, "command_at": time.time() - 2}
+        self.before = wq._qa_history_snapshot(self.ctx)
+
+    def restore(self, *, checkpoint=None, **kwargs):
+        if checkpoint is None:
+            checkpoint = wq._qa_history_snapshot(self.ctx)
+        return wq._restore_qa_history(self.before, checkpoint, run_dir=self.root / "run",
+                                      **({"game_closed": True, "save_command": self.command} | kwargs))
+
+    def test_late_files_after_owned_save_checkpoint_are_preserved_in_place(self):
+        at_save = wq._qa_history_snapshot(self.ctx)
+        self.created.write_bytes(b"another writer's late creation")
+        self.original.write_bytes(b"another writer's late change")
+        with self.assertRaisesRegex(OSError, "differs from the owned save checkpoint"):
+            self.restore(checkpoint=at_save)
+        self.assertEqual(self.created.read_bytes(), b"another writer's late creation")
+        self.assertEqual(self.original.read_bytes(), b"another writer's late change")
+
+    @unittest.skipUnless(os.name == "nt", "native Windows file exclusion")
+    def test_changed_and_generated_history_restores_legacy_bytes(self):
+        self.original.write_bytes(b"updated history")
+        self.created.write_bytes(b"new history")
+        restored = self.restore()
+        self.assertEqual(restored["status"], "RESTORED")
+        self.assertEqual(self.original.read_bytes(), b"[]")
+        self.assertFalse(self.created.exists())
+        self.assertEqual(self.unrelated.read_bytes(), b"owner")
+        self.assertEqual({Path(copy["copy"]).read_bytes() for copy in restored["preserved"]},
+                         {b"updated history", b"new history"})
+
+    def test_missing_old_history_without_observed_mutation_time_stays_absent(self):
+        self.original.unlink()
+        with self.assertRaisesRegex(OSError, "no observed mutation time"):
+            self.restore()
+        self.assertFalse(self.original.exists())
+
+    @unittest.skipUnless(os.name == "nt", "native Windows file exclusion")
+    def test_locked_history_excludes_external_writes_and_path_replacement(self):
+        updated = b"new bytes"
+        self.original.write_bytes(updated)
+        other = self.original.with_name("alternate.json")
+        other.write_bytes(b"untouched")
+        moved = self.original.parent.with_name("moved")
+        with wq._locked_qa_history(self.original, delete=False):
+            with self.assertRaises(OSError):
+                os.replace(other, self.original)
+            with self.assertRaises(OSError):
+                os.rename(self.original.parent, moved)
+            with self.assertRaises(OSError):
+                self.original.write_bytes(b"blocked")
+        self.assertEqual(self.original.read_bytes(), updated)
+        self.assertEqual(other.read_bytes(), b"untouched")
+
+    @unittest.skipUnless(os.name == "nt", "native Windows file exclusion")
+    def test_failed_history_write_restores_preserved_current_bytes(self):
+        self.original.write_bytes(b"QA run history")
+        rewrite = wq._rewrite_qa_history
+        writes = []
+
+        def fail_first(stream, data):
+            writes.append(data)
+            if len(writes) == 1:
+                rewrite(stream, b"partially written")
+                raise OSError("injected disk failure")
+            rewrite(stream, data)
+
+        with mock.patch.object(wq, "_rewrite_qa_history", side_effect=fail_first):
+            with self.assertRaisesRegex(OSError, "injected disk failure"):
+                self.restore()
+        self.assertEqual(writes, [b"[]", b"QA run history"])
+        self.assertEqual(self.original.read_bytes(), b"QA run history")
+
+    def test_live_or_unsubmitted_or_older_history_is_never_changed(self):
+        self.original.write_bytes(b"external history")
+        for options in (
+                {"game_closed": False},
+                {"save_command": {**self.command, "enter_sent": False}},
+                {"save_command": {**self.command, "command_at": time.time() + 1}}):
+            with self.subTest(options=options), self.assertRaises(OSError):
+                self.restore(**options)
+            self.assertEqual(self.original.read_bytes(), b"external history")
 
 
 class WorldReportCopyOffline(unittest.TestCase):

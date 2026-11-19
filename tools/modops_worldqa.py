@@ -2261,6 +2261,161 @@ def _copy_save_check_evidence(source, directory, *, expected=None, newer_than=No
     return record
 
 
+def _qa_history_stamp(info):
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
+
+
+def _qa_history_file(path):
+    for part in (path, *path.parents):
+        try:
+            info = part.lstat()
+        except FileNotFoundError:
+            continue
+        if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & 0x400:
+            raise OSError(f"reparse path preserved: {part}")
+    try:
+        before = _save_check_file_stat(path)
+    except FileNotFoundError:
+        return None
+    with path.open("rb") as stream:
+        data = stream.read()
+        after = os.fstat(stream.fileno())
+    stamp = _qa_history_stamp(before)
+    if stamp != _qa_history_stamp(after):
+        raise OSError(f"QA history changed during observation: {path}")
+    return data, stamp
+
+
+def _qa_history_snapshot(ctx):
+    paths = dict.fromkeys(
+        ess.parent / kind / (QA_SAVE_NAME + ".json")
+        for ess, _ in _qa_save_paths(ctx)
+        for kind in ("ConversationHistory", "DialogueHistory"))
+    return {path: _qa_history_file(path) for path in paths}
+
+
+@contextlib.contextmanager
+def _locked_qa_history(path, *, delete):
+    """Pin every directory and exclude other readers, writers and renames of this file."""
+    if os.name != "nt":
+        raise OSError("Exclusive QA history restoration is Windows-only")
+    import ctypes as c
+    from ctypes import wintypes as w
+    import msvcrt
+
+    k = c.WinDLL("kernel32", use_last_error=True)
+    create = k.CreateFileW
+    create.argtypes = (w.LPCWSTR, w.DWORD, w.DWORD, c.c_void_p, w.DWORD, w.DWORD, w.HANDLE)
+    create.restype = w.HANDLE
+    close = k.CloseHandle
+    close.argtypes = (w.HANDLE,)
+    close.restype = w.BOOL
+    info = k.GetFileInformationByHandleEx
+    info.argtypes = (w.HANDLE, c.c_int, c.c_void_p, w.DWORD)
+    info.restype = w.BOOL
+    set_info = k.SetFileInformationByHandle
+    set_info.argtypes = (w.HANDLE, c.c_int, c.c_void_p, w.DWORD)
+    set_info.restype = w.BOOL
+
+    def open_native(target, access, share, flags):
+        handle = create(str(target), access, share, None, 3, flags | 0x00200000, None)
+        if handle in (None, c.c_void_p(-1).value):
+            raise c.WinError(c.get_last_error())
+        return handle
+
+    def verify_handle(handle, *, directory):
+        attributes = (w.DWORD * 2)()
+        if not info(handle, 9, attributes, c.sizeof(attributes)):  # FileAttributeTagInfo
+            raise c.WinError(c.get_last_error())
+        if attributes[0] & 0x400 or bool(attributes[0] & 0x10) != directory:
+            raise OSError("Reparse point or unexpected type in QA history path")
+
+    with contextlib.ExitStack() as stack:
+        for folder in reversed(path.absolute().parents):
+            # FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES. Do not share DELETE.
+            directory_handle = open_native(folder, 0x81, 0x3, 0x02000000)
+            stack.callback(close, directory_handle)
+            verify_handle(directory_handle, directory=True)
+        access = 0x80000000 | (0x10000 if delete else 0x40000000)
+        handle = open_native(path, access, 0, 0)
+        try:
+            verify_handle(handle, directory=False)
+            fd = msvcrt.open_osfhandle(handle, os.O_BINARY | (os.O_RDONLY if delete else os.O_RDWR))
+        except BaseException:
+            close(handle)
+            raise
+
+        def delete_exact_file():
+            value = c.c_ubyte(1)  # FILE_DISPOSITION_INFO.DeleteFile is a BOOLEAN.
+            if not set_info(handle, 4, c.byref(value), c.sizeof(value)):
+                raise c.WinError(c.get_last_error())
+
+        with os.fdopen(fd, "rb" if delete else "r+b") as stream:
+            yield stream, delete_exact_file
+
+
+def _rewrite_qa_history(stream, data):
+    stream.seek(0)
+    stream.write(data)
+    stream.truncate()
+    stream.flush()
+    os.fsync(stream.fileno())
+    stream.seek(0)
+    if stream.read() != data:
+        raise OSError("Could not verify the QA history bytes after writing")
+
+
+def _restore_qa_history(before, checkpoint, *, game_closed, save_command, run_dir):
+    """Preserve changed history evidence, then restore only this QA save's sidecars."""
+    def contents(snapshot):
+        return snapshot[0] if snapshot is not None else None
+
+    current = {path: _qa_history_file(path) for path in before}
+    changed = [path for path in before if contents(before[path]) != contents(current[path])]
+    if not changed:
+        return {"status": "UNCHANGED", "paths": [], "preserved": []}
+    submitted = save_command.get("command_at")
+    if (game_closed is not True or save_command.get("enter_sent") is not True
+            or save_command.get("command") != "save " + QA_SAVE_NAME
+            or type(submitted) not in (int, float) or not math.isfinite(submitted) or submitted <= 0):
+        raise OSError("QA history differs without a proven save and game exit")
+    if any(path not in checkpoint or checkpoint[path] != current[path] for path in changed):
+        raise OSError("QA history differs from the owned save checkpoint")
+    submitted_ns = round(submitted * 1_000_000_000)
+    preserved = []
+    for index, path in enumerate(changed, 1):
+        observed = current[path]
+        if observed is None:
+            raise OSError(f"Missing QA history has no observed mutation time: {path}")
+        if observed[1][3] < submitted_ns:
+            raise OSError(f"Changed QA history predates submission: {path}")
+        copy = _copy_save_check_evidence(
+            path, run_dir / "save-check-history" / f"{index}-{path.parent.name}",
+            expected=(observed[1][2], observed[1][3]))
+        if not copy["verified"] or _qa_history_file(path) != observed:
+            raise OSError(f"Cannot verify preserved QA history: {path}")
+        preserved.append(copy)
+    for path in changed:
+        original = contents(before[path])
+        with _locked_qa_history(path, delete=original is None) as (stream, delete_exact_file):
+            require_desktop_lease("save_check_history_restore")
+            info = os.fstat(stream.fileno())
+            if (info.st_nlink != 1
+                    or (stream.read(), _qa_history_stamp(info)) != current[path]):
+                raise OSError(f"QA history changed before exclusive restoration: {path}")
+            if original is None:
+                delete_exact_file()
+            else:
+                try:
+                    _rewrite_qa_history(stream, original)
+                except OSError:
+                    _rewrite_qa_history(stream, current[path][0])
+                    raise
+        if contents(_qa_history_file(path)) != original:
+            raise OSError(f"QA history restoration differs: {path}")
+    return {"status": "RESTORED", "paths": [str(path) for path in changed], "preserved": preserved}
+
+
 def _save_check_crash_evidence(ctx, run_dir, observed, started_at, launched_at, sleep):
     directory = run_dir / "save-check-crash"
     evidence = {"directory": str(directory), "files": [], "errors": [],
@@ -2394,7 +2549,8 @@ def run_save_load_check(ctx, sender, pid, *, health_check, process_alive,
                         save_timeout=SAVE_CHECK_SAVE_TIMEOUT,
                         load_timeout=SAVE_CHECK_LOAD_TIMEOUT,
                         post_seconds=SAVE_CHECK_POST_SECONDS, closed_world_reference=None,
-                        run_dir=None, launched_at=None, pre_save_state=None, pre_save_restored=False):
+                        run_dir=None, launched_at=None, pre_save_state=None, pre_save_restored=False,
+                        history_checkpoint=None):
     """One in-process, fail-closed save/load probe; no second launch or other save edits.
 
     Injected callbacks make every path testable without Windows, MO2 or Skyrim.
@@ -2406,6 +2562,8 @@ def run_save_load_check(ctx, sender, pid, *, health_check, process_alive,
     epoch = epoch or time.time
     load_signal = load_signal or (
         lambda at: papyrus_activity_signal(ctx, at, coc_at=at))
+    if history_checkpoint is not None:
+        history_checkpoint.clear()
     result = {"status": "UNVERIFIED", "reason": "NOT_STARTED",
               "save_path": None, "size": 0, "timings": {},
               "screenshot_after_load": None, "commands": {},
@@ -2526,6 +2684,15 @@ def run_save_load_check(ctx, sender, pid, *, health_check, process_alive,
                 return stop("FAIL", "SAVE_FILE_NOT_STABLE_AFTER_CONSOLE_TYPED")
             return stop("FAIL", "SAVE_NOT_WRITTEN_AFTER_CONSOLE_TYPED")
         result["save_path"], result["size"] = observed["path"], observed["size"]
+        if history_checkpoint is not None:
+            sender.guard()
+            if not process_alive():
+                return stop("FAIL", "GAME_HEALTH_FAILED_AT_SAVE_CHECKPOINT")
+            snapshot = _qa_history_snapshot(ctx)
+            sender.guard()
+            if not process_alive():
+                return stop("FAIL", "GAME_HEALTH_FAILED_AT_SAVE_CHECKPOINT")
+            history_checkpoint.update(snapshot)
         result["timings"]["save_s"] = round(clock() - save_started, 2)
 
         before = capture("save-check-before-load")
@@ -4634,7 +4801,7 @@ def mo2_running():
 
 
 def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
-         advisor=None, save_check=False):
+         advisor=None, save_check=False, history_checkpoint=None):
     """The launch and the phases. Fills `res`; returns when done or on the first failure.
 
     res["evidence"] is the calibration record: launch time, a timeline (seconds since launch) of every
@@ -5309,7 +5476,8 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
                 load_frame=loading_sample,
                 closed_world_reference=closed_world_reference,
                 run_dir=run_dir, launched_at=state["launched"],
-                pre_save_state=lambda: native.request("state", guard=_native_poll_guard(sender.guard)), pre_save_restored=True)
+                pre_save_state=lambda: native.request("state", guard=_native_poll_guard(sender.guard)),
+                pre_save_restored=True, history_checkpoint=history_checkpoint)
             res["save_check"] = outcome
             if outcome["status"] != "PASS" and res["status"] != "CRASH":
                 finish("SAVE_CHECK_" + outcome["reason"], status="UNVERIFIED")
@@ -5476,11 +5644,27 @@ def live_world_probe(ctx, *, walk_seconds=WALK_SECONDS, idle_seconds=IDLE_SECOND
             except DRIVER_ERRORS as exc:
                 res.update(reason="QA_DRIVER_UNVERIFIED", stage="setup", error=f"{type(exc).__name__}: {exc}")
             else:
+                try:
+                    history = _qa_history_snapshot(ctx) if save_check else None
+                except OSError as exc:
+                    res.update(reason="QA_SAVE_HISTORY_UNVERIFIED", stage="setup", error=str(exc))
+                    return res
+                observed_history = {}
                 launch_before_run = time.time()  # before _run can start Skyrim
                 _run(ctx, st, res, walk_seconds=walk_seconds, idle_seconds=idle_seconds,
                      screenshots=screenshots, run_dir=run_dir,
                      advisor=LiveAdvisor(advisor_client) if review and screenshots else None,
-                     save_check=save_check)
+                     save_check=save_check, history_checkpoint=observed_history if save_check else None)
+                if history is not None:
+                    command = res.get("save_check", {}).get("commands", {}).get("save") or {}
+                    try:
+                        res["evidence"]["save_history"] = _restore_qa_history(
+                            history, observed_history, game_closed=res["game_closed"],
+                            save_command=command, run_dir=run_dir)
+                    except (DesktopLeaseError, OSError) as exc:
+                        res["evidence"]["save_history"] = {"status": "UNVERIFIED", "error": str(exc)}
+                        if res["status"] == "PASS":
+                            res.update(status="UNVERIFIED", reason="QA_SAVE_HISTORY_UNVERIFIED", verified=False)
                 res["crash"] = crash_mod_report(ctx, res.get("crash"))
                 if res.get("status") == "CRASH":
                     import modops_autodebug
