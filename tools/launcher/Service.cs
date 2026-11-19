@@ -93,8 +93,15 @@ namespace DragonBreak {
                 return false;
             return (BitConverter.ToInt32(info, 16) & 0x800) == 0;
         }
-        internal static bool Relaunch() {
-            return Relaunch(Blocked, ShellStart, Thread.Sleep, StartupTask.ServiceIsRunning);
+        internal static bool CanStartService(bool detached) {
+            // Explorer does not inherit the managed lease environment.
+            if (!VerificationRunner.DesktopLeaseConfigured() || (!detached && !Blocked())) return true;
+            Console.Error.WriteLine("Managed verification service cannot use Explorer handoff.");
+            return false;
+        }
+        internal static bool RelaunchUnmanaged() {
+            return !VerificationRunner.DesktopLeaseConfigured()
+                && Relaunch(Blocked, ShellStart, Thread.Sleep, StartupTask.ServiceIsRunning);
         }
         internal static bool Relaunch(Func<bool> blocked, Action<string, string> start,
                                       Action<int> sleep, Func<bool> running) {
@@ -621,6 +628,86 @@ namespace DragonBreak {
             } catch (Exception) { SetStatus("自動驗證：停止日誌待重試"); }
         }
         private static string Stamp() { return DateTime.Now.ToString("yyyyMMdd-HHmmss"); }
+        internal static bool DesktopLeaseConfigured() {
+            string[] keys = new[] {
+                "DBW_LEASE_STATE_PATH",
+                "DBW_LEASE_RUN_ID",
+                "DBW_LEASE_ATTEMPT_ID",
+                "DBW_LEASE_SESSION_ID",
+                "DBW_LEASE_FENCE_PATH",
+                "DBW_LEASE_HOLDER_PID",
+                "DBW_LEASE_START_FILETIME"
+            };
+            foreach (string present in Environment.GetEnvironmentVariables().Keys) {
+                if (Array.Exists(keys, key => String.Equals(key, present, StringComparison.OrdinalIgnoreCase)))
+                    return true;
+            }
+            return false;
+        }
+        internal static bool VerifyDesktopLease(string pythonExe, string pyArgs, string toolsDir, out string error) {
+            error = null;
+            if (!DesktopLeaseConfigured()) return true;
+            if (String.IsNullOrEmpty(pythonExe) || String.IsNullOrEmpty(toolsDir)) {
+                error = "python executable or tools directory missing for lease check";
+                return false;
+            }
+            string pyPrefix = (pyArgs != null && pyArgs.StartsWith("-3 ", StringComparison.Ordinal)) ? "-3 " : "";
+            var check = new ProcessStartInfo(
+                pythonExe,
+                pyPrefix + "-B -c \"import sys; sys.path.insert(0, sys.argv[1]); import modops_shared; lease=modops_shared.require_desktop_lease('service_claim'); sys.exit(2) if lease is None else print('DBW_LEASE_VERIFIED')\" "
+                    + AddModsDialog.Quote(toolsDir));
+            check.UseShellExecute = false;
+            check.CreateNoWindow = true;
+            check.RedirectStandardOutput = true;
+            check.RedirectStandardError = true;
+            check.StandardOutputEncoding = Encoding.UTF8;
+            check.StandardErrorEncoding = Encoding.UTF8;
+            var output = new StringBuilder();
+            var errBuf = new StringBuilder();
+            var errSync = new object();
+            try {
+                using (var proc = new Process { StartInfo = check }) {
+                    proc.OutputDataReceived += (s, d) => {
+                        if (d.Data != null) {
+                            lock (errSync) output.AppendLine(d.Data);
+                        }
+                    };
+                    proc.ErrorDataReceived += (s, d) => {
+                        if (d.Data != null) {
+                            lock (errSync) errBuf.AppendLine(d.Data);
+                        }
+                    };
+                    if (!proc.Start()) {
+                        error = "desktop lease helper did not start";
+                        return false;
+                    }
+                    proc.BeginOutputReadLine();
+                    proc.BeginErrorReadLine();
+                    if (!proc.WaitForExit(5000)) {
+                        try { if (!proc.HasExited) proc.Kill(); } catch (Exception) { }
+                        error = "desktop lease check timed out";
+                        return false;
+                    }
+                    proc.WaitForExit();
+                    if (proc.ExitCode != 0) {
+                        string msg;
+                        lock (errSync) msg = errBuf.ToString().Trim();
+                        error = String.IsNullOrEmpty(msg) ? ("exit " + proc.ExitCode.ToString(CultureInfo.InvariantCulture)) : msg;
+                        return false;
+                    }
+                    lock (errSync) {
+                        if (output.ToString().Trim() != "DBW_LEASE_VERIFIED") {
+                            error = "desktop lease helper did not verify a lease";
+                            return false;
+                        }
+                    }
+                    return true;
+                }
+            } catch (Exception ex) {
+                error = ex.Message;
+                return false;
+            }
+        }
         private string UniqueStamp() {
             string stamp = Stamp(), candidate = stamp; int duplicate = 0;
             while (File.Exists(Path.Combine(options.Queue, "run-" + candidate + ".log")) ||
@@ -674,6 +761,12 @@ namespace DragonBreak {
             bool ledgerStarted = false, claimSucceeded = false;
             try {
                 var psi = factory(); // fails before consuming request
+                string leaseError;
+                if (!VerifyDesktopLease(psi.FileName, psi.Arguments, Path.Combine(options.Worktree, "tools"), out leaseError)) {
+                    DisableCore(true);
+                    SetStatus("自動驗證：租約已失效");
+                    return;
+                }
                 psi.UseShellExecute = false; psi.CreateNoWindow = true;
                 psi.RedirectStandardOutput = true; psi.RedirectStandardError = true;
                 psi.StandardOutputEncoding = Encoding.UTF8;

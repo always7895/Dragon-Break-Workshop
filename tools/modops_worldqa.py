@@ -55,7 +55,7 @@ import zipfile
 import zlib
 from pathlib import Path
 
-from modops_shared import atomic_replace_bytes, hash_file
+from modops_shared import DesktopLeaseError, atomic_replace_bytes, hash_file, require_desktop_lease
 
 # ---- scenario -------------------------------------------------------------------------------
 
@@ -556,19 +556,24 @@ def _input_types():
 _INPUT_TYPES = None
 
 
+class InputNotSent(OSError):
+    """Windows explicitly reported that it accepted no input event."""
+
+
 def _send_scan(code, up):
     """One hardware scan-code event; Skyrim reads DirectInput. Codes above 0x7F are extended."""
     INPUT, KEYBDINPUT, _ = _input_types()
     flags = 0x8 | (0x1 if code > 0x7F else 0) | (0x2 if up else 0)
     inp = INPUT(type=1, ki=KEYBDINPUT(0, code & 0x7F, flags, 0, 0))
     if ctypes.WinDLL("user32", use_last_error=True).SendInput(1, ctypes.byref(inp), ctypes.sizeof(INPUT)) != 1:
-        raise OSError("SendInput scan code failed")
+        raise InputNotSent("SendInput scan code failed")
 
 
 def _send_mouse(dx, dy):
     INPUT, _, MOUSEINPUT = _input_types()
     inp = INPUT(type=0, mi=MOUSEINPUT(dx, dy, 0, 0x1, 0, 0))
-    ctypes.WinDLL("user32", use_last_error=True).SendInput(1, ctypes.byref(inp), ctypes.sizeof(INPUT))
+    if ctypes.WinDLL("user32", use_last_error=True).SendInput(1, ctypes.byref(inp), ctypes.sizeof(INPUT)) != 1:
+        raise InputNotSent("SendInput mouse movement failed")
 
 
 def _send_button(name, up):
@@ -576,7 +581,7 @@ def _send_button(name, up):
     flags = {"left": (0x2, 0x4), "right": (0x8, 0x10)}[name][bool(up)]
     inp = INPUT(type=0, mi=MOUSEINPUT(0, 0, 0, flags, 0, 0))
     if ctypes.WinDLL("user32", use_last_error=True).SendInput(1, ctypes.byref(inp), ctypes.sizeof(INPUT)) != 1:
-        raise OSError("SendInput mouse button failed")
+        raise InputNotSent("SendInput mouse button failed")
 
 
 class InputSender:
@@ -672,11 +677,18 @@ class InputSender:
         pressed = []
         try:
             for index, code in enumerate(codes):
+                require_desktop_lease("worldqa_scan_down")
                 self.guard()
                 if until is not None and self._clock() + (lead_ms / 1000 if index == 0 else 0) >= until:
                     raise ActionQAError("SPRINT_OBSERVATION_DEADLINE")
+                # Once dispatch begins, an asynchronous interrupt or a
+                # transport exception may arrive after Windows accepted it.
                 pressed.append(code)
-                self._trace_scan(code, False)
+                try:
+                    self._trace_scan(code, False)
+                except InputNotSent:
+                    pressed.pop()
+                    raise
                 self.sent += 1
                 self._mark_sent()
                 if self._strict_hwnd:
@@ -708,9 +720,14 @@ class InputSender:
     def button(self, name, hold_ms=80, *, during=None):
         pressed = False
         try:
+            require_desktop_lease("worldqa_button_down")
             self.guard()
             pressed = True
-            self._send_button(name, False)
+            try:
+                self._send_button(name, False)
+            except InputNotSent:
+                pressed = False
+                raise
             self.sent += 1
             self._mark_sent()
             self.guard()
@@ -726,6 +743,7 @@ class InputSender:
 
     def mouse(self, dx, dy, steps=10):
         for _ in range(steps):
+            require_desktop_lease("worldqa_mouse")
             self.guard()
             self._send_mouse(dx // steps, dy // steps)
             self.sent += 1
@@ -1220,6 +1238,8 @@ class NativeQAControl:
             check_guard(guard)
             write_start = self.clock()
             try:
+                if require_desktop_lease("worldqa_native_request") is not None:
+                    check_guard(guard)
                 try:
                     atomic_replace_bytes(self.request_path, f"{ident} {command}\n".encode("ascii"), make_parents=True)
                 finally:
@@ -4507,7 +4527,7 @@ def _base_result():
 
 
 def await_go_skyrim_close(ctx, st, original_pids, launched_pid=None, *,
-                          clock=None, sleep=None, timeout_s=30.0, poll_s=0.5):
+                          clock=None, sleep=None, timeout_s=30.0, poll_s=0.5, managed=False):
     """After MO2 exits, await taskkill's asynchronous process-list removal.
 
     The owned launch PID is never a 'late' game. A genuinely new PID is
@@ -4535,10 +4555,13 @@ def await_go_skyrim_close(ctx, st, original_pids, launched_pid=None, *,
                 modops.game_pid_observed(ctx, new_late)
             except modops.ModopsError as exc:
                 errors.append(f"late PID budget violation: {exc}")
-            try:
-                st.stop_owned_skyrim(original)
-            except DRIVER_ERRORS as exc:
-                errors.append(f"late Skyrim cleanup: {type(exc).__name__}: {exc}")
+            if managed:
+                errors.append(f"Unattributed Skyrim PID(s) left running: {sorted(new_late)}")
+            else:
+                try:
+                    st.stop_owned_skyrim(original)
+                except DRIVER_ERRORS as exc:
+                    errors.append(f"late Skyrim cleanup: {type(exc).__name__}: {exc}")
             # The second stop may complete immediately; observe its effect
             # before testing the shared deadline or assigning game_closed.
             remaining = set(st.skyrim_pids()) - original
@@ -4593,7 +4616,8 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
     baseline = st.latest_crash(ctx)
     baseline_mtime = baseline["mtime"] + 0.0001 if baseline else time.time()
     command = [str(ctx.mo2 / "ModOrganizer.exe"), "-p", ctx.profile, "moshortcut://:SKSE"]
-    mo2 = None
+    mo2 = owned_game = None
+    managed = False
     focus = None
     ime_guard = None
     native = None
@@ -4620,6 +4644,7 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
 
     def check(current_pids=None):
         """Health check; True after recording the failure into `res`."""
+        require_desktop_lease("worldqa_observe")
         pid = state["pid"]
         if pid is not None:
             if current_pids is None:
@@ -4675,6 +4700,7 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
             evidence.setdefault("ime_responsiveness", []).append(
                 dict(responsiveness, phase=phase, t=since_launch()))
             if responsiveness.get("window_found") and responsiveness.get("hung") is False:
+                require_desktop_lease("worldqa_ime_retry")
                 res["ime"] = ime_guard.ensure(
                     hwnd=_skyrim_hwnd(pid), retry=True, phase=phase)
         except (OSError, ValueError, AttributeError, TypeError) as exc:
@@ -4707,6 +4733,7 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
 
     def finish_papyrus(*, no_foreground=False):
         """Only the deterministic evidence checks can grant WORLD_PASS."""
+        require_desktop_lease("worldqa_result")
         decision = evaluate_world_calibration(res)
         record = evidence.setdefault("calibration", {})
         record["checks"] = decision["checks"]
@@ -4830,17 +4857,33 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
         evidence["launched_at"] = dt.datetime.fromtimestamp(state["launched"], dt.timezone.utc).isoformat()
         evidence["launched_at_local"] = dt.datetime.fromtimestamp(state["launched"]).astimezone().isoformat()
         import modops
+        managed = require_desktop_lease("worldqa_launch") is not None
         modops.game_launch_claim(ctx)  # immediately before the only SKSE request
         mo2 = subprocess.Popen(command, cwd=ctx.mo2)
         deadline = time.monotonic() + 90
-        while time.monotonic() < deadline and not skyrim_running():
-            time.sleep(2)
-        if not skyrim_running():
+        if managed:
+            owned_game = st.ManagedSkyrimProcess(mo2)
+            while time.monotonic() < deadline:
+                require_desktop_lease("worldqa_wait_for_game")
+                current = st.skyrim_pids() - original_pids
+                owned_game.observe(current)
+                if current:
+                    if current != {owned_game.pid}:
+                        evidence["recovery_required_pids"] = sorted(current - {owned_game.pid})
+                        finish("SKYRIM_OWNERSHIP_UNVERIFIED")
+                        return
+                    break
+                time.sleep(0.25)
+            owned = [owned_game.pid] if owned_game.pid is not None else []
+        else:
+            while time.monotonic() < deadline and not skyrim_running():
+                time.sleep(2)
+            owned = sorted(st.skyrim_pids() - original_pids) if skyrim_running() else []
+        if not owned:
             finish("GAME_NOT_LAUNCHED", crash=st.latest_crash(ctx, after=baseline_mtime))
             return
-        owned = sorted(st.skyrim_pids() - original_pids)
         modops.game_pid_observed(ctx, owned)
-        state["pid"] = owned[0] if owned else None
+        state["pid"] = owned[0]
         if state["pid"] is None:
             finish("QA_DRIVER_UNVERIFIED", error="no new SkyrimSE.exe PID after launch")
             return
@@ -5210,6 +5253,9 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
             res["save_check"] = outcome
             if outcome["status"] != "PASS" and res["status"] != "CRASH":
                 finish("SAVE_CHECK_" + outcome["reason"], status="UNVERIFIED")
+        require_desktop_lease("worldqa_complete")
+    except DesktopLeaseError as exc:
+        finish("DESKTOP_LEASE_LOST", error=str(exc))
     except DRIVER_ERRORS as exc:
         finish("QA_DRIVER_UNVERIFIED", error=f"{type(exc).__name__}: {exc}",
                crash=st.latest_crash(ctx, after=baseline_mtime))
@@ -5218,13 +5264,13 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
             if not native_restored:
                 try:
                     restored = native.restore(alive=lambda: state["pid"] in st.skyrim_pids())
-                except (NativeQAError, OSError, ValueError) as exc:
+                except (NativeQAError, DesktopLeaseError, OSError, ValueError) as exc:
                     restored = {"status": "UNVERIFIED", "error": str(exc)}
                 res["qa_player_restore"] = restored
             if isinstance(getattr(native, "receipts", None), list):
                 evidence["qa_native_control"] = list(native.receipts)
             if (res["qa_player_restore"]["status"] == "UNVERIFIED" and res["status"] != "CRASH"
-                    and res["reason"] != "IN_GAME_MESSAGE_BOX"):
+                    and res["reason"] not in ("IN_GAME_MESSAGE_BOX", "DESKTOP_LEASE_LOST")):
                 finish("QA_PLAYER_RESTORE_UNVERIFIED", status="UNVERIFIED")
         evidence["focus_incidents"] = list(focus.events) if focus is not None else []
         if advisor is not None:
@@ -5237,7 +5283,10 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
             evidence["coc_on_load"]["input_trace"] = qa_input_trace(ctx, state["launched"])
         try:
             try:
-                st.stop_owned_skyrim(original_pids)
+                if owned_game is not None:
+                    owned_game.stop()
+                elif mo2 is not None and not managed:
+                    st.stop_owned_skyrim(original_pids)
                 if native is not None:
                     errors = native.cleanup()
                     if errors:
@@ -5247,6 +5296,8 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
             except DRIVER_ERRORS as exc:
                 evidence["cleanup_error"] = f"stop_owned_skyrim: {type(exc).__name__}: {exc}"
             finally:
+                if owned_game is not None:
+                    owned_game.close()
                 if mo2 is not None and mo2.poll() is None:
                     mo2.terminate()
                     try:
@@ -5256,10 +5307,11 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
             # taskkill /T returns before the launched PID disappears from
             # tasklist. Wait boundedly AFTER mo2.wait; it is never a late PID.
             # Standalone world QA retains its original PID sampling behavior.
-            if getattr(ctx, "_go_launch_budget", None) is not None:
+            if mo2 is not None and (managed or getattr(ctx, "_go_launch_budget", None) is not None):
                 try:
+                    closure_options = {"managed": True} if managed else {}
                     closure = await_go_skyrim_close(
-                        ctx, st, original_pids, launched_pid=state["pid"])
+                        ctx, st, original_pids, launched_pid=state["pid"], **closure_options)
                     res["game_closed"] = closure["game_closed"]
                     evidence["cleanup_wait"] = {
                         "polls": closure["polls"],
@@ -5269,6 +5321,10 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
                     for error in closure["errors"]:
                         evidence.setdefault("cleanup_error", error)
                     if not closure["game_closed"]:
+                        if managed:
+                            evidence["recovery_required_pids"] = closure["remaining_pids"]
+                            if res["status"] != "CRASH":
+                                finish("QA_CLEANUP_UNVERIFIED")
                         evidence.setdefault(
                             "cleanup_error", "Skyrim still running: " +
                             repr(closure["remaining_pids"]))

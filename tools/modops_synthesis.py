@@ -28,7 +28,7 @@ import subprocess
 import tempfile
 
 from modops_conflicts import ordered_mods, read_tes4, iter_records
-from modops_shared import inherited_temp_dir, terminate_tree
+from modops_shared import inherited_temp_dir, require_desktop_lease, terminate_tree
 
 SOURCE_COMMIT = "d8150fb29d544216081e37e2704e56e3b48460f7"
 CLI_TYPE = "Synthesis.Bethesda.Execution.Settings.CliPatcherSettings, Synthesis.Bethesda.Execution"
@@ -490,6 +490,7 @@ def _execute(ctx, exe, args, env, timeout, log):
         command = [str(ctx.mo2 / "ModOrganizer.exe"), "-p", ctx.profile, "run",
                    "--arguments", subprocess.list2cmdline(arguments), sys.executable]
         options = {} if os.name == "nt" else {"start_new_session": True}
+        require_desktop_lease("synthesis_mo2_launch")
         proc = subprocess.Popen(command, cwd=ctx.mo2, env=env, stdin=subprocess.DEVNULL,
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **options)
         try:
@@ -501,6 +502,7 @@ def _execute(ctx, exe, args, env, timeout, log):
                 os.killpg(proc.pid, signal.SIGKILL)
                 proc.wait(timeout=30)
             raise
+        require_desktop_lease("synthesis_mo2_complete")
         if code:
             raise ValueError(f"MO2 exited {code}; previous output retained")
         try:

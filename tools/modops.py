@@ -22,6 +22,7 @@ import os
 import ntpath
 import re
 import shutil
+import stat
 import struct
 import subprocess
 import sys
@@ -34,7 +35,18 @@ import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
 
-from modops_shared import atomic_replace_bytes, hash_file, inherited_temp_dir, read_json, terminate_tree
+from modops_shared import (
+    DesktopLeaseError,
+    atomic_replace_bytes,
+    direct_backup_manifests,
+    hash_file,
+    inherited_temp_dir,
+    pre_prune_barrier_script,
+    read_json,
+    require_desktop_lease,
+    run_pre_prune_barrier,
+    terminate_tree,
+)
 from modops_synthesis import run_synthesis
 from modops_synthesis_install import ensure_synthesis_bundle
 
@@ -297,7 +309,9 @@ def file_version(exe: Path):
 
 def read_catalogue(ctx: Context):
     """Select compatible entries and cascade-skip missing requires/patch targets."""
-    value = load_json(ctx.catalogue)
+    raw_catalogue = ctx.catalogue.read_bytes()
+    value = json.loads(raw_catalogue.decode("utf-8-sig"))
+    ctx._selected_catalogue_hash = hashlib.sha256(raw_catalogue).hexdigest()
     if not isinstance(value, dict) or not isinstance(value.get("entries"), list):
         raise ModopsError(f"invalid catalogue {ctx.catalogue}")
     from modops_size import size_policy, selected_size, tier_of, smoke_names, SMOKE
@@ -2778,6 +2792,7 @@ def run_mo2_generator(ctx: Context, exe: Path, arguments: list[str], label: str,
     cmd = [str(ctx.mo2 / "ModOrganizer.exe"), "-p", ctx.profile,
            "run", "--arguments", command_args, str(exe)]
     print(f"[generate] {label} via MO2 run")
+    require_desktop_lease("mo2_generator_launch")
     if done_file is None:
         proc = subprocess.Popen(cmd, cwd=ctx.mo2)
         try:
@@ -3029,7 +3044,9 @@ def launch(ctx: Context, timeout=180, keep_open=False, *, play_session=False):
     go --play explicitly enables the PID-bound focus guardian and local IME
     guard. Standalone launch() retains its legacy keep_open=True behavior.
     """
-    from modops_stability import skyrim_pids, skyrim_dll_dialog, stop_owned_skyrim, _skyrim_hwnd
+    from modops_stability import (
+        ManagedSkyrimProcess, skyrim_pids, skyrim_dll_dialog, stop_owned_skyrim, _skyrim_hwnd,
+    )
     if play_session and not keep_open:
         raise ModopsError("play guardian requires keep_open=True")
     ctx._last_game_launch = {"booted": False, "game_closed": False,
@@ -3056,19 +3073,49 @@ def launch(ctx: Context, timeout=180, keep_open=False, *, play_session=False):
     launched_mono = time.monotonic() if play_session else None
     launched_wall = time.time() if play_session else None
     ctx._last_game_launch["launched_at"] = launched_wall
+    managed = require_desktop_lease("modops_launch") is not None
     game_launch_claim(ctx)
     mo2 = subprocess.Popen(cmd, cwd=ctx.mo2)
-    guardian = ime_guard = None
+    guardian = ime_guard = owned_game = None
+
+    def check_boot_lease(boundary):
+        require_desktop_lease(boundary)
+        if guardian is not None and guardian.lease_lost is True:
+            raise DesktopLeaseError("PLAY focus guardian lost its desktop lease before handoff")
+
+    def record_play_lease_loss(exc):
+        info = ctx._last_game_launch
+        supervision = info["play_supervision"]
+        supervision["status"] = "DETACHED_LEASE_LOST"
+        supervision["errors"].append(str(exc))
+        info["game_closed"] = None
+        recovery = {"handoff_delivered": info["booted"], "requires_drain": True,
+                    "mo2": {"pid": mo2.pid}, "game": None}
+        if owned_game is not None:
+            try:
+                recovery.update(owned_game.launch_identities())
+            except OSError as error:
+                recovery["identity_error"] = str(error)
+        supervision["recovery"] = recovery
+
     try:
+        if managed:
+            owned_game = ManagedSkyrimProcess(mo2)
         deadline = time.monotonic() + timeout
         started = set()
         while time.monotonic() < deadline:
+            require_desktop_lease("modops_wait_for_game")
             current = skyrim_pids()
+            if owned_game is not None and current:
+                owned_game.observe(current)
+                if current != {owned_game.pid}:
+                    ctx._last_game_launch["recovery_required_pids"] = sorted(current - {owned_game.pid})
+                    raise ModopsError("[launch] Skyrim process ownership is unverified")
             game_pid_observed(ctx, current)
             started = current
             if started:
                 break
-            time.sleep(2)
+            time.sleep(0.25 if managed else 2)
         if not started:
             raise ModopsError("[launch] SkyrimSE.exe not observed; crash: " + newest_crash(ctx))
         if len(started) != 1:
@@ -3090,9 +3137,11 @@ def launch(ctx: Context, timeout=180, keep_open=False, *, play_session=False):
             game_pid_observed(ctx, current)
             if not (current & started):
                 raise ModopsError("[launch] SkyrimSE.exe exited during 60 s boot check: " + newest_crash(ctx))
+            check_boot_lease("modops_boot_observe")
             if ime_guard is not None:
                 ctx._last_game_launch["ime"] = ime_guard.ensure()
             time.sleep(2)
+        check_boot_lease("modops_boot_complete")
         ctx._last_game_launch["booted"] = True
         print("[launch] BOOTED")
         if play_session:
@@ -3104,6 +3153,9 @@ def launch(ctx: Context, timeout=180, keep_open=False, *, play_session=False):
             consecutive_errors = 0
             while True:
                 try:
+                    require_desktop_lease("play_observe")
+                    if guardian.lease_lost is True:
+                        raise DesktopLeaseError("PLAY focus guardian lost its desktop lease")
                     current = skyrim_pids()
                     extra = current - {pid}
                     if extra:
@@ -3116,11 +3168,18 @@ def launch(ctx: Context, timeout=180, keep_open=False, *, play_session=False):
                     consecutive_errors = 0
                     supervision["consecutive_errors"] = 0
                     if pid not in current:
+                        require_desktop_lease("play_complete")
                         info["game_closed"] = not current
                         supervision["status"] = ("GAME_EXITED" if not current else
                                                  "DETACHED_OTHER_PIDS")
                         break
+                    require_desktop_lease("play_ime")
+                    if guardian.lease_lost is True:
+                        raise DesktopLeaseError("PLAY focus guardian lost its desktop lease")
                     info["ime"] = ime_guard.ensure(hwnd=_skyrim_hwnd(pid))
+                except DesktopLeaseError as exc:
+                    record_play_lease_loss(exc)
+                    return False
                 except Exception as exc:
                     consecutive_errors += 1
                     supervision["consecutive_errors"] = consecutive_errors
@@ -3135,7 +3194,10 @@ def launch(ctx: Context, timeout=180, keep_open=False, *, play_session=False):
                         break
                 time.sleep(2)
         elif not keep_open:
-            stop_owned_skyrim(set())  # no preexisting Skyrim was allowed
+            if owned_game is None:
+                stop_owned_skyrim(set())
+            else:
+                owned_game.stop()
             if getattr(ctx, "_go_launch_budget", None) is not None:
                 ctx._last_game_launch["game_closed"] = not skyrim_pids()
                 if not ctx._last_game_launch["game_closed"]:
@@ -3146,12 +3208,18 @@ def launch(ctx: Context, timeout=180, keep_open=False, *, play_session=False):
                 mo2.terminate()
             print("[launch] game closed after the boot check (--play keeps it open)")
         return True
-    except BaseException:
+    except BaseException as exc:
+        if play_session and isinstance(exc, DesktopLeaseError):
+            record_play_lease_loss(exc)
+            return False
         # Before BOOTED, an incomplete go launch is still ours to clean up.
         # After BOOTED in PLAY, the owner controls Skyrim: NEVER kill it here.
         if (getattr(ctx, "_go_launch_budget", None) is not None and
                 not (play_session and ctx._last_game_launch["booted"])):
-            stop_owned_skyrim(set())
+            if owned_game is not None:
+                owned_game.stop()
+            elif not managed:
+                stop_owned_skyrim(set())
         raise
     finally:
         if guardian is not None:
@@ -3168,10 +3236,17 @@ def launch(ctx: Context, timeout=180, keep_open=False, *, play_session=False):
                         if (guardian_evidence.get("status") == "STOPPED_BY_CALLER" and
                                 ctx._last_game_launch["play_supervision"]["status"] == "GAME_EXITED"):
                             guardian_evidence["status"] = "RUNNING_UNTIL_GAME_EXIT"
-                        ctx._last_game_launch["play_supervision"]["guardian"] = guardian_evidence
+                        supervision = ctx._last_game_launch["play_supervision"]
+                        supervision["guardian"] = guardian_evidence
+                        if (guardian_evidence.get("status") == "STOPPED_LEASE_LOST"
+                                and "recovery" not in supervision):
+                            record_play_lease_loss(DesktopLeaseError(
+                                "PLAY focus guardian lost its desktop lease during supervisor shutdown"))
                 except Exception as exc:
                     ctx._last_game_launch["play_supervision"]["guardian_evidence_error"] = (
                         f"{type(exc).__name__}: {exc}")
+        if owned_game is not None:
+            owned_game.close()
         if play_session and ime_guard is not None:
             try:
                 ctx._last_game_launch["ime"] = dict(ime_guard.last)
@@ -4628,6 +4703,9 @@ def run_one_game_stage(ctx, args, entries):
                     triage=triage)
             if info.get("crash_check_error"):
                 report["crash_check_error"] = info["crash_check_error"]
+        if play and (report["play_supervision"] or {}).get("status") == "DETACHED_LEASE_LOST":
+            report["result"] = "PLAY_UNVERIFIED"
+            return 1
         if not (success and info.get("booted") and
                 (play or info.get("game_closed")) and
                 budget.launch_attempts == 1 and len(budget.game_pids) == 1):
@@ -4698,12 +4776,20 @@ def run_one_game_stage(ctx, args, entries):
         if world.get("status") == "CRASH":
             raise ModopsError(modops_worldqa.crash_message(world))
         return 1
-    report["result"] = "VERIFY_PASS"
+    report["result"] = "VERIFY_UNVERIFIED"
     # D2: prune has no independent pass path. Never prune after UNVERIFIED,
     # PASS_UNATTENDED, CRASH, an unclosed game or unrestored QA profile.
     print("[prune] VERIFY_PASS: remove obsolete mods, archives and old backups")
-    report["prune"] = {"ran": True, "reason": "VERIFY_PASS"}
-    prune(ctx, entries, archives=True)
+    report["prune"] = {"ran": True, "reason": "PRUNE_UNVERIFIED"}
+    try:
+        prune(ctx, entries, archives=True)
+    except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
+        report["prune"]["error"] = str(exc)
+        if isinstance(exc, RuntimeError) and not isinstance(exc, DesktopLeaseError):
+            raise ModopsError(f"prune refused: {exc}") from exc
+        raise
+    report["result"] = "VERIFY_PASS"
+    report["prune"]["reason"] = "VERIFY_PASS"
     # The unchanged launcher accepts exit=0 only with a [launch] BOOTED tag.
     # Emit exactly once, only after the complete VERIFY_PASS and prune.
     print("[launch] BOOTED: single verify launch (startup PASS, world PASS, game closed)")
@@ -5239,9 +5325,7 @@ def _rmtree(path: Path):
     shutil.rmtree(path, onerror=unlock)
 
 
-def prune(ctx: Context, entries, archives=True):
-    """Runs only after a passing soak: the kept set is known to boot."""
-    check_download_cache_paths(ctx)
+def _prune_plan(ctx, entries, archives):
     import modops_worldqa
     from modops_translate import FILL_MOD
     from modops_fonts import FONT_MOD
@@ -5262,7 +5346,7 @@ def prune(ctx: Context, entries, archives=True):
     synthesis_output = _configured_synthesis_output(ctx)
     if synthesis_output:
         keep.add(synthesis_output.casefold())
-    report = {"schema": "modops.prune.v1", "mods": [], "states": [], "archives": [], "backups": []}
+    mod_victims = []
     mods = ctx.mo2 / "mods"
     if mods.is_dir():
         for folder in sorted(mods.iterdir()):
@@ -5272,8 +5356,8 @@ def prune(ctx: Context, entries, archives=True):
                     and not folder.name.startswith(modops_worldqa.QA_MOD_PREFIX)
                     and not (folder.name.endswith("_separator")
                              and (folder / ".modops-separator").is_file())):
-                _rmtree(folder)
-                report["mods"].append(folder.name)
+                mod_victims.append(folder)
+    state_victims = []
     states = ctx.mo2 / "modops" / "states"
     if states.is_dir():
         for state in sorted(states.glob("*.json")):
@@ -5282,36 +5366,149 @@ def prune(ctx: Context, entries, archives=True):
             except (OSError, ValueError):
                 name = ""
             if name.casefold() not in keep:
-                state.unlink()
-                report["states"].append(state.name)
+                state_victims.append(state)
+    keep_archives = set()
+    archive_victims = []
     if archives and ctx.downloads.is_dir():
         # Keep the Nexus archives of catalogue mods: a later reinstall or repair
         # then needs no owner click. GitHub/HTTPS archives download again unattended.
-        keep_archives = set()
         for e in all_catalogue_entries:
             if e.get("kind") == "nexus":
                 meta = installed_meta(ctx, e)
                 if meta.get("archive"):
                     keep_archives.add(str(meta["archive"]).casefold())
-        pinned=modops_worldqa.skylink_pinned_archive(ctx)
+        pinned = modops_worldqa.skylink_pinned_archive(ctx)
         if pinned:
             keep_archives.add(pinned.casefold())
         for archive in sorted(ctx.downloads.iterdir()):
             if archive.name.casefold() in keep_archives:
                 continue
             if archive.is_file() and archive.suffix.lower() in DOWNLOAD_SUFFIXES:
-                archive.unlink()
                 meta = archive.with_name(archive.name + ".meta")
-                if meta.is_file():
-                    meta.unlink()
-                report["archives"].append(archive.name)
+                archive_victims.append((archive, meta if meta.is_file() else None))
+    backup_victims = []
     if ctx.backup.is_dir():
         for prefix in ("snapshot-", "saves-"):
             old = sorted((p for p in ctx.backup.iterdir()
                           if p.is_dir() and p.name.startswith(prefix)), reverse=True)[KEEP_BACKUPS:]
-            for folder in old:
-                _rmtree(folder)
-                report["backups"].append(folder.name)
+            backup_victims.extend(old)
+
+    victims = {
+        "mods": mod_victims,
+        "states": state_victims,
+        "archives": [path for pair in archive_victims for path in pair if path is not None],
+        "backups": backup_victims,
+    }
+    return keep, keep_archives, victims
+
+
+def _prune_identity(path):
+    info = path.lstat()
+    return (info.st_dev, info.st_ino, info.st_mode, info.st_size, info.st_mtime_ns,
+            getattr(info, "st_birthtime_ns", info.st_ctime_ns), info.st_ctime_ns)
+
+
+def _prune_victim_identity(path, *, preserve_links=False):
+    """Detect changes anywhere below a directory authorized for deletion."""
+    entries = []
+
+    def add(node):
+        info = node.lstat()
+        if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & 0x400:
+            raise RuntimeError(f"Reparse point in prune target: {node}")
+        is_dir = stat.S_ISDIR(info.st_mode)
+        if not is_dir and not stat.S_ISREG(info.st_mode):
+            raise RuntimeError(f"Unsupported file type in prune target: {node}")
+        # The preservation script creates links to backup payloads; POSIX
+        # changes their ctime for the link itself without changing the bytes.
+        change_time = None if preserve_links and not is_dir else info.st_ctime_ns
+        digest = None if is_dir else hash_file(node)
+        after = node.lstat()
+        if (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns) != (
+                after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns):
+            raise RuntimeError(f"Prune target changed during enumeration: {node}")
+        entries.append((node.relative_to(path), info.st_dev, info.st_ino, info.st_mode,
+                        info.st_size, info.st_mtime_ns, change_time, digest))
+        if is_dir:
+            for child in sorted(node.iterdir()):
+                add(child)
+
+    add(path)
+    return entries
+
+
+def _prune_input_files(ctx):
+    return [path for path in (
+        ctx.catalogue, getattr(ctx, "rules_file", None), ctx.profile_dir / "modops-size.json",
+    ) if path is not None]
+
+
+def _prune_optional_identity(path):
+    try:
+        before = _prune_identity(path)
+    except FileNotFoundError:
+        return None
+    digest = hash_file(path)
+    if _prune_identity(path) != before:
+        raise RuntimeError(f"Prune control file changed while being read: {path}")
+    return before, digest
+
+
+def prune(ctx: Context, entries, archives=True):
+    """Runs only after a passing soak: the kept set is known to boot."""
+    check_download_cache_paths(ctx)
+    entries = list(entries)
+    script = pre_prune_barrier_script()
+    require_desktop_lease("prune_start")
+    inputs = {}
+    if script is not None:
+        inputs = {path: _prune_optional_identity(path) for path in _prune_input_files(ctx)}
+        selected_hash = getattr(ctx, "_selected_catalogue_hash", None)
+        if selected_hash is not None and (inputs[ctx.catalogue] is None or inputs[ctx.catalogue][1] != selected_hash):
+            raise RuntimeError("Selected catalogue changed before prune")
+        rules_file = getattr(ctx, "rules_file", None)
+        if rules_file is not None:
+            current_rules = load_json(rules_file) if inputs[rules_file] is not None else {}
+            if current_rules != ctx.rules:
+                raise RuntimeError("Catalogue rules changed before prune")
+    keep, keep_archives, victims = _prune_plan(ctx, entries, archives)
+    identities = {}
+    if script is not None:
+        identities = {path: _prune_victim_identity(path, preserve_links=kind == "backups")
+                      for kind, paths in victims.items() for path in paths}
+        run_pre_prune_barrier(
+            ctx,
+            script_bytes=script,
+            keep_mod_names=sorted(keep),
+            keep_archive_names=sorted(keep_archives),
+            archives=bool(archives),
+            direct_backups=direct_backup_manifests(ctx.backup),
+            victims={kind: [path.name for path in paths] for kind, paths in victims.items()},
+        )
+        check_download_cache_paths(ctx)
+        if (any(_prune_optional_identity(path) != identity for path, identity in inputs.items())
+                or _prune_plan(ctx, entries, archives) != (keep, keep_archives, victims)
+                or any(_prune_victim_identity(path, preserve_links=kind == "backups") != identities[path]
+                       for kind, paths in victims.items() for path in paths)):
+            raise RuntimeError("Prune plan changed during pre-prune preservation")
+
+    report = {"schema": "modops.prune.v1", "mods": [], "states": [], "archives": [], "backups": []}
+    for kind, paths in victims.items():
+        for path in paths:
+            if script is not None:
+                if _prune_victim_identity(path, preserve_links=kind == "backups") != identities[path]:
+                    raise RuntimeError(f"Prune target changed before deletion: {path}")
+            if script is not None and any(_prune_optional_identity(p) != identity for p, identity in inputs.items()):
+                raise RuntimeError("Prune control inputs changed before deletion")
+            require_desktop_lease("prune_delete")
+            if kind in ("mods", "backups"):
+                _rmtree(path)
+            else:
+                if script is None and kind == "archives" and path.name.endswith(".meta") and not path.is_file():
+                    continue
+                path.unlink()
+            if kind != "archives" or not path.name.endswith(".meta"):
+                report[kind].append(path.name)
     write_json(ctx.profile_dir / "modops-prune.json", report)
     print(f"[prune] removed {len(report['mods'])} mod folders, {len(report['archives'])} archives, "
           f"{len(report['backups'])} old backups")
@@ -6447,7 +6644,7 @@ def main(argv=None):
             return run_scale_command(args)
         restore(args.snapshot)
         return 0
-    except (ModopsError, OSError, ValueError, subprocess.SubprocessError, ET.ParseError, zipfile.BadZipFile) as exc:
+    except (ModopsError, DesktopLeaseError, OSError, ValueError, subprocess.SubprocessError, ET.ParseError, zipfile.BadZipFile) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
 

@@ -22,7 +22,14 @@ import time
 from collections import defaultdict
 from pathlib import Path
 
-from modops_shared import atomic_replace_bytes, hash_file, inherited_temp_dir, terminate_tree
+from modops_shared import (
+    DesktopLeaseError,
+    atomic_replace_bytes,
+    hash_file,
+    inherited_temp_dir,
+    require_desktop_lease,
+    terminate_tree,
+)
 
 FULL_LIMIT = 254
 LIGHT_LIMIT = 4096
@@ -1884,6 +1891,7 @@ def loot_sort(ctx, *, exe=None, runner=None, provision=True, order_digest=None,
     # Never let yesterday's cancellation message trigger a new run.
     atomic_replace_bytes(data / "LOOTDebugLog.txt", b"", make_parents=True, durable=True)
     monotonic = clock or time.monotonic
+    require_desktop_lease("loot_launch")
     try:
         proc = (runner or subprocess.Popen)(
             command, cwd=ctx.mo2, stdout=subprocess.PIPE,
@@ -2367,12 +2375,7 @@ with open(status, "w") as out:
 '''
 
 
-def _grass_windows_descendant_handles(root_pid):
-    """Pin waitable descendant handles before taskkill can reap the MO2 shim.
-
-    A process-tree snapshot alone is insufficient: process IDs may disappear
-    before the wait, while an open handle keeps the process object observable.
-    """
+def _windows_process_parents():
     from ctypes import wintypes
 
     class ProcessEntry(ctypes.Structure):
@@ -2391,14 +2394,7 @@ def _grass_windows_descendant_handles(root_pid):
         method = getattr(kernel, name)
         method.argtypes = (wintypes.HANDLE, ctypes.POINTER(ProcessEntry))
         method.restype = wintypes.BOOL
-    kernel.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
-    kernel.OpenProcess.restype = wintypes.HANDLE
     kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
-    kernel.WaitForSingleObject.argtypes = (wintypes.HANDLE, wintypes.DWORD)
-    kernel.WaitForSingleObject.restype = wintypes.DWORD
-    kernel.TerminateProcess.argtypes = (wintypes.HANDLE, wintypes.UINT)
-    kernel.TerminateProcess.restype = wintypes.BOOL
-
     snapshot = kernel.CreateToolhelp32Snapshot(0x2, 0)  # TH32CS_SNAPPROCESS
     if snapshot == ctypes.c_void_p(-1).value:
         raise ctypes.WinError(ctypes.get_last_error())
@@ -2416,6 +2412,110 @@ def _grass_windows_descendant_handles(root_pid):
     finally:
         kernel.CloseHandle(snapshot)
 
+    return parents
+
+
+def _windows_process_api():
+    from ctypes import wintypes
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    kernel.OpenProcess.restype = wintypes.HANDLE
+    kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
+    kernel.WaitForSingleObject.argtypes = (wintypes.HANDLE, wintypes.DWORD)
+    kernel.WaitForSingleObject.restype = wintypes.DWORD
+    kernel.TerminateProcess.argtypes = (wintypes.HANDLE, wintypes.UINT)
+    kernel.TerminateProcess.restype = wintypes.BOOL
+    kernel.GetProcessTimes.argtypes = (wintypes.HANDLE,) + (ctypes.POINTER(wintypes.FILETIME),) * 4
+    kernel.GetProcessTimes.restype = wintypes.BOOL
+    return kernel
+
+
+def _process_start_time(kernel, handle):
+    from ctypes import wintypes
+
+    times = [wintypes.FILETIME() for _ in range(4)]
+    if not kernel.GetProcessTimes(handle, *(ctypes.byref(t) for t in times)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    return (times[0].dwHighDateTime << 32) | times[0].dwLowDateTime
+
+
+class ManagedSkyrimProcess:
+    """Bind cleanup to a Skyrim process object descended from the actual MO2 Popen."""
+
+    def __init__(self, mo2):
+        self.mo2 = mo2  # Popen keeps the original MO2 process handle alive.
+        self.pid = None
+        self._handle = None
+        self._kernel = _windows_process_api()
+
+    def observe(self, pids):
+        if self._handle is not None:
+            return
+        root_time = _process_start_time(self._kernel, int(self.mo2._handle))
+        for pid in sorted(pids):
+            held = []
+            try:
+                # Pin the candidate before reading its parent chain. Never use
+                # the candidate's PID for termination after this point.
+                handle = self._kernel.OpenProcess(0x101001, False, pid)
+                if not handle:
+                    continue
+                held.append(handle)
+                parents = _windows_process_parents()
+                child_time = _process_start_time(self._kernel, handle)
+                ancestor = parents.get(pid)
+                while ancestor and child_time >= root_time:
+                    if ancestor == self.mo2.pid:
+                        self.pid, self._handle = pid, held.pop(0)
+                        return
+                    parent_handle = self._kernel.OpenProcess(0x101000, False, ancestor)
+                    if not parent_handle:
+                        break
+                    held.append(parent_handle)
+                    parent_time = _process_start_time(self._kernel, parent_handle)
+                    if parent_time >= child_time:
+                        break
+                    child_time, ancestor = parent_time, parents.get(ancestor)
+            finally:
+                for handle in held:
+                    self._kernel.CloseHandle(handle)
+
+    def launch_identities(self):
+        """Report the exact process objects this launch knows for recovery."""
+        return {
+            "mo2": {"pid": self.mo2.pid,
+                    "start_filetime": _process_start_time(self._kernel, int(self.mo2._handle))},
+            "game": ({"pid": self.pid, "start_filetime": _process_start_time(self._kernel, self._handle)}
+                     if self._handle is not None else None),
+        }
+
+    def diagnostic_identity(self, pids):
+        if self._handle is None or pids != {self.pid} or self._kernel.WaitForSingleObject(self._handle, 0) != 0x102:
+            raise SkyrimOwnershipError("Owned Skyrim process no longer uniquely available for diagnostics")
+        return self.pid, _process_start_time(self._kernel, self._handle)
+
+    def stop(self):
+        if self._handle is None:
+            return
+        state = self._kernel.WaitForSingleObject(self._handle, 0)
+        if state == 0x102:
+            if (not self._kernel.TerminateProcess(self._handle, 1)
+                    and self._kernel.WaitForSingleObject(self._handle, 0) != 0):
+                raise ctypes.WinError(ctypes.get_last_error())
+        if self._kernel.WaitForSingleObject(self._handle, 10000) != 0:
+            raise OSError("Owned Skyrim process did not exit")
+
+    def close(self):
+        if self._handle is not None:
+            self._kernel.CloseHandle(self._handle)
+            self._handle = None
+
+
+def _grass_windows_descendant_handles(root_pid):
+    """Pin waitable descendant handles before taskkill can reap the MO2 shim."""
+    kernel = _windows_process_api()
+    parents = _windows_process_parents()
     owned = {root_pid}
     for _ in range(len(parents)):
         expanded = owned | {pid for pid, parent in parents.items() if parent in owned}
@@ -2489,6 +2589,7 @@ def _grass_run(ctx, exe, arguments, timeout_seconds, run):
                subprocess.list2cmdline([str(shim), str(log), str(status), str(exe), *arguments]),
                sys.executable]
     options = {} if os.name == "nt" else {"start_new_session": True}
+    require_desktop_lease("grass_run_launch")
     proc = subprocess.Popen(command, cwd=ctx.mo2, stdin=subprocess.DEVNULL,
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                             text=True, encoding="utf-8", errors="replace", **options)
@@ -2982,12 +3083,23 @@ def _foreground_skyrim(pid, *, trace=None, user32=None, allow_alt=False):
         u.ShowWindow.argtypes = (wintypes.HWND, ctypes.c_int)
         u.SetForegroundWindow.argtypes = (wintypes.HWND,)
         u.keybd_event.argtypes = (wintypes.BYTE, wintypes.BYTE, wintypes.DWORD, ctypes.c_size_t)
+        try:
+            require_desktop_lease("focus_activate")
+        except DesktopLeaseError:
+            return False, "desktop_lease_lost"
+        if (_skyrim_hwnd(pid) != hwnd or _window_pid(hwnd) != pid
+                or _foreground_hwnd() != foreground_before or _last_input_tick() != tick_before):
+            return False, "foreground/input changed; refusing activation"
         u.ShowWindow(hwnd, 9)
         u.SetForegroundWindow(hwnd)  # first try: no synthetic keyboard input
         if _foreground_hwnd() == hwnd and _window_pid(hwnd) == pid:
             return True, None
         if not allow_alt:
             return False, "SetForegroundWindow refused; Alt fallback not authorized"
+        try:
+            require_desktop_lease("focus_alt_fallback")
+        except DesktopLeaseError:
+            return False, "desktop_lease_lost"
         if (not foreground_before or foreground_before == hwnd or
                 _foreground_hwnd() != foreground_before or
                 tick_before is None or _last_input_tick() != tick_before or
@@ -2995,10 +3107,8 @@ def _foreground_skyrim(pid, *, trace=None, user32=None, allow_alt=False):
             return False, "foreground/input changed; refusing Alt fallback"
         if trace is not None:
             trace["activation_input"] = "alt_tap"
-        try:
-            u.keybd_event(0x12, 0, 0, 0)
-        finally:
-            u.keybd_event(0x12, 0, 2, 0)
+        u.keybd_event(0x12, 0, 0, 0)
+        u.keybd_event(0x12, 0, 2, 0)
         u.SetForegroundWindow(hwnd)  # exactly one retry
         if _foreground_hwnd() != hwnd or _window_pid(hwnd) != pid:
             return False, "main Skyrim HWND did not become foreground"
@@ -3140,6 +3250,10 @@ class FocusRecovery:
                         self._recovered_at = clock()
                         event.update(back_t=mark(), action="recaptured", reason=None)
                         break
+                    if error == "desktop_lease_lost":
+                        event["reason"] = error
+                        self._record(event)
+                        raise DesktopLeaseError("Desktop lease lost during focus recovery")
                     reason, can_recover = error or "activation_refused", False
             sleep(min(0.25, max(0, deadline - clock())))
         event["owner_input"] = owner
@@ -3180,6 +3294,7 @@ class PlayFocusGuardian:
         self._status = "RUNNING"
         while not self._stop.is_set():
             try:
+                require_desktop_lease("play_focus_guardian")
                 if self.pid not in self._pids():
                     self._status = "GAME_EXITED"
                     break
@@ -3200,6 +3315,9 @@ class PlayFocusGuardian:
                         stamp=self._stamp)
                     # A failed poll does not reset loss_active: no focus fight.
                     # GetLastInputInfo cannot observe gamepad/controller input.
+            except DesktopLeaseError:
+                self._status = "STOPPED_LEASE_LOST"
+                break
             except Exception as exc:
                 self._consecutive_errors += 1
                 self._error_count += 1
@@ -3223,6 +3341,10 @@ class PlayFocusGuardian:
         self._thread.start()
         return self
 
+    @property
+    def lease_lost(self):
+        return self._status == "STOPPED_LEASE_LOST"
+
     def stop(self):
         self._stop.set()
         if self._thread is not None and threading.current_thread() is not self._thread:
@@ -3244,15 +3366,28 @@ def _send_thread_dump_hotkey(pid):
         hwnd = user32.GetForegroundWindow()
         if not hwnd or not user32.GetWindowThreadProcessId(hwnd, ctypes.byref(owner)) or owner.value != pid:
             return False, "Skyrim is not foreground"
-        for vk, up in ((0x11, 0), (0x10, 0), (0x7B, 0), (0x7B, 2), (0x10, 2), (0x11, 2)):
-            user32.keybd_event(vk, 0, up, 0)
-            time.sleep(0.05)
+        pressed = []
+        try:
+            for vk in (0x11, 0x10, 0x7B):
+                require_desktop_lease("thread_dump_hotkey")
+                if (user32.GetForegroundWindow() != hwnd
+                        or not user32.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
+                        or owner.value != pid):
+                    return False, "Skyrim is not foreground"
+                user32.keybd_event(vk, 0, 0, 0)
+                pressed.append(vk)
+                time.sleep(0.05)
+        except DesktopLeaseError:
+            return False, "desktop_lease_lost"
+        finally:
+            for vk in reversed(pressed):
+                user32.keybd_event(vk, 0, 2, 0)
         return True, None
     except Exception as exc:
         return False, f"thread dump hotkey failed: {exc}"
 
 
-def _write_minidump(ctx, pid):
+def _write_minidump(ctx, pid, *, expected_start=None, authorize=None):
     """Write a thread-info minidump without full process memory."""
     if os.name != "nt":
         return {"error": "minidump requires Windows"}
@@ -3271,6 +3406,10 @@ def _write_minidump(ctx, pid):
         if not handle:
             raise ctypes.WinError(ctypes.get_last_error())
         try:
+            if expected_start is not None:
+                if _process_start_time(_windows_process_api(), handle) != expected_start:
+                    raise SkyrimOwnershipError("Minidump process identity changed")
+                authorize()
             folder = Path(ctx.backup) / "dumps"
             folder.mkdir(parents=True, exist_ok=True)
             path = folder / f"skyrim-{pid}-{time.time_ns()}-{os.urandom(3).hex()}.dmp"
@@ -3281,6 +3420,8 @@ def _write_minidump(ctx, pid):
             return {"path": str(path), "size": path.stat().st_size}
         finally:
             k32.CloseHandle(handle)
+    except (DesktopLeaseError, SkyrimOwnershipError):
+        raise
     except Exception as exc:
         return {"error": f"minidump failed: {exc}"}
 
@@ -3319,17 +3460,32 @@ def _recent_skse_logs(skse_dir, since):
         return []
 
 
-def _stall_evidence(ctx, since):
+def _stall_evidence(ctx, since, *, owned=None):
     """Capture a ten-second CPU sample, fresh log evidence and a process dump."""
     skse_dir = Path(ctx.ini) / "SKSE"
     errors = []
-    try:
-        pids = sorted(skyrim_pids())
-    except Exception as exc:
-        pids = []
-        errors.append(f"process enumeration failed: {exc}")
+    def authorized_identity():
+        require_desktop_lease("soak_stall_diagnostics")
+        return owned.diagnostic_identity(skyrim_pids())
+
+    identity = None
+    if owned is not None:
+        identity = authorized_identity()
+        pids = [identity[0]]
+    else:
+        try:
+            pids = sorted(skyrim_pids())
+        except Exception as exc:
+            pids = []
+            errors.append(f"process enumeration failed: {exc}")
+
+    def recheck():
+        if owned is not None and authorized_identity() != identity:
+            raise SkyrimOwnershipError("Skyrim diagnostics target changed")
+
     before = {pid: _process_cpu_seconds(pid) for pid in pids}
     time.sleep(10)
+    recheck()
     cpu = {}
     for pid in pids:
         after = _process_cpu_seconds(pid)
@@ -3352,12 +3508,16 @@ def _stall_evidence(ctx, since):
             try:
                 existing = _thread_dump_files(ctx)
                 sent_at = time.time()
+                recheck()
                 sent, error = _send_thread_dump_hotkey(pid)
+                if owned is not None and error == "desktop_lease_lost":
+                    raise DesktopLeaseError("Desktop lease lost during stall diagnostics")
                 if error:
                     errors.append(error)
                 if sent:
                     deadline = time.monotonic() + 20
                     while True:
+                        recheck()
                         new = [p for p in _thread_dump_files(ctx) - existing
                                if p.stat().st_mtime > sent_at]
                         if new:
@@ -3368,10 +3528,16 @@ def _stall_evidence(ctx, since):
                             errors.append("no new Crash Logger thread dump within 20 seconds")
                             break
                         time.sleep(min(1, remaining))
+            except (DesktopLeaseError, SkyrimOwnershipError):
+                raise
             except Exception as exc:
                 errors.append(f"thread dump capture failed: {exc}")
         if not dump:
-            minidump = _write_minidump(ctx, pid)
+            if owned is None:
+                minidump = _write_minidump(ctx, pid)
+            else:
+                recheck()
+                minidump = _write_minidump(ctx, pid, expected_start=identity[1], authorize=recheck)
     else:
         errors.append("no Skyrim PID available for dump capture")
     try:
@@ -3399,6 +3565,10 @@ def _data_loaded(ctx, since):
     return "dispatch message (8) to plugin listeners" in text
 
 
+class SkyrimOwnershipError(RuntimeError):
+    """A new game process could not be attributed to this launch."""
+
+
 def live_soak_probe(ctx, *, minutes=6, qa_save=None):
     """Launch, wait for the main menu and observe without keyboard input.
 
@@ -3416,6 +3586,17 @@ def live_soak_probe(ctx, *, minutes=6, qa_save=None):
     original_ini = ini_path.read_bytes() if ini_path.is_file() else None
     command = [str(ctx.mo2 / "ModOrganizer.exe"), "-p", ctx.profile, "moshortcut://:SKSE"]
     mo2 = None
+    owned = None
+
+    def game_running():
+        if owned is None:
+            return skyrim_running()
+        current = skyrim_pids()
+        owned.observe(current)
+        if current and current != {owned.pid}:
+            raise SkyrimOwnershipError(f"Unattributed Skyrim PIDs: {sorted(current - {owned.pid})}")
+        return owned.pid in current
+
     try:
         if START_COMMAND:
             ini_path.parent.mkdir(parents=True, exist_ok=True)
@@ -3423,11 +3604,15 @@ def live_soak_probe(ctx, *, minutes=6, qa_save=None):
             updated = _section_values(ini_text, {("General", "sStartingConsoleCommand"): START_COMMAND})
             ini_path.write_bytes(updated.encode("utf-8"))
         launched_at = time.time()
+        managed = require_desktop_lease("soak_launch") is not None
         mo2 = subprocess.Popen(command, cwd=ctx.mo2)
+        if managed:
+            owned = ManagedSkyrimProcess(mo2)
         deadline = time.monotonic() + 90
-        while time.monotonic() < deadline and not skyrim_running():
-            time.sleep(2)
-        if not skyrim_running():
+        while time.monotonic() < deadline and not game_running():
+            require_desktop_lease("soak_wait_for_game")
+            time.sleep(0.25 if managed else 2)
+        if not game_running():
             return {"crashed": True, "reason": "GAME_NOT_LAUNCHED",
                     "crash": latest_crash(ctx, after=baseline_mtime)}
         menu_ready = None
@@ -3439,11 +3624,13 @@ def live_soak_probe(ctx, *, minutes=6, qa_save=None):
                           if menu_ready is None and (stall is None or len(stall["probes"]) < 2)
                           else menu_deadline)
             time.sleep(max(0, min(2, next_probe - time.monotonic())))
+            require_desktop_lease("soak_menu")
             if menu_ready is None and _data_loaded(ctx, launched_at):
                 menu_ready = time.monotonic()
             if menu_ready is None and time.monotonic() >= next_probe and next_probe < menu_deadline:
                 after_seconds = round(time.monotonic() - started)
-                probe = _stall_evidence(ctx, launched_at)
+                probe = (_stall_evidence(ctx, launched_at) if owned is None
+                         else _stall_evidence(ctx, launched_at, owned=owned))
                 probe["after_seconds"] = after_seconds
                 if stall is None:
                     stall = dict(probe)
@@ -3457,7 +3644,7 @@ def live_soak_probe(ctx, *, minutes=6, qa_save=None):
             if dialog:
                 return {"crashed": True, "reason": "DLL_DIALOG",
                         "dlls": _dialog_dlls(ctx, dialog)}
-            if not skyrim_running():
+            if not game_running():
                 stalled = menu_ready is None and (
                     stall is not None or time.monotonic() - started >= STALL_PROBE_AT)
                 return {"crashed": True,
@@ -3474,7 +3661,8 @@ def live_soak_probe(ctx, *, minutes=6, qa_save=None):
                   "(slow load, not a hang)", flush=True)
         for _ in range(max(1, (int(minutes * 60) + 4) // 5)):
             time.sleep(5)
-            if not skyrim_running():
+            require_desktop_lease("soak_observe")
+            if not game_running():
                 return {"crashed": True, "reason": "PROCESS_EXIT",
                         "crash": latest_crash(ctx, after=baseline_mtime)}
             dialog = skyrim_dll_dialog()
@@ -3484,14 +3672,27 @@ def live_soak_probe(ctx, *, minutes=6, qa_save=None):
         crash = latest_crash(ctx, after=baseline_mtime)
         if crash:
             return {"crashed": True, "reason": "NEW_CRASH_LOG", "crash": crash}
+        if owned is not None and skyrim_pids() - {owned.pid}:
+            return {"crashed": True, "reason": "SKYRIM_OWNERSHIP_UNVERIFIED"}
+        require_desktop_lease("soak_result")
         return {"crashed": False, "process_alive": True, "verified": True,
                 "reason": "ALIVE", "cell": cell}
+    except SkyrimOwnershipError as exc:
+        return {"crashed": True, "reason": "SKYRIM_OWNERSHIP_UNVERIFIED", "error": str(exc)}
+    except DesktopLeaseError as exc:
+        return {"crashed": True, "reason": "DESKTOP_LEASE_LOST", "error": str(exc)}
     except (OSError, ValueError, UnicodeError) as exc:
         return {"crashed": True, "reason": "QA_DRIVER_UNVERIFIED",
                 "error": str(exc), "crash": latest_crash(ctx, after=baseline_mtime)}
     finally:
         try:
-            stop_owned_skyrim(original_pids)
+            if owned is not None:
+                try:
+                    owned.stop()
+                finally:
+                    owned.close()
+            elif mo2 is not None and not managed:
+                stop_owned_skyrim(original_pids)
         finally:
             try:
                 if mo2 is not None and mo2.poll() is None:
@@ -3506,8 +3707,6 @@ def live_soak_probe(ctx, *, minutes=6, qa_save=None):
                         ini_path.unlink(missing_ok=True)
                     else:
                         ini_path.write_bytes(original_ini)
-
-
 
 def _quarantine(ctx, mods):
     """Record mods that go keeps disabled until their install receipt changes."""
@@ -3569,7 +3768,13 @@ def soak(ctx, *, minutes=6, qa_save=None, launcher=None, max_launches=MAX_LAUNCH
         _modops().backup_saves(ctx)
         launched_at=time.time()
         outcome=launcher(ctx, minutes=minutes, qa_save=qa_save)
-        if outcome.get("crashed") and not outcome.get("crash"):
+        if not outcome.get("crashed", True) and outcome.get("verified"):
+            try:
+                require_desktop_lease("soak_last_good")
+            except DesktopLeaseError as exc:
+                outcome = {"crashed": True, "reason": "DESKTOP_LEASE_LOST", "error": str(exc)}
+        if (outcome.get("crashed") and not outcome.get("crash")
+                and outcome.get("reason") not in ("DESKTOP_LEASE_LOST", "SKYRIM_OWNERSHIP_UNVERIFIED")):
             outcome["triage"]=triage_missing_crashlog(ctx,launched_at)
         launches += 1
         trace.append({"attempt":launches,"enabled":len(active),
@@ -3654,7 +3859,8 @@ def soak(ctx, *, minutes=6, qa_save=None, launcher=None, max_launches=MAX_LAUNCH
                     "stall":first.get("stall"),"evidence":first.get("crash") or {}}
         elif first.get("reason") in (
                 "GAME_NOT_LAUNCHED", "DLL_DIALOG",
-                "QA_DRIVER_UNVERIFIED", "SKYRIM_ALREADY_RUNNING"):
+                "QA_DRIVER_UNVERIFIED", "SKYRIM_ALREADY_RUNNING",
+                "DESKTOP_LEASE_LOST", "SKYRIM_OWNERSHIP_UNVERIFIED"):
             # Only a named dialog provider can be quarantined; report other
             # startup failures without launching again.
             result={"status":"UNRESOLVED","culprits":[],"reason":first["reason"],

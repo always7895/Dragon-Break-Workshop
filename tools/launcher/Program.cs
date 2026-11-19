@@ -49,7 +49,11 @@ namespace DragonBreak { internal static class Program {
             if (!File.Exists(Path.Combine(root, "tools", "modops.py"))) {
                 MessageBox.Show("DragonBreak.exe must be beside tools\\modops.py.", "Dragon Break Workshop");
                 return 2; }
-            if (installMode) return StartupTask.Install(root); if (!detached) StartupTask.PrepareProcess(root, serviceMode); if (serviceMode && !detached && JobEscape.Relaunch()) return 0; bool owner; // detached: the scheduler copy already repaired the task, take the mutex at once
+            if (installMode) return StartupTask.Install(root);
+            if (serviceMode && !JobEscape.CanStartService(detached)) return 2;
+            if (!detached) StartupTask.PrepareProcess(root, serviceMode);
+            if (serviceMode && !detached && JobEscape.RelaunchUnmanaged()) return 0;
+            bool owner;
             using (var mutex = new System.Threading.Mutex(true, serviceMode ?
                     StartupTask.ServiceMutex : @"Local\DragonBreak-Launcher", out owner)) {
                 if (!owner) { if (!serviceMode) PostMessage(new IntPtr(65535), ActivateMessage, IntPtr.Zero, IntPtr.Zero); return 0; }
