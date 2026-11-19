@@ -4884,7 +4884,7 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
         mo2 = subprocess.Popen(command, cwd=ctx.mo2)
         deadline = time.monotonic() + 90
         if managed:
-            owned_game = st.ManagedSkyrimProcess(mo2)
+            owned_game = st.ManagedSkyrimProcess(mo2, ctx.game)
             while time.monotonic() < deadline:
                 require_desktop_lease("worldqa_wait_for_game")
                 current = st.skyrim_pids() - original_pids

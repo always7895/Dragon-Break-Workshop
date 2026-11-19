@@ -2428,58 +2428,123 @@ def _windows_process_api():
     kernel.TerminateProcess.restype = wintypes.BOOL
     kernel.GetProcessTimes.argtypes = (wintypes.HANDLE,) + (ctypes.POINTER(wintypes.FILETIME),) * 4
     kernel.GetProcessTimes.restype = wintypes.BOOL
+    kernel.QueryFullProcessImageNameW.argtypes = (
+        wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD))
+    kernel.QueryFullProcessImageNameW.restype = wintypes.BOOL
     return kernel
 
 
-def _process_start_time(kernel, handle):
+def _process_lifetime(kernel, handle):
     from ctypes import wintypes
 
     times = [wintypes.FILETIME() for _ in range(4)]
     if not kernel.GetProcessTimes(handle, *(ctypes.byref(t) for t in times)):
         raise ctypes.WinError(ctypes.get_last_error())
-    return (times[0].dwHighDateTime << 32) | times[0].dwLowDateTime
+    return tuple((stamp.dwHighDateTime << 32) | stamp.dwLowDateTime for stamp in times[:2])
+
+
+def _process_start_time(kernel, handle):
+    return _process_lifetime(kernel, handle)[0]
+
+
+def _process_image_path(kernel, handle):
+    from ctypes import wintypes
+
+    name = ctypes.create_unicode_buffer(32768)
+    size = wintypes.DWORD(len(name))
+    if not kernel.QueryFullProcessImageNameW(handle, 0, name, ctypes.byref(size)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    return Path(name.value).resolve()
 
 
 class ManagedSkyrimProcess:
     """Bind cleanup to a Skyrim process object descended from the actual MO2 Popen."""
 
-    def __init__(self, mo2):
+    def __init__(self, mo2, game_dir):
         self.mo2 = mo2  # Popen keeps the original MO2 process handle alive.
+        self._game = (Path(game_dir) / "SkyrimSE.exe").resolve()
         self.pid = None
         self._handle = None
         self._kernel = _windows_process_api()
+        self._descendants = {}
+        self._lock = threading.Lock()
+        self._watch_stop = threading.Event()
+        self._watcher = threading.Thread(target=self._watch_lineage, daemon=True)
+        self._watcher.start()
+
+    def _watch_lineage(self):
+        # SKSE can exit before the caller's first Skyrim PID enumeration.
+        # Keep verified intermediary handles from the launch onward.
+        while not self._watch_stop.is_set():
+            try:
+                with self._lock:
+                    if self._watch_stop.is_set():
+                        return
+                    self._capture_lineage()
+            except OSError:
+                pass  # A failed snapshot proves nothing. The next one may succeed.
+            self._watch_stop.wait(0.025)
+
+    def _capture_lineage(self):
+        children = defaultdict(list)
+        for pid, parent in _windows_process_parents().items():
+            if pid != self.mo2.pid and pid not in self._descendants:
+                children[parent].append(pid)
+        pending = [(self.mo2.pid, int(self.mo2._handle)), *self._descendants.items()]
+        while pending:
+            parent, parent_handle = pending.pop()
+            for pid in children.get(parent, ()):
+                handle = self._kernel.OpenProcess(0x101000, False, pid)
+                if not handle:
+                    continue
+                try:
+                    # Refresh the parent relationship after opening the exact object.
+                    if _windows_process_parents().get(pid) != parent:
+                        continue
+                    child_time = _process_start_time(self._kernel, handle)
+                    parent_state = self._kernel.WaitForSingleObject(parent_handle, 0)
+                    if parent_state not in (0, 0x102):
+                        continue
+                    parent_time, parent_exit = _process_lifetime(self._kernel, parent_handle)
+                    # The exit FILETIME is defined only after the parent signals.
+                    if parent_time < child_time and (parent_state == 0x102 or child_time <= parent_exit):
+                        self._descendants[pid] = handle
+                        pending.append((pid, handle))
+                        handle = None
+                except OSError:
+                    continue
+                finally:
+                    if handle is not None:
+                        self._kernel.CloseHandle(handle)
 
     def observe(self, pids):
-        if self._handle is not None:
+        if not pids:
             return
-        root_time = _process_start_time(self._kernel, int(self.mo2._handle))
-        for pid in sorted(pids):
-            held = []
-            try:
-                # Pin the candidate before reading its parent chain. Never use
-                # the candidate's PID for termination after this point.
+        with self._lock:
+            if self._watch_stop.is_set():
+                return
+            if not pids <= self._descendants.keys():
+                self._capture_lineage()
+            for pid in sorted(pids & self._descendants.keys()):
+                # Upgrade rights only after proving lineage, and confirm the
+                # termination handle refers to the observed Skyrim generation.
                 handle = self._kernel.OpenProcess(0x101001, False, pid)
                 if not handle:
                     continue
-                held.append(handle)
-                parents = _windows_process_parents()
-                child_time = _process_start_time(self._kernel, handle)
-                ancestor = parents.get(pid)
-                while ancestor and child_time >= root_time:
-                    if ancestor == self.mo2.pid:
-                        self.pid, self._handle = pid, held.pop(0)
+                try:
+                    if (_process_start_time(self._kernel, handle) ==
+                            _process_start_time(self._kernel, self._descendants[pid])
+                            and _process_image_path(self._kernel, handle) == self._game
+                            and self._kernel.WaitForSingleObject(handle, 0) == 0x102):
+                        self.pid, self._handle = pid, handle
+                        handle = None
+                        self._watch_stop.set()
                         return
-                    parent_handle = self._kernel.OpenProcess(0x101000, False, ancestor)
-                    if not parent_handle:
-                        break
-                    held.append(parent_handle)
-                    parent_time = _process_start_time(self._kernel, parent_handle)
-                    if parent_time >= child_time:
-                        break
-                    child_time, ancestor = parent_time, parents.get(ancestor)
-            finally:
-                for handle in held:
-                    self._kernel.CloseHandle(handle)
+                except OSError:
+                    continue
+                finally:
+                    if handle is not None:
+                        self._kernel.CloseHandle(handle)
 
     def launch_identities(self):
         """Report the exact process objects this launch knows for recovery."""
@@ -2507,9 +2572,15 @@ class ManagedSkyrimProcess:
             raise OSError("Owned Skyrim process did not exit")
 
     def close(self):
-        if self._handle is not None:
-            self._kernel.CloseHandle(self._handle)
-            self._handle = None
+        self._watch_stop.set()
+        self._watcher.join()
+        with self._lock:
+            for handle in self._descendants.values():
+                self._kernel.CloseHandle(handle)
+            self._descendants.clear()
+            if self._handle is not None:
+                self._kernel.CloseHandle(self._handle)
+                self._handle = None
 
 
 def _grass_windows_descendant_handles(root_pid):
@@ -3608,7 +3679,7 @@ def live_soak_probe(ctx, *, minutes=6, qa_save=None):
         managed = require_desktop_lease("soak_launch") is not None
         mo2 = subprocess.Popen(command, cwd=ctx.mo2)
         if managed:
-            owned = ManagedSkyrimProcess(mo2)
+            owned = ManagedSkyrimProcess(mo2, ctx.game)
         deadline = time.monotonic() + 90
         while time.monotonic() < deadline and not game_running():
             require_desktop_lease("soak_wait_for_game")

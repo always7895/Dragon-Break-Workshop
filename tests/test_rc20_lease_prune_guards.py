@@ -899,6 +899,63 @@ class LaunchInputAndFocusLeaseTests(unittest.TestCase):
             fake_mo2.terminate.assert_called_once()
 
 
+class ManagedSkyrimProcessTests(unittest.TestCase):
+    def test_retains_exited_loader_until_skyrim_can_be_owned(self):
+        live = {10: 1, 20: 10}
+        lifetimes = {100: (1, 1), 200: (2, 0), 300: (3, 0), 301: (3, 0)}
+        game_dir = Path.cwd() / "game"
+        kernel = mock.Mock()
+        kernel.OpenProcess.side_effect = lambda access, _, pid: pid * 10 + (access & 1) if pid in live else None
+        kernel.WaitForSingleObject.side_effect = lambda handle, _: 0 if handle == 200 and 20 not in live else 0x102
+        with (mock.patch.object(modops_stability, "_windows_process_api", return_value=kernel),
+              mock.patch.object(modops_stability.threading, "Thread"),
+              mock.patch.object(modops_stability, "_windows_process_parents", side_effect=lambda: dict(live)),
+              mock.patch.object(modops_stability, "_process_lifetime", side_effect=lambda _, handle: lifetimes[handle]),
+              mock.patch.object(modops_stability, "_process_image_path") as image_path):
+            game = modops_stability.ManagedSkyrimProcess(SimpleNamespace(pid=10, _handle=100), game_dir)
+            try:
+                game._capture_lineage()
+                self.assertEqual({20: 200}, game._descendants)
+                live.pop(20)
+                live[30] = 20
+                lifetimes[200] = (2, 4)
+                image_path.return_value = game_dir.with_name("other") / "SkyrimSE.exe"
+                game.observe({30})
+                self.assertIsNone(game.pid)
+                image_path.return_value = (game_dir / "SkyrimSE.exe").resolve()
+                game.observe({30})
+                self.assertEqual(30, game.pid)
+                self.assertEqual({"pid": 30, "start_filetime": 3}, game.launch_identities()["game"])
+                self.assertTrue(game._watch_stop.is_set())
+            finally:
+                game.close()
+        self.assertCountEqual(kernel.CloseHandle.call_args_list,
+                              [mock.call(200), mock.call(300), mock.call(301), mock.call(301)])
+
+    def test_rejects_game_created_after_the_observed_parent_exited(self):
+        live = {10: 1, 20: 10}
+        lifetimes = {100: (1, 0), 200: (2, 0), 300: (5, 0)}
+        kernel = mock.Mock()
+        kernel.OpenProcess.side_effect = lambda access, _, pid: pid * 10 + (access & 1) if pid in live else None
+        kernel.WaitForSingleObject.side_effect = lambda handle, _: 0 if handle == 200 and 20 not in live else 0x102
+        with (mock.patch.object(modops_stability, "_windows_process_api", return_value=kernel),
+              mock.patch.object(modops_stability.threading, "Thread"),
+              mock.patch.object(modops_stability, "_windows_process_parents", side_effect=lambda: dict(live)),
+              mock.patch.object(modops_stability, "_process_lifetime", side_effect=lambda _, handle: lifetimes[handle])):
+            game = modops_stability.ManagedSkyrimProcess(SimpleNamespace(pid=10, _handle=100), Path.cwd())
+            try:
+                game._capture_lineage()
+                live.pop(20)
+                live[30] = 20
+                lifetimes[200] = (2, 4)
+                game.observe({30})
+                self.assertIsNone(game.pid)
+                self.assertNotIn(mock.call(0x101001, False, 30), kernel.OpenProcess.call_args_list)
+            finally:
+                game.close()
+        self.assertCountEqual(kernel.CloseHandle.call_args_list, [mock.call(300), mock.call(200)])
+
+
 class ManagedSessionResultTests(FakeMO2, unittest.TestCase):
     def test_play_lease_loss_receipts_track_pending_boot_and_delivered_game(self):
         for phase in ("waiting_for_pid", "guardian_in_boot", "after_handoff", "guardian_during_detach"):

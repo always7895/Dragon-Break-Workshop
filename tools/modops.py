@@ -3130,7 +3130,7 @@ def launch(ctx: Context, timeout=180, keep_open=False, *, play_session=False):
 
     try:
         if managed:
-            owned_game = ManagedSkyrimProcess(mo2)
+            owned_game = ManagedSkyrimProcess(mo2, ctx.game)
         deadline = time.monotonic() + timeout
         started = set()
         while time.monotonic() < deadline:
