@@ -88,7 +88,7 @@ class MenuStallFlow(unittest.TestCase):
                        self.ctx.profile_dir, self.ctx.backup):
             folder.mkdir(parents=True)
 
-    def simulate(self, screen="menu", *, signal=False):
+    def simulate(self, screen="menu", *, signal=False, native_arrival=None):
         clock = Clock()
         game = {"started": False, "console_open": False, "typed": []}
         sent = []
@@ -158,7 +158,12 @@ class MenuStallFlow(unittest.TestCase):
             frame["path"] = str(path)
             return frame
 
-        def activity(ctx, since, *, coc_at=None):
+        def activity(ctx, since, *, coc_at=None, include_coc_second=False):
+            if native_arrival is not None and include_coc_second and clock.now >= 35:
+                command = 1762000005.0
+                return {"signal": "papyrus_activity", "verified": False, "coc_at": command,
+                        "burst_at": command, "burst_lines": 568, "followup_at": command + 30,
+                        "followup_delay": 30}
             if signal and game.get("resend") and clock.now >= 150:
                 return {"signal": "papyrus_activity", "verified": False,
                         "coc_at": coc_at, "burst_at": coc_at + 3,
@@ -217,6 +222,14 @@ class MenuStallFlow(unittest.TestCase):
             return dict(fake_walk)
         window = {"source": "IsHungAppWindow", "window_found": True,
                   "hung": screen == "hung"}
+        native = mock.Mock(cleanup=mock.Mock(return_value=[]),
+                           restore=mock.Mock(return_value={"status": "VERIFIED"}))
+        native.request.return_value = {
+            "pid": 4242, "schema": "modops.qa-control.v1", "command": "state",
+            "request_id": "a" * 32, "ok": True, "ready": native_arrival is True,
+            "control_map_present": True, "movement_controls_enabled": True,
+            "menu_blocked": False, "first_person": False, "third_person": True,
+        }
         with contextlib.ExitStack() as stack:
             for target, name, value in (
                     (wq, "time", clock),
@@ -224,8 +237,7 @@ class MenuStallFlow(unittest.TestCase):
                     (modops, "skyrim_running", lambda: game["started"]),
                     (wq, "SignalWatch", Watch),
                     (wq, "InputSender", Sender),
-                    (wq, "NativeQAControl", mock.Mock(return_value=mock.Mock(
-                        cleanup=mock.Mock(return_value=[]), restore=mock.Mock(return_value={"status": "VERIFIED"})))),
+                    (wq, "NativeQAControl", mock.Mock(return_value=native)),
                     (wq, "run_action_qa", lambda *a, **kw: {"status": "PASS"}),
                     (wq, "protect_qa_player", lambda *a, **kw: {"status": "SENT", "command": "prepare"}),
                     (wq, "coc_plugin_evidence", lambda *a: {"loaded": True}),
@@ -254,6 +266,11 @@ class MenuStallFlow(unittest.TestCase):
             stack.enter_context(mock.patch("modops_ime.GameImeGuard", Ime))
             wq._run(self.ctx, st, res, walk_seconds=8, idle_seconds=5,
                     screenshots=True, run_dir=self.ctx.profile_dir)
+        if native_arrival is not None:
+            native.request.assert_any_call("state", timeout=1.0)
+            native.cleanup.assert_called_once_with()
+            if not native_arrival:
+                native.restore.assert_not_called()
         return res, sent, shots, clock
 
     def test_resend_once_after_120_then_pass_and_samples(self):
@@ -561,6 +578,20 @@ class MenuStallFlow(unittest.TestCase):
                                  (out["status"], out["reason"]))
                 self.assertNotIn("coc_resend", out["evidence"])
                 self.assertEqual([], sent)
+
+    def test_same_second_burst_runs_world_checks_only_after_native_arrival(self):
+        for ready in (False, True):
+            with self.subTest(ready=ready):
+                out, sent, _, _ = self.simulate("command_loading", native_arrival=ready)
+                self.assertEqual([], sent)
+                self.assertNotIn("coc_resend", out["evidence"])
+                if ready:
+                    self.assertEqual(("PASS", "WORLD_PASS"), (out["status"], out["reason"]))
+                    self.assertEqual(4242, out["evidence"]["papyrus_activity"]["native_state"]["pid"])
+                    self.assertEqual("DONE", out["walk"]["status"])
+                else:
+                    self.assertEqual(("UNVERIFIED", "LOADING_STALL"), (out["status"], out["reason"]))
+                    self.assertNotIn("papyrus_activity", out["evidence"])
 
     def test_command_already_executed_skips_resend(self):
         out, sent, _, _ = self.simulate("command_loading")
