@@ -297,11 +297,32 @@ def _validate_lease_state(state: object, now: float) -> dict:
 
 
 def _desktop_fence_path(session_id: int) -> Path:
-    # Resolve the account's Windows known folder, independently of the caller's env.
+    # The rehearsal redirects its process profile. Use the actual account token
+    # so the Windows known folder still matches the desktop lease holder.
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    advapi = ctypes.WinDLL("advapi32", use_last_error=True)
     shell = ctypes.WinDLL("shell32", use_last_error=True)
+    get_process = kernel.GetCurrentProcess
+    get_process.argtypes = ()
+    get_process.restype = wintypes.HANDLE
+    close_handle = kernel.CloseHandle
+    close_handle.argtypes = (wintypes.HANDLE,)
+    close_handle.restype = wintypes.BOOL
+    open_token = advapi.OpenProcessToken
+    open_token.argtypes = (wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE))
+    open_token.restype = wintypes.BOOL
+    known_folder = shell.SHGetFolderPathW
+    known_folder.argtypes = (wintypes.HWND, ctypes.c_int, wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR)
+    known_folder.restype = wintypes.LONG
+
     folder = ctypes.create_unicode_buffer(260)
-    if shell.SHGetFolderPathW(None, 0x001c, None, 0, folder) != 0:
-        raise DesktopLeaseError("Cannot resolve Windows Local AppData")
+    token = wintypes.HANDLE()
+    _checked_win32(open_token(get_process(), 0x000C, ctypes.byref(token)))  # TOKEN_QUERY | TOKEN_IMPERSONATE
+    try:
+        if known_folder(None, 0x001C, token, 0, folder) != 0:
+            raise DesktopLeaseError("Cannot resolve Windows Local AppData")
+    finally:
+        _checked_win32(close_handle(token))
     return (Path(folder.value) / "DragonBreak" / "desktop-leases" /
             f".desktop-lease-session-{session_id}.json")
 

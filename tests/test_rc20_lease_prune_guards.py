@@ -154,6 +154,31 @@ def _clear_dbw_env() -> dict[str, str]:
 
 
 class LeaseGuardTests(unittest.TestCase):
+    @unittest.skipUnless(os.name == "nt", "Windows account folders")
+    def test_rehearsal_profile_redirection_preserves_the_physical_session_fence(self):
+        code = (
+            "import json, sys; sys.path.insert(0, sys.argv[1]); "
+            "from modops_shared import _desktop_fence_path; "
+            "print(json.dumps(str(_desktop_fence_path(1))))"
+        )
+
+        def fence(env):
+            output = subprocess.check_output(
+                [sys.executable, "-B", "-I", "-c", code, str(TOOLS_DIR)],
+                env=env, encoding="utf-8", timeout=10,
+            )
+            return Path(json.loads(output))
+
+        original = fence(os.environ)
+        with tempfile.TemporaryDirectory() as directory:
+            profile = Path(directory) / "sandbox-user"
+            local = profile / "AppData" / "Local"
+            local.mkdir(parents=True)
+            redirected = {**os.environ, "USERPROFILE": str(profile), "LOCALAPPDATA": str(local),
+                          "APPDATA": str(local.parent / "Roaming")}
+            self.assertEqual(fence(redirected), original)
+            self.assertNotEqual(original.parents[2], local)
+
     def test_inert_when_lease_env_unset(self):
         with mock.patch.dict(os.environ, _clear_dbw_env(), clear=True):
             self.assertIsNone(modops_shared.require_desktop_lease("noop"))
