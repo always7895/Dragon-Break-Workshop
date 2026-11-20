@@ -56,6 +56,7 @@ import zlib
 from pathlib import Path
 
 from modops_shared import DesktopLeaseError, atomic_replace_bytes, hash_file, require_desktop_lease
+from modops_size import SMOKE
 
 # ---- scenario -------------------------------------------------------------------------------
 
@@ -3237,12 +3238,14 @@ def coc_command_time(ctx, since):
     return None
 
 
-def papyrus_activity_signal(ctx, since, *, coc_at=None, threshold=25, include_coc_second=False):
+def papyrus_activity_signal(ctx, since, *, coc_at=None, threshold=25,
+                            include_coc_second=False, allow_pending_followup=False):
     """True only after COC, a dense initialization burst and script lines 20+ s later.
 
     The Papyrus line's own timestamp is used, not the host polling time.
-    Native COC and Papyrus have whole-second log timestamps. Callers that
-    include the COC second must separately verify current native world state.
+    With allow_pending_followup, return a real burst with followup_at=None
+    only when a complete signal is absent. Including the COC second still
+    requires callers to separately verify current native world state.
     """
     coc_at = coc_at if coc_at is not None else coc_command_time(ctx, since)
     if coc_at is None:
@@ -3259,8 +3262,10 @@ def papyrus_activity_signal(ctx, since, *, coc_at=None, threshold=25, include_co
         instant = _line_epoch(raw)
         if instant is not None and (instant > coc_at or include_coc_second and instant == coc_at):
             seconds.append(instant)
-    if len(seconds) < threshold + 1:
+    minimum = threshold if allow_pending_followup else threshold + 1
+    if len(seconds) < minimum:
         return None
+    pending = None
     for i, stamp in enumerate(seconds):
         if stamp - coc_at > 120:
             break
@@ -3270,12 +3275,65 @@ def papyrus_activity_signal(ctx, since, *, coc_at=None, threshold=25, include_co
         if j - i < threshold:
             continue
         late = next((value for value in seconds[j:] if value >= stamp + 20), None)
+        burst = {"signal": "papyrus_activity", "coc_at": coc_at,
+                 "burst_at": stamp, "burst_lines": j - i, "followup_at": late,
+                 "followup_delay": None if late is None else round(late - stamp, 2),
+                 "verified": False}
         if late is not None:
-            return {"signal": "papyrus_activity", "coc_at": coc_at,
-                    "burst_at": stamp, "burst_lines": j - i,
-                    "followup_at": late, "followup_delay": round(late - stamp, 2),
-                    "verified": False}
-    return None
+            return burst
+        if allow_pending_followup and pending is None:
+            pending = burst
+    return pending
+
+
+def _single_executed_coc(commands):
+    if not isinstance(commands, list) or len(commands) != 1 or not isinstance(commands[0], dict):
+        return None
+    row = commands[0]
+    line = row.get("line")
+    at = row.get("at")
+    if (not isinstance(line, str) or type(at) not in (int, float) or
+            (type(at) is float and not math.isfinite(at))):
+        return None
+    stamp = _COC_STAMP.match(line)
+    submitted = re.search(
+        r"^\[[^\]]+\](?:[ \t]+\[[^\]]+\])*[ \t]+event=COC_SUBMITTED[ \t]+"
+        r"command\[coc riverwood\][ \t]+execute\[true\](?:[ \t]+tid=\d+)?[ \t]*$",
+        line, re.IGNORECASE)
+    if stamp is None or submitted is None:
+        return None
+    try:
+        logged_at = dt.datetime.strptime(stamp.group(1), "%Y-%m-%d %H:%M:%S").timestamp()
+    except (ValueError, OverflowError, OSError):
+        return None
+    return at if at == logged_at else None
+
+
+def _smoke_papyrus_followup(ctx, since, read_state, guard, pid):
+    """Prove continued smoke-world readiness after a real initialization burst."""
+    command_at = _single_executed_coc(coc_command_rows(ctx, since))
+    if command_at is None or command_at + 1.5 < since:
+        return None
+    burst = papyrus_activity_signal(ctx, since, coc_at=command_at, allow_pending_followup=True)
+    if burst is None or burst["followup_at"] is not None:
+        return burst
+    try:
+        guard()
+        started = time.time()
+        if started - burst["burst_at"] < 20:
+            return None
+        require_desktop_lease("worldqa_smoke_followup")
+        reply = read_state()
+        require_desktop_lease("worldqa_smoke_followup")
+        guard()
+    except (NativeQAError, ForegroundLost, OSError, ValueError):
+        return None
+    followed = time.time()
+    if not qa_native_world_observed(reply, pid) or not 0 <= followed - started <= 3:
+        return None
+    return dict(burst, followup_at=followed, followup_delay=round(followed - burst["burst_at"], 2),
+                followup_source="native_state", native_followup_started_at=started,
+                native_followup_state=reply)
 
 
 def calibration_sample(ctx, st, pid, launched):
@@ -3928,8 +3986,23 @@ def evaluate_world_calibration(world, *, archival_replay=False):
     startup = world.get("startup") or {}
     same_second_observed = (source == COC_LOG and burst_at == command
                             and qa_native_world_observed(activity.get("native_state"), startup.get("pid")))
+    followup_source = activity.get("followup_source", "papyrus")
+    native_started = num(activity.get("native_followup_started_at"))
+    profile_size = evidence.get("profile_size")
+    native_fields = {"native_followup_state", "native_followup_started_at", "native_coc_commands_at_idle"}
+    native_followup_ok = (
+        (followup_source == "papyrus" and native_fields.isdisjoint(activity)) or (
+            followup_source == "native_state" and type(profile_size) is int and profile_size == SMOKE
+            and source == COC_LOG and not resend_sent
+            and burst_at is not None and command is not None and burst_at > command
+            and _single_executed_coc(activity.get("native_coc_commands_at_idle")) == command
+            and followup is not None and native_started is not None and
+            native_started - burst_at >= 20 and 0 <= followup - native_started <= 3 and
+            qa_native_world_observed(activity.get("native_followup_state"), startup.get("pid"))
+        )
+    )
     papyrus_ok = (
-        activity.get("signal") == "papyrus_activity" and fresh and
+        activity.get("signal") == "papyrus_activity" and fresh and native_followup_ok and
         type(lines) is int and lines >= 25 and burst_at is not None and
         followup is not None and (burst_at > command or same_second_observed) and
         followup - burst_at >= 20 and
@@ -3939,10 +4012,11 @@ def evaluate_world_calibration(world, *, archival_replay=False):
     check("papyrus_burst_followup", papyrus_ok,
           {"burst_lines": lines, "burst_at": burst_at,
            "followup_at": followup, "same_second_native_observation": same_second_observed,
+           "followup_source": followup_source,
            "delay_s": None if burst_at is None or followup is None
            else round(followup - burst_at, 2)},
           ">=25 lines after COC, or within its second with native in-world proof; "
-          "another script line >=20s later by world_signal")
+          "a script line or guarded smoke native-world observation >=20s later by world_signal")
     walk = world.get("walk") or {}
     walk_ok = (walk.get("status") == "DONE" and walk.get("refused") is False and
                type(walk.get("actions")) is int and walk["actions"] > 0 and
@@ -4944,8 +5018,11 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
                  advisor_in_flight=advisor.in_flight if advisor is not None else None))
         state["sampled"] = time.monotonic()
 
-    def record_resend_coc_at_idle():
-        """Re-read COC log at idle_end; retain stamped command rows and any late reload."""
+    def record_coc_at_idle():
+        """Re-read the owned COC log to rule out a second world entry."""
+        activity = evidence.get("papyrus_activity") or {}
+        if activity.get("followup_source") == "native_state":
+            activity["native_coc_commands_at_idle"] = coc_command_rows(ctx, state["launched"])
         resend = evidence.get("coc_resend") or {}
         if (resend.get("result") or {}).get("status") != "SENT":
             return
@@ -5183,6 +5260,10 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
         res["stage"] = "world"
         state["phase"] = "world_wait"
         watch = state["watch"]
+        profile_size = getattr(ctx, "_size_selected", None)
+        smoke = type(profile_size) is int and profile_size == SMOKE
+        if smoke:
+            evidence["profile_size"] = profile_size
         activity = None
         last_activity_check = float("-inf")
         def world_activity():
@@ -5207,6 +5288,13 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
                         if not qa_native_world_observed(reply, state["pid"]):
                             return False
                         observed["native_state"] = reply
+                if observed is None and manual_at is None and smoke:
+                    if native is None:
+                        native = NativeQAControl(ctx, state["pid"])
+                    observed = _smoke_papyrus_followup(
+                        ctx, state["launched"],
+                        lambda: native.request("state", timeout=1.0, guard=_native_poll_guard(sender.guard)),
+                        sender.guard, state["pid"])
                 activity = observed
             return activity is not None
         menu_start = time.monotonic()
@@ -5348,7 +5436,7 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
                         return
                     sample("final")
                     mark("idle_end")
-                    record_resend_coc_at_idle()
+                    record_coc_at_idle()
                     res.update(process_alive=True)
                     finish_papyrus(no_foreground=True)  # no walk/frames: never PASS
                     return
@@ -5444,7 +5532,7 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
         sample("final")
         skylink_sample("idle")
         mark("idle_end")
-        record_resend_coc_at_idle()
+        record_coc_at_idle()
         if activity_mode:
             evidence.setdefault("calibration", {})["window"] = (
                 owned_skyrim_window_hung(state["pid"]))

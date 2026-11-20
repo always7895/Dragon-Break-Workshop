@@ -2840,6 +2840,103 @@ class WorldCalibrationSmoke(WorldQaSmoke):
         self.assertIsNone(wq.papyrus_activity_signal(self.ctx, since,
                           coc_at=since + 1))
 
+    @staticmethod
+    def _quiet_smoke_native_state():
+        return {"pid": 4321, "schema": "modops.qa-control.v1", "command": "state",
+                "request_id": "a" * 32, "ok": True, "ready": True,
+                "control_map_present": True, "movement_controls_enabled": True,
+                "menu_blocked": False, "first_person": False, "third_person": True}
+
+    @staticmethod
+    def _quiet_smoke_coc(at):
+        stamp = dt.datetime.fromtimestamp(at).strftime("%Y-%m-%d %H:%M:%S")
+        return {"at": at, "line": f"[{stamp}] [info] event=COC_SUBMITTED command[coc riverwood] execute[true]"}
+
+    def test_quiet_smoke_burst_waits_twenty_seconds_for_guarded_native_readback(self):
+        since = float(int(time.time()) - 100)
+        command_at, burst_at = since + 17, since + 21
+        log = self.ctx.ini / "Logs" / "Script" / "Papyrus.0.log"
+        log.parent.mkdir(parents=True, exist_ok=True)
+        stamp = dt.datetime.fromtimestamp(burst_at).strftime("%m/%d/%Y - %I:%M:%S%p")
+        log.write_text(f"[{stamp}] a script initialized\n" * 25, encoding="utf-8")
+        self.assertIsNone(wq.papyrus_activity_signal(self.ctx, since, coc_at=command_at))
+        reply = self._quiet_smoke_native_state()
+        command = self._quiet_smoke_coc(command_at)
+        read, guard = mock.Mock(return_value=reply), mock.Mock()
+        with mock.patch.object(wq, "coc_command_rows", return_value=[command]), \
+             mock.patch.object(wq, "require_desktop_lease", return_value=None):
+            with mock.patch.object(wq.time, "time", return_value=burst_at + 19.9):
+                self.assertIsNone(wq._smoke_papyrus_followup(self.ctx, since, read, guard, 4321))
+            read.assert_not_called()
+            with mock.patch.object(wq.time, "time", side_effect=[burst_at + 20, burst_at + 20.5]):
+                proof = wq._smoke_papyrus_followup(self.ctx, since, read, guard, 4321)
+        read.assert_called_once_with()
+        refused_read = mock.Mock()
+        with mock.patch.object(wq, "coc_command_rows", return_value=[command]), \
+             mock.patch.object(wq, "require_desktop_lease", side_effect=wq.DesktopLeaseError("lost lease")), \
+             mock.patch.object(wq.time, "time", return_value=burst_at + 20):
+            with self.assertRaisesRegex(wq.DesktopLeaseError, "lost lease"):
+                wq._smoke_papyrus_followup(self.ctx, since, refused_read, guard, 4321)
+        refused_read.assert_not_called()
+        self.assertEqual(proof["followup_source"], "native_state")
+        self.assertEqual(proof["followup_at"], burst_at + 20.5)
+        self.assertEqual(proof["burst_lines"], 25)
+        self.assertEqual(proof["native_followup_state"], reply)
+        with mock.patch.object(wq, "coc_command_rows", return_value=[command, command]):
+            self.assertIsNone(wq._smoke_papyrus_followup(
+                self.ctx, since, mock.Mock(side_effect=AssertionError("duplicate COC")),
+                mock.Mock(), 4321))
+
+    def test_quiet_smoke_calibration_checks_fresh_state_from_the_same_game(self):
+        for field, value in ((None, None), ("pid", 4322), ("menu_blocked", True),
+                             ("request_id", "unbound"), ("movement_controls_enabled", False),
+                             ("native_followup_started_at", 1700000037),
+                             ("native_coc_commands_at_idle", []), ("native_event", "COC_SUBMITTED_FAILED"),
+                             ("native_log_timestamp", 1700000016), ("native_recorded_timestamp", 10**400),
+                             ("profile_size", 1000),
+                             ("profile_size", None), ("profile_size", False)):
+            with self.subTest(field=field):
+                data = self.world_fixture()
+                data["startup"] = {"pid": 4321}
+                data["evidence"]["profile_size"] = 0
+                activity = data["evidence"]["papyrus_activity"]
+                reply = self._quiet_smoke_native_state()
+                command = self._quiet_smoke_coc(activity["coc_at"])
+                activity.update(followup_source="native_state", native_followup_state=reply,
+                                native_followup_started_at=activity["burst_at"] + 20,
+                                native_coc_commands_at_idle=[command])
+                if field == "native_event":
+                    command["line"] = command["line"].replace("COC_SUBMITTED", value)
+                elif field == "native_log_timestamp":
+                    command["line"] = self._quiet_smoke_coc(value)["line"]
+                elif field == "native_recorded_timestamp":
+                    command["at"] = value
+                elif field == "profile_size":
+                    data["evidence"][field] = value
+                elif field in ("native_followup_started_at", "native_coc_commands_at_idle"):
+                    activity[field] = value
+                elif field is not None:
+                    reply[field] = value
+                decision = wq.evaluate_world_calibration(data)
+                self.assertEqual(decision["checks"]["papyrus_burst_followup"]["passed"], field is None)
+                self.assertEqual(decision["status"], "PASS" if field is None else "UNVERIFIED")
+
+    def test_quiet_smoke_replay_cannot_relabel_native_followup_as_script_activity(self):
+        for source in (None, "papyrus"):
+            with self.subTest(source=source):
+                data = self.world_fixture()
+                data["startup"] = {"pid": 4321}
+                data["evidence"]["profile_size"] = 1000
+                activity = data["evidence"]["papyrus_activity"]
+                activity.update(native_followup_state=self._quiet_smoke_native_state(),
+                                native_followup_started_at=activity["burst_at"] + 20,
+                                native_coc_commands_at_idle=[])
+                if source is not None:
+                    activity["followup_source"] = source
+                result = wq.evaluate_world_calibration(data)
+                self.assertFalse(result["checks"]["papyrus_burst_followup"]["passed"])
+                self.assertEqual(result["status"], "UNVERIFIED")
+
     def test_same_second_coc_requires_matching_native_world_state(self):
         data = self.world_fixture()
         data['startup'] = {'pid': 4321}
