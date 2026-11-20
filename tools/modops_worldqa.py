@@ -1080,6 +1080,24 @@ def _postload_console_panel_proof(frame):
             "panel_detected": bool(panel)}
 
 
+def _postload_console_proof(frame, pid, read_state, guard):
+    panel = _postload_console_panel_proof(frame)
+    if read_state is None:
+        return panel
+    proof = {"closed": False, "reason": "POSTLOAD_NATIVE_STATE_UNVERIFIED",
+             "method": "native_world_state", "panel_diagnostic": panel}
+    try:
+        state = read_state()
+        require_desktop_lease("worldqa_postload_state")
+        guard()
+    except (NativeQAError, ForegroundLost, OSError, ValueError) as exc:
+        return dict(proof, error=str(exc))
+    proof["native_state"] = state
+    if qa_native_world_observed(state, pid):
+        proof.update(closed=True, reason="CLOSED_VERIFIED")
+    return proof
+
+
 _QA_MODAL_ANCHOR = base64.b64decode(
     "CQcEAwIDAwMEBwYEBAMEBAUFBgYEAwQEHgYFAwECAgMFCAo8Ojk6BAQEBQUEBAQFBgUGBAICBAMDBgRENGcDAwMDBAQEAwQGKk9PTk5OTk5OTk5OT05OT05OTk9OTk8qBgUEAztBBD5CLgQFBIEGQkJ4gQUEAwYGBoIEYgIDwEJCgHqBVL2BBQSB/wpDGgYFBAUEAwICAgICAgQEAwIEBAMCAgQGBAQFAgPAgQK5wEJ4gUQj/4IDBAMDBQYFBAQGAQExAQEBAgIDBAQEFwUEBAMCAwQDBAQFAgIBAQECAgICAgMEBAQEBAQDBAYEBAQEAwICAgICAgICAgICAgIDAgIDAwUEAwQGAgICAgICAgICAgICAgICAgICAwQEBAMCAgICAgECAgICAgICAgIDAwICAwQDAgMEISk3OzIiHiI5PCgYLT86MBsfIz89IBgaAAAAAAAAAAAAAAAAAAAAAAAAAhIHAQMGAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAM")
 _QA_SAVE_REFUSAL_ANCHOR = base64.b64decode(
@@ -2550,7 +2568,7 @@ def run_save_load_check(ctx, sender, pid, *, health_check, process_alive,
                         load_timeout=SAVE_CHECK_LOAD_TIMEOUT,
                         post_seconds=SAVE_CHECK_POST_SECONDS, closed_world_reference=None,
                         run_dir=None, launched_at=None, pre_save_state=None, pre_save_restored=False,
-                        history_checkpoint=None):
+                        post_load_state=None, history_checkpoint=None):
     """One in-process, fail-closed save/load probe; no second launch or other save edits.
 
     Injected callbacks make every path testable without Windows, MO2 or Skyrim.
@@ -2777,13 +2795,13 @@ def run_save_load_check(ctx, sender, pid, *, health_check, process_alive,
         result["screenshot_after_load"] = first
         if not _save_check_world_frame(first):
             return stop("FAIL", "POSTLOAD_WORLD_FRAME_UNVERIFIED")
-        # Post-load gameplay can differ from the pre-load scene. Judge the
-        # console solely by the current bottom panel and separator signature.
-        first_closed = _postload_console_panel_proof(first)
+        # A dark world region can resemble the console panel. The guarded
+        # native state reports the active UI and playable world for this PID.
+        first_closed = _postload_console_proof(first, pid, post_load_state, sender.guard)
         command["screenshots"]["post_load_closed"] = first.get("path")
         command["console_close_proof"] = {"after_load": first_closed}
         if not first_closed["closed"]:
-            return stop("FAIL", "CONSOLE_LEFT_OPEN")
+            return stop("FAIL", first_closed["reason"])
         first_cpu = cpu_seconds()
         if first_cpu is None:
             return stop("FAIL", "POSTLOAD_CPU_UNVERIFIED")
@@ -2804,11 +2822,11 @@ def run_save_load_check(ctx, sender, pid, *, health_check, process_alive,
         result["post_load_screenshot"] = last
         if not _save_check_world_frame(last):
             return stop("FAIL", "POSTLOAD_WORLD_FRAME_UNVERIFIED")
-        final_closed = _postload_console_panel_proof(last)
+        final_closed = _postload_console_proof(last, pid, post_load_state, sender.guard)
         command["screenshots"]["post_20s_closed"] = last.get("path")
         command["console_close_proof"]["post_20s"] = final_closed
         if not final_closed["closed"]:
-            return stop("FAIL", "CONSOLE_LEFT_OPEN")
+            return stop("FAIL", final_closed["reason"])
         last_cpu = cpu_seconds()
         wall = clock() - post_started
         delta = (last_cpu - first_cpu) if last_cpu is not None else None
@@ -5460,6 +5478,9 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
                     state["pid"], run_dir / f"save-check-loading-{load_sample_n:02d}.png",
                     timeout=3, max_width=640, max_bytes=1_000_000)
 
+            def read_save_check_state():
+                return native.request("state", guard=_native_poll_guard(sender.guard))
+
             checks = (evidence.get("calibration") or {}).get("checks") or {}
             closed_world_reference = {
                 "source": "world_qa_final", "pid": state["pid"],
@@ -5476,8 +5497,8 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
                 load_frame=loading_sample,
                 closed_world_reference=closed_world_reference,
                 run_dir=run_dir, launched_at=state["launched"],
-                pre_save_state=lambda: native.request("state", guard=_native_poll_guard(sender.guard)),
-                pre_save_restored=True, history_checkpoint=history_checkpoint)
+                pre_save_state=read_save_check_state, pre_save_restored=True,
+                post_load_state=read_save_check_state, history_checkpoint=history_checkpoint)
             res["save_check"] = outcome
             if outcome["status"] != "PASS" and res["status"] != "CRASH":
                 finish("SAVE_CHECK_" + outcome["reason"], status="UNVERIFIED")

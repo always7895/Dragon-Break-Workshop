@@ -1012,6 +1012,86 @@ class SaveLoadOffline(unittest.TestCase):
                 self.assertLess(proof["bottom_to_top_ratio"], 0.3)
                 self.assertGreater(proof["separator_step"], 10)
 
+    @staticmethod
+    def postload_native_state(**updates):
+        state = {"schema": "modops.qa-control.v1", "pid": 4242, "command": "state",
+                 "request_id": "1" * 32, "ok": True, "ready": True, "control_map_present": True,
+                 "movement_controls_enabled": True, "menu_blocked": False,
+                 "first_person": True, "third_person": False}
+        return state | updates
+
+    def test_native_postload_state_distinguishes_dark_water_from_the_console(self):
+        original = self.capture
+        river = real_save_frame("after17")
+        # Row means from the visually verified, console-free 20261120-103308 reload.
+        rows = (55.547, 39.782, 45.629, 36.752, 41.999, 36.113, 31.640, 30.074, 29.099)
+        river["image"]["grid"] = [row for row in rows for _ in range(16)]
+        self.assertTrue(wq._postload_console_panel_proof(river)["panel_detected"])
+        self.capture = lambda label: river if label == "save-check-after-load" else original(label)
+        probe = mock.Mock(side_effect=[self.postload_native_state(), self.postload_native_state(request_id="2" * 32)])
+
+        result = self.run_check(post_load_state=probe)
+
+        self.assertEqual(("PASS", "SAVE_RELOAD_VERIFIED"), (result["status"], result["reason"]))
+        self.assertEqual(2, probe.call_count)
+        close = result["commands"]["load"]["console_close_proof"]
+        self.assertTrue(close["after_load"]["panel_diagnostic"]["panel_detected"])
+        self.assertTrue(close["after_load"]["closed"])
+        self.assertTrue(close["post_20s"]["closed"])
+        self.assertEqual(3, self.sender.keys.count("Grave"))
+
+    def test_native_blocked_menu_after_twenty_seconds_refuses_even_with_clear_pixels(self):
+        probe = mock.Mock(side_effect=[self.postload_native_state(), self.postload_native_state(
+            request_id="2" * 32, menu_blocked=True)])
+
+        result = self.run_check(post_load_state=probe)
+
+        self.assertEqual(("FAIL", "POSTLOAD_NATIVE_STATE_UNVERIFIED"), (result["status"], result["reason"]))
+        close = result["commands"]["load"]["console_close_proof"]
+        self.assertTrue(close["after_load"]["closed"])
+        self.assertFalse(close["post_20s"]["closed"])
+        self.assertFalse(close["post_20s"]["panel_diagnostic"]["panel_detected"])
+        self.assertEqual(3, self.sender.keys.count("Grave"))
+
+    def test_native_postload_state_from_another_pid_refuses_before_the_late_check(self):
+        probe = mock.Mock(return_value=self.postload_native_state(pid=4243))
+
+        result = self.run_check(post_load_state=probe)
+
+        self.assertEqual(("FAIL", "POSTLOAD_NATIVE_STATE_UNVERIFIED"), (result["status"], result["reason"]))
+        probe.assert_called_once_with()
+        self.assertEqual(3, self.sender.keys.count("Grave"))
+
+    def test_postload_native_reply_requires_foreground_at_acceptance(self):
+        original_guard = self.sender.guard
+        focus_lost = False
+
+        def guard():
+            if focus_lost:
+                raise wq.ForegroundLost("End of native read")
+            original_guard()
+
+        def read_then_lose_focus():
+            nonlocal focus_lost
+            focus_lost = True
+            return self.postload_native_state()
+
+        self.sender.guard = guard
+        result = self.run_check(post_load_state=read_then_lose_focus)
+
+        self.assertEqual(("FAIL", "POSTLOAD_NATIVE_STATE_UNVERIFIED"), (result["status"], result["reason"]))
+        self.assertEqual("End of native read", result["commands"]["load"]["console_close_proof"]["after_load"]["error"])
+        self.assertFalse(self.ess.exists())
+
+    def test_postload_native_read_failure_still_cleans_the_owned_test_save(self):
+        probe = mock.Mock(side_effect=OSError("Native reply unavailable"))
+
+        result = self.run_check(post_load_state=probe)
+
+        self.assertEqual(("FAIL", "POSTLOAD_NATIVE_STATE_UNVERIFIED"), (result["status"], result["reason"]))
+        self.assertFalse(self.ess.exists())
+        self.assertFalse(self.ess.with_suffix(".skse").exists())
+
     def test_real_open_console_panel_after_load_blocks_pass(self):
         original = self.capture
         for index, (label, name) in enumerate((("save-check-after-load", "typed16"),
