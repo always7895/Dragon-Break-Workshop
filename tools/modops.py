@@ -5215,6 +5215,9 @@ def run_go(args):
     # Permit bounded model translation only after real go's live safety gates.
     # An archive inventory is never authorization for generation or model calls.
     ctx._model_translation_authorized = not ctx.acquire_only
+    # One bounded line (no subprocess, HTTP or server start); models stay optional.
+    import modops_models
+    print(modops_models.go_status_line(ctx.profile_dir))
     from modops_requirements import curated_only
     requirements_report = {"summary": {"satisfied": 0, "auto_added": 0,
                            "waiting_for_download": 0, "blocked": 0},

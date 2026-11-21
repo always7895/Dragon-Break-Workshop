@@ -12,6 +12,8 @@ import contextlib
 import ctypes
 import datetime as dt
 import hashlib
+import http.client
+import io
 import ipaddress
 import json
 import os
@@ -38,6 +40,12 @@ STATUSES = ("AVAILABLE", "UNAVAILABLE", "PAID_API_BLOCKED", "UNSAFE_TOOLS")
 REASONING = ("off", "minimal", "low", "medium", "high", "xhigh", "max", "auto")
 SYSTEMONE_URL = "http://127.0.0.1:30003"
 SYSTEMONE_MODEL = "LemonDecider-v3"
+# Loopback OpenAI-compatible ports probed by discovery (never started here).
+LOCAL_OPENAI_PORTS = ((11434, "ollama"), (1234, "lm-studio"), (8080, "llamacpp"))
+# A listening loopback port accepts at once; Windows needs about 1 s to report
+# a closed one, so a short timeout run in parallel keeps discovery bounded.
+PROBE_TIMEOUT = 0.3
+HEALTH_TIMEOUT = 1
 DEFAULT_MODELS = {
     "claude-cli": "claude-opus-5-5",
     "omp": "openai-codex/gpt-6-astra",
@@ -921,27 +929,148 @@ def local_url(value):
     return url.geturl().rstrip("/")
 
 
+def _http_time_left(deadline):
+    """One monotonic clock governs connect, headers and every body read."""
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise TimeoutError("HTTP model request deadline exceeded")
+    return remaining
+
+
+class _DeadlineReader(io.RawIOBase):
+    """HTTPResponse's BufferedReader calls this for *every* socket refill."""
+
+    def __init__(self, sock, deadline):
+        self.sock = sock
+        self.deadline = deadline
+
+    def readable(self):
+        return True
+
+    def readinto(self, buffer):
+        self.sock.settimeout(_http_time_left(self.deadline))
+        return self.sock.recv_into(buffer)
+
+    def close(self):
+        try:
+            self.sock.close()
+        finally:
+            super().close()
+
+
+class _DeadlineSocket:
+    """Apply the same deadline to http.client send and header/body parsing."""
+
+    def __init__(self, sock, deadline):
+        self.sock = sock
+        self.deadline = deadline
+
+    def sendall(self, data):
+        self.sock.settimeout(_http_time_left(self.deadline))
+        self.sock.sendall(data)
+
+    def makefile(self, mode="rb"):
+        if mode != "rb":
+            raise ValueError("read-only HTTP socket expected")
+        # HTTPConnection may close its socket immediately for HTTP/1.0 or
+        # Connection: close; the HTTPResponse must keep its own socket handle.
+        return io.BufferedReader(_DeadlineReader(self.sock.dup(), self.deadline))
+
+    def close(self):
+        self.sock.close()
+
+
 def _http_json(url, *, payload=None, timeout=3):
+    """Local HTTP only; fail closed at a whole-request wall-clock deadline.
+
+    urllib's timeout is per socket operation, not a complete request budget.
+    Use http.client's standard HTTP parser over deadline-aware socket reads,
+    including slow status/header lines and chunked response bodies.
+    """
+    deadline = time.monotonic() + max(0.1, min(MAX_TIMEOUT, float(timeout)))
     target = local_url(url)
-    request = urllib.request.Request(
-        target,
-        data=(json.dumps(payload, ensure_ascii=False).encode("utf-8")
-              if payload is not None else None),
-        headers={"Content-Type": "application/json", "Accept": "application/json"})
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
-    with opener.open(request, timeout=max(0.1, min(MAX_TIMEOUT, float(timeout)))) as resp:
-        data = resp.read(MAX_OUTPUT + 1)
+    parsed = urllib.parse.urlsplit(target)
+    body = (json.dumps(payload, ensure_ascii=False).encode("utf-8")
+            if payload is not None else None)
+    headers = {"Host": parsed.netloc, "Content-Type": "application/json",
+               "Accept": "application/json", "Connection": "close"}
+    # Resolve and validate again; always connect to a verified IP literal.
+    # Never permit a localhost name to redirect traffic to an external host.
+    addresses = []
+    for info in socket.getaddrinfo(parsed.hostname, parsed.port,
+                                   type=socket.SOCK_STREAM):
+        address = info[4][0]
+        if not ipaddress.ip_address(address).is_loopback:
+            raise ValueError("localhost resolved to non-loopback network")
+        if address not in addresses:
+            addresses.append(address)
+    if not addresses:
+        raise OSError("no loopback address found")
+
+    conn = None
+    last_error = None
+    for address in addresses:
+        candidate = http.client.HTTPConnection(
+            address, parsed.port, timeout=_http_time_left(deadline))
+        try:
+            candidate.connect()
+        except OSError as exc:
+            candidate.close()
+            last_error = exc
+            continue
+        conn = candidate
+        break
+    if conn is None:
+        raise last_error or OSError("localhost connection failed")
+
+    try:
+        conn.sock = _DeadlineSocket(conn.sock, deadline)
+        conn.request("POST" if body is not None else "GET",
+                     parsed.path or "/", body=body, headers=headers)
+        response = conn.getresponse()
+        if not 200 <= response.status < 300:
+            raise ValueError("HTTP model response status %d" % response.status)
+        data = response.read(MAX_OUTPUT + 1)
+        _http_time_left(deadline)
+    finally:
+        conn.close()
     if len(data) > MAX_OUTPUT:
         raise ValueError("HTTP model response too large")
     return _parse_json(data)
 
 
-def _port_open(port, timeout=1):
+def _port_open(port, timeout=PROBE_TIMEOUT):
     try:
         with socket.create_connection(("127.0.0.1", int(port)), timeout=timeout):
             return True
     except (OSError, ValueError):
         return False
+
+
+def _probe_ports(ports, probe):
+    """Probe every port at once; a probe error propagates like a serial probe."""
+    results, errors = {}, {}
+
+    def worker(port):
+        try:
+            results[port] = bool(probe(port))
+        except BaseException as exc:  # re-raised in the caller's thread
+            errors[port] = exc
+
+    threads = [threading.Thread(target=worker, args=(port,), daemon=True)
+               for port in ports]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    for port in ports:
+        if port in errors:
+            raise errors[port]
+    return results
+
+
+def _systemone_port():
+    return urllib.parse.urlsplit(SYSTEMONE_URL).port
 
 
 def _settings(path=None):
@@ -1078,15 +1207,22 @@ def _gpu_safe(selector, config):
 
 
 def _detect_impl(*, settings=None, include_models=True, model_catalog=None,
-                 port_probe=None, profile_dir=None):
-    """Pure discovery implementation. Public detect() catches every error."""
+                 port_probe=None, profile_dir=None, light=False):
+    """Pure discovery implementation. Public detect() catches every error.
+
+    light=True is the go status probe: PATH lookups, parallel loopback port
+    probes and no subprocess, OMP profile write or HTTP health request.
+    """
     config = _settings(settings)
     port_probe = port_probe or _port_open
     raw = model_catalog if model_catalog is not None else (
-        _catalog_models() if include_models else [])
+        _catalog_models() if include_models and not light else [])
+    systemone_port = _systemone_port()
+    local_ports = [port for port, _name in LOCAL_OPENAI_PORTS]
+    probed = _probe_ports(local_ports + [systemone_port], port_probe)
     backends = []
     provider_urls, profile_problem = {}, None
-    if _find("omp"):
+    if _find("omp") and not light:
         try:
             agent = _ensure_omp_profile()
             provider_urls = _omp_provider_urls(agent / "models.yml")
@@ -1101,7 +1237,16 @@ def _detect_impl(*, settings=None, include_models=True, model_catalog=None,
         if found and backend in ("pi", "dsh", "codex-cli"):
             status, reason = "UNSAFE_TOOLS", "NO_VERIFIED_NO_TOOLS_MODE"
         if found and backend == "agy":
-            if _agy_verified(profile_dir):
+            if light:
+                # No 'agy --version' child in the status probe.
+                try:
+                    recorded = _agy_canary_file(profile_dir).is_file()
+                except (OSError, ModelGuardError):
+                    recorded = False
+                status, reason = (
+                    ("UNAVAILABLE", "INSTALLED_NOT_PROBED") if recorded else
+                    ("UNSAFE_TOOLS", "AGY_CANARY_NOT_VERIFIED"))
+            elif _agy_verified(profile_dir):
                 status, reason = "AVAILABLE", "ISOLATION_CANARY_VERIFIED"
             else:
                 status, reason = "UNSAFE_TOOLS", "AGY_CANARY_NOT_VERIFIED"
@@ -1113,7 +1258,8 @@ def _detect_impl(*, settings=None, include_models=True, model_catalog=None,
         if backend == "claude-cli":
             entry["models"] = [DEFAULT_MODELS["claude-cli"],
                                "claude-sonnet-5-5", "opus", "sonnet"]
-        if backend == "agy" and found and include_models and model_catalog is None:
+        if (backend == "agy" and found and include_models and not light
+                and model_catalog is None):
             entry["models"] = _agy_models()
         if backend == "omp":
             for row in raw:
@@ -1139,7 +1285,10 @@ def _detect_impl(*, settings=None, include_models=True, model_catalog=None,
                     "reason": why, "thinking": [
                         x for x in (row.get("thinking") or ()) if x in REASONING]})
             entry["login_hint"] = _OMP_LOGIN_HINT
-            if found and profile_problem is not None:
+            if found and light:
+                entry["status"], entry["reason"] = (
+                    "UNAVAILABLE", "INSTALLED_NOT_PROBED")
+            elif found and profile_problem is not None:
                 entry["status"], entry["reason"] = (
                     profile_problem.status, profile_problem.reason)
             elif found and not entry["models"]:
@@ -1152,8 +1301,8 @@ def _detect_impl(*, settings=None, include_models=True, model_catalog=None,
                     "ISOLATED_NO_AUTH" if not _omp_has_oauth_login()
                     else "NO_SAFE_ISOLATED_MODELS")
         backends.append(entry)
-    for port, name in ((11434, "ollama"), (1234, "lm-studio"), (8080, "llamacpp")):
-        known = bool(port_probe(port))
+    for port, _name in LOCAL_OPENAI_PORTS:
+        known = probed[port]
         safe = _gpu_safe(f"openai-compatible:{port}", config)
         backends.append({"name": f"openai-compatible:{port}",
                          "status": ("AVAILABLE" if known and safe else "UNAVAILABLE"),
@@ -1163,9 +1312,11 @@ def _detect_impl(*, settings=None, include_models=True, model_catalog=None,
                          "models": [], "reasoning": []})
     status = "UNAVAILABLE"
     reason = "LOCAL_CPU_SERVICE_DOWN"
-    if port_probe(30003):
+    if probed[systemone_port] and light:
+        reason = "PORT_OPEN_HEALTH_NOT_QUERIED"
+    elif probed[systemone_port]:
         try:
-            health = _http_json(SYSTEMONE_URL + "/health", timeout=1)
+            health = _http_json(SYSTEMONE_URL + "/health", timeout=HEALTH_TIMEOUT)
             if (isinstance(health, dict) and
                     health.get("status") == "ready" and
                     health.get("device") == "cpu" and
@@ -1199,16 +1350,52 @@ def _detect_impl(*, settings=None, include_models=True, model_catalog=None,
 
 
 def detect(*, settings=None, include_models=True, model_catalog=None,
-           port_probe=None, profile_dir=None):
+           port_probe=None, profile_dir=None, light=False):
     """Never raise into launcher callers; listing may be reused across jobs."""
     try:
         return _detect_impl(settings=settings, include_models=include_models,
                             model_catalog=model_catalog, port_probe=port_probe,
-                            profile_dir=profile_dir)
+                            profile_dir=profile_dir, light=light)
     except Exception as exc:
         return {"schema": "modops.models.v1", "backends": [],
                 "jobs": _job_order({}), "billing_guard": "FREE_SUBSCRIPTION_OR_CPU_ONLY",
                 "model_count": 0, "error": "DETECT_" + type(exc).__name__}
+
+
+_NOT_PROBED = ("INSTALLED_NOT_PROBED", "PORT_OPEN_HEALTH_NOT_QUERIED")
+
+
+def status_line(listing):
+    """One owner line naming backend names only (never keys, URLs or models)."""
+    try:
+        rows = [row for row in listing.get("backends", ())
+                if isinstance(row, dict) and isinstance(row.get("name"), str)]
+        available = [row["name"] for row in rows if row.get("status") == "AVAILABLE"]
+        unchecked = [row["name"] for row in rows
+                     if row.get("status") != "AVAILABLE" and
+                     row.get("reason") in _NOT_PROBED]
+        off = [row["name"] for row in rows
+               if row["name"] not in available and row["name"] not in unchecked]
+        text = ("[models] optional backends available: " +
+                (", ".join(available) or "none"))
+        if unchecked:
+            text += "; installed, checked on use: " + ", ".join(unchecked)
+        text += "; unavailable: " + (", ".join(off) or "none")
+        if listing.get("error"):
+            text += "; discovery " + str(listing["error"])[:60]
+    except Exception as exc:
+        text = "[models] optional backends unknown (" + type(exc).__name__ + ")"
+    return (text + " (optional; go and QA verdicts do not depend on them; "
+            "sign-in is an owner action)")
+
+
+def go_status_line(profile_dir=None, *, port_probe=None):
+    """Bounded go/launcher status: no subprocess, HTTP request or server start."""
+    try:
+        return status_line(detect(include_models=False, light=True,
+                                  profile_dir=profile_dir, port_probe=port_probe))
+    except Exception as exc:
+        return status_line({"backends": [], "error": type(exc).__name__})
 
 
 def _job_order(config):
@@ -1537,6 +1724,7 @@ def _table(data, *, limit=20):
             model = row["models"][0] if row["models"] else ""
             print(f"{row['name'][:24]:24} {'':18} {str(model)[:40]:40} "
                   f"{row['status']} ({row['reason']})")
+    print(status_line(data))
 
 
 def main(argv=None):
