@@ -1,4 +1,4 @@
-"""Offline read-only archive cache, profile isolation and FOMOD destination regressions."""
+"""Offline archive cache (immutable payloads, updateable verified index) and regressions."""
 import hashlib
 import os
 import unittest
@@ -23,9 +23,10 @@ class ReadonlyCacheSmoke(FakeMO2, unittest.TestCase):
             z.writestr("Data/Shared.esp", data)
         return path
 
-    def snapshot(self, folder):
+    def snapshot(self, folder, *, include_index=True):
         return {p.relative_to(folder).as_posix(): p.read_bytes()
-                for p in folder.rglob("*") if p.is_file()}
+                for p in folder.rglob("*") if p.is_file()
+                and (include_index or p.name != modops.CACHE_INDEX)}
 
     def test_unset_setting_retains_existing_downloads_behavior(self):
         self.assertIsNone(self.ctx.download_cache)
@@ -94,7 +95,10 @@ class ReadonlyCacheSmoke(FakeMO2, unittest.TestCase):
         self.assertTrue((self.mo2 / "mods" / row["name"] / "Shared.esp").is_file())
         self.ctx.profile_dir.mkdir(parents=True)
         modops.prune(self.ctx, [row], archives=True)
-        self.assertEqual(before, self.snapshot(cache))
+        self.assertEqual(before, self.snapshot(cache, include_index=False))
+        indexed = modops.cache_index(cache)[path.name]
+        self.assertEqual((row["name"], "direct", row["sha256"]),
+                         (indexed["name"], indexed["kind"], indexed["sha256"]))
         self.assertFalse((cache / ".modops-nexus-cache.json").exists())
 
     def test_invalid_or_missing_direct_cache_uses_writable_downloads(self):
@@ -148,14 +152,19 @@ class ReadonlyCacheSmoke(FakeMO2, unittest.TestCase):
         self.assertEqual(path, found[row["name"]])
         self.assertEqual([path], installed)
         self.assertEqual(digest, self.ctx.verified_nexus_md5[row["name"]])
-        self.assertEqual(before, self.snapshot(cache))
+        self.assertEqual(before, self.snapshot(cache, include_index=False))
+        indexed = modops.cache_index(cache)[path.name]
+        self.assertEqual((digest, 101, 202),
+                         (indexed["md5"], indexed["modid"], indexed["fileid"]))
+        self.assertEqual(modops.sha256(path), indexed["sha256"])
         self.assertTrue((self.ctx.downloads / ".modops-nexus-cache.json").is_file())
         self.assertTrue((self.ctx.downloads / "modops-nexus-click.html").is_file())
         self.assertFalse((cache / "modops-nexus-click.html").exists())
         self.assertFalse((self.ctx.downloads / path.name).exists())
         self.ctx.profile_dir.mkdir(parents=True)
         modops.prune(self.ctx, [row], archives=True)
-        self.assertEqual(before, self.snapshot(cache))
+        self.assertEqual(before, self.snapshot(cache, include_index=False))
+        self.assertEqual(indexed, modops.cache_index(cache)[path.name])
 
     def test_nexus_bad_cache_archive_falls_back_to_writable_downloads(self):
         cache = self.cache()

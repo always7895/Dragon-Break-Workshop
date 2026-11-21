@@ -73,6 +73,16 @@ STEPS = ("tools", "plan", "disk-preflight", "acquire", "install", "sort",
          "capacity", "tune", "skse-scan", "loot", "conflicts",
          "generate", "grass", "localize", "cht", "synthesis", "xedit-check", "baseline", "verify")
 DOWNLOAD_SUFFIXES = {".zip", ".7z", ".rar"}
+# Archive cache kept on a non-system drive so a Windows reinstall needs no
+# repeat Nexus clicks. "off" disables it; existing cache files are never edited.
+DEFAULT_DOWNLOAD_CACHE = Path("E:/DBW-Cache")
+CACHE_DISABLED = frozenset(("off", "none", "false", "0", "disabled"))
+CACHE_INDEX = "dbw-cache-index.json"
+QUARANTINE_DIR = ".dbw-quarantine"
+CACHE_RESERVE_BYTES = 2 << 30
+PARTIAL_SUFFIXES = (".crdownload", ".part", ".partial", ".download", ".unfinished",
+                    ".tmp", ".dbw-tmp")
+PARTIAL_STALE_SECONDS = 1800
 BASE_MASTERS = ("Skyrim.esm", "Update.esm", "Dawnguard.esm", "HearthFires.esm", "Dragonborn.esm")
 MAX_JSON = 8 * 1024 * 1024
 
@@ -246,6 +256,17 @@ def check_download_cache_paths(ctx):
             raise ModopsError("download_cache_dir overlaps writable " + label)
 
 
+def default_download_cache():
+    """E:/DBW-Cache only when drive E: exists and is not the Windows system drive."""
+    if os.name != "nt":
+        return None
+    drive = DEFAULT_DOWNLOAD_CACHE.drive
+    system = (os.environ.get("SystemDrive") or "C:").rstrip("\\/")
+    if drive.casefold() == system.casefold() or not Path(drive + "\\").is_dir():
+        return None
+    return DEFAULT_DOWNLOAD_CACHE
+
+
 class Context:
     def __init__(self, args):
         settings_path = Path(os.environ.get("MODOPS_LOCAL_SETTINGS", ROOT / "config" / "local-settings.json"))
@@ -265,7 +286,16 @@ class Context:
             str(self.mo2 / "downloads")))
         cache_dir = getattr(args, "download_cache", None) or config_value(
             "download_cache_dir", "MODOPS_DOWNLOAD_CACHE", settings)
-        self.download_cache = Path(cache_dir) if cache_dir else None
+        if cache_dir and str(cache_dir).strip().casefold() in CACHE_DISABLED:
+            self.download_cache = None
+        elif cache_dir:
+            self.download_cache = Path(cache_dir)
+        else:
+            self.download_cache = default_download_cache()
+            try:
+                check_download_cache_paths(self)
+            except ModopsError:
+                self.download_cache = None  # an unsafe default is simply unused
         check_download_cache_paths(self)
         self.profile = simple_name(getattr(args, "profile", "") or "")
         self.profile_dir = self.mo2 / "profiles" / self.profile
@@ -1601,6 +1631,7 @@ def install_one(ctx: Context, entry: dict, archive: Path, *, expected_sha256=Non
                        "name": name, "version": entry.get("version", ""),
                        "archive_sha256": digest})
     print(f"[install] {name}: SHA256 {digest[:12]}...")
+    retain_in_cache(ctx, entry, archive, digest)
     return True
 
 
@@ -1653,6 +1684,7 @@ def nexus_link(e):
 
 
 def nexus_click_page(entries, output: Path, *, arrived=()):
+    """One grouped page that lists only archives still missing, each once."""
     arrived = set(arrived)
     for e in entries:
         if not isinstance(e.get("modid"), int) or not isinstance(e.get("fileid"), int):
@@ -1662,34 +1694,36 @@ def nexus_click_page(entries, output: Path, *, arrived=()):
     for entry in sorted(entries, key=lambda e: (int(e.get("priority", 0)), e["name"].casefold())):
         distinct.setdefault((entry["modid"], entry["fileid"]), entry)
     entries = list(distinct.values())
+    missing = [e for e in entries if (e["modid"], e["fileid"]) not in arrived]
+    done = len(entries) - len(missing)
 
     def item(e):
         link = html.escape(nexus_link(e), quote=True)
         name = html.escape(e["name"] + " (" + e.get("archive", "") + ")", quote=False)
-        done = (e["modid"], e["fileid"]) in arrived
-        status = " — arrived (MD5 verified)" if done else " — click Files / Slow Download"
-        return f'<li><a href="{link}" target="_blank" rel="noopener noreferrer">{name}</a>{status}</li>'
+        return (f'<li><a href="{link}" target="_blank" rel="noopener noreferrer">{name}</a>'
+                ' — click Files / Slow Download</li>')
 
     header = ('<!doctype html>\n<html lang="en"><meta charset="utf-8">\n'
               '<title>Dragon Break Workshop — manual Nexus downloads</title>\n'
               '<h1>Download each Nexus archive yourself</h1>\n'
               '<p>These are exact file pages. This tool never initiates a Nexus website download.</p>\n')
-    if len(entries) <= 25:
-        body = '<ol>\n' + "\n".join(item(e) for e in entries) + '\n</ol>\n'
+    body = (f'<p>Overall: {done}/{len(entries)} done; {len(missing)} needed. '
+            f'{done} archive(s) arrived (MD5 verified) from the cache or downloads; '
+            'they need no click.</p>\n')
+    if not missing:
+        body += '<p>Nothing to click.</p>\n'
+    elif len(missing) <= 25:
+        body += '<ol>\n' + "\n".join(item(e) for e in missing) + '\n</ol>\n'
     else:
         from modops_sort import entry_category
 
-        ordered = sorted(entries, key=lambda e: (int(e.get("priority", 0)), e["name"].casefold()))
         groups = {}
-        for e in ordered:
+        for e in missing:
             groups.setdefault(entry_category(e), []).append(e)
-        done = sum((e["modid"], e["fileid"]) in arrived for e in entries)
-        body = f'<p>Overall: {done}/{len(entries)} done; {len(entries) - done} needed.</p>\n'
         for category, group in groups.items():
-            count = sum((e["modid"], e["fileid"]) in arrived for e in group)
-            body += (f'<h2>{html.escape(category)} — {count}/{len(group)} done; '
-                     f'{len(group) - count} needed</h2>\n<ol>\n'
+            body += (f'<h2>{html.escape(category)} — {len(group)} needed</h2>\n<ol>\n'
                      + "\n".join(item(e) for e in group) + '\n</ol>\n')
+    if len(entries) > 25:
         header = header.replace('<title>', '<meta http-equiv="refresh" content="5">\n<title>', 1)
     write_text(output, header + body + '</html>\n')
     return output
@@ -1801,8 +1835,157 @@ def _verified_cache_archive(ctx: Context, filename: str, expected: str):
             check_hash(path, expected)
             return path
         except (ModopsError, OSError):
-            pass
+            row = cache_index(cache).get(path.name)
+            # Only a file ModOps itself kept may move; owner files stay as they are.
+            if (isinstance(row, dict) and row.get("sha256")
+                    and not getattr(ctx, "acquire_only", False)):
+                _quarantine_cache_row(cache, path, "SHA256 differs from cache index")
     return None
+
+
+def cache_index(cache: Path):
+    """Archives ModOps kept in the cache: name -> size, hashes and Nexus IDs."""
+    path = cache / CACHE_INDEX
+    try:
+        data = load_json(path) if path.is_file() else {}
+    except (OSError, ValueError):
+        data = {}
+    rows = data.get("archives") if isinstance(data, dict) else None
+    return dict(rows) if isinstance(rows, dict) else {}
+
+
+def _write_cache_index(cache: Path, rows):
+    write_json(cache / CACHE_INDEX, {"schema": "dbw.archive-cache.v1", "archives": rows})
+
+
+def quarantine_file(path: Path, root: Path, reason: str):
+    """Move a bad or stale download aside under <root>/.dbw-quarantine; never delete it."""
+    folder = root / QUARANTINE_DIR
+    folder.mkdir(parents=True, exist_ok=True)
+    target, index = folder / path.name, 0
+    while target.exists():
+        index += 1
+        target = folder / f"{path.stem}-{index}{path.suffix}"
+    os.replace(path, target)
+    log = folder / "quarantine.json"
+    try:
+        rows = load_json(log) if log.is_file() else []
+    except (OSError, ValueError):
+        rows = []
+    rows = rows if isinstance(rows, list) else []
+    rows.append({"file": target.name, "from": str(path), "reason": reason,
+                 "time": dt.datetime.now().astimezone().isoformat(timespec="seconds")})
+    write_json(log, rows)
+    print(f"[cache] quarantined {path.name}: {reason}")
+    return target
+
+
+def _quarantine_cache_row(cache: Path, path: Path, reason: str):
+    try:
+        quarantine_file(path, cache, reason)
+    except OSError as exc:
+        print(f"[cache] WARNING: could not quarantine {path.name}: {type(exc).__name__}")
+        return
+    rows = cache_index(cache)
+    if rows.pop(path.name, None) is not None:
+        _write_cache_index(cache, rows)
+
+
+def sweep_partial_downloads(ctx: Context, now=None):
+    """Quarantine stale partial downloads in ModOps folders; only count browser ones."""
+    now = time.time() if now is None else now
+    roots = [ctx.downloads]
+    if getattr(ctx, "download_cache", None) is not None:
+        roots.append(ctx.download_cache)
+    moved = []
+    for root in roots:
+        if not root.is_dir():
+            continue
+        for path in sorted(root.iterdir()):
+            if not path.is_file() or not path.name.lower().endswith(PARTIAL_SUFFIXES):
+                continue
+            try:
+                if now - path.stat().st_mtime < PARTIAL_STALE_SECONDS:
+                    continue  # may still be downloading
+                moved.append(quarantine_file(path, root, "stale partial download"))
+            except OSError:
+                continue
+    browser = Path(os.environ.get("MODOPS_BROWSER_DOWNLOADS") or Path.home() / "Downloads")
+    if browser.is_dir():
+        partial = sum(1 for p in browser.iterdir()
+                      if p.is_file() and p.name.lower().endswith(PARTIAL_SUFFIXES))
+        if partial:
+            print(f"[acquire] ignoring {partial} unfinished browser download(s)")
+    return moved
+
+
+def _quarantine_bad_download(path: Path, expected: str):
+    """A writable download with the pinned name but wrong bytes is moved aside."""
+    if (not isinstance(expected, str) or not re.fullmatch(r"[0-9a-f]{64}", expected.lower())
+            or not path.is_file()):
+        return
+    try:
+        check_hash(path, expected)
+    except ModopsError:
+        quarantine_file(path, path.parent, "SHA256 mismatch")
+
+
+def retain_in_cache(ctx: Context, entry: dict, archive: Path, digest: str):
+    """Keep a verified, installed archive in the cache: hardlink, else checked copy."""
+    cache = getattr(ctx, "download_cache", None)
+    if (cache is None or getattr(ctx, "acquire_only", False)
+            or getattr(ctx, "dry", False)):
+        return None
+    source_in_cache = _in_download_cache(ctx, archive)
+    nexus = entry.get("kind") == "nexus"
+    try:
+        size = archive.stat().st_size
+        # Owner-populated cache files must be indexed after a verified install,
+        # but must never be copied, relinked, renamed or replaced in place.
+        if source_in_cache and (archive.parent.resolve() != cache.resolve()
+                                or sha256(archive) != digest):
+            print(f"[cache] WARNING: refusing unverified cache source {archive.name}")
+            return None
+        cache.mkdir(parents=True, exist_ok=True)
+        target = cache / archive.name
+        if target.exists() and nexus and not (
+                target.is_file() and target.stat().st_size == size and sha256(target) == digest):
+            target = cache / f"{archive.stem}-{digest[:12]}{archive.suffix}"
+        if target.exists():
+            if not (target.is_file() and target.stat().st_size == size
+                    and sha256(target) == digest):
+                print(f"[cache] WARNING: {target.name} differs in cache; not replaced")
+                return None
+            method = "already cached"
+        else:
+            temp = target.with_name(target.name + ".dbw-tmp")
+            temp.unlink(missing_ok=True)
+            try:
+                os.link(archive, temp)
+                method = "hardlink"
+            except OSError:
+                if shutil.disk_usage(cache).free < size + CACHE_RESERVE_BYTES:
+                    print(f"[cache] WARNING: not enough free space to keep {archive.name}")
+                    return None
+                shutil.copyfile(archive, temp)
+                method = "copy"
+                if sha256(temp) != digest:
+                    temp.unlink(missing_ok=True)
+                    raise ModopsError("cache copy SHA256 mismatch")
+            os.replace(temp, target)
+        row = {"name": entry["name"], "kind": entry.get("kind"), "size": size, "sha256": digest}
+        if nexus:
+            row.update(md5=getattr(ctx, "verified_nexus_md5", {}).get(entry["name"]) or md5(target),
+                       modid=int(entry["modid"]), fileid=int(entry["fileid"]))
+        rows = cache_index(cache)
+        if rows.get(target.name) != row:
+            rows[target.name] = row
+            _write_cache_index(cache, rows)
+        print(f"[cache] kept {target.name} ({method})")
+        return target
+    except (OSError, ModopsError, ValueError) as exc:
+        print(f"[cache] WARNING: could not keep {archive.name}: {type(exc).__name__}")
+        return None
 
 
 def resolve_nexus(ctx: Context, entries, wait_seconds=None, excluded=(), *,
@@ -1819,17 +2002,75 @@ def resolve_nexus(ctx: Context, entries, wait_seconds=None, excluded=(), *,
     resolved = {}
     verified = {}
     ctx.verified_nexus_md5 = {}
+    excluded = {str(Path(x).resolve()).casefold() for x in excluded}
     cache_path=ctx.downloads/".modops-nexus-cache.json"
     try:
         cache=load_json(cache_path) if cache_path.is_file() else {}
         if not isinstance(cache,dict):cache={}
     except (OSError,ValueError):cache={}
     print(f"[acquire] {len(entries)} Nexus files; manual download only")
+    if not inventory_only:
+        sweep_partial_downloads(ctx)
+    store = getattr(ctx, "download_cache", None)
+    store_rows = cache_index(store) if store is not None else {}
+    # Resolve indexed Nexus hits before scanning unrelated downloads or requesting
+    # fileHash metadata. Both hashes and size must match the previously verified row.
+    for filename, row in store_rows.items():
+        if (not isinstance(filename, str) or Path(filename).name != filename
+                or "/" in filename or "\\" in filename or not isinstance(row, dict)
+                or row.get("kind") != "nexus"):
+            continue
+        try:
+            key = (int(row["modid"]), int(row["fileid"]))
+        except (KeyError, TypeError, ValueError):
+            continue
+        if key not in pending or key in resolved:
+            continue
+        expected_sha, expected_md5 = row.get("sha256"), row.get("md5")
+        if (not isinstance(expected_sha, str) or not re.fullmatch(r"[0-9a-f]{64}", expected_sha)
+                or not isinstance(expected_md5, str)
+                or not re.fullmatch(r"[0-9a-f]{32}", expected_md5)):
+            continue
+        path = store / filename
+        if not path.is_file() or str(path.resolve()).casefold() in excluded:
+            continue
+        try:
+            if (path.stat().st_size != row.get("size")
+                    or sha256(path) != expected_sha or md5(path) != expected_md5):
+                if not inventory_only:
+                    _quarantine_cache_row(store, path, "hash or size differs from cache index")
+                continue
+        except OSError:
+            continue
+        resolved[key], verified[key] = path, expected_md5
+        for entry in pending[key]:
+            ctx.verified_nexus_md5[entry["name"]] = expected_md5
+            if on_ready is not None:
+                on_ready(entry, path)
+    if len(resolved) == len(pending):
+        nexus_click_page(entries, ctx.downloads / "modops-nexus-click.html", arrived=resolved)
+        for key, path in resolved.items():
+            if md5(path) != verified[key]:
+                raise ModopsError(f"{path.name}: MD5 changed during download monitoring")
+        return {entry["name"]: resolved[key] for key, rows in pending.items() for entry in rows}
+    # Refresh rows after any quarantine or install callback changed the index.
+    store_rows = cache_index(store) if store is not None else {}
+    # MD5 -> exact Nexus IDs recorded when ModOps kept the archive, so a reinstall
+    # from the cache needs neither a click nor a metadata request.
+    known_md5 = {}
+    for row in store_rows.values():
+        if (isinstance(row, dict) and row.get("kind") == "nexus"
+                and isinstance(row.get("md5"), str)
+                and re.fullmatch(r"[0-9a-f]{32}", row["md5"])):
+            with contextlib.suppress(KeyError, TypeError, ValueError):
+                known_md5.setdefault(row["md5"], []).append(
+                    {"modId": int(row["modid"]), "fileId": int(row["fileid"])})
+    pending_names = {str(e.get("archive") or "").casefold()
+                     for rows in pending.values() for e in rows} - {""}
     deadline=(time.monotonic()+wait_seconds) if wait_seconds is not None else None
     last_missing=None
     last_page_missing=None
     opened=False
-    excluded={str(Path(x).resolve()).casefold() for x in excluded}
     while len(resolved)<len(pending):
         archive_by_digest={}
         changed=False
@@ -1839,6 +2080,9 @@ def resolve_nexus(ctx: Context, entries, wait_seconds=None, excluded=(), *,
             if (path.suffix.lower() not in DOWNLOAD_SUFFIXES
                     or str(path.resolve()).casefold() in excluded
                     or not path.is_file()):continue
+            cache_row = store_rows.get(path.name) if _in_download_cache(ctx, path) else None
+            if isinstance(cache_row, dict) and cache_row.get("kind") not in (None, "nexus"):
+                continue  # Direct-source cache archives are not Nexus candidates.
             info=path.stat()
             if not info.st_size:continue
             identity=f"{path}|{info.st_size}|{info.st_mtime_ns}"
@@ -1851,6 +2095,14 @@ def resolve_nexus(ctx: Context, entries, wait_seconds=None, excluded=(), *,
                 record={"md5":digest,"matches":None}
                 cache[identity]=record
                 changed=True
+            row=cache_row
+            if (isinstance(row,dict) and row.get("md5") and row["md5"]!=record["md5"]
+                    and not inventory_only):
+                _quarantine_cache_row(store,path,"MD5 differs from cache index")
+                continue
+            if record.get("matches") is None and record["md5"] in known_md5:
+                record["matches"]=known_md5[record["md5"]]
+                changed=True
             archive_by_digest.setdefault(record["md5"],[]).append((path,identity))
         unknown=[digest for digest,paths in archive_by_digest.items()
                  if cache[paths[0][1]].get("matches") is None]
@@ -1862,6 +2114,13 @@ def resolve_nexus(ctx: Context, entries, wait_seconds=None, excluded=(), *,
                     changed=True
         for digest,paths in archive_by_digest.items():
             for archive,identity in paths:
+                if (not inventory_only and cache[identity].get("matches") == []
+                        and archive.name.casefold() in pending_names
+                        and archive.parent.resolve() == ctx.downloads.resolve()):
+                    # The catalogue's exact file name, but bytes Nexus does not know.
+                    with contextlib.suppress(OSError):
+                        quarantine_file(archive, ctx.downloads, "MD5 unknown to Nexus")
+                    continue
                 keys = []
                 for match in cache[identity].get("matches") or []:
                     key = (int(match.get("modId",-1)), int(match.get("fileId",-1)))
@@ -1967,14 +2226,18 @@ def acquire(ctx: Context, entries, *, wait_seconds=None, force=False, on_ready=N
             expected = expected or asset["sha256"]
             cached = _verified_cache_archive(ctx, e["archive"], expected)
             path = ctx.downloads / archive_name(e["archive"])
+            if cached is None:
+                _quarantine_bad_download(path, expected)
             acquired[e["name"]] = cached or download_verified(asset["url"], path, expected)
         elif kind in ("https", "direct"):
             expected = e.get("sha256")
             if not expected:
                 raise ModopsError(f"{e['name']}: direct source requires pinned SHA256")
             cached = _verified_cache_archive(ctx, e["archive"], expected)
-            acquired[e["name"]] = cached or download_verified(
-                e["url"], ctx.downloads / archive_name(e["archive"]), expected)
+            path = ctx.downloads / archive_name(e["archive"])
+            if cached is None:
+                _quarantine_bad_download(path, expected)
+            acquired[e["name"]] = cached or download_verified(e["url"], path, expected)
         elif kind in ("local", "translation", "generated"):
             print(f"[acquire] {kind} entry supplied locally or generated: {e['name']}")
         else:

@@ -292,12 +292,11 @@ class GrowSmoke(FakeMO2, unittest.TestCase):
             self.assertTrue((self.mo2 / "mods" / "Item 00" / "data.txt").is_file())
             self.assertFalse((self.mo2 / "mods" / "Item 25").exists())
             page = PageStructure((self.ctx.downloads / "modops-nexus-click.html").read_text(encoding="utf-8"))
-            self.assertEqual(26, len(page.links))
-            self.assertEqual(26, len(page.items))
-            self.assertTrue(any("file_id=225" in link for link in page.links))
-            self.assertEqual(2, len(page.headings))
-            self.assertIn(CATEGORIES[2], page.headings[0])
-            self.assertIn(CATEGORIES[3], page.headings[1])
+            # Verified arrivals leave the click list; only the missing file stays.
+            self.assertEqual(1, len(page.links))
+            self.assertEqual(1, len(page.items))
+            self.assertIn("file_id=225", page.links[0])
+            self.assertEqual([], page.headings)
             pending_page.append(page)
             create(25)
         with mock.patch.object(modops, "nexus_hash_batch", side_effect=lambda digests: {d: matches[d] for d in digests}), \
@@ -306,9 +305,9 @@ class GrowSmoke(FakeMO2, unittest.TestCase):
         self.assertEqual(27, len(found))
         self.assertEqual(27, len(observed))
         final_page = PageStructure((self.ctx.downloads / "modops-nexus-click.html").read_text(encoding="utf-8"))
-        self.assertEqual(26, len(final_page.links))
-        self.assertEqual(pending_page[0].links, final_page.links)
-        self.assertNotEqual(pending_page[0].items[-1], final_page.items[-1])
+        self.assertEqual([], final_page.links)
+        self.assertEqual([], final_page.items)
+        self.assertEqual(1, len(pending_page))
 
     def test_snapshot_restores_install_state_with_mod(self):
         row = self.entry("Existing")

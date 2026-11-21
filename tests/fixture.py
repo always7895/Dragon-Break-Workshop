@@ -22,6 +22,7 @@ class FakeMO2:
             "MODOPS_PLUGIN_LIGHT": str(self.base / "absent-plugin-light.json"),
             "MODOPS_BROWSER_DOWNLOADS": str(self.base / "BrowserDownloads"),
             "MODOPS_SKIP_JOB_CHECK": "1",
+            "MODOPS_DOWNLOAD_CACHE": "off",
         })
         self.settings.start()
         self.addCleanup(self.settings.stop)

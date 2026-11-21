@@ -1441,7 +1441,9 @@ class RequirementsSmoke(FakeMO2, unittest.TestCase):
         self.assertTrue((self.mo2 / "mods" / missing["name"]).is_dir())
         self.assertEqual(original, (modlist.read_bytes(), plugins.read_bytes()))
         self.assertIn("Protected Framework", reports[-1])
-        self.assertIn("mods/889?tab=files", page.read_text(encoding="utf-8"))
+        # The arrived archive leaves the click list; only missing files stay.
+        self.assertNotIn("mods/889?tab=files", page.read_text(encoding="utf-8"))
+        self.assertIn("Overall: 1/1 done; 0 needed", page.read_text(encoding="utf-8"))
         self.assertIn("waiting for 0 new requirement(s)", run2)
         once()
         self.assertTrue((self.mo2 / "mods" / missing["name"]).is_dir())
@@ -1777,7 +1779,8 @@ class RequirementsSmoke(FakeMO2, unittest.TestCase):
                       str(logger.call_args_list))
         page = (self.ctx.downloads / "modops-nexus-click.html").read_text(
             encoding="utf-8")
-        self.assertIn("mods/889?tab=files", page)
+        self.assertNotIn("mods/889?tab=files", page)  # arrived: no click entry
+        self.assertIn("Overall: 1/2 done; 1 needed", page)
         self.assertIn("mods/890?tab=files", page)
 
 

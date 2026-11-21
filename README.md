@@ -20,6 +20,14 @@ CLI alternative, for an already provisioned installation with compatible Python 
 For the 1,000 tier, save/reload verification is opt-in: set `"save_check": true` in `config/local-settings.json` or pass `--save-check` to `go`. Use `--no-save-check` to override the setting for one run. It is ignored in play mode or with `--no-world-qa`. Smoke test always requires save-check.
 VERIFY can recognize a fast reload when the game window is blank immediately after the load command and the next sample shows the world. It still requires a closed console and a responsive, changing world for 20 seconds after loading. A written save or a submitted load command is not a pass.
 
+## Archive cache
+
+- Before writing the click page, the run checks the archive cache, MO2 downloads and your browser Downloads folder. Archives are identified by SHA256 or by Nexus MD5 metadata. The click page lists only archives that are still missing, each once.
+- The cache is `download_cache_dir` in `config/local-settings.json`, `MODOPS_DOWNLOAD_CACHE` or `--download-cache`. It defaults to `E:\DBW-Cache` if drive E: exists and is not the Windows drive. Set it to `off` to disable it.
+- After a verified install, the archive is kept in the cache, by hardlink on the same drive or otherwise by a checked copy that keeps 2 GiB free. `dbw-cache-index.json` records the hashes and Nexus file IDs, so cached Nexus archives later need no click and no metadata request. Archives you put in the cache yourself are never moved or changed.
+- Partial downloads unchanged for 30 minutes (`.crdownload`, `.part` and similar) are moved to `.dbw-quarantine/` in MO2 downloads or the cache. The same happens to files with the catalogue archive name but wrong bytes, and to kept cache files whose hash changed. `quarantine.json` records each move. Browser partial downloads are left alone.
+- **Keeping the cache across a Windows reinstall:** keep the cache on a non-system drive, such as `E:\DBW-Cache`, and do not format that drive. After reinstalling, point `download_cache_dir` at the same folder again, or keep the default. The next run takes every cached archive without a click.
+
 ## Recovery
 
 - Before a game launch, saves are backed up to `<backup_dir>/saves-<timestamp>-<id>/`, with a `manifest.json` and `formal/` and/or `profile/` save folders.

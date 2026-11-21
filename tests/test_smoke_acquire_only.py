@@ -128,7 +128,8 @@ class AcquireOnlySmoke(FakeMO2, unittest.TestCase):
         self.assertEqual(before_cache, self.file_snapshot(cache))
         self.assertFalse((self.ctx.downloads / "cached.zip").exists())
         page = (self.ctx.downloads / "modops-nexus-click.html").read_text(encoding="utf-8")
-        self.assertEqual(2, page.count("arrived (MD5 verified)"))
+        self.assertIn("2 archive(s) arrived (MD5 verified)", page)
+        self.assertNotIn("<li>", page)  # full hit: zero click entries
         self.assertNotIn("Slow Download</", page)
         self.assertTrue((self.ctx.profile_dir / ".modops-minimal-profile.json").is_file())
 
