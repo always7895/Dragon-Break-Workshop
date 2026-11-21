@@ -2053,7 +2053,7 @@ def _grass_set_flag(text, section, key, value):
             continue
         if line.strip():
             last_in_section = index
-        match = re.match(r"^(\s*)([^=;#\[\s][^=;#\[]*?)(\s*=\s*)(.*?)(\r?\n)?$", line)
+        match = re.match(r"^([ \t]*)([^=;#\[\s][^=;#\[]*?)([ \t]*=[ \t]*)(.*?)(\r?\n)?$", line)
         if match and match.group(2).strip().casefold() == key.casefold():
             comment = re.search(r"(\s+[;#].*)$", match.group(4))
             lines[index] = (f"{match.group(1)}{match.group(2)}{match.group(3)}{value}"

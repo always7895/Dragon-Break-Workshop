@@ -3386,6 +3386,7 @@ def launch(ctx: Context, timeout=180, keep_open=False, *, play_session=False):
     managed = require_desktop_lease("modops_launch") is not None
     game_launch_claim(ctx)
     mo2 = subprocess.Popen(cmd, cwd=ctx.mo2, env=game_launch_env())
+    ctx._last_game_launch["mo2_pid"] = mo2.pid
     guardian = ime_guard = owned_game = None
 
     def check_boot_lease(boundary):
@@ -3432,6 +3433,8 @@ def launch(ctx: Context, timeout=180, keep_open=False, *, play_session=False):
             raise ModopsError("[launch] expected exactly one new Skyrim PID")
         pid = next(iter(started))
         ctx._last_game_launch["game_pids"] = [pid]
+        if owned_game is not None:  # lineage from the MO2 Popen was verified above
+            ctx._last_game_launch["owned_game_pids"] = [pid]
         if play_session:
             from modops_stability import PlayFocusGuardian
             from modops_ime import GameImeGuard
@@ -4039,6 +4042,15 @@ def run_scale_command(args):
         write_json(ctx.profile_dir/"modops-loot.json",result)
     elif command=="soak":
         result=soak(ctx,minutes=args.minutes,qa_save=args.qa_save)
+    elif command=="grass" and getattr(args,"runtime",False):
+        import modops_ngio
+        scale=load_json(ctx.catalogue).get("scale", {})
+        result=modops_ngio.ngio_runtime(
+            ctx,execute=args.execute,only_worlds=(args.worlds.split(";") if args.worlds else None),
+            budget_seconds=(args.budget_minutes*60 if args.budget_minutes else scale.get("ngio_budget_seconds")),
+            max_restarts=args.max_restarts)
+        write_json(ctx.profile_dir/"modops-grass-status.json",result)
+        print(f"[grass] NGIO runtime {result['state']}: {result['status']}")
     elif command=="grass":
         from modops_stability import GrassSafetyError
         write_json(ctx.profile_dir/"modops-grass-status.json",
@@ -7110,6 +7122,11 @@ def main(argv=None):
             sub.add_argument("--qa-save", help="optional existing disposable profile/saves/*.ess; omitted: coc from main menu")
         elif command == "grass":
             sub.add_argument("--execute", action="store_true")
+            sub.add_argument("--runtime", action="store_true",
+                             help="NGIO state machine: claim cached .cgid, else bounded real generation, else live-grass fallback")
+            sub.add_argument("--worlds", help="with --runtime: ';'-separated worldspace editor IDs to generate")
+            sub.add_argument("--budget-minutes", type=int, help="with --runtime: generation budget")
+            sub.add_argument("--max-restarts", type=int, help="with --runtime: automatic restart limit")
         elif command == "xedit-check":
             sub.add_argument("--plugin", required=True)
     grow = subs.add_parser("grow", parents=[size_parent])
