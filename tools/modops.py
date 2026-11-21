@@ -6947,6 +6947,19 @@ def main(argv=None):
     for option in ("mo2", "game-root", "ini-dir", "downloads",
                    "download-cache", "backup-dir", "tools-dir"):
         translate_cli.add_argument("--" + option)
+    click_list = subs.add_parser("owner-click-list",
+        help="read-only 1000-tier archive inventory and grouped owner click page")
+    click_list.add_argument("--catalog", default=str(ROOT / "config" / "modlist-catalog.json"))
+    click_list.add_argument("--audit", required=True)
+    click_list.add_argument("--audit-summary", required=True)
+    click_list.add_argument("--audit-csv", required=True)
+    click_list.add_argument("--cache-root", action="append", required=True,
+                            help="read-only archive location (repeat for all roots)")
+    click_list.add_argument("--candidate-map",
+                            help="reviewed public Nexus metadata for owner-local sources")
+    click_list.add_argument("--mo2", help="MO2 root for read-only catalogue selection")
+    click_list.add_argument("--output", required=True)
+    click_list.add_argument("--json-output", required=True)
     plugin_light = subs.add_parser("plugin-light",
                                    help="read installed plugin classes; --write records a bound table")
     plugin_light.add_argument("--write", action="store_true")
@@ -7106,6 +7119,15 @@ def main(argv=None):
             return run_models_command(args)
         if args.command == "translate":
             return run_translate_model_command(args)
+        if args.command == "owner-click-list":
+            from modops_owner_click import generate
+            plan = generate(catalogue=args.catalog, audit=args.audit,
+                            summary=args.audit_summary, blockers_csv=args.audit_csv,
+                            roots=args.cache_root, output_html=args.output,
+                            output_json=args.json_output, candidate_map=args.candidate_map,
+                            mo2_root=args.mo2)
+            print("[owner-click-list] " + json.dumps(plan["counts"], sort_keys=True))
+            return 0
         if args.command == "plan":
             return run_plan(args)
         if args.command == "sort":
