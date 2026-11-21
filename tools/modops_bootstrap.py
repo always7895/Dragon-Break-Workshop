@@ -28,10 +28,41 @@ from modops_shared import atomic_replace_bytes, hash_file
 SUPPORTED_RUNTIME = (1, 7, 104)
 STEAM_APP_ID = "489830"
 PIN_FILE = Path(__file__).resolve().parents[1] / "config" / "bootstrap-lock.json"
+# Skyrim, MO2's virtual file system and many mod tools are not long-path aware,
+# so Windows MAX_PATH (260 including the terminating NUL) applies even when the
+# Windows long-path policy is enabled. Measured on a 1,385-mod install: the
+# deepest "<mod folder>\<file>" is 194 characters and the deepest file inside
+# one mod is 159. Install staging uses mods\.modops-stage-<32 hex>\unpacked\.
+WINDOWS_MAX_PATH = 260
+DEEPEST_INSTALLED_MOD_PATH = 194
+DEEPEST_MOD_RELATIVE_PATH = 159
+INSTALL_STAGING_PREFIX = len(".modops-stage-") + 32 + len("\\unpacked\\")
+VC_RUNTIME_PAGE = "https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist"
 
 
 class BootstrapError(RuntimeError):
     pass
+
+
+def deepest_mod_path_length(mo2_root):
+    """Length of the deepest mod file path an install under mo2_root creates."""
+    mods = len(str(Path(mo2_root) / "mods"))
+    return mods + 1 + max(DEEPEST_INSTALLED_MOD_PATH,
+                          INSTALL_STAGING_PREFIX + DEEPEST_MOD_RELATIVE_PATH)
+
+
+def require_short_install_root(mo2_root):
+    """Refuse an MO2 root whose deepest mod path would exceed MAX_PATH."""
+    deepest = deepest_mod_path_length(mo2_root)
+    limit = WINDOWS_MAX_PATH - 1
+    if deepest > limit:
+        longest_root = len(str(Path(mo2_root))) - (deepest - limit)
+        raise BootstrapError(
+            f"Install folder is too long: the deepest mod path under {mo2_root} would be "
+            f"{deepest} characters, over the Windows limit of {limit}. Move the Dragon Break "
+            f"Workshop folder to a short path such as C:\\DBW, or set mo2_root in "
+            f"config/local-settings.json to a folder of at most {longest_root} characters, "
+            "then start again. Windows long-path settings are not changed.")
 
 
 class OwnerDownloadsRequired(BootstrapError):
@@ -118,6 +149,52 @@ def known_folder(folder_id, fallback):
         ctypes.windll.ole32.CoTaskMemFree(value)
 
 
+def _interactive_vcredist_session():
+    """Fail closed before opening a modal consent window on unattended runs.
+
+    A Pythonw or scheduled child without stdin cannot prove that anyone is
+    attending, even if its window station is visible. It returns an owner
+    action instead of a modal prompt. Redirected CLI and CI jobs also refuse.
+    DBW_UNATTENDED=1 explicitly prohibits desktop interaction.
+    """
+    if str(os.environ.get("DBW_UNATTENDED", "")).casefold() in ("1", "yes", "true", "on"):
+        return False
+    if str(os.environ.get("CI", "")).casefold() not in ("", "0", "false", "no"):
+        return False
+    if sys.stdin is None:
+        return False
+    try:
+        if not sys.stdin.isatty():
+            return False
+    except (AttributeError, OSError, ValueError):
+        return False
+    if os.name != "nt":
+        return False
+    try:
+        from ctypes import wintypes
+
+        class UserObjectFlags(ctypes.Structure):
+            _fields_ = [("fInherit", wintypes.BOOL), ("fReserved", wintypes.BOOL),
+                        ("dwFlags", wintypes.DWORD)]
+
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        user32.GetProcessWindowStation.restype = wintypes.HANDLE
+        user32.GetUserObjectInformationW.argtypes = [
+            wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p,
+            wintypes.DWORD, ctypes.POINTER(wintypes.DWORD)]
+        user32.GetUserObjectInformationW.restype = wintypes.BOOL
+        station = user32.GetProcessWindowStation()
+        if not station:
+            return False
+        flags, needed = UserObjectFlags(), wintypes.DWORD()
+        if not user32.GetUserObjectInformationW(
+                station, 1, ctypes.byref(flags), ctypes.sizeof(flags), ctypes.byref(needed)):
+            return False
+        return bool(flags.dwFlags & 0x1)  # WSF_VISIBLE
+    except (AttributeError, OSError, TypeError, ValueError):
+        return False
+
+
 class NativeOps:
     def steam_roots(self):
         import winreg
@@ -176,6 +253,21 @@ class NativeOps:
              "-File", str(helper), "-File", str(exe)], capture_output=True, text=True, timeout=90)
         if checked.returncode:
             raise BootstrapError("VC++ runtime signature is not valid Microsoft Corporation")
+
+    def confirm_vcredist(self, pin):
+        """Return None without opening a MessageBox when consent is unavailable."""
+        if not _interactive_vcredist_session():
+            return None  # Owner action required; never block an unattended run.
+        text = ("The Microsoft Visual C++ 2015-2022 Redistributable (x64), version "
+                f"{pin['version']} or later, is required by SKSE plugins and is missing.\n\n"
+                "Download the free official Microsoft installer and run it now? Windows asks "
+                "for administrator approval.\n\nChoose No to stop; you can install it "
+                f"yourself from {VC_RUNTIME_PAGE} and start again.")
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        user32.MessageBoxW.restype = ctypes.c_int
+        # MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2 | MB_SETFOREGROUND | MB_TOPMOST
+        answer = user32.MessageBoxW(None, text, "Dragon Break Workshop", 0x4 | 0x20 | 0x100 | 0x10000 | 0x40000)
+        return answer == 6  # IDYES
 
     def install_vcredist(self, exe):
         from ctypes import wintypes
@@ -321,10 +413,13 @@ class Bootstrap:
         actual = self.ops.runtime_version(game / "SkyrimSE.exe")
         if version_tuple(actual)[:3] != SUPPORTED_RUNTIME:
             raise BootstrapError(f"Unsupported Skyrim runtime {actual}; required 1.7.104")
-        documents = Path(self.ops.documents()).resolve() / "My Games" / "Skyrim Special Edition"
         defaults = {"game_root": str(game), "game_data": str(game / "Data"),
                     "mo2_root": str(self.project / "MO2"),
-                    "backup_dir": str(self.project / "Backups"), "ini_dir": str(documents)}
+                    "backup_dir": str(self.project / "Backups"), "ini_dir": None}
+        if "ini_dir" not in settings:
+            # Only an unconfigured INI folder consults the Windows Documents folder.
+            documents = Path(self.ops.documents()).resolve() / "My Games" / "Skyrim Special Edition"
+            defaults["ini_dir"] = str(documents)
         for key, value in defaults.items():
             settings.setdefault(key, value)
         for key in defaults:
@@ -337,6 +432,7 @@ class Bootstrap:
             raise BootstrapError("Existing local setting downloads_dir is empty or invalid; configure it before Start")
         if not Path(settings["downloads_dir"]).is_absolute():
             raise BootstrapError("Local setting downloads_dir must be an absolute path")
+        require_short_install_root(Path(settings["mo2_root"]).resolve())
         self.settings, self.game = settings, game
         self.context = SimpleNamespace(game=game, mo2=Path(settings["mo2_root"]).resolve(),
                                        ini=Path(settings["ini_dir"]).resolve(), backup=Path(settings["backup_dir"]).resolve(),
@@ -381,6 +477,14 @@ class Bootstrap:
         pin = self._pin("vcredist")
         if self.ops.vcredist_installed(pin["version"]):
             return
+        consent = self.ops.confirm_vcredist(pin)
+        if consent is not True:
+            reason = ("owner action required: no interactive desktop consent is available"
+                      if consent is None else "installation was declined")
+            raise BootstrapError(
+                f"Microsoft Visual C++ x64 runtime {pin['version']} or later is missing; "
+                f"{reason}. Install the free official package from "
+                f"{VC_RUNTIME_PAGE} (direct download {pin['url']}), then start again.")
         exe = self.acquire("vcredist")
         self.ops.verify_microsoft_signature(exe)
         result = self.ops.install_vcredist(exe)

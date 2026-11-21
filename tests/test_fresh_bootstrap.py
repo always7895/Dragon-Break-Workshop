@@ -33,6 +33,7 @@ class FakeOps:
         self.signature_valid = True
         self.snapshot_fails = False
         self.installer_exit = 0
+        self.vc_consent = True
 
     def steam_roots(self):
         return [self.case.steam]
@@ -71,6 +72,10 @@ class FakeOps:
 
     def vcredist_installed(self, minimum):
         return self.vc_installed
+
+    def confirm_vcredist(self, pin):
+        self.events.append(("consent", pin["version"]))
+        return self.vc_consent
 
     def verify_microsoft_signature(self, exe):
         self.events.append(("signature", str(exe)))
@@ -130,6 +135,11 @@ class FreshBootstrapOffline(unittest.TestCase):
         network = mock.patch("urllib.request.urlopen", side_effect=AssertionError("network prohibited in tests"))
         self.addCleanup(network.stop)
         network.start()
+        # Temporary fixture roots are deeper than a real short install root;
+        # test_t4_credibility covers the MAX_PATH refusal with the real limit.
+        relaxed = mock.patch.object(boot, "WINDOWS_MAX_PATH", 32767)
+        self.addCleanup(relaxed.stop)
+        relaxed.start()
 
     def seed_skse(self):
         pin = self.pins["artifacts"]["skse"]
