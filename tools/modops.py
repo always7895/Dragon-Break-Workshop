@@ -6960,6 +6960,15 @@ def main(argv=None):
     click_list.add_argument("--mo2", help="MO2 root for read-only catalogue selection")
     click_list.add_argument("--output", required=True)
     click_list.add_argument("--json-output", required=True)
+    pin_cache = subs.add_parser("pin-cache",
+        help="prove existing 1000-tier archive identities; dry-run unless --write")
+    pin_cache.add_argument("--catalog", default=str(ROOT / "config" / "modlist-catalog.json"))
+    pin_cache.add_argument("--cache-root", action="append", required=True,
+                           help="read-only archive root; repeat to inspect multiple")
+    pin_cache.add_argument("--output", required=True, help="pin evidence JSON outside cache roots")
+    pin_cache.add_argument("--progress", help="incremental on-disk scan progress outside caches")
+    pin_cache.add_argument("--write", action="store_true",
+                           help="atomically pin publisher-proven archives in catalogue")
     plugin_light = subs.add_parser("plugin-light",
                                    help="read installed plugin classes; --write records a bound table")
     plugin_light.add_argument("--write", action="store_true")
@@ -7127,6 +7136,12 @@ def main(argv=None):
                             output_json=args.json_output, candidate_map=args.candidate_map,
                             mo2_root=args.mo2)
             print("[owner-click-list] " + json.dumps(plan["counts"], sort_keys=True))
+            return 0
+        if args.command == "pin-cache":
+            from modops_pin_cache import execute
+            evidence = execute(args.catalog, args.cache_root, args.output,
+                               progress=args.progress, write=args.write)
+            print("[pin-cache] " + json.dumps(evidence["counts"], sort_keys=True))
             return 0
         if args.command == "plan":
             return run_plan(args)
