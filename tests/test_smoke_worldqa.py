@@ -1271,6 +1271,12 @@ class ProbeFlowSmoke(WorldQaSmoke):
             mock.patch.object(stability, "FocusRecovery", FakeFocus),
             mock.patch.object(stability, "_skyrim_hwnd", return_value=100),
             mock.patch.object(stability, "_last_input_tick", return_value=1000),
+            mock.patch.object(stability, "_foreground_window_info",
+                              side_effect=lambda: {"hwnd": 100 if foreground_pid() == 4242 else 200,
+                                                   "pid": foreground_pid(),
+                                                   "exe": "skyrimse.exe" if foreground_pid() == 4242 else "other.exe",
+                                                   "class": "Skyrim" if foreground_pid() == 4242 else "Other",
+                                                   "title": "Skyrim Special Edition" if foreground_pid() == 4242 else "Other"}),
             mock.patch.object(wq, "_skyrim_hwnd", return_value=100),
             mock.patch.object(wq, "_foreground_hwnd",
                               side_effect=lambda: 100 if foreground_pid() == 4242 else 200),
@@ -3357,6 +3363,140 @@ class FocusRecoverySmoke(unittest.TestCase):
         with self.assertRaises(wq.ForegroundLost):
             sender.key("W", hold_ms=300)
         self.assertEqual([(0x11, False), (0x11, True)], events)
+
+
+class PerProcessDpiAndForegroundOwnerTests(WorldQaSmoke):
+    def test_game_launch_env_sets_highdpiaware_only_on_child_copy(self):
+        import modops_shared
+        with mock.patch.dict(os.environ, {}, clear=True):
+            env = modops_shared.game_launch_env()
+            self.assertEqual("HighDpiAware", env["__COMPAT_LAYER"])
+            self.assertNotIn("__COMPAT_LAYER", os.environ)
+        with mock.patch.dict(os.environ, {"__COMPAT_LAYER": "RunAsInvoker HIGHDPIAWARE"}, clear=True):
+            env = modops_shared.game_launch_env()
+            self.assertEqual("RunAsInvoker HIGHDPIAWARE", env["__COMPAT_LAYER"])
+        env = modops_shared.game_launch_env({"__COMPAT_LAYER": "Win8RTM", "KEEP": "1"})
+        self.assertEqual("Win8RTM HighDpiAware", env["__COMPAT_LAYER"])
+        self.assertEqual("1", env["KEEP"])
+
+    def test_game_launchers_pass_per_process_highdpiaware_env(self):
+        self.ctx._go_launch_budget = mock.Mock(launch_attempts=0, game_pids=set())
+        with mock.patch.dict(os.environ, {}, clear=True):
+            # 1. modops_worldqa._run
+            st = mock.Mock()
+            st.skyrim_pids.return_value = set()
+            st.latest_crash.return_value = None
+            st.stop_owned_skyrim.return_value = []
+            mo2 = mock.Mock()
+            mo2.poll.return_value = 0
+            clock = [0.0]
+            def tick():
+                clock[0] += 100.0
+                return clock[0]
+            res = wq._base_result()
+            with mock.patch.object(modops, "skyrim_running", return_value=False), \
+                 mock.patch.object(wq.subprocess, "Popen", return_value=mo2) as popen_wq, \
+                 mock.patch.object(wq.time, "monotonic", side_effect=tick), \
+                 mock.patch.object(wq.time, "sleep", return_value=None):
+                wq._run(self.ctx, st, res, walk_seconds=0, idle_seconds=0,
+                        screenshots=False, run_dir=self.base)
+            self.assertEqual("HighDpiAware", popen_wq.call_args.kwargs["env"]["__COMPAT_LAYER"])
+            self.assertNotIn("__COMPAT_LAYER", os.environ)
+
+            # 2. modops.launch
+            pids = iter((set(), {99}, {99}, set()))
+            t = [0.0]
+            def mono():
+                t[0] += 31.0
+                return t[0]
+            with mock.patch.object(modops, "skyrim_running", return_value=False), \
+                 mock.patch.object(modops, "game_save_backup"), \
+                 mock.patch.object(modops, "game_launch_claim"), \
+                 mock.patch.object(modops, "game_pid_observed"), \
+                 mock.patch.object(wq, "restore_stale_overrides"), \
+                 mock.patch.object(wq, "prepare_plain_launch_qa", return_value={}), \
+                 mock.patch.object(stability, "skyrim_pids", side_effect=lambda: next(pids, set())), \
+                 mock.patch.object(stability, "skyrim_dll_dialog", return_value=None), \
+                 mock.patch.object(stability, "stop_owned_skyrim"), \
+                 mock.patch.object(modops.subprocess, "Popen", return_value=mo2) as popen_launch, \
+                 mock.patch.object(modops.time, "monotonic", side_effect=mono), \
+                 mock.patch.object(modops.time, "sleep", return_value=None):
+                self.assertTrue(modops.launch(self.ctx, keep_open=False))
+            self.assertEqual("HighDpiAware", popen_launch.call_args.kwargs["env"]["__COMPAT_LAYER"])
+            self.assertNotIn("__COMPAT_LAYER", os.environ)
+
+            # 3. modops_stability.live_soak_probe
+            with mock.patch.object(stability, "skyrim_pids", return_value=set()), \
+                 mock.patch.object(modops, "skyrim_running", return_value=True), \
+                 mock.patch.object(stability, "skyrim_dll_dialog", return_value=None), \
+                 mock.patch.object(stability, "latest_crash", return_value=None), \
+                 mock.patch.object(stability, "stop_owned_skyrim"), \
+                 mock.patch.object(stability, "_data_loaded", return_value=True), \
+                 mock.patch.object(stability, "MENU_SETTLE", 0), \
+                 mock.patch.object(stability.time, "sleep"), \
+                 mock.patch.object(stability.subprocess, "Popen", return_value=mo2) as popen_soak:
+                stability.live_soak_probe(self.ctx, minutes=1)
+            self.assertEqual("HighDpiAware", popen_soak.call_args.kwargs["env"]["__COMPAT_LAYER"])
+            self.assertNotIn("__COMPAT_LAYER", os.environ)
+
+    def test_foreground_loss_records_stealing_window_owner(self):
+        self.assertIn("title", stability._foreground_window_info() if os.name == "nt"
+                      else {"title": None})
+        state = {"front": True, "launched": False, "sleeps": 0}
+        st = mock.Mock()
+        st.skyrim_pids.side_effect = lambda: {4242} if state["launched"] else set()
+        st.skyrim_dll_dialog.return_value = None
+        st.latest_crash.return_value = None
+        st._data_loaded.side_effect = [False, True]
+        st._process_cpu_seconds.return_value = 5.0
+        st.MENU_TIMEOUT, st.MENU_SETTLE = 5, 0
+        st._foreground_window_info.return_value = {
+            "hwnd": 777, "pid": 8888, "exe": "powershell.exe",
+            "class": "ConsoleWindowClass", "title": "Windows PowerShell",
+        }
+        focus = mock.Mock(events=[], is_front=mock.Mock(return_value=False),
+                          wait=mock.Mock(return_value={"back": False, "failure": None, "event": {}}))
+        st.FocusRecovery.return_value = focus
+        watch = mock.Mock(poll=mock.Mock(return_value=False), evidence=mock.Mock(return_value={"done": False, "events": []}))
+        mo2 = mock.Mock(poll=mock.Mock(return_value=0))
+        res = wq._base_result()
+        res["evidence"]["skylink_qa"] = {"status": "disabled"}
+
+        def popen_launch(*_a, **_kw):
+            state["launched"] = True
+            return mo2
+
+        def fake_sleep(_s):
+            state["sleeps"] += 1
+            if state["sleeps"] >= 2:
+                state["front"] = False
+
+        with mock.patch.object(modops, "skyrim_running", side_effect=lambda: state["launched"]), \
+             mock.patch.object(modops, "game_launch_claim"), \
+             mock.patch.object(modops, "game_pid_observed"), \
+             mock.patch.object(wq.subprocess, "Popen", side_effect=popen_launch), \
+             mock.patch.object(wq, "SignalWatch", return_value=watch), \
+             mock.patch.object(wq, "InputSender", return_value=mock.Mock()), \
+             mock.patch("modops_ime.GameImeGuard", return_value=mock.Mock(last={"status": "IME_CLOSED"}, ensure=mock.Mock(return_value={"status": "IME_CLOSED"}))), \
+             mock.patch.object(wq, "_skyrim_hwnd", return_value=100), \
+             mock.patch.object(wq, "_foreground_pid", side_effect=lambda: 4242 if state["front"] else 8888), \
+             mock.patch.object(wq, "_foreground_hwnd", side_effect=lambda: 100 if state["front"] else 777), \
+             mock.patch.object(wq, "coc_plugin_evidence", return_value={"loaded": True}), \
+             mock.patch.object(wq, "coc_command_failure", return_value=None), \
+             mock.patch.object(wq, "_papyrus_marker", return_value=None), \
+             mock.patch.object(wq, "_coc_log_lines", return_value=[]), \
+             mock.patch.object(wq, "papyrus_activity_signal", return_value=None), \
+             mock.patch.object(wq, "WORLD_TIMEOUT", 0.01), \
+             mock.patch.object(wq.time, "sleep", side_effect=fake_sleep):
+            wq._run(self.ctx, st, res, walk_seconds=0, idle_seconds=0,
+                    screenshots=False, run_dir=self.base)
+        fg = res["evidence"]["foreground"]
+        self.assertEqual([True, False], [row["skyrim"] for row in fg])
+        self.assertEqual(
+            {"title": "Windows PowerShell", "pid": 8888, "exe": "powershell.exe",
+             "class": "ConsoleWindowClass", "hwnd": 777},
+            fg[1]["owner"],
+        )
 
 
 if __name__ == "__main__":

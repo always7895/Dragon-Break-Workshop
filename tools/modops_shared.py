@@ -135,6 +135,16 @@ def terminate_tree(pid: int, *, runner=None, text=False, timeout=None):
         ["taskkill", "/PID", str(pid), "/T", "/F"], **options)
 
 
+def game_launch_env(base_env=None):
+    """Return a child environment with per-process HighDpiAware (no registry edits)."""
+    env = dict(os.environ if base_env is None else base_env)
+    tokens = env.get("__COMPAT_LAYER", "").split()
+    if not any(token.casefold() == "highdpiaware" for token in tokens):
+        tokens.append("HighDpiAware")
+    env["__COMPAT_LAYER"] = " ".join(tokens)
+    return env
+
+
 class DesktopLeaseError(RuntimeError):
     """Raised when an active DBW desktop lease is incomplete, expired, or revoked."""
 

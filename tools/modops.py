@@ -43,6 +43,7 @@ from modops_shared import (
     backup_completion_identity,
     backup_directory_identity,
     direct_backup_manifests,
+    game_launch_env,
     hash_file,
     inherited_temp_dir,
     pre_prune_barrier_script,
@@ -3384,7 +3385,7 @@ def launch(ctx: Context, timeout=180, keep_open=False, *, play_session=False):
     ctx._last_game_launch["launched_at"] = launched_wall
     managed = require_desktop_lease("modops_launch") is not None
     game_launch_claim(ctx)
-    mo2 = subprocess.Popen(cmd, cwd=ctx.mo2)
+    mo2 = subprocess.Popen(cmd, cwd=ctx.mo2, env=game_launch_env())
     guardian = ime_guard = owned_game = None
 
     def check_boot_lease(boundary):

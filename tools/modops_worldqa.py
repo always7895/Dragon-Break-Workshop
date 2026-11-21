@@ -55,7 +55,7 @@ import zipfile
 import zlib
 from pathlib import Path
 
-from modops_shared import DesktopLeaseError, atomic_replace_bytes, hash_file, require_desktop_lease
+from modops_shared import DesktopLeaseError, atomic_replace_bytes, game_launch_env, hash_file, require_desktop_lease
 from modops_size import SMOKE
 
 # ---- scenario -------------------------------------------------------------------------------
@@ -4944,7 +4944,19 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
         on = bool(main and _foreground_pid() == state["pid"] and _foreground_hwnd() == main)
         if on != state["foreground"]:
             state["foreground"] = on
-            evidence.setdefault("foreground", []).append({"t": since_launch(), "skyrim": on})
+            entry = {"t": since_launch(), "skyrim": on}
+            if not on:
+                info_fn = getattr(st, "_foreground_window_info", None)
+                if callable(info_fn):
+                    try:
+                        info = info_fn()
+                    except DRIVER_ERRORS:
+                        info = None
+                    if isinstance(info, dict):
+                        entry["owner"] = {
+                            k: info.get(k) for k in ("title", "pid", "exe", "class", "hwnd")
+                        }
+            evidence.setdefault("foreground", []).append(entry)
         return main  # reuse this HWND for IME: no second EnumWindows per check
 
     def check(current_pids=None):
@@ -5167,7 +5179,7 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
         import modops
         managed = require_desktop_lease("worldqa_launch") is not None
         modops.game_launch_claim(ctx)  # immediately before the only SKSE request
-        mo2 = subprocess.Popen(command, cwd=ctx.mo2)
+        mo2 = subprocess.Popen(command, cwd=ctx.mo2, env=game_launch_env())
         deadline = time.monotonic() + 90
         if managed:
             owned_game = st.ManagedSkyrimProcess(mo2, ctx.game)

@@ -25,6 +25,7 @@ from pathlib import Path
 from modops_shared import (
     DesktopLeaseError,
     atomic_replace_bytes,
+    game_launch_env,
     hash_file,
     inherited_temp_dir,
     require_desktop_lease,
@@ -3091,7 +3092,7 @@ def _skyrim_hwnd(pid):
 
 def _foreground_window_info():
     """Bounded Win32 lookup; unknown identity is unsafe for activation."""
-    result = {"hwnd": _foreground_hwnd(), "pid": None, "exe": None, "class": None}
+    result = {"hwnd": _foreground_hwnd(), "pid": None, "exe": None, "class": None, "title": None}
     hwnd = result["hwnd"]
     if os.name != "nt" or not hwnd:
         return result
@@ -3100,9 +3101,13 @@ def _foreground_window_info():
     try:
         user32 = ctypes.WinDLL("user32", use_last_error=True)
         user32.GetClassNameW.argtypes = (wintypes.HWND, wintypes.LPWSTR, ctypes.c_int)
+        user32.GetWindowTextW.argtypes = (wintypes.HWND, wintypes.LPWSTR, ctypes.c_int)
         cls = ctypes.create_unicode_buffer(128)
         if user32.GetClassNameW(hwnd, cls, len(cls)):
             result["class"] = cls.value
+        title = ctypes.create_unicode_buffer(260)
+        if user32.GetWindowTextW(hwnd, title, len(title)):
+            result["title"] = title.value or None
         pid = result["pid"]
         if pid:
             k32 = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -3694,7 +3699,7 @@ def live_soak_probe(ctx, *, minutes=6, qa_save=None):
             ini_path.write_bytes(updated.encode("utf-8"))
         launched_at = time.time()
         managed = require_desktop_lease("soak_launch") is not None
-        mo2 = subprocess.Popen(command, cwd=ctx.mo2)
+        mo2 = subprocess.Popen(command, cwd=ctx.mo2, env=game_launch_env())
         if managed:
             owned = ManagedSkyrimProcess(mo2, ctx.game)
         deadline = time.monotonic() + 90
