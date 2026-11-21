@@ -61,7 +61,8 @@ class SizeUnitsSmoke(FakeMO2, unittest.TestCase):
             capture_output=True, text=True, timeout=20)
         self.assertEqual(0, process.returncode, process.stderr)
         self.assertEqual({"size": 1000, "unit": 500, "max": 10000,
-                          "tiers": {"1000": 1, "1500": 1}},
+                          "tiers": {"1000": 1, "1500": 1},
+                          "verified_max": 1000, "unverified": [1500]},
                          json.loads(process.stdout))
         self.assertEqual(before, self.ctx.catalogue.read_bytes())
         self.assertEqual(1500, sizes_json(

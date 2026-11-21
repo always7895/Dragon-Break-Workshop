@@ -42,7 +42,7 @@ namespace DragonBreak { internal static class Look {
             {"killFail",new[]{"無法確認子程序已停止；保持視窗開啟，請手動處理。","The child process has not verifiably exited. This window will remain open."}},
             {"install",new[]{"安裝進度","Install progress"}},
             {"modlistSize",new[]{"模組規模","Modlist size"}},
-            {"unbuilt",new[]{"（清單尚未建立）"," (list not built yet)"}},
+            {"unbuilt",new[]{"（清單尚未建立）"," (list not built yet)"}}, {"unverified",new[]{"（UNVERIFIED：未經靜態安裝稽核）"," (UNVERIFIED)"}},
             {"listingUnknown",new[]{"（未知：讀取失敗）"," (unknown: listing failed)"}},
             {"pending",new[]{"待處理","PENDING"}}, {"active",new[]{"進行中","ACTIVE"}},
             {"complete",new[]{"完成","DONE"}}, {"error",new[]{"失敗","FAILED"}},
@@ -184,7 +184,7 @@ namespace DragonBreak { internal static class Look {
         internal int Value; internal bool Built, Unknown; internal string Language;
         public override string ToString() {
             if (Value == 0) return "Smoke test";
-            return Value.ToString() + (Unknown ? L.Get("listingUnknown", Language)
+            return Value.ToString() + (Value > 1000 ? L.Get("unverified", Language) : "") + (Unknown ? L.Get("listingUnknown", Language)
                    : Built ? "" : L.Get("unbuilt", Language)); }
     }
     internal sealed partial class SettingsDialog : Form { internal LauncherSettings Result;

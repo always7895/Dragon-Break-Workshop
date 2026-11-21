@@ -11,6 +11,8 @@ from functools import lru_cache
 from pathlib import Path
 
 SMOKE = 0
+# Sizes through 1000 are the audit scope, not a PASS claim; read the report result.
+VERIFIED_MAX = 1000
 SMOKE_FILE = Path(__file__).resolve().parents[1] / "config" / "smoke-tier.json"
 
 
@@ -44,6 +46,11 @@ def selected_entry(entry, catalogue, size):
     if size == SMOKE:
         return str(entry.get("name", "")).casefold() in smoke_names()
     return tier_of(entry, size_policy(catalogue)) <= size
+
+
+def size_label(size):
+    """UNVERIFIED for any size above the statically audited baseline."""
+    return "UNVERIFIED" if type(size) is int and size > VERIFIED_MAX else "AUDITED"
 
 
 def parse_size(value):
@@ -170,7 +177,8 @@ def describe_go_resize(ctx, catalogue, selected_rows, *, allow_save_loss=False):
     current = {r["name"].casefold(): r for r in selected_rows}
     enabled = [r["name"] for key, r in current.items() if key not in older]
     disabled = [r["name"] for key, r in older.items() if key not in current]
-    print(f"[size] explicit resize: {before} -> {after}")
+    print(f"[size] explicit resize: {before} -> {after}"
+          + (" (UNVERIFIED: above the audited 1000 tier)" if size_label(after) == "UNVERIFIED" else ""))
     for name in sorted(enabled, key=str.casefold):
         print("[size] enable " + name)
     for name in sorted(disabled, key=str.casefold):
@@ -207,8 +215,10 @@ def sizes_json(catalogue, override=None):
     policy = size_policy(catalogue)
     size = ("smoke" if type(override) is int and override == SMOKE else
             validate_tier(override, policy, label="--size") if override is not None else policy["size"])
+    tiers = counts(catalogue)
     return {"size": size, "unit": policy["size_unit"], "max": policy["size_max"],
-            "tiers": counts(catalogue)}
+            "tiers": tiers, "verified_max": VERIFIED_MAX,
+            "unverified": [int(t) for t in tiers if size_label(int(t)) == "UNVERIFIED"]}
 
 
 def assign_tier(existing, additions, row, batch, policy):
@@ -366,7 +376,8 @@ def tier_budget_table(catalogue, *, ctx=None, reporter=None, max_size=None):
         if reporter is not None:
             reporter(f"[size] {size}: {row['entries']} entries; "
                      f"full {row['full']}/{full_limit}, light {row['light']}/{light_limit}"
-                     + (" OVER_CAPACITY" if row["over"] else ""))
+                     + (" OVER_CAPACITY" if row["over"] else "")
+                     + (" UNVERIFIED" if size_label(size) == "UNVERIFIED" else ""))
     return result
 
 

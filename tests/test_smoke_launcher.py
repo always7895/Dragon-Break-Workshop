@@ -137,6 +137,8 @@ class LauncherSmoke(unittest.TestCase):
         self.assertIn("SizeListing.ProfileSize", src[1])
         self.assertIn("catch (IOException ex)", src[1])
         self.assertIn("listingUnknown", src[1])
+        self.assertIn('Value > 1000 ? L.Get("unverified", Language)', src[1])
+        self.assertIn("(UNVERIFIED)", src[1])
         self.assertIn("sizeStateError", src[1])
         self.assertIn("start.Enabled = false", src[1])
         self.assertIn("The go log lists exact names", src[1])

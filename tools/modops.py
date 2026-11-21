@@ -5254,6 +5254,9 @@ def run_go(args):
     print(f"[plan] {len(entries)} selected catalogue entries")
     print(f"[plan] size {ctx._size_selected}: {len(entries)} selected catalogue entries "
           f"({ctx._size_higher_count} entries belong to larger sizes)")
+    from modops_size import size_label
+    if size_label(ctx._size_selected) == "UNVERIFIED":
+        print(f"[size] {ctx._size_selected} UNVERIFIED: sizes above 1000 have no static unattended-install audit")
     hardware=hardware_report(ctx)
     disk=disk_preflight(ctx,entries)
     if disk["warnings"]:
@@ -6611,6 +6614,15 @@ def run_plan(args):
         print(json.dumps(sizes_json(data, getattr(args, "size", None)),
                          ensure_ascii=False, separators=(",", ":")))
         return 0
+    if getattr(args, "static_audit", False):
+        # Read-only: the live MO2 instance is evidence only; output goes to --output.
+        from modops_audit import static_audit, print_summary
+        report = static_audit(Context(args))
+        print_summary(report)
+        if args.output:
+            write_json(Path(args.output), report)
+            print(f"[audit] Report: {args.output}")
+        return 0 if report["result"] in ("PASS", "UNVERIFIED") else 1
     ctx = Context(args)
     catalogue = load_json(ctx.catalogue)
     entries = read_catalogue(ctx)
@@ -7020,6 +7032,8 @@ def main(argv=None):
     plan = subs.add_parser("plan", parents=[size_parent])
     plan.add_argument("--sizes-json", action="store_true",
                       help="print available size tiers without contacting MO2")
+    plan.add_argument("--static-audit", action="store_true",
+                      help="read-only unattended-install audit: FOMOD rules, slots, masters, first-run prompts")
     plan.add_argument("--profile", default="ModOps-Main")
     plan.add_argument("--catalog", default=str(ROOT / "config" / "modlist-catalog.json"))
     plan.add_argument("--mo2")
