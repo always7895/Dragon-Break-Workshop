@@ -66,6 +66,27 @@ def hash_file(path: Path, algorithm: str = "sha256") -> str:
     return h.hexdigest()
 
 
+def generator_modlist_sha256(path: Path, output_mod: str):
+    """Hash every MO2 modlist row except the generator's own publication row.
+
+    A first successful publish normally inserts +Output into modlist.txt; that
+    self-insertion must not make its own receipt stale on the next check.
+    Every OTHER +/-, order or owner comment is still fingerprinted.
+    """
+    path = Path(path)
+    if not path.is_file():
+        return None
+    if not isinstance(output_mod, str) or not output_mod:
+        raise ValueError("generator output mod must be named")
+    wanted = output_mod.casefold()
+    source = path.read_text(encoding="utf-8-sig")
+    stable = "".join(
+        line for line in source.splitlines(keepends=True)
+        if not (line[:1] in ("+", "-") and line[1:].strip().casefold() == wanted)
+    )
+    return hashlib.sha256(stable.encode("utf-8")).hexdigest()
+
+
 def read_json(path: Path, *, encoding="utf-8-sig"):
     """Read a UTF-8 JSON file; callers retain their own validation/fallbacks."""
     with Path(path).open(encoding=encoding) as handle:

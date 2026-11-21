@@ -326,7 +326,10 @@ def _inputs(ctx, output_name, outputs, archive_cache=None):
     files = {name: {"provider": owner, "sha256": file_hash(path)}
              for name, (owner, path) in sorted(winners.items())
              if path.suffix.casefold() not in PLUGIN_SUFFIXES or name in seen}
+    from modops_shared import generator_modlist_sha256
+    modlist = ctx.profile_dir / "modlist.txt"
     return {"profile": ctx.profile, "game": str(ctx.game.resolve()),
+            "modlist_sha256": generator_modlist_sha256(modlist, output_name),
             "load_order": order, "files": files}
 
 

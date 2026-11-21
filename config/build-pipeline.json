@@ -1,0 +1,19 @@
+{
+  "schema": "modops.build-pipeline.config.v1",
+  "bodyslide": {
+    "enabled": true,
+    "tool_mod": "BodySlide and Outfit Studio 6.1.0",
+    "tool_sha256": "5c19458f3e0f1a9370255178f18b1de563d8a1891c7a375066ca490d5659c4d9",
+    "source_mods": [
+      "Caliente's Beautiful Bodies Enhancer -CBBE-",
+      "CBBE 3BA"
+    ],
+    "preset": "CBBE Curvy",
+    "groups": [
+      "CBBE Bodies"
+    ],
+    "trimorphs": true,
+    "output_mod": "BodySlide Output",
+    "timeout_seconds": 1800
+  }
+}

@@ -2234,7 +2234,10 @@ def _grass_inputs(ctx, config):
         for name in names:
             path = root / name
             profiles[label + "/" + name] = _modops().sha256(path) if path.is_file() else None
+    from modops_shared import generator_modlist_sha256
+    modlist = ctx.profile_dir / "modlist.txt"
     data = {"schema": "modops.grass-inputs.v2", "profile": ctx.profile,
+            "modlist_sha256": generator_modlist_sha256(modlist, "Grass Cache"),
             "hash_max": GRASS_HASH_MAX,
             "game": str(ctx.game.resolve()), "ini_dir": str(ini_dir.resolve()),
             "mods": [m for m in ordered_mods(ctx.profile_dir) if m.casefold() != "grass cache"],

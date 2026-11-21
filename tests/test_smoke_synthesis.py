@@ -191,7 +191,8 @@ class LockedSynthesisSmoke(FakeMO2, unittest.TestCase):
         self.assertEqual("GENERATED", self.run_patch()["status"])
         self.assertEqual(before, (self.ctx.profile_dir / "plugins.txt").read_bytes())
         modops.write_text(self.ctx.profile_dir / "plugins.txt", "*Skyrim.esm\n*Synthesis.esp\n")
-        modops.write_text(self.ctx.profile_dir / "modlist.txt", "+Synthesis Output\n")
+        # Publication inserts the output row but preserves the owner comment.
+        modops.write_text(self.ctx.profile_dir / "modlist.txt", "+Synthesis Output\n# fake profile\n")
         self.assertEqual("CURRENT", self.run_patch()["status"])
         self.assertEqual(1, self.runs)
         self.assertEqual("Synthesis.esp:000800\n", (self.output / synthesis.PERSISTENCE / "FormIDs.txt").read_text())

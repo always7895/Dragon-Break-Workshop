@@ -3277,6 +3277,14 @@ def generate(ctx: Context, entries):
                 if had_output:
                     shutil.rmtree(previous)
                 touched = True
+    build_spec = (load_json(ctx.catalogue).get("build_pipeline", {})
+                  if ctx.catalogue.is_file() else {})
+    if isinstance(build_spec, dict) and isinstance(build_spec.get("bodyslide"), dict) and build_spec["bodyslide"].get("enabled"):
+        from modops_build_pipeline import run_bodyslide
+        body = run_bodyslide(ctx, build_spec["bodyslide"], execute=True, publish=True)
+        print(f"[generate] BodySlide {body['status']}: {body.get('mesh_count', 0)} meshes")
+        if body["status"] == "GENERATED":
+            touched = True
     missing_prebuilt = [e["name"] for e in entries
                         if e.get("kind") == "generated"
                         and not any(x in e["name"].casefold() for x in ("pandora", "pgpatcher"))
@@ -6918,6 +6926,53 @@ def run_plugin_light_command(args):
     return 0
 
 
+def run_build_pipeline_command(args):
+    """Offline BodySlide/Synthesis CLI, read-only probes and guarded root restore."""
+    from modops_build_pipeline import build_pipeline_status, deploy_root, restore_root_verified
+    if args.verify_live and not args.execute:
+        raise ModopsError("--verify-live requires --execute (nonpublishing isolated run)")
+    if args.evidence and not (args.verify_live and args.execute):
+        raise ModopsError("--evidence requires --execute --verify-live")
+    ctx = Context(args)
+    if args.root_restore:
+        if args.execute or args.root_manifest or args.verify_live:
+            raise ModopsError("--root-restore cannot be combined with execution")
+        report = restore_root_verified(ctx, Path(args.root_restore))
+    elif args.root_manifest:
+        if not args.execute or args.verify_live:
+            raise ModopsError("--root-manifest needs --execute and forbids --verify-live")
+        spec = load_json(Path(args.root_manifest))
+        if (spec.get("schema") != "modops.root-deployment-spec.v1"
+                or not isinstance(spec.get("files"), dict)):
+            raise ModopsError("root deployment manifest is missing a file map")
+        report = deploy_root(ctx, spec["files"])
+    else:
+        path = Path(args.config)
+        config = load_json(path) if path.is_file() else {}
+        if config and config.get("schema") != "modops.build-pipeline.config.v1":
+            raise ModopsError("unrecognized build-pipeline config schema")
+        report = build_pipeline_status(ctx, config, execute=args.execute,
+                                       publish=not args.verify_live,
+                                       evidence_path=args.evidence)
+        raw = load_json(ctx.catalogue)
+        synthesis = raw.get("synthesis", {})
+        if args.execute and not args.verify_live and _synthesis_configured(synthesis):
+            entries = read_catalogue(ctx)
+            _, result = apply_synthesis(ctx, entries, synthesis)
+            report["synthesis"] = result
+        if args.strict:
+            checks = (report["root"]["status"] == "PRESENT_ON_DISK",
+                      report["engine_fixes"]["status"] == "ENABLED_8192_EXPECTED",
+                      report["address_library"]["status"] == "PRESENT",
+                      report["bodyslide"].get("mesh_count", 0) > 0,
+                      report["synthesis"].get("status") in ("GENERATED", "CURRENT"))
+            if not all(checks):
+                print(json.dumps(report, ensure_ascii=False, indent=2))
+                raise ModopsError("build-pipeline strict gates incomplete; see stage statuses")
+    print(json.dumps(report, ensure_ascii=False, indent=2))
+    return 0
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     size_parent = argparse.ArgumentParser(add_help=False)
@@ -6925,6 +6980,23 @@ def main(argv=None):
     size_parent.add_argument("--size", type=parse_size, default=None,
                              help="smoke or modlist size 1000..10000 in 500-mod steps")
     subs = parser.add_subparsers(dest="command", required=True)
+    pipeline = subs.add_parser(
+        "build-pipeline", help="offline pinned BodySlide/Synthesis, root DLL 0-diff and read-only probes")
+    pipeline.add_argument("--profile", default="ModOps-Main")
+    pipeline.add_argument("--catalog", default=str(ROOT / "config" / "modlist-catalog.json"))
+    pipeline.add_argument("--config", default=str(ROOT / "config" / "build-pipeline.json"))
+    for option in ("mo2", "game-root", "ini-dir", "downloads",
+                   "download-cache", "backup-dir", "tools-dir"):
+        pipeline.add_argument("--" + option)
+    pipeline.add_argument("--execute", action="store_true",
+                          help="run configured offline CLI generators, never launch game/MO2")
+    pipeline.add_argument("--verify-live", action="store_true",
+                          help="execute BodySlide in isolation without publishing over owner meshes")
+    pipeline.add_argument("--evidence", help="write nonpublishing BodySlide evidence JSON")
+    pipeline.add_argument("--root-manifest", help="explicit SHA256-pinned game-root file map")
+    pipeline.add_argument("--root-restore", help="restore and prove 0-diff from deployment snapshot")
+    pipeline.add_argument("--strict", action="store_true",
+                          help="reject missing BodySlide/Synthesis or host prerequisite gates")
     model_cli = subs.add_parser("models", help="safe model catalogue and tiny test")
     model_cli.add_argument("--json", action="store_true")
     model_cli.add_argument("--test", action="store_true")
@@ -7124,6 +7196,8 @@ def main(argv=None):
             (args.dry_run or args.play or args.compact)):
         parser.error("go --acquire-only cannot be combined with --dry-run, --play or --compact")
     try:
+        if args.command == "build-pipeline":
+            return run_build_pipeline_command(args)
         if args.command == "models":
             return run_models_command(args)
         if args.command == "translate":
