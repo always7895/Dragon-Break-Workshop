@@ -6323,7 +6323,9 @@
    "plugins": [],
    "file_name": "Open Animation Replacer",
    "variants": {},
-   "file_version": "3.2.1"
+   "file_version": "3.2.1",
+   "sha256": "970cb6c34045ee6a5ba7a5f0c598a8e398d0973cc81a9a6ee5dd303329907de8",
+   "archive_size_bytes": 8288609
   },
   {
    "name": "TK Dodge RE Addon v3.3.0",
@@ -6340,7 +6342,9 @@
    ],
    "file_name": "TK Dodge RE Addon",
    "variants": {},
-   "file_version": "3.3.0"
+   "file_version": "3.3.0",
+   "sha256": "223ba62d6dc57e17cc793d31a8a5dffff0c5eb88c213d3a621faf3cece6f4b45",
+   "archive_size_bytes": 4067437
   },
   {
    "archive": "",
@@ -7425,7 +7429,9 @@
    "plugins": [],
    "file_name": "Adamant - A Perk Overhaul",
    "variants": {},
-   "file_version": "6.0.4"
+   "file_version": "6.0.4",
+   "sha256": "d68f257da48d4e36a6616ed555962d8bc0237c3705cf9507b89804f7833641b7",
+   "archive_size_bytes": 235994
   },
   {
    "name": "Candlehearth - An Inn Overhaul 1.1.1",
@@ -8234,7 +8240,7 @@
    "kind": "nexus",
    "modid": 169966,
    "version": "2.0",
-   "archive": "Fury-an-Adamant-Addon-169966-2.0-794470.7z",
+   "archive": "Fury - an Adamant Addon 169966 2.0 2026-08-24T16-34Z cE8hkAmge.rar",
    "fileid": 794470,
    "resolution": null,
    "plugins": [
@@ -8242,7 +8248,9 @@
    ],
    "file_name": "Fury - an Adamant Addon",
    "variants": {},
-   "file_version": "2.0"
+   "file_version": "2.0",
+   "sha256": "4825b36c0f16b05c55dcf83c27c8a3d2bc206da950a219a10de09316478be622",
+   "archive_size_bytes": 834812
   },
   {
    "name": "Sun and Stone Atronachs - A Mysticism Addon 1.1.1",
@@ -10785,7 +10793,9 @@
    ],
    "file_name": "Adamant - A Perk Overhaul",
    "variants": {},
-   "file_version": "6.0.4"
+   "file_version": "6.0.4",
+   "sha256": "d68f257da48d4e36a6616ed555962d8bc0237c3705cf9507b89804f7833641b7",
+   "archive_size_bytes": 235994
   },
   {
    "name": "Mysticism A Magic Overhaul - I4 Spell Icon 1.0",
@@ -12107,7 +12117,9 @@
    ],
    "file_name": "Mysticism - A Magic Overhaul",
    "variants": {},
-   "file_version": "2.5.0"
+   "file_version": "2.5.0",
+   "sha256": "825fe68df235d9f35adbc868a67b4339f3dbcf02f8e79c7dd24df0ea6ba90ab1",
+   "archive_size_bytes": 11101145
   },
   {
    "name": "Seeking Magic 1.1.1",
@@ -12124,7 +12136,9 @@
    ],
    "file_name": "Seeking Magic",
    "variants": {},
-   "file_version": "1.1.1"
+   "file_version": "1.1.1",
+   "sha256": "457aef7b647a43e655b091673787394918a1043d0a310be58334bc90ea114075",
+   "archive_size_bytes": 6826958
   },
   {
    "archive": "",
@@ -19041,7 +19055,9 @@
    "plugins": [],
    "file_name": "Less Active Seekers",
    "variants": {},
-   "file_version": "1.1.2"
+   "file_version": "1.1.2",
+   "sha256": "561fe562d12b68f8626017eb3b221e6dc129218d20ca18a30e437db8515a1e7b",
+   "archive_size_bytes": 12514
   },
   {
    "name": "Standing Stones - I4 icon 1.2",
@@ -19133,7 +19149,9 @@
    ],
    "file_name": "Mundus - A Standing Stone Overhaul",
    "variants": {},
-   "file_version": "1.15.1"
+   "file_version": "1.15.1",
+   "sha256": "521d871883b2f616d8b18ba553ae93cd07a9d2f4befece2f098d4a891a3cb1fc",
+   "archive_size_bytes": 139800
   },
   {
    "name": "zz - FastLean V8 Unified Taiwan CHT Overlay",
@@ -19929,7 +19947,9 @@
    "plugins": [],
    "file_name": "TrueHUD Curated Bosses",
    "variants": {},
-   "file_version": "1.2"
+   "file_version": "1.2",
+   "sha256": "d1e13edb026b2d659332c40b373c3e38d639fe5d6876c3194bf635f4bcbebea6",
+   "archive_size_bytes": 2901
   },
   {
    "name": "Nordic UI - TrueHUD Bars With Numbers Style 2 Patch 1.1",
@@ -19944,7 +19964,9 @@
    "plugins": [],
    "file_name": "Nordic UI -TrueHUD bars with numbers Style 2 Patch",
    "variants": {},
-   "file_version": "1.1"
+   "file_version": "1.1",
+   "sha256": "443fce0a78c9ed0481009c0a3d2b40f7b6d348149f2e1129c428686988fad9f7",
+   "archive_size_bytes": 35475
   },
   {
    "name": "Nordic UI - TrueHUD Patch Style 2 1.2",
@@ -19959,7 +19981,9 @@
    "plugins": [],
    "file_name": "Nordic UI - TrueHUD Patch Style 2",
    "variants": {},
-   "file_version": "1.2"
+   "file_version": "1.2",
+   "sha256": "75da425f020c7a8958bb020619c8078c594921c68238998482a5050d96478979",
+   "archive_size_bytes": 55443
   },
   {
    "name": "TrueHUD Bars With Numbers Fixed 1.2.2",
@@ -19974,7 +19998,9 @@
    "plugins": [],
    "file_name": "TrueHUD Bars With Numbers   Fixed",
    "variants": {},
-   "file_version": "1.2.2"
+   "file_version": "1.2.2",
+   "sha256": "f249e99b616d4cdd95a18f2c1121de869d01520caac870c83dc910722c2db0a2",
+   "archive_size_bytes": 37078
   },
   {
    "name": "Nordic-Ish TrueHUD Recent Item Widget 1.0",
@@ -19989,7 +20015,9 @@
    "plugins": [],
    "file_name": "Nordic-Ish TrueHUD Recent Item Widget (Made by SwitchbackModding)",
    "variants": {},
-   "file_version": "1.0"
+   "file_version": "1.0",
+   "sha256": "f4e61d59167cfcfd23f94f4807a386592bdb3c1b8d5ffe90f977ad94b863525f",
+   "archive_size_bytes": 2793
   },
   {
    "name": "Nordic-ish - A TrueHUD Preset 1.1.1",
@@ -20004,7 +20032,9 @@
    "plugins": [],
    "file_name": "Nordic-ish - A Preset for TrueHUD based on Nordic UI",
    "variants": {},
-   "file_version": "1.1.1"
+   "file_version": "1.1.1",
+   "sha256": "d26cb667270bdb9d1d22c6dab041ab935bf322c0ae9ba4721d570979120e24a1",
+   "archive_size_bytes": 35943
   },
   {
    "name": "NORDIC UI - Compass Markers Restored 1.5.0",
@@ -20019,7 +20049,9 @@
    "plugins": [],
    "file_name": "NORDIC UI - Compass Markers Restored",
    "variants": {},
-   "file_version": "1.5.0"
+   "file_version": "1.5.0",
+   "sha256": "1a40a884006edbdc535c278ff5ed88d3a9ec16ff37f664776865b7b902b634a2",
+   "archive_size_bytes": 3369055
   },
   {
    "name": "Completionist - Skyrim Completion Tracker NG 5.0.0.4",
@@ -23423,7 +23455,9 @@
    ],
    "file_name": "Quest Journal Limit Bug Fixer",
    "variants": {},
-   "file_version": "0.2.1"
+   "file_version": "0.2.1",
+   "sha256": "fb0c3c744a7369b5dfeae44e699004dca701f5cac545ef192e604e1c214be82f",
+   "archive_size_bytes": 3622
   },
   {
    "name": "Atlas Map Markers Overhaul 1.4",
@@ -23440,7 +23474,9 @@
    ],
    "file_name": "Atlas Map Markers Overhaul",
    "variants": {},
-   "file_version": "1.4"
+   "file_version": "1.4",
+   "sha256": "d3c75d6e4d2a96e17fb77d43a290c9352d39d271a8a1d7821e315c5b0e8458e9",
+   "archive_size_bytes": 6658181
   },
   {
    "name": "Atlas Map Markers SE - Updated with MCM - Settings Loader 2.0.0",
@@ -23525,7 +23561,9 @@
    ],
    "file_name": "Atlas Map Markers",
    "variants": {},
-   "file_version": "3.0.4"
+   "file_version": "3.0.4",
+   "sha256": "6e9474d6aeaa5a615f638db12983cb9be8cfd70c5a6102233e3070ba4ef782b0",
+   "archive_size_bytes": 1590844
   },
   {
    "name": "Clutter Filter for BTPS 1.0.4",
@@ -23683,7 +23721,7 @@
    "kind": "nexus",
    "modid": 18619,
    "version": "2.2.4.0",
-   "archive": "",
+   "archive": "moreHUD Inventory Edition - AE and SE 18619 2.2.4.0 2026-10-13T12-34Z s6Og0dQbo.7z",
    "fileid": 819490,
    "resolution": null,
    "plugins": [
@@ -23691,7 +23729,9 @@
    ],
    "file_name": "moreHUD Inventory Edition - AE and SE",
    "variants": {},
-   "file_version": "2.2.4.0"
+   "file_version": "2.2.4.0",
+   "sha256": "69e5902310a6c4d5367f1415fbb002ee89bc1471b17968a334b98da1f94defa9",
+   "archive_size_bytes": 4186341
   },
   {
    "name": "moreHUD Light Master - SE and AE 5.4.7.0",
@@ -23700,7 +23740,7 @@
    "kind": "nexus",
    "modid": 12688,
    "version": "5.4.7.0",
-   "archive": "",
+   "archive": "moreHUD for SE and AE 12688 5.4.7.0 2026-10-14T00-44Z JrECN24PM.7z",
    "fileid": 819872,
    "resolution": null,
    "plugins": [
@@ -23708,7 +23748,9 @@
    ],
    "file_name": "moreHUD for SE and AE",
    "variants": {},
-   "file_version": "5.4.7.0"
+   "file_version": "5.4.7.0",
+   "sha256": "fbaf794e45effc1089510064fb619fc0625279eda40ee56fda4e2c887267f821",
+   "archive_size_bytes": 4954422
   },
   {
    "name": "Junk It - Easy Inventory Management with Auto Sell 2.1.4",
@@ -23791,7 +23833,7 @@
    "kind": "nexus",
    "modid": 120075,
    "version": "4.1.3",
-   "archive": "QuickLootIE-4.1.3.zip",
+   "archive": "QuickLoot IE 120075 4.1.3 2026-09-17T20-17Z izKcFpI7X.zip",
    "fileid": 806802,
    "resolution": null,
    "plugins": [
@@ -23799,7 +23841,9 @@
    ],
    "file_name": "QuickLoot IE",
    "variants": {},
-   "file_version": "4.1.3"
+   "file_version": "4.1.3",
+   "sha256": "3ffe0fcb0c14ebacbf5e726d67dacf183f91e36c3fde38560c65a4ef325c9a5f",
+   "archive_size_bytes": 1205220
   },
   {
    "name": "Compass Navigation Overhaul - Nordic UI Skin-2.1",
@@ -23837,7 +23881,7 @@
    "kind": "nexus",
    "modid": 191684,
    "version": "1.7",
-   "archive": "",
+   "archive": "CompassNavigationOverhaul V2.2.0 MCM AE 1.7.104.0 191684 1.7 2026-09-28T19-28Z Ks18n0URf.zip",
    "fileid": 811885,
    "resolution": null,
    "plugins": [
@@ -23849,7 +23893,9 @@
    "disabled_plugins": [
     "CompassNavigationOverhaul.esp"
    ],
-   "disabled_reason": "QUST 0x800 VMAD lacks the script status byte (reads 1792 properties): Papyrus fail-fast 0xC0000409 on new game, run 20261110-193010. Only the MCM page is lost."
+   "disabled_reason": "QUST 0x800 VMAD lacks the script status byte (reads 1792 properties): Papyrus fail-fast 0xC0000409 on new game, run 20261110-193010. Only the MCM page is lost.",
+   "sha256": "1ec43cf7e21fc4ccb7e2b9c280607cd8fdb30588061aa1b2e0ae47c85548569d",
+   "archive_size_bytes": 11614377
   },
   {
    "name": "Infinity UI 2.1.3 1.7.104",
@@ -24520,7 +24566,9 @@
    "plugins": [],
    "file_name": "NORDIC UI",
    "variants": {},
-   "file_version": "2.4.1"
+   "file_version": "2.4.1",
+   "sha256": "ed4790e668e6401eee3fdbfb66273b976aa9134e741601bb91f1e6de3e282fa4",
+   "archive_size_bytes": 28042029
   },
   {
    "name": "Desktop Splash Screen 1.0.1",
@@ -30287,7 +30335,9 @@
    "plugins": [],
    "file_name": "Widescreen Scale Removed",
    "variants": {},
-   "file_version": "1.1.0"
+   "file_version": "1.1.0",
+   "sha256": "777bd85f3140d39231c1349d0989457bdb9df1be94b1a9c56ef477029cfa5b8f",
+   "archive_size_bytes": 3888150
   },
   {
    "name": "SkyHUD",
@@ -30304,7 +30354,9 @@
    ],
    "file_name": "SkyHUD v090B v4",
    "variants": {},
-   "file_version": "0.90B"
+   "file_version": "0.90B",
+   "sha256": "78576d2fcec090a213c159b654f000abb808901ad6a7ee64be157a5970b6dd18",
+   "archive_size_bytes": 3980107
   },
   {
    "name": "Enhanced Death Camera 2.1.3 1.7.99+",
@@ -30318,7 +30370,9 @@
    "resolution": null,
    "plugins": [],
    "repo": "powerof3/EnhancedDeathCamera",
-   "tag": "v2.1.3"
+   "tag": "v2.1.3",
+   "sha256": "5f9e63c79fc8ca28d26f07491a7103c04b53340f0932d1fa6936016a37d9cd61",
+   "archive_size_bytes": 7196438
   },
   {
    "name": "A Quality World Map 9.0.1VF",
@@ -30335,7 +30389,9 @@
    ],
    "file_name": "9.0.1 A Quality World Map - Vivid with Flat Roads",
    "variants": {},
-   "file_version": "9.0.1VF"
+   "file_version": "9.0.1VF",
+   "sha256": "ee1add49b535a2e67b6af52e6bcc5fa3dcac2005a60036c2b89fc335fa9503b6",
+   "archive_size_bytes": 21572976
   },
   {
    "name": "Blended Roads 1.7",
@@ -30352,7 +30408,9 @@
    ],
    "file_name": "Blended Roads",
    "variants": {},
-   "file_version": "1.7"
+   "file_version": "1.7",
+   "sha256": "4d906431a2219a47819b7fb05157f857dcd0209fc23bf2c86a077aa95b323c44",
+   "archive_size_bytes": 56636479
   },
   {
    "name": "Extended Encounters and Pilgrim - UPDATED 1",
@@ -30433,7 +30491,9 @@
    ],
    "file_name": "Extended Encounters ESL",
    "variants": {},
-   "file_version": "1.7.1"
+   "file_version": "1.7.1",
+   "sha256": "4171bf2889a9d72e023965bd6be27e4e8583af8db16096c71c423752bc222858",
+   "archive_size_bytes": 1657699
   },
   {
    "name": "Extended Guard Dialogue 1.0.5",
@@ -30450,7 +30510,9 @@
    ],
    "file_name": "Extended Guard Dialogue",
    "variants": {},
-   "file_version": "1.0.5"
+   "file_version": "1.0.5",
+   "sha256": "c8a9a9ca7630d48ea01260f6b08f0554815885e5539830dc0edee994af2728a8",
+   "archive_size_bytes": 22067254
   },
   {
    "name": "Lux - Patch Hub 7.2",
@@ -30500,7 +30562,7 @@
    "kind": "nexus",
    "modid": 2218,
    "version": "1.5SSE",
-   "archive": "EasierRiders-Dungeon-Pack-SSE-v1.5-ESM-2218-473526.zip",
+   "archive": "EasierRider's Dungeon Pack SSE v1.5 ESM-2218-v1-5SSE-1708614851.zip",
    "fileid": 473526,
    "resolution": null,
    "plugins": [
@@ -30508,7 +30570,9 @@
    ],
    "file_name": "EasierRider's Dungeon Pack SSE v1.5 ESM",
    "variants": {},
-   "file_version": "v1.5SSE"
+   "file_version": "v1.5SSE",
+   "sha256": "536ac1fc9d849c2f464c1ec613c114da8b0a91c7a915a651c9a596e8332d3956",
+   "archive_size_bytes": 2774897
   },
   {
    "name": "The Vault of Maraf 2.0",
@@ -30525,7 +30589,9 @@
    ],
    "file_name": "Vault Of Maraf - SE",
    "variants": {},
-   "file_version": "2.0"
+   "file_version": "2.0",
+   "sha256": "26bfb464a8aaa7fec2b4c28fd83c158de2951fb99948f4ee9c77310dea9f869a",
+   "archive_size_bytes": 169312
   },
   {
    "name": "Venjhammet Mods Lux Patches 1.1",
@@ -30585,7 +30651,9 @@
    ],
    "file_name": "Hammet Dungeon Pack 1 SE esm version",
    "variants": {},
-   "file_version": "3.03"
+   "file_version": "3.03",
+   "sha256": "cf7a28489fe000bcb309932f099513fee10350cdf6c7a77e9761d1c984ad84d1",
+   "archive_size_bytes": 7897028
   },
   {
    "archive": "",
@@ -33113,7 +33181,9 @@
    ],
    "file_name": "harpies (se-ae) v2",
    "variants": {},
-   "file_version": "2"
+   "file_version": "2",
+   "sha256": "3908a2503ee8e44abd5187b4565f70263211247234ba5fccb53b0c9a0ca15266",
+   "archive_size_bytes": 84271133
   },
   {
    "archive": "",
@@ -33387,7 +33457,9 @@
    ],
    "file_name": "Missives 2.03 SSE",
    "variants": {},
-   "file_version": "2.03"
+   "file_version": "2.03",
+   "sha256": "152ec6df30478fef98478f7c175daf5901573e453d556d4da8138d29d0d572fb",
+   "archive_size_bytes": 146272
   },
   {
    "name": "Missives - Voice and Quest Expansion 1.6.3",
@@ -33419,7 +33491,9 @@
    ],
    "file_name": "Headhunter - Bounties Redone",
    "variants": {},
-   "file_version": "1.61"
+   "file_version": "1.61",
+   "sha256": "c5b2485f7e3d6f7604abc33e94e45ab29a6ac30ff151c9c8543cccbe52b50970",
+   "archive_size_bytes": 8416969
   },
   {
    "name": "Ruins Clutter Improved PBR 2.0",
@@ -33529,7 +33603,9 @@
    ],
    "file_name": "The Forgotten City",
    "variants": {},
-   "file_version": "1.8"
+   "file_version": "1.8",
+   "sha256": "cf9d3f5b0609b498b23f35976260ebec0e1a39fb69286d0acf4aec91e415a31a",
+   "archive_size_bytes": 113963051
   },
   {
    "name": "Gildergreen Regrown 2.0.5",
@@ -33538,7 +33614,7 @@
    "kind": "nexus",
    "modid": 348,
    "version": "2.0.5",
-   "archive": "",
+   "archive": "Gildergreen Regrown 348 2.0.5 2026-09-09T04-56Z cE8hkAoTq.7z",
    "fileid": 802654,
    "resolution": null,
    "plugins": [
@@ -33547,7 +33623,9 @@
    "file_name": "Gildergreen Regrown",
    "identified_by": "archive",
    "variants": {},
-   "file_version": "2.0.5"
+   "file_version": "2.0.5",
+   "sha256": "464d75c882112d006f2b49879958a8c3efb2e12f6dd8e3b4a1e4d46503b62771",
+   "archive_size_bytes": 35274
   },
   {
    "name": "Barenziah Quest Markers SSE 1.3.1",
@@ -33579,7 +33657,9 @@
    "file_name": "Deadly Spell Impacts v1.9",
    "identified_by": "archive",
    "variants": {},
-   "file_version": "1.9.0"
+   "file_version": "1.9.0",
+   "sha256": "b26a595ce058de16dc924a24d4df385fddea7e51813306c99163596da9809383",
+   "archive_size_bytes": 40962136
   },
   {
    "name": "RUSTIC Clothing SE 2K-1K 3.0",
@@ -33645,7 +33725,9 @@
     "2K": 544239,
     "4K": 544240
    },
-   "file_version": "1.1"
+   "file_version": "1.1",
+   "sha256": "72338432c9ce1d919164a3c09f2ef1fa6cd0eef93c200357101f2827e6fb75af",
+   "archive_size_bytes": 9598656
   },
   {
    "name": "JS Solitude Sewer Cover SE 2K 1.2",
@@ -33665,7 +33747,9 @@
     "2K": 446081,
     "4K": 446084
    },
-   "file_version": "1.2"
+   "file_version": "1.2",
+   "sha256": "819a3807eea543eaba148fe2b8f8d00fefc7b89daf41b7745479661dbc9b54a0",
+   "archive_size_bytes": 10652342
   },
   {
    "name": "JS Essence and Ash Extractors 2K 1.3",
@@ -33684,7 +33768,9 @@
     "2K": 549271,
     "4K": 549275
    },
-   "file_version": "1.3"
+   "file_version": "1.3",
+   "sha256": "f8e642fdd459ccf397f45f3d837159d99c34447701f430981206edebbd39df36",
+   "archive_size_bytes": 21162488
   },
   {
    "name": "JS Embalming Tools SE 2K 1.0",
@@ -33704,7 +33790,9 @@
     "2K": 441036,
     "1K": 441037
    },
-   "file_version": "1.0"
+   "file_version": "1.0",
+   "sha256": "8e5b8dbdd1245f2058f7dec1945481942b60408e0508a67229565b7d065c872e",
+   "archive_size_bytes": 10041141
   },
   {
    "name": "Better Pelts and Hides 1.0",
@@ -33720,7 +33808,9 @@
    "file_name": "1. Better Pelts and Hides.",
    "identified_by": "archive",
    "variants": {},
-   "file_version": "1.0"
+   "file_version": "1.0",
+   "sha256": "9046a8e8fed564289ed79e207bd4b0d9319f74da0a8f4e82b7c488b5423cae99",
+   "archive_size_bytes": 28897230
   },
   {
    "name": "RUSTIC DRAGON CORPSE SSE 2K 1.0",
@@ -33750,7 +33840,9 @@
    "variants": {
     "2K": 103108
    },
-   "file_version": "1.0"
+   "file_version": "1.0",
+   "sha256": "862c2ff6a5a2fa86562d2318ffdbb127bbfa2303320bf53b48101ac074cfb6d2",
+   "archive_size_bytes": 30087308
   },
   {
    "name": "RUSTIC FROSTBITE SPIDER SSE 2K 1.0",
@@ -33802,7 +33894,9 @@
    "file_name": "RUSTIC AMULETS SE",
    "identified_by": "archive",
    "variants": {},
-   "file_version": "2.0"
+   "file_version": "2.0",
+   "sha256": "f469be803991e48227499bb969422204a363efb64728883cc9dbd23b41ba03dd",
+   "archive_size_bytes": 29024898
   },
   {
    "name": "RUSTIC ELDERSCROLL SSE 2K 1.0",
@@ -33952,7 +34046,9 @@
    "variants": {
     "2K": 115410
    },
-   "file_version": "1.0"
+   "file_version": "1.0",
+   "sha256": "ac293a875d277ea88a1a04e28825881c27c363c70efb9ee244c0a782dbad4647",
+   "archive_size_bytes": 11246070
   },
   {
    "name": "ElSopa HD Meridias Beacon 2K 1.0",
@@ -33972,7 +34068,9 @@
     "2K": 75864,
     "1K": 75866
    },
-   "file_version": "1.0"
+   "file_version": "1.0",
+   "sha256": "11659eceaad8f4beea95407ea782c347f503e31c3e8ae2cb7ed15b8402cdf7cf",
+   "archive_size_bytes": 5068626
   },
   {
    "name": "V68 T0 - Mine Drawbridge Improved",
@@ -34182,7 +34280,9 @@
     "2K": 288677,
     "4K": 288679
    },
-   "file_version": "1.03"
+   "file_version": "1.03",
+   "sha256": "1b6409e3551f2c552591b5d809e3463a237ef53ce7c1181b385a6d8d20dc0af4",
+   "archive_size_bytes": 29534412
   },
   {
    "name": "V68 T0 - Folded Rag2K",
@@ -34403,7 +34503,9 @@
    "plugins": [],
    "file_name": "Simple Dual Sheath for 1.6.629 and newer",
    "variants": {},
-   "file_version": "1.5.9"
+   "file_version": "1.5.9",
+   "sha256": "e8370fac03d94604bd836482e078aa8fd5a18bc45a782070efdbd7a0ad3e3c93",
+   "archive_size_bytes": 250246
   },
   {
    "name": "Pandora Output",
@@ -34431,7 +34533,9 @@
    "plugins": [],
    "file_name": "Precision - Attack Collision Fixes",
    "variants": {},
-   "file_version": "1.18"
+   "file_version": "1.18",
+   "sha256": "c5948fce8b09da9d2f2a0bd94e3282c60f62e3fbd7798b54a242161733666ea8",
+   "archive_size_bytes": 98980
   },
   {
    "archive": "",
@@ -34542,7 +34646,9 @@
    ],
    "file_name": "Precision",
    "variants": {},
-   "file_version": "2.0.6"
+   "file_version": "2.0.6",
+   "sha256": "9e5ee9957b012ed0ced0add274ee6477077dddb10d68bd20a2abb055e00d8e98",
+   "archive_size_bytes": 5813218
   },
   {
    "name": "BFCO - Vanilla Attack - NPC",
@@ -34606,7 +34712,9 @@
    "plugins": [],
    "file_name": "DtryKeyUtil 1.7.99 Compatibility Patch",
    "variants": {},
-   "file_version": "1"
+   "file_version": "1",
+   "sha256": "6fe0cd8a0bde047a56e6205fb309a27f1f31f30445c69018de9e97e10eeff53a",
+   "archive_size_bytes": 681044
   },
   {
    "name": "True Directional Movement - Tail Animation Fix 1.0",
@@ -34692,7 +34800,9 @@
    ],
    "file_name": "True Directional Movement",
    "variants": {},
-   "file_version": "2.3.1"
+   "file_version": "2.3.1",
+   "sha256": "0593379072997689f3d1db2302b0bf060c0ddc116743ab9585feaf328bec0b0f",
+   "archive_size_bytes": 5210375
   },
   {
    "name": "TrueHUD 1.1.10",
@@ -34709,7 +34819,9 @@
    ],
    "file_name": "TrueHUD",
    "variants": {},
-   "file_version": "1.1.10"
+   "file_version": "1.1.10",
+   "sha256": "ad10182e0806c47998bc6bf7badd34b8160c9ff008b85b796245e031a77ceed5",
+   "archive_size_bytes": 4387378
   },
   {
    "archive": "",
@@ -34853,7 +34965,8 @@
    ],
    "repo": "Monitor221hz/Pandora-Behaviour-Engine-Plus",
    "tag": "v5.0.0-beta",
-   "sha256": "44e295ff246ae1f8f61918828a1114c0a477ccd926cfdd0d5ca10c1ab15b91e3"
+   "sha256": "44e295ff246ae1f8f61918828a1114c0a477ccd926cfdd0d5ca10c1ab15b91e3",
+   "archive_size_bytes": 217958168
   },
   {
    "name": "Pandora XPMSE Behavior Patch 1.0.0",
@@ -34868,7 +34981,9 @@
    "plugins": [],
    "file_name": "Pandora XPMSE Behavior Patch",
    "variants": {},
-   "file_version": "1.0.0"
+   "file_version": "1.0.0",
+   "sha256": "89fa609f0668deec01403cfe49c500647da5ec2ff946c681b3e6e5c2b6b919df",
+   "archive_size_bytes": 1663
   },
   {
    "name": "PayloadInterpreter 1.7.104 Update 2",
@@ -34883,7 +34998,9 @@
    "plugins": [],
    "file_name": "PayloadInterpreter 1.7.104 Update",
    "variants": {},
-   "file_version": "2"
+   "file_version": "2",
+   "sha256": "a7c335396b64a439af01843789fe4d5b51389334f17b2f77f43431f9004d1f6c",
+   "archive_size_bytes": 313290
   },
   {
    "name": "Behavior Data Injector Universal Support 0.13.0.4 AE1170",
@@ -34892,13 +35009,15 @@
    "kind": "nexus",
    "modid": 78159,
    "version": "0.13.0.4",
-   "archive": "Behavior Data Injector Universal Support 0.13.0.4.zip",
+   "archive": "Behavior Data Injector Universal Support 78159 v0.13.0.4 2026-08-24T20-55Z 2Bej58obO.zip",
    "fileid": 794609,
    "resolution": null,
    "plugins": [],
    "file_name": "Behavior Data Injector Universal Support",
    "variants": {},
-   "file_version": "v0.13.0.4"
+   "file_version": "v0.13.0.4",
+   "sha256": "4f718764e67c265b509fcabe6afc00ba85255a03f2140e2b1de2bb03511ecde4",
+   "archive_size_bytes": 6593393
   },
   {
    "name": "Project Combat Event Fixes 2.1",
@@ -34907,13 +35026,15 @@
    "kind": "nexus",
    "modid": 158459,
    "version": "2.1",
-   "archive": "",
+   "archive": "Project Combat Event Fixes 158459 2.1 2026-11-01T22-53Z Ks18nTQHw.7z",
    "fileid": 830733,
    "resolution": null,
    "plugins": [],
    "file_name": "Project Combat Event Fixes",
    "variants": {},
-   "file_version": "2.1"
+   "file_version": "2.1",
+   "sha256": "658cd3938d9c402fddb4063a98cf07a2a18c0a2c067bcafaaa6d05c449b50422",
+   "archive_size_bytes": 3583588
   },
   {
    "name": "Animation Motion Revolution 1.5.4 1",
@@ -34928,7 +35049,9 @@
    "plugins": [],
    "file_name": "AnimationMotionRevolution 1.5.4 Skyrim 1.7.104",
    "variants": {},
-   "file_version": "1"
+   "file_version": "1",
+   "sha256": "13d01a2fb3219725568233da76ce30419c8630ee5c240113b45ea70bf6992f3f",
+   "archive_size_bytes": 614624
   },
   {
    "name": "Paired Animation Improvements 1.0.3",
@@ -34937,13 +35060,15 @@
    "kind": "nexus",
    "modid": 99621,
    "version": "1.0.3",
-   "archive": "Paired Animation Improvements 99621 1.0.3 2026-08-31T16-20Z FpnkHZY0N (1).7z",
+   "archive": "Paired Animation Improvements 99621 1.0.3 2026-08-31T16-20Z FpnkHZY0N.7z",
    "fileid": 798216,
    "resolution": null,
    "plugins": [],
    "file_name": "Paired Animation Improvements",
    "variants": {},
-   "file_version": "1.0.3"
+   "file_version": "1.0.3",
+   "sha256": "3f8a65d3cfd49de7971c878f1d7da8165f591efc8a6e1c7bab55075f0468326b",
+   "archive_size_bytes": 3717127
   },
   {
    "name": "NPC Animation Remix OAR 2.4.2",
@@ -34952,13 +35077,15 @@
    "kind": "nexus",
    "modid": 63471,
    "version": "2.4.2",
-   "archive": "",
+   "archive": "NPC Animation Remix (OAR) - main archive 63471 2.4.2 2026-10-02T04-56Z pQ0AZ3FtC.zip",
    "fileid": 813390,
    "resolution": null,
    "plugins": [],
    "file_name": "NPC Animation Remix (OAR) - main archive",
    "variants": {},
-   "file_version": "2.4.2"
+   "file_version": "2.4.2",
+   "sha256": "3be9b03ed4e07973b976be62ba64e1dbb7d07192878234e735b960fd6b9cf4aa",
+   "archive_size_bytes": 8425769
   },
   {
    "name": "Leaps of Faith 1.05",
@@ -34975,7 +35102,9 @@
    ],
    "file_name": "Leaps of Faith",
    "variants": {},
-   "file_version": "1.05"
+   "file_version": "1.05",
+   "sha256": "bb45c8ff2be518bcfa00d5552eda4619f26b2a065b28f763491a4c2ecc88793a",
+   "archive_size_bytes": 705935
   },
   {
    "name": "Racial Abilities - I4 icons 1.4.2",
@@ -35138,7 +35267,9 @@
    ],
    "file_name": "Aetherius   A Race Overhaul",
    "variants": {},
-   "file_version": "2.15.1"
+   "file_version": "2.15.1",
+   "sha256": "e67bfafe0a2f87d9be41389060f05b0613877ca50565e9463d71203495db4178",
+   "archive_size_bytes": 1757985
   },
   {
    "name": "Arena 1.2.0",
@@ -35155,7 +35286,9 @@
    ],
    "file_name": "Arena - An Encounter Zone Overhaul",
    "variants": {},
-   "file_version": "1.2.0"
+   "file_version": "1.2.0",
+   "sha256": "e7a4378874013db54ffc7b9f4fa69efd2110a69fbad155fa5b13d912c681ee74",
+   "archive_size_bytes": 5402
   },
   {
    "name": "Muffle Perk for Adamant 1",
@@ -35172,7 +35305,9 @@
    ],
    "file_name": "Muffle Perk for Adamant",
    "variants": {},
-   "file_version": "1"
+   "file_version": "1",
+   "sha256": "e1fdfa165975a41c4b7d3517c932cc3eee7ca1e8b802866b7832713ce69a4084",
+   "archive_size_bytes": 973
   },
   {
    "name": "Apothecary Plus - An Alchemy Expansion 1.0",
@@ -35416,7 +35551,9 @@
    ],
    "file_name": "Apothecary - An Alchemy Overhaul",
    "variants": {},
-   "file_version": "1.3.9"
+   "file_version": "1.3.9",
+   "sha256": "413e35817f23ecda7d39118e4199f657cc85e4f7b41365e1ca76dab320954933",
+   "archive_size_bytes": 108477
   },
   {
    "name": "Apothecary - Fishing Patch 1.4.1",
@@ -35433,7 +35570,9 @@
    ],
    "file_name": "Apothecary - Fishing Patch",
    "variants": {},
-   "file_version": "1.4.1"
+   "file_version": "1.4.1",
+   "sha256": "2c9747e28b18d0c0568d7caaa9e09f3e01a82966ba0b6a5b1a12c7f93a858005",
+   "archive_size_bytes": 964
   },
   {
    "name": "Acquired Tolerance Add-on Option 02 1.0",
@@ -35442,7 +35581,7 @@
    "kind": "nexus",
    "modid": 189060,
    "version": "1.0",
-   "archive": "Acquired Tolerance AddOn Option 02-189060-1.0-792620.rar",
+   "archive": "Acquired Tolerance AddOn Option 02 189060 1.0 2026-08-21T05-58Z pQ0AZ3h9Q.rar",
    "fileid": 792620,
    "resolution": null,
    "plugins": [
@@ -35450,7 +35589,9 @@
    ],
    "variants": {},
    "file_name": "Acquired Tolerance AddOn Option 02",
-   "file_version": "1.0"
+   "file_version": "1.0",
+   "sha256": "1225454d5d25772ad906cfaa842ca5bac34add9c647db48dd31fc441b0bc1832",
+   "archive_size_bytes": 804
   },
   {
    "name": "Slaughterfish Scale 4K 1.0",
@@ -35468,7 +35609,9 @@
     "2K": 569752,
     "4K": 569753
    },
-   "file_version": "1.0"
+   "file_version": "1.0",
+   "sha256": "e7b5315d4e85c9c3a4a0c799f75a4c68f07cc4889a44335bb6b99fe5459357a7",
+   "archive_size_bytes": 15644823
   },
   {
    "name": "Thaumaturgy 1.5",
@@ -35477,7 +35620,7 @@
    "kind": "nexus",
    "modid": 57138,
    "version": "1.5",
-   "archive": "",
+   "archive": "Thaumaturgy - An Enchanting Overhaul 57138 1.5 2026-08-10T00-26Z kATsMWhoA.7z",
    "fileid": 787801,
    "resolution": null,
    "plugins": [
@@ -35485,7 +35628,9 @@
    ],
    "file_name": "Thaumaturgy - An Enchanting Overhaul",
    "variants": {},
-   "file_version": "1.5"
+   "file_version": "1.5",
+   "sha256": "beb9a0dfb58fa90664347713ca4ddd51ef1f9681379cfe32a2586b463421547f",
+   "archive_size_bytes": 349007
   },
   {
    "name": "QND SPID 4th Unknown Pack 1-21",
@@ -36618,7 +36763,9 @@
    ],
    "file_name": "Artificer - An Artifact Overhaul",
    "variants": {},
-   "file_version": "1.0.11"
+   "file_version": "1.0.11",
+   "sha256": "cd234fd149f9a60287c728c767915020b4030f715d1ace680a4c5f0d3c3b0d4f",
+   "archive_size_bytes": 36485799
   },
   {
    "name": "Artificer USSEP Patch 1.0.2",
@@ -36635,7 +36782,9 @@
    ],
    "file_name": "Artificer - USSEP",
    "variants": {},
-   "file_version": "1.0.2"
+   "file_version": "1.0.2",
+   "sha256": "634546dbccd7b7e366a0f486e75b1306b278eb5ae1a07554b2e0676cbaa67093",
+   "archive_size_bytes": 3743
   },
   {
    "archive": "",
@@ -38208,7 +38357,7 @@
    "kind": "nexus",
    "modid": 188641,
    "version": "1.0",
-   "archive": "Level Up Jingles V1.0-790913-1-0.7z",
+   "archive": "Level Up Jingles V1.0 188641 1.0 2026-08-16T18-20Z QRde31fre.7z",
    "fileid": 790913,
    "resolution": null,
    "plugins": [
@@ -38216,7 +38365,9 @@
    ],
    "file_name": "Level Up Jingles V1.0",
    "variants": {},
-   "file_version": "1.0"
+   "file_version": "1.0",
+   "sha256": "4b64362c0e6994d8b0700c8f4597832dfb4b9a3cae7a04e874b880aa976d22e5",
+   "archive_size_bytes": 1183090
   },
   {
    "name": "Reverb Interior Sounds Expansion (SRD - Rain Thunder Ambience - Fixes) 1.5.0",
@@ -38842,7 +38993,9 @@
    "plugins": [],
    "file_name": "Sound Record Distributor",
    "variants": {},
-   "file_version": "1.5.4"
+   "file_version": "1.5.4",
+   "sha256": "44066a73dd6ef5a62a181602db3d1ee7d2966621f19087c6014f2b3319e554d3",
+   "archive_size_bytes": 6599302
   },
   {
    "name": "Dynamic String Distributor 1.5.2",
@@ -38851,13 +39004,15 @@
    "kind": "nexus",
    "modid": 107676,
    "version": "1.5.2",
-   "archive": "",
+   "archive": "Dynamic String Distributor 107676 1.5.2 2026-09-30T11-24Z cE8hkADQG.7z",
    "fileid": 812636,
    "resolution": null,
    "plugins": [],
    "file_name": "Dynamic String Distributor",
    "variants": {},
-   "file_version": "1.5.2"
+   "file_version": "1.5.2",
+   "sha256": "3d63700445bcd9a03c5af8ae746d6046165ae5751565fa0c0a61cceafef4591f",
+   "archive_size_bytes": 5199151
   },
   {
    "name": "I4 Weapon Icons Overhaul 2.41",
@@ -39262,7 +39417,9 @@
    "plugins": [],
    "file_name": "FormListManipulator - Community Patch",
    "variants": {},
-   "file_version": "1.7.0.1"
+   "file_version": "1.7.0.1",
+   "sha256": "fdafe1a7e1a9a90d30f74e1134e9030613e7980a61eee4a6318e8a959af2eaf8",
+   "archive_size_bytes": 506022
   },
   {
    "name": "DynDOLOD DLL NG and Scripts Alpha-43",
@@ -39354,7 +39511,9 @@
    "plugins": [],
    "file_name": "Horkers of Skyrim - With Parallax(Author's Choice)",
    "variants": {},
-   "file_version": "2"
+   "file_version": "2",
+   "sha256": "971045164adc95ecd6d7a0e077c18bed7c5b5502c33166b7540cfab8d04c6175",
+   "archive_size_bytes": 14033458
   },
   {
    "name": "Market Stalls Animated 1.2",
@@ -39371,7 +39530,9 @@
    ],
    "file_name": "Vanilla Market Stalls - Animated",
    "variants": {},
-   "file_version": "1.2"
+   "file_version": "1.2",
+   "sha256": "f9bf0d1b2d9279384594f3b2948367207c9fa65767badffbb573fbf692d4c8de",
+   "archive_size_bytes": 172054
   },
   {
    "name": "PGPatcher Output",
@@ -39474,7 +39635,9 @@
    "plugins": [],
    "file_name": "HD Saerek Skull Key",
    "variants": {},
-   "file_version": "1.0"
+   "file_version": "1.0",
+   "sha256": "f66ff94675f21cb88f30a9a856edcb727e10d438f2d40e433b9af202482204d2",
+   "archive_size_bytes": 3919429
   },
   {
    "name": "Interesting NPCs (3DNPC) Script Fixes 2.1",
@@ -39568,7 +39731,9 @@
    ],
    "file_name": "Interesting NPCs - 4.5 to 4.54 Update",
    "variants": {},
-   "file_version": "4.54"
+   "file_version": "4.54",
+   "sha256": "c5198e3bb31f005522f7faacc282b8ce92eac40ca35c4ff981d113db9a1937ab",
+   "archive_size_bytes": 7835780
   },
   {
    "name": "Interesting NPCs SE (3DNPC) 4.5",
@@ -39618,7 +39783,9 @@
    ],
    "file_name": "More to Say",
    "variants": {},
-   "file_version": "9.0.2"
+   "file_version": "9.0.2",
+   "sha256": "9430122fc6832afd5fc56679887915a689b3218d6318659ab814a4d557f0ccbf",
+   "archive_size_bytes": 133991382
   },
   {
    "name": "EasyNPC Output",
@@ -40383,7 +40550,7 @@
    "kind": "nexus",
    "modid": 16185,
    "version": "1.2.0.0",
-   "archive": "The Eyes of Beauty SSE Elves Edition-16185-1-2-156982.7z",
+   "archive": "The Eyes of Beauty SE - Elves Edition-16185-1-2-1598069185.7z",
    "fileid": 156982,
    "resolution": null,
    "plugins": [
@@ -40391,7 +40558,9 @@
    ],
    "file_name": "The Eyes of Beauty SSE - Elves Edition",
    "variants": {},
-   "file_version": "1.2"
+   "file_version": "1.2",
+   "sha256": "92e01b495f5103257ad755811d48ed3c1ab7ee5ae544a1ac7fe9f4b93678cca0",
+   "archive_size_bytes": 2250731
   },
   {
    "name": "The Eyes of Beauty SSE",
@@ -40400,7 +40569,7 @@
    "kind": "nexus",
    "modid": 16185,
    "version": "1.2.1.0",
-   "archive": "The Eyes of Beauty SSE-16185-1-2-1-157401.7z",
+   "archive": "The Eyes of Beauty SSE-16185-1-2-1-1598238698.7z",
    "fileid": 157401,
    "resolution": null,
    "plugins": [
@@ -40408,7 +40577,9 @@
    ],
    "file_name": "The Eyes of Beauty SSE",
    "variants": {},
-   "file_version": "1.2.1"
+   "file_version": "1.2.1",
+   "sha256": "19abf95ab96e5ce8aee1633a5c7dd56f43e197404801228ffbd23852e8edd34c",
+   "archive_size_bytes": 5100903
   },
   {
    "name": "Hvergelmir Brows 4.1 2K",
@@ -40417,7 +40588,7 @@
    "kind": "nexus",
    "modid": 1062,
    "version": "4.1.0.0",
-   "archive": "Hvergermirs Aesthetics Brows 4.1-1062-4-1-85706.7z",
+   "archive": "Hvergelmir's Aesthetics - Brows 4.1-1062-4-1-1553175906.rar",
    "fileid": 85706,
    "resolution": "2K",
    "plugins": [
@@ -40425,7 +40596,9 @@
    ],
    "file_name": "Hvergelmir's Aesthetics - Brows 4.1",
    "variants": {},
-   "file_version": "4.1"
+   "file_version": "4.1",
+   "sha256": "9d4f8d52f2fd423e9d49684f74914677a0cd314a901ea578dc1fa0e2fc80f498",
+   "archive_size_bytes": 67649156
   },
   {
    "name": "Expressive Facial Animation - Male Edition",
@@ -40434,13 +40607,15 @@
    "kind": "nexus",
    "modid": 19532,
    "version": "1.21.0.0",
-   "archive": "Expressive Facial Animation Male Edition-19532-1-21-115593.7z",
+   "archive": "Expressive Facial Animation - Male Edition-19532-1-21-1575813430.7z",
    "fileid": 115593,
    "resolution": null,
    "plugins": [],
    "file_name": "Expressive Facial Animation - Male Edition",
    "variants": {},
-   "file_version": "1.21"
+   "file_version": "1.21",
+   "sha256": "7a732cb75db62268fd15212d700f4bdcbe15b5d7afca7ee0f502d2f15a85a0c7",
+   "archive_size_bytes": 722796
   },
   {
    "name": "Expressive Facial Animation - Female Edition",
@@ -40449,13 +40624,15 @@
    "kind": "nexus",
    "modid": 19181,
    "version": "1.7.0.0",
-   "archive": "Expressive Facial Animation Female Edition-19181-1-7-115524.7z",
+   "archive": "Expressive Facial Animation - Female Edition-19181-1-7-1575746557.7z",
    "fileid": 115524,
    "resolution": null,
    "plugins": [],
    "file_name": "Expressive Facial Animation - Female Edition",
    "variants": {},
-   "file_version": "1.7"
+   "file_version": "1.7",
+   "sha256": "524421bca0b30317f1069f8c476649c877469086a78437bb2031ff5457c3f930",
+   "archive_size_bytes": 145882
   },
   {
    "name": "Expressive Facegen Morphs SE",
@@ -40464,7 +40641,7 @@
    "kind": "nexus",
    "modid": 35785,
    "version": "1.0.0.0",
-   "archive": "Expressive Facegen Morphs SE-35785-1-0-151138.7z",
+   "archive": "Expressive Facegen Morphs SE-35785-1-0-1595174141.7z",
    "fileid": 151138,
    "resolution": null,
    "plugins": [
@@ -40472,7 +40649,9 @@
    ],
    "file_name": "Expressive Facegen Morphs SE",
    "variants": {},
-   "file_version": "1.0"
+   "file_version": "1.0",
+   "sha256": "ed488d53fc9cfbe4d2ac437106b46eb8febb1eae3e40d4897058bac799c9652b",
+   "archive_size_bytes": 2628697
   },
   {
    "name": "HIMBO Creation Club Refits",
@@ -40513,13 +40692,15 @@
    "kind": "nexus",
    "modid": 65274,
    "version": "2.1.0.0",
-   "archive": "BnP female skin small update-65274-2-1-468754.7z",
+   "archive": "BnP female small update-65274-2-1-1707339914.7z",
    "fileid": 468754,
    "resolution": null,
    "plugins": [],
    "file_name": "BnP female small update",
    "variants": {},
-   "file_version": "2.1"
+   "file_version": "2.1",
+   "sha256": "6cd0fce3dfbac3d067b70ced3e1b09f62949280a78a0e0722e882a2b656f14a7",
+   "archive_size_bytes": 36094771
   },
   {
    "name": "BnP Female Skin 4K CBBE",
@@ -40548,13 +40729,15 @@
    "kind": "nexus",
    "modid": 65402,
    "version": "2.2.0.0",
-   "archive": "BnP male Schlong and elder body normal fix-65402-2-2-468607.7z",
+   "archive": "Schlong and elder body normal fix-65402-2-2-1707315219.7z",
    "fileid": 468607,
    "resolution": null,
    "plugins": [],
    "file_name": "Schlong and elder body normal fix",
    "variants": {},
-   "file_version": "2.2"
+   "file_version": "2.2",
+   "sha256": "481fee9276bfaabfffd4e356a2aca44088ce2f3dd263187af109818c09887fd6",
+   "archive_size_bytes": 18625511
   },
   {
    "name": "BnP Male Skin 4K",
@@ -40581,13 +40764,15 @@
    "kind": "nexus",
    "modid": 46311,
    "version": "5.8.0.0",
-   "archive": "",
+   "archive": "04) HIMBO V5 - Physics Addon-46311-5-8-1772908437.7z",
    "fileid": 728967,
    "resolution": null,
    "plugins": [],
    "file_name": "04) HIMBO V5 - Physics Addon",
    "variants": {},
-   "file_version": "5.8"
+   "file_version": "5.8",
+   "sha256": "181c8e1da535accb814a6ef27e9ae0e76ac0f6e26ea0c694ca9020f27d959ee8",
+   "archive_size_bytes": 15321918
   },
   {
    "name": "HIMBO",
@@ -40596,7 +40781,7 @@
    "kind": "nexus",
    "modid": 46311,
    "version": "5.8.0.0",
-   "archive": "",
+   "archive": "01a) HIMBO V5 - Core (Nevernude Body)-46311-5-8-1772908656.7z",
    "fileid": 728973,
    "resolution": null,
    "plugins": [
@@ -40609,7 +40794,9 @@
    "disabled_plugins": [
     "RaceMenuMorphsHIMBO.esp"
    ],
-   "disabled_reason": "RaceMenu has no 1.7.104 build; this plugin requires RaceMenu.esp"
+   "disabled_reason": "RaceMenu has no 1.7.104 build; this plugin requires RaceMenu.esp",
+   "sha256": "3e2cb8cb1f2c497452be2b87dbe19ed178d3bf97453504c553cca247f07d6d72",
+   "archive_size_bytes": 43941739
   },
   {
    "archive": "",
@@ -40649,7 +40836,7 @@
    "kind": "nexus",
    "modid": 1988,
    "version": "5.06.0.0",
-   "archive": "",
+   "archive": "XP32 Maximum Skeleton Special Extended-1988-5-06-1707663131.7z",
    "fileid": 469854,
    "resolution": null,
    "plugins": [
@@ -40661,7 +40848,9 @@
    "disabled_plugins": [
     "XPMSE.esp"
    ],
-   "disabled_reason": "RaceMenu has no 1.7.104 build; this plugin requires RaceMenu.esp"
+   "disabled_reason": "RaceMenu has no 1.7.104 build; this plugin requires RaceMenu.esp",
+   "sha256": "62335bad563800402a4f47e410bf96b5a6b3b920a6b5ea606cd723d03973ed41",
+   "archive_size_bytes": 2365019
   },
   {
    "archive": "",
@@ -44253,7 +44442,7 @@
    "kind": "nexus",
    "modid": 73336,
    "version": "2.1.0",
-   "archive": "Moons.And.Stars-v2.1.0.FOMOD.Installer.7z",
+   "archive": "Moons And Stars - Sky Overhaul SKSE 73336 2.1.0 2026-08-28T21-18Z yIjvuhTt4.7z",
    "fileid": 796638,
    "resolution": null,
    "plugins": [
@@ -44261,7 +44450,9 @@
    ],
    "file_name": "Moons And Stars - Sky Overhaul SKSE",
    "variants": {},
-   "file_version": "2.1.0"
+   "file_version": "2.1.0",
+   "sha256": "c885c49ce022293b3584c0f0fc9221e2ace8527b42bf7dc8e1dc90a596d89f9f",
+   "archive_size_bytes": 7591746
   },
   {
    "name": "ETHEREAL CLOUDS SE - 4K",
@@ -44392,13 +44583,15 @@
    "kind": "nexus",
    "modid": 189851,
    "version": "1.0",
-   "archive": "Emissive-Gemstones-189851-1.0-796299.zip",
+   "archive": "Emissive Gemstones 189851 1.0 2026-08-28T06-00Z 587RqTfGd.zip",
    "fileid": 796299,
    "resolution": null,
    "plugins": [],
    "file_name": "Emissive Gemstones",
    "variants": {},
-   "file_version": "1.0"
+   "file_version": "1.0",
+   "sha256": "c4f0d58a0e466d462445657d8f34d4f555c55ce9a4b39e32cdf24ebf20fe8f18",
+   "archive_size_bytes": 5618389
   },
   {
    "name": "Mugo Pine - Small Fixes and Improvements 1.0",
@@ -45289,7 +45482,9 @@
    "plugins": [],
    "file_name": "Faultier's PBR Armors and Clothes - USSEP patch",
    "variants": {},
-   "file_version": "1.0"
+   "file_version": "1.0",
+   "sha256": "57bbd2f4f1c11537b8165b5bac44095200c46ce9dfae01c55c9cb60fae335537",
+   "archive_size_bytes": 6699559
   },
   {
    "name": "Faultier's PBR Armors and Clothes - 4K Main",
@@ -45916,7 +46111,7 @@
    "kind": "nexus",
    "modid": 189438,
    "version": "1.2",
-   "archive": "",
+   "archive": "Static Journals Fix - BOS 189438 1.2 2026-08-28T11-59Z EwgfAeiz2.7z",
    "fileid": 796397,
    "resolution": null,
    "plugins": [
@@ -45924,7 +46119,9 @@
    ],
    "file_name": "Static Journals Fix - BOS",
    "variants": {},
-   "file_version": "1.2"
+   "file_version": "1.2",
+   "sha256": "4345fde6d5ab802f8b55be349bdbf5a790b1de411dd7b638845b32e99e07992c",
+   "archive_size_bytes": 22333
   },
   {
    "name": "Rally Horn Chandelier and Candle Overhaul",
@@ -45967,7 +46164,9 @@
     "2K": 435352,
     "1K": 435353
    },
-   "file_version": "1.0"
+   "file_version": "1.0",
+   "sha256": "5755638fd26528fee5febda97d125932c3dd511f6f844852437076112504c96d",
+   "archive_size_bytes": 21563776
   },
   {
    "name": "ElSopa Training Dummies Redone Fix 1.1",
@@ -45982,7 +46181,9 @@
    "plugins": [],
    "file_name": "ElSopa - Training Dummies Redone FIX",
    "variants": {},
-   "file_version": "1.1"
+   "file_version": "1.1",
+   "sha256": "c1c35f2303752e1eac5ecca9a9775c8ac4c8babbd40b3dd2f1bcf7bcd0b9a73a",
+   "archive_size_bytes": 762319
   },
   {
    "name": "Diseases - I4 icon 1.2",
@@ -47598,7 +47799,9 @@
    "plugins": [],
    "file_name": "Rumble",
    "variants": {},
-   "file_version": "1.0.1"
+   "file_version": "1.0.1",
+   "sha256": "4b3b2ec49158d9c2493eea02c1acce2fdbca97b29c06b8807f825e6345d07931",
+   "archive_size_bytes": 5963583
   },
   {
    "name": "BodySlide and Outfit Studio 6.1.0",
@@ -47607,13 +47810,15 @@
    "kind": "nexus",
    "modid": 201,
    "version": "6.1.0",
-   "archive": "",
+   "archive": "BodySlide and Outfit Studio - v6.1.0 201 6.1.0 2026-11-04T17-48Z EwgfA6B0b.7z",
    "fileid": 832109,
    "resolution": null,
    "plugins": [],
    "file_name": "BodySlide and Outfit Studio - v6.1.0",
    "variants": {},
-   "file_version": "6.1.0"
+   "file_version": "6.1.0",
+   "sha256": "0bb2b1bc486a553356c0cfce5d2f1a21e953c0fe2b53fbd2205b0f9377ce8dca",
+   "archive_size_bytes": 14915706
   },
   {
    "name": "PGPatcher 2.4.0",
@@ -47628,7 +47833,9 @@
    "resolution": null,
    "plugins": [],
    "repo": "hakasapl/PGPatcher",
-   "tag": "2.4.0"
+   "tag": "2.4.0",
+   "sha256": "2c3141961e5c7d28367649185a5f48aa9d253f44caff3f9d769c4cd8a1956a58",
+   "archive_size_bytes": 98878766
   },
   {
    "name": "Vanilla Item Descriptions (CHT) 1.1",
@@ -50766,13 +50973,15 @@
    "kind": "nexus",
    "modid": 76493,
    "version": "1.0.8",
-   "archive": "PlayerPayCrimeGold Tweak 1.0.8.zip",
+   "archive": "PlayerPayCrimeGold Tweak 76493 1.0.8 2026-08-22T12-30Z xDLPwGaz9 (1).zip",
    "fileid": 793305,
    "resolution": null,
    "plugins": [],
    "file_name": "PlayerPayCrimeGold Tweak",
    "variants": {},
-   "file_version": "1.0.8"
+   "file_version": "1.0.8",
+   "sha256": "af702486c2c03fb45fc53961ac2a76b8f9df035ae06d579df32bb2b93acf1c1f",
+   "archive_size_bytes": 5826007
   },
   {
    "name": "PPCGT No Crime Teleport RE Config 1.0.5",
@@ -50800,7 +51009,9 @@
    "plugins": [],
    "file_name": "ParticleWind NG",
    "variants": {},
-   "file_version": "4.1.1"
+   "file_version": "4.1.1",
+   "sha256": "1107568b4c2b5f74230a8ae32398db465c0b13d6cbccff56cd0768cc08c440e2",
+   "archive_size_bytes": 7238211
   },
   {
    "name": "GC Bug Fix 1.0.1 AE1170",
@@ -50809,13 +51020,15 @@
    "kind": "nexus",
    "modid": 189699,
    "version": "1.0.1",
-   "archive": "GC-Bug-Fix-189699-1.0.1-795434.7z",
+   "archive": "GC Bug Fix 189699 1.0.1 2026-08-26T15-41Z s6Og0dGun.zip",
    "fileid": 795434,
    "resolution": null,
    "plugins": [],
    "file_name": "GC Bug Fix",
    "variants": {},
-   "file_version": "1.0.1"
+   "file_version": "1.0.1",
+   "sha256": "daa4cb1480f1c58383823a3bb06ef1cc6260a2e575a56dda2ab51e919dfec63c",
+   "archive_size_bytes": 6792521
   },
   {
    "name": "Sprint Sneak Movement Speed Fix 1.1.3",
@@ -50830,7 +51043,9 @@
    "plugins": [],
    "file_name": "Sprint Sneak Movement Speed Fix",
    "variants": {},
-   "file_version": "1.1.3"
+   "file_version": "1.1.3",
+   "sha256": "2d5621c5da32ce1e174ba6f40c57234c3553f2f7a56853c23cf84a520335d74f",
+   "archive_size_bytes": 188218
   },
   {
    "name": "Stagger Effect Fix 1.0.4",
@@ -50845,7 +51060,9 @@
    "plugins": [],
    "file_name": "Stagger Effect Fix",
    "variants": {},
-   "file_version": "1.0.4"
+   "file_version": "1.0.4",
+   "sha256": "c1fef44c8966b985a3413d22dc84c75651a4c07360766249efc0248febe92588",
+   "archive_size_bytes": 3910793
   },
   {
    "name": "RemoveAllItems Freeze Fix 1.1.1",
@@ -50860,7 +51077,9 @@
    "plugins": [],
    "file_name": "RemoveAllItems Freeze Fix",
    "variants": {},
-   "file_version": "1.1.1"
+   "file_version": "1.1.1",
+   "sha256": "128fb59f9b5b8267394197ddc7a87067202121d19649286dba22c9dc46de036e",
+   "archive_size_bytes": 5329934
   },
   {
    "name": "Whose Quest Is It Anyway NG 1.6 AE1170",
@@ -50869,13 +51088,15 @@
    "kind": "nexus",
    "modid": 77360,
    "version": "1.6",
-   "archive": "Whose-Quest-Is-It-Anyway-NG-77360-1.6-795839.zip",
+   "archive": "Whose Quest Is It Anyway 77360 1.6 2026-08-27T09-46Z EwgfAeivo.zip",
    "fileid": 795839,
    "resolution": null,
    "plugins": [],
    "file_name": "Whose Quest Is It Anyway",
    "variants": {},
-   "file_version": "1.6"
+   "file_version": "1.6",
+   "sha256": "b1e825b646591af5bb4b75b420492e4089d525a874a93868782b4d9cbb4f18e7",
+   "archive_size_bytes": 13537367
   },
   {
    "name": "Scaleform Translation Plus Plus NG 1.10 AE1170",
@@ -50884,13 +51105,15 @@
    "kind": "nexus",
    "modid": 77359,
    "version": "1.10",
-   "archive": "ScaleformTranslationPP-77359-1.10-794368.zip",
+   "archive": "ScaleformTranslationPP 77359 1.10 2026-08-24T11-46Z PuQ2UKSsd.zip",
    "fileid": 794368,
    "resolution": null,
    "plugins": [],
    "file_name": "ScaleformTranslationPP",
    "variants": {},
-   "file_version": "1.10"
+   "file_version": "1.10",
+   "sha256": "afc68d1b6d932b91c011c130ab02a9f32b4f55869bbe7441847ebaeef7d5c31f",
+   "archive_size_bytes": 10308428
   },
   {
    "name": "LeveledList Crash Fix 2.0.1",
@@ -50899,13 +51122,15 @@
    "kind": "nexus",
    "modid": 129136,
    "version": "2.0.1",
-   "archive": "",
+   "archive": "Leveled List Crash Fix 129136 2.0.1 2026-08-29T20-25Z oPpNfUy27.7z",
    "fileid": 797177,
    "resolution": null,
    "plugins": [],
    "file_name": "Leveled List Crash Fix",
    "variants": {},
-   "file_version": "2.0.1"
+   "file_version": "2.0.1",
+   "sha256": "a6d030dd5bb4708d6bcb91fa6b3647cffd76d8e30a0ce521b143089f31e4bff3",
+   "archive_size_bytes": 3938576
   },
   {
    "name": "Equip Enchantment Fix for 1.6.629 and newer 1.3.7",
@@ -50920,7 +51145,9 @@
    "plugins": [],
    "file_name": "Equip Enchantment Fix for 1.6.629 and newer",
    "variants": {},
-   "file_version": "1.3.7"
+   "file_version": "1.3.7",
+   "sha256": "92906f6f9091cb3fab994ac3e4cc99f4f581248b5ae5369ed012ffd9a587de5b",
+   "archive_size_bytes": 203152
   },
   {
    "name": "Barter Limit Fix 1.0.2",
@@ -50935,7 +51162,9 @@
    "plugins": [],
    "file_name": "Barter Limit Fix",
    "variants": {},
-   "file_version": "1.0.2"
+   "file_version": "1.0.2",
+   "sha256": "a28d185a1374709d3324584bf9699217d830f9da2a320d13b70308fe3c72f971",
+   "archive_size_bytes": 11106429
   },
   {
    "name": "Console Plus Plus 1.5.1 1.7.99+",
@@ -50949,7 +51178,9 @@
    "resolution": null,
    "plugins": [],
    "repo": "powerof3/ConsolePlusPlus",
-   "tag": "v1.5.1"
+   "tag": "v1.5.1",
+   "sha256": "2f73cb8b92105f0df0bc43fe1eddb80702751df5f044fb9399c29f99958ed158",
+   "archive_size_bytes": 7014559
   },
   {
    "name": "To Your Face AE 1.0v",
@@ -50964,7 +51195,9 @@
    "plugins": [],
    "file_name": "To Your Face AE",
    "variants": {},
-   "file_version": "1.0v"
+   "file_version": "1.0v",
+   "sha256": "5d4853819469d327e6b1d2c265d13fda125c556ae7bd37e1f704bd1dba277944",
+   "archive_size_bytes": 111227
   },
   {
    "name": "Combat Music Fix NG Updated 2.0.0",
@@ -50973,13 +51206,15 @@
    "kind": "nexus",
    "modid": 110459,
    "version": "2.0.0",
-   "archive": "",
+   "archive": "Combat Music Fix NG 110459 2.0.0 2026-09-20T12-16Z L5WQbqfsE.zip",
    "fileid": 808223,
    "resolution": null,
    "plugins": [],
    "file_name": "Combat Music Fix NG",
    "variants": {},
-   "file_version": "2.0.0"
+   "file_version": "2.0.0",
+   "sha256": "0e59e977a087fc654a336ac8c4eccbcf682447ee81a6b30f11f52ba21f6aa959",
+   "archive_size_bytes": 6270409
   },
   {
    "name": "Better Jumping NG 1.9.5",
@@ -50988,13 +51223,15 @@
    "kind": "nexus",
    "modid": 18967,
    "version": "1.9.5",
-   "archive": "",
+   "archive": "Better Jumping NG 18967 1.9.5 2026-09-21T02-41Z oPpNfUSBd.zip",
    "fileid": 808585,
    "resolution": null,
    "plugins": [],
    "file_name": "Better Jumping NG",
    "variants": {},
-   "file_version": "1.9.5"
+   "file_version": "1.9.5",
+   "sha256": "41168d47d26323aa10eeacc5e7f42c018f3db9fca50d68f3e2add6191357d223",
+   "archive_size_bytes": 457274
   },
   {
    "name": "Animated Forge Water 0.9 - Embers XD",
@@ -51003,13 +51240,15 @@
    "kind": "nexus",
    "modid": 52322,
    "version": "0.9",
-   "archive": "Animated-Forge-Water-0.9.7z",
+   "archive": "Animated Forge Water-52322-0-9-1728437710.7z",
    "fileid": 550349,
    "resolution": null,
    "plugins": [],
    "file_name": "Animated Forge Water",
    "variants": {},
-   "file_version": "0.9"
+   "file_version": "0.9",
+   "sha256": "8b97247299c7e54a4a6ee3716063c0b372dab3f3ab3e6ca2ebdeb205d08710d7",
+   "archive_size_bytes": 25303948
   },
   {
    "name": "Animated Static Reload Fix NG 1.0.4",
@@ -51018,13 +51257,15 @@
    "kind": "nexus",
    "modid": 69331,
    "version": "1.0.4",
-   "archive": "Animated-Static-Reload-Fix-NG-1.0.4.zip",
+   "archive": "Animated Static Reload Fix - NG 69331 1.0.4 2026-08-24T20-55Z vlGiB9O5b.zip",
    "fileid": 794608,
    "resolution": null,
    "plugins": [],
    "file_name": "Animated Static Reload Fix - NG",
    "variants": {},
-   "file_version": "1.0.4"
+   "file_version": "1.0.4",
+   "sha256": "df671f08c221ce63382c31057c493105439cb9ee7648bfe94805c004345e1033",
+   "archive_size_bytes": 5243355
   },
   {
    "name": "Mannequin Fix 1.1.0 AE1170",
@@ -51054,7 +51295,9 @@
     "2K": 485654,
     "4K": 485831
    },
-   "file_version": "2"
+   "file_version": "2",
+   "sha256": "8049264b29a74bd8b230c7b186d03e25012b2180d16f96e2444e36d1cb2d9bac",
+   "archive_size_bytes": 26578581
   },
   {
    "name": "Saving on Steed 0.2.1 AE1170",
@@ -51063,13 +51306,15 @@
    "kind": "nexus",
    "modid": 173629,
    "version": "0.2.1",
-   "archive": "Saving on Steed - Horse Save Load Fix SKSE 0.2.1-794284.7z",
+   "archive": "Saving on Steed - Horse Save Load Fix SKSE 173629 0.2.1 2026-08-24T05-20Z cE8hkAmRs.7z",
    "fileid": 794284,
    "resolution": null,
    "plugins": [],
    "file_name": "Saving on Steed - Horse Save Load Fix SKSE",
    "variants": {},
-   "file_version": "0.2.1"
+   "file_version": "0.2.1",
+   "sha256": "631ce679ece32c739ff5a30af0b444809548a12cff3f18b0bd4b2a42dfc88d6b",
+   "archive_size_bytes": 6771378
   },
   {
    "name": "I'm walkin' here v1.8",
@@ -51084,7 +51329,9 @@
    "plugins": [],
    "file_name": "I'm walkin' here",
    "variants": {},
-   "file_version": "1.8"
+   "file_version": "1.8",
+   "sha256": "86ac014f47cf53c4f192c67952ab78b83dca1e4e285c7dfc6775f84f652ce282",
+   "archive_size_bytes": 12256046
   },
   {
    "name": "I'm Talkin' Here 2.0",
@@ -51101,7 +51348,9 @@
    ],
    "file_name": "I'm Talkin Here",
    "variants": {},
-   "file_version": "2.0"
+   "file_version": "2.0",
+   "sha256": "64d0222071db4e0c99227eb303e06341ad8db6cd692a23c1368d8acd8ae84c5f",
+   "archive_size_bytes": 1192
   },
   {
    "name": "Animation Queue Fix 1.0.2",
@@ -51116,7 +51365,9 @@
    "plugins": [],
    "file_name": "Animation Queue Fix",
    "variants": {},
-   "file_version": "1.0.2"
+   "file_version": "1.0.2",
+   "sha256": "b2deff34aa462d5d439f56fe5ed86b32028e959ed02d361cacdc51504bab1b89",
+   "archive_size_bytes": 3691789
   },
   {
    "name": "Sound Fix for Large Sector Drives 4",
@@ -51131,7 +51382,9 @@
    "plugins": [],
    "file_name": "Sound Fix for Large Sector Drives",
    "variants": {},
-   "file_version": "4"
+   "file_version": "4",
+   "sha256": "1fef543ce1ec2cd288e941ae85e96e249746247297fc2b640fa0c084982390bd",
+   "archive_size_bytes": 5167
   },
   {
    "name": "Rally's Display Cases 1.3",
@@ -51295,7 +51548,9 @@
    "resolution": null,
    "plugins": [],
    "repo": "powerof3/LockVariations",
-   "tag": "v4.1.0"
+   "tag": "v4.1.0",
+   "sha256": "b524449aec4e269915fb309fc1cf06790d7280c0e8944d262f28118a6def123c",
+   "archive_size_bytes": 8152715
   },
   {
    "name": "Media Keys Fix 1.0.2",
@@ -51310,7 +51565,9 @@
    "plugins": [],
    "file_name": "Media Keys Fix",
    "variants": {},
-   "file_version": "1.0.2"
+   "file_version": "1.0.2",
+   "sha256": "49918f7a8cfafa7aee2c93f9475744dbcb605985c7bb93eb99aafd62ee717ec6",
+   "archive_size_bytes": 6057255
   },
   {
    "name": "Vampires Cast No Shadow 1.2.3 1.7.99+",
@@ -51324,7 +51581,9 @@
    "resolution": null,
    "plugins": [],
    "repo": "powerof3/VampiresCastNoShadow",
-   "tag": "v1.2.3"
+   "tag": "v1.2.3",
+   "sha256": "4447609c646c8f5838bfd3f34439e0974321fafc111f31121f5f3dafd9a80067",
+   "archive_size_bytes": 6901106
   },
   {
    "name": "Menu Zoom 1.0.3 1.7.99+",
@@ -51333,13 +51592,15 @@
    "kind": "nexus",
    "modid": 117402,
    "version": "1.0.3",
-   "archive": "Menu.Zoom-v1.0.3.FOMOD.Installer.7z",
+   "archive": "Menu Zoom 117402 1.0.3 2026-08-31T00-42Z L5WQbqB3m.7z",
    "fileid": 797901,
    "resolution": null,
    "plugins": [],
    "file_name": "Menu Zoom",
    "variants": {},
-   "file_version": "1.0.3"
+   "file_version": "1.0.3",
+   "sha256": "69881662dab3b6cc01625c4bb16ec53e0cf1b56fead3f36189fb7d8a4336ba65",
+   "archive_size_bytes": 6721625
   },
   {
    "name": "Grab And Throw 3.0.0 1.7.99+",
@@ -51353,7 +51614,9 @@
    "resolution": null,
    "plugins": [],
    "repo": "powerof3/GrabAndThrow",
-   "tag": "v3.0.0"
+   "tag": "v3.0.0",
+   "sha256": "8228ca23def48c3bae7bac257db59388f72cd1be083a9c6c6bf8055729a785c9",
+   "archive_size_bytes": 8497014
   },
   {
    "name": "Splashes of Skyrim 1.6.0 1.7.99+",
@@ -51367,7 +51630,9 @@
    "resolution": null,
    "plugins": [],
    "repo": "powerof3/Splashes-of-Skyrim",
-   "tag": "v1.6.0"
+   "tag": "v1.6.0",
+   "sha256": "cc6272738f5d31d2a2416e51006731f523add5c0a7aa1b004a13f83b04992202",
+   "archive_size_bytes": 7340672
   },
   {
    "name": "Photo Mode 3.0.4 1.7.99+",
@@ -51383,7 +51648,9 @@
     "PhotoMode.esp"
    ],
    "repo": "powerof3/PhotoMode",
-   "tag": "v3.0.4"
+   "tag": "v3.0.4",
+   "sha256": "8eadc70601ca4ecbc0c2244ee0b2ae1a32d22d12342281fec5cd503ca022c302",
+   "archive_size_bytes": 21675636
   },
   {
    "name": "Staff Enchanting Plus 1.1.3",
@@ -51400,7 +51667,9 @@
    ],
    "file_name": "Staff Enchanting Plus",
    "variants": {},
-   "file_version": "1.1.3"
+   "file_version": "1.1.3",
+   "sha256": "1832ea1c735aed8e7fe6eb5d8d7a3c2d0c57a5d0d94244a138e45bf8e905f587",
+   "archive_size_bytes": 7993154
   },
   {
    "name": "Face Discoloration Fix SE 1.0.4",
@@ -51415,7 +51684,9 @@
    "plugins": [],
    "file_name": "Face Discoloration Fix SE",
    "variants": {},
-   "file_version": "1.0.4"
+   "file_version": "1.0.4",
+   "sha256": "718260ca396905f5dad057325504c6e472fdc2d78c2af866dcef6929badbd9d8",
+   "archive_size_bytes": 3055185
   },
   {
    "name": "Mfg Fix NG 1.0.9",
@@ -51441,7 +51712,9 @@
    "resolution": null,
    "plugins": [],
    "repo": "powerof3/CopyPasteInMenus",
-   "tag": "v1.0.4"
+   "tag": "v1.0.4",
+   "sha256": "153ab7f146219cc0db6e8dc26e9c1c4a98f6d28931739ee741dc31e435df06de",
+   "archive_size_bytes": 7353730
   },
   {
    "name": "Read Or Take Books 1.5.1 1.7.99+",
@@ -51455,7 +51728,9 @@
    "resolution": null,
    "plugins": [],
    "repo": "powerof3/ReadOrTakeBooks",
-   "tag": "v1.5.1"
+   "tag": "v1.5.1",
+   "sha256": "055d28689af2591c4356f5c8306d9360d38fd1cacc12b15bade852af8bf600c1",
+   "archive_size_bytes": 6987699
   },
   {
    "name": "Save Unbaker 1.0.6 1.7.99+",
@@ -51469,7 +51744,9 @@
    "resolution": null,
    "plugins": [],
    "repo": "powerof3/SaveUnbaker",
-   "tag": "v1.0.6"
+   "tag": "v1.0.6",
+   "sha256": "bd95f6efcddfc365299f2aba284463ef9ba24568d78b849dc7c2a556a46505e0",
+   "archive_size_bytes": 6871802
   },
   {
    "name": "Splashes of Storms 1.4.0 1.7.99+",
@@ -51483,7 +51760,9 @@
    "resolution": null,
    "plugins": [],
    "repo": "powerof3/SplashesOfStorms",
-   "tag": "v1.4.0"
+   "tag": "v1.4.0",
+   "sha256": "6e782ce251ff1212997bc7f7272b39a9f70a5dd9d3b7df369638585fa867a059",
+   "archive_size_bytes": 8683980
   },
   {
    "name": "Simple Activate SKSE 1.5.0 1.7.99+",
@@ -51497,7 +51776,9 @@
    "resolution": null,
    "plugins": [],
    "repo": "powerof3/SimpleActivateSKSE",
-   "tag": "v1.5.0"
+   "tag": "v1.5.0",
+   "sha256": "0be9953f25d2cb5cf560da1f44747737fcf34a5d99965449abbedd35dbe82da2",
+   "archive_size_bytes": 7383356
   },
   {
    "name": "Dual Casting Fix 1.0.1 1.7.99+",
@@ -51511,7 +51792,9 @@
    "resolution": null,
    "plugins": [],
    "repo": "powerof3/DualCastingFix",
-   "tag": "v1.0.1"
+   "tag": "v1.0.1",
+   "sha256": "22eb91c3ba41c92b460a483ecf9454bc4a5c8bb6d0db0460221e4dfb23fe33fc",
+   "archive_size_bytes": 6678665
   },
   {
    "name": "Persistent Favorites 1.0.7",
@@ -51622,13 +51905,15 @@
    "kind": "nexus",
    "modid": 51073,
    "version": "1.17.1",
-   "archive": "powerofthree.s.Tweaks.FOMOD.Installer-v1.17.1.7z",
+   "archive": "powerofthree's Tweaks 51073 1.17.1 2026-08-25T00-11Z zYsEpQvXg (1).7z",
    "fileid": 794717,
    "resolution": null,
    "plugins": [],
    "file_name": "powerofthree's Tweaks",
    "variants": {},
-   "file_version": "1.17.1"
+   "file_version": "1.17.1",
+   "sha256": "5aeadd195dce06e3d72d7684373bab9116f8eadf3833af5cdf45c0d2ad4f9268",
+   "archive_size_bytes": 8555518
   },
   {
    "name": "Enhanced Invisibility 1.4.2 1.7.99+",
@@ -51642,7 +51927,9 @@
    "resolution": null,
    "plugins": [],
    "repo": "powerof3/EnhancedInvisibility",
-   "tag": "1.4.2"
+   "tag": "1.4.2",
+   "sha256": "c84f0f6eb1fe75d720eb5388bcbe87f0a77ebb62806e19fc8edb30ccfe4e789a",
+   "archive_size_bytes": 7257704
   },
   {
    "name": "Enhanced Reanimation 1.5.2 1.7.99+",
@@ -51656,7 +51943,9 @@
    "resolution": null,
    "plugins": [],
    "repo": "powerof3/EnhancedReanimation",
-   "tag": "v1.5.2"
+   "tag": "v1.5.2",
+   "sha256": "61fa812f4e25a8848f24bdbbeefb37d09f6700c9cb46337c3406470708978f8a",
+   "archive_size_bytes": 7353721
   },
   {
    "name": "Name Those Ash Piles 5.0.2 1.7.99+",
@@ -51670,7 +51959,9 @@
    "resolution": null,
    "plugins": [],
    "repo": "powerof3/NameThoseAshPiles",
-   "tag": "v5.0.2"
+   "tag": "v5.0.2",
+   "sha256": "6eadb6586a6a7e6695722358dd726a58d8baeceb297f5b6ce0c8f9192c5dc586",
+   "archive_size_bytes": 7042498
   },
   {
    "name": "Magic Sneak Attacks 1.3.1 1.7.99+",
@@ -51684,7 +51975,9 @@
    "resolution": null,
    "plugins": [],
    "repo": "powerof3/MagicSneakAttacks",
-   "tag": "v1.3.1"
+   "tag": "v1.3.1",
+   "sha256": "2023322b91c11267fb82820656c909456ff49fae739e075c34ca9aca814f99c7",
+   "archive_size_bytes": 7437744
   },
   {
    "name": "Dynamic Location Popups 1.0.2 1.7.99+",
@@ -51698,7 +51991,9 @@
    "resolution": null,
    "plugins": [],
    "repo": "powerof3/DynamicLocationPopups",
-   "tag": "v1.0.2"
+   "tag": "v1.0.2",
+   "sha256": "5769019b3e8f2b20745060013f6b15388ab6b78b0d65036ce7a59539bbc06811",
+   "archive_size_bytes": 7563680
   },
   {
    "name": "Regional Save Names 1.3.2 1.7.99+",
@@ -51712,7 +52007,9 @@
    "resolution": null,
    "plugins": [],
    "repo": "powerof3/RegionalSaveNames",
-   "tag": "v1.3.2"
+   "tag": "v1.3.2",
+   "sha256": "d0e44607ce6ef68c17a02683adda6e18c2cb3658b0f63e29212a4ef304a8037f",
+   "archive_size_bytes": 7534383
   },
   {
    "name": "Simple Offence Suppression 2.3.1 1.7.99+",
@@ -51726,7 +52023,9 @@
    "resolution": null,
    "plugins": [],
    "repo": "powerof3/SimpleOffenceSuppression",
-   "tag": "v2.3.1"
+   "tag": "v2.3.1",
+   "sha256": "040515174960b0729e8d3eaa3713f0cc87c9f36ef58bdab1c315d4e3fd6e21e6",
+   "archive_size_bytes": 7344840
   },
   {
    "name": "Enemy Friendly Fire 1.3.2 AE1170",
@@ -51735,13 +52034,15 @@
    "kind": "nexus",
    "modid": 50483,
    "version": "1.3.2",
-   "archive": "Enemy.Friendly.Fire.FOMOD.Installer.7z",
+   "archive": "Enemy Friendly Fire 50483 1.3.2 2026-08-26T07-46Z L5WQbqhm9.7z",
    "fileid": 795297,
    "resolution": null,
    "plugins": [],
    "file_name": "Enemy Friendly Fire",
    "variants": {},
-   "file_version": "1.3.2"
+   "file_version": "1.3.2",
+   "sha256": "f0e484572a365f5ba5c54d839859f09788e28a6b5bee217b6aae776b73ed9bbd",
+   "archive_size_bytes": 337187
   },
   {
    "name": "Essential Favorites 2.4.2 1.7.99+",
@@ -51755,7 +52056,9 @@
    "resolution": null,
    "plugins": [],
    "repo": "powerof3/EssentialFavorites",
-   "tag": "v2.4.2"
+   "tag": "v2.4.2",
+   "sha256": "d4d82fbf5761f399d91c167efba13ee81a98a323673088f37d50f7e93eb6d079",
+   "archive_size_bytes": 7574631
   },
   {
    "name": "Favorite Misc Items 4.0.1 1.7.99+",
@@ -51769,7 +52072,9 @@
    "resolution": null,
    "plugins": [],
    "repo": "powerof3/FavoriteMiscItems",
-   "tag": "v4.0.1"
+   "tag": "v4.0.1",
+   "sha256": "88b416108803a0c2d5983bf142bdb712fbdcc771fe2b49ff87518dd0d863d598",
+   "archive_size_bytes": 7625748
   },
   {
    "name": "Drinking Potions Grants Alchemy XP 2.0",
@@ -52080,13 +52385,15 @@
    "kind": "nexus",
    "modid": 22854,
    "version": "6.5.2",
-   "archive": "",
+   "archive": "Papyrus Extender 22854 6.5.2 2026-09-05T12-53Z Sx9oEwOl7.7z",
    "fileid": 800720,
    "resolution": null,
    "plugins": [],
    "file_name": "Papyrus Extender",
    "variants": {},
-   "file_version": "6.5.2"
+   "file_version": "6.5.2",
+   "sha256": "2ba01d7ea67826f4207cc667bbfb94f2787f0e02114cca4cda8c22c8750513e7",
+   "archive_size_bytes": 15268955
   },
   {
    "name": "Sidequests of Skyrim 0.8.3",
@@ -52095,7 +52402,7 @@
    "kind": "nexus",
    "modid": 54245,
    "version": "0.8.3",
-   "archive": "Sidequests-of-Skyrim-0.8.3.7z",
+   "archive": "Sidequests of Skyrim-54245-0-8-3-1702178641.7z",
    "fileid": 450338,
    "resolution": null,
    "plugins": [
@@ -52103,7 +52410,9 @@
    ],
    "file_name": "Sidequests of Skyrim",
    "variants": {},
-   "file_version": "0.8.3"
+   "file_version": "0.8.3",
+   "sha256": "437b6ed55a09abf57b5e028f1e8208d941ab96fb1d1b9169cc3e01653eec3a09",
+   "archive_size_bytes": 71804
   },
   {
    "archive": "",
@@ -52152,7 +52461,9 @@
     "FEC.esp"
    ],
    "repo": "powerof3/FEC",
-   "tag": "v6.1.3"
+   "tag": "v6.1.3",
+   "sha256": "07d50f760c6719cee78272f4ee92eb920594f545e89f9e4f1704a37a1e33b5d7",
+   "archive_size_bytes": 87089564
   },
   {
    "name": "ConsoleUtilSSE NG",
@@ -52162,13 +52473,15 @@
    "kind": "nexus",
    "modid": 76649,
    "version": "1.6.1",
-   "archive": "ConsoleUtilSSE NG 1.6.1.zip",
+   "archive": "ConsoleUtilSSE NG 76649 1.6.1 2026-08-22T12-59Z Yj6wQRl9M.zip",
    "fileid": 793316,
    "resolution": null,
    "plugins": [],
    "file_name": "ConsoleUtilSSE NG",
    "variants": {},
-   "file_version": "1.6.1"
+   "file_version": "1.6.1",
+   "sha256": "df531d4f1061565b1b4225f4ac88473f2afc97d1f6ab6df6e9f1f7509c43d966",
+   "archive_size_bytes": 12906567
   },
   {
    "name": "PapyrusUtil AE SE - Scripting Utility Functions 4.8",
@@ -52184,7 +52497,9 @@
    "plugins": [],
    "file_name": "PapyrusUtil AE SE - Scripting Utility Functions",
    "variants": {},
-   "file_version": "4.8"
+   "file_version": "4.8",
+   "sha256": "0ef140a204591491343749296d184d60837eb130928b4c0925f8bf949c0dd437",
+   "archive_size_bytes": 574133
   },
   {
    "name": "MCM Helper 1.6.3",
@@ -52202,7 +52517,9 @@
    ],
    "file_name": "MCM Helper",
    "variants": {},
-   "file_version": "1.6.3"
+   "file_version": "1.6.3",
+   "sha256": "505af9c27062febd497be09b661d5df82e013ae4a205ffbec99698adf4503f52",
+   "archive_size_bytes": 8187265
   },
   {
    "name": "Dialogue History 2.5.0 1.7.99+",
@@ -52218,7 +52535,9 @@
     "DialogueHistory.esp"
    ],
    "repo": "powerof3/DialogueHistory",
-   "tag": "v2.5.0"
+   "tag": "v2.5.0",
+   "sha256": "e3d72b820da2169827a5892de75c7baa8a98f96ec29c6dc0290dcc434a567254",
+   "archive_size_bytes": 14127729
   },
   {
    "name": "Save System Configuration - CHT BFCO",
@@ -52247,7 +52566,9 @@
    ],
    "file_name": "10 min. between saves",
    "variants": {},
-   "file_version": "ANY"
+   "file_version": "ANY",
+   "sha256": "2589965d644a4321d298cfb3c395fa9cc3b024848ce709bac5b69fe71c1304f8",
+   "archive_size_bytes": 371
   },
   {
    "name": "My Minimalistic AutoSave Mod 5.1",
@@ -52264,7 +52585,9 @@
    ],
    "file_name": "Minimalistic AutoSave",
    "variants": {},
-   "file_version": "5.1"
+   "file_version": "5.1",
+   "sha256": "8143f9bf21d5f9a3a46f0bce9dae41e180f96f8cb76581cf90212bb03e25e831",
+   "archive_size_bytes": 5796
   },
   {
    "archive": "",
@@ -52371,7 +52694,8 @@
    "variants": {},
    "repo": "aers/EngineFixesSkyrim64",
    "tag": "7.0.21-beta5",
-   "sha256": "b6de89ec76d426e2f9701dce0cba44dd07619abe1ed885bfafd34cceb3225744"
+   "sha256": "b6de89ec76d426e2f9701dce0cba44dd07619abe1ed885bfafd34cceb3225744",
+   "archive_size_bytes": 9512253
   },
   {
    "name": "PrivateProfileRedirector 0.6.3rc1",
@@ -52393,13 +52717,15 @@
    "kind": "nexus",
    "modid": 120352,
    "version": "3.23",
-   "archive": "",
+   "archive": "SKSE Menu Framework 120352 3.23 2026-11-04T22-46Z GkqKVnLro.7z",
    "fileid": 832309,
    "resolution": null,
    "plugins": [],
    "file_name": "SKSE Menu Framework",
    "variants": {},
-   "file_version": "3.23"
+   "file_version": "3.23",
+   "sha256": "2f84fb45018c240cb0b0228acf0c45313f4922c8dcdcd7b5a8fd7ad22f2f8976",
+   "archive_size_bytes": 10026930
   },
   {
    "name": "Follower Equip Control SKSE 2.1.0 AE1170",
@@ -52408,13 +52734,15 @@
    "kind": "nexus",
    "modid": 175124,
    "version": "2.1.0",
-   "archive": "Follower Equip Control SKSE 2.1.0.zip",
+   "archive": "Follower Equip Control SKSE 175124 2.1.0 2026-07-02T18-17Z Ks18n028k.zip",
    "fileid": 770900,
    "resolution": null,
    "plugins": [],
    "file_name": "Follower Equip Control SKSE",
    "variants": {},
-   "file_version": "2.1.0"
+   "file_version": "2.1.0",
+   "sha256": "787bb8149fa3a0dc3305ac0f252df18d8f1107f6ddccc01bd03f3d514029f9f4",
+   "archive_size_bytes": 2019228
   },
   {
    "name": "Save and Load Accelerator for SKSE Cosaves 1.3.2 AE1170",
@@ -52444,7 +52772,8 @@
    "file_version": "1.27.0",
    "repo": "alandtse/CrashLoggerSSE",
    "tag": "v1.27.0",
-   "sha256": "eb112aa69b4e4f595a0230e43f7f080dbdc533647d4986fc042692f461baaad3"
+   "sha256": "eb112aa69b4e4f595a0230e43f7f080dbdc533647d4986fc042692f461baaad3",
+   "archive_size_bytes": 7500095
   },
   {
    "name": "SSE Display Tweaks 0.5.25",
@@ -52470,13 +52799,15 @@
    "kind": "nexus",
    "modid": 77779,
    "version": "4.2.1",
-   "archive": "Papyrus Tweaks 4.1.1 77779 4.2.1 2026-09-25T03-07Z 31i7Iobp0.zip",
+   "archive": "Papyrus Tweaks 4.2.1 77779 4.2.1 2026-09-25T03-07Z 31i7Iobp0 (1).zip",
    "fileid": 810308,
    "resolution": null,
    "plugins": [],
    "file_name": "Papyrus Tweaks 4.2.1",
    "variants": {},
-   "file_version": "4.2.1"
+   "file_version": "4.2.1",
+   "sha256": "ee9a9e561e9818d15f16c49f213b426919ed1b18009be6024137da509544e6be",
+   "archive_size_bytes": 2220180
   },
   {
    "name": "Actor Limit Fix Anniversary 9",
@@ -52503,13 +52834,15 @@
    "kind": "nexus",
    "modid": 16495,
    "version": "4.3.2",
-   "archive": "JContainers64-v4.3.2.0.7z",
+   "archive": "JContainers SE 16495 4.3.2 2026-09-04T17-29Z Ae46W7G5e.7z",
    "fileid": 800245,
    "resolution": null,
    "plugins": [],
    "file_name": "JContainers SE",
    "variants": {},
-   "file_version": "4.3.2"
+   "file_version": "4.3.2",
+   "sha256": "bd33b31b980c3494f91b20dc74da8d766687cc229457d3a62d42e8877e37edd8",
+   "archive_size_bytes": 841714
   },
   {
    "name": "NPC AI Process Position Fix - Alternate Perspective Patch 1.4.8",
@@ -52518,13 +52851,15 @@
    "kind": "nexus",
    "modid": 129909,
    "version": "1.4.8",
-   "archive": "",
+   "archive": "Modding My Business (M.M.B) 129909 1.4.8 2026-10-08T18-12Z EwgfAeugR.7z",
    "fileid": 816547,
    "resolution": null,
    "plugins": [],
    "file_name": "Modding My Business (M.M.B)",
    "variants": {},
-   "file_version": "1.4.8"
+   "file_version": "1.4.8",
+   "sha256": "991e39c467b4be8208a4d4b371f8f20f15d809b7b05066812406b645939a1f5d",
+   "archive_size_bytes": 7695776
   },
   {
    "name": "NPC AI Process Position Fix - NG 1.1.3",
@@ -52539,7 +52874,9 @@
    "plugins": [],
    "file_name": "NPC AI Process Position Fix - NG",
    "variants": {},
-   "file_version": "1.1.3"
+   "file_version": "1.1.3",
+   "sha256": "0ab3509280ed18664ffc0dabf8b688d102d5d1cbf3c67bfa22490de8bb6e1a92",
+   "archive_size_bytes": 5628979
   },
   {
    "name": "Alternate Perspective - Alternate Start",
@@ -52556,7 +52893,9 @@
    ],
    "file_name": "Alternate Perspective",
    "variants": {},
-   "file_version": "4.1.0"
+   "file_version": "4.1.0",
+   "sha256": "35c8708b7c3edad79cfb257367e0d35d447c20acfc13ae90bd9602fa495b2044",
+   "archive_size_bytes": 4880836
   },
   {
    "name": "Fuz Ro D'oh 2.6",
@@ -52565,13 +52904,15 @@
    "kind": "nexus",
    "modid": 15109,
    "version": "2.6",
-   "archive": "Fuz Ro D'Oh 2.6",
+   "archive": "Fuz Ro D'Oh 15109 2.6 2026-10-04T11-17Z eVtX7JAFs.7z",
    "fileid": 814513,
    "resolution": null,
    "plugins": [],
    "file_name": "Fuz Ro D'Oh",
    "variants": {},
-   "file_version": "2.6"
+   "file_version": "2.6",
+   "sha256": "9a3ed3a31713fb60b62fb87616aa60d9c24b0cd184c0c66dfd1aee29929e9c3f",
+   "archive_size_bytes": 290182
   },
   {
    "name": "Alternate Perspective - Assorted Fixes and Patches",
@@ -52580,7 +52921,7 @@
    "kind": "nexus",
    "modid": 112709,
    "version": "1.3.2",
-   "archive": "Alternate Perspective - Assorted Fixes and Patches-112709-1-3-2-775751.7z",
+   "archive": "Alternate Perspective Fixes and Patches - FOMOD 112709 1.3.2 2026-07-13T18-17Z EwgfAevVW.7z",
    "fileid": 775751,
    "resolution": null,
    "plugins": [
@@ -52589,7 +52930,9 @@
    ],
    "file_name": "Alternate Perspective Fixes and Patches - FOMOD",
    "variants": {},
-   "file_version": "1.3.2"
+   "file_version": "1.3.2",
+   "sha256": "4920e7c4be68c0fa0dcc1c7d85a841f103cdda2beabe7567a15fa303c90e9d26",
+   "archive_size_bytes": 80010
   },
   {
    "name": "Alternate Perspective - TrueHUD Compatibility Fix",
@@ -52604,7 +52947,9 @@
    "plugins": [],
    "file_name": "Alternate Perspective - TrueHud Fix",
    "variants": {},
-   "file_version": "1.0"
+   "file_version": "1.0",
+   "sha256": "0de65ab4e55abc026f59e8697bace1db64dad22e2f0d8a5ac07ba619184964a1",
+   "archive_size_bytes": 2407
   },
   {
    "name": "Additional Daedric Shrine Teleports - Pilgrim Addon 3.0.2",
@@ -52790,7 +53135,9 @@
    ],
    "file_name": "Pilgrim - A Religion Overhaul",
    "variants": {},
-   "file_version": "1.3.1"
+   "file_version": "1.3.1",
+   "sha256": "9782f9c7b0ef420a4d22d70ae905cffacbf8703426e2d7c896fe1cd0fa4286c3",
+   "archive_size_bytes": 276955897
   },
   {
    "name": "Scion 2.2.2",
@@ -52807,7 +53154,9 @@
    ],
    "file_name": "Scion - A Vampire Overhaul",
    "variants": {},
-   "file_version": "2.2.2"
+   "file_version": "2.2.2",
+   "sha256": "fa5882aea780d4f23271d24fd426e05bc54de4bf80c1893b1c3e277a3c890f4e",
+   "archive_size_bytes": 1551341
   },
   {
    "name": "Manbeast 2.1.1",
@@ -52824,7 +53173,9 @@
    ],
    "file_name": "Manbeast - A Werewolf Overhaul",
    "variants": {},
-   "file_version": "2.1.1"
+   "file_version": "2.1.1",
+   "sha256": "2c767c14f2fe62e3f22cbeb0161a74cc56ba4dc37c10514b9f15fbfa7f1cff01",
+   "archive_size_bytes": 60181
   },
   {
    "name": "Holy Cows - 4K",
@@ -52923,7 +53274,9 @@
    "plugins": [],
    "file_name": "YesImSure NG",
    "variants": {},
-   "file_version": "1.8"
+   "file_version": "1.8",
+   "sha256": "2ad700ab6ef2e143175775a131725ffefc57539a3707d1498e2f0b6da595a5d9",
+   "archive_size_bytes": 13911214
   },
   {
    "name": "Remember Lockpick Angle 5.0.4",
@@ -52932,13 +53285,15 @@
    "kind": "nexus",
    "modid": 26838,
    "version": "5.0.4",
-   "archive": "",
+   "archive": "Remember Lockpick Angle 26838 5.0.4 2026-10-28T08-34Z aChSzYaYX.zip",
    "fileid": 827615,
    "resolution": null,
    "plugins": [],
    "file_name": "Remember Lockpick Angle",
    "variants": {},
-   "file_version": "5.0.4"
+   "file_version": "5.0.4",
+   "sha256": "9f9c9b92018f26abfee5a8ed710e9d4ef762c0f8a932b0c27dd2a05d5ab7f198",
+   "archive_size_bytes": 279240
   },
   {
    "name": "Stay At System Page 1.7",
@@ -52953,7 +53308,9 @@
    "plugins": [],
    "file_name": "Stay At System Page",
    "variants": {},
-   "file_version": "1.7"
+   "file_version": "1.7",
+   "sha256": "e3e31b783eb2d111489f6e3e1f45a32c8152cc3d96e7b0048370d17585458952",
+   "archive_size_bytes": 9860118
   },
   {
    "name": "CHT - Atlas Retching Netch Marker Runtime Recovery",
@@ -53016,7 +53373,9 @@
    ],
    "file_name": "Cloaks of Skyrim SSE - v1.2.1",
    "variants": {},
-   "file_version": "1.2.1"
+   "file_version": "1.2.1",
+   "sha256": "03ef0b317a28bab42eb226c774e3fda1b3a522f14b0d6c38a53bc2a32d5cbab9",
+   "archive_size_bytes": 79305564
   },
   {
    "name": "RUSTIC SOULGEMS SE 1.0 - 2K Unsorted ESL",
@@ -53033,7 +53392,9 @@
    ],
    "file_name": "RUSTIC SOULGEMS - Special Edition - FOMOD - English Only",
    "variants": {},
-   "file_version": "1.0"
+   "file_version": "1.0",
+   "sha256": "2baf2ceb693bbffc2d24aa24ebe907015c5a179ccc3f659d55a22f1e43715378",
+   "archive_size_bytes": 33364723
   },
   {
    "name": "Shadow's Upscale Revolution - Clutter 1.2.1",
@@ -54226,13 +54587,15 @@
    "kind": "nexus",
    "modid": 36869,
    "version": "7.3.3",
-   "archive": "Spell Perk Item Distributor 7.3.3.7z",
+   "archive": "Spell Perk Item Distributor 36869 7.3.3 2026-08-26T21-53Z rvwm2B1Z2.7z",
    "fileid": 795621,
    "resolution": null,
    "plugins": [],
    "file_name": "Spell Perk Item Distributor",
    "variants": {},
-   "file_version": "7.3.3"
+   "file_version": "7.3.3",
+   "sha256": "b1a2f44f7a55062cf8999d5ae88fbeb4e7a985a371f9be01a358e8870b24ee71",
+   "archive_size_bytes": 6391725
   },
   {
    "name": "Afterlife - Resurrected 2.0.1 1.7.99+",
@@ -54248,7 +54611,9 @@
     "Afterlife.esp"
    ],
    "repo": "powerof3/Afterlife",
-   "tag": "v2.0.1"
+   "tag": "v2.0.1",
+   "sha256": "81fb407847cabffe9337a39c9f441a878b2da5d026c7c3b6f60b87d938290fdf",
+   "archive_size_bytes": 51703741
   },
   {
    "name": "Harvesting Gives Alchemy Experience 1.1.0",
@@ -54372,7 +54737,9 @@
    "resolution": null,
    "plugins": [],
    "repo": "powerof3/Keyword-Item-Distributor",
-   "tag": "v4.1.0"
+   "tag": "v4.1.0",
+   "sha256": "f36b79a459d115634dd3abf2cb86bdca8f41e81a0c155945348de0a156a8003f",
+   "archive_size_bytes": 10919998
   },
   {
    "name": "Diverse Farm Fences - Base Object Swapper 1.6",
@@ -54814,13 +55181,15 @@
    "kind": "nexus",
    "modid": 60805,
    "version": "3.5.0",
-   "archive": "Base.Object.Swapper-v3.5.0.FOMOD.Installer.7z",
+   "archive": "Base Object Swapper 60805 3.5.0 2026-08-25T12-33Z Ae46W7Fxr.7z",
    "fileid": 794962,
    "resolution": null,
    "plugins": [],
    "file_name": "Base Object Swapper",
    "variants": {},
-   "file_version": "3.5.0"
+   "file_version": "3.5.0",
+   "sha256": "d1f21425b608775d9e324218ab1e1e2a7ba1e3fe55b911019572fe7c67898f66",
+   "archive_size_bytes": 8960093
   },
   {
    "name": "SkyPatcher 8.0.1",
@@ -54830,13 +55199,15 @@
    "kind": "nexus",
    "modid": 106659,
    "version": "8.0.1",
-   "archive": "",
+   "archive": "SkyPatcher 106659 8.0.1 2026-11-03T19-48Z 2Bej5REVZ.zip",
    "fileid": 831685,
    "resolution": null,
    "plugins": [],
    "file_name": "SkyPatcher",
    "variants": {},
-   "file_version": "8.0.1"
+   "file_version": "8.0.1",
+   "sha256": "f4ad7ad32bec3ab449229fab5dacd0ba79bb29c645b6f882e19ebe42608f9221",
+   "archive_size_bytes": 11412925
   },
   {
    "name": "Simplicity of Sea 0.10",
@@ -54845,7 +55216,7 @@
    "kind": "nexus",
    "modid": 56520,
    "version": "0.10",
-   "archive": "",
+   "archive": "Water Mod 56520 0.10 2026-10-10T12-21Z Z3mWyIVBy.7z",
    "fileid": 817459,
    "resolution": "4K",
    "plugins": [
@@ -54853,7 +55224,9 @@
    ],
    "file_name": "Water Mod",
    "variants": {},
-   "file_version": "0.10"
+   "file_version": "0.10",
+   "sha256": "38b657c6657f2f82809dba6c6e5364a6c6dc4eeb374bfe4726ea0566892402c1",
+   "archive_size_bytes": 44793687
   },
   {
    "name": "Spaghetti's Cities - AIO 1.3",
@@ -54870,7 +55243,9 @@
    ],
    "file_name": "Spaghetti's Cities - AIO",
    "variants": {},
-   "file_version": "1.3"
+   "file_version": "1.3",
+   "sha256": "f23dfdaa6c1443d6104e4afecafafc70312e6dd16c0246ad6ac647b2cbc5a629",
+   "archive_size_bytes": 127374
   },
   {
    "name": "Spaghetti's Towns - AIO 1.0",
@@ -54887,7 +55262,9 @@
    ],
    "file_name": "Spaghetti's Towns - AIO",
    "variants": {},
-   "file_version": "1.0"
+   "file_version": "1.0",
+   "sha256": "251734b75eaaf4c55d28ccc8de6b9bd9b60082d8308889391ee3ae6f0250b168",
+   "archive_size_bytes": 98212
   },
   {
    "name": "SSE Terrain Tamriel Extend 2.0 - Generation Resource",
@@ -54912,13 +55289,15 @@
    "kind": "nexus",
    "modid": 94490,
    "version": "1.2.0",
-   "archive": "Camera.Persistence.Fixes.FOMOD.Installer-v1.2.0.7z",
+   "archive": "Camera Persistence Fixes 94490 1.2.0 2026-08-26T08-41Z QRde319Pq.7z",
    "fileid": 795315,
    "resolution": null,
    "plugins": [],
    "file_name": "Camera Persistence Fixes",
    "variants": {},
-   "file_version": "1.2.0"
+   "file_version": "1.2.0",
+   "sha256": "9a9b3ab0b4f52d7930d248dc009121df92d21911c3fbea3b0dbfb4018a34db43",
+   "archive_size_bytes": 7733423
   },
   {
    "name": "Alchemy XP Fix 1.0.1 1.7.99+",
@@ -54932,7 +55311,9 @@
    "resolution": null,
    "plugins": [],
    "repo": "powerof3/AlchemyXPFix",
-   "tag": "v1.0.1"
+   "tag": "v1.0.1",
+   "sha256": "c6aa66c97a08c837675f4c05407a4f93d4696510e71a51eb5db93e8fc7f58b67",
+   "archive_size_bytes": 6856012
   },
   {
    "name": "Sandbox When Idle 1.5.0 1.7.99+",
@@ -54948,7 +55329,9 @@
     "SandboxWhenIdle.esp"
    ],
    "repo": "powerof3/SandboxWhenIdle",
-   "tag": "v1.5.0"
+   "tag": "v1.5.0",
+   "sha256": "62ab59034169efdb9e3105aa5756e528cfd7242d20681ef1c28559b156fe3674",
+   "archive_size_bytes": 7355656
   },
   {
    "name": "NPC Stuck in Bleedout Fix 0.2",
@@ -54965,7 +55348,9 @@
    ],
    "file_name": "NPC Stuck in Bleedout fix",
    "variants": {},
-   "file_version": "0.2"
+   "file_version": "0.2",
+   "sha256": "afe9de1a20f62f860732d79f04fb827cf034730db5313e9c8a01f19a8b62c699",
+   "archive_size_bytes": 1682
   },
   {
    "name": "The Whispering Door QE 1.15",
@@ -54985,7 +55370,9 @@
    ],
    "file_name": "The Whispering Door - Quest Expansion",
    "variants": {},
-   "file_version": "1.15"
+   "file_version": "1.15",
+   "sha256": "92b44cbe1a864475b945fb80257a9205930efe88097a0d961f28571a65987371",
+   "archive_size_bytes": 3572475
   },
   {
    "name": "College of Winterhold Quest Expansion 1.16",
@@ -55002,7 +55389,9 @@
    ],
    "file_name": "College of Winterhold - Quest Expansion",
    "variants": {},
-   "file_version": "1.16"
+   "file_version": "1.16",
+   "sha256": "1a825845df0e977f502d3a022a22e44523575aa66c6d83f9840c5a56cbe46bd8",
+   "archive_size_bytes": 10886518
   },
   {
    "name": "The Heart of Dibella Quest Expansion 1.09",
@@ -55011,7 +55400,7 @@
    "kind": "nexus",
    "modid": 94863,
    "version": "1.09",
-   "archive": "",
+   "archive": "The Heart of Dibella - Quest Expansion 94863 1.09 2026-11-04T21-55Z tSBIchrAm.zip",
    "fileid": 832273,
    "resolution": null,
    "plugins": [
@@ -55019,7 +55408,9 @@
    ],
    "file_name": "The Heart of Dibella - Quest Expansion",
    "variants": {},
-   "file_version": "1.09"
+   "file_version": "1.09",
+   "sha256": "68643df0ef2e97c49ae5109832fdb8cd8442dfcbe2544c56f451ddd5822f9a59",
+   "archive_size_bytes": 2838380
   },
   {
    "name": "Nilheim - Misc Quest Expansion 1.14",
@@ -55028,7 +55419,7 @@
    "kind": "nexus",
    "modid": 53792,
    "version": "1.14",
-   "archive": "Nilheim-Quest-Expansion-53792-1.14-655965.rar",
+   "archive": "Nilheim - Quest Expansion-53792-1-14-1755291881.rar",
    "fileid": 655965,
    "resolution": null,
    "plugins": [
@@ -55037,7 +55428,9 @@
    ],
    "file_name": "Nilheim - Quest Expansion",
    "variants": {},
-   "file_version": "1.14"
+   "file_version": "1.14",
+   "sha256": "3605b3cf97773a4692e614ea248836a9754780e5aca4b50dab88c4330ade360c",
+   "archive_size_bytes": 295048
   },
   {
    "name": "Paarthurnax - Quest Expansion 1.13",
@@ -55046,7 +55439,7 @@
    "kind": "nexus",
    "modid": 51711,
    "version": "1.13",
-   "archive": "Paarthurnax-Quest-Expansion-51711-1.13-756573.zip",
+   "archive": "Paarthurnax - Quest Expansion-51711-1-13-1779833493.zip",
    "fileid": 756573,
    "resolution": null,
    "plugins": [
@@ -55054,7 +55447,9 @@
    ],
    "file_name": "Paarthurnax - Quest Expansion",
    "variants": {},
-   "file_version": "1.13"
+   "file_version": "1.13",
+   "sha256": "9d8d0352d7d5e110309f4aa29c39068dc2fdbc9354abc54b9a90b8b5244c0ea6",
+   "archive_size_bytes": 3916315
   },
   {
    "name": "Caught Red Handed - Quest Expansion 1.07",
@@ -55072,7 +55467,9 @@
    ],
    "file_name": "Caught Red Handed - Quest Expansion",
    "variants": {},
-   "file_version": "1.07"
+   "file_version": "1.07",
+   "sha256": "afdbcb41b4e4eb759f861363510d5699735cddfd4bd057d1432f057c14b80041",
+   "archive_size_bytes": 2057965
   },
   {
    "name": "House of Horrors - Quest Expansion 1.14",
@@ -55089,7 +55486,9 @@
    ],
    "file_name": "House of Horrors - Quest Expansion",
    "variants": {},
-   "file_version": "1.14"
+   "file_version": "1.14",
+   "sha256": "ee46408f63cf1caaf470e38d340d32f72dff2c3444f5fb7116dcb08f567cf420",
+   "archive_size_bytes": 3716876
   },
   {
    "name": "The Only Cure - Quest Expansion 1.05",
@@ -55106,7 +55505,9 @@
    ],
    "file_name": "The Only Cure - Quest Expansion",
    "variants": {},
-   "file_version": "1.05"
+   "file_version": "1.05",
+   "sha256": "43ebb325929a9618d3cd768d0b35c6731410ab9f23d35ac6bac36dc98e8516ef",
+   "archive_size_bytes": 2274915
   },
   {
    "name": "Innocence Lost - Quest Expansion 1.12",
@@ -55124,7 +55525,9 @@
    ],
    "file_name": "Innocence Lost - Quest Expansion",
    "variants": {},
-   "file_version": "1.12"
+   "file_version": "1.12",
+   "sha256": "5af18968856f565a20104ca9a36f3c73cd194bdd87b1282809da27cb2bbc3ee9",
+   "archive_size_bytes": 6020635
   },
   {
    "name": "Destroy The Dark Brotherhood - Quest Expansion 1.03",
@@ -55141,7 +55544,9 @@
    ],
    "file_name": "Destroy The Dark Brotherhood - Quest Expansion",
    "variants": {},
-   "file_version": "1.03"
+   "file_version": "1.03",
+   "sha256": "2aae635b334facae527f1c2331903458080c9ebfb3286543685c4427b0b179fe",
+   "archive_size_bytes": 9231500
   },
   {
    "name": "Infiltration - Quest Expansion 1.02",
@@ -55172,7 +55577,9 @@
    ],
    "file_name": "DtDBQE Artifcer Patch",
    "variants": {},
-   "file_version": "v1.0.0"
+   "file_version": "v1.0.0",
+   "sha256": "bbfb5709c307f2342753f24fcade6660c46ace7099c783ac20640de7b7c0d3f5",
+   "archive_size_bytes": 2266
   },
   {
    "name": "The Hunt for the Spectre 1.0.1",
@@ -55189,7 +55596,9 @@
    ],
    "file_name": "The Hunt for the Spectre - ESL - 1.0.1",
    "variants": {},
-   "file_version": "1.0.1"
+   "file_version": "1.0.1",
+   "sha256": "838d168d18a812b5008baca6af71da2b318176b6bd450211e6bc35da1906e943",
+   "archive_size_bytes": 81350227
   },
   {
    "name": "Wrong Sword in the Stone 1.0",
@@ -55198,7 +55607,7 @@
    "kind": "nexus",
    "modid": 188635,
    "version": "1.0",
-   "archive": "Wrong Sword In The Stone V1.0-790887-1.0.zip",
+   "archive": "Wrong Sword In The Stone V1.0.Zip 188635 1 2026-08-16T17-14Z xDLPwGJAM.zip",
    "fileid": 790887,
    "resolution": null,
    "plugins": [
@@ -55206,7 +55615,9 @@
    ],
    "file_name": "Wrong Sword In The Stone V1.0.Zip",
    "variants": {},
-   "file_version": "1"
+   "file_version": "1",
+   "sha256": "d62c5461b4218ae6d051cf67d8e720c4237ebb6f3e2fa5954a4554478c45703b",
+   "archive_size_bytes": 7447
   },
   {
    "name": "Strunviir Standalone 1.1",
@@ -55223,7 +55634,9 @@
    ],
    "file_name": "Strunviir",
    "variants": {},
-   "file_version": "1.1"
+   "file_version": "1.1",
+   "sha256": "b9b2c9db5412c63df8577f2590b5a579f228c73d00623aaba6582eb77c069ae1",
+   "archive_size_bytes": 52314
   },
   {
    "name": "Iron Edge Standalone 1.0",
@@ -55240,7 +55653,9 @@
    ],
    "file_name": "Iron Edge - Standalone",
    "variants": {},
-   "file_version": "1.0"
+   "file_version": "1.0",
+   "sha256": "3e14292e971604fa86e4523c5893c854c6a51265aee5d2a0bf1e8abe7c09cfc5",
+   "archive_size_bytes": 394538
   },
   {
    "name": "Grahl 2.0",
@@ -55249,7 +55664,7 @@
    "kind": "nexus",
    "modid": 27640,
    "version": "2.0",
-   "archive": "nexus-27640-426659.bin",
+   "archive": "grahl (se) v2-27640-2-1694960791.rar",
    "fileid": 426659,
    "resolution": null,
    "plugins": [
@@ -55257,7 +55672,9 @@
    ],
    "file_name": "grahl (se) v2",
    "variants": {},
-   "file_version": "2"
+   "file_version": "2",
+   "sha256": "cb5bf15c036855d00fe77df8eb103c09d451103dc88ac78432573150b3b32141",
+   "archive_size_bytes": 94099640
   },
   {
    "name": "Ancient Nordic Sentinel 3.2",
@@ -55266,7 +55683,7 @@
    "kind": "nexus",
    "modid": 24549,
    "version": "3.2",
-   "archive": "nexus-24549-475357.bin",
+   "archive": "ancient nordic sentinel (se-ae) v3.2-24549-3-2-1709129054.rar",
    "fileid": 475357,
    "resolution": null,
    "plugins": [
@@ -55274,7 +55691,9 @@
    ],
    "file_name": "ancient nordic sentinel (se-ae) v3.2",
    "variants": {},
-   "file_version": "3.2"
+   "file_version": "3.2",
+   "sha256": "4279fc05cf7bcb0601f82d0c43619a104f601cd8307f3317d990a9a69bdd16d3",
+   "archive_size_bytes": 94709670
   },
   {
    "name": "Infant Falmers 1.0",
@@ -55283,7 +55702,7 @@
    "kind": "nexus",
    "modid": 185838,
    "version": "1.0",
-   "archive": "nexus-185838-778561.bin",
+   "archive": "Infant Falmer (SE-AE) 185838 1 2026-07-19T12-51Z 587RqThHx.rar",
    "fileid": 778561,
    "resolution": null,
    "plugins": [
@@ -55291,7 +55710,9 @@
    ],
    "file_name": "Infant Falmer (SE-AE)",
    "variants": {},
-   "file_version": "1"
+   "file_version": "1",
+   "sha256": "634111fb62501a75dc13680523b2e2ab635ace625f698c75f8e14b23fbae8894",
+   "archive_size_bytes": 12499270
   },
   {
    "name": "Ghouls 2.0",
@@ -55300,7 +55721,7 @@
    "kind": "nexus",
    "modid": 36552,
    "version": "2.0",
-   "archive": "nexus-36552-579794.bin",
+   "archive": "ghouls (se-ae) v2-36552-2-1736117762.rar",
    "fileid": 579794,
    "resolution": null,
    "plugins": [
@@ -55308,7 +55729,9 @@
    ],
    "file_name": "ghouls (se-ae) v2",
    "variants": {},
-   "file_version": "2"
+   "file_version": "2",
+   "sha256": "f9a9ddc41abdbe4e51fa34b3b64f40b80b6676583de5e6c8823f9b8cfe10f8c8",
+   "archive_size_bytes": 24901656
   },
   {
    "name": "Sprites 1.0",
@@ -55317,7 +55740,7 @@
    "kind": "nexus",
    "modid": 100007,
    "version": "1.0",
-   "archive": "nexus-100007-423542.bin",
+   "archive": "sprites (se-ae)-100007-1-1693932184.rar",
    "fileid": 423542,
    "resolution": null,
    "plugins": [
@@ -55325,7 +55748,9 @@
    ],
    "file_name": "sprites (se-ae)",
    "variants": {},
-   "file_version": "1"
+   "file_version": "1",
+   "sha256": "086c15ae61d2d836d3f73238bb940f34c8ab07ec82d646abfb61a334c109a414",
+   "archive_size_bytes": 9530935
   },
   {
    "name": "Vigilants 1.0",
@@ -55334,7 +55759,7 @@
    "kind": "nexus",
    "modid": 88612,
    "version": "1.0",
-   "archive": "nexus-88612-375534.bin",
+   "archive": "Vigilants (SE)-88612-1-1680751798.rar",
    "fileid": 375534,
    "resolution": null,
    "plugins": [
@@ -55342,7 +55767,9 @@
    ],
    "file_name": "Vigilants (SE)",
    "variants": {},
-   "file_version": "1"
+   "file_version": "1",
+   "sha256": "5b89344f40430bd18ef6a0af2043cbf0f044f55da40394d506eed4ce25891b0f",
+   "archive_size_bytes": 14838355
   },
   {
    "name": "Radiant Quest Marker SE 2.3 USSEP",
@@ -55359,7 +55786,9 @@
    ],
    "file_name": "Radiant Quest Marker SE ESL",
    "variants": {},
-   "file_version": "2.3"
+   "file_version": "2.3",
+   "sha256": "2ee22fa099a07dde30a90e993e701d130938fb868d1f64f23efbb94580d281af",
+   "archive_size_bytes": 452512
   },
   {
    "name": "Vampire Lord Expansion 2.1",
@@ -55368,7 +55797,7 @@
    "kind": "nexus",
    "modid": 29191,
    "version": "2.1",
-   "archive": "nexus-29191-333878.bin.retry",
+   "archive": "vampire lord expansion (se-ae) 2.1-29191-2-1-1669201579.rar",
    "fileid": 333878,
    "resolution": null,
    "plugins": [
@@ -55376,7 +55805,9 @@
    ],
    "file_name": "vampire lord expansion (se-ae) 2.1",
    "variants": {},
-   "file_version": "2.1"
+   "file_version": "2.1",
+   "sha256": "91f16c0c6eca9c984ef2271ecb6e3488fce2d4ad4e8cc38c5487154562822843",
+   "archive_size_bytes": 210511467
   },
   {
    "name": "Vampire Lord Expansion 2.1 - FastLean Patch",
@@ -55407,7 +55838,9 @@
    ],
    "file_name": "It Just Works",
    "variants": {},
-   "file_version": "0.6.2"
+   "file_version": "0.6.2",
+   "sha256": "2fbb08d5f24acb25be9707031adcc01f44b1a108271367c2a96997e478c5787b",
+   "archive_size_bytes": 56422
   },
   {
    "name": "Behind and Beyond 1.0.2",
@@ -55424,7 +55857,9 @@
    ],
    "file_name": "Behind and Beyond - 1.0.2",
    "variants": {},
-   "file_version": "1.0.2"
+   "file_version": "1.0.2",
+   "sha256": "9070bfc11c10689e39836027d27658553b84d66f1162f6c2df83ffc474e3563f",
+   "archive_size_bytes": 26657455
   },
   {
    "name": "Companions Radiant Expansion 1.1",
@@ -55441,7 +55876,9 @@
    ],
    "file_name": "Companions Radiant Expansion 1.1",
    "variants": {},
-   "file_version": "1.1"
+   "file_version": "1.1",
+   "sha256": "545e9bd22378d705b3a8080c1f69a7cdb1282843a098368ab6fcd0ba20c5ef6d",
+   "archive_size_bytes": 10225
   },
   {
    "name": "Journeyman - A Fast Travel Overhaul 1.2.1",
@@ -55458,7 +55895,9 @@
    ],
    "file_name": "Journeyman - A Fast Travel Overhaul",
    "variants": {},
-   "file_version": "1.2.1"
+   "file_version": "1.2.1",
+   "sha256": "339f520efa4518100438e45cedbcc92761c8ee9c24f5715bd0e6688903f6dc7c",
+   "archive_size_bytes": 4798494
   },
   {
    "name": "No Grass In Objects NG 2.0.3",

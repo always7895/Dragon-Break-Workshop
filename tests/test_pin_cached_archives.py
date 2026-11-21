@@ -72,6 +72,42 @@ class PinCachedArchivesTests(unittest.TestCase):
         self.assertEqual(len(data), entry["archive_size_bytes"])
         self.assertEqual(["Example"], result["newly_pinned_names"])
 
+    def test_renamed_file_with_exact_ids_is_pinned_and_filename_recorded(self):
+        data = b"browser renamed bytes" * 4
+        self.file("Browser Name 100 1.0 2026-09-01T00-00Z abc.rar", data)
+        self.build([self.nexus("Example", "catalogue-name.zip")])
+        result = self.execute(write=True,
+            matches={self.digest(data): [{"modId": 100, "fileId": 200}]})
+        entry = json.loads(self.catalogue.read_text())["entries"][0]
+        self.assertEqual(hashlib.sha256(data).hexdigest(), entry["sha256"])
+        self.assertEqual("Browser Name 100 1.0 2026-09-01T00-00Z abc.rar", entry["archive"])
+        self.assertEqual("catalogue-name.zip",
+                         result["accepted"][0]["catalogue_archive_before"])
+        self.assertEqual("nexus_official_filehash_md5", result["accepted"][0]["identity_source"])
+        self.assertEqual(["Example"], result["newly_pinned_names"])
+
+    def test_renamed_file_with_other_file_id_or_unknown_md5_not_pinned(self):
+        other, unknown = b"other file id", b"unknown md5"
+        self.file("renamed other.7z", other)
+        self.file("renamed unknown.7z", unknown)
+        self.build([self.nexus("Example", "catalogue-name.zip")])
+        result = self.execute(write=True, matches={
+            self.digest(other): [{"modId": 100, "fileId": 201}],
+            self.digest(unknown): []})
+        entry = json.loads(self.catalogue.read_text())["entries"][0]
+        self.assertFalse(entry.get("sha256"))
+        self.assertEqual("catalogue-name.zip", entry["archive"])
+        self.assertEqual(0, result["counts"]["new_pins_proven"])
+
+    def test_same_name_wins_over_renamed_duplicate_bytes(self):
+        data = b"same bytes twice"
+        self.file("catalogue-name.zip", data)
+        self.file("copy (1).zip", data)
+        self.build([self.nexus("Example", "catalogue-name.zip")])
+        self.execute(write=True, matches={self.digest(data): [{"modId": 100, "fileId": 200}]})
+        entry = json.loads(self.catalogue.read_text())["entries"][0]
+        self.assertEqual("catalogue-name.zip", entry["archive"])
+
     def test_same_name_wrong_md5_not_pinned(self):
         data = b"wrong bytes"
         self.file("expected.7z", data,

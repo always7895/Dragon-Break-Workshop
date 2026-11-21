@@ -2201,22 +2201,38 @@ def acquire(ctx: Context, entries, *, wait_seconds=None, force=False, on_ready=N
         if kind == "nexus":
             nexus.append(exact_nexus_file(e))
         elif inventory_only and kind in ("github", "https", "direct"):
-            expected = e.get("sha256")
-            if kind == "github" and not expected:
-                expected = github_asset(e["repo"], e["tag"], e["archive"])["sha256"]
-            if not expected:
-                raise ModopsError(f"{e['name']}: direct source requires pinned SHA256")
-            cached = _verified_cache_archive(ctx, e["archive"], expected)
-            path = ctx.downloads / archive_name(e["archive"])
-            if cached is not None:
-                acquired[e["name"]] = cached
-            elif path.is_file():
-                try:
-                    check_hash(path, expected)
-                except (ModopsError, OSError):
-                    pass
+            # Unattended sources are fetched into the writable downloads folder
+            # (never installed) and accepted only after the pinned SHA256 matches.
+            try:
+                expected = e.get("sha256")
+                asset = None
+                if kind == "github" and not expected:
+                    asset = github_asset(e["repo"], e["tag"], e["archive"])
+                    expected = asset["sha256"]
+                if not expected:
+                    raise ModopsError(f"{e['name']}: direct source requires pinned SHA256")
+                cached = _verified_cache_archive(ctx, e["archive"], expected)
+                path = ctx.downloads / archive_name(e["archive"])
+                if cached is not None:
+                    acquired[e["name"]] = cached
+                    continue
+                if path.is_file():
+                    try:
+                        check_hash(path, expected)
+                    except (ModopsError, OSError):
+                        pass
+                    else:
+                        acquired[e["name"]] = path
+                        continue
+                if kind == "github":
+                    asset = asset or github_asset(e["repo"], e["tag"], e["archive"])
+                    url = asset["url"]
                 else:
-                    acquired[e["name"]] = path
+                    url = e["url"]
+                acquired[e["name"]] = download_verified(url, path, expected)
+            except (ModopsError, OSError, KeyError) as exc:
+                print(f"[acquire-only] FETCH-FAILED entry={e['name']} kind={kind} "
+                      f"reason={type(exc).__name__}: {exc}")
         elif kind == "github":
             expected = e.get("sha256")
             cached = _verified_cache_archive(ctx, e["archive"], expected)

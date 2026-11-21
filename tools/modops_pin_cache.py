@@ -212,7 +212,14 @@ def collect_decisions(entries, hashes, nexus_ids, *, github_request=None):
             continue
         expected = next(iter(existing_names)) if existing_names else None
         if expected:
-            options = indexed[expected.casefold()]
+            options = list(indexed[expected.casefold()])
+            if e["kind"] == "nexus" and type(e.get("modid")) is int and type(e.get("fileid")) is int:
+                # The publisher MD5 proves identity, so a differently named file
+                # of the exact mod and file id is also a candidate.
+                key_ids = (e["modid"], e["fileid"])
+                seen = {r["path"] for r in options}
+                options += [r for r in hashes if r["path"] not in seen
+                            and key_ids in {tuple(v) for v in nexus_ids.get(r["md5"], [])}]
         elif e["kind"] == "nexus":
             # Missing filename: official MD5 may identify an existing cache file.
             options = hashes
@@ -265,13 +272,16 @@ def collect_decisions(entries, hashes, nexus_ids, *, github_request=None):
             conflicts.append({"identity": key, "reason": "multiple proven byte versions",
                               "candidates": [r["path"] for r, _ in proven]})
             continue
-        winner, method = sorted(proven, key=lambda x: x[0]["path"].casefold())[0]
+        winner, method = sorted(proven, key=lambda x: (
+            bool(expected) and x[0]["name"] != expected, x[0]["path"].casefold()))[0]
+        renamed = (bool(expected) and expected != winner["name"]
+                   and e["kind"] == "nexus" and method == "nexus_official_filehash_md5")
         digest = winner["sha256"]
         if pins and digest not in pins:
             conflicts.append({"identity": key, "reason": "existing catalogue SHA256 conflicts",
                               "candidate_path": winner["path"]})
             continue
-        if expected and expected != winner["name"]:
+        if expected and expected != winner["name"] and not renamed:
             # Windows names may compare case-insensitively, but the actual
             # bytes are found by cache matcher only with the literal filename.
             conflicts.append({"identity": key, "reason": "archive filename case differs",
@@ -284,7 +294,8 @@ def collect_decisions(entries, hashes, nexus_ids, *, github_request=None):
                          "md5": winner["md5"], "identity_source": method,
                          "meta": winner.get("meta") or {},
                          "modid": e.get("modid"), "fileid": e.get("fileid"),
-                         "previously_pinned": bool(pins)})
+                         "previously_pinned": bool(pins),
+                         "catalogue_archive_before": expected if renamed else None})
     return accepted, conflicts, no_candidate, release_errors, len(groups)
 
 
@@ -301,6 +312,10 @@ def prepare_updates(catalogue, accepted):
         if entry.get("sha256") and entry["sha256"].lower() != pin["sha256"]:
             raise ValueError("catalogue pin changed during scan")
         new_archive = entry.get("archive") or pin["archive"]
+        if pin.get("catalogue_archive_before") and new_archive == pin["catalogue_archive_before"]:
+            # Publisher-MD5-proven file under another name: record the real
+            # filename so cache lookups by name find the verified bytes.
+            new_archive = pin["archive"]
         modops.archive_name(new_archive)
         if new_archive != pin["archive"]:
             raise ValueError("candidate filename differs from catalogue")

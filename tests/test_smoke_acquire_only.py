@@ -45,7 +45,7 @@ class AcquireOnlySmoke(FakeMO2, unittest.TestCase):
             return {digest: matches.get(digest, []) for digest in digests}
         blocked = ["install_one", "ensure_7zip", "ensure_pandora", "ensure_skse",
                    "ensure_engine_part2", "snapshot", "write_profile",
-                   "launch", "download_verified", "go_loot"]
+                   "launch", "go_loot"]
         with contextlib.ExitStack() as stack:
             stack.enter_context(mock.patch.object(modops_requirements, "audit",
                                                   side_effect=audit))
@@ -56,6 +56,10 @@ class AcquireOnlySmoke(FakeMO2, unittest.TestCase):
             stacks = [stack.enter_context(mock.patch.object(
                 modops, name, side_effect=AssertionError(name + " forbidden")))
                 for name in blocked]
+            stack.enter_context(mock.patch.object(
+                modops, "download_verified",
+                side_effect=getattr(self, "download_effect", None)
+                or modops.ModopsError("offline test fetch")))
             breakaway = stack.enter_context(mock.patch.object(
                 modops, "require_job_breakaway",
                 side_effect=AssertionError("no game job check")))
@@ -176,6 +180,57 @@ class AcquireOnlySmoke(FakeMO2, unittest.TestCase):
         self.assertEqual(before_cache, self.file_snapshot(cache))
         self.assertEqual(before_bad, bad.read_bytes())
         self.assertFalse((self.ctx.downloads / "modops-nexus-click.html").exists())
+
+    def test_github_and_direct_assets_are_fetched_unattended_and_verified(self):
+        payload = b"github release bytes"
+        digest = modops.hashlib.sha256(payload).hexdigest()
+        github = self.entry("GitHub Fetch", kind="github", archive="fetch.zip",
+                            repo="owner/repo", tag="v1")
+        direct = self.entry("Direct Fetch", kind="direct", archive="direct-fetch.zip",
+                            url="https://example.invalid/direct-fetch.zip", sha256=digest)
+        wrong = self.entry("Direct Wrong", kind="direct", archive="wrong.zip",
+                           url="https://example.invalid/wrong.zip", sha256="0" * 64)
+        asset = {"url": "https://github.com/owner/repo/releases/download/v1/fetch.zip",
+                 "sha256": digest, "name": "fetch.zip", "version": "v1"}
+
+        def fake_download(url, path, expected):
+            path.write_bytes(payload)
+            try:
+                modops.check_hash(path, expected)
+            except modops.ModopsError:
+                path.unlink()
+                raise
+            return path
+
+        self.download_effect = fake_download
+        with mock.patch.object(modops, "github_asset", return_value=asset):
+            code, output, _ = self.execute([github, direct, wrong], {})
+        self.assertEqual(3, code)
+        self.assertIn("FETCH-FAILED entry=Direct Wrong", output)
+        self.assertIn("FOUND entry=GitHub Fetch archive=fetch.zip source=downloads", output)
+        self.assertIn("FOUND entry=Direct Fetch archive=direct-fetch.zip source=downloads", output)
+        self.assertEqual(payload, (self.ctx.downloads / "fetch.zip").read_bytes())
+        self.assertEqual([], list((self.mo2 / "mods").iterdir()))
+
+    def test_unverifiable_github_asset_is_reported_not_fatal(self):
+        github = self.entry("GitHub No Digest", kind="github", archive="nodigest.zip",
+                            repo="owner/repo", tag="v1")
+        with mock.patch.object(modops, "github_asset",
+                               side_effect=modops.ModopsError("missing publisher SHA256")):
+            code, output, _ = self.execute([github], {})
+        self.assertEqual(3, code)
+        self.assertIn("FETCH-FAILED entry=GitHub No Digest", output)
+        self.assertIn("found 0, missing 1; exit 3", output)
+
+    def test_nexus_archive_is_claimed_by_md5_regardless_of_filename(self):
+        row = self.row("Renamed Nexus", 555, 666, "catalogue-name.zip")
+        other = self.row("Wrong Id Nexus", 555, 667, "wrong-id.zip")
+        renamed = self.archive(self.ctx.downloads / "Browser Name 555 1.0 xyz.zip", b"renamed bytes")
+        matches = {modops.md5(renamed): [{"modId": 555, "fileId": 666}]}
+        code, output, _ = self.execute([row, other], matches)
+        self.assertEqual(3, code)
+        self.assertIn("FOUND entry=Renamed Nexus archive=catalogue-name.zip source=downloads", output)
+        self.assertIn("MISSING 555:667", output)
 
     def test_existing_installed_receipt_is_not_reacquired(self):
         row = self.row("Already Installed", 777, 888, "absent.zip")
