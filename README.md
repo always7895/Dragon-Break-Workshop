@@ -1,4 +1,8 @@
-# Skyrim-ModOps — Skyrim SE 1.7.104
+# Dragon Break Workshop／龍破工坊 — Skyrim SE 1.7.104
+
+> **Repository compatibility:** The GitHub path `Skyrim-ModOps`, existing CLI names, `ModOps-Main` profile and saved-data keys stay unchanged. Dragon Break Workshop／龍破工坊 is the public-facing project name.
+>
+> **Release status:** This `main` branch contains the established Python CLI baseline. The `DragonBreak.exe` GUI and curated 500-mod starter tier are developed on separate `develop/**` branches; they must pass their own native verification and release gates before being treated as part of this branch. Legal Nexus downloads and required account/UAC actions remain owner-controlled.
 
 A Python standard-library toolkit installs the **1,057-entry** catalogue into portable Mod Organizer 2 (MO2).
 It verifies archive identities, builds a deterministic profile, generates compatible outputs and checks startup.
