@@ -398,6 +398,72 @@ class McmPresetSmoke(unittest.TestCase):
         self.assertFalse(self.folder.exists())
 
 
+class BundledFirstRunMcmSmoke(unittest.TestCase):
+    """No owner-local BTPS files or external download are required for the MCM settings."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix="btps-first-run-")
+        self.addCleanup(tmp.cleanup)
+        self.mo2 = Path(tmp.name) / "MO2"
+        self.profile = self.mo2 / "profiles" / "Main"
+        self.profile.mkdir(parents=True)
+        (self.mo2 / "mods" / "BTPS").mkdir(parents=True)
+        (self.mo2 / "mods" / "BTPS" / "BetterThirdPersonSelection.esp").write_bytes(b"fixture")
+        (self.mo2 / "mods" / modops_mcm.MOD_NAME).mkdir(parents=True)
+        (self.profile / "modlist.txt").write_text(
+            "+ModOps - MCM Presets\n+BTPS\n", encoding="utf-8")
+        self.presets = {
+            "__policy__": {"required": ["BetterThirdPersonSelection"]},
+            "BetterThirdPersonSelection": {
+                "General": {"bIsEnabledInThirdPerson": 1,
+                            "fMaxInteractionRange": 200.0},
+                "Debug": {"bDraw_RayTraces": 0},
+            },
+        }
+
+    def test_bundled_schema_applied_and_effective_before_launch(self):
+        result = quiet(modops_mcm.apply, self.mo2, self.profile, self.presets)
+        item = result["presets"]["BetterThirdPersonSelection"]
+        self.assertEqual("APPLIED", item["outcome"])
+        self.assertTrue(item["effective_verified"])
+        self.assertEqual("bundled:config/mcm-bundled-schemas.json#BetterThirdPersonSelection",
+                         item["source"])
+        target = (self.mo2 / "mods" / modops_mcm.MOD_NAME / "MCM" /
+                  "Settings" / "BetterThirdPersonSelection.ini")
+        self.assertIn(b"bIsEnabledInThirdPerson=1", target.read_bytes())
+        self.assertIn(b"fMaxInteractionRange=200.0", target.read_bytes())
+        self.assertFalse(result["blockers"])
+        again = quiet(modops_mcm.apply, self.mo2, self.profile, self.presets)
+        self.assertEqual("kept", again["presets"]["BetterThirdPersonSelection"]["file"])
+
+    def test_bundled_schema_refuses_unknown_key_instead_of_partial_success(self):
+        self.presets["BetterThirdPersonSelection"]["General"]["bImaginaryPrompt"] = 1
+        with self.assertRaisesRegex(modops_mcm.MCMPresetError, "schema drift"):
+            quiet(modops_mcm.apply, self.mo2, self.profile, self.presets)
+        self.assertFalse((self.mo2 / "mods" / modops_mcm.MOD_NAME /
+                          "MCM" / "Settings" / "BetterThirdPersonSelection.ini").exists())
+
+    def test_absent_btps_plugin_does_not_claim_preset_applied(self):
+        (self.mo2 / "mods" / "BTPS" / "BetterThirdPersonSelection.esp").unlink()
+        result = quiet(modops_mcm.apply, self.mo2, self.profile, self.presets)
+        item = result["presets"]["BetterThirdPersonSelection"]
+        self.assertEqual("NOT_APPLICABLE", item["outcome"])
+        self.assertFalse((self.mo2 / "mods" / modops_mcm.MOD_NAME /
+                          "MCM" / "Settings" / "BetterThirdPersonSelection.ini").exists())
+
+    def test_real_installed_defaults_take_precedence_over_bundled_schema(self):
+        path = (self.mo2 / "mods" / "BTPS" / "MCM" / "Config" /
+                "BetterThirdPersonSelection" / "settings.ini")
+        path.parent.mkdir(parents=True)
+        path.write_text("[General]\nbIsEnabledInThirdPerson=1\n"
+                        "fMaxInteractionRange=200.0\n"
+                        "[Debug]\nbDraw_RayTraces=0\n", encoding="utf-8")
+        result = quiet(modops_mcm.apply, self.mo2, self.profile, self.presets)
+        item = result["presets"]["BetterThirdPersonSelection"]
+        self.assertEqual("APPLIED", item["outcome"])
+        self.assertTrue(item["source"].startswith("mods/BTPS/MCM/Config"))
+
+
 class McmProfileOverlaySmoke(unittest.TestCase):
     def test_write_profile_enables_mcm_overlay_with_high_priority(self):
         from fixture import FakeMO2, modops

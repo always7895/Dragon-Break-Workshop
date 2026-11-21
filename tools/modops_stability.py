@@ -1199,11 +1199,25 @@ def tune(ctx, *, fps=None, vrr=None, snapshot_fn=None, dry_run=False, hardware=N
     if _find_config(ctx, "SKSE/Plugins/NGIO-NG.dll"):
         ngio = (_find_config(ctx, "SKSE/Plugins/GrassControl.ini") or
                 ctx.mo2 / "overwrite" / "SKSE" / "Plugins" / "GrassControl.ini")
-        ngio_values = _tune_values(_tune_text(ngio)[0])
-        if ("debug", "asked-enable-raycast-warning") not in ngio_values:
-            updates[ngio][("Debug", "Asked-Enable-Raycast-Warning")] = "true"
-        else:
-            notes.append("NGIO first-run warning preference already exists; owner value retained")
+        # This flag acknowledges NGIO's first-run question, not the owner's
+        # independent RayCastConfig preference. Explicit false is unsafe on
+        # normal GO/PLAY; snapshot it and force true on every run.
+        updates[ngio][("Debug", "Asked-Enable-Raycast-Warning")] = "true"
+    # Normal GO must set effective first-run UI defaults in the fresh-installed
+    # owner of each INI. The existing snapshot protects owner-edited values.
+    # A local translation overlay cannot be relied on for a fresh machine.
+    for dll, relative, section, key, value in (
+        ("ImmersiveEquipmentDisplays.dll", "ImmersiveEquipmentDisplays.ini",
+         "GUI", "DisableIntroBanner", "true"),
+        ("OpenAnimationReplacer.dll", "OpenAnimationReplacer.ini",
+         "UI", "bShowWelcomeBanner", "false"),
+    ):
+        plugin = "SKSE/Plugins/" + dll
+        ini = "SKSE/Plugins/" + relative
+        if _find_config(ctx, plugin) or _find_config(ctx, ini):
+            target = (_find_config(ctx, ini) or
+                      ctx.mo2 / "overwrite" / "SKSE" / "Plugins" / relative)
+            updates[target][(section, key)] = value
     engine_text, _, _ = _tune_text(engine)
     existing_engine = _tune_values(engine_text)
     updates[engine].update({key: value for key, value in engine_values.items()

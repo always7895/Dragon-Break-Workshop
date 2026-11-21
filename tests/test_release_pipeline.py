@@ -2,6 +2,8 @@
 
 No game, MO2, go.cmd, network, release creation or launcher UI is run here.
 """
+import hashlib
+import json
 import os
 import pathlib
 import re
@@ -11,6 +13,7 @@ import sys
 import tempfile
 import textwrap
 import unittest
+import zipfile
 
 REPO = pathlib.Path(__file__).resolve().parents[1]
 RELEASE = REPO / ".github" / "workflows" / "release.yml"
@@ -41,17 +44,22 @@ class ReleasePipelineContract(unittest.TestCase):
         self.assertIsNotNone(allow)
         # Read the actual PowerShell deny regexes and exact-path exceptions,
         # rather than maintaining a second copy of the packaging policy.
-        denies = re.findall(
-            rf"\${variable} -match '([^']+)'(?: -and \${variable} -cne '([^']+)')?",
-            step[allow.end():])
+        denies = []
+        for match in re.finditer(
+                rf"\${variable} -match '([^']+)'"
+                rf"((?: -and \${variable} -cne '[^']+')*)",
+                step[allow.end():]):
+            exceptions = tuple(re.findall(
+                rf"\${variable} -cne '([^']+)'", match.group(2)))
+            denies.append((match.group(1), exceptions))
         self.assertGreaterEqual(len(denies), 6)
         return allow.group(1), denies
 
     @staticmethod
     def included_by_policy(path, allow, denies):
         return bool(re.search(allow, path)) and not any(
-            re.search(pattern, path, re.I) and path != exception
-            for pattern, exception in denies)
+            re.search(pattern, path, re.I) and path not in exceptions
+            for pattern, exceptions in denies)
 
     def test_package_and_verify_path_policies_include_sources_and_exclude_live_artifacts(self):
         package = self.source_policy("Package allowlisted source files", "relative")
@@ -63,7 +71,8 @@ class ReleasePipelineContract(unittest.TestCase):
             "tools/qa_coc/ModOpsQACoc.cpp", "tools/qa_coc/PCH.h",
             "tools/qa_coc/CMakeLists.txt", "tools/qa_coc/vcpkg.json",
             "tools/qa_coc/build.ps1", "tools/qa_coc/README.md", "tools/qa_coc/LICENSE",
-            "tools/qa_coc/dist/ModOpsQACoc.dll", "tools/MO2-API-BRIDGE-LICENSE.txt",
+            "tools/qa_coc/dist/ModOpsQACoc.dll",
+            "tools/first_run/dist/ModOpsFirstRun.dll", "tools/MO2-API-BRIDGE-LICENSE.txt",
             "config/modlist-catalog.json", "config/local-settings.example.json",
             "docs/LOCALIZATION.md")
         forbidden = (
@@ -72,6 +81,8 @@ class ReleasePipelineContract(unittest.TestCase):
             "tools/local-settings.json", "tools/launcher/bin/DragonBreak.exe",
             "tools/qa_coc/build/CMakeCache.txt", "tools/qa_coc/out/generated.cpp",
             "tools/qa_coc/dist/other.dll", "tools/qa_coc/dist/ModOpsQACoc.pdb",
+            "tools/first_run/dist/other.dll", "tools/first_run/dist/ModOpsFirstRun.pdb",
+            "tools/first_run/dist/README.md", "tools/first_run/dist/modopsfirstrun.dll",
             "tools/qa_coc/dist/README.md", "tools/unexpected.dll", "tools/build.pdb",
             "tools/__pycache__/modops.pyc", "tools/tests/fixture.py",
             "tools/.pi/task.md", "tools/artifacts/results.json",
@@ -98,8 +109,67 @@ class ReleasePipelineContract(unittest.TestCase):
         verify_script = self.steps["Verify archive contents and embedded tag SHA"]
         self.assertIn("$name -cne 'DragonBreak.exe' -and (", verify_script)
         for path in allowed:
-            if path.startswith("tools/qa_coc/") or path == "tools/MO2-API-BRIDGE-LICENSE.txt":
+            if path.startswith(("tools/qa_coc/", "tools/first_run/")) or path == "tools/MO2-API-BRIDGE-LICENSE.txt":
                 self.assertIn("'" + path + "'", verify_script)
+
+    def test_first_run_dll_is_shippable_and_required_in_constructed_zip(self):
+        """Exercise both release rules and read back an actual offline ZIP.
+
+        A future tagged release must also track these exact worktree bytes;
+        this test does not publish, tag, launch or write to the Git index.
+        """
+        native = "tools/first_run/dist/ModOpsFirstRun.dll"
+        package = self.source_policy("Package allowlisted source files", "relative")
+        verify = self.source_policy("Verify archive contents and embedded tag SHA", "name")
+        for name, policy in (("package", package), ("verify", verify)):
+            with self.subTest(policy=name):
+                self.assertTrue(self.included_by_policy(native, *policy))
+                for denied in ("tools/first_run/dist/another.dll",
+                               "tools/first_run/dist/ModOpsFirstRun.pdb",
+                               "tools/first_run/dist/README.md",
+                               "tools/first_run/dist/modopsfirstrun.dll"):
+                    self.assertFalse(self.included_by_policy(denied, *policy))
+
+        verify_script = self.steps["Verify archive contents and embedded tag SHA"]
+        manifest = re.search(
+            r"foreach \(\$required in @\((.*?)\)\) \{", verify_script, re.S)
+        self.assertIsNotNone(manifest, "Missing archive required-content gate")
+        required = re.findall(r"'([^']+)'", manifest.group(1))
+        self.assertEqual(len(required), len(set(required)))
+        self.assertIn(native, required)
+        self.assertIn("tools/qa_coc/dist/ModOpsQACoc.dll", required)
+
+        pinned = json.loads(
+            (REPO / "config/first-run-policy.json").read_text(encoding="utf-8")
+        )["dll_sha256"]
+        binary = (REPO / native).read_bytes()
+        self.assertEqual(hashlib.sha256(binary).hexdigest(), pinned)
+
+        # Build a real pre-integration ZIP from present worktree source bytes,
+        # preserving the same two allowlist filters and required-content gate.
+        extras = ("config/first-run-policy.json",
+                  "tools/modops_first_run.py",
+                  "tools/first_run/ModOpsFirstRun.cpp")
+        with tempfile.TemporaryDirectory(prefix="dragonbreak-first-run-zip-") as folder:
+            archive = pathlib.Path(folder) / "offline-release-acceptance.zip"
+            with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as output:
+                output.writestr("DragonBreak.exe", b"offline archive fixture only")
+                for path in dict.fromkeys(required + list(extras)):
+                    if path == "DragonBreak.exe":
+                        continue
+                    self.assertTrue(self.included_by_policy(path, *package), path)
+                    self.assertTrue(self.included_by_policy(path, *verify), path)
+                    source = REPO / path
+                    self.assertTrue(source.is_file(), f"Required input missing: {path}")
+                    output.write(source, arcname=path)
+            with zipfile.ZipFile(archive, "r") as packed:
+                names = packed.namelist()
+                self.assertEqual(len(names), len(set(names)))
+                self.assertEqual([], [path for path in required if path not in names])
+                self.assertEqual(packed.read(native), binary)
+                self.assertEqual(hashlib.sha256(packed.read(native)).hexdigest(), pinned)
+                self.assertFalse(any(
+                    path.endswith((".pdb", ".lib")) for path in names))
 
     @unittest.skipUnless(shutil.which("git"), "Git unavailable for read-only tree audit")
     def test_current_tag_source_tree_keeps_all_shipped_source_and_licenses(self):

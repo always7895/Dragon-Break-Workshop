@@ -2788,6 +2788,14 @@ def write_profile(ctx: Context, entries):
             not getattr(mcm_folder, "is_junction", lambda: False)() and
             "modops - mcm presets" not in {name.casefold() for name in available}):
         available.insert(0, "ModOps - MCM Presets")
+    # Normal GO/PLAY uses this pinned, source-verified SKSE component, never
+    # the disposable QA-only COC handler.
+    first_run_folder = ctx.mo2 / "mods" / "ModOps - First Run"
+    if (first_run_folder.is_dir() and not first_run_folder.is_symlink() and
+            not getattr(first_run_folder, "is_junction", lambda: False)() and
+            "modops - first run" not in {name.casefold() for name in available}):
+        position = 1 if available and available[0] == "ModOps - MCM Presets" else 0
+        available.insert(position, "ModOps - First Run")
     if (ctx.mo2 / "mods" / "SKSE Scripts").is_dir() and "SKSE Scripts" not in available:
         available.append("SKSE Scripts")
     grass_output = _configured_grass_output(ctx)
@@ -5261,6 +5269,7 @@ def run_go(args):
              if e.get("kind") in ("nexus", "github", "https", "direct")
              and (flattened_install(ctx.mo2/"mods"/e["name"]) or requires_install(ctx,e))]
     touched.append("ModOps - MCM Presets")
+    touched.append("ModOps - First Run")
     touched.append("ModOps - CHT Fill")
     if os.environ.get("MODOPS_SKSE_ARCHIVE"):
         touched.append("SKSE Scripts")
@@ -5346,6 +5355,14 @@ def run_go(args):
         (ctx.mo2/"mods").mkdir(parents=True,exist_ok=True)
         ensure_skse(ctx)
         ensure_engine_part2(ctx)
+        # Install the pinned native first-run component before profile writes
+        # and before the one allowed GO/PLAY game stage.
+        from modops_first_run import install as install_first_run, FirstRunError
+        try:
+            first_run = install_first_run(ctx)
+        except FirstRunError as exc:
+            raise ModopsError(f"[first-run] prelaunch component FAILED: {exc}") from exc
+        print("[first-run] " + first_run["status"] + " " + first_run["sha256"])
 
         waiting_arrivals = {}
         installed_arrivals = set()

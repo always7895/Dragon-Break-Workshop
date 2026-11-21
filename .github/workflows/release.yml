@@ -133,8 +133,8 @@ jobs:
               if ($relative -cnotmatch '^(go\.cmd|README\.md|LICENSE(?:[.-][^/]+)?|tools/.+|config/.+|docs/.+)$') { continue }
               # The deny list is a second filter, even for tracked source.
               if ($relative -match '(^|/)(__pycache__|bin|obj|build|out|artifacts|\.pi|\.git|tests|archives?|downloads?|saves?|logs?|backups?|profiles|overwrite|mods|data|modops-worldqa)(/|$)' -or
-                  ($relative -match '(^|/)dist(/|$)' -and $relative -cne 'tools/qa_coc/dist/ModOpsQACoc.dll') -or
-                  ($relative -match '\.(exe|dll|pdb|lib|obj|ilk|exp|idb)$' -and $relative -cne 'tools/qa_coc/dist/ModOpsQACoc.dll') -or
+                  ($relative -match '(^|/)dist(/|$)' -and $relative -cne 'tools/qa_coc/dist/ModOpsQACoc.dll' -and $relative -cne 'tools/first_run/dist/ModOpsFirstRun.dll') -or
+                  ($relative -match '\.(exe|dll|pdb|lib|obj|ilk|exp|idb)$' -and $relative -cne 'tools/qa_coc/dist/ModOpsQACoc.dll' -and $relative -cne 'tools/first_run/dist/ModOpsFirstRun.dll') -or
                   $relative -match '\.(ess|skse|log|dmp|tmp|bak|old)$' -or
                   $relative -match '\.(esp|esm|esl|bsa|ba2|zip|7z|rar|tar|gz|xz|bz2|zst|tgz|tbz|tbz2|cab|iso|omod|fomod|pak|vpk|pyc|pyo|strings|dlstrings|ilstrings|pex|psc|dds|nif)$' -or
                   $relative -ieq 'config/local-settings.json' -or
@@ -194,8 +194,8 @@ jobs:
               }
               if ($name -cne 'DragonBreak.exe' -and (
                   $name -match '(^|/)(__pycache__|bin|obj|build|out|artifacts|\.pi|\.git|tests|archives?|downloads?|saves?|logs?|backups?|profiles|overwrite|mods|data|modops-worldqa)(/|$)' -or
-                  ($name -match '(^|/)dist(/|$)' -and $name -cne 'tools/qa_coc/dist/ModOpsQACoc.dll') -or
-                  ($name -match '\.(exe|dll|pdb|lib|obj|ilk|exp|idb)$' -and $name -cne 'tools/qa_coc/dist/ModOpsQACoc.dll') -or
+                  ($name -match '(^|/)dist(/|$)' -and $name -cne 'tools/qa_coc/dist/ModOpsQACoc.dll' -and $name -cne 'tools/first_run/dist/ModOpsFirstRun.dll') -or
+                  ($name -match '\.(exe|dll|pdb|lib|obj|ilk|exp|idb)$' -and $name -cne 'tools/qa_coc/dist/ModOpsQACoc.dll' -and $name -cne 'tools/first_run/dist/ModOpsFirstRun.dll') -or
                   $name -match '\.(ess|skse|log|dmp|tmp|bak|old)$' -or
                   $name -match '\.(esp|esm|esl|bsa|ba2|zip|7z|rar|tar|gz|xz|bz2|zst|tgz|tbz|tbz2|cab|iso|omod|fomod|pak|vpk|pyc|pyo|strings|dlstrings|ilstrings|pex|psc|dds|nif)$' -or
                   $name -ieq 'config/local-settings.json' -or
@@ -213,6 +213,7 @@ jobs:
                                   'tools/qa_coc/CMakeLists.txt', 'tools/qa_coc/vcpkg.json',
                                   'tools/qa_coc/build.ps1', 'tools/qa_coc/README.md',
                                   'tools/qa_coc/LICENSE', 'tools/qa_coc/dist/ModOpsQACoc.dll',
+                                  'tools/first_run/dist/ModOpsFirstRun.dll',
                                   'tools/MO2-API-BRIDGE-LICENSE.txt')) {
             if (-not $names.ContainsKey($required)) { throw "Missing release content: $required" }
           }

@@ -20,6 +20,7 @@ from pathlib import Path
 from modops_shared import atomic_replace_bytes
 
 MOD_NAME = "ModOps - MCM Presets"
+BUNDLED_SCHEMAS = Path(__file__).resolve().parent.parent / "config" / "mcm-bundled-schemas.json"
 RECEIPT = ".modops-mcm-presets.json"
 SCHEMA = "modops.mcm-presets.v1"
 PRESET_ID = re.compile(r"[A-Za-z0-9_ .-]+")
@@ -117,6 +118,36 @@ def _defaults(mods_dir: Path, enabled, pid):
         if hit is not None and hit.is_file():
             return name, hit
     return None, None
+
+
+def _bundled_defaults(pid, sections):
+    """Generate known default-key schema without distributing third-party assets.
+
+    This is a first-run schema for the sole owner-local BTPS preset. Real
+    installed MCM/Config defaults always take priority when available. An
+    unexpected key fails closed instead of silently omitting a required value.
+    """
+    if pid != "BetterThirdPersonSelection":
+        return None
+    try:
+        data = json.loads(BUNDLED_SCHEMAS.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise MCMPresetError("missing or invalid bundled BTPS MCM schema") from exc
+    if data.get("schema") != "modops.mcm-bundled-schema.v1":
+        raise MCMPresetError("unrecognized bundled BTPS MCM schema")
+    layout = data.get("presets", {}).get(pid)
+    if not isinstance(layout, dict):
+        raise MCMPresetError("bundled BTPS MCM defaults missing")
+    lines = []
+    for section, pairs in sections.items():
+        allowed = layout.get(section)
+        if not isinstance(allowed, list) or set(pairs) - set(allowed):
+            raise MCMPresetError(f"bundled BTPS MCM schema drift: {section}")
+        if len(set(allowed)) != len(allowed):
+            raise MCMPresetError(f"bundled BTPS MCM duplicated keys: {section}")
+        lines.extend(["", f"[{section}]"])
+        lines.extend(f"{key}={_render(value)}" for key, value in pairs.items())
+    return ("\n".join(lines) + "\n").encode("utf-8")
 
 
 def _provider(mo2: Path, mods_dir: Path, enabled, pid):
@@ -381,12 +412,24 @@ def _plan_preset(mo2: Path, mods_dir: Path, enabled, pid, sections, previous,
                  intentional_owners=()):
     source_mod, defaults = _defaults(mods_dir, enabled, pid)
     if defaults is None:
-        return {"status": "skipped", "outcome": "NOT_APPLICABLE",
-                "reason": "no MCM/Config defaults enabled"}, None
-    raw = defaults.read_bytes()
+        # A bundled schema is only a provider for the MCM settings: it never
+        # pretends that an absent/owner-local game mod has been installed.
+        btps_installed = pid == "BetterThirdPersonSelection" and any(
+            _find(mods_dir / name, ("BetterThirdPersonSelection.esp",))
+            for name in enabled)
+        if not btps_installed:
+            return {"status": "skipped", "outcome": "NOT_APPLICABLE",
+                    "reason": "no installed MCM provider or BTPS plugin"}, None
+        raw = _bundled_defaults(pid, sections)
+        if raw is None:
+            return {"status": "skipped", "outcome": "NOT_APPLICABLE",
+                    "reason": "no bundled MCM schema"}, None
+        source = f"bundled:config/mcm-bundled-schemas.json#{pid}"
+    else:
+        raw = defaults.read_bytes()
+        source = f"mods/{source_mod}/MCM/Config/{pid}/settings.ini"
     entry = {"status": "skipped", "outcome": "FAILED",
-             "source": f"mods/{source_mod}/MCM/Config/{pid}/settings.ini",
-             "defaults_sha256": _sha256(raw)}
+             "source": source, "defaults_sha256": _sha256(raw)}
     prior = _prior(previous, pid)
     entry["defaults_changed"] = (prior.get("defaults_sha256") != entry["defaults_sha256"]
                                  if prior else None)
