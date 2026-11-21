@@ -46,7 +46,7 @@ VERIFY can recognize a fast reload when the game window is blank immediately aft
 
 ## Not verified / exceptions
 
-- The 1,000 tier (1,057 catalogue entries) has prior successful in-world runs on an existing installation. That does not certify a new candidate; check its own `modops-verify.json`. **1,500+ tiers are unverified.**
+- The 1,000 tier (1,057 catalogue entries) has prior successful in-world runs on an existing installation. That does not certify a new candidate; check its own `modops-verify.json`. The 1,500 tier adds 500 source/file-pinned catalogue candidates (1,557 total); **these additions are UNVERIFIED, not installed or downloaded, and do not change the selected size of 1,000**. Nexus archive downloads require owner clicks.
 - Fresh bootstrap and the 14-entry smoke tier are **pending verification**. Fresh installation of the full 1,000 tier and a clean Windows image are not claimed; live verification used the existing installation.
 - **Runtime crash repair has not been validated against a real crash.** Normal VERIFY collects available crash evidence and stops on a world-QA crash; it does not quarantine a mod or retry. The separate soak command may quarantine an evidence-backed suspect or named DLL-dialog provider and retry, with safety checks and at most three game launches. PLAY crash handling is report-only regardless of whether saves are present.
 - **Grass precache is optional and UNVERIFIED.**

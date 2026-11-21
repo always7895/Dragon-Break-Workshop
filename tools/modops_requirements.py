@@ -786,6 +786,10 @@ def audit(ctx, *, adapter=None, now=None, offline=False, persist=True,
             accepted = add._selected_entry(row)
             if accepted["name"] != name:
                 return None, "screened requirement identity drift"
+            # Declarations are soft here: keep only the hard edges this walk
+            # staged, never a back-edge to an existing parent (no cycles).
+            accepted["requires"] = [req for req in accepted.get("requires", [])
+                                    if req in stub.get("requires", [])]
             if chosen == SMOKE:
                 return None, "requirement is outside the fixed smoke tier"
             accepted["tier"] = chosen

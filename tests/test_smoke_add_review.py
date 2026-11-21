@@ -183,10 +183,12 @@ class AddReviewSmoke(FakeMO2, unittest.TestCase):
         self.assertEqual(1, grown.call_count)
         self.assertEqual(1, len(rows))  # identical source/file identities are collapsed
 
-    def test_au2_new_in_real_1057_rows_installs_at_selected_1000(self):
+    def test_au2_new_in_real_catalogue_installs_at_selected_1000(self):
         original = modops.load_json(
             Path(__file__).resolve().parents[1] / "config" / "modlist-catalog.json")
-        self.assertEqual(1057, len(original["entries"]))
+        self.assertEqual(1557, len(original["entries"]))
+        self.assertEqual(1057, sum(
+            e.get("tier", 1000) == 1000 for e in original["entries"]))
         modops.write_catalogue(self.ctx.catalogue, original)
         self.ctx.size = 1000
         url = "https://www.nexusmods.com/skyrimspecialedition/mods/999997"
@@ -199,7 +201,7 @@ class AddReviewSmoke(FakeMO2, unittest.TestCase):
         self.assertEqual("REJECT", new["verdict"])
         self.assertIn("capacity exceeded at selected size 1000",
                       " ".join(new["reasons"]))
-        self.assertEqual(1057, len(modops.load_json(self.ctx.catalogue)["entries"]))
+        self.assertEqual(1557, len(modops.load_json(self.ctx.catalogue)["entries"]))
 
     def test_au8_pending_click_page_survives_new_accepted_row(self):
         catalogue = modops.load_json(self.ctx.catalogue)

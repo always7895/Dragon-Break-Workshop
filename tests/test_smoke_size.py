@@ -294,6 +294,15 @@ class SizeUnitsSmoke(FakeMO2, unittest.TestCase):
 
 
 
+    def test_tier_status_labels_unverified_tiers(self):
+        value = self.catalogue([self.entry("A"), self.entry("B", tier=1500)],
+                               tier_status={"1500": "UNVERIFIED"})
+        self.assertEqual({"1500": "UNVERIFIED"}, sizes_json(value)["status"])
+        self.assertNotIn("status", sizes_json(self.catalogue([self.entry("A")])))
+        for bad in ({"1500": "PASS"}, {"1250": "UNVERIFIED"}, {"x": "VERIFIED"}, []):
+            with self.subTest(bad=bad), self.assertRaises(modops.ModopsError):
+                sizes_json(self.catalogue([self.entry("A")], tier_status=bad))
+
     def test_disabled_rows_do_not_advertise_a_built_size(self):
         value=self.catalogue([self.entry("Current"),
             self.entry("DisabledFuture",tier=1500,enabled=False)])

@@ -190,17 +190,49 @@ def nexus_metadata(modid):
 
 
 
-def nexus_file_contents(modid, fileid):
-    """Public metadata only; an unsupported GraphQL schema => unknown."""
+CONTENT_EXTENSIONS = (".esp", ".esm", ".esl", ".dll", ".bsa")
+CONTENT_NAMES = ("ModuleConfig.xml", "moduleconfig.xml", "MODULECONFIG.XML")
+
+
+def nexus_file_contents(modid, fileid, *, page=80, max_pages=25):
+    """Public paged archive index, filtered to plugins, DLLs, BSAs and FOMOD.
+
+    An indexed archive without such files returns one real sample path so
+    the manifest is known and pluginless. Unsupported schema, a different
+    owner mod or an incomplete page walk => unknown (None).
+    """
     import modops
+    base = "fileId:[{value:$file}],gameId:[{value:1704}]"
+    wanted = ("filter:[{op:OR,fileExtensionExact:[" +
+              ",".join('{value:"%s"}' % ext for ext in CONTENT_EXTENSIONS) +
+              "],fileNameWildcard:[" +
+              ",".join('{value:"%s"}' % name for name in CONTENT_NAMES) + "]}]")
+    query = ("query($file:Int!,$offset:Int!){"
+             "all:modFileContents(filter:{" + base + "},count:1){totalCount nodes{modId filePath}}"
+             " sel:modFileContents(filter:{op:AND," + base + "," + wanted + "},"
+             "count:" + str(int(page)) + ",offset:$offset){totalCount nodes{modId filePath}}}")
     try:
-        result = modops.nexus_query(
-            "query($mod:ID!,$file:ID!){modFileContents(modId:$mod,"
-            "fileId:$file,gameId:1704){filePath}}",
-            {"mod": str(modid), "file": str(fileid)})
-        content = result.get("modFileContents")
-        if isinstance(content, list):
-            return content
+        found, sample, offset = [], [], 0
+        for _ in range(max_pages):
+            result = modops.nexus_query(query, {"file": int(fileid), "offset": offset})
+            every, chosen = result.get("all") or {}, result.get("sel") or {}
+            nodes = chosen.get("nodes")
+            total = chosen.get("totalCount")
+            if not isinstance(nodes, list) or type(total) is not int:
+                return None
+            if offset == 0:
+                sample = [n for n in every.get("nodes") or [] if isinstance(n, dict)]
+                if not sample or type(every.get("totalCount")) is not int:
+                    return None
+            for node in nodes + sample[:1]:
+                if not isinstance(node, dict) or str(node.get("modId")) != str(modid):
+                    return None
+            found.extend(nodes)
+            offset += len(nodes)
+            if offset >= total or not nodes:
+                if offset < total:
+                    return None
+                return found or sample[:1]
     except (modops.ModopsError, KeyError, TypeError, ValueError):
         pass
     return None
@@ -234,6 +266,54 @@ def _requirement_unavailable(entry, target_size):
     if type(tier) is not int or tier > target_size:
         return "above the selected size"
     return None
+
+
+BASE_DLC = frozenset(("dawnguard", "dragonborn", "hearthfire", "hearthfires"))
+
+
+def _requirement_id(dependency):
+    """Nexus GraphQL reports requirement mod IDs as decimal strings."""
+    value = dependency.get("modId") or dependency.get("modid")
+    if isinstance(value, str) and value.isdecimal() and value[0] != "0":
+        value = int(value)
+    return value if type(value) is int else None
+
+
+def _provided_requirement(catalogue, rules, modid, target_size):
+    """Return (True, entry name or None) for a rules-mapped requirement.
+
+    config/modops-rules.json provided_requirements maps a Nexus mod ID to
+    "bootstrap" (installed outside the catalogue, e.g. SKSE), "runtime"
+    (native to runtime 1.7.104, e.g. backported ESL support) or to the exact
+    name of an enabled catalogue entry installed from a non-Nexus source.
+    """
+    table = rules.get("provided_requirements", {}) if isinstance(rules, dict) else {}
+    provider = table.get(str(modid)) if isinstance(table, dict) else None
+    if not isinstance(provider, str) or not provider:
+        return False, None
+    if provider in ("bootstrap", "runtime"):
+        return True, None  # installed outside the catalogue / native to 1.7.104
+    entries, _ = _existing(catalogue)
+    match = next((e for e in entries
+                  if str(e.get("name", "")).casefold() == provider.casefold()), None)
+    if match is None or _requirement_unavailable(match, target_size):
+        return False, None
+    return True, match["name"]
+
+
+def _provided_offsite(rules, dependency):
+    """An off-site requirement whose host is mapped to "bootstrap"."""
+    table = rules.get("provided_requirements", {}) if isinstance(rules, dict) else {}
+    if not isinstance(table, dict) or not dependency.get("externalRequirement"):
+        return False
+    try:
+        host = (urllib.parse.urlsplit(str(dependency.get("url") or "")).hostname or "").casefold()
+    except ValueError:
+        return False
+    return bool(host) and any(
+        isinstance(key, str) and key.startswith("host:") and value == "bootstrap" and
+        (host == key[5:].casefold() or host.endswith("." + key[5:].casefold()))
+        for key, value in table.items())
 
 
 def _translation(info, parent):
@@ -507,12 +587,17 @@ def screen_one(url, catalogue, *, nexus=nexus_metadata, github=github_metadata,
         for dependency in info.get("requirements") or []:
             if not isinstance(dependency, dict):
                 continue
-            depid = dependency.get("modId") or dependency.get("modid")
+            depid = _requirement_id(dependency)
             if type(depid) is int and depid > 0 and depid not in result["requires_modids"]:
                 result["requires_modids"].append(depid)
             if (type(depid) is int and depid > 0 and
                     not dependency.get("externalRequirement")):
-                if depid in ids:
+                provided, provider = _provided_requirement(
+                    catalogue, rules, depid, target_size)
+                if provided:
+                    if provider:
+                        result["entry"]["requires"].append(provider)
+                elif depid in ids:
                     unavailable = _requirement_unavailable(ids[depid], target_size)
                     if unavailable:
                         _reason(result, "required Nexus mod " + str(depid) +
@@ -533,6 +618,10 @@ def screen_one(url, catalogue, *, nexus=nexus_metadata, github=github_metadata,
                     else:
                         _reason(result, "required Nexus mod " + str(depid) +
                                 " not accepted", "REVIEW")
+            elif str(dependency.get("dlcName") or "").casefold() in BASE_DLC:
+                continue  # Skyrim Special Edition always ships these masters.
+            elif _provided_offsite(rules, dependency):
+                continue  # e.g. SKSE from silverlock.org, installed by bootstrap.
             else:
                 result["also_needed"].append({"name": dependency.get("name", "external/DLC"),
                                                "verdict": "REVIEW"})
@@ -904,6 +993,11 @@ def apply_selected(ctx, catalogue, results, *, include_review=False,
                      if isinstance(e, dict) and type(e.get("modid")) is int
                      and e.get("modid") > 0 and
                      _requirement_unavailable(e, target_size) is None}
+    rules = getattr(ctx, "rules", {}) or {}
+    table = rules.get("provided_requirements", {}) if isinstance(rules, dict) else {}
+    installed_ids |= {int(key) for key in (table if isinstance(table, dict) else {})
+                      if str(key).isdecimal() and
+                      _provided_requirement(catalogue, rules, int(key), target_size)[0]}
     waivers = set(allow_missing_requirements)
     for row in chosen:
         missing = [modid for modid in row.get("requires_modids", ())

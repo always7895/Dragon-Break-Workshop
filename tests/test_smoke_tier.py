@@ -85,8 +85,11 @@ class SmokeTierTests(unittest.TestCase):
                           {"schema": "modops.size.v1", "size": 1000})
         smoke = modops.read_catalogue(self.ctx)
         smoke_names = {e["name"] for e in smoke}
+        # Only a plugin present in the previously selected 1000 tier can
+        # become disabled when downsizing; future 1500 entries are irrelevant.
         outside = next(p for e in self.catalogue["entries"]
-                       if e.get("enabled", True) and e["name"] not in smoke_names
+                       if (e.get("enabled", True) and e.get("tier", 1000) <= 1000
+                           and e["name"] not in smoke_names)
                        for p in e.get("plugins", []) if isinstance(p, str))
         with patch("modops_saverefs.newest_save_plugin_sets", return_value=({outside.casefold()}, False)):
             with contextlib.redirect_stdout(io.StringIO()), self.assertRaisesRegex(modops.ModopsError, "disable save plugins"):

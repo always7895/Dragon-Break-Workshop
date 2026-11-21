@@ -216,9 +216,32 @@ def sizes_json(catalogue, override=None):
     size = ("smoke" if type(override) is int and override == SMOKE else
             validate_tier(override, policy, label="--size") if override is not None else policy["size"])
     tiers = counts(catalogue)
-    return {"size": size, "unit": policy["size_unit"], "max": policy["size_max"],
-            "tiers": tiers, "verified_max": VERIFIED_MAX,
-            "unverified": [int(t) for t in tiers if size_label(int(t)) == "UNVERIFIED"]}
+    result = {"size": size, "unit": policy["size_unit"], "max": policy["size_max"],
+              "tiers": tiers, "verified_max": VERIFIED_MAX,
+              "unverified": [int(t) for t in tiers if size_label(int(t)) == "UNVERIFIED"]}
+    status = tier_status(catalogue)
+    if status:
+        result["status"] = status
+    return result
+
+
+TIER_STATES = ("VERIFIED", "UNVERIFIED")
+
+
+def tier_status(catalogue):
+    """scale.tier_status labels a tier UNVERIFIED until installed and verified."""
+    scale = catalogue.get("scale", {}) if isinstance(catalogue, dict) else {}
+    raw = scale.get("tier_status", {}) if isinstance(scale, dict) else {}
+    if not isinstance(raw, dict):
+        _error("scale.tier_status must be an object")
+    policy = size_policy(catalogue)
+    result = {}
+    for key, value in raw.items():
+        if not (isinstance(key, str) and key.isdecimal()) or value not in TIER_STATES:
+            _error(f"scale.tier_status.{key} must be VERIFIED or UNVERIFIED")
+        validate_tier(int(key), policy, label=f"scale.tier_status.{key}")
+        result[str(int(key))] = value
+    return dict(sorted(result.items(), key=lambda item: int(item[0])))
 
 
 def assign_tier(existing, additions, row, batch, policy):

@@ -110,11 +110,15 @@ class RequirementsSmoke(FakeMO2, unittest.TestCase):
                                        "url": "", "externalRequirement": False}]),
             889: self.info(889, deps=[{"modId": "888", "modName": "Parent",
                                        "url": "", "externalRequirement": False}])})
-        self.assertEqual(0, report["summary"]["auto_added"], report)
+        # Nexus reports requirement IDs as decimal strings. The back-edge to the
+        # existing parent is satisfied softly, so the dependency is staged
+        # without a hard cycle and the parent is never blocked.
+        self.assertEqual(1, report["summary"]["auto_added"], report)
         self.assertEqual(0, report["summary"]["blocked"], report)
-        self.assertEqual(1, report["summary"]["warned"])
-        self.assertEqual([888], [e["modid"] for e in rows])
-        self.assertIn("screened REVIEW", json.dumps(report))
+        self.assertEqual(0, report["summary"]["warned"])
+        by_id = {e["modid"]: e for e in rows}
+        self.assertEqual({888, 889}, set(by_id))
+        self.assertNotIn("Parent", by_id[889].get("requires", []))
         self.assertTrue(next(e for e in modops.load_json(self.ctx.catalogue)["entries"]
                              if e["modid"] == 888)["enabled"])
         self.assertNotIn("requirement_blocked",
