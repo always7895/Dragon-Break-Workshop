@@ -33335,7 +33335,9 @@
    "plugins": [],
    "file_name": "High Poly Project",
    "variants": {},
-   "file_version": "v5.3"
+   "file_version": "v5.3",
+   "sha256": "e117974239b2d0edba6bb963ebe0515051d34bbbe252fe83fb60e8144c26932e",
+   "archive_size_bytes": 394034306
   },
   {
    "name": "Missives - Settings Loader 1.0.0",
@@ -33586,7 +33588,9 @@
    "plugins": [],
    "file_name": "Ruins_Clutter_Improved SE",
    "variants": {},
-   "file_version": "3.2c"
+   "file_version": "3.2c",
+   "sha256": "6d3b36b8c04c038af45f4febff612f6387608e955e81d6cd660c2108dd584914",
+   "archive_size_bytes": 241971974
   },
   {
    "name": "The Forgotten City 1.8",
@@ -33678,7 +33682,9 @@
     "2K": 154782,
     "4K": 154783
    },
-   "file_version": "3.0"
+   "file_version": "3.0",
+   "sha256": "fc145e5394f9c4c8b90ac01908439a1a194911368e259262ece2c5ad8b7e780c",
+   "archive_size_bytes": 487201521
   },
   {
    "name": "RUSTIC Daedra SSE 2K 2.0",
@@ -33706,7 +33712,9 @@
    "file_name": "JS Purses and Septims SE - FOMOD",
    "identified_by": "archive",
    "variants": {},
-   "file_version": "1.2"
+   "file_version": "1.2",
+   "sha256": "fe6f65a236cd04fce9d1fe92dc7cffef94dc0ef3ffb3ecdf030ec2478c0a63bf",
+   "archive_size_bytes": 333629149
   },
   {
    "name": "JS Helm of Yngol SE 2K Minimal",
@@ -38331,7 +38339,9 @@
    ],
    "file_name": "Regional Sounds Expansion (2.1.0)",
    "variants": {},
-   "file_version": "2.1.0"
+   "file_version": "2.1.0",
+   "sha256": "91882723a6cb302ef69ac41ce6731bbc33c5d96c1ec8a54b13be86117fd859ca",
+   "archive_size_bytes": 158238016
   },
   {
    "name": "Audio Overhaul for Skyrim 4.1.3",
@@ -38348,7 +38358,9 @@
    ],
    "file_name": "Audio Overhaul for Skyrim (4.1.3)",
    "variants": {},
-   "file_version": "4.1.3"
+   "file_version": "4.1.3",
+   "sha256": "49c115916e610c7cd7b6b2227aaa43346151d7c60e47161e18190ada20acdbb8",
+   "archive_size_bytes": 268039608
   },
   {
    "name": "Level Up Jingles 1.0",
@@ -40541,7 +40553,9 @@
    ],
    "file_name": "KS Hairdos SSE",
    "variants": {},
-   "file_version": "1.10"
+   "file_version": "1.10",
+   "sha256": "8e716db8b2f7ef68a689a96792356b98e4fa00b6eaef9629f1fe1779f65aef25",
+   "archive_size_bytes": 1254788469
   },
   {
    "name": "The Eyes of Beauty SSE - Elves",
@@ -40661,13 +40675,15 @@
    "kind": "nexus",
    "modid": 46311,
    "version": "5.7.0.0",
-   "archive": "",
+   "archive": "03) HIMBO V5 - CC Refits-46311-5-7-1771529814.7z",
    "fileid": 723288,
    "resolution": null,
    "plugins": [],
    "file_name": "03) HIMBO V5 - CC Refits",
    "variants": {},
-   "file_version": "5.7"
+   "file_version": "5.7",
+   "sha256": "27c871e4ed917e848a05b8485c74b9713d7c3c128e92e37b1bb38a3560b4405a",
+   "archive_size_bytes": 587262764
   },
   {
    "name": "HIMBO BG-DG-DB Refits",
@@ -40677,13 +40693,15 @@
    "kind": "nexus",
    "modid": 46311,
    "version": "5.8a",
-   "archive": "",
+   "archive": "02) HIMBO V5 - BG-DG-DB Refits-46311-5-8a-1773592661.7z",
    "fileid": 731729,
    "resolution": null,
    "plugins": [],
    "file_name": "02) HIMBO V5 - BG-DG-DB Refits",
    "variants": {},
-   "file_version": "5.8a"
+   "file_version": "5.8a",
+   "sha256": "0b947e2ac3c526454cc35a390662af84c56a541d95a252fb645130170996e96d",
+   "archive_size_bytes": 842028585
   },
   {
    "name": "BnP Female Skin 2.1 Update",
@@ -41031,7 +41049,9 @@
    "disabled_plugins": [
     "RaceMenuMorphsCBBE.esp"
    ],
-   "disabled_reason": "RaceMenu has no 1.7.104 build; this plugin requires RaceMenu.esp"
+   "disabled_reason": "RaceMenu has no 1.7.104 build; this plugin requires RaceMenu.esp",
+   "sha256": "68849bdde69b74c0b5522193df6187fb0c7496e282754273c3674c7a187546b5",
+   "archive_size_bytes": 346505352
   },
   {
    "name": "Caliente's Beautiful Bodies Enhancer -CBBE-",
@@ -41048,7 +41068,9 @@
    ],
    "file_name": "Caliente's Beautiful Bodies Enhancer CBBE - v2.0.3",
    "variants": {},
-   "file_version": "2.0.3"
+   "file_version": "2.0.3",
+   "sha256": "97ec02715ff60465e6e888cc449df856ad712508edb5af31cad2db098987a216",
+   "archive_size_bytes": 497918478
   },
   {
    "name": "Embers XD - Frozen Electrocuted Combustion Patch 2.0",
@@ -44296,7 +44318,7 @@
    "kind": "nexus",
    "modid": 86492,
    "version": "1.9.1",
-   "archive": "CommunityShaders_AIO-2026-09-24T12-32Z.7z",
+   "archive": "Community Shaders 86492 1.9.1 2026-09-24T12-49Z lNkz9LIZ8.zip",
    "fileid": 810029,
    "resolution": null,
    "plugins": [
@@ -44304,7 +44326,9 @@
    ],
    "file_name": "Community Shaders",
    "variants": {},
-   "file_version": "1.9.1"
+   "file_version": "1.9.1",
+   "sha256": "21daeba464bcbc6ee90f5bbf6d8bd17a0ad2b024cc406ba8a6ee216fc7679fcb",
+   "archive_size_bytes": 45143091
   },
   {
    "name": "Azurite Weathers - MCM and Settings Loader 2.0.1",
@@ -44471,7 +44495,9 @@
     "2K": 166494,
     "4K": 166495
    },
-   "file_version": "3.0"
+   "file_version": "3.0",
+   "sha256": "9af2f6021c48f461a75235b5a958a885ffede938717d477206a1004460e816d2",
+   "archive_size_bytes": 163866053
   },
   {
    "name": "Lux - Resources",
