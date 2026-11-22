@@ -1797,7 +1797,7 @@ def require_job_breakaway():
     flags = int.from_bytes(info.raw[16:20], "little")
     if not flags & 0x0800:  # JOB_OBJECT_LIMIT_BREAKAWAY_OK
         raise ModopsError("this shell runs inside a Windows job that blocks MO2 launches "
-                          "(error 5); run go from a normal terminal or double-click go.cmd")
+                          "(error 5); run go from a normal terminal or double-click DragonBreak.exe")
 
 
 def _nexus_watch_files(ctx: Context, *, include_browser=True):
@@ -1989,6 +1989,16 @@ def retain_in_cache(ctx: Context, entry: dict, archive: Path, digest: str):
         return None
 
 
+def open_click_page(page):
+    """Open the Nexus click page on the owner's desktop; True once it has been tried."""
+    opener = getattr(os, "startfile", None)
+    if opener is None or os.environ.get("DBW_NO_OPEN_PAGES") == "1":
+        return False
+    print(f"[acquire] opening {page}; click each file, go continues automatically")
+    with contextlib.suppress(OSError):
+        opener(str(page))
+    return True
+
 def resolve_nexus(ctx: Context, entries, wait_seconds=None, excluded=(), *,
                   on_ready=None, inventory_only=False):
     """Watch MD5-verified Nexus archives; inventory mode returns partial matches."""
@@ -2171,12 +2181,9 @@ def resolve_nexus(ctx: Context, entries, wait_seconds=None, excluded=(), *,
                 if md5(archive) != verified[key]:
                     raise ModopsError(f"{archive.name}: MD5 changed during download monitoring")
             return {entry["name"]: resolved[key] for key, rows in pending.items() for entry in rows}
-        if not opened and deadline is None and hasattr(os, "startfile"):
-            # Interactive wait: show the owner what to click.
-            print(f"[acquire] opening {page}; click each file, go continues automatically")
-            with contextlib.suppress(OSError):
-                os.startfile(str(page))
-            opened = True
+        if not opened:
+            # Every wait that needs owner clicks (GUI, service, acquire-only) shows the page once.
+            opened = open_click_page(page)
         if deadline is not None and time.monotonic()>=deadline:
             if inventory_only:
                 return {entry["name"]: resolved[key]

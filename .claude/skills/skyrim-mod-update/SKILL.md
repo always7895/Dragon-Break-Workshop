@@ -8,7 +8,7 @@ description: Installs or updates the Skyrim SE 1.7.104 catalogue in MO2. Use whe
    use `--apply` only after inspecting the plan.
 3. Add approved entries: `python -B tools/modops.py grow --add candidates.json --dry-run`;
    omit `--dry-run` to update the catalogue with a backup.
-4. Install: `python -B tools/modops.py go --profile ModOps-Main` or `go.cmd`.
+4. Install: `python -B tools/modops.py go --profile ModOps-Main` or double-click `DragonBreak.exe`.
    - Missing files appear in `<downloads>/modops-nexus-click.html`.
    - The owner alone clicks Nexus **Slow Download**; never automate the website.
    - `go` continues after archives arrive and pass identity checks.

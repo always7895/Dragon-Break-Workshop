@@ -23,6 +23,7 @@ class FakeMO2:
             "MODOPS_BROWSER_DOWNLOADS": str(self.base / "BrowserDownloads"),
             "MODOPS_SKIP_JOB_CHECK": "1",
             "MODOPS_DOWNLOAD_CACHE": "off",
+            "DBW_NO_OPEN_PAGES": "1",
         })
         self.settings.start()
         self.addCleanup(self.settings.stop)

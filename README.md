@@ -6,7 +6,7 @@ Dragon Break Workshop uses **DragonBreak.exe** and Mod Organizer 2 (MO2) to turn
 
 - Windows; Steam Skyrim Special Edition **1.7.104** with **Dawnguard, HearthFires and Dragonborn** DLC; an internet connection and a **free Nexus Mods account**. No Nexus Premium or other paid modding service is required.
 - On Start, the launcher uses compatible Python **3.12+** or provisions pinned Python, discovers the game in Steam libraries, and fills missing local settings. It provisions portable MO2 and its instance and SKSE shortcut, SKSE64, the VC++ runtime, missing first-run INIs and Engine Fixes Part 2 as needed. Downloads are verified; root prerequisites can come from the cache or the bootstrap download page.
-- Keep `DragonBreak.exe` in the project root beside `tools/modops.py`. If it is missing or outdated, run `go.cmd` to build and open it.
+- Keep `DragonBreak.exe` in the project root beside `tools/modops.py`. In a source checkout, `go.cmd` only builds it when stale and starts it.
 
 ## Start
 
@@ -14,6 +14,8 @@ Dragon Break Workshop uses **DragonBreak.exe** and Mod Organizer 2 (MO2) to turn
 2. **Verify (default):** Leave **Keep game open after final check (`--play`)** unchecked; click **Start**. One SKSE launch checks startup and in-world QA (Riverwood, walking and idle), closes the game, and restores temporary QA settings. Only a full startup/world/cleanup pass yields `VERIFY_PASS`.
 3. **Play:** Enable **Keep game open after final check (`--play`)** in Settings, then click **Start**. It uses one normal-profile boot without QA COC or automatic QA cleanup; the focus/IME guardian remains attached until the game closes.
 4. If prompted for root prerequisites, open `<downloads_dir>/modops-bootstrap-downloads.html`; for mod archives, open `<downloads_dir>/modops-nexus-click.html` (default: `<mo2_root>/downloads/`; the GUI **Open download page** button opens the mod page). **You** sign in, handle any CAPTCHA, click Nexus downloads and respond to Windows UAC prompts. Nexus website download automation is not allowed. While the run is waiting, it continues automatically when verified downloads arrive; bootstrap waits up to one hour. Click **Start** again only if the run has ended or timed out.
+
+Unattended verification: `DragonBreak.exe --service` (registered once with `--install-service`) runs `go` for each `request` file placed in its queue (`service.queue` in `config/local-settings.json`, default `D:\t\runner`), writing `run-<stamp>.log`, `run-<stamp>.exit` and `runner.log` there; a `stop` file pauses it. The old `go-runner.ps1` scripts are retired. Whenever a run waits for Nexus downloads, `modops-nexus-click.html` opens once on your desktop.
 
 CLI alternative, for an already provisioned installation with compatible Python and configured game and MO2 paths: `python -B tools/modops.py go --profile ModOps-Main` (append `--play` to play). This direct command does not run bootstrap. `python -B tools/modops.py update --profile ModOps-Main` previews updates (add `--apply` to apply). For other commands, use `python -B tools/modops.py <command> --help`.
 
