@@ -5473,6 +5473,46 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
             finish("QA_PLAYER_PROTECTION_UNVERIFIED", status="UNVERIFIED")
             return
 
+        # R3: the game's Papyrus startup can still be flooding after the first
+        # in-world signal. Never send action keys until initialization has been
+        # quiet and the actual native control channel is responding promptly.
+        # This is a fail-closed preflight, not a substitute for sprinting_true.
+        from modops_worldqa_startup import await_action_startup_quiet
+        papyrus_log = Path(ctx.ini) / "Logs" / "Script" / "Papyrus.0.log"
+
+        def papyrus_startup_stamp():
+            try:
+                stat = papyrus_log.stat()
+            except OSError:
+                return None
+            if stat.st_mtime < state["launched"]:
+                return None
+            return stat.st_mtime_ns, stat.st_size
+
+        def ready_for_action_qa(reply):
+            return (isinstance(reply, dict) and qa_native_ready(reply)
+                    and reply.get("control_map_present") is True
+                    and reply.get("movement_controls_enabled") is True
+                    and reply.get("jump_input_enabled") is True
+                    and reply.get("sprint_input_enabled") is True
+                    and reply.get("stamina_valid") is True
+                    and type(reply.get("first_person")) is bool
+                    and type(reply.get("third_person")) is bool
+                    and reply["first_person"] != reply["third_person"])
+
+        state["phase"] = "action_startup_quiet"
+        res["action_startup_quiet"] = await_action_startup_quiet(
+            read_log_stamp=papyrus_startup_stamp,
+            probe_state=lambda: native.request(
+                "state", guard=_native_poll_guard(sender.guard)),
+            valid_state=ready_for_action_qa,
+            guard=sender.guard, health_check=check)
+        if res["action_startup_quiet"]["status"] != "PASS":
+            if check():
+                return
+            finish("ACTION_STARTUP_NOT_QUIET", status="UNVERIFIED")
+            return
+
         state["phase"] = "actions"
         log_baseline = action_log_baseline(ctx)
         baseline_errors = {name: value for name, value in log_baseline.items() if isinstance(value, dict)}

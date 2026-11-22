@@ -1253,6 +1253,7 @@ class ProbeFlowSmoke(WorldQaSmoke):
                 return dict(self.last)
 
         self.protection_calls = []
+        self.startup_gate_calls = []
         def protect(*args, **kwargs):
             self.protection_calls.append(args)
             if protection_hook:
@@ -1267,6 +1268,11 @@ class ProbeFlowSmoke(WorldQaSmoke):
             mock.patch.object(wq, "run_action_qa", side_effect=lambda *a, **kw:
                               (action_hook() if action_hook else None) or action_result or {"status": "PASS"}),
             mock.patch.object(wq, "protect_qa_player", side_effect=protect),
+            # The startup-quiet gate has its own offline tests (test_action_startup_quiet);
+            # here the flow only needs it to report a quiet, ready start, in order.
+            mock.patch("modops_worldqa_startup.await_action_startup_quiet",
+                       side_effect=lambda **kw: self.startup_gate_calls.append(
+                           len(self.protection_calls)) or {"status": "PASS"}),
             mock.patch("modops_ime.GameImeGuard", ime_guard_factory or FakeImeGuard),
             mock.patch.object(stability, "FocusRecovery", FakeFocus),
             mock.patch.object(stability, "_skyrim_hwnd", return_value=100),
@@ -1371,6 +1377,7 @@ class ProbeFlowSmoke(WorldQaSmoke):
         result, _ = self.run_probe(pids=lambda: {4242}, walk_hook=before_walk)
         self.assertEqual(1, len(self.protection_calls))
         self.assertEqual("prepare", result["qa_player_protection"]["command"])
+        self.assertEqual([1], self.startup_gate_calls)
         self.assertTrue(result["walk"]["actions"])
         self.assert_inis_restored()
 

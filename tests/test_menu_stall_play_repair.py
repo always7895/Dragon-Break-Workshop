@@ -264,6 +264,11 @@ class MenuStallFlow(unittest.TestCase):
                     ):
                 stack.enter_context(mock.patch.object(target, name, value))
             stack.enter_context(mock.patch("modops_ime.GameImeGuard", Ime))
+            # Gate logic is covered offline by test_action_startup_quiet; this flow
+            # test only needs a quiet, ready start.
+            stack.enter_context(mock.patch(
+                "modops_worldqa_startup.await_action_startup_quiet",
+                lambda **kw: {"status": "PASS"}))
             wq._run(self.ctx, st, res, walk_seconds=8, idle_seconds=5,
                     screenshots=True, run_dir=self.ctx.profile_dir)
         if native_arrival is not None:
