@@ -1,13 +1,11 @@
 # Mod source policy
 
-- **Nexus:** the owner clicks exact file links in `modops-nexus-click.html`. No automated website downloads.
-  Arriving local archives are identified against Nexus public metadata using MD5.
-- **GitHub releases:** only pinned releases with verified SHA256 may be acquired automatically.
-- **Direct HTTPS:** requires an explicit, verified SHA256 in the catalogue.
-- **Local, translation and generated:** use supplied files or locally generated assets;
-  do not invent unavailable archives.
-- **Runtime:** Skyrim SE 1.7.104; use `supported_runtimes`, `min_runtime` and `max_runtime`
-  when a specific entry requires stricter gating.
+Only pinned or verified sources may enter the MO2 installation.
 
-Hash identity does not establish game compatibility or in-world stability.
-See [README](../README.md) and [Nexus help](https://help.nexusmods.com/).
+- **Nexus Mods:** the owner signs in and clicks the exact file links on `modops-nexus-click.html`. No scripted website downloads. Arriving archives are checked against recorded hashes or Nexus file metadata before installation.
+- **GitHub releases:** automatic acquisition requires a selected release asset and verified publisher SHA256.
+- **Direct HTTPS:** automatic acquisition requires an explicit catalogue SHA256.
+- **Local, translation and generated content:** use verified local files and named generators. Never fabricate a missing archive.
+- **Runtime:** catalogue runtime limits and the actual Skyrim SE **1.7.104** binary govern compatibility checks.
+
+A hash verifies file identity, not game stability. Preserve backups and inspect the current run's evidence. See [README](../README.md).
