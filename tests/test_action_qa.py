@@ -861,6 +861,18 @@ class ActionQAOffline(unittest.TestCase):
         self.assertTrue(any(s["third_person"] is False for s in group["state_samples"]))
         self.assertTrue(any(s["third_person"] is True for s in group["state_samples"]))
 
+    def test_every_third_person_capture_resets_native_pitch(self):
+        result, sender, bridge = self.run_actions()
+        self.assertEqual("PASS", result["status"], result.get("reason"))
+        for group in result["groups"]:
+            if group["name"] == "sheathe_first_person":
+                continue
+            observed = group.get("camera_level")
+            self.assertIsNotNone(observed, group["name"])
+            self.assertIs(observed["third_person"], True)
+            self.assertLessEqual(abs(observed["pitch"] - observed["target_pitch"]), .13,
+                                 group["name"])
+
     def test_recorded_pitch_feedback_in_both_mouse_orientations(self):
         start, step = .1984052, 1.1999999
         # The first improving move reproduces RC15. Later pitch changes,

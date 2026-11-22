@@ -79,7 +79,10 @@ class NormalFirstRunSmoke(FakeMO2, unittest.TestCase):
         self.assertLess(stage.index("first_run = install_first_run(ctx)"),
                         stage.index("write_profile(ctx,entries)"))
         self.assertLess(stage.index("write_profile(ctx,entries)"),
-                        stage.index("return run_one_game_stage(ctx, args, entries)"))
+                        stage.rindex("outcome = run_one_game_stage(ctx, args, entries)"))
+        # The earlier fastpath invocation is separately limited to a
+        # successful saved first-run/prelaunch receipt and all safety checks.
+        self.assertIn("fastpath_current(ctx, entries, requires_install=requires_install)", stage)
         self.assertIn('touched.append("ModOps - First Run")', stage)
         self.assertIn('ModOps - First Run', source.split("def write_profile(", 1)[1])
 

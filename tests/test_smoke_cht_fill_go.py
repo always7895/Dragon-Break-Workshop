@@ -81,6 +81,25 @@ class ChtFillGoSmoke(FakeMO2, unittest.TestCase):
                           if path.suffix.lower() in (".esp", ".esm", ".esl")})
         self.assertTrue(self.output.is_dir())
 
+    def test_deferred_translation_still_syncs_the_hand_dictionary_offline(self):
+        """VERIFY defers model translation, but new hand entries must reach the fill."""
+        import modops_model_translate as mt
+        for authorized in (False, True):
+            with self.subTest(authorized=authorized),                  mock.patch.object(mt, "sync_hand_dictionary", return_value=None) as sync,                  mock.patch.object(mt, "go_model_translation", return_value={}) as translate:
+                self.ctx._model_translation_authorized = authorized
+                modops.generate_cht_fill(self.ctx)
+                self.assertEqual(0 if authorized else 1, sync.call_count)
+                self.assertEqual(1 if authorized else 0, translate.call_count)
+                if not authorized:
+                    sync.assert_called_once_with(self.ctx, self.ctx.profile_dir, self.dictionary)
+
+    def test_a_failed_hand_dictionary_sync_never_blocks_the_fill(self):
+        import modops_model_translate as mt
+        self.ctx._model_translation_authorized = False
+        with mock.patch.object(mt, "sync_hand_dictionary", side_effect=OSError("locked")):
+            result = modops.generate_cht_fill(self.ctx)
+        self.assertEqual(2, len(result["plugins"]))
+
     def test_real_pipeline_cache_and_exclusion(self):
         with mock.patch.object(tr, "cht_pipeline", wraps=tr.cht_pipeline) as pipeline:
             first = modops.generate_cht_fill(self.ctx)

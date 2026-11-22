@@ -919,7 +919,7 @@ def _sync_profile_authority(profile, official_entries, hand, overrides):
     return combined
 
 
-def _prepare_official_only(ctx, profile):
+def _prepare_official_only(ctx, profile, hand_path=None):
     """Use installed official names even while every model backend is off.
 
     Never scan/invoke a model in this branch; only verified official BSA
@@ -930,9 +930,18 @@ def _prepare_official_only(ctx, profile):
     if not isinstance(entries, dict):
         entries = {}
     target = _safe_output(Path(profile) / LEARNED_FILE)
-    hand = tr.load_dictionary(ROOT / "config/cht-dictionary.json")
+    hand = tr.load_dictionary(Path(hand_path) if hand_path else ROOT / "config/cht-dictionary.json")
     _sync_profile_authority(profile, entries, hand, _overrides())
     return target if target.is_file() else None
+
+
+def sync_hand_dictionary(ctx, profile, hand_path=None):
+    """Merge the hand dictionary into the profile dictionary without any model call.
+
+    Returns the profile dictionary path (None when it does not exist). Official verified
+    names keep their authority; only the hand layer is refreshed.
+    """
+    return _prepare_official_only(ctx, profile, hand_path)
 
 
 def _model_failure(result):

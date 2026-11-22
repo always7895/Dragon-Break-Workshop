@@ -60,6 +60,9 @@ RECORD_SUBRECORDS = {
     "FURN": ("FULL",), "KEYM": ("FULL", "DESC"), "AMMO": ("FULL", "DESC"),
     "SCRL": ("FULL", "DESC"), "SLGM": ("FULL",), "LIGH": ("FULL",), "TREE": ("FULL",),
     "SHOU": ("FULL", "DESC"), "WOOP": ("FULL", "TNAM"), "EXPL": ("FULL",), "HAZD": ("FULL",),
+    # Skill names and descriptions of the Skills menu: an overhaul such as Adamant overrides
+    # them with inline English, and the base-game STRINGS cannot reach those records.
+    "AVIF": ("FULL", "DESC"),
 }
 _SUBS = {k.encode(): frozenset(s.encode() for s in v) for k, v in RECORD_SUBRECORDS.items()}
 # Localized records in these types have an audited text-field layout. Any IDs

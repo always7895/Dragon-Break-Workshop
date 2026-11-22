@@ -105,8 +105,9 @@ class GrassPrecacheSmoke(FakeMO2, unittest.TestCase):
         patch = mock.patch.object(stability.subprocess, 'Popen', side_effect=self.fake_mo2)
         patch.start()
         self.addCleanup(patch.stop)
-        for target in ('modops_worldqa.mo2_running', 'modops.skyrim_running'):
-            patch = mock.patch(target, return_value=False)
+        for target, value in (('modops_worldqa.mo2_running', False), ('modops.skyrim_running', False),
+                              ('modops_stability.await_helpers_exit', True)):
+            patch = mock.patch(target, return_value=value)
             patch.start()
             self.addCleanup(patch.stop)
         patch = mock.patch('urllib.request.urlopen', side_effect=AssertionError('offline test attempted download'))

@@ -445,7 +445,7 @@ class GuardSmoke(unittest.TestCase):
 
     def test_more_popups_than_allowed_end_the_walk_as_not_foreground(self):
         sender, _ = self.popup_sender([555] * (wq.WALK_MAX_INTERRUPTIONS + 1))
-        result = wq.walk_phase(sender, wq.WALK_SECONDS, lambda: False)
+        result = wq.walk_phase(sender, max(20.0, wq.WALK_SECONDS), lambda: False)
         self.assertEqual("NOT_FOREGROUND", result["status"])
         self.assertEqual(wq.WALK_MAX_INTERRUPTIONS, len(result["interruptions"]))
 

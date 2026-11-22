@@ -2436,7 +2436,15 @@ class GameLaunchBudget:
                 raise ModopsError("invalid Skyrim PID in single-launch receipt")
             self.game_pids.add(pid)
         if len(self.game_pids) > 1:
-            raise ModopsError("single-launch budget violated: multiple Skyrim PIDs")
+            detail = ""
+            try:
+                from modops_stability import skyrim_process_details
+                detail = " details=" + json.dumps(
+                    skyrim_process_details(self.game_pids), ensure_ascii=True, default=str)
+            except Exception as exc:  # evidence only; the guard itself stays strict
+                detail = f" details=UNAVAILABLE({type(exc).__name__})"
+            raise ModopsError("single-launch budget violated: multiple Skyrim PIDs "
+                              + str(sorted(self.game_pids)) + detail)
         if self.game_pids and not self.launch_attempts:
             raise ModopsError("Skyrim observed without SKSE launch authorization")
 
@@ -4253,6 +4261,15 @@ def generate_cht_fill(ctx):
         # fill previews and offline smoke fixtures never invoke a cloud model.
         if getattr(ctx, "_model_translation_authorized", False):
             model_translate.go_model_translation(view, state_dir=ctx.profile_dir)
+        else:
+            # Offline and model-free: hand-dictionary additions (for example the skill names an
+            # overhaul stores as inline English) must reach the profile dictionary even when
+            # translation itself is deferred. A failure leaves the existing dictionary in use.
+            try:
+                model_translate.sync_hand_dictionary(
+                    ctx, ctx.profile_dir, ROOT / "config" / "cht-dictionary.json")
+            except Exception as exc:
+                print("[cht] hand dictionary sync skipped: " + type(exc).__name__)
         learned = ctx.profile_dir / model_translate.LEARNED_FILE
         dictionary = (learned if learned.is_file() else
                       ROOT / "config" / "cht-dictionary.json")
@@ -5062,9 +5079,9 @@ def run_one_game_stage(ctx, args, entries):
 
     review = modops_worldqa.advisor_wanted(ctx, args)
     report["advisor_enabled"] = review
-    print("[verify] one game: kDataLoaded -> COC Riverwood -> walk 120 s -> idle 60 s")
+    print(f"[verify] one game: kDataLoaded -> COC Riverwood -> walk {modops_worldqa.WALK_SECONDS} s -> stability {modops_worldqa.IDLE_SECONDS} s, full UI+camera QA")
     check_requested = bool(getattr(args, "save_check", False) or getattr(args, "_smoke", False))
-    world = modops_worldqa.world_qa(ctx, review=review, save_check=check_requested)
+    world = modops_worldqa.world_qa(ctx, review=review, save_check=check_requested, visual_checks=True)
     if check_requested:
         save = world.get("save_check") or {
             "status": "UNVERIFIED", "reason": "NO_SAVE_CHECK_EVIDENCE"}
@@ -5266,7 +5283,13 @@ def run_go(args):
         raise ModopsError(f"game runtime {observed} is not {RUNTIME}")
     # Permit bounded model translation only after real go's live safety gates.
     # An archive inventory is never authorization for generation or model calls.
-    ctx._model_translation_authorized = not ctx.acquire_only
+    # VERIFY measures a game launch, not the potentially minutes-long optional
+    # subscription translation queue. Translation remains an explicit job;
+    # existing profile dictionary and CHT fill are still used unchanged.
+    ctx._model_translation_authorized = (not ctx.acquire_only and
+                                         ctx._go_report["mode"] != "VERIFY")
+    if ctx._go_report["mode"] == "VERIFY":
+        print("[models-translate] DEFERRED: VERIFY does not run model translation inline")
     # One bounded line (no subprocess, HTTP or server start); models stay optional.
     import modops_models
     print(modops_models.go_status_line(ctx.profile_dir))
@@ -5289,6 +5312,28 @@ def run_go(args):
     enforce_install_budget(ctx, entries)
     if ctx.acquire_only:
         return run_acquire_only_inventory(ctx, entries, wait_seconds=args.wait_seconds)
+    from modops_fastpath import current as fastpath_current, seal as fastpath_seal
+    if (ctx._go_report["mode"] == "VERIFY" and
+            fastpath_current(ctx, entries, requires_install=requires_install)):
+        from modops_compat import compat
+        from modops_plugincheck import gate as plugin_gate
+        cap = capacity(ctx, fix=False)
+        baseline = baseline_status(ctx, entries)
+        plug = plugin_gate(ctx, fix=False, output=False)
+        dlls = compat(ctx, entries=entries)
+        if (not cap.get("over_capacity") and baseline.get("ready") is True and
+                not plug.get("malformed") and not plug.get("blocked")):
+            require_compatible_plugins(dlls)
+            print("[fastpath] SHA-256 receipt current: unchanged install, sort,"
+                  " LOOT, generators, translation skipped; safety gates verified")
+            outcome = run_one_game_stage(ctx, args, entries)
+            if outcome == 0:
+                try:
+                    fastpath_seal(ctx, entries)
+                except (OSError, ValueError, TypeError) as exc:
+                    print("[fastpath] receipt refresh refused: " + type(exc).__name__)
+            return outcome
+        print("[fastpath] safety gate changed: full prelaunch pipeline required")
     skylink_found=modops_worldqa.skylink_profile_warning(ctx)
     if skylink_found:
         print("[warning] SkyLink plugin active outside the QA launch ("+", ".join(skylink_found)+"): disable it; it is QA-only.")
@@ -5341,6 +5386,15 @@ def run_go(args):
         try:
             grass = grass_precache(ctx, execute=False)
             if (generate and scale.get("grass_precache", False)
+                    and ctx._go_report.get("mode") == "VERIFY"
+                    and grass["status"] == "NEEDS_PRECACHE"):
+                # VERIFY never starts the offline grass helper: only a cache that is
+                # already ready is consumed, so no helper can overlap the one game launch.
+                print("[grass] SKIPPED in VERIFY: cache not ready; no helper process started")
+                grass = {"status": "SKIPPED",
+                         "reason": "VERIFY does not generate the grass cache"}
+                grass_generation_error = grass["reason"]
+            elif (generate and scale.get("grass_precache", False)
                     and grass["status"] in ("NEEDS_PRECACHE", "NEEDS_CONSUMER_CONFIG")
                     and grass_generation_error is None):
                 if grass["status"] == "NEEDS_CONSUMER_CONFIG":
@@ -5650,9 +5704,28 @@ def run_go(args):
     if synthesis_order_hash and sha256(ctx.profile_dir / "plugins.txt") != synthesis_order_hash:
         raise ModopsError("plugin activation changed after Synthesis; rerun go to rebuild before QA")
     refresh_grass(generate=True)
+    # The installation pipeline has already cleared capacity, DLL, plugin,
+    # MCM, dependencies and compatibility gates. Certify THAT phase now,
+    # regardless of whether the independent game/world/UI phase later passes.
+    # This receipt never asserts a game PASS and is only re-used after fresh
+    # hash and safety gates in the next go.
+    if ctx._go_report["mode"] == "VERIFY":
+        try:
+            from modops_fastpath import seal as fastpath_seal
+            fastpath_seal(ctx, entries, source="go-prelaunch-completed")
+            print("[fastpath] SHA-256 prelaunch receipt sealed (world not yet certified)")
+        except (OSError, ValueError, TypeError) as exc:
+            print("[fastpath] prelaunch seal refused: " + type(exc).__name__)
     # Single SKSE request in all go modes. Once QA starts, no regeneration,
     # soak, recovery retry or plain-profile final boot can change the inputs.
-    return run_one_game_stage(ctx, args, entries)
+    outcome = run_one_game_stage(ctx, args, entries)
+    if outcome == 0 and ctx._go_report["mode"] == "VERIFY":
+        try:
+            from modops_fastpath import seal as fastpath_seal
+            fastpath_seal(ctx, entries, source="go-prelaunch-and-world-verified")
+        except (OSError, ValueError, TypeError) as exc:
+            print("[fastpath] successful run, receipt refresh refused: " + type(exc).__name__)
+    return outcome
 
 
 def require_mcm_presets(report):

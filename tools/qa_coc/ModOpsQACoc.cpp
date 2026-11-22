@@ -23,6 +23,7 @@ namespace
 {
     using Clock = std::chrono::steady_clock;
     constexpr auto kTimeout = std::chrono::seconds(180);
+    constexpr auto kMenuSettle = std::chrono::milliseconds(2500);  // console held back after the menu renders
     constexpr auto kCommand = "coc riverwood";
     constexpr auto kCommandEntry = "_global.Console.ConsoleInstance.CommandEntry.text";
 
@@ -63,8 +64,17 @@ namespace
         bool addedSword = false, drawn = false, equipmentRestored = false;
         bool equipmentRestoreRequested = false, restoreRequested = false;
         RE::FormID right = 0, left = 0;  // IDs survive the disposable save reload.
-        std::int32_t swordCount = 0;
+        std::int32_t swordCount = 0, bowCount = 0, arrowCount = 0, bookCount = 0;
+        bool addedBow = false, addedArrows = false, addedBook = false;
+        bool knowsHealing = false;
+        RE::FormID originalAmmo = 0;
+        bool knowsShout = false, addedShout = false, addedShield = false;
+        RE::FormID shout = 0;
+        std::int32_t shieldCount = 0;
     } original;
+    bool qaActivateIssued = false;
+    RE::FormID qaBookRef = 0;
+    bool bookBaseFormTried = false;
 
     void Log(std::string_view event)
     {
@@ -238,6 +248,16 @@ namespace
     // command, form id, path, actor or world-edit argument.
     auto* Sword() { return RE::TESForm::LookupByID<RE::TESObjectWEAP>(0x12EB7); }
     auto* Flames() { return RE::TESForm::LookupByID<RE::SpellItem>(0x12FCD); }
+    auto* Healing() { return RE::TESForm::LookupByID<RE::SpellItem>(0x12FCC); }
+    auto* LongBow() { return RE::TESForm::LookupByID<RE::TESObjectWEAP>(0x3B562); }
+    auto* IronArrow() { return RE::TESForm::LookupByID<RE::TESAmmo>(0x1397D); }
+    auto* QABook() { return RE::TESForm::LookupByID<RE::TESObjectBOOK>(0xF86FE); }
+    auto* QAShout() { return RE::TESForm::LookupByID<RE::TESShout>(0x13E07); }   // Unrelenting Force
+    auto* QAShield() { return RE::TESForm::LookupByID<RE::TESObjectARMO>(0x12EB6); }  // Iron Shield
+    void SetCurrentShoutDirect(RE::PlayerCharacter* player, RE::TESShout* shout) {
+        auto* process = player->GetActorRuntimeData().currentProcess;
+        if (process && process->high) process->high->currentShout = shout;
+    }
     auto* Slot(bool left) { return RE::TESForm::LookupByID<RE::BGSEquipSlot>(left ? 0x13F43 : 0x13F42); }
     RE::FormID EquippedID(RE::PlayerCharacter* player, bool left) {
         auto* form = player->GetEquippedObject(left);
@@ -259,6 +279,12 @@ namespace
     std::int32_t SwordCount(RE::PlayerCharacter* player) {
         auto counts = player->GetInventoryCounts();
         const auto found = counts.find(Sword());
+        return found == counts.end() ? 0 : found->second;
+    }
+    std::int32_t QAItemCount(RE::PlayerCharacter* player, RE::TESBoundObject* item) {
+        if (!item) return -1;
+        const auto counts = player->GetInventoryCounts();
+        const auto found = counts.find(item);
         return found == counts.end() ? 0 : found->second;
     }
     void ClearHand(RE::PlayerCharacter* player, bool left) {
@@ -301,12 +327,59 @@ namespace
                 original.addedSword = false;
             }
             if (!original.knowsFlames && player->HasSpell(Flames())) player->RemoveSpell(Flames());
+            if (Healing() && !original.knowsHealing && player->HasSpell(Healing()))
+                player->RemoveSpell(Healing());
+            if (original.originalAmmo && RE::TESForm::LookupByID<RE::TESAmmo>(original.originalAmmo))
+                RE::ActorEquipManager::GetSingleton()->EquipObject(player,
+                    RE::TESForm::LookupByID<RE::TESAmmo>(original.originalAmmo),
+                    nullptr, 1, nullptr, false, true, false, true);
+            if (original.addedBow && LongBow())
+                player->RemoveItem(LongBow(), 1, RE::ITEM_REMOVE_REASON::kRemove, nullptr, nullptr);
+            if (original.addedArrows && IronArrow())
+                player->RemoveItem(IronArrow(), 30, RE::ITEM_REMOVE_REASON::kRemove, nullptr, nullptr);
+            if (qaBookRef) {
+                if (auto* placed = RE::TESForm::LookupByID<RE::TESObjectREFR>(qaBookRef)) {
+                    placed->Disable();
+                    placed->SetDelete(true);
+                }
+                qaBookRef = 0;
+            }
+            if (QABook()) {
+                const auto held = QAItemCount(player, QABook());
+                if (held > original.bookCount)
+                    player->RemoveItem(QABook(), held - original.bookCount, RE::ITEM_REMOVE_REASON::kRemove, nullptr, nullptr);
+            }
+            if (original.addedShield && QAShield())
+                player->RemoveItem(QAShield(), 1, RE::ITEM_REMOVE_REASON::kRemove, nullptr, nullptr);
+            if (QAShout()) {
+                if (original.addedShout) {
+                    if (auto* base = player->GetActorBase(); base && base->actorEffects)
+                        base->actorEffects->RemoveShout(QAShout());
+                    original.addedShout = false;
+                }
+                const auto* current = player->GetCurrentShout();
+                if ((current ? current->GetFormID() : 0) != original.shout) {
+                    if (original.shout && RE::TESForm::LookupByID<RE::TESShout>(original.shout))
+                        RE::ActorEquipManager::GetSingleton()->EquipShout(player,
+                            RE::TESForm::LookupByID<RE::TESShout>(original.shout));
+                    else SetCurrentShoutDirect(player, nullptr);
+                }
+            }
+            original.addedBow = original.addedArrows = original.addedBook = original.addedShield = false; bookBaseFormTried = false;
             player->DrawWeaponMagicHands(original.drawn);
             original.equipmentRestoreRequested = true;
         }
         const bool verified = EquippedID(player, false) == original.right &&
             EquippedID(player, true) == original.left && SwordCount(player) == original.swordCount &&
-            player->HasSpell(Flames()) == original.knowsFlames && PlayerState(player)->IsWeaponDrawn() == original.drawn;
+            player->HasSpell(Flames()) == original.knowsFlames &&
+            (!Healing() || player->HasSpell(Healing()) == original.knowsHealing) &&
+            (!LongBow() || QAItemCount(player, LongBow()) == original.bowCount) &&
+            (!IronArrow() || QAItemCount(player, IronArrow()) == original.arrowCount) &&
+            (!QABook() || QAItemCount(player, QABook()) == original.bookCount) &&
+            (!QAShield() || QAItemCount(player, QAShield()) == original.shieldCount) &&
+            (!QAShout() || (player->HasShout(QAShout()) == original.knowsShout &&
+                (player->GetCurrentShout() ? player->GetCurrentShout()->GetFormID() : 0) == original.shout)) &&
+            PlayerState(player)->IsWeaponDrawn() == original.drawn;
         original.equipmentRestored = verified;
         Log(verified ? "QA_EQUIPMENT_RESTORED_VERIFIED" : "QA_EQUIPMENT_RESTORE_UNVERIFIED");
         return verified;
@@ -342,6 +415,15 @@ namespace
         original.drawn = PlayerState(player)->IsWeaponDrawn();
         original.knowsFlames = player->HasSpell(Flames());
         original.swordCount = SwordCount(player);
+        original.bowCount = QAItemCount(player, LongBow());
+        original.arrowCount = QAItemCount(player, IronArrow());
+        original.bookCount = QAItemCount(player, QABook());
+        original.knowsHealing = Healing() && player->HasSpell(Healing());
+        original.knowsShout = QAShout() && player->HasShout(QAShout());
+        original.shout = player->GetCurrentShout() ? player->GetCurrentShout()->GetFormID() : 0;
+        original.shieldCount = QAItemCount(player, QAShield());
+        qaActivateIssued = false;
+        original.originalAmmo = player->GetCurrentAmmo() ? player->GetCurrentAmmo()->GetFormID() : 0;
         const bool protectedPlayer = SetVerifiedGodMode(player, true);
         tutorials->SetBool(false);
         Log("QA_PROTECTION_SET_REQUESTED");
@@ -429,6 +511,143 @@ namespace
             if (ok) { InstallInputTraceSink(); StartInputTrace(); }
         }
         else if (ready && command == "equipment_restore") ok = RestoreEquipment(player) && protectionVerified;
+        else if (ready && protectionVerified && command == "book") {
+            auto* book = QABook();
+            ok = original.captured && book && original.bookCount >= 0 &&
+                 !book->TeachesSkill() && !book->TeachesSpell();
+            if (ok && original.bookCount == 0 && !original.addedBook) {
+                player->AddObjectToContainer(book, nullptr, 1, nullptr);
+                original.addedBook = true;
+            }
+            ok = ok && QAItemCount(player, book) > 0;
+        }
+        else if (ready && protectionVerified && command == "open_book") {
+            auto* book = QABook();
+            ok = original.captured && book && !ui->GameIsPaused() &&
+                 QAItemCount(player, book) > 0 &&
+                 !book->TeachesSkill() && !book->TeachesSpell();
+            if (ok && qaBookRef) {
+                // Second phase: the placed copy has loaded by now. Activate it like the game does.
+                auto* placed = RE::TESForm::LookupByID<RE::TESObjectREFR>(qaBookRef);
+                ok = placed && placed->Is3DLoaded() && placed->ActivateRef(player, 0, nullptr, 1, false);
+                Log(ok ? "QA_BOOK_WORLD_ACTIVATE_REQUESTED" : "QA_BOOK_WORLD_NOT_READY");
+            } else if (ok) {
+                ok = !bookBaseFormTried && book->Read(player);
+                Log(ok ? "QA_BOOK_OPEN_REQUESTED" : "QA_BOOK_READ_REFUSED");
+                if (!ok && !bookBaseFormTried) {
+                    // Same menu entry the inventory uses: open the book page from its base form.
+                    bookBaseFormTried = true;
+                    RE::BookMenu::OpenMenuFromBaseForm(book);
+                    ok = true;
+                    Log("QA_BOOK_BASEFORM_REQUESTED");
+                } else if (!ok) {
+                    // Inventory Read() was refused: place one copy (activated by the next request,
+                    // once its 3D has loaded). It is disabled and deleted again on restore.
+                    auto placed = player->PlaceObjectAtMe(book, false);
+                    if (placed) {
+                        qaBookRef = placed->GetFormID();
+                        ok = true;
+                    }
+                    Log(ok ? "QA_BOOK_WORLD_PLACED" : "QA_BOOK_OPEN_REFUSED");
+                }
+            }
+        }
+        else if (ready && protectionVerified && command == "bow") {
+            ok = original.captured && !player->IsInCombat() && LongBow() &&
+                 IronArrow() && original.bowCount >= 0 && original.arrowCount >= 0;
+            if (ok) {
+                if (original.bowCount == 0 && !original.addedBow) {
+                    player->AddObjectToContainer(LongBow(), nullptr, 1, nullptr);
+                    original.addedBow = true;
+                }
+                if (original.arrowCount < 30 && !original.addedArrows) {
+                    player->AddObjectToContainer(IronArrow(), nullptr, 30, nullptr);
+                    original.addedArrows = true;
+                }
+                ClearHand(player, true); ClearHand(player, false);
+                auto* equip = RE::ActorEquipManager::GetSingleton();
+                equip->EquipObject(player, LongBow(), nullptr, 1, Slot(false), false, true, false, true);
+                equip->EquipObject(player, IronArrow(), nullptr, 1, nullptr, false, true, false, true);
+                // EquipObject can settle on a later game frame. "ok" means
+                // the bounded protected request was issued, NOT equipped.
+                // Python must read fresh native bow_right+arrow_current before
+                // it can inject any attack button.
+                const bool immediate = player->GetEquippedObject(false) == LongBow() &&
+                    player->GetCurrentAmmo() == IronArrow();
+                Log(immediate ? "QA_BOW_EQUIP_IMMEDIATE" : "QA_BOW_EQUIP_PENDING");
+            }
+        }
+        else if (ready && protectionVerified && command == "shout") {
+            auto* shout = QAShout();
+            ok = original.captured && !player->IsInCombat() && shout;
+            if (ok) {
+                if (!player->HasShout(shout)) {
+                    player->AddShout(shout);
+                    if (!player->HasShout(shout)) {
+                        // The actor-level call did not teach it: use the base spell list.
+                        if (auto* base = player->GetActorBase(); base && base->actorEffects)
+                            base->actorEffects->AddShout(shout);
+                    }
+                    original.addedShout = !original.knowsShout && player->HasShout(shout);
+                }
+                RE::ActorEquipManager::GetSingleton()->EquipShout(player, shout);
+                if (player->HasShout(shout) && player->GetCurrentShout() != shout)
+                    SetCurrentShoutDirect(player, shout);  // the field EquipShout itself writes
+                SKSE::log::info("event=QA_SHOUT_DIAG has_shout={} current_is_qa={} added={} tid={}",
+                                player->HasShout(shout), player->GetCurrentShout() == shout,
+                                original.addedShout, ::GetCurrentThreadId());
+            }
+        }
+        else if (ready && protectionVerified && command == "equip") {
+            auto* shield = QAShield();
+            ok = original.captured && !player->IsInCombat() && shield && original.shieldCount >= 0;
+            if (ok) {
+                if (original.shieldCount == 0 && !original.addedShield) {
+                    player->AddObjectToContainer(shield, nullptr, 1, nullptr);
+                    original.addedShield = true;
+                }
+                ClearHand(player, true);
+                RE::ActorEquipManager::GetSingleton()->EquipObject(player, shield, nullptr, 1,
+                    nullptr, false, true, false, true);
+                Log("QA_SHIELD_EQUIP_REQUESTED");
+            }
+        }
+        else if (ready && protectionVerified && command == "activate") {
+            ok = original.captured && !ui->GameIsPaused() && !ui->IsMenuOpen(RE::ContainerMenu::MENU_NAME);
+            RE::TESObjectREFR* best = nullptr;
+            if (ok) {
+                float bestDistance = 1.0e30f;
+                RE::TES::GetSingleton()->ForEachReferenceInRange(player, 3000.0f, [&](RE::TESObjectREFR* ref) {
+                    if (!ref || ref == player || ref->IsDisabled() || ref->IsDeleted() || !ref->Is3DLoaded())
+                        return RE::BSContainer::ForEachResult::kContinue;
+                    auto* base = ref->GetBaseObject();
+                    if (!base || !base->As<RE::TESObjectCONT>() || ref->IsLocked() || ref->IsCrimeToActivate())
+                        return RE::BSContainer::ForEachResult::kContinue;
+                    const float distance = ref->GetPosition().GetDistance(player->GetPosition());
+                    if (distance < bestDistance) { bestDistance = distance; best = ref; }
+                    return RE::BSContainer::ForEachResult::kContinue;
+                });
+                ok = best != nullptr;
+                Log(ok ? "QA_ACTIVATE_TARGET_FOUND" : "QA_ACTIVATE_TARGET_MISSING");
+            }
+            if (ok) {
+                ok = best->ActivateRef(player, 0, nullptr, 1, false);
+                qaActivateIssued = ok;
+                Log(ok ? "QA_ACTIVATE_REQUESTED" : "QA_ACTIVATE_REFUSED");
+            }
+        }
+        else if (ready && protectionVerified && command == "healing") {
+            ok = original.captured && !player->IsInCombat() && Healing() && Slot(true);
+            if (ok) {
+                if (!player->HasSpell(Healing())) player->AddSpell(Healing());
+                ClearHand(player, true); ClearHand(player, false);
+                RE::ActorEquipManager::GetSingleton()->EquipSpell(player, Healing(), Slot(true));
+                const bool immediate = player->GetEquippedObject(true) == Healing();
+                Log(immediate ? "QA_HEALING_EQUIP_IMMEDIATE" : "QA_HEALING_EQUIP_PENDING");
+                // Actual spell equip/cast is independently checked by Python
+                // from subsequent protected native state replies.
+            }
+        }
         else if (ready && protectionVerified && command == "flames") {
             ok = original.captured && !original.equipmentRestored && !player->IsInCombat() && Flames() && Slot(true);
             if (ok) {
@@ -460,7 +679,7 @@ namespace
         const float pitch = ready ? player->GetAngleX() : 0.0f;
         const auto stamina = ReadStamina(ready ? player : nullptr);
         const auto body = fmt::format(
-            R"({{"schema":"modops.qa-control.v1","pid":{},"request_id":"{}","command":"{}","ok":{},"ready":{},"protected":{},"tutorials_disabled":{},"sword_right":{},"left_empty":{},"flames_left":{},"in_combat":{},"third_person":{},"first_person":{},"weapon_drawn":{},"sprinting":{},"running":{},"sprint_scan":{},"moving_forward":{},"walking":{},"sneaking":{},"swimming":{},"sitting":{},"staggered":{},"control_map_present":{},"movement_controls_enabled":{},"ready_weapon_input_enabled":{},"jump_input_enabled":{},"sprint_input_enabled":{},"stamina_valid":{},"stamina_current":{},"stamina_max":{},"blocking":{},"casting_flames":{},"attack_state":{},"pitch":{},"aim_actor":{},"aim_known":{},"bindings_standard":{},"equipment_restored":{},"restored":{},"menu_blocked":{},"original_protected":{},"original_tutorials":{},"original_right":{},"original_left":{}}})",
+            R"({{"schema":"modops.qa-control.v1","pid":{},"request_id":"{}","command":"{}","ok":{},"ready":{},"protected":{},"tutorials_disabled":{},"sword_right":{},"left_empty":{},"flames_left":{},"in_combat":{},"third_person":{},"first_person":{},"weapon_drawn":{},"sprinting":{},"running":{},"sprint_scan":{},"moving_forward":{},"walking":{},"sneaking":{},"swimming":{},"sitting":{},"staggered":{},"control_map_present":{},"movement_controls_enabled":{},"ready_weapon_input_enabled":{},"jump_input_enabled":{},"sprint_input_enabled":{},"stamina_valid":{},"stamina_current":{},"stamina_max":{},"blocking":{},"casting_flames":{},"attack_state":{},"pitch":{},"aim_actor":{},"aim_known":{},"bindings_standard":{},"equipment_restored":{},"restored":{},"menu_blocked":{},"original_protected":{},"original_tutorials":{},"original_right":{},"original_left":{},"bow_right":{},"arrow_current":{},"healing_left":{},"casting_healing":{},"book_available":{},"activate_safe":{},"shout_ready":{},"book_menu_open":{},"inventory_menu_open":{},"magic_menu_open":{},"map_menu_open":{},"stats_menu_open":{},"journal_menu_open":{},"shout_equipped":{},"container_menu_open":{},"shield_worn":{},"activate_issued":{}}})",
             ::GetCurrentProcessId(), id, command, ok, ready, RE::PlayerCharacter::IsGodMode(),
             tutorials && !tutorials->GetBool(), ready && player->GetEquippedObject(false) == Sword(),
             ready && !player->GetEquippedObject(true), ready && player->GetEquippedObject(true) == Flames(),
@@ -475,7 +694,26 @@ namespace
             std::isfinite(pitch) ? pitch : 0.0f, aimActor, crosshair != nullptr, StandardBindings(controlMap, readyWeaponOnR, forwardOnW, jumpOnSpace),
             original.equipmentRestored, !original.captured,
             ui && (ui->GameIsPaused() || ui->IsMenuOpen(RE::MessageBoxMenu::MENU_NAME) || ui->IsMenuOpen(RE::Console::MENU_NAME)),
-            original.god, original.tutorials, original.right, original.left);
+            original.god, original.tutorials, original.right, original.left,
+            ready && player->GetEquippedObject(false) == LongBow(),
+            ready && player->GetCurrentAmmo() == IronArrow(),
+            ready && player->GetEquippedObject(true) == Healing(),
+            ready && Healing() && player->IsCasting(Healing()),
+            ready && QABook() && QAItemCount(player, QABook()) > 0,
+            ready && target && target->GetBaseObject() &&
+                (target->GetBaseObject()->As<RE::TESObjectDOOR>() ||
+                 target->GetBaseObject()->As<RE::TESObjectCONT>()),
+            ready && player->GetCurrentShout() && player->HasShout(player->GetCurrentShout()),
+            ui && ui->IsMenuOpen(RE::BookMenu::MENU_NAME),
+            ui && ui->IsMenuOpen(RE::InventoryMenu::MENU_NAME),
+            ui && ui->IsMenuOpen(RE::MagicMenu::MENU_NAME),
+            ui && ui->IsMenuOpen(RE::MapMenu::MENU_NAME),
+            ui && ui->IsMenuOpen(RE::StatsMenu::MENU_NAME),
+            ui && ui->IsMenuOpen(RE::JournalMenu::MENU_NAME),
+            ready && QAShout() && player->GetCurrentShout() == QAShout() && player->HasShout(QAShout()),
+            ui && ui->IsMenuOpen(RE::ContainerMenu::MENU_NAME),
+            ready && QAShield() && player->GetWornArmor(QAShield()->GetFormID()) != nullptr,
+            qaActivateIssued);
         return { id, command, body, ok, seen, queued, run };
     }
     void PostControl() {
@@ -494,7 +732,9 @@ namespace
         { std::ifstream input(requestPath); input >> id >> command >> extra; }
         if (id.size() != 32 || !extra.empty() || id.find_first_not_of("0123456789abcdef") != std::string::npos) return;
         if (command != "prepare" && command != "state" && command != "flames" &&
-            command != "equipment_restore" && command != "restore") return;
+            command != "bow" && command != "healing" && command != "book" &&
+            command != "open_book" && command != "equipment_restore" && command != "restore" &&
+            command != "shout" && command != "equip" && command != "activate") return;
         static std::string seenId;
         static Clock::time_point seenAt{};
         static Clock::time_point pendingNoticeAt{};
@@ -742,7 +982,14 @@ namespace
                 ui->IsMenuOpen(RE::MainMenu::MENU_NAME)) {
                 const auto mainMenu = ui->GetMenu<RE::MainMenu>();
                 if (mainMenu && mainMenu->uiMovie) {
-                    Log("QA_MAIN_MENU_READY");
+                    // The rendered menu is the screenshot target: hold the console back for a
+                    // fixed settle so VERIFY can photograph the genuine menu after this event.
+                    static Clock::time_point menuReadyAt{};
+                    if (menuReadyAt == Clock::time_point{}) {
+                        menuReadyAt = Clock::now();
+                        Log("QA_MAIN_MENU_READY");
+                    }
+                    if (Clock::now() - menuReadyAt < kMenuSettle) return;
                     if (auto* queue = RE::UIMessageQueue::GetSingleton()) {
                         queue->AddMessage(RE::Console::MENU_NAME,
                                           RE::UI_MESSAGE_TYPE::kShow, nullptr);

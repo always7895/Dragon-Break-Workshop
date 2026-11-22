@@ -28,6 +28,7 @@ std::atomic<Phase>phase{Phase::AwaitMainMenu};
 std::atomic<bool> pollPending{false};
 bool menuSinkInstalled=false;
 Clock::time_point deadline=Clock::now()+std::chrono::seconds(180);
+constexpr auto kMenuSettle=std::chrono::milliseconds(0);  // the dispatch fixture has no simulated clock
 constexpr auto kCommand="coc riverwood";
 constexpr auto kCommandEntry="_global.Console.ConsoleInstance.CommandEntry.text";
 int menuSignal=0, gameAccess=0, enters=0;

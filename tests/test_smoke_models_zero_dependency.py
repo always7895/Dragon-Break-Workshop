@@ -398,8 +398,10 @@ class VerdictAuthoritySmoke(ZeroDependencyBase):
                 if any(name in ("modops_models", "modops_model_translate")
                        for name in names):
                     importers.add(path.name)
-        # Crash triage, the stability gates, URL screening and world QA never read a model reply.
-        self.assertEqual({"modops.py", "modops_model_translate.py"}, importers)
+        # Visual/UI QA is now an owner-required optional model entrypoint.
+        # Core crash, stability, URL and non-visual gates remain model independent.
+        self.assertEqual({"modops.py", "modops_model_translate.py",
+                          "modops_vision.py", "modops_worldqa.py"}, importers)
 
     def test_go_ignores_model_translation_result(self):
         tree = ast.parse((TOOLS / "modops.py").read_text(encoding="utf-8"))

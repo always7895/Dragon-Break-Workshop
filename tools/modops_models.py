@@ -35,7 +35,7 @@ from modops_shared import terminate_tree
 
 ROOT = Path(__file__).resolve().parents[1]
 LOCAL_SETTINGS = ROOT / "config" / "local-settings.json"
-MODEL_JOBS = ("translate", "screen", "triage", "choice")
+MODEL_JOBS = ("translate", "screen", "triage", "choice", "vision")
 STATUSES = ("AVAILABLE", "UNAVAILABLE", "PAID_API_BLOCKED", "UNSAFE_TOOLS")
 REASONING = ("off", "minimal", "low", "medium", "high", "xhigh", "max", "auto")
 SYSTEMONE_URL = "http://127.0.0.1:30003"
@@ -62,6 +62,9 @@ DEFAULT_ORDERS = {
     "screen": ("claude-cli", "omp", "codex-cli", "command"),
     "triage": ("claude-cli", "omp", "codex-cli", "command"),
     "choice": ("systemone", "claude-cli", "omp"),
+    "vision": ("systemone", "claude-cli", "codex-cli", "omp", "agy",
+               "openai-compatible:11434", "openai-compatible:1234",
+               "openai-compatible:8080", "none"),
 }
 MAX_PROMPT = 20000
 MAX_OUTPUT = 2 << 20
@@ -345,7 +348,10 @@ def _process(argv, *, prompt="", timeout=30, directory=None, environment=None):
             proc = subprocess.Popen(
                 args, shell=False, cwd=folder, env=_safe_environment(environment),
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                creationflags=(subprocess.CREATE_NEW_PROCESS_GROUP
+                # CREATE_NO_WINDOW: a console child must never open a window, because a new
+                # window takes the foreground from the game that VERIFY is driving.
+                creationflags=((subprocess.CREATE_NEW_PROCESS_GROUP
+                                | getattr(subprocess, "CREATE_NO_WINDOW", 0))
                                if os.name == "nt" else 0),
                 start_new_session=(os.name != "nt"))
             try:

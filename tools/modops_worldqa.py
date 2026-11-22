@@ -68,9 +68,9 @@ WORLD_SIGNAL_CALIBRATED = False
 WORLD_TIMEOUT = 300      # seconds from main-menu settle to the world signal
 MENU_STALL_SAMPLE_EVERY = 30  # bounded diagnostic screenshot, CPU, HWND, log tail
 MENU_COC_RESEND_AT = 120      # one foreground-guarded rescue, NEVER while loading/hung
-WORLD_SETTLE = 20        # seconds after the signal before the walk; calibrate with the live run above
-WALK_SECONDS = 120       # nominal: the sum of the planned action durations
-IDLE_SECONDS = 60
+WORLD_SETTLE = 10        # bounded settle after confirmed world; native quiet remains mandatory
+WALK_SECONDS = 6         # two short forward samples, native sprint stays mandatory
+IDLE_SECONDS = 6         # minimum responsive stability proof, overlapping UI/vision QA
 # My Minimalistic AutoSave Mod (and its 10 Minute Addon, both enabled in the catalogue) saves from a
 # Papyrus timer that bSaveOn*/fAutosaveEveryXMins do not control. The default world QA stays
 # well under 10 minutes. The optional save/load probe may run longer and does not delete any
@@ -80,7 +80,7 @@ SAMPLE_EVERY = 15        # seconds between CPU / log-size calibration samples wh
 DUMP_WAIT = 20           # seconds to wait for the Crash Logger thread dump after its hotkey
 HOLD_SLICE_MS = 100      # a held key re-checks the foreground guard at least this often
 NATIVE_REQUEST_TIMEOUT_S = 6.0
-ACTION_QA_BUDGET_S = 300.0  # 45 sequential reads at 3-5 s, plus inputs/captures and headroom
+ACTION_QA_BUDGET_S = 300.0  # fail-closed 5-minute cap; normal native replies much faster
 SPRINT_OBSERVE_S = 9.5
 CRASH_REASONS = {"PROCESS_EXIT", "NEW_CRASH_LOG", "DLL_DIALOG"}
 STUDIO_ROOT = Path("D:/AI_Projects/_studio")
@@ -104,6 +104,21 @@ COC_TOOL = "modops_qa_coc"
 COC_MOD = QA_MOD_PREFIX + "ModOpsQACoc"
 COC_DLL = "SKSE/Plugins/ModOpsQACoc.dll"
 COC_LOG = "ModOpsQACoc.log"
+MAIN_MENU_SETTLE_S = 1.0       # after the native rendered-menu event; the plugin holds the console 2.5 s
+MAIN_MENU_SIGNAL_WAIT_S = 20.0
+
+
+def main_menu_frame_when_rendered(log_lines, capture, *, settle_s, sleep=time.sleep):
+    """The genuine main-menu photograph, or None while no rendered-menu signal exists.
+
+    The only signal is the QA plugin's native QA_MAIN_MENU_READY event (the MainMenu is
+    open with a live movie). It is followed by a short settle; there is no timer capture.
+    """
+    if not any("event=QA_MAIN_MENU_READY" in line for line in log_lines):
+        return None
+    sleep(settle_s)
+    return capture()
+
 QA_COC_ROOT = Path(__file__).resolve().parent / "qa_coc"
 QA_COC_SOURCE = QA_COC_ROOT / "ModOpsQACoc.cpp"
 QA_COC_BUILT_DLL = QA_COC_ROOT / "dist" / "ModOpsQACoc.dll"
@@ -512,7 +527,9 @@ SCAN = {"W": 0x11, "S": 0x1F, "LShift": 0x2A, "LCtrl": 0x1D, "F12": 0x58, "Enter
         "Grave": 0x29, "C": 0x2E, "O": 0x18, "Space": 0x39, "R": 0x13,
         "I": 0x17, "V": 0x2F, "E": 0x12, "D": 0x20,
         "A": 0x1E, "M": 0x32, "P": 0x19, "Q": 0x10, "H": 0x23,
-        "K": 0x25, "L": 0x26, "F": 0x21, "LAlt": 0x38, "Escape": 0x01, "Minus": 0x0C}
+        "K": 0x25, "L": 0x26, "F": 0x21, "LAlt": 0x38, "Escape": 0x01, "Minus": 0x0C,
+        "J": 0x24, "B": 0x30, "Z": 0x2C, "Tab": 0x0F, "Up": 0xC8,
+        "Down": 0xD0, "Left": 0xCB, "Right": 0xCD}
 
 
 def _foreground_pid():
@@ -585,6 +602,14 @@ def _send_button(name, up):
         raise InputNotSent("SendInput mouse button failed")
 
 
+def _send_wheel(delta):
+    """One SendInput scroll; negative zooms away from actor in Skyrim."""
+    INPUT, _, MOUSEINPUT = _input_types()
+    inp = INPUT(type=0, mi=MOUSEINPUT(0, 0, delta & 0xFFFFFFFF, 0x0800, 0, 0))
+    if ctypes.WinDLL("user32", use_last_error=True).SendInput(1, ctypes.byref(inp), ctypes.sizeof(INPUT)) != 1:
+        raise InputNotSent("SendInput mouse wheel failed")
+
+
 class InputSender:
     """Owned game input: check both PID and exact main HWND before every send.
 
@@ -598,7 +623,8 @@ class InputSender:
 
     def __init__(self, pid, *, foreground_pid=None, foreground_hwnd=None,
                  main_hwnd=None, last_input=None, send_scan=None,
-                 send_mouse=None, send_button=None, sleep=None, clock=None, epoch=None):
+                 send_mouse=None, send_button=None, send_wheel=None,
+                 sleep=None, clock=None, epoch=None):
         self.pid = pid
         self._foreground_pid = foreground_pid or _foreground_pid
         self._foreground_hwnd = foreground_hwnd or _foreground_hwnd
@@ -610,6 +636,7 @@ class InputSender:
         self._send_scan = send_scan or _send_scan
         self._send_mouse = send_mouse or _send_mouse
         self._send_button = send_button or _send_button
+        self._send_wheel = send_wheel or _send_wheel
         self._sleep = sleep or time.sleep
         self._clock = clock or time.monotonic
         self._epoch = epoch or time.time
@@ -741,6 +768,19 @@ class InputSender:
             if pressed:
                 self._send_button(name, True)
                 self._mark_sent()
+
+    def wheel(self, detents):
+        """Zoom through the native game input, only under our exact focus lease."""
+        if type(detents) is not int or not -6 <= detents <= 6 or detents == 0:
+            raise ValueError("bounded nonzero wheel detents required")
+        for _ in range(abs(detents)):
+            require_desktop_lease("worldqa_mouse_wheel")
+            self.guard()
+            self._send_wheel(-120 if detents < 0 else 120)
+            self.sent += 1
+            self._mark_sent()
+            if self._strict_hwnd:
+                self.guard()
 
     def mouse(self, dx, dy, steps=10):
         for _ in range(steps):
@@ -1185,7 +1225,8 @@ def _native_poll_guard(guard):
 
 class NativeQAControl:
     """Fixed-command, PID/nonce-correlated main-thread bridge; no console text."""
-    COMMANDS = {"prepare", "state", "flames", "equipment_restore", "restore"}
+    COMMANDS = {"prepare", "state", "flames", "bow", "healing", "book", "open_book",
+                "shout", "equip", "activate", "equipment_restore", "restore"}
 
     def __init__(self, ctx, pid, *, clock=None, sleep=None):
         self.pid = pid
@@ -1349,6 +1390,27 @@ class NativeQAControl:
             except (OSError, ValueError) as exc:
                 errors.append(f"{path}: {exc}")
         return errors
+
+
+def save_native_state_with_focus_recovery(sender, native, recovery, health_check, stamp):
+    """Read post-load native evidence after at most one policy-checked focus return.
+
+    Never sends gameplay keys, never clears a failed lease or owner input;
+    refusal propagates to the existing UNVERIFIED save-check proof.
+    """
+    try:
+        sender.guard()
+    except ForegroundLost as lost:
+        if recovery is None or lost.owner_input_at_loss:
+            raise
+        restored = recovery.wait(
+            check=health_check, limit_s=8.0, stamp=stamp, phase="save_check",
+            owner_input_at_loss=lost.owner_input_at_loss,
+            injected_tick=getattr(sender, "_last_injected_tick", None))
+        if restored.get("back") is not True or restored.get("failure"):
+            raise
+        sender.guard()
+    return native.request("state", guard=_native_poll_guard(sender.guard))
 
 
 def qa_native_ready(state):
@@ -1539,7 +1601,8 @@ def _skyrim_pid_alive(pid, enumerate_pids):
 
 
 def run_action_qa(sender, native, *, capture, health_check, process_alive,
-                  window_state, logs, clock=None, sleep=None, health_and_process=None):
+                  window_state, logs, clock=None, sleep=None, health_and_process=None,
+                  defer_equipment_restore=False):
     """Exercise fixed VERIFY actions, collect a short sequence, never certify animation quality.
 
     The bounded work deadline accommodates 30+ sequential state reads. Capture runs
@@ -1732,7 +1795,9 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive,
             timed("focus_guard", sender.guard)
         active_guard = held_focus_guard if row["name"] == "jump_sprint" else guard
         active_guard()
-        pending = start_capture(row["name"])
+        # Do not capture an actor while the harmful input is held at extreme
+        # safe-away aim; reset pitch first, then acquire the screenshot.
+        pending = None
         def active(s):
             name = row["name"]
             if name == "jump_sprint":
@@ -1750,6 +1815,39 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive,
         row["during"] = state(predicate=active, until=sprint_deadline,
                               retry_timeouts=row["name"] == "jump_sprint", request_guard=active_guard,
                               criterion="sprinting_true" if row["name"] == "jump_sprint" else row["name"] + "_active")
+
+    def level_camera(target_pitch, *, tolerance=.13, current=None):
+        """Native-feedback reset before each third-person screenshot.
+
+        Aiming away from NPCs is a separate input safety gate; an extreme
+        aim direction is never allowed to contaminate camera evidence.
+        """
+        current = current or state()
+        if type(target_pitch) not in (int, float) or not math.isfinite(target_pitch):
+            raise ActionQAError("CAMERA_PITCH_TARGET_UNVERIFIED")
+        pixels = 1500
+        for attempt in range(32):
+            value = current.get("pitch")
+            if type(value) not in (int, float) or not math.isfinite(value):
+                raise ActionQAError("CAMERA_PITCH_UNVERIFIED")
+            error = target_pitch - value
+            if abs(error) <= tolerance:
+                return current
+            guard()
+            sender.mouse(0, pixels if error > 0 else -pixels, steps=2)
+            updated = state()
+            new_pitch = updated.get("pitch")
+            if type(new_pitch) not in (int, float) or not math.isfinite(new_pitch):
+                raise ActionQAError("CAMERA_PITCH_UNVERIFIED")
+            if abs(target_pitch - new_pitch) >= abs(error):
+                guard()
+                sender.mouse(0, -2*pixels if error > 0 else 2*pixels, steps=2)
+                updated = state()
+                new_pitch = updated.get("pitch")
+            if abs(target_pitch-new_pitch) >= abs(error):
+                pixels = max(2, pixels//2)
+            current = updated
+        raise ActionQAError("CAMERA_RESET_UNVERIFIED")
 
     def aim_safely():
         # Allow one wrong-way probe, one move to undo it, and two useful moves.
@@ -1886,6 +1984,14 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive,
                              criterion="native_ready") if name == "third_person" else state())
             if name == "third_person":
                 current = set_camera(current, first=False)
+                # Default Skyrim third-person zoom crops feet at 1280x720.
+                # Pull back only in game world; native+model proof is mandatory.
+                if callable(getattr(sender, "wheel", None)):
+                    guard()
+                    sender.wheel(-3)
+                    sleep(.3)
+                    current = state()
+                    row["zoom_out_detents"] = 3
             elif name == "jump_sprint":
                 # A key held while its group is masked may acquire its event
                 # name later, without supplying the down edge that starts it.
@@ -1945,30 +2051,19 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive,
             else:
                 current = set_weapon_drawn(current, drawn=False)
                 current = set_camera(current, first=True)
-                original_pitch = initial.get("pitch")
-                if type(original_pitch) not in (int, float) or not math.isfinite(original_pitch):
-                    raise ActionQAError("ORIGINAL_AIM_UNVERIFIED")
-                # Feedback, rather than an assumed mouse sensitivity/invert setting.
-                pixels = 120
-                for _ in range(32):
-                    pitch = current.get("pitch")
-                    if type(pitch) not in (int, float) or not math.isfinite(pitch):
-                        raise ActionQAError("AIM_RESTORE_UNVERIFIED")
-                    error = original_pitch - pitch
-                    if abs(error) <= .12:
-                        break
-                    guard()
-                    sender.mouse(0, pixels if error > 0 else -pixels, steps=2)
-                    updated = state()
-                    if abs(original_pitch-updated.get("pitch", 100)) > abs(error):
-                        sender.mouse(0, -2*pixels if error > 0 else 2*pixels, steps=2)
-                        updated = state()
-                    if abs(original_pitch-updated.get("pitch", 100)) >= abs(error):
-                        pixels = max(2, pixels//2)
-                    current = updated
-                else:
-                    raise ActionQAError("AIM_RESTORE_UNVERIFIED")
-                row["aim_restored"] = current
+                row["aim_restored"] = level_camera(initial.get("pitch"), tolerance=.12)
+            if name != "sheathe_first_person":
+                level = level_camera(initial.get("pitch"), current=row.get("during") or current)
+                if (level.get("third_person") is not True or
+                        abs(level["pitch"] - initial["pitch"]) > .13):
+                    raise ActionQAError("THIRD_PERSON_LEVEL_UNVERIFIED")
+                row["camera_level"] = {"third_person": level["third_person"],
+                                       "pitch": level["pitch"],
+                                       "target_pitch": initial["pitch"]}
+            if name != "sheathe_first_person" and callable(getattr(sender, "wheel", None)):
+                # Camera easing must settle after the real hardware zoom/pitch move.
+                # Fake offline clocks and old native sprint deadlines stay unchanged.
+                sleep(.2)
             frame = get_capture(pending or start_capture(name))
             row["screenshot"] = frame
             result["frame_sequence"].append(frame["path"])
@@ -1987,8 +2082,11 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive,
                 raise ActionQAError("ACTION_FRAME_UNCHANGED")
             row.update(completion_safety())
             row.update(status="PASS", reason="EXERCISED_OBSERVED_STABILITY", ended_s=round(clock()-started, 3))
-        restored = state("equipment_restore", lambda s: s.get("equipment_restored") is True)
-        result["equipment_restore"] = restored
+        if defer_equipment_restore:
+            result["equipment_restore"] = {"status": "DEFERRED_TO_FULL_QA"}
+        else:
+            restored = state("equipment_restore", lambda s: s.get("equipment_restored") is True)
+            result["equipment_restore"] = restored
         result["completion_safety"] = completion_safety()
         result.update(status="PASS", reason="EXERCISED_OBSERVED_STABILITY")
     except (ActionQAError, NativeQAError, ForegroundLost, OSError, ValueError, TypeError) as exc:
@@ -4893,7 +4991,8 @@ def mo2_running():
 
 
 def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
-         advisor=None, save_check=False, history_checkpoint=None):
+         advisor=None, save_check=False, history_checkpoint=None,
+         visual_checks=False):
     """The launch and the phases. Fills `res`; returns when done or on the first failure.
 
     res["evidence"] is the calibration record: launch time, a timeline (seconds since launch) of every
@@ -5218,13 +5317,56 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
         res["ime"] = dict(ime_guard.last)
         state["watch"] = SignalWatch(ctx, state["launched"])
         sender = InputSender(state["pid"])
+        import modops_refocus
+        focus_events = []
+        res["focus_events"] = focus_events
+        ui_sender = modops_refocus.RefocusSender(
+            sender, modops_refocus.make_refocus(
+                state["pid"], st, sender=sender, events=focus_events))
         state["phase"] = "main_menu_wait"
 
         # -- main menu (SKSE kDataLoaded)
         loaded = False
         menu_end = time.monotonic() + st.MENU_TIMEOUT
+        initial_menu_frame = None
+        menu_signal = {"status": "NOT_SEEN"}
+        res["main_menu_signal"] = menu_signal
+
+        def capture_menu_if_rendered():
+            """Photograph the menu only after the native rendered-menu event plus a settle.
+
+            The QA plugin holds the console back for 2.5 s after the event, so this window
+            is deterministic; no blind timer is involved.
+            """
+            nonlocal initial_menu_frame
+            if not visual_checks or initial_menu_frame is not None:
+                return
+
+            def photograph():
+                frame = capture_window(
+                    state["pid"], run_dir / "ui-main-menu.png",
+                    timeout=3, max_width=1280, max_bytes=3_000_000)
+                frame["label"] = "ui-main-menu"
+                frame["t"] = since_launch()
+                return frame
+            frame = main_menu_frame_when_rendered(
+                _coc_log_lines(ctx, state["launched"]), photograph,
+                settle_s=MAIN_MENU_SETTLE_S)
+            if frame is None:
+                return
+            res["screenshots"].append(frame)
+            initial_menu_frame = frame
+            menu_signal.update(status="RENDERED_MENU_EVENT_THEN_SETTLE",
+                               settle_s=MAIN_MENU_SETTLE_S, t=since_launch())
+
+        # Fine polling only while a screenshot is wanted; health checks stay every 2 s.
+        step, every, tick = (0.25, 8, 0) if visual_checks else (2.0, 1, 0)
         while time.monotonic() < menu_end:
-            time.sleep(2)
+            time.sleep(step)
+            tick += 1
+            capture_menu_if_rendered()
+            if tick % every:
+                continue
             if check():
                 return
             state["watch"].poll()
@@ -5238,6 +5380,18 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
             return
         evidence["data_loaded"] = True
         mark("data_loaded")
+        # kDataLoaded is the only chance to capture the genuine main menu:
+        # COC On Load will soon enter the world without keyboard input.
+        if visual_checks and initial_menu_frame is None:
+            # kDataLoaded precedes the rendered menu: wait (bounded) for the native
+            # event, never a blind timer. A missing event leaves the check UNVERIFIED.
+            until = time.monotonic() + MAIN_MENU_SIGNAL_WAIT_S
+            while initial_menu_frame is None and time.monotonic() < until:
+                capture_menu_if_rendered()
+                if initial_menu_frame is None:
+                    time.sleep(0.1)
+            if initial_menu_frame is None:
+                menu_signal.update(status="MAIN_MENU_SIGNAL_MISSING")
         coc = coc_plugin_evidence(ctx, state["launched"])
         evidence.setdefault("coc_on_load", {}).update(coc)
         # Sampling needs this launch's verified QA install: a permanently enabled SkyLink is never sampled.
@@ -5465,7 +5619,7 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
         if native is None:
             native = NativeQAControl(ctx, state["pid"])
         native_prepared = True
-        protection = protect_qa_player(sender, arrival, protected_capture, native=native)
+        protection = protect_qa_player(ui_sender, arrival, protected_capture, native=native)
         res["qa_player_protection"] = protection
         if protection["status"] != "SENT":
             if check():
@@ -5504,9 +5658,10 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
         res["action_startup_quiet"] = await_action_startup_quiet(
             read_log_stamp=papyrus_startup_stamp,
             probe_state=lambda: native.request(
-                "state", guard=_native_poll_guard(sender.guard)),
+                "state", guard=_native_poll_guard(ui_sender.guard)),
             valid_state=ready_for_action_qa,
-            guard=sender.guard, health_check=check)
+            guard=ui_sender.guard, health_check=check,
+            passive_focus_return_s=6.0)
         if res["action_startup_quiet"]["status"] != "PASS":
             if check():
                 return
@@ -5524,13 +5679,14 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
             # check() still applies all dialog/crash/identity/IME checks.
             pids = st.skyrim_pids()
             return check(current_pids=pids), _skyrim_pid_alive(state["pid"], st.skyrim_pids)
-        actions = run_action_qa(sender, native,
+        actions = run_action_qa(ui_sender, native,
             capture=lambda label: capture_window(state["pid"], run_dir / (label+".png"),
                                                   timeout=3, max_width=1280, max_bytes=3_000_000),
             health_check=check, process_alive=lambda: state["pid"] in st.skyrim_pids(),
             health_and_process=action_health_and_process,
             window_state=lambda: owned_skyrim_window_hung(state["pid"]),
-            logs=lambda: action_runtime_logs(ctx, state["launched"], log_baseline))
+            logs=lambda: action_runtime_logs(ctx, state["launched"], log_baseline),
+            defer_equipment_restore=visual_checks)
         res["actions"] = actions
         mark("actions_end")
         if actions["status"] != "PASS":
@@ -5538,6 +5694,61 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
                 return
             finish("ACTION_QA_" + actions["reason"], status="UNVERIFIED")
             return
+        if visual_checks:
+            import modops_actions_extra
+            res["extra_actions"] = modops_actions_extra.run_extra(
+                ui_sender, native,
+                capture=lambda label: capture_window(
+                    state["pid"], run_dir / (label + ".png"),
+                    timeout=3, max_width=1280, max_bytes=3_000_000),
+                health_check=check,
+                window_state=lambda: owned_skyrim_window_hung(state["pid"]))
+        if visual_checks:
+            # All screenshot verdicts are stored; missing model/low confidence
+            # never grants a PASS. The owner does not review a contact sheet.
+            import functools
+            import modops_models
+            import modops_vision
+            import modops_uiqa
+            from modops_uiqa import ui_verdict, camera_verdict
+            # One read-only discovery per run: all photographs share the same
+            # backend eligibility, avoiding repeated service/CLI probes.
+            vision_listing = modops_models.detect(profile_dir=ctx.profile_dir)
+            judge_frame = functools.partial(modops_vision.judge, listing=vision_listing)
+            cam_groups = {g.get("name"): g for g in actions.get("groups", [])}
+            # The photographs already exist: judge them while the game keeps moving on.
+            import concurrent.futures
+            vision_pool = concurrent.futures.ThreadPoolExecutor(
+                max_workers=3, thread_name_prefix="vision-judge")
+            camera_jobs = {
+                label: vision_pool.submit(
+                    camera_verdict, (cam_groups.get(label) or {}).get("screenshot"),
+                    judge=judge_frame, profile_dir=ctx.profile_dir)
+                for label in ("third_person", "flames")}
+            menu_job = vision_pool.submit(
+                ui_verdict, initial_menu_frame, "main_menu",
+                judge=judge_frame, profile_dir=ctx.profile_dir)
+
+            def settle_vision(job, what):
+                try:
+                    return job.result(timeout=150)
+                except Exception as exc:
+                    return {"status": "UNVERIFIED", "reason": "JUDGE_" + type(exc).__name__ + ":" + what}
+            res["ui_qa"] = modops_uiqa.run_ui_checks(
+                ui_sender, native,
+                capture=lambda label: capture_window(
+                    state["pid"], run_dir / (label + ".png"),
+                    timeout=3, max_width=1280, max_bytes=3_000_000),
+                profile_dir=ctx.profile_dir, health_check=check,
+                judge=judge_frame, phase="menus")
+            res["camera_qa"] = {label: settle_vision(job, label) for label, job in camera_jobs.items()}
+            res["main_menu_qa"] = settle_vision(menu_job, "main_menu")
+            vision_pool.shutdown(wait=False)
+            if "CLOSE_UNVERIFIED" in res["ui_qa"].get("reason", ""):
+                if check():
+                    return
+                finish("UI_MENU_CLOSE_UNVERIFIED")
+                return
         # Restore and verify the original player state before unprotected walk/idle.
         try:
             restored = native.restore(alive=lambda: state["pid"] in st.skyrim_pids())
@@ -5619,7 +5830,8 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
                     timeout=3, max_width=640, max_bytes=1_000_000)
 
             def read_save_check_state():
-                return native.request("state", guard=_native_poll_guard(sender.guard))
+                return save_native_state_with_focus_recovery(
+                    sender, native, focus, check, since_launch)
 
             checks = (evidence.get("calibration") or {}).get("checks") or {}
             closed_world_reference = {
@@ -5642,6 +5854,36 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
             res["save_check"] = outcome
             if outcome["status"] != "PASS" and res["status"] != "CRASH":
                 finish("SAVE_CHECK_" + outcome["reason"], status="UNVERIFIED")
+        if (visual_checks and res["status"] == "PASS" and
+                isinstance(res.get("ui_qa"), dict) and res["ui_qa"].get("phase") == "menus"):
+            # The Mod Configuration pages run AFTER the save/load proof: opening
+            # them before the save preceded a load crash, and no save may be
+            # written from a game that has just visited mod script UI.
+            state["phase"] = "mcm_ui"
+            mcm_ui = modops_uiqa.run_ui_checks(
+                ui_sender, native,
+                capture=lambda label: capture_window(
+                    state["pid"], run_dir / (label + ".png"),
+                    timeout=3, max_width=1600, max_bytes=2_900_000),
+                profile_dir=ctx.profile_dir, health_check=check,
+                judge=judge_frame, phase="mcm")
+            res["ui_qa"] = modops_uiqa.merge_ui_results(res["ui_qa"], mcm_ui)
+            if "CLOSE_UNVERIFIED" in mcm_ui.get("reason", ""):
+                if check():
+                    return
+                finish("UI_MENU_CLOSE_UNVERIFIED")
+                return
+        if visual_checks and res["status"] == "PASS":
+            # Only the action-specific, explicitly recorded native absence
+            # exceptions are acceptable; an image/model UNVERIFIED is never PASS.
+            visual = [res.get("main_menu_qa"), *(res.get("camera_qa") or {}).values(),
+                      res.get("ui_qa")]
+            extra = res.get("extra_actions") or {}
+            ui_ok = (res.get("ui_qa") or {}).get("status") in ("PASS", "PASS_WITH_NATIVE_EXCEPTIONS")
+            if (not visual or any((r or {}).get("status") != "PASS" for r in visual[:-1])
+                    or not ui_ok or (res.get("ui_qa") or {}).get("phase") == "menus"
+                    or extra.get("status") not in ("PASS", "PASS_WITH_NATIVE_EXCEPTIONS")):
+                finish("VISUAL_OR_ACTION_QA_UNVERIFIED", status="UNVERIFIED")
         require_desktop_lease("worldqa_complete")
     except DesktopLeaseError as exc:
         finish("DESKTOP_LEASE_LOST", error=str(exc))
@@ -5729,7 +5971,7 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
 
 def live_world_probe(ctx, *, walk_seconds=WALK_SECONDS, idle_seconds=IDLE_SECONDS,
                      screenshots=True, review=False, advisor_client=None, holder=None,
-                     save_check=False):
+                     save_check=False, visual_checks=False):
     """One QA launch: main menu -> disposable Riverwood -> walk -> idle -> stop.
 
     The world is entered by the QA mod COC On Load (ensure_qa_mod), enabled in modlist.txt for this
@@ -5815,7 +6057,8 @@ def live_world_probe(ctx, *, walk_seconds=WALK_SECONDS, idle_seconds=IDLE_SECOND
                 _run(ctx, st, res, walk_seconds=walk_seconds, idle_seconds=idle_seconds,
                      screenshots=screenshots, run_dir=run_dir,
                      advisor=LiveAdvisor(advisor_client) if review and screenshots else None,
-                     save_check=save_check, history_checkpoint=observed_history if save_check else None)
+                     save_check=save_check, history_checkpoint=observed_history if save_check else None,
+                     visual_checks=visual_checks)
                 if history is not None:
                     command = res.get("save_check", {}).get("commands", {}).get("save") or {}
                     try:

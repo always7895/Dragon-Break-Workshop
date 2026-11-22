@@ -2765,6 +2765,7 @@ def grass_precache(ctx, *, execute=False, timeout_seconds=3600):
                     "--placement", "vanilla", "--game-ini-dir", str(ini_dir),
                     "--write-empty-cells", "--seasons", config["seasons"]]
             log = _grass_run(ctx, exe, args, timeout_seconds, run)
+            await_helpers_exit(timeout_s=30.0)  # exit proven before any later game launch
             complete = _grass_completion(out, log, config)
             if _grass_inputs(ctx, config)[0] != fingerprint:
                 raise ValueError("grass inputs changed during generation; old cache retained")
@@ -2936,6 +2937,71 @@ def skyrim_pids(*, runner=None, windows=None):
             try: found.add(int(row[1]))
             except ValueError: pass
     return found
+
+
+def skyrim_process_details(pids, *, runner=None, windows=None):
+    """Evidence for Skyrim PIDs: parent, start time, path and command line.
+
+    Read-only. Used when the single-launch guard sees an extra PID so the log
+    names which process it was instead of only a number.
+    """
+    windows = (os.name == "nt") if windows is None else windows
+    wanted = sorted({int(p) for p in pids if isinstance(p, int) and p > 0})
+    if not windows or not wanted:
+        return []
+    runner = runner or subprocess.run
+    query = ("Get-CimInstance Win32_Process | Where-Object { @(" + ",".join(map(str, wanted)) +
+             ") -contains $_.ProcessId } | Select-Object ProcessId,ParentProcessId,CreationDate,"
+             "ExecutablePath,CommandLine | ConvertTo-Json -Compress")
+    try:
+        info = runner(["powershell", "-NoProfile", "-NonInteractive", "-Command", query],
+                      capture_output=True, text=True, timeout=20, check=False,
+                      creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        text = (info.stdout or "").strip()
+        rows = json.loads(text) if text else []
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return [{"ProcessId": p, "detail": "UNAVAILABLE"} for p in wanted]
+    rows = [rows] if isinstance(rows, dict) else rows
+    found = {r.get("ProcessId"): r for r in rows if isinstance(r, dict)}
+    return [found.get(p, {"ProcessId": p, "detail": "ALREADY_EXITED"}) for p in wanted]
+
+
+def helper_processes_alive(names=("FasterNGIO.exe",), *, runner=None, windows=None):
+    """PIDs of owned offline helper executables (never Skyrim). Read-only."""
+    import csv
+    windows = (os.name == "nt") if windows is None else windows
+    if not windows:
+        return set()
+    runner = runner or subprocess.run
+    found = set()
+    for name in names:
+        info = runner(["tasklist", "/FI", f"IMAGENAME eq {name}", "/FO", "CSV", "/NH"],
+                      capture_output=True, text=True, timeout=15, check=False)
+        if info.returncode:
+            raise ValueError(f"unable to enumerate {name} process IDs")
+        for row in csv.reader((info.stdout or "").splitlines()):
+            if len(row) >= 2 and row[0].casefold() == name.casefold():
+                try:
+                    found.add(int(row[1]))
+                except ValueError:
+                    pass
+    return found
+
+
+def await_helpers_exit(names=("FasterNGIO.exe",), *, timeout_s=20.0, runner=None,
+                       windows=None, clock=None, sleep=None):
+    """Prove the offline helper has exited; raises ValueError when it has not."""
+    clock = clock or time.monotonic
+    sleep = sleep or time.sleep
+    deadline = clock() + timeout_s
+    while True:
+        alive = helper_processes_alive(names, runner=runner, windows=windows)
+        if not alive:
+            return True
+        if clock() >= deadline:
+            raise ValueError("offline helper still running before the verify launch: "
+                             + ", ".join(map(str, sorted(alive))))
+        sleep(0.5)
 
 
 def stop_owned_skyrim(started_after, *, runner=None, windows=None):
