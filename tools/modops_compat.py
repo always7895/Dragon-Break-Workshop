@@ -638,6 +638,25 @@ def compat(ctx, entries=None, *, fix=False, snapshot_fn=None, write_reports=True
         for row in mods if row["enabled"] for artifact in row["artifacts"]
         if artifact["status"] == "PLUGIN_BAD" and
            artifact.get("effective", True) and artifact.get("active", True)]
+    # A DLL the catalogue marks runtime-incompatible, or one with only the
+    # legacy SKSEPlugin_Query export, cannot load on this runtime: stop before launch.
+    for row in mods:
+        if not row["enabled"]:
+            continue
+        marked = {str(n).replace("\\", "/").rsplit("/", 1)[-1].casefold() for n in
+                  selected[row["name"].casefold()].get("runtime_incompatible_dlls", [])
+                  if isinstance(n, str)}
+        for artifact in row["artifacts"]:
+            if artifact.get("kind") != "skse_dll" or not artifact.get("effective"):
+                continue
+            if artifact["dll"].casefold() in marked:
+                reason = "catalogue marks this DLL runtime-incompatible (RUNTIME_INCOMPATIBLE_DLL)"
+            elif artifact["status"] == "LEGACY_QUERY":
+                reason = "RUNTIME_INCOMPATIBLE_DLL: " + artifact["reason"]
+            else:
+                continue
+            launch_blockers.append({"mod": row["name"], "plugin": artifact["dll"],
+                                    "reason": reason})
     result = {"schema": "modops.compat.v1", "runtime": observed, "profile": ctx.profile,
               "mods": mods, "counts": counts, "duplicates": dll_report["duplicates"],
               "intentional_dll_overrides": intentional_overrides,

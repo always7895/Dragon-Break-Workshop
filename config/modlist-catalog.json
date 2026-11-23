@@ -56157,7 +56157,14 @@
    "category": "7 Animation, combat, movement (OAR/BFCO-compatible)",
    "requires": [],
    "cht": null,
-   "runtime_evidence": "metadata only; installed headers unverified",
+   "runtime_evidence": "TKPlugin.dll header is HEADER_BAD on 1.7.104 (old Address Library encoding) and a live run showed its error dialog (DLL_DIALOG, T29); TK Dodge RE - Script Free ships TK_Dodge_RE.dll and replaces it.",
+   "runtime_incompatible_dlls": [
+    "SKSE/Plugins/TKPlugin.dll"
+   ],
+   "exclude_files": [
+    "SKSE/Plugins/TKPlugin.dll"
+   ],
+   "exclude_reason": "Old TK Dodge DLL does not support runtime 1.7.104; TK Dodge RE - Script Free replaces it and needs only this mod's plugin and assets (no INI ships with it).",
    "why": "auto-added requirement of TK Dodge RE - Script Free v0.55-rc3",
    "sources": [
     "https://www.nexusmods.com/skyrimspecialedition/mods/15309",

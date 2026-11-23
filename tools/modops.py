@@ -1201,7 +1201,12 @@ def normalized_exclusions(entry):
             normalized = archive_member(item)
         except ModopsError as exc:
             raise ModopsError("INVALID_EXCLUDE_FILES: " + str(exc)) from exc
-        if (normalized.casefold() in declared or
+        incompatible = {archive_member(n).casefold()
+                        for n in entry.get("runtime_incompatible_dlls", ())
+                        if isinstance(n, str)}
+        if normalized.casefold() in incompatible and normalized.casefold() not in declared:
+            pass  # catalogue-declared runtime-incompatible DLL may be dropped
+        elif (normalized.casefold() in declared or
                 Path(normalized).suffix.casefold() in forbidden):
             raise ModopsError("INVALID_EXCLUDE_FILES: required or executable path " +
                               normalized)
