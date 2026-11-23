@@ -1417,10 +1417,12 @@ class ProbeFlowSmoke(WorldQaSmoke):
                                   restore_result={"status": "UNVERIFIED"})
         self.assertEqual(("UNVERIFIED", "QA_PLAYER_RESTORE_UNVERIFIED"),
                          (result["status"], result["reason"]))
-        self.assertNotIn("walk", result)
+        # T22: protection stays through walk, idle and the save-check; the full
+        # restore runs last, so the walk happened and the failure still blocks PASS.
+        self.assertIn("walk", result)
         self.assert_inis_restored()
 
-    def test_prepare_actions_restore_verified_before_walk(self):
+    def test_prepare_actions_walk_then_restore_verified(self):
         order = []
         result, _ = self.run_probe(
             pids=lambda: {4242}, calibrated=True,
@@ -1428,7 +1430,7 @@ class ProbeFlowSmoke(WorldQaSmoke):
             action_hook=lambda: order.append("actions"),
             restore_hook=lambda: order.append("restore"),
             before_walk_hook=lambda: order.append("walk"))
-        self.assertEqual(["prepare", "actions", "restore", "walk"], order)
+        self.assertEqual(["prepare", "actions", "walk", "restore"], order)
         self.assertEqual("VERIFIED", result["qa_player_restore"]["status"])
         self.assertTrue(result["walk"]["actions"])
 

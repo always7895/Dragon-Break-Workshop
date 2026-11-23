@@ -84,6 +84,16 @@ NATIVE_RERUN_ERRORS = ("NATIVE_REPLY_TIMEOUT", "NATIVE_REQUEST_PUBLISH_TIMEOUT")
 ACTION_QA_BUDGET_S = 300.0  # fail-closed 5-minute cap; normal native replies much faster
 CAMERA_JUDGED_GROUPS = ("third_person", "jump_sprint", "draw_sword", "light_attacks",
                          "power_attack", "block", "flames")
+# Fixed QA spot (must equal kSpotX/Y/Z/Yaw in qa_coc/ModOpsQACoc.cpp): the open
+# Riverwood road in Tamriel cell (4,-12), facing east along it. Skyrim.esm data:
+# the road runs west to east at y about -47080 (RoadCurveLong45R01 at 17947,-47094;
+# RoadChunkM03 at 18928,-47054) and the COC arrival (cell centre 18432,-47104) lies
+# on it; the nearest trees, rocks and thickets stand 220 units or more off the line
+# and nothing lies on it for 500 units west, behind the zoomed-out camera.
+QA_SPOT = {"x": 18450.0, "y": -47085.0, "z": -100.0, "yaw": 1.5707964}
+QA_SPOT_XY_TOLERANCE = 150.0
+QA_SPOT_Z_TOLERANCE = 200.0   # the player drops from +50 onto the road after placement
+QA_SPOT_YAW_TOLERANCE = 0.35
 CAMERA_RECHECK_GROUPS = ("third_person", "jump_sprint", "light_attacks", "power_attack", "block")  # safe to repeat in place
 THIRD_PERSON_ZOOM_DETENTS = 12   # QA-only camera zoom-out (two bounded wheel calls), restored later
 SPRINT_OBSERVE_S = 9.5
@@ -1246,7 +1256,7 @@ class NativeQAControl:
     """Fixed-command, PID/nonce-correlated main-thread bridge; no console text."""
     COMMANDS = {"prepare", "state", "flames", "bow", "healing", "book", "open_book",
                 "shout", "equip", "activate", "equipment_restore", "restore",
-                "combat_quiet"}
+                "combat_quiet", "spot"}
 
     def __init__(self, ctx, pid, *, clock=None, sleep=None):
         self.pid = pid
@@ -1495,6 +1505,25 @@ def protect_qa_player(sender, arrival, capture, *, native=None):
         return dict(result, reason="NATIVE_STATE_UNVERIFIED", error=str(exc))
 
 
+def qa_at_spot(state, *, check_yaw=True):
+    """True when native state puts the player at the fixed QA spot (with tolerance)."""
+    if not isinstance(state, dict):
+        return False
+    values = {key: state.get(key) for key in ("pos_x", "pos_y", "pos_z", "yaw")}
+    if any(type(v) not in (int, float) or isinstance(v, bool) or not math.isfinite(v)
+           for v in values.values()):
+        return False
+    if math.hypot(values["pos_x"] - QA_SPOT["x"], values["pos_y"] - QA_SPOT["y"]) > QA_SPOT_XY_TOLERANCE:
+        return False
+    if abs(values["pos_z"] - QA_SPOT["z"]) > QA_SPOT_Z_TOLERANCE:
+        return False
+    if check_yaw:
+        delta = (values["yaw"] - QA_SPOT["yaw"] + math.pi) % (2 * math.pi) - math.pi
+        if abs(delta) > QA_SPOT_YAW_TOLERANCE:
+            return False
+    return True
+
+
 class ActionQAError(RuntimeError):
     def __init__(self, reason, status="UNVERIFIED"):
         super().__init__(reason)
@@ -1633,7 +1662,7 @@ def _skyrim_pid_alive(pid, enumerate_pids):
 
 def run_action_qa(sender, native, *, capture, health_check, process_alive,
                   window_state, logs, clock=None, sleep=None, health_and_process=None,
-                  defer_equipment_restore=False):
+                  defer_equipment_restore=False, place_spot=False):
     """Exercise fixed VERIFY actions, collect a short sequence, never certify animation quality.
 
     The bounded work deadline accommodates 30+ sequential state reads. Capture runs
@@ -2026,6 +2055,29 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive,
         row["failing_criterion"] = criterion
         raise NativeQAError("NATIVE_STATE_UNVERIFIED")
 
+    def place_at_spot():
+        """Move the protected QA player to the fixed open spot and verify it natively.
+
+        Runs at the start of every group so each camera shot has the same clear
+        view (the player faces along the road; the camera follows the heading).
+        A refusal or a position that does not read back is UNVERIFIED.
+        """
+        timed("focus_guard", sender.guard)
+        reply = native.request("spot", guard=native_guard)
+        if reply.get("ok") is not True:
+            raise ActionQAError("QA_SPOT_REFUSED")
+        try:
+            placed = state(predicate=lambda s: qa_native_ready(s) and qa_at_spot(s),
+                           observe_timeout=8, retry_timeouts=True,
+                           request_guard=camera_guard, criterion="at_qa_spot")
+        except NativeQAError as exc:
+            if str(exc) != "NATIVE_STATE_UNVERIFIED":
+                raise
+            raise ActionQAError("QA_SPOT_UNVERIFIED") from exc
+        row.pop("failing_criterion", None)
+        row["qa_spot"] = {k: placed.get(k) for k in ("pos_x", "pos_y", "pos_z", "yaw")}
+        return placed
+
     group_names = ("third_person", "jump_sprint", "draw_sword", "light_attacks",
                    "power_attack", "block", "flames", "sheathe_first_person")
     regain_focus = getattr(sender, "regain_focus", None)
@@ -2053,6 +2105,12 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive,
                     before_sent = sender.sent
                     key_trace_start = len(getattr(sender, "key_events", ()))
                     key_trace_dropped = getattr(sender, "key_events_dropped", 0)
+                    if place_spot:
+                        placed = place_at_spot()
+                        # The native spot sets pitch 0: the camera-level target is the
+                        # pitch at the spot, not the COC arrival pitch (T22 run 103658
+                        # failed CAMERA_RESET_UNVERIFIED against the arrival pitch 0.2058).
+                        initial = dict(initial, pitch=placed.get("pitch"))
                     current = (state(predicate=qa_native_ready, retry_timeouts=True, request_guard=camera_guard,
                                      criterion="native_ready") if name == "third_person"
                                else state())
@@ -5873,7 +5931,7 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
             health_and_process=action_health_and_process,
             window_state=lambda: owned_skyrim_window_hung(state["pid"]),
             logs=lambda: action_runtime_logs(ctx, state["launched"], log_baseline),
-            defer_equipment_restore=visual_checks)
+            defer_equipment_restore=visual_checks, place_spot=True)
         res["actions"] = actions
         mark("actions_end")
         if actions["status"] != "PASS":
@@ -5938,18 +5996,23 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
                     return
                 finish("UI_MENU_CLOSE_UNVERIFIED")
                 return
-        # Restore and verify the original player state before unprotected walk/idle.
-        try:
-            restored = native.restore(alive=lambda: state["pid"] in st.skyrim_pids())
-        except (NativeQAError, OSError, ValueError) as exc:
-            restored = {"status": "UNVERIFIED", "error": str(exc)}
-        res["qa_player_restore"] = restored
-        if restored["status"] != "VERIFIED":
-            if check():
+        # T22: the QA protection stays active through walk, idle and the save-check
+        # (an unprotected player drifted into combat before the save). Only the
+        # equipment is restored here; the full native restore runs after the
+        # save-check and the MCM pages, and the finally block restores on any exit.
+        if visual_checks:
+            try:
+                equipment = native.await_state(
+                    native.request("equipment_restore", guard=_native_poll_guard(ui_sender.guard)),
+                    lambda s: s.get("ok") is True and s.get("equipment_restored") is True,
+                    guard=_native_poll_guard(ui_sender.guard))
+                res["qa_equipment_restore"] = {"status": "VERIFIED", "state": equipment}
+            except (NativeQAError, OSError, ValueError) as exc:
+                res["qa_equipment_restore"] = {"status": "UNVERIFIED", "error": str(exc)}
+                if check():
+                    return
+                finish("QA_PLAYER_RESTORE_UNVERIFIED", status="UNVERIFIED")
                 return
-            finish("QA_PLAYER_RESTORE_UNVERIFIED", status="UNVERIFIED")
-            return
-        native_restored = True
 
         # -- walk
         mark("walk_start")
@@ -6022,6 +6085,29 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
                 return save_native_state_with_focus_recovery(
                     sender, native, focus, check, since_launch)
 
+            def read_pre_save_state():
+                """Pre-save state; in combat -> the protected combat_quiet path, then re-read.
+
+                One bounded quiet attempt; a second in-combat reading is returned
+                as is, so the save-check stays UNVERIFIED (never forced).
+                """
+                first = read_save_check_state()
+                if not (isinstance(first, dict) and first.get("in_combat") is True):
+                    return first
+                quiet = {"before": first}
+                res["save_check_combat_quiet"] = quiet
+                try:
+                    quiet["reply"] = native.request(
+                        "combat_quiet", guard=_native_poll_guard(ui_sender.guard))
+                except (NativeQAError, OSError, ValueError) as exc:
+                    quiet["error"] = str(exc)
+                    return first
+                sleep_quiet = time.sleep
+                sleep_quiet(1.0)
+                after = read_save_check_state()
+                quiet["after_in_combat"] = (after or {}).get("in_combat") if isinstance(after, dict) else None
+                return after
+
             checks = (evidence.get("calibration") or {}).get("checks") or {}
             closed_world_reference = {
                 "source": "world_qa_final", "pid": state["pid"],
@@ -6038,7 +6124,7 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
                 load_frame=loading_sample,
                 closed_world_reference=closed_world_reference,
                 run_dir=run_dir, launched_at=state["launched"],
-                pre_save_state=read_save_check_state, pre_save_restored=True,
+                pre_save_state=read_pre_save_state, pre_save_restored=False,
                 post_load_state=read_save_check_state, history_checkpoint=history_checkpoint)
             res["save_check"] = outcome
             if outcome["status"] != "PASS" and res["status"] != "CRASH":
@@ -6062,6 +6148,18 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
                     return
                 finish("UI_MENU_CLOSE_UNVERIFIED")
                 return
+        # Full native restore after the save-check and the MCM pages (T22).
+        try:
+            restored = native.restore(alive=lambda: state["pid"] in st.skyrim_pids())
+        except (NativeQAError, OSError, ValueError) as exc:
+            restored = {"status": "UNVERIFIED", "error": str(exc)}
+        res["qa_player_restore"] = restored
+        native_restored = True
+        if restored["status"] != "VERIFIED":
+            if check():
+                return
+            finish("QA_PLAYER_RESTORE_UNVERIFIED", status="UNVERIFIED")
+            return
         if visual_checks and res["status"] == "PASS":
             # Only the action-specific, explicitly recorded native absence
             # exceptions are acceptable; an image/model UNVERIFIED is never PASS.

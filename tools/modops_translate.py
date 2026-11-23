@@ -860,6 +860,10 @@ _TWEEN_MENU_NAME = re.compile(
 # exception in modops_uiqa instead.
 PEX_NOTIFICATIONS = {
     "pdgaxp_playerscript": ("PDGAXP Initialised!",),
+    # DynDOLOD start notification (T22): the Quest script shows the literal when the DLL
+    # returns no last message; the Resources master script shows it unconditionally.
+    "sheson_dyndolod_quest": ("DynDOLOD successfully initialized",),
+    "sheson_dyndolod_master": ("DynDOLOD successfully initialized",),
 }
 _PEX_MAGIC = bytes((0xFA, 0x57, 0xC0, 0xDE))
 

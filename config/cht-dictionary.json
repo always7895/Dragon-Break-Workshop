@@ -4333,6 +4333,7 @@
     "Verbose": "詳細記錄",
     "Check this option to see additional information during loader work.": "勾選以在設定載入時輸出更多資訊。",
     "PDGAXP Initialised!": "PDGAXP 已初始化！",
+    "DynDOLOD successfully initialized": "DynDOLOD 已成功初始化",
     "MCM: Registered": "MCM：已註冊",
     "new menu(s).": "個新選單。"
   }

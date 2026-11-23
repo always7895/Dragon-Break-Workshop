@@ -26,6 +26,13 @@ namespace
     constexpr auto kTimeout = std::chrono::seconds(180);
     constexpr auto kMenuSettle = std::chrono::milliseconds(2500);  // console held back after the menu renders
     constexpr auto kCommand = "coc riverwood";
+    // Fixed QA spot on the open Riverwood road (Tamriel cell 4,-12): the road runs
+    // west to east at y about -47080 (the cell centre lies on it); nothing stands within 200 units of the
+    // line for 400 units west of the spot, so the zoomed-out camera has a clear view.
+    // Skyrim heading 0 = north, pi/2 = east: the player faces east along the road.
+    constexpr float kSpotX = 18450.0f, kSpotY = -47085.0f, kSpotZ = -100.0f;
+    constexpr float kSpotYaw = 1.5707964f;
+    constexpr float kSpotMaxSourceDistance = 3000.0f;
     constexpr auto kCommandEntry = "_global.Console.ConsoleInstance.CommandEntry.text";
 
     enum class Phase : std::uint8_t {
@@ -680,6 +687,24 @@ namespace
             // ok = accepted, NOT a proof of calm. Python requires fresh
             // in_combat=false, camera XOR and four fast state replies.
         }
+        else if (ready && protectionVerified && command == "spot") {
+            // VERIFY-only: put the protected disposable player on the fixed open
+            // road spot facing along the road. Refused far from the spot (wrong
+            // world) or while paused; Python reads the position back from state.
+            auto* cell = player->GetParentCell();
+            const float dx = player->GetPositionX() - kSpotX, dy = player->GetPositionY() - kSpotY;
+            ok = original.captured && !original.restoreRequested &&
+                 RE::PlayerCharacter::IsGodMode() && !ui->GameIsPaused() &&
+                 cell && cell->IsExteriorCell() &&
+                 std::sqrt(dx * dx + dy * dy) < kSpotMaxSourceDistance;
+            if (ok) {
+                player->SetPosition(RE::NiPoint3(kSpotX, kSpotY, kSpotZ), true);
+                player->SetAngle(RE::NiPoint3(0.0f, 0.0f, kSpotYaw));
+                Log("QA_SPOT_REQUESTED");
+            } else {
+                Log("QA_SPOT_REFUSED");
+            }
+        }
         else if (ready && protectionVerified && command == "healing") {
             ok = original.captured && !player->IsInCombat() && Healing() && Slot(true);
             if (ok) {
@@ -723,7 +748,7 @@ namespace
         const float pitch = ready ? player->GetAngleX() : 0.0f;
         const auto stamina = ReadStamina(ready ? player : nullptr);
         const auto body = fmt::format(
-            R"({{"schema":"modops.qa-control.v1","pid":{},"request_id":"{}","command":"{}","ok":{},"ready":{},"protected":{},"tutorials_disabled":{},"sword_right":{},"left_empty":{},"flames_left":{},"in_combat":{},"third_person":{},"first_person":{},"weapon_drawn":{},"sprinting":{},"running":{},"sprint_scan":{},"moving_forward":{},"walking":{},"sneaking":{},"swimming":{},"sitting":{},"staggered":{},"control_map_present":{},"movement_controls_enabled":{},"ready_weapon_input_enabled":{},"jump_input_enabled":{},"sprint_input_enabled":{},"stamina_valid":{},"stamina_current":{},"stamina_max":{},"blocking":{},"casting_flames":{},"attack_state":{},"pitch":{},"aim_actor":{},"aim_known":{},"bindings_standard":{},"equipment_restored":{},"restored":{},"menu_blocked":{},"original_protected":{},"original_tutorials":{},"original_right":{},"original_left":{},"bow_right":{},"arrow_current":{},"healing_left":{},"casting_healing":{},"book_available":{},"activate_safe":{},"shout_ready":{},"book_menu_open":{},"inventory_menu_open":{},"magic_menu_open":{},"map_menu_open":{},"stats_menu_open":{},"journal_menu_open":{},"shout_equipped":{},"container_menu_open":{},"shield_worn":{},"activate_issued":{}}})",
+            R"({{"schema":"modops.qa-control.v1","pid":{},"request_id":"{}","command":"{}","ok":{},"ready":{},"protected":{},"tutorials_disabled":{},"sword_right":{},"left_empty":{},"flames_left":{},"in_combat":{},"third_person":{},"first_person":{},"weapon_drawn":{},"sprinting":{},"running":{},"sprint_scan":{},"moving_forward":{},"walking":{},"sneaking":{},"swimming":{},"sitting":{},"staggered":{},"control_map_present":{},"movement_controls_enabled":{},"ready_weapon_input_enabled":{},"jump_input_enabled":{},"sprint_input_enabled":{},"stamina_valid":{},"stamina_current":{},"stamina_max":{},"blocking":{},"casting_flames":{},"attack_state":{},"pitch":{},"aim_actor":{},"aim_known":{},"bindings_standard":{},"equipment_restored":{},"restored":{},"menu_blocked":{},"original_protected":{},"original_tutorials":{},"original_right":{},"original_left":{},"bow_right":{},"arrow_current":{},"healing_left":{},"casting_healing":{},"book_available":{},"activate_safe":{},"shout_ready":{},"book_menu_open":{},"inventory_menu_open":{},"magic_menu_open":{},"map_menu_open":{},"stats_menu_open":{},"journal_menu_open":{},"shout_equipped":{},"container_menu_open":{},"shield_worn":{},"activate_issued":{},"pos_x":{},"pos_y":{},"pos_z":{},"yaw":{}}})",
             ::GetCurrentProcessId(), id, command, ok, ready, RE::PlayerCharacter::IsGodMode(),
             tutorials && !tutorials->GetBool(), ready && player->GetEquippedObject(false) == Sword(),
             ready && !player->GetEquippedObject(true), ready && player->GetEquippedObject(true) == Flames(),
@@ -757,7 +782,9 @@ namespace
             ready && QAShout() && player->GetCurrentShout() == QAShout() && player->HasShout(QAShout()),
             ui && ui->IsMenuOpen(RE::ContainerMenu::MENU_NAME),
             ready && QAShield() && player->GetWornArmor(QAShield()->GetFormID()) != nullptr,
-            qaActivateIssued);
+            qaActivateIssued,
+            ready ? player->GetPositionX() : 0.0f, ready ? player->GetPositionY() : 0.0f,
+            ready ? player->GetPositionZ() : 0.0f, ready ? player->GetAngleZ() : 0.0f);
         return { id, command, body, ok, seen, queued, run };
     }
     void PostControl() {
@@ -779,7 +806,7 @@ namespace
             command != "bow" && command != "healing" && command != "book" &&
             command != "open_book" && command != "equipment_restore" && command != "restore" &&
             command != "shout" && command != "equip" && command != "activate" &&
-            command != "combat_quiet") return;
+            command != "combat_quiet" && command != "spot") return;
         static std::string seenId;
         static Clock::time_point seenAt{};
         static Clock::time_point pendingNoticeAt{};

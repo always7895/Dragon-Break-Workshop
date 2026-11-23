@@ -542,13 +542,18 @@ def run_ui_checks(sender, native, capture, *, judge=modops_vision.judge,
         # The first Up key only highlights SKILLS on the four-way tween menu.
         # The previous build photographed that tween as the perk screen.
         _native_state(sender, native, blocked=False)
-        tap("Tab")
         # Native ready signal: the tween menu pauses the game, so wait (bounded) for it.
+        # A dropped Tab (T22: run 095506 never opened it) is retried once; the
+        # retry only happens after a fresh native read shows no menu is open.
         tween_open = False
-        for _ in range(16):
-            sleep(.25)
-            if _native_state(sender, native).get("menu_blocked") is True:
-                tween_open = True
+        for attempt in range(2):
+            tap("Tab")
+            for _ in range(16):
+                sleep(.25)
+                if _native_state(sender, native).get("menu_blocked") is True:
+                    tween_open = True
+                    break
+            if tween_open:
                 break
         tap("Up")
         sleep(.35)
@@ -616,7 +621,9 @@ def run_ui_checks(sender, native, capture, *, judge=modops_vision.judge,
         if not opened:
             report_missing("book","NATIVE_BOOK_MENU_NOT_OPEN")
             return
-        sleep(.5)  # let the page text render before the photograph
+        # The 3D book opening animation runs ~1.5 s: a frame at 0.5 s showed the
+        # book floating with unreadable pages (T22, run 095506).
+        sleep(1.8)
         check_menu("book")
         if not close_menu("book"):
             raise RuntimeError("UI_CLOSE_UNVERIFIED:book")
