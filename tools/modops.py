@@ -25,6 +25,7 @@ import shutil
 import stat
 import struct
 import subprocess
+NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)  # console children never open a window
 import sys
 import tempfile
 import time
@@ -601,7 +602,7 @@ def ensure_7zip(ctx: Context):
     out.mkdir(parents=True, exist_ok=True)
     # Windows 11's bsdtar/libarchive can extract 7z without installing anything.
     result = subprocess.run(["tar", "-xf", str(archive), "-C", str(out)],
-                            capture_output=True, text=True, timeout=120, check=False)
+                            capture_output=True, text=True, timeout=120, check=False, creationflags=NO_WINDOW)
     if result.returncode:
         raise ModopsError("portable 7-Zip extraction failed; install 7-Zip and set MODOPS_7Z")
     for name in ("7za.exe", "7z.exe"):
@@ -776,7 +777,7 @@ def extract(archive: Path, out: Path, seven_zip=None):
     if not seven_zip or not Path(seven_zip).is_file():
         raise ModopsError("7-Zip is required to extract 7z/rar archives")
     listing = subprocess.run([str(seven_zip), "l", "-slt", "-sccUTF-8", "--", str(archive)],
-                             capture_output=True, encoding="utf-8", errors="strict", timeout=600)
+                             capture_output=True, encoding="utf-8", errors="strict", timeout=600, creationflags=NO_WINDOW)
     # Windows communicate may lose a decoding error in its reader thread,
     # returning None. Missing decoded streams must never permit publication.
     if listing.stdout is None or listing.stderr is None:
@@ -788,7 +789,7 @@ def extract(archive: Path, out: Path, seven_zip=None):
     with tempfile.TemporaryDirectory(prefix="modops-archive-") as temp:
         stage = Path(temp)
         result = subprocess.run([str(seven_zip), "x", "-y", "-sccUTF-8", f"-o{stage}", "--", str(archive)],
-                                capture_output=True, encoding="utf-8", errors="strict", timeout=600)
+                                capture_output=True, encoding="utf-8", errors="strict", timeout=600, creationflags=NO_WINDOW)
         if result.stdout is None or result.stderr is None:
             raise ModopsError("7-Zip extraction output is not valid UTF-8")
         if result.returncode:
@@ -1536,7 +1537,7 @@ def repair_mod_acls(ctx: Context):
     for root in roots:
         try:
             result = subprocess.run(["icacls", str(root), "/reset", "/T", "/C", "/Q"],
-                                    capture_output=True, text=True, errors="replace", check=False)
+                                    capture_output=True, text=True, errors="replace", check=False, creationflags=NO_WINDOW)
             codes[root.name] = result.returncode
         except OSError as exc:
             print(f"[acl] warning: reset failed for {root}: {exc}")
@@ -3375,7 +3376,7 @@ def skyrim_running():
     if os.name != "nt":
         return False
     result = subprocess.run(["tasklist", "/FI", "IMAGENAME eq SkyrimSE.exe", "/NH"],
-                            capture_output=True, text=True, timeout=15)
+                            capture_output=True, text=True, timeout=15, creationflags=NO_WINDOW)
     return "skyrimse.exe" in result.stdout.lower()
 
 
@@ -3753,7 +3754,7 @@ def build_identity():
     def git(*cmd):
         try:
             done = subprocess.run(["git", "-C", str(ROOT), *cmd], capture_output=True,
-                                  text=True, timeout=20)
+                                  text=True, timeout=20, creationflags=NO_WINDOW)
             return done.stdout.strip() if done.returncode == 0 else None
         except (OSError, subprocess.SubprocessError):
             return None
@@ -4458,6 +4459,7 @@ def generate_cht_fill(ctx):
         reports_existed = reports_dir.is_dir()
         previous = temp / "previous"
         moved = published = separator_created = False
+        swap_mode = None
         try:
             if new_separator is not None:
                 new_separator.mkdir()
@@ -4466,13 +4468,17 @@ def generate_cht_fill(ctx):
                 write_text(new_separator / "meta.ini", "[General]\ncategory=0\n")
             if not cached:
                 if output.exists():
-                    output.rename(previous)
-                    moved = True
-                package.rename(output)
+                    swap_mode = _swap_fill_dir(output, package, previous)
+                    moved = swap_mode == "swap"
+                else:
+                    swap_mode = "swap"
+                if swap_mode == "swap":
+                    package.rename(output)
                 published = True
                 reports_dir.mkdir(parents=True, exist_ok=True)
                 for report in report_names:
                     write_text(reports_dir / report, (reports / report).read_text(encoding="utf-8"))
+                check_cht_fill_receipt(output, "after-update")
             for filename, text in profile_updates.items():
                 write_text(ctx.profile_dir / filename, text)
             if separator_created:
@@ -4491,7 +4497,9 @@ def generate_cht_fill(ctx):
                     path.write_bytes(data)
             if not reports_existed and reports_dir.is_dir() and not any(reports_dir.iterdir()):
                 reports_dir.rmdir()
-            if published:
+            if published and swap_mode == "inplace":
+                _sync_fill_dir(previous, output)
+            elif published:
                 _rmtree(output)
             if moved:
                 previous.rename(output)
@@ -4504,6 +4512,244 @@ def generate_cht_fill(ctx):
             raise
         print("[cht] " + ("current" if cached else "generated") + f": {len(plugins)} fill plugin(s)")
         return {"cached": cached, "plugins": plugins}
+
+
+_WINDOWS_DEVICE_NAMES = frozenset(["con", "prn", "aux", "nul", "conin$", "conout$"]
+                                  + [f"com{n}" for n in range(1, 10)] + [f"lpt{n}" for n in range(1, 10)])
+
+
+def _is_windows_device_segment(part):
+    stem = part.split(".", 1)[0].rstrip(" .").casefold()
+    return stem in _WINDOWS_DEVICE_NAMES
+
+
+def _fill_output_unsafe(output, rel):
+    """Reason string when the output path is a link, escapes the fill root or is not a regular file."""
+    current = output
+    for part in rel.split("/"):
+        current = current / part
+        try:
+            info = os.lstat(current)
+        except OSError:
+            return None  # absent: reported as MISSING by the hash pass
+        if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & 0x400:
+            return "link or reparse point in path"
+    if not stat.S_ISREG(info.st_mode):
+        return "not a regular file"
+    try:
+        Path(os.path.realpath(current)).relative_to(os.path.realpath(output))
+    except ValueError:
+        return "resolves outside the fill folder"
+    return None
+
+
+def cht_fill_receipt_mismatches(output, outputs=None, phase=None):
+    """Receipt-listed output files whose bytes on disk differ from the receipt hash.
+
+    Returns [] when the fill folder or its receipt is absent (nothing owned to check).
+    A caller that already validated the receipt passes its outputs so the file is read once.
+    """
+    output = Path(output)
+    if outputs is None:
+        try:
+            receipt = load_json(output / ".modops-cht-fill.json")
+        except (OSError, ValueError):
+            return []
+        outputs = receipt.get("outputs") if isinstance(receipt, dict) else None
+        if not isinstance(outputs, dict):
+            return []
+    bad = []
+    for rel, expected in sorted(outputs.items()):
+        path = output / rel
+        if phase is not None:
+            try:
+                reason = _fill_output_unsafe(output, rel)
+            except (OSError, ValueError) as exc:
+                reason = f"path check failed ({type(exc).__name__})"
+            if reason:
+                raise ModopsError(f"CHT_FILL_RECEIPT_INVALID[{phase}]: {rel}: {reason}")
+        try:
+            actual = sha256(path)
+            info = path.stat()
+            detail = f"size={info.st_size} mtime={dt.datetime.fromtimestamp(info.st_mtime).isoformat(timespec='seconds')} nlink={info.st_nlink}"
+        except OSError as exc:
+            actual, detail = "MISSING", type(exc).__name__
+        if actual != expected:
+            bad.append({"path": rel, "expected": expected, "actual": actual, "detail": detail})
+    return bad
+
+
+def cht_fill_enabled(profile_dir):
+    """True when the profile modlist enables the CHT fill mod."""
+    try:
+        rows = (Path(profile_dir) / "modlist.txt").read_text(encoding="utf-8-sig").splitlines()
+    except FileNotFoundError:
+        return False
+    except (OSError, ValueError) as exc:
+        raise ModopsError(f"CHT_FILL_RECEIPT_INVALID: modlist.txt unreadable, fill enabled state unknown ({type(exc).__name__})")
+    return any(row.strip()[:1] == "+" and row.strip()[1:].strip().casefold() == "modops - cht fill"
+               for row in rows)
+
+
+def check_cht_fill_receipt(output, phase, enabled=False):
+    """Fail closed when disk and receipt disagree.
+
+    A fill folder that exists, or a fill enabled in the profile, must carry a valid owned
+    receipt with a non-empty output list (CHT_FILL_RECEIPT_INVALID). Otherwise nothing is checked.
+    """
+    output = Path(output)
+    outputs = None
+    if enabled or output.exists():
+        try:
+            receipt = load_json(output / ".modops-cht-fill.json")
+        except (OSError, ValueError) as exc:
+            raise ModopsError(f"CHT_FILL_RECEIPT_INVALID[{phase}]: receipt missing or unreadable ({type(exc).__name__})")
+        outputs = receipt.get("outputs") if isinstance(receipt, dict) else None
+        if (not isinstance(receipt, dict) or receipt.get("schema") != "modops.cht-fill-receipt.v1"
+                or receipt.get("mod") != "ModOps - CHT Fill" or not isinstance(outputs, dict) or not outputs):
+            raise ModopsError(f"CHT_FILL_RECEIPT_INVALID[{phase}]: receipt is malformed, not owned or lists no files")
+        for rel, digest in outputs.items():
+            parts = rel.replace("\\", "/").split("/") if isinstance(rel, str) else []
+            if (not isinstance(rel, str) or not rel or "\\" in rel or ":" in rel
+                    or any(ord(ch) < 32 for ch in rel) or rel.startswith("/")
+                    or any(part in ("", ".", "..") or _is_windows_device_segment(part) for part in parts)
+                    or not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest)):
+                raise ModopsError(f"CHT_FILL_RECEIPT_INVALID[{phase}]: unsafe or malformed receipt entry")
+    bad = cht_fill_receipt_mismatches(output, outputs, phase if outputs is not None else None)
+    if bad:
+        shown = "; ".join(f"{row['path']} expected={row['expected'][:12]} actual={row['actual'][:12]} "
+                          f"({row['detail']})" for row in bad[:5])
+        raise ModopsError(f"CHT_FILL_RECEIPT_MISMATCH[{phase}]: {len(bad)} file(s) differ from the receipt: {shown}")
+
+
+FILL_LOCK_RETRIES = 4
+FILL_LOCK_DELAY = 0.5
+
+
+class FillLockedError(ModopsError):
+    """The enabled fill folder is locked and could not be updated in place."""
+
+
+def _is_lock_error(exc):
+    return isinstance(exc, PermissionError) or getattr(exc, "winerror", None) in (5, 32)
+
+
+def _find_lock_holders(folder):
+    """Best-effort Restart Manager query; returns ["name pid=N", ...] or []."""
+    if os.name != "nt":
+        return []
+    try:
+        from ctypes import wintypes
+
+        class UNIQUE(ctypes.Structure):
+            _fields_ = [("pid", wintypes.DWORD), ("lo", wintypes.DWORD), ("hi", wintypes.DWORD)]
+
+        class INFO(ctypes.Structure):
+            _fields_ = [("proc", UNIQUE), ("app", wintypes.WCHAR * 256),
+                        ("svc", wintypes.WCHAR * 64), ("kind", wintypes.DWORD),
+                        ("status", wintypes.ULONG), ("session", wintypes.DWORD),
+                        ("restartable", wintypes.BOOL)]
+
+        rm = ctypes.WinDLL("rstrtmgr")
+        handle = wintypes.DWORD()
+        key = ctypes.create_unicode_buffer(33)
+        if rm.RmStartSession(ctypes.byref(handle), 0, key):
+            return []
+        try:
+            paths = [str(folder)] + [str(p) for p in sorted(p for p in Path(folder).rglob("*") if p.is_file())[:2000]]
+            array = (wintypes.LPCWSTR * len(paths))(*paths)
+            if rm.RmRegisterResources(handle, len(paths), array, 0, None, 0, None):
+                return []
+            needed, count, reasons = wintypes.UINT(), wintypes.UINT(8), wintypes.DWORD()
+            infos = (INFO * 8)()
+            status = rm.RmGetList(handle, ctypes.byref(needed), ctypes.byref(count), infos,
+                                  ctypes.byref(reasons))
+            if status not in (0, 234):
+                return []
+            return [f"{infos[i].app} pid={infos[i].proc.pid}"
+                    for i in range(min(count.value, needed.value, 8)) if infos[i].proc.pid]
+        finally:
+            rm.RmEndSession(handle)
+    except Exception:
+        return []
+
+
+def _retry_locked(action):
+    """Run action(); retry a bounded number of times on a transient sharing lock."""
+    for attempt in range(FILL_LOCK_RETRIES * 2):
+        try:
+            return action()
+        except OSError as exc:
+            if not _is_lock_error(exc) or attempt == FILL_LOCK_RETRIES * 2 - 1:
+                raise
+            time.sleep(FILL_LOCK_DELAY)
+
+
+def _put_file(source, dest):
+    temp = dest.with_name(dest.name + ".modops-new")
+    try:
+        shutil.copyfile(source, temp)
+        try:
+            _retry_locked(lambda: os.replace(temp, dest))
+        except OSError as exc:
+            if not _is_lock_error(exc):
+                raise
+            # Replace needs delete access; a holder that shares only read/write
+            # still allows overwriting the bytes in place.
+            _retry_locked(lambda: shutil.copyfile(source, dest))
+    finally:
+        with contextlib.suppress(OSError):
+            temp.unlink()
+
+
+def _sync_fill_dir(source, target):
+    """Make target hold exactly source's files (hash-verified), in place."""
+    wanted = {p.relative_to(source).as_posix(): p for p in Path(source).rglob("*") if p.is_file()}
+    target = Path(target)
+    for rel, path in wanted.items():
+        dest = target / rel
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        _put_file(path, dest)
+    for path in sorted((p for p in target.rglob("*") if p.is_file()), reverse=True):
+        if path.relative_to(target).as_posix() not in wanted:
+            _retry_locked(path.unlink)
+    for path in sorted((p for p in target.rglob("*") if p.is_dir()), reverse=True):
+        if not any(path.iterdir()):
+            with contextlib.suppress(OSError):
+                path.rmdir()
+    found = {p.relative_to(target).as_posix(): p for p in target.rglob("*") if p.is_file()}
+    if set(found) != set(wanted) or any(sha256(found[k]) != sha256(wanted[k]) for k in wanted):
+        raise ModopsError("in-place fill update failed hash verification")
+
+
+def _swap_fill_dir(output, package, previous):
+    """Replace the fill folder; survive a locked folder. Returns "swap" or "inplace"."""
+    last = None
+    for attempt in range(FILL_LOCK_RETRIES):
+        try:
+            output.rename(previous)
+            return "swap"
+        except OSError as exc:
+            if not _is_lock_error(exc):
+                raise
+            last = exc
+            time.sleep(FILL_LOCK_DELAY)
+    holders = _find_lock_holders(output)
+    print("[cht] warning: fill folder locked (" + (", ".join(holders) or "holder unknown")
+          + "); updating in place")
+    try:
+        shutil.copytree(output, previous)
+        _sync_fill_dir(package, output)
+    except Exception as exc:
+        with contextlib.suppress(Exception):
+            if previous.is_dir():
+                _sync_fill_dir(previous, output)
+        raise FillLockedError(
+            "CHT_FILL_STALE_LOCKED: previous fill kept; lock holder "
+            + (", ".join(holders) or "unknown") + f"; {last}; in-place: {exc}") from exc
+    print("[cht] CHT_FILL_INPLACE_LOCKED: fill updated in place, holder "
+          + (", ".join(holders) or "unknown"))
+    return "inplace"
 
 
 def deactivate_stale_cht_fill(ctx):
@@ -4625,7 +4871,7 @@ def repair_cht_fill_private_acl(ctx, *, runner=None, detector=None,
             return False
         result = (runner or subprocess.run)(
             [str(executable), str(folder), "/reset", "/T", "/Q"],
-            capture_output=True, text=True, timeout=60, check=False)
+            capture_output=True, text=True, timeout=60, check=False, creationflags=NO_WINDOW)
         if result.returncode:
             raise OSError(f"icacls exit {result.returncode}: {result.stderr[-300:]}")
     except Exception as exc:
@@ -4635,11 +4881,29 @@ def repair_cht_fill_private_acl(ctx, *, runner=None, detector=None,
     return True
 
 
+def localize_compare_equipment(ctx):
+    """Translate the overwrite copy of Compare Equipment NG's text file (a fill mod cannot)."""
+    import modops_translate as tr
+    try:
+        count = tr.localize_compare_equipment_ini(
+            ctx.mo2, ctx.profile_dir / "modops-translate")
+    except OSError as exc:
+        print("[cht] warning: Compare Equipment text not localised: " + type(exc).__name__)
+        return 0
+    if count:
+        print(f"[cht] Compare Equipment NG text localised: {count} value(s)")
+    return count
+
+
 def go_cht_fill(ctx):
+    localize_compare_equipment(ctx)
     try:
         return generate_cht_fill(ctx)
     except Exception as exc:
         print(f"[cht] warning: fill generation failed: {exc}")
+        if isinstance(exc, FillLockedError) or _is_lock_error(exc):
+            print("[cht] warning: CHT_FILL_STALE_LOCKED: previous fill kept enabled")
+            return None
         try:
             disabled = deactivate_stale_cht_fill(ctx)
             if disabled is None:
@@ -5640,6 +5904,8 @@ def run_go(args):
         print("[capacity] post-translation read-only winner count")
         post_cht_capacity_gate(ctx, capacity, entries)
         entries, synthesis_result = apply_synthesis(ctx, entries, synthesis)
+        check_cht_fill_receipt(ctx.mo2 / "mods" / "ModOps - CHT Fill", "after-synthesis",
+                               cht_fill_enabled(ctx.profile_dir))
         if _synthesis_configured(synthesis):
             write_json(ctx.profile_dir / "modops-synthesis-status.json", synthesis_result)
             refresh_grass()
@@ -5718,7 +5984,14 @@ def run_go(args):
             print("[fastpath] prelaunch seal refused: " + type(exc).__name__)
     # Single SKSE request in all go modes. Once QA starts, no regeneration,
     # soak, recovery retry or plain-profile final boot can change the inputs.
+    fill_folder = ctx.mo2 / "mods" / "ModOps - CHT Fill"
+    check_cht_fill_receipt(fill_folder, "before-launch", cht_fill_enabled(ctx.profile_dir))
     outcome = run_one_game_stage(ctx, args, entries)
+    try:
+        check_cht_fill_receipt(fill_folder, "after-game", cht_fill_enabled(ctx.profile_dir))
+    except ModopsError as exc:
+        print("[cht] " + str(exc))
+        return 1
     if outcome == 0 and ctx._go_report["mode"] == "VERIFY":
         try:
             from modops_fastpath import seal as fastpath_seal

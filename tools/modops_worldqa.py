@@ -80,8 +80,15 @@ SAMPLE_EVERY = 15        # seconds between CPU / log-size calibration samples wh
 DUMP_WAIT = 20           # seconds to wait for the Crash Logger thread dump after its hotkey
 HOLD_SLICE_MS = 100      # a held key re-checks the foreground guard at least this often
 NATIVE_REQUEST_TIMEOUT_S = 6.0
+NATIVE_RERUN_ERRORS = ("NATIVE_REPLY_TIMEOUT", "NATIVE_REQUEST_PUBLISH_TIMEOUT")
 ACTION_QA_BUDGET_S = 300.0  # fail-closed 5-minute cap; normal native replies much faster
+CAMERA_JUDGED_GROUPS = ("third_person", "jump_sprint", "draw_sword", "light_attacks",
+                         "power_attack", "block", "flames")
+CAMERA_RECHECK_GROUPS = ("third_person", "jump_sprint", "light_attacks", "power_attack", "block")  # safe to repeat in place
+THIRD_PERSON_ZOOM_DETENTS = 12   # QA-only camera zoom-out (two bounded wheel calls), restored later
 SPRINT_OBSERVE_S = 9.5
+SPRINT_RETAP_S = 1.5     # native-moving but not sprinting: re-press the sprint key after this
+SPRINT_MAX_RETAPS = 3
 CRASH_REASONS = {"PROCESS_EXIT", "NEW_CRASH_LOG", "DLL_DIALOG"}
 STUDIO_ROOT = Path("D:/AI_Projects/_studio")
 FREEZING = b"VM is freezing..."
@@ -745,7 +752,19 @@ class InputSender:
             raise ValueError("invalid sprint scan code")
         self._press([SCAN["W"], sprint_scan], hold_ms, during, lead_ms=300, until=until)
 
-    def button(self, name, hold_ms=80, *, during=None):
+    def retap(self, code, gap_ms=120):
+        """Release and press one already-held key again (sprint start is press-edge driven)."""
+        if type(code) is not int or not 1 <= code < 0xFF:
+            raise ValueError("invalid scan code")
+        require_desktop_lease("worldqa_scan_retap")
+        self.guard()
+        self._up(code)
+        self._hold(gap_ms)
+        self._trace_scan(code, False)
+        self.sent += 1
+        self._mark_sent()
+
+    def button(self, name, hold_ms=80, *, during=None, first_ms=600):
         pressed = False
         try:
             require_desktop_lease("worldqa_button_down")
@@ -759,7 +778,7 @@ class InputSender:
             self.sent += 1
             self._mark_sent()
             self.guard()
-            first = min(600, hold_ms) if during else hold_ms
+            first = min(first_ms, hold_ms) if during else hold_ms
             self._hold(first)
             if during:
                 during()
@@ -1226,7 +1245,8 @@ def _native_poll_guard(guard):
 class NativeQAControl:
     """Fixed-command, PID/nonce-correlated main-thread bridge; no console text."""
     COMMANDS = {"prepare", "state", "flames", "bow", "healing", "book", "open_book",
-                "shout", "equip", "activate", "equipment_restore", "restore"}
+                "shout", "equip", "activate", "equipment_restore", "restore",
+                "combat_quiet"}
 
     def __init__(self, ctx, pid, *, clock=None, sleep=None):
         self.pid = pid
@@ -1457,9 +1477,20 @@ def protect_qa_player(sender, arrival, capture, *, native=None):
         sender.guard()
         focus_guard = _native_poll_guard(sender.guard)
         reply = native.request("prepare", guard=focus_guard)
-        reply = native.await_state(reply, lambda s: qa_native_ready(s) and s.get("sword_right") is True and
-                                   s.get("left_empty") is True, guard=focus_guard)
-        return dict(result, status="SENT", reason="NATIVE_STATE_VERIFIED", state=reply)
+        # Protection is established before the startup-quiet gate. A hostile
+        # Riverwood spawn can trigger combat between prepare and its readback;
+        # do not reject the *protection* setup before the combat recovery gate
+        # has a chance to run. No action is authorized here: the later strict
+        # native startup gate still requires in_combat=false and camera proof.
+        reply = native.await_state(reply, lambda s:
+            s.get("ok") is True and s.get("ready") is True and
+            s.get("protected") is True and s.get("tutorials_disabled") is True and
+            s.get("bindings_standard") is True and s.get("menu_blocked") is False and
+            s.get("sword_right") is True and s.get("left_empty") is True,
+            guard=focus_guard)
+        reason = ("NATIVE_PROTECTION_VERIFIED_COMBAT_PENDING" if
+                  reply.get("in_combat") is True else "NATIVE_STATE_VERIFIED")
+        return dict(result, status="SENT", reason=reason, state=reply)
     except (NativeQAError, ForegroundLost, OSError) as exc:
         return dict(result, reason="NATIVE_STATE_UNVERIFIED", error=str(exc))
 
@@ -1795,9 +1826,24 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive,
             timed("focus_guard", sender.guard)
         active_guard = held_focus_guard if row["name"] == "jump_sprint" else guard
         active_guard()
-        # Do not capture an actor while the harmful input is held at extreme
-        # safe-away aim; reset pitch first, then acquire the screenshot.
-        pending = None
+        tap = {"at": clock(), "count": 0}
+        def maybe_retap(s):
+            # The sprint press can be ignored when it lands before the game starts
+            # moving (observed: W down 5.89s, sprint 6.22s, first native movement
+            # 6.70s, never sprinting). While natively moving and still not sprinting,
+            # press the held sprint key again; sprinting_true stays mandatory.
+            retap = getattr(sender, "retap", None)
+            scan = row["input"][-1].get("sprint_scan") if row["input"] else None
+            if (not callable(retap) or type(scan) is not int or s.get("moving_forward") is not True
+                    or tap["count"] >= SPRINT_MAX_RETAPS or clock() - tap["at"] < SPRINT_RETAP_S
+                    or clock() >= sprint_deadline - .3):
+                return
+            active_guard()
+            retap(scan)
+            tap["at"], tap["count"] = clock(), tap["count"] + 1
+            row["sprint_retaps"] = tap["count"]
+        # One photograph per action group, taken mid-action while the camera is still
+        # level (the pitch is set once before the group and never driven by feedback).
         def active(s):
             name = row["name"]
             if name == "jump_sprint":
@@ -1806,6 +1852,8 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive,
                 # The mailbox's final read can return a real but late reply.
                 if s.get("sprinting") is True and clock() > sprint_deadline:
                     raise ActionQAError("SPRINT_OBSERVATION_DEADLINE")
+                if s.get("sprinting") is not True:
+                    maybe_retap(s)
                 return s.get("sprinting") is True
             if name == "block":
                 return s.get("blocking") is True
@@ -1815,6 +1863,8 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive,
         row["during"] = state(predicate=active, until=sprint_deadline,
                               retry_timeouts=row["name"] == "jump_sprint", request_guard=active_guard,
                               criterion="sprinting_true" if row["name"] == "jump_sprint" else row["name"] + "_active")
+        if pending is None:
+            pending = start_capture(row["name"])
 
     def level_camera(target_pitch, *, tolerance=.13, current=None):
         """Native-feedback reset before each third-person screenshot.
@@ -1850,6 +1900,16 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive,
         raise ActionQAError("CAMERA_RESET_UNVERIFIED")
 
     def aim_safely():
+        # Preferred: keep the level third-person camera and prove natively that no actor is
+        # under the crosshair (aim_actor False with a known aim). Only when that cannot be
+        # proven do we fall back to looking away, which the camera judge will then reject.
+        first = state()
+        first_pitch = first.get("pitch")
+        if (first.get("aim_known") is True and first.get("aim_actor") is False
+                and type(first_pitch) in (int, float) and math.isfinite(first_pitch)):
+            row["aim_mode"] = "level_clear"
+            return first
+        row["aim_mode"] = "look_away"
         # Allow one wrong-way probe, one move to undo it, and two useful moves.
         max_moves = 4
         dy = -1600
@@ -1966,148 +2026,253 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive,
         row["failing_criterion"] = criterion
         raise NativeQAError("NATIVE_STATE_UNVERIFIED")
 
+    group_names = ("third_person", "jump_sprint", "draw_sword", "light_attacks",
+                   "power_attack", "block", "flames", "sheathe_first_person")
+    regain_focus = getattr(sender, "regain_focus", None)
+    focus_reruns, native_reruns, start_at, initial = {}, {}, 0, None
+    zoom_state = {"detents": 0}
+    result["focus_reruns"] = []
+    result["native_reruns"] = []
+    before_sent = key_trace_start = key_trace_dropped = 0
     try:
-        initial = state()
-        if not (camera_is(initial, first=True) or camera_is(initial, first=False)) or initial.get("weapon_drawn") is not False:
-            raise ActionQAError("INITIAL_CAMERA_OR_SHEATH_UNVERIFIED")
-        previous = get_capture(start_capture("baseline"))
-        result["frame_sequence"].append(previous["path"])
-        for name in ("third_person", "jump_sprint", "draw_sword", "light_attacks",
-                     "power_attack", "block", "flames", "sheathe_first_person"):
-            row = {"name": name, "status": "UNVERIFIED", "input": [], "state_samples": [], "started_s": round(clock()-started, 3)}
-            result["groups"].append(row)
-            pending = None
-            before_sent = sender.sent
-            key_trace_start = len(getattr(sender, "key_events", ()))
-            key_trace_dropped = getattr(sender, "key_events_dropped", 0)
-            current = (state(predicate=qa_native_ready, retry_timeouts=True, request_guard=camera_guard,
-                             criterion="native_ready") if name == "third_person" else state())
-            if name == "third_person":
-                current = set_camera(current, first=False)
-                # Default Skyrim third-person zoom crops feet at 1280x720.
-                # Pull back only in game world; native+model proof is mandatory.
-                if callable(getattr(sender, "wheel", None)):
-                    guard()
-                    sender.wheel(-3)
-                    sleep(.3)
-                    current = state()
-                    row["zoom_out_detents"] = 3
-            elif name == "jump_sprint":
-                # A key held while its group is masked may acquire its event
-                # name later, without supplying the down edge that starts it.
-                # From the first safe sample, charge every subsequent native
-                # read to one allowance. Only the physical Space hold and the
-                # one-second landing interval are excluded before the chord.
-                deadline = min(started + ACTION_QA_BUDGET_S, clock() + SPRINT_OBSERVE_S)
-                locomotion_permission("jump_input_enabled", deadline, current)
-                # key() rechecks the deadline after its foreground/health guard.
-                key("Space", 150, until=min(started + ACTION_QA_BUDGET_S, deadline + .15))
-                land_at = clock() + 1
-                deadline = min(started + ACTION_QA_BUDGET_S, deadline + 1.15)
-                binding = locomotion_permission("sprint_input_enabled", deadline)
-                if clock() < land_at:
-                    sleep(land_at - clock())
-                    binding = locomotion_permission("sprint_input_enabled", deadline)
-                sprint_scan = binding.get("sprint_scan")
-                if (type(sprint_scan) is not int or not 1 <= sprint_scan < 0xFF or
-                        sprint_scan in (SCAN["W"], SCAN["Space"], SCAN["R"], SCAN["F"])):
-                    raise ActionQAError("SPRINT_BINDING_UNVERIFIED")
-                guard()
-                sprint_observe_s = deadline - clock()
-                if sprint_observe_s <= 0:
-                    raise ActionQAError("ACTION_OBSERVATION_DEADLINE")
-                row["input"].append({"forward_scan": SCAN["W"], "sprint_scan": sprint_scan,
-                                     "forward_lead_ms": 300, "hold_ms": 2000,
-                                     "observe_limit_ms": int(1000 * sprint_observe_s)})
-                sender.sprint(sprint_scan, 2000, during=held, until=deadline)
-                completion_safety()
-                if (row.get("during") or {}).get("sprinting") is not True:
-                    raise ActionQAError("SPRINT_STATE_UNVERIFIED")
-            elif name == "draw_sword":
-                current = set_weapon_drawn(current, drawn=True)
-            elif name in ("light_attacks", "power_attack", "block", "flames"):
-                row["aim"] = aim_safely()
-                if current.get("sword_right") is not True or current.get("left_empty") is not True:
-                    raise ActionQAError("SWORD_BLOCK_SETUP_UNVERIFIED")
-                if name == "flames":
-                    current = state("flames", lambda s: s.get("flames_left") is True and s.get("sword_right") is True)
-                    row["equipment"] = current
-                if name == "light_attacks":
-                    button("left", 80, during=False)
-                    sleep(.6)
-                    button("left", 100)
-                elif name == "power_attack":
-                    button("left", 1400)
-                else:
-                    button("right", 1800 if name == "flames" else 1000)
-                during = row.get("during") or {}
-                if name in ("light_attacks", "power_attack") and not (
-                        type(during.get("attack_state")) is int and during["attack_state"] > 0):
-                    raise ActionQAError("ATTACK_STATE_UNVERIFIED")
-                if name == "block" and during.get("blocking") is not True:
-                    raise ActionQAError("BLOCK_STATE_UNVERIFIED")
-                if name == "flames" and during.get("casting_flames") is not True:
-                    raise ActionQAError("CAST_STATE_UNVERIFIED")
-            else:
-                current = set_weapon_drawn(current, drawn=False)
-                current = set_camera(current, first=True)
-                row["aim_restored"] = level_camera(initial.get("pitch"), tolerance=.12)
-            if name != "sheathe_first_person":
-                level = level_camera(initial.get("pitch"), current=row.get("during") or current)
-                if (level.get("third_person") is not True or
-                        abs(level["pitch"] - initial["pitch"]) > .13):
-                    raise ActionQAError("THIRD_PERSON_LEVEL_UNVERIFIED")
-                row["camera_level"] = {"third_person": level["third_person"],
-                                       "pitch": level["pitch"],
-                                       "target_pitch": initial["pitch"]}
-            if name != "sheathe_first_person" and callable(getattr(sender, "wheel", None)):
-                # Camera easing must settle after the real hardware zoom/pitch move.
-                # Fake offline clocks and old native sprint deadlines stay unchanged.
-                sleep(.2)
-            frame = get_capture(pending or start_capture(name))
-            row["screenshot"] = frame
-            result["frame_sequence"].append(frame["path"])
-            row["frame_delta"] = grid_luminance_difference(previous["image"], frame["image"])
-            previous = frame
-            guard()
-            row["after"] = state()
-            row["runtime_logs"] = logs()
-            row["inputs_sent"] = sender.sent-before_sent
-            row["key_events"] = [dict(event, t_s=round(event["monotonic_s"]-started, 3))
-                                 for event in getattr(sender, "key_events", ())[key_trace_start:]]
-            row["key_events_dropped"] = getattr(sender, "key_events_dropped", 0)-key_trace_dropped
-            if row["runtime_logs"]["status"] != "PASS":
-                raise ActionQAError("ACTION_RUNTIME_LOGS_"+row["runtime_logs"]["status"], row["runtime_logs"]["status"])
-            if row["frame_delta"] <= 0:
-                raise ActionQAError("ACTION_FRAME_UNCHANGED")
-            row.update(completion_safety())
-            row.update(status="PASS", reason="EXERCISED_OBSERVED_STABILITY", ended_s=round(clock()-started, 3))
-        if defer_equipment_restore:
-            result["equipment_restore"] = {"status": "DEFERRED_TO_FULL_QA"}
-        else:
-            restored = state("equipment_restore", lambda s: s.get("equipment_restored") is True)
-            result["equipment_restore"] = restored
-        result["completion_safety"] = completion_safety()
-        result.update(status="PASS", reason="EXERCISED_OBSERVED_STABILITY")
-    except (ActionQAError, NativeQAError, ForegroundLost, OSError, ValueError, TypeError) as exc:
-        status = exc.status if isinstance(exc, ActionQAError) else "UNVERIFIED"
-        if row is not None:
-            row.update(status=status, reason=str(exc), ended_s=round(clock()-started, 3))
-            row.setdefault("failing_criterion", str(exc))
-            row.setdefault("inputs_sent", sender.sent-before_sent)
-            row["key_events"] = [dict(event, t_s=round(event["monotonic_s"]-started, 3))
-                                 for event in getattr(sender, "key_events", ())[key_trace_start:]]
-            row["key_events_dropped"] = getattr(sender, "key_events_dropped", 0)-key_trace_dropped
-            row.setdefault("process_alive", timed("process_alive", process_alive))
-            row.setdefault("no_new_crash", not timed("health_check", health_check))
-            row.setdefault("window", timed("window_state", window_state))
-            row.setdefault("runtime_logs", logs())
-            if pending and not pending[0].is_alive():
-                frame = pending[1].get("frame")
-                row.setdefault("screenshot", frame)
-                if isinstance(frame, dict) and frame.get("path"):
+        while True:
+            try:
+                if initial is None:
+                    initial = state()
+                    if not (camera_is(initial, first=True) or camera_is(initial, first=False)) or initial.get("weapon_drawn") is not False:
+                        raise ActionQAError("INITIAL_CAMERA_OR_SHEATH_UNVERIFIED")
+                    previous = get_capture(start_capture("baseline"))
+                    result["frame_sequence"].append(previous["path"])
+                for name in group_names[start_at:]:
+                    row = {"name": name, "status": "UNVERIFIED", "input": [], "state_samples": [], "started_s": round(clock()-started, 3)}
+                    if name in native_reruns:
+                        row["attempt"] = 2
+                        row["rerun_reason"] = native_reruns[name]["reason"]
+                    result["groups"].append(row)
+                    pending = None
+                    before_sent = sender.sent
+                    key_trace_start = len(getattr(sender, "key_events", ()))
+                    key_trace_dropped = getattr(sender, "key_events_dropped", 0)
+                    current = (state(predicate=qa_native_ready, retry_timeouts=True, request_guard=camera_guard,
+                                     criterion="native_ready") if name == "third_person"
+                               else state())
+                    if name == "third_person":
+                        current = set_camera(current, first=False)
+                        # Default Skyrim third-person zoom crops feet at 1280x720.
+                        # Pull back only in game world; native+model proof is mandatory.
+                        if callable(getattr(sender, "wheel", None)):
+                            # Known distance for every third-person frame: zoom all the way out
+                            # (the game clamps at its maximum), restored before first person.
+                            for _ in range(THIRD_PERSON_ZOOM_DETENTS // 6):
+                                guard()
+                                sender.wheel(-6)
+                                sleep(.3)
+                            current = state()
+                            row["zoom_out_detents"] = THIRD_PERSON_ZOOM_DETENTS
+                            zoom_state["detents"] = THIRD_PERSON_ZOOM_DETENTS
+                    elif name == "jump_sprint":
+                        # A key held while its group is masked may acquire its event
+                        # name later, without supplying the down edge that starts it.
+                        # From the first safe sample, charge every subsequent native
+                        # read to one allowance. Only the physical Space hold and the
+                        # one-second landing interval are excluded before the chord.
+                        deadline = min(started + ACTION_QA_BUDGET_S, clock() + SPRINT_OBSERVE_S)
+                        locomotion_permission("jump_input_enabled", deadline, current)
+                        # key() rechecks the deadline after its foreground/health guard.
+                        key("Space", 150, until=min(started + ACTION_QA_BUDGET_S, deadline + .15))
+                        land_at = clock() + 1
+                        deadline = min(started + ACTION_QA_BUDGET_S, deadline + 1.15)
+                        binding = locomotion_permission("sprint_input_enabled", deadline)
+                        if clock() < land_at:
+                            sleep(land_at - clock())
+                            binding = locomotion_permission("sprint_input_enabled", deadline)
+                        sprint_scan = binding.get("sprint_scan")
+                        if (type(sprint_scan) is not int or not 1 <= sprint_scan < 0xFF or
+                                sprint_scan in (SCAN["W"], SCAN["Space"], SCAN["R"], SCAN["F"])):
+                            raise ActionQAError("SPRINT_BINDING_UNVERIFIED")
+                        guard()
+                        sprint_observe_s = deadline - clock()
+                        if sprint_observe_s <= 0:
+                            raise ActionQAError("ACTION_OBSERVATION_DEADLINE")
+                        row["input"].append({"forward_scan": SCAN["W"], "sprint_scan": sprint_scan,
+                                             "forward_lead_ms": 300, "hold_ms": 2000,
+                                             "observe_limit_ms": int(1000 * sprint_observe_s)})
+                        sender.sprint(sprint_scan, 2000, during=held, until=deadline)
+                        completion_safety()
+                        if (row.get("during") or {}).get("sprinting") is not True:
+                            raise ActionQAError("SPRINT_STATE_UNVERIFIED")
+                    elif name == "draw_sword":
+                        current = set_weapon_drawn(current, drawn=True)
+                    elif name in ("light_attacks", "power_attack", "block", "flames"):
+                        row["aim"] = aim_safely()
+                        # A flames rerun after a lost foreground starts with the spell already equipped.
+                        left_ready = current.get("left_empty") is True or (
+                            name == "flames" and (name in focus_reruns or name in native_reruns)
+                            and current.get("flames_left") is True)
+                        if current.get("sword_right") is not True or not left_ready:
+                            raise ActionQAError("SWORD_BLOCK_SETUP_UNVERIFIED")
+                        if name == "flames":
+                            current = state("flames", lambda s: s.get("flames_left") is True and s.get("sword_right") is True)
+                            row["equipment"] = current
+                        if name == "light_attacks":
+                            button("left", 80, during=False)
+                            sleep(.6)
+                            button("left", 100)
+                        elif name == "power_attack":
+                            button("left", 1400)
+                        else:
+                            button("right", 1800 if name == "flames" else 1000)
+                        during = row.get("during") or {}
+                        if name in ("light_attacks", "power_attack") and not (
+                                type(during.get("attack_state")) is int and during["attack_state"] > 0):
+                            raise ActionQAError("ATTACK_STATE_UNVERIFIED")
+                        if name == "block" and during.get("blocking") is not True:
+                            raise ActionQAError("BLOCK_STATE_UNVERIFIED")
+                        if name == "flames" and during.get("casting_flames") is not True:
+                            raise ActionQAError("CAST_STATE_UNVERIFIED")
+                        dp = during.get("pitch")
+                        row["camera_during"] = {"pitch": dp, "target_pitch": initial.get("pitch"),
+                                                "third_person": during.get("third_person"),
+                                                "aim_mode": row.get("aim_mode")}
+                        if row.get("aim_mode") == "level_clear" and (
+                                during.get("third_person") is not True or type(dp) not in (int, float)
+                                or abs(dp - initial["pitch"]) > .35):
+                            raise ActionQAError("CAMERA_NOT_LEVEL_DURING_ACTION")
+                    else:
+                        current = set_weapon_drawn(current, drawn=False)
+                        if zoom_state["detents"] and callable(getattr(sender, "wheel", None)):
+                            # Restore the QA zoom: wheel back in while still in third person.
+                            for _ in range(zoom_state["detents"] // 6):
+                                guard()
+                                sender.wheel(6)
+                                sleep(.3)
+                            row["zoom_restored_detents"] = zoom_state["detents"]
+                            zoom_state["detents"] = 0
+                            current = state()
+                        current = set_camera(current, first=True)
+                        row["aim_restored"] = level_camera(initial.get("pitch"), tolerance=.12)
+                    if name != "sheathe_first_person":
+                        level = level_camera(initial.get("pitch"), current=row.get("during") or current)
+                        if (level.get("third_person") is not True or
+                                abs(level["pitch"] - initial["pitch"]) > .13):
+                            raise ActionQAError("THIRD_PERSON_LEVEL_UNVERIFIED")
+                        row["camera_level"] = {"third_person": level["third_person"],
+                                               "pitch": level["pitch"],
+                                               "target_pitch": initial["pitch"]}
+                    if name != "sheathe_first_person" and callable(getattr(sender, "wheel", None)):
+                        # Camera easing must settle after the real hardware zoom/pitch move.
+                        # Fake offline clocks and old native sprint deadlines stay unchanged.
+                        sleep(.2)
+                    frame = get_capture(pending or start_capture(name))
+                    row["screenshot"] = frame
                     result["frame_sequence"].append(frame["path"])
-        result.update(status=status, reason=str(exc), failed_group=row["name"] if row else "setup")
+                    row["frame_delta"] = grid_luminance_difference(previous["image"], frame["image"])
+                    previous = frame
+                    guard()
+                    row["after"] = state()
+                    row["runtime_logs"] = logs()
+                    row["inputs_sent"] = sender.sent-before_sent
+                    row["key_events"] = [dict(event, t_s=round(event["monotonic_s"]-started, 3))
+                                         for event in getattr(sender, "key_events", ())[key_trace_start:]]
+                    row["key_events_dropped"] = getattr(sender, "key_events_dropped", 0)-key_trace_dropped
+                    if row["runtime_logs"]["status"] != "PASS":
+                        raise ActionQAError("ACTION_RUNTIME_LOGS_"+row["runtime_logs"]["status"], row["runtime_logs"]["status"])
+                    if row["frame_delta"] <= 0:
+                        raise ActionQAError("ACTION_FRAME_UNCHANGED")
+                    row.update(completion_safety())
+                    if name in CAMERA_RECHECK_GROUPS:
+                        # No vision judging in the timed phase. One extra short capture right
+                        # after the group (camera re-levelled) lets a later low-confidence
+                        # verdict be re-judged without any new game input.
+                        try:
+                            guard()
+                            level_camera(initial.get("pitch"), tolerance=.12)
+                            sleep(.2)
+                            row["camera_extra_screenshot"] = get_capture(start_capture(name + "-recheck"))
+                        except (ActionQAError, NativeQAError, OSError, ValueError) as extra_exc:
+                            row["camera_extra_error"] = str(extra_exc)
+                    row.update(status="PASS", reason="EXERCISED_OBSERVED_STABILITY", ended_s=round(clock()-started, 3))
+                if defer_equipment_restore:
+                    result["equipment_restore"] = {"status": "DEFERRED_TO_FULL_QA"}
+                else:
+                    restored = state("equipment_restore", lambda s: s.get("equipment_restored") is True)
+                    result["equipment_restore"] = restored
+                result["completion_safety"] = completion_safety()
+                result.update(status="PASS", reason="EXERCISED_OBSERVED_STABILITY")
+                break
+            except (ActionQAError, NativeQAError, ForegroundLost, OSError, ValueError, TypeError) as exc:
+                if (isinstance(exc, ForegroundLost) and row is not None
+                        and row["name"] not in focus_reruns and callable(regain_focus)):
+                    # InputSender._hold lost the foreground mid-action. The keys and buttons were
+                    # already released by the sender; refocus through the same bounded refocus and
+                    # rerun the interrupted group once. The interrupted attempt is recorded.
+                    name_lost = row["name"]
+                    try:
+                        regained = bool(regain_focus())
+                    except Exception:
+                        regained = False
+                    note = {"group": name_lost, "reason": str(exc), "regained": regained,
+                            "inputs_sent": sender.sent-before_sent, "at_s": round(clock()-started, 3),
+                            "key_events": [dict(event, t_s=round(event["monotonic_s"]-started, 3))
+                                           for event in getattr(sender, "key_events", ())[key_trace_start:][-12:]]}
+                    focus_reruns[name_lost] = note
+                    result["focus_reruns"].append(note)
+                    if regained:
+                        if pending is not None and pending[0].is_alive():
+                            pending[0].join(3)
+                        pending = None
+                        result["groups"].pop()
+                        start_at = group_names.index(name_lost)
+                        continue
+                if (isinstance(exc, NativeQAError) and str(exc) in NATIVE_RERUN_ERRORS and row is not None
+                        and row["name"] not in native_reruns and row["name"] in group_names):
+                    # One native timeout in a group: the keys/buttons are already released by the
+                    # sender. Re-sync the channel with the existing state request; only a ready
+                    # fresh reply allows ONE rerun of the same group under the same proof
+                    # requirements. Both attempts are recorded; a second timeout stays UNVERIFIED.
+                    name_lost = row["name"]
+                    attempt = {key: row.get(key) for key in (
+                        "name", "status", "input", "started_s", "failing_criterion", "aim_mode")}
+                    attempt.update(reason=str(exc), ended_s=round(clock()-started, 3),
+                                   state_samples=len(row.get("state_samples") or ()),
+                                   last_samples=list((row.get("state_samples") or ())[-3:]),
+                                   inputs_sent=sender.sent-before_sent)
+                    note = {"group": name_lost, "reason": str(exc), "first_attempt": attempt,
+                            "resync": {"command": "state", "ok": False}}
+                    native_reruns[name_lost] = note
+                    result["native_reruns"].append(note)
+                    try:
+                        if pending is not None and pending[0].is_alive():
+                            pending[0].join(3)
+                        pending = None
+                        sync = native.request("state", guard=native_guard, timeout=NATIVE_REQUEST_TIMEOUT_S)
+                        note["resync"] = {"command": "state", "ok": bool(qa_native_ready(sync)),
+                                          "request_id": sync.get("request_id"), "at_s": round(clock()-started, 3)}
+                    except (NativeQAError, ActionQAError, ForegroundLost, OSError, ValueError) as sync_exc:
+                        note["resync"] = {"command": "state", "ok": False, "error": str(sync_exc)}
+                    if note["resync"]["ok"]:
+                        result["groups"].pop()
+                        start_at = group_names.index(name_lost)
+                        continue
+                status = exc.status if isinstance(exc, ActionQAError) else "UNVERIFIED"
+                if row is not None:
+                    row.update(status=status, reason=str(exc), ended_s=round(clock()-started, 3))
+                    row.setdefault("failing_criterion", str(exc))
+                    row.setdefault("inputs_sent", sender.sent-before_sent)
+                    row["key_events"] = [dict(event, t_s=round(event["monotonic_s"]-started, 3))
+                                         for event in getattr(sender, "key_events", ())[key_trace_start:]]
+                    row["key_events_dropped"] = getattr(sender, "key_events_dropped", 0)-key_trace_dropped
+                    row.setdefault("process_alive", timed("process_alive", process_alive))
+                    row.setdefault("no_new_crash", not timed("health_check", health_check))
+                    row.setdefault("window", timed("window_state", window_state))
+                    row.setdefault("runtime_logs", logs())
+                    if pending and not pending[0].is_alive():
+                        frame = pending[1].get("frame")
+                        row.setdefault("screenshot", frame)
+                        if isinstance(frame, dict) and frame.get("path"):
+                            result["frame_sequence"].append(frame["path"])
+                result.update(status=status, reason=str(exc), failed_group=row["name"] if row else "setup")
+                break
     finally:
         result["elapsed_s"] = round(clock()-started, 3)
         latencies = list(getattr(native, "latencies_s", ()))[latency_start:]
@@ -5316,13 +5481,15 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
             focus = None
         res["ime"] = dict(ime_guard.last)
         state["watch"] = SignalWatch(ctx, state["launched"])
-        sender = InputSender(state["pid"])
+        raw_sender = InputSender(state["pid"])
         import modops_refocus
         focus_events = []
         res["focus_events"] = focus_events
-        ui_sender = modops_refocus.RefocusSender(
-            sender, modops_refocus.make_refocus(
-                state["pid"], st, sender=sender, events=focus_events))
+        # Every in-game check (setup, COC, walk, save-check, QA groups) goes through
+        # the same bounded refocus: at most 3 tries per check, each thief recorded.
+        sender = ui_sender = modops_refocus.RefocusSender(
+            raw_sender, modops_refocus.make_refocus(
+                state["pid"], st, sender=raw_sender, events=focus_events))
         state["phase"] = "main_menu_wait"
 
         # -- main menu (SKSE kDataLoaded)
@@ -5643,7 +5810,23 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
                 return None
             return stat.st_mtime_ns, stat.st_size
 
+        startup_last_invalid = {}
+
         def ready_for_action_qa(reply):
+            ok = ready_for_action_qa_flags(reply)
+            if not ok and isinstance(reply, dict):
+                # Diagnostic only: which native flags kept the gate closed.
+                startup_last_invalid.clear()
+                startup_last_invalid.update({k: reply.get(k) for k in (
+                    "ok", "ready", "protected", "tutorials_disabled", "bindings_standard",
+                    "in_combat", "menu_blocked", "control_map_present",
+                    "movement_controls_enabled", "jump_input_enabled",
+                    "sprint_input_enabled", "stamina_valid", "first_person",
+                    "third_person", "weapon_drawn", "sneaking", "swimming",
+                    "staggered", "sitting")})
+            return ok
+
+        def ready_for_action_qa_flags(reply):
             return (isinstance(reply, dict) and qa_native_ready(reply)
                     and reply.get("control_map_present") is True
                     and reply.get("movement_controls_enabled") is True
@@ -5661,7 +5844,11 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
                 "state", guard=_native_poll_guard(ui_sender.guard)),
             valid_state=ready_for_action_qa,
             guard=ui_sender.guard, health_check=check,
-            passive_focus_return_s=6.0)
+            passive_focus_return_s=6.0,
+            recover_combat=lambda: native.request(
+                "combat_quiet", guard=_native_poll_guard(ui_sender.guard)))
+        if startup_last_invalid:
+            res["action_startup_quiet"]["last_invalid_state"] = dict(startup_last_invalid)
         if res["action_startup_quiet"]["status"] != "PASS":
             if check():
                 return
@@ -5710,7 +5897,7 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
             import modops_models
             import modops_vision
             import modops_uiqa
-            from modops_uiqa import ui_verdict, camera_verdict
+            from modops_uiqa import ui_verdict, camera_group_verdict
             # One read-only discovery per run: all photographs share the same
             # backend eligibility, avoiding repeated service/CLI probes.
             vision_listing = modops_models.detect(profile_dir=ctx.profile_dir)
@@ -5719,17 +5906,19 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
             # The photographs already exist: judge them while the game keeps moving on.
             import concurrent.futures
             vision_pool = concurrent.futures.ThreadPoolExecutor(
-                max_workers=3, thread_name_prefix="vision-judge")
+                max_workers=4, thread_name_prefix="vision-judge")
             camera_jobs = {
                 label: vision_pool.submit(
-                    camera_verdict, (cam_groups.get(label) or {}).get("screenshot"),
+                    camera_group_verdict, cam_groups.get(label) or {},
                     judge=judge_frame, profile_dir=ctx.profile_dir)
-                for label in ("third_person", "flames")}
+                for label in CAMERA_JUDGED_GROUPS}
             menu_job = vision_pool.submit(
                 ui_verdict, initial_menu_frame, "main_menu",
                 judge=judge_frame, profile_dir=ctx.profile_dir)
 
             def settle_vision(job, what):
+                if isinstance(job, dict):
+                    return job
                 try:
                     return job.result(timeout=150)
                 except Exception as exc:

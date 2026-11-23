@@ -95,10 +95,16 @@ class UiPhases(unittest.TestCase):
 
     def test_book_refusal_is_documented_exception_only_for_that_reason(self):
         native = FakeNative()
+
+        def tween_blocked():
+            # The Tab (tween) menu pauses the game until Escape closes it.
+            keys = self.sender.keys
+            last = max((i for i, k in enumerate(keys) if k == "Tab"), default=-1)
+            return last >= 0 and "Escape" not in keys[last:]
         native.request = lambda command, **kw: (
             {"ok": True, "book_available": True} if command == "book" else
             {"ok": False} if command == "open_book" else
-            {"ok": True, "ready": True, "menu_blocked": False})
+            {"ok": True, "ready": True, "menu_blocked": tween_blocked()})
         self.sender.native = native
         r = ui.run_ui_checks(self.sender, native, lambda l: {"path": "x/" + l + ".png"},
                              judge=self.judge, health_check=lambda: False,
@@ -106,7 +112,7 @@ class UiPhases(unittest.TestCase):
         self.assertEqual("PASS_WITH_NATIVE_EXCEPTIONS", r["status"], r)
         native.request = lambda command, **kw: (
             {"ok": False, "book_available": False} if command == "book" else
-            {"ok": True, "ready": True, "menu_blocked": False})
+            {"ok": True, "ready": True, "menu_blocked": tween_blocked()})
         r = ui.run_ui_checks(self.sender, native, lambda l: {"path": "x/" + l + ".png"},
                              judge=self.judge, health_check=lambda: False,
                              sleep=lambda s: None, phase="menus")

@@ -48,6 +48,13 @@ class Bridge:
         return reply
 
 
+class ActorInLineBridge(Bridge):
+    """An actor stands in the crosshair until the camera looks away (pitch <= -1.1)."""
+    def request(self, command, **kwargs):
+        self.state["aim_actor"] = self.state["pitch"] > -1.1
+        return super().request(command, **kwargs)
+
+
 class PollingBridge(Bridge):
     def await_state(self, reply, predicate, **kwargs):
         from types import SimpleNamespace
@@ -271,7 +278,9 @@ class ActionQAOffline(unittest.TestCase):
                     self.assertEqual("jump_sprint", result["failed_group"])
                     self.assertEqual(allowed, sender.events)
                     # No widening the original 9.5 s observation window (poll granularity .1 s).
-                    self.assertLessEqual(result["elapsed_s"] - bridge.phase_starts[phase], 9.65)
+                    # The fake bridge starts the phase clock at the first state read, which is
+                    # inside third_person; its post-group extra frame (.2 s) precedes jump_sprint.
+                    self.assertLessEqual(result["elapsed_s"] - bridge.phase_starts[phase], 9.85)
 
     def test_locomotion_gates_share_one_observation_allowance(self):
         result, sender, _ = self.run_locomotion(
@@ -321,7 +330,7 @@ class ActionQAOffline(unittest.TestCase):
         self.assertEqual("SPRINT_OBSERVATION_DEADLINE", result["reason"])
         self.assertEqual(["F", "Space", ["W", "LAlt"]], sender.events)
         self.assertEqual(1, len(deadlines))
-        self.assertLess(deadlines[0], .4)
+        self.assertLess(deadlines[0], .41)  # remaining window, not restarted (~.5)
         self.assertGreater(result["groups"][-1]["input"][-1]["observe_limit_ms"], 450)
 
     def test_locomotion_permission_waits_cannot_outlast_global_budget(self):
@@ -691,8 +700,12 @@ class ActionQAOffline(unittest.TestCase):
         self.assertEqual("equipment_restore", bridge.calls[-1])
         self.assertEqual("exercised_actions_observed_stability", result["claim"])
         for r in groups[3:7]:
-            self.assertLessEqual(r["aim"]["pitch"], -1.1)
+            # A natively proven clear crosshair keeps the camera level (no look-away).
+            self.assertEqual("level_clear", r["aim_mode"])
+            self.assertGreater(r["aim"]["pitch"], -1.1)
             self.assertFalse(r["aim"]["aim_actor"])
+            self.assertLessEqual(abs(r["camera_during"]["pitch"] - r["camera_during"]["target_pitch"]), .35)
+            self.assertIs(r["camera_during"]["third_person"], True)
 
     def test_weapon_transitions_wait_for_positive_native_mask(self):
         masked = {"ready_weapon_input_enabled": False}
@@ -881,7 +894,7 @@ class ActionQAOffline(unittest.TestCase):
                 (1, [-1.0015947, -1.5]),
                 (-1, [1.3984051, start, -1.0015947, -1.5])):
             with self.subTest(orientation=orientation):
-                result, _, bridge = self.run_actions(bridge_factory=lambda clock: Bridge(
+                result, _, bridge = self.run_actions(bridge_factory=lambda clock: ActorInLineBridge(
                     clock, pitch=start, pitch_per_pixel=orientation * step / 1600))
                 light = next(g for g in result["groups"] if g["name"] == "light_attacks")
                 self.assertEqual("PASS", light["status"], light.get("reason"))
@@ -898,6 +911,28 @@ class ActionQAOffline(unittest.TestCase):
                 self.assertIs(light["aim"]["aim_known"], True)
                 self.assertIs(light["aim"]["aim_actor"], False)
 
+    def test_clear_native_aim_keeps_level_camera_and_one_midaction_capture(self):
+        result, sender, _ = self.run_actions()
+        self.assertEqual("PASS", result["status"], result.get("reason"))
+        self.assertFalse(any(isinstance(event, tuple) for event in sender.events),
+                         "level pitch is set once; no mouse feedback moves")
+        for group in result["groups"]:
+            if group["name"] in ("light_attacks", "power_attack", "block", "flames"):
+                self.assertEqual("level_clear", group["aim_mode"])
+                self.assertIsNotNone(group["screenshot"])
+        self.assertEqual(9, len(result["frame_sequence"]))
+
+    def test_camera_far_from_level_during_attack_is_refused(self):
+        class Drift(Bridge):
+            def request(self, command, **kwargs):
+                if self.state["attack_state"] > 0:
+                    self.state["pitch"] = 1.2   # camera dragged far from the level pitch
+                return super().request(command, **kwargs)
+        result, sender, _ = self.run_actions(bridge_factory=Drift)
+        self.assertEqual("UNVERIFIED", result["status"])
+        self.assertEqual("CAMERA_NOT_LEVEL_DURING_ACTION", result["reason"])
+        self.assertEqual("light_attacks", result["failed_group"])
+
     def test_verified_initial_aim_needs_no_mouse_movement(self):
         result, sender, _ = self.run_actions(bridge_factory=lambda clock: Bridge(clock, pitch=-1.1))
         self.assertEqual("PASS", result["status"], result.get("reason"))
@@ -905,7 +940,7 @@ class ActionQAOffline(unittest.TestCase):
         self.assertFalse(any(isinstance(event, tuple) for event in sender.events))
 
     def test_clamped_or_unknown_aim_never_sends_button_down(self):
-        for options in ({"pitch_floor": -1.09}, {"pitch": -1.2, "aim_known": False}):
+        for options in ({"pitch_floor": -1.09, "aim_actor": True}, {"pitch": -1.2, "aim_known": False}):
             with self.subTest(options=options):
                 result, sender, bridge = self.run_actions(
                     bridge_factory=lambda clock: Bridge(clock, **options))
@@ -920,7 +955,7 @@ class ActionQAOffline(unittest.TestCase):
                 self.assertNotIn("right", sender.events)
 
     def test_focus_lost_after_aim_move_never_sends_button_down(self):
-        result, sender, bridge = self.run_actions("focus_after_mouse")
+        result, sender, bridge = self.run_actions("focus_after_mouse", bridge_factory=ActorInLineBridge)
         self.assertEqual("UNVERIFIED", result["status"])
         self.assertEqual("light_attacks", result["failed_group"])
         self.assertEqual("focus", result["reason"])

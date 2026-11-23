@@ -114,7 +114,7 @@ class McmPageSignal(unittest.TestCase):
         def judge(path, prompt, choices, expected, **kw):
             if expected == "mcm_selected":
                 native.mcm_mode = True
-            if expected == "mcm_page_zh":
+            if expected == "screen_ok" and "mcm_page" in path:
                 seen.append(path)
                 if len(seen) == 1:
                     return {"status": "FAIL", "answer": {"choice": "other", "confidence": .9}}

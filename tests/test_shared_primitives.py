@@ -82,7 +82,8 @@ class SharedPrimitivesSmoke(unittest.TestCase):
         self.assertEqual("done", terminate_tree(123, runner=runner, timeout=20, text=True))
         runner.assert_called_once_with(
             ["taskkill", "/PID", "123", "/T", "/F"],
-            capture_output=True, check=False, text=True, timeout=20)
+            capture_output=True, check=False, text=True, timeout=20,
+            creationflags=modops.NO_WINDOW)
 
 
 if __name__ == "__main__":

@@ -18,7 +18,8 @@ import time
 MAX_TRIES = 3
 MAX_EVENTS = 20
 OWNER_INPUT_WINDOW_MS = 1500
-SETTLE_S = 0.3
+SETTLE_S = 1.5
+POLL_S = 0.1
 
 
 def make_refocus(pid, stability, *, sender=None, events=None, tries=MAX_TRIES,
@@ -51,6 +52,11 @@ def make_refocus(pid, stability, *, sender=None, events=None, tries=MAX_TRIES,
         event = {"thief_exe": thief.get("exe"), "thief_title": thief.get("title"),
                  "thief_class": thief.get("class"), "thief_pid": thief.get("pid"),
                  "tries": 0, "regained": False, "reason": None, "activation_input": []}
+        try:  # who owns the window: pid, parent pid, parent exe and descendants (read-only)
+            if isinstance(thief.get("pid"), int):
+                event["thief_owner"] = stability.process_ancestry(thief["pid"])
+        except Exception as exc:
+            event["thief_owner"] = {"error": type(exc).__name__}
         ledger.append(event)
         del ledger[:-MAX_EVENTS]
         unsafe = (not thief.get("hwnd") or not thief.get("exe") or not thief.get("class")
@@ -71,8 +77,19 @@ def make_refocus(pid, stability, *, sender=None, events=None, tries=MAX_TRIES,
             except Exception as exc:
                 accepted, error = False, type(exc).__name__
             event["activation_input"].append(trace.get("activation_input", "none"))
-            sleep(SETTLE_S)
-            if is_front():
+            regained = False
+            waited = 0.0
+            while True:
+                if is_front():
+                    regained = True
+                    break
+                if accepted is not True and waited >= POLL_S * 3:
+                    break  # refused outright: a short look, then the next try
+                if waited >= SETTLE_S:
+                    break
+                sleep(POLL_S)
+                waited += POLL_S
+            if regained:
                 event.update(regained=True, reason=None)
                 return True
             event["reason"] = error or "activation_refused"
@@ -101,9 +118,13 @@ class RefocusSender:
                 raise
             return self._sender.guard()
 
+    def regain_focus(self):
+        """Bounded refocus after the raw sender lost the foreground mid-hold (keys already up)."""
+        return bool(self._refocus is not None and self._refocus())
+
     def __getattr__(self, name):
         attr = getattr(self._sender, name)
-        if name == "guard" or not callable(attr):
+        if name == "guard" or name.startswith("_") or not callable(attr):
             return attr
 
         def guarded(*args, **kwargs):

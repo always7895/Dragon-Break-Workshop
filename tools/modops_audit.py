@@ -13,6 +13,7 @@ import os
 import re
 import shutil
 import subprocess
+NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)  # console children never open a window
 import tempfile
 import xml.etree.ElementTree as ET
 import zipfile
@@ -147,7 +148,7 @@ def archive_members(path, seven_zip):
     try:
         result = subprocess.run([str(seven_zip), "l", "-ba", "-slt", "-p", "--", str(path)],
                                 stdin=subprocess.DEVNULL, capture_output=True,
-                                text=True, errors="replace", timeout=180, check=False)
+                                text=True, errors="replace", timeout=180, check=False, creationflags=NO_WINDOW)
     except (OSError, subprocess.TimeoutExpired):
         return None
     if result.returncode:

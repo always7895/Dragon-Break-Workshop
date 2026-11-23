@@ -35,7 +35,7 @@ class PrivateChtAclSmoke(FakeMO2, unittest.TestCase):
         detector.assert_called_once_with(self.folder)
         runner.assert_called_once_with(
             [str(self.icacls), str(self.folder), "/reset", "/T", "/Q"],
-            capture_output=True, text=True, timeout=60, check=False)
+            capture_output=True, text=True, timeout=60, check=False, creationflags=modops.NO_WINDOW)
         self.assertEqual("[cht] reset private ACL on ModOps - CHT Fill\n", text)
 
     def test_inherited_dacl_never_invokes_reset(self):

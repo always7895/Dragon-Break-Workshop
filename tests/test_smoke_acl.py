@@ -47,9 +47,9 @@ class ACLSmoke(FakeMO2, unittest.TestCase):
             modops.repair_mod_acls(self.ctx)
         self.assertEqual([
             mock.call(["icacls", str(self.mo2 / "mods"), "/reset", "/T", "/C", "/Q"],
-                      capture_output=True, text=True, errors="replace", check=False),
+                      capture_output=True, text=True, errors="replace", check=False, creationflags=modops.NO_WINDOW),
             mock.call(["icacls", str(overwrite), "/reset", "/T", "/C", "/Q"],
-                      capture_output=True, text=True, errors="replace", check=False),
+                      capture_output=True, text=True, errors="replace", check=False, creationflags=modops.NO_WINDOW),
         ], run.call_args_list)
         data = modops.load_json(receipt)
         self.assertEqual("modops.acl-reset.v1", data["schema"])
@@ -62,7 +62,7 @@ class ACLSmoke(FakeMO2, unittest.TestCase):
         with mock.patch.object(modops.subprocess, "run", return_value=mock.Mock(returncode=0)) as run:
             modops.repair_mod_acls(self.ctx)
         run.assert_called_once_with(["icacls", str(self.mo2 / "mods"), "/reset", "/T", "/C", "/Q"],
-                                    capture_output=True, text=True, errors="replace", check=False)
+                                    capture_output=True, text=True, errors="replace", check=False, creationflags=modops.NO_WINDOW)
         self.assertEqual({"mods": 0}, modops.load_json(self.mo2 / "modops" / "acl-reset.json")["exit_codes"])
 
     def test_nonzero_exit_leaves_no_receipt_and_next_go_retries(self):

@@ -18,7 +18,10 @@ class FakeSender:
     def key(self,name,hold_ms=80):
         self.keys.append(name)
         native = getattr(self, "native", None)
+        if native is not None and name == "Tab":
+            native.tween_open = True
         if native is not None and name == "Escape":
+            native.tween_open = False
             if native.refuse_close: native.closed_refused=True
             if native.opened: native.opened = False
             if native.mcm_page:
@@ -36,6 +39,7 @@ class FakeNative:
         self.mcm_page=False
         self.refuse_close=False
         self.closed_refused=False
+        self.tween_open=False
     def request(self,command,**kw):
         self.calls.append(command)
         if command=="book":
@@ -43,7 +47,7 @@ class FakeNative:
         if command=="open_book":
             self.opened=self.book
             return {"ok":self.book}
-        return {"ok":True,"ready":True,"menu_blocked":self.closed_refused,
+        return {"ok":True,"ready":True,"menu_blocked":self.closed_refused or self.tween_open,
                 "book_menu_open":self.opened,
                 "journal_menu_open":self.mcm_mode}
 
@@ -75,7 +79,7 @@ class UIFlowOffline(unittest.TestCase):
     def test_entire_typed_menu_path_passes_when_all_proofs_arrive(self):
         r=self.run_case()
         self.assertEqual("PASS",r["status"],r)
-        self.assertEqual({"inventory","magic","map","skills","journal",
+        self.assertEqual({"inventory","magic","map","tween","skills","journal",
                           "book","mcm_list","mcm_page"},
                          {row["name"] for row in r["checks"] if row["status"]=="PASS" and not row["name"].endswith("_closed")})
         self.assertIn("open_book",self.native.calls)
@@ -102,7 +106,7 @@ class UIFlowOffline(unittest.TestCase):
 
     def test_wrong_screen_not_promoted_to_menu_pass(self):
         def wrong(path,prompt,choices,expected,**kw):
-            if expected=="inventory_zh":
+            if expected=="all_zh" and "inventory" in str(path):
                 return {"status":"FAIL","answer":{"choice":"english","confidence":.98}}
             return self.judge(path,prompt,choices,expected,**kw)
         r=self.run_case(wrong)

@@ -28,6 +28,10 @@ def await_action_startup_quiet(
     sample_interval_s=1.0,
     background_log_rate_bps=2048.0,
     passive_focus_return_s=0.0,
+    recover_combat=None,
+    combat_recovery_after_s=12.0,
+    combat_recovery_cooldown_s=25.0,
+    max_combat_recoveries=2,
 ):
     clock = clock or time.monotonic
     sleep = sleep or time.sleep
@@ -38,6 +42,10 @@ def await_action_startup_quiet(
     consecutive = 0
     samples = []
     focus_pauses = []
+    combat_recoveries = []
+    combat_streak = 0
+    last_combat_recovery_at = None
+    last_reply = None
     last_error = None
     status = "UNVERIFIED"
     reason = "STARTUP_QUIET_DEADLINE"
@@ -126,6 +134,7 @@ def await_action_startup_quiet(
                 quiet_since = now
                 consecutive = 0
         response_start = clock()
+        reply = None
         try:
             reply = probe_state()
             latency = clock() - response_start
@@ -146,6 +155,7 @@ def await_action_startup_quiet(
             if last_error == "ActionQAError":
                 reason = "NATIVE_PREFLIGHT_ABORTED"
                 break
+        last_reply = reply
         consecutive = consecutive + 1 if allowed else 0
         elapsed = clock() - started
         quiet_elapsed = max(0.0, clock() - quiet_since) if quiet_since is not None else 0.0
@@ -155,6 +165,49 @@ def await_action_startup_quiet(
             "consecutive_fast": consecutive, "papyrus_rate_bytes_s": log_bps,
             "papyrus_startup_burst": log_burst,
         })
+        # The protected COC player can be placed in combat by a nearby
+        # scripted encounter. Do not weaken ready: issue a bounded native
+        # stop-combat request ONLY for a verified protected, in-world player.
+        # The command is never proof of recovery. Subsequent fresh state
+        # samples must show native in_combat=false, a valid camera and all
+        # existing readiness flags for the full settle/quiet window.
+        if isinstance(reply, dict) and reply.get("in_combat") is True:
+            combat_streak += 1
+        else:
+            combat_streak = 0
+        if (recover_combat is not None and combat_streak >= 3
+                and elapsed >= combat_recovery_after_s
+                and len(combat_recoveries) < max_combat_recoveries
+                and (last_combat_recovery_at is None or
+                     clock() - last_combat_recovery_at >= combat_recovery_cooldown_s)
+                and isinstance(reply, dict)
+                and reply.get("ok") is True and reply.get("ready") is True
+                and reply.get("protected") is True
+                and reply.get("menu_blocked") is False):
+            last_combat_recovery_at = clock()
+            try:
+                guard()
+                recovery_reply = recover_combat()
+                accepted = (isinstance(recovery_reply, dict)
+                            and recovery_reply.get("command") == "combat_quiet"
+                            and recovery_reply.get("ok") is True
+                            and recovery_reply.get("ready") is True
+                            and recovery_reply.get("protected") is True)
+                combat_recoveries.append({
+                    "t_s": round(clock() - started, 3), "accepted": accepted,
+                    "in_combat_after_request": (
+                        recovery_reply.get("in_combat") if isinstance(recovery_reply, dict)
+                        else None)})
+                if not accepted:
+                    reason = "COMBAT_QUIET_REFUSED"
+                    break
+                consecutive = 0
+                combat_streak = 0
+                quiet_since = clock()
+            except Exception as exc:
+                last_error = type(exc).__name__
+                reason = "COMBAT_QUIET_TRANSPORT_UNVERIFIED"
+                break
         if (elapsed >= min_settle_s and quiet_elapsed >= quiet_s and
                 consecutive >= fast_samples):
             status = "PASS"
@@ -163,6 +216,11 @@ def await_action_startup_quiet(
         remaining = max_wait_s - (clock() - started)
         if remaining > 0:
             sleep(min(sample_interval_s, remaining))
+    if (status != "PASS" and reason == "STARTUP_QUIET_DEADLINE"
+            and combat_recoveries):
+        reason = ("COMBAT_QUIET_NOT_VERIFIED" if isinstance(last_reply, dict)
+                  and last_reply.get("in_combat") is True
+                  else "POST_COMBAT_NATIVE_STATE_UNVERIFIED")
     return {
         "status": status, "reason": reason, "elapsed_s": round(clock() - started, 3),
         "requirements": {
@@ -174,4 +232,5 @@ def await_action_startup_quiet(
         },
         "last_error": last_error, "samples": samples[-80:],
         "sample_count": len(samples), "focus_pauses": focus_pauses,
+        "combat_recoveries": combat_recoveries,
     }

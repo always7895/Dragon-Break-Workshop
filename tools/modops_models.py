@@ -22,6 +22,7 @@ import shutil
 import socket
 import sqlite3
 import subprocess
+NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)  # console children never open a window
 import sys
 import tempfile
 import threading
@@ -62,7 +63,7 @@ DEFAULT_ORDERS = {
     "screen": ("claude-cli", "omp", "codex-cli", "command"),
     "triage": ("claude-cli", "omp", "codex-cli", "command"),
     "choice": ("systemone", "claude-cli", "omp"),
-    "vision": ("systemone", "claude-cli", "codex-cli", "omp", "agy",
+    "vision": ("claude-cli", "systemone", "codex-cli", "omp", "agy",
                "openai-compatible:11434", "openai-compatible:1234",
                "openai-compatible:8080", "none"),
 }
@@ -683,7 +684,7 @@ def _agy_version():
     try:
         response = subprocess.run(
             [exe, "--version"], capture_output=True, text=True,
-            timeout=4, env=_safe_environment(), check=False)
+            timeout=4, env=_safe_environment(), check=False, creationflags=NO_WINDOW)
         value = response.stdout.strip()
         return value if response.returncode == 0 and re.fullmatch(
             r"[A-Za-z0-9.]+", value) else None

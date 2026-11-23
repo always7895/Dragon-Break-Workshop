@@ -56168,9 +56168,9 @@
    "bundle_sha256": "8e3aedbd037fa0de9500676fb580544cd9bc7f7df1cad23e4506846c2f2426bb",
    "vcpkg_commit": "ee12231b20c95013c6638d845d04c91559a1d1ff",
    "source": "tools/qa_coc/ModOpsQACoc.cpp",
-   "source_sha256": "d0c9e14dcf31ca0184d36ec0d145ead3d6991dbd76be1b44f8e6d829a0888633",
+   "source_sha256": "d4f765729dd2c010fea7d5836c5c8940498158a7e3ae2d655ff2d265572a23cd",
    "dll": "tools/qa_coc/dist/ModOpsQACoc.dll",
-   "dll_sha256": "02d3a0167aec0470ac4be2acdf0f468fcb2aea2f5120d686d12cc40b9cd32be9"
+   "dll_sha256": "a11b22ef971271686006ba425b7f9269735c2fef502b698afd99a0a3b9bd1d5c"
   }
  },
  "world_qa": {

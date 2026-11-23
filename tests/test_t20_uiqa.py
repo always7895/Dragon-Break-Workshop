@@ -24,7 +24,7 @@ class UIQAOffline(unittest.TestCase):
             return {"status": "PASS", "answer": {"choice": expected, "confidence": .97}}
         out=ui.ui_verdict({"path":"private/ui-mcm_list.png"},"mcm_list",judge=judge)
         self.assertEqual("PASS",out["status"])
-        self.assertEqual([("private/ui-mcm_list.png","mcm_list_zh")],called)
+        self.assertEqual([("private/ui-mcm_list.png","all_zh"),("private/ui-mcm_list.png","screen_ok")],sorted(called))
 
     def test_ui_no_photo_unverified_no_model_call(self):
         def never(*a,**kw): raise AssertionError("must not call model")
@@ -33,8 +33,8 @@ class UIQAOffline(unittest.TestCase):
 
     def test_camera_full_body_model_proof(self):
         def judge(path,prompt,choices,expected,**kw):
-            self.assertEqual("whole_level",expected)
-            self.assertIn("transparent",choices)
+            self.assertIn(expected,("yes","behind_level"))
+            self.assertIn(expected,choices)
             return {"status":"PASS","backend":"claude-cli",
                     "answer":{"choice":expected,"confidence": .91}}
         r=ui.camera_verdict({"path":"private/action-third-person.png"},judge=judge)

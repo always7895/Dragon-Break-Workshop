@@ -6,6 +6,8 @@ import time
 
 EXTRA_BUDGET_S = 95
 FOCUS_WAIT_S = 20
+HEALING_ATTEMPTS = 3
+HEALING_SAMPLES = 4
 
 
 def run_extra(sender, native, capture, *, health_check, window_state,
@@ -123,7 +125,9 @@ def run_extra(sender, native, capture, *, health_check, window_state,
             return {"status": "UNVERIFIED", "reason": "BOW_NOT_DRAWN"}
         for _ in range(5):
             current = state()
-            if (current.get("pitch") is not None and current["pitch"] <= -1.1 and
+            # Keep the pitch where it is when the native crosshair proof already shows no
+            # actor in the line of fire; only otherwise look away (and re-level afterwards).
+            if (current.get("pitch") is not None and
                     current.get("aim_actor") is False and current.get("aim_known") is True):
                 break
             sender.mouse(0, -1500, steps=8)
@@ -148,13 +152,34 @@ def run_extra(sender, native, capture, *, health_check, window_state,
         equipped = await_native("healing", ("healing_left",))
         if equipped.get("healing_left") is not True:
             return {"status": "UNVERIFIED", "reason": "NATIVE_HEALING_EQUIPMENT_UNVERIFIED"}
+        # A fire-and-forget spell is "casting" only for a short window after the press, so
+        # sample natively right after the press (not at 600 ms) and keep sampling a few
+        # times; retry the cast a bounded number of times. Proof is the native cast flag.
         observations = []
-        sender.button("right", 1000, during=lambda: observations.append(state()))
+        cast = False
+        for attempt in range(HEALING_ATTEMPTS):
+            if attempt:
+                again = await_native("healing", ("healing_left",))
+                if again.get("healing_left") is not True:
+                    break
+                sleep(.3)
+            def sample():
+                nonlocal cast
+                for _ in range(HEALING_SAMPLES):
+                    reading = state()
+                    observations.append(reading)
+                    if reading.get("casting_healing") is True:
+                        cast = True
+                        return
+                    sleep(.05)
+            sender.button("right", 1400, during=sample, first_ms=120)
+            if cast:
+                break
         screen = view("healing")
-        cast = bool(observations and observations[0].get("casting_healing") is True)
         return {"status": "PASS" if cast and screen else "UNVERIFIED",
                 "reason": "HEALING_NATIVE_CAST" if cast and screen else "HEALING_CAST_UNVERIFIED",
-                "observed": observations, "screenshot": screen}
+                "attempts": attempt + 1, "observed": observations[-HEALING_SAMPLES * 2:],
+                "screenshot": screen}
 
     def sneak():
         before = state()

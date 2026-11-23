@@ -126,7 +126,8 @@ def atomic_replace_bytes(path: Path, data: bytes, *, make_parents=False,
 
 def terminate_tree(pid: int, *, runner=None, text=False, timeout=None):
     """Stop only a caller-owned Windows process tree via taskkill."""
-    options = {"capture_output": True, "check": False}
+    options = {"capture_output": True, "check": False,
+               "creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)}
     if text:
         options["text"] = True
     if timeout is not None:

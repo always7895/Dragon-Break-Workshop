@@ -14,6 +14,7 @@ import os
 import re
 import struct
 import subprocess
+NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)  # console children never open a window
 import time
 from pathlib import Path
 
@@ -167,7 +168,7 @@ def event_evidence(after, *, runner=subprocess.run):
           "ConvertTo-Json -Compress -Depth 3")
     try:
         output = runner(["powershell.exe", "-NoProfile", "-NonInteractive",
-                         "-Command", ps], capture_output=True, text=True, timeout=20)
+                         "-Command", ps], capture_output=True, text=True, timeout=20, creationflags=NO_WINDOW)
         if output.returncode == 0 and output.stdout.strip():
             return json.loads(output.stdout)
     except (OSError, TypeError, ValueError, subprocess.SubprocessError):

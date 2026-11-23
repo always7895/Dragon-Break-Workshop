@@ -101,8 +101,8 @@ class VisionOffline(unittest.TestCase):
 
     def test_order_default_and_schema(self):
         self.assertIn("vision", models.MODEL_JOBS)
-        self.assertEqual("systemone", models.DEFAULT_ORDERS["vision"][0])
-        self.assertEqual("claude-cli", models.DEFAULT_ORDERS["vision"][1])
+        self.assertEqual("claude-cli", models.DEFAULT_ORDERS["vision"][0])
+        self.assertEqual("systemone", models.DEFAULT_ORDERS["vision"][1])
         self.assertEqual("none", models.DEFAULT_ORDERS["vision"][-1])
 
 

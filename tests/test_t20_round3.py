@@ -432,7 +432,7 @@ class UiRound3(unittest.TestCase):
         base = self.ok_judge(native)
 
         def broken(path, prompt, choices, expected, **kw):
-            if expected == "inventory_zh":
+            if expected == "screen_ok" and "inventory" in str(path):
                 raise RuntimeError("backend exploded")
             return base(path, prompt, choices, expected, **kw)
         result = self.run_ui(native, broken)

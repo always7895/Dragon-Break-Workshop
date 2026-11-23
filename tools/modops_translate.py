@@ -28,6 +28,7 @@ import configparser
 import hashlib
 import json
 import mmap
+import os
 import re
 import struct
 import time
@@ -684,6 +685,23 @@ def resource_providers(mo2, enabled_lowest_first, game=None):
                 rel = ("interface/" + path.relative_to(interface).as_posix()).casefold()
                 if _TRANSLATION_FILE.match(rel):
                     found[rel].append((name, path))
+        tween = _child(interface, "tweenoptions") if interface and interface.is_dir() else None
+        if tween and tween.is_dir():
+            # Tween Menu Overhaul reads its tab labels (menuName) from these JSON files.
+            for path in tween.glob("*.json"):
+                found[("interface/tweenoptions/" + path.name).casefold()].append((name, path))
+            # categories/categories.json holds the four banner names (character, inventory,
+            # journal, world) that the SKSE plugin loads at startup.
+            sub = _child(tween, "categories")
+            if sub and sub.is_dir():
+                for path in sub.glob("*.json"):
+                    found[("interface/tweenoptions/categories/" + path.name).casefold()].append((name, path))
+        scripts = _child(folder, "scripts")
+        if scripts and scripts.is_dir():
+            # Startup notification literals live in compiled scripts (see PEX_NOTIFICATIONS).
+            for path in scripts.glob("*.pex"):
+                if path.is_file() and path.stem.casefold() in PEX_NOTIFICATIONS:
+                    found[("scripts/" + path.name).casefold()].append((name, path))
         mcm = _child(folder, "mcm")
         config = _child(mcm, "config") if mcm and mcm.is_dir() else None
         if config and config.is_dir():
@@ -827,6 +845,185 @@ def mcm_display_strings(node, parent_key=""):
     elif isinstance(node, list):
         for item in node:
             yield from mcm_display_strings(item, parent_key)
+
+
+_TWEEN_MENU_NAME = re.compile(
+    r'("(?:menuName|top|left|right|bottom)"\s*:\s*)"((?:[^"\\]|\\.)*)"')
+
+
+# Papyrus Debug.Notification literals that appear in the HUD at every start. The compiled script
+# keeps each literal as one length-prefixed entry of its string table (no offsets point into it),
+# so a last-wins copy with the dictionary's text is a pure table rewrite. Only the listed literals
+# of the listed scripts are touched; the installed mod is never edited. ski_configmanager (SkyUI
+# framework) is deliberately NOT here: a live run showed its fill copy reverted to the shipped
+# bytes by an unidentified writer, so "MCM: Registered N new menu(s)." is a documented language
+# exception in modops_uiqa instead.
+PEX_NOTIFICATIONS = {
+    "pdgaxp_playerscript": ("PDGAXP Initialised!",),
+}
+_PEX_MAGIC = bytes((0xFA, 0x57, 0xC0, 0xDE))
+
+
+def _pex_string_table(data):
+    """(start of the table, [string bytes], end of the table) of a Skyrim .pex."""
+    if data[:4] != _PEX_MAGIC:
+        raise ValueError("not a Skyrim .pex")
+    pos = 16  # magic, major, minor, game id, compile time
+    for _ in range(3):  # source file, user, computer
+        length = struct.unpack_from(">H", data, pos)[0]
+        pos += 2 + length
+    count = struct.unpack_from(">H", data, pos)[0]
+    start, pos = pos, pos + 2
+    strings = []
+    for _ in range(count):
+        length = struct.unpack_from(">H", data, pos)[0]
+        strings.append(data[pos + 2:pos + 2 + length])
+        pos += 2 + length
+    if pos > len(data):
+        raise ValueError("truncated .pex string table")
+    return start, strings, pos
+
+
+def fill_pex_notifications(data, script, dictionary):
+    """Replace the listed notification literals of one compiled script. Returns (bytes, {src: target})."""
+    wanted = PEX_NOTIFICATIONS.get(script.casefold(), ())
+    start, strings, end = _pex_string_table(data)
+    changed = {}
+    out = []
+    for raw in strings:
+        try:
+            text = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            out.append(raw)
+            continue
+        target = None
+        if text in wanted:
+            core = text.strip()
+            lead, trail = text[:len(text) - len(text.lstrip())], text[len(text.rstrip()):]
+            value = dictionary.get(text) or dictionary.get(core)
+            if value and value != core and value != text:
+                target = (lead + value + trail) if value.strip() == value else value
+        if target is None or len(target.encode("utf-8")) > 0xFFFF:
+            out.append(raw)
+            continue
+        changed[text] = target
+        out.append(target.encode("utf-8"))
+    if not changed:
+        return data, {}
+    table = struct.pack(">H", len(out)) + b"".join(struct.pack(">H", len(x)) + x for x in out)
+    return data[:start] + table + data[end:], changed
+
+
+def fill_tween_json(data, dictionary):
+    """Replace the English tab label (menuName) of one Tween Menu Overhaul option file.
+
+    The label is literal text in the mod's JSON (not a $KEY), so the generated fill ships a
+    last-wins copy of the file with the dictionary's Traditional Chinese label; the installed
+    mod is never edited. Returns (bytes, {source: target})."""
+    text = data.decode("utf-8-sig")
+    bom = b"\xef\xbb\xbf" if data.startswith(b"\xef\xbb\xbf") else b""
+    changed = {}
+
+    def swap(match):
+        source = json.loads('"' + match.group(2) + '"')
+        if classify_source(source) not in ("EN", "CHS"):
+            return match.group(0)
+        target = _translation_for(source, dictionary)
+        if target is None or target == source:
+            return match.group(0)
+        changed[source] = target
+        return match.group(1) + json.dumps(target, ensure_ascii=False)
+
+    out = _TWEEN_MENU_NAME.sub(swap, text)
+    return bom + out.encode("utf-8"), changed
+
+
+# Compare Equipment NG draws its item-card and button text from the plain-text values of
+# SKSE/Plugins/CompareEquipmentNG_translation.ini (the SWF only holds the key names). The plugin
+# writes that file into the MO2 overwrite folder on first start, where it outranks every mod, so
+# a fill mod cannot carry it. Per-key table (not the global dictionary: "Light" or "None" would
+# otherwise rewrite unrelated game strings).
+CE_TRANSLATION_INI = "SKSE/Plugins/CompareEquipmentNG_translation.ini"
+CE_TRANSLATIONS = {
+    "quickloot ie hint text": "比較",
+    "buttoncomparetext": "比較",
+    "comparingto": "比較對象",
+    "damagelabeltext": "傷害:",
+    "critlabeltext": "暴擊:",
+    "nonetext": "無",
+    "armortypelabeltext": "護甲類型:",
+    "heavyarmor": "重甲",
+    "lightarmor": "輕甲",
+    "clotharmor": "布衣",
+    "armorratinglabeltext": "護甲值:",
+    "goldlabeltext": "金幣價值:",
+    "effectslabeltext": "效果:",
+    "equippedto": "裝備於",
+    "slotslabeltext": "部位:",
+    "lefthand": "左手",
+    "righthand": "右手",
+    "bothhands": "雙手",
+    "speedlabeltext": "速度:",
+    "reachlabeltext": "攻擊距離:",
+    "staggerlabeltext": "硬直:",
+    "keytext": "圖例:",
+    "settingsreloaded": "CompareEquipmentNG：設定已重新載入",
+}
+_CE_VALUE = re.compile(r"((?:<[^>]*>)*)([^<]*)((?:</[^>]*>)*)")
+
+
+def fill_compare_translation_ini(data):
+    """Translate the known value texts of CompareEquipmentNG_translation.ini.
+
+    Only values whose inner text is still English are replaced; HTML wrappers, comments, other
+    keys, line endings and the BOM are kept. Returns (bytes, {key: new value})."""
+    bom = b"\xef\xbb\xbf" if data.startswith(b"\xef\xbb\xbf") else b""
+    text = data.decode("utf-8-sig")
+    changed, out = {}, []
+    for line in text.splitlines(keepends=True):
+        body = line.rstrip("\r\n")
+        ending = line[len(body):]
+        key, sep, value = body.partition("=")
+        low = key.strip().casefold()
+        if body.lstrip().startswith("#") or not sep or low not in CE_TRANSLATIONS:
+            out.append(line)
+            continue
+        match = _CE_VALUE.fullmatch(value.strip())
+        if match is None or classify_source(match.group(2)) != "EN":
+            out.append(line)
+            continue
+        new_inner = CE_TRANSLATIONS[low]
+        new_value = match.group(1) + new_inner + match.group(3)
+        changed[low] = new_value
+        lead = value[:len(value) - len(value.lstrip())]
+        out.append(f"{key}={lead}{new_value}{ending}")
+    return bom + "".join(out).encode("utf-8"), changed
+
+
+def localize_compare_equipment_ini(mo2, backup_dir=None):
+    """Rewrite the overwrite copy of CompareEquipmentNG_translation.ini in place.
+
+    Backs the original up once (backup_dir) and writes atomically. Returns the number of changed
+    keys (0 when the file is absent or already Chinese)."""
+    path = Path(mo2) / "overwrite" / CE_TRANSLATION_INI
+    if not path.is_file() or path.is_symlink():
+        return 0
+    raw = path.read_bytes()
+    try:
+        data, changed = fill_compare_translation_ini(raw)
+    except UnicodeError:
+        return 0
+    if not changed:
+        return 0
+    if backup_dir is not None:
+        backup = Path(backup_dir) / (path.name + ".orig")
+        if not backup.exists():
+            backup.parent.mkdir(parents=True, exist_ok=True)
+            backup.write_bytes(raw)
+    temp = path.with_name(path.name + ".modops-tmp")
+    temp.write_bytes(data)
+    os.replace(temp, path)
+    return len(changed)
 
 
 def fill_mcm_config(data, dictionary):
@@ -2324,6 +2521,22 @@ def _resource_fills(sc, dictionary):
             raw = source.read_bytes()
             data, changed = fill_strings(raw, kind, dictionary)
             relative, surface = "Strings/" + source.name, "localized_strings"
+        elif re.fullmatch(r"interface/tweenoptions/(?:categories/)?[^/]+\.json", rel):
+            raw = source.read_bytes()
+            try:
+                data, changed = fill_tween_json(raw, dictionary)
+            except (UnicodeError, ValueError):
+                continue
+            relative = ("Interface/tweenoptions/" +
+                        ("categories/" if "/categories/" in rel else "") + source.name)
+            surface = "tween_json"
+        elif re.fullmatch(r"scripts/[^/]+\.pex", rel):
+            raw = source.read_bytes()
+            try:
+                data, changed = fill_pex_notifications(raw, source.stem, dictionary)
+            except (ValueError, struct.error):
+                continue  # An unparsable script is never rewritten.
+            relative, surface = "Scripts/" + source.name, "pex_notifications"
         elif re.fullmatch(r"mcm/config/[^/]+/config\.json", rel):
             raw = source.read_bytes()
             try:

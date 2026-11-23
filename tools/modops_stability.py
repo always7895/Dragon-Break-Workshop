@@ -16,6 +16,7 @@ import shutil
 import signal
 import struct
 import subprocess
+NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)  # console children never open a window
 import tempfile
 import threading
 import time
@@ -222,7 +223,7 @@ def _plugin_light_commit():
     """Read HEAD without consulting or changing the Git index."""
     try:
         done = subprocess.run(["git", "-C", str(_modops().ROOT), "rev-parse", "HEAD"],
-                              capture_output=True, text=True, timeout=5, check=False)
+                              capture_output=True, text=True, timeout=5, check=False, creationflags=NO_WINDOW)
         head = done.stdout.strip()
         if done.returncode == 0 and re.fullmatch(r"[0-9a-fA-F]{40}", head):
             return head.lower()
@@ -925,7 +926,7 @@ def _tune_hardware():
         try:
             result = subprocess.run([smi, "--query-gpu=name,memory.total",
                                      "--format=csv,noheader,nounits"],
-                                    capture_output=True, text=True, timeout=8, check=False)
+                                    capture_output=True, text=True, timeout=8, check=False, creationflags=NO_WINDOW)
             if result.returncode == 0:
                 for row in result.stdout.splitlines():
                     name, memory = row.rsplit(",", 1)
@@ -1012,7 +1013,7 @@ def planning_hardware(ctx):
         try:
             result = subprocess.run([executable, "--query-gpu=name,memory.total",
                                      "--format=csv,noheader,nounits"],
-                                    capture_output=True, text=True, timeout=8, check=False)
+                                    capture_output=True, text=True, timeout=8, check=False, creationflags=NO_WINDOW)
             if result.returncode != 0:
                 continue
             matches = set()
@@ -1331,7 +1332,7 @@ def hardware_report(ctx, *, execute=None, nvidia=None):
     if gpu_exe:
         try:
             r = execute([gpu_exe, "--query-gpu=memory.free", "--format=csv,noheader,nounits"],
-                        capture_output=True, text=True, timeout=8, check=False)
+                        capture_output=True, text=True, timeout=8, check=False, creationflags=NO_WINDOW)
             if r.returncode == 0:
                 mem["free_vram_gb"] = [round(int(x.strip()) / 1024, 2) for x in
                                         r.stdout.splitlines() if x.strip().isdigit()]
@@ -1360,7 +1361,7 @@ def hardware_report(ctx, *, execute=None, nvidia=None):
             try:
                 r = execute(["powershell.exe", "-NoProfile", "-NonInteractive",
                              "-Command", media_query], capture_output=True,
-                            text=True, timeout=12, check=False)
+                            text=True, timeout=12, check=False, creationflags=NO_WINDOW)
                 if r.returncode == 0:
                     data = json.loads(r.stdout)
                     medium = str(data.get("MediaType", "")).casefold()
@@ -1382,7 +1383,7 @@ def hardware_report(ctx, *, execute=None, nvidia=None):
                  "Managed=$b.AutomaticManagedPagefile}|ConvertTo-Json -Compress")
         try:
             r = execute(["powershell.exe", "-NoProfile", "-NonInteractive",
-                         "-Command", query], capture_output=True, text=True, timeout=12)
+                         "-Command", query], capture_output=True, text=True, timeout=12, creationflags=NO_WINDOW)
             if r.returncode == 0:
                 data = json.loads(r.stdout)
                 allocated = data.get("AllocatedMB")
@@ -1402,7 +1403,7 @@ def hardware_report(ctx, *, execute=None, nvidia=None):
         try:
             r = execute(["powershell.exe", "-NoProfile", "-NonInteractive",
                          "-Command", "Get-PhysicalDisk | Select-Object FriendlyName,MediaType | ConvertTo-Json -Compress"],
-                        capture_output=True, text=True, timeout=12)
+                        capture_output=True, text=True, timeout=12, creationflags=NO_WINDOW)
             if r.returncode == 0:
                 disks["physical_media"] = json.loads(r.stdout)
         except (OSError, ValueError, subprocess.SubprocessError):
@@ -2928,7 +2929,7 @@ def skyrim_pids(*, runner=None, windows=None):
         return set()
     runner = runner or subprocess.run
     info=runner(["tasklist","/FI","IMAGENAME eq SkyrimSE.exe","/FO","CSV","/NH"],
-                capture_output=True,text=True,timeout=15,check=False)
+                capture_output=True,text=True,timeout=15,check=False, creationflags=NO_WINDOW)
     if info.returncode:
         raise ValueError("unable to enumerate SkyrimSE.exe process IDs")
     found=set()
@@ -2976,7 +2977,7 @@ def helper_processes_alive(names=("FasterNGIO.exe",), *, runner=None, windows=No
     found = set()
     for name in names:
         info = runner(["tasklist", "/FI", f"IMAGENAME eq {name}", "/FO", "CSV", "/NH"],
-                      capture_output=True, text=True, timeout=15, check=False)
+                      capture_output=True, text=True, timeout=15, check=False, creationflags=NO_WINDOW)
         if info.returncode:
             raise ValueError(f"unable to enumerate {name} process IDs")
         for row in csv.reader((info.stdout or "").splitlines()):
@@ -3196,6 +3197,71 @@ def _foreground_window_info():
     return result
 
 
+def _process_table():
+    """pid -> (ppid, exe basename) from one Toolhelp snapshot; no child process is started."""
+    table = {}
+    if os.name != "nt":
+        return table
+    from ctypes import wintypes
+
+    class Entry(ctypes.Structure):
+        _fields_ = [("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD),
+                    ("th32ProcessID", wintypes.DWORD), ("th32DefaultHeapID", ctypes.c_size_t),
+                    ("th32ModuleID", wintypes.DWORD), ("cntThreads", wintypes.DWORD),
+                    ("th32ParentProcessID", wintypes.DWORD), ("pcPriClassBase", ctypes.c_long),
+                    ("dwFlags", wintypes.DWORD), ("szExeFile", ctypes.c_wchar * 260)]
+    try:
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.CreateToolhelp32Snapshot.argtypes = (wintypes.DWORD, wintypes.DWORD)
+        k32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+        k32.Process32FirstW.argtypes = (wintypes.HANDLE, ctypes.POINTER(Entry))
+        k32.Process32NextW.argtypes = (wintypes.HANDLE, ctypes.POINTER(Entry))
+        k32.CloseHandle.argtypes = (wintypes.HANDLE,)
+        snap = k32.CreateToolhelp32Snapshot(0x2, 0)
+        if not snap or snap == wintypes.HANDLE(-1).value:
+            return table
+        try:
+            entry = Entry()
+            entry.dwSize = ctypes.sizeof(Entry)
+            ok = k32.Process32FirstW(snap, ctypes.byref(entry))
+            while ok:
+                table[int(entry.th32ProcessID)] = (int(entry.th32ParentProcessID),
+                                                   entry.szExeFile.casefold())
+                ok = k32.Process32NextW(snap, ctypes.byref(entry))
+        finally:
+            k32.CloseHandle(snap)
+    except (OSError, ValueError, AttributeError, TypeError):
+        pass
+    return table
+
+
+def process_ancestry(pid, *, table=None, depth=3, limit=12):
+    """Evidence for a window owner: its pid, parent pid and parent exe, and its descendants.
+
+    A Windows Terminal window opened for a console child shows the client (python, cmd,
+    powershell, node) under OpenConsole.exe/WindowsTerminal.exe, so the descendants name
+    the process that asked for the window. Read-only.
+    """
+    table = _process_table() if table is None else table
+    info = {"pid": pid, "ppid": None, "exe": None, "parent_exe": None, "children": []}
+    if not isinstance(pid, int) or pid not in table:
+        return info
+    ppid, exe = table[pid]
+    info.update(ppid=ppid, exe=exe, parent_exe=(table.get(ppid) or (None, None))[1])
+    frontier, seen = [(pid, 0)], {pid}
+    while frontier and len(info["children"]) < limit:
+        parent, level = frontier.pop(0)
+        if level >= depth:
+            continue
+        for child, (cparent, cexe) in sorted(table.items()):
+            if cparent == parent and child not in seen:
+                seen.add(child)
+                if len(info["children"]) < limit:
+                    info["children"].append({"pid": child, "ppid": cparent, "exe": cexe})
+                frontier.append((child, level + 1))
+    return info
+
+
 def _last_input_tick():
     """GetLastInputInfo's 32-bit system input tick; None means unsafe/unknown."""
     if os.name != "nt":
@@ -3254,6 +3320,14 @@ def _foreground_skyrim(pid, *, trace=None, user32=None, allow_alt=False):
         u.SetForegroundWindow(hwnd)  # first try: no synthetic keyboard input
         if _foreground_hwnd() == hwnd and _window_pid(hwnd) == pid:
             return True, None
+        switch = getattr(u, "SwitchToThisWindow", None)
+        if switch is not None:  # still no synthetic input
+            try:
+                switch(hwnd, True)
+            except (OSError, ValueError, TypeError, AttributeError):
+                pass
+            if _foreground_hwnd() == hwnd and _window_pid(hwnd) == pid:
+                return True, None
         if not allow_alt:
             return False, "SetForegroundWindow refused; Alt fallback not authorized"
         try:
@@ -3333,6 +3407,11 @@ class FocusRecovery:
             "thief_hwnd": foreign.get("hwnd"), "owner_input": False,
             "action": "refused", "reason": None, "activation_input": "none",
         }
+        try:
+            if isinstance(foreign.get("pid"), int):
+                event["thief_owner"] = process_ancestry(foreign["pid"])
+        except Exception as exc:
+            event["thief_owner"] = {"error": type(exc).__name__}
         failure = None
         if self.is_front():
             event.update(back_t=mark(), action="natural", reason="already_returned")

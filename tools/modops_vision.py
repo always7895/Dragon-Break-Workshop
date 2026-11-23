@@ -234,7 +234,11 @@ def _systemone(client, image_path, question, choices):
 
 def judge(image_path, question, choices, expected, *, settings=None, profile_dir=None,
           client_factory=None, invoke=None, listing=None, timeout=MODEL_TIMEOUT):
-    """Strict PASS/FAIL/UNVERIFIED. UNVERIFIED is NEVER success."""
+    """Strict PASS/FAIL/UNVERIFIED. UNVERIFIED is NEVER success.
+
+    Backends are tried in the configured order (default claude-cli, then systemone); the
+    verdict records the answering backend and the time each attempt and the whole call took."""
+    t_start = time.monotonic()
     result = {"status": "UNVERIFIED", "reason": "VISION_NOT_STARTED", "backend": None,
               "model": None, "answer": None, "attempts": [], "threshold": THRESHOLD,
               "screenshot": str(image_path)}
@@ -260,6 +264,7 @@ def judge(image_path, question, choices, expected, *, settings=None, profile_dir
                     "AVAILABLE",):
                 result["attempts"].append({"backend": backend, "status": "UNAVAILABLE"})
                 continue
+            t_try = time.monotonic()
             try:
                 if invoke is not None:
                     response = invoke(backend, model_name, path, question, choices)
@@ -273,7 +278,8 @@ def judge(image_path, question, choices, expected, *, settings=None, profile_dir
                     response = _llm_result(backend, model_name, data, mime, prompt, timeout=timeout)
                 if not response.get("ok"):
                     result["attempts"].append({"backend": backend, "status": "UNVERIFIED",
-                                               "reason": str(response.get("error"))[:100]})
+                                               "reason": str(response.get("error"))[:100],
+                                               "elapsed_s": round(time.monotonic() - t_try, 3)})
                     continue
                 raw = response["answer"]
                 normalized = (raw if "probabilities" in raw and backend == "systemone" else
@@ -285,12 +291,16 @@ def judge(image_path, question, choices, expected, *, settings=None, profile_dir
                               reason=("VISION_LOW_CONFIDENCE" if confidence < THRESHOLD else
                                       "VISION_EXPECTED" if normalized["choice"] == expected else
                                       "VISION_WRONG_CHOICE"))
-                result["attempts"].append({"backend": backend, "status": result["status"]})
+                result["attempts"].append({"backend": backend, "status": result["status"],
+                                           "elapsed_s": round(time.monotonic() - t_try, 3)})
+                result["elapsed_s"] = round(time.monotonic() - t_start, 3)
                 return result
             except Exception as exc:
                 result["attempts"].append({"backend": backend, "status": "UNVERIFIED",
-                                          "reason": type(exc).__name__})
+                                          "reason": type(exc).__name__,
+                                          "elapsed_s": round(time.monotonic() - t_try, 3)})
         result["reason"] = "VISION_NO_VERIFIED_BACKEND"
     except Exception as exc:
         result["reason"] = "VISION_" + type(exc).__name__
+    result["elapsed_s"] = round(time.monotonic() - t_start, 3)
     return result

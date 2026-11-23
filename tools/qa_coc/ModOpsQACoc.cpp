@@ -18,6 +18,7 @@
 #include <sstream>
 #include <system_error>
 #include <thread>
+#include <vector>
 
 namespace
 {
@@ -636,6 +637,49 @@ namespace
                 Log(ok ? "QA_ACTIVATE_REQUESTED" : "QA_ACTIVATE_REFUSED");
             }
         }
+        else if (ready && protectionVerified && command == "combat_quiet") {
+            // VERIFY-only: the disposable COC world may put the protected player
+            // in combat with a Riverwood spawn before action QA. Do not disable AI,
+            // alter factions or touch actors fighting one another. No arbitrary
+            // actor IDs, commands, locations or parameters are accepted.
+            ok = original.captured && !original.restoreRequested &&
+                 RE::PlayerCharacter::IsGodMode() && !ui->GameIsPaused();
+            if (ok && player->IsInCombat()) {
+                std::vector<RE::Actor*> aggressors;
+                bool overflow = false;
+                if (auto* world = RE::TES::GetSingleton()) {
+                    world->ForEachReferenceInRange(player, 3000.0f, [&](RE::TESObjectREFR* ref) {
+                        auto* actor = ref ? ref->As<RE::Actor>() : nullptr;
+                        if (actor && actor != player && actor->Is3DLoaded() &&
+                            actor->IsInCombat() && actor->IsCombatTarget(player)) {
+                            if (aggressors.size() < 12) aggressors.push_back(actor);
+                            else overflow = true;
+                        }
+                        return RE::BSContainer::ForEachResult::kContinue;
+                    });
+                } else {
+                    ok = false;
+                }
+                // Collect before mutating: never partially clear a crowd when
+                // the bounded target set cannot be observed in full.
+                if (overflow) { ok = false; Log("QA_COMBAT_TARGET_LIMIT"); }
+                if (ok) {
+                    for (auto* actor : aggressors) {
+                        SKSE::log::info("event=QA_COMBAT_TARGET form_id={:08X} name=[{}] tid={}",
+                                        actor->GetFormID(), actor->GetName(), ::GetCurrentThreadId());
+                        actor->StopCombat();  // only a nearby actor targeting the QA player
+                    }
+                    player->StopCombat();
+                    SKSE::log::info("event=QA_COMBAT_QUIET_REQUESTED affected={} "
+                                    "player_still_in_combat={} tid={}",
+                                    aggressors.size(), player->IsInCombat(), ::GetCurrentThreadId());
+                }
+            } else if (ok) {
+                Log("QA_COMBAT_ALREADY_QUIET");
+            }
+            // ok = accepted, NOT a proof of calm. Python requires fresh
+            // in_combat=false, camera XOR and four fast state replies.
+        }
         else if (ready && protectionVerified && command == "healing") {
             ok = original.captured && !player->IsInCombat() && Healing() && Slot(true);
             if (ok) {
@@ -734,7 +778,8 @@ namespace
         if (command != "prepare" && command != "state" && command != "flames" &&
             command != "bow" && command != "healing" && command != "book" &&
             command != "open_book" && command != "equipment_restore" && command != "restore" &&
-            command != "shout" && command != "equip" && command != "activate") return;
+            command != "shout" && command != "equip" && command != "activate" &&
+            command != "combat_quiet") return;
         static std::string seenId;
         static Clock::time_point seenAt{};
         static Clock::time_point pendingNoticeAt{};
