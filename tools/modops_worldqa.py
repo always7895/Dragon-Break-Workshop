@@ -5297,7 +5297,12 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
                 return finish("PROCESS_EXIT", crash=st.latest_crash(ctx, after=baseline_mtime))
         dialog = st.skyrim_dll_dialog()
         if dialog:
-            return finish("DLL_DIALOG", dlls=st._dialog_dlls(ctx, dialog), dialog=dialog)
+            try:
+                body = st.skyrim_dll_dialog_text()
+            except Exception:
+                body = ""
+            return finish("DLL_DIALOG", dlls=st._dialog_dlls(ctx, dialog), dialog=dialog,
+                          dialog_text=body if isinstance(body, str) else "")
         crash = st.latest_crash(ctx, after=baseline_mtime)
         if crash:
             return finish("NEW_CRASH_LOG", crash=crash)
@@ -6394,6 +6399,8 @@ def crash_message(world):
     parts = [f"in-world QA crashed ({world['reason']})"]
     if world.get("dlls"):
         parts.append("error dialog names " + ", ".join(world["dlls"]))
+    if world.get("dialog_text"):
+        parts.append("dialog text: " + str(world["dialog_text"]).replace("\n", " | ")[:300])
     parts.append(f"probable mod: {culprit}")
     return "; ".join(parts) + "; see modops-world.json and modops-worldqa/"
 

@@ -98,7 +98,7 @@ class SmokeTierTests(unittest.TestCase):
     def test_existing_1000_selection_is_unchanged(self):
         self.ctx.size = 1000
         rows = modops.read_catalogue(self.ctx)
-        self.assertEqual(1062, len(rows))
+        self.assertEqual(1060, len(rows))
         self.assertEqual(1000, modops_size.selected_size(self.ctx, self.catalogue))
         self.assertEqual(0, modops_size.parse_size("smoke"))
         self.assertEqual(1500, modops_size.parse_size("1500"))
@@ -106,7 +106,7 @@ class SmokeTierTests(unittest.TestCase):
             modops_size.parse_size("0")
         self.assertEqual("smoke", modops_size.sizes_json(self.catalogue, 0)["size"])
         with patch.object(modops_size, "SMOKE_FILE", Path(self.tmp.name) / "missing.json"):
-            self.assertEqual(1062, len(modops.read_catalogue(self.ctx)))
+            self.assertEqual(1060, len(modops.read_catalogue(self.ctx)))
 
     def test_cli_dry_run_and_world_qa_guard(self):
         base = [sys.executable, "-B", str(ROOT / "tools" / "modops.py"), "go",

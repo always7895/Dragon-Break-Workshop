@@ -6348,15 +6348,12 @@
    "sha256": "223ba62d6dc57e17cc793d31a8a5dffff0c5eb88c213d3a621faf3cece6f4b45",
    "archive_size_bytes": 4067437,
    "requires": [
-    "TK Dodge RE - Script Free v0.55-rc3",
-    "Actor Value Generator 2.3.6.0",
-    "Perk Entry Point Extender 2.3.7.0"
+    "TK Dodge RE - Script Free v0.55-rc3"
    ],
    "dependencies": [
-    "TK Dodge RE - Script Free v0.55-rc3",
-    "Actor Value Generator 2.3.6.0",
-    "Perk Entry Point Extender 2.3.7.0"
-   ]
+    "TK Dodge RE - Script Free v0.55-rc3"
+   ],
+   "runtime_evidence": "TK_Dodge_RE.dll 3.3.0.0 header lists runtime 1.7.104 (HEADER_OK) and loaded in the live run; its esp has only Skyrim.esm as master. AVG and PEPE are optional (dodge cost AVG and perk API), so the addon runs without them; the dodge cost modifier AV stays at its engine default."
   },
   {
    "archive": "",
@@ -56062,62 +56059,19 @@
    ],
    "patch_for": [],
    "cht": null,
-   "runtime_evidence": "Nexus metadata T27: MAIN file 402680 includes TK Dodge RE AE Support v0.61.1 DLL; 1.7.104 load not tested offline.",
+   "runtime_evidence": "Its TK_Dodge_RE.dll header is HEADER_BAD on 1.7.104 (old Address Library encoding, T30); the TK Dodge RE Addon ships the 1.7.104 build (3.3.0.0, HEADER_OK) of the same DLL name.",
+   "runtime_incompatible_dlls": [
+    "SKSE/Plugins/TK_Dodge_RE.dll"
+   ],
+   "exclude_files": [
+    "SKSE/Plugins/TK_Dodge_RE.dll"
+   ],
+   "exclude_reason": "Legacy TK_Dodge_RE.dll does not support runtime 1.7.104 and its Address Library failure shows a blocking dialog; TK Dodge RE Addon ships the working DLL of the same name.",
    "sources": [
     "https://www.nexusmods.com/skyrimspecialedition/mods/56956",
     "https://www.nexusmods.com/skyrimspecialedition/mods/56956?tab=files&file_id=402680"
    ],
    "why": "Base mod the installed TK Dodge RE Addon needs; its Nemesis/Pandora patch adds the TKDodge events."
-  },
-  {
-   "name": "Actor Value Generator 2.3.6.0",
-   "enabled": true,
-   "priority": 1558,
-   "kind": "nexus",
-   "modid": 84743,
-   "fileid": 801108,
-   "version": "2.3.6.0",
-   "archive": "",
-   "file_name": "Actor Value Generator - Main File",
-   "file_version": "2.3.6.0",
-   "plugins": [],
-   "light": null,
-   "category": "8 Gameplay: perks, magic, economy, survival, alchemy, smithing",
-   "requires": [],
-   "dependencies": [],
-   "patch_for": [],
-   "cht": null,
-   "runtime_evidence": "Nexus metadata T27: MAIN file 801108 (2026-09-06); 1.7.104 load not tested offline.",
-   "sources": [
-    "https://www.nexusmods.com/skyrimspecialedition/mods/84743",
-    "https://www.nexusmods.com/skyrimspecialedition/mods/84743?tab=files&file_id=801108"
-   ],
-   "why": "Loads the TK Dodge Addon dodge cost AVG toml."
-  },
-  {
-   "name": "Perk Entry Point Extender 2.3.7.0",
-   "enabled": true,
-   "priority": 1559,
-   "kind": "nexus",
-   "modid": 91192,
-   "fileid": 797627,
-   "version": "2.3.7.0",
-   "archive": "",
-   "file_name": "PEPE Main File",
-   "file_version": "2.3.7.0",
-   "plugins": [],
-   "light": null,
-   "category": "8 Gameplay: perks, magic, economy, survival, alchemy, smithing",
-   "requires": [],
-   "dependencies": [],
-   "patch_for": [],
-   "cht": null,
-   "runtime_evidence": "Nexus metadata T27: MAIN file 797627 (2026-08-30); 1.7.104 load not tested offline.",
-   "sources": [
-    "https://www.nexusmods.com/skyrimspecialedition/mods/91192",
-    "https://www.nexusmods.com/skyrimspecialedition/mods/91192?tab=files&file_id=797627"
-   ],
-   "why": "Perk entry points used by TK Dodge Addon and Comprehensive Attack Rate Patch."
   },
   {
    "name": "Dylbill's Papyrus Functions DbMiscFunctions 10.16",
@@ -56435,6 +56389,14 @@
   }
  },
  "runtime_unsupported": [
+  {
+   "name": "Lexicon (LexiconSKSE.dll)",
+   "reason": "Actor Value Generator 2.3.6.0 shows a blocking dialog on 1.7.104 because LexiconSKSE.dll is not installed and no 1.7.104 build is verified. Perk Entry Point Extender embeds the same runtime; both were removed from the catalogue (T30).",
+   "dependants": [
+    "TK Dodge RE Addon v3.3.0"
+   ],
+   "effect": "TK Dodge RE Addon keeps working (its DLL and esp need only Skyrim.esm); its AVG dodge cost modifier and PEPE perk entry points are unavailable."
+  },
   {
    "modid": 30872,
    "name": "HDT-SMP",

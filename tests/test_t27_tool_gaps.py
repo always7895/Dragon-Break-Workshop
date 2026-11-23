@@ -164,14 +164,10 @@ class CatalogueGapTests(unittest.TestCase):
 
     def test_new_nexus_entries_are_pinned_and_dependants_require_them(self):
         pins = {"TK Dodge RE - Script Free v0.55-rc3": (56956, 402680),
-                "Actor Value Generator 2.3.6.0": (84743, 801108),
-                "Perk Entry Point Extender 2.3.7.0": (91192, 797627),
                 "Dylbill's Papyrus Functions DbMiscFunctions 10.16": (65410, 835780)}
         for name, (mod, file) in pins.items():
             self.assertEqual((mod, file), (self.by[name]["modid"], self.by[name]["fileid"]))
             self.assertNotIn("tier", self.by[name])
-            if not name.startswith("Dylbill"):
-                self.assertIn(name, self.by["TK Dodge RE Addon v3.3.0"]["requires"])
         self.assertIn("Dylbill's Papyrus Functions DbMiscFunctions 10.16",
                       self.by["Dynamic Crafting Animations 1.2.2"]["requires"])
 

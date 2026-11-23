@@ -3051,6 +3051,60 @@ def skyrim_dll_dialog():
     return found[0] if found else None
 
 
+def dialog_text_from_children(children):
+    """Join the non-empty body lines of a dialog from (class name, text) pairs of its
+    child windows. Only Static and Edit controls carry message text; buttons do not."""
+    lines = []
+    for cls, text in children:
+        if str(cls).casefold() in ("static", "edit", "richedit20w") and str(text).strip():
+            lines.append(" ".join(str(text).split()))
+    return "\n".join(lines)
+
+
+def skyrim_dll_dialog_text():
+    """Body text of the blocking SkyrimSE dialog (its Static and Edit children), or ""."""
+    if os.name != "nt":
+        return ""
+    from ctypes import wintypes
+    user32 = ctypes.windll.user32
+    pids = set(skyrim_pids())
+    result = []
+    def child_text(hwnd):
+        out = []
+        @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+        def visit_child(child, _):
+            cls = ctypes.create_unicode_buffer(64)
+            user32.GetClassNameW(child, cls, 64)
+            buf = ctypes.create_unicode_buffer(4096)
+            res = ctypes.c_size_t()
+            # WM_GETTEXT (0x000D) with SMTO_ABORTIFHUNG (0x2) reads another process's control.
+            user32.SendMessageTimeoutW(child, 0x000D, 4096, buf, 0x2, 500, ctypes.byref(res))
+            out.append((cls.value, buf.value))
+            return True
+        user32.EnumChildWindows(hwnd, visit_child, 0)
+        return out
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def visit(hwnd, _):
+        pid = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        if result or pid.value not in pids or not user32.IsWindowVisible(hwnd):
+            return True
+        buf = ctypes.create_unicode_buffer(260)
+        user32.GetWindowTextW(hwnd, buf, 260)
+        cls = ctypes.create_unicode_buffer(64)
+        user32.GetClassNameW(hwnd, cls, 64)
+        title = buf.value.lower()
+        if (title.endswith(".dll") or title.startswith("skse plugin loader")
+                or cls.value == "#32770"):
+            result.append(dialog_text_from_children(child_text(hwnd)))
+        return True
+    try:
+        user32.EnumWindows(visit, 0)
+    except OSError:
+        return ""
+    return result[0] if result else ""
+
+
 def _dialog_dlls(ctx, title):
     """DLL names behind a blocking error box. The SKSE loader box lists the
     plugins it rejected, which skse64.log records as well."""
@@ -3882,7 +3936,8 @@ def live_soak_probe(ctx, *, minutes=6, qa_save=None):
             dialog = skyrim_dll_dialog()
             if dialog:
                 return {"crashed": True, "reason": "DLL_DIALOG",
-                        "dlls": _dialog_dlls(ctx, dialog)}
+                        "dlls": _dialog_dlls(ctx, dialog),
+                        "dialog_text": skyrim_dll_dialog_text()}
             if not game_running():
                 stalled = menu_ready is None and (
                     stall is not None or time.monotonic() - started >= STALL_PROBE_AT)
@@ -3907,7 +3962,8 @@ def live_soak_probe(ctx, *, minutes=6, qa_save=None):
             dialog = skyrim_dll_dialog()
             if dialog:
                 return {"crashed": True, "reason": "DLL_DIALOG",
-                        "dlls": _dialog_dlls(ctx, dialog)}
+                        "dlls": _dialog_dlls(ctx, dialog),
+                        "dialog_text": skyrim_dll_dialog_text()}
         crash = latest_crash(ctx, after=baseline_mtime)
         if crash:
             return {"crashed": True, "reason": "NEW_CRASH_LOG", "crash": crash}
