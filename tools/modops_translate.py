@@ -700,7 +700,7 @@ def resource_providers(mo2, enabled_lowest_first, game=None):
         if scripts and scripts.is_dir():
             # Startup notification literals live in compiled scripts (see PEX_NOTIFICATIONS).
             for path in scripts.glob("*.pex"):
-                if path.is_file() and path.stem.casefold() in PEX_NOTIFICATIONS:
+                if path.is_file() and pex_notification_literals_for(path.stem):
                     found[("scripts/" + path.name).casefold()].append((name, path))
         mcm = _child(folder, "mcm")
         config = _child(mcm, "config") if mcm and mcm.is_dir() else None
@@ -864,8 +864,61 @@ PEX_NOTIFICATIONS = {
     # returns no last message; the Resources master script shows it unconditionally.
     "sheson_dyndolod_quest": ("DynDOLOD successfully initialized",),
     "sheson_dyndolod_master": ("DynDOLOD successfully initialized",),
+    # Completionist notificationText* variables (T32) and the other player-visible HUD or message
+    # literals found by scanning the winning scripts of all enabled mods. A key ending in "__" is a
+    # prefix for a family of fragment scripts. Developer, debug and error-path literals stay English.
+    "completionist_mcmscript": ("Completionist: Entry Complete - ", "Completionist: Entry Complete - Stone of Barenziah!", " Collectable Items!", " Has Collectable Items!", " Has ", "Loose Items", "Collectables", "Items On NPC's", "Items In Containers", "Completionist: Updated To Version: ", "Completionist: Update Failed", "Completionist: Start Up Tasks Complete", "Completionist: Running Updates...", "Completionist: Version: ", " - Ready To Use", " - Word 1 (", " - Word 2 (", ") - Learnt!", "Completionist: ",),
+    "completionist_updatescript": ("=== Completionist ===\nVersion 5.0.0.0 has undergone extensive changes to the patch framework\nPlease start a new game or alternatively make a manual save, exit the game and clean your save file with 'Resaver' to ensure the mod still works correctly.",),
+    "ak69_tif__": ("Shale pulls you into a bear hug.", "This may need a unique key.", "Katana hugs you briefly but firmly.", "Megara gives you a tight, cheerful hug.",),
+    "ak69katanacheckrelationshipscript": ("Cautious: -5 | Civil: 0 | Friendly: 2 | Warm: 5 | Current: ",),
+    "arniel_meetthere": ("Arniel will try to travel alone to the destination",),
+    "cow_arnielmeetthere1": ("Arniel is waiting for you at the location",),
+    "cow_arniel_meetthere2": ("Arniel is waiting for you at the location",),
+    "cow_arnielstuckforreal": ("Arniel is waiting for you at the location",),
+    "azuritepresets": ("No Seasons.", "Seasonal.", "The air humidifies.", "The climate normalizes.", "Your world views have been cleared.",),
+    "azuriteseasons": ("Evening Star: Beginning of Winter",),
+    "convertspellstotomes": ("Spell not found in list", "Spell not found in right hand",),
+    "ilqe_wine": ("The wine hasn't been poisoned", "There's no point in poisoning the wine anymore", "You can't do this while being observed", "The wine has already been poisoned", "The wine has been poisoned",),
+    "ktn_weaponattunementscript": ("Weapon Attunement - Active", "Weapon Attunement - Inactive",),
+    "leap_script": ("Nice jump!",),
+    "mag_bloodclawsarmor_script": ("Spell cast!",),
+    "quicklootiemaintenance": ("QuickLoot IE: Running updates...", "QuickLoot IE: Updated to version ", "Migrating control presets",),
+    "refreshquestlogscript": ("Quest journal refresh finished", "Starting quest journal refresh",),
+    "evgsr05leverpulldoor - orig": ("The lever cannot be pulled while submerged.",),
+    "evgsr05luckyasfeasteregg": ("Failsafe: Player might be stuck between doors. Teleporting..",),
+    "evgsr05watertimer": ("The button cannot be used right now.",),
+    "evgsr06pelresurfacetrigsc1": ("Peletius has resurfaced..", "Peletius has been underwater for 20 seconds..",),
+    "evgsr08cubeleverss": ("The lever handle broke!", "You replace the lever handle.", "The lever cannot be used without a new handle.",),
+    "evgsr08foundcrilnote": ("Tilael may want to see this..",),
+    "evgsr09raisewater2": ("The button does nothing now.",),
+    "fec_mcm": ("[FEC] MCM settings saved!", "[FEC] MCM settings reset!", "[FEC] Loaded NPC reset started", "[FEC] : ", " loaded NPCs reset; ", " had effects", " was successfully reset!", " has no effects applied", "No NPC reference selected!",),
+    "fskr_teachshoutsscript": ("Falskaar's shout learned.", "Falskaar's shout Unlocked.", "Shout cooldown reset.",),
+    "fskr_tif__": ("Player is being confronted!", "Player is resisting arrest!", "Bounty paid!", "Sent to jail.",),
+    "hidequestitemsquestscript": ("Hide quest items cancelled: busy",),
+    "j3xcrossbowautoschematicsscript": ("You have learned how to craft a new item!",),
+    "randomquestmcmscript": ("You have disabled all location-independent quests. This may cause unimmersive dialog in certain locations if no enabled quests are available for that location.",),
+    "tsr_ashantiunconscious": ("Ashanti is unconscious.",),
+    "tsr_geldiscoastunconscious": ("Geldis is unconscious.",),
+    "tsr_doormeltmessagescript": ("The hinges and lock have melted due to the heat. Find another way out!",),
+    "vv02_tif__": ("Taliesin gave you Berwhale", "You gave back Berwhale", "Taliesin took back Berwhale", "Summon Taliesin added", "You and Taliesin are official.", "You and Taliesin agreed to remain friends", "Taliesin feels safe with you.", "Taliesin feels closer with you.", "Taliesin looks a little uncomfortable.", "Taliesin picked up Skjor's Dagger", "Taliesin is annoyed", "Taliesin gives you a flute",),
+    "vv_tallysummonspellscript": ("Summon Taliesin added",),
+    "ahzmainquest": ("Uninstalling moreHUD",),
+    "ssgwanebarramaintancescript": ("Nebarra: Added To AFT Blacklist Faction", "Nebarra: Added To AI Overhaul Blacklist Faction",),
+    "mus3bphysicsmanager": ("Apply Actor SMP Physics List done", "CBBE 3BA Physics Manager : Json load failed", "CBBE 3BA Physics Manager : Json Save failed",),
+    "apheadchoppingscriptextension": ("dependence broken.",),
+    "mus3baddonmcm": (" 3BA CBPC Mode", " 3BA SMP Mode", " is female", "Cannot use unless ", "Cannot use unless the Player's female", "Cleaning SMP Actor List done", "Cleaning SMP Actor List...", "Player 3BA CBPC Mode", "Player 3BA SMP Mode",),
 }
 _PEX_MAGIC = bytes((0xFA, 0x57, 0xC0, 0xDE))
+
+
+def pex_notification_literals_for(script):
+    """The literals to localise in `script`: its own entry plus any family prefix entry ("__")."""
+    key = script.casefold()
+    wanted = PEX_NOTIFICATIONS.get(key, ())
+    for prefix, literals in PEX_NOTIFICATIONS.items():
+        if prefix.endswith("__") and key.startswith(prefix):
+            wanted = wanted + literals
+    return wanted
 
 
 def _pex_string_table(data):
@@ -888,9 +941,148 @@ def _pex_string_table(data):
     return start, strings, pos
 
 
+_PEX_OP_ARGS = {0: 0, 1: 3, 2: 3, 3: 3, 4: 3, 5: 3, 6: 3, 7: 3, 8: 3, 9: 3, 10: 2, 11: 2,
+                12: 2, 13: 2, 14: 2, 15: 3, 16: 3, 17: 3, 18: 3, 19: 3, 20: 1, 21: 2, 22: 2,
+                26: 1, 27: 3, 28: 3, 29: 3, 30: 2, 31: 2, 32: 3, 33: 3, 34: 4, 35: 4, 36: 3,
+                37: 1, 38: 3, 39: 3, 40: 5, 41: 5, 42: 3, 43: 3, 44: 1, 45: 3, 46: 1, 47: 5}
+_PEX_VARIADIC = {23: 3, 24: 2, 25: 3}  # callmethod, callparent, callstatic: fixed args then a count
+_PEX_NOTIFY_CALLS = frozenset({("debug", "notification"), ("debug", "messagebox")})
+
+
+def _pex_parse(data):
+    """([(function, [(op, [identifier names of the call])], [string literals], [(op, args)])],
+    [(variable, initial string)]) of a Skyrim .pex. An arg is (kind, text) for an identifier
+    (1) or string (2) and (kind, number) otherwise.
+
+    Literals are the type-2 (string) values inside the function's instructions. Raises
+    ValueError/struct.error for a script that cannot be parsed to its exact end."""
+    _, strings, pos = _pex_string_table(data)
+
+    def text(index):
+        return strings[index].decode("utf-8", "replace")
+
+    def u(fmt):
+        nonlocal pos
+        value = struct.unpack_from(fmt, data, pos)
+        pos += struct.calcsize(fmt)
+        return value[0]
+
+    def value():
+        kind = u(">B")
+        if kind == 0:
+            return kind, None
+        if kind in (1, 2):
+            return kind, u(">H")
+        if kind in (3, 4):
+            return kind, u(">i")
+        if kind == 5:
+            return kind, u(">B")
+        raise ValueError("bad .pex value type")
+
+    if u(">B"):  # debug info
+        pos += 8
+        for _ in range(u(">H")):
+            pos += 7
+            lines = u(">H")
+            pos += 2 * lines
+    for _ in range(u(">H")):  # user flags
+        pos += 3
+    found, variables = [], []
+
+    def function(name):
+        u(">H"), u(">H"), u(">I"), u(">B")
+        for _ in range(2):  # parameters, then locals: a count and (name, type) pairs each
+            for _ in range(u(">H")):
+                u(">H"), u(">H")
+        calls, literals, instrs = [], [], []
+        for _ in range(u(">H")):
+            op = u(">B")
+            if op in _PEX_VARIADIC:
+                args = [value() for _ in range(_PEX_VARIADIC[op])]
+                extra = value()
+                args += [value() for _ in range(extra[1])]
+                calls.append((op, [text(a[1]) for a in args if a[0] == 1]))
+            elif op in _PEX_OP_ARGS:
+                args = [value() for _ in range(_PEX_OP_ARGS[op])]
+            else:
+                raise ValueError("unknown .pex opcode")
+            literals.extend(text(a[1]) for a in args if a[0] == 2)
+            instrs.append((op, [(a[0], text(a[1])) if a[0] in (1, 2) else (a[0], a[1])
+                                for a in args]))
+        found.append((name, calls, literals, instrs))
+
+    for _ in range(u(">H")):  # objects
+        u(">H"), u(">I"), u(">H"), u(">H"), u(">I"), u(">H")
+        for _ in range(u(">H")):  # variables
+            var_name, _type, _flags = u(">H"), u(">H"), u(">I")
+            initial = value()
+            if initial[0] == 2:
+                variables.append((text(var_name), text(initial[1])))
+        for _ in range(u(">H")):  # properties
+            u(">H"), u(">H"), u(">H"), u(">I")
+            flags = u(">B")
+            if flags & 4:
+                u(">H")
+            else:
+                if flags & 1:
+                    function("(get)")
+                if flags & 2:
+                    function("(set)")
+        for _ in range(u(">H")):  # states
+            u(">H")
+            for _ in range(u(">H")):
+                function(text(u(">H")))
+    if pos != len(data):
+        raise ValueError("trailing bytes after .pex objects")
+    return found, variables
+
+
+def _pex_literal_parts(instrs, index, name, depth=0):
+    """String literals that flow into identifier `name` before instruction `index` (assign, cast
+    and strcat chains only; any other writer ends the chain)."""
+    if depth > 8:
+        return []
+    for i in range(index - 1, -1, -1):
+        op, args = instrs[i]
+        if op in (13, 14, 27) and args and args[0] == (1, name):
+            parts = []
+            for arg in args[1:]:
+                if arg[0] == 2:
+                    parts.append(arg[1])
+                elif arg[0] == 1:
+                    parts.extend(_pex_literal_parts(instrs, i, arg[1], depth + 1))
+            return parts
+        if ((op in (23, 25, 28, 32, 38) and len(args) > 2 and args[2] == (1, name)) or
+                (op in (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 15, 16, 17, 18, 19, 30, 31, 36)
+                 and args and args[0] == (1, name))):
+            return []  # written by something that is not a text copy or concatenation
+    return []
+
+
+def pex_notification_literals(data):
+    """[(function, call, [string literals])] for every Debug.Notification or Debug.MessageBox
+    call: the literal arguments themselves and literals concatenated into a temporary argument."""
+    result = []
+    for name, _calls, _lits, instrs in _pex_parse(data)[0]:
+        for index, (op, args) in enumerate(instrs):
+            if op != 25 or len(args) < 3 or args[0][0] != 1 or args[1][0] != 1:
+                continue
+            call = (args[0][1].casefold(), args[1][1].casefold())
+            if call not in _PEX_NOTIFY_CALLS:
+                continue
+            parts = []
+            for arg in args[3:4]:  # the first call argument: the message text
+                if arg[0] == 2:
+                    parts.append(arg[1])
+                elif arg[0] == 1:
+                    parts.extend(_pex_literal_parts(instrs, index, arg[1]))
+            result.append((name, call[1], parts))
+    return result
+
+
 def fill_pex_notifications(data, script, dictionary):
     """Replace the listed notification literals of one compiled script. Returns (bytes, {src: target})."""
-    wanted = PEX_NOTIFICATIONS.get(script.casefold(), ())
+    wanted = pex_notification_literals_for(script)
     start, strings, end = _pex_string_table(data)
     changed = {}
     out = []
