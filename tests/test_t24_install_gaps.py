@@ -125,7 +125,7 @@ class OverwriteQuarantineTests(FakeMO2, unittest.TestCase):
         path.write_bytes(data)
         return path
 
-    def test_stale_behavior_nested_data_and_shadow_are_quarantined_not_deleted(self):
+    def test_stale_behavior_nested_data_and_shadow_are_deleted_config_is_kept(self):
         behavior = "meshes/actors/character/_1stperson/Behaviors/mt_behavior.hkx"
         self.put(behavior, b"old behavior")
         self.put("Data/SKSE/Plugins/Fix/Settings.ini", b"[x]")
@@ -136,17 +136,18 @@ class OverwriteQuarantineTests(FakeMO2, unittest.TestCase):
         self.put("SKSE/Plugins/keep.log", b"log")
         self.assertTrue(modops_overwrite.pending(self.ctx, self.entries))
         result = modops_overwrite.quarantine(self.ctx, self.entries)
-        self.assertEqual(3, len(result["moved"]))
+        self.assertEqual(["Data/SKSE/Plugins/Fix/Settings.ini"], result["moved"])
+        self.assertEqual(2, len(result["deleted"]))
         self.assertTrue(result["regenerate"])
         folder = self.mo2 / "mods" / modops_overwrite.QUARANTINE_MOD
-        self.assertEqual(b"old behavior", (folder / behavior).read_bytes())
+        self.assertFalse((folder / behavior).exists())
+        self.assertFalse((folder / "textures/a.dds").exists())
         self.assertEqual(b"[x]", (folder / "Data/SKSE/Plugins/Fix/Settings.ini").read_bytes())
-        self.assertEqual(b"stale", (folder / "textures/a.dds").read_bytes())
         self.assertEqual(b"new", generated.read_bytes())
         self.assertTrue((self.overwrite / "SKSE/Plugins/keep.log").is_file())
         self.assertFalse((self.overwrite / "Data").exists())
         receipt = json.loads((folder / modops_overwrite.RECEIPT).read_text(encoding="utf-8"))
-        self.assertEqual(3, len(receipt["files"]))
+        self.assertEqual(1, len(receipt["files"]))
         self.assertFalse(modops_overwrite.pending(self.ctx, self.entries))
 
     def test_non_pandora_shadow_does_not_force_regeneration(self):
@@ -155,7 +156,8 @@ class OverwriteQuarantineTests(FakeMO2, unittest.TestCase):
         generated.parent.mkdir(parents=True)
         generated.write_bytes(b"new")
         result = modops_overwrite.quarantine(self.ctx, self.entries)
-        self.assertEqual(["textures/a.dds"], result["moved"])
+        self.assertEqual(["textures/a.dds"], result["deleted"])
+        self.assertEqual([], result["moved"])
         self.assertFalse(result["regenerate"])
 
     def test_dry_run_moves_nothing_and_clean_overwrite_is_noop(self):
@@ -168,16 +170,17 @@ class OverwriteQuarantineTests(FakeMO2, unittest.TestCase):
         self.assertFalse((self.mo2 / "mods" / modops_overwrite.QUARANTINE_MOD).exists())
 
     def test_name_clash_keeps_both_copies(self):
-        folder = self.mo2 / "mods" / modops_overwrite.QUARANTINE_MOD / "Data"
+        folder = self.mo2 / "mods" / modops_overwrite.QUARANTINE_MOD
+        self.put("Data/SKSE/Plugins/x.ini", b"second")
+        folder = folder / "Data/SKSE/Plugins"
         folder.mkdir(parents=True)
         (folder / "x.ini").write_bytes(b"first")
-        self.put("Data/x.ini", b"second")
         modops_overwrite.quarantine(self.ctx, self.entries)
         self.assertEqual(b"first", (folder / "x.ini").read_bytes())
         self.assertEqual(b"second", (folder / "x.ini.dup1").read_bytes())
 
     def test_profile_lists_quarantine_mod_disabled(self):
-        self.put("Data/x.ini")
+        self.put("Data/SKSE/Plugins/x.ini")
         modops_overwrite.quarantine(self.ctx, self.entries)
         self.ctx.profile_dir.mkdir(parents=True, exist_ok=True)
         modops.write_profile(self.ctx, [])

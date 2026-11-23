@@ -354,7 +354,6 @@ class PrePruneBarrierTests(unittest.TestCase):
                 "req = json.loads(Path(sys.argv[1]).read_text(encoding='utf-8'))\n"
                 "assert len(req['direct_backups']) == 10\n"
                 "assert sorted(req['victims']['backups']) == [\n"
-                "    'saves-20261111T000000Z-a1', 'saves-20261112T000000Z-a2',\n"
                 "    'snapshot-20261111T000000Z-a1', 'snapshot-20261112T000000Z-a2',\n"
                 "]\n"
                 "dest = Path(sys.argv[1]).parent.parent / "
@@ -382,7 +381,7 @@ class PrePruneBarrierTests(unittest.TestCase):
             self.assertEqual(report["mods"], ["ExtraMod"])
             self.assertEqual(report["states"], ["extra.json"])
             self.assertEqual(report["archives"], ["extra.zip"])
-            self.assertEqual(len(report["backups"]), 4)
+            self.assertEqual(len(report["backups"]), 2)
             self.assertEqual(len([p for p in preserved.iterdir()]), 10)
             for name in report["backups"]:
                 self.assertFalse((ctx.backup / name).exists())
@@ -673,7 +672,7 @@ os.utime(catalogue, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
             ctx, entries = self._build_prune_tree(Path(tmp))
             with mock.patch.dict(os.environ, _clear_dbw_env(), clear=True), mock.patch.object(
                     modops, "direct_backup_manifests", side_effect=PermissionError) as manifests:
-                self.assertEqual(4, len(modops.prune(ctx, entries)["backups"]))
+                self.assertEqual(2, len(modops.prune(ctx, entries)["backups"]))
                 manifests.assert_not_called()
 
 

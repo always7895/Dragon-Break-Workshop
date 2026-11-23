@@ -6399,16 +6399,13 @@ def crash_message(world):
 
 
 def prune_runs(profile_dir, keep):
-    """Delete all but the newest `keep` <profile>/modops-worldqa/<YYYYMMDD-HHMMSS> run folders."""
-    root = Path(profile_dir) / "modops-worldqa"
-    try:
-        runs = sorted((p for p in root.iterdir() if p.is_dir() and re.fullmatch(r"\d{8}-\d{6}", p.name)),
-                      key=lambda p: p.name, reverse=True)
-    except OSError:
-        return []
-    for old in runs[keep:]:
+    """Delete all but the newest `keep` <profile>/modops-worldqa/<YYYYMMDD-HHMMSS> run folders and the
+    newest PASS run."""
+    import modops_lean
+    victims, _kept = modops_lean.qa_run_victims(Path(profile_dir) / "modops-worldqa", keep)
+    for old in victims:
         shutil.rmtree(old, ignore_errors=True)
-    return [p.name for p in runs[keep:]]
+    return [p.name for p in victims]
 
 
 def world_qa(ctx, **kwargs):

@@ -3392,7 +3392,7 @@ def generate(ctx: Context, entries):
     touched = False
     import modops_overwrite
     stale_overwrite = modops_overwrite.quarantine(ctx, entries, dry_run=ctx.dry)
-    if stale_overwrite["moved"]:
+    if stale_overwrite["moved"] or stale_overwrite["deleted"] or stale_overwrite["adopted"]:
         touched = True
     if needs_pandora(entries):
         output = ctx.mo2 / "mods" / "Pandora Output"
@@ -5697,6 +5697,8 @@ def run_go(args):
         return 0
 
     ctx._go_launch_budget = GameLaunchBudget()
+    import modops_lean
+    modops_lean.run(ctx, entries=entries)  # redundancy check before any other stage
     ctx._go_report = _go_verify_record(args)
     ctx._go_report_writable = False
     args._go_receipt_context = ctx
@@ -6264,10 +6266,8 @@ def _prune_plan(ctx, entries, archives):
                 archive_victims.append((archive, meta if meta.is_file() else None))
     backup_victims = []
     if ctx.backup.is_dir():
-        for prefix in ("snapshot-", "saves-"):
-            old = sorted((p for p in ctx.backup.iterdir()
-                          if p.is_dir() and p.name.startswith(prefix)), reverse=True)[KEEP_BACKUPS:]
-            backup_victims.extend(old)
+        import modops_lean
+        backup_victims.extend(modops_lean.backup_victims(ctx)[0])
 
     victims = {
         "mods": mod_victims,
@@ -6571,6 +6571,8 @@ def prune(ctx: Context, entries, archives=True):
 def run_update(args):
     ctx = Context(args)
     entries = read_catalogue(ctx)
+    import modops_lean
+    modops_lean.run(ctx, entries=entries)  # redundancy check before any other stage
     observations = detect_updates(ctx, entries)
     for item in observations:
         suffix = " (new)" if item.get("update", item["source"] != "tool") else ""

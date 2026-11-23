@@ -330,6 +330,7 @@ class GrowSmoke(FakeMO2, unittest.TestCase):
         mods = self.mo2 / "mods"
         for name in ("Example", "Late Patch"):
             (mods / name).mkdir()
+            (mods / name / "meta.ini").write_text("[General]\n", encoding="utf-8")
         old = mods / "ModOps stale 001_separator"
         old.mkdir()
         (old / ".modops-separator").write_text("managed", encoding="utf-8")

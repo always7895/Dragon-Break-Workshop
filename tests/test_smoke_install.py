@@ -1028,9 +1028,10 @@ class PruneAndFomodSmoke(FakeMO2, unittest.TestCase):
         self.assertFalse((self.mo2 / "downloads" / "x.7z.meta").exists())
         self.assertTrue((self.mo2 / "downloads" / "modops-nexus-click.html").exists())
         left = sorted(p.name for p in (self.base / "backups").iterdir())
-        self.assertEqual(6, len(left))
+        self.assertEqual(8, len(left))  # newest 3 snapshots and newest 5 saves
         self.assertIn("snapshot-20261104T000000Z-aaa", left)
-        self.assertNotIn("saves-20261101T000000Z-aaa", left)
+        self.assertNotIn("snapshot-20261101T000000Z-aaa", left)
+        self.assertIn("saves-20261100T000000Z-aaa", left)
 
     def test_fomod_choice_matches_step_group_and_option(self):
         src = self.base / "src"
