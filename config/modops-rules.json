@@ -283,5 +283,49 @@
     "133568": "Mfg Fix NG 1.0.9",
     "153122": "Dynamic Location Popups 1.0.2 1.7.99+",
     "163969": "Save and Load Accelerator for SKSE Cosaves 1.3.2 AE1170"
+  },
+  "fomod_plugins": {
+    "Lux Orbis - Patch Hub 4.7 Orbis Patches": [
+      "Lux Orbis - Auri Song of the Green.esp",
+      "Lux Orbis - Breathing Abyss Remake patch.esp",
+      "Lux Orbis - Environs - Greenwood Shack Patch.esp",
+      "Lux Orbis - Identity Crisis patch.esp",
+      "Lux Orbis - Katana Follower.esp",
+      "Lux Orbis - Lost Heritage Moved patch.esp",
+      "Lux Orbis - Moon and Star.esp",
+      "Lux Orbis - Redcap Follower patch.esp",
+      "Lux Orbis - Remiel patch.esp",
+      "Lux Orbis - Wyrmstooth.esp",
+      "Lux Orbis - Xelzaz patch.esp"
+    ],
+    "Lux - Patch Hub 7.2 Lost Heritage ESL Patch": [
+      "Lux - Lost Heritage ESL version patch.esp"
+    ],
+    "Environs - Abandoned Abodes - Patch Collection 1.0.4": [
+      "Environs - Abandoned Abodes - 3DNPCs Patch.esp"
+    ],
+    "Environs - Tundra Farmhouse - Patch Collection 3.0.4": [
+      "Environs - Tundra Farmhouse - 3DNPCs Patch.esp",
+      "Environs - Tundra Farmhouse - Lux Patch.esp"
+    ],
+    "Environs - Kolskeggr - Patch Collection 3.02": [
+      "Environs - Kolskeggr - Lux Orbis Patch.esp",
+      "Environs - Kolskeggr - Lux Patch.esp"
+    ],
+    "Environs - Riften Warehouse - Patch Collection 1.02": [
+      "Environs - Riften Warehouse - Lux Patch.esp"
+    ],
+    "Environs - Hroggar's House - Patch Collection 2.0.6": [
+      "Environs - Hroggars House - Lux Orbis Patch.esp",
+      "Environs - Hroggars House - Lux Patch.esp",
+      "Environs - Hroggars House - Spaghettis Morthal Patch.esp"
+    ],
+    "Environs - The Shrines of Talos - Patch Collection 3.02": [
+      "Environs - Shrines of Talos - Lux Orbis Patch.esp",
+      "Environs - Shrines of Talos - Lux Patch.esp"
+    ],
+    "Environs - Western Watchtower - Lux Orbis Patch 1.00": [
+      "Environs - Western Watchtower - Lux Orbis Patch.esp"
+    ]
   }
 }

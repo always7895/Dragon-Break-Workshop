@@ -1039,7 +1039,33 @@ def install_rule_inputs(rules: dict, entry: dict):
         configured = rules.get(rule, {})
         if key in configured:
             result[rule] = configured[key]
+    # Patch hubs: choose FOMOD options (or root plugins of a plain archive) by the plugin
+    # file names the entry needs. Keyed by entry name, so entries sharing one archive
+    # can take different subsets.
+    wanted_plugins = rules.get("fomod_plugins", {}).get(entry["name"])
+    if wanted_plugins:
+        result["fomod_plugins"] = list(wanted_plugins)
     return result
+
+
+def _choice_provides(choice, root, wanted):
+    """True when a FOMOD option installs one of the wanted plugin file names."""
+    for node in choice.findall("files/*"):
+        kind = node.tag.lower()
+        if kind not in ("file", "folder"):
+            continue
+        for raw in (node.get("source", ""), node.get("destination") or ""):
+            if _fomod_path(raw).rsplit("/", 1)[-1].casefold() in wanted:
+                return True
+        if kind == "folder":
+            try:
+                base = safe_target(root, _fomod_path(node.get("source", "")), source=True)
+            except ModopsError:
+                continue
+            if base.is_dir() and any(p.name.casefold() in wanted
+                                     for p in base.rglob("*") if p.is_file()):
+                return True
+    return False
 
 
 def assemble_fomod(extracted: Path, target: Path, rules: dict, entry: dict, active_file=None):
@@ -1049,6 +1075,7 @@ def assemble_fomod(extracted: Path, target: Path, rules: dict, entry: dict, acti
     mappings = []
     inputs = install_rule_inputs(rules, entry)
     variant = inputs.get("variant_subdir")
+    plugin_wanted = {str(n).casefold() for n in inputs.get("fomod_plugins", [])}
     if variant is not None and configs:
         raise ModopsError(f"{entry['name']}: variant_subdir is only for non-FOMOD archives")
     if not configs:
@@ -1067,6 +1094,10 @@ def assemble_fomod(extracted: Path, target: Path, rules: dict, entry: dict, acti
         for src in data.iterdir():
             if src.name.lower() == "fomod":
                 continue
+            if (plugin_wanted and src.is_file()
+                    and src.suffix.casefold() in (".esp", ".esm", ".esl")
+                    and src.name.casefold() not in plugin_wanted):
+                continue  # plugin outside the entry's subset
             mappings.append((src, target / src.name))
         if data != root:
             # Some releases place a declared plugin beside Data, not inside it.
@@ -1136,6 +1167,9 @@ def assemble_fomod(extracted: Path, target: Path, rules: dict, entry: dict, acti
                 (g is None or g.casefold() == group_name.casefold())
                 and p.lower() in f"{step_name} / {group_name} / {c.get('name', '')}".lower()
                 for g, p in prefs)]
+            if plugin_wanted:
+                preferred += [c for c in usable if c not in preferred
+                              and _choice_provides(c, root, plugin_wanted)]
             if kind == "SelectAll":
                 selected = usable
             elif preferred:
@@ -1176,6 +1210,11 @@ def assemble_fomod(extracted: Path, target: Path, rules: dict, entry: dict, acti
     _copy_payloads(mappings, target)
     if not any(p.is_file() for p in target.rglob("*")):
         raise ModopsError(f"{entry['name']}: FOMOD yielded no files")
+    if plugin_wanted:
+        have = {p.name.casefold() for p in target.rglob("*") if p.is_file()}
+        absent = sorted(plugin_wanted - have)
+        if absent:
+            print("[install] " + entry["name"] + ": FOMOD options did not provide " + ", ".join(absent))
     return answers
 
 
@@ -3438,6 +3477,109 @@ def advise_owner_run(ctx: Context, entries, ordered_mods):
     return None
 
 
+def run_autogen(ctx: Context, entries, ordered_mods):
+    """Unattended HIMBO BodySlide, LOD and EasyNPC generation (owner rule 2026-11-24).
+
+    Returns True when an output changed. Tool, UI, budget and GPU failures are recorded
+    as evidence and never fail go; only a lost desktop lease propagates.
+    """
+    if ctx.dry or not ctx.catalogue.is_file() or not ctx.profile_dir.is_dir():
+        return False
+    catalogue = load_json(ctx.catalogue)
+    import modops_autogen as autogen
+    from modops_gui_run import AutogenError
+    touched = False
+    hooks = autogen.default_hooks(ctx)
+    report = {}
+    build = catalogue.get("build_pipeline") or {}
+    himbo = build.get("himbo")
+    if isinstance(himbo, dict) and himbo.get("enabled") and isinstance(build.get("bodyslide"), dict):
+        from modops_build_pipeline import run_bodyslide
+        try:
+            report["himbo"] = autogen.run_himbo(ctx, build["bodyslide"], himbo,
+                                                run_bodyslide=run_bodyslide)
+        except (ValueError, OSError, subprocess.SubprocessError) as exc:
+            report["himbo"] = {"status": "UNVERIFIED", "reason": type(exc).__name__ + ": " + str(exc)}
+        touched = touched or report["himbo"].get("status") == "GENERATED"
+    lod_spec = catalogue.get("lod_generation")
+    easynpc_spec = catalogue.get("easynpc_generation")
+    try:
+        if isinstance(lod_spec, dict) and (lod_spec.get("automation") or {}).get("enabled"):
+            try:
+                from modops_stability import hardware_report
+                ram = hardware_report(ctx).get("free_ram_gb")
+            except Exception:  # noqa: BLE001 - hardware facts only choose Medium or High
+                ram = None
+            from modops_xedit import ensure_xedit
+            report["lod"] = autogen.autogen_lod(ctx, lod_spec, hooks, snapshot=snapshot,
+                                                restore=restore, ensure_xedit=ensure_xedit,
+                                                free_ram_gb=ram)
+            touched = touched or bool(report["lod"].get("tools"))
+        if isinstance(easynpc_spec, dict) and easynpc_spec.get("enabled"):
+            report["easynpc"] = autogen.autogen_easynpc(ctx, easynpc_spec, hooks, snapshot=snapshot,
+                                                        restore=restore)
+            touched = touched or report["easynpc"].get("status") == "CURRENT" and                 "evidence" in report["easynpc"]
+    except AutogenError as exc:
+        report["error"] = str(exc)
+    except (OSError, ValueError, subprocess.SubprocessError, ModopsError) as exc:
+        report["error"] = type(exc).__name__ + ": " + str(exc)
+    for name, row in report.items():
+        if isinstance(row, dict):
+            print(f"[autogen] {name}: {row.get('status')}" +
+                  (f" ({row.get('reason') or row.get('note') or row.get('error')})"
+                   if (row.get('reason') or row.get('note') or row.get('error')) else ""))
+        else:
+            print(f"[autogen] {name}: {row}")
+    new_game = catalogue.get("new_game")
+    if isinstance(new_game, dict) and new_game.get("enabled"):
+        import modops_newgame
+        try:
+            report["new_game_defaults"] = modops_newgame.apply_defaults(
+                ctx, new_game, snapshot=snapshot, restore=restore,
+                installed_names=autogen.enabled_mods(ctx.profile_dir))
+            report["classic_mcm"] = {"status": "OK", "steps": report["new_game_defaults"]["classic"]}
+        except (OSError, ValueError, modops_newgame.NewGameError) as exc:
+            report["new_game_defaults"] = {"status": "UNVERIFIED",
+                                           "reason": type(exc).__name__ + ": " + str(exc)}
+    write_json(ctx.profile_dir / "modops-autogen.json", report)
+    return touched
+
+
+def _post_verify_grass(ctx, scale, grass_precache):
+    """Generate the grass cache once after verify passed; failure never blocks play."""
+    import modops_autogen as autogen
+    try:
+        import modops_ngio
+        fingerprint = modops_ngio.fingerprint(ctx)
+    except Exception:  # noqa: BLE001
+        fingerprint = ""
+    result = autogen.grass_after_verify(ctx, scale, autogen.default_hooks(ctx),
+                                        grass_precache=grass_precache, fingerprint=fingerprint)
+    print(f"[grass] post-verify: {result.get('status')}")
+    return result
+
+
+def _start_new_game_driver(ctx, pid):
+    """go --play: send the automatic new-game key sequence on a daemon thread."""
+    try:
+        spec = load_json(ctx.catalogue).get("new_game") if ctx.catalogue.is_file() else None
+        if not (isinstance(spec, dict) and spec.get("enabled")):
+            return None
+        import modops_newgame
+        if modops_newgame.saves_exist(ctx.ini / "Saves") and not spec.get("always"):
+            print("[newgame] saves exist; Continue is left to the owner (set new_game.always to override)")
+            return None
+        from modops_stability import _skyrim_hwnd
+        sender = modops_newgame.KeySender(_skyrim_hwnd)
+        print("[newgame] automatic new game started; landing stays UNVERIFIED until a ready signal")
+        return modops_newgame.start_in_background(
+            ctx, spec, pid, sender=sender, saves_dir=ctx.ini / "Saves",
+            evidence_path=ctx.profile_dir / "modops-newgame.json")
+    except Exception as exc:  # noqa: BLE001 - the owner's game must never be blocked
+        print("[newgame] not started: " + type(exc).__name__)
+        return None
+
+
 def generate(ctx: Context, entries):
     # Stable across the first generation creating its own output directories.
     manifest = [(e["name"], installed_meta(ctx, e).get("sha256") or e.get("version") or "")
@@ -3583,6 +3725,8 @@ def generate(ctx: Context, entries):
                         and not (ctx.mo2 / "mods" / e["name"]).is_dir()]
     if missing_prebuilt:
         print("[generate] prebuilt external outputs not present: " + ", ".join(missing_prebuilt))
+    if run_autogen(ctx, entries, ordered_mods):
+        touched = True
     advise_owner_run(ctx, entries, ordered_mods)
     if touched:
         # Outputs may have been created after the initial profile generation.
@@ -3756,6 +3900,7 @@ def launch(ctx: Context, timeout=180, keep_open=False, *, play_session=False):
             supervision = info["play_supervision"]
             supervision["status"] = "ACTIVE"
             consecutive_errors = 0
+            _start_new_game_driver(ctx, pid)
             while True:
                 try:
                     require_desktop_lease("play_observe")
@@ -6264,6 +6409,8 @@ def run_go(args):
             fastpath_seal(ctx, entries, source="go-prelaunch-and-world-verified")
         except (OSError, ValueError, TypeError) as exc:
             print("[fastpath] successful run, receipt refresh refused: " + type(exc).__name__)
+        if _post_verify_grass(ctx, scale, grass_precache).get("status") in ("DONE", "FAILED"):
+            refresh_grass()
     return outcome
 
 

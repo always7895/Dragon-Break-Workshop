@@ -1,0 +1,237 @@
+"""Shared engine for unattended GUI generators (DynDOLOD, TexGen, xLODGen, EasyNPC).
+
+Every side effect sits behind a seam (`Hooks`), so tests run without a GUI, MO2,
+ComfyUI or the network. The engine never starts anything on its own: callers pass
+a launch function. It fails closed with an evidence file when the desktop lease
+is lost, ComfyUI stays busy, the time budget runs out, the log shows a failure
+or a UI step cannot be applied.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import time
+import urllib.request
+
+
+class AutogenError(RuntimeError):
+    """A fail-closed automation stop; the message is the evidence summary."""
+
+
+COMFY_QUEUE_URL = "http://127.0.0.1:8188/queue"
+
+
+def default_fetch_json(url, timeout=3):
+    with urllib.request.urlopen(url, timeout=timeout) as response:  # noqa: S310 (localhost only)
+        return json.loads(response.read().decode("utf-8"))
+
+
+class Hooks:
+    """Injectable side effects. Defaults are the real implementations."""
+
+    def __init__(self, *, now=time.monotonic, sleep=time.sleep, fetch_json=default_fetch_json,
+                 lease=None, launch=None, uia=None, terminate=None, read_text=None):
+        self.now = now
+        self.sleep = sleep
+        self.fetch_json = fetch_json
+        self.lease = lease or _default_lease
+        self.launch = launch
+        self.uia = uia
+        self.terminate = terminate or _default_terminate
+        self.read_text = read_text or _default_read_text
+
+
+def _default_lease(context):
+    from modops_shared import require_desktop_lease
+    return require_desktop_lease(context)
+
+
+def _default_terminate(pid):
+    from modops_shared import terminate_tree
+    terminate_tree(pid, runner=subprocess.run)
+
+
+def _default_read_text(path):
+    try:
+        return Path(path).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+
+
+def sha256_text(value) -> str:
+    return hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True)
+                          .encode("utf-8")).hexdigest()
+
+
+def comfy_idle(fetch_json, url=COMFY_QUEUE_URL):
+    """(idle, reason). An unreachable ComfyUI means no queue, so the GPU is free."""
+    try:
+        queue = fetch_json(url)
+    except (OSError, ValueError):
+        return True, "ComfyUI not reachable"
+    if not isinstance(queue, dict):
+        return False, "ComfyUI queue unreadable"
+    running = queue.get("queue_running") or []
+    pending = queue.get("queue_pending") or []
+    if running or pending:
+        return False, f"ComfyUI busy: {len(running)} running, {len(pending)} pending"
+    return True, "ComfyUI queue empty"
+
+
+def guard(hooks, label, *, idle_wait_seconds=0, poll_seconds=15):
+    """Hold the Studio/Herdr desktop lease and wait (bounded) for an idle ComfyUI queue."""
+    hooks.lease(label)
+    deadline = hooks.now() + max(0, idle_wait_seconds)
+    while True:
+        idle, reason = comfy_idle(hooks.fetch_json)
+        if idle:
+            return reason
+        if hooks.now() >= deadline:
+            raise AutogenError(f"GPU_BUSY: {label}: {reason}")
+        hooks.sleep(poll_seconds)
+        hooks.lease(label)
+
+
+def wait_for_log(hooks, log_path, success, failure, deadline, *, poll_seconds=5, process=None):
+    """Poll a log file. Returns "SUCCESS", "FAILURE", "EXITED" or "TIMEOUT"."""
+    ok = re.compile(success, re.M) if success else None
+    bad = re.compile(failure, re.M) if failure else None
+    while True:
+        text = hooks.read_text(log_path)
+        if bad is not None and bad.search(text):
+            return "FAILURE"
+        if ok is not None and ok.search(text):
+            return "SUCCESS"
+        if process is not None and process.poll() is not None:
+            return "EXITED"
+        if hooks.now() >= deadline:
+            return "TIMEOUT"
+        hooks.sleep(poll_seconds)
+
+
+def run_ui(hooks, spec, label):
+    result = hooks.uia.run(spec)
+    if not isinstance(result, dict) or not result.get("ok"):
+        failed = [s for s in (result or {}).get("steps", []) if not s.get("ok")]
+        detail = failed[0].get("error") if failed else "no result"
+        raise AutogenError(f"UI_STEP_FAILED: {label}: {detail}")
+    return result
+
+
+def run_gui_tool(hooks, tool, *, evidence_path):
+    """Run one GUI generator end to end.
+
+    tool keys: label, exe, args, process, title_regex, setup_steps, start_steps,
+    finish_steps, log_path, success_regex, failure_regex, timeout_seconds,
+    idle_wait_seconds. Returns the evidence dict (status SUCCESS).
+    """
+    label = tool["label"]
+    started = hooks.now()
+    deadline = started + int(tool.get("timeout_seconds", 3600))
+    evidence = {"tool": label, "status": "RUNNING", "args": list(tool.get("args", []))}
+    proc = None
+    try:
+        evidence["guard"] = guard(hooks, label, idle_wait_seconds=int(tool.get("idle_wait_seconds", 0)))
+        if hooks.launch is None:
+            raise AutogenError(f"NO_LAUNCHER: {label}")
+        proc = hooks.launch(tool["exe"], list(tool.get("args", [])))
+        base = {"process": tool.get("process", ""), "title_regex": tool.get("title_regex", ""),
+                "timeout": int(tool.get("ui_timeout_seconds", 120))}
+        steps = ([{"op": "wait_window"}] + list(tool.get("setup_steps", []))
+                 + list(tool.get("start_steps", [])))
+        run_ui(hooks, dict(base, steps=steps), label + " start")
+        outcome = wait_for_log(hooks, tool["log_path"], tool.get("success_regex"),
+                               tool.get("failure_regex"), deadline, process=proc,
+                               poll_seconds=int(tool.get("poll_seconds", 5)))
+        evidence["log_outcome"] = outcome
+        if outcome != "SUCCESS":
+            raise AutogenError(f"GENERATION_{outcome}: {label}")
+        hooks.lease(label + " finish")
+        run_ui(hooks, dict(base, steps=list(tool.get("finish_steps", []))), label + " finish")
+        evidence["status"] = "SUCCESS"
+        return evidence
+    except AutogenError as exc:
+        evidence["status"] = "FAILED"
+        evidence["error"] = str(exc)
+        raise
+    finally:
+        if proc is not None and proc.poll() is None and evidence["status"] != "SUCCESS":
+            hooks.terminate(proc.pid)  # only a process this run launched
+        evidence["seconds"] = round(hooks.now() - started, 1)
+        try:
+            evidence_path = Path(evidence_path)
+            evidence_path.parent.mkdir(parents=True, exist_ok=True)
+            evidence_path.write_text(json.dumps(evidence, indent=1, sort_keys=True) + "\n",
+                                     encoding="utf-8", newline="\n")
+        except OSError:
+            pass
+
+
+def _tree_hashes(root: Path):
+    rows = {}
+    for path in sorted(p for p in root.rglob("*") if p.is_file()):
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        rows[path.relative_to(root).as_posix()] = digest
+    return rows
+
+
+def install_output(ctx, snapshot, restore, produced: Path, mod_name: str, *,
+                   schema: str, fingerprint: str, extra=None, receipt_name=".modops-autogen.json"):
+    """Replace mods/<mod_name> by `produced` through a snapshot and a hashed receipt.
+
+    snapshot/restore are modops.snapshot and modops.restore (passed in to avoid a
+    circular import). A failure restores the snapshot and re-raises.
+    """
+    if not produced.is_dir() or not any(p.is_file() for p in produced.rglob("*")):
+        raise AutogenError(f"OUTPUT_EMPTY: {mod_name}")
+    files = _tree_hashes(produced)
+    target = ctx.mo2 / "mods" / mod_name
+    if target.is_symlink():
+        raise AutogenError(f"OUTPUT_TARGET_IS_LINK: {mod_name}")
+    snap = snapshot(ctx, mods=[mod_name])
+    stage = target.with_name(target.name + ".modops-new")
+    try:
+        if stage.exists():
+            shutil.rmtree(stage)
+        shutil.copytree(produced, stage)
+        receipt = {"schema": schema, "input_fingerprint": fingerprint, "files": files}
+        receipt.update(extra or {})
+        (stage / receipt_name).write_text(json.dumps(receipt, indent=1, sort_keys=True) + "\n",
+                                          encoding="utf-8", newline="\n")
+        if target.exists():
+            old = target.with_name(target.name + ".modops-old")
+            if old.exists():
+                shutil.rmtree(old)
+            os.replace(target, old)
+            try:
+                os.replace(stage, target)
+            except OSError:
+                os.replace(old, target)
+                raise
+            shutil.rmtree(old, ignore_errors=True)
+        else:
+            os.replace(stage, target)
+    except BaseException:
+        shutil.rmtree(stage, ignore_errors=True)
+        restore(snap)
+        raise
+    return {"mod": mod_name, "files": len(files), "snapshot": str(snap)}
+
+
+def read_state(path: Path):
+    try:
+        value = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def write_state(path: Path, value):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(value, indent=1, sort_keys=True) + "\n", encoding="utf-8", newline="\n")

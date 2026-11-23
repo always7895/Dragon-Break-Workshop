@@ -315,7 +315,8 @@ def _body_config(config):
         return None
     required = {"tool_mod", "source_mods", "preset", "groups", "output_mod",
                 "tool_sha256"}
-    if set(config) - (required | {"enabled", "timeout_seconds", "trimorphs", "merge_missing"}):
+    if set(config) - (required | {"enabled", "timeout_seconds", "trimorphs", "merge_missing",
+                                     "receipt"}):
         raise ValueError("unrecognized BodySlide configuration key")
     if not required.issubset(config):
         raise ValueError("BodySlide needs tool, SHA pin, source mods, preset, groups and output")
@@ -340,6 +341,11 @@ def _body_config(config):
     if (not isinstance(config["tool_sha256"], str)
             or not re.fullmatch(r"[0-9a-f]{64}", config["tool_sha256"])):
         raise ValueError("BodySlide executable SHA256 pin missing")
+    receipt_name = config.get("receipt", BODY_ADDITIONS)
+    if (not isinstance(receipt_name, str) or receipt_name != Path(receipt_name).name
+            or not receipt_name.startswith(".modops-bodyslide-additions")
+            or not receipt_name.endswith(".json")):
+        raise ValueError("invalid BodySlide receipt name")
     if config.get("merge_missing", False) not in (False, True):
         raise ValueError("BodySlide merge_missing must be boolean")
     if config.get("trimorphs", False) not in (False, True):
@@ -598,7 +604,7 @@ def _run_bodyslide_merge(ctx, config, *, execute, runner=None):
     manifest.pop("modlist_sha256", None)  # additions must not rebuild on every modlist edit
     fingerprint = _digest(manifest)
     target = ctx.mo2 / "mods" / config["output_mod"]
-    receipt_path = target / BODY_ADDITIONS
+    receipt_path = target / config.get("receipt", BODY_ADDITIONS)
     receipt = {}
     if _plain(receipt_path):
         try:

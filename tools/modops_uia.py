@@ -1,0 +1,52 @@
+"""Windows UI Automation seam for unattended GUI generators.
+
+`UiaPowerShell.run(spec)` writes the JSON spec to a temp file and runs
+tools/uia/Drive-Window.ps1 under PowerShell 5.1 (System.Windows.Automation,
+no third-party modules). Tests replace it with any object that has run(spec).
+"""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+
+ROOT = Path(__file__).resolve().parent.parent
+SCRIPT = ROOT / "tools" / "uia" / "Drive-Window.ps1"
+POWERSHELL = r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"
+OPS = frozenset(("wait_window", "check", "select", "click", "set_text", "exists", "close"))
+
+
+def validate_spec(spec):
+    if not isinstance(spec, dict) or not isinstance(spec.get("steps"), list):
+        raise ValueError("UI spec needs a steps list")
+    for step in spec["steps"]:
+        if not isinstance(step, dict) or step.get("op") not in OPS:
+            raise ValueError("unknown UI op: " + repr(step))
+        if step["op"] not in ("wait_window", "close") and not step.get("name"):
+            raise ValueError("UI step needs an element name: " + repr(step))
+    if not spec.get("process") and not spec.get("title_regex"):
+        raise ValueError("UI spec must name a process or a title pattern; never an arbitrary window")
+    return spec
+
+
+class UiaPowerShell:
+    def __init__(self, *, runner=subprocess.run, powershell=POWERSHELL, script=SCRIPT):
+        self.runner = runner
+        self.powershell = powershell
+        self.script = script
+
+    def run(self, spec):
+        validate_spec(spec)
+        with tempfile.TemporaryDirectory(prefix="modops-uia-") as folder:
+            path = Path(folder) / "spec.json"
+            path.write_text(json.dumps(spec), encoding="utf-8")
+            command = [self.powershell, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                       "-File", str(self.script), "-SpecPath", str(path)]
+            timeout = int(spec.get("timeout", 60)) * max(1, len(spec["steps"])) + 30
+            result = self.runner(command, capture_output=True, text=True, timeout=timeout, check=False)
+        text = (result.stdout or "").strip()
+        try:
+            return json.loads(text.splitlines()[-1]) if text else {"ok": False, "steps": []}
+        except (ValueError, IndexError):
+            return {"ok": False, "steps": [{"op": "parse", "ok": False, "error": "unreadable UI output"}]}

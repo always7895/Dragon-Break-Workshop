@@ -177,8 +177,9 @@ class CatalogueGapTests(unittest.TestCase):
                 self.assertIn(name, self.by)
 
     def test_easynpc_and_lod_decisions_recorded(self):
-        self.assertEqual("owner-run", self.by["EasyNPC Output"]["generation_policy"]["mode"])
-        self.assertEqual("owner-run", CATALOG["lod_generation"]["mode"])
+        # T35 (owner rule 2026-11-24): both generators now run unattended.
+        self.assertEqual("automated", self.by["EasyNPC Output"]["generation_policy"]["mode"])
+        self.assertEqual("automated", CATALOG["lod_generation"]["mode"])
         self.assertTrue(CATALOG["lod_generation"]["steps"])
 
 

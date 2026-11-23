@@ -39849,11 +39849,11 @@
     "NPC Appearances Merged.esp"
    ],
    "generation_policy": {
-    "mode": "owner-run",
+    "mode": "automated",
     "reason": "EasyNPC 0.9.6 has command-line options for environment selection only (CommandLineOptions.cs, CommandLineParser); no build or headless verb. The build needs the GUI.",
-    "decision": "keep enabled",
+    "decision": "UI Automation drives EasyNPC (load profile, accept default rules, build into EasyNPC Output, close); reruns only when its inputs change.",
     "evidence": "T27: NPC Appearances Merged.esp holds 2945 NPC_ records from 7 masters (vanilla, DLC, USSEP, USMP); 2508 still win and only 437 are overridden by later plugins, so the output is effective, not dead. Disabling would drop AI Overhaul-era appearances.",
-    "regenerate": "Open EasyNPC from MO2 tools, load the profile, review changes, Build into EasyNPC Output."
+    "regenerate": "Automatic in go (modops_autogen.autogen_easynpc)."
    }
   },
   {
@@ -56135,6 +56135,444 @@
    "patch_for": [],
    "dependencies": [],
    "priority": 2
+  },
+  {
+   "name": "Lux Orbis - Patch Hub 4.7 Orbis Patches",
+   "enabled": true,
+   "priority": 1561,
+   "kind": "nexus",
+   "modid": 114169,
+   "fileid": 695720,
+   "version": "4.7",
+   "file_name": "Lux Orbis - Patch Hub-114169-4-7-1765186191.rar",
+   "file_version": "4.7",
+   "archive": "Lux Orbis - Patch Hub-114169-4-7-1765186191.rar",
+   "archive_size_bytes": 88715270,
+   "plugins": [
+    "Lux Orbis - Auri Song of the Green.esp",
+    "Lux Orbis - Breathing Abyss Remake patch.esp",
+    "Lux Orbis - Environs - Greenwood Shack Patch.esp",
+    "Lux Orbis - Identity Crisis patch.esp",
+    "Lux Orbis - Katana Follower.esp",
+    "Lux Orbis - Lost Heritage Moved patch.esp",
+    "Lux Orbis - Moon and Star.esp",
+    "Lux Orbis - Redcap Follower patch.esp",
+    "Lux Orbis - Remiel patch.esp",
+    "Lux Orbis - Wyrmstooth.esp",
+    "Lux Orbis - Xelzaz patch.esp"
+   ],
+   "light": null,
+   "category": "4 Lighting, weather, water, sky",
+   "requires": [
+    "Environs - The Greenwood Shack 3.0.1",
+    "Identity Crisis 1.5",
+    "Katana - Journey in the Shadows 3.0.5",
+    "Lost Heritage - Bloodborne Inspired Quest 1.0.3",
+    "Moon and Star 3.2",
+    "Redcap the Riekling - A Fully Voice-Acted Immersive Follower and Quest 1.4.20",
+    "Remiel-Custom Voiced Dwemer Specialist and Companion 1.7.6",
+    "Song of the Green (Auri Follower) 2.2",
+    "The Breathing Abyss - Lovecraft Inspired Mod 1.0.8",
+    "Wyrmstooth 1.20.3",
+    "Xelzaz - Custom Fully Voiced Argonian Telvanni Follower 1.13.2",
+    "Lux Orbis 4.5"
+   ],
+   "dependencies": [
+    "Environs - The Greenwood Shack 3.0.1",
+    "Identity Crisis 1.5",
+    "Katana - Journey in the Shadows 3.0.5",
+    "Lost Heritage - Bloodborne Inspired Quest 1.0.3",
+    "Moon and Star 3.2",
+    "Redcap the Riekling - A Fully Voice-Acted Immersive Follower and Quest 1.4.20",
+    "Remiel-Custom Voiced Dwemer Specialist and Companion 1.7.6",
+    "Song of the Green (Auri Follower) 2.2",
+    "The Breathing Abyss - Lovecraft Inspired Mod 1.0.8",
+    "Wyrmstooth 1.20.3",
+    "Xelzaz - Custom Fully Voiced Argonian Telvanni Follower 1.13.2",
+    "Lux Orbis 4.5"
+   ],
+   "patch_for": [
+    "Environs - The Greenwood Shack 3.0.1",
+    "Identity Crisis 1.5",
+    "Katana - Journey in the Shadows 3.0.5",
+    "Lost Heritage - Bloodborne Inspired Quest 1.0.3",
+    "Moon and Star 3.2",
+    "Redcap the Riekling - A Fully Voice-Acted Immersive Follower and Quest 1.4.20",
+    "Remiel-Custom Voiced Dwemer Specialist and Companion 1.7.6",
+    "Song of the Green (Auri Follower) 2.2",
+    "The Breathing Abyss - Lovecraft Inspired Mod 1.0.8",
+    "Wyrmstooth 1.20.3",
+    "Xelzaz - Custom Fully Voiced Argonian Telvanni Follower 1.13.2"
+   ],
+   "cht": null,
+   "variants": {},
+   "runtime_evidence": "No DLL; plugin-only compatibility patches. Plugin names verified against the T27 Nexus file index; installed by plugin-name FOMOD selection (rules fomod_plugins).",
+   "why": "Compatibility patches the catalogue required but never installed (T33 audit G5): Lux Orbis - Auri Song of the Green.esp, Lux Orbis - Breathing Abyss Remake patch.esp, Lux Orbis - Environs - Greenwood Shack Patch.esp, Lux Orbis - Identity Crisis patch.esp, Lux Orbis - Katana Follower.esp, Lux Orbis - Lost Heritage Moved patch.esp, Lux Orbis - Moon and Star.esp, Lux Orbis - Redcap Follower patch.esp, Lux Orbis - Remiel patch.esp, Lux Orbis - Wyrmstooth.esp, Lux Orbis - Xelzaz patch.esp.",
+   "sources": [
+    "https://www.nexusmods.com/skyrimspecialedition/mods/114169",
+    "https://www.nexusmods.com/skyrimspecialedition/mods/114169?tab=files&file_id=695720"
+   ],
+   "plugin_evidence": "Names verified in the Nexus indexed archive contents; ESL flag not inspected.",
+   "file_category": "MAIN"
+  },
+  {
+   "name": "Lux - Patch Hub 7.2 Lost Heritage ESL Patch",
+   "enabled": true,
+   "priority": 1562,
+   "kind": "nexus",
+   "modid": 113002,
+   "fileid": 810478,
+   "version": "7.2",
+   "file_name": "Lux (patch hub) 113002 7.2 2026-09-25T16-14Z 9LMpgbhxN.rar",
+   "file_version": "7.2",
+   "archive": "Lux (patch hub) 113002 7.2 2026-09-25T16-14Z 9LMpgbhxN.rar",
+   "archive_size_bytes": 301291956,
+   "plugins": [
+    "Lux - Lost Heritage ESL version patch.esp"
+   ],
+   "light": null,
+   "category": "4 Lighting, weather, water, sky",
+   "requires": [
+    "Lost Heritage - Bloodborne Inspired Quest 1.0.3",
+    "Lux"
+   ],
+   "dependencies": [
+    "Lost Heritage - Bloodborne Inspired Quest 1.0.3",
+    "Lux"
+   ],
+   "patch_for": [
+    "Lost Heritage - Bloodborne Inspired Quest 1.0.3"
+   ],
+   "cht": null,
+   "variants": {},
+   "runtime_evidence": "No DLL; plugin-only compatibility patches. Plugin names verified against the T27 Nexus file index; installed by plugin-name FOMOD selection (rules fomod_plugins).",
+   "why": "Compatibility patches the catalogue required but never installed (T33 audit G5): Lux - Lost Heritage ESL version patch.esp.",
+   "sources": [
+    "https://www.nexusmods.com/skyrimspecialedition/mods/113002",
+    "https://www.nexusmods.com/skyrimspecialedition/mods/113002?tab=files&file_id=810478"
+   ],
+   "plugin_evidence": "Names verified in the Nexus indexed archive contents; ESL flag not inspected.",
+   "file_category": "MAIN"
+  },
+  {
+   "name": "Environs - Abandoned Abodes - Patch Collection 1.0.4",
+   "enabled": true,
+   "priority": 1563,
+   "kind": "nexus",
+   "modid": 82410,
+   "fileid": 532991,
+   "version": "1.0.4",
+   "file_name": "Environs - Abandoned Abodes - Patch Collection-82410-1-0-4-1724046938.7z",
+   "file_version": "1.0.4",
+   "archive": "Environs - Abandoned Abodes - Patch Collection-82410-1-0-4-1724046938.7z",
+   "archive_size_bytes": 2085451,
+   "plugins": [
+    "Environs - Abandoned Abodes - 3DNPCs Patch.esp"
+   ],
+   "light": null,
+   "category": "4 Lighting, weather, water, sky",
+   "requires": [
+    "Environs - Abandoned Abodes 1.0.4"
+   ],
+   "dependencies": [
+    "Environs - Abandoned Abodes 1.0.4"
+   ],
+   "patch_for": [
+    "Environs - Abandoned Abodes 1.0.4"
+   ],
+   "cht": null,
+   "variants": {},
+   "runtime_evidence": "No DLL; plugin-only compatibility patches. Plugin names verified against the T27 Nexus file index; installed by plugin-name FOMOD selection (rules fomod_plugins).",
+   "why": "Compatibility patches the catalogue required but never installed (T33 audit G5): Environs - Abandoned Abodes - 3DNPCs Patch.esp.",
+   "sources": [
+    "https://www.nexusmods.com/skyrimspecialedition/mods/82410",
+    "https://www.nexusmods.com/skyrimspecialedition/mods/82410?tab=files&file_id=532991"
+   ],
+   "plugin_evidence": "Names verified in the Nexus indexed archive contents; ESL flag not inspected.",
+   "file_category": "OPTIONAL"
+  },
+  {
+   "name": "Environs - Tundra Farmhouse - Patch Collection 3.0.4",
+   "enabled": true,
+   "priority": 1564,
+   "kind": "nexus",
+   "modid": 72981,
+   "fileid": 592438,
+   "version": "3.0.4",
+   "file_name": "Environs - Tundra Farmhouse - Patch Collection-72981-3-0-4-1739050162.7z",
+   "file_version": "3.0.4",
+   "archive": "Environs - Tundra Farmhouse - Patch Collection-72981-3-0-4-1739050162.7z",
+   "archive_size_bytes": 1324364,
+   "plugins": [
+    "Environs - Tundra Farmhouse - 3DNPCs Patch.esp",
+    "Environs - Tundra Farmhouse - Lux Patch.esp"
+   ],
+   "light": null,
+   "category": "4 Lighting, weather, water, sky",
+   "requires": [
+    "Environs - The Ruined Tundra Farmhouse 3.0.2"
+   ],
+   "dependencies": [
+    "Environs - The Ruined Tundra Farmhouse 3.0.2"
+   ],
+   "patch_for": [
+    "Environs - The Ruined Tundra Farmhouse 3.0.2"
+   ],
+   "cht": null,
+   "variants": {},
+   "runtime_evidence": "No DLL; plugin-only compatibility patches. Plugin names verified against the T27 Nexus file index; installed by plugin-name FOMOD selection (rules fomod_plugins).",
+   "why": "Compatibility patches the catalogue required but never installed (T33 audit G5): Environs - Tundra Farmhouse - 3DNPCs Patch.esp, Environs - Tundra Farmhouse - Lux Patch.esp.",
+   "sources": [
+    "https://www.nexusmods.com/skyrimspecialedition/mods/72981",
+    "https://www.nexusmods.com/skyrimspecialedition/mods/72981?tab=files&file_id=592438"
+   ],
+   "plugin_evidence": "Names verified in the Nexus indexed archive contents; ESL flag not inspected.",
+   "file_category": "OPTIONAL"
+  },
+  {
+   "name": "Environs - Kolskeggr - Patch Collection 3.02",
+   "enabled": true,
+   "priority": 1565,
+   "kind": "nexus",
+   "modid": 78477,
+   "fileid": 528102,
+   "version": "3.02",
+   "file_name": "Environs - Kolskeggr - Patch Collection-78477-3-02-1722760506.7z",
+   "file_version": "3.02",
+   "archive": "Environs - Kolskeggr - Patch Collection-78477-3-02-1722760506.7z",
+   "archive_size_bytes": 1073654,
+   "plugins": [
+    "Environs - Kolskeggr - Lux Orbis Patch.esp",
+    "Environs - Kolskeggr - Lux Patch.esp"
+   ],
+   "light": null,
+   "category": "4 Lighting, weather, water, sky",
+   "requires": [
+    "Environs - Kolskeggr 3.03"
+   ],
+   "dependencies": [
+    "Environs - Kolskeggr 3.03"
+   ],
+   "patch_for": [
+    "Environs - Kolskeggr 3.03"
+   ],
+   "cht": null,
+   "variants": {},
+   "runtime_evidence": "No DLL; plugin-only compatibility patches. Plugin names verified against the T27 Nexus file index; installed by plugin-name FOMOD selection (rules fomod_plugins).",
+   "why": "Compatibility patches the catalogue required but never installed (T33 audit G5): Environs - Kolskeggr - Lux Orbis Patch.esp, Environs - Kolskeggr - Lux Patch.esp.",
+   "sources": [
+    "https://www.nexusmods.com/skyrimspecialedition/mods/78477",
+    "https://www.nexusmods.com/skyrimspecialedition/mods/78477?tab=files&file_id=528102"
+   ],
+   "plugin_evidence": "Names verified in the Nexus indexed archive contents; ESL flag not inspected.",
+   "file_category": "OPTIONAL"
+  },
+  {
+   "name": "Environs - Riften Warehouse - Patch Collection 1.02",
+   "enabled": true,
+   "priority": 1566,
+   "kind": "nexus",
+   "modid": 88024,
+   "fileid": 478165,
+   "version": "1.02",
+   "file_name": "Environs - Riften Warehouse - Patch Collection-88024-1-02-1709875634.7z",
+   "file_version": "1.02",
+   "archive": "Environs - Riften Warehouse - Patch Collection-88024-1-02-1709875634.7z",
+   "archive_size_bytes": 1062533,
+   "plugins": [
+    "Environs - Riften Warehouse - Lux Patch.esp"
+   ],
+   "light": null,
+   "category": "4 Lighting, weather, water, sky",
+   "requires": [
+    "Environs - Riften Warehouse 2.01"
+   ],
+   "dependencies": [
+    "Environs - Riften Warehouse 2.01"
+   ],
+   "patch_for": [
+    "Environs - Riften Warehouse 2.01"
+   ],
+   "cht": null,
+   "variants": {},
+   "runtime_evidence": "No DLL; plugin-only compatibility patches. Plugin names verified against the T27 Nexus file index; installed by plugin-name FOMOD selection (rules fomod_plugins).",
+   "why": "Compatibility patches the catalogue required but never installed (T33 audit G5): Environs - Riften Warehouse - Lux Patch.esp.",
+   "sources": [
+    "https://www.nexusmods.com/skyrimspecialedition/mods/88024",
+    "https://www.nexusmods.com/skyrimspecialedition/mods/88024?tab=files&file_id=478165"
+   ],
+   "plugin_evidence": "Names verified in the Nexus indexed archive contents; ESL flag not inspected.",
+   "file_category": "OPTIONAL"
+  },
+  {
+   "name": "Environs - Hroggar's House - Patch Collection 2.0.6",
+   "enabled": true,
+   "priority": 1567,
+   "kind": "nexus",
+   "modid": 83457,
+   "fileid": 530410,
+   "version": "2.0.6",
+   "file_name": "Environs - Hroggar's House - Patch Collection-83457-2-0-6-1723355750.7z",
+   "file_version": "2.0.6",
+   "archive": "Environs - Hroggar's House - Patch Collection-83457-2-0-6-1723355750.7z",
+   "archive_size_bytes": 1048678,
+   "plugins": [
+    "Environs - Hroggars House - Lux Orbis Patch.esp",
+    "Environs - Hroggars House - Lux Patch.esp",
+    "Environs - Hroggars House - Spaghettis Morthal Patch.esp"
+   ],
+   "light": null,
+   "category": "4 Lighting, weather, water, sky",
+   "requires": [
+    "Environs - Hroggar's House 2.0.3"
+   ],
+   "dependencies": [
+    "Environs - Hroggar's House 2.0.3"
+   ],
+   "patch_for": [
+    "Environs - Hroggar's House 2.0.3"
+   ],
+   "cht": null,
+   "variants": {},
+   "runtime_evidence": "No DLL; plugin-only compatibility patches. Plugin names verified against the T27 Nexus file index; installed by plugin-name FOMOD selection (rules fomod_plugins).",
+   "why": "Compatibility patches the catalogue required but never installed (T33 audit G5): Environs - Hroggars House - Lux Orbis Patch.esp, Environs - Hroggars House - Lux Patch.esp, Environs - Hroggars House - Spaghettis Morthal Patch.esp.",
+   "sources": [
+    "https://www.nexusmods.com/skyrimspecialedition/mods/83457",
+    "https://www.nexusmods.com/skyrimspecialedition/mods/83457?tab=files&file_id=530410"
+   ],
+   "plugin_evidence": "Names verified in the Nexus indexed archive contents; ESL flag not inspected.",
+   "file_category": "OPTIONAL"
+  },
+  {
+   "name": "Environs - The Shrines of Talos - Patch Collection 3.02",
+   "enabled": true,
+   "priority": 1568,
+   "kind": "nexus",
+   "modid": 85141,
+   "fileid": 502275,
+   "version": "3.02",
+   "file_name": "Environs - The Shrines of Talos - Patch Collection-85141-3-02-1716012368.7z",
+   "file_version": "3.02",
+   "archive": "Environs - The Shrines of Talos - Patch Collection-85141-3-02-1716012368.7z",
+   "archive_size_bytes": 1219375,
+   "plugins": [
+    "Environs - Shrines of Talos - Lux Orbis Patch.esp",
+    "Environs - Shrines of Talos - Lux Patch.esp"
+   ],
+   "light": null,
+   "category": "4 Lighting, weather, water, sky",
+   "requires": [
+    "Environs - The Shrines of Talos 3.02"
+   ],
+   "dependencies": [
+    "Environs - The Shrines of Talos 3.02"
+   ],
+   "patch_for": [
+    "Environs - The Shrines of Talos 3.02"
+   ],
+   "cht": null,
+   "variants": {},
+   "runtime_evidence": "No DLL; plugin-only compatibility patches. Plugin names verified against the T27 Nexus file index; installed by plugin-name FOMOD selection (rules fomod_plugins).",
+   "why": "Compatibility patches the catalogue required but never installed (T33 audit G5): Environs - Shrines of Talos - Lux Orbis Patch.esp, Environs - Shrines of Talos - Lux Patch.esp.",
+   "sources": [
+    "https://www.nexusmods.com/skyrimspecialedition/mods/85141",
+    "https://www.nexusmods.com/skyrimspecialedition/mods/85141?tab=files&file_id=502275"
+   ],
+   "plugin_evidence": "Names verified in the Nexus indexed archive contents; ESL flag not inspected.",
+   "file_category": "OPTIONAL"
+  },
+  {
+   "name": "Environs - Western Watchtower - Lux Orbis Patch 1.00",
+   "enabled": true,
+   "priority": 1569,
+   "kind": "nexus",
+   "modid": 76261,
+   "fileid": 364142,
+   "version": "1.00",
+   "file_name": "Environs - The Western Watchower - Lux Orbis-76261-1-00-1677574510.7z",
+   "file_version": "1.00",
+   "archive": "Environs - The Western Watchower - Lux Orbis-76261-1-00-1677574510.7z",
+   "archive_size_bytes": 25142,
+   "plugins": [
+    "Environs - Western Watchtower - Lux Orbis Patch.esp"
+   ],
+   "light": null,
+   "category": "4 Lighting, weather, water, sky",
+   "requires": [
+    "Environs - Whiterun Watchtower Doesn't Stay Broken 3.00"
+   ],
+   "dependencies": [
+    "Environs - Whiterun Watchtower Doesn't Stay Broken 3.00"
+   ],
+   "patch_for": [
+    "Environs - Whiterun Watchtower Doesn't Stay Broken 3.00"
+   ],
+   "cht": null,
+   "variants": {},
+   "runtime_evidence": "No DLL; plugin-only compatibility patches. Plugin names verified against the T27 Nexus file index; installed by plugin-name FOMOD selection (rules fomod_plugins).",
+   "why": "Compatibility patches the catalogue required but never installed (T33 audit G5): Environs - Western Watchtower - Lux Orbis Patch.esp.",
+   "sources": [
+    "https://www.nexusmods.com/skyrimspecialedition/mods/76261",
+    "https://www.nexusmods.com/skyrimspecialedition/mods/76261?tab=files&file_id=364142"
+   ],
+   "plugin_evidence": "Names verified in the Nexus indexed archive contents; ESL flag not inspected.",
+   "file_category": "OPTIONAL"
+  },
+  {
+   "name": "DynDOLOD 3 Standalone Alpha-221.1",
+   "enabled": true,
+   "priority": 1570,
+   "kind": "nexus",
+   "modid": 68518,
+   "fileid": 841042,
+   "version": "Alpha-221.1",
+   "file_name": "DynDOLOD 3.00-68518-Alpha-221-1.7z",
+   "file_version": "Alpha-221.1",
+   "archive": "DynDOLOD 3.00-68518-Alpha-221-1.7z",
+   "archive_size_bytes": 36651741,
+   "plugins": [],
+   "light": null,
+   "category": "4 Lighting, weather, water, sky",
+   "requires": [],
+   "dependencies": [],
+   "patch_for": [],
+   "cht": null,
+   "variants": {},
+   "runtime_evidence": "Generator tool, no SKSE DLL. Current MAIN file verified on Nexus (GraphQL, 2026-11-24).",
+   "why": "Standalone TexGen and DynDOLOD for unattended LOD generation. Published only on Nexus (dyndolod.info Downloads), so the archive needs the Nexus click.",
+   "sources": [
+    "https://www.nexusmods.com/skyrimspecialedition/mods/68518",
+    "https://www.nexusmods.com/skyrimspecialedition/mods/68518?tab=files&file_id=841042"
+   ],
+   "file_category": "MAIN"
+  },
+  {
+   "name": "DynDOLOD Resources SE Alpha-60",
+   "enabled": true,
+   "priority": 1571,
+   "kind": "nexus",
+   "modid": 52897,
+   "fileid": 840833,
+   "version": "Alpha-60",
+   "file_name": "DynDOLOD Resources SE 3.00-52897-Alpha-60.7z",
+   "file_version": "Alpha-60",
+   "archive": "DynDOLOD Resources SE 3.00-52897-Alpha-60.7z",
+   "archive_size_bytes": 68587753,
+   "plugins": [],
+   "light": null,
+   "category": "4 Lighting, weather, water, sky",
+   "requires": [],
+   "dependencies": [],
+   "patch_for": [],
+   "cht": null,
+   "variants": {},
+   "runtime_evidence": "Generator tool, no SKSE DLL. Current MAIN file verified on Nexus (GraphQL, 2026-11-24).",
+   "why": "DynDOLOD Resources SE (LOD models and textures the generators read). Published only on Nexus, so the archive needs the Nexus click.",
+   "sources": [
+    "https://www.nexusmods.com/skyrimspecialedition/mods/52897",
+    "https://www.nexusmods.com/skyrimspecialedition/mods/52897?tab=files&file_id=840833"
+   ],
+   "file_category": "MAIN"
   }
  ],
  "stability_baseline": [
@@ -56342,6 +56780,15 @@
    ],
    "output_mod": "BodySlide Output",
    "timeout_seconds": 1800
+  },
+  "himbo": {
+   "enabled": true,
+   "preset_preferences": [
+    "HIMBO",
+    "HIMBO Default",
+    "HIMBO Standard"
+   ],
+   "receipt": ".modops-bodyslide-additions-himbo.json"
   }
  },
  "pandora_patches": {
@@ -56420,23 +56867,83 @@
   }
  ],
  "lod_generation": {
-  "mode": "owner-run",
+  "mode": "automated",
   "tools": [
    "DynDOLOD",
    "TexGen",
    "xLODGen"
   ],
-  "evidence": "dyndolod.info /Help/Command-Line-Argument lists only game mode, -o, -m, -p, -d and -t; no unattended, auto-start or exit option for DynDOLOD or TexGen. xLODGen only auto-starts the -lodgen xEdit mode, its options are still chosen in the GUI.",
+  "evidence": "dyndolod.info /Help/Command-Line-Argument lists game mode, -o, -m, -p, -d and -t only; no unattended switch exists. The toolkit therefore drives the documented GUI steps with Windows UI Automation (select worldspaces, preset Medium or High per free RAM, Generate, wait on the log, Save and Exit) and installs the outputs through snapshot and receipt.",
   "outputs": [
    "DynDOLOD Output",
    "TexGen Output",
    "xLODGen Terrain Output"
   ],
   "steps": [
-   "Download DynDOLOD standalone, DynDOLOD Resources and xLODGen from the official pages (dyndolod.info Downloads); not on Nexus for the standalone.",
-   "Close the game and make sure ComfyUI is idle (GPU lease).",
-   "Run TexGen from MO2 for the full modlist, then xLODGen for terrain LOD, then DynDOLOD (Medium or High) for the same modlist.",
-   "Install each output as its own mod (names above) at the end of the load order and run go."
+   "Automatic: modops go acquires the pinned tools (Nexus click page for DynDOLOD Standalone and Resources; xLODGen derived from the pinned xEdit), waits for an idle ComfyUI queue and the desktop lease, runs TexGen, xLODGen terrain and DynDOLOD through UI Automation, and installs the outputs.",
+   "Rerun happens only when the LOD-relevant load order fingerprint changes."
+  ],
+  "automation": {
+   "enabled": true,
+   "preset": null,
+   "high_min_free_ram_gb": 24,
+   "idle_wait_seconds": 1800,
+   "worldspaces": [
+    "Tamriel",
+    "DLC2SolstheimWorld",
+    "DLC01SoulCairn",
+    "DLC2ApocryphaWorld",
+    "DLC01FalmerValley"
+   ],
+   "tools": {
+    "xlodgen": {
+     "derived_from": "xedit pin (renamed xEdit, official GitHub release, SHA-256 verified)"
+    }
+   },
+   "acquisition": "DynDOLOD 3 Standalone and DynDOLOD Resources SE are Nexus-only (dyndolod.info Downloads links to Nexus), so they are catalogue entries on the click page; xLODGen is the pinned official xEdit copied as xLODGen.exe."
+  }
+ },
+ "easynpc_generation": {
+  "enabled": true,
+  "output_mod": "EasyNPC Output",
+  "idle_wait_seconds": 1800,
+  "timeout_seconds": 5400
+ },
+ "new_game": {
+  "enabled": true,
+  "start": {
+   "mod": "Alternate Perspective - Alternate Start",
+   "plugin": "AlternatePerspective.esp",
+   "choice": "default"
+  },
+  "defaults_mod": "ModOps - New Game Defaults",
+  "files": {},
+  "timeout_seconds": 900,
+  "classic_mcm": [
+   {
+    "name": "EVG Conditional Idles",
+    "mod": "EVG Conditional Idles",
+    "mode": "defaults",
+    "reason": "defaults are the intended settings (T33: optional, playable)"
+   },
+   {
+    "name": "EVG Clamber",
+    "mod": "EVG Clamber",
+    "mode": "defaults",
+    "reason": "defaults are the intended settings"
+   },
+   {
+    "name": "Simple Taxes",
+    "mod": "Simple Taxes SE",
+    "mode": "defaults",
+    "reason": "defaults are the intended settings"
+   },
+   {
+    "name": "MCM Recorder profile",
+    "mod": "MCM Recorder",
+    "mode": "defaults",
+    "reason": "no recording is required; defaults are the intended settings"
+   }
   ]
  }
 }
