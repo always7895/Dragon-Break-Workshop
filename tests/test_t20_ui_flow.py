@@ -20,8 +20,11 @@ class FakeSender:
         native = getattr(self, "native", None)
         if native is not None and name == "Tab":
             native.tween_open = True
+        if native is not None and name == "Enter" and native.tween_open and self.keys[-2:-1] == ["Up"]:
+            native.tween_open, native.stats_open = False, True
         if native is not None and name == "Escape":
             native.tween_open = False
+            native.stats_open = False
             if native.refuse_close: native.closed_refused=True
             if native.opened: native.opened = False
             if native.mcm_page:
@@ -40,6 +43,7 @@ class FakeNative:
         self.refuse_close=False
         self.closed_refused=False
         self.tween_open=False
+        self.stats_open=False
     def request(self,command,**kw):
         self.calls.append(command)
         if command=="book":
@@ -47,7 +51,8 @@ class FakeNative:
         if command=="open_book":
             self.opened=self.book
             return {"ok":self.book}
-        return {"ok":True,"ready":True,"menu_blocked":self.closed_refused or self.tween_open,
+        return {"ok":True,"ready":True,"menu_blocked":self.closed_refused or self.tween_open or self.stats_open,
+                "stats_menu_open":self.stats_open,
                 "book_menu_open":self.opened,
                 "journal_menu_open":self.mcm_mode}
 

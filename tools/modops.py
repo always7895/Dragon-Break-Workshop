@@ -5896,9 +5896,12 @@ def run_go(args):
         touched.append(simple_name(synthesis.get("output_mod", "Synthesis Output")))
     # Include stale managed folders and prospective run names before profile writes.
     touched.extend(_separator_snapshot_names(ctx, entries))
+    stale_owned = stale_owned_mods(ctx, entries)
+    touched.extend(p.name for p in stale_owned)  # the snapshot holds them before deletion
     ctx._modops_created_separators = set()
     snap=snapshot(ctx,mods=touched,game_files=root_files)
     ctx._go_rollback_snapshot = snap
+    retire_stale_owned_mods(ctx, stale_owned)
     tuning = None
     scale = load_json(ctx.catalogue).get("scale", {})
     grass_generation_error = None
@@ -6294,6 +6297,50 @@ def _rmtree(path: Path):
     shutil.rmtree(path, onerror=unlock)
 
 
+def stale_owned_mods(ctx, entries):
+    """Installed mod folders the toolkit owns (they carry a .modops-install.json receipt) that
+    the current catalogue selection no longer lists. A folder without a receipt is never owned,
+    so it is never returned (QA, separator, generated-output and unknown mods stay)."""
+    _keep, _archives, victims = _prune_plan(ctx, entries, False)
+    return [Path(p) for p in victims["mods"]
+            if (Path(p) / ".modops-install.json").is_file() and not Path(p).is_symlink()]
+
+
+def drop_modlist_entries(ctx, names):
+    """Remove the listed mod names from the profile modlist.txt (+ and - rows). Returns count."""
+    modlist = ctx.profile_dir / "modlist.txt"
+    drop = {str(n).casefold() for n in names}
+    if not drop or not modlist.is_file():
+        return 0
+    lines = modlist.read_text(encoding="utf-8-sig").splitlines()
+    kept = [line for line in lines if not (line[:1] in "+-" and line[1:].strip().casefold() in drop)]
+    if len(kept) == len(lines):
+        return 0
+    tmp = modlist.with_name(modlist.name + ".tmp")
+    tmp.write_text("\n".join(kept) + "\n", encoding="utf-8", newline="\n")
+    os.replace(tmp, modlist)
+    return len(lines) - len(kept)
+
+
+def retire_stale_owned_mods(ctx, victims):
+    """Delete receipt-owned mods outside the selection and drop them from modlist.txt.
+
+    Call only after the pre-install snapshot that already holds these folders."""
+    names = []
+    for folder in victims:
+        if ctx.dry:
+            print(f"[retire] would remove stale owned mod {folder.name}")
+            continue
+        require_desktop_lease("prune_delete")
+        _rmtree(folder)
+        names.append(folder.name)
+    dropped = drop_modlist_entries(ctx, names)
+    if names:
+        print(f"[retire] removed {len(names)} stale owned mod folder(s), "
+              f"{dropped} modlist row(s): " + ", ".join(names))
+    return names
+
+
 def _prune_plan(ctx, entries, archives):
     import modops_worldqa
     from modops_translate import FILL_MOD
@@ -6653,6 +6700,7 @@ def prune(ctx: Context, entries, archives=True):
                     path.unlink()
             if kind != "archives" or not path.name.endswith(".meta"):
                 report[kind].append(path.name)
+    drop_modlist_entries(ctx, report["mods"])
     write_json(ctx.profile_dir / "modops-prune.json", report)
     print(f"[prune] removed {len(report['mods'])} mod folders, {len(report['archives'])} archives, "
           f"{len(report['backups'])} old backups")

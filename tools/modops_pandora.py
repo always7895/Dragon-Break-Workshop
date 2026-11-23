@@ -51,13 +51,19 @@ def discover_patches(mods_dir: Path, enabled_mods):
                 continue
             for folder in sorted(p for p in root.iterdir() if p.is_dir()):
                 code = folder.name.casefold()
+                builtin = mod.casefold().startswith(PANDORA_BASE_PREFIX)
+                if builtin and code in patches and not patches[code]["builtin"]:
+                    # One code, one patch: a copy shipped by an enabled mod (TK Dodge RE's
+                    # tkuc) wins over the same-code Pandora built-in, whatever the mod
+                    # order, so the code is active once and never twice.
+                    continue
                 info = _read_info(folder / "info.ini") if (folder / "info.ini").is_file() else {}
                 graphs = sorted(d.name.casefold() for d in folder.iterdir()
                                 if d.is_dir() and d.name.casefold() not in NON_GRAPH_DIRS)
                 patches[code] = {
                     "code": code, "mod": mod, "name": info.get("name", code),
                     "auto": info.get("auto", ""), "hidden": info.get("hidden", "").casefold() == "true",
-                    "builtin": mod.casefold().startswith(PANDORA_BASE_PREFIX),
+                    "builtin": builtin,
                     "graphs": graphs, "folder": str(folder),
                 }
     return patches

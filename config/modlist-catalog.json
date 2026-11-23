@@ -56362,6 +56362,14 @@
      "giantbehavior"
     ]
    },
+   "tkuc": {
+    "key_strings": [
+     "TKDodge"
+    ],
+    "graphs": [
+     "1hm_behavior"
+    ]
+   },
    "colis": {
     "no_check": "Precision shares the character graphs; no unique graph"
    },

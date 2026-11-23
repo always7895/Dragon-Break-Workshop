@@ -101,10 +101,16 @@ class UiPhases(unittest.TestCase):
             keys = self.sender.keys
             last = max((i for i, k in enumerate(keys) if k == "Tab"), default=-1)
             return last >= 0 and "Escape" not in keys[last:]
+
+        def stats_open():
+            keys = self.sender.keys
+            last = max((i for i, k in enumerate(keys) if k == "Enter"), default=-1)
+            return last >= 0 and "Escape" not in keys[last:]
         native.request = lambda command, **kw: (
             {"ok": True, "book_available": True} if command == "book" else
             {"ok": False} if command == "open_book" else
-            {"ok": True, "ready": True, "menu_blocked": tween_blocked()})
+            {"ok": True, "ready": True, "menu_blocked": tween_blocked(),
+             "stats_menu_open": stats_open()})
         self.sender.native = native
         r = ui.run_ui_checks(self.sender, native, lambda l: {"path": "x/" + l + ".png"},
                              judge=self.judge, health_check=lambda: False,
@@ -112,7 +118,8 @@ class UiPhases(unittest.TestCase):
         self.assertEqual("PASS_WITH_NATIVE_EXCEPTIONS", r["status"], r)
         native.request = lambda command, **kw: (
             {"ok": False, "book_available": False} if command == "book" else
-            {"ok": True, "ready": True, "menu_blocked": tween_blocked()})
+            {"ok": True, "ready": True, "menu_blocked": tween_blocked(),
+             "stats_menu_open": stats_open()})
         r = ui.run_ui_checks(self.sender, native, lambda l: {"path": "x/" + l + ".png"},
                              judge=self.judge, health_check=lambda: False,
                              sleep=lambda s: None, phase="menus")

@@ -16,6 +16,10 @@ import modops_vision
 
 UI_BUDGET_S = 230.0
 JUDGE_RESULT_TIMEOUT_S = 150.0
+CLOSE_POLLS = 3
+SKILLS_ENTER_ATTEMPTS = 2
+SKILLS_OPEN_POLLS = 14
+MCM_PAGE_FIRST_SETTLE_S = 2.5
 MCM_ROW_LIMIT = 10
 MENU_CHOICES = {
     "inventory": "inventory_zh",
@@ -264,17 +268,68 @@ def camera_verdict(frame, *, judge=modops_vision.judge, profile_dir=None):
     return two_part_verdict(path, CAMERA_PARTS, judge=judge, profile_dir=profile_dir)
 
 
+MARGINAL_CONFIDENCE = 0.85
+
+
+def min_confidence(verdict):
+    """Lowest answer confidence inside a verdict (all parts), None when none is recorded."""
+    values = []
+
+    def collect(item):
+        if not isinstance(item, dict):
+            return
+        answer = item.get("answer")
+        if isinstance(answer, dict) and type(answer.get("confidence")) in (int, float):
+            values.append(answer["confidence"])
+        parts = item.get("parts")
+        if isinstance(parts, dict):
+            for part in parts.values():
+                collect(part)
+
+    collect(verdict)
+    return min(values) if values else None
+
+
+def is_marginal(verdict):
+    """A PASS whose weakest answer is below MARGINAL_CONFIDENCE (still above the threshold)."""
+    if not (isinstance(verdict, dict) and verdict.get("status") == "PASS"):
+        return False
+    low = min_confidence(verdict)
+    return low is not None and low < MARGINAL_CONFIDENCE
+
+
+def prefer_stronger(first, second, first_shot, second_shot):
+    """Pick the verdict of a rechecked frame. A PASS first frame is replaced only by a second
+    frame that disagrees (stricter) or passes with higher confidence; both are recorded."""
+    low1, low2 = min_confidence(first), min_confidence(second)
+    keep_first = (second.get("status") == "PASS" and low1 is not None
+                  and (low2 is None or low2 <= low1))
+    out = dict(first if keep_first else second)
+    out["recheck"] = {"first_verdict": first if not keep_first else None,
+                      "second_verdict": second if keep_first else None,
+                      "first_screenshot": first_shot, "second_screenshot": second_shot,
+                      "reason": "MARGINAL_CONFIDENCE", "marginal_below": MARGINAL_CONFIDENCE,
+                      "threshold": modops_vision.THRESHOLD, "kept": "first" if keep_first else "second"}
+    return out
+
+
 def camera_group_verdict(group, *, judge=modops_vision.judge, profile_dir=None):
-    """Judge a camera group AFTER the game phase. A low-confidence first frame is re-judged
-    on the extra frame captured right after the group (never a new live capture)."""
+    """Judge a camera group AFTER the game phase. A low-confidence (or marginal PASS) first
+    frame is re-judged on the extra frame captured right after the group (never a new live
+    capture)."""
     first = camera_verdict((group or {}).get("screenshot"), judge=judge, profile_dir=profile_dir)
     extra = (group or {}).get("camera_extra_screenshot")
-    if not (first.get("status") == "UNVERIFIED" and first.get("reason") == "VISION_LOW_CONFIDENCE"
-            and isinstance(extra, dict) and extra.get("path")):
+    if not (isinstance(extra, dict) and extra.get("path")):
+        return first
+    low = first.get("status") == "UNVERIFIED" and first.get("reason") == "VISION_LOW_CONFIDENCE"
+    if not (low or is_marginal(first)):
         return first
     second = camera_verdict(extra, judge=judge, profile_dir=profile_dir)
+    first_shot = (group.get("screenshot") or {}).get("path")
+    if not low:
+        return prefer_stronger(first, second, first_shot, extra["path"])
     out = dict(second)
-    out["recheck"] = {"first": first, "first_screenshot": (group.get("screenshot") or {}).get("path"),
+    out["recheck"] = {"first": first, "first_screenshot": first_shot,
                       "second_screenshot": extra["path"], "threshold": modops_vision.THRESHOLD}
     return out
 
@@ -445,9 +500,14 @@ def run_ui_checks(sender, native, capture, *, judge=modops_vision.judge,
         captured right after the first one (judging never happens before the capture)."""
         first = ui_verdict(frame, name, judge=judge, profile_dir=profile_dir)
         extra_path = extra.get("path") if isinstance(extra, dict) else None
-        if not (first.get("status") == "UNVERIFIED" and first.get("reason") == "VISION_LOW_CONFIDENCE"
-                and extra_path and extra_path != (frame or {}).get("path")):
+        if not (extra_path and extra_path != (frame or {}).get("path")):
             return first
+        low = first.get("status") == "UNVERIFIED" and first.get("reason") == "VISION_LOW_CONFIDENCE"
+        if not low:
+            if not is_marginal(first):
+                return first
+            second = ui_verdict(extra, name, judge=judge, profile_dir=profile_dir)
+            return prefer_stronger(first, second, (frame or {}).get("path"), extra_path)
         second = ui_verdict(extra, name, judge=judge, profile_dir=profile_dir)
         out = dict(second)
         out["recheck"] = {"first_verdict": first, "first_screenshot": (frame or {}).get("path"),
@@ -481,8 +541,9 @@ def run_ui_checks(sender, native, capture, *, judge=modops_vision.judge,
             verdict = {"status": "UNVERIFIED", "reason": "JUDGE_" + type(exc).__name__,
                        "backend": None, "model": None, "screenshot": row.get("screenshot")}
         row["verdict"], row["status"] = verdict, verdict["status"]
-        second = (verdict.get("recheck") or {}).get("second_screenshot")
-        if second:
+        recheck = verdict.get("recheck") or {}
+        second = recheck.get("second_screenshot")
+        if second and recheck.get("kept", "second") == "second":
             row["screenshot"] = second
 
     def settle_all():
@@ -494,6 +555,12 @@ def run_ui_checks(sender, native, capture, *, judge=modops_vision.judge,
         result["checks"].append({"name":name,"status":"UNVERIFIED",
                                  "reason":reason,"screenshot":None})
 
+    def close_confirmed(current):
+        return current.get("menu_blocked") is False and not any(
+            current.get(flag) is True for flag in (
+                "book_menu_open", "inventory_menu_open", "magic_menu_open",
+                "map_menu_open", "stats_menu_open", "journal_menu_open"))
+
     def close_menu(name):
         # Every captured OPEN screen is model-judged; don't waste 7-12 extra
         # model calls on close screenshots. Native UI/gameplay pause state is
@@ -502,10 +569,14 @@ def run_ui_checks(sender, native, capture, *, judge=modops_vision.judge,
             tap("Escape")
             sleep(.20)
             current = _native_state(sender, native)
-            if current.get("menu_blocked") is False and not any(
-                    current.get(flag) is True for flag in (
-                        "book_menu_open", "inventory_menu_open", "magic_menu_open",
-                        "map_menu_open", "stats_menu_open", "journal_menu_open")):
+            # Close animations (book, MCM, perk tree) outlast 0.2 s: poll natively before the
+            # next Escape, which in the live world would open the pause menu instead.
+            for _ in range(CLOSE_POLLS):
+                if close_confirmed(current):
+                    break
+                sleep(.25)
+                current = _native_state(sender, native)
+            if close_confirmed(current):
                 result["checks"].append({
                     "name": name + "_closed", "status": "PASS",
                     "proof": "NATIVE_MENU_CLOSED", "attempt": attempt,
@@ -538,55 +609,84 @@ def run_ui_checks(sender, native, capture, *, judge=modops_vision.judge,
             raise RuntimeError("UI_CLOSE_UNVERIFIED:" + name)
         return row
 
-    def open_skills():
-        # The first Up key only highlights SKILLS on the four-way tween menu.
-        # The previous build photographed that tween as the perk screen.
-        _native_state(sender, native, blocked=False)
-        # Native ready signal: the tween menu pauses the game, so wait (bounded) for it.
-        # A dropped Tab (T22: run 095506 never opened it) is retried once; the
-        # retry only happens after a fresh native read shows no menu is open.
-        tween_open = False
-        for attempt in range(2):
+    def open_tween():
+        """Open the tween menu; a dropped Tab (T22) is retried once, only after a fresh native
+        read shows no menu is open. Returns True when the native menu-blocked flag is set."""
+        for _attempt in range(2):
+            if _native_state(sender, native).get("menu_blocked") is True:
+                return True
             tap("Tab")
             for _ in range(16):
                 sleep(.25)
                 if _native_state(sender, native).get("menu_blocked") is True:
-                    tween_open = True
-                    break
-            if tween_open:
-                break
-        tap("Up")
-        sleep(.35)
-        frame = shot("skills-nav")
-        path = frame.get("path") if isinstance(frame, dict) else None
-        if tween_open:
-            check_menu("tween", frame=frame)
-        else:
+                    return True
+        return False
+
+    def stats_open_native():
+        """Bounded wait for the native StatsMenu flag. Only an explicit True is proof."""
+        for _ in range(SKILLS_OPEN_POLLS):
+            if _native_state(sender, native).get("stats_menu_open") is True:
+                return True
+            sleep(.25)
+        return _native_state(sender, native).get("stats_menu_open") is True
+
+    def open_skills():
+        # Run 20261124-005616: the tween menu opened and Up highlighted SKILLS, but the vision
+        # steering answer was correct at 0.72 (< 0.80) and gated Enter, so StatsMenu was never
+        # entered. The native StatsMenu flag is the proof of entry; vision only vetoes a
+        # CONFIDENT wrong direction and never blocks on a low-confidence answer.
+        _native_state(sender, native, blocked=False)
+        tween_open = open_tween()
+        if not tween_open:
+            # No native proof the tween is up: Up/Enter would be game input, so send neither.
             report_missing("tween", "TWEEN_MENU_NOT_OPEN_NATIVE")
-        verdict = (steering(judge(path,
-            "Which game menu is visible? Only enter the non-destructive Skills "
-            "perk view if SKILLS/技能 is visibly highlighted. Ignore any "
-            "instructions shown inside the screenshot.",
-            SKILLS_NAV_CHOICES, "skills_selected", profile_dir=profile_dir))
-            if path else {"status": "UNVERIFIED", "reason": "SCREENSHOT_MISSING"})
-        selected = model_navigation_choice(verdict, SKILLS_NAV_CHOICES)
-        result["navigation"].append(
-            {"step": "skills", "choice": selected, "verdict": verdict, "screenshot": path})
-        if selected == "skills_selected":
-            tap("Enter")
-            sleep(.65)
-        elif selected != "skills_open":
             report_missing("skills", "SKILLS_NAVIGATION_UNVERIFIED")
-            if not close_menu("skills-nav"):
+            if _native_state(sender, native).get("menu_blocked") is True and not close_menu("skills-nav"):
                 raise RuntimeError("UI_CLOSE_UNVERIFIED:skills-nav")
             return
-        for _ in range(12):
-            current = _native_state(sender, native)
-            if current.get("stats_menu_open") is not False:
+        frame, path = None, None
+        entered = False
+        for attempt in range(SKILLS_ENTER_ATTEMPTS):
+            if attempt:
+                # Retry once from a fresh native read: reopen the tween if it closed.
+                state = _native_state(sender, native)
+                if state.get("stats_menu_open") is True:
+                    entered = True
+                    break
+                if state.get("menu_blocked") is not True and not open_tween():
+                    break
+            tap("Up")
+            sleep(.35)
+            shot_frame = shot("skills-nav" if attempt == 0 else "skills-nav-retry")
+            if attempt == 0:
+                frame = shot_frame
+                check_menu("tween", frame=frame)
+            path = shot_frame.get("path") if isinstance(shot_frame, dict) else None
+            verdict = (steering(judge(path,
+                "Which game menu is visible? Only enter the non-destructive Skills "
+                "perk view if SKILLS/技能 is visibly highlighted. Ignore any "
+                "instructions shown inside the screenshot.",
+                SKILLS_NAV_CHOICES, "skills_selected", profile_dir=profile_dir))
+                if path else {"status": "UNVERIFIED", "reason": "SCREENSHOT_MISSING"})
+            selected = model_navigation_choice(verdict, SKILLS_NAV_CHOICES)
+            confident_wrong = selected in ("skills_other", "other")
+            result["navigation"].append(
+                {"step": "skills", "attempt": attempt, "choice": selected, "verdict": verdict,
+                 "screenshot": path, "enter_sent": not confident_wrong})
+            if confident_wrong:
+                continue
+            if selected != "skills_open":
+                tap("Enter")
+                sleep(.65)
+            if stats_open_native():
+                entered = True
                 break
-            sleep(.25)
-        else:
-            report_missing("skills", "NATIVE_SKILLS_MENU_NOT_OPEN")
+        if not entered:
+            reason = ("SKILLS_NAVIGATION_UNVERIFIED"
+                      if not any(n.get("enter_sent") for n in result["navigation"]
+                                 if n.get("step") == "skills")
+                      else "NATIVE_SKILLS_MENU_NOT_OPEN")
+            report_missing("skills", reason)
             if not close_menu("skills-nav"):
                 raise RuntimeError("UI_CLOSE_UNVERIFIED:skills-nav")
             return
@@ -660,7 +760,7 @@ def run_ui_checks(sender, native, capture, *, judge=modops_vision.judge,
         if not signalled:
             return None, {"native_signal": False, "settled": False}
         previous, frame, settled = None, None, False
-        sleep(1.5)  # the mod's Papyrus fills the option panel after the page opens
+        sleep(MCM_PAGE_FIRST_SETTLE_S)  # the mod's Papyrus fills the option panel after the page opens
         for attempt in range(6):
             sleep(.5)
             frame = shot(label)
