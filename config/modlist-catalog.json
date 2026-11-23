@@ -56054,7 +56054,8 @@
    "light": null,
    "category": "7 Animation, combat, movement (OAR/BFCO-compatible)",
    "requires": [
-    "Pandora Behaviour Engine v5.0.0-beta"
+    "Pandora Behaviour Engine v5.0.0-beta",
+    "TK Dodge SE 3.18"
    ],
    "dependencies": [
     "Pandora Behaviour Engine v5.0.0-beta"
@@ -56142,6 +56143,37 @@
     "https://www.nexusmods.com/skyrimspecialedition/mods/65410?tab=files&file_id=835780"
    ],
    "why": "DbSkseFunctions that Dynamic Crafting Animations references."
+  },
+  {
+   "name": "TK Dodge SE 3.18",
+   "kind": "nexus",
+   "version": "3.18",
+   "file_name": "TK Dodge AE",
+   "file_version": "3.18",
+   "plugins": [
+    "TKDodge.esp"
+   ],
+   "light": false,
+   "category": "7 Animation, combat, movement (OAR/BFCO-compatible)",
+   "requires": [],
+   "cht": null,
+   "runtime_evidence": "metadata only; installed headers unverified",
+   "why": "auto-added requirement of TK Dodge RE - Script Free v0.55-rc3",
+   "sources": [
+    "https://www.nexusmods.com/skyrimspecialedition/mods/15309",
+    "https://www.nexusmods.com/skyrimspecialedition/mods/15309?tab=files&file_id=315864"
+   ],
+   "archive": "",
+   "modid": 15309,
+   "fileid": 315864,
+   "tier": 1000,
+   "enabled": true,
+   "auto_requirement_of": [
+    "TK Dodge RE - Script Free v0.55-rc3"
+   ],
+   "patch_for": [],
+   "dependencies": [],
+   "priority": 2
   }
  ],
  "stability_baseline": [

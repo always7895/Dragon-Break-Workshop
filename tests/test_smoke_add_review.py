@@ -186,8 +186,8 @@ class AddReviewSmoke(FakeMO2, unittest.TestCase):
     def test_au2_new_in_real_catalogue_installs_at_selected_1000(self):
         original = modops.load_json(
             Path(__file__).resolve().parents[1] / "config" / "modlist-catalog.json")
-        self.assertEqual(1561, len(original["entries"]))
-        self.assertEqual(1061, sum(
+        self.assertEqual(1562, len(original["entries"]))
+        self.assertEqual(1062, sum(
             e.get("tier", 1000) == 1000 for e in original["entries"]))
         modops.write_catalogue(self.ctx.catalogue, original)
         self.ctx.size = 1000
@@ -201,7 +201,7 @@ class AddReviewSmoke(FakeMO2, unittest.TestCase):
         self.assertEqual("REJECT", new["verdict"])
         self.assertIn("capacity exceeded at selected size 1000",
                       " ".join(new["reasons"]))
-        self.assertEqual(1561, len(modops.load_json(self.ctx.catalogue)["entries"]))
+        self.assertEqual(1562, len(modops.load_json(self.ctx.catalogue)["entries"]))
 
     def test_au8_pending_click_page_survives_new_accepted_row(self):
         catalogue = modops.load_json(self.ctx.catalogue)
