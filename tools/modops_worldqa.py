@@ -1992,7 +1992,10 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive,
         def check(s):
             if not qa_native_ready(s):
                 raise ActionQAError("NATIVE_ACTION_STATE_UNVERIFIED")
-            if s.get("sword_right") is not True or s.get("left_empty" if drawn else "flames_left") is not True:
+            # Drawing is proven with an empty left hand or with the Flames
+            # spell the flames group leaves equipped; sheathing needs Flames.
+            left_ok = (s.get("left_empty") is True or s.get("flames_left") is True) if drawn                 else s.get("flames_left") is True
+            if s.get("sword_right") is not True or not left_ok:
                 raise ActionQAError("WEAPON_EQUIPMENT_UNVERIFIED")
             if type(s.get("weapon_drawn")) is not bool:
                 raise ActionQAError("WEAPON_DRAW_STATE_UNVERIFIED")
@@ -2197,6 +2200,12 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive,
                                 or abs(dp - initial["pitch"]) > .35):
                             raise ActionQAError("CAMERA_NOT_LEVEL_DURING_ACTION")
                     else:
+                        if current.get("weapon_drawn") is False:
+                            # A mod (BFCO) legitimately sheathes the weapon when the
+                            # Flames spell is cast. Read the real state, draw once with
+                            # R, then sheathe once with R: both directions are observed.
+                            row["weapon_state_at_start"] = "sheathed"
+                            current = set_weapon_drawn(current, drawn=True)
                         current = set_weapon_drawn(current, drawn=False)
                         if zoom_state["detents"] and callable(getattr(sender, "wheel", None)):
                             # Restore the QA zoom: wheel back in while still in third person.

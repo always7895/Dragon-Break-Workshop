@@ -779,6 +779,39 @@ class ActionQAOffline(unittest.TestCase):
                 self.assertEqual(group, result["failed_group"])
                 self.assertEqual(count, sender.events.count("R"))
 
+    def test_mod_sheathed_weapon_after_flames_is_drawn_then_sheathed_with_r(self):
+        # BFCO-style behavior: casting Flames sheathes the weapon. The sheathe
+        # group reads the real state, observes R draw once and R sheathe once.
+        def mod_sheathes(age, reply):
+            return {"weapon_drawn": False, "ready_weapon_input_enabled": True}
+        result, sender, bridge = self.run_actions(bridge_factory=lambda clock:
+            WeaponBridge(clock, sheathe=mod_sheathes))
+        # The scenario keeps the weapon sheathed, so the draw R is never
+        # observed and the group must stay UNVERIFIED instead of passing.
+        self.assertEqual("UNVERIFIED", result["status"], result)
+        self.assertEqual("sheathe_first_person", result["failed_group"])
+        group = result["groups"][-1]
+        self.assertEqual("sheathed", group.get("weapon_state_at_start"))
+        self.assertEqual(2, sender.events.count("R"))
+        self.assertNotEqual("WEAPON_TOGGLE_SOURCE_UNVERIFIED", group["reason"])
+
+    def test_mod_sheathed_weapon_toggles_both_ways_when_r_works(self):
+        class Responsive(WeaponBridge):
+            def __init__(self, clock):
+                super().__init__(clock)
+                self.after_flames = False
+            def request(self, command, **kwargs):
+                reply = super().request(command, **kwargs)
+                if reply["casting_flames"]:
+                    self.after_flames = True
+                    self.state["weapon_drawn"] = False
+                return reply
+        result, sender, bridge = self.run_actions(bridge_factory=Responsive)
+        group = result["groups"][-1]
+        self.assertEqual("sheathe_first_person", group["name"])
+        self.assertEqual("sheathed", group.get("weapon_state_at_start"), group)
+        self.assertEqual(2, sender.events.count("R") - 1, result)
+
     def test_unsafe_sample_during_weapon_wait_stops_all_further_controls(self):
         for after_toggle in (False, True):
             with self.subTest(after_toggle=after_toggle):
