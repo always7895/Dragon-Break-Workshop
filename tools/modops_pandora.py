@@ -6,8 +6,13 @@ pinned release has no command-line option to choose patches (only --auto_run,
 file before each run. Patches shipped by an enabled non-Pandora mod are always
 active. Patches built into Pandora follow the Nemesis "auto" rule of their
 info.ini (activate when that plugin or file is present) or an explicit entry in
-the catalogue "pandora_patches" block. After generation every active patch must
-leave its mark in the output graphs, otherwise PANDORA_PATCH_MISSING.
+the catalogue "pandora_patches" block. After generation every active patch with a
+verify rule must leave its mark in the output graphs, otherwise PANDORA_PATCH_MISSING.
+
+Pandora writes only the "character" project to the --output folder. Creature
+projects (giant) and the first-person files are written through the MO2 virtual
+file system into MO2's overwrite folder, so adopt_overwrite_outputs() moves those
+fresh .hkx files into the output mod before verification.
 """
 from __future__ import annotations
 
@@ -85,6 +90,60 @@ def desired_active(patches, spec, plugins, file_exists):
         elif _auto_satisfied(patch["auto"], plugins, file_exists):
             chosen[code] = "auto condition present: " + patch["auto"]
     return chosen, sorted(deactivate & set(patches))
+
+
+def check_spec(plan, spec):
+    """Offline sanity check of every active patch before Pandora runs.
+
+    Each active patch needs a verify rule or an explicit "no_check" reason. A
+    graph named by a rule must be a graph folder of that very patch, so a wrong
+    assumption fails here (cheap) and not after a 30 minute generation. Returns
+    (errors, unchecked): errors are rules contradicting the patch files,
+    unchecked are active patches without any rule (reported, not fatal).
+    """
+    rules = {str(c).casefold(): v for c, v in ((spec or {}).get("verify") or {}).items()}
+    errors, unchecked = [], []
+    for code in plan["active"]:
+        rule = rules.get(code)
+        if not isinstance(rule, dict):
+            unchecked.append(code)
+            continue
+        wanted = [str(g).casefold() for g in rule.get("graphs", [])]
+        keys = rule.get("key_strings", [])
+        if not (wanted or keys or rule.get("no_check")):
+            errors.append(f"{code}: verify rule has no graphs, key_strings or no_check reason")
+        patch = (plan.get("patches") or {}).get(code)
+        if patch is not None:
+            errors += [f"{code}: graph {g} is not a graph folder of the patch {patch['graphs']}"
+                       for g in wanted if g not in patch["graphs"]]
+    return errors, unchecked
+
+
+def adopt_overwrite_outputs(overwrite: Path, output: Path):
+    """Move the .hkx files Pandora wrote through the MO2 VFS into the output mod.
+
+    Called right after a Pandora run, when stale overwrite behaviors are already
+    removed, so every actors .hkx in overwrite belongs to this run.
+    """
+    moved = []
+    root = overwrite / "meshes" / "actors"
+    if not root.is_dir():
+        return moved
+    for path in sorted(root.rglob("*.hkx")):
+        if path.is_symlink() or not path.is_file():
+            continue
+        rel = path.relative_to(overwrite)
+        target = output / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        os.replace(path, target)
+        moved.append(rel.as_posix())
+    for directory in sorted([p for p in root.rglob("*") if p.is_dir()] + [root],
+                            key=lambda p: len(p.parts), reverse=True):
+        try:
+            directory.rmdir()
+        except OSError:
+            pass
+    return moved
 
 
 def merge_active_mods(existing, codes, off=()):

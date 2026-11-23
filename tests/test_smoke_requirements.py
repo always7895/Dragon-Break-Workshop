@@ -800,6 +800,35 @@ class RequirementsSmoke(FakeMO2, unittest.TestCase):
             "modlist-catalog-*.json"))
         self.assertLessEqual(len(backups), 5)
 
+    def test_scheduled_provider_with_verified_archive_is_not_absent(self):
+        parent = self.entry("Parent", kind="local", plugins=["Parent.esp"],
+                            requires=["Pending"])
+        pending = self.entry("Pending", kind="local")
+        self.catalog([parent, pending])
+        (self.mo2 / "mods" / "Parent").mkdir(parents=True)
+        self.ctx.profile_dir.mkdir(parents=True, exist_ok=True)
+        modlist = self.ctx.profile_dir / "modlist.txt"
+        modlist.write_text("+Parent\n-Pending\n", encoding="utf-8")
+        self.assertEqual([], requirements.deactivate_waiting_parents(
+            self.ctx, [parent, pending], pending_providers={"Pending"}))
+        self.assertTrue(modlist.read_text(encoding="utf-8").startswith("+Parent"))
+        self.assertEqual(["Parent"], requirements.deactivate_waiting_parents(
+            self.ctx, [parent, pending], pending_providers={"Other"}, dry_run=True))
+
+    def test_scheduled_provider_names_need_verified_cache_archive(self):
+        cache = self.mo2.parent / "dl-cache"
+        cache.mkdir(parents=True)
+        archive = cache / "prov.7z"
+        archive.write_bytes(b"provider")
+        row = {"kind": "nexus", "modid": 5, "fileid": 6, "size": 8,
+               "sha256": modops.sha256(archive), "md5": modops.md5(archive)}
+        self.ctx.download_cache = cache
+        provider = self.entry("Prov", kind="nexus", modid=5, fileid=6, archive="prov.7z")
+        with mock.patch.object(modops, "cache_index", return_value={"prov.7z": row}):
+            self.assertEqual({"prov"}, modops.scheduled_provider_names(self.ctx, [provider]))
+            row["md5"] = "0" * 32
+            self.assertEqual(set(), modops.scheduled_provider_names(self.ctx, [provider]))
+
     def test_n1_pending_parent_deactivated_before_acquire(self):
         parent = self.entry("Parent", kind="local", plugins=["Parent.esp"],
                             requires=["Pending"])

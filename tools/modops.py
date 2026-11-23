@@ -1985,6 +1985,42 @@ def _verified_cache_archive(ctx: Context, filename: str, expected: str):
     return None
 
 
+def scheduled_provider_names(ctx: Context, entries):
+    """Names of entries still to install whose verified archive is already in the cache.
+
+    Read-only; used so providers installed later in the same go run do not look
+    absent to the pre-install requirement closure.
+    """
+    names = set()
+    cache = getattr(ctx, "download_cache", None)
+    if cache is None:
+        return names
+    rows = cache_index(cache)
+    for e in entries:
+        try:
+            if not requires_install(ctx, e):
+                continue
+            kind = e.get("kind")
+            if kind == "nexus":
+                key = (int(e["modid"]), int(e["fileid"]))
+                for filename, row in rows.items():
+                    if (not isinstance(row, dict) or row.get("kind") != "nexus"
+                            or (int(row.get("modid", -1)), int(row.get("fileid", -1))) != key):
+                        continue
+                    path = cache / Path(filename).name
+                    if (path.is_file() and path.stat().st_size == row.get("size")
+                            and sha256(path) == row.get("sha256")
+                            and md5(path) == row.get("md5")):
+                        names.add(e["name"].casefold())
+                        break
+            elif kind in ("github", "https", "direct") and e.get("sha256"):
+                if _verified_cache_archive(ctx, e["archive"], e["sha256"]) is not None:
+                    names.add(e["name"].casefold())
+        except (ModopsError, OSError, KeyError, TypeError, ValueError):
+            continue
+    return names
+
+
 def cache_index(cache: Path):
     """Archives ModOps kept in the cache: name -> size, hashes and Nexus IDs."""
     path = cache / CACHE_INDEX
@@ -3441,8 +3477,16 @@ def generate(ctx: Context, entries):
             print("[generate] Pandora output already current")
         else:
             print("[generate] Pandora active patches: " + ", ".join(plan["active"]))
+            spec_errors, unchecked = modops_pandora.check_spec(plan, patch_spec)
+            if spec_errors:
+                raise ModopsError("PANDORA_SPEC_INVALID " + "; ".join(spec_errors))
+            if unchecked:
+                print("[generate] Pandora patches without a verify rule: " + ", ".join(unchecked))
             exe = ctx.pandora or ensure_pandora(ctx)
             run_mo2_generator(ctx, exe, ["--auto_run", "--auto_close", "-o", str(output)], "Pandora")
+            adopted = modops_pandora.adopt_overwrite_outputs(ctx.mo2 / "overwrite", output)
+            if adopted:
+                print(f"[generate] Pandora VFS outputs moved from overwrite: {len(adopted)} file(s)")
             try:
                 modops_pandora.verify_output(output, plan, patch_spec)
             except modops_pandora.PandoraPatchMissing as exc:
@@ -5916,7 +5960,8 @@ def run_go(args):
         if not requirements_report.get("fallback"):
             from modops_requirements import deactivate_waiting_parents
             try:
-                waiting_parents = deactivate_waiting_parents(ctx, entries)
+                waiting_parents = deactivate_waiting_parents(
+                    ctx, entries, pending_providers=scheduled_provider_names(ctx, entries))
             except ModopsError as exc:
                 # Do not touch the active profile, but do not strand a newly
                 # accepted Nexus prerequisite without its manual click page.

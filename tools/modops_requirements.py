@@ -1425,8 +1425,12 @@ def _version_identity(name):
     return re.sub(r"(?:[\s_-]+v?\d+\.\d+(?:[._-]\d+)*)$", "", text)
 
 
-def _installed_requirement_evidence(ctx, entries):
-    """Side-effect-free inventory: never call requires_install/repair helpers."""
+def _installed_requirement_evidence(ctx, entries, pending=frozenset()):
+    """Side-effect-free inventory: never call requires_install/repair helpers.
+
+    pending: casefolded names of providers whose verified archive is present and
+    scheduled for install in this run; they count as available.
+    """
     root = Path(ctx.mo2) / "mods"
     folders, receipt_by_modid = {}, {}
     if root.is_dir():
@@ -1475,6 +1479,8 @@ def _installed_requirement_evidence(ctx, entries):
                            item["modid"] == target["modid"])
             aliases.update(name for name, old_fileid in
                            receipt_by_modid.get(target["modid"], ()))
+        if aliases & pending:
+            return True
         version_keys = {_version_identity(name) for name in aliases}
         # Any installed prior release or already-active provider counts; a
         # changed fileId, receipt or incomplete payload is an update, not a
@@ -1485,15 +1491,19 @@ def _installed_requirement_evidence(ctx, entries):
     return folders, active, available
 
 
-def deactivate_waiting_parents(ctx, entries, *, dry_run=False):
+def deactivate_waiting_parents(ctx, entries, *, dry_run=False, pending_providers=frozenset()):
     """Disable currently installed parents whose newly required mods are absent.
 
     Only the owner profile modlist/plugins entries are changed; use the same
     atomic text writes and rollback discipline as deactivate_stale_cht_fill.
     The final go write_profile re-enables parents after verified arrivals.
+    pending_providers: names of requirements whose verified archives are present
+    and scheduled for install in the same run; they are not absent.
     """
+    pending_providers = frozenset(str(n).casefold() for n in pending_providers)
     by_name = {str(row["name"]).casefold(): row for row in entries}
-    folders, active, available = _installed_requirement_evidence(ctx, entries)
+    folders, active, available = _installed_requirement_evidence(
+        ctx, entries, pending_providers)
     waiting = {name for name, entry in by_name.items()
                if name in active and name in folders and
                any(not available(req) for req in entry.get("requires", ()))}

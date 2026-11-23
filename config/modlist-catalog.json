@@ -56400,6 +56400,30 @@
     "graphs": [
      "giantbehavior"
     ]
+   },
+   "colis": {
+    "no_check": "Precision shares the character graphs; no unique graph"
+   },
+   "evfmgo": {
+    "no_check": "Payload Interpreter shares the character graphs; no unique graph"
+   },
+   "nemesis": {
+    "no_check": "Nemesis Base is the template for the character graphs"
+   },
+   "patckf": {
+    "no_check": "patch folder holds only info.ini and no graph"
+   },
+   "tdmh": {
+    "no_check": "edits shared horsebehavior and default gender graphs"
+   },
+   "tdmlen": {
+    "no_check": "edits the shared 0_master graph"
+   },
+   "tdmv": {
+    "no_check": "edits shared 1hm_behavior and magicbehavior graphs"
+   },
+   "xpmse": {
+    "no_check": "patch folder holds only default character graphs"
    }
   }
  },
