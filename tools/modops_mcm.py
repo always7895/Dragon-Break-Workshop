@@ -91,6 +91,11 @@ def _policy(presets):
         if (pid not in known or not isinstance(names, list) or not names or
                 any(not isinstance(n, str) or not n.strip() for n in names)):
             raise MCMPresetError(f"invalid intentional owner for {pid}")
+    ok = policy.get("defaults_ok", {})
+    if (not isinstance(ok, dict) or any(
+            not isinstance(pid, str) or pid in known or not isinstance(why, str)
+            or not why.strip() for pid, why in ok.items())):
+        raise MCMPresetError("invalid __policy__.defaults_ok")
     return set(required), owners
 
 

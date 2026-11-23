@@ -38,6 +38,9 @@ This restores snapshot contents, **not** the separate save backup. Check `<mo2_r
 - **87 kept-original strings** and **2 skipped localization overrides** remain. A Rainbows `.pex` notice remains in English.
 - Grass precache may fall back to live grass; a verified grass cache is not guaranteed.
 - Runtime repair has **not** been proven against a real crash. A boot or offline PASS is not proof of crash-free play.
+- RaceMenu has no 1.7.104 build: no character-creation sliders, and the plugins that need it (XPMSE, RaceMenu morph patches) stay disabled; the Compass Navigation Overhaul MCM page is lost for the same runtime reason.
+- Optional framework APIs are not installed (NPCs Names Distributor, Perk Entry Point Extender, SmoothCam, Merge Mapper). The matching plugins log a notice and run without those features; add them to the catalogue only if the features are wanted.
+- Classic (non-MCM Helper) MCM menus cannot be preset. The only owner in-game steps are the ones a catalogue note requires: EVG Conditional Idles (disable Shield Cover and Modesty), Simple Fishing Overhaul (bait mechanic) and new-game-only setups (Starfrost and Survival, Real Rabbits HD, Simple Taxes Extended). MCM Helper menus without a preset are recorded under `__policy__.defaults_ok` in `config/mcm-presets.json`.
 - Missing or incompatible pinned tools, archives, runtime components, or permissions can block the run. Nexus owner clicks remain mandatory for missing Nexus downloads.
 
 ## Development

@@ -26567,7 +26567,21 @@
    ],
    "priority": 719,
    "archive_size_bytes": 114670970,
-   "sha256": "c65886a3ea576ff6a2bf969ebbd08e327a2553316d5430b5da34646f1ab509fc"
+   "sha256": "c65886a3ea576ff6a2bf969ebbd08e327a2553316d5430b5da34646f1ab509fc",
+   "exclude_files": [
+    "meshes/dlc02/dungeons/apocrypha/animated/aposconces/apoheadscone02ani.nif",
+    "meshes/dlc02/dungeons/apocrypha/animated/aposconces/apoheadscone03ani.nif",
+    "meshes/dlc02/dungeons/apocrypha/animated/aposconces/apomouthsconce02ani.nif",
+    "meshes/dlc02/dungeons/apocrypha/animated/aposconces/apomouthsconce03ani.nif",
+    "meshes/dlc02/dungeons/apocrypha/animated/aposcryetrigger01/aposcryetrigger01.nif",
+    "meshes/dlc02/dungeons/apocrypha/clutter/apoheadscone02.nif",
+    "meshes/dlc02/dungeons/apocrypha/clutter/apoheadscone03.nif",
+    "meshes/dlc02/dungeons/apocrypha/clutter/apohoverlight01.nif",
+    "meshes/dlc02/dungeons/apocrypha/clutter/apolightpost01.nif",
+    "meshes/dlc02/dungeons/apocrypha/clutter/apolightpost02.nif",
+    "meshes/dlc02/dungeons/apocrypha/clutter/apomouthsconce02.nif",
+    "meshes/dlc02/dungeons/apocrypha/clutter/apomouthsconce03.nif"
+   ]
   },
   {
    "name": "Book Covers Skyrim - Normal map FIX 1.0",
@@ -33714,7 +33728,15 @@
    "variants": {},
    "file_version": "1.2",
    "sha256": "fe6f65a236cd04fce9d1fe92dc7cffef94dc0ef3ffb3ecdf030ec2478c0a63bf",
-   "archive_size_bytes": 333629149
+   "archive_size_bytes": 333629149,
+   "exclude_files": [
+    "meshes/clutter/coin01.nif",
+    "meshes/dlc02/clutter/dlc2coinpile01.nif",
+    "meshes/dlc02/clutter/dlc2coinpile02.nif",
+    "meshes/plants/coinbaglarge.nif",
+    "meshes/plants/coinbagmed.nif",
+    "meshes/plants/coinbagsmall.nif"
+   ]
   },
   {
    "name": "JS Helm of Yngol SE 2K Minimal",
@@ -42093,7 +42115,10 @@
    ],
    "priority": 1170,
    "archive_size_bytes": 543051587,
-   "sha256": "5f26cabdd44d306202bb00bc972865405cdc5e29a182bb6034c96a93e497f46f"
+   "sha256": "5f26cabdd44d306202bb00bc972865405cdc5e29a182bb6034c96a93e497f46f",
+   "exclude_files": [
+    "meshes/landscape/unique/winterholdspire.nif"
+   ]
   },
   {
    "name": "Enhanced Rocks and Mountains - Complex Material and PBR 1.2.1",
@@ -45562,7 +45587,10 @@
    ],
    "file_name": "Vanilla PBR",
    "variants": {},
-   "file_version": "1.33.1"
+   "file_version": "1.33.1",
+   "exclude_files": [
+    "meshes/dungeons/dwemer/animated/observatory/hub/dweastrolabehub01.nif"
+   ]
   },
   {
    "name": "Rally's Fishing Poles",
@@ -56175,5 +56203,25 @@
  },
  "world_qa": {
   "advisor": false
+ },
+ "build_pipeline": {
+  "bodyslide": {
+   "enabled": true,
+   "merge_missing": true,
+   "trimorphs": true,
+   "tool_mod": "BodySlide and Outfit Studio 6.1.0",
+   "tool_sha256": "5c19458f3e0f1a9370255178f18b1de563d8a1891c7a375066ca490d5659c4d9",
+   "source_mods": [
+    "Caliente's Beautiful Bodies Enhancer -CBBE-",
+    "CBBE 3BA",
+    "Winged Hussar Armor and Weapons 1.3"
+   ],
+   "preset": "CBBE Curvy",
+   "groups": [
+    "CBBE 3BA - Welkynar Hussar"
+   ],
+   "output_mod": "BodySlide Output",
+   "timeout_seconds": 1800
+  }
  }
 }

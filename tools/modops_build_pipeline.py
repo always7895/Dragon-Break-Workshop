@@ -20,6 +20,7 @@ from modops_shared import atomic_replace_bytes
 ROOT_NAMES = ("skse64_loader.exe", "skse64_1_7_104.dll", "d3dx9_42.dll")
 BODY_RECEIPT = ".modops-bodyslide.json"
 BODY_LOG = ".modops-bodyslide.log"
+BODY_ADDITIONS = ".modops-bodyslide-additions.json"
 BODY_PARTS = ("SliderSets", "SliderGroups", "SliderPresets",
               "ShapeData", "SliderCategories")
 
@@ -314,7 +315,7 @@ def _body_config(config):
         return None
     required = {"tool_mod", "source_mods", "preset", "groups", "output_mod",
                 "tool_sha256"}
-    if set(config) - (required | {"enabled", "timeout_seconds", "trimorphs"}):
+    if set(config) - (required | {"enabled", "timeout_seconds", "trimorphs", "merge_missing"}):
         raise ValueError("unrecognized BodySlide configuration key")
     if not required.issubset(config):
         raise ValueError("BodySlide needs tool, SHA pin, source mods, preset, groups and output")
@@ -339,6 +340,8 @@ def _body_config(config):
     if (not isinstance(config["tool_sha256"], str)
             or not re.fullmatch(r"[0-9a-f]{64}", config["tool_sha256"])):
         raise ValueError("BodySlide executable SHA256 pin missing")
+    if config.get("merge_missing", False) not in (False, True):
+        raise ValueError("BodySlide merge_missing must be boolean")
     if config.get("trimorphs", False) not in (False, True):
         raise ValueError("BodySlide trimorphs must be boolean")
     timeout = config.get("timeout_seconds", 1800)
@@ -470,6 +473,8 @@ def run_bodyslide(ctx, config, *, execute=False, publish=True,
     config = _body_config(config)
     if config is None:
         return {"status": "NOT_CONFIGURED"}
+    if config.get("merge_missing"):
+        return _run_bodyslide_merge(ctx, config, execute=execute, runner=runner)
     tool, tool_files, data, manifest, fingerprint = _body_files(ctx, config)
     target = ctx.mo2 / "mods" / config["output_mod"]
     try:
@@ -567,6 +572,111 @@ def run_bodyslide(ctx, config, *, execute=False, publish=True,
         report["receipt"] = str(target / BODY_RECEIPT)
         report["snapshot"] = str(snapshot)
         return report
+
+
+def _merge_current(target, receipt, fingerprint):
+    """True when the additions receipt matches and every added file is intact."""
+    if (receipt.get("schema") != "modops.bodyslide-additions.v1"
+            or receipt.get("input_fingerprint") != fingerprint
+            or not isinstance(receipt.get("files"), dict)):
+        return False
+    for relative, digest in receipt["files"].items():
+        path = target.joinpath(*relative.split("/"))
+        if not _plain(path) or _hash(path) != digest:
+            return False
+    return True
+
+
+def _run_bodyslide_merge(ctx, config, *, execute, runner=None):
+    """Build only the configured groups and add files the output lacks.
+
+    The owner-managed BodySlide Output keeps every file it already has; only
+    missing .nif/.tri files are added, tracked in BODY_ADDITIONS. Any build
+    problem is reported as UNVERIFIED and never fails go or touches the output.
+    """
+    tool, tool_files, data, manifest, _ = _body_files(ctx, config)
+    manifest.pop("modlist_sha256", None)  # additions must not rebuild on every modlist edit
+    fingerprint = _digest(manifest)
+    target = ctx.mo2 / "mods" / config["output_mod"]
+    receipt_path = target / BODY_ADDITIONS
+    receipt = {}
+    if _plain(receipt_path):
+        try:
+            receipt = _modops().load_json(receipt_path)
+        except (OSError, ValueError):
+            receipt = {}
+    if _merge_current(target, receipt, fingerprint):
+        return {"status": "CURRENT", "mesh_count": 0, "added_count": 0,
+                "receipt": str(receipt_path)}
+    if not execute:
+        return {"status": "NEEDS_BUILD", "input_fingerprint": fingerprint}
+    try:
+        _idle()
+        if target.exists() and (not target.is_dir() or target.is_symlink()
+                                or getattr(target, "is_junction", lambda: False)()):
+            raise ValueError("BodySlide output target is not a plain directory")
+        work = ctx.mo2 / "modops"
+        work.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="bodyslide-", dir=work) as tmp:
+            temp = Path(tmp)
+            stage = temp / "CalienteTools" / "BodySlide"
+            shutil.copytree(tool, stage)
+            for relative, source in data.values():
+                dest = stage / relative
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(source, dest)
+            presets, groups = _body_xml_names(stage)
+            if config["preset"] not in presets:
+                raise ValueError(f"BodySlide preset not found: {config['preset']}")
+            if set(config["groups"]) - groups:
+                raise ValueError("BodySlide group missing: " +
+                                 ", ".join(sorted(set(config["groups"]) - groups)))
+            game_data = temp / "Data"
+            game_data.mkdir()
+            output = temp / "output"
+            output.mkdir()
+            _prepare_body_config(stage, game_data, output)
+            args = [str(stage / "BodySlide.exe"), "--groupbuild", ",".join(config["groups"]),
+                    "--preset", config["preset"], "--targetdir", str(output), "--quiet"]
+            if config.get("trimorphs"):
+                args.append("--trimorphs")
+            options = {"cwd": str(stage), "stdin": subprocess.DEVNULL,
+                       "stdout": subprocess.PIPE, "stderr": subprocess.STDOUT,
+                       "text": True, "timeout": config.get("timeout_seconds", 1800),
+                       "check": False}
+            if os.name == "nt":
+                options["creationflags"] = subprocess.CREATE_NO_WINDOW
+            result = (runner or subprocess.run)(args, **options)
+            if result.returncode != 0:
+                raise ValueError(f"BodySlide CLI returned {result.returncode}; output rejected")
+            files = _body_output_files(output)
+            existing = set(_safe_tree(target)) if target.is_dir() else set()
+            added = {rel: digest for rel, digest in files.items()
+                     if rel.casefold() not in existing}
+            snapshot = None
+            if added:
+                snapshot = _modops().snapshot(ctx, mods=[config["output_mod"]])
+                target.mkdir(parents=True, exist_ok=True)
+                for rel in added:
+                    destination = target.joinpath(*rel.split("/"))
+                    destination.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(output.joinpath(*rel.split("/")), destination)
+            previous = receipt.get("files", {}) if isinstance(receipt.get("files"), dict) else {}
+            kept = {rel: d for rel, d in previous.items()
+                    if _plain(target.joinpath(*rel.split("/"))) and rel not in added}
+            kept.update(added)
+            if target.is_dir():
+                _modops().write_json(receipt_path, {
+                    "schema": "modops.bodyslide-additions.v1",
+                    "input_fingerprint": fingerprint, "preset": config["preset"],
+                    "groups": list(config["groups"]), "files": dict(sorted(kept.items())),
+                    "snapshot": str(snapshot) if snapshot else None})
+            return {"status": "GENERATED" if added else "CURRENT",
+                    "mesh_count": sum(Path(r).suffix.casefold() == ".nif" for r in files),
+                    "added_count": len(added), "receipt": str(receipt_path)}
+    except (ValueError, OSError, subprocess.SubprocessError) as exc:
+        return {"status": "UNVERIFIED", "reason": type(exc).__name__ + ": " + str(exc),
+                "mesh_count": 0, "added_count": 0}
 
 
 def build_pipeline_status(ctx, config, *, execute=False, publish=True,

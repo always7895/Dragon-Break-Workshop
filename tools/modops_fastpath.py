@@ -111,6 +111,9 @@ def current(ctx, entries, *, requires_install):
             return False
         if any(requires_install(ctx, e) for e in entries):
             return False
+        from modops_overwrite import pending
+        if pending(ctx, entries):
+            return False
         return True
     except (OSError, ValueError, TypeError, KeyError, AttributeError):
         return False

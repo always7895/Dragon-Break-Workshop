@@ -93,6 +93,19 @@
       "TrueHUD": [
         "Nordic UI - TrueHUD Patch Style 2 1.2"
       ]
+    },
+    "defaults_ok": {
+      "AMatterOfTime": "catalogue only asks to persist clock placement; author defaults kept",
+      "Atlas Map Markers": "catalogue only asks to persist marker settings; author defaults kept",
+      "Azurite Weathers - MCM": "catalogue requires no value; author defaults kept",
+      "CompassNavigationOverhaul": "plugin disabled on 1.7.104 (no MCM page); nothing to preset",
+      "FloatingSubtitles": "catalogue requires no value; CJK font is not an MCM key; author defaults kept",
+      "Follower Stats": "catalogue requires no value; author defaults kept",
+      "Missives": "catalogue only asks to persist settings; author defaults kept",
+      "PotionDrinkingGrantsAlchemyXP": "catalogue requires no value; author defaults kept",
+      "SCSI-ACTbfco-Main": "BFCO author defaults match the catalogue combat setup",
+      "SkyUI_SE": "catalogue requires no value; author defaults kept",
+      "TrueDirectionalMovement": "Simple Fishing note needs headtracking kept enabled; bHeadtracking default is already 1"
     }
   }
 }

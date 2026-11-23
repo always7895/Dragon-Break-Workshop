@@ -617,3 +617,27 @@ def summary(report):
     return ("[textures] purple {purple_count}, degraded {degraded_count}, "
             "unreachable {unreachable_count} (report modops-textures.json); "
             "{status}; scanned {scanned_meshes} winners").format(**report)
+
+
+def pgpatcher_purple_signature(profile_dir):
+    """Digest of PURPLE rows owned by the PGPatcher output; None when there are none.
+
+    A change from the signature recorded in the PGPatcher receipt means the
+    generated meshes or textures still disagree, so go re-runs PGPatcher once.
+    """
+    import hashlib
+    import json
+    try:
+        report = json.loads((Path(profile_dir) / "modops-textures.json")
+                            .read_text(encoding="utf-8"))
+        rows = report["rows"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    if not isinstance(rows, list) or report.get("status") != "COMPLETE":
+        return None
+    meshes = sorted(str(row.get("mesh", "")).casefold() for row in rows
+                    if isinstance(row, dict) and row.get("severity") == "PURPLE"
+                    and "pgpatcher" in str(row.get("mod", "")).casefold())
+    if not meshes:
+        return None
+    return hashlib.sha256("\n".join(meshes).encode("utf-8")).hexdigest()

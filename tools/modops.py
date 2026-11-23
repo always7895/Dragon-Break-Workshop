@@ -1262,6 +1262,138 @@ def _excluded_payload_reappeared(folder: Path, entry: dict):
     return False
 
 
+def install_transform_plan(entry):
+    """Validated (source, destination) pairs of a required catalogue install_transform.
+
+    source_path is archive-relative (it may carry the archive root folder and a
+    Data folder); destination_path is Data-relative. Returns [] when absent.
+    """
+    spec = entry.get("install_transform")
+    if not isinstance(spec, dict) or not spec.get("required"):
+        return []
+    rows = spec.get("file_mappings")
+    if not isinstance(rows, list) or not rows:
+        raise ModopsError("INVALID_INSTALL_TRANSFORM: required transform needs file_mappings")
+    pairs, seen = [], set()
+    for row in rows:
+        if not isinstance(row, dict):
+            raise ModopsError("INVALID_INSTALL_TRANSFORM: mapping must be an object")
+        try:
+            source = archive_member(row.get("source_path"))
+            destination = archive_member(row.get("destination_path"))
+        except ModopsError as exc:
+            raise ModopsError("INVALID_INSTALL_TRANSFORM: " + str(exc)) from exc
+        if Path(destination).suffix.casefold() in {".esp", ".esm", ".esl", ".dll", ".exe"}:
+            raise ModopsError("INVALID_INSTALL_TRANSFORM: executable or plugin destination " +
+                              destination)
+        if destination.casefold() in seen:
+            raise ModopsError("INVALID_INSTALL_TRANSFORM: duplicate destination " + destination)
+        seen.add(destination.casefold())
+        pairs.append((source, destination))
+    return pairs
+
+
+def install_transform_digest(entry):
+    """Receipt value that changes when the routed destinations change; None without one."""
+    pairs = install_transform_plan(entry)
+    if not pairs:
+        return None
+    text = "\n".join(sorted(f"{s.casefold()}>{d.casefold()}" for s, d in pairs))
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _staged_form(source):
+    """Data-relative form of an archive path: from the first real Data subfolder on."""
+    parts = source.split("/")
+    for index, part in enumerate(parts[:-1]):
+        if part.casefold() in DATA_FOLDERS and part.casefold() not in ("data", "fomod"):
+            return "/".join(parts[index:])
+    return source
+
+
+def _apply_install_transform(staged: Path, entry: dict):
+    """Route the catalogue file_mappings inside the staged tree before publication.
+
+    Moves each source into its destination (e.g. an OAR/CATA folder) and drops
+    any other loose hkx left beside the moved sources, so no global replacement
+    copy survives. Fails closed when a source is missing and not yet routed.
+    """
+    pairs = install_transform_plan(entry)
+    if not pairs:
+        return []
+    files = {}
+    for file in staged.rglob("*"):
+        if _is_link(file):
+            raise ModopsError("INSTALL_TRANSFORM_UNVERIFIED: staged payload contains a link")
+        if file.is_file():
+            files[file.relative_to(staged).as_posix().casefold()] = file
+    records, vacated = [], set()
+    for source, destination in pairs:
+        parts = source.split("/")
+        found = None
+        for index in range(len(parts)):
+            found = files.get("/".join(parts[index:]).casefold())
+            if found is not None:
+                break
+        if found is None:
+            if destination.casefold() in files:
+                records.append({"destination": destination, "source": None})
+                continue
+            raise ModopsError(f"INSTALL_TRANSFORM_SOURCE_MISSING: {entry['name']}: {source}")
+        target = staged.joinpath(*destination.split("/"))
+        target.parent.mkdir(parents=True, exist_ok=True)
+        vacated.add(found.parent)
+        os.replace(found, target)
+        files.pop(found.relative_to(staged).as_posix().casefold(), None)
+        files[destination.casefold()] = target
+        records.append({"destination": destination,
+                        "source": found.relative_to(staged).as_posix()})
+    moved = {destination.casefold() for _, destination in pairs}
+    for folder in sorted(vacated, key=lambda p: len(p.parts), reverse=True):
+        if not folder.is_dir():
+            continue
+        for leftover in list(folder.iterdir()):
+            relative = leftover.relative_to(staged).as_posix()
+            if (leftover.is_file() and leftover.suffix.casefold() == ".hkx"
+                    and relative.casefold() not in moved):
+                leftover.unlink()
+                print(f"[install] {entry['name']}: dropped unrouted global copy {relative}")
+        if not any(folder.iterdir()):
+            folder.rmdir()
+    return records
+
+
+def _install_transform_wrong(folder: Path, entry: dict):
+    """True when the installed folder lacks a routed destination or still holds a global copy."""
+    pairs = install_transform_plan(entry)
+    if not pairs:
+        return False
+    for source, destination in pairs:
+        if _installed_file(folder, destination) is None:
+            return True
+        staged_form = _staged_form(source)
+        if (staged_form.casefold() != destination.casefold()
+                and _installed_file(folder, staged_form) is not None):
+            return True
+    return False
+
+
+def _installed_file(folder: Path, relative: str):
+    """Case-insensitive file lookup below folder; None when missing or unreadable."""
+    path = folder
+    try:
+        for part in relative.split("/"):
+            if _is_link(path) or not path.is_dir():
+                return None
+            path = next((child for child in path.iterdir()
+                         if child.name.casefold() == part.casefold()), None)
+            if path is None:
+                return None
+        return path if path.is_file() else None
+    except OSError:
+        return None
+
+
 def installed_meta(ctx: Context, entry: dict):
     folder = ctx.mo2 / "mods" / entry["name"]
     meta = folder / ".modops-install.json"
@@ -1356,6 +1488,11 @@ def requires_install(ctx: Context, entry: dict, *, update=False):
         meta = installed_meta(ctx, entry)
         if sorted(p.casefold() for p in meta.get("excluded", [])) != sorted(
                 p.casefold() for p in normalized_exclusions(entry)):
+            return True
+        if (install_transform_digest(entry) != meta.get("install_transform")
+                or _install_transform_wrong(folder, entry)):
+            print(f"[install] {entry['name']}: install_transform not applied; "
+                  "reinstalling through the CATA routing")
             return True
         if _excluded_payload_reappeared(folder, entry):
             notified = getattr(ctx, "_exclusion_reinstall_notified", None)
@@ -1610,6 +1747,7 @@ def install_one(ctx: Context, entry: dict, archive: Path, *, expected_sha256=Non
         choices = assemble_fomod(unpacked, staged, ctx.rules, entry,
                                  active_file=lambda rel: fomod_file_active(ctx, rel))
         excluded = _remove_excluded_files(staged, entry)
+        transformed = _apply_install_transform(staged, entry)
         esl_clears = apply_declared_esl_flag_clears(staged, ctx.rules, entry)
         if choices:
             print(f"  {name}: FOMOD " + "; ".join(choices))
@@ -1620,6 +1758,8 @@ def install_one(ctx: Context, entry: dict, archive: Path, *, expected_sha256=Non
             "fileid": entry.get("fileid"), "version": entry.get("version"),
             "archive": archive.name, "sha256": digest, "fomod": choices,
             "reinstall": entry.get("reinstall"), "excluded": excluded,
+            "install_transform": install_transform_digest(entry),
+            "transformed": transformed,
             "esl_flag_clears": esl_clears,
             "install_rule_inputs": install_rule_inputs(ctx.rules, entry),
         })
@@ -2831,6 +2971,10 @@ def write_profile(ctx: Context, entries):
         available.insert(position, "ModOps - First Run")
     if (ctx.mo2 / "mods" / "SKSE Scripts").is_dir() and "SKSE Scripts" not in available:
         available.append("SKSE Scripts")
+    from modops_overwrite import QUARANTINE_MOD as stale_overwrite_mod
+    if ((ctx.mo2 / "mods" / stale_overwrite_mod).is_dir()
+            and stale_overwrite_mod.casefold() not in {n.casefold() for n in available}):
+        available.append(stale_overwrite_mod)
     grass_output = _configured_grass_output(ctx)
     if (grass_output and (ctx.mo2 / "mods" / grass_output).is_dir()
             and grass_output.casefold() not in {name.casefold() for name in available}):
@@ -2885,6 +3029,8 @@ def write_profile(ctx: Context, entries):
     if any(row[1:].strip().casefold() == FONT_MOD.casefold() and row.startswith("-")
            for row in old_rows):
         disabled.add(FONT_MOD)
+    disabled.update(name for name in available
+                    if name.casefold() == stale_overwrite_mod.casefold())
     if grass_output and not grass_enabled:
         disabled.update(name for name in available if name.casefold() == grass_output.casefold())
     if synthesis_name and not any(line.startswith("+") and
@@ -3244,11 +3390,18 @@ def generate(ctx: Context, entries):
 
     pandora_inputs = input_fingerprint({"tag": PANDORA_TAG})
     touched = False
+    import modops_overwrite
+    stale_overwrite = modops_overwrite.quarantine(ctx, entries, dry_run=ctx.dry)
+    if stale_overwrite["moved"]:
+        touched = True
     if needs_pandora(entries):
         output = ctx.mo2 / "mods" / "Pandora Output"
         output.mkdir(parents=True, exist_ok=True)
         state = output / ".modops-generate.json"
-        if (state.is_file() and load_json(state).get("modlist_sha256") == plan_hash
+        if stale_overwrite["regenerate"]:
+            print("[generate] stale overwrite behavior files moved; regenerating Pandora")
+        if (not stale_overwrite["regenerate"]
+                and state.is_file() and load_json(state).get("modlist_sha256") == plan_hash
                 and load_json(state).get("input_fingerprint") == pandora_inputs
                 and load_json(state).get("pandora_tag") == PANDORA_TAG):
             print("[generate] Pandora output already current")
@@ -3269,6 +3422,13 @@ def generate(ctx: Context, entries):
         pg_tools = [(e["name"], e.get("version"), e.get("tag")) for e in entries
                     if "pgpatcher" in e["name"].casefold() and e.get("kind") != "generated"]
         receipt = load_json(state) if state.is_file() else {}
+        from modops_textures import pgpatcher_purple_signature
+        purple_signature = pgpatcher_purple_signature(ctx.profile_dir)
+        texture_rerun = (purple_signature is not None
+                         and receipt.get("texture_purple_sha256") != purple_signature)
+        if texture_rerun:
+            print("[generate] PGPatcher output rows still point to missing textures; "
+                  "re-running PGPatcher once")
         exe_hash = sha256(exe) if exe else receipt.get("exe_sha256")
         pg_inputs = input_fingerprint({"versions": pg_tools, "exe_sha256": exe_hash})
         # Receipts from before LOD outputs were hidden may record a run that
@@ -3276,6 +3436,7 @@ def generate(ctx: Context, entries):
         if (exe_hash and state.is_file()
                 and receipt.get("modlist_sha256") == plan_hash
                 and receipt.get("input_fingerprint") == pg_inputs
+                and not (texture_rerun and exe is not None)
                 and receipt.get("lod_hidden") and (output / "PGPatcher.esp").is_file()):
             if exe is None:
                 print("[generate] retaining current PGPatcher output; executable not configured")
@@ -3301,7 +3462,8 @@ def generate(ctx: Context, entries):
                         raise ModopsError("PGPatcher finished without PGPatcher.esp; it likely stopped on an error dialog")
                     write_json(state, {"modlist_sha256": plan_hash, "generator": "PGPatcher",
                                        "input_fingerprint": pg_inputs, "exe_sha256": exe_hash,
-                                       "lod_hidden": True})
+                                       "lod_hidden": True,
+                                       "texture_purple_sha256": purple_signature})
                 except Exception:
                     shutil.rmtree(output)
                     if had_output:
@@ -3314,8 +3476,16 @@ def generate(ctx: Context, entries):
                   if ctx.catalogue.is_file() else {})
     if isinstance(build_spec, dict) and isinstance(build_spec.get("bodyslide"), dict) and build_spec["bodyslide"].get("enabled"):
         from modops_build_pipeline import run_bodyslide
-        body = run_bodyslide(ctx, build_spec["bodyslide"], execute=True, publish=True)
-        print(f"[generate] BodySlide {body['status']}: {body.get('mesh_count', 0)} meshes")
+        try:
+            body = run_bodyslide(ctx, build_spec["bodyslide"], execute=True, publish=True)
+        except ValueError as exc:
+            if not build_spec["bodyslide"].get("merge_missing"):
+                raise
+            # Additive KSA/extra-set builds are advisory: report, never fail go.
+            body = {"status": "UNVERIFIED", "reason": str(exc)}
+        print(f"[generate] BodySlide {body['status']}: {body.get('mesh_count', 0)} meshes"
+              + (f"; {body['added_count']} added" if "added_count" in body else "")
+              + (f" ({body['reason']})" if body.get("reason") else ""))
         if body["status"] == "GENERATED":
             touched = True
     missing_prebuilt = [e["name"] for e in entries
