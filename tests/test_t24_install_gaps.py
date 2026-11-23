@@ -211,7 +211,7 @@ class DataGapTests(unittest.TestCase):
             (modops.ROOT / "config" / "mcm-presets.json").read_text(encoding="utf-8"))
         modops_mcm._validate(presets)
         ok = presets["__policy__"]["defaults_ok"]
-        self.assertEqual(11, len(ok))
+        self.assertEqual(8, len(ok))
         self.assertFalse(set(ok) & (set(presets) - {"__policy__"}))
         bad = json.loads(json.dumps(presets))
         bad["__policy__"]["defaults_ok"]["Precision"] = "clash"

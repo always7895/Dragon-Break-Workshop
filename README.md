@@ -32,6 +32,23 @@ python -B tools/modops.py restore --snapshot "D:\path\to\snapshot-folder"
 
 This restores snapshot contents, **not** the separate save backup. Check `<mo2_root>/profiles/<profile>/modops-verify.json`, `modops-world.json`, `modops-worldqa/<stamp>/`, other `modops-*.json` receipts, `logs/go-*.log`, and the service queue logs. A file, a log line or a successful offline test alone is not a live-world PASS.
 
+## Controls
+
+The toolkit assigns these keyboard defaults through `config/mcm-presets.json` (MCM Helper settings written by the ModOps MCM Presets mod). Keys are DirectInput scan codes chosen to avoid the vanilla controls and the keys other installed mods use; `config/hotkey-defaults.json` holds the registry and a test enforces it. The owner can rebind any of them in the mod's MCM.
+
+| Feature | Key | Scan code |
+|---|---|---|
+| Photo Mode: open photo mode | F7 | 65 |
+| Photo Mode: open gallery | F8 | 66 |
+| Follower Stats: open window | F6 | 64 |
+| True Directional Movement: switch target left | Numpad 4 | 75 |
+| True Directional Movement: switch target right | Numpad 6 | 77 |
+| True Directional Movement: lock behind target | Numpad 8 | 72 |
+| BFCO: power attack | Numpad 1 | 79 |
+| BFCO: combo power attack | Numpad 3 | 81 |
+
+Already bound by default and left alone: TDM lock-on (middle mouse), TK Dodge (G), Compare Equipment (V), JunkIt (M, N, B), Dialogue History, Open Animation Replacer UI (Shift+O), Immersive Equipment Displays (Backspace). Not assigned: It Just Works (no key needed), Follower Equip Control quick trade (INI-only, no preset channel) and Toggle Compass Hotkey (classic MCM, bind in game).
+
 ## Limits
 
 - The **1,000 tier** has prior live evidence on an existing installation; **1,500 and higher tiers are unverified**. The extra 500 entries at 1,500 are catalogue candidates, not proof of an install. Fresh-PC setup, fresh full-tier install and the smoke tier have not been end-to-end verified.

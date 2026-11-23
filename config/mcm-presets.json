@@ -72,11 +72,32 @@
   },
   "PhotoMode": {
     "Controls": {
-      "iOpenPhotoModeKey": -1,
-      "iOpenGalleryKey": -1
+      "iOpenPhotoModeKey": 65,
+      "iOpenGalleryKey": 66
     },
     "Settings": {
       "bFreezeTimeOnStart": 0
+    }
+  },
+  "Follower Stats": {
+    "Main": {
+      "iHotkey": 64
+    }
+  },
+  "TrueDirectionalMovement": {
+    "Headtracking": {
+      "bHeadtracking": 1
+    },
+    "Keys": {
+      "uSwitchTargetLeftKey": 75,
+      "uSwitchTargetRightKey": 77,
+      "uTargetLockBehindTargetKey": 72
+    }
+  },
+  "SCSI-ACTbfco-Main": {
+    "Controls": {
+      "iKeyAttackPowerNUM": 79,
+      "iKeyAttackComb": 81
     }
   },
   "__policy__": {
@@ -100,12 +121,9 @@
       "Azurite Weathers - MCM": "catalogue requires no value; author defaults kept",
       "CompassNavigationOverhaul": "plugin disabled on 1.7.104 (no MCM page); nothing to preset",
       "FloatingSubtitles": "catalogue requires no value; CJK font is not an MCM key; author defaults kept",
-      "Follower Stats": "catalogue requires no value; author defaults kept",
       "Missives": "catalogue only asks to persist settings; author defaults kept",
       "PotionDrinkingGrantsAlchemyXP": "catalogue requires no value; author defaults kept",
-      "SCSI-ACTbfco-Main": "BFCO author defaults match the catalogue combat setup",
-      "SkyUI_SE": "catalogue requires no value; author defaults kept",
-      "TrueDirectionalMovement": "Simple Fishing note needs headtracking kept enabled; bHeadtracking default is already 1"
+      "SkyUI_SE": "catalogue requires no value; author defaults kept"
     }
   }
 }

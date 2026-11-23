@@ -3489,7 +3489,8 @@
     "Open Animation Replacer 3.2.1",
     "SkyUI",
     "Immersive Equipment Displays 1.7.4",
-    "Immersive Equipment Displays - 1.7.104 Update 1.7.4.1"
+    "Immersive Equipment Displays - 1.7.104 Update 1.7.4.1",
+    "Dylbill's Papyrus Functions DbMiscFunctions 10.16"
    ],
    "cht": null,
    "runtime_evidence": "No native DLL in complete Nexus archive-content index; animation/data only, using the selected runtime-current framework dependencies.",
@@ -3548,7 +3549,8 @@
     "Open Animation Replacer 3.2.1",
     "SkyUI",
     "Immersive Equipment Displays 1.7.4",
-    "Immersive Equipment Displays - 1.7.104 Update 1.7.4.1"
+    "Immersive Equipment Displays - 1.7.104 Update 1.7.4.1",
+    "Dylbill's Papyrus Functions DbMiscFunctions 10.16"
    ],
    "priority": 59,
    "archive_size_bytes": 733241,
@@ -6344,7 +6346,17 @@
    "variants": {},
    "file_version": "3.3.0",
    "sha256": "223ba62d6dc57e17cc793d31a8a5dffff0c5eb88c213d3a621faf3cece6f4b45",
-   "archive_size_bytes": 4067437
+   "archive_size_bytes": 4067437,
+   "requires": [
+    "TK Dodge RE - Script Free v0.55-rc3",
+    "Actor Value Generator 2.3.6.0",
+    "Perk Entry Point Extender 2.3.7.0"
+   ],
+   "dependencies": [
+    "TK Dodge RE - Script Free v0.55-rc3",
+    "Actor Value Generator 2.3.6.0",
+    "Perk Entry Point Extender 2.3.7.0"
+   ]
   },
   {
    "archive": "",
@@ -8464,7 +8476,11 @@
    ],
    "priority": 160,
    "archive_size_bytes": 14040,
-   "sha256": "a7926997b0a92aacbfcb804274fc36be614c654fe3cae8eab2d98ee8f55d36da"
+   "sha256": "a7926997b0a92aacbfcb804274fc36be614c654fe3cae8eab2d98ee8f55d36da",
+   "exclude_files": [
+    "SKSE/Plugins/SkyPatcher/leveledList/Darenii Integration/Necrotic Integration.ini"
+   ],
+   "exclude_reason": "Every line targets Necrotic.esp, which is not installed: 72 SkyPatcher critical form-not-found lines (T26 G17)."
   },
   {
    "name": "Darenii and Kittytail's magic - Expanded SPID 2.0.1",
@@ -39834,7 +39850,14 @@
    "resolution": null,
    "plugins": [
     "NPC Appearances Merged.esp"
-   ]
+   ],
+   "generation_policy": {
+    "mode": "owner-run",
+    "reason": "EasyNPC 0.9.6 has command-line options for environment selection only (CommandLineOptions.cs, CommandLineParser); no build or headless verb. The build needs the GUI.",
+    "decision": "keep enabled",
+    "evidence": "T27: NPC Appearances Merged.esp holds 2945 NPC_ records from 7 masters (vanilla, DLC, USSEP, USMP); 2508 still win and only 437 are overridden by later plugins, so the output is effective, not dead. Disabling would drop AI Overhaul-era appearances.",
+    "regenerate": "Open EasyNPC from MO2 tools, load the profile, review changes, Build into EasyNPC Output."
+   }
   },
   {
    "name": "EasyNPC Missing Asset Repair",
@@ -56015,6 +56038,110 @@
    "priority": 1556,
    "kind": "generated",
    "plugins": []
+  },
+  {
+   "name": "TK Dodge RE - Script Free v0.55-rc3",
+   "enabled": true,
+   "priority": 1557,
+   "kind": "nexus",
+   "modid": 56956,
+   "fileid": 402680,
+   "version": "v0.55-rc3",
+   "archive": "",
+   "file_name": "TK Dodge RE",
+   "file_version": "v0.55-rc3",
+   "plugins": [],
+   "light": null,
+   "category": "7 Animation, combat, movement (OAR/BFCO-compatible)",
+   "requires": [
+    "Pandora Behaviour Engine v5.0.0-beta"
+   ],
+   "dependencies": [
+    "Pandora Behaviour Engine v5.0.0-beta"
+   ],
+   "patch_for": [],
+   "cht": null,
+   "runtime_evidence": "Nexus metadata T27: MAIN file 402680 includes TK Dodge RE AE Support v0.61.1 DLL; 1.7.104 load not tested offline.",
+   "sources": [
+    "https://www.nexusmods.com/skyrimspecialedition/mods/56956",
+    "https://www.nexusmods.com/skyrimspecialedition/mods/56956?tab=files&file_id=402680"
+   ],
+   "why": "Base mod the installed TK Dodge RE Addon needs; its Nemesis/Pandora patch adds the TKDodge events."
+  },
+  {
+   "name": "Actor Value Generator 2.3.6.0",
+   "enabled": true,
+   "priority": 1558,
+   "kind": "nexus",
+   "modid": 84743,
+   "fileid": 801108,
+   "version": "2.3.6.0",
+   "archive": "",
+   "file_name": "Actor Value Generator - Main File",
+   "file_version": "2.3.6.0",
+   "plugins": [],
+   "light": null,
+   "category": "8 Gameplay: perks, magic, economy, survival, alchemy, smithing",
+   "requires": [],
+   "dependencies": [],
+   "patch_for": [],
+   "cht": null,
+   "runtime_evidence": "Nexus metadata T27: MAIN file 801108 (2026-09-06); 1.7.104 load not tested offline.",
+   "sources": [
+    "https://www.nexusmods.com/skyrimspecialedition/mods/84743",
+    "https://www.nexusmods.com/skyrimspecialedition/mods/84743?tab=files&file_id=801108"
+   ],
+   "why": "Loads the TK Dodge Addon dodge cost AVG toml."
+  },
+  {
+   "name": "Perk Entry Point Extender 2.3.7.0",
+   "enabled": true,
+   "priority": 1559,
+   "kind": "nexus",
+   "modid": 91192,
+   "fileid": 797627,
+   "version": "2.3.7.0",
+   "archive": "",
+   "file_name": "PEPE Main File",
+   "file_version": "2.3.7.0",
+   "plugins": [],
+   "light": null,
+   "category": "8 Gameplay: perks, magic, economy, survival, alchemy, smithing",
+   "requires": [],
+   "dependencies": [],
+   "patch_for": [],
+   "cht": null,
+   "runtime_evidence": "Nexus metadata T27: MAIN file 797627 (2026-08-30); 1.7.104 load not tested offline.",
+   "sources": [
+    "https://www.nexusmods.com/skyrimspecialedition/mods/91192",
+    "https://www.nexusmods.com/skyrimspecialedition/mods/91192?tab=files&file_id=797627"
+   ],
+   "why": "Perk entry points used by TK Dodge Addon and Comprehensive Attack Rate Patch."
+  },
+  {
+   "name": "Dylbill's Papyrus Functions DbMiscFunctions 10.16",
+   "enabled": true,
+   "priority": 1560,
+   "kind": "nexus",
+   "modid": 65410,
+   "fileid": 835780,
+   "version": "10.16",
+   "archive": "",
+   "file_name": "DbMiscFunctions",
+   "file_version": "10.16",
+   "plugins": [],
+   "light": null,
+   "category": "8 Gameplay: perks, magic, economy, survival, alchemy, smithing",
+   "requires": [],
+   "dependencies": [],
+   "patch_for": [],
+   "cht": null,
+   "runtime_evidence": "Nexus metadata T27: MAIN file 835780 (2026-11-10); 1.7.104 load not tested offline.",
+   "sources": [
+    "https://www.nexusmods.com/skyrimspecialedition/mods/65410",
+    "https://www.nexusmods.com/skyrimspecialedition/mods/65410?tab=files&file_id=835780"
+   ],
+   "why": "DbSkseFunctions that Dynamic Crafting Animations references."
   }
  ],
  "stability_baseline": [
@@ -56223,5 +56350,60 @@
    "output_mod": "BodySlide Output",
    "timeout_seconds": 1800
   }
+ },
+ "pandora_patches": {
+  "note": "Pandora has no CLI option to choose patches; the toolkit writes Pandora_Engine/ActiveMods.json before each run. Patches shipped by an enabled non-Pandora mod are always active; Pandora built-in patches follow their info.ini auto condition or this list.",
+  "activate": [],
+  "deactivate": [],
+  "verify": {
+   "bfco": {
+    "key_strings": [
+     "BFCO_"
+    ],
+    "graphs": [
+     "1hm_behavior"
+    ]
+   },
+   "giant": {
+    "graphs": [
+     "giantbehavior"
+    ]
+   }
+  }
+ },
+ "runtime_unsupported": [
+  {
+   "modid": 30872,
+   "name": "HDT-SMP",
+   "reason": "Only builds on Nexus are for 1.5.97 (SE) and VR; the FSMP page states HDT-SMP works only on 1.5.97. No 1.7.104 build found. FSMP (57339, latest 4.1.1 file 795580) states no 1.7.104 support, so it is not added.",
+   "dependants": [
+    "HIMBO",
+    "HIMBO Physics Addon",
+    "HIMBO Creation Club Refits",
+    "HIMBO BG-DG-DB Refits",
+    "CBBE 3BA"
+   ],
+   "effect": "SMP cloth, hair and body physics stay inert; CBPC bounce remains. No crash expected, mesh and xml files are inert without the DLL."
+  }
+ ],
+ "lod_generation": {
+  "mode": "owner-run",
+  "tools": [
+   "DynDOLOD",
+   "TexGen",
+   "xLODGen"
+  ],
+  "evidence": "dyndolod.info /Help/Command-Line-Argument lists only game mode, -o, -m, -p, -d and -t; no unattended, auto-start or exit option for DynDOLOD or TexGen. xLODGen only auto-starts the -lodgen xEdit mode, its options are still chosen in the GUI.",
+  "outputs": [
+   "DynDOLOD Output",
+   "TexGen Output",
+   "xLODGen Terrain Output"
+  ],
+  "steps": [
+   "Download DynDOLOD standalone, DynDOLOD Resources and xLODGen from the official pages (dyndolod.info Downloads); not on Nexus for the standalone.",
+   "Close the game and make sure ComfyUI is idle (GPU lease).",
+   "Run TexGen from MO2 for the full modlist, then xLODGen for terrain LOD, then DynDOLOD (Medium or High) for the same modlist.",
+   "Install each output as its own mod (names above) at the end of the load order and run go."
+  ]
  }
 }

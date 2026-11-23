@@ -3375,6 +3375,28 @@ def lod_outputs_disabled(ctx: Context):
             path.write_bytes(data)
 
 
+def advise_owner_run(ctx: Context, entries, ordered_mods):
+    """Report generators with no unattended mode (EasyNPC, LOD tools); never runs them."""
+    mods = ctx.mo2 / "mods"
+    for entry in entries:
+        policy = entry.get("generation_policy")
+        if (isinstance(policy, dict) and policy.get("mode") == "owner-run"
+                and (mods / entry["name"]).is_dir()):
+            print(f"[generate] {entry['name']}: owner-run only ({policy.get('decision', 'kept')}); "
+                  + str(policy.get("regenerate", "")))
+    spec = load_json(ctx.catalogue).get("lod_generation") if ctx.catalogue.is_file() else None
+    if isinstance(spec, dict):
+        import modops_lod
+        status = modops_lod.lod_status(
+            mods, [line[1:] for line in ordered_mods if line.startswith("+")], spec)
+        print(f"[generate] LOD outputs {status['status']}"
+              + (f": {len(status['newer'])} mods with newer plugins" if status["newer"] else "")
+              + "; DynDOLOD, TexGen and xLODGen have no unattended mode (owner-run)")
+        if status["status"] != "CURRENT" and not ctx.dry and ctx.profile_dir.is_dir():
+            write_json(ctx.profile_dir / "modops-lod.json", status)
+    return None
+
+
 def generate(ctx: Context, entries):
     # Stable across the first generation creating its own output directories.
     manifest = [(e["name"], installed_meta(ctx, e).get("sha256") or e.get("version") or "")
@@ -3388,7 +3410,6 @@ def generate(ctx: Context, entries):
         data = {"modlist": ordered_mods, "tool": tool}
         return hashlib.sha256(json.dumps(data, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()
 
-    pandora_inputs = input_fingerprint({"tag": PANDORA_TAG})
     touched = False
     import modops_overwrite
     stale_overwrite = modops_overwrite.quarantine(ctx, entries, dry_run=ctx.dry)
@@ -3400,16 +3421,35 @@ def generate(ctx: Context, entries):
         state = output / ".modops-generate.json"
         if stale_overwrite["regenerate"]:
             print("[generate] stale overwrite behavior files moved; regenerating Pandora")
+        import modops_pandora
+        patch_spec = (load_json(ctx.catalogue).get("pandora_patches", {})
+                      if ctx.catalogue.is_file() else {})
+        enabled_names = [line[1:] for line in ordered_mods if line.startswith("+")]
+        plugin_file = ctx.profile_dir / "plugins.txt"
+        enabled_plugins = ({line[1:].strip().casefold() for line in
+                            plugin_file.read_text(encoding="utf-8-sig").splitlines()
+                            if line.startswith("*")} if plugin_file.is_file() else set())
+        plan = modops_pandora.prepare_active_mods(
+            output, ctx.mo2 / "mods", enabled_names, enabled_plugins, patch_spec, dry=ctx.dry)
+        pandora_inputs = input_fingerprint({"tag": PANDORA_TAG, "active": plan["active"]})
+        previous = load_json(state) if state.is_file() else {}
         if (not stale_overwrite["regenerate"]
-                and state.is_file() and load_json(state).get("modlist_sha256") == plan_hash
-                and load_json(state).get("input_fingerprint") == pandora_inputs
-                and load_json(state).get("pandora_tag") == PANDORA_TAG):
+                and previous.get("modlist_sha256") == plan_hash
+                and previous.get("input_fingerprint") == pandora_inputs
+                and previous.get("active_patches") == plan["active"]
+                and previous.get("pandora_tag") == PANDORA_TAG):
             print("[generate] Pandora output already current")
         else:
+            print("[generate] Pandora active patches: " + ", ".join(plan["active"]))
             exe = ctx.pandora or ensure_pandora(ctx)
             run_mo2_generator(ctx, exe, ["--auto_run", "--auto_close", "-o", str(output)], "Pandora")
+            try:
+                modops_pandora.verify_output(output, plan, patch_spec)
+            except modops_pandora.PandoraPatchMissing as exc:
+                raise ModopsError(str(exc)) from exc
             write_json(state, {"modlist_sha256": plan_hash, "pandora_tag": PANDORA_TAG,
-                               "input_fingerprint": pandora_inputs})
+                               "input_fingerprint": pandora_inputs,
+                               "active_patches": plan["active"]})
             touched = True
     else:
         print("[generate] no Pandora target; skip")
@@ -3494,6 +3534,7 @@ def generate(ctx: Context, entries):
                         and not (ctx.mo2 / "mods" / e["name"]).is_dir()]
     if missing_prebuilt:
         print("[generate] prebuilt external outputs not present: " + ", ".join(missing_prebuilt))
+    advise_owner_run(ctx, entries, ordered_mods)
     if touched:
         # Outputs may have been created after the initial profile generation.
         write_profile(ctx, entries)
