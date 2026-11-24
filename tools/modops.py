@@ -3600,7 +3600,12 @@ def run_lod_chain(ctx, entries):
         if result.get("tools"):
             # Generated or reused in this run: a complete, consistent chain leaves quarantine.
             autogen.unquarantine_outputs(ctx, chain["present"])
-        fresh = [r for r in (getattr(ctx, "_autogen_fresh", None) or []) if r.get("kind") == "lod"]
+        # Only outputs installed by this run are pending; an early CURRENT return installs none.
+        installed = {str(row.get("mod", "")).casefold() for row in (result.get("tools") or {}).values()
+                     if isinstance(row, dict) and row.get("mod") and not row.get("reused")
+                     and row.get("status") != "PRESERVED_PREBUILT"}
+        fresh = [r for r in (getattr(ctx, "_autogen_fresh", None) or [])
+                 if r.get("kind") == "lod" and str(r.get("mod", "")).casefold() in installed]
         if fresh:
             # A new chain is never enabled in the run that generated it. The next go enables it
             # before verify and attributes a crash or failed save-check to it (rollback).
@@ -6067,6 +6072,10 @@ def run_one_game_stage(ctx, args, entries):
         if world.get("status") == "CRASH" or (
                 check_requested and report["save_check"].get("status") == "FAIL"):
             rollback_fresh_autogen(ctx, report, world)
+        if (getattr(ctx, "_lod_pending_rows", None) and world.get("status") != "CRASH"
+                and (ctx.profile_dir / "modops-autogen-fresh.json").is_file()):
+            print("[lod] verify did not pass with the pending LOD chain enabled ("
+                  + ", ".join(ctx._lod_pending_rows) + "); it stays pending, check it first")
         if world.get("status") == "CRASH":
             raise ModopsError(modops_worldqa.crash_message(world))
         return 1
@@ -6251,7 +6260,11 @@ def run_go(args):
     # loaded into ctx._autogen_fresh, so a crash or failed save-check rolls it back. It always
     # takes the full path: the fast path never rewrites the profile.
     import modops_autogen as _pending_autogen
-    pending_lod = _pending_autogen.load_pending_lod(ctx)
+    pending_lod = []
+    if not ctx.dry:
+        _pending_autogen.recover_killed_lod(ctx)
+        pending_lod = _pending_autogen.load_pending_lod(ctx)
+    ctx._lod_pending_rows = [r["mod"] for r in pending_lod]
     if (ctx._go_report["mode"] == "VERIFY" and not pending_lod and
             fastpath_current(ctx, entries, requires_install=requires_install)):
         from modops_compat import compat

@@ -321,6 +321,21 @@ def clear_pending_lod(ctx):
         (Path(ctx.profile_dir) / PENDING_LOD_FILE).unlink(missing_ok=True)
     except OSError:
         pass
+    rows = getattr(ctx, "_autogen_fresh", None)
+    if rows is not None:
+        # An accepted or forgotten chain is no longer a crash suspect.
+        rows[:] = [r for r in rows if r.get("kind") != "lod"]
+
+
+def recover_killed_lod(ctx):
+    """A LOD run killed mid-install leaves state RUNNING: disable a partial or mixed chain."""
+    path = Path(ctx.profile_dir) / "modops-lod-auto.json"
+    state = read_state(path)
+    if state.get("status") != "RUNNING":
+        return []
+    disabled = disable_partial_lod_chain(ctx)
+    write_state(path, {**state, "status": "INTERRUPTED"})
+    return disabled
 
 
 def load_pending_lod(ctx):
@@ -832,6 +847,8 @@ def autogen_lod(ctx, spec, hooks: Hooks, *, snapshot, restore, ensure_xedit, fre
     shutil.rmtree(work, ignore_errors=True)
     (work / "tmp").mkdir(parents=True, exist_ok=True)
     preset = choose_preset(automation, free_ram_gb)
+    # A killed run leaves RUNNING behind; the next go disables a partial or mixed chain.
+    write_state(state_path, {**state, "status": "RUNNING", "input_fingerprint": fingerprint})
     result = {"status": "RUNNING", "fingerprint": fingerprint, "preset": preset, "tools": {}}
     installed_snapshots = []
     try:
@@ -906,6 +923,7 @@ def autogen_lod(ctx, spec, hooks: Hooks, *, snapshot, restore, ensure_xedit, fre
         return result
     except BaseException:
         rollback_lod_chain(ctx, restore, installed_snapshots)
+        write_state(state_path, state)
         raise
     result["status"] = "CURRENT"
     write_state(state_path, {**result, "input_fingerprint": fingerprint})
@@ -961,9 +979,10 @@ def lod_chain_state(ctx, prebuilt_xlodgen=None):
         receipt = read_state(folder / ".modops-autogen.json")
         if key == "xlodgen" and (prebuilt_xlodgen or not receipt):
             continue
-        valid = receipt.get("schema") == "modops.lod-auto.v1"
-        prints.append(receipt.get("input_fingerprint") if valid else None)
-    mixed = bool(prints) and (None in prints or len(set(prints)) != 1)
+        # An output without a modops.lod-auto.v1 receipt is legacy and compatible.
+        if receipt.get("schema") == "modops.lod-auto.v1":
+            prints.append(receipt.get("input_fingerprint"))
+    mixed = len(set(prints)) > 1
     return {"present": present, "missing": missing, "mixed": mixed,
             "complete": not missing and not mixed}
 

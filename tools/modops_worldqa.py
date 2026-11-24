@@ -2248,10 +2248,12 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive,
                     # Only third_person gates on the camera; the other judged groups are report-only.
                     soft = pin_camera and name in CAMERA_JUDGED_GROUPS and name != "third_person"
                     shot_ok = True
+                    pitch_stale = False
                     if place_spot:
                         placed = soft_camera("place_at_spot", place_at_spot) if soft else place_at_spot()
                         if placed is None:
                             shot_ok = False
+                            pitch_stale = True  # the pitch of the previous group is not this spot's
                         else:
                             # The native spot sets pitch 0: the camera-level target is the
                             # pitch at the spot, not the COC arrival pitch (T22 run 103658
@@ -2352,10 +2354,14 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive,
                         row["camera_during"] = {"pitch": dp, "target_pitch": initial.get("pitch"),
                                                 "third_person": during.get("third_person"),
                                                 "aim_mode": row.get("aim_mode")}
-                        if row.get("aim_mode") == "level_clear" and (
+                        if row.get("aim_mode") == "level_clear" and not (soft and pitch_stale) and (
                                 during.get("third_person") is not True or type(dp) not in (int, float)
                                 or abs(dp - initial["pitch"]) > .35):
-                            raise ActionQAError("CAMERA_NOT_LEVEL_DURING_ACTION")
+                            if not soft:
+                                raise ActionQAError("CAMERA_NOT_LEVEL_DURING_ACTION")
+                            row.setdefault("camera_report", {})["level_during_action"] = {
+                                "status": "UNVERIFIED", "reason": "CAMERA_NOT_LEVEL_DURING_ACTION"}
+                            shot_ok = False
                     else:
                         if current.get("weapon_drawn") is False:
                             # A mod (BFCO) legitimately sheathes the weapon when the
@@ -2378,13 +2384,22 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive,
                         current = set_camera(current, first=True)
                         row["aim_restored"] = level_camera(initial.get("pitch"), tolerance=.12)
                     if name != "sheathe_first_person":
-                        level = level_camera(initial.get("pitch"), current=row.get("during") or current)
-                        if (level.get("third_person") is not True or
-                                abs(level["pitch"] - initial["pitch"]) > .13):
-                            raise ActionQAError("THIRD_PERSON_LEVEL_UNVERIFIED")
-                        row["camera_level"] = {"third_person": level["third_person"],
-                                               "pitch": level["pitch"],
-                                               "target_pitch": initial["pitch"]}
+                        if soft and pitch_stale:
+                            row.setdefault("camera_report", {})["level"] = {
+                                "status": "SKIPPED", "reason": "PITCH_AT_SPOT_UNKNOWN"}
+                        else:
+                            level = level_camera(initial.get("pitch"), current=row.get("during") or current)
+                            if (level.get("third_person") is not True or
+                                    abs(level["pitch"] - initial["pitch"]) > .13):
+                                if not soft:
+                                    raise ActionQAError("THIRD_PERSON_LEVEL_UNVERIFIED")
+                                row.setdefault("camera_report", {})["level"] = {
+                                    "status": "UNVERIFIED", "reason": "THIRD_PERSON_LEVEL_UNVERIFIED"}
+                                shot_ok = False
+                            else:
+                                row["camera_level"] = {"third_person": level["third_person"],
+                                                       "pitch": level["pitch"],
+                                                       "target_pitch": initial["pitch"]}
                     if name != "sheathe_first_person" and callable(getattr(sender, "wheel", None)):
                         # Camera easing must settle after the real hardware zoom/pitch move.
                         # Fake offline clocks and old native sprint deadlines stay unchanged.

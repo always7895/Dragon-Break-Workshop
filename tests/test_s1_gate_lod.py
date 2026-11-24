@@ -402,6 +402,68 @@ class LodChainTests(FakeMO2, unittest.TestCase):
         for base in BASES:
             self.assertNotIn("+" + base, self.modlist())
 
+    def test_verified_pending_chain_is_not_marked_pending_again_by_the_post_verify_run(self):
+        self.assertEqual("CURRENT", self.run_lod(self.hooks())["status"])
+        self.ctx._autogen_fresh = []
+        self.assertEqual(3, len(ag.load_pending_lod(self.ctx)))
+        ag.clear_pending_lod(self.ctx)  # VERIFY passed
+        self.assertEqual([], [r for r in self.ctx._autogen_fresh if r.get("kind") == "lod"])
+        hooks = self.hooks()
+        result = self.run_lod(hooks)  # post-verify: unchanged inputs, early CURRENT
+        self.assertEqual("CURRENT", result["status"])
+        self.assertEqual([], hooks.started)
+        self.assertNotIn("pending", result)
+        self.assertFalse((self.profile / ag.PENDING_LOD_FILE).exists())
+
+    def test_early_current_return_without_tools_writes_no_pending_file(self):
+        self.assertEqual("CURRENT", self.run_lod(self.hooks())["status"])
+        (self.profile / ag.PENDING_LOD_FILE).unlink()
+        self.ctx._autogen_fresh = [{"mod": b, "kind": "lod", "state_path": "", "fingerprint": "x"}
+                                   for b in BASES]
+        self.run_lod(self.hooks())
+        self.assertFalse((self.profile / ag.PENDING_LOD_FILE).exists())
+
+    def test_killed_run_state_disables_a_mixed_chain_at_go_start(self):
+        self.add_output("TexGen Output", fingerprint="a" * 64)
+        self.add_output("xLODGen Terrain Output", fingerprint="a" * 64)
+        self.add_output("DynDOLOD Output", fingerprint="b" * 64)
+        (self.profile / "modlist.txt").write_text(
+            "+TexGen Output\n+xLODGen Terrain Output\n+DynDOLOD Output\n+Lux\n", encoding="utf-8")
+        # receipts disagree but no run was killed: nothing is touched
+        self.assertEqual([], ag.recover_killed_lod(self.ctx))
+        self.assertIn("+DynDOLOD Output", self.modlist())
+        (self.profile / "modops-lod-auto.json").write_text(
+            json.dumps({"status": "RUNNING", "input_fingerprint": "a" * 64}), encoding="utf-8")
+        self.assertEqual(sorted(BASES), sorted(ag.recover_killed_lod(self.ctx)))
+        self.assertNotIn("+DynDOLOD Output", self.modlist())
+        state = json.loads((self.profile / "modops-lod-auto.json").read_text())
+        self.assertEqual("INTERRUPTED", state["status"])
+        self.assertEqual([], ag.recover_killed_lod(self.ctx))
+
+    def test_generation_marks_the_state_running_until_it_finishes(self):
+        seen = []
+        hooks = self.hooks()
+        inner = hooks.launch
+
+        def launch(exe, args):
+            seen.append(json.loads((self.profile / "modops-lod-auto.json").read_text())["status"])
+            return inner(exe, args)
+
+        hooks.launch = launch
+        self.assertEqual("CURRENT", self.run_lod(hooks)["status"])
+        self.assertEqual({"RUNNING"}, set(seen))
+
+    def test_legacy_outputs_without_receipts_are_compatible_not_mixed(self):
+        self.add_output("TexGen Output", fingerprint="a" * 64)
+        self.add_output("xLODGen Terrain Output", receipt=False)
+        self.add_output("DynDOLOD Output", receipt=False)
+        state = ag.lod_chain_state(self.ctx)
+        self.assertFalse(state["mixed"])
+        self.assertTrue(state["complete"])
+        (self.profile / "modlist.txt").write_text("+TexGen Output\n+Lux\n", encoding="utf-8")
+        self.assertEqual([], ag.disable_partial_lod_chain(self.ctx))
+        self.assertFalse((self.profile / "modops-quarantine.json").exists())
+
     def test_lod_profile_rewrites_run_the_plugin_gate_and_master_repair(self):
         self.add_output("TexGen Output")
         with mock.patch.object(ag, "autogen_lod", return_value={"status": "FAILED"}), \
@@ -581,7 +643,34 @@ class ActionGateTests(unittest.TestCase):
             row = self.group(result, name)
             self.assertEqual("PASS", row["status"], name)
             self.assertEqual("QA_SPOT_UNVERIFIED", row["camera_report"]["place_at_spot"]["reason"], name)
+            self.assertEqual("SKIPPED", row["camera_report"]["level"]["status"], name)
             self.assertEqual("SKIPPED", row["camera_report"]["shot"]["status"], name)
+
+    def test_report_only_level_check_is_recorded_and_third_person_keeps_it_hard(self):
+        class TiltBridge(_t37.ZoomBridge):
+            tilt_from = 2
+
+            def __init__(self, clock, **kwargs):
+                super().__init__(clock, **kwargs)
+                self.spots = 0
+
+            def request(self, command, **kwargs):
+                if command == "spot":
+                    self.spots += 1
+                reply = super().request(command, **kwargs)
+                if self.spots >= self.tilt_from and (reply.get("attack_state") or reply.get("blocking")
+                                                     or reply.get("casting_flames")):
+                    reply = dict(reply, pitch=1.2)
+                return reply
+
+        result, _sender, _bridge = self.run_pinned(lambda clock: TiltBridge(clock))
+        self.assertEqual("PASS", result["status"], result.get("reason"))
+        for name in ("light_attacks", "power_attack", "block", "flames"):
+            report = self.group(result, name)["camera_report"]
+            self.assertEqual("CAMERA_NOT_LEVEL_DURING_ACTION", report["level_during_action"]["reason"])
+            self.assertEqual("SKIPPED", report["shot"]["status"])
+        # third_person keeps the hard check: a tilted camera during its own group still raises
+        self.assertNotIn("camera_report", self.group(result, "third_person"))
 
     def test_third_person_keeps_the_full_framing_chain(self):
         result, _sender, _bridge = self.run_pinned(
