@@ -3138,8 +3138,7 @@ def write_profile(ctx: Context, entries):
     for name in available:
         if name not in quarantine:
             continue
-        receipt = ctx.mo2 / "mods" / name / ".modops-install.json"
-        digest = sha256(receipt) if receipt.is_file() else ""
+        digest = _autogen.quarantine_digest(ctx.mo2 / "mods" / name)
         if quarantine[name] == digest:
             disabled.add(name)
             print(f"[quarantine] keeping {name} disabled (startup dialog)")
@@ -3529,7 +3528,8 @@ def run_autogen(ctx: Context, entries, ordered_mods):
         if isinstance(easynpc_spec, dict) and easynpc_spec.get("enabled"):
             report["easynpc"] = autogen.autogen_easynpc(ctx, easynpc_spec, hooks, snapshot=snapshot,
                                                         restore=restore)
-            touched = touched or report["easynpc"].get("status") == "CURRENT" and                 "evidence" in report["easynpc"]
+            touched = touched or (report["easynpc"].get("status") == "CURRENT"
+                                  and "evidence" in report["easynpc"])                 or bool(report["easynpc"].get("disabled"))
     except AutogenError as exc:
         report["error"] = str(exc)
     except (OSError, ValueError, subprocess.SubprocessError, ModopsError) as exc:
@@ -5706,6 +5706,28 @@ def _record_go_verification(run):
     return tracked
 
 
+def rollback_fresh_autogen(ctx, report, world):
+    """A crash or failed save load right after generating an output blames that output first.
+
+    The crash log names the victim (a HUD or framework DLL), not the generated plugin, so
+    outputs generated in this go are disabled, quarantined and marked ROLLED_BACK; the next
+    go keeps them off until their inputs change.
+    """
+    import modops_autogen
+    fresh = list(getattr(ctx, "_autogen_fresh", None) or [])
+    if not fresh:
+        return []
+    save = report.get("save_check") or {}
+    reason = ("VERIFY_" + str(world.get("status")) + ":" + str(world.get("reason") or "")
+              + ("; save-check " + str(save.get("reason")) if save.get("status") == "FAIL" else ""))
+    rows = modops_autogen.rollback_fresh_outputs(ctx, reason)
+    report["autogen_rollback"] = rows
+    for row in rows:
+        print(f"[autogen] rolled back {row['mod']} ({row['kind']}): {row['reason']}; "
+              "quarantined until its inputs change")
+    return rows
+
+
 def run_one_game_stage(ctx, args, entries):
     """One mutually exclusive VERIFY, PLAY or BOOT_ONLY game session."""
     import modops_worldqa
@@ -5815,6 +5837,9 @@ def run_one_game_stage(ctx, args, entries):
     if not gate:
         report["result"] = "VERIFY_UNVERIFIED"
         report["prune"]["reason"] = "STARTUP_WORLD_OR_CLEANUP_NOT_PASS"
+        if world.get("status") == "CRASH" or (
+                check_requested and report["save_check"].get("status") == "FAIL"):
+            rollback_fresh_autogen(ctx, report, world)
         if world.get("status") == "CRASH":
             raise ModopsError(modops_worldqa.crash_message(world))
         return 1

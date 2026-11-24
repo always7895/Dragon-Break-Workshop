@@ -71,7 +71,73 @@ function Find-Element($window, $step) {
         $el = Find-ByProperty $window ([System.Windows.Automation.AutomationElement]::NameProperty) $n
         if ($el) { return $el }
     }
+    # Delphi VCL exposes numeric AutomationIds and may keep the "&" accelerator marker in a
+    # caption ("&Start"): compare names with the marker and case removed as a last resort.
+    if ($nameList.Count -gt 0) {
+        $wanted = @($nameList | ForEach-Object { Normalize-UiName $_ })
+        $scanned = 0
+        foreach ($el in $window.FindAll([System.Windows.Automation.TreeScope]::Descendants,
+                                        [System.Windows.Automation.Condition]::TrueCondition)) {
+            $scanned++
+            if ($scanned -gt 3000) { break }
+            try {
+                if ($wanted -contains (Normalize-UiName $el.Current.Name)) { return $el }
+            }
+            catch { continue }
+        }
+    }
     return $null
+}
+
+function Normalize-UiName([string]$text) {
+    if (-not $text) { return "" }
+    return (($text -replace "&", "") -replace "\s+", " ").Trim().ToLowerInvariant()
+}
+
+# Names, AutomationIds and control types of the process windows, kept in the failure evidence
+# so the next run records what the tool really exposes (capped to 500 rows).
+function Get-UiTree([string]$process) {
+    $rows = @()
+    try {
+        $pids = @()
+        if ($process) {
+            $names = @($process -split "\|" | Where-Object { $_ })
+            if ($names.Count -gt 0) {
+                $pids = @(Get-Process -Name $names -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
+            }
+        }
+        $root = [System.Windows.Automation.AutomationElement]::RootElement
+        $tops = $root.FindAll([System.Windows.Automation.TreeScope]::Children,
+                              [System.Windows.Automation.Condition]::TrueCondition)
+        foreach ($w in $tops) {
+            try {
+                $c = $w.Current
+                if ($pids.Count -eq 0) {
+                    if ($rows.Count -lt 60) { $rows += @{ depth = -1; name = [string]$c.Name; class = [string]$c.ClassName } }
+                    continue
+                }
+                if ($pids -notcontains $c.ProcessId) { continue }
+                $rows += @{ depth = 0; name = [string]$c.Name; id = [string]$c.AutomationId
+                            type = [string]$c.ControlType.ProgrammaticName; class = [string]$c.ClassName
+                            enabled = [bool]$c.IsEnabled; offscreen = [bool]$c.IsOffscreen
+                            handle = [int]$c.NativeWindowHandle; pid = [int]$c.ProcessId }
+                foreach ($k in $w.FindAll([System.Windows.Automation.TreeScope]::Descendants,
+                                          [System.Windows.Automation.Condition]::TrueCondition)) {
+                    if ($rows.Count -ge 500) { break }
+                    try {
+                        $kc = $k.Current
+                        $rows += @{ depth = 1; name = [string]$kc.Name; id = [string]$kc.AutomationId
+                                    type = [string]$kc.ControlType.ProgrammaticName; class = [string]$kc.ClassName
+                                    enabled = [bool]$kc.IsEnabled; offscreen = [bool]$kc.IsOffscreen }
+                    }
+                    catch { continue }
+                }
+            }
+            catch { continue }
+        }
+    }
+    catch { $rows += @{ depth = -2; name = "tree dump failed: " + $_.Exception.Message } }
+    return $rows
 }
 
 function Use-Pattern($element, $pattern) {
@@ -203,5 +269,7 @@ foreach ($step in $spec.steps) {
     $results += $entry
     if (-not $ok) { break }
 }
-@{ ok = $ok; steps = $results } | ConvertTo-Json -Depth 5 -Compress
+$report = @{ ok = $ok; steps = $results }
+if (-not $ok) { $report.tree = @(Get-UiTree ([string]$spec.process)) }
+$report | ConvertTo-Json -Depth 5 -Compress
 if (-not $ok) { exit 2 }

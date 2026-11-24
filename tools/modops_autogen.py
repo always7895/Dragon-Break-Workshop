@@ -25,6 +25,7 @@ from modops_gui_run import (AutogenError, Hooks, guard, install_output, read_sta
                             run_gui_tool, sha256_text, write_state)
 
 PLUGIN_SUFFIXES = (".esp", ".esm", ".esl")
+REJECTED_STATES = ("ROLLED_BACK", "REJECTED")
 OUTPUT_RE = re.compile(r"(?i)^(dyndolod output|texgen output|xlodgen .*output|pgpatcher output)")
 LOD_TOOL_ORDER = ("texgen", "xlodgen", "dyndolod")
 DYNDOLOD_STANDALONE_MODID = 68518
@@ -91,6 +92,90 @@ def plugin_fingerprint(ctx, *, skip=None):
         for plugin in _plugins(ctx.mo2 / "mods" / mod):
             rows.append([mod, plugin.name, plugin.stat().st_size])
     return sha256_text(rows)
+
+
+def register_fresh_output(ctx, mod, kind, state_path, fingerprint):
+    """Remember an output generated in this go so a crash can be attributed and rolled back."""
+    rows = getattr(ctx, "_autogen_fresh", None)
+    if rows is None:
+        rows = []
+        try:
+            ctx._autogen_fresh = rows
+        except AttributeError:
+            return
+    rows[:] = [r for r in rows if str(r.get("mod", "")).casefold() != str(mod).casefold()]
+    rows.append({"mod": mod, "kind": kind, "state_path": str(state_path), "fingerprint": fingerprint})
+
+
+def disable_output(ctx, mod):
+    """Switch one output mod off in modlist.txt (+ to -); returns True when a row changed."""
+    modlist = Path(ctx.profile_dir) / "modlist.txt"
+    try:
+        lines = modlist.read_text(encoding="utf-8-sig").splitlines(keepends=True)
+    except OSError:
+        return False
+    changed, out = False, []
+    for line in lines:
+        if line.startswith("+") and line[1:].strip().casefold() == str(mod).casefold():
+            line = "-" + line[1:]
+            changed = True
+        out.append(line)
+    if changed:
+        tmp = modlist.with_name(modlist.name + ".tmp")
+        tmp.write_text("".join(out), encoding="utf-8", newline="\n")
+        os.replace(tmp, modlist)
+    return changed
+
+
+def quarantine_digest(folder):
+    """Receipt digest that keeps a quarantined mod or output off until its receipt changes."""
+    folder = Path(folder)
+    for name in (".modops-install.json", ".modops-autogen.json"):
+        receipt = folder / name
+        if receipt.is_file():
+            return hashlib_sha256(receipt)
+    return ""
+
+
+def hashlib_sha256(path):
+    import hashlib
+    digest = hashlib.sha256()
+    with open(path, "rb") as stream:
+        for block in iter(lambda: stream.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def quarantine_outputs(ctx, mods):
+    """Add generated outputs to modops-quarantine.json (same file and rule as installed mods)."""
+    path = Path(ctx.profile_dir) / "modops-quarantine.json"
+    data = read_state(path)
+    for mod in mods:
+        data[mod] = quarantine_digest(Path(ctx.mo2) / "mods" / mod)
+    write_state(path, data)
+
+
+def rollback_fresh_outputs(ctx, reason):
+    """Disable and quarantine every output generated in this go after a crash or failed load.
+
+    The game crash log names the victim (here moreHUD), never the generated plugin, so a
+    fresh output is the first suspect. Returns one row per rolled-back output.
+    """
+    rows = list(getattr(ctx, "_autogen_fresh", None) or [])
+    done = []
+    for row in rows:
+        mod = row["mod"]
+        quarantine_outputs(ctx, [mod])
+        disable_output(ctx, mod)
+        state_path = Path(row["state_path"])
+        state = read_state(state_path)
+        state.update(status="ROLLED_BACK", reason=reason,
+                     input_fingerprint=row.get("fingerprint") or state.get("input_fingerprint"))
+        write_state(state_path, state)
+        done.append({"mod": mod, "kind": row.get("kind"), "status": "ROLLED_BACK", "reason": reason})
+    if rows:
+        ctx._autogen_fresh = []
+    return done
 
 
 def lod_fingerprint(ctx):
@@ -388,7 +473,7 @@ def ui_steps(tool, preset, worldspaces):
         return {"setup_steps": select, "start_steps": [{"op": "click", "name": "Generate"}],
                 "finish_steps": [{"op": "click", "name": "Save and Exit"}]}
     return {"setup_steps": [dict(MODULE_SELECTION)],
-            "start_steps": [{"op": "click", "id": "Start", "name": "Start",
+            "start_steps": [{"op": "click", "id": "Start", "name": "Start", "fallbacks": ["&Start"],
                              "window": "TexGen Options", "timeout": 1800}],
             "finish_steps": [{"op": "click", "name": "Exit"}]}
 
@@ -442,6 +527,8 @@ def autogen_lod(ctx, spec, hooks: Hooks, *, snapshot, restore, ensure_xedit, fre
     present = all((mods / resolve_output_mod(mods, b)).is_dir() for b in bases)
     if state.get("input_fingerprint") == fingerprint and present and state.get("status") == "CURRENT":
         return {"status": "CURRENT", "fingerprint": fingerprint}
+    if state.get("input_fingerprint") == fingerprint and state.get("status") in REJECTED_STATES:
+        return {"status": "REJECTED", "fingerprint": fingerprint, "reason": state.get("reason")}
     all_entries = _catalogue_entries(ctx)
     entries = [e for e in all_entries
                if e.get("enabled", True) is not False and not e.get("profile_disabled")]
@@ -498,6 +585,7 @@ def autogen_lod(ctx, spec, hooks: Hooks, *, snapshot, restore, ensure_xedit, fre
                 schema="modops.lod-auto.v1", fingerprint=fingerprint,
                 extra={"tool": tool["key"], "preset": preset})
             result["tools"][tool["key"]] = {"evidence": evidence["status"], **installed}
+            register_fresh_output(ctx, installed["mod"], "lod", state_path, fingerprint)
     except AutogenError as exc:
         result.update(status="FAILED", error=str(exc))
         write_state(state_path, {**result, "input_fingerprint": fingerprint})
@@ -545,7 +633,8 @@ EASYNPC_DEFAULTS = {
 
 
 def easynpc_fingerprint(ctx):
-    return plugin_fingerprint(ctx, skip=lambda n: bool(OUTPUT_RE.match(n)) or n.casefold().startswith("easynpc"))
+    return plugin_fingerprint(ctx, skip=lambda n: bool(OUTPUT_RE.match(n)) or n.casefold().startswith(
+        ("easynpc", "modops - cht fill")))
 
 
 def _easynpc_app_dir(local_appdata=None):
@@ -644,8 +733,17 @@ def autogen_easynpc(ctx, spec, hooks: Hooks, *, snapshot, restore, execute=True)
     state = read_state(state_path)
     output_mod = resolve_output_mod(mods, spec.get("output_mod", EASYNPC_DEFAULTS["output_mod"]))
     if state.get("input_fingerprint") == fingerprint and state.get("status") == "CURRENT" \
-            and (mods / output_mod).is_dir():
+            and (mods / output_mod).is_dir() and (state.get("assessment") or {}).get("complete") is True:
         return {"status": "CURRENT", "fingerprint": fingerprint}
+    # A build already judged incomplete or crashing for these exact inputs is not repeated;
+    # a changed plugin set changes the fingerprint and allows a new attempt.
+    if state.get("input_fingerprint") == fingerprint and (
+            state.get("status") in REJECTED_STATES
+            or (state.get("status") == "FAILED"
+                and str(state.get("error", "")).startswith("OUTPUT_INCOMPLETE"))):
+        disabled = _disable_installed_output(ctx, mods, output_mod)
+        return {"status": "REJECTED", "fingerprint": fingerprint,
+                "reason": state.get("reason") or state.get("error"), "disabled": disabled}
     exe = None
     for root in (ctx.mo2 / "tools", mods):
         exe = find_tool(root, spec.get("exe", EASYNPC_DEFAULTS["exe"])) if root.is_dir() else None
@@ -681,8 +779,18 @@ def autogen_easynpc(ctx, spec, hooks: Hooks, *, snapshot, restore, execute=True)
         produced, staged_src = _collect_easynpc_output(roots, out, output_mod, started_wall)
         if not produced.is_dir() or not any(p.is_file() for p in produced.rglob("*")):
             raise AutogenError("OUTPUT_EMPTY: easynpc produced no fresh output")
+        from modops_easynpc_check import assess_output
+        assessment = assess_output(produced, log_text)
+        write_state(work / "assessment.json", assessment)
+        result["assessment"] = assessment
+        if not assessment["complete"]:
+            if staged_src is not None and staged_src.is_dir():
+                shutil.rmtree(staged_src, ignore_errors=True)
+            raise AutogenError("OUTPUT_INCOMPLETE: easynpc: " + "; ".join(assessment["problems"]))
         installed = install_output(ctx, snapshot, restore, produced, output_mod,
-                                   schema="modops.easynpc-auto.v1", fingerprint=fingerprint)
+                                   schema="modops.easynpc-auto.v1", fingerprint=fingerprint,
+                                   extra={"assessment": assessment})
+        register_fresh_output(ctx, output_mod, "easynpc", state_path, fingerprint)
         if staged_src is not None and staged_src.is_dir():
             if mods.is_dir() and staged_src.parent.resolve() == mods.resolve():
                 snapshot(ctx, mods=[staged_src.name])
@@ -696,8 +804,22 @@ def autogen_easynpc(ctx, spec, hooks: Hooks, *, snapshot, restore, execute=True)
         result.update(status="CURRENT", evidence=evidence["status"], **installed)
     except AutogenError as exc:
         result.update(status="FAILED", error=str(exc))
+        if str(exc).startswith("OUTPUT_INCOMPLETE"):
+            result["disabled"] = _disable_installed_output(ctx, mods, output_mod)
     write_state(state_path, {**result, "input_fingerprint": fingerprint})
     return result
+
+
+def _disable_installed_output(ctx, mods, output_mod):
+    """Never keep an earlier output enabled unless its receipt proves a complete build."""
+    folder = mods / output_mod
+    if not folder.is_dir() or getattr(ctx, "dry", False):
+        return False
+    receipt = _read_install_receipt(folder) or read_state(folder / ".modops-autogen.json")
+    if (receipt.get("assessment") or {}).get("complete") is True:
+        return False
+    quarantine_outputs(ctx, [output_mod])
+    return disable_output(ctx, output_mod)
 
 
 # HIMBO BodySlide ---------------------------------------------------------------------

@@ -4051,8 +4051,8 @@ def _quarantine(ctx, mods):
     if not isinstance(quarantine, dict):
         raise ValueError("invalid startup-dialog quarantine")
     for mod in mods:
-        receipt = ctx.mo2 / "mods" / mod / ".modops-install.json"
-        quarantine[mod] = _modops().sha256(receipt) if receipt.is_file() else ""
+        import modops_autogen
+        quarantine[mod] = modops_autogen.quarantine_digest(ctx.mo2 / "mods" / mod)
     _modops().write_json(quarantine_file, quarantine)
 
 

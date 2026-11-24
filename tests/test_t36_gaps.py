@@ -8,6 +8,7 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from easynpc_fixture import make_plugin  # noqa: E402
 from fixture import FakeMO2, ROOT  # noqa: E402
 from test_t35_no_manual import FakeClock, FakeProc, FakeUia, make_hooks  # noqa: E402
 
@@ -284,7 +285,7 @@ class EasyNpcAutomationTests(FakeMO2, unittest.TestCase):
             logs[str(log_file)] = "2026-11-24 [INF] All tasks completed\n2026-11-24 [INF] Cleanup succeeded, build has ended.\n"
             merge = self.mo2 / "mods" / "NPC Merge 2026-11-24"
             merge.mkdir(parents=True)
-            (merge / "NPC Appearances Merged.esp").write_bytes(b"esp")
+            make_plugin(merge / "NPC Appearances Merged.esp", ["Skyrim.esm"])
             (merge / "build_info.json").write_text("{}", encoding="utf-8")
             return FakeProc(clock=self.clock)
 
@@ -371,7 +372,7 @@ class EasyNpcAutomationTests(FakeMO2, unittest.TestCase):
             logs[str(log_file)] = "2026-11-24 [INF] All tasks completed\n"
             fresh = custom_root / "NPC Merge 2026-11-24"
             fresh.mkdir()
-            (fresh / "NPC Appearances Merged.esp").write_bytes(b"new-custom")
+            make_plugin(fresh / "NPC Appearances Merged.esp", ["Skyrim.esm"], [0x341FE])
             (fresh / "build_info.json").write_text("{}", encoding="utf-8")
             return FakeProc(clock=self.clock)
 
@@ -380,7 +381,8 @@ class EasyNpcAutomationTests(FakeMO2, unittest.TestCase):
             self.ctx, {"enabled": True, "idle_wait_seconds": 0, "local_appdata": str(appdata)},
             hooks, snapshot=lambda ctx, mods=(): self.base / "snap", restore=lambda s: None)
         self.assertEqual("CURRENT", ok_res["status"], ok_res)
-        self.assertEqual(b"new-custom", (self.mo2 / "mods" / "EasyNPC Output" / "NPC Appearances Merged.esp").read_bytes())
+        self.assertEqual(make_plugin(self.base / "expected.esp", ["Skyrim.esm"], [0x341FE]).read_bytes(),
+                         (self.mo2 / "mods" / "EasyNPC Output" / "NPC Appearances Merged.esp").read_bytes())
 
     def test_m2_run_gui_tool_waits_for_process_exit_on_success_and_failure(self):
         import subprocess

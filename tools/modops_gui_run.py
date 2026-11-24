@@ -20,7 +20,11 @@ import urllib.request
 
 
 class AutogenError(RuntimeError):
-    """A fail-closed automation stop; the message is the evidence summary."""
+    """A fail-closed automation stop; the message is the evidence summary.
+
+    `ui_tree` optionally carries the UI Automation window tree captured at a failed UI step.
+    """
+    ui_tree = None
 
 
 COMFY_QUEUE_URL = "http://127.0.0.1:8188/queue"
@@ -128,8 +132,25 @@ def run_ui(hooks, spec, label):
     if not isinstance(result, dict) or not result.get("ok"):
         failed = [s for s in (result or {}).get("steps", []) if not s.get("ok")]
         detail = failed[0].get("error") if failed else "no result"
-        raise AutogenError(f"UI_STEP_FAILED: {label}: {detail}")
+        error = AutogenError(f"UI_STEP_FAILED: {label}: {detail}")
+        error.ui_tree = normalize_ui_tree((result or {}).get("tree"))
+        raise error
     return result
+
+
+def normalize_ui_tree(tree, limit=500):
+    """Flat list of dict rows (names, AutomationIds, control types) from a UIA tree dump."""
+    rows = []
+    stack = [tree]
+    while stack:
+        item = stack.pop(0)
+        if isinstance(item, (list, tuple)):
+            stack = list(item) + stack
+        elif isinstance(item, dict):
+            rows.append({str(k): v for k, v in item.items()})
+        if len(rows) >= limit:
+            break
+    return rows
 
 
 def _wait_process_exit(proc, timeout_seconds):
@@ -188,6 +209,8 @@ def run_gui_tool(hooks, tool, *, evidence_path):
     except AutogenError as exc:
         evidence["status"] = "FAILED"
         evidence["error"] = str(exc)
+        if getattr(exc, "ui_tree", None):
+            evidence["ui_tree"] = exc.ui_tree
         raise
     finally:
         if proc is not None and proc.poll() is None and evidence["status"] != "SUCCESS":

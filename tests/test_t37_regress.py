@@ -6,6 +6,7 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from easynpc_fixture import make_plugin  # noqa: E402
 from fixture import FakeMO2, ROOT  # noqa: E402
 import test_action_qa as _aq  # noqa: E402
 import test_t35_no_manual as _t35  # noqa: E402
@@ -196,7 +197,7 @@ class EasyNpcLogVerdictTests(FakeMO2, unittest.TestCase):
             logs[str(log_file)] = text
             merge = self.mo2 / "mods" / "NPC Merge 2026-11-24"
             merge.mkdir(exist_ok=True)
-            (merge / "NPC Appearances Merged.esp").write_bytes(b"esp")
+            make_plugin(merge / "NPC Appearances Merged.esp", ["Skyrim.esm"])
             (merge / "build_info.json").write_text("{}", encoding="utf-8")
             return _t35.FakeProc(clock=self.clock)
         hooks.launch = launch

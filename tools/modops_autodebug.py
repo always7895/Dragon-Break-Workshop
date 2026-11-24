@@ -346,6 +346,9 @@ def can_quarantine(ctx, culprit, entries):
     """Only a unique, non-framework, no-enabled-dependent provider is safe."""
     if not culprit or culprit == "unknown":
         return False, "NO_EVIDENCE"
+    if (Path(ctx.mo2) / "mods" / culprit / ".modops-autogen.json").is_file():
+        # Generated outputs hold no hand-picked state; their dependents regenerate.
+        return True, "AUTOGEN_OUTPUT"
     if protected_framework(culprit):
         return False, "PROTECTED_FRAMEWORK"
     if entries is None:

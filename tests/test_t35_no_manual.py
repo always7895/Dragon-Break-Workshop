@@ -10,6 +10,7 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from easynpc_fixture import make_plugin  # noqa: E402
 from fixture import FakeMO2, ROOT  # noqa: E402
 
 import modops  # noqa: E402
@@ -430,7 +431,7 @@ class EasyNpcTests(LodAutomationTests):
             started.append((exe, list(args)))
             merge = self.mo2 / "mods" / "NPC Merge 2026-11-24"
             merge.mkdir(parents=True, exist_ok=True)
-            (merge / "NPC Appearances Merged.esp").write_bytes(b"e")
+            make_plugin(merge / "NPC Appearances Merged.esp", ["Skyrim.esm"])
             (merge / "build_info.json").write_text("{}", encoding="utf-8")
             return FakeProc(clock=self.clock)
 
