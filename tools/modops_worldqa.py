@@ -4535,21 +4535,22 @@ def evaluate_world_calibration(world, *, archival_replay=False):
     native_started = num(activity.get("native_followup_started_at"))
     profile_size = evidence.get("profile_size")
     native_fields = {"native_followup_state", "native_followup_started_at", "native_coc_commands_at_idle"}
-    native_followup_ok = (
-        (followup_source == "papyrus" and native_fields.isdisjoint(activity)) or (
+    smoke_native_ok = (
             followup_source == "native_state" and type(profile_size) is int and profile_size == SMOKE
             and source == COC_LOG and not resend_sent
-            and burst_at is not None and command is not None and burst_at > command
+            and burst_at is not None and command is not None and burst_at >= command
             and _single_executed_coc(activity.get("native_coc_commands_at_idle")) == command
             and followup is not None and native_started is not None and
             native_started - burst_at >= 20 and 0 <= followup - native_started <= 3 and
             qa_native_world_observed(activity.get("native_followup_state"), startup.get("pid"))
-        )
+    )
+    native_followup_ok = (
+        (followup_source == "papyrus" and native_fields.isdisjoint(activity)) or smoke_native_ok
     )
     papyrus_ok = (
         activity.get("signal") == "papyrus_activity" and fresh and native_followup_ok and
         type(lines) is int and lines >= 25 and burst_at is not None and
-        followup is not None and (burst_at > command or same_second_observed) and
+        followup is not None and (burst_at > command or same_second_observed or smoke_native_ok) and
         followup - burst_at >= 20 and
         launched is not None and signal_t is not None and
         followup <= launched + signal_t + 1.5

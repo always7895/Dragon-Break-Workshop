@@ -25,6 +25,9 @@ _AGY_SEMAPHORE = threading.BoundedSemaphore(4)
 # wrapper or floating command. Re-check file size/mtime and symlink status.
 _VERIFIED_DIRECT = {}
 _TRIPPED_LOCK = threading.Lock()
+# The local System One server answers one request at a time (HTTP 529 while busy), so
+# concurrent judges would get None back. Serialise calls instead of failing them.
+_SYSTEMONE_LOCK = threading.Lock()
 _TRIPPED_BACKENDS = {}
 
 
@@ -313,9 +316,13 @@ def _local_llm(backend, model_name, content, mime, prompt, *, timeout):
 def _systemone(client, image_path, question, choices):
     if client.state() != "ready":
         return {"ok": False, "status": "UNAVAILABLE", "error": "SYSTEMONE_NOT_READY"}
-    answers = client.evaluate({"job": "vision", "readonly": True}, {
-        "answer": {"type": "choice", "instructions": INJECTION_GUARD + "\n" + question,
-                   "criteria": choices}}, [str(image_path)])
+    with _SYSTEMONE_LOCK:
+        answers = client.evaluate({"job": "vision", "readonly": True}, {
+            "answer": {"type": "choice", "instructions": INJECTION_GUARD + "\n" + question,
+                       "criteria": choices}}, [str(image_path)])
+    # SystemOneClient.evaluate returns None on busy (529), abstain, bad image or timeout.
+    if not isinstance(answers, dict) or "answer" not in answers:
+        return {"ok": False, "status": "UNAVAILABLE", "error": "SYSTEMONE_NO_ANSWER"}
     return {"ok": True, "answer": parse_systemone(answers["answer"], choices)}
 
 

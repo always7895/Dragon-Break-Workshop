@@ -2936,6 +2936,44 @@ class WorldCalibrationSmoke(WorldQaSmoke):
                 self.assertEqual(decision["checks"]["papyrus_burst_followup"]["passed"], field is None)
                 self.assertEqual(decision["status"], "PASS" if field is None else "UNVERIFIED")
 
+    def _same_second_smoke_world(self, with_followup=True):
+        data = self.world_fixture()
+        data["startup"] = {"pid": 4321}
+        data["evidence"]["profile_size"] = 0
+        activity = data["evidence"]["papyrus_activity"]
+        activity["burst_at"] = activity["coc_at"]
+        command = self._quiet_smoke_coc(activity["coc_at"])
+        if with_followup:
+            activity.update(followup_source="native_state",
+                            native_followup_state=self._quiet_smoke_native_state(),
+                            native_followup_started_at=activity["burst_at"] + 20,
+                            native_coc_commands_at_idle=[command])
+        return data
+
+    def test_smoke_burst_in_coc_second_passes_with_native_followup(self):
+        result = wq.evaluate_world_calibration(self._same_second_smoke_world())
+        self.assertTrue(result["checks"]["papyrus_burst_followup"]["passed"])
+        self.assertEqual(result["status"], "PASS")
+
+    def test_smoke_burst_in_coc_second_needs_valid_native_followup(self):
+        data = self._same_second_smoke_world(with_followup=False)
+        result = wq.evaluate_world_calibration(data)
+        self.assertFalse(result["checks"]["papyrus_burst_followup"]["passed"])
+        data = self._same_second_smoke_world()
+        data["evidence"]["papyrus_activity"]["native_followup_state"]["pid"] = 4322
+        result = wq.evaluate_world_calibration(data)
+        self.assertFalse(result["checks"]["papyrus_burst_followup"]["passed"])
+        data = self._same_second_smoke_world()
+        data["evidence"]["profile_size"] = 1000
+        result = wq.evaluate_world_calibration(data)
+        self.assertFalse(result["checks"]["papyrus_burst_followup"]["passed"])
+
+    def test_smoke_native_burst_before_command_still_fails(self):
+        data = self._same_second_smoke_world()
+        data["evidence"]["papyrus_activity"]["burst_at"] -= 1
+        result = wq.evaluate_world_calibration(data)
+        self.assertFalse(result["checks"]["papyrus_burst_followup"]["passed"])
+
     def test_quiet_smoke_replay_cannot_relabel_native_followup_as_script_activity(self):
         for source in (None, "papyrus"):
             with self.subTest(source=source):

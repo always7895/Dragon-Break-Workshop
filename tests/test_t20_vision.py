@@ -67,6 +67,51 @@ class VisionOffline(unittest.TestCase):
                 self.assertEqual("UNVERIFIED",
                     self.check(lambda *args: {"ok": True, "answer": bad})["status"])
 
+    def test_systemone_busy_none_answer_is_unavailable_not_typeerror(self):
+        class Busy:
+            def state(self):
+                return "ready"
+
+            def evaluate(self, *args, **kwargs):
+                return None  # HTTP 529 busy, abstain or timeout
+
+        result = v._systemone(Busy(), self.path, "Camera?", self.choices)
+        self.assertFalse(result["ok"])
+        self.assertEqual("SYSTEMONE_NO_ANSWER", result["error"])
+        judged = v.judge(self.path, "Camera?", self.choices, "camera_level",
+            listing={"backends": [{"name": "systemone", "status": "AVAILABLE"}],
+                     "jobs": {"vision": [{"backend": "systemone"}]}},
+            client_factory=Busy)
+        self.assertEqual("UNVERIFIED", judged["status"])
+        self.assertEqual("SYSTEMONE_NO_ANSWER", judged["attempts"][0]["reason"])
+
+    def test_systemone_calls_are_serialised(self):
+        import threading
+        import time
+        active, peak, lock = [0], [0], threading.Lock()
+
+        class Slow:
+            def state(self):
+                return "ready"
+
+            def evaluate(self, *args, **kwargs):
+                with lock:
+                    active[0] += 1
+                    peak[0] = max(peak[0], active[0])
+                time.sleep(0.05)
+                with lock:
+                    active[0] -= 1
+                return None
+
+        threads = [threading.Thread(target=v._systemone,
+                                    args=(Slow(), self.path, "Camera?", self.choices))
+                   for _ in range(4)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertEqual(1, peak[0])
+
     def test_timeout_and_absent(self):
         with mock.patch.object(v, "_systemone", side_effect=TimeoutError("timeout")):
             result = v.judge(self.path, "Camera?", self.choices, "camera_level",
