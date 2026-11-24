@@ -100,8 +100,10 @@ class CameraFramingActionTests(unittest.TestCase):
         self.assertIn("-recheck", row["camera_extra_screenshot"]["path"])
         # One spot per group plus the extra re-placement before the jump_sprint recheck; each
         # judged group pins once and the recheck pins once more.
-        self.assertEqual(len(result["groups"]) + 1, bridge.calls.count("spot"))
-        self.assertGreaterEqual(bridge.calls.count("camera_frame"), len(wq.CAMERA_JUDGED_GROUPS) + 1)
+        # T42: every judged group is re-placed and re-pinned before its recheck frame.
+        rechecked = [g for g in result["groups"] if g["name"] in wq.CAMERA_RECHECK_GROUPS]
+        self.assertEqual(len(result["groups"]) + len(rechecked), bridge.calls.count("spot"))
+        self.assertGreaterEqual(bridge.calls.count("camera_frame"), len(wq.CAMERA_JUDGED_GROUPS) + len(rechecked))
 
     def test_refused_native_frame_is_unverified_not_a_pass(self):
         result, _sender, _bridge = self.run_zoom(refuse_frame=True)

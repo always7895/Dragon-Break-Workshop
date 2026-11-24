@@ -33,6 +33,41 @@ def validate_spec(spec):
     return spec
 
 
+
+def task_dialog_text(rows):
+    """Format the rows of a Win32 TaskDialog (class "#32770") into one line.
+
+    The window title, its MainInstruction text, the content text (links and plain text) and the
+    button captions. Returns "" when the rows hold no #32770 window. Pure, so the T41 fixture
+    (modops-lod-auto.json ui_tree) can be replayed offline.
+    """
+    dialogs, current = [], None
+    for row in rows or ():
+        if not isinstance(row, dict):
+            continue
+        if str(row.get("class") or "") == "#32770" and "Window" in str(row.get("type") or "Window"):
+            current = {"title": str(row.get("name") or ""), "instruction": "", "content": [], "buttons": []}
+            dialogs.append(current)
+            continue
+        if current is None:
+            continue
+        kind, ident, name = str(row.get("type") or ""), str(row.get("id") or ""), str(row.get("name") or "")
+        if not name or ident == "MainInstructionIcon":
+            continue
+        if ident == "MainInstruction":
+            current["instruction"] = name
+        elif kind.endswith("Button"):
+            current["buttons"].append(name)
+        elif kind.endswith(("Text", "Hyperlink")) or ident.startswith("Content"):
+            current["content"].append(name)
+    out = []
+    for item in dialogs:
+        text = item["title"] + ": " + item["instruction"]
+        if item["content"]:
+            text += " | " + " ".join(" ".join(item["content"]).split())
+        out.append(text + " [buttons: " + ", ".join(item["buttons"]) + "]")
+    return " || ".join(out)
+
 class UiaPowerShell:
     def __init__(self, *, runner=subprocess.run, powershell=POWERSHELL, script=SCRIPT):
         self.runner = runner
@@ -71,5 +106,6 @@ class UiaPowerShell:
         for step in result.get("steps", []):
             error = str(step.get("error") or "") if isinstance(step, dict) else ""
             if isinstance(step, dict) and step.get("op") == "dialog" and error.startswith(prefix):
-                return error
+                text = task_dialog_text(step.get("dialog_rows"))
+                return prefix + text if text else error
         return ""

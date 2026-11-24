@@ -6438,6 +6438,9 @@ def run_go(args):
             refresh_grass()
         else:
             print("[conflicts] skipped (no patches, dirty plugins or Synthesis configured)")
+        print("[lstring] repair malformed CHT plugins before the generators (EasyNPC input)")
+        go_lstring_repair(ctx)
+        refresh_grass()
         print("[generate] Pandora, PGPatcher, prebuilt LOD outputs")
         generated_changed=generate(ctx,entries)
         refresh_grass()

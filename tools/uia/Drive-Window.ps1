@@ -204,6 +204,37 @@ function Get-ToolDialogText($window) {
     catch { return "" }
 }
 
+# A Win32 TaskDialog (class "#32770", MainInstruction text, content link) owned by the tool is a
+# child of the tool window in the UI tree, never a top-level window. Returns the dialog and its
+# children as name/id/type/class rows; modops_uia.task_dialog_text formats them. Read only.
+function Get-TaskDialogRows($window) {
+    $rows = @()
+    try {
+        $dialogs = @()
+        if ([string]$window.Current.ClassName -eq "#32770") { $dialogs += $window }
+        $byClass = New-Object System.Windows.Automation.PropertyCondition(
+            [System.Windows.Automation.AutomationElement]::ClassNameProperty, "#32770")
+        foreach ($d in $window.FindAll([System.Windows.Automation.TreeScope]::Descendants, $byClass)) { $dialogs += $d }
+        foreach ($d in $dialogs) {
+            $dc = $d.Current
+            $rows += @{ depth = 0; name = [string]$dc.Name; id = [string]$dc.AutomationId
+                        type = [string]$dc.ControlType.ProgrammaticName; class = [string]$dc.ClassName }
+            foreach ($k in $d.FindAll([System.Windows.Automation.TreeScope]::Descendants,
+                                      [System.Windows.Automation.Condition]::TrueCondition)) {
+                if ($rows.Count -ge 80) { break }
+                try {
+                    $kc = $k.Current
+                    $rows += @{ depth = 1; name = [string]$kc.Name; id = [string]$kc.AutomationId
+                                type = [string]$kc.ControlType.ProgrammaticName; class = [string]$kc.ClassName }
+                }
+                catch { continue }
+            }
+        }
+    }
+    catch { return @() }
+    return $rows
+}
+
 function Use-Pattern($element, $pattern) {
     $object = $null
     if ($element.TryGetCurrentPattern($pattern, [ref]$object)) { return $object }
@@ -237,6 +268,11 @@ foreach ($step in $spec.steps) {
             foreach ($w in @(Find-Windows ([string]$spec.process) "")) {
                 $text = Get-ToolDialogText $w
                 if ($text) { $entry.ok = $false; $entry.error = "tool dialog: " + $text; $ok = $false; break }
+                $taskRows = @(Get-TaskDialogRows $w)
+                if ($taskRows.Count -gt 0) {
+                    $entry.ok = $false; $entry.error = "tool dialog: #32770"; $entry.dialog_rows = $taskRows
+                    $ok = $false; break
+                }
             }
         }
         elseif ($op -eq "wait_window") {

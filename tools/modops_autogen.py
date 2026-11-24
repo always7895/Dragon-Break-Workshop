@@ -13,6 +13,7 @@ fails closed with evidence instead of guessing.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -756,9 +757,30 @@ EASYNPC_DEFAULTS = {
 }
 
 
+def lstring_repair_rows(ctx):
+    """Name and content hash of every plugin in the enabled lstring repair overlay (T42)."""
+    from modops_lstring import OVERLAY_MOD
+    if OVERLAY_MOD.casefold() not in {m.casefold() for m in enabled_mods(ctx.profile_dir)}:
+        return []
+    folder = ctx.mo2 / "mods" / OVERLAY_MOD
+    rows = []
+    for plugin in _plugins(folder):
+        try:
+            digest = hashlib.sha256(plugin.read_bytes()).hexdigest()
+        except OSError:
+            digest = "unreadable"
+        rows.append([plugin.name, digest])
+    return rows
+
+
 def easynpc_fingerprint(ctx):
-    return plugin_fingerprint(ctx, skip=lambda n: bool(OUTPUT_RE.match(n)) or n.casefold().startswith(
+    """EasyNPC input fingerprint: the enabled plugin set plus the exact lstring repair outputs, so a
+    repair of the plugins EasyNPC failed to analyse allows exactly one new attempt. Without a
+    repair overlay it equals the plugin fingerprint."""
+    base = plugin_fingerprint(ctx, skip=lambda n: bool(OUTPUT_RE.match(n)) or n.casefold().startswith(
         ("easynpc", "modops - cht fill")))
+    repair = lstring_repair_rows(ctx)
+    return sha256_text([base, repair]) if repair else base
 
 
 def _easynpc_app_dir(local_appdata=None):

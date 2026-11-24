@@ -85,16 +85,18 @@ ACTION_QA_BUDGET_S = 300.0  # fail-closed 5-minute cap; normal native replies mu
 CAMERA_JUDGED_GROUPS = ("third_person", "jump_sprint", "draw_sword", "light_attacks",
                          "power_attack", "block", "flames")
 # Fixed QA spot (must equal kSpotX/Y/Z/Yaw in qa_coc/ModOpsQACoc.cpp): the open
-# Riverwood road in Tamriel cell (4,-12), facing east along it. Skyrim.esm data:
+# Riverwood road in Tamriel cell (4,-12), facing west along it (T42: east put a pine beside the camera). Skyrim.esm data:
 # the road runs west to east at y about -47080 (RoadCurveLong45R01 at 17947,-47094;
 # RoadChunkM03 at 18928,-47054) and the COC arrival (cell centre 18432,-47104) lies
 # on it; the nearest trees, rocks and thickets stand 220 units or more off the line
 # and nothing lies on it for 500 units west, behind the zoomed-out camera.
-QA_SPOT = {"x": 18450.0, "y": -47085.0, "z": -100.0, "yaw": 1.5707964}
+QA_SPOT = {"x": 18450.0, "y": -47085.0, "z": -100.0, "yaw": 4.712389}
 QA_SPOT_XY_TOLERANCE = 150.0
 QA_SPOT_Z_TOLERANCE = 200.0   # the player drops from +50 onto the road after placement
 QA_SPOT_YAW_TOLERANCE = 0.35
-CAMERA_RECHECK_GROUPS = ("third_person", "jump_sprint", "light_attacks", "power_attack", "block")  # safe to repeat in place
+# Every judged group gets one recheck frame (T42): the player is re-placed at the open spot and the
+# camera pinned again before it, so a low-confidence verdict is re-judged on a clean, unobstructed shot.
+CAMERA_RECHECK_GROUPS = CAMERA_JUDGED_GROUPS
 THIRD_PERSON_ZOOM_DETENTS = 12   # QA-only camera zoom-out (two bounded wheel calls), restored later
 # QA-only third-person framing, pinned natively (ModOpsQACoc camera_frame) and read back from every
 # state reply: the zoom offset is held at the farthest value and must be settled (current == target),
@@ -2335,9 +2337,10 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive,
                         # verdict be re-judged without any new game input.
                         try:
                             guard()
-                            if name == "jump_sprint" and place_spot and pin_camera:
+                            if place_spot and pin_camera:
                                 # The sprint carries the player off the open road (into ferns and
-                                # trees): re-place natively, pin and read back before the recheck.
+                                # trees) and other groups may drift: re-place natively, pin and read
+                                # back before every recheck frame.
                                 place_at_spot()
                                 frame_camera()
                             level_camera(initial.get("pitch"), tolerance=.12)

@@ -29,9 +29,10 @@ namespace
     // Fixed QA spot on the open Riverwood road (Tamriel cell 4,-12): the road runs
     // west to east at y about -47080 (the cell centre lies on it); nothing stands within 200 units of the
     // line for 400 units west of the spot, so the zoomed-out camera has a clear view.
-    // Skyrim heading 0 = north, pi/2 = east: the player faces east along the road.
+    // Skyrim heading 0 = north, pi/2 = east, 3*pi/2 = west: the player faces west down the open road
+    // (T42: facing east left a pine beside the camera in four marginal verdicts).
     constexpr float kSpotX = 18450.0f, kSpotY = -47085.0f, kSpotZ = -100.0f;
-    constexpr float kSpotYaw = 1.5707964f;
+    constexpr float kSpotYaw = 4.712389f;
     constexpr float kSpotMaxSourceDistance = 3000.0f;
     // QA-only third-person framing: the farthest zoom offset (the vanilla wheel clamps at 1.0),
     // pinned on both the target and the current value and read back in every state reply.
