@@ -114,7 +114,40 @@ CAMERA_FRAME_PITCH_MAX = 0.35
 SPRINT_OBSERVE_S = 9.5
 SPRINT_RETAP_S = 1.5     # native-moving but not sprinting: re-press the sprint key after this
 SPRINT_MAX_RETAPS = 3
-CRASH_REASONS = {"PROCESS_EXIT", "NEW_CRASH_LOG", "DLL_DIALOG"}
+CRASH_REASONS = {"PROCESS_EXIT", "NEW_CRASH_LOG", "DLL_DIALOG", "GAME_CRASH_WER_CLONE"}
+SAVE_CHECK_CYCLES_MAX = 32
+
+
+def run_save_check_cycles(one_check, cycles, *, clock=time.monotonic):
+    """Repeat the save+load probe up to `cycles` times; stop at the first non-PASS.
+
+    Returns (outcome, records). outcome is the first failing cycle, else the last."""
+    outcome, records = None, []
+    for number in range(1, max(1, cycles) + 1):
+        started = clock()
+        outcome = one_check()
+        records.append({"cycle": number, "status": outcome.get("status"),
+                        "reason": outcome.get("reason"), "timings": outcome.get("timings"),
+                        "elapsed_s": round(clock() - started, 2)})
+        if outcome.get("status") != "PASS":
+            break
+    return outcome, records
+
+
+def diagnostic_knobs(ctx):
+    """Diagnostic-only local-settings knobs: (save_check_cycles, skip_ui_menus).
+
+    Defaults (1, False) change nothing. An invalid value raises ValueError; it is
+    never accepted silently. Used only to investigate a crash, never as a gate."""
+    settings = getattr(ctx, "local_settings", None)
+    settings = settings if isinstance(settings, dict) else {}
+    cycles = settings.get("save_check_cycles", 1)
+    if type(cycles) is not int or not 1 <= cycles <= SAVE_CHECK_CYCLES_MAX:
+        raise ValueError(f"local-settings save_check_cycles must be an integer 1..{SAVE_CHECK_CYCLES_MAX}")
+    skip = settings.get("skip_ui_menus", False)
+    if type(skip) is not bool:
+        raise ValueError("local-settings skip_ui_menus must be boolean (true or false)")
+    return cycles, skip
 STUDIO_ROOT = Path("D:/AI_Projects/_studio")
 FREEZING = b"VM is freezing..."
 THAWING = b"VM is thawing..."
@@ -5462,7 +5495,7 @@ def mo2_running():
 
 def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
          advisor=None, save_check=False, history_checkpoint=None,
-         visual_checks=False):
+         visual_checks=False, save_check_cycles=1, skip_ui_menus=False):
     """The launch and the phases. Fills `res`; returns when done or on the first failure.
 
     res["evidence"] is the calibration record: launch time, a timeline (seconds since launch) of every
@@ -5540,6 +5573,12 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
                 # process at every world health check without another launch.
                 import modops
                 modops.game_pid_observed(ctx, current_pids - original_pids)
+                clones = list(getattr(ctx._go_launch_budget, "wer_clones", None) or [])
+                if clones:
+                    # A WER dump clone of the game is crash evidence, not a second launch.
+                    res["wer_clone"] = clones
+                    return finish("GAME_CRASH_WER_CLONE", wer_clone=clones,
+                                  crash=st.latest_crash(ctx, after=baseline_mtime))
             if pid not in current_pids:
                 return finish("PROCESS_EXIT", crash=st.latest_crash(ctx, after=baseline_mtime))
         dialog = st.skyrim_dll_dialog()
@@ -6238,13 +6277,16 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
                     return job.result(timeout=360)
                 except Exception as exc:
                     return {"status": "UNVERIFIED", "reason": "JUDGE_" + type(exc).__name__ + ":" + what}
-            res["ui_qa"] = modops_uiqa.run_ui_checks(
-                ui_sender, native,
-                capture=lambda label: capture_window(
-                    state["pid"], run_dir / (label + ".png"),
-                    timeout=3, max_width=1280, max_bytes=3_000_000),
-                profile_dir=ctx.profile_dir, health_check=check,
-                judge=judge_frame, phase="menus", **smoke_ui_flags)
+            if skip_ui_menus:
+                res["ui_qa"] = {"status": "SKIPPED_DIAGNOSTIC"}
+            else:
+                res["ui_qa"] = modops_uiqa.run_ui_checks(
+                    ui_sender, native,
+                    capture=lambda label: capture_window(
+                        state["pid"], run_dir / (label + ".png"),
+                        timeout=3, max_width=1280, max_bytes=3_000_000),
+                    profile_dir=ctx.profile_dir, health_check=check,
+                    judge=judge_frame, phase="menus", **smoke_ui_flags)
             res["camera_qa"] = {label: settle_vision(job, label) for label, job in camera_jobs.items()}
             res["main_menu_qa"] = settle_vision(menu_job, "main_menu")
             vision_pool.shutdown(wait=False)
@@ -6373,16 +6415,20 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
                 "walk_checks": {key: (checks.get(key) or {}).get("passed")
                                 for key in CONSOLE_REQUIRED_WALK_CHECKS},
             }
-            outcome = run_save_load_check(
-                ctx, sender, state["pid"], health_check=check,
-                process_alive=lambda: state["pid"] in st.skyrim_pids(),
-                window_state=lambda: owned_skyrim_window_hung(state["pid"]),
-                capture=shot, cpu_seconds=lambda: st._process_cpu_seconds(state["pid"]),
-                load_frame=loading_sample,
-                closed_world_reference=closed_world_reference,
-                run_dir=run_dir, launched_at=state["launched"],
-                pre_save_state=read_pre_save_state, pre_save_restored=False,
-                post_load_state=read_save_check_state, history_checkpoint=history_checkpoint)
+            def one_save_check():
+                return run_save_load_check(
+                    ctx, sender, state["pid"], health_check=check,
+                    process_alive=lambda: state["pid"] in st.skyrim_pids(),
+                    window_state=lambda: owned_skyrim_window_hung(state["pid"]),
+                    capture=shot, cpu_seconds=lambda: st._process_cpu_seconds(state["pid"]),
+                    load_frame=loading_sample,
+                    closed_world_reference=closed_world_reference,
+                    run_dir=run_dir, launched_at=state["launched"],
+                    pre_save_state=read_pre_save_state, pre_save_restored=False,
+                    post_load_state=read_save_check_state, history_checkpoint=history_checkpoint)
+            outcome, cycle_records = run_save_check_cycles(one_save_check, save_check_cycles)
+            if save_check_cycles > 1:
+                res["save_check_cycles"] = cycle_records
             res["save_check"] = outcome
             if outcome["status"] != "PASS" and res["status"] != "CRASH":
                 finish("SAVE_CHECK_" + outcome["reason"], status="UNVERIFIED")
@@ -6551,6 +6597,13 @@ def live_world_probe(ctx, *, walk_seconds=WALK_SECONDS, idle_seconds=IDLE_SECOND
     OSError on exit) propagates."""
     if getattr(ctx, "play", False) or getattr(ctx, "command", None) == "play":
         return dict(_base_result(), reason="QA_ONLY_VERIFY", stage="setup")
+    try:
+        cycles, skip_menus = diagnostic_knobs(ctx)
+    except ValueError as exc:
+        return dict(_base_result(), reason="QA_DIAGNOSTIC_SETTING_INVALID", stage="setup", error=str(exc))
+    diagnostic = cycles != 1 or skip_menus
+    if diagnostic:
+        print(f"[world] DIAGNOSTIC run: save_check_cycles={cycles} skip_ui_menus={skip_menus}")
     st = _stability()
     profile = Path(ctx.profile_dir)
     run_dir = profile / "modops-worldqa" / dt.datetime.now().strftime("%Y%m%d-%H%M%S")
@@ -6618,7 +6671,7 @@ def live_world_probe(ctx, *, walk_seconds=WALK_SECONDS, idle_seconds=IDLE_SECOND
                      screenshots=screenshots, run_dir=run_dir,
                      advisor=LiveAdvisor(advisor_client) if review and screenshots else None,
                      save_check=save_check, history_checkpoint=observed_history if save_check else None,
-                     visual_checks=visual_checks)
+                     visual_checks=visual_checks, save_check_cycles=cycles, skip_ui_menus=skip_menus)
                 if history is not None:
                     command = res.get("save_check", {}).get("commands", {}).get("save") or {}
                     try:
@@ -6629,6 +6682,14 @@ def live_world_probe(ctx, *, walk_seconds=WALK_SECONDS, idle_seconds=IDLE_SECOND
                         res["evidence"]["save_history"] = {"status": "UNVERIFIED", "error": str(exc)}
                         if res["status"] == "PASS":
                             res.update(status="UNVERIFIED", reason="QA_SAVE_HISTORY_UNVERIFIED", verified=False)
+                if diagnostic:
+                    # Applied after every check so the evidence is complete; a diagnostic
+                    # run is never a PASS. A crash or an earlier failure keeps its reason.
+                    res["diagnostic"] = {"save_check_cycles": cycles, "skip_ui_menus": skip_menus,
+                                         "original_status": res.get("status"),
+                                         "original_reason": res.get("reason")}
+                    if res.get("status") == "PASS":
+                        res.update(status="UNVERIFIED", reason="DIAGNOSTIC_RUN", verified=False)
                 res["crash"] = crash_mod_report(ctx, res.get("crash"))
                 if res.get("status") == "CRASH":
                     import modops_autodebug

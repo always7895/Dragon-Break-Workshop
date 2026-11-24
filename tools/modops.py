@@ -2643,6 +2643,36 @@ class GameLaunchBudget:
         self.launch_attempts = 0
         self.game_pids = set()
         self.backup = None
+        self.wer_clones = []     # crash evidence: Windows Error Reporting dump clones
+        self.details_fn = None   # injectable process-details lookup (tests)
+
+    def _wer_clone_records(self, fresh):
+        """Records for `fresh` PIDs if every one is a WER dump clone of an authorized game PID.
+
+        A clone is a SkyrimSE.exe whose parent is an already authorized game PID and
+        whose ExecutablePath is null. Returns None (stay strict) when any PID is not
+        provably a clone or the lookup fails."""
+        try:
+            fn = self.details_fn
+            if fn is None:
+                from modops_stability import skyrim_process_details as fn
+            rows = fn(set(fresh))
+        except Exception:
+            return None
+        found = {}
+        for row in rows if isinstance(rows, (list, tuple)) else []:
+            if isinstance(row, dict) and type(row.get("ProcessId")) is int:
+                found[row["ProcessId"]] = row
+        records = []
+        for pid in sorted(fresh):
+            row = found.get(pid)
+            if (row is None or "detail" in row or type(row.get("ParentProcessId")) is not int
+                    or row["ParentProcessId"] not in self.game_pids
+                    or row.get("ExecutablePath") not in (None, "")):
+                return None
+            records.append({"pid": pid, "parent": row["ParentProcessId"],
+                            "creation": row.get("CreationDate")})
+        return records
 
     def claim(self):
         if self.launch_attempts:
@@ -2655,7 +2685,15 @@ class GameLaunchBudget:
         for pid in pids:
             if type(pid) is not int or pid <= 0:
                 raise ModopsError("invalid Skyrim PID in single-launch receipt")
-            self.game_pids.add(pid)
+        fresh = set(pids) - self.game_pids - {c["pid"] for c in self.wer_clones}
+        if fresh and self.game_pids:
+            clones = self._wer_clone_records(fresh)
+            if clones is not None:
+                self.wer_clones.extend(clones)
+                print("[launch] WER dump clone of the game observed (crash evidence): "
+                      + json.dumps(clones, ensure_ascii=True, default=str))
+                fresh = set()
+        self.game_pids.update(fresh)
         if len(self.game_pids) > 1:
             detail = ""
             try:
@@ -2671,7 +2709,8 @@ class GameLaunchBudget:
 
     def record(self):
         return {"launch_attempts": self.launch_attempts,
-                "game_pids": sorted(self.game_pids)}
+                "game_pids": sorted(self.game_pids),
+                "wer_clones": list(self.wer_clones)}
 
 
 def game_save_backup(ctx):
