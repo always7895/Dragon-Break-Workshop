@@ -681,8 +681,28 @@ def _run_bodyslide_merge(ctx, config, *, execute, runner=None):
                     "mesh_count": sum(Path(r).suffix.casefold() == ".nif" for r in files),
                     "added_count": len(added), "receipt": str(receipt_path)}
     except (ValueError, OSError, subprocess.SubprocessError) as exc:
+        if isinstance(exc, subprocess.SubprocessError):
+            # A hung or crashing CLI is a failed generation: keep FAILED evidence, never raise.
+            reason = ("SUBPROCESS_TIMEOUT" if isinstance(exc, subprocess.TimeoutExpired)
+                      else type(exc).__name__)
+            _write_body_failure_evidence(ctx, config, reason, str(exc))
+            return {"status": "FAILED", "reason": reason + ": " + str(exc),
+                    "mesh_count": 0, "added_count": 0}
         return {"status": "UNVERIFIED", "reason": type(exc).__name__ + ": " + str(exc),
                 "mesh_count": 0, "added_count": 0}
+
+
+def _write_body_failure_evidence(ctx, config, reason, detail):
+    """Record a failed BodySlide merge beside the MO2 work tree; never raises."""
+    try:
+        path = ctx.mo2 / "modops" / "bodyslide-merge-failed.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        _modops().write_json(path, {"status": "FAILED", "reason": reason, "detail": detail,
+                                    "output_mod": config.get("output_mod"),
+                                    "preset": config.get("preset"),
+                                    "timeout_seconds": config.get("timeout_seconds", 1800)})
+    except OSError:
+        pass
 
 
 def build_pipeline_status(ctx, config, *, execute=False, publish=True,
