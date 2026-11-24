@@ -146,8 +146,11 @@ def wait_for_log(hooks, log_path, success, failure, deadline, *, poll_seconds=5,
 COMPLETION_DIALOGS = {
     "texgen": {"instruction_regex": r"Exit TexGen(?:, zip and exit)?, check log or restart\?",
                "buttons": ("Exit TexGen",)},
-    "dyndolod": {"instruction_regex": r"Exit DynDOLOD(?:, zip and exit)?, check log or restart\?",
-                 "buttons": ("Save and Exit", "Exit DynDOLOD")},
+    "dyndolod": {"instruction_regex": (
+                     r"(?:Exit DynDOLOD(?:, zip and exit)?, check log or restart\?|"
+                     r"Save DynDOLOD plugins, save plugins and zip output, exit DynDOLOD without saving, check the log\?)"
+                 ),
+                 "buttons": ("Save and Exit", "Save & Exit", "Exit DynDOLOD")},
 }
 _UNSAFE_BUTTON = re.compile(r"(?i)zip|check log|restart|ignore|cancel|close")
 

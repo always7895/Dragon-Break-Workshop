@@ -14,8 +14,8 @@ from pathlib import Path
 
 import modops_vision
 
-UI_BUDGET_S = 230.0
-JUDGE_RESULT_TIMEOUT_S = 150.0
+UI_BUDGET_S = 420.0
+JUDGE_RESULT_TIMEOUT_S = 360.0
 CLOSE_POLLS = 3
 SKILLS_ENTER_ATTEMPTS = 2
 SKILLS_OPEN_POLLS = 14
@@ -866,6 +866,15 @@ def run_ui_checks(sender, native, capture, *, judge=modops_vision.judge,
                 result["navigation"].append({"step":"mcm-page-settle",**settle_info})
                 break
             if selection == "mod_unselected":
+                tap("Down")
+                sleep(.2)
+            elif (selection is None and isinstance(answer, dict)
+                  and answer.get("reason") == "VISION_LOW_CONFIDENCE"):
+                raw_choice = (answer.get("answer") or {}).get("choice")
+                if raw_choice in ("error", "wrong"):
+                    break
+                if _native_state(sender, native).get("journal_menu_open") is not True:
+                    break
                 tap("Down")
                 sleep(.2)
             else:

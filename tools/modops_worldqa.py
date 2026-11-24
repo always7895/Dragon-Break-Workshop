@@ -2137,6 +2137,16 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive,
                                "pitch": framed["pitch"], "third_person": framed["third_person"]}
         return framed
 
+    def _is_pine_fringe_pocket(los):
+        """Treat the known Riverwood combat-camera pine-fringe pocket as obstructed."""
+        if not isinstance(los, dict):
+            return False
+        cx, cy = los.get("camera_x"), los.get("camera_y")
+        if any(type(v) not in (int, float) or isinstance(v, bool) or not math.isfinite(v)
+               for v in (cx, cy)):
+            return False
+        return cx < QA_SPOT["x"] - 650.0 and abs(cy - QA_SPOT["y"]) < 80.0
+
     def clear_camera_view(tag):
         """Native line-of-sight guard before a judged shot (T43).
 
@@ -2160,7 +2170,10 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive,
             if reply.get("los_checked") is not True:
                 record["unavailable"] = True
                 break
-            if los["los_head_clear"] is True and los["los_feet_clear"] is True:
+            fringe = _is_pine_fringe_pocket(los)
+            if fringe:
+                los["foliage_fringe"] = True
+            if los["los_head_clear"] is True and los["los_feet_clear"] is True and not fringe:
                 record["clear"] = True
                 break
             if step >= CAMERA_CLEAR_MAX_STEPS:
@@ -2281,6 +2294,8 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive,
                     elif name == "draw_sword":
                         current = set_weapon_drawn(current, drawn=True)
                     elif name in ("light_attacks", "power_attack", "block", "flames"):
+                        if pin_camera and name in CAMERA_JUDGED_GROUPS:
+                            clear_camera_view(name)
                         row["aim"] = aim_safely()
                         # A flames rerun after a lost foreground starts with the spell already equipped.
                         left_ready = current.get("left_empty") is True or (
@@ -6129,7 +6144,7 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
                 if isinstance(job, dict):
                     return job
                 try:
-                    return job.result(timeout=150)
+                    return job.result(timeout=360)
                 except Exception as exc:
                     return {"status": "UNVERIFIED", "reason": "JUDGE_" + type(exc).__name__ + ":" + what}
             res["ui_qa"] = modops_uiqa.run_ui_checks(

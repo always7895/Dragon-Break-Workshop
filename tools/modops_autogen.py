@@ -62,6 +62,30 @@ STAGED_TOOL_DIR = "dyndolod-standalone"
 _KEEP_STAGED = (".ini",)
 
 
+def _ensure_dyndolod_wizard_ini(staged_dir: Path):
+    """Ensure a staged DynDOLOD_SSE.ini opens DynDOLOD Wizard (Wizard=1, Expert=0)."""
+    ini = Path(staged_dir) / "Edit Scripts" / "DynDOLOD" / "DynDOLOD_SSE.ini"
+    if not ini.is_file():
+        return
+    try:
+        text = ini.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return
+    updated, changed = [], False
+    newline = "\r\n" if "\r\n" in text else "\n"
+    for line in text.splitlines(keepends=True):
+        stripped = line.strip()
+        if re.match(r"(?i)^Wizard\s*=\s*0\b", stripped):
+            line = "Wizard=1" + newline
+            changed = True
+        elif re.match(r"(?i)^Expert\s*=\s*1\b", stripped):
+            line = "Expert=0" + newline
+            changed = True
+        updated.append(line)
+    if changed:
+        ini.write_text("".join(updated), encoding="utf-8", newline="")
+
+
 def stage_standalone_tool(ctx, exe):
     """Copy the DynDOLOD/TexGen folder outside the game data tree and return the staged exe.
 
@@ -85,6 +109,7 @@ def stage_standalone_tool(ctx, exe):
             continue
         dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(src, dst)
+    _ensure_dyndolod_wizard_ini(target)
     return target / exe.name
 
 
@@ -552,6 +577,17 @@ def choose_preset(automation, free_ram_gb):
     return "High" if (free_ram_gb or 0) >= high_ram else "Medium"
 
 
+def xlodgen_supports_terrain(exe_path):
+    """True unless the xEdit/xLODGen binary has TfrmLODGen/cbObjectsLOD without Terrain LOD."""
+    try:
+        data = Path(exe_path).read_bytes()
+    except OSError:
+        return False
+    if b"TfrmLODGen" not in data and b"cbObjectsLOD" not in data:
+        return True
+    return b"cbTerrain" in data or b"Terrain LOD" in data
+
+
 def prepare_xlodgen(ctx, ensure_xedit):
     """xLODGen is a renamed xEdit: copy the verified pinned executable under its documented name."""
     xedit = Path(ensure_xedit(ctx))
@@ -582,11 +618,14 @@ def ui_steps(tool, preset, worldspaces):
         return {"setup_steps": [dict(MODULE_SELECTION)] + select,
                 "start_steps": [{"op": "click", "id": "Button" + preset, "name": preset,
                                  "window": "DynDOLOD Wizard", "timeout": 600}],
-                "finish_steps": [{"op": "click", "name": "Save and Exit"}]}
+                "finish_steps": [{"op": "click", "name": "Save and Exit",
+                                  "fallbacks": ["Save & Exit", "Exit DynDOLOD"]}]}
     if tool == "xlodgen":
-        select = [{"op": "check", "name": w, "state": True, "optional": w != worldspaces[0]}
+        select = [{"op": "check", "name": w, "state": True, "window": "LODGen Options",
+                   "optional": w != worldspaces[0], "timeout": 1800 if w == worldspaces[0] else 10}
                   for w in worldspaces]
-        return {"setup_steps": select, "start_steps": [{"op": "click", "name": "Generate"}],
+        return {"setup_steps": [dict(MODULE_SELECTION)] + select,
+                "start_steps": [{"op": "click", "name": "Generate"}],
                 "finish_steps": [{"op": "click", "name": "Save and Exit"}]}
     return {"setup_steps": [dict(MODULE_SELECTION)],
             "start_steps": [{"op": "click", "id": "Start", "name": "Start", "fallbacks": ["&Start"],
@@ -652,6 +691,28 @@ def build_lod_tools(ctx, automation, paths, work: Path, preset):
     return tools
 
 
+def _reusable_tool_output(mods: Path, tool, fingerprint: str):
+    """Return existing mod_name when its .modops-autogen.json matches this fingerprint and tool."""
+    mod_name = resolve_output_mod(mods, tool["output_mod"])
+    folder = mods / mod_name
+    receipt_path = folder / ".modops-autogen.json"
+    if not folder.is_dir() or not receipt_path.is_file():
+        return None
+    receipt = read_state(receipt_path)
+    if (receipt.get("schema") != "modops.lod-auto.v1"
+            or receipt.get("input_fingerprint") != fingerprint
+            or receipt.get("tool") != tool["key"]):
+        return None
+    try:
+        has_other = any(
+            p.is_file() and p.name != ".modops-autogen.json"
+            for p in folder.rglob("*")
+        )
+    except OSError:
+        return None
+    return mod_name if has_other else None
+
+
 def autogen_lod(ctx, spec, hooks: Hooks, *, snapshot, restore, ensure_xedit, free_ram_gb=None,
                 execute=True):
     """Generate TexGen, xLODGen and DynDOLOD output unattended. Returns a status dict."""
@@ -662,8 +723,13 @@ def autogen_lod(ctx, spec, hooks: Hooks, *, snapshot, restore, ensure_xedit, fre
     mods = ctx.mo2 / "mods"
     state_path = ctx.profile_dir / "modops-lod-auto.json"
     state = read_state(state_path)
-    bases = [t["output_mod"] for t in DEFAULT_TOOLS.values()]
-    present = all((mods / resolve_output_mod(mods, b)).is_dir() for b in bases)
+    xlod_state = (state.get("tools") or {}).get("xlodgen") or {}
+    xlod_preserved = xlod_state.get("status") == "PRESERVED_PREBUILT"
+    required_tools = [k for k in LOD_TOOL_ORDER if not (k == "xlodgen" and xlod_preserved)]
+    present = all((mods / resolve_output_mod(mods, DEFAULT_TOOLS[k]["output_mod"])).is_dir()
+                  for k in required_tools)
+    if xlod_preserved and xlod_state.get("mod"):
+        present = present and (mods / xlod_state["mod"]).is_dir()
     if state.get("input_fingerprint") == fingerprint and present and state.get("status") == "CURRENT":
         return {"status": "CURRENT", "fingerprint": fingerprint}
     if state.get("input_fingerprint") == fingerprint and state.get("status") in REJECTED_STATES:
@@ -718,24 +784,54 @@ def autogen_lod(ctx, spec, hooks: Hooks, *, snapshot, restore, ensure_xedit, fre
     result = {"status": "RUNNING", "fingerprint": fingerprint, "preset": preset, "tools": {}}
     try:
         built = build_lod_tools(ctx, automation, paths, work, preset)
+        skip_reasons = {}
+        for tool in built:
+            key = tool["key"]
+            if key == "xlodgen" and not xlodgen_supports_terrain(tool["exe"]):
+                existing_mod = resolve_output_mod(mods, tool["output_mod"])
+                skip_reasons[key] = (
+                    "PRESERVED_PREBUILT",
+                    existing_mod if (mods / existing_mod).is_dir() else None,
+                )
+            else:
+                reused_mod = _reusable_tool_output(mods, tool, fingerprint)
+                if reused_mod is not None:
+                    skip_reasons[key] = ("REUSED_CURRENT", reused_mod)
         for index, tool in enumerate(built):
+            key = tool["key"]
+            if key in skip_reasons:
+                kind, mod_name = skip_reasons[key]
+                if kind == "PRESERVED_PREBUILT":
+                    result["tools"][key] = {
+                        "status": "PRESERVED_PREBUILT",
+                        "reason": "XEDIT_NO_TERRAIN_LOD",
+                        "mod": mod_name,
+                    }
+                else:
+                    register_fresh_output(ctx, mod_name, "lod", state_path, fingerprint)
+                    result["tools"][key] = {
+                        "evidence": "REUSED_CURRENT",
+                        "mod": mod_name,
+                        "reused": True,
+                    }
+                continue
             tool["output_dir"].mkdir(parents=True, exist_ok=True)
             # A leftover default output folder of the staged tool would be mistaken for this run.
             if tool.get("native_output_dir"):
                 shutil.rmtree(tool["native_output_dir"], ignore_errors=True)
-            # Tools that already regenerated in this go keep their fresh output visible; the
-            # old output of this tool and of every later one is hidden from the VFS.
-            pending = built[index:]
+            # Tools that already regenerated (or are preserved/reused) keep their output visible;
+            # the old output of this tool and of every later tool that will run is hidden from the VFS.
+            pending = [t for t in built[index:] if t["key"] not in skip_reasons]
             with LodOutputsHidden(ctx.profile_dir, hidden_outputs(pending)) as hidden:
                 tool["hidden_outputs"] = list(hidden.hidden)
-                evidence = run_gui_tool(hooks, tool, evidence_path=work / f"{tool['key']}-evidence.json")
+                evidence = run_gui_tool(hooks, tool, evidence_path=work / f"{key}-evidence.json")
             evidence["hidden_outputs"] = tool["hidden_outputs"]
             installed = install_output(
                 ctx, snapshot, restore, produced_output_dir(tool),
                 resolve_output_mod(mods, tool["output_mod"]),
                 schema="modops.lod-auto.v1", fingerprint=fingerprint,
-                extra={"tool": tool["key"], "preset": preset})
-            result["tools"][tool["key"]] = {"evidence": evidence["status"], **installed}
+                extra={"tool": key, "preset": preset})
+            result["tools"][key] = {"evidence": evidence["status"], **installed}
             register_fresh_output(ctx, installed["mod"], "lod", state_path, fingerprint)
     except (AutogenError, OSError) as exc:
         # OSError includes a failed modlist restore: recorded, and repaired by restore_stale on

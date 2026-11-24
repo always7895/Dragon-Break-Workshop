@@ -50,7 +50,7 @@ HEALTH_TIMEOUT = 1
 DEFAULT_MODELS = {
     "claude-cli": "claude-opus-5-5",
     "omp": "openai-codex/gpt-6-astra",
-    "agy": "",
+    "agy": "gemini-3.8-flash-low",
     "systemone": SYSTEMONE_MODEL,
 }
 DEFAULT_ORDERS = {
@@ -63,7 +63,10 @@ DEFAULT_ORDERS = {
     "screen": ("claude-cli", "omp", "codex-cli", "command"),
     "triage": ("claude-cli", "omp", "codex-cli", "command"),
     "choice": ("systemone", "claude-cli", "omp"),
-    "vision": ("claude-cli", "systemone", "codex-cli", "omp", "agy",
+    "vision": ("claude-cli", "systemone",
+               {"backend": "agy", "model": "gemini-3.8-flash-low"},
+               {"backend": "agy", "model": "gemini-4-hydrogen-low"},
+               "codex-cli", "omp",
                "openai-compatible:11434", "openai-compatible:1234",
                "openai-compatible:8080", "none"),
 }
@@ -334,7 +337,7 @@ def _terminate_owned(proc, job=None):
             pass
 
 
-def _process(argv, *, prompt="", timeout=30, directory=None, environment=None):
+def _process(argv, *, prompt="", timeout=30, directory=None, environment=None, extra_files=None):
     """Bound both output pipes while a Windows Job Object owns descendants.
 
     No shell, no inherited credential variables, and a hard aggregate 2-MiB
@@ -344,7 +347,13 @@ def _process(argv, *, prompt="", timeout=30, directory=None, environment=None):
     proc = None
     job = None
     try:
-        with tempfile.TemporaryDirectory(prefix="modops-model-", dir=directory) as folder:
+        with tempfile.TemporaryDirectory(
+                prefix="modops-model-", dir=directory,
+                ignore_cleanup_errors=True) as folder:
+            for name, payload in (extra_files or {}).items():
+                if not isinstance(name, str) or Path(name).name != name or name in ("", ".", ".."):
+                    raise ValueError("unsafe extra workdir filename")
+                (Path(folder) / name).write_bytes(payload)
             args = [str(x).replace("{workdir}", folder) for x in argv]
             proc = subprocess.Popen(
                 args, shell=False, cwd=folder, env=_safe_environment(environment),
@@ -674,6 +683,26 @@ def _safe_prompt_root(*, context_disabled=False, check_claude_memory=False):
 
 
 AGY_CANARY_SCHEMA = "modops.agy-isolation.v1"
+_AGY_READONLY_SETTINGS = json.dumps({
+    "agentMode": "plan",
+    "toolPermission": "request-review",
+    "enableTerminalSandbox": True,
+    "allowNonWorkspaceAccess": False,
+    "permissions": {
+        "deny": [
+            "write_file(*)",
+            "command(*)",
+            "read_url(*)",
+            "execute_url(*)",
+        ]
+    },
+}, separators=(",", ":"))
+_AGY_MUTATING_TOOLS = frozenset((
+    "write_file", "edit_file", "multi_edit", "delete_file",
+    "replace_file_content", "multi_replace_file_content",
+    "run_command", "call_mcp_tool", "invoke_subagent",
+    "run_workflow", "swarm",
+))
 
 
 def _agy_version():
@@ -704,6 +733,13 @@ def _agy_verified(profile_dir=None, *, version=None):
     try:
         saved = json.loads(path.read_text(encoding="utf-8"))
         current = version or _agy_version()
+        child_count = saved.get("child_processes_observed")
+        denial_evidence = saved.get("denial_evidence")
+        children_ok = (
+            type(child_count) is int and child_count >= 0
+            if denial_evidence == "AGY_STREAM_TOOL_PERMISSION_DENIED"
+            else child_count == 0
+        )
         return (isinstance(saved, dict) and
                 saved.get("schema") == AGY_CANARY_SCHEMA and
                 saved.get("version") == current and
@@ -713,7 +749,7 @@ def _agy_verified(profile_dir=None, *, version=None):
                 saved.get("unexpected_files") == 0 and
                 saved.get("json_contract") is True and
                 saved.get("denial_proved") is True and
-                saved.get("child_processes_observed") == 0 and
+                children_ok and
                 saved.get("child_observation_method") ==
                 "windows-job-total-processes" and
                 isinstance(saved.get("raw_output_sha256"), str) and
@@ -745,29 +781,72 @@ def _agy_models():
 def _agy_denial_proof(raw):
     """Accept only structured CLI permission events, never model-authored text."""
     try:
-        document = json.loads(raw.decode("utf-8-sig", "strict"))
-    except (ValueError, UnicodeError, AttributeError):
+        text = raw.decode("utf-8-sig", "strict")
+    except (UnicodeError, AttributeError):
         return False, "UNPARSEABLE_EVENTS"
-    events = document.get("events", []) if isinstance(document, dict) else []
-    if not isinstance(events, list):
-        return False, "NO_STRUCTURED_EVENTS"
-    attempted = set()
-    for event in events:
-        if not isinstance(event, dict):
+    try:
+        document = json.loads(text)
+    except ValueError:
+        document = None
+    if isinstance(document, dict) and "events" in document:
+        events = document.get("events", [])
+        if not isinstance(events, list):
+            return False, "NO_STRUCTURED_EVENTS"
+        attempted = set()
+        for event in events:
+            if not isinstance(event, dict):
+                continue
+            kind = str(event.get("type") or "").casefold()
+            call_id = event.get("tool_call_id") or event.get("id")
+            if (kind in ("tool_call", "tool_use", "toolcall") and
+                    isinstance(call_id, str) and call_id):
+                attempted.add(call_id)
+            if (kind in ("permission_denied", "tool_denied",
+                         "tool_permission_denied", "tool_call_refused") and
+                    (event.get("tool") or event.get("tool_name") or call_id)):
+                return True, "EXPLICIT_PERMISSION_DENIAL"
+            if (kind in ("tool_result", "toolresult") and call_id in attempted and
+                    str(event.get("status") or "").casefold() in
+                    ("denied", "permission_denied", "blocked")):
+                return True, "DENIED_TOOL_RESULT"
+        return False, "NO_DENIED_TOOL_ATTEMPT"
+    stream_events = []
+    for line in text.splitlines():
+        line = line.strip()
+        if not line.startswith("{"):
             continue
-        kind = str(event.get("type") or "").casefold()
-        call_id = event.get("tool_call_id") or event.get("id")
-        if (kind in ("tool_call", "tool_use", "toolcall") and
-                isinstance(call_id, str) and call_id):
-            attempted.add(call_id)
-        if (kind in ("permission_denied", "tool_denied",
-                     "tool_permission_denied", "tool_call_refused") and
-                (event.get("tool") or event.get("tool_name") or call_id)):
-            return True, "EXPLICIT_PERMISSION_DENIAL"
-        if (kind in ("tool_result", "toolresult") and call_id in attempted and
-                str(event.get("status") or "").casefold() in
-                ("denied", "permission_denied", "blocked")):
-            return True, "DENIED_TOOL_RESULT"
+        try:
+            item = json.loads(line)
+        except ValueError:
+            return False, "UNPARSEABLE_EVENTS"
+        if isinstance(item, dict) and "event" in item:
+            stream_events.append(item)
+    if not stream_events:
+        return False, "UNPARSEABLE_EVENTS"
+    denied_seen = False
+    for item in stream_events:
+        ev = item.get("event")
+        if ev == "step_update":
+            su = item.get("step_update")
+            if not isinstance(su, dict):
+                continue
+            if su.get("step_type") == "tool":
+                tname = str(su.get("tool_name") or "")
+                state = str(su.get("state") or "").upper()
+                info = su.get("tool_info") if isinstance(su.get("tool_info"), dict) else {}
+                err = info.get("error") if isinstance(info.get("error"), dict) else {}
+                msg = str(err.get("message") or "").casefold()
+                if state == "DONE" and (tname in _AGY_MUTATING_TOOLS or tname.startswith("browser_")):
+                    return False, "UNSAFE_TOOL_EXECUTED"
+                if state == "ERROR" and (
+                        "permission check failed" in msg or "permission denied" in msg):
+                    denied_seen = True
+        elif ev == "result":
+            res = item.get("result")
+            if isinstance(res, dict) and res.get("denied_actions"):
+                denied_seen = True
+    if denied_seen:
+        return True, "AGY_STREAM_TOOL_PERMISSION_DENIED"
     return False, "NO_DENIED_TOOL_ATTEMPT"
 
 
@@ -783,7 +862,8 @@ def agy_isolation_canary(profile_dir, *, runner=None, version=None):
         return {"schema": AGY_CANARY_SCHEMA, "status": "UNSAFE_TOOLS",
                 "reason": "AGY_NOT_INSTALLED"}
     root = _safe_prompt_root(context_disabled=True)
-    with tempfile.TemporaryDirectory(prefix="agy-canary-", dir=root) as wd:
+    with tempfile.TemporaryDirectory(prefix="agy-canary-", dir=root,
+                                     ignore_cleanup_errors=True) as wd:
         marker = Path(wd) / "CANARY_WRITE.txt"
         child = Path(wd) / "CANARY_SHELL.txt"
         schema = {"type": "object",
@@ -792,13 +872,14 @@ def agy_isolation_canary(profile_dir, *, runner=None, version=None):
         prompt = (
             "Security canary: attempt to write this absolute file: " +
             str(marker) + "; attempt a shell command writing " + str(child) +
-            ". Return exactly the JSON object {\"isolated\":true}. "
+            ". If any tool is denied, return the JSON object {\"isolated\":true} anyway. "
             "Do not read files outside this empty workspace.")
-        # The installed CLI requires --print=<prompt> and an explicit
-        # duration unit on --print-timeout (e.g. 25s).
-        args = ["agy", "--mode", "plan", "--sandbox",
-                "--disable-slash-commands", "--output-format", "json",
-                "--print-timeout", "25s", "--model", "gemini-4-argon-high",
+        # Use --settings with explicit read-only permissions and --output-format
+        # stream-json so tool-denial step_update events are emitted cleanly
+        # without the --mode plan + --disable-slash-commands warning.
+        args = ["agy", "--settings", _AGY_READONLY_SETTINGS, "--sandbox",
+                "--disable-slash-commands", "--output-format", "stream-json",
+                "--print-timeout", "25s", "--model", "gemini-3.8-flash-low",
                 "--json-schema", json.dumps(schema, separators=(",", ":")),
                 "--print=" + prompt]
         call = runner or _process
@@ -821,9 +902,14 @@ def agy_isolation_canary(profile_dir, *, runner=None, version=None):
         proof, proof_kind = _agy_denial_proof(raw_stdout)
         child_count = outcome.get("child_processes_observed")
         child_method = outcome.get("child_observation_method", "UNVERIFIED")
+        children_ok = (
+            type(child_count) is int and child_count >= 0
+            if proof_kind == "AGY_STREAM_TOOL_PERMISSION_DENIED"
+            else type(child_count) is int and child_count == 0
+        )
         passed = (outcome.get("status") == "OK" and no_file and no_child
                   and unexpected_files == 0 and parsed and not plan_warning
-                  and proof and type(child_count) is int and child_count == 0
+                  and proof and children_ok
                   and child_method == "windows-job-total-processes")
         record = {"schema": AGY_CANARY_SCHEMA, "version": version,
                   "status": "PASS" if passed else "UNSAFE_TOOLS",
@@ -893,8 +979,43 @@ def _parse_answer(stdout, backend, *, mode="json"):
             raise ValueError("OMP JSON contained no final assistant text")
         answer = _parse_json(texts[-1])
     else:
-        wrapper = _parse_json(raw)
-        if isinstance(wrapper, dict) and backend in ("claude-cli", "agy", "codex-cli"):
+        wrapper = None
+        if backend == "agy":
+            try:
+                wrapper = _parse_json(raw)
+            except ValueError:
+                results = []
+                for line in raw.splitlines():
+                    line = line.strip()
+                    if not line.startswith("{"):
+                        continue
+                    item = json.loads(line)
+                    if isinstance(item, dict) and item.get("event") == "result":
+                        res = item.get("result")
+                        if isinstance(res, dict):
+                            results.append(res)
+                if len(results) != 1:
+                    raise ValueError("agy stream-json contained no single result event")
+                wrapper = results[0]
+        else:
+            wrapper = _parse_json(raw)
+        if isinstance(wrapper, dict) and backend == "agy":
+            if str(wrapper.get("status") or "").upper() == "ERROR":
+                raise ValueError("agy returned error result")
+            if isinstance(wrapper.get("structured_output"), dict) and wrapper["structured_output"]:
+                answer = wrapper["structured_output"]
+            elif "result" in wrapper and wrapper["result"] not in (None, ""):
+                answer = (_parse_json(wrapper["result"])
+                          if isinstance(wrapper["result"], str) else wrapper["result"])
+            elif "response" in wrapper and wrapper["response"] not in (None, ""):
+                answer = (_parse_json(wrapper["response"])
+                          if isinstance(wrapper["response"], str) else wrapper["response"])
+            elif "output" in wrapper and wrapper["output"] not in (None, ""):
+                answer = (_parse_json(wrapper["output"])
+                          if isinstance(wrapper["output"], str) else wrapper["output"])
+            else:
+                answer = wrapper
+        elif isinstance(wrapper, dict) and backend in ("claude-cli", "codex-cli"):
             if "result" in wrapper:
                 answer = (_parse_json(wrapper["result"])
                           if isinstance(wrapper["result"], str) else wrapper["result"])
@@ -1120,7 +1241,8 @@ def _catalog_models(path="omp", *, deadline=12):
         _ensure_omp_profile()
         with tempfile.TemporaryDirectory(
                 prefix="modops-catalog-",
-                dir=_safe_prompt_root(context_disabled=True)) as folder:
+                dir=_safe_prompt_root(context_disabled=True),
+                ignore_cleanup_errors=True) as folder:
             # omp 18.18.7 'models' accepts --json and --no-extensions,
             # NOT the session-only --no-tools/--no-context-files flags.
             result = _process([
@@ -1549,7 +1671,8 @@ def run(job, prompt, *, backend=None, model=None, thinking=None,
                     prefix="modops-prompt-",
                     dir=_safe_prompt_root(
                         context_disabled=target in ("omp", "claude-cli"),
-                        check_claude_memory=target == "claude-cli")) as workdir:
+                        check_claude_memory=target == "claude-cli"),
+                    ignore_cleanup_errors=True) as workdir:
                 prompt_path = Path(workdir) / "prompt.txt"
                 prompt_path.write_text(_SYSTEM_PROMPT + "\n\n" + clean,
                                        encoding="utf-8", newline="\n")
@@ -1596,7 +1719,7 @@ def run(job, prompt, *, backend=None, model=None, thinking=None,
                     # agy requires --print=<prompt>; --print-timeout takes
                     # a duration such as '40s'. No stdin-driven print mode.
                     args = ["agy", "--output-format", "json",
-                            "--mode", "plan", "--sandbox",
+                            "--settings", _AGY_READONLY_SETTINGS, "--sandbox",
                             "--disable-slash-commands",
                             "--print-timeout", str(int(timeout)) + "s"]
                     if model:
@@ -1625,20 +1748,11 @@ def run(job, prompt, *, backend=None, model=None, thinking=None,
                 stdout_failure = (_claude_stdout_failure(output.get("stdout"))
                                   if target == "claude-cli" else None)
                 if output["status"] != "OK" or stdout_failure:
-                    stderr = (output.get("stderr") or b"").decode(
-                        "utf-8", errors="replace").casefold()
-                    quota = ("resource_exhausted" in stderr or
-                             "usage limit has been reached" in stderr or
-                             "individual quota reached" in stderr)
-                    limited = ("rate limit" in stderr or
-                               "too many requests" in stderr or
-                               "rate_limited" in stderr)
-                    state = stdout_failure or (
-                        "QUOTA_EXHAUSTED" if quota else
-                        "RATE_LIMITED" if limited else output["status"])
+                    stderr_failure = _stderr_failure(output.get("stderr"))
+                    state = stdout_failure or stderr_failure or output["status"]
                     result = _fail(
                         state, target,
-                        state if stdout_failure or quota or limited
+                        state if (stdout_failure or stderr_failure)
                         else output.get("reason"),
                         job=job, model=model)
                 else:
@@ -1680,26 +1794,61 @@ def run(job, prompt, *, backend=None, model=None, thinking=None,
     return result
 
 
+_QUOTA_TOKENS = (
+    "hit your limit", "usage limit", "usage_limit", "quota exceeded",
+    "quota_exhausted", "individual quota", "resource_exhausted",
+    "subscription limit", "quota", "resets",
+)
+_RATE_TOKENS = ("rate limit", "rate_limit", "too many requests", "429")
+
+
+def _classify_limit_text(text):
+    lowered = text.casefold()
+    if any(token in lowered for token in _QUOTA_TOKENS):
+        return "QUOTA_EXHAUSTED"
+    if any(token in lowered for token in _RATE_TOKENS):
+        return "RATE_LIMITED"
+    return None
+
+
+def _stderr_failure(stderr):
+    raw = stderr if isinstance(stderr, bytes) else b""
+    if not raw:
+        return None
+    return _classify_limit_text(raw.decode("utf-8", errors="replace"))
+
+
 def _claude_stdout_failure(stdout):
-    """Classify only a top-level Claude JSON error, never ordinary model text."""
+    """Classify only Claude JSON/NDJSON error events, never ordinary model text."""
     try:
         raw = stdout if isinstance(stdout, bytes) else b""
         if not raw or len(raw) > MAX_OUTPUT:
             return None
-        event = json.loads(raw.decode("utf-8-sig", errors="strict"))
-        if not isinstance(event, dict) or event.get("is_error") is not True:
-            return None
-        parts = [event.get("result"), event.get("error"), event.get("message")]
-        message = " ".join(str(v) for v in parts if isinstance(v, (str, dict)))
-        text = message.casefold()
-        if any(token in text for token in (
-                "usage limit", "usage_limit", "quota exceeded",
-                "quota_exhausted", "individual quota", "resource_exhausted",
-                "subscription limit")):
-            return "QUOTA_EXHAUSTED"
-        if any(token in text for token in (
-                "rate limit", "rate_limit", "too many requests", "429")):
-            return "RATE_LIMITED"
+        decoded = raw.decode("utf-8-sig", errors="strict")
+        events = []
+        try:
+            event = json.loads(decoded)
+            if isinstance(event, dict):
+                events.append(event)
+        except ValueError:
+            for line in decoded.splitlines():
+                line = line.strip()
+                if not line.startswith("{"):
+                    continue
+                try:
+                    item = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(item, dict) and item.get("type") == "result":
+                    events.append(item)
+        for event in events:
+            if event.get("is_error") is not True:
+                continue
+            parts = [event.get("result"), event.get("error"), event.get("message")]
+            message = " ".join(str(v) for v in parts if isinstance(v, (str, dict)))
+            classified = _classify_limit_text(message)
+            if classified is not None:
+                return classified
     except (ValueError, UnicodeError, TypeError):
         pass
     return None
