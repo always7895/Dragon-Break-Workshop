@@ -143,7 +143,7 @@ class SmokeTierTests(unittest.TestCase):
             with self.subTest(status=status):
                 report = modops._go_verify_record(args)
                 ctx = SimpleNamespace(_go_report=report,
-                                      _go_launch_budget=SimpleNamespace(launch_attempts=1, game_pids={1}))
+                                      _go_launch_budget=SimpleNamespace(launch_attempts=1, game_pids={1}, wer_clones=[]))
                 world = {"status": "PASS", "reason": "WORLD_PASS", "startup": {"status": "PASS"},
                          "profile_restored": True, "game_closed": True, "evidence": {},
                          "ime": {"status": "IME_CLOSED"}}

@@ -835,7 +835,7 @@ class PlayCrashSafety(unittest.TestCase):
                   "prune": {"ran": False}}
         self.ctx._go_report = report
         self.ctx._go_launch_budget = SimpleNamespace(
-            launch_attempts=1, game_pids={4242})
+            launch_attempts=1, game_pids={4242}, wer_clones=[])
         output = io.StringIO()
         with mock.patch.object(wq, "advisor_wanted", return_value=False), \
              mock.patch.object(wq, "world_qa", return_value=result), \
