@@ -27,6 +27,7 @@ from modops_gui_run import (AutogenError, Hooks, guard, install_output, read_sta
 PLUGIN_SUFFIXES = (".esp", ".esm", ".esl")
 REJECTED_STATES = ("ROLLED_BACK", "REJECTED")
 OUTPUT_RE = re.compile(r"(?i)^(dyndolod output|texgen output|xlodgen .*output|pgpatcher output)")
+CRLF = chr(13) + chr(10)
 LOD_TOOL_ORDER = ("texgen", "xlodgen", "dyndolod")
 DYNDOLOD_STANDALONE_MODID = 68518
 DYNDOLOD_RESOURCES_MODID = 52897
@@ -94,6 +95,86 @@ def mo2_launcher(ctx):
 def default_hooks(ctx):
     from modops_uia import UiaPowerShell
     return Hooks(launch=mo2_launcher(ctx), uia=UiaPowerShell())
+
+
+def output_row_matches(name, base):
+    """True when a modlist row names the output folder of `base` (also run-suffixed ones)."""
+    low, key = str(name).casefold(), base.casefold()
+    return low == key or low.startswith(key + " - ")
+
+
+def hidden_outputs(tools):
+    """Output mod bases a run must not see. `tools` holds tool keys (default names) or built
+    tool dicts, whose output_mod already carries catalogue overrides."""
+    return [t["output_mod"] if isinstance(t, dict) else DEFAULT_TOOLS[t]["output_mod"]
+            for t in tools]
+
+
+def _worldqa_sidecars(path):
+    import modops_worldqa as wq
+    return wq._sidecars(Path(path))
+
+
+class LodOutputsHidden:
+    """Disable the previous LOD output rows in modlist.txt while one generator runs.
+
+    Backs up modlist.txt and plugins.txt next to the files (worldqa ProfileFile sidecars, so
+    restore_stale_overrides repairs a killed run at the start of the next go) and restores
+    the original bytes on exit, even after an error. Nothing is deleted: the old outputs stay on
+    disk until install_output replaces them.
+    """
+
+    def __init__(self, profile_dir, bases):
+        self.profile_dir = Path(profile_dir)
+        self.bases = list(bases)
+        self.hidden = []
+        self._files = []
+
+    def _render(self, text):
+        out = []
+        for line in text.splitlines(keepends=True):
+            body = line.rstrip(CRLF)
+            if body.startswith("+") and any(output_row_matches(body[1:], b) for b in self.bases):
+                self.hidden.append(body[1:])
+                line = "-" + line[1:]
+            out.append(line)
+        return "".join(out).encode("utf-8")
+
+    def __enter__(self):
+        import modops_worldqa as wq
+        owner = self
+
+        class _ModList(wq.ProfileFile):
+            def render(self, text):
+                return owner._render(text)
+
+        self._files = [_ModList(self.profile_dir / "modlist.txt"),
+                       wq.ProfileFile(self.profile_dir / "plugins.txt")]
+        entered = []
+        try:
+            for item in self._files:
+                item.__enter__()
+                entered.append(item)
+        except BaseException:
+            for item in reversed(entered):
+                item.__exit__(None, None, None)
+            raise
+        return self
+
+    def __exit__(self, *exc):
+        error = None
+        for item in reversed(self._files):
+            try:
+                item.__exit__(*exc)
+            except OSError as caught:
+                error = error or caught
+        if error is not None:
+            left = [str(f.path) for f in self._files
+                    if any(side.exists() for side in _worldqa_sidecars(f.path))]
+            print("[autogen] WARNING: modlist restore failed (" + str(error) + "); backup sidecar left "
+                  "for " + ", ".join(left or ["the profile"]) + "; the next go restores it")
+            raise error
+        return False
 
 
 def _plugins(folder: Path):
@@ -608,9 +689,16 @@ def autogen_lod(ctx, spec, hooks: Hooks, *, snapshot, restore, ensure_xedit, fre
     preset = choose_preset(automation, free_ram_gb)
     result = {"status": "RUNNING", "fingerprint": fingerprint, "preset": preset, "tools": {}}
     try:
-        for tool in build_lod_tools(ctx, automation, paths, work, preset):
+        built = build_lod_tools(ctx, automation, paths, work, preset)
+        for index, tool in enumerate(built):
             tool["output_dir"].mkdir(parents=True, exist_ok=True)
-            evidence = run_gui_tool(hooks, tool, evidence_path=work / f"{tool['key']}-evidence.json")
+            # Tools that already regenerated in this go keep their fresh output visible; the
+            # old output of this tool and of every later one is hidden from the VFS.
+            pending = built[index:]
+            with LodOutputsHidden(ctx.profile_dir, hidden_outputs(pending)) as hidden:
+                tool["hidden_outputs"] = list(hidden.hidden)
+                evidence = run_gui_tool(hooks, tool, evidence_path=work / f"{tool['key']}-evidence.json")
+            evidence["hidden_outputs"] = tool["hidden_outputs"]
             installed = install_output(
                 ctx, snapshot, restore, tool["output_dir"],
                 resolve_output_mod(mods, tool["output_mod"]),
@@ -618,7 +706,9 @@ def autogen_lod(ctx, spec, hooks: Hooks, *, snapshot, restore, ensure_xedit, fre
                 extra={"tool": tool["key"], "preset": preset})
             result["tools"][tool["key"]] = {"evidence": evidence["status"], **installed}
             register_fresh_output(ctx, installed["mod"], "lod", state_path, fingerprint)
-    except AutogenError as exc:
+    except (AutogenError, OSError) as exc:
+        # OSError includes a failed modlist restore: recorded, and repaired by restore_stale on
+        # the next go. Autogen never fails go.
         result.update(status="FAILED", error=str(exc))
         if getattr(exc, "ui_tree", None):
             result["ui_tree"] = exc.ui_tree

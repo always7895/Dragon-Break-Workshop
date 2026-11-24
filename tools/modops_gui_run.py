@@ -110,10 +110,18 @@ def _read_log_candidate(hooks, log_path):
     return hooks.read_text(target)
 
 
-def wait_for_log(hooks, log_path, success, failure, deadline, *, poll_seconds=5, process=None):
-    """Poll a log file (or resolver callable). Returns "SUCCESS", "FAILURE", "EXITED" or "TIMEOUT"."""
+DIALOG_POLL_SECONDS = 15
+
+
+def wait_for_log(hooks, log_path, success, failure, deadline, *, poll_seconds=5, process=None,
+                 dialog=None):
+    """Poll a log file (or resolver callable).
+
+    Returns "SUCCESS", "FAILURE", "DIALOG" (dialog() returned text), "EXITED" or "TIMEOUT".
+    """
     ok = re.compile(success, re.M) if success else None
     bad = re.compile(failure, re.M) if failure else None
+    next_dialog = hooks.now()
     while True:
         text = _read_log_candidate(hooks, log_path)
         if bad is not None and bad.search(text):
@@ -122,6 +130,10 @@ def wait_for_log(hooks, log_path, success, failure, deadline, *, poll_seconds=5,
             return "SUCCESS"
         if process is not None and process.poll() is not None:
             return "EXITED"
+        if dialog is not None and hooks.now() >= next_dialog:
+            next_dialog = hooks.now() + DIALOG_POLL_SECONDS
+            if dialog():
+                return "DIALOG"
         if hooks.now() >= deadline:
             return "TIMEOUT"
         hooks.sleep(poll_seconds)
@@ -195,10 +207,27 @@ def run_gui_tool(hooks, tool, *, evidence_path):
         steps = ([{"op": "wait_window"}] + list(tool.get("setup_steps", []))
                  + list(tool.get("start_steps", [])))
         run_ui(hooks, dict(base, steps=steps), label + " start")
+        seen = []
+        probe = getattr(hooks.uia, "dialog", None)
+
+        def dialog():
+            try:
+                text = probe(dict(base)) if callable(probe) else ""
+            except Exception:  # noqa: BLE001 (a failed advisory scan never aborts the run)
+                text = ""
+            if text:
+                seen.append(text)
+            return text
+
         outcome = wait_for_log(hooks, tool["log_path"], tool.get("success_regex"),
                                tool.get("failure_regex"), deadline, process=proc,
-                               poll_seconds=int(tool.get("poll_seconds", 5)))
+                               poll_seconds=int(tool.get("poll_seconds", 5)),
+                               dialog=dialog if callable(probe) else None)
         evidence["log_outcome"] = outcome
+        if outcome == "DIALOG":
+            # A tool message box is evidence, never answered (Ignore is not ours to press).
+            evidence["dialog"] = seen[-1]
+            raise AutogenError(f"TOOL_DIALOG: {label}: {seen[-1]}")
         if outcome != "SUCCESS":
             raise AutogenError(f"GENERATION_{outcome}: {label}")
         hooks.lease(label + " finish")

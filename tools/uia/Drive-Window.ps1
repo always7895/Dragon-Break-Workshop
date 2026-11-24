@@ -171,6 +171,39 @@ function Get-UiTree([string]$process) {
     return $rows
 }
 
+# A message box owned by the tool (class TMessageForm, or a modal window with Ignore, Abort,
+# Retry or "Exit <tool>" buttons). Returns its title and text, or "" when the window is no dialog.
+# It is only read, never clicked: Ignore must never be answered by automation.
+function Get-ToolDialogText($window) {
+    try {
+        $buttons = @()
+        foreach ($b in $window.FindAll([System.Windows.Automation.TreeScope]::Descendants,
+                 (New-Object System.Windows.Automation.PropertyCondition(
+                     [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+                     [System.Windows.Automation.ControlType]::Button)))) {
+            $buttons += [string]$b.Current.Name
+        }
+        # Only a Delphi message box or a modal window; the tool's main and progress windows
+        # (which may carry Abort or Exit buttons) are never dialogs.
+        $modal = $false
+        $wp = Use-Pattern $window ([System.Windows.Automation.WindowPattern]::Pattern)
+        if ($wp) { $modal = [bool]$wp.Current.IsModal }
+        $isDialog = ([string]$window.Current.ClassName -eq "TMessageForm") -or
+                    ($modal -and (@($buttons | Where-Object { $_ -match "^&?(Ignore|Abort|Retry)$|^Exit " }).Count -gt 0))
+        if (-not $isDialog) { return "" }
+        $texts = @()
+        foreach ($t in $window.FindAll([System.Windows.Automation.TreeScope]::Descendants,
+                 (New-Object System.Windows.Automation.PropertyCondition(
+                     [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+                     [System.Windows.Automation.ControlType]::Text)))) {
+            $name = [string]$t.Current.Name
+            if ($name) { $texts += $name }
+        }
+        return ([string]$window.Current.Name) + ": " + ($texts -join " ") + " [buttons: " + ($buttons -join ", ") + "]"
+    }
+    catch { return "" }
+}
+
 function Use-Pattern($element, $pattern) {
     $object = $null
     if ($element.TryGetCurrentPattern($pattern, [ref]$object)) { return $object }
@@ -199,7 +232,14 @@ foreach ($step in $spec.steps) {
     $stepDeadline = (Get-Date).AddSeconds($stepTimeout)
     $stepTitle = if ($step.window) { [string]$step.window } elseif ($step.title_regex) { [string]$step.title_regex } else { [string]$spec.title_regex }
     try {
-        if ($op -eq "wait_window") {
+        if ($op -eq "dialog") {
+            $entry.ok = $true
+            foreach ($w in @(Find-Windows ([string]$spec.process) "")) {
+                $text = Get-ToolDialogText $w
+                if ($text) { $entry.ok = $false; $entry.error = "tool dialog: " + $text; $ok = $false; break }
+            }
+        }
+        elseif ($op -eq "wait_window") {
             while ((Get-Date) -lt $stepDeadline) {
                 $found = @(Find-Windows ([string]$spec.process) $stepTitle)
                 if ($found.Count -gt 0) { $window = $found[0]; break }
@@ -249,6 +289,8 @@ foreach ($step in $spec.steps) {
                                 $window = $cand
                                 break
                             }
+                            $boxText = Get-ToolDialogText $cand
+                            if ($boxText) { $script:dialogText = $boxText; break }
                         }
                         catch {
                             continue

@@ -3509,9 +3509,16 @@ def run_autogen(ctx: Context, entries, ordered_mods):
     catalogue = load_json(ctx.catalogue)
     import modops_autogen as autogen
     from modops_gui_run import AutogenError
+    import modops_worldqa
+    # A killed LOD run may have left old outputs hidden in modlist.txt; repair before generating.
+    report = {}
+    try:
+        modops_worldqa.restore_stale_overrides(ctx.profile_dir)
+    except OSError as exc:  # autogen never fails go; the next go retries the repair
+        report["stale_restore_error"] = str(exc)
+        print(f"[autogen] WARNING: stale profile override not restored: {exc}")
     touched = False
     hooks = autogen.default_hooks(ctx)
-    report = {}
     build = catalogue.get("build_pipeline") or {}
     himbo = build.get("himbo")
     if isinstance(himbo, dict) and himbo.get("enabled") and isinstance(build.get("bodyslide"), dict):
