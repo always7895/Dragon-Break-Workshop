@@ -195,11 +195,12 @@ def question_parts(kind):
             ("language", language, language_choices, "all_zh"))
 
 
-def two_part_verdict(path, parts, *, judge, profile_dir=None):
+def two_part_verdict(path, parts, *, judge, profile_dir=None, report_only=()):
     """Ask each simple question separately (in parallel); PASS needs EVERY part to pass.
 
     Threshold stays the judge's own. Any confident wrong answer is FAIL, otherwise any
-    unverified part (low confidence, no backend) leaves the whole verdict UNVERIFIED."""
+    unverified part (low confidence, no backend) leaves the whole verdict UNVERIFIED.
+    Parts named in report_only are still asked and recorded but never decide the status."""
     started = time.monotonic()
 
     def ask(part):
@@ -215,7 +216,8 @@ def two_part_verdict(path, parts, *, judge, profile_dir=None):
                                                thread_name_prefix="judge-part") as pool:
         done = list(pool.map(ask, parts))
     results = dict(done)
-    verdicts = [v for _, v in done]
+    report_only = tuple(report_only or ())
+    verdicts = [v for k, v in done if k not in report_only]
     fails = [v for v in verdicts if v.get("status") == "FAIL"]
     bad = [v for v in verdicts if v.get("status") != "PASS"]
     if not bad:
@@ -227,22 +229,26 @@ def two_part_verdict(path, parts, *, judge, profile_dir=None):
         low = [v for v in bad if v.get("reason") == "VISION_LOW_CONFIDENCE"]
         if low:
             reason = "VISION_LOW_CONFIDENCE"
-    lead = (fails or bad or verdicts)[0]
+    lead = (fails or bad or verdicts or [v for _, v in done])[0]
     out = dict(lead)
     out.update(status=status, reason=reason, parts=results,
                elapsed_s=round(time.monotonic() - started, 3),
                backends=[{"part": k, "backend": v.get("backend"), "elapsed_s": v.get("elapsed_s")}
                          for k, v in done])
+    if report_only:
+        out["report_only"] = [{"part": k, "status": v.get("status"), "reason": v.get("reason")}
+                              for k, v in done if k in report_only]
     out["screenshot"] = str(path)
     return out
 
 
-def ui_verdict(frame, kind, *, judge=modops_vision.judge, profile_dir=None):
+def ui_verdict(frame, kind, *, judge=modops_vision.judge, profile_dir=None, report_only=()):
     path = (frame or {}).get("path") if isinstance(frame, dict) else None
     if not path:
         return {"status": "UNVERIFIED", "reason": "UI_SCREENSHOT_MISSING",
                 "backend": None, "model": None, "screenshot": None}
-    return two_part_verdict(path, question_parts(kind), judge=judge, profile_dir=profile_dir)
+    return two_part_verdict(path, question_parts(kind), judge=judge, profile_dir=profile_dir,
+                            report_only=report_only)
 
 
 CAMERA_PARTS = (
@@ -443,6 +449,9 @@ def merge_ui_results(first, second):
         merged["status"] = "UNVERIFIED"
         bad = first if first.get("status") not in ok else second
         merged["reason"] = bad.get("reason", "UI_SCREEN_OR_NATIVE_UNVERIFIED")
+    ro = list(first.get("report_only") or []) + list(second.get("report_only") or [])
+    if ro:
+        merged["report_only"] = ro
     merged["phases"] = [first.get("phase"), second.get("phase")]
     merged["phase"] = "all"
     return merged
@@ -495,8 +504,12 @@ def wait_hud_quiet(capture, guard, *, clock=time.monotonic, sleep=time.sleep,
 
 def run_ui_checks(sender, native, capture, *, judge=modops_vision.judge,
                   profile_dir=None, health_check=None, phase="all",
-                  clock=time.monotonic, sleep=time.sleep):
-    """Gather image/native proof, use only bounded safe known menus."""
+                  clock=time.monotonic, sleep=time.sleep,
+                  language_gating=True, mcm_gating=True):
+    """Gather image/native proof, use only bounded safe known menus.
+
+    language_gating=False makes the "language" part of every row report-only; mcm_gating=False
+    makes mcm_list and mcm_page report-only (smoke tier). Both are still judged and recorded."""
     hud_wait = (wait_hud_quiet(capture, sender.guard, clock=clock, sleep=sleep)
                 if phase in ("all", "menus") else None)
     start = clock()
@@ -507,6 +520,9 @@ def run_ui_checks(sender, native, capture, *, judge=modops_vision.judge,
         raise ValueError("phase must be all, menus or mcm")
     required = (MENU_PHASE_REQUIRED | MCM_PHASE_REQUIRED if phase == "all" else
                 MENU_PHASE_REQUIRED if phase == "menus" else MCM_PHASE_REQUIRED)
+    if not mcm_gating:
+        required = required - MCM_PHASE_REQUIRED
+    row_report_only = () if language_gating else ("language",)
     result["phase"] = phase
     if hud_wait is not None:
         result["hud_wait"] = hud_wait
@@ -533,7 +549,8 @@ def run_ui_checks(sender, native, capture, *, judge=modops_vision.judge,
     def judge_with_extra(frame, extra, name):
         """First frame judged; a low-confidence answer is re-judged on the extra frame that was
         captured right after the first one (judging never happens before the capture)."""
-        first = ui_verdict(frame, name, judge=judge, profile_dir=profile_dir)
+        first = ui_verdict(frame, name, judge=judge, profile_dir=profile_dir,
+                           report_only=row_report_only)
         extra_path = extra.get("path") if isinstance(extra, dict) else None
         if not (extra_path and extra_path != (frame or {}).get("path")):
             return first
@@ -541,9 +558,11 @@ def run_ui_checks(sender, native, capture, *, judge=modops_vision.judge,
         if not low:
             if not is_marginal(first):
                 return first
-            second = ui_verdict(extra, name, judge=judge, profile_dir=profile_dir)
+            second = ui_verdict(extra, name, judge=judge, profile_dir=profile_dir,
+                            report_only=row_report_only)
             return prefer_stronger(first, second, (frame or {}).get("path"), extra_path)
-        second = ui_verdict(extra, name, judge=judge, profile_dir=profile_dir)
+        second = ui_verdict(extra, name, judge=judge, profile_dir=profile_dir,
+                            report_only=row_report_only)
         out = dict(second)
         out["recheck"] = {"first_verdict": first, "first_screenshot": (frame or {}).get("path"),
                           "second_screenshot": extra_path, "threshold": modops_vision.THRESHOLD}
@@ -963,6 +982,16 @@ def run_ui_checks(sender, native, capture, *, judge=modops_vision.judge,
                         r["status"]="NATIVE_UNAVAILABLE"
                         r["native_reason"]=r["reason"]
         close_checks=[r for r in result["checks"] if r["name"].endswith("_closed")]
+        report_only=[]
+        for r in result["checks"]:
+            if not mcm_gating and r["name"] in MCM_PHASE_REQUIRED:
+                report_only.append({"name":r["name"],"status":r.get("status"),
+                                    "reason":r.get("reason") or (r.get("verdict") or {}).get("reason")})
+            for item in (r.get("verdict") or {}).get("report_only") or []:
+                report_only.append({"name":r["name"]+"."+str(item.get("part")),
+                                    "status":item.get("status"),"reason":item.get("reason")})
+        if report_only:
+            result["report_only"]=report_only
         if required.issubset(checked) and (close_checks or not required) and all(
                 r["status"]=="PASS" for r in close_checks):
             if exceptions:

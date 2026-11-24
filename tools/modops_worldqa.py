@@ -6191,6 +6191,9 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
             vision_listing = modops_models.detect(profile_dir=ctx.profile_dir)
             judge_frame = functools.partial(modops_vision.judge, listing=vision_listing)
             cam_groups = {g.get("name"): g for g in actions.get("groups", [])}
+            # S5: on the smoke size only, the language part and the MCM rows are report-only.
+            smoke_menu_report_only = ("language",) if smoke else ()
+            smoke_ui_flags = {"language_gating": not smoke, "mcm_gating": not smoke}
             # The photographs already exist: judge them while the game keeps moving on.
             import concurrent.futures
             vision_pool = concurrent.futures.ThreadPoolExecutor(
@@ -6203,7 +6206,8 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
                 for label in CAMERA_JUDGED_GROUPS}
             menu_job = vision_pool.submit(
                 ui_verdict, initial_menu_frame, "main_menu",
-                judge=judge_frame, profile_dir=ctx.profile_dir)
+                judge=judge_frame, profile_dir=ctx.profile_dir,
+                report_only=smoke_menu_report_only)
 
             def settle_vision(job, what):
                 if isinstance(job, dict):
@@ -6218,7 +6222,7 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
                     state["pid"], run_dir / (label + ".png"),
                     timeout=3, max_width=1280, max_bytes=3_000_000),
                 profile_dir=ctx.profile_dir, health_check=check,
-                judge=judge_frame, phase="menus")
+                judge=judge_frame, phase="menus", **smoke_ui_flags)
             res["camera_qa"] = {label: settle_vision(job, label) for label, job in camera_jobs.items()}
             res["main_menu_qa"] = settle_vision(menu_job, "main_menu")
             vision_pool.shutdown(wait=False)
@@ -6372,7 +6376,7 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
                     state["pid"], run_dir / (label + ".png"),
                     timeout=3, max_width=1600, max_bytes=2_900_000),
                 profile_dir=ctx.profile_dir, health_check=check,
-                judge=judge_frame, phase="mcm")
+                judge=judge_frame, phase="mcm", **smoke_ui_flags)
             res["ui_qa"] = modops_uiqa.merge_ui_results(res["ui_qa"], mcm_ui)
             if "CLOSE_UNVERIFIED" in mcm_ui.get("reason", ""):
                 if check():
@@ -6400,6 +6404,16 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
                 res["camera_warnings"] = camera_warnings
                 print("[world] WARNING: report-only camera verdicts: "
                       + ", ".join(f"{w['group']}={w['status']}" for w in camera_warnings))
+            smoke_report_only = []
+            for item in ((res.get("main_menu_qa") or {}).get("report_only") or []):
+                smoke_report_only.append({"name": "main_menu." + str(item.get("part")),
+                                          "status": item.get("status"), "reason": item.get("reason")})
+            smoke_report_only += list((res.get("ui_qa") or {}).get("report_only") or [])
+            smoke_report_only = [w for w in smoke_report_only if w.get("status") != "PASS"]
+            if smoke and smoke_report_only:
+                res["smoke_ui_report_only"] = smoke_report_only
+                print("[world] WARNING: report-only smoke UI verdicts: "
+                      + ", ".join(f"{w['name']}={w['status']}" for w in smoke_report_only))
             visual = [res.get("main_menu_qa"), (res.get("camera_qa") or {}).get(
                 modops_uiqa.CAMERA_GATING_GROUP), res.get("ui_qa")]
             extra = res.get("extra_actions") or {}
