@@ -296,6 +296,53 @@ def quarantine_outputs(ctx, mods):
     write_state(path, data)
 
 
+def unquarantine_outputs(ctx, mods):
+    """Drop generated outputs from modops-quarantine.json (a complete, consistent chain)."""
+    path = Path(ctx.profile_dir) / "modops-quarantine.json"
+    data = read_state(path)
+    keys = {str(m).casefold() for m in mods}
+    kept = {k: v for k, v in data.items() if str(k).casefold() not in keys}
+    if kept != data:
+        write_state(path, kept)
+
+
+PENDING_LOD_FILE = "modops-autogen-fresh.json"
+
+
+def write_pending_lod(ctx, rows):
+    """Record a newly generated LOD chain as pending: the next go enables it before verify."""
+    write_state(Path(ctx.profile_dir) / PENDING_LOD_FILE,
+                {"schema": "modops.autogen-fresh.v1", "rows": [dict(r) for r in rows]})
+
+
+def clear_pending_lod(ctx):
+    """The pending chain passed a verify (or was rolled back): forget it."""
+    try:
+        (Path(ctx.profile_dir) / PENDING_LOD_FILE).unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def load_pending_lod(ctx):
+    """Load a pending LOD chain into ctx._autogen_fresh so a crash or failed save-check rolls it back.
+
+    A chain that is no longer complete and consistent is never enabled: it is disabled,
+    quarantined and forgotten. Returns the registered rows.
+    """
+    data = read_state(Path(ctx.profile_dir) / PENDING_LOD_FILE)
+    rows = [r for r in (data.get("rows") or []) if isinstance(r, dict) and r.get("mod")]
+    if not rows:
+        return []
+    if not lod_chain_state(ctx)["complete"]:
+        disable_partial_lod_chain(ctx)
+        clear_pending_lod(ctx)
+        return []
+    for row in rows:
+        register_fresh_output(ctx, row["mod"], row.get("kind", "lod"),
+                              row.get("state_path", ""), row.get("fingerprint"))
+    return rows
+
+
 def rollback_fresh_outputs(ctx, reason):
     """Disable and quarantine every output generated in this go after a crash or failed load.
 
@@ -316,6 +363,8 @@ def rollback_fresh_outputs(ctx, reason):
         done.append({"mod": mod, "kind": row.get("kind"), "status": "ROLLED_BACK", "reason": reason})
     if rows:
         ctx._autogen_fresh = []
+    if any(r.get("kind") == "lod" for r in rows):
+        clear_pending_lod(ctx)
     return done
 
 
@@ -728,9 +777,11 @@ def autogen_lod(ctx, spec, hooks: Hooks, *, snapshot, restore, ensure_xedit, fre
     required_tools = [k for k in LOD_TOOL_ORDER if not (k == "xlodgen" and xlod_preserved)]
     present = all((mods / resolve_output_mod(mods, DEFAULT_TOOLS[k]["output_mod"])).is_dir()
                   for k in required_tools)
-    if xlod_preserved and xlod_state.get("mod"):
-        present = present and (mods / xlod_state["mod"]).is_dir()
-    if state.get("input_fingerprint") == fingerprint and present and state.get("status") == "CURRENT":
+    if xlod_preserved:
+        # A prebuilt terrain output that is not on disk is a missing link, never a complete chain.
+        present = present and bool(xlod_state.get("mod")) and (mods / xlod_state["mod"]).is_dir()
+    if (state.get("input_fingerprint") == fingerprint and present and state.get("status") == "CURRENT"
+            and lod_chain_state(ctx, prebuilt_xlodgen=xlod_preserved)["complete"]):
         return {"status": "CURRENT", "fingerprint": fingerprint}
     if state.get("input_fingerprint") == fingerprint and state.get("status") in REJECTED_STATES:
         return {"status": "REJECTED", "fingerprint": fingerprint, "reason": state.get("reason")}
@@ -835,8 +886,15 @@ def autogen_lod(ctx, spec, hooks: Hooks, *, snapshot, restore, ensure_xedit, fre
             installed_snapshots.append((installed["mod"], installed.get("snapshot")))
             result["tools"][key] = {"evidence": evidence["status"], **installed}
             register_fresh_output(ctx, installed["mod"], "lod", state_path, fingerprint)
-        if set(result["tools"]) != set(LOD_TOOL_ORDER):
-            raise AutogenError("LOD_CHAIN_INCOMPLETE: " + ", ".join(sorted(result["tools"])))
+        absent = [k for k in LOD_TOOL_ORDER if k not in result["tools"]]
+        # A prebuilt terrain output counts only when its folder exists (mod is None otherwise).
+        absent += [k for k, row in result["tools"].items()
+                   if row.get("status") == "PRESERVED_PREBUILT" and not row.get("mod")]
+        if absent:
+            raise AutogenError("LOD_CHAIN_INCOMPLETE: missing " + ", ".join(sorted(set(absent))))
+        prebuilt = (result["tools"].get("xlodgen") or {}).get("status") == "PRESERVED_PREBUILT"
+        if not lod_chain_state(ctx, prebuilt_xlodgen=prebuilt)["complete"]:
+            raise AutogenError("LOD_CHAIN_INCOMPLETE: outputs do not share one input fingerprint")
     except (AutogenError, OSError) as exc:
         # OSError includes a failed modlist restore: recorded, and repaired by restore_stale on
         # the next go. Autogen never fails go. A partial chain is never kept.
@@ -880,29 +938,51 @@ def rollback_lod_chain(ctx, restore, installed_snapshots):
     return out
 
 
-def lod_chain_state(ctx):
-    """Which of the three LOD output folders exist: {"present": [...], "missing": [...]}."""
+def lod_chain_state(ctx, prebuilt_xlodgen=None):
+    """State of the three LOD output folders.
+
+    Returns {"present", "missing", "mixed", "complete"}. A chain is complete only when all three
+    folders exist and their .modops-autogen.json receipts share one input_fingerprint. A prebuilt
+    xLODGen output (PRESERVED_PREBUILT) may carry its own receipt or none; it only has to exist.
+    """
     mods = Path(ctx.mo2) / "mods"
-    present, missing = [], []
+    if prebuilt_xlodgen is None:
+        state = read_state(Path(ctx.profile_dir) / "modops-lod-auto.json")
+        prebuilt_xlodgen = ((state.get("tools") or {}).get("xlodgen") or {}).get(
+            "status") == "PRESERVED_PREBUILT"
+    present, missing, prints = [], [], []
     for key in LOD_TOOL_ORDER:
         name = resolve_output_mod(mods, DEFAULT_TOOLS[key]["output_mod"])
-        (present if (mods / name).is_dir() else missing).append(name)
-    return {"present": present, "missing": missing}
+        folder = mods / name
+        if not folder.is_dir():
+            missing.append(name)
+            continue
+        present.append(name)
+        receipt = read_state(folder / ".modops-autogen.json")
+        if key == "xlodgen" and (prebuilt_xlodgen or not receipt):
+            continue
+        valid = receipt.get("schema") == "modops.lod-auto.v1"
+        prints.append(receipt.get("input_fingerprint") if valid else None)
+    mixed = bool(prints) and (None in prints or len(set(prints)) != 1)
+    return {"present": present, "missing": missing, "mixed": mixed,
+            "complete": not missing and not mixed}
 
 
 def disable_partial_lod_chain(ctx):
-    """Disable every LOD output of a partial chain and drop its plugins from plugins.txt.
+    """Disable and quarantine every LOD output of a partial or mixed chain; drop its plugins.
 
-    A complete chain (or no output at all) is left alone. Returns the disabled mod names.
+    The quarantine is the same durable rule write_profile honours, so the next go cannot re-enable
+    the folders. A complete chain (or no output at all) is left alone. Returns the disabled names.
     """
     state = lod_chain_state(ctx)
-    if not state["present"] or not state["missing"]:
+    if not state["present"] or state["complete"]:
         return []
     mods = Path(ctx.mo2) / "mods"
     plugin_names = set()
     for mod in state["present"]:
         disable_output(ctx, mod)
         plugin_names.update(p.name.casefold() for p in _plugins(mods / mod))
+    quarantine_outputs(ctx, state["present"])
     plugins = Path(ctx.profile_dir) / "plugins.txt"
     try:
         lines = plugins.read_text(encoding="utf-8-sig").splitlines()

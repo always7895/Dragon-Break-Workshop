@@ -3596,18 +3596,46 @@ def run_lod_chain(ctx, entries):
     except (AutogenError, OSError, ValueError, subprocess.SubprocessError, ModopsError) as exc:
         result = {"status": "FAILED", "error": type(exc).__name__ + ": " + str(exc)}
     chain = autogen.lod_chain_state(ctx)
-    if result.get("status") == "CURRENT" and not chain["missing"]:
-        write_profile(ctx, entries)  # enables the complete chain and its plugins
-        result["enabled"] = chain["present"]
+    if result.get("status") == "CURRENT" and chain["complete"]:
+        if result.get("tools"):
+            # Generated or reused in this run: a complete, consistent chain leaves quarantine.
+            autogen.unquarantine_outputs(ctx, chain["present"])
+        fresh = [r for r in (getattr(ctx, "_autogen_fresh", None) or []) if r.get("kind") == "lod"]
+        if fresh:
+            # A new chain is never enabled in the run that generated it. The next go enables it
+            # before verify and attributes a crash or failed save-check to it (rollback).
+            autogen.write_pending_lod(ctx, fresh)
+            result["pending"] = [r["mod"] for r in fresh]
     else:
         disabled = autogen.disable_partial_lod_chain(ctx)
         if disabled:
             result["partial_chain_disabled"] = disabled
+            if result.get("status") == "CURRENT":
+                result["status"] = "PARTIAL_DISABLED"
+                result["reason"] = "LOD_CHAIN_INCOMPLETE"
+            _lod_profile_gate(ctx)
     write_json(ctx.profile_dir / "modops-lod-run.json", result)
     print(f"[lod] {result.get('status')}"
           + (f" ({result.get('reason') or result.get('error')})"
              if (result.get('reason') or result.get('error')) else ""))
     return result
+
+
+def _lod_profile_gate(ctx):
+    """After any LOD profile rewrite, run go's plugin gate and master repair; never raises."""
+    try:
+        from modops_plugincheck import gate as plugin_gate
+        plugin_gate(ctx, fix=True)
+        repair_active_masters(ctx)
+    except Exception as exc:  # noqa: BLE001 - LOD never fails go; the next go repeats both steps
+        print("[lod] WARNING: plugin gate after LOD rewrite failed: " + type(exc).__name__)
+
+
+def _lod_after_verify_due(ctx, outcome):
+    """True only for a passed VERIFY with the game closed and local-settings not turning LOD off."""
+    report = getattr(ctx, "_go_report", None) or {}
+    return (outcome == 0 and report.get("mode") == "VERIFY" and report.get("game_closed") is True
+            and (getattr(ctx, "local_settings", None) or {}).get("lod_after_verify") is not False)
 
 
 def _post_verify_lod(ctx, entries):
@@ -3619,6 +3647,27 @@ def _post_verify_lod(ctx, entries):
             raise
         print("[lod] post-verify LOD skipped: " + type(exc).__name__ + ": " + str(exc))
         return {"status": "SKIPPED", "error": type(exc).__name__ + ": " + str(exc)}
+
+
+def lod_guard(ctx):
+    """Refuse standalone LOD while Skyrim or MO2 runs (go's checks) or another go holds the profile."""
+    from modops_worldqa import mo2_running
+    if skyrim_running() or mo2_running():
+        raise ModopsError("[lod] close Skyrim and MO2 first: the LOD run rewrites the profile")
+
+
+def lod_exit_code(result):
+    """Only a complete chain (CURRENT) or disabled automation exits 0."""
+    return 0 if result.get("status") in ("CURRENT", "DISABLED") else 1
+
+
+def run_lod_command(ctx):
+    """`modops lod`: guarded standalone LOD run under go's profile lock."""
+    lod_guard(ctx)
+    with _translate_profile_lock(ctx) as free:
+        if not free:
+            raise ModopsError("[lod] another go is running for profile " + ctx.profile)
+        return run_lod_chain(ctx, read_catalogue(ctx))
 
 
 def _post_verify_grass(ctx, scale, grass_precache):
@@ -5842,26 +5891,46 @@ def _record_go_verification(run):
         finally:
             ctx = getattr(args, "_go_receipt_context", None)
             if ctx is not None and getattr(ctx, "_go_report_writable", False):
-                report = ctx._go_report
-                budget = ctx._go_launch_budget
-                report.update(budget.record())
-                if budget.backup is not None:
-                    manifest = Path(budget.backup) / "manifest.json"
-                    if manifest.is_file():
-                        receipt = load_json(manifest)
-                        report["backup"] = {"path": str(budget.backup),
-                                            "manifest": str(manifest),
-                                            "count": receipt.get("count")}
-                if report["result"] == "PRELAUNCH":
-                    report["result"] = "FAILED" if error else "INCOMPLETE"
                 try:
-                    write_json(ctx.profile_dir / "modops-verify.json", report)
+                    _persist_go_report(ctx, error)
                 except (OSError, ValueError, TypeError) as write_error:
                     if error is None:
                         raise
                     safe_go_failure_notice("[verify] report write failed: " +
                                            type(write_error).__name__)
     return tracked
+
+
+def _persist_go_report(ctx, error=None):
+    """Write modops-verify.json with the launch budget and backup receipt."""
+    report = ctx._go_report
+    budget = ctx._go_launch_budget
+    report.update(budget.record())
+    if budget.backup is not None:
+        manifest = Path(budget.backup) / "manifest.json"
+        if manifest.is_file():
+            receipt = load_json(manifest)
+            report["backup"] = {"path": str(budget.backup),
+                                "manifest": str(manifest),
+                                "count": receipt.get("count")}
+    if report["result"] == "PRELAUNCH":
+        report["result"] = "FAILED" if error else "INCOMPLETE"
+    write_json(ctx.profile_dir / "modops-verify.json", report)
+
+
+def _announce_final_verify(ctx):
+    """Print and persist go's final verify result before any post-verify LOD starts."""
+    print("[go] final result: " + str(ctx._go_report.get("result")) + " (exit 0); "
+          "post-verify LOD, if any, cannot change it")
+    try:
+        sys.stdout.flush()
+    except (OSError, ValueError):
+        pass
+    if getattr(ctx, "_go_report_writable", False):
+        try:
+            _persist_go_report(ctx)
+        except (OSError, ValueError, TypeError) as exc:
+            print("[verify] early report write failed: " + type(exc).__name__)
 
 
 def rollback_fresh_autogen(ctx, report, world):
@@ -6178,7 +6247,12 @@ def run_go(args):
     if ctx.acquire_only:
         return run_acquire_only_inventory(ctx, entries, wait_seconds=args.wait_seconds)
     from modops_fastpath import current as fastpath_current, seal as fastpath_seal
-    if (ctx._go_report["mode"] == "VERIFY" and
+    # A LOD chain generated after the previous verify is enabled by this go's profile write and
+    # loaded into ctx._autogen_fresh, so a crash or failed save-check rolls it back. It always
+    # takes the full path: the fast path never rewrites the profile.
+    import modops_autogen as _pending_autogen
+    pending_lod = _pending_autogen.load_pending_lod(ctx)
+    if (ctx._go_report["mode"] == "VERIFY" and not pending_lod and
             fastpath_current(ctx, entries, requires_install=requires_install)):
         from modops_compat import compat
         from modops_plugincheck import gate as plugin_gate
@@ -6615,7 +6689,12 @@ def run_go(args):
             print("[fastpath] successful run, receipt refresh refused: " + type(exc).__name__)
         if _post_verify_grass(ctx, scale, grass_precache).get("status") in ("DONE", "FAILED"):
             refresh_grass()
-        _post_verify_lod(ctx, entries)
+        # A pending LOD chain from an earlier go passed this verify: it is accepted.
+        import modops_autogen as _lod_autogen
+        _lod_autogen.clear_pending_lod(ctx)
+        if _lod_after_verify_due(ctx, outcome):
+            _announce_final_verify(ctx)
+            _post_verify_lod(ctx, entries)
     return outcome
 
 
@@ -8311,9 +8390,9 @@ def main(argv=None):
             if not ctx.profile_dir.is_dir():
                 raise ModopsError("MO2 profile does not exist")
             require_owned_profile(ctx)
-            result = run_lod_chain(ctx, read_catalogue(ctx))
+            result = run_lod_command(ctx)
             print(json.dumps(result, ensure_ascii=False, indent=2, default=str))
-            return 0 if result.get("status") in ("CURRENT", "DISABLED") else 1
+            return lod_exit_code(result)
         if args.command in stability:
             return run_scale_command(args)
         restore(args.snapshot)

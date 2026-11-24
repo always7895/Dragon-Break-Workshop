@@ -612,6 +612,7 @@ def _run_bodyslide_merge(ctx, config, *, execute, runner=None):
         except (OSError, ValueError):
             receipt = {}
     if _merge_current(target, receipt, fingerprint):
+        _clear_body_failure_evidence(ctx)
         return {"status": "CURRENT", "mesh_count": 0, "added_count": 0,
                 "receipt": str(receipt_path)}
     if not execute:
@@ -677,6 +678,7 @@ def _run_bodyslide_merge(ctx, config, *, execute, runner=None):
                     "input_fingerprint": fingerprint, "preset": config["preset"],
                     "groups": list(config["groups"]), "files": dict(sorted(kept.items())),
                     "snapshot": str(snapshot) if snapshot else None})
+            _clear_body_failure_evidence(ctx)
             return {"status": "GENERATED" if added else "CURRENT",
                     "mesh_count": sum(Path(r).suffix.casefold() == ".nif" for r in files),
                     "added_count": len(added), "receipt": str(receipt_path)}
@@ -690,6 +692,14 @@ def _run_bodyslide_merge(ctx, config, *, execute, runner=None):
                     "mesh_count": 0, "added_count": 0}
         return {"status": "UNVERIFIED", "reason": type(exc).__name__ + ": " + str(exc),
                 "mesh_count": 0, "added_count": 0}
+
+
+def _clear_body_failure_evidence(ctx):
+    """A successful merge makes the old failure evidence stale; remove it, never raise."""
+    try:
+        (ctx.mo2 / "modops" / "bodyslide-merge-failed.json").unlink(missing_ok=True)
+    except OSError:
+        pass
 
 
 def _write_body_failure_evidence(ctx, config, reason, detail):

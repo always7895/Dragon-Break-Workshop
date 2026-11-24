@@ -369,7 +369,8 @@ class LodAutogenT44Tests(unittest.TestCase):
         self.assertEqual("CURRENT", res2["status"])
         self.assertEqual([], hooks2.started)
 
-    def test_xlodgen_preserved_without_existing_folder_still_stays_current(self):
+    def test_xlodgen_preserved_without_existing_folder_is_an_incomplete_chain(self):
+        # S2 F1-1: PRESERVED_PREBUILT with no folder is a missing link, never CURRENT.
         self.case.tools_installed()
         (self.case.profile / "modlist.txt").write_text("+Lux\n+DynDOLOD Output\n", encoding="utf-8")
 
@@ -383,14 +384,14 @@ class LodAutogenT44Tests(unittest.TestCase):
         res1 = ag.autogen_lod(self.case.ctx, self.case.SPEC, hooks,
                               snapshot=self.case.snapshot, restore=self.case.restores.append,
                               ensure_xedit=xedit_no_terrain, free_ram_gb=64)
-        self.assertEqual("CURRENT", res1["status"])
-        self.assertIsNone(res1["tools"]["xlodgen"]["mod"])
+        self.assertEqual("FAILED", res1["status"])
+        self.assertIn("LOD_CHAIN_INCOMPLETE", res1["error"])
+        self.assertEqual(["DynDOLOD Output", "TexGen Output"], sorted(res1["rolled_back"]))
         hooks2 = self.case.hooks_for_success()
         res2 = ag.autogen_lod(self.case.ctx, self.case.SPEC, hooks2,
                               snapshot=self.case.snapshot, restore=self.case.restores.append,
                               ensure_xedit=xedit_no_terrain, free_ram_gb=64)
-        self.assertEqual("CURRENT", res2["status"])
-        self.assertEqual([], hooks2.started)
+        self.assertEqual("FAILED", res2["status"])
 
     def test_xlodgen_ui_steps_has_module_selection_and_window(self):
         flow = ag.ui_steps("xlodgen", "High", ["Tamriel", "DLC2SolstheimWorld"])

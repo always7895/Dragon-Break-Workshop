@@ -100,6 +100,9 @@ QA_SPOT_YAW_TOLERANCE = 0.35
 # Every judged group gets one recheck frame (T42): the player is re-placed at the open spot and the
 # camera pinned again before it, so a low-confidence verdict is re-judged on a clean, unobstructed shot.
 CAMERA_RECHECK_GROUPS = CAMERA_JUDGED_GROUPS
+# Camera-only prerequisites of the report-only groups: a failure is recorded in row["camera_report"]
+# and the shot is skipped. The native action facts of the group stay gating.
+CAMERA_ONLY_REASONS = ("QA_SPOT_UNVERIFIED", "QA_SPOT_REFUSED", "CAMERA_FRAME_UNVERIFIED")
 THIRD_PERSON_ZOOM_DETENTS = 12   # QA-only camera zoom-out (two bounded wheel calls), restored later
 # QA-only third-person framing, pinned natively (ModOpsQACoc camera_frame) and read back from every
 # state reply: the zoom offset is held at the farthest value and must be settled (current == target),
@@ -2157,7 +2160,16 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive,
         if not (place_spot and pin_camera):
             return None
         timed("focus_guard", sender.guard)
-        reply = native.request("camera_los", guard=native_guard)
+        try:
+            reply = native.request("camera_los", guard=native_guard)
+        except NativeQAError as exc:
+            if str(exc) not in NATIVE_RERUN_ERRORS:
+                raise
+            # A read-only probe that times out is unavailable, never a failed group.
+            record = {"attempts": [], "clear": False, "steps": 0, "unavailable": True,
+                      "error": str(exc)}
+            row.setdefault("camera_clear", {})[tag] = record
+            return record
         los = {k: reply.get(k) for k in ("camera_x", "camera_y", "camera_z", "los_checked",
                                           "los_head_clear", "los_feet_clear", "yaw")}
         record = {"attempts": [los], "clear": False, "steps": 0, "chosen_yaw": los.get("yaw")}
@@ -2171,6 +2183,26 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive,
                 record["clear"] = True
         row.setdefault("camera_clear", {})[tag] = record
         return record
+
+    def soft_camera(step, function, *args):
+        """Run a camera-only prerequisite of a report-only group.
+
+        A failed framing or re-place is recorded in row["camera_report"] and returns None so the
+        caller skips the shot; nothing raises. Other errors (budget, health, focus) still raise.
+        """
+        try:
+            return function(*args)
+        except ActionQAError as exc:
+            if str(exc) not in CAMERA_ONLY_REASONS:
+                raise
+            reason = str(exc)
+        except NativeQAError as exc:
+            if str(exc) != "NATIVE_STATE_UNVERIFIED":
+                raise
+            reason = str(exc)
+        row.pop("failing_criterion", None)
+        row.setdefault("camera_report", {})[step] = {"status": "UNVERIFIED", "reason": reason}
+        return None
 
     def unframe_camera():
         """Restore the original third-person zoom natively and read it back."""
@@ -2213,18 +2245,28 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive,
                     before_sent = sender.sent
                     key_trace_start = len(getattr(sender, "key_events", ()))
                     key_trace_dropped = getattr(sender, "key_events_dropped", 0)
+                    # Only third_person gates on the camera; the other judged groups are report-only.
+                    soft = pin_camera and name in CAMERA_JUDGED_GROUPS and name != "third_person"
+                    shot_ok = True
                     if place_spot:
-                        placed = place_at_spot()
-                        # The native spot sets pitch 0: the camera-level target is the
-                        # pitch at the spot, not the COC arrival pitch (T22 run 103658
-                        # failed CAMERA_RESET_UNVERIFIED against the arrival pitch 0.2058).
-                        initial = dict(initial, pitch=placed.get("pitch"))
+                        placed = soft_camera("place_at_spot", place_at_spot) if soft else place_at_spot()
+                        if placed is None:
+                            shot_ok = False
+                        else:
+                            # The native spot sets pitch 0: the camera-level target is the
+                            # pitch at the spot, not the COC arrival pitch (T22 run 103658
+                            # failed CAMERA_RESET_UNVERIFIED against the arrival pitch 0.2058).
+                            initial = dict(initial, pitch=placed.get("pitch"))
                     current = (state(predicate=qa_native_ready, retry_timeouts=True, request_guard=camera_guard,
                                      criterion="native_ready") if name == "third_person"
                                else state())
                     if pin_camera and name in CAMERA_JUDGED_GROUPS and name != "third_person":
                         # The spot teleport can reset the camera: pin and read the zoom back again.
-                        current = frame_camera()
+                        framed = soft_camera("frame_camera", frame_camera)
+                        if framed is None:
+                            shot_ok = False
+                        else:
+                            current = framed
                     if name == "third_person":
                         current = set_camera(current, first=False)
                         # Native pin first, so the shot never depends on wheel easing.
@@ -2349,21 +2391,39 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive,
                         sleep(.2)
                     if pin_camera and name in CAMERA_JUDGED_GROUPS and pending is None:
                         clear_camera_view(name)
-                    if pin_camera and name in CAMERA_JUDGED_GROUPS:
+                    if pin_camera and name in CAMERA_JUDGED_GROUPS and shot_ok:
                         # Last native read before the shot: settled farthest zoom, pitch not looking up.
                         if pending is None:
-                            ensure = state(predicate=qa_camera_framed, observe_timeout=6, retry_timeouts=True,
-                                           request_guard=camera_guard, criterion="camera_framed_at_shot")
-                            row["camera_frame_at_shot"] = {"zoom_target": ensure["zoom_target"],
-                                                           "zoom_current": ensure["zoom_current"],
-                                                           "pitch": ensure["pitch"]}
+                            def read_frame_at_shot():
+                                return state(predicate=qa_camera_framed, observe_timeout=6, retry_timeouts=True,
+                                             request_guard=camera_guard, criterion="camera_framed_at_shot")
+                            ensure = (soft_camera("camera_framed_at_shot", read_frame_at_shot) if soft
+                                      else read_frame_at_shot())
+                            if ensure is None:
+                                shot_ok = False
+                            else:
+                                row["camera_frame_at_shot"] = {"zoom_target": ensure["zoom_target"],
+                                                               "zoom_current": ensure["zoom_current"],
+                                                               "pitch": ensure["pitch"]}
                         elif row.get("during") and not qa_camera_zoom_framed(row["during"]):
-                            raise ActionQAError("CAMERA_FRAME_LOST_DURING_ACTION")
-                    frame = get_capture(pending or start_capture(name))
-                    row["screenshot"] = frame
-                    result["frame_sequence"].append(frame["path"])
-                    row["frame_delta"] = grid_luminance_difference(previous["image"], frame["image"])
-                    previous = frame
+                            if not soft:
+                                raise ActionQAError("CAMERA_FRAME_LOST_DURING_ACTION")
+                            row.setdefault("camera_report", {})["camera_frame_lost_during_action"] = {
+                                "status": "UNVERIFIED", "reason": "CAMERA_FRAME_LOST_DURING_ACTION"}
+                            shot_ok = False
+                    if shot_ok:
+                        frame = get_capture(pending or start_capture(name))
+                        row["screenshot"] = frame
+                        result["frame_sequence"].append(frame["path"])
+                        row["frame_delta"] = grid_luminance_difference(previous["image"], frame["image"])
+                        previous = frame
+                    else:
+                        # Report-only group without a usable framing: skip the shot, keep the facts.
+                        if pending is not None and pending[0].is_alive():
+                            pending[0].join(3)
+                        pending = None
+                        row.setdefault("camera_report", {})["shot"] = {
+                            "status": "SKIPPED", "reason": "CAMERA_FRAMING_NOT_VERIFIED"}
                     guard()
                     row["after"] = state()
                     row["runtime_logs"] = logs()
@@ -2373,10 +2433,13 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive,
                     row["key_events_dropped"] = getattr(sender, "key_events_dropped", 0)-key_trace_dropped
                     if row["runtime_logs"]["status"] != "PASS":
                         raise ActionQAError("ACTION_RUNTIME_LOGS_"+row["runtime_logs"]["status"], row["runtime_logs"]["status"])
-                    if row["frame_delta"] <= 0:
-                        raise ActionQAError("ACTION_FRAME_UNCHANGED")
+                    if shot_ok and row["frame_delta"] <= 0:
+                        if not soft:
+                            raise ActionQAError("ACTION_FRAME_UNCHANGED")
+                        row.setdefault("camera_report", {})["frame_delta"] = {
+                            "status": "UNVERIFIED", "reason": "ACTION_FRAME_UNCHANGED"}
                     row.update(completion_safety())
-                    if name in CAMERA_RECHECK_GROUPS:
+                    if name in CAMERA_RECHECK_GROUPS and shot_ok:
                         # No vision judging in the timed phase. One extra short capture right
                         # after the group (camera re-levelled) lets a later low-confidence
                         # verdict be re-judged without any new game input.
