@@ -362,21 +362,34 @@ def prepare_xlodgen(ctx, ensure_xedit):
     return target
 
 
+MODULE_SELECTION = {"op": "click", "id": "btnOK", "name": "OK", "window": "Module Selection",
+                    "optional": True, "timeout": 300}
+
+
 def ui_steps(tool, preset, worldspaces):
-    """Default UI Automation flow per tool; catalogue ui_* keys override each list."""
+    """Default UI Automation flow per tool; catalogue ui_* keys override each list.
+
+    Control names come from the Delphi forms inside the DynDOLOD 3 Alpha-221 executables:
+    frmModuleSelect (btnOK, title "Module Selection") opens first, then frmTexGen ("TexGen
+    Options", button Start) or frmDynDOLOD ("DynDOLOD Wizard": CheckListWorlds and the
+    ButtonLow/ButtonMedium/ButtonHigh preset buttons, which start the generation).
+    """
     if tool == "dyndolod":
-        select = [{"op": "check", "name": w, "state": True, "optional": w != worldspaces[0]}
+        select = [{"op": "check", "name": w, "state": True, "window": "DynDOLOD Wizard",
+                   "optional": w != worldspaces[0], "timeout": 1800 if w == worldspaces[0] else 10}
                   for w in worldspaces]
-        return {"setup_steps": select + [{"op": "click", "name": "OK"},
-                                         {"op": "select", "name": preset, "optional": True}],
-                "start_steps": [{"op": "click", "name": "OK", "optional": True}],
+        return {"setup_steps": [dict(MODULE_SELECTION)] + select,
+                "start_steps": [{"op": "click", "id": "Button" + preset, "name": preset,
+                                 "window": "DynDOLOD Wizard", "timeout": 600}],
                 "finish_steps": [{"op": "click", "name": "Save and Exit"}]}
     if tool == "xlodgen":
         select = [{"op": "check", "name": w, "state": True, "optional": w != worldspaces[0]}
                   for w in worldspaces]
         return {"setup_steps": select, "start_steps": [{"op": "click", "name": "Generate"}],
                 "finish_steps": [{"op": "click", "name": "Save and Exit"}]}
-    return {"setup_steps": [], "start_steps": [{"op": "click", "name": "Start"}],
+    return {"setup_steps": [dict(MODULE_SELECTION)],
+            "start_steps": [{"op": "click", "id": "Start", "name": "Start",
+                             "window": "TexGen Options", "timeout": 1800}],
             "finish_steps": [{"op": "click", "name": "Exit"}]}
 
 
@@ -409,6 +422,7 @@ def build_lod_tools(ctx, automation, paths, work: Path, preset):
             "failure_regex": override.get("failure_regex", default["failure_regex"]),
             "timeout_seconds": int(override.get("timeout_seconds", default["timeout_seconds"])),
             "idle_wait_seconds": int(automation.get("idle_wait_seconds", 1800)),
+            "ui_timeout_seconds": int(override.get("ui_timeout_seconds", 600)),
             "output_dir": out, "output_mod": override.get("output_mod", default["output_mod"]),
             **flow})
     return tools
@@ -497,7 +511,9 @@ def autogen_lod(ctx, spec, hooks: Hooks, *, snapshot, restore, ensure_xedit, fre
 
 # EasyNPC 0.9.6 CLI switches (inspected from EasyNPC.exe): -d/--debug, --force-intro,
 # -g/--game, -p/--game-path, -m/--mo2-exe, -z/--post-build, -r/--report-path,
-# --vortex-manifest. There is no headless build or -o output switch.
+# --vortex-manifest. There is no headless build or -o output switch. The log marks a plugin
+# that Mutagen cannot analyse (e.g. strings length mismatch) as "[ERR] Analysis failed for X";
+# the build carries on, so only other [ERR] lines count as failure (run 20261124-120448).
 EASYNPC_DEFAULTS = {
     "exe": "EasyNPC.exe", "process": "EasyNPC", "title_regex": "EasyNPC",
     "output_mod": "EasyNPC Output", "log": "EasyNPC.log",
@@ -507,7 +523,7 @@ EASYNPC_DEFAULTS = {
         r"(?m)^.*(?:\b(Build|Merge) (complete|finished|done)\b|All tasks completed).*$"
     ),
     "failure_regex": (
-        r"(?mi)^.*(?:\[ERR\]|\[FTL\]|\b(fatal|unhandled exception|Faulted)\b"
+        r"(?mi)^.*(?:\[ERR\](?! Analysis failed for )|\[FTL\]|\b(fatal|unhandled exception|Faulted)\b"
         r"|cannot complete|failed to complete(?: or cancel)?|Unexpected error during build"
         r"|Exception was not handled).*$"
     ),

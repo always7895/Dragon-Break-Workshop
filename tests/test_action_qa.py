@@ -20,7 +20,8 @@ def ready(**changes):
                 first_person=True, third_person=False, weapon_drawn=False,
                 sprinting=False, sprint_scan=0x38, blocking=False, casting_flames=False,
                 attack_state=0, pitch=0., aim_known=True, aim_actor=False,
-                equipment_restored=False, **changes)
+                equipment_restored=False, zoom_valid=True, zoom_target=1.0, zoom_current=1.0,
+                zoom_framed_by_qa=False, **changes)
 
 
 class Bridge:
@@ -39,6 +40,10 @@ class Bridge:
             self.state.update(flames_left=True, left_empty=False)
         if command == "equipment_restore":
             self.state.update(equipment_restored=True)
+        if command == "camera_frame":
+            self.state.update(zoom_target=1.0, zoom_current=1.0, zoom_framed_by_qa=True)
+        if command == "camera_unframe":
+            self.state.update(zoom_framed_by_qa=False)
         self.trace.append((command, self.state["pitch"]))
         return dict(self.state)
 

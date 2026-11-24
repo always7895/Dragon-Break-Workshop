@@ -391,13 +391,17 @@ class LodAutomationTests(FakeMO2, unittest.TestCase):
 
     def test_ui_flow_selects_worldspaces_preset_and_saves(self):
         flow = ag.ui_steps("dyndolod", "High", ["Tamriel", "DLC2SolstheimWorld"])
-        names = [(s["op"], s["name"]) for s in flow["setup_steps"]]
+        steps = flow["setup_steps"]
+        self.assertEqual(("btnOK", "Module Selection"), (steps[0]["id"], steps[0]["window"]))
+        names = [(s["op"], s["name"]) for s in steps]
         self.assertIn(("check", "Tamriel"), names)
         self.assertIn(("check", "DLC2SolstheimWorld"), names)
-        self.assertIn(("select", "High"), names)
+        # ButtonLow/Medium/High of the DynDOLOD Wizard start the generation.
+        self.assertEqual([{"op": "click", "id": "ButtonHigh", "name": "High",
+                           "window": "DynDOLOD Wizard", "timeout": 600}], flow["start_steps"])
         self.assertEqual("Save and Exit", flow["finish_steps"][0]["name"])
-        self.assertFalse(flow["setup_steps"][0].get("optional"))
-        self.assertTrue(flow["setup_steps"][1]["optional"])
+        self.assertFalse(steps[1].get("optional"))
+        self.assertTrue(steps[2]["optional"])
 
     def test_tool_args_use_only_documented_switches(self):
         paths = {k: Path("C:/t") / (k + ".exe") for k in ag.LOD_TOOL_ORDER}

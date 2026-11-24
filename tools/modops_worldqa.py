@@ -96,6 +96,13 @@ QA_SPOT_Z_TOLERANCE = 200.0   # the player drops from +50 onto the road after pl
 QA_SPOT_YAW_TOLERANCE = 0.35
 CAMERA_RECHECK_GROUPS = ("third_person", "jump_sprint", "light_attacks", "power_attack", "block")  # safe to repeat in place
 THIRD_PERSON_ZOOM_DETENTS = 12   # QA-only camera zoom-out (two bounded wheel calls), restored later
+# QA-only third-person framing, pinned natively (ModOpsQACoc camera_frame) and read back from every
+# state reply: the zoom offset is held at the farthest value and must be settled (current == target),
+# and the camera must not look up (looking up pushes the feet out of the lower frame edge).
+CAMERA_FRAME_ZOOM_MIN = 0.95
+CAMERA_ZOOM_SETTLE_EPS = 0.02
+CAMERA_FRAME_PITCH_MIN = -0.10   # radians; positive pitch looks down in Skyrim
+CAMERA_FRAME_PITCH_MAX = 0.35
 SPRINT_OBSERVE_S = 9.5
 SPRINT_RETAP_S = 1.5     # native-moving but not sprinting: re-press the sprint key after this
 SPRINT_MAX_RETAPS = 3
@@ -1256,7 +1263,7 @@ class NativeQAControl:
     """Fixed-command, PID/nonce-correlated main-thread bridge; no console text."""
     COMMANDS = {"prepare", "state", "flames", "bow", "healing", "book", "open_book",
                 "shout", "equip", "activate", "equipment_restore", "restore",
-                "combat_quiet", "spot"}
+                "combat_quiet", "spot", "camera_frame", "camera_unframe"}
 
     def __init__(self, ctx, pid, *, clock=None, sleep=None):
         self.pid = pid
@@ -1505,6 +1512,27 @@ def protect_qa_player(sender, arrival, capture, *, native=None):
         return dict(result, reason="NATIVE_STATE_UNVERIFIED", error=str(exc))
 
 
+def qa_camera_zoom_framed(state):
+    """True when native state shows the QA-pinned, settled, farthest third-person zoom."""
+    if not isinstance(state, dict) or state.get("zoom_valid") is not True             or state.get("zoom_framed_by_qa") is not True:
+        return False
+    target, current = state.get("zoom_target"), state.get("zoom_current")
+    if any(type(v) not in (int, float) or isinstance(v, bool) or not math.isfinite(v)
+           for v in (target, current)):
+        return False
+    return target >= CAMERA_FRAME_ZOOM_MIN and abs(current - target) <= CAMERA_ZOOM_SETTLE_EPS
+
+
+def qa_camera_framed(state):
+    """Zoom framed (see qa_camera_zoom_framed) and a pitch that does not look up."""
+    if not qa_camera_zoom_framed(state) or state.get("third_person") is not True:
+        return False
+    pitch = state.get("pitch")
+    if type(pitch) not in (int, float) or isinstance(pitch, bool) or not math.isfinite(pitch):
+        return False
+    return CAMERA_FRAME_PITCH_MIN <= pitch <= CAMERA_FRAME_PITCH_MAX
+
+
 def qa_at_spot(state, *, check_yaw=True):
     """True when native state puts the player at the fixed QA spot (with tolerance)."""
     if not isinstance(state, dict):
@@ -1662,7 +1690,7 @@ def _skyrim_pid_alive(pid, enumerate_pids):
 
 def run_action_qa(sender, native, *, capture, health_check, process_alive,
                   window_state, logs, clock=None, sleep=None, health_and_process=None,
-                  defer_equipment_restore=False, place_spot=False):
+                  defer_equipment_restore=False, place_spot=False, pin_camera=False):
     """Exercise fixed VERIFY actions, collect a short sequence, never certify animation quality.
 
     The bounded work deadline accommodates 30+ sequential state reads. Capture runs
@@ -2081,11 +2109,41 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive,
         row["qa_spot"] = {k: placed.get(k) for k in ("pos_x", "pos_y", "pos_z", "yaw")}
         return placed
 
+    def frame_camera():
+        """Pin the third-person zoom natively and read zoom and pitch back before any shot."""
+        timed("focus_guard", sender.guard)
+        try:
+            framed = state("camera_frame", predicate=qa_camera_framed, observe_timeout=8,
+                           retry_timeouts=True, request_guard=camera_guard, criterion="camera_framed")
+        except NativeQAError as exc:
+            if str(exc) != "NATIVE_STATE_UNVERIFIED":
+                raise
+            raise ActionQAError("CAMERA_FRAME_UNVERIFIED") from exc
+        row.pop("failing_criterion", None)
+        zoom_state["framed"] = True
+        row["camera_frame"] = {"zoom_target": framed["zoom_target"], "zoom_current": framed["zoom_current"],
+                               "pitch": framed["pitch"], "third_person": framed["third_person"]}
+        return framed
+
+    def unframe_camera():
+        """Restore the original third-person zoom natively and read it back."""
+        timed("focus_guard", sender.guard)
+        reply = native.request("camera_unframe", guard=native_guard)
+        if reply.get("ok") is not True:
+            raise ActionQAError("CAMERA_UNFRAME_REFUSED")
+        after_zoom = state(predicate=lambda s: s.get("zoom_valid") is True and s.get("zoom_framed_by_qa") is False,
+                           observe_timeout=8, retry_timeouts=True, request_guard=camera_guard,
+                           criterion="camera_unframed")
+        zoom_state["framed"] = False
+        row["camera_unframed"] = {"zoom_target": after_zoom.get("zoom_target"),
+                                  "zoom_current": after_zoom.get("zoom_current")}
+        return after_zoom
+
     group_names = ("third_person", "jump_sprint", "draw_sword", "light_attacks",
                    "power_attack", "block", "flames", "sheathe_first_person")
     regain_focus = getattr(sender, "regain_focus", None)
     focus_reruns, native_reruns, start_at, initial = {}, {}, 0, None
-    zoom_state = {"detents": 0}
+    zoom_state = {"detents": 0, "framed": False}
     result["focus_reruns"] = []
     result["native_reruns"] = []
     before_sent = key_trace_start = key_trace_dropped = 0
@@ -2117,8 +2175,14 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive,
                     current = (state(predicate=qa_native_ready, retry_timeouts=True, request_guard=camera_guard,
                                      criterion="native_ready") if name == "third_person"
                                else state())
+                    if pin_camera and name in CAMERA_JUDGED_GROUPS and name != "third_person":
+                        # The spot teleport can reset the camera: pin and read the zoom back again.
+                        current = frame_camera()
                     if name == "third_person":
                         current = set_camera(current, first=False)
+                        # Native pin first, so the shot never depends on wheel easing.
+                        if pin_camera:
+                            frame_camera()
                         # Default Skyrim third-person zoom crops feet at 1280x720.
                         # Pull back only in game world; native+model proof is mandatory.
                         if callable(getattr(sender, "wheel", None)):
@@ -2131,6 +2195,8 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive,
                             current = state()
                             row["zoom_out_detents"] = THIRD_PERSON_ZOOM_DETENTS
                             zoom_state["detents"] = THIRD_PERSON_ZOOM_DETENTS
+                            if pin_camera:
+                                current = frame_camera()
                     elif name == "jump_sprint":
                         # A key held while its group is masked may acquire its event
                         # name later, without supplying the down edge that starts it.
@@ -2216,6 +2282,8 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive,
                             row["zoom_restored_detents"] = zoom_state["detents"]
                             zoom_state["detents"] = 0
                             current = state()
+                        if zoom_state["framed"]:
+                            current = unframe_camera()
                         current = set_camera(current, first=True)
                         row["aim_restored"] = level_camera(initial.get("pitch"), tolerance=.12)
                     if name != "sheathe_first_person":
@@ -2230,6 +2298,16 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive,
                         # Camera easing must settle after the real hardware zoom/pitch move.
                         # Fake offline clocks and old native sprint deadlines stay unchanged.
                         sleep(.2)
+                    if pin_camera and name in CAMERA_JUDGED_GROUPS:
+                        # Last native read before the shot: settled farthest zoom, pitch not looking up.
+                        if pending is None:
+                            ensure = state(predicate=qa_camera_framed, observe_timeout=6, retry_timeouts=True,
+                                           request_guard=camera_guard, criterion="camera_framed_at_shot")
+                            row["camera_frame_at_shot"] = {"zoom_target": ensure["zoom_target"],
+                                                           "zoom_current": ensure["zoom_current"],
+                                                           "pitch": ensure["pitch"]}
+                        elif row.get("during") and not qa_camera_zoom_framed(row["during"]):
+                            raise ActionQAError("CAMERA_FRAME_LOST_DURING_ACTION")
                     frame = get_capture(pending or start_capture(name))
                     row["screenshot"] = frame
                     result["frame_sequence"].append(frame["path"])
@@ -2253,6 +2331,11 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive,
                         # verdict be re-judged without any new game input.
                         try:
                             guard()
+                            if name == "jump_sprint" and place_spot and pin_camera:
+                                # The sprint carries the player off the open road (into ferns and
+                                # trees): re-place natively, pin and read back before the recheck.
+                                place_at_spot()
+                                frame_camera()
                             level_camera(initial.get("pitch"), tolerance=.12)
                             sleep(.2)
                             row["camera_extra_screenshot"] = get_capture(start_capture(name + "-recheck"))
@@ -5945,7 +6028,7 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
             health_and_process=action_health_and_process,
             window_state=lambda: owned_skyrim_window_hung(state["pid"]),
             logs=lambda: action_runtime_logs(ctx, state["launched"], log_baseline),
-            defer_equipment_restore=visual_checks, place_spot=True)
+            defer_equipment_restore=visual_checks, place_spot=True, pin_camera=True)
         res["actions"] = actions
         mark("actions_end")
         if actions["status"] != "PASS":

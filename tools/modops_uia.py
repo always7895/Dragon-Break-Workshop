@@ -46,7 +46,8 @@ class UiaPowerShell:
             path.write_text(json.dumps(spec), encoding="utf-8")
             command = [self.powershell, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
                        "-File", str(self.script), "-SpecPath", str(path)]
-            timeout = int(spec.get("timeout", 60)) * max(1, len(spec["steps"])) + 30
+            default = int(spec.get("timeout", 60))
+            timeout = sum(int(step.get("timeout", default)) for step in spec["steps"]) + 30
             result = self.runner(command, capture_output=True, text=True, timeout=timeout, check=False)
         text = (result.stdout or "").strip()
         try:

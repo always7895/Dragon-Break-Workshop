@@ -33,6 +33,9 @@ namespace
     constexpr float kSpotX = 18450.0f, kSpotY = -47085.0f, kSpotZ = -100.0f;
     constexpr float kSpotYaw = 1.5707964f;
     constexpr float kSpotMaxSourceDistance = 3000.0f;
+    // QA-only third-person framing: the farthest zoom offset (the vanilla wheel clamps at 1.0),
+    // pinned on both the target and the current value and read back in every state reply.
+    constexpr float kFrameZoom = 1.0f;
     constexpr auto kCommandEntry = "_global.Console.ConsoleInstance.CommandEntry.text";
 
     enum class Phase : std::uint8_t {
@@ -80,6 +83,7 @@ namespace
         RE::FormID shout = 0;
         std::int32_t shieldCount = 0;
     } original;
+    struct OriginalZoom { bool captured = false; float target = 0.0f, current = 0.0f; } originalZoom;
     bool qaActivateIssued = false;
     RE::FormID qaBookRef = 0;
     bool bookBaseFormTried = false;
@@ -392,6 +396,20 @@ namespace
         Log(verified ? "QA_EQUIPMENT_RESTORED_VERIFIED" : "QA_EQUIPMENT_RESTORE_UNVERIFIED");
         return verified;
     }
+    // Third-person zoom offsets (ThirdPersonState 0x74/0x78 on every SE/AE runtime); the
+    // camera state array is only indexed on non-VR runtimes.
+    RE::ThirdPersonState* ThirdPersonCameraState(RE::PlayerCamera* camera) {
+        if (!camera || REL::Module::IsVR()) return nullptr;
+        return static_cast<RE::ThirdPersonState*>(
+            camera->GetRuntimeData().cameraStates[RE::CameraState::kThirdPerson].get());
+    }
+    struct ZoomSample { float target = 0.0f, current = 0.0f; bool valid = false; };
+    ZoomSample ReadZoom(RE::PlayerCamera* camera) {
+        auto* state = ThirdPersonCameraState(camera);
+        if (!state) return {};
+        const float target = state->targetZoomOffset, current = state->currentZoomOffset;
+        return { target, current, std::isfinite(target) && std::isfinite(current) };
+    }
     bool RestoreAll() {
         if (!original.captured) return true;
         auto* player = RE::PlayerCharacter::GetSingleton();
@@ -402,6 +420,13 @@ namespace
             SetVerifiedGodMode(player, original.god);
             tutorials->SetBool(original.tutorials);
             original.restoreRequested = true;
+        }
+        if (originalZoom.captured) {
+            if (auto* third = ThirdPersonCameraState(RE::PlayerCamera::GetSingleton())) {
+                third->targetZoomOffset = originalZoom.target;
+                third->currentZoomOffset = originalZoom.current;
+            }
+            originalZoom.captured = false;
         }
         const bool verified = equipment && RE::PlayerCharacter::IsGodMode() == original.god &&
             tutorials->GetBool() == original.tutorials;
@@ -705,6 +730,38 @@ namespace
                 Log("QA_SPOT_REFUSED");
             }
         }
+        else if (ready && protectionVerified && command == "camera_frame") {
+            // VERIFY-only: pin the third-person zoom at the farthest offset so the whole body
+            // is framed. The original offsets are kept once for camera_unframe; Python reads
+            // zoom_target/zoom_current back from state and fails closed otherwise.
+            auto* camera = RE::PlayerCamera::GetSingleton();
+            auto* third = ThirdPersonCameraState(camera);
+            ok = original.captured && !original.restoreRequested && !ui->GameIsPaused() &&
+                 third && camera->IsInThirdPerson();
+            if (ok) {
+                if (!originalZoom.captured) {
+                    originalZoom = { true, third->targetZoomOffset, third->currentZoomOffset };
+                }
+                third->targetZoomOffset = kFrameZoom;
+                third->currentZoomOffset = kFrameZoom;
+                Log("QA_CAMERA_FRAME_REQUESTED");
+            } else {
+                Log("QA_CAMERA_FRAME_REFUSED");
+            }
+        }
+        else if (ready && protectionVerified && command == "camera_unframe") {
+            auto* camera = RE::PlayerCamera::GetSingleton();
+            auto* third = ThirdPersonCameraState(camera);
+            ok = third && originalZoom.captured;
+            if (ok) {
+                third->targetZoomOffset = originalZoom.target;
+                third->currentZoomOffset = originalZoom.current;
+                originalZoom.captured = false;
+                Log("QA_CAMERA_UNFRAME_REQUESTED");
+            } else {
+                Log("QA_CAMERA_UNFRAME_REFUSED");
+            }
+        }
         else if (ready && protectionVerified && command == "healing") {
             ok = original.captured && !player->IsInCombat() && Healing() && Slot(true);
             if (ok) {
@@ -747,8 +804,9 @@ namespace
         const bool aimActor = target && target->As<RE::Actor>();
         const float pitch = ready ? player->GetAngleX() : 0.0f;
         const auto stamina = ReadStamina(ready ? player : nullptr);
+        const auto zoom = ReadZoom(camera);
         const auto body = fmt::format(
-            R"({{"schema":"modops.qa-control.v1","pid":{},"request_id":"{}","command":"{}","ok":{},"ready":{},"protected":{},"tutorials_disabled":{},"sword_right":{},"left_empty":{},"flames_left":{},"in_combat":{},"third_person":{},"first_person":{},"weapon_drawn":{},"sprinting":{},"running":{},"sprint_scan":{},"moving_forward":{},"walking":{},"sneaking":{},"swimming":{},"sitting":{},"staggered":{},"control_map_present":{},"movement_controls_enabled":{},"ready_weapon_input_enabled":{},"jump_input_enabled":{},"sprint_input_enabled":{},"stamina_valid":{},"stamina_current":{},"stamina_max":{},"blocking":{},"casting_flames":{},"attack_state":{},"pitch":{},"aim_actor":{},"aim_known":{},"bindings_standard":{},"equipment_restored":{},"restored":{},"menu_blocked":{},"original_protected":{},"original_tutorials":{},"original_right":{},"original_left":{},"bow_right":{},"arrow_current":{},"healing_left":{},"casting_healing":{},"book_available":{},"activate_safe":{},"shout_ready":{},"book_menu_open":{},"inventory_menu_open":{},"magic_menu_open":{},"map_menu_open":{},"stats_menu_open":{},"journal_menu_open":{},"shout_equipped":{},"container_menu_open":{},"shield_worn":{},"activate_issued":{},"pos_x":{},"pos_y":{},"pos_z":{},"yaw":{}}})",
+            R"({{"schema":"modops.qa-control.v1","pid":{},"request_id":"{}","command":"{}","ok":{},"ready":{},"protected":{},"tutorials_disabled":{},"sword_right":{},"left_empty":{},"flames_left":{},"in_combat":{},"third_person":{},"first_person":{},"weapon_drawn":{},"sprinting":{},"running":{},"sprint_scan":{},"moving_forward":{},"walking":{},"sneaking":{},"swimming":{},"sitting":{},"staggered":{},"control_map_present":{},"movement_controls_enabled":{},"ready_weapon_input_enabled":{},"jump_input_enabled":{},"sprint_input_enabled":{},"stamina_valid":{},"stamina_current":{},"stamina_max":{},"blocking":{},"casting_flames":{},"attack_state":{},"pitch":{},"aim_actor":{},"aim_known":{},"bindings_standard":{},"equipment_restored":{},"restored":{},"menu_blocked":{},"original_protected":{},"original_tutorials":{},"original_right":{},"original_left":{},"bow_right":{},"arrow_current":{},"healing_left":{},"casting_healing":{},"book_available":{},"activate_safe":{},"shout_ready":{},"book_menu_open":{},"inventory_menu_open":{},"magic_menu_open":{},"map_menu_open":{},"stats_menu_open":{},"journal_menu_open":{},"shout_equipped":{},"container_menu_open":{},"shield_worn":{},"activate_issued":{},"pos_x":{},"pos_y":{},"pos_z":{},"yaw":{},"zoom_valid":{},"zoom_target":{},"zoom_current":{},"zoom_framed_by_qa":{}}})",
             ::GetCurrentProcessId(), id, command, ok, ready, RE::PlayerCharacter::IsGodMode(),
             tutorials && !tutorials->GetBool(), ready && player->GetEquippedObject(false) == Sword(),
             ready && !player->GetEquippedObject(true), ready && player->GetEquippedObject(true) == Flames(),
@@ -784,7 +842,9 @@ namespace
             ready && QAShield() && player->GetWornArmor(QAShield()->GetFormID()) != nullptr,
             qaActivateIssued,
             ready ? player->GetPositionX() : 0.0f, ready ? player->GetPositionY() : 0.0f,
-            ready ? player->GetPositionZ() : 0.0f, ready ? player->GetAngleZ() : 0.0f);
+            ready ? player->GetPositionZ() : 0.0f, ready ? player->GetAngleZ() : 0.0f,
+            zoom.valid, zoom.valid ? zoom.target : 0.0f, zoom.valid ? zoom.current : 0.0f,
+            originalZoom.captured);
         return { id, command, body, ok, seen, queued, run };
     }
     void PostControl() {
@@ -806,7 +866,8 @@ namespace
             command != "bow" && command != "healing" && command != "book" &&
             command != "open_book" && command != "equipment_restore" && command != "restore" &&
             command != "shout" && command != "equip" && command != "activate" &&
-            command != "combat_quiet" && command != "spot") return;
+            command != "combat_quiet" && command != "spot" &&
+            command != "camera_frame" && command != "camera_unframe") return;
         static std::string seenId;
         static Clock::time_point seenAt{};
         static Clock::time_point pendingNoticeAt{};
