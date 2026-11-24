@@ -767,7 +767,6 @@ class ActionQAOffline(unittest.TestCase):
 
     def test_changed_or_unknown_weapon_source_or_equipment_never_toggles(self):
         for phase, group, count, invalid in (
-                ("draw", "draw_sword", 0, {"weapon_drawn": True}),
                 ("draw", "draw_sword", 0, {"weapon_drawn": None}),
                 ("draw", "draw_sword", 0, {"left_empty": False}),
                 ("sheathe", "sheathe_first_person", 1, {"weapon_drawn": False}),
@@ -783,6 +782,57 @@ class ActionQAOffline(unittest.TestCase):
                 self.assertEqual("UNVERIFIED", result["status"], result)
                 self.assertEqual(group, result["failed_group"])
                 self.assertEqual(count, sender.events.count("R"))
+
+    def predrawn_run(self, drawn_for_count):
+        """Draw-phase scenario: weapon_drawn is decided by how many R inputs arrived."""
+        holder = []
+        def factory(clock):
+            def sample(age, reply):
+                n = sum(1 for k, s in holder[0].trace if (k, s) == ("input", "R"))
+                value = drawn_for_count(n)
+                drawn, mask = value if isinstance(value, tuple) else (value, True)
+                return {"ready_weapon_input_enabled": mask, "weapon_drawn": drawn}
+            bridge = WeaponBridge(clock, draw=sample)
+            holder.append(bridge)
+            return bridge
+        return self.run_actions(bridge_factory=factory)
+
+    def test_predrawn_weapon_before_any_input_is_sheathed_once_then_drawn_by_r(self):
+        result, sender, _ = self.predrawn_run(lambda n: n != 1)
+        self.assertEqual("PASS", result["status"], result)
+        group = result["groups"][2]
+        self.assertEqual("draw_sword", group["name"])
+        self.assertEqual(2, sum(1 for i in group["input"] if i.get("key") == "R"))
+        self.assertEqual({"t_s", "request_id"}, set(group["predrawn"]))
+        self.assertTrue(group["after"]["weapon_drawn"])
+
+    def test_predrawn_weapon_reappearing_after_sheathe_without_r_is_unverified(self):
+        # The sheathe is observed but the mask is closed; the next sample shows the
+        # weapon drawn again although no second R was sent.
+        seen = {"after_r": 0}
+        def drawn(n):
+            if n == 0:
+                return True
+            seen["after_r"] += 1
+            return (False, False) if seen["after_r"] == 1 else (True, True)
+        result, sender, _ = self.predrawn_run(drawn)
+        self.assertEqual("UNVERIFIED", result["status"], result)
+        self.assertEqual("draw_sword", result["failed_group"])
+        self.assertEqual("WEAPON_TOGGLE_SOURCE_UNVERIFIED", result["groups"][-1]["reason"])
+        self.assertEqual(1, sender.events.count("R"))
+
+    def test_predrawn_weapon_never_sheathed_is_not_pass(self):
+        result, sender, _ = self.predrawn_run(lambda n: True)
+        self.assertEqual("UNVERIFIED", result["status"], result)
+        self.assertEqual("draw_sword", result["failed_group"])
+        self.assertEqual(1, sender.events.count("R"))
+
+    def test_sheathed_start_draws_with_one_r_and_records_no_predrawn(self):
+        result, sender, _ = self.run_actions()
+        self.assertEqual("PASS", result["status"], result)
+        group = result["groups"][2]
+        self.assertNotIn("predrawn", group)
+        self.assertEqual(1, sum(1 for i in group["input"] if i.get("key") == "R"))
 
     def test_mod_sheathed_weapon_after_flames_is_drawn_then_sheathed_with_r(self):
         # BFCO-style behavior: casting Flames sheathes the weapon. The sheathe

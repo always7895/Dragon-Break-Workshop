@@ -2042,13 +2042,35 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive,
                 raise ActionQAError("WEAPON_DRAW_STATE_UNVERIFIED")
             return s["weapon_drawn"]
 
+        pre = {}
+
         def can_toggle(s):
             if check(s) is drawn:
+                # One-time recovery for a draw that happened without any input
+                # from this group: sheathe once with R, then draw with R again.
+                if drawn and not row["input"] and "predrawn" not in row and not pre:
+                    pre["sample"] = s
+                    return True
                 raise ActionQAError("WEAPON_TOGGLE_SOURCE_UNVERIFIED")
             return s.get("ready_weapon_input_enabled") is True
 
         if not can_toggle(current):
             state(predicate=can_toggle, until=deadline, criterion="ready_weapon_input_enabled")
+        if pre:
+            seen = pre["sample"]
+            ident = seen.get("request_id")
+            stamp = next((x["t_s"] for x in reversed(row["state_samples"])
+                          if ident and x.get("request_id") == ident), round(clock() - started, 3))
+            row["predrawn"] = {"t_s": stamp, "request_id": ident}
+            state(predicate=lambda s: check(s) is True and s.get("ready_weapon_input_enabled") is True,
+                  until=deadline, criterion="ready_weapon_input_enabled")
+            key("R", until=deadline)
+            current = state(predicate=lambda s: check(s) is False, until=deadline,
+                            criterion="weapon_sheathed_before_draw")
+            if clock() > deadline:
+                raise ActionQAError("WEAPON_TRANSITION_DEADLINE")
+            if not can_toggle(current):
+                state(predicate=can_toggle, until=deadline, criterion="ready_weapon_input_enabled")
         key("R", until=deadline)
         reply = state(predicate=lambda s: check(s) is drawn, until=deadline,
                       criterion="weapon_drawn" if drawn else "weapon_sheathed")
