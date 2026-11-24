@@ -14,6 +14,7 @@ from __future__ import annotations
 from pathlib import Path
 import re
 import struct
+import zlib
 
 ESP_NAME = "NPC Appearances Merged.esp"
 FAILED_RE = re.compile(r"(?m)^[^\r\n]*\[ERR\] Analysis failed for (.+?)[ \t]*\r?$")
@@ -52,6 +53,67 @@ def read_plugin(path):
             npcs.append(struct.unpack_from("<I", data, pos + 12)[0])
         pos += 24 + length
     return masters, npcs, count
+
+
+def localized_inline_npc_names(path):
+    """Count NPC_ FULL names that are inline strings inside a plugin flagged localized.
+
+    A localized plugin must carry 4 byte string ids. An inline name there is malformed, and
+    Mutagen (EasyNPC) fails with "String in Strings File format had unexpected length: N != 4"
+    the moment it compares that NPC (run 20261124-152641: the overlay copies of Unofficial
+    Skyrim Modders Patch.esp and AlternatePerspective.esp). Returns 0 for a sound plugin.
+    """
+    data = Path(path).read_bytes()
+    if data[:4] != b"TES4" or not struct.unpack_from("<I", data, 8)[0] & 0x80:
+        return 0
+    pos = 24 + struct.unpack_from("<I", data, 4)[0]
+    bad = 0
+    while pos + 24 <= len(data):
+        tag = data[pos:pos + 4]
+        length = struct.unpack_from("<I", data, pos + 4)[0]
+        if tag == b"GRUP":
+            pos += 24
+            continue
+        if tag == b"NPC_":
+            body = data[pos + 24:pos + 24 + length]
+            if struct.unpack_from("<I", data, pos + 8)[0] & 0x40000:
+                try:
+                    body = zlib.decompress(body[4:])
+                except zlib.error:
+                    body = b""
+            off = 0
+            while off + 6 <= len(body):
+                sub = body[off:off + 4]
+                size = struct.unpack_from("<H", body, off + 4)[0]
+                if sub == b"XXXX":
+                    off += 10
+                    continue
+                if sub == b"FULL" and size != 4:
+                    bad += 1
+                off += 6 + size
+        pos += 24 + length
+    return bad
+
+
+def malformed_sources(mods_dir, failed_names):
+    """{plugin casefold: [(mod folder, bad NPC names)]} for failed plugins that are themselves malformed."""
+    wanted = {str(n).casefold() for n in failed_names}
+    found = {}
+    try:
+        folders = sorted(p for p in Path(mods_dir).iterdir() if p.is_dir())
+    except OSError:
+        return found
+    for folder in folders:
+        for name in wanted:
+            for candidate in (folder / name, *(c for c in folder.glob("*") if c.name.casefold() == name)):
+                try:
+                    bad = localized_inline_npc_names(candidate) if candidate.is_file() else 0
+                except (OSError, struct.error):
+                    bad = 0
+                if bad:
+                    found.setdefault(name, []).append((folder.name, bad))
+                    break
+    return found
 
 
 def bsa_paths(path):

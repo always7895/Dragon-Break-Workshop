@@ -168,6 +168,10 @@ SKYLINK_DLL = "SKSE/Plugins/SkyrimMCPPlugin.dll"  # the pinned plugin inside the
 AUTOSAVE_OFF = {("MAIN", "bSaveOnPause"): "0", ("MAIN", "bSaveOnTravel"): "0",
                 ("MAIN", "bSaveOnWait"): "0", ("MAIN", "bSaveOnRest"): "0",
                 ("SaveGame", "fAutosaveEveryXMins"): "9999"}
+# QA-only: no grass or ground-cover blades near the fixed spot. Foreground pine needles kept the
+# camera verdicts marginal (VISION_LOW_CONFIDENCE, three runs). SkyrimPrefs.ini is backed up and
+# restored byte-for-byte around the QA launch (ProfileIni), so play mode never sees these values.
+QA_GRASS_OFF = {("Grass", "bAllowCreateGrass"): "0", ("Grass", "bAllowLoadGrass"): "0"}
 
 
 def _sidecars(path: Path):
@@ -296,10 +300,10 @@ class QaModList(ProfileFile):
 
 def ini_overrides():
     """{ini file name: settings} for one QA launch: Papyrus logging on (the world signal) and the
-    engine autosaves off. The world entry is not an ini setting (see the module docstring)."""
+    engine autosaves off and grass off (clear camera frames). The world entry is not an ini setting (see the module docstring)."""
     return {"Skyrim.ini": {("Papyrus", "bEnableLogging"): "1",
                            ("Interface", "bShowTutorials"): "0"},
-            "SkyrimPrefs.ini": dict(AUTOSAVE_OFF)}
+            "SkyrimPrefs.ini": {**AUTOSAVE_OFF, **QA_GRASS_OFF}}
 
 
 class QaToolError(Exception):

@@ -11,14 +11,51 @@ $ErrorActionPreference = "Stop"
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
 
-function Find-Windows([string]$process, [string]$titleRegex) {
+# Process ids of the launched process and all its descendants (MO2 "run" starts the tool as a
+# child of ModOrganizer.exe, so the tool window never belongs to the launcher pid itself).
+function Get-TreePids([int]$rootPid) {
+    $all = @($rootPid)
+    if ($rootPid -le 0) { return @() }
+    try {
+        $rows = @(Get-CimInstance Win32_Process -ErrorAction Stop | Select-Object ProcessId, ParentProcessId)
+        $grew = $true
+        while ($grew) {
+            $grew = $false
+            foreach ($r in $rows) {
+                if (($all -contains [int]$r.ParentProcessId) -and ($all -notcontains [int]$r.ProcessId)) {
+                    $all += [int]$r.ProcessId; $grew = $true
+                }
+            }
+        }
+    }
+    catch {}
+    return $all
+}
+
+function Resolve-Pids([string]$process) {
     $pids = @()
     if ($process) {
         $names = @($process -split "\|" | Where-Object { $_ })
         if ($names.Count -gt 0) {
             $pids = @(Get-Process -Name $names -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
-            if ($pids.Count -eq 0) { return @() }
         }
+    }
+    if ($script:rootPid -gt 0) {
+        foreach ($t in (Get-TreePids $script:rootPid)) {
+            if ($pids -notcontains $t) { $pids += $t }
+        }
+    }
+    return $pids
+}
+
+$script:rootPid = 0
+$script:dialogText = ""
+
+function Find-Windows([string]$process, [string]$titleRegex) {
+    $pids = @()
+    if ($process -or $script:rootPid -gt 0) {
+        $pids = @(Resolve-Pids $process)
+        if ($pids.Count -eq 0) { return @() }
     }
     $root = [System.Windows.Automation.AutomationElement]::RootElement
     $windows = $root.FindAll([System.Windows.Automation.TreeScope]::Children,
@@ -99,13 +136,7 @@ function Normalize-UiName([string]$text) {
 function Get-UiTree([string]$process) {
     $rows = @()
     try {
-        $pids = @()
-        if ($process) {
-            $names = @($process -split "\|" | Where-Object { $_ })
-            if ($names.Count -gt 0) {
-                $pids = @(Get-Process -Name $names -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
-            }
-        }
+        $pids = @(Resolve-Pids $process)
         $root = [System.Windows.Automation.AutomationElement]::RootElement
         $tops = $root.FindAll([System.Windows.Automation.TreeScope]::Children,
                               [System.Windows.Automation.Condition]::TrueCondition)
@@ -153,6 +184,7 @@ function Step-TimeoutSeconds($step, [int]$defaultTimeout) {
 }
 
 $spec = Get-Content -LiteralPath $SpecPath -Raw -Encoding UTF8 | ConvertFrom-Json
+if ($spec.root_pid) { $script:rootPid = [int]$spec.root_pid }
 $defaultTimeout = [int]$spec.timeout
 if ($defaultTimeout -le 0) { $defaultTimeout = 60 }
 $results = @()
@@ -163,6 +195,7 @@ foreach ($step in $spec.steps) {
     $label = if ($step.name) { [string]$step.name } elseif ($step.id) { [string]$step.id } else { "" }
     $entry = @{ op = $op; name = $label; ok = $false; error = "" }
     $stepTimeout = Step-TimeoutSeconds $step $defaultTimeout
+    $script:dialogText = ""
     $stepDeadline = (Get-Date).AddSeconds($stepTimeout)
     $stepTitle = if ($step.window) { [string]$step.window } elseif ($step.title_regex) { [string]$step.title_regex } else { [string]$spec.title_regex }
     try {
@@ -205,6 +238,11 @@ foreach ($step in $spec.steps) {
                     }
                     foreach ($cand in $candidates) {
                         try {
+                            $dlg = Find-ByProperty $cand ([System.Windows.Automation.AutomationElement]::AutomationIdProperty) "MainInstruction"
+                            if ($dlg -and $dlg.Current.Name -match "not allowed|cannot|can't|failed|error|invalid") {
+                                $script:dialogText = [string]$dlg.Current.Name
+                                break
+                            }
                             $el = Find-Element $cand $step
                             if ($el -and (-not $needEnabled -or $el.Current.IsEnabled)) {
                                 $element = $el
@@ -216,9 +254,10 @@ foreach ($step in $spec.steps) {
                             continue
                         }
                     }
-                    if ($element) { break }
+                    if ($element -or $script:dialogText) { break }
                     Start-Sleep -Milliseconds 500
                 }
+                if ($script:dialogText) { throw "tool dialog: " + $script:dialogText }
                 if (-not (Test-WindowAlive $window) -and (@(Find-Windows ([string]$spec.process) "").Count -eq 0)) {
                     throw "window not found"
                 }

@@ -52,6 +52,36 @@ DEFAULT_TOOLS = {
 }
 
 
+STAGED_TOOL_DIR = "dyndolod-standalone"
+_KEEP_STAGED = (".ini",)
+
+
+def stage_standalone_tool(ctx, exe):
+    """Copy the DynDOLOD/TexGen folder outside the game data tree and return the staged exe.
+
+    DynDOLOD and TexGen refuse to run from a path that MO2's virtual file system shows under
+    the game Data folder ("Installation path not allowed", live run 20261124-144547), which is
+    where a mod-folder install appears. A real folder under the toolkit tools directory is
+    allowed; the resources and plugins still come through MO2's `run` virtual Data.
+    """
+    exe = Path(exe)
+    source = exe.parent
+    target = Path(ctx.tools) / STAGED_TOOL_DIR
+    target.mkdir(parents=True, exist_ok=True)
+    for src in sorted(p for p in source.rglob("*") if p.is_file()):
+        rel = src.relative_to(source)
+        if rel.parts and rel.parts[0].casefold() in ("logs", "docs"):
+            continue
+        dst = target / rel
+        if dst.exists() and (dst.suffix.casefold() in _KEEP_STAGED or (
+                dst.stat().st_size == src.stat().st_size
+                and int(dst.stat().st_mtime) >= int(src.stat().st_mtime))):
+            continue
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, dst)
+    return target / exe.name
+
+
 def mo2_launcher(ctx):
     """Non-blocking MO2 `run` launcher; the engine owns the returned process."""
     def launch(exe, args):
@@ -570,6 +600,8 @@ def autogen_lod(ctx, spec, hooks: Hooks, *, snapshot, restore, ensure_xedit, fre
     if not execute:
         return {"status": "NEEDS_GENERATION", "fingerprint": fingerprint}
     paths["xlodgen"] = prepare_xlodgen(ctx, ensure_xedit)
+    for key in ("texgen", "dyndolod"):
+        paths[key] = stage_standalone_tool(ctx, paths[key])
     work = ctx.mo2 / "modops" / "autogen" / "lod"
     shutil.rmtree(work, ignore_errors=True)
     (work / "tmp").mkdir(parents=True, exist_ok=True)
@@ -588,6 +620,8 @@ def autogen_lod(ctx, spec, hooks: Hooks, *, snapshot, restore, ensure_xedit, fre
             register_fresh_output(ctx, installed["mod"], "lod", state_path, fingerprint)
     except AutogenError as exc:
         result.update(status="FAILED", error=str(exc))
+        if getattr(exc, "ui_tree", None):
+            result["ui_tree"] = exc.ui_tree
         write_state(state_path, {**result, "input_fingerprint": fingerprint})
         return result
     result["status"] = "CURRENT"
@@ -786,6 +820,11 @@ def autogen_easynpc(ctx, spec, hooks: Hooks, *, snapshot, restore, execute=True)
         if not assessment["complete"]:
             if staged_src is not None and staged_src.is_dir():
                 shutil.rmtree(staged_src, ignore_errors=True)
+            from modops_easynpc_check import malformed_sources
+            assessment["malformed_sources"] = {
+                k: [list(v) for v in rows] for k, rows in
+                malformed_sources(mods, assessment.get("failed_plugins", [])).items()}
+            write_state(work / "assessment.json", assessment)
             raise AutogenError("OUTPUT_INCOMPLETE: easynpc: " + "; ".join(assessment["problems"]))
         installed = install_output(ctx, snapshot, restore, produced, output_mod,
                                    schema="modops.easynpc-auto.v1", fingerprint=fingerprint,
@@ -804,6 +843,8 @@ def autogen_easynpc(ctx, spec, hooks: Hooks, *, snapshot, restore, execute=True)
         result.update(status="CURRENT", evidence=evidence["status"], **installed)
     except AutogenError as exc:
         result.update(status="FAILED", error=str(exc))
+        if getattr(exc, "ui_tree", None):
+            result["ui_tree"] = exc.ui_tree
         if str(exc).startswith("OUTPUT_INCOMPLETE"):
             result["disabled"] = _disable_installed_output(ctx, mods, output_mod)
     write_state(state_path, {**result, "input_fingerprint": fingerprint})
