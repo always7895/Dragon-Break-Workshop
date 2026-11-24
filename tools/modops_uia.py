@@ -23,8 +23,11 @@ def validate_spec(spec):
     for step in spec["steps"]:
         if not isinstance(step, dict) or step.get("op") not in OPS:
             raise ValueError("unknown UI op: " + repr(step))
-        if step["op"] not in ("wait_window", "close") and not step.get("name"):
-            raise ValueError("UI step needs an element name: " + repr(step))
+        if step["op"] not in ("wait_window", "close") and not (
+                step.get("id") or step.get("name") or step.get("ids") or step.get("names")):
+            raise ValueError("UI step needs an element name or AutomationId: " + repr(step))
+        if "timeout" in step and (type(step["timeout"]) is not int or step["timeout"] <= 0):
+            raise ValueError("UI step timeout must be a positive int: " + repr(step))
     if not spec.get("process") and not spec.get("title_regex"):
         raise ValueError("UI spec must name a process or a title pattern; never an arbitrary window")
     return spec

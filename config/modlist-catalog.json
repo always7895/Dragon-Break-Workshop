@@ -39488,6 +39488,7 @@
   {
    "name": "DynDOLOD Resources SE 3 Alpha-59",
    "enabled": true,
+   "profile_disabled": true,
    "priority": 1079,
    "kind": "local",
    "modid": 0,
@@ -56783,6 +56784,7 @@
   },
   "himbo": {
    "enabled": true,
+   "ksa_only": true,
    "preset_preferences": [
     "HIMBO",
     "HIMBO Default",

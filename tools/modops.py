@@ -3106,6 +3106,14 @@ def write_profile(ctx: Context, entries):
     forced_off = {e["name"].casefold() for e in entries
                   if e.get("profile_disabled") is True}
     disabled = {name for name in available if name.casefold() in forced_off}
+    import modops_autogen as _autogen
+    extra_resources = _autogen._dyndolod_resources_folders(ctx.mo2 / "mods", entries)
+    if len(extra_resources) > 1:
+        keep_res = _autogen._canonical_resources_folder(ctx, entries, extra_resources)
+        active_res = _autogen._active_entry_names(entries)
+        extra_res_keys = {f.name.casefold() for f in extra_resources
+                          if f != keep_res and f.name.casefold() not in active_res}
+        disabled.update(name for name in available if name.casefold() in extra_res_keys)
     if any(row[1:].strip().casefold() == FONT_MOD.casefold() and row.startswith("-")
            for row in old_rows):
         disabled.add(FONT_MOD)
@@ -3469,9 +3477,12 @@ def advise_owner_run(ctx: Context, entries, ordered_mods):
         import modops_lod
         status = modops_lod.lod_status(
             mods, [line[1:] for line in ordered_mods if line.startswith("+")], spec)
+        automated = bool((spec.get("automation") or {}).get("enabled") or spec.get("mode") == "automated")
+        suffix = ("; unattended LOD automation enabled" if automated
+                  else "; DynDOLOD, TexGen and xLODGen have no unattended mode (owner-run)")
         print(f"[generate] LOD outputs {status['status']}"
               + (f": {len(status['newer'])} mods with newer plugins" if status["newer"] else "")
-              + "; DynDOLOD, TexGen and xLODGen have no unattended mode (owner-run)")
+              + suffix)
         if status["status"] != "CURRENT" and not ctx.dry and ctx.profile_dir.is_dir():
             write_json(ctx.profile_dir / "modops-lod.json", status)
     return None
@@ -6041,12 +6052,18 @@ def run_go(args):
         touched.append(simple_name(synthesis.get("output_mod", "Synthesis Output")))
     # Include stale managed folders and prospective run names before profile writes.
     touched.extend(_separator_snapshot_names(ctx, entries))
+    import modops_autogen as _autogen
     stale_owned = stale_owned_mods(ctx, entries)
+    extra_res = _autogen.stale_dyndolod_resources(ctx, entries)
+    seen_stale = {p.name.casefold() for p in stale_owned}
+    stale_owned.extend(p for p in extra_res if p.name.casefold() not in seen_stale)
     touched.extend(p.name for p in stale_owned)  # the snapshot holds them before deletion
     ctx._modops_created_separators = set()
     snap=snapshot(ctx,mods=touched,game_files=root_files)
     ctx._go_rollback_snapshot = snap
     retire_stale_owned_mods(ctx, stale_owned)
+    if not ctx.dry:
+        _autogen.disable_extra_dyndolod_resources(ctx, entries)
     tuning = None
     scale = load_json(ctx.catalogue).get("scale", {})
     grass_generation_error = None

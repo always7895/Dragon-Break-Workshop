@@ -13,10 +13,13 @@ fails closed with evidence instead of guessing.
 """
 from __future__ import annotations
 
+import json
+import os
 from pathlib import Path
 import re
 import shutil
 import subprocess
+import time
 
 from modops_gui_run import (AutogenError, Hooks, guard, install_output, read_state,
                             run_gui_tool, sha256_text, write_state)
@@ -24,6 +27,12 @@ from modops_gui_run import (AutogenError, Hooks, guard, install_output, read_sta
 PLUGIN_SUFFIXES = (".esp", ".esm", ".esl")
 OUTPUT_RE = re.compile(r"(?i)^(dyndolod output|texgen output|xlodgen .*output|pgpatcher output)")
 LOD_TOOL_ORDER = ("texgen", "xlodgen", "dyndolod")
+DYNDOLOD_STANDALONE_MODID = 68518
+DYNDOLOD_RESOURCES_MODID = 52897
+TOOL_EXE_CANDIDATES = {
+    "texgen": ("TexGenx64.exe", "TexGen.exe"),
+    "dyndolod": ("DynDOLODx64.exe", "DynDOLOD.exe"),
+}
 DEFAULT_WORLDSPACES = ["Tamriel", "DLC2SolstheimWorld", "DLC01SoulCairn", "DLC2ApocryphaWorld",
                        "DLC01FalmerValley"]
 DEFAULT_TOOLS = {
@@ -102,13 +111,108 @@ def resolve_output_mod(mods_dir: Path, base: str):
     return base
 
 
-def find_tool(mods_dir: Path, exe_name: str, *, max_depth=3):
-    """Locate a standalone tool executable in a mod folder (never inside an Output mod)."""
+def _read_install_receipt(folder: Path):
+    receipt = folder / ".modops-install.json"
+    if not receipt.is_file():
+        return {}
     try:
-        mods = sorted(p for p in mods_dir.iterdir() if p.is_dir() and not OUTPUT_RE.match(p.name))
+        data = json.loads(receipt.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _catalogue_entries(ctx):
+    catalogue = getattr(ctx, "catalogue", None)
+    if not catalogue or not Path(catalogue).is_file():
+        return []
+    try:
+        data = json.loads(Path(catalogue).read_text(encoding="utf-8"))
+        entries = data.get("entries")
+        return entries if isinstance(entries, list) else []
+    except (OSError, ValueError):
+        return []
+
+
+def _is_dyndolod_standalone_entry(entry):
+    if entry.get("modid") == DYNDOLOD_STANDALONE_MODID:
+        return True
+    name = str(entry.get("name", "")).casefold()
+    return "dyndolod" in name and "standalone" in name
+
+
+def _is_dyndolod_resources_entry(entry):
+    if entry.get("modid") == DYNDOLOD_RESOURCES_MODID:
+        return True
+    return "dyndolod resources" in str(entry.get("name", "")).casefold()
+
+
+def _version_key(version_str, name_str=""):
+    text = str(version_str or "").strip()
+    if not text:
+        match = re.search(r"(?i)((?:alpha|beta|rc|v)?\d+(?:[.\-_]\d+)*)$", str(name_str or "").strip())
+        text = match.group(1) if match else str(name_str or "")
+    parts = []
+    for tok in re.split(r"[^A-Za-z0-9]+", text):
+        if not tok:
+            continue
+        for sub in re.findall(r"\d+|[A-Za-z]+", tok):
+            if sub.isdigit():
+                parts.append((1, int(sub), ""))
+            else:
+                parts.append((0, 0, sub.casefold()))
+    return tuple(parts)
+
+
+def _match_mod_folders(mods_dir: Path, entries, *, modid=None, name_pred=None):
+    """Find installed non-output mod folders matching enabled entries or receipts, newest version first."""
+    if not mods_dir.is_dir():
+        return []
+    matching_entries = [
+        entry for entry in entries
+        if (modid is not None and entry.get("modid") == modid) or (name_pred and name_pred(entry))
+    ]
+    entry_versions = {}
+    for entry in matching_entries:
+        name = str(entry.get("name", ""))
+        if name:
+            entry_versions[name.casefold()] = _version_key(entry.get("version", ""), name)
+    try:
+        folders = [p for p in mods_dir.iterdir()
+                   if p.is_dir() and not p.is_symlink() and not OUTPUT_RE.match(p.name)]
     except OSError:
-        return None
-    for mod in mods:
+        return []
+    candidates = []
+    for folder in folders:
+        folded = folder.name.casefold()
+        receipt = _read_install_receipt(folder)
+        r_name = str(receipt.get("name", "")).casefold()
+        if folded in entry_versions:
+            ver = entry_versions[folded] or _version_key(receipt.get("version", ""), folder.name)
+            candidates.append((ver, 1, folder))
+        elif (modid is not None and receipt.get("modid") == modid) or (r_name and r_name in entry_versions):
+            ver = _version_key(receipt.get("version", ""), receipt.get("name") or folder.name)
+            candidates.append((ver, 0, folder))
+    candidates.sort(key=lambda item: (item[0], item[1], item[2].name.casefold()), reverse=True)
+    return [folder for _, _, folder in candidates]
+
+
+def find_tool(mods_dir: Path, exe_name, *, max_depth=3, preferred_mods=(), strict=False):
+    """Locate a standalone tool executable in a mod folder (never inside an Output mod)."""
+    candidates = [exe_name] if isinstance(exe_name, str) else list(exe_name)
+    folded_candidates = [c.casefold() for c in candidates if c]
+    preferred = [Path(p) for p in preferred_mods if Path(p).is_dir()]
+    if strict:
+        ordered_mods = preferred
+    else:
+        try:
+            all_mods = sorted(p for p in mods_dir.iterdir() if p.is_dir() and not OUTPUT_RE.match(p.name))
+        except OSError:
+            return None
+        pref_keys = {p.name.casefold() for p in preferred}
+        ordered_mods = preferred + [p for p in all_mods if p.name.casefold() not in pref_keys]
+    for mod in ordered_mods:
+        found = {}
         stack = [(mod, 0)]
         while stack:
             folder, depth = stack.pop()
@@ -117,11 +221,125 @@ def find_tool(mods_dir: Path, exe_name: str, *, max_depth=3):
             except OSError:
                 continue
             for child in children:
-                if child.is_file() and child.name.casefold() == exe_name.casefold():
-                    return child
-                if child.is_dir() and depth < max_depth:
+                if child.is_file() and child.name.casefold() in folded_candidates:
+                    found.setdefault(child.name.casefold(), child)
+                elif child.is_dir() and depth < max_depth:
                     stack.append((child, depth + 1))
+        for wanted in folded_candidates:
+            if wanted in found:
+                return found[wanted]
     return None
+
+
+def _active_entry_names(entries):
+    return {
+        str(e.get("name", "")).casefold() for e in entries
+        if e.get("enabled", True) is not False and not e.get("profile_disabled")
+    }
+
+
+def _dyndolod_resources_folders(mods_dir: Path, entries=()):
+    """Return DynDOLOD Resources folders: receipted modid==52897 or receipt-less legacy folders."""
+    if not mods_dir.is_dir():
+        return []
+    active = _active_entry_names(entries)
+    folders = []
+    for folder in sorted(p for p in mods_dir.iterdir()
+                         if p.is_dir() and not p.is_symlink() and not OUTPUT_RE.match(p.name)):
+        has_receipt = (folder / ".modops-install.json").is_file()
+        if has_receipt:
+            receipt = _read_install_receipt(folder)
+            if receipt.get("modid") == DYNDOLOD_RESOURCES_MODID:
+                folders.append(folder)
+        elif "dyndolod resources" in folder.name.casefold() and folder.name.casefold() not in active:
+            folders.append(folder)
+    return folders
+
+
+def _canonical_resources_folder(ctx, entries, folders):
+    if not folders:
+        return None
+    selected = [
+        e for e in entries
+        if e.get("enabled", True) is not False and not e.get("profile_disabled")
+        and _is_dyndolod_resources_entry(e)
+    ]
+    selected.sort(key=lambda e: _version_key(e.get("version", ""), e.get("name", "")), reverse=True)
+    by_folded = {f.name.casefold(): f for f in folders}
+    for entry in selected:
+        folder = by_folded.get(str(entry.get("name", "")).casefold())
+        if folder is not None:
+            return folder
+    owned = [f for f in folders if _read_install_receipt(f).get("modid") == DYNDOLOD_RESOURCES_MODID]
+    if owned:
+        owned.sort(key=lambda f: _version_key(_read_install_receipt(f).get("version", ""), f.name), reverse=True)
+        return owned[0]
+    ordered = sorted(folders, key=lambda f: _version_key("", f.name), reverse=True)
+    return ordered[0]
+
+
+def stale_dyndolod_resources(ctx, entries):
+    """Secondary receipt-owned (modid 52897) DynDOLOD Resources folders outside active selection."""
+    mods_dir = ctx.mo2 / "mods"
+    folders = _dyndolod_resources_folders(mods_dir, entries)
+    if len(folders) <= 1:
+        return []
+    keep = _canonical_resources_folder(ctx, entries, folders)
+    active = _active_entry_names(entries)
+    return [
+        f for f in folders
+        if f != keep
+        and f.name.casefold() not in active
+        and (f / ".modops-install.json").is_file()
+        and _read_install_receipt(f).get("modid") == DYNDOLOD_RESOURCES_MODID
+    ]
+
+
+def disable_extra_dyndolod_resources(ctx, entries):
+    """Disable secondary receipt-less DynDOLOD Resources folders in modlist.txt."""
+    if getattr(ctx, "dry", False):
+        return []
+    mods_dir = ctx.mo2 / "mods"
+    folders = _dyndolod_resources_folders(mods_dir, entries)
+    if len(folders) <= 1:
+        return []
+    keep = _canonical_resources_folder(ctx, entries, folders)
+    active = _active_entry_names(entries)
+    extra = {
+        f.name.casefold() for f in folders
+        if f != keep and f.name.casefold() not in active and not (f / ".modops-install.json").is_file()
+    }
+    if not extra:
+        return []
+    modlist = ctx.profile_dir / "modlist.txt"
+    if not modlist.is_file():
+        return []
+    lines = modlist.read_text(encoding="utf-8-sig").splitlines(keepends=True)
+    changed, disabled = False, []
+    out = []
+    for line in lines:
+        if line.startswith("+"):
+            name = line[1:].strip()
+            if name.casefold() in extra:
+                line = "-" + line[1:]
+                changed = True
+                disabled.append(name)
+        out.append(line)
+    if changed:
+        tmp = modlist.with_name(modlist.name + ".tmp")
+        tmp.write_text("".join(out), encoding="utf-8", newline="\n")
+        os.replace(tmp, modlist)
+    return disabled
+
+
+def reconcile_dyndolod_resources(ctx, entries, *, retire_fn=None):
+    """Ensure only one DynDOLOD Resources folder is enabled (retire receipted, disable receipt-less)."""
+    retired = []
+    stale = stale_dyndolod_resources(ctx, entries)
+    if stale and retire_fn is not None and not getattr(ctx, "dry", False):
+        retired = retire_fn(ctx, stale)
+    disabled = disable_extra_dyndolod_resources(ctx, entries)
+    return {"retired": retired, "disabled": disabled}
 
 
 def choose_preset(automation, free_ram_gb):
@@ -176,10 +394,15 @@ def build_lod_tools(ctx, automation, paths, work: Path, preset):
             if isinstance(override.get("ui_" + name), list):
                 flow[name] = override["ui_" + name]
         log_rel = override.get("log", default["log"])
+        process = override.get("process")
+        if not process:
+            process = (f"{exe.stem}|{default['process']}"
+                       if exe.stem.casefold() != default["process"].casefold()
+                       else default["process"])
         tools.append({
             "key": key, "label": key, "exe": str(exe),
             "args": ["-sse", f'-o:{out}\\', f'-t:{work / "tmp"}\\'],
-            "process": override.get("process", default["process"]),
+            "process": process,
             "title_regex": override.get("title_regex", default["title_regex"]),
             "log_path": str(exe.parent / log_rel),
             "success_regex": override.get("success_regex", default["success_regex"]),
@@ -205,11 +428,41 @@ def autogen_lod(ctx, spec, hooks: Hooks, *, snapshot, restore, ensure_xedit, fre
     present = all((mods / resolve_output_mod(mods, b)).is_dir() for b in bases)
     if state.get("input_fingerprint") == fingerprint and present and state.get("status") == "CURRENT":
         return {"status": "CURRENT", "fingerprint": fingerprint}
-    standalone_exes = {"texgen": "TexGen.exe", "dyndolod": "DynDOLOD.exe"}
+    all_entries = _catalogue_entries(ctx)
+    entries = [e for e in all_entries
+               if e.get("enabled", True) is not False and not e.get("profile_disabled")]
+    preferred_standalone = _match_mod_folders(
+        mods, entries, modid=DYNDOLOD_STANDALONE_MODID, name_pred=_is_dyndolod_standalone_entry)
+    forced_mod = automation.get("standalone_mod")
+    if forced_mod and (mods / forced_mod).is_dir():
+        preferred_standalone = [mods / forced_mod] + [
+            p for p in preferred_standalone if p.name.casefold() != str(forced_mod).casefold()]
+    strict_match = bool(all_entries or forced_mod)
+    tool_overrides = automation.get("tools") or {}
     paths, missing = {}, []
-    for key, exe_name in standalone_exes.items():
-        found = find_tool(mods, exe_name)
-        (paths.__setitem__(key, found) if found else missing.append(exe_name))
+    for key in ("texgen", "dyndolod"):
+        override_exe = (tool_overrides.get(key) or {}).get("exe")
+        candidates = (override_exe,) if override_exe else TOOL_EXE_CANDIDATES[key]
+        found = find_tool(mods, candidates, preferred_mods=preferred_standalone, strict=strict_match)
+        if found:
+            paths[key] = found
+        else:
+            missing.append(override_exe or DEFAULT_TOOLS[key]["exe"])
+    resources_entries = [e for e in entries if _is_dyndolod_resources_entry(e)]
+    if resources_entries:
+        resources_entries.sort(
+            key=lambda e: _version_key(e.get("version", ""), e.get("name", "")), reverse=True)
+        resources_folders = _match_mod_folders(
+            mods, resources_entries, modid=DYNDOLOD_RESOURCES_MODID,
+            name_pred=_is_dyndolod_resources_entry)
+        modlist_file = ctx.profile_dir / "modlist.txt"
+        enabled_set = {m.casefold() for m in enabled_mods(ctx.profile_dir)} if modlist_file.is_file() else None
+        active_resources = (
+            [f for f in resources_folders if f.name.casefold() in enabled_set]
+            if enabled_set is not None else resources_folders
+        )
+        if not active_resources:
+            missing.append(resources_entries[0].get("name", "DynDOLOD Resources"))
     if missing:
         return {"status": "WAITING_FOR_NEXUS_CLICK", "missing": missing,
                 "note": "DynDOLOD Standalone and Resources are Nexus-only; the click page lists them"}
@@ -242,20 +495,126 @@ def autogen_lod(ctx, spec, hooks: Hooks, *, snapshot, restore, ensure_xedit, fre
 
 # EasyNPC -----------------------------------------------------------------------------
 
+# EasyNPC 0.9.6 CLI switches (inspected from EasyNPC.exe): -d/--debug, --force-intro,
+# -g/--game, -p/--game-path, -m/--mo2-exe, -z/--post-build, -r/--report-path,
+# --vortex-manifest. There is no headless build or -o output switch.
 EASYNPC_DEFAULTS = {
     "exe": "EasyNPC.exe", "process": "EasyNPC", "title_regex": "EasyNPC",
     "output_mod": "EasyNPC Output", "log": "EasyNPC.log",
-    "success_regex": r"(?m)^.*\b(Build|Merge) (complete|finished|done)\b.*$",
-    "failure_regex": r"(?mi)^.*\b(fatal|unhandled exception)\b.*$", "timeout_seconds": 5400,
-    "setup_steps": [{"op": "click", "name": "Load Profile", "optional": True},
-                    {"op": "click", "name": "Accept Default Rules", "optional": True}],
-    "start_steps": [{"op": "click", "name": "Build"}],
-    "finish_steps": [{"op": "click", "name": "Close", "optional": True}, {"op": "close"}],
+    "args": [],
+    "ui_timeout_seconds": 300,
+    "success_regex": (
+        r"(?m)^.*(?:\b(Build|Merge) (complete|finished|done)\b|All tasks completed).*$"
+    ),
+    "failure_regex": (
+        r"(?mi)^.*(?:\[ERR\]|\[FTL\]|\b(fatal|unhandled exception|Faulted)\b"
+        r"|cannot complete|failed to complete(?: or cancel)?|Unexpected error during build"
+        r"|Exception was not handled).*$"
+    ),
+    "timeout_seconds": 5400,
+    "setup_steps": [
+        {"op": "click", "id": "IgnoreButton", "name": "Proceed Anyway", "optional": True, "timeout": 10},
+        {"op": "click", "id": "WelcomeDoneButton", "name": "I'm Done", "optional": True, "timeout": 10},
+        {"op": "click", "id": "ConfirmLoad", "name": "OK", "optional": True, "timeout": 180},
+        {"op": "click", "id": "ContinueButton", "name": "Continue to Profile", "optional": True, "timeout": 15},
+        {"op": "click", "name": "Build", "optional": True, "timeout": 60},
+    ],
+    "start_steps": [
+        {"op": "click", "id": "BuildButton", "name": "Build", "fallbacks": ["Build Anyway"]},
+    ],
+    "finish_steps": [
+        {"op": "close"},
+    ],
 }
 
 
 def easynpc_fingerprint(ctx):
     return plugin_fingerprint(ctx, skip=lambda n: bool(OUTPUT_RE.match(n)) or n.casefold().startswith("easynpc"))
+
+
+def _easynpc_app_dir(local_appdata=None):
+    if local_appdata is not None:
+        base = Path(local_appdata)
+        if base.name.casefold() == "easynpc" or (base / "Settings.json").is_file():
+            return base
+        return base / "EasyNPC"
+    env_dir = os.environ.get("LOCALAPPDATA")
+    return (Path(env_dir) / "EasyNPC") if env_dir else None
+
+
+def _easynpc_mod_roots(mods_dir: Path, app_dir):
+    roots = []
+    seen = set()
+    if mods_dir.is_dir():
+        roots.append(mods_dir)
+        seen.add(str(mods_dir.resolve()).casefold())
+    if app_dir is not None:
+        settings_path = app_dir / "Settings.json"
+        if settings_path.is_file():
+            try:
+                settings = json.loads(settings_path.read_text(encoding="utf-8-sig"))
+            except (OSError, ValueError):
+                settings = {}
+            custom = settings.get("modRootDirectory") if isinstance(settings, dict) else None
+            if isinstance(custom, str) and custom.strip():
+                custom_path = Path(custom.strip())
+                if custom_path.is_dir():
+                    key = str(custom_path.resolve()).casefold()
+                    if key not in seen:
+                        roots.append(custom_path)
+                        seen.add(key)
+    return roots
+
+
+def _easynpc_log_resolver(exe_dir: Path, cfg_log: str, started_wall: float, app_dir=None):
+    """Return the active EasyNPC log path: local file if present, else newest %LOCALAPPDATA%/EasyNPC/Log_*.txt."""
+    direct = exe_dir / cfg_log
+
+    def resolve():
+        if direct.is_file():
+            return direct
+        if app_dir is not None and app_dir.is_dir():
+            candidates = sorted(
+                (p for p in app_dir.glob("Log_*.txt") if p.is_file() and p.stat().st_mtime >= started_wall - 2),
+                key=lambda p: p.stat().st_mtime,
+            )
+            if candidates:
+                return candidates[-1]
+        return direct
+
+    return resolve
+
+
+def _collect_easynpc_output(roots, out_dir: Path, output_mod: str, started_wall: float):
+    """Use out_dir if populated by a test seam, else stage a fresh EasyNPC output folder."""
+    if out_dir.is_dir() and any(p.is_file() for p in out_dir.rglob("*")):
+        return out_dir, None
+    candidates = []
+    for root in roots:
+        if not root.is_dir():
+            continue
+        for folder in root.iterdir():
+            if not folder.is_dir() or folder.is_symlink() or folder.name.casefold() == output_mod.casefold():
+                continue
+            info = folder / "build_info.json"
+            esp = folder / "NPC Appearances Merged.esp"
+            if not (info.is_file() or esp.is_file()):
+                continue
+            if not folder.name.casefold().startswith("npc merge ") and not info.is_file():
+                continue
+            marker = info if info.is_file() else esp
+            if marker.stat().st_mtime < started_wall - 2 and folder.stat().st_mtime < started_wall - 2:
+                continue
+            fresh_files = [p for p in folder.rglob("*") if p.is_file() and p.stat().st_mtime >= started_wall - 2]
+            if not fresh_files:
+                continue
+            candidates.append((max(p.stat().st_mtime for p in fresh_files), folder))
+    if not candidates:
+        return out_dir, None
+    _, src = max(candidates, key=lambda item: item[0])
+    shutil.rmtree(out_dir, ignore_errors=True)
+    shutil.copytree(src, out_dir)
+    return out_dir, src
 
 
 def autogen_easynpc(ctx, spec, hooks: Hooks, *, snapshot, restore, execute=True):
@@ -285,18 +644,39 @@ def autogen_easynpc(ctx, spec, hooks: Hooks, *, snapshot, restore, execute=True)
     out = work / "output"
     out.mkdir(parents=True, exist_ok=True)
     cfg = dict(EASYNPC_DEFAULTS, **{k: v for k, v in spec.items() if k in EASYNPC_DEFAULTS})
-    tool = {"label": "easynpc", "exe": str(exe), "args": [f'-o:{out}\\'],
+    started_wall = time.time()
+    app_dir = _easynpc_app_dir(spec.get("local_appdata"))
+    log_resolver = _easynpc_log_resolver(exe.parent, cfg["log"], started_wall, app_dir=app_dir)
+    roots = _easynpc_mod_roots(mods, app_dir)
+    tool = {"label": "easynpc", "exe": str(exe), "args": list(cfg.get("args", [])),
             "process": cfg["process"], "title_regex": cfg["title_regex"],
+            "ui_timeout_seconds": int(cfg.get("ui_timeout_seconds", 300)),
             "setup_steps": cfg["setup_steps"], "start_steps": cfg["start_steps"],
-            "finish_steps": cfg["finish_steps"], "log_path": str(exe.parent / cfg["log"]),
+            "finish_steps": cfg["finish_steps"], "log_path": log_resolver,
             "success_regex": cfg["success_regex"], "failure_regex": cfg["failure_regex"],
             "timeout_seconds": int(cfg["timeout_seconds"]),
             "idle_wait_seconds": int(spec.get("idle_wait_seconds", 1800))}
     result = {"status": "RUNNING", "fingerprint": fingerprint}
     try:
         evidence = run_gui_tool(hooks, tool, evidence_path=work / "evidence.json")
-        installed = install_output(ctx, snapshot, restore, out, output_mod,
+        log_text = hooks.read_text(log_resolver())
+        if re.search(cfg["failure_regex"], log_text, re.M):
+            raise AutogenError("GENERATION_FAILURE: easynpc: error or fault recorded in log")
+        produced, staged_src = _collect_easynpc_output(roots, out, output_mod, started_wall)
+        if not produced.is_dir() or not any(p.is_file() for p in produced.rglob("*")):
+            raise AutogenError("OUTPUT_EMPTY: easynpc produced no fresh output")
+        installed = install_output(ctx, snapshot, restore, produced, output_mod,
                                    schema="modops.easynpc-auto.v1", fingerprint=fingerprint)
+        if staged_src is not None and staged_src.is_dir():
+            if mods.is_dir() and staged_src.parent.resolve() == mods.resolve():
+                snapshot(ctx, mods=[staged_src.name])
+                shutil.rmtree(staged_src, ignore_errors=True)
+            else:
+                backup_base = getattr(ctx, "backup", None)
+                if backup_base:
+                    dest = Path(backup_base) / f"easynpc-staged-{int(started_wall)}" / staged_src.name
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.move(str(staged_src), str(dest))
         result.update(status="CURRENT", evidence=evidence["status"], **installed)
     except AutogenError as exc:
         result.update(status="FAILED", error=str(exc))
@@ -306,15 +686,16 @@ def autogen_easynpc(ctx, spec, hooks: Hooks, *, snapshot, restore, execute=True)
 
 # HIMBO BodySlide ---------------------------------------------------------------------
 
-BODY_PARTS = ("SliderPresets", "SliderGroups")
+BODY_PARTS = ("SliderPresets", "SliderGroups", "SliderSets")
+BODYSLIDE_TREE_PARTS = ("SliderSets", "SliderGroups", "SliderPresets", "ShapeData", "SliderCategories")
 
 
-def _xml_names(folder: Path, tag):
+def _xml_names(folder: Path, tag, *, pattern="*.xml"):
     import xml.etree.ElementTree as ET
     names = []
     if not folder.is_dir():
         return names
-    for file in sorted(folder.glob("*.xml")):
+    for file in sorted(folder.glob(pattern)):
         try:
             root = ET.parse(file).getroot()
         except (ET.ParseError, OSError):
@@ -324,18 +705,74 @@ def _xml_names(folder: Path, tag):
     return names
 
 
+def _himbo_candidate_mods(ctx, body):
+    """Ordered unique mod names (lowest priority first) to scan for HIMBO files."""
+    mods_dir = ctx.mo2 / "mods"
+    output_mod = str(body.get("output_mod", "")).casefold()
+    candidates = []
+    seen = set()
+
+    def add(name):
+        key = str(name).casefold()
+        if not key or key == output_mod or OUTPUT_RE.match(name) or key in seen:
+            return
+        if (mods_dir / name).is_dir():
+            seen.add(key)
+            candidates.append(name)
+
+    if (ctx.profile_dir / "modlist.txt").is_file():
+        from modops_conflicts import ordered_mods
+        ordered = ordered_mods(ctx.profile_dir)
+        ordered_keys = {m.casefold() for m in ordered}
+        for name in body.get("source_mods", ()):
+            if str(name).casefold() not in ordered_keys:
+                add(name)
+        for name in ordered:
+            if (mods_dir / name / "CalienteTools" / "BodySlide").is_dir():
+                add(name)
+    else:
+        for name in body.get("source_mods", ()):
+            add(name)
+        if mods_dir.is_dir():
+            for folder in sorted(p for p in mods_dir.iterdir() if p.is_dir() and not p.is_symlink()):
+                if (folder / "CalienteTools" / "BodySlide").is_dir():
+                    add(folder.name)
+    return candidates
+
+
 def resolve_himbo(ctx, body, himbo):
-    """Pick the HIMBO preset and the HIMBO/KSA male groups for the missing sets.
+    """Pick the HIMBO preset, male groups and effective source_mods (lowest priority first).
 
     Order: the preset recorded in BodySlide Config.xml or BodySlide.xml (LastPreset),
     then the preset named in a built output's metadata, then the documented default
-    preference list. Groups are the SliderGroups whose name mentions himbo or ksa.
+    preference list. Scans SliderPresets, SliderGroups and SliderSets in lowest-priority
+    first order so higher-priority mods override lower-priority ones when staged.
+    Requires 'himbo' in group names; when ksa_only is True, requires KSA groups and
+    records NOT_APPLICABLE when HIMBO has no KSA groups.
     """
-    presets, groups = [], []
-    for mod in body["source_mods"]:
+    presets, groups, sets = [], [], []
+    candidate_mods = _himbo_candidate_mods(ctx, body)
+    base_keys = {str(s).casefold() for s in body.get("source_mods", ())}
+    discovered_sources = []
+    for mod in candidate_mods:
         root = ctx.mo2 / "mods" / mod / "CalienteTools" / "BodySlide"
-        presets += _xml_names(root / "SliderPresets", "Preset")
-        groups += _xml_names(root / "SliderGroups", "Group")
+        mod_presets = _xml_names(root / "SliderPresets", "Preset")
+        mod_groups = _xml_names(root / "SliderGroups", "Group")
+        mod_sets = _xml_names(root / "SliderSets", "SliderSet", pattern="*.osp")
+        presets += mod_presets
+        groups += mod_groups
+        sets += mod_sets
+        has_himbo = (
+            "himbo" in mod.casefold()
+            or any("himbo" in f.casefold() or "himbo" in n.casefold()
+                   for f, n in mod_presets + mod_groups + mod_sets)
+        )
+        if mod.casefold() in base_keys or (has_himbo and any(
+                (root / part).is_dir() and any((root / part).iterdir()) for part in BODYSLIDE_TREE_PARTS)):
+            discovered_sources.append(mod)
+    for name in body.get("source_mods", ()):
+        if name.casefold() not in {s.casefold() for s in discovered_sources}:
+            discovered_sources.insert(0, name)
     preset_names = {name for _, name in presets}
     himbo_presets = [n for f, n in presets if "himbo" in f.casefold() or "himbo" in n.casefold()]
     recorded = None
@@ -355,7 +792,6 @@ def resolve_himbo(ctx, body, himbo):
         meta = ctx.mo2 / "mods" / body["output_mod"]
         for receipt in sorted(meta.glob(".modops-bodyslide-*.json")):
             try:
-                import json
                 value = json.loads(receipt.read_text(encoding="utf-8"))
             except (OSError, ValueError):
                 continue
@@ -373,10 +809,18 @@ def resolve_himbo(ctx, body, himbo):
                 break
     if not chosen and himbo_presets:
         chosen, source = himbo_presets[0], "first-himbo-preset"
-    wanted_groups = sorted({n for _, n in groups if re.search(r"(?i)himbo|\bksa\b", n)})
+    himbo_groups = sorted({n for _, n in groups if re.search(r"(?i)himbo", n)})
+    ksa_groups = sorted({n for n in himbo_groups if re.search(r"(?i)\bksa\b", n)})
+    if himbo.get("ksa_only"):
+        if not ksa_groups:
+            return {"status": "NOT_APPLICABLE", "reason": "HIMBO ships no KSA groups"}
+        wanted_groups = ksa_groups
+    else:
+        wanted_groups = himbo_groups
     if not chosen or not wanted_groups:
         return {"status": "UNRESOLVED", "reason": "no HIMBO preset or group in the source mods"}
-    return {"status": "OK", "preset": chosen, "groups": wanted_groups, "source": source}
+    return {"status": "OK", "preset": chosen, "groups": wanted_groups,
+            "source": source, "source_mods": discovered_sources}
 
 
 def run_himbo(ctx, body, himbo, *, run_bodyslide, runner=None):
@@ -384,9 +828,13 @@ def run_himbo(ctx, body, himbo, *, run_bodyslide, runner=None):
     if not isinstance(himbo, dict) or not himbo.get("enabled"):
         return {"status": "DISABLED"}
     picked = resolve_himbo(ctx, body, himbo)
+    if picked["status"] == "NOT_APPLICABLE":
+        return {"status": "NOT_APPLICABLE", "reason": picked["reason"]}
     if picked["status"] != "OK":
         return {"status": "UNVERIFIED", "reason": picked["reason"]}
-    config = dict(body, preset=picked["preset"], groups=picked["groups"], merge_missing=True,
+    config = dict(body,
+                  source_mods=picked.get("source_mods", body["source_mods"]),
+                  preset=picked["preset"], groups=picked["groups"], merge_missing=True,
                   receipt=himbo.get("receipt", ".modops-bodyslide-additions-himbo.json"))
     try:
         result = run_bodyslide(ctx, config, execute=True, publish=True, runner=runner)

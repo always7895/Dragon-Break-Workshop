@@ -2176,6 +2176,48 @@ def _grass_walk(root):
                 yield relative, path
 
 
+def _grass_text_sha256(path: Path, *, strip_comments: bool = False):
+    """Hash raw bytes of a profile/INI text file after normalizing line endings (and optional comments).
+
+    MO2 normalizes plugins.txt/loadorder.txt/modlist.txt to CRLF and may rewrite
+    header comments when launching a child process via `ModOrganizer.exe run`.
+    """
+    if not path.is_file():
+        return None
+    raw = path.read_bytes()
+    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+        raw = raw.replace(b"\r\x00\n\x00", b"\n\x00").replace(b"\x00\r\x00\n", b"\x00\n")
+        return hashlib.sha256(raw).hexdigest()
+    raw = raw.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+    if strip_comments:
+        if raw.startswith(b"\xef\xbb\xbf"):
+            raw = raw[3:]
+        lines = [line for line in raw.split(b"\n")
+                 if line.strip() and not line.lstrip().startswith(b"#")]
+        raw = b"\n".join(lines) + (b"\n" if lines else b"")
+    return hashlib.sha256(raw).hexdigest()
+
+
+def _grass_modlist_sha256(path: Path):
+    """Hash normalized +/-/* modlist raw-byte rows excluding Grass Cache and MO2 comment lines."""
+    if not path.is_file():
+        return None
+    raw = path.read_bytes()
+    if raw.startswith(b"\xef\xbb\xbf"):
+        raw = raw[3:]
+    raw = raw.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+    rows = []
+    for line in raw.split(b"\n"):
+        stripped = line.strip()
+        if not stripped or stripped.startswith(b"#"):
+            continue
+        if stripped[:1] in (b"+", b"-") and stripped[1:].strip().lower() == b"grass cache":
+            continue
+        if stripped[:1] in (b"+", b"-", b"*"):
+            rows.append(stripped)
+    return hashlib.sha256(b"\n".join(rows) + (b"\n" if rows else b"")).hexdigest()
+
+
 def _grass_inputs(ctx, config):
     """Cheap identity of the files FasterNGIO reads, resolved to VFS winners.
 
@@ -2229,17 +2271,15 @@ def _grass_inputs(ctx, config):
     local = bool(re.search(r"(?im)^\s*LocalSettings\s*=\s*(true|1)\s*$", text))
     ini_dir = ctx.profile_dir if local else ctx.ini
     profiles = {}
-    for label, root, names in (
-            ("profile", ctx.profile_dir, ("plugins.txt", "loadorder.txt")),
-            ("ini", ini_dir, ("Skyrim.ini", "SkyrimCustom.ini")),
-            ("game", ctx.game, ("Skyrim.ccc", "Skyrim.ini"))):
+    for label, root, names, strip_comments in (
+            ("profile", ctx.profile_dir, ("plugins.txt", "loadorder.txt"), True),
+            ("ini", ini_dir, ("Skyrim.ini", "SkyrimCustom.ini"), False),
+            ("game", ctx.game, ("Skyrim.ccc", "Skyrim.ini"), False)):
         for name in names:
-            path = root / name
-            profiles[label + "/" + name] = _modops().sha256(path) if path.is_file() else None
-    from modops_shared import generator_modlist_sha256
+            profiles[label + "/" + name] = _grass_text_sha256(root / name, strip_comments=strip_comments)
     modlist = ctx.profile_dir / "modlist.txt"
     data = {"schema": "modops.grass-inputs.v2", "profile": ctx.profile,
-            "modlist_sha256": generator_modlist_sha256(modlist, "Grass Cache"),
+            "modlist_sha256": _grass_modlist_sha256(modlist),
             "hash_max": GRASS_HASH_MAX,
             "game": str(ctx.game.resolve()), "ini_dir": str(ini_dir.resolve()),
             "mods": [m for m in ordered_mods(ctx.profile_dir) if m.casefold() != "grass cache"],

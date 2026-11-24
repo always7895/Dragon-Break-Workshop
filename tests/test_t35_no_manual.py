@@ -423,16 +423,19 @@ class EasyNpcTests(LodAutomationTests):
         started = []
 
         def launch(exe, args):
-            started.append(exe)
-            out = Path(args[0][3:].rstrip("\\"))
-            out.mkdir(parents=True, exist_ok=True)
-            (out / "NPC Appearances Merged.esp").write_bytes(b"e")
+            started.append((exe, list(args)))
+            merge = self.mo2 / "mods" / "NPC Merge 2026-11-24"
+            merge.mkdir(parents=True, exist_ok=True)
+            (merge / "NPC Appearances Merged.esp").write_bytes(b"e")
+            (merge / "build_info.json").write_text("{}", encoding="utf-8")
             return FakeProc(clock=self.clock)
 
         hooks.launch = launch
         result = ag.autogen_easynpc(self.ctx, spec, hooks, snapshot=self.snapshot, restore=None)
         self.assertEqual("CURRENT", result["status"], result)
+        self.assertEqual([], started[0][1])
         self.assertTrue((self.mo2 / "mods" / "EasyNPC Output" / "NPC Appearances Merged.esp").is_file())
+        self.assertFalse((self.mo2 / "mods" / "NPC Merge 2026-11-24").exists())
         # same inputs: nothing runs again
         again = ag.autogen_easynpc(self.ctx, spec, hooks, snapshot=self.snapshot, restore=None)
         self.assertEqual("CURRENT", again["status"])

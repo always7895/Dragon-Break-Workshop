@@ -3,34 +3,75 @@
 )
 # Drives one desktop window through Windows UI Automation (System.Windows.Automation).
 # PowerShell 5.1, no third-party modules. Reads a JSON spec, prints one JSON result.
-# Spec: {"process": "DynDOLOD64", "title_regex": "", "timeout": 60,
-#        "steps": [{"op": "wait_window"|"check"|"select"|"click"|"set_text"|"exists"|"close", "name": "..."}]}
-$ErrorActionPreference = 'Stop'
+# Spec: {"process": "DynDOLODx64|DynDOLOD64", "title_regex": "", "timeout": 60,
+#        "steps": [{"op": "wait_window"|"check"|"select"|"click"|"set_text"|"exists"|"close",
+#                   "id": "...", "name": "...", "fallbacks": ["..."],
+#                   "timeout": 10, "window": "..."}]}
+$ErrorActionPreference = "Stop"
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
 
-function Find-Window([string]$process, [string]$titleRegex) {
+function Find-Windows([string]$process, [string]$titleRegex) {
     $pids = @()
     if ($process) {
-        $pids = @(Get-Process -Name $process -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
-        if ($pids.Count -eq 0) { return $null }
+        $names = @($process -split "\|" | Where-Object { $_ })
+        if ($names.Count -gt 0) {
+            $pids = @(Get-Process -Name $names -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
+            if ($pids.Count -eq 0) { return @() }
+        }
     }
     $root = [System.Windows.Automation.AutomationElement]::RootElement
     $windows = $root.FindAll([System.Windows.Automation.TreeScope]::Children,
                              [System.Windows.Automation.Condition]::TrueCondition)
+    $foundWindows = @()
     foreach ($w in $windows) {
-        $current = $w.Current
-        if ($pids.Count -gt 0 -and ($pids -notcontains $current.ProcessId)) { continue }
-        if ($titleRegex -and ($current.Name -notmatch $titleRegex)) { continue }
-        return $w
+        try {
+            $current = $w.Current
+            if ($pids.Count -gt 0 -and ($pids -notcontains $current.ProcessId)) { continue }
+            if ($titleRegex -and ($current.Name -notmatch $titleRegex)) { continue }
+            if ($current.NativeWindowHandle -eq 0) { continue }
+            $foundWindows += $w
+        }
+        catch {
+            continue
+        }
     }
-    return $null
+    return $foundWindows
 }
 
-function Find-Element($window, [string]$name) {
-    $condition = New-Object System.Windows.Automation.PropertyCondition(
-        [System.Windows.Automation.AutomationElement]::NameProperty, $name)
+function Test-WindowAlive($window) {
+    if (-not $window) { return $false }
+    try {
+        return ($window.Current.NativeWindowHandle -ne 0)
+    }
+    catch {
+        return $false
+    }
+}
+
+function Find-ByProperty($window, $prop, [string]$value) {
+    if (-not $value) { return $null }
+    $condition = New-Object System.Windows.Automation.PropertyCondition($prop, $value)
     return $window.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $condition)
+}
+
+function Find-Element($window, $step) {
+    $idList = @()
+    if ($step.id) { $idList += [string]$step.id }
+    if ($step.ids) { foreach ($i in $step.ids) { if ($i) { $idList += [string]$i } } }
+    foreach ($id in $idList) {
+        $el = Find-ByProperty $window ([System.Windows.Automation.AutomationElement]::AutomationIdProperty) $id
+        if ($el) { return $el }
+    }
+    $nameList = @()
+    if ($step.name) { $nameList += [string]$step.name }
+    if ($step.names) { foreach ($n in $step.names) { if ($n) { $nameList += [string]$n } } }
+    if ($step.fallbacks) { foreach ($n in $step.fallbacks) { if ($n) { $nameList += [string]$n } } }
+    foreach ($n in $nameList) {
+        $el = Find-ByProperty $window ([System.Windows.Automation.AutomationElement]::NameProperty) $n
+        if ($el) { return $el }
+    }
+    return $null
 }
 
 function Use-Pattern($element, $pattern) {
@@ -39,71 +80,118 @@ function Use-Pattern($element, $pattern) {
     return $null
 }
 
+function Step-TimeoutSeconds($step, [int]$defaultTimeout) {
+    if ($step.timeout -and ([int]$step.timeout) -gt 0) { return [int]$step.timeout }
+    if ($step.optional) { return [Math]::Min($defaultTimeout, 10) }
+    return $defaultTimeout
+}
+
 $spec = Get-Content -LiteralPath $SpecPath -Raw -Encoding UTF8 | ConvertFrom-Json
-$timeout = [int]$spec.timeout
-if ($timeout -le 0) { $timeout = 60 }
-$deadline = (Get-Date).AddSeconds($timeout)
+$defaultTimeout = [int]$spec.timeout
+if ($defaultTimeout -le 0) { $defaultTimeout = 60 }
 $results = @()
 $ok = $true
 $window = $null
 foreach ($step in $spec.steps) {
     $op = [string]$step.op
-    $name = [string]$step.name
-    $entry = @{ op = $op; name = $name; ok = $false; error = '' }
+    $label = if ($step.name) { [string]$step.name } elseif ($step.id) { [string]$step.id } else { "" }
+    $entry = @{ op = $op; name = $label; ok = $false; error = "" }
+    $stepTimeout = Step-TimeoutSeconds $step $defaultTimeout
+    $stepDeadline = (Get-Date).AddSeconds($stepTimeout)
+    $stepTitle = if ($step.window) { [string]$step.window } elseif ($step.title_regex) { [string]$step.title_regex } else { [string]$spec.title_regex }
     try {
-        if ($op -eq 'wait_window') {
-            while ((Get-Date) -lt $deadline) {
-                $window = Find-Window ([string]$spec.process) ([string]$spec.title_regex)
-                if ($window) { break }
+        if ($op -eq "wait_window") {
+            while ((Get-Date) -lt $stepDeadline) {
+                $found = @(Find-Windows ([string]$spec.process) $stepTitle)
+                if ($found.Count -gt 0) { $window = $found[0]; break }
                 Start-Sleep -Milliseconds 500
             }
-            if (-not $window) { throw 'window not found before the deadline' }
+            if (-not $window) { throw "window not found before the deadline" }
+            $wp = Use-Pattern $window ([System.Windows.Automation.WindowPattern]::Pattern)
+            if ($wp) { try { $null = $wp.WaitForInputIdle(5000) } catch {} }
             $entry.ok = $true
         }
         else {
-            if (-not $window) { $window = Find-Window ([string]$spec.process) ([string]$spec.title_regex) }
-            if (-not $window) { throw 'window not found' }
-            if ($op -eq 'close') {
+            if ($op -eq "close") {
+                if (-not (Test-WindowAlive $window) -or $step.window -or $step.title_regex) {
+                    $found = @(Find-Windows ([string]$spec.process) $stepTitle)
+                    if ($found.Count -gt 0) { $window = $found[0] } else { $window = $null }
+                }
+                if (-not $window) { throw "window not found" }
                 $pattern = Use-Pattern $window ([System.Windows.Automation.WindowPattern]::Pattern)
-                if (-not $pattern) { throw 'window has no WindowPattern' }
+                if (-not $pattern) { throw "window has no WindowPattern" }
                 $pattern.Close()
                 $entry.ok = $true
             }
             else {
                 $element = $null
-                while ((Get-Date) -lt $deadline) {
-                    $element = Find-Element $window $name
+                $needEnabled = ($op -ne "exists")
+                while ((Get-Date) -lt $stepDeadline) {
+                    $candidates = @()
+                    if (-not ($step.window -or $step.title_regex) -and (Test-WindowAlive $window)) {
+                        $candidates += $window
+                    }
+                    $top = @(Find-Windows ([string]$spec.process) $stepTitle)
+                    foreach ($w in $top) { $candidates += $w }
+                    if ($candidates.Count -eq 0 -and $stepTitle) {
+                        $allTop = @(Find-Windows ([string]$spec.process) "")
+                        foreach ($w in $allTop) { $candidates += $w }
+                    }
+                    foreach ($cand in $candidates) {
+                        try {
+                            $el = Find-Element $cand $step
+                            if ($el -and (-not $needEnabled -or $el.Current.IsEnabled)) {
+                                $element = $el
+                                $window = $cand
+                                break
+                            }
+                        }
+                        catch {
+                            continue
+                        }
+                    }
                     if ($element) { break }
                     Start-Sleep -Milliseconds 500
                 }
-                if (-not $element) { throw 'element not found: ' + $name }
-                if ($op -eq 'exists') { $entry.ok = $true }
-                elseif ($op -eq 'click') {
-                    $pattern = Use-Pattern $element ([System.Windows.Automation.InvokePattern]::Pattern)
-                    if (-not $pattern) { throw 'element has no InvokePattern' }
-                    $pattern.Invoke(); $entry.ok = $true
+                if (-not (Test-WindowAlive $window) -and (@(Find-Windows ([string]$spec.process) "").Count -eq 0)) {
+                    throw "window not found"
                 }
-                elseif ($op -eq 'select') {
+                if (-not $element) { throw "element not found: " + $label }
+                if ($op -eq "exists") { $entry.ok = $true }
+                elseif ($op -eq "click") {
+                    $pattern = Use-Pattern $element ([System.Windows.Automation.InvokePattern]::Pattern)
+                    if ($pattern) { $pattern.Invoke(); $entry.ok = $true }
+                    else {
+                        $sel = Use-Pattern $element ([System.Windows.Automation.SelectionItemPattern]::Pattern)
+                        if ($sel) { $sel.Select(); $entry.ok = $true }
+                        else {
+                            $tog = Use-Pattern $element ([System.Windows.Automation.TogglePattern]::Pattern)
+                            if (-not $tog) { throw "element has no InvokePattern or SelectionItemPattern" }
+                            $tog.Toggle(); $entry.ok = $true
+                        }
+                    }
+                }
+                elseif ($op -eq "select") {
                     $pattern = Use-Pattern $element ([System.Windows.Automation.SelectionItemPattern]::Pattern)
-                    if (-not $pattern) { throw 'element has no SelectionItemPattern' }
+                    if (-not $pattern) { throw "element has no SelectionItemPattern" }
                     $pattern.Select(); $entry.ok = $true
                 }
-                elseif ($op -eq 'check') {
+                elseif ($op -eq "check") {
                     $pattern = Use-Pattern $element ([System.Windows.Automation.TogglePattern]::Pattern)
-                    if (-not $pattern) { throw 'element has no TogglePattern' }
+                    if (-not $pattern) { throw "element has no TogglePattern" }
                     $want = [System.Windows.Automation.ToggleState]::Off
                     if ($step.state) { $want = [System.Windows.Automation.ToggleState]::On }
                     $guard = 0
                     while ($pattern.Current.ToggleState -ne $want -and $guard -lt 3) { $pattern.Toggle(); $guard++ }
-                    if ($pattern.Current.ToggleState -ne $want) { throw 'toggle did not reach the requested state' }
+                    if ($pattern.Current.ToggleState -ne $want) { throw "toggle did not reach the requested state" }
                     $entry.ok = $true
                 }
-                elseif ($op -eq 'set_text') {
+                elseif ($op -eq "set_text") {
                     $pattern = Use-Pattern $element ([System.Windows.Automation.ValuePattern]::Pattern)
-                    if (-not $pattern) { throw 'element has no ValuePattern' }
+                    if (-not $pattern) { throw "element has no ValuePattern" }
                     $pattern.SetValue([string]$step.value); $entry.ok = $true
                 }
-                else { throw 'unknown op: ' + $op }
+                else { throw "unknown op: " + $op }
             }
         }
     }

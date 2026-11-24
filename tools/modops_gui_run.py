@@ -97,12 +97,21 @@ def guard(hooks, label, *, idle_wait_seconds=0, poll_seconds=15):
         hooks.lease(label)
 
 
+def _read_log_candidate(hooks, log_path):
+    target = log_path() if callable(log_path) else log_path
+    if not target:
+        return ""
+    if isinstance(target, (list, tuple)):
+        return "\n".join(hooks.read_text(p) for p in target if p)
+    return hooks.read_text(target)
+
+
 def wait_for_log(hooks, log_path, success, failure, deadline, *, poll_seconds=5, process=None):
-    """Poll a log file. Returns "SUCCESS", "FAILURE", "EXITED" or "TIMEOUT"."""
+    """Poll a log file (or resolver callable). Returns "SUCCESS", "FAILURE", "EXITED" or "TIMEOUT"."""
     ok = re.compile(success, re.M) if success else None
     bad = re.compile(failure, re.M) if failure else None
     while True:
-        text = hooks.read_text(log_path)
+        text = _read_log_candidate(hooks, log_path)
         if bad is not None and bad.search(text):
             return "FAILURE"
         if ok is not None and ok.search(text):
@@ -123,6 +132,22 @@ def run_ui(hooks, spec, label):
     return result
 
 
+def _wait_process_exit(proc, timeout_seconds):
+    """Wait up to timeout_seconds for a Popen-like process to exit. Returns True when exited."""
+    if proc is None:
+        return True
+    if proc.poll() is not None:
+        return True
+    wait_fn = getattr(proc, "wait", None)
+    if not callable(wait_fn):
+        return False
+    try:
+        wait_fn(timeout=max(1, int(timeout_seconds)))
+    except subprocess.TimeoutExpired:
+        return proc.poll() is not None
+    return proc.poll() is not None
+
+
 def run_gui_tool(hooks, tool, *, evidence_path):
     """Run one GUI generator end to end.
 
@@ -133,6 +158,7 @@ def run_gui_tool(hooks, tool, *, evidence_path):
     label = tool["label"]
     started = hooks.now()
     deadline = started + int(tool.get("timeout_seconds", 3600))
+    exit_wait = int(tool.get("exit_wait_seconds", 60))
     evidence = {"tool": label, "status": "RUNNING", "args": list(tool.get("args", []))}
     proc = None
     try:
@@ -153,6 +179,10 @@ def run_gui_tool(hooks, tool, *, evidence_path):
             raise AutogenError(f"GENERATION_{outcome}: {label}")
         hooks.lease(label + " finish")
         run_ui(hooks, dict(base, steps=list(tool.get("finish_steps", []))), label + " finish")
+        if callable(getattr(proc, "wait", None)) and not _wait_process_exit(proc, exit_wait):
+            hooks.terminate(proc.pid)
+            _wait_process_exit(proc, min(15, exit_wait))
+            raise AutogenError(f"EXIT_TIMEOUT: {label}: process did not exit after finish")
         evidence["status"] = "SUCCESS"
         return evidence
     except AutogenError as exc:
@@ -162,6 +192,7 @@ def run_gui_tool(hooks, tool, *, evidence_path):
     finally:
         if proc is not None and proc.poll() is None and evidence["status"] != "SUCCESS":
             hooks.terminate(proc.pid)  # only a process this run launched
+            _wait_process_exit(proc, exit_wait)
         evidence["seconds"] = round(hooks.now() - started, 1)
         try:
             evidence_path = Path(evidence_path)
