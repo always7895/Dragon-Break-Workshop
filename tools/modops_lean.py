@@ -332,7 +332,8 @@ def run(ctx, *, dry=None, now=None, runner_dir="auto", temp_dir=None, protect=()
         import modops
         from modops_translate import FILL_MOD
         from modops_fonts import FONT_MOD
-        keep_all = set(keep_names) | {"skse scripts", FILL_MOD.casefold(), FONT_MOD.casefold()}
+        keep_all = set(keep_names) | {"skse scripts", FILL_MOD.casefold(), FONT_MOD.casefold(),
+                                      "modops - cht lstring repair"}
         for configured in (modops._configured_grass_output(ctx),
                            modops._configured_synthesis_output(ctx)):
             if configured:

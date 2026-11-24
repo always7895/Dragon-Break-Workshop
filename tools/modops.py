@@ -3082,6 +3082,15 @@ def write_profile(ctx: Context, entries):
     modlist = ctx.profile_dir / "modlist.txt"
     old_rows = ([line for line in modlist.read_text(encoding="utf-8-sig").splitlines()
                  if line.startswith(("+", "-"))] if modlist.is_file() else [])
+    # The generated lstring repair overlay must stay above the malformed CHT plugins it replaces.
+    import modops_lstring as _lstring
+    repair_name = _lstring.OVERLAY_MOD
+    repair_enabled = True
+    if _lstring_overlay_owned(ctx.mo2 / "mods" / repair_name):
+        repair_enabled = next((line.startswith("+") for line in old_rows
+                               if line[1:].strip().casefold() == repair_name.casefold()), True)
+        available = [n for n in available if n.casefold() != repair_name.casefold()]
+        available.insert(0, repair_name)
     old_plugins = ctx.profile_dir / "plugins.txt"
     old_plugin_rows = (old_plugins.read_text(encoding="utf-8-sig").splitlines()
                        if old_plugins.is_file() else [])
@@ -3125,6 +3134,8 @@ def write_profile(ctx: Context, entries):
                                   line[1:].strip().casefold() == synthesis_name.casefold()
                                   for line in old_rows):
         disabled.add(synthesis_name)
+    if not repair_enabled:
+        disabled.add(repair_name)
     fill_name = next((name for name in available if name.casefold() == FILL_MOD.casefold()), None)
     if fill_owned and fill_name:
         fill_enabled = next((line.startswith("+") for line in old_rows
@@ -5311,8 +5322,101 @@ def localize_compare_equipment(ctx):
     return count
 
 
+def _lstring_overlay_owned(folder):
+    """Receipt of the generated lstring repair overlay, or {} when the folder is not ours."""
+    import modops_lstring as ls
+    if (not folder.is_dir() or folder.is_symlink()
+            or getattr(folder, "is_junction", lambda: False)()):
+        return {}
+    try:
+        receipt = load_json(folder / ls.RECEIPT_NAME)
+    except (OSError, ValueError):
+        return {}
+    ok = (isinstance(receipt, dict) and receipt.get("schema") == ls.SCHEMA
+          and receipt.get("mod") == ls.OVERLAY_MOD and isinstance(receipt.get("outputs"), dict))
+    return receipt if ok else {}
+
+
+def repair_lstring_defects(ctx):
+    """Detect localized-flag plugins with inline lstrings in CHT mods and repair them in an overlay.
+
+    The malformed winners (for example in the FastLean CHT overlay) are never edited. A repaired
+    copy (flag cleared, or inline text moved into new STRINGS/DLSTRINGS/ILSTRINGS IDs) is written
+    to the generated mod "ModOps - CHT Lstring Repair" at the top of the modlist, after a snapshot,
+    with a receipt of every output hash. The repair is rebuilt from the sources on every run.
+    """
+    import modops_conflicts as conflicts
+    import modops_lstring as ls
+    name = ls.OVERLAY_MOD
+    output = ctx.mo2 / "mods" / name
+    if output.exists() and not _lstring_overlay_owned(output):
+        raise ModopsError(f"{name}: refusing to overwrite a non-owned folder")
+    old = _lstring_overlay_owned(output)
+    enabled = conflicts.ordered_mods(ctx.profile_dir)
+    defects = ls.find_defects(ctx.mo2, enabled)
+    report = {"schema": "modops.lstring-scan.v1", "defects": [], "repaired": [], "failed": []}
+    files, repaired = {}, []
+    for row in defects:
+        item = {k: row[k] for k in ("plugin", "mod", "class", "inline", "ids", "bad_ids")}
+        report["defects"].append(item)
+        try:
+            files.update(ls.repair_row(ctx.mo2, enabled, row))
+            repaired.append(row["plugin"])
+        except (ls.Unrepairable, OSError, ValueError, conflicts.PluginError) as exc:
+            report["failed"].append({**item, "reason": str(exc)[:300]})
+            print(f"[lstring] cannot repair {row['plugin']} ({row['mod']}): {exc}")
+    report["repaired"] = repaired
+    write_json(ctx.profile_dir / "modops-lstring.json", report)
+    if defects:
+        print(f"[lstring] {len(defects)} malformed plugin(s) detected, {len(repaired)} repairable")
+    digests = {rel: hashlib.sha256(data).hexdigest() for rel, data in files.items()}
+    modlist = ctx.profile_dir / "modlist.txt"
+    rows = modlist.read_text(encoding="utf-8-sig").splitlines() if modlist.is_file() else []
+    listed = [i for i, line in enumerate(rows)
+              if line[:1] in "+-" and line[1:].strip().casefold() == name.casefold()]
+    if not files:
+        if old:
+            snapshot(ctx, mods=[name])
+            _rmtree(output)
+            if listed:
+                write_text(modlist, "\n".join(r for i, r in enumerate(rows) if i not in listed) + "\n")
+            print(f"[lstring] no defects remain; removed {name}")
+        return report
+    intact = (old.get("outputs") == digests and all(
+        (output / rel).is_file() and sha256(output / rel) == digest for rel, digest in digests.items())
+        and {p.relative_to(output).as_posix() for p in output.rglob("*") if p.is_file()}
+        == set(digests) | {ls.RECEIPT_NAME, "meta.ini"})
+    if not intact:
+        snapshot(ctx, mods=[name])
+        if output.exists():
+            _rmtree(output)
+        output.mkdir(parents=True)
+        for rel, data in files.items():
+            target = output / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
+        write_json(output / ls.RECEIPT_NAME, {"schema": ls.SCHEMA, "mod": name, "plugins": repaired,
+                                              "outputs": digests})
+        write_text(output / "meta.ini", "[General]\ncategory=0\n")
+        print(f"[lstring] wrote {name}: {', '.join(repaired)}")
+    if not listed or listed[0] != 0 or rows[0][:1] != "+":
+        kept = [r for i, r in enumerate(rows) if i not in listed]
+        was_off = bool(listed) and rows[listed[0]][:1] == "-"
+        write_text(modlist, "\n".join([("-" if was_off else "+") + name, *kept]) + "\n")
+    return report
+
+
+def go_lstring_repair(ctx):
+    try:
+        return repair_lstring_defects(ctx)
+    except Exception as exc:
+        print(f"[lstring] warning: repair failed: {type(exc).__name__}: {exc}")
+        return None
+
+
 def go_cht_fill(ctx):
     localize_compare_equipment(ctx)
+    go_lstring_repair(ctx)
     try:
         return generate_cht_fill(ctx)
     except Exception as exc:
@@ -6070,6 +6174,7 @@ def run_go(args):
     touched.append("ModOps - MCM Presets")
     touched.append("ModOps - First Run")
     touched.append("ModOps - CHT Fill")
+    touched.append("ModOps - CHT Lstring Repair")
     if os.environ.get("MODOPS_SKSE_ARCHIVE"):
         touched.append("SKSE Scripts")
     synthesis = load_json(ctx.catalogue).get("synthesis", {})
@@ -6534,8 +6639,9 @@ def _prune_plan(ctx, entries, archives):
     import modops_worldqa
     from modops_translate import FILL_MOD
     from modops_fonts import FONT_MOD
+    from modops_lstring import OVERLAY_MOD as _REPAIR_MOD
     keep = {e["name"].casefold() for e in entries} | {
-        "skse scripts", FILL_MOD.casefold(), FONT_MOD.casefold()}
+        "skse scripts", FILL_MOD.casefold(), FONT_MOD.casefold(), _REPAIR_MOD.casefold()}
     # Preserve only compatible enabled future-tier mods and their owner-clicked
     # Nexus archives; disabled or runtime-filtered entries keep original prune semantics.
     if ctx.catalogue.is_file():
