@@ -29,14 +29,19 @@ namespace
     // Fixed QA spot on the open Riverwood road (Tamriel cell 4,-12): the road runs
     // west to east at y about -47080 (the cell centre lies on it); nothing stands within 200 units of the
     // line for 400 units west of the spot, so the zoomed-out camera has a clear view.
-    // Skyrim heading 0 = north, pi/2 = east, 3*pi/2 = west: the player faces west down the open road
-    // (T42: facing east left a pine beside the camera in four marginal verdicts).
+    // Skyrim heading 0 = north, pi/2 = east: the player faces east along the road. (T42 tried west,
+    // 3*pi/2, and put the camera inside a pine: six judged groups failed; T43 restores pi/2 and adds
+    // the camera_los / yaw_step line-of-sight guard below.)
     constexpr float kSpotX = 18450.0f, kSpotY = -47085.0f, kSpotZ = -100.0f;
-    constexpr float kSpotYaw = 4.712389f;
+    constexpr float kSpotYaw = 1.5707964f;
     constexpr float kSpotMaxSourceDistance = 3000.0f;
     // QA-only third-person framing: the farthest zoom offset (the vanilla wheel clamps at 1.0),
     // pinned on both the target and the current value and read back in every state reply.
     constexpr float kFrameZoom = 1.0f;
+    // Camera line-of-sight guard (T43): the camera must see the player's head and feet. A hit that stops
+    // the ray more than kLosMargin units before its end is an obstruction; the last units are the
+    // player's own capsule and never count. yaw_step rotates the player by kYawStep (30 degrees).
+    constexpr float kLosMargin = 40.0f, kYawStep = 0.5235988f, kFeetLift = 12.0f, kHeadFallback = 110.0f;
     constexpr auto kCommandEntry = "_global.Console.ConsoleInstance.CommandEntry.text";
 
     enum class Phase : std::uint8_t {
@@ -520,6 +525,52 @@ namespace
         pendingRequest.clear(); pendingCommand.clear(); pendingBody.clear();
         return true;
     }
+    // Native line-of-sight probe from the live third-person camera to the player's head and feet.
+    // checked is false whenever any input is missing, so Python treats the shot as unverified.
+    struct LosResult {
+        bool checked = false, headClear = false, feetClear = false;
+        float x = 0.0f, y = 0.0f, z = 0.0f;
+    };
+    // true = clear, false = obstructed; nullopt = the pick itself failed.
+    std::optional<bool> RayClear(RE::bhkWorld* world, const RE::NiPoint3& from, const RE::NiPoint3& to) {
+        if (!world) return std::nullopt;
+        const float scale = RE::bhkWorld::GetWorldScale();
+        const float length = from.GetDistance(to);
+        if (!std::isfinite(scale) || scale <= 0.0f || !std::isfinite(length) || length <= kLosMargin)
+            return std::nullopt;
+        RE::bhkPickData pick;
+        pick.rayInput.from = RE::hkVector4(from * scale);
+        pick.rayInput.to = RE::hkVector4(to * scale);
+        pick.ray = pick.rayInput.to - pick.rayInput.from;
+        pick.rayInput.filterInfo.SetCollisionLayer(RE::COL_LAYER::kLOS);
+        pick.rayOutput.Reset();
+        bool hit = false;
+        {
+            RE::BSReadLockGuard lock(world->worldLock);
+            hit = world->PickObject(pick);
+        }
+        if (pick.pickFailed) return std::nullopt;
+        if (!hit || !pick.rayOutput.HasHit()) return true;
+        return pick.rayOutput.hitFraction * length >= length - kLosMargin;
+    }
+    LosResult ProbeCameraLos(RE::PlayerCharacter* player, RE::PlayerCamera* camera) {
+        LosResult out;
+        if (!player || !camera || !camera->IsInThirdPerson() || !camera->cameraRoot) return out;
+        auto* cell = player->GetParentCell();
+        auto* world = cell ? cell->GetbhkWorld() : nullptr;
+        const RE::NiPoint3 eye = camera->cameraRoot->world.translate;
+        float height = player->GetHeight();
+        if (!std::isfinite(height) || height < 40.0f) height = kHeadFallback;
+        const RE::NiPoint3 base = player->GetPosition();
+        const auto head = RayClear(world, eye, RE::NiPoint3(base.x, base.y, base.z + height * 0.92f));
+        const auto feet = RayClear(world, eye, RE::NiPoint3(base.x, base.y, base.z + kFeetLift));
+        out.x = eye.x; out.y = eye.y; out.z = eye.z;
+        out.checked = head.has_value() && feet.has_value() && std::isfinite(eye.x + eye.y + eye.z);
+        out.headClear = head.value_or(false);
+        out.feetClear = feet.value_or(false);
+        return out;
+    }
+
     ControlResult BuildControlReply(const std::string& id, const std::string& command,
                                     Clock::time_point seen, Clock::time_point queued, Clock::time_point run) {
         auto* player = RE::PlayerCharacter::GetSingleton();
@@ -536,6 +587,7 @@ namespace
             }
         }
         bool ok = ready && protectionVerified;
+        LosResult los;
         if (command == "restore" || command == "equipment_restore") StopInputTrace();
         if (command == "restore") ok = RestoreAll();
         else if (command == "state" && original.restoreRequested) ok = RestoreAll();
@@ -763,6 +815,25 @@ namespace
                 Log("QA_CAMERA_UNFRAME_REFUSED");
             }
         }
+        else if (ready && protectionVerified && command == "camera_los") {
+            // VERIFY-only, read-only: ray-cast from the live camera to the player's head and feet.
+            los = ProbeCameraLos(player, RE::PlayerCamera::GetSingleton());
+            ok = los.checked;
+            Log(ok ? "QA_CAMERA_LOS_CHECKED" : "QA_CAMERA_LOS_UNAVAILABLE");
+        }
+        else if (ready && protectionVerified && command == "yaw_step") {
+            // VERIFY-only: turn the protected QA player 30 degrees; the third-person camera follows.
+            ok = original.captured && !original.restoreRequested && !ui->GameIsPaused();
+            if (ok) {
+                constexpr float kTwoPi = 6.2831853f;
+                float yaw = std::fmod(player->GetAngleZ() + kYawStep, kTwoPi);
+                if (yaw < 0.0f) yaw += kTwoPi;
+                player->SetAngle(RE::NiPoint3(player->GetAngleX(), player->GetAngleY(), yaw));
+                Log("QA_YAW_STEP_REQUESTED");
+            } else {
+                Log("QA_YAW_STEP_REFUSED");
+            }
+        }
         else if (ready && protectionVerified && command == "healing") {
             ok = original.captured && !player->IsInCombat() && Healing() && Slot(true);
             if (ok) {
@@ -807,7 +878,7 @@ namespace
         const auto stamina = ReadStamina(ready ? player : nullptr);
         const auto zoom = ReadZoom(camera);
         const auto body = fmt::format(
-            R"({{"schema":"modops.qa-control.v1","pid":{},"request_id":"{}","command":"{}","ok":{},"ready":{},"protected":{},"tutorials_disabled":{},"sword_right":{},"left_empty":{},"flames_left":{},"in_combat":{},"third_person":{},"first_person":{},"weapon_drawn":{},"sprinting":{},"running":{},"sprint_scan":{},"moving_forward":{},"walking":{},"sneaking":{},"swimming":{},"sitting":{},"staggered":{},"control_map_present":{},"movement_controls_enabled":{},"ready_weapon_input_enabled":{},"jump_input_enabled":{},"sprint_input_enabled":{},"stamina_valid":{},"stamina_current":{},"stamina_max":{},"blocking":{},"casting_flames":{},"attack_state":{},"pitch":{},"aim_actor":{},"aim_known":{},"bindings_standard":{},"equipment_restored":{},"restored":{},"menu_blocked":{},"original_protected":{},"original_tutorials":{},"original_right":{},"original_left":{},"bow_right":{},"arrow_current":{},"healing_left":{},"casting_healing":{},"book_available":{},"activate_safe":{},"shout_ready":{},"book_menu_open":{},"inventory_menu_open":{},"magic_menu_open":{},"map_menu_open":{},"stats_menu_open":{},"journal_menu_open":{},"shout_equipped":{},"container_menu_open":{},"shield_worn":{},"activate_issued":{},"pos_x":{},"pos_y":{},"pos_z":{},"yaw":{},"zoom_valid":{},"zoom_target":{},"zoom_current":{},"zoom_framed_by_qa":{}}})",
+            R"({{"schema":"modops.qa-control.v1","pid":{},"request_id":"{}","command":"{}","ok":{},"ready":{},"protected":{},"tutorials_disabled":{},"sword_right":{},"left_empty":{},"flames_left":{},"in_combat":{},"third_person":{},"first_person":{},"weapon_drawn":{},"sprinting":{},"running":{},"sprint_scan":{},"moving_forward":{},"walking":{},"sneaking":{},"swimming":{},"sitting":{},"staggered":{},"control_map_present":{},"movement_controls_enabled":{},"ready_weapon_input_enabled":{},"jump_input_enabled":{},"sprint_input_enabled":{},"stamina_valid":{},"stamina_current":{},"stamina_max":{},"blocking":{},"casting_flames":{},"attack_state":{},"pitch":{},"aim_actor":{},"aim_known":{},"bindings_standard":{},"equipment_restored":{},"restored":{},"menu_blocked":{},"original_protected":{},"original_tutorials":{},"original_right":{},"original_left":{},"bow_right":{},"arrow_current":{},"healing_left":{},"casting_healing":{},"book_available":{},"activate_safe":{},"shout_ready":{},"book_menu_open":{},"inventory_menu_open":{},"magic_menu_open":{},"map_menu_open":{},"stats_menu_open":{},"journal_menu_open":{},"shout_equipped":{},"container_menu_open":{},"shield_worn":{},"activate_issued":{},"pos_x":{},"pos_y":{},"pos_z":{},"yaw":{},"zoom_valid":{},"zoom_target":{},"zoom_current":{},"zoom_framed_by_qa":{},"camera_x":{},"camera_y":{},"camera_z":{},"los_checked":{},"los_head_clear":{},"los_feet_clear":{}}})",
             ::GetCurrentProcessId(), id, command, ok, ready, RE::PlayerCharacter::IsGodMode(),
             tutorials && !tutorials->GetBool(), ready && player->GetEquippedObject(false) == Sword(),
             ready && !player->GetEquippedObject(true), ready && player->GetEquippedObject(true) == Flames(),
@@ -845,7 +916,8 @@ namespace
             ready ? player->GetPositionX() : 0.0f, ready ? player->GetPositionY() : 0.0f,
             ready ? player->GetPositionZ() : 0.0f, ready ? player->GetAngleZ() : 0.0f,
             zoom.valid, zoom.valid ? zoom.target : 0.0f, zoom.valid ? zoom.current : 0.0f,
-            originalZoom.captured);
+            originalZoom.captured,
+            los.x, los.y, los.z, los.checked, los.headClear, los.feetClear);
         return { id, command, body, ok, seen, queued, run };
     }
     void PostControl() {
@@ -868,7 +940,8 @@ namespace
             command != "open_book" && command != "equipment_restore" && command != "restore" &&
             command != "shout" && command != "equip" && command != "activate" &&
             command != "combat_quiet" && command != "spot" &&
-            command != "camera_frame" && command != "camera_unframe") return;
+            command != "camera_frame" && command != "camera_unframe" &&
+            command != "camera_los" && command != "yaw_step") return;
         static std::string seenId;
         static Clock::time_point seenAt{};
         static Clock::time_point pendingNoticeAt{};

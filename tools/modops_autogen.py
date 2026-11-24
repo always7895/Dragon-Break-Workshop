@@ -22,7 +22,7 @@ import shutil
 import subprocess
 import time
 
-from modops_gui_run import (AutogenError, Hooks, guard, install_output, read_state,
+from modops_gui_run import (AutogenError, COMPLETION_DIALOGS, Hooks, guard, install_output, read_state,
                             run_gui_tool, sha256_text, write_state)
 
 PLUGIN_SUFFIXES = (".esp", ".esm", ".esl")
@@ -53,6 +53,10 @@ DEFAULT_TOOLS = {
                  "timeout_seconds": 10800},
 }
 
+
+# TexGen and DynDOLOD ignore -o: and write next to the executable (live run 20261124-181524: 2238
+# files in <tool dir>/TexGen_Output while the -o folder stayed empty); xLODGen honours -o:.
+NATIVE_OUTPUT_DIRS = {"texgen": "TexGen_Output", "dyndolod": "DynDOLOD_Output"}
 
 STAGED_TOOL_DIR = "dyndolod-standalone"
 _KEEP_STAGED = (".ini",)
@@ -590,6 +594,22 @@ def ui_steps(tool, preset, worldspaces):
             "finish_steps": [{"op": "click", "name": "Exit"}]}
 
 
+def _has_files(folder):
+    try:
+        return Path(folder).is_dir() and any(p.is_file() for p in Path(folder).rglob("*"))
+    except OSError:
+        return False
+
+
+def produced_output_dir(tool):
+    """The folder holding what the tool generated: the -o folder, else the tool's own default folder."""
+    out = Path(tool["output_dir"])
+    native = tool.get("native_output_dir")
+    if not _has_files(out) and native and _has_files(native):
+        return Path(native)
+    return out
+
+
 def build_lod_tools(ctx, automation, paths, work: Path, preset):
     """Ordered tool descriptions for texgen, xlodgen, dyndolod."""
     worldspaces = list(automation.get("worldspaces") or DEFAULT_WORLDSPACES)
@@ -622,6 +642,13 @@ def build_lod_tools(ctx, automation, paths, work: Path, preset):
             "ui_timeout_seconds": int(override.get("ui_timeout_seconds", 600)),
             "output_dir": out, "output_mod": override.get("output_mod", default["output_mod"]),
             **flow})
+        native_name = NATIVE_OUTPUT_DIRS.get(key)
+        if native_name:
+            native_dir = exe.parent / native_name
+            tools[-1]["native_output_dir"] = native_dir
+            tools[-1]["completion_ready"] = lambda d=native_dir: _has_files(d)
+        if key in COMPLETION_DIALOGS:
+            tools[-1]["completion_dialog"] = COMPLETION_DIALOGS[key]
     return tools
 
 
@@ -693,6 +720,9 @@ def autogen_lod(ctx, spec, hooks: Hooks, *, snapshot, restore, ensure_xedit, fre
         built = build_lod_tools(ctx, automation, paths, work, preset)
         for index, tool in enumerate(built):
             tool["output_dir"].mkdir(parents=True, exist_ok=True)
+            # A leftover default output folder of the staged tool would be mistaken for this run.
+            if tool.get("native_output_dir"):
+                shutil.rmtree(tool["native_output_dir"], ignore_errors=True)
             # Tools that already regenerated in this go keep their fresh output visible; the
             # old output of this tool and of every later one is hidden from the VFS.
             pending = built[index:]
@@ -701,7 +731,7 @@ def autogen_lod(ctx, spec, hooks: Hooks, *, snapshot, restore, ensure_xedit, fre
                 evidence = run_gui_tool(hooks, tool, evidence_path=work / f"{tool['key']}-evidence.json")
             evidence["hidden_outputs"] = tool["hidden_outputs"]
             installed = install_output(
-                ctx, snapshot, restore, tool["output_dir"],
+                ctx, snapshot, restore, produced_output_dir(tool),
                 resolve_output_mod(mods, tool["output_mod"]),
                 schema="modops.lod-auto.v1", fingerprint=fingerprint,
                 extra={"tool": tool["key"], "preset": preset})

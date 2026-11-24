@@ -85,15 +85,20 @@ ACTION_QA_BUDGET_S = 300.0  # fail-closed 5-minute cap; normal native replies mu
 CAMERA_JUDGED_GROUPS = ("third_person", "jump_sprint", "draw_sword", "light_attacks",
                          "power_attack", "block", "flames")
 # Fixed QA spot (must equal kSpotX/Y/Z/Yaw in qa_coc/ModOpsQACoc.cpp): the open
-# Riverwood road in Tamriel cell (4,-12), facing west along it (T42: east put a pine beside the camera). Skyrim.esm data:
+# Riverwood road in Tamriel cell (4,-12), facing east along it (T42 west put the camera inside a pine and failed six groups; T43 restores east
+# and adds the native camera_los / yaw_step guard). Skyrim.esm data:
 # the road runs west to east at y about -47080 (RoadCurveLong45R01 at 17947,-47094;
 # RoadChunkM03 at 18928,-47054) and the COC arrival (cell centre 18432,-47104) lies
 # on it; the nearest trees, rocks and thickets stand 220 units or more off the line
 # and nothing lies on it for 500 units west, behind the zoomed-out camera.
-QA_SPOT = {"x": 18450.0, "y": -47085.0, "z": -100.0, "yaw": 4.712389}
+QA_SPOT = {"x": 18450.0, "y": -47085.0, "z": -100.0, "yaw": 1.5707964}
 QA_SPOT_XY_TOLERANCE = 150.0
 QA_SPOT_Z_TOLERANCE = 200.0   # the player drops from +50 onto the road after placement
 QA_SPOT_YAW_TOLERANCE = 0.35
+# T43 camera guard: native line of sight from the live camera to the player's head and feet; a blocked
+# view turns the player in 30-degree steps (at most 4) before the shot, and the chosen yaw is recorded.
+CAMERA_CLEAR_MAX_STEPS = 4
+CAMERA_CLEAR_SETTLE_S = 0.6
 # Every judged group gets one recheck frame (T42): the player is re-placed at the open spot and the
 # camera pinned again before it, so a low-confidence verdict is re-judged on a clean, unobstructed shot.
 CAMERA_RECHECK_GROUPS = CAMERA_JUDGED_GROUPS
@@ -1269,7 +1274,8 @@ class NativeQAControl:
     """Fixed-command, PID/nonce-correlated main-thread bridge; no console text."""
     COMMANDS = {"prepare", "state", "flames", "bow", "healing", "book", "open_book",
                 "shout", "equip", "activate", "equipment_restore", "restore",
-                "combat_quiet", "spot", "camera_frame", "camera_unframe"}
+                "combat_quiet", "spot", "camera_frame", "camera_unframe",
+                "camera_los", "yaw_step"}
 
     def __init__(self, ctx, pid, *, clock=None, sleep=None):
         self.pid = pid
@@ -2131,6 +2137,44 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive,
                                "pitch": framed["pitch"], "third_person": framed["third_person"]}
         return framed
 
+    def clear_camera_view(tag):
+        """Native line-of-sight guard before a judged shot (T43).
+
+        Reads whether the live camera sees the player's head and feet; while blocked, turns the
+        player 30 degrees (yaw_step) up to CAMERA_CLEAR_MAX_STEPS times and checks again. The
+        attempts and the chosen yaw are recorded in row["camera_clear"][tag]. An unavailable probe
+        (old DLL, refused command) is recorded and never blocks the run; the shot stays judged by
+        the vision model either way.
+        """
+        if not (place_spot and pin_camera):
+            return None
+        attempts = []
+        record = {"attempts": attempts, "clear": False, "steps": 0}
+        row.setdefault("camera_clear", {})[tag] = record
+        for step in range(CAMERA_CLEAR_MAX_STEPS + 1):
+            timed("focus_guard", sender.guard)
+            reply = native.request("camera_los", guard=native_guard)
+            los = {k: reply.get(k) for k in ("camera_x", "camera_y", "camera_z", "los_checked",
+                                              "los_head_clear", "los_feet_clear", "yaw")}
+            attempts.append(los)
+            if reply.get("los_checked") is not True:
+                record["unavailable"] = True
+                break
+            if los["los_head_clear"] is True and los["los_feet_clear"] is True:
+                record["clear"] = True
+                break
+            if step >= CAMERA_CLEAR_MAX_STEPS:
+                break
+            timed("focus_guard", sender.guard)
+            turned = native.request("yaw_step", guard=native_guard)
+            if turned.get("ok") is not True:
+                record["unavailable"] = True
+                break
+            record["steps"] = step + 1
+            sleep(CAMERA_CLEAR_SETTLE_S)
+        record["chosen_yaw"] = attempts[-1].get("yaw")
+        return record
+
     def unframe_camera():
         """Restore the original third-person zoom natively and read it back."""
         timed("focus_guard", sender.guard)
@@ -2304,6 +2348,8 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive,
                         # Camera easing must settle after the real hardware zoom/pitch move.
                         # Fake offline clocks and old native sprint deadlines stay unchanged.
                         sleep(.2)
+                    if pin_camera and name in CAMERA_JUDGED_GROUPS and pending is None:
+                        clear_camera_view(name)
                     if pin_camera and name in CAMERA_JUDGED_GROUPS:
                         # Last native read before the shot: settled farthest zoom, pitch not looking up.
                         if pending is None:
@@ -2343,6 +2389,7 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive,
                                 # back before every recheck frame.
                                 place_at_spot()
                                 frame_camera()
+                                clear_camera_view(name + "-recheck")
                             level_camera(initial.get("pitch"), tolerance=.12)
                             sleep(.2)
                             row["camera_extra_screenshot"] = get_capture(start_capture(name + "-recheck"))

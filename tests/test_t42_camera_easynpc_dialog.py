@@ -18,10 +18,11 @@ FIXTURE = Path(__file__).resolve().parent / "fixtures" / "t41-texgen-ui-tree.jso
 
 
 class CameraSpotAndRecheckTests(unittest.TestCase):
-    def test_spot_faces_west_down_the_open_road_in_python_and_native_source(self):
-        self.assertAlmostEqual(3 * 3.141592653589793 / 2, wq.QA_SPOT["yaw"], places=5)
+    def test_spot_yaw_is_east_again_after_t43(self):
+        # T42 faced west and put the camera inside a pine (six groups failed); T43 restored pi/2.
+        self.assertAlmostEqual(3.141592653589793 / 2, wq.QA_SPOT["yaw"], places=5)
         source = (ROOT / "tools/qa_coc/ModOpsQACoc.cpp").read_text(encoding="utf-8")
-        self.assertIn("kSpotYaw = 4.712389f;", source)
+        self.assertIn("kSpotYaw = 1.5707964f;", source)
 
     def test_every_judged_group_has_a_recheck_frame(self):
         self.assertEqual(set(wq.CAMERA_JUDGED_GROUPS), set(wq.CAMERA_RECHECK_GROUPS))

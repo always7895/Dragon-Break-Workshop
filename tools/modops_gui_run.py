@@ -139,6 +139,60 @@ def wait_for_log(hooks, log_path, success, failure, deadline, *, poll_seconds=5,
         hooks.sleep(poll_seconds)
 
 
+# Completion prompts (T43). TexGen and DynDOLOD end with a TaskDialog "Exit <tool>, zip and exit,
+# check log or restart?" (strings read from the installed executables). It is the success prompt:
+# the one safe answer is the plain exit button. The Zip buttons permanently delete the output
+# folder, Check log and Restart keep the tool open, so none of those is ever clicked.
+COMPLETION_DIALOGS = {
+    "texgen": {"instruction_regex": r"Exit TexGen(?:, zip and exit)?, check log or restart\?",
+               "buttons": ("Exit TexGen",)},
+    "dyndolod": {"instruction_regex": r"Exit DynDOLOD(?:, zip and exit)?, check log or restart\?",
+                 "buttons": ("Save and Exit", "Exit DynDOLOD")},
+}
+_UNSAFE_BUTTON = re.compile(r"(?i)zip|check log|restart|ignore|cancel|close")
+
+
+def completion_button(tool, text):
+    """Button to click for a tool's completion prompt, or "" for any other dialog text.
+
+    `text` is the UIA probe text: "tool dialog: <title>: <instruction> | <content> [buttons: a, b]".
+    The instruction must match the tool's completion prompt and the safe button must be present.
+    """
+    spec = tool.get("completion_dialog")
+    if not spec or not text:
+        return ""
+    head, _, tail = str(text).partition(" [buttons: ")
+    if not tail.endswith("]") or not re.search(spec["instruction_regex"], head.split(" | ")[0]):
+        return ""
+    present = {name.strip().casefold(): name.strip() for name in tail[:-1].split(", ")}
+    for wanted in spec["buttons"]:
+        if _UNSAFE_BUTTON.search(wanted):
+            continue
+        if wanted.casefold() in present:
+            return present[wanted.casefold()]
+    return ""
+
+
+def log_confirms_completion(hooks, tool, *, attempts=3, pause=2):
+    """True when the tool log shows success and no failure. A tool that wrote no log at all is
+    confirmed by `completion_ready()` (its output folder holds files); a failure line never is."""
+    ok = re.compile(tool["success_regex"], re.M) if tool.get("success_regex") else None
+    bad = re.compile(tool["failure_regex"], re.M) if tool.get("failure_regex") else None
+    for index in range(attempts):
+        text = _read_log_candidate(hooks, tool["log_path"])
+        if bad is not None and bad.search(text):
+            return False
+        if ok is not None and ok.search(text):
+            return True
+        if not text.strip():
+            ready = tool.get("completion_ready")
+            if callable(ready) and ready():
+                return True
+        if index + 1 < attempts:
+            hooks.sleep(pause)
+    return False
+
+
 def run_ui(hooks, spec, label):
     result = hooks.uia.run(spec)
     if not isinstance(result, dict) or not result.get("ok"):
@@ -224,14 +278,38 @@ def run_gui_tool(hooks, tool, *, evidence_path):
                                poll_seconds=int(tool.get("poll_seconds", 5)),
                                dialog=dialog if callable(probe) else None)
         evidence["log_outcome"] = outcome
+        clicked = ""
+
+        def answer_completion(text):
+            """Click the safe exit button of the tool's own completion prompt; "" for anything else."""
+            button = completion_button(tool, text)
+            if not button or not log_confirms_completion(hooks, tool):
+                return ""
+            evidence["completion_dialog"] = {"text": text, "clicked": button}
+            hooks.lease(label + " completion")
+            run_ui(hooks, dict(base, steps=[{"op": "click", "name": button, "timeout": 30}]),
+                   label + " completion")
+            return button
+
         if outcome == "DIALOG":
-            # A tool message box is evidence, never answered (Ignore is not ours to press).
-            evidence["dialog"] = seen[-1]
-            raise AutogenError(f"TOOL_DIALOG: {label}: {seen[-1]}")
-        if outcome != "SUCCESS":
+            # Only the tool's own success prompt is answered, and only its plain exit button; any
+            # other message box is evidence, never answered (Ignore is not ours to press).
+            clicked = answer_completion(seen[-1])
+            if not clicked:
+                evidence["dialog"] = seen[-1]
+                raise AutogenError(f"TOOL_DIALOG: {label}: {seen[-1]}")
+        elif outcome != "SUCCESS":
             raise AutogenError(f"GENERATION_{outcome}: {label}")
-        hooks.lease(label + " finish")
-        run_ui(hooks, dict(base, steps=list(tool.get("finish_steps", []))), label + " finish")
+        elif callable(probe):
+            # The log can show completion before the first dialog poll: answer the prompt if it is up.
+            try:
+                late = probe(dict(base)) or ""
+            except Exception:  # noqa: BLE001
+                late = ""
+            clicked = answer_completion(late) if late else ""
+        if not clicked:
+            hooks.lease(label + " finish")
+            run_ui(hooks, dict(base, steps=list(tool.get("finish_steps", []))), label + " finish")
         if callable(getattr(proc, "wait", None)) and not _wait_process_exit(proc, exit_wait):
             hooks.terminate(proc.pid)
             _wait_process_exit(proc, min(15, exit_wait))

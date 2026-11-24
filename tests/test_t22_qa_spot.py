@@ -42,7 +42,7 @@ class SpotPredicateTests(unittest.TestCase):
         self.assertIn("kSpotX = %.1ff" % wq.QA_SPOT["x"], source)
         self.assertIn("kSpotY = %.1ff" % wq.QA_SPOT["y"], source)
         self.assertIn("kSpotZ = %.1ff" % wq.QA_SPOT["z"], source)
-        self.assertIn("kSpotYaw = 4.712389f", source)
+        self.assertIn("kSpotYaw = 1.5707964f", source)
         self.assertIn("spot", wq.NativeQAControl.COMMANDS)
 
     def test_catalog_pins_match_files(self):
