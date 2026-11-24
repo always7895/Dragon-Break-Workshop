@@ -1174,8 +1174,13 @@ class ProbeFlowSmoke(WorldQaSmoke):
                   settle=0, idle=0, flip_foreground_on_enter=False, report=False,
                   ime_guard_factory=None, responsive=None, screenshots_override=None, protection_result=None,
                   protection_hook=None, action_result=None, action_hook=None, restore_result=None,
-                  restore_hook=None, before_walk_hook=None):
+                  restore_hook=None, before_walk_hook=None, probe_kwargs=None, ctx_settings=None,
+                  budget=None):
         calls = {"scan": [], "mouse": []}
+        if ctx_settings is not None:
+            self.ctx.local_settings = ctx_settings
+        if budget is not None:
+            self.ctx._go_launch_budget = budget
         profile = self.ctx.profile_dir
         for name, data in (("modlist.txt", b"# header\n+ModA\n-ModC\n"), ("plugins.txt", b"*A.esp\n")):
             if not (profile / name).exists():
@@ -1348,7 +1353,8 @@ class ProbeFlowSmoke(WorldQaSmoke):
         result = run(self.ctx, walk_seconds=7, idle_seconds=idle,
                      screenshots=(advisor_client is not None if screenshots_override is None
                                   else screenshots_override),
-                     review=advisor_client is not None, advisor_client=advisor_client)
+                     review=advisor_client is not None, advisor_client=advisor_client,
+                     **(probe_kwargs or {}))
         return result, calls
 
     def test_unreadable_stale_absent_oar_log_does_not_abort_probe(self):
@@ -2043,6 +2049,81 @@ class ProbeFlowSmoke(WorldQaSmoke):
         (self.ctx.profile_dir / "modlist.txt").write_bytes(f"+{wq.SKYLINK_MOD}\n".encode())
         result, _ = self.run_probe(pids=lambda: {4242})
         self.assertTrue(result["evidence"]["skylink_profile_warning"])
+
+
+    def _s7_budget(self):
+        backup = self.ctx.backup / "s7-budget"
+        backup.mkdir(parents=True, exist_ok=True)
+        (backup / "manifest.json").write_text("{}", encoding="utf-8")
+        budget = modops.GameLaunchBudget()
+        budget.backup = backup
+
+        def details(pids):
+            return [{"ProcessId": p, "ParentProcessId": 4242 if p == 5555 else 1,
+                     "CreationDate": None, "ExecutablePath": None if p == 5555 else "C:/s.exe",
+                     "CommandLine": None if p == 5555 else "s"} for p in pids]
+        budget.details_fn = details
+        return budget
+
+    def test_s7_wer_clone_in_check_is_a_crash_with_evidence(self):
+        budget = self._s7_budget()
+        flag = {"clone": False}
+        result, _ = self.run_probe(
+            pids=lambda: {4242, 5555} if flag["clone"] else {4242}, calibrated=True,
+            budget=budget, before_walk_hook=lambda: flag.update(clone=True))
+        self.assertEqual(("CRASH", "GAME_CRASH_WER_CLONE"), (result["status"], result["reason"]))
+        self.assertEqual(5555, result["wer_clone"][0]["pid"])
+        self.assertEqual(4242, result["wer_clone"][0]["parent"])
+        self.assertFalse(result["verified"])
+
+    def _s7_cycle_run(self, settings):
+        seen = []
+
+        def fake_check(ctx, sender, pid, **kw):
+            n = len(seen) + 1
+            if kw["history_checkpoint"] is not None:
+                kw["history_checkpoint"].clear()
+                kw["history_checkpoint"]["cycle"] = n
+            seen.append(kw)
+            return {"status": "FAIL" if n == 3 else "PASS", "reason": f"R{n}",
+                    "timings": {}, "commands": {"save": {"n": n}}}
+        with mock.patch.object(wq, "run_save_load_check", side_effect=fake_check),              mock.patch.object(wq, "_qa_history_snapshot", return_value={}),              mock.patch.object(wq, "_restore_qa_history", return_value={"status": "OK"}):
+            result, _ = self.run_probe(
+                pids=lambda: {4242}, calibrated=True, ctx_settings=settings,
+                probe_kwargs={"save_check": True})
+        return result, seen
+
+    def test_s7_run_repeats_save_check_with_fresh_state_per_cycle(self):
+        result, seen = self._s7_cycle_run({"save_check_cycles": 3})
+        self.assertEqual(3, len(seen))
+        self.assertEqual(3, len(result["save_check_cycles"]))
+        self.assertEqual("R3", result["save_check"]["reason"])
+        self.assertIsNot(seen[1]["history_checkpoint"], seen[2]["history_checkpoint"])
+        self.assertIsNot(seen[1]["closed_world_reference"], seen[0]["closed_world_reference"])
+        self.assertEqual("world_qa_final", seen[1]["closed_world_reference"]["source"])
+        self.assertEqual({"n": 3}, result["save_check_history_command"])
+        self.assertEqual("SAVE_CHECK_R3", result["reason"])
+        self.assertEqual(3, result["diagnostic"]["save_check_cycles"])
+
+    def test_s7_default_cycles_call_once_and_write_no_cycle_list(self):
+        result, seen = self._s7_cycle_run({})
+        self.assertEqual(1, len(seen))
+        self.assertNotIn("save_check_cycles", result)
+        self.assertNotIn("diagnostic", result)
+
+    def test_s7_skip_ui_menus_skips_menus_and_mcm_in_run(self):
+        import modops_uiqa
+        import modops_models
+        import modops_actions_extra
+        ui = mock.Mock(return_value={"status": "PASS", "phase": "menus"})
+        with mock.patch.object(modops_uiqa, "run_ui_checks", ui),              mock.patch.object(modops_models, "detect", return_value={}),              mock.patch.object(modops_uiqa, "camera_group_verdict", return_value={"status": "PASS"}),              mock.patch.object(modops_uiqa, "ui_verdict", return_value={"status": "PASS"}),              mock.patch.object(modops_actions_extra, "run_extra", return_value={"status": "PASS"}),              mock.patch.object(wq, "run_save_load_check", return_value={
+                 "status": "PASS", "reason": "OK", "timings": {}, "commands": {}}),              mock.patch.object(wq, "_qa_history_snapshot", return_value={}),              mock.patch.object(wq, "_restore_qa_history", return_value={"status": "OK"}):
+            result, _ = self.run_probe(
+                pids=lambda: {4242}, calibrated=True, ctx_settings={"skip_ui_menus": True},
+                probe_kwargs={"save_check": True, "visual_checks": True})
+        ui.assert_not_called()
+        self.assertEqual({"status": "SKIPPED_DIAGNOSTIC"}, result["ui_qa"])
+        self.assertNotEqual("PASS", result["status"])
 
 
 class StallEvidenceSmoke(WorldQaSmoke):

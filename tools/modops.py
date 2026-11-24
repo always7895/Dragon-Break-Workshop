@@ -2637,6 +2637,32 @@ def backup_saves(ctx: Context):
     return backup
 
 
+class WerCloneObserved(ModopsError):
+    """A Windows Error Reporting dump clone of the game is alive: crash evidence.
+
+    Raised by GameLaunchBudget.observe so every caller fails closed; world QA's
+    check() catches it and ends the run as a crash."""
+    def __init__(self, records):
+        self.records = list(records)
+        super().__init__("WER dump clone of the game observed (game crashed): "
+                         + json.dumps(self.records, ensure_ascii=True, default=str))
+
+
+def _process_creation_time(value):
+    """Datetime from a CIM CreationDate ('/Date(ms)/' or ISO text); None if unknown."""
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return float(value)
+    if not isinstance(value, str):
+        return None
+    m = re.fullmatch(r"/Date\((-?\d+)(?:[+-]\d+)?\)/", value.strip())
+    if m:
+        return int(m.group(1)) / 1000.0
+    try:
+        return dt.datetime.fromisoformat(value.strip().replace("Z", "+00:00")).timestamp()
+    except (ValueError, OSError, OverflowError):
+        return None
+
+
 class GameLaunchBudget:
     """One SKSE launch request and one new Skyrim PID per live go invocation."""
     def __init__(self):
@@ -2645,6 +2671,7 @@ class GameLaunchBudget:
         self.backup = None
         self.wer_clones = []     # crash evidence: Windows Error Reporting dump clones
         self.details_fn = None   # injectable process-details lookup (tests)
+        self._live_clones = set()  # clone PIDs seen in the latest observation
 
     def _wer_clone_records(self, fresh):
         """Records for `fresh` PIDs if every one is a WER dump clone of an authorized game PID.
@@ -2656,7 +2683,7 @@ class GameLaunchBudget:
             fn = self.details_fn
             if fn is None:
                 from modops_stability import skyrim_process_details as fn
-            rows = fn(set(fresh))
+            rows = fn(set(fresh) | set(self.game_pids))
         except Exception:
             return None
         found = {}
@@ -2668,7 +2695,13 @@ class GameLaunchBudget:
             row = found.get(pid)
             if (row is None or "detail" in row or type(row.get("ParentProcessId")) is not int
                     or row["ParentProcessId"] not in self.game_pids
-                    or row.get("ExecutablePath") not in (None, "")):
+                    or row.get("ExecutablePath") not in (None, "")
+                    or row.get("CommandLine") not in (None, "")):
+                return None
+            born = _process_creation_time(row.get("CreationDate"))
+            parent_born = _process_creation_time(
+                (found.get(row["ParentProcessId"]) or {}).get("CreationDate"))
+            if born is not None and parent_born is not None and born <= parent_born:
                 return None
             records.append({"pid": pid, "parent": row["ParentProcessId"],
                             "creation": row.get("CreationDate")})
@@ -2685,13 +2718,14 @@ class GameLaunchBudget:
         for pid in pids:
             if type(pid) is not int or pid <= 0:
                 raise ModopsError("invalid Skyrim PID in single-launch receipt")
-        fresh = set(pids) - self.game_pids - {c["pid"] for c in self.wer_clones}
+        seen = set(pids)
+        self._live_clones &= seen  # a clone that is gone loses its exemption
+        fresh = seen - self.game_pids - self._live_clones
         if fresh and self.game_pids:
             clones = self._wer_clone_records(fresh)
             if clones is not None:
                 self.wer_clones.extend(clones)
-                print("[launch] WER dump clone of the game observed (crash evidence): "
-                      + json.dumps(clones, ensure_ascii=True, default=str))
+                self._live_clones |= {c["pid"] for c in clones}
                 fresh = set()
         self.game_pids.update(fresh)
         if len(self.game_pids) > 1:
@@ -2706,6 +2740,8 @@ class GameLaunchBudget:
                               + str(sorted(self.game_pids)) + detail)
         if self.game_pids and not self.launch_attempts:
             raise ModopsError("Skyrim observed without SKSE launch authorization")
+        if self._live_clones:
+            raise WerCloneObserved([c for c in self.wer_clones if c["pid"] in self._live_clones])
 
     def record(self):
         return {"launch_attempts": self.launch_attempts,
@@ -6043,7 +6079,8 @@ def run_one_game_stage(ctx, args, entries):
             return 1
         if not (success and info.get("booted") and
                 (play or info.get("game_closed")) and
-                budget.launch_attempts == 1 and len(budget.game_pids) == 1):
+                budget.launch_attempts == 1 and len(budget.game_pids) == 1 and
+                not budget.wer_clones):
             report["result"] = "BOOT_UNVERIFIED"
             return 1
         report["result"] = "PLAY_COMPLETE" if play else "BOOT_ONLY_PASS"
@@ -6104,7 +6141,8 @@ def run_one_game_stage(ctx, args, entries):
             world.get("game_closed") is True and
             not world.get("aborted") and
             not (world.get("evidence") or {}).get("cleanup_error") and
-            budget.launch_attempts == 1 and len(budget.game_pids) == 1)
+            budget.launch_attempts == 1 and len(budget.game_pids) == 1 and
+                not budget.wer_clones)
     if not gate:
         report["result"] = "VERIFY_UNVERIFIED"
         report["prune"]["reason"] = "STARTUP_WORLD_OR_CLEANUP_NOT_PASS"

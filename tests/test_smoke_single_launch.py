@@ -76,6 +76,21 @@ class SingleLaunchSmoke(FakeMO2, unittest.TestCase):
         self.assertEqual("IME_CLOSED", self.ctx._go_report["ime"]["status"])
         self.assertFalse(calls[0]["review"])
 
+    def test_s7_gate_refuses_a_pass_when_a_wer_clone_was_recorded(self):
+        def one_world(ctx, **kwargs):
+            modops.game_launch_claim(ctx)
+            modops.game_pid_observed(ctx, {4242})
+            ctx._go_launch_budget.wer_clones.append({"pid": 5555, "parent": 4242, "creation": None})
+            return self.world()
+        with mock.patch.object(worldqa, "world_qa", side_effect=one_world),              mock.patch.object(modops, "launch", side_effect=AssertionError("extra launch")),              mock.patch.object(modops, "prune") as pruning,              mock.patch.object(worldqa, "advisor_wanted", return_value=False):
+            try:
+                code = modops.run_one_game_stage(self.ctx, self.args, [])
+            except modops.ModopsError:
+                code = 1
+        self.assertEqual(1, code)
+        self.assertEqual("VERIFY_UNVERIFIED", self.ctx._go_report["result"])
+        pruning.assert_not_called()
+
     def test_unverified_and_pass_unattended_never_prune_or_boot_again(self):
         for status in ("UNVERIFIED", "PASS_UNATTENDED"):
             with self.subTest(status=status):

@@ -29,11 +29,55 @@ class WerClone(unittest.TestCase):
     def test_clone_is_recorded_not_a_violation(self):
         b = budget(lambda pids: [row(p, 100) for p in pids])
         b.observe({100})
-        b.observe({100, 200})
-        b.observe({100, 200})
+        with self.assertRaises(modops.WerCloneObserved) as cm:
+            b.observe({100, 200})
+        self.assertEqual([{"pid": 200, "parent": 100, "creation": "x"}], cm.exception.records)
+        with self.assertRaises(modops.WerCloneObserved):  # every later site fails closed too
+            b.observe({100, 200})
+        self.assertIsInstance(cm.exception, modops.ModopsError)
         self.assertEqual({100}, b.game_pids)
         self.assertEqual([{"pid": 200, "parent": 100, "creation": "x"}], b.wer_clones)
         self.assertEqual(1, len(b.record()["wer_clones"]))
+        b.observe({100})  # the clone is gone: no more failure, evidence stays
+        self.assertEqual(1, len(b.wer_clones))
+
+    def test_clone_with_command_line_or_older_than_parent_raises(self):
+        def rows(pids, **over):
+            out = []
+            for p in pids:
+                r = row(p, 100)
+                if p == 200:
+                    r.update(over)
+                else:
+                    r.update(CreationDate="/Date(2000)/")
+                out.append(r)
+            return out
+        for over in ({"CommandLine": "x"}, {"CreationDate": "/Date(1000)/"}):
+            b = budget(lambda pids, over=over: rows(pids, **over))
+            b.observe({100})
+            with self.assertRaises(modops.ModopsError) as cm:
+                b.observe({100, 200})
+            self.assertNotIsInstance(cm.exception, modops.WerCloneObserved)
+        b = budget(lambda pids: rows(pids, CreationDate="/Date(3000)/"))
+        b.observe({100})
+        with self.assertRaises(modops.WerCloneObserved):
+            b.observe({100, 200})
+
+    def test_late_close_site_records_an_error(self):
+        b = budget(lambda pids: [row(p, 100) for p in pids])
+        b.observe({100})
+        ctx = SimpleNamespace(_go_launch_budget=b)
+        st = mock.Mock()
+        st.skyrim_pids.return_value = {100, 200}
+        out = wq.await_go_skyrim_close(ctx, st, set(), launched_pid=100, timeout_s=0, managed=True)
+        self.assertTrue(any("late PID budget violation" in e for e in out["errors"]))
+
+    def test_game_pid_observed_fails_closed_for_launch_boot_loop(self):
+        b = budget(lambda pids: [row(p, 100) for p in pids])
+        ctx = SimpleNamespace(_go_launch_budget=b)
+        modops.game_pid_observed(ctx, {100})
+        with self.assertRaises(modops.ModopsError):
+            modops.game_pid_observed(ctx, {100, 200})
 
     def test_non_child_extra_pid_raises(self):
         b = budget(lambda pids: [row(p, 999) for p in pids])
@@ -85,14 +129,14 @@ class Knobs(unittest.TestCase):
     def test_cycles_stop_at_first_failure(self):
         outcomes = iter([{"status": "PASS", "reason": "OK"}, {"status": "PASS", "reason": "OK"},
                          {"status": "FAIL", "reason": "LOAD_CRASH"}, {"status": "PASS"}])
-        outcome, records = wq.run_save_check_cycles(lambda: next(outcomes), 5)
+        outcome, records = wq.run_save_check_cycles(lambda n: next(outcomes), 5)
         self.assertEqual("LOAD_CRASH", outcome["reason"])
         self.assertEqual([1, 2, 3], [r["cycle"] for r in records])
         self.assertEqual(["PASS", "PASS", "FAIL"], [r["status"] for r in records])
 
     def test_cycles_all_pass_returns_last(self):
         calls = []
-        def one():
+        def one(n):
             calls.append(1)
             return {"status": "PASS", "reason": str(len(calls))}
         outcome, records = wq.run_save_check_cycles(one, 3)

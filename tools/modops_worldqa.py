@@ -125,7 +125,7 @@ def run_save_check_cycles(one_check, cycles, *, clock=time.monotonic):
     outcome, records = None, []
     for number in range(1, max(1, cycles) + 1):
         started = clock()
-        outcome = one_check()
+        outcome = one_check(number)
         records.append({"cycle": number, "status": outcome.get("status"),
                         "reason": outcome.get("reason"), "timings": outcome.get("timings"),
                         "elapsed_s": round(clock() - started, 2)})
@@ -5572,12 +5572,12 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
                 # The first PID is not enough: reject a replacement or second
                 # process at every world health check without another launch.
                 import modops
-                modops.game_pid_observed(ctx, current_pids - original_pids)
-                clones = list(getattr(ctx._go_launch_budget, "wer_clones", None) or [])
-                if clones:
+                try:
+                    modops.game_pid_observed(ctx, current_pids - original_pids)
+                except modops.WerCloneObserved as exc:
                     # A WER dump clone of the game is crash evidence, not a second launch.
-                    res["wer_clone"] = clones
-                    return finish("GAME_CRASH_WER_CLONE", wer_clone=clones,
+                    res["wer_clone"] = exc.records
+                    return finish("GAME_CRASH_WER_CLONE", wer_clone=exc.records,
                                   crash=st.latest_crash(ctx, after=baseline_mtime))
             if pid not in current_pids:
                 return finish("PROCESS_EXIT", crash=st.latest_crash(ctx, after=baseline_mtime))
@@ -6415,17 +6415,34 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
                 "walk_checks": {key: (checks.get(key) or {}).get("passed")
                                 for key in CONSOLE_REQUIRED_WALK_CHECKS},
             }
-            def one_save_check():
-                return run_save_load_check(
+            def one_save_check(cycle_no=1):
+                reference = closed_world_reference
+                checkpoint = history_checkpoint
+                if cycle_no > 1:
+                    # Fresh state per diagnostic cycle: a new closed-world frame and
+                    # sender checkpoint from the current world, and a private history
+                    # checkpoint that replaces the shared one only after its snapshot.
+                    reference = dict(
+                        closed_world_reference, frame=shot(f"save-check-cycle-{cycle_no}-world"),
+                        sent_at_checkpoint=sender.sent)
+                    checkpoint = {} if history_checkpoint is not None else None
+                outcome = run_save_load_check(
                     ctx, sender, state["pid"], health_check=check,
                     process_alive=lambda: state["pid"] in st.skyrim_pids(),
                     window_state=lambda: owned_skyrim_window_hung(state["pid"]),
                     capture=shot, cpu_seconds=lambda: st._process_cpu_seconds(state["pid"]),
                     load_frame=loading_sample,
-                    closed_world_reference=closed_world_reference,
+                    closed_world_reference=reference,
                     run_dir=run_dir, launched_at=state["launched"],
                     pre_save_state=read_pre_save_state, pre_save_restored=False,
-                    post_load_state=read_save_check_state, history_checkpoint=history_checkpoint)
+                    post_load_state=read_save_check_state, history_checkpoint=checkpoint)
+                if save_check_cycles > 1 and history_checkpoint is not None and checkpoint:
+                    if checkpoint is not history_checkpoint:
+                        history_checkpoint.clear()
+                        history_checkpoint.update(checkpoint)
+                    res["save_check_history_command"] = (
+                        (outcome.get("commands") or {}).get("save") or {})
+                return outcome
             outcome, cycle_records = run_save_check_cycles(one_save_check, save_check_cycles)
             if save_check_cycles > 1:
                 res["save_check_cycles"] = cycle_records
@@ -6673,7 +6690,8 @@ def live_world_probe(ctx, *, walk_seconds=WALK_SECONDS, idle_seconds=IDLE_SECOND
                      save_check=save_check, history_checkpoint=observed_history if save_check else None,
                      visual_checks=visual_checks, save_check_cycles=cycles, skip_ui_menus=skip_menus)
                 if history is not None:
-                    command = res.get("save_check", {}).get("commands", {}).get("save") or {}
+                    command = (res.get("save_check_history_command")
+                               or res.get("save_check", {}).get("commands", {}).get("save") or {})
                     try:
                         res["evidence"]["save_history"] = _restore_qa_history(
                             history, observed_history, game_closed=res["game_closed"],
