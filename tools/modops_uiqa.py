@@ -261,11 +261,28 @@ CAMERA_PARTS = (
 )
 
 
-def camera_verdict(frame, *, judge=modops_vision.judge, profile_dir=None):
+# S1: exactly one third_person shot gates, on presence only; the strict head-to-feet question
+# above stays for the report-only groups.
+CAMERA_GATING_GROUP = "third_person"
+CAMERA_PRESENCE_PARTS = (
+    ("presence",
+     "Look at the third-person view. Is the player character rendered, opaque and present in the "
+     "frame? Scenery may hide or crop part of the body; only a missing, invisible or transparent "
+     "character counts as not present.",
+     {"present": "Yes: the player character is rendered, opaque and present in the frame "
+                 "(parts of the body may be cropped or partly hidden)",
+      "absent": "No: no player character is in the frame (first person, hidden or off-screen)",
+      "transparent": "The character is invisible, transparent, stretched or exploded"},
+     "present"),
+)
+
+
+def camera_verdict(frame, *, judge=modops_vision.judge, profile_dir=None, gating=False):
     path = (frame or {}).get("path") if isinstance(frame, dict) else None
     if not path:
         return {"status": "UNVERIFIED", "reason": "CAMERA_SCREENSHOT_MISSING"}
-    return two_part_verdict(path, CAMERA_PARTS, judge=judge, profile_dir=profile_dir)
+    return two_part_verdict(path, CAMERA_PRESENCE_PARTS if gating else CAMERA_PARTS,
+                            judge=judge, profile_dir=profile_dir)
 
 
 MARGINAL_CONFIDENCE = 0.85
@@ -313,18 +330,19 @@ def prefer_stronger(first, second, first_shot, second_shot):
     return out
 
 
-def camera_group_verdict(group, *, judge=modops_vision.judge, profile_dir=None):
+def camera_group_verdict(group, *, judge=modops_vision.judge, profile_dir=None, gating=False):
     """Judge a camera group AFTER the game phase. A low-confidence (or marginal PASS) first
     frame is re-judged on the extra frame captured right after the group (never a new live
     capture)."""
-    first = camera_verdict((group or {}).get("screenshot"), judge=judge, profile_dir=profile_dir)
+    first = camera_verdict((group or {}).get("screenshot"), judge=judge, profile_dir=profile_dir,
+                           gating=gating)
     extra = (group or {}).get("camera_extra_screenshot")
     if not (isinstance(extra, dict) and extra.get("path")):
         return first
     low = first.get("status") == "UNVERIFIED" and first.get("reason") == "VISION_LOW_CONFIDENCE"
     if not (low or is_marginal(first)):
         return first
-    second = camera_verdict(extra, judge=judge, profile_dir=profile_dir)
+    second = camera_verdict(extra, judge=judge, profile_dir=profile_dir, gating=gating)
     first_shot = (group.get("screenshot") or {}).get("path")
     if not low:
         return prefer_stronger(first, second, first_shot, extra["path"])
@@ -332,6 +350,23 @@ def camera_group_verdict(group, *, judge=modops_vision.judge, profile_dir=None):
     out["recheck"] = {"first": first, "first_screenshot": first_shot,
                       "second_screenshot": extra["path"], "threshold": modops_vision.THRESHOLD}
     return out
+
+
+def camera_gate(camera_qa):
+    """Split the camera verdicts into (blockers, warnings).
+
+    Only CAMERA_GATING_GROUP can block; a failing or unverified verdict of any other camera group is
+    a warning. A missing gating verdict blocks.
+    """
+    rows = camera_qa if isinstance(camera_qa, dict) else {}
+    blockers, warnings = [], []
+    if (rows.get(CAMERA_GATING_GROUP) or {}).get("status") != "PASS":
+        blockers.append(CAMERA_GATING_GROUP)
+    for label, verdict in rows.items():
+        if label != CAMERA_GATING_GROUP and (verdict or {}).get("status") != "PASS":
+            warnings.append({"group": label, "status": (verdict or {}).get("status"),
+                             "reason": (verdict or {}).get("reason")})
+    return blockers, warnings
 
 
 def world_closed_verdict(frame, *, judge=modops_vision.judge, profile_dir=None):

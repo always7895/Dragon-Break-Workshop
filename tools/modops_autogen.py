@@ -782,6 +782,7 @@ def autogen_lod(ctx, spec, hooks: Hooks, *, snapshot, restore, ensure_xedit, fre
     (work / "tmp").mkdir(parents=True, exist_ok=True)
     preset = choose_preset(automation, free_ram_gb)
     result = {"status": "RUNNING", "fingerprint": fingerprint, "preset": preset, "tools": {}}
+    installed_snapshots = []
     try:
         built = build_lod_tools(ctx, automation, paths, work, preset)
         skip_reasons = {}
@@ -831,19 +832,88 @@ def autogen_lod(ctx, spec, hooks: Hooks, *, snapshot, restore, ensure_xedit, fre
                 resolve_output_mod(mods, tool["output_mod"]),
                 schema="modops.lod-auto.v1", fingerprint=fingerprint,
                 extra={"tool": key, "preset": preset})
+            installed_snapshots.append((installed["mod"], installed.get("snapshot")))
             result["tools"][key] = {"evidence": evidence["status"], **installed}
             register_fresh_output(ctx, installed["mod"], "lod", state_path, fingerprint)
+        if set(result["tools"]) != set(LOD_TOOL_ORDER):
+            raise AutogenError("LOD_CHAIN_INCOMPLETE: " + ", ".join(sorted(result["tools"])))
     except (AutogenError, OSError) as exc:
         # OSError includes a failed modlist restore: recorded, and repaired by restore_stale on
-        # the next go. Autogen never fails go.
+        # the next go. Autogen never fails go. A partial chain is never kept.
         result.update(status="FAILED", error=str(exc))
+        result.update(rollback_lod_chain(ctx, restore, installed_snapshots))
         if getattr(exc, "ui_tree", None):
             result["ui_tree"] = exc.ui_tree
         write_state(state_path, {**result, "input_fingerprint": fingerprint})
         return result
+    except BaseException:
+        rollback_lod_chain(ctx, restore, installed_snapshots)
+        raise
     result["status"] = "CURRENT"
     write_state(state_path, {**result, "input_fingerprint": fingerprint})
     return result
+
+
+def rollback_lod_chain(ctx, restore, installed_snapshots):
+    """Undo the outputs this run installed so a partial TexGen/xLODGen/DynDOLOD chain never stays.
+
+    Snapshots are restored newest first, so the profile and every output folder return to their
+    state before the first install of this run. Returns {"rolled_back": [...]} plus a
+    rollback_error when a restore failed (the next run repairs or retries).
+    """
+    done, error = [], None
+    for mod, snap in reversed(installed_snapshots):
+        try:
+            if snap:
+                restore(Path(snap))
+            done.append(mod)
+        except Exception as exc:  # noqa: BLE001 - recorded, never masks the original failure
+            error = error or f"{type(exc).__name__}: {exc}"
+            print(f"[autogen] WARNING: LOD rollback of {mod} failed: {exc}")
+    rows = getattr(ctx, "_autogen_fresh", None)
+    if rows is not None:
+        gone = {m.casefold() for m in done}
+        rows[:] = [r for r in rows if str(r.get("mod", "")).casefold() not in gone]
+    out = {"rolled_back": list(reversed(done))}
+    if error:
+        out["rollback_error"] = error
+    return out
+
+
+def lod_chain_state(ctx):
+    """Which of the three LOD output folders exist: {"present": [...], "missing": [...]}."""
+    mods = Path(ctx.mo2) / "mods"
+    present, missing = [], []
+    for key in LOD_TOOL_ORDER:
+        name = resolve_output_mod(mods, DEFAULT_TOOLS[key]["output_mod"])
+        (present if (mods / name).is_dir() else missing).append(name)
+    return {"present": present, "missing": missing}
+
+
+def disable_partial_lod_chain(ctx):
+    """Disable every LOD output of a partial chain and drop its plugins from plugins.txt.
+
+    A complete chain (or no output at all) is left alone. Returns the disabled mod names.
+    """
+    state = lod_chain_state(ctx)
+    if not state["present"] or not state["missing"]:
+        return []
+    mods = Path(ctx.mo2) / "mods"
+    plugin_names = set()
+    for mod in state["present"]:
+        disable_output(ctx, mod)
+        plugin_names.update(p.name.casefold() for p in _plugins(mods / mod))
+    plugins = Path(ctx.profile_dir) / "plugins.txt"
+    try:
+        lines = plugins.read_text(encoding="utf-8-sig").splitlines()
+    except OSError:
+        return list(state["present"])
+    kept = [line for line in lines if line.lstrip("*").strip().casefold() not in plugin_names]
+    if kept != lines:
+        tmp = plugins.with_name(plugins.name + ".tmp")
+        tmp.write_text("\n".join(kept) + "\n", encoding="utf-8", newline="\n")
+        os.replace(tmp, plugins)
+    return list(state["present"])
 
 
 # EasyNPC -----------------------------------------------------------------------------

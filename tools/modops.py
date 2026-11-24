@@ -3529,20 +3529,10 @@ def run_autogen(ctx: Context, entries, ordered_mods):
         except (ValueError, OSError, subprocess.SubprocessError) as exc:
             report["himbo"] = {"status": "UNVERIFIED", "reason": type(exc).__name__ + ": " + str(exc)}
         touched = touched or report["himbo"].get("status") == "GENERATED"
-    lod_spec = catalogue.get("lod_generation")
+    # LOD (TexGen, xLODGen, DynDOLOD) never runs here: it is post-verify and best effort
+    # (run_lod_chain), so a long or failing LOD run can never block the go and verify gate.
     easynpc_spec = catalogue.get("easynpc_generation")
     try:
-        if isinstance(lod_spec, dict) and (lod_spec.get("automation") or {}).get("enabled"):
-            try:
-                from modops_stability import hardware_report
-                ram = hardware_report(ctx).get("free_ram_gb")
-            except Exception:  # noqa: BLE001 - hardware facts only choose Medium or High
-                ram = None
-            from modops_xedit import ensure_xedit
-            report["lod"] = autogen.autogen_lod(ctx, lod_spec, hooks, snapshot=snapshot,
-                                                restore=restore, ensure_xedit=ensure_xedit,
-                                                free_ram_gb=ram)
-            touched = touched or bool(report["lod"].get("tools"))
         if isinstance(easynpc_spec, dict) and easynpc_spec.get("enabled"):
             report["easynpc"] = autogen.autogen_easynpc(ctx, easynpc_spec, hooks, snapshot=snapshot,
                                                         restore=restore)
@@ -3572,6 +3562,63 @@ def run_autogen(ctx: Context, entries, ordered_mods):
                                            "reason": type(exc).__name__ + ": " + str(exc)}
     write_json(ctx.profile_dir / "modops-autogen.json", report)
     return touched
+
+
+def run_lod_chain(ctx, entries):
+    """Generate TexGen, xLODGen and DynDOLOD output and enable it only as a complete chain.
+
+    Called post-verify and by the standalone `lod` command, never by go's verify path. A partial
+    chain is rolled back by autogen_lod and any leftover partial set is disabled, so the load
+    order is valid with or without LOD output. Returns a status dict; tool, UI and budget
+    failures are recorded in it and do not raise.
+    """
+    if ctx.dry or not ctx.catalogue.is_file() or not ctx.profile_dir.is_dir():
+        return {"status": "SKIPPED", "reason": "dry run or no profile"}
+    spec = load_json(ctx.catalogue).get("lod_generation")
+    if not (isinstance(spec, dict) and (spec.get("automation") or {}).get("enabled")):
+        return {"status": "DISABLED"}
+    import modops_autogen as autogen
+    from modops_gui_run import AutogenError
+    import modops_worldqa
+    try:
+        modops_worldqa.restore_stale_overrides(ctx.profile_dir)
+    except OSError as exc:
+        print(f"[lod] WARNING: stale profile override not restored: {exc}")
+    try:
+        from modops_stability import hardware_report
+        ram = hardware_report(ctx).get("free_ram_gb")
+    except Exception:  # noqa: BLE001 - hardware facts only choose Medium or High
+        ram = None
+    try:
+        from modops_xedit import ensure_xedit
+        result = autogen.autogen_lod(ctx, spec, autogen.default_hooks(ctx), snapshot=snapshot,
+                                     restore=restore, ensure_xedit=ensure_xedit, free_ram_gb=ram)
+    except (AutogenError, OSError, ValueError, subprocess.SubprocessError, ModopsError) as exc:
+        result = {"status": "FAILED", "error": type(exc).__name__ + ": " + str(exc)}
+    chain = autogen.lod_chain_state(ctx)
+    if result.get("status") == "CURRENT" and not chain["missing"]:
+        write_profile(ctx, entries)  # enables the complete chain and its plugins
+        result["enabled"] = chain["present"]
+    else:
+        disabled = autogen.disable_partial_lod_chain(ctx)
+        if disabled:
+            result["partial_chain_disabled"] = disabled
+    write_json(ctx.profile_dir / "modops-lod-run.json", result)
+    print(f"[lod] {result.get('status')}"
+          + (f" ({result.get('reason') or result.get('error')})"
+             if (result.get('reason') or result.get('error')) else ""))
+    return result
+
+
+def _post_verify_lod(ctx, entries):
+    """Best-effort LOD after a passing verify; never raises, never changes go's outcome."""
+    try:
+        return run_lod_chain(ctx, entries)
+    except BaseException as exc:  # noqa: BLE001 - go already passed; keyboard interrupts re-raise
+        if isinstance(exc, (KeyboardInterrupt, SystemExit)):
+            raise
+        print("[lod] post-verify LOD skipped: " + type(exc).__name__ + ": " + str(exc))
+        return {"status": "SKIPPED", "error": type(exc).__name__ + ": " + str(exc)}
 
 
 def _post_verify_grass(ctx, scale, grass_precache):
@@ -6568,6 +6615,7 @@ def run_go(args):
             print("[fastpath] successful run, receipt refresh refused: " + type(exc).__name__)
         if _post_verify_grass(ctx, scale, grass_precache).get("status") in ("DONE", "FAILED"):
             refresh_grass()
+        _post_verify_lod(ctx, entries)
     return outcome
 
 
@@ -8050,7 +8098,7 @@ def main(argv=None):
         plugin_light.add_argument("--" + option)
     stability = {"capacity", "tune", "skse-scan", "loot", "soak",
                  "grass", "baseline", "preflight", "compat"}
-    for command in ("go", "update", "conflicts", "xedit-check", *sorted(stability)):
+    for command in ("go", "update", "conflicts", "xedit-check", "lod", *sorted(stability)):
         sub = subs.add_parser(command, parents=[size_parent])
         sub.add_argument("--profile", required=True)
         sub.add_argument("--catalog", default=str(ROOT / "config" / "modlist-catalog.json"))
@@ -8258,6 +8306,14 @@ def main(argv=None):
             result = check_generated_plugin(Context(args), args.plugin)
             print(json.dumps(result, ensure_ascii=False, indent=2))
             return 0 if result["status"] == "PASS" else 1
+        if args.command == "lod":
+            ctx = Context(args)
+            if not ctx.profile_dir.is_dir():
+                raise ModopsError("MO2 profile does not exist")
+            require_owned_profile(ctx)
+            result = run_lod_chain(ctx, read_catalogue(ctx))
+            print(json.dumps(result, ensure_ascii=False, indent=2, default=str))
+            return 0 if result.get("status") in ("CURRENT", "DISABLED") else 1
         if args.command in stability:
             return run_scale_command(args)
         restore(args.snapshot)

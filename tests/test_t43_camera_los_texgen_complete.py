@@ -92,25 +92,17 @@ class CameraYawAndGuardTests(unittest.TestCase):
         self.assertEqual(0, record["steps"])
         self.assertIn("third_person-recheck", row["camera_clear"])
 
-    def test_blocked_view_turns_in_30_degree_steps_until_clear_and_records_yaw(self):
-        result, _sender, bridge = self.run_los(blocked_steps=2)
-        self.assertEqual("PASS", result["status"], result.get("reason"))
-        row = next(g for g in result["groups"] if g["name"] == "draw_sword")
-        record = row["camera_clear"]["draw_sword"]
-        self.assertTrue(record["clear"])
-        self.assertEqual(2, record["steps"])
-        self.assertEqual(3, len(record["attempts"]))
-        self.assertAlmostEqual(record["attempts"][-1]["yaw"], record["chosen_yaw"])
-        self.assertLessEqual(bridge.calls.count("yaw_step"), 2 * 2 * len(wq.CAMERA_JUDGED_GROUPS))
-
-    def test_never_clear_stops_after_four_turns_and_the_shot_is_still_taken(self):
+    def test_blocked_view_is_recorded_and_never_turns_the_player(self):
+        # S1: the yaw step is gone; a blocked view is report only and the shot is still taken.
         result, _sender, bridge = self.run_los(blocked_steps=99)
         self.assertEqual("PASS", result["status"], result.get("reason"))
+        self.assertEqual(0, bridge.calls.count("yaw_step"))
         row = next(g for g in result["groups"] if g["name"] == "draw_sword")
         record = row["camera_clear"]["draw_sword"]
         self.assertFalse(record["clear"])
-        self.assertEqual(wq.CAMERA_CLEAR_MAX_STEPS, record["steps"])
-        self.assertEqual(wq.CAMERA_CLEAR_MAX_STEPS + 1, len(record["attempts"]))
+        self.assertEqual(0, record["steps"])
+        self.assertEqual(1, len(record["attempts"]))
+        self.assertAlmostEqual(wq.QA_SPOT["yaw"], record["chosen_yaw"], places=5)
         self.assertIn("screenshot", row)
 
     def test_unavailable_probe_is_recorded_and_never_blocks_or_turns(self):

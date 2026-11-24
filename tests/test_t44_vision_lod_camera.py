@@ -255,7 +255,7 @@ class McmLowConfidenceStepTests(unittest.TestCase):
 
 
 class PineFringeCameraTests(unittest.TestCase):
-    def test_combat_pocket_triggers_yaw_step_on_all_stationary_shots_and_rechecks(self):
+    def test_combat_pocket_is_flagged_report_only_and_never_turns_the_player(self):
         class PocketBridge(_t37.ZoomBridge):
             def __init__(self, clock, **kwargs):
                 super().__init__(clock, **kwargs)
@@ -294,16 +294,16 @@ class PineFringeCameraTests(unittest.TestCase):
         self.assertTrue(tp["clear"])
         self.assertEqual(0, tp["steps"])
         self.assertNotIn("foliage_fringe", tp["attempts"][0])
-        # Weapon/spell-drawn stationary shots + rechecks detect the pine-fringe pocket and step once.
+        # Weapon/spell-drawn stationary shots + rechecks flag the pine-fringe pocket (report only);
+        # S1 removed the yaw step, so the player is never turned and the group still passes.
+        self.assertEqual(0, bridge.turns)
         for name in ("draw_sword", "light_attacks", "power_attack", "block", "flames"):
-            primary = by_name[name]["camera_clear"][name]
-            recheck = by_name[name]["camera_clear"][name + "-recheck"]
-            self.assertTrue(primary["clear"], name)
-            self.assertEqual(1, primary["steps"], name)
-            self.assertTrue(primary["attempts"][0].get("foliage_fringe"), name)
-            self.assertNotIn("foliage_fringe", primary["attempts"][1], name)
-            self.assertTrue(recheck["clear"], name + "-recheck")
-            self.assertEqual(1, recheck["steps"], name + "-recheck")
+            for tag in (name, name + "-recheck"):
+                record = by_name[name]["camera_clear"][tag]
+                self.assertFalse(record["clear"], tag)
+                self.assertEqual(0, record["steps"], tag)
+                self.assertEqual(1, len(record["attempts"]), tag)
+                self.assertTrue(record["attempts"][0].get("foliage_fringe"), tag)
 
 
 class LodAutogenT44Tests(unittest.TestCase):
