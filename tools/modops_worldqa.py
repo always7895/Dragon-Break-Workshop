@@ -3858,7 +3858,8 @@ def _smoke_papyrus_followup(ctx, since, read_state, guard, pid):
     command_at = _single_executed_coc(coc_command_rows(ctx, since))
     if command_at is None or command_at + 1.5 < since:
         return None
-    burst = papyrus_activity_signal(ctx, since, coc_at=command_at, allow_pending_followup=True)
+    burst = papyrus_activity_signal(ctx, since, coc_at=command_at, include_coc_second=True,
+                                    allow_pending_followup=True)
     if burst is None or burst["followup_at"] is not None:
         return burst
     try:
