@@ -1982,57 +1982,28 @@ def nexus_link(e):
     return f"https://www.nexusmods.com/skyrimspecialedition/mods/{int(e['modid'])}?tab=files&file_id={int(e['fileid'])}"
 
 
-def nexus_click_page(entries, output: Path, *, arrived=(), optional=()):
-    """One grouped page that lists only archives still missing, each once."""
-    arrived = set(arrived)
-    for e in entries:
-        if not isinstance(e.get("modid"), int) or not isinstance(e.get("fileid"), int):
-            raise ModopsError("Nexus entry lacks exact modid/fileid: " + e["name"])
-    # Multiple catalogue entries can use the same exact Nexus archive.
-    distinct = {}
-    for entry in sorted(entries, key=lambda e: (int(e.get("priority", 0)), e["name"].casefold())):
-        distinct.setdefault((entry["modid"], entry["fileid"]), entry)
-    entries = list(distinct.values())
-    missing = [e for e in entries if (e["modid"], e["fileid"]) not in arrived]
-    done = len(entries) - len(missing)
-
-    def item(e):
-        link = html.escape(nexus_link(e), quote=True)
-        name = html.escape(e["name"] + " (" + e.get("archive", "") + ")", quote=False)
-        return (f'<li><a href="{link}" target="_blank" rel="noopener noreferrer">{name}</a>'
-                ' — click Files / Slow Download</li>')
-
-    header = ('<!doctype html>\n<html lang="en"><meta charset="utf-8">\n'
-              '<title>Dragon Break Workshop — manual Nexus downloads</title>\n'
-              '<h1>Download each Nexus archive yourself</h1>\n'
-              '<p>These are exact file pages. This tool never initiates a Nexus website download.</p>\n')
-    body = (f'<p>Overall: {done}/{len(entries)} done; {len(missing)} needed. '
-            f'{done} archive(s) arrived (MD5 verified) from the cache or downloads; '
-            'they need no click.</p>\n')
-    if not missing:
-        body += '<p>Nothing to click.</p>\n'
-    elif len(missing) <= 25:
-        body += '<ol>\n' + "\n".join(item(e) for e in missing) + '\n</ol>\n'
-    else:
-        from modops_sort import entry_category
-
-        groups = {}
-        for e in missing:
-            groups.setdefault(entry_category(e), []).append(e)
-        for category, group in groups.items():
-            body += (f'<h2>{html.escape(category)} — {len(group)} needed</h2>\n<ol>\n'
-                     + "\n".join(item(e) for e in group) + '\n</ol>\n')
-    optional = [o for o in optional if isinstance(o.get("modid"), int)
-                and isinstance(o.get("fileid"), int)]
-    if optional:
-        body += ('<h2>optional 4K upgrades</h2>\n<p>Not needed for this run: the installed '
-                 'texture file stays until the higher file arrives.</p>\n<ol>\n'
-                 + "\n".join(item(dict(o, archive=o.get("archive", ""))) for o in optional)
-                 + '\n</ol>\n')
-    if len(entries) > 25:
-        header = header.replace('<title>', '<meta http-equiv="refresh" content="5">\n<title>', 1)
-    write_text(output, header + body + '</html>\n')
+def nexus_click_page(entries, output: Path, *, arrived=(), optional=(), compat_candidates=(),
+                     needs_fomod_pin=(), cache_roots=(), cache_groups=("required", "compat", "4k")):
+    """The one owner click page: archives still missing (each once), compatibility patches and
+    optional 4K upgrades, written by modops_owner_click.write_owner_page. Every writer
+    (acquire, add, compatibility publish) comes through here."""
+    import modops_owner_click as owner_click
+    try:
+        owner_click.write_owner_page(
+            output, required=list(entries), optional_4k=list(optional),
+            compat_candidates=list(compat_candidates), needs_fomod_pin=list(needs_fomod_pin),
+            cache_roots=list(cache_roots), arrived=set(arrived), cache_groups=cache_groups)
+    except ValueError as exc:
+        raise ModopsError(str(exc)) from exc
     return output
+
+
+def write_owner_click_page(ctx, entries, arrived=()):
+    """acquire's page writer: required rows from `entries`, the 4K list of this run, and the
+    compatibility rows the go stage saved."""
+    import modops_owner_click as owner_click
+    return owner_click.write_page_with_state(
+        ctx, entries, arrived=arrived, optional=getattr(ctx, "_texture_optional", None))
 
 
 def identify_nexus_downloads(entries, folder: Path, hash_lookup=None):
@@ -2411,8 +2382,7 @@ def resolve_nexus(ctx: Context, entries, wait_seconds=None, excluded=(), *,
                 on_ready(entry, path)
     if len(resolved) == len(pending):
         if write_page:
-            nexus_click_page(entries, ctx.downloads / "modops-nexus-click.html", arrived=resolved,
-                             optional=getattr(ctx, "_texture_optional", ()))
+            write_owner_click_page(ctx, entries, resolved)
         for key, path in resolved.items():
             if md5(path) != verified[key]:
                 raise ModopsError(f"{path.name}: MD5 changed during download monitoring")
@@ -2527,8 +2497,7 @@ def resolve_nexus(ctx: Context, entries, wait_seconds=None, excluded=(), *,
             # Full-page progress includes verified and still-missing entries,
             # including the final MD5-verified arrival.
             if write_page:
-                nexus_click_page(entries, page, arrived=resolved,
-                                 optional=getattr(ctx, "_texture_optional", ()))
+                write_owner_click_page(ctx, entries, resolved)
             last_page_missing = set(missing)
         if not missing:
             # Recheck the final handoff as well as install_one's pre-extraction check.
@@ -7351,6 +7320,24 @@ def _require_smoke_plan(ctx, entries):
                           "; unexpected=" + ", ".join(sorted(actual - expected)))
 
 
+def go_compat_patches(ctx, entries):
+    """go stage "compat patches": masterlist messages for the active set, exact patch files from
+    the official Nexus file list, accepted rows into the catalogue (patch_for) and the owner page.
+
+    Runs before acquire, on the profile and masterlist of the previous go, so the next acquire
+    lists new patches as missing. Offline, without the API or on any refusal it reports
+    UNVERIFIED and goes on; it never fails go. Read-only runs (dry, acquire-only) skip it."""
+    if ctx.dry or ctx.acquire_only:
+        return {"status": "SKIPPED"}
+    import modops_compat_patches as compat_patches
+    try:
+        summary = compat_patches.go_stage(ctx, entries)
+    except Exception as exc:  # an optional stage: any failure is a report line, never a failed go
+        summary = {"status": "UNVERIFIED", "reason": f"{type(exc).__name__}: {exc}"}
+    print("[compat-patches] " + compat_patches.summary_line(summary))
+    return summary
+
+
 @_exclusive_go_profile
 @_record_go_verification
 def run_go(args):
@@ -7424,6 +7411,7 @@ def run_go(args):
     # One bounded line (no subprocess, HTTP or server start); models stay optional.
     import modops_models
     print(modops_models.go_status_line(ctx.profile_dir))
+    go_compat_patches(ctx, entries)  # patch candidates reach the catalogue before acquire reads it
     from modops_requirements import curated_only
     requirements_report = {"summary": {"satisfied": 0, "auto_added": 0,
                            "waiting_for_download": 0, "blocked": 0},

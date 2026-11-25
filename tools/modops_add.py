@@ -1179,7 +1179,8 @@ def apply_selected(ctx, catalogue, results, *, include_review=False,
         modops.write_catalogue(original, updated)
         nexus = [entry for entry in additions if entry.get("kind") == "nexus"]
         if nexus or pending:
-            modops.nexus_click_page(pending + nexus, page)
+            import modops_owner_click as owner_click
+            owner_click.write_page_with_state(ctx, pending + nexus)
     except BaseException:
         shutil.copy2(backup, original)
         if old_page is not None:

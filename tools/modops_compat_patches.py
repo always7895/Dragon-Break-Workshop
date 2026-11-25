@@ -417,6 +417,16 @@ def _patch_for(row, by_plugin):
     return []
 
 
+def _master_owners(row, by_plugin):
+    """{plugin: owning catalogue entry name or None} for every plugin the patch masters: the
+    trigger plugin and each positive active() target of the message."""
+    out = {}
+    for plugin in [row["plugin"], *row["target_plugins"]]:
+        owner = by_plugin.get(plugin.casefold())
+        out.setdefault(plugin, (owner or {}).get("name"))
+    return out
+
+
 def _candidates(rows, by_plugin, by_modid, active_keys):
     """One candidate per missing patch (TRUE or UNKNOWN patch message, patch not active)."""
     out, seen = [], set()
@@ -459,6 +469,7 @@ def _candidates(rows, by_plugin, by_modid, active_keys):
                 "NEEDS_FILE" if modid and patch_names else
                 "MASTERLIST_URL_ONLY" if modid else "MASTERLIST_TEXT_ONLY"),
             "patch_for": _patch_for(row, by_plugin),
+            "master_owners": _master_owners(row, by_plugin),
             "masterlist_text": row["text"]}
         out.append(candidate)
     return out
@@ -566,13 +577,17 @@ def screen_candidates(report, catalogue, *, screen, **kwargs):
 
 
 def _items_for(report, modid, fileid=None):
-    out = []
-    for item in report["candidates"]:
-        if item["nexus_modid"] != modid:
-            continue
-        if fileid is None or item["file_id"] in (None, fileid):
-            out.append(item)
-    return out
+    """Candidates of one mod page for one file: those that picked exactly this file; only when none
+    did, the unresolved ones that are still in play (a candidate dropped for its masters, or
+    refused, never lends its targets or hints to another file of the page)."""
+    page = [i for i in report["candidates"] if i["nexus_modid"] == modid]
+    if fileid is None:
+        return page
+    exact = [i for i in page if i["file_id"] == fileid]
+    if exact:
+        return exact
+    return [i for i in page if i["file_id"] is None
+            and i["status"] not in ("TARGET_NOT_SELECTED", "REFUSED_BY_GATE")]
 
 
 def patch_check(items, row):
@@ -610,9 +625,14 @@ def prepare_rows(report, results, rules=None):
             continue
         related = _items_for(report, entry["modid"], entry.get("fileid"))
         patch_for = sorted({t for item in related for t in item["patch_for"]})
+        owners = sorted({o for item in related for o in (item.get("master_owners") or {}).values() if o})
         entry = dict(entry)
         if patch_for:
             entry["patch_for"] = patch_for
+        # every mod whose plugin the patch masters must be installed with it (same size tier)
+        needs = [o for o in owners if o != entry.get("name")]
+        if needs:
+            entry["requires"] = list(dict.fromkeys([*entry.get("requires", ()), *needs]))
         out.append({**row, "entry": entry, "patch_check": patch_check(related, row),
                     "needs_pin": needs_pin(row, rules)})
     return out
@@ -644,20 +664,40 @@ def mismatches(report, results):
             for row in prepare_rows(report, results) if row.get("patch_check") == "MISMATCH"]
 
 
-def write_click_page(entries, page):
-    """Existing click page writer. Previously requested clicks that have not arrived stay."""
+def write_click_page(entries, page, ctx=None):
+    """The one owner page builder (modops.nexus_click_page). Previously requested clicks that have
+    not arrived stay. With a Context the saved 4K and compatibility rows are kept as well."""
     import modops
     import modops_add
+    import modops_owner_click as owner_click
     page = Path(page)
     pending = modops_add.pending_nexus_click_entries(page)
     have = {(e["modid"], e["fileid"]) for e in entries}
     merged = list(entries) + [p for p in pending if (p["modid"], p["fileid"]) not in have]
     if not merged:
         return None
+    if ctx is not None and getattr(ctx, "downloads", None) is not None \
+            and Path(ctx.downloads) / owner_click.OWNER_CLICK_PAGE == page:
+        owner_click.write_page_with_state(ctx, merged)
+        return page
     return modops.nexus_click_page(merged, page)
 
 
-def publish_candidates(ctx, catalogue, report, results, *, apply_fn=None, page=None):
+def selection_key_of(row):
+    import modops_add
+    return modops_add.selection_key(row)
+
+
+def _size_of(ctx, catalogue):
+    try:
+        from modops_size import selected_size
+        return selected_size(ctx, catalogue)
+    except Exception:  # a test context without a size is described without one
+        return None
+
+
+def publish_candidates(ctx, catalogue, report, results, *, apply_fn=None, page=None,
+                       per_row_fallback=False):
     """Hand screened candidates to the add path and the click page as pending owner clicks.
 
     `apply_fn(ctx, catalogue, results, include_review=True, selected_keys=[...])` defaults to
@@ -674,16 +714,270 @@ def publish_candidates(ctx, catalogue, report, results, *, apply_fn=None, page=N
         if key and row.get("verdict") in ("ACCEPT", "REVIEW") and                 isinstance(entry.get("fileid"), int) and row.get("patch_check") != "MISMATCH" \
                 and not row.get("needs_pin"):
             keys.append(key)
-    applied = None
+    pins = [{"modid": r["entry"]["modid"], "fileid": r["entry"].get("fileid"),
+             "name": r["entry"].get("name")} for r in prepared if r.get("needs_pin")]
+    # screening verdicts go back onto the candidates: the page lists only confirmed files
+    for r in prepared:
+        entry = r.get("entry") or {}
+        if not entry.get("modid"):
+            continue
+        for item in _items_for(report, entry.get("modid"), entry.get("fileid")):
+            if item["file_id"] == entry.get("fileid"):
+                item["patch_check"], item["needs_pin"] = r.get("patch_check"), bool(r.get("needs_pin"))
+    downloads = getattr(ctx, "downloads", None)
+    if downloads is not None:
+        import modops_owner_click as owner_click
+        owner_click.save_state(downloads, compat_candidates=report["candidates"],
+                               needs_fomod_pin=[p for p in pins if isinstance(p["fileid"], int)])
+    applied, refused = None, []
     if keys:
+        import modops
         apply = apply_fn or modops_add.apply_selected
-        applied = apply(ctx, catalogue, prepared, include_review=True, selected_keys=keys)
-    written = write_click_page(entries, page) if (page and entries) else None
+        try:
+            applied = apply(ctx, catalogue, prepared, include_review=True, selected_keys=keys)
+        except modops.ModopsError as exc:
+            if not per_row_fallback:
+                raise
+            # one refused row (a requirement, a budget) must not block the others
+            done = []
+            for key in keys:
+                try:
+                    fresh = modops.load_json(ctx.catalogue)
+                    out = apply(ctx, fresh, prepared, include_review=True, selected_keys=[key])
+                    done += list((out or {}).get("applied") or [])
+                except modops.ModopsError as one:
+                    row = next((r for r in prepared if r.get("selection_key") == key
+                                or (r.get("entry") and selection_key_of(r) == key)), None)
+                    cause = explain_refusal(one, (row or {}).get("entry") or {}, fresh,
+                                            _size_of(ctx, fresh))
+                    refused.append({"key": key, "reason": cause[:400]})
+            applied = {"applied": done}
+    written = write_click_page(entries, page, ctx) if (page and entries) else None
     return {"selected": keys, "applied": applied, "page": str(written) if written else None,
-            "mismatches": mismatches(report, results),
-            "needs_fomod_pin": [{"modid": r["entry"]["modid"], "fileid": r["entry"].get("fileid"),
-                                 "name": r["entry"].get("name")}
-                                for r in prepared if r.get("needs_pin")]}
+            "mismatches": mismatches(report, results), "needs_fomod_pin": pins, "refused": refused}
+
+
+# ---------------------------------------------------------------- go stage
+
+FILE_CACHE = "modops-compat-file-cache.json"
+FILE_CACHE_MISS_SECONDS = 24 * 3600
+
+
+def _cache_key(item):
+    return f"{item['nexus_modid']}|" + "|".join(sorted(p.casefold() for p in item["patch_plugins"]))
+
+
+def _cache_load(path):
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _cache_apply(report, cache, now):
+    """Reuse a file chosen on an earlier go (MATCH stays until the masterlist asks for something
+    else; a miss is retried after a day), so the API is asked once per patch, not once per go."""
+    for item in report["candidates"]:
+        if item["status"] != "NEEDS_FILE":
+            continue
+        row = cache.get(_cache_key(item))
+        if not isinstance(row, dict):
+            continue
+        if row.get("check") == "MATCH" and _exact(row.get("file_id")):
+            item.update(file_id=row["file_id"], file_name=row.get("file_name") or "",
+                        file_check="MATCH", status="PENDING_OWNER_CLICK",
+                        nexus_url=NEXUS_MOD_URL.format(item["nexus_modid"]) + "?tab=files&file_id="
+                        + str(row["file_id"]))
+        elif now - float(row.get("at", 0) or 0) < FILE_CACHE_MISS_SECONDS:
+            item["file_check"] = row.get("check")
+            item["cached_miss"] = True
+    return report
+
+
+def _exact(value):
+    return type(value) is int and value > 0
+
+
+def _cache_store(report, cache, now, tried):
+    for item in report["candidates"]:
+        if item["id"] not in tried or item.get("cached_miss"):
+            continue
+        cache[_cache_key(item)] = {"check": item["file_check"], "file_id": item["file_id"],
+                                   "file_name": item["file_name"], "at": now}
+    return cache
+
+
+def _tier_text(catalogue, name):
+    from modops_size import size_policy, tier_of
+    for e in (catalogue or {}).get("entries", ()):
+        if isinstance(e, dict) and str(e.get("name", "")).casefold() == str(name).casefold():
+            try:
+                return f"tier {tier_of(e, size_policy(catalogue))}"
+            except Exception:  # an entry without a tier is described without one
+                return "tier unknown"
+    return "not in the catalogue"
+
+
+def not_selected_reason(item, selected, catalogue, size):
+    """Why a candidate cannot go in at this size, or None. Every mod whose plugin the patch
+    masters (the trigger plugin and the active() targets) must be selected; patch_for names the
+    mods it patches and at least one of them must be selected."""
+    parts = []
+    for plugin, owner in (item.get("master_owners") or {}).items():
+        if owner and owner.casefold() not in selected:
+            role = "trigger" if plugin == item["trigger_plugin"] else "target"
+            parts.append(f"{role} plugin {plugin} is owned by '{owner}' ({_tier_text(catalogue, owner)}), "
+                         f"not selected at size {size}")
+    targets = item["patch_for"]
+    if targets and not any(t.casefold() in selected for t in targets) and not parts:
+        parts.append("patch target " + ", ".join(f"'{t}' ({_tier_text(catalogue, t)})" for t in targets)
+                     + f" not selected at size {size}")
+    return "; ".join(parts) or None
+
+
+def explain_refusal(exc, entry, catalogue, size):
+    """Name the cause of an add-gate refusal: for a tier refusal the requires/patch_for entries
+    above the selected size, else the gate's own text."""
+    text = str(exc)
+    if "require size" not in text:
+        return text
+    from modops_size import size_policy, tier_of
+    policy, high = size_policy(catalogue), []
+    names = {str(e.get("name", "")).casefold(): e for e in (catalogue or {}).get("entries", ())
+             if isinstance(e, dict)}
+    for field in ("requires", "patch_for"):
+        for ref in entry.get(field, ()):
+            owner = names.get(str(ref).casefold())
+            try:
+                tier = tier_of(owner, policy) if owner else None
+            except Exception:
+                tier = None
+            if tier is not None and size is not None and tier > size:
+                high.append(f"{field} '{ref}' is tier {tier}")
+    cause = ", ".join(high) if high else (
+        f"no requires/patch_for entry is above size {size}; the tier came from the plugin "
+        "capacity of this batch or the page's own requirement list")
+    return f"{text} ({cause})"
+
+
+def go_stage(ctx, entries, *, report_fn=None, resolve=None, screen=None, apply_fn=None,
+             clock=None):
+    """The go stage. Returns a summary dict; raises only for programming errors.
+
+    report_fn(ctx) -> report (default compat_patch_report), resolve(report) fills file ids
+    (default resolve_files through the official Nexus helpers), screen(urls, catalogue, **kw)
+    is modops_add.screen_urls, apply_fn the add path's apply_selected. All injectable for tests."""
+    import time
+    import modops
+    import modops_add
+    import modops_owner_click as owner_click
+    clock = clock or time.time
+    catalogue = modops.load_json(ctx.catalogue) if getattr(ctx, "catalogue", None) else {}
+    scale = catalogue.get("scale", {}) if isinstance(catalogue, dict) else {}
+    if isinstance(scale, dict) and scale.get("compat_patches") is False:
+        return {"status": "DISABLED"}
+    report = (report_fn or compat_patch_report)(ctx)
+    if report.get("status") == "NO_MASTERLIST" or "candidates" not in report:
+        return {"status": "UNVERIFIED", "reason": "pinned masterlist not available"}
+    selected = {str(e.get("name", "")).casefold() for e in entries or ()}
+    from modops_size import selected_size, size_policy
+    try:
+        size = selected_size(ctx, catalogue) if catalogue else None
+    except Exception:  # a context without a readable size is described without one
+        size = None
+    kept, dropped, reasons = [], 0, []
+    for item in report["candidates"]:
+        why = not_selected_reason(item, selected, catalogue, size)
+        if why and item["status"] not in ("COVERED_BY_CATALOGUE",):
+            dropped += 1  # a mod the patch masters is not part of this size or profile
+            item["status"], item["not_selected_reason"] = "TARGET_NOT_SELECTED", why
+            reasons.append(why)
+        kept.append(item)
+    report["candidates"] = kept
+    summary = {"status": "OK", "candidates": len(kept), "target_not_selected": dropped,
+               "target_not_selected_reasons": reasons}
+    cache_path = Path(ctx.profile_dir) / FILE_CACHE
+    cache = _cache_load(cache_path)
+    now = clock()
+    _cache_apply(report, cache, now)
+    todo = [c for c in report["candidates"] if c["status"] == "NEEDS_FILE" and not c.get("cached_miss")]
+    tried = {c["id"] for c in todo}
+    if todo:
+        try:
+            (resolve or resolve_files)(report)
+        except (modops.ModopsError, OSError, ValueError) as exc:
+            summary["status"] = "UNVERIFIED"
+            summary["reason"] = f"file list unavailable: {type(exc).__name__}"
+        else:
+            from modops_shared import atomic_replace_bytes
+            try:
+                atomic_replace_bytes(cache_path, (json.dumps(_cache_store(report, cache, now, tried),
+                                     indent=1, sort_keys=True) + "\n").encode("utf-8"),
+                                     make_parents=True)
+            except OSError:
+                pass
+    unresolved = [c for c in report["candidates"] if c["status"] == "NEEDS_FILE"]
+    if any(c.get("file_check") == "API_UNAVAILABLE" for c in unresolved):
+        summary["status"] = "UNVERIFIED"
+        summary["reason"] = "Nexus file list unavailable (offline or no API access)"
+    write_report(ctx.profile_dir, report)
+    results = []
+    if add_urls(report):
+        try:
+            results = screen_candidates(report, catalogue, screen=screen or modops_add.screen_urls,
+                                        ctx=ctx)
+        except (modops.ModopsError, OSError, ValueError) as exc:
+            summary["status"] = "UNVERIFIED"
+            summary["reason"] = f"screening failed: {type(exc).__name__}: {exc}"
+    try:
+        published = publish_candidates(ctx, catalogue, report, results, apply_fn=apply_fn,
+                                       per_row_fallback=True)
+    except modops.ModopsError as exc:  # a gate (size, budget, requirements) refused the batch
+        summary["status"] = "UNVERIFIED"
+        summary["reason"] = f"add gate refused: {exc}"
+        published = {"selected": [], "applied": None, "mismatches": [], "needs_fomod_pin": [],
+                     "refused": []}
+    applied = (published.get("applied") or {}).get("applied") or []
+    if published.get("refused"):
+        summary["status"] = "UNVERIFIED"
+        summary["reason"] = f"{len(published['refused'])} row(s) refused by the add gate: "             + "; ".join(r["reason"] for r in published["refused"][:2])
+        summary["refused"] = published["refused"]
+        for refusal in published["refused"]:  # a refused file is not a download: nothing would install it
+            try:
+                fileid = int(str(refusal["key"]).rsplit("#", 1)[1])
+            except (IndexError, ValueError):
+                continue
+            for item in report["candidates"]:
+                if item["file_id"] == fileid:
+                    item["status"], item["refused_reason"] = "REFUSED_BY_GATE", refusal["reason"]
+        import modops_owner_click as owner_click
+        owner_click.save_state(ctx.downloads, compat_candidates=report["candidates"])
+    summary.update(applied=list(applied), selected=len(published["selected"]),
+                   mismatches=len(published["mismatches"]),
+                   needs_fomod_pin=len(published["needs_fomod_pin"]),
+                   by_status=_tally(report["candidates"], "status"))
+    write_report(ctx.profile_dir, report)
+    # nothing may be pending for acquire (so resolve_nexus writes no page): show the rest anyway
+    state = owner_click.load_state(ctx.downloads)
+    if state.get("compat_candidates") or state.get("needs_fomod_pin"):
+        pending = modops_add.pending_nexus_click_entries(Path(ctx.downloads) / owner_click.OWNER_CLICK_PAGE) \
+            if (Path(ctx.downloads) / owner_click.OWNER_CLICK_PAGE).is_file() else []
+        owner_click.write_page_with_state(ctx, pending)
+    return summary
+
+
+def summary_line(summary):
+    if summary.get("status") in ("SKIPPED", "DISABLED"):
+        return summary["status"]
+    text = summary["status"]
+    if summary.get("reason"):
+        text += " (" + summary["reason"] + ")"
+    if "by_status" in summary:
+        text += f"; candidates {summary['candidates']}, " + ", ".join(
+            f"{k} {v}" for k, v in summary["by_status"].items())
+        text += f"; added to the catalogue {len(summary['applied'])}"
+    return text
 
 
 # ---------------------------------------------------------------- go hook
