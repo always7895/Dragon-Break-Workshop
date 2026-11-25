@@ -225,6 +225,9 @@ def summary_lines(gates):
             continue
         lines.append(f"[world] log gate {name}: {row.get('status')} {row.get('reason')}"
                      + (f" ({row.get('detail')})" if row.get("detail") else ""))
+    for name, row in sorted((gates.get("e4") or {}).items()):
+        if isinstance(row, dict) and row.get("status") != "PASS":
+            lines.append(f"[world] log gate {name}: {row.get('status')} {row.get('reason')}")
     return lines
 
 
@@ -499,3 +502,18 @@ def evaluate_e4(ctx, launched_at, *, allow=None):
         row["path"] = str(path)
         out[name] = row
     return out
+
+
+def merge_e4(gates, e4):
+    """Fold the E4 rows into a log_gates record (VERIFY only). A FAIL row blocks the run; an
+    UNVERIFIED row is reported under "e4_unverified" and never blocks (E9 counts it NOT_DONE)."""
+    gates["e4"] = e4
+    failed = [name for name, row in sorted(e4.items()) if row.get("status") == "FAIL"]
+    gates["e4_unverified"] = [name for name, row in sorted(e4.items())
+                              if row.get("status") == "UNVERIFIED"]
+    if failed:
+        blockers = gates.setdefault("blockers", [])
+        blockers.extend(e4[name].get("reason") or name.upper() for name in failed)
+        gates["status"] = "UNVERIFIED"
+        gates["reason"] = blockers[0]
+    return gates

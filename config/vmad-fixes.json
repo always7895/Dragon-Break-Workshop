@@ -1,0 +1,222 @@
+{
+ "schema": "modops.vmad-fixes.v1",
+ "note": "Add missing Object properties to a script entry of an existing record VMAD (scripts-only). Written by modops_conflict_patch (VERSION 3) from the final winner of the record; never changes an existing property. object_id values are plugin-local (no master index).",
+ "source_review": "D:/t/dbw-plan/work/P4/REVIEW-E14.md cases 3 and 4",
+ "fixes": [
+  {
+   "id": "pilgrim-priest-faction-script",
+   "plugin": "Pilgrim.esp",
+   "type": "QUST",
+   "object_id": "0x126443",
+   "as_stored": "0x04126443",
+   "edid": "MAG_PilgrimPriestQuest",
+   "script": "MAG_PriestFactionScript",
+   "properties": [
+    {
+     "name": "ElderOthreloth",
+     "type": "Object",
+     "target": {
+      "plugin": "Dragonborn.esm",
+      "object_id": "0x01828B",
+      "type": "ACHR",
+      "edid": "DLC2OthrelothRef",
+      "as_stored_in_pilgrim": "0x0301828B",
+      "base_edid": "DLC2RRElderOthreloth"
+     }
+    },
+    {
+     "name": "AcolyteJenssen",
+     "type": "Object",
+     "target": {
+      "plugin": "Skyrim.esm",
+      "object_id": "0x0D3E7A",
+      "type": "ACHR",
+      "edid": "AcolyteJenssenREF",
+      "as_stored_in_pilgrim": "0x000D3E7A"
+     }
+    },
+    {
+     "name": "Anwen",
+     "type": "Object",
+     "target": {
+      "plugin": "Skyrim.esm",
+      "object_id": "0x019902",
+      "type": "ACHR",
+      "edid": "AnwenREF",
+      "as_stored_in_pilgrim": "0x00019902"
+     }
+    },
+    {
+     "name": "Orla",
+     "type": "Object",
+     "target": {
+      "plugin": "Skyrim.esm",
+      "object_id": "0x019901",
+      "type": "ACHR",
+      "edid": "OrlaREF",
+      "as_stored_in_pilgrim": "0x00019901"
+     }
+    },
+    {
+     "name": "Senna",
+     "type": "Object",
+     "target": {
+      "plugin": "Skyrim.esm",
+      "object_id": "0x0263CD",
+      "type": "ACHR",
+      "edid": "SennaREF",
+      "as_stored_in_pilgrim": "0x000263CD"
+     }
+    },
+    {
+     "name": "Briehl",
+     "type": "Object",
+     "target": {
+      "plugin": "Skyrim.esm",
+      "object_id": "0x0585FC",
+      "type": "ACHR",
+      "edid": "BriehlREF",
+      "as_stored_in_pilgrim": "0x000585FC"
+     }
+    },
+    {
+     "name": "Lortheim",
+     "type": "Object",
+     "target": {
+      "plugin": "Skyrim.esm",
+      "object_id": "0x01B120",
+      "type": "ACHR",
+      "edid": "LortheimREF",
+      "as_stored_in_pilgrim": "0x0001B120"
+     }
+    },
+    {
+     "name": "Rorlund",
+     "type": "Object",
+     "target": {
+      "plugin": "Skyrim.esm",
+      "object_id": "0x0198A5",
+      "type": "ACHR",
+      "edid": "RorlundREF",
+      "as_stored_in_pilgrim": "0x000198A5"
+     }
+    },
+    {
+     "name": "SilanaPetria",
+     "type": "Object",
+     "target": {
+      "plugin": "Skyrim.esm",
+      "object_id": "0x0198A7",
+      "type": "ACHR",
+      "edid": "SilanaPetreiaREF",
+      "as_stored_in_pilgrim": "0x000198A7"
+     }
+    },
+    {
+     "name": "GaldrusHlervu",
+     "type": "Object",
+     "target": {
+      "plugin": "Dragonborn.esm",
+      "object_id": "0x01828D",
+      "type": "ACHR",
+      "edid": "DLC2GaldrusRef",
+      "as_stored_in_pilgrim": "0x0301828D",
+      "base_edid": "DLC2RRGaldrusHlervu"
+     }
+    }
+   ],
+   "evidence": {
+    "source_review": "REVIEW-E14.md case 3",
+    "reason": "The quest VMAD (object format 2, scripts only, 780 bytes) binds 13 of the 23 properties of MAG_PriestFactionScript; the 10 listed Actor properties stay None, so OnInit AddToFaction calls fail. Each target is the only placed ACHR of that EditorID, and the 5 bound actors use the same pattern (FreirREF, JoraREF, HamalREF, ...). Upstream (Pilgrim 1.3.1, the latest file) has no fix.",
+    "pex_properties": {
+     "Actor": [
+      "DanicaPureSpring",
+      "Hamal",
+      "DinyaBalu",
+      "Jora",
+      "Freir",
+      "ElderOthreloth",
+      "AcolyteJenssen",
+      "Anwen",
+      "Orla",
+      "Senna",
+      "Briehl",
+      "Lortheim",
+      "Rorlund",
+      "SilanaPetria",
+      "GaldrusHlervu"
+     ],
+     "Faction": [
+      "JobMerchantFaction",
+      "MAG_PilgrimServicesWhiterunVendor",
+      "MAG_PilgrimServicesMarkarthVendor",
+      "MAG_PilgrimServicesRiftenVendor",
+      "MAG_PilgrimServicesWindhelmVendor",
+      "MAG_PilgrimServicesSolitudeVendor",
+      "MAG_PilgrimServicesRavenRockVendor"
+     ],
+     "Quest": [
+      "T01"
+     ]
+    },
+    "psc": "Pilgrim 1.3.1/Source/Scripts/MAG_PriestFactionScript.psc",
+    "bound_in_plugin": [
+     "DanicaPureSpring",
+     "Hamal",
+     "DinyaBalu",
+     "Jora",
+     "Freir",
+     "JobMerchantFaction",
+     "MAG_PilgrimServicesWhiterunVendor",
+     "MAG_PilgrimServicesMarkarthVendor",
+     "MAG_PilgrimServicesRiftenVendor",
+     "MAG_PilgrimServicesWindhelmVendor",
+     "MAG_PilgrimServicesSolitudeVendor",
+     "MAG_PilgrimServicesRavenRockVendor",
+     "T01"
+    ],
+    "note": "Existing saves keep None: OnInit has already run. New games are fixed."
+   }
+  },
+  {
+   "id": "sos-player-cell-change",
+   "plugin": "Seeking Out Sneaks.esp",
+   "type": "MGEF",
+   "object_id": "0x000D71",
+   "as_stored": "0x01000D71",
+   "edid": "REL_PlayerCellChange",
+   "script": "REL_CellChangeScript",
+   "properties": [
+    {
+     "name": "REL_MarkerSus",
+     "type": "Object",
+     "target": {
+      "plugin": "Seeking Out Sneaks.esp",
+      "object_id": "0x000822",
+      "type": "REFR",
+      "edid": "REL_MarkerSus",
+      "as_stored_in_sos": "0x01000822"
+     }
+    }
+   ],
+   "evidence": {
+    "source_review": "REVIEW-E14.md case 4",
+    "reason": "MGEF REL_PlayerCellChange VMAD binds REL_SearchQuest and REL_MarkerEntrance only; REL_CellChangeScript declares ObjectReference Property REL_MarkerSus. REL_MarkerSus (REFR 0x000822) is the only reference with that EditorID, and REL_TestSpell 0x000800 and REL_LightFootDistributor 0x000813 bind it for the same property name. Without it searchers walk to a stale suspicion marker after a cell change.",
+    "pex_properties": {
+     "ObjectReference": [
+      "REL_MarkerEntrance",
+      "REL_MarkerSus"
+     ],
+     "Quest": [
+      "REL_SearchQuest"
+     ]
+    },
+    "psc": "Seeking Out Sneaks - Improved AI Search Behavior 1.0.0/Source/Scripts/REL_CellChangeScript.psc",
+    "bound_in_plugin": [
+     "REL_SearchQuest",
+     "REL_MarkerEntrance"
+    ]
+   }
+  }
+ ]
+}

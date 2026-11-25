@@ -27,7 +27,7 @@ MOD_NAME = "ModOps - Conflict Patch"
 OUTPUT_NAME = "ModOps - Conflict Patch.esp"
 RECEIPT_NAME = ".modops-generate.json"
 RECEIPT_SCHEMA = "modops.conflict-patch-receipt.v1"
-VERSION = 2  # 2: layouts for ACTI ALCH BOOK COBJ CONT INGR LCTN LIGH MGEF SCRL SLGM WEAP, VMAD, lstrings, rule (a) on leveled lists
+VERSION = 3  # 3: VMAD property fixes (config/vmad-fixes.json), QUST layout of scripts-only quests; 2: layouts for ACTI ALCH BOOK COBJ CONT INGR LCTN LIGH MGEF SCRL SLGM WEAP, VMAD, lstrings, rule (a) on leveled lists
 # One below the engine limit: the patch's own CHT fill masters the part plus all of its masters.
 MAX_MASTERS = 253
 DELETED = 0x20
@@ -98,6 +98,12 @@ LAYOUT = {
         "XCCM": _fid(), "XCAS": _fid(), "XEZN": _fid(), "XCMO": _fid(), "XCIM": _fid(),
     },
     "OTFT": {"EDID": _raw(), "INAM": _arr()},  # 9771-9774
+    # E15: only the subrecords of a one-alias scripts-only quest (the live MAG_PilgrimPriestQuest) are
+    # listed, with the sizes seen there; any other QUST subrecord (stages, objectives, conditions,
+    # more alias fields) is not audited and fails the record closed.
+    "QUST": {"EDID": _raw(), "VMAD": ("vmad",), "DNAM": _raw(12), "QTGL": _fid(), "NEXT": _raw(0),
+             "ANAM": _raw(4), "ALST": _raw(4), "ALID": _raw(), "FNAM": _raw(4), "ALPC": _fid(),
+             "VTCK": _fid(), "ALED": _raw(0)},
     "NPC_": {  # 10659-10890; VMAD, DEST, ATKD, ATKE-less attack data and CSDT sounds are not listed
         "EDID": _raw(), "VMAD": ("vmad",), "OBND": _raw(12), "ACBS": _raw(24), "SNAM": _fid(8, (0,)), "INAM": _fid(),
         "VTCK": _fid(), "TPLT": _fid(), "RNAM": _fid(), "SPCT": _raw(4), "SPLO": _fid(), "WNAM": _fid(),
@@ -1800,7 +1806,308 @@ def type_lookup(meta):
     return owner_type
 
 
-def run(order, visible, generated, tagger, *, meta=None, progress=None):
+# ---------------------------------------------------------------- VMAD property fixes (E15)
+
+VMAD_FIXES_FILE = Path(__file__).resolve().parent.parent / "config" / "vmad-fixes.json"
+VMAD_FIXES_SCHEMA = "modops.vmad-fixes.v1"
+FIX_APPLIED, FIX_PRESENT, FIX_INACTIVE, FIX_SKIPPED = "APPLIED", "ALREADY_PRESENT", "INACTIVE", "SKIPPED"
+# Only a scripts-only VMAD can be edited: record types whose VMAD carries fragments are out of scope.
+FIX_REFUSED_TYPES = frozenset({"INFO", "PACK", "SCEN", "PERK", "TERM"})
+
+
+def _int_field(value, what):
+    try:
+        number = int(value, 16) if isinstance(value, str) else int(value)
+    except (TypeError, ValueError):
+        raise ValueError(f"vmad-fixes: {what} is not a number: {value!r}")
+    if not 0 < number <= 0xffffff:
+        raise ValueError(f"vmad-fixes: {what} is out of range: {value!r}")
+    return number
+
+
+def _text_field(row, key, what):
+    value = row.get(key)
+    if not isinstance(value, str) or not value or not value.isascii():
+        raise ValueError(f"vmad-fixes: {what}.{key} must be a non-empty ASCII string")
+    return value
+
+
+def load_vmad_fixes(path=None):
+    """The fixes of config/vmad-fixes.json, validated and reduced to what the build uses (object ids as
+    integers). A missing file is no fixes; a malformed one raises ValueError (fail closed)."""
+    path = Path(path) if path else VMAD_FIXES_FILE
+    if not path.is_file():
+        return []
+    data = json.loads(path.read_text(encoding="utf-8-sig"))
+    if not isinstance(data, dict) or data.get("schema") != VMAD_FIXES_SCHEMA or not isinstance(data.get("fixes"), list):
+        raise ValueError("vmad-fixes: wrong schema")
+    out, seen = [], set()
+    for row in data["fixes"]:
+        if not isinstance(row, dict):
+            raise ValueError("vmad-fixes: a fix is not an object")
+        fid = _text_field(row, "id", "fix")
+        if fid in seen:
+            raise ValueError(f"vmad-fixes: duplicate id {fid}")
+        seen.add(fid)
+        what = f"fix {fid}"
+        rtype = _text_field(row, "type", what)
+        if len(rtype) != 4 or rtype in FIX_REFUSED_TYPES:
+            raise ValueError(f"vmad-fixes: {what} record type {rtype} is not supported")
+        if not isinstance(row.get("properties"), list) or not row["properties"]:
+            raise ValueError(f"vmad-fixes: {what} has no properties")
+        props, names = [], set()
+        for prop in row["properties"]:
+            if not isinstance(prop, dict) or prop.get("type") != "Object" or not isinstance(prop.get("target"), dict):
+                raise ValueError(f"vmad-fixes: {what} has a property that is not an Object with a target")
+            name = _text_field(prop, "name", what)
+            if name.casefold() in names:
+                raise ValueError(f"vmad-fixes: {what} repeats property {name}")
+            names.add(name.casefold())
+            target = prop["target"]
+            props.append({"name": name, "type": "Object",
+                          "target": {"plugin": _text_field(target, "plugin", f"{what} {name}.target"),
+                                     "object_id": _int_field(target.get("object_id"), f"{what} {name}.target.object_id"),
+                                     "type": _text_field(target, "type", f"{what} {name}.target"),
+                                     "edid": _text_field(target, "edid", f"{what} {name}.target")}})
+        out.append({"id": fid, "plugin": _text_field(row, "plugin", what), "type": rtype,
+                    "object_id": _int_field(row.get("object_id"), f"{what}.object_id"),
+                    "script": _text_field(row, "script", what), "properties": props})
+    return out
+
+
+def vmad_parse(raw, rtype="?", tag="VMAD"):
+    """Structure of a scripts-only VMAD (the layout _vmad_offsets reads): (object format, scripts), a
+    script = {"name", "count_at", "count", "end", "props": {casefolded name: (type, object offset or
+    None, alias)}}. Raises Skip for a VMAD with fragments, trailing data or an unknown property type."""
+    pos, end = 0, len(raw)
+
+    def take(n):
+        nonlocal pos
+        if n < 0 or pos + n > end:
+            raise Skip(f"LAYOUT_SIZE {rtype}.{tag}")
+        pos += n
+        return pos - n
+
+    def number(fmt):
+        return struct.unpack_from(fmt, raw, take(struct.calcsize(fmt)))[0]
+
+    def string():
+        start = take(number("<H"))
+        return raw[start:pos].decode("latin-1")
+
+    number("<h")
+    fmt = number("<h")
+    if fmt not in (1, 2):
+        raise Skip(f"LAYOUT_SIZE {rtype}.{tag}")
+    scripts = []
+    for _script in range(number("<H")):
+        name = string()
+        take(1)
+        count_at = pos
+        count = number("<H")
+        props = {}
+        for _prop in range(count):
+            pname = string()
+            kind = number("<B")
+            take(1)
+            at = alias = None
+            if kind == 0:
+                pass
+            elif kind == 1:
+                start = take(8)
+                at = start if fmt == 1 else start + 4
+                alias = struct.unpack_from("<h", raw, start + (4 if fmt == 1 else 2))[0]
+            elif kind == 2:
+                string()
+            elif kind in (3, 4):
+                take(4)
+            elif kind == 5:
+                take(1)
+            elif kind in (11, 12, 13, 14, 15):
+                for _item in range(number("<I")):
+                    if kind == 11:
+                        take(8)
+                    elif kind == 12:
+                        string()
+                    else:
+                        take(1 if kind == 15 else 4)
+            else:
+                raise Skip(f"LAYOUT_SIZE {rtype}.{tag}")
+            props.setdefault(pname.casefold(), (kind, at, alias))
+        scripts.append({"name": name, "count_at": count_at, "count": count, "end": pos, "props": props})
+    if pos != end:
+        raise Skip("VMAD_NOT_SCRIPTS_ONLY")
+    return fmt, scripts
+
+
+def vmad_add_object_properties(parts, script, props, rtype="?"):
+    """Add missing Object properties to one script of a decoded scripts-only VMAD (`parts` as decode_sub
+    returns them). `props` is [(name, key)], key = (origin plugin casefolded, object id). Existing
+    properties are never changed: one that already holds the same object is left alone (reported as
+    present), one that holds anything else fails closed. Returns (new parts, added names, present names).
+    Raises Skip for an absent or ambiguous script, a VMAD with fragments, or a property that exists with
+    another value or type."""
+    raw, marks = bytearray(), {}
+    for part in parts:
+        if isinstance(part, bytes):
+            raw += part
+        else:
+            marks[len(raw)] = part.key
+            raw += b"\0\0\0\0"
+    raw = bytes(raw)
+    fmt, scripts = vmad_parse(raw, rtype)
+    found = [s for s in scripts if s["name"].casefold() == script.casefold()]
+    if not found:
+        raise Skip("VMAD_SCRIPT_ABSENT")
+    if len(found) > 1:
+        raise Skip("VMAD_SCRIPT_AMBIGUOUS")
+    entry = found[0]
+    added, present, new, new_marks = [], [], bytearray(), {}
+    for name, key in props:
+        have = entry["props"].get(name.casefold())
+        if have is not None:
+            kind, at, alias = have
+            if kind == 1 and alias == -1 and marks.get(at) == key:
+                present.append(name)
+                continue
+            raise Skip(f"VMAD_PROPERTY_EXISTS_DIFFERENT {name}")
+        data = name.encode("latin-1")
+        new += struct.pack("<H", len(data)) + data + bytes((1, 1))
+        if fmt == 1:  # FormID, alias s16, unused u16
+            new_marks[len(new)] = key
+            new += b"\0\0\0\0" + struct.pack("<hH", -1, 0)
+        else:  # unused u16, alias s16, FormID
+            new += struct.pack("<Hh", 0, -1)
+            new_marks[len(new)] = key
+            new += b"\0\0\0\0"
+        added.append(name)
+    if not added:
+        return parts, added, present
+    if entry["count"] + len(added) > 0xffff:
+        raise Skip("VMAD_TOO_MANY_PROPERTIES")
+    insert_at, shift = entry["end"], len(new)
+    out = (raw[:entry["count_at"]] + struct.pack("<H", entry["count"] + len(added))
+           + raw[entry["count_at"] + 2:insert_at] + bytes(new) + raw[insert_at:])
+    final = {(at if at < insert_at else at + shift): key for at, key in marks.items()}
+    final.update({insert_at + at: key for at, key in new_marks.items()})
+    rebuilt, cursor = [], 0
+    for at in sorted(final):
+        if at > cursor:
+            rebuilt.append(out[cursor:at])
+        rebuilt.append(F(final[at]))
+        cursor = at + 4
+    if cursor < len(out):
+        rebuilt.append(out[cursor:])
+    return rebuilt, added, present
+
+
+def _fix_label(fix):
+    return f"{fix['type']} {fix['plugin'].casefold()}:{fix['object_id']:06X}"
+
+
+def _fix_holders(rk, positions, meta, generated):
+    """(winner, base plugin) of a record the way build_record picks them: the last non-generated holder,
+    or the last generator (other than this tool's own outputs) loaded after it."""
+    holders = sorted((k for k in positions if rk in meta[k]["recs"]), key=positions.get)
+    real = [h for h in holders if h not in generated]
+    if not real:
+        raise Skip("VMAD_FIX_NO_WINNER")
+    winner = real[-1]
+    gens = [g for g in holders if g in generated and positions[g] > positions[winner] and not g.startswith("modops - ")]
+    return winner, (max(gens, key=positions.get) if gens else winner)
+
+
+def target_edids(meta, plugin, ids):
+    """{object id: EditorID} of the records a plugin defines itself, for the given ids."""
+    import zlib as _z
+    out, path = {}, meta[plugin]["path"]
+    with open(path, "rb") as f:
+        size = os.path.getsize(path)
+        tes4 = read_tes4(f, size)
+        count = len(tes4["masters"])
+        for pos, _kind, flags, form_id, end, _dial in iter_records(f, size, tes4["start"]):
+            if form_id and (form_id >> 24) == count and (form_id & 0xffffff) in ids:
+                f.seek(pos + 24)
+                body = f.read(end - pos - 24)
+                if flags & COMPRESSED:
+                    body = _z.decompress(body[4:])
+                for tag, payload in iter_subrecords(body):
+                    if tag == b"EDID":
+                        out[form_id & 0xffffff] = payload.rstrip(b"\0").decode("latin-1")
+                        break
+    return out
+
+
+def apply_vmad_fixes(fixes, items, reader, meta, positions, generated, owner_type, edid_of=None):
+    """Apply every fix whose plugin is active. A fixed record is written from its current final winner
+    (or the last generator after it); when the record already is an item of the patch the property is
+    added to that item. Returns (rows, skipped): one row per fix with a status (APPLIED, ALREADY_PRESENT,
+    INACTIVE or SKIPPED with its reason); SKIPPED fixes are also listed in `skipped`."""
+    rows, skipped = [], []
+    for fix in fixes:
+        label = _fix_label(fix)
+        row = {"id": fix["id"], "record": label, "status": FIX_INACTIVE, "reason": "", "added": [], "present": []}
+        rows.append(row)
+        pk = fix["plugin"].casefold()
+        if pk not in positions:
+            row["reason"] = "PLUGIN_NOT_ACTIVE"
+            continue
+        try:
+            rk = (pk, fix["object_id"], fix["type"].encode("latin-1"))
+            if rk not in meta[pk]["recs"]:
+                raise Skip("VMAD_FIX_RECORD_ABSENT")
+            targets = []
+            for prop in fix["properties"]:
+                tgt = prop["target"]
+                tk = (tgt["plugin"].casefold(), tgt["object_id"])
+                if tk[0] not in positions:
+                    raise Skip(f"VMAD_FIX_TARGET_PLUGIN_NOT_ACTIVE {tgt['plugin']}")
+                if owner_type(tk) != tgt["type"]:
+                    raise Skip(f"VMAD_FIX_TARGET_NOT_FOUND {prop['name']}")
+                found = (edid_of(tk) if edid_of else target_edids(meta, tk[0], {tk[1]}).get(tk[1]))
+                if (found or "").casefold() != tgt["edid"].casefold():
+                    raise Skip(f"VMAD_FIX_TARGET_EDID_MISMATCH {prop['name']}")
+                targets.append((prop["name"], tk))
+            item = next((i for kind, i in items if kind == "rec" and i["rk"] == rk), None)
+            if item is None:
+                winner, base_pk = _fix_holders(rk, positions, meta, generated)
+                rec = reader.record(base_pk, rk)
+                if rec["flags"] & DELETED:
+                    raise Skip("WINNER_DELETED")
+                subs = _decode_all(rec, owner_type)
+            else:
+                winner, base_pk, rec, subs = item["winner"], item["source"], None, item["subs"]
+            where = [i for i, (t, _p) in enumerate(subs) if t == "VMAD"]
+            if len(where) != 1:
+                raise Skip("VMAD_ABSENT" if not where else "VMAD_REPEATED")
+            parts, added, present = vmad_add_object_properties(subs[where[0]][1], fix["script"], targets, fix["type"])
+            row["added"], row["present"] = added, present
+            if not added:
+                row["status"] = FIX_PRESENT
+                continue
+            subs = list(subs)
+            subs[where[0]] = ("VMAD", parts)
+            if item is None:
+                item = {"rk": rk, "type": fix["type"], "header": rec["header"], "flags": rec["flags"],
+                        "subs": subs, "applied": [], "notes": [], "winner": winner, "unchanged": False,
+                        "source": base_pk, "changed": ["VMAD"], "world": None, "grid": None}
+                items.append(("rec", item))
+            else:
+                item["subs"] = subs
+                item["changed"] = sorted(set(item["changed"]) | {"VMAD"})
+                item["unchanged"] = False
+            item["applied"].append({"group": f"{fix['type']}.VMAD", "loser": base_pk, "class": R.VMAD_FIX, "tags": []})
+            row["status"] = FIX_APPLIED
+        except Skip as exc:
+            row["status"], row["reason"] = FIX_SKIPPED, exc.reason
+            skipped.append({"record": label, "winner": meta[pk]["name"], "reason": f"VMAD_FIX {exc.reason}"})
+        except (OSError, ValueError, zlib.error, struct.error, PluginError, KeyError) as exc:
+            row["status"], row["reason"] = FIX_SKIPPED, f"READ_ERROR {type(exc).__name__}: {exc}"
+            skipped.append({"record": label, "winner": meta[pk]["name"], "reason": f"VMAD_FIX {row['reason']}"})
+    return rows, skipped
+
+
+def run(order, visible, generated, tagger, *, meta=None, progress=None, vmad_fixes=None):
     """Analyse, build and partition. Returns the plan: parts [(items)], skipped, counts, T11 summary."""
     analysis = analyse(order, visible, generated, tagger, meta=meta, progress=progress)
     meta, positions = analysis["meta"], analysis["positions"]
@@ -1842,6 +2149,14 @@ def run(order, visible, generated, tagger, *, meta=None, progress=None):
             items.append(("rec", built))
             for row in built["applied"]:
                 applied_rows[row["class"]] += 1
+        fix_rows, fix_skipped = apply_vmad_fixes(load_vmad_fixes() if vmad_fixes is None else vmad_fixes,
+                                                 items, reader, meta, positions, generated, owner_type)
+    skipped.extend(fix_skipped)
+    for row in fix_rows:  # a record the build verified as no change is written after all
+        if row["status"] == FIX_APPLIED and row["record"] in no_change:
+            no_change.remove(row["record"])
+            reasons["NO_CHANGE"] -= 1
+    applied_rows[R.VMAD_FIX] += sum(1 for r in fix_rows if r["status"] == FIX_APPLIED)
     t11 = lv.analyse(order, visible, exclude=(OUTPUT_NAME,))
     lvl, lvl_skipped, lvl_tagged = leveled_rows(analysis["plans"], t11, meta, positions)
     skipped.extend({"record": s["record"], "winner": s["winner"], "reason": s["reason"]} for s in t11["skipped"])
@@ -1851,7 +2166,7 @@ def run(order, visible, generated, tagger, *, meta=None, progress=None):
     skipped.extend(dropped)
     return {"analysis": analysis, "items": items, "parts": parts, "skipped": skipped,
             "skip_reasons": dict(reasons), "no_change": no_change, "group_notes": notes,
-            "applied_rows": dict(applied_rows),
+            "applied_rows": dict(applied_rows), "vmad_fixes": fix_rows,
             "leveled": {"t11_records": len(t11["plan"]),
                         "t11_entries": sum(r["added"] for r in t11["plan"]),
                         "records": len(lvl), "tag_driven_records": lvl_tagged,
@@ -1887,7 +2202,7 @@ def rules_digest():
                        "facts": B.TAG_FACTS, "layout": LAYOUT, "order": ORDER,
                        "normalize": NORMALIZE_ARRAYS, "sorted": SORTED_ARRAYS, "families": FAMILIES,
                        "singles": SINGLE_SUBS, "ctda": CTDA_FUNCTIONS, "vats": VATS_FORMID_PARAMS,
-                       "lvl_forward_a": LVL_FORWARD_A},
+                       "lvl_forward_a": LVL_FORWARD_A, "vmad_fixes": load_vmad_fixes()},
                       sort_keys=True, default=lambda o: sorted(o) if isinstance(o, (set, frozenset)) else str(o))
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()
 

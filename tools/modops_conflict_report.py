@@ -228,6 +228,16 @@ def build_report(result, *, paths=None):
     skipped_labels = {row["record"] for row in skipped}
     no_change = set(result.get("no_change", []))
     counts, buckets, residual = classify_records(records, written, skipped_labels, no_change)
+    fixes = collections.Counter(row["status"] for row in result.get("vmad_fixes", []))
+    vmad_fix = {"configured": len(result.get("vmad_fixes", [])), "statuses": dict(sorted(fixes.items())),
+                "applied_records": sorted(row["record"] for row in result.get("vmad_fixes", [])
+                                          if row["status"] == P.FIX_APPLIED),
+                "skipped": [{"record": row["record"], "reason": row.get("reason", "")}
+                            for row in result.get("vmad_fixes", []) if row["status"] == P.FIX_SKIPPED]}
+    vmad_fix["invariant"] = sum(fixes.values()) == vmad_fix["configured"] and not vmad_fix["skipped"]
+    vmad_fix["reason"] = "" if vmad_fix["invariant"] else (
+        "VMAD_FIX_SKIPPED: " + "; ".join(f"{r['record']} {r['reason']}" for r in vmad_fix["skipped"])
+        if vmad_fix["skipped"] else "VMAD_FIX_STATUS_COUNT_MISMATCH")
     unclassified = counts["UNCLASSIFIED"] + counts["DROPPED_BY_BUILD"] + len(errors)
     no_change_build = int(result["skip_reasons"].get("NO_CHANGE", 0))
     no_change_leveled = sum(1 for label in no_change if _record_type(label) in LVL_TYPES)
@@ -237,7 +247,8 @@ def build_report(result, *, paths=None):
     report = {
         "schema": SCHEMA, "version": VERSION,
         "totals": {"conflict_records": analysis["conflict_records"], "classes": classes,
-                   "classes_sum": classes_sum, "invariant": invariant},
+                   "classes_sum": classes_sum, "invariant": invariant,
+                   R.VMAD_FIX: vmad_fix},
         "classification": {"unclassified": unclassified, "patched": counts["PATCHED"],
                            "patched_with_residual_needs_patch": residual,
                            "skipped": counts["SKIPPED"], "reason_class": counts["REASON_CLASS"],
@@ -247,7 +258,7 @@ def build_report(result, *, paths=None):
                            "dropped_by_build_labels": buckets.get("DROPPED_BY_BUILD", []),
                            "uncategorised_labels": buckets.get("UNCLASSIFIED", []),
                            "errors": len(errors),
-                           "ok": invariant and unclassified == 0 and no_change_matches},
+                           "ok": invariant and unclassified == 0 and no_change_matches and vmad_fix["invariant"]},
         "needs_patch": needs_patch_table(records, result["group_notes"]),
         "skips": skips,
         "evidence": evidence(paths),

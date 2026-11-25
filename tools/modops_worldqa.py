@@ -1640,6 +1640,11 @@ def _apply_log_gates(ctx, res, launched_at, finish):
         gates = {"status": "UNVERIFIED", "reason": "LOG_GATES_UNVERIFIED",
                  "blockers": ["LOG_GATES_UNVERIFIED"],
                  "error": f"{type(exc).__name__}: {exc}"}
+    try:  # E4: VERIFY only (this probe is never PLAY); the Papyrus gate needs VERIFY's logging
+        modops_loggates.merge_e4(gates, modops_loggates.evaluate_e4(ctx, launched_at))
+    except Exception as exc:  # an unreadable E4 gate is UNVERIFIED, never a hidden PASS
+        gates["e4_error"] = f"{type(exc).__name__}: {exc}"
+        gates["e4_unverified"] = ["E4_ERROR"]  # reported, never a silent PASS (E9 counts it NOT_DONE)
     res["log_gates"] = gates
     for line in modops_loggates.summary_lines(gates):
         print(line)

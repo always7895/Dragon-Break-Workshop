@@ -4164,6 +4164,306 @@ def _post_verify_grass(ctx, scale, grass_precache):
     return result
 
 
+# ---- H1: end-to-end hooks (E5, E6a, E12, E1, E3) ----------------------------------------
+
+def go_e5_report(ctx):
+    """E5 after generate: SliderSets coverage plus skeleton and behaviour winners.
+
+    Writes modops-e5.json. Only a FAIL stops go; UNVERIFIED and report errors are reported."""
+    if ctx.dry or not ctx.catalogue.is_file() or not ctx.profile_dir.is_dir():
+        return None
+    build = load_json(ctx.catalogue).get("build_pipeline") or {}
+    body = build.get("bodyslide") if isinstance(build, dict) else None
+    if not isinstance(body, dict):
+        return None
+    try:
+        from modops_build_pipeline import e5_report
+        report = e5_report(ctx, body, himbo=build.get("himbo"),
+                           merge_status=getattr(ctx, "_bodyslide_status", None))
+    except Exception as exc:  # noqa: BLE001 - a broken check is UNVERIFIED, never a hidden PASS
+        report = {"schema": "modops.e5-build-winners.v1", "status": "UNVERIFIED",
+                  "error": f"{type(exc).__name__}: {exc}"}
+    write_json(ctx.profile_dir / "modops-e5.json", report)
+    print(f"[e5] {report['status']}: see modops-e5.json")
+    if report["status"] == "FAIL":
+        raise ModopsError("E5 build winners FAIL; see modops-e5.json")
+    return report
+
+
+def go_mcm_verify(ctx, presets, applied=None):
+    """E6a right after the MCM apply: the winning MCM files must carry every preset value.
+
+    The apply just rewrote the overlay in this run, so a FAIL here is real and fails go."""
+    import modops_mcm
+    try:
+        report = modops_mcm.verify_applied(ctx, presets)
+    except Exception as exc:  # noqa: BLE001
+        print(f"[mcm] verify UNVERIFIED: {type(exc).__name__}: {exc}")
+        return {"status": "UNVERIFIED", "error": f"{type(exc).__name__}: {exc}"}
+    if report.get("differences") == ["no applicable preset to verify"]:
+        # Nothing to compare is UNVERIFIED, unless apply just wrote a preset: then the two
+        # readers disagree about the mods or the modlist, which is a real failure.
+        wrote = [pid for pid, row in ((applied or {}).get("presets") or {}).items()
+                 if isinstance(row, dict) and row.get("outcome") == "APPLIED"]
+        if not wrote:
+            report = dict(report, status="UNVERIFIED")
+        else:
+            report = dict(report, reader_mismatch=wrote)
+    if isinstance(getattr(ctx, "_go_report", None), dict):
+        ctx._go_report["mcm_verify"] = report.get("status")
+    write_json(ctx.profile_dir / "modops-mcm-verify.json", report)
+    print(f"[mcm] verify {report.get('status')}: {len(report.get('differences', []))} difference(s)")
+    if report.get("status") == "FAIL":
+        raise ModopsError("[mcm] applied settings differ from the presets; see modops-mcm-verify.json: "
+                          + json.dumps(report.get("differences", [])[:3], default=str))
+    return report
+
+
+def go_refcount_report(ctx):
+    """E12 after the order is final: report only (the counting rule has no verified source)."""
+    try:
+        import modops_refcount
+        game = getattr(ctx, "game", None)
+        report = modops_refcount.count_refs(ctx.mo2, ctx.profile_dir,
+                                            (Path(game) / "Data") if game else None)
+    except Exception as exc:  # noqa: BLE001 - never a gate
+        print(f"[refcount] report unavailable: {type(exc).__name__}")
+        return None
+    write_json(ctx.profile_dir / "modops-refcount.json", report)
+    print(f"[refcount] {report.get('status')}: spec_count {report.get('spec_count')}, "
+          f"total {report.get('total')} (report only)")
+    return report
+
+
+def pagefile_report():
+    """Commit limit and free commit from GlobalMemoryStatusEx. Read only; go never changes it."""
+    if os.name != "nt":
+        return {"status": "UNVERIFIED", "reason": "NOT_WINDOWS"}
+
+    class _Memory(ctypes.Structure):
+        _fields_ = [("length", ctypes.c_ulong), ("load", ctypes.c_ulong),
+                    ("total_physical", ctypes.c_ulonglong), ("avail_physical", ctypes.c_ulonglong),
+                    ("total_pagefile", ctypes.c_ulonglong), ("avail_pagefile", ctypes.c_ulonglong),
+                    ("total_virtual", ctypes.c_ulonglong), ("avail_virtual", ctypes.c_ulonglong),
+                    ("avail_extended_virtual", ctypes.c_ulonglong)]
+    status = _Memory()
+    status.length = ctypes.sizeof(status)
+    try:
+        if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
+            return {"status": "UNVERIFIED", "reason": "QUERY_FAILED"}
+    except (AttributeError, OSError):
+        return {"status": "UNVERIFIED", "reason": "QUERY_FAILED"}
+    return {"status": "REPORTED", "commit_limit_gb": round(status.total_pagefile / 2**30, 1),
+            "commit_free_gb": round(status.avail_pagefile / 2**30, 1),
+            "physical_gb": round(status.total_physical / 2**30, 1)}
+
+
+def post_verify_failed(ctx, why):
+    """A failure after the VERIFY pass: the persisted go result must stop saying VERIFY_PASS."""
+    report = ctx._go_report
+    report["post_verify_failure"] = why
+    report["result"] = "POST_VERIFY_FAILED"
+
+
+LOD_FAILED_STATUSES = ("FAILED", "REJECTED", "PARTIAL_DISABLED")
+
+
+def lod_grass_failure(lod, grass):
+    """Name of a LOD or grass failure that fails go, else None."""
+    if isinstance(lod, dict) and (lod.get("status") in LOD_FAILED_STATUSES
+                                  or (lod.get("status") == "SKIPPED" and lod.get("error"))):
+        return "LOD_" + str(lod.get("status"))
+    if isinstance(grass, dict) and grass.get("status") == "FAILED":
+        return "GRASS_FAILED"
+    return None
+
+
+def lod_generated(lod):
+    """True when this run produced a new LOD chain (a reused CURRENT chain has no pending rows)."""
+    return isinstance(lod, dict) and lod.get("status") == "CURRENT" and bool(lod.get("pending"))
+
+
+LOD_HOLDERS = ("dyndolod.esp", "occlusion.esp")
+
+
+def lod_holders_need_fill(ctx):
+    """The CHT fill must cover the LOD holders when one is active and the fill is enabled."""
+    from modops_conflicts import read_plugin_list
+    active = {name.casefold() for name in read_plugin_list(ctx.profile_dir / "plugins.txt",
+                                                           active_only=True)}
+    return bool(active & set(LOD_HOLDERS)) and bool(cht_fill_enabled(ctx.profile_dir))
+
+
+def _post_lod_gates(ctx, capacity_fn):
+    """Capacity (read only) and the load-order validator; both raise ModopsError on failure."""
+    result = capacity_fn(ctx, fix=False)
+    write_json(ctx.profile_dir / "modops-capacity-post-lod.json", result)
+    if result.get("over_capacity"):
+        raise ModopsError("post-LOD plugin capacity exceeded; see modops-capacity-post-lod.json")
+    require_valid_load_order(ctx)
+
+
+def post_lod_final_verify(ctx, args, entries, capacity_fn):
+    """E1: a LOD chain generated in this run is enabled, re-gated and verified by a final launch."""
+    import modops_autogen as autogen
+    report = ctx._go_report
+    verify_budget = ctx._go_launch_budget
+    report["first_verify_launch"] = verify_budget.record()  # kept: the final launch replaces the live record
+    report["first_verify_outcome"] = report.get("result")
+    report["pagefile"] = pagefile_report()
+    print("[pagefile] " + json.dumps(report["pagefile"], sort_keys=True) + " (read only)")
+    try:
+        write_profile(ctx, entries)  # the new chain is enabled here so the verify covers it
+        ctx._lod_pending_rows = [r["mod"] for r in autogen.load_pending_lod(ctx)]
+        # The gates the next go would run after enabling the chain.
+        from modops_plugincheck import gate as plugin_gate
+        plugin_gate(ctx, fix=True)
+        repair_active_masters(ctx)
+        require_generator_ownership(ctx)
+        _post_lod_gates(ctx, capacity_fn)
+        # The conflict patch takes DynDOLOD.esp and Occlusion.esp as bases and loads after them:
+        # rebuild the generated tail in order (its fingerprint detects the change; no LOD rerun).
+        print("[lod] post-LOD generated tail: conflict patch, CHT fills, Face Forward")
+        go_conflict_patch(ctx, entries)
+        go_cht_fill(ctx)
+        go_face_forward(ctx, entries)
+        _post_lod_gates(ctx, capacity_fn)
+    except ModopsError as exc:
+        print("[lod] post-LOD gate failed: " + str(exc))
+        post_verify_failed(ctx, "POST_LOD_GATE")
+        return 1
+    ctx._go_launch_budget = GameLaunchBudget()  # a second, separate launch for the final verify
+    print("[lod] LOD generated in this run: final VERIFY launch")
+    outcome = run_one_game_stage(ctx, args, entries)
+    if outcome == 0:
+        autogen.clear_pending_lod(ctx)
+        try:
+            from modops_fastpath import seal as fastpath_seal
+            fastpath_seal(ctx, entries, source="go-prelaunch-and-world-verified")
+        except (OSError, ValueError, TypeError) as exc:
+            print("[fastpath] final verify receipt refused: " + type(exc).__name__)
+    return outcome
+
+
+def finish_after_lod(ctx, args, entries, outcome, lod, grass, capacity_fn):
+    """E1 tail of a VERIFY go: LOD or grass failure fails go; a LOD chain generated in this run
+    gets the final VERIFY launch; a CURRENT chain does not."""
+    failed = lod_grass_failure(lod, grass)
+    if failed:
+        print("[lod] " + failed + " fails go")
+        if outcome == 0:
+            post_verify_failed(ctx, failed)
+        return outcome or 1
+    if lod_generated(lod):
+        return post_lod_final_verify(ctx, args, entries, capacity_fn)
+    return outcome
+
+
+def _esl_lookup(ctx):
+    """(is_light, locations): is_light reads the real ESL flag (or .esl suffix) of each plugin."""
+    from modops_conflicts import read_tes4
+    from modops_refcount import _index_locations
+    game = getattr(ctx, "game", None)
+    where = _index_locations(ctx.mo2, ctx.profile_dir, (Path(game) / "Data") if game else None)
+    cache = {}
+
+    def is_light(name):
+        key = str(name).casefold()
+        if key not in cache:
+            hit = where.get(key)
+            light = False
+            if hit is not None:
+                path = hit[0]
+                if path.suffix.lower() == ".esl":
+                    light = True
+                else:
+                    try:
+                        with path.open("rb") as handle:
+                            light = bool(read_tes4(handle, path.stat().st_size)["flags"] & 0x200)
+                    except (OSError, ValueError):
+                        light = False
+            cache[key] = light
+        return cache[key]
+    return is_light, where
+
+
+def go_ap_cycle(ctx, *, cycle=None, spec=None):
+    """E3, the last VERIFY step: new game through Alternate Perspective, save, quit, reload.
+
+    Runs only in VERIFY and only when the catalogue new_game spec enables it. Autosaves are
+    switched off through the profile INI snapshot for these launches and restored. Evidence goes
+    to modops-newgame-e3.json. Returns the evidence, or None when it does not apply."""
+    if (getattr(ctx, "_go_report", None) or {}).get("mode") != "VERIFY" or ctx.dry:
+        return None
+    if spec is None:
+        spec = load_json(ctx.catalogue).get("new_game") if ctx.catalogue.is_file() else None
+    if not (isinstance(spec, dict) and spec.get("enabled") and spec.get("ap_cycle", True) is not False):
+        return None
+    import modops_newgame
+    import modops_worldqa
+    from modops_conflicts import read_plugin_list
+    from modops_stability import _skyrim_hwnd, stop_owned_skyrim
+    evidence_path = ctx.profile_dir / "modops-newgame-e3.json"
+    try:
+        is_light, where = _esl_lookup(ctx)
+        base = {name.casefold() for name in BASE_MASTERS}
+        active = list(BASE_MASTERS) + [name for name in read_plugin_list(
+            ctx.profile_dir / "plugins.txt", active_only=True) if name.casefold() not in base]
+        hit = where.get(modops_newgame.AP_PLUGIN.casefold())
+        if hit is None:
+            raise modops_newgame.NewGameError(modops_newgame.AP_PLUGIN + " is not installed")
+        refs = modops_newgame.resolve_ap_refs(hit[0], active, is_light=is_light)
+    except (OSError, ValueError, modops_newgame.NewGameError) as exc:
+        evidence = {"status": "UNVERIFIED", "reason": type(exc).__name__ + ": " + str(exc)}
+        write_json(evidence_path, evidence)
+        print("[newgame] E3 UNVERIFIED: " + evidence["reason"])
+        return evidence
+
+    def do_launch():
+        ctx._go_launch_budget = GameLaunchBudget()
+        launch(ctx, timeout=int(spec.get("launch_timeout", 180)), keep_open=True,
+               keep_profile_overrides=True)
+        info = ctx._last_game_launch
+        if not (info.get("booted") and info.get("game_pids")):
+            raise ModopsError("[newgame] game did not boot")
+        return info["game_pids"][0]
+
+    def do_close(_pid):
+        stop_owned_skyrim(set())
+
+    def skse_log():
+        return (Path(ctx.ini) / "SKSE" / "skse64.log").read_text(encoding="utf-8", errors="replace")
+
+    run = cycle or modops_newgame.run_ap_cycle
+    sender = modops_newgame.KeySender(_skyrim_hwnd)
+    verify_budget = ctx._go_launch_budget  # the VERIFY launch record must survive the E3 launches
+    try:
+        with contextlib.ExitStack() as stack:
+            for name, settings in modops_newgame.ini_overrides().items():
+                stack.enter_context(modops_worldqa.ProfileIni(ctx.profile_dir / name, settings))
+            evidence = run(spec, saves_dir=Path(ctx.ini) / "Saves", active=active, refs=refs,
+                           launch=do_launch, close=do_close, sender=sender, read_skse_log=skse_log)
+    finally:
+        ctx._go_report["new_game_e3_launch"] = ctx._go_launch_budget.record()
+        ctx._go_launch_budget = verify_budget
+    write_json(evidence_path, evidence)
+    print(f"[newgame] E3 {evidence.get('status')}: see modops-newgame-e3.json")
+    return evidence
+
+
+def e3_last_step(ctx, outcome, *, cycle=None):
+    """Run E3 after a passed VERIFY (and after the final post-LOD verify). FAIL fails go."""
+    if outcome != 0 or (getattr(ctx, "_go_report", None) or {}).get("mode") != "VERIFY":
+        return outcome
+    evidence = go_ap_cycle(ctx, cycle=cycle)
+    if isinstance(evidence, dict):
+        ctx._go_report["new_game_e3"] = evidence.get("status")
+        if evidence.get("status") == "FAIL":
+            post_verify_failed(ctx, "E3_FAIL")
+            return 1
+    return outcome
+
+
 def _start_new_game_driver(ctx, pid):
     """go --play: send the automatic new-game key sequence on a daemon thread."""
     try:
@@ -4221,32 +4521,64 @@ def generate(ctx: Context, entries):
             output, ctx.mo2 / "mods", enabled_names, enabled_plugins, patch_spec, dry=ctx.dry)
         pandora_inputs = input_fingerprint({"tag": PANDORA_TAG, "active": plan["active"]})
         previous = load_json(state) if state.is_file() else {}
-        if (not stale_overwrite["regenerate"]
-                and previous.get("modlist_sha256") == plan_hash
-                and previous.get("input_fingerprint") == pandora_inputs
-                and previous.get("active_patches") == plan["active"]
-                and previous.get("pandora_tag") == PANDORA_TAG):
-            print("[generate] Pandora output already current")
-        else:
-            print("[generate] Pandora active patches: " + ", ".join(plan["active"]))
-            spec_errors, unchecked = modops_pandora.check_spec(plan, patch_spec)
-            if spec_errors:
-                raise ModopsError("PANDORA_SPEC_INVALID " + "; ".join(spec_errors))
-            if unchecked:
-                print("[generate] Pandora patches without a verify rule: " + ", ".join(unchecked))
-            exe = ctx.pandora or ensure_pandora(ctx)
-            run_mo2_generator(ctx, exe, ["--auto_run", "--auto_close", "-o", str(output)], "Pandora")
-            adopted = modops_pandora.adopt_overwrite_outputs(ctx.mo2 / "overwrite", output)
-            if adopted:
-                print(f"[generate] Pandora VFS outputs moved from overwrite: {len(adopted)} file(s)")
+        mods_dir = ctx.mo2 / "mods"
+        orig = modops_pandora.ArchiveOriginals(ctx, sys.modules[__name__],
+                                               {e["name"]: e for e in entries})
+
+        def in_place_guard(fn, *a, **k):  # wraps only the three E13 calls
             try:
-                modops_pandora.verify_output(output, plan, patch_spec)
-            except modops_pandora.PandoraPatchMissing as exc:
-                raise ModopsError(str(exc)) from exc
-            write_json(state, {"modlist_sha256": plan_hash, "pandora_tag": PANDORA_TAG,
-                               "input_fingerprint": pandora_inputs,
-                               "active_patches": plan["active"]})
-            touched = True
+                return fn(*a, **k)
+            except (modops_pandora.PandoraInPlaceError, OSError) as exc:
+                raise ModopsError("PANDORA_IN_PLACE " + str(exc)) from exc
+        try:
+            # E13: files a previous Pandora run wrote into a mod folder move into Pandora Output on
+            # every generate, before the "already current" skip.
+            leaked = in_place_guard(modops_pandora.find_leaked, mods_dir, enabled_names, output, orig)
+            moved_pre = in_place_guard(modops_pandora.recover_leaked, leaked, mods_dir, output, orig,
+                                       dry=ctx.dry)
+            if (not stale_overwrite["regenerate"]
+                    and previous.get("modlist_sha256") == plan_hash
+                    and previous.get("input_fingerprint") == pandora_inputs
+                    and previous.get("active_patches") == plan["active"]
+                    and previous.get("pandora_tag") == PANDORA_TAG):
+                print("[generate] Pandora output already current")
+            else:
+                print("[generate] Pandora active patches: " + ", ".join(plan["active"]))
+                spec_errors, unchecked = modops_pandora.check_spec(plan, patch_spec)
+                if spec_errors:
+                    raise ModopsError("PANDORA_SPEC_INVALID " + "; ".join(spec_errors))
+                if unchecked:
+                    print("[generate] Pandora patches without a verify rule: " + ", ".join(unchecked))
+                exe = ctx.pandora or ensure_pandora(ctx)
+                snap = in_place_guard(modops_pandora.snapshot_meshes, mods_dir, enabled_names)
+                gen_error = None
+                try:
+                    run_mo2_generator(ctx, exe, ["--auto_run", "--auto_close", "-o", str(output)], "Pandora")
+                except BaseException as exc:  # keep the timeout or exit cause visible
+                    gen_error = exc
+                    raise
+                finally:  # also after a timeout or a non-zero exit
+                    try:
+                        in_place = in_place_guard(modops_pandora.relocate_in_place, snap, mods_dir,
+                                                  output, orig)
+                    except ModopsError:
+                        if gen_error is not None:
+                            print(f"[generate] Pandora run failed first: {gen_error}")
+                        raise
+                adopted = modops_pandora.adopt_overwrite_outputs(ctx.mo2 / "overwrite", output)
+                if adopted:
+                    print(f"[generate] Pandora VFS outputs moved from overwrite: {len(adopted)} file(s)")
+                try:
+                    modops_pandora.verify_output(output, plan, patch_spec)
+                except modops_pandora.PandoraPatchMissing as exc:
+                    raise ModopsError(str(exc)) from exc
+                write_json(state, {"modlist_sha256": plan_hash, "pandora_tag": PANDORA_TAG,
+                                   "input_fingerprint": pandora_inputs,
+                                   "active_patches": plan["active"],
+                                   "in_place_moved": list(moved_pre) + list(in_place)})
+                touched = True
+        finally:
+            orig.close()
     else:
         print("[generate] no Pandora target; skip")
     pg_needed = any("pgpatcher output" in e["name"].casefold()
@@ -4323,6 +4655,7 @@ def generate(ctx: Context, entries):
                 raise
             # Additive KSA/extra-set builds are advisory: report, never fail go.
             body = {"status": "UNVERIFIED", "reason": str(exc)}
+        ctx._bodyslide_status = body.get("status")  # read by the E5 report
         print(f"[generate] BodySlide {body['status']}: {body.get('mesh_count', 0)} meshes"
               + (f"; {body['added_count']} added" if "added_count" in body else "")
               + (f" ({body['reason']})" if body.get("reason") else ""))
@@ -4393,7 +4726,8 @@ def skyrim_running():
     return "skyrimse.exe" in result.stdout.lower()
 
 
-def launch(ctx: Context, timeout=180, keep_open=False, *, play_session=False):
+def launch(ctx: Context, timeout=180, keep_open=False, *, play_session=False,
+           keep_profile_overrides=False):
     """One plain-profile MO2/SKSE boot, optionally watched until play exits.
 
     go --play explicitly enables the PID-bound focus guardian and local IME
@@ -4413,7 +4747,8 @@ def launch(ctx: Context, timeout=180, keep_open=False, *, play_session=False):
     # Plain PLAY/BOOT_ONLY never enables QA-only DLLs or their INI; a stale
     # crash-time QA modlist is snapshotted and disabled before any launch.
     import modops_worldqa
-    modops_worldqa.restore_stale_overrides(ctx.profile_dir)
+    if not keep_profile_overrides:  # the E3 cycle applies its own ini overrides before launch
+        modops_worldqa.restore_stale_overrides(ctx.profile_dir)
     ctx._last_game_launch["qa_safety"] = modops_worldqa.prepare_plain_launch_qa(ctx)
     # An existing game must not be adopted as a new go launch.
     for _ in range(15):
@@ -6775,8 +7110,8 @@ def _persist_go_report(ctx, error=None):
 
 def _announce_final_verify(ctx):
     """Print and persist go's final verify result before any post-verify LOD starts."""
-    print("[go] final result: " + str(ctx._go_report.get("result")) + " (exit 0); "
-          "post-verify LOD, if any, cannot change it")
+    print("[go] final result: " + str(ctx._go_report.get("result")) + " (verify passed); "
+          "post-verify LOD, if any, can still add the final verify or a failure")
     try:
         sys.stdout.flush()
     except (OSError, ValueError):
@@ -7139,7 +7474,7 @@ def run_go(args):
                     fastpath_seal(ctx, entries)
                 except (OSError, ValueError, TypeError) as exc:
                     print("[fastpath] receipt refresh refused: " + type(exc).__name__)
-            return outcome
+            return e3_last_step(ctx, outcome)
         print("[fastpath] safety gate changed: full prelaunch pipeline required")
     skylink_found=modops_worldqa.skylink_profile_warning(ctx)
     if skylink_found:
@@ -7400,11 +7735,12 @@ def run_go(args):
         refresh_grass()
         try:
             import modops_mcm
+            mcm_presets = load_json(ROOT/"config"/"mcm-presets.json")
             mcm_report = modops_mcm.apply(
-                ctx.mo2, ctx.profile_dir,
-                load_json(ROOT/"config"/"mcm-presets.json"), dry_run=False,
+                ctx.mo2, ctx.profile_dir, mcm_presets, dry_run=False,
                 snapshot_dir=snap)
             require_mcm_presets(mcm_report)
+            go_mcm_verify(ctx, mcm_presets, mcm_report)  # E6a: the apply just ran, so a FAIL is real
         except ModopsError:
             raise
         except Exception as exc:
@@ -7445,6 +7781,7 @@ def run_go(args):
             # the order was computed for. Re-sort; the changed plugins.txt hash reruns LOOT below.
             write_profile(ctx,entries)
             refresh_grass()
+        go_e5_report(ctx)  # E5: a FAIL stops go after generate
         if (generated_changed or sha256(ctx.profile_dir/"plugins.txt")!=loot_plugins_hash):
             # Generators or Synthesis may add new plugins; keep LOOT's final order
             # and reapply the same capacity/ABI gates before any launch.
@@ -7546,6 +7883,7 @@ def run_go(args):
     repair_active_masters(ctx)
     require_generator_ownership(ctx)
     require_valid_load_order(ctx)
+    go_refcount_report(ctx)  # E12: report only, order is final here
     if synthesis_order_hash and sha256(ctx.profile_dir / "plugins.txt") != synthesis_order_hash:
         raise ModopsError("plugin activation changed after Synthesis; rerun go to rebuild before QA")
     refresh_grass(generate=True)
@@ -7571,13 +7909,15 @@ def run_go(args):
     except ModopsError as exc:
         print("[cht] " + str(exc))
         return 1
+    lod_result = grass_result = None
     if outcome == 0 and ctx._go_report["mode"] == "VERIFY":
         try:
             from modops_fastpath import seal as fastpath_seal
             fastpath_seal(ctx, entries, source="go-prelaunch-and-world-verified")
         except (OSError, ValueError, TypeError) as exc:
             print("[fastpath] successful run, receipt refresh refused: " + type(exc).__name__)
-        if _post_verify_grass(ctx, scale, grass_precache).get("status") in ("DONE", "FAILED"):
+        grass_result = _post_verify_grass(ctx, scale, grass_precache)
+        if grass_result.get("status") in ("DONE", "FAILED"):
             refresh_grass()
         # A pending LOD chain from an earlier go passed this verify: it is accepted.
         import modops_autogen as _lod_autogen
@@ -7586,7 +7926,7 @@ def run_go(args):
         if due:
             print("[lod] post-verify LOD starts: " + why)
             _announce_final_verify(ctx)
-            _post_verify_lod(ctx, entries)
+            lod_result = _post_verify_lod(ctx, entries)
         else:
             print("[lod] post-verify LOD not started: " + why)
     elif ctx._go_report["mode"] == "VERIFY":
@@ -7595,12 +7935,17 @@ def run_go(args):
         due, why = _lod_decision(ctx, outcome)
         if due:
             print("[lod] post-verify LOD starts: " + why)
-            if _post_verify_grass(ctx, scale, grass_precache).get("status") in ("DONE", "FAILED"):
+            grass_result = _post_verify_grass(ctx, scale, grass_precache)
+            if grass_result.get("status") in ("DONE", "FAILED"):
                 refresh_grass()
             _announce_final_verify(ctx)
-            _post_verify_lod(ctx, entries)
+            lod_result = _post_verify_lod(ctx, entries)
         else:
             print("[lod] post-verify LOD not started: " + why)
+    if ctx._go_report["mode"] == "VERIFY":
+        # E1: LOD or grass failure fails go; a LOD chain generated now gets the final VERIFY.
+        outcome = finish_after_lod(ctx, args, entries, outcome, lod_result, grass_result, capacity)
+        outcome = e3_last_step(ctx, outcome)  # E3: the last VERIFY step
     return outcome
 
 

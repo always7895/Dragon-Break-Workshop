@@ -27,6 +27,7 @@ FORWARD_TAGGED = "FORWARD_TAGGED"
 FORWARD_A = "FORWARD_A"
 KEPT = "KEPT"
 RESOLVED = "RESOLVED"
+VMAD_FIX = "VMAD_FIX"  # E15: a record written only to add missing VMAD Object properties (config/vmad-fixes.json)
 RECORD_CLASS_ORDER = (NEEDS_PATCH, FORWARD_TAGGED, FORWARD_A, KEPT)
 
 # Phase 1 whitelist: built from TAG_FACTS, never written by hand. A Wrye Bash tag is on it when it
