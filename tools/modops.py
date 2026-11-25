@@ -2657,7 +2657,9 @@ def snapshot(ctx: Context, mods=(), game_files=(), mod_files=(), include_profile
     return target
 
 
-def restore(snapshot_dir: Path):
+def restore(snapshot_dir: Path, keep=None):
+    """Full restore of a snapshot. keep(record, dest, payload) is used only by the go-failure
+    path: records it accepts are left as they are (completed installs from the failed run)."""
     import modops_worldqa
     manifest = load_json(snapshot_dir / "manifest.json")
     if manifest.get("schema") != "modops.minimal-snapshot.v1":
@@ -2677,6 +2679,8 @@ def restore(snapshot_dir: Path):
                 check_hash(payload, rec["sha256"])
         items.append((rec, dest, payload))
     for rec, dest, payload in items:
+        if keep is not None and keep(rec, dest, payload):
+            continue
         if dest.is_dir():
             shutil.rmtree(dest)
         elif dest.exists():
@@ -2692,8 +2696,9 @@ def restore(snapshot_dir: Path):
             for suffix in (modops_worldqa.BACKUP_SUFFIX, modops_worldqa.ABSENT_SUFFIX,
                            modops_worldqa.BACKUP_SUFFIX + ".tmp"):
                 Path(f"{dest}{suffix}").unlink(missing_ok=True)
-    safe_go_failure_notice(f"[restore] {len(items)} paths from {snapshot_dir}")
-    return len(items)
+    kept = sum(1 for rec, dest, payload in items if keep is not None and keep(rec, dest, payload))
+    safe_go_failure_notice(f"[restore] {len(items) - kept} paths from {snapshot_dir}")
+    return len(items) - kept
 
 
 def backup_saves(ctx: Context):
@@ -5831,6 +5836,48 @@ def safe_go_failure_notice(message):
         pass
 
 
+def _receipt_ok(folder: Path):
+    """The mod folder is a completed toolkit install: install_one writes the receipt into the
+    staged tree and publishes it with one os.replace, so a valid receipt means a whole install."""
+    if folder.is_symlink() or not folder.is_dir():
+        return None
+    try:
+        meta = load_json(folder / ".modops-install.json")
+    except (ValueError, OSError):
+        return None
+    if not isinstance(meta, dict) or not meta.get("name") or not meta.get("sha256"):
+        return None
+    return meta
+
+
+def go_failure_keep_predicate(snap: Path):
+    """Keep predicate for restore(): completed installs (valid receipt) of folders that did not
+    exist before the run, under the mods root, with their state files. Returns (predicate, kept_names)."""
+    manifest = load_json(Path(snap) / "manifest.json")
+    kept = {}
+    for i, rec in enumerate(manifest.get("records", [])):
+        if rec.get("root") != "mods" or "/" in rec["rel"] or rec["exists"]:
+            continue
+        folder = Path(manifest["roots"]["mods"]) / rec["rel"]
+        current = _receipt_ok(folder)
+        if current is None:
+            continue
+        if rec["exists"]:
+            continue  # replaced folder: the old profile still enables it, so restore it
+        kept[rec["rel"].casefold()] = rec["rel"]
+    identities = {hashlib.sha256(k.encode("utf-8")).hexdigest()[:20] + ".json" for k in kept}
+
+    def keep(rec, dest, payload):
+        rel = rec["rel"]
+        if rec["root"] == "states":
+            return rel in identities
+        if rec["root"] != "mods":
+            return False
+        top = rel.split("/", 1)[0].casefold()
+        return top in kept
+    return keep, sorted(kept.values())
+
+
 def restore_go_failure(ctx, tuning, snap):
     safe_go_failure_notice("[go] failure; restoring tune and pre-install snapshots")
     try:
@@ -5845,7 +5892,14 @@ def restore_go_failure(ctx, tuning, snap):
                     _rmtree(folder)
         finally:
             try:
-                restore(snap)
+                try:
+                    keep, kept_names = go_failure_keep_predicate(snap)
+                except Exception:
+                    keep, kept_names = None, []  # unreadable manifest: restore() reports it
+                restore(snap, keep=keep)
+                if kept_names:
+                    safe_go_failure_notice(f"[restore] kept {len(kept_names)} completed new mod installs "
+                                           "(not enabled); next go continues from them")
             finally:
                 # MCM adoption stores the former overwrite INI inside the
                 # same go snapshot; restore it after ordinary mod rollback.
