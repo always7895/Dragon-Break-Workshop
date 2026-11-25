@@ -40357,7 +40357,11 @@
    "dependencies": [
     "Unofficial Skyrim Special Edition Patch - USSEP"
    ],
-   "priority": 1107
+   "priority": 1107,
+   "disabled_plugins": [
+    "BetterQuestObjectives-AlternateStartPatch.esp"
+   ],
+   "disabled_reason": "BetterQuestObjectives-AlternateStartPatch.esp masters alternate start - live another life.esp, which is disabled (incompatible with Alternate Perspective, LOOT masterlist inc). The archive is a flat set of plugins with no FOMOD, so only this plugin is left inactive; the file stays on disk."
   },
   {
    "archive": "",
@@ -40417,13 +40421,15 @@
    "tier": 1500,
    "version": "1.3",
    "why": "added by owner URL 2026-11-21",
-   "enabled": true,
+   "enabled": false,
    "patch_for": [],
    "dependencies": [
     "Alternate Start - Live Another Life - SSE 4.2.6a",
     "Unofficial Skyrim Special Edition Patch - USSEP"
    ],
-   "priority": 1109
+   "priority": 1109,
+   "keep_installed": true,
+   "disabled_reason": "Requires Alternate Start - Live Another Life, which is incompatible with Alternate Perspective - Alternate Start (LOOT masterlist inc). Disabled with it; the installed folder is kept and listed disabled, never deleted."
   },
   {
    "archive": "",
@@ -40450,12 +40456,14 @@
    "tier": 1500,
    "version": "4.2.6a",
    "why": "added by owner URL 2026-11-21",
-   "enabled": true,
+   "enabled": false,
    "patch_for": [],
    "dependencies": [
     "Unofficial Skyrim Special Edition Patch - USSEP"
    ],
-   "priority": 1110
+   "priority": 1110,
+   "keep_installed": true,
+   "disabled_reason": "Incompatible with Alternate Perspective - Alternate Start (LOOT masterlist inc: AlternatePerspective.esp vs alternate start - live another life.esp). Owner decision: keep Alternate Perspective (tier 1000, integrated with CHT, Lux Orbis and AP fixes); the installed folder is kept and listed disabled, never deleted."
   },
   {
    "archive": "",

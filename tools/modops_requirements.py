@@ -698,6 +698,8 @@ def audit(ctx, *, adapter=None, now=None, offline=False, persist=True,
     def reenable(entry, parent):
         if entry.get("enabled", True):
             return True
+        if entry.get("keep_installed") is True:
+            return False  # owner decision: stays disabled, installed
         unavailable = _eligible(entry, chosen, ctx)
         if unavailable not in ("disabled", None):
             return False
@@ -706,6 +708,10 @@ def audit(ctx, *, adapter=None, now=None, offline=False, persist=True,
                 working, ctx.rules, entry.get("modid"),
                 name=str(entry.get("name") or ""), category=entry.get("category") or "")
             if present:
+                return False
+            if add.exclusive_conflicts(ctx.rules, [
+                    *(r for r in working["entries"] if r is not entry),
+                    {**entry, "enabled": True}]):
                 return False
         entry["enabled"] = True
         index_soft(entry)

@@ -33,7 +33,10 @@ class DryRunSmoke(FakeMO2, unittest.TestCase):
         # Scrambled Updates only patches Scrambled Bugs; alone it showed a main-menu message box.
         if "Scrambled Updates 1.2.0" in names:
             self.assertIn("Scrambled Bugs 21", names)
-        self.assertTrue(all(x.get("enabled",True) for x in data["entries"]))
+        # Only an owner-disabled row that stays installed (keep_installed) with a reason may be off.
+        self.assertTrue(all(x.get("enabled",True) or
+                            (x.get("keep_installed") is True and x.get("disabled_reason"))
+                            for x in data["entries"]))
 
     def test_keep_disabled_rule_drops_matching_entries(self):
         from fixture import modops

@@ -411,6 +411,10 @@ def read_catalogue(ctx: Context):
                 print(f"[plan] skipping mod {entry['name']}: requirement not enabled")
         skipped_names = {e["name"].casefold() for e in skipped}
         rows = [e for e in rows if e["name"].casefold() not in skipped_names]
+    import modops_add as _add
+    for group, why, names in _add.exclusive_conflicts(ctx.rules, rows):
+        raise ModopsError("exclusive group " + group + ": " + ", ".join(names) +
+                          " are enabled together; " + why)
     rows.sort(key=lambda e: (int(e.get("priority", 0)), e["name"].casefold()))
     if getattr(ctx, "_texture_tier", None):
         apply_texture_variants(ctx, rows)  # go only; in memory, never written
@@ -3688,7 +3692,7 @@ def write_profile(ctx: Context, entries):
         catalog = load_json(ctx.catalogue)
         present = {name.casefold() for name in available}
         future_by_category = {}
-        for entry in future_size_entries(ctx, catalog):
+        for entry in [*future_size_entries(ctx, catalog), *_kept_disabled_entries(ctx)]:
             name = entry["name"]
             if (name.casefold() not in present and
                     (ctx.mo2 / "mods" / name).is_dir()):
@@ -7560,6 +7564,20 @@ def retire_stale_owned_mods(ctx, victims):
     return names
 
 
+def _kept_disabled_entries(ctx):
+    """Catalogue rows the owner disabled but asked to keep installed (keep_installed).
+
+    Such a mod stays on disk, is listed disabled in modlist.txt and contributes no
+    plugin to plugins.txt. A plain enabled=false row keeps the original prune."""
+    try:
+        catalog = load_json(ctx.catalogue) if ctx.catalogue.is_file() else {}
+    except (OSError, ValueError):
+        return []
+    return [e for e in catalog.get("entries", [])
+            if isinstance(e, dict) and e.get("enabled", True) is False
+            and e.get("keep_installed") is True and isinstance(e.get("name"), str)]
+
+
 def _prune_plan(ctx, entries, archives):
     import modops_worldqa
     from modops_translate import FILL_MOD
@@ -7577,9 +7595,10 @@ def _prune_plan(ctx, entries, archives):
         from modops_size import future_size_entries
         future = future_size_entries(ctx, load_json(ctx.catalogue))
         keep.update(e["name"].casefold() for e in future)
-        all_catalogue_entries = list(entries) + future
+        all_catalogue_entries = list(entries) + future + _kept_disabled_entries(ctx)
     else:
         all_catalogue_entries = entries
+    keep.update(e["name"].casefold() for e in _kept_disabled_entries(ctx))
     grass_output = _configured_grass_output(ctx)
     if grass_output:
         keep.add(grass_output.casefold())

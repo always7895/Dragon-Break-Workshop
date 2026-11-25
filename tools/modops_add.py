@@ -435,6 +435,61 @@ def _exclusive(catalogue, rules, modid, *, name="", category=""):
     return None, []
 
 
+def _exclusive_hard(rules, group, modid):
+    """True when a hard group names this exact Nexus mod (a declared incompatibility)."""
+    for item in rules.get("exclusive_groups", []) if isinstance(rules, dict) else []:
+        if (isinstance(item, dict) and item.get("group") == group and item.get("hard") is True
+                and type(modid) is int and modid in item.get("modids", ())):
+            return True
+    return False
+
+
+def hard_opposite(rules, rows, modid):
+    """(group, names): enabled rows on a hard side opposite the one holding modid."""
+    if type(modid) is not int:
+        return None, []
+    for item in rules.get("exclusive_groups", []) if isinstance(rules, dict) else []:
+        sides = item.get("hard_sides") if isinstance(item, dict) else None
+        if not isinstance(sides, list) or item.get("hard") is not True:
+            continue
+        own = [s for s in sides if isinstance(s, list) and modid in s]
+        if not own:
+            continue
+        other = {x for s in sides if isinstance(s, list) and s is not own[0]
+                 for x in s if type(x) is int}
+        names = [r.get("name") for r in rows if isinstance(r, dict)
+                 and r.get("enabled", True) and r.get("modid") in other]
+        if names:
+            return item.get("group", "exclusive"), names
+    return None, []
+
+
+def exclusive_conflicts(rules, rows):
+    """Hard exclusive groups with enabled rows on two or more declared sides.
+
+    Group item ``hard_sides`` is a list of Nexus mod id lists; one enabled row
+    on each of two sides is an incompatible pair. Returns (group, reason, names).
+    """
+    found = []
+    for item in rules.get("exclusive_groups", []) if isinstance(rules, dict) else []:
+        if not isinstance(item, dict) or item.get("hard") is not True:
+            continue
+        sides = item.get("hard_sides")
+        if not isinstance(sides, list):
+            continue
+        hit = []
+        for side in sides:
+            ids = {x for x in side if type(x) is int} if isinstance(side, list) else set()
+            names = [r.get("name") for r in rows
+                     if isinstance(r, dict) and r.get("enabled", True) and r.get("modid") in ids]
+            if names:
+                hit.append(names)
+        if len(hit) >= 2:
+            found.append((item.get("group", "exclusive"), item.get("reason", ""),
+                          [n for names in hit for n in names]))
+    return found
+
+
 def _reason(row, message, verdict=None):
     # Critical requirements are never hidden by the five-reason UI limit.
     blocking = row.setdefault("blocking", [])
@@ -578,7 +633,12 @@ def screen_one(url, catalogue, *, nexus=nexus_metadata, github=github_metadata,
             category=info.get("category") or info.get("categories") or "")
         if prior:
             _reason(result, "exclusive " + str(group) + ": replaces " +
-                    ", ".join(prior), "REVIEW")
+                    ", ".join(prior),
+                    "REJECT" if _exclusive_hard(rules, group, modid) else "REVIEW")
+        opposite_group, opposite = hard_opposite(rules, entries, modid)
+        if opposite:
+            _reason(result, "exclusive " + str(opposite_group) + ": incompatible with " +
+                    ", ".join(opposite[:5]), "REJECT")
         existing_plugins = {p.casefold() for e in entries for p in e.get("plugins", [])
                             if isinstance(p, str)}
         collision = [p for p in manifest["plugins"] if p.casefold() in existing_plugins]

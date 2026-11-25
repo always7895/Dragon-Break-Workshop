@@ -234,6 +234,26 @@
         "Nemesis",
         "Pandora Behaviour Engine"
       ]
+    },
+    {
+      "group": "alternate-start",
+      "hard": true,
+      "reason": "LOOT masterlist inc: AlternatePerspective.esp is incompatible with alternate start - live another life.esp",
+      "modids": [
+        50307,
+        272
+      ],
+      "hard_sides": [
+        [
+          50307
+        ],
+        [
+          272,
+          4939
+        ]
+      ],
+      "match_words": "\\b(?:alternate start|live another life)\\b(?!.*\\bextension\\b)",
+      "category_words": "(?!)"
     }
   ],
   "provided_requirements": {
