@@ -123,6 +123,40 @@ class ArchiveSafetySmoke(unittest.TestCase):
                                  {p.name for p in next(self.out.iterdir()).iterdir()})
                 shutil.rmtree(self.out)
 
+    def test_zip_with_unsupported_compression_uses_seven_zip(self):
+        self.make_zip(['Meshes/x.nif'])
+        members = 'Path = Meshes\\x.nif\nFolder = -\n\n'
+        seven = self.root / '7z.exe'
+        seven.touch()
+        calls = []
+
+        def run(command, **kwargs):
+            calls.append(command[1])
+            if command[1] == 'x':
+                stage = Path(next(a[2:] for a in command if a.startswith('-o')))
+                (stage / 'Meshes').mkdir()
+                (stage / 'Meshes' / 'x.nif').write_bytes(b'content')
+                return SimpleNamespace(returncode=0, stdout='', stderr='')
+            return SimpleNamespace(returncode=0, stdout=self.seven_listing(members), stderr='')
+
+        unsupported = mock.patch.object(modops.zipfile.ZipFile, 'open',
+                                        side_effect=NotImplementedError('That compression method is not supported'))
+        with unsupported, mock.patch.object(modops.subprocess, 'run', side_effect=run):
+            modops.extract(self.archive, self.out, seven)
+        self.assertEqual(['l', 'x'], calls)
+        self.assertEqual(b'content', (self.out / 'Meshes' / 'x.nif').read_bytes())
+        # The listing preflight still applies on this path.
+        shutil.rmtree(self.out)
+        bad = self.seven_listing('Path = NUL.txt\nFolder = -\n\n')
+        with unsupported, mock.patch.object(modops.subprocess, 'run', return_value=SimpleNamespace(
+                returncode=0, stdout=bad, stderr='')):
+            with self.assertRaises(modops.ModopsError):
+                modops.extract(self.archive, self.out, seven)
+        self.assertFalse(self.out.exists())
+        # Without 7-Zip the failure is a ModopsError, never NotImplementedError.
+        with unsupported, self.assertRaises(modops.ModopsError):
+            modops.extract(self.archive, self.out, None)
+
     def test_seven_zip_case_variant_files_and_collisions_fail(self):
         for members in ('Path = a\nFolder = -\n\nPath = A\nFolder = -\n\n',
                         'Path = a\nFolder = -\n\nPath = A\\b\nFolder = -\n\n',

@@ -1,5 +1,6 @@
 import hashlib
 import os
+import shutil
 import unittest
 import zipfile
 import struct
@@ -1186,12 +1187,52 @@ class FomodRuntimeSmoke(FakeMO2, unittest.TestCase):
             modops.assemble_fomod(src, target, {}, self.entry("Wrong Runtime"))
         self.assertEqual([], list(target.iterdir()))
 
-    def test_fomod_inactive_dependency_means_not_active(self):
+    def test_fomod_inactive_dependency_means_installed_but_not_active(self):
         from xml.etree import ElementTree
-        deps = ElementTree.fromstring(
-            "<dependencies><fileDependency file='Data/Example.esp' state='Inactive'/></dependencies>")
-        self.assertTrue(modops._fomod_deps(deps, {}, lambda _file: False))
-        self.assertFalse(modops._fomod_deps(deps, {}, lambda _file: True))
+        def deps(state):
+            return ElementTree.fromstring(
+                "<dependencies><fileDependency file='Data/Example.esp' state='%s'/></dependencies>" % state)
+        absent, disabled, enabled = (lambda _f: False), (lambda _f: True), (lambda _f: True)
+        # Absent everywhere: neither active nor inactive, but Missing.
+        self.assertFalse(modops._fomod_deps(deps("Active"), {}, absent, absent))
+        self.assertFalse(modops._fomod_deps(deps("Inactive"), {}, absent, absent))
+        self.assertTrue(modops._fomod_deps(deps("Missing"), {}, absent, absent))
+        # Installed in a disabled mod folder.
+        self.assertTrue(modops._fomod_deps(deps("Inactive"), {}, absent, disabled))
+        self.assertFalse(modops._fomod_deps(deps("Missing"), {}, absent, disabled))
+        # Active.
+        self.assertTrue(modops._fomod_deps(deps("Active"), {}, enabled, enabled))
+        self.assertFalse(modops._fomod_deps(deps("Inactive"), {}, enabled, enabled))
+        self.assertFalse(modops._fomod_deps(deps("Missing"), {}, enabled, enabled))
+        # Without an installed callback it defaults to the active one.
+        self.assertFalse(modops._fomod_deps(deps("Inactive"), {}, absent))
+        self.assertTrue(modops._fomod_deps(deps("Missing"), {}, absent))
+
+    def test_fomod_active_or_inactive_pattern_needs_the_file_installed(self):
+        xml = ("<config><installSteps><installStep name='S'><optionalFileGroups>"
+               "<group name='Patches' type='SelectAtMostOne'><plugins>"
+               "<plugin name='First'><files><file source='A/first.txt' destination='first.txt'/></files>"
+               "<typeDescriptor><dependencyType><defaultType name='Optional'/><patterns><pattern>"
+               "<dependencies operator='Or'><fileDependency file='X.esp' state='Active'/>"
+               "<fileDependency file='X.esp' state='Inactive'/></dependencies>"
+               "<type name='Recommended'/></pattern></patterns></dependencyType></typeDescriptor></plugin>"
+               "<plugin name='Second'><files><file source='B/second.txt' destination='second.txt'/></files>"
+               "<typeDescriptor><dependencyType><defaultType name='Optional'/><patterns><pattern>"
+               "<dependencies operator='Or'><fileDependency file='Y.esp' state='Active'/>"
+               "<fileDependency file='Y.esp' state='Inactive'/></dependencies>"
+               "<type name='Recommended'/></pattern></patterns></dependencyType></typeDescriptor></plugin>"
+               "</plugins></group></optionalFileGroups></installStep></installSteps></config>")
+        folders = {"A": {"first.txt": b"1"}, "B": {"second.txt": b"2"}}
+        def run(active, installed, name):
+            src, target = self._fomod(xml, folders)
+            return modops.assemble_fomod(src, target, {}, self.entry(name),
+                                         active_file=lambda rel: rel in active,
+                                         installed_file=lambda rel: rel in installed)
+        # X absent everywhere, Y active: only Y's option is Recommended.
+        self.assertEqual(["Patches / Second"], run({"Y.esp"}, {"Y.esp"}, "Absent"))
+        shutil.rmtree(self.base / "src"); shutil.rmtree(self.base / "out")
+        # X present only in a disabled mod: its option is Recommended and comes first.
+        self.assertEqual(["Patches / First"], run({"Y.esp"}, {"X.esp", "Y.esp"}, "Disabled"))
 
     def test_updated_dll_with_same_name_must_prove_itself(self):
         from modops_stability import skse_scan

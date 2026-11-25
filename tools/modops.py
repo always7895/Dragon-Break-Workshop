@@ -770,8 +770,21 @@ def _seven_zip_members(listing):
     return result
 
 
+def _zip_methods_supported(archive: Path) -> bool:
+    """False when Python's zipfile cannot decompress some member (e.g. Deflate64)."""
+    with zipfile.ZipFile(archive) as z:
+        for info in z.infolist():
+            if info.is_dir():
+                continue
+            try:
+                z.open(info).close()
+            except NotImplementedError:
+                return False
+    return True
+
+
 def extract(archive: Path, out: Path, seven_zip=None):
-    if archive.suffix.lower() == ".zip":
+    if archive.suffix.lower() == ".zip" and _zip_methods_supported(archive):
         with zipfile.ZipFile(archive) as z:
             entries, infos = [], []
             for info in z.infolist():
@@ -803,7 +816,7 @@ def extract(archive: Path, out: Path, seven_zip=None):
                         shutil.copyfileobj(source, dest)
         return
     if not seven_zip or not Path(seven_zip).is_file():
-        raise ModopsError("7-Zip is required to extract 7z/rar archives")
+        raise ModopsError("7-Zip is required to extract 7z/rar archives and zips with unsupported compression")
     listing = subprocess.run([str(seven_zip), "l", "-slt", "-sccUTF-8", "--", str(archive)],
                              capture_output=True, encoding="utf-8", errors="strict", timeout=600, creationflags=NO_WINDOW)
     # Windows communicate may lose a decoding error in its reader thread,
@@ -952,7 +965,8 @@ def _fomod_ordered(parent, tag):
     return sorted(items, key=lambda n: n.get("name", "").casefold(), reverse=(order == "Descending"))
 
 
-def _fomod_deps(node, flags, active_file):
+def _fomod_deps(node, flags, active_file, installed_file=None):
+    installed_file = installed_file or active_file
     if node is None:
         return True
     if node.tag != "dependencies":
@@ -964,9 +978,16 @@ def _fomod_deps(node, flags, active_file):
         if tag == "flagDependency":
             results.append(flags.get(child.get("flag", ""), "") == (child.get("value") or ""))
         elif tag == "fileDependency":
-            present = bool(active_file(child.get("file", "")))
+            rel = child.get("file", "")
             state = child.get("state", "Active")
-            results.append(present if state == "Active" else (not present if state in ("Missing", "Inactive") else False))
+            if state == "Active":
+                results.append(bool(active_file(rel)))
+            elif state == "Inactive":  # installed but not active
+                results.append(bool(installed_file(rel)) and not active_file(rel))
+            elif state == "Missing":  # not installed at all
+                results.append(not installed_file(rel))
+            else:
+                results.append(False)
         elif tag == "gameDependency":
             results.append(GAME_VERSION >= _version_tuple(child.get("version")))
         elif tag in ("foseDependency", "skseDependency", "scriptExtenderDependency"):
@@ -974,13 +995,13 @@ def _fomod_deps(node, flags, active_file):
         elif tag == "fommDependency":
             results.append(True)
         elif tag == "dependencies":
-            results.append(_fomod_deps(child, flags, active_file))
+            results.append(_fomod_deps(child, flags, active_file, installed_file))
     if not results:
         return True
     return any(results) if node.get("operator", "And") == "Or" else all(results)
 
 
-def _fomod_type(plugin, flags, active_file):
+def _fomod_type(plugin, flags, active_file, installed_file=None):
     descriptor = plugin.find("typeDescriptor")
     if descriptor is None:
         return "Optional"
@@ -990,7 +1011,7 @@ def _fomod_type(plugin, flags, active_file):
     dependency = descriptor.find("dependencyType")
     if dependency is not None:
         for pattern in dependency.findall("patterns/pattern"):
-            if _fomod_deps(pattern.find("dependencies"), flags, active_file):
+            if _fomod_deps(pattern.find("dependencies"), flags, active_file, installed_file):
                 kind = pattern.find("type")
                 return kind.get("name", "Optional") if kind is not None else "Optional"
         default = dependency.find("defaultType")
@@ -1042,6 +1063,20 @@ def fomod_file_active(ctx: Context, rel: str):
         if line[:1] == "+" and (ctx.mo2 / "mods" / line[1:] / rel).exists():
             return True
     return False
+
+
+def fomod_file_installed(ctx: Context, rel: str):
+    """A FOMOD fileDependency: the file is in game Data or in ANY mod folder, enabled or not."""
+    rel = _fomod_path(rel)
+    if not rel:
+        return False
+    rel = archive_member(rel)
+    if ctx.game and (ctx.game / "Data" / rel).exists():
+        return True
+    mods = ctx.mo2 / "mods"
+    if not mods.is_dir():
+        return False
+    return any((folder / rel).exists() for folder in mods.iterdir() if folder.is_dir())
 
 
 def install_rule_inputs(rules: dict, entry: dict):
@@ -1133,7 +1168,8 @@ def read_fomod_xml(path: Path):
         raise ModopsError(f"{Path(path).name}: invalid FOMOD XML: {exc}") from exc
 
 
-def assemble_fomod(extracted: Path, target: Path, rules: dict, entry: dict, active_file=None):
+def assemble_fomod(extracted: Path, target: Path, rules: dict, entry: dict, active_file=None,
+                   installed_file=None):
     root = normalize_root(extracted)
     configs = [p for p in root.rglob("ModuleConfig.xml")
                if p.parent.name.lower() == "fomod"]
@@ -1185,7 +1221,8 @@ def assemble_fomod(extracted: Path, target: Path, rules: dict, entry: dict, acti
               for p in inputs.get("fomod_preferences", [])]
     flags = {}
     active_file = active_file or (lambda rel: False)
-    if not _fomod_deps(doc.find("moduleDependencies"), flags, active_file):
+    installed_file = installed_file or active_file
+    if not _fomod_deps(doc.find("moduleDependencies"), flags, active_file, installed_file):
         raise ModopsError(f"{entry['name']}: FOMOD moduleDependencies not met")
     sequence = {id(node): index for index, node in enumerate(doc.iter())}
     pending = {}
@@ -1218,7 +1255,7 @@ def assemble_fomod(extracted: Path, target: Path, rules: dict, entry: dict, acti
     steps = _fomod_ordered(steps_node, "installStep") if steps_node is not None else []
     for step in steps:
         visible = step.find("visible")
-        if visible is not None and not _fomod_deps(visible, flags, active_file):
+        if visible is not None and not _fomod_deps(visible, flags, active_file, installed_file):
             continue
         step_name = step.get("name", "")
         groups_node = step.find("optionalFileGroups")
@@ -1227,7 +1264,7 @@ def assemble_fomod(extracted: Path, target: Path, rules: dict, entry: dict, acti
             choices = _fomod_ordered(plugins_node, "plugin") if plugins_node is not None else []
             kind = group.get("type", "SelectExactlyOne")
             group_name = group.get("name", "")
-            types = {id(c): _fomod_type(c, flags, active_file) for c in choices}
+            types = {id(c): _fomod_type(c, flags, active_file, installed_file) for c in choices}
             option_types.update(types)
             usable = [c for c in choices if types[id(c)] != "NotUsable"]
             required = [c for c in usable if types[id(c)] == "Required"]
@@ -1263,12 +1300,12 @@ def assemble_fomod(extracted: Path, target: Path, rules: dict, entry: dict, acti
     conditional = doc.find("conditionalFileInstalls")
     if conditional is not None:
         for pattern in conditional.findall("patterns/pattern"):
-            if _fomod_deps(pattern.find("dependencies"), flags, active_file):
+            if _fomod_deps(pattern.find("dependencies"), flags, active_file, installed_file):
                 queue_files(pattern.find("files"))
     for choice in doc.findall(".//optionalFileGroups/group/plugins/plugin"):
         choice_type = option_types.get(id(choice))
         if choice_type is None:
-            choice_type = _fomod_type(choice, flags, active_file)
+            choice_type = _fomod_type(choice, flags, active_file, installed_file)
         for node in choice.findall("files/*"):
             always = node.get("alwaysInstall", "false").casefold() == "true"
             if always or (choice_type != "NotUsable" and
@@ -1858,7 +1895,8 @@ def install_one(ctx: Context, entry: dict, archive: Path, *, expected_sha256=Non
         extract(archive, unpacked, ctx.seven_zip)
         staged.mkdir()
         choices = assemble_fomod(unpacked, staged, ctx.rules, entry,
-                                 active_file=lambda rel: fomod_file_active(ctx, rel))
+                                 active_file=lambda rel: fomod_file_active(ctx, rel),
+                                 installed_file=lambda rel: fomod_file_installed(ctx, rel))
         excluded = _remove_excluded_files(staged, entry)
         transformed = _apply_install_transform(staged, entry)
         esl_clears = apply_declared_esl_flag_clears(staged, ctx.rules, entry)
