@@ -1,10 +1,11 @@
-"""P3-T11: leveled-list merge ("ModOps - Leveled List Merge.esp"), offline fixtures."""
+"""P3-T11 leveled-list merge rules, now written into "ModOps - Conflict Patch.esp" (T12g); offline fixtures."""
 import struct
 import unittest
 from unittest import mock
 
 from fixture import FakeMO2, modops
 import modops_conflicts as conflicts
+import modops_conflict_patch as cp
 import modops_leveled as lv
 import modops_translate as tr
 import test_smoke_translate as _x
@@ -260,34 +261,34 @@ class Generation(Env, unittest.TestCase):
         sky = [(1, 0x000900, 1)]
         self.two_mods(sky, sky + [(2, 0x000901, 1)], sky + [(3, 0x000902, 1)])
         self.profile(["ModB", "ModA"], ["A.esp", "B.esp"])
-        self.target = self.mo2 / "mods" / lv.MOD_NAME / lv.OUTPUT_NAME
+        self.target = self.mo2 / "mods" / cp.MOD_NAME / cp.OUTPUT_NAME
 
     def run_merge(self):
         with mock.patch.object(modops, "BASE_MASTERS", (SKY,)):
-            return modops.generate_leveled_merge(self.ctx)
+            return modops.generate_conflict_patch(self.ctx)
 
     def test_generate_registers_rows_and_owner(self):
         self.assertEqual("GENERATED", self.run_merge()["status"])
         self.assertTrue(self.target.is_file())
         plugins = (self.ctx.profile_dir / "plugins.txt").read_text(encoding="utf-8").splitlines()
-        self.assertEqual("*" + lv.OUTPUT_NAME, plugins[-1])
-        self.assertEqual(lv.OUTPUT_NAME, (self.ctx.profile_dir / "loadorder.txt")
+        self.assertEqual("*" + cp.OUTPUT_NAME, plugins[-1])
+        self.assertEqual(cp.OUTPUT_NAME, (self.ctx.profile_dir / "loadorder.txt")
                          .read_text(encoding="utf-8").splitlines()[-1])
-        self.assertEqual("+" + lv.MOD_NAME, (self.ctx.profile_dir / "modlist.txt")
+        self.assertEqual("+" + cp.MOD_NAME, (self.ctx.profile_dir / "modlist.txt")
                          .read_text(encoding="utf-8").splitlines()[1])
         owners = conflicts.generator_owners(self.mo2 / "mods")
-        self.assertIn(lv.MOD_NAME, owners[lv.OUTPUT_NAME.casefold()])
+        self.assertIn(cp.MOD_NAME, owners[cp.OUTPUT_NAME.casefold()])
         self.assertEqual([], conflicts.generator_ownership_problems(
             self.mo2, conflicts.ordered_mods(self.ctx.profile_dir)))
 
     def test_unchanged_fingerprint_does_not_rerun(self):
         self.assertEqual("GENERATED", self.run_merge()["status"])
         before = self.target.read_bytes()
-        with mock.patch.object(lv, "analyse", side_effect=AssertionError("must not rerun")):
+        with mock.patch.object(cp, "run", side_effect=AssertionError("must not rerun")):
             self.assertEqual("CURRENT", self.run_merge()["status"])
         self.assertEqual(before, self.target.read_bytes())
         plugins = (self.ctx.profile_dir / "plugins.txt").read_text(encoding="utf-8").splitlines()
-        self.assertEqual(1, sum(p.lstrip("*") == lv.OUTPUT_NAME for p in plugins))
+        self.assertEqual(1, sum(p.lstrip("*") == cp.OUTPUT_NAME for p in plugins))
 
     def test_generated_plugins_after_the_merge_do_not_trigger_a_rebuild(self):
         self.assertEqual("GENERATED", self.run_merge()["status"])
@@ -300,7 +301,7 @@ class Generation(Env, unittest.TestCase):
         modlist = self.ctx.profile_dir / "modlist.txt"
         modlist.write_text(modlist.read_text(encoding="utf-8")
                            + "".join("+" + n[:-4] + chr(10) for n in names), encoding="utf-8")
-        with mock.patch.object(lv, "analyse", side_effect=AssertionError("must not rerun")):
+        with mock.patch.object(cp, "run", side_effect=AssertionError("must not rerun")):
             self.assertEqual("CURRENT", self.run_merge()["status"])
 
     def test_changed_plugin_set_reruns(self):
@@ -315,14 +316,14 @@ class Generation(Env, unittest.TestCase):
 
     def test_scale_switch_off_retires_output(self):
         self.run_merge()
-        self.ctx.catalogue.write_text('{"entries": [], "scale": {"leveled_list_merge": false}}',
+        self.ctx.catalogue.write_text('{"entries": [], "scale": {"conflict_patch": false}}',
                                       encoding="utf-8")
         self.assertEqual("DISABLED", self.run_merge()["status"])
-        self.assertFalse((self.mo2 / "mods" / lv.MOD_NAME).exists())
-        self.assertNotIn(lv.OUTPUT_NAME, (self.ctx.profile_dir / "plugins.txt").read_text(encoding="utf-8"))
+        self.assertFalse((self.mo2 / "mods" / cp.MOD_NAME).exists())
+        self.assertNotIn(cp.OUTPUT_NAME, (self.ctx.profile_dir / "plugins.txt").read_text(encoding="utf-8"))
 
     def test_foreign_folder_is_not_overwritten(self):
-        folder = self.mo2 / "mods" / lv.MOD_NAME
+        folder = self.mo2 / "mods" / cp.MOD_NAME
         folder.mkdir(parents=True)
         (folder / "other.esp").write_bytes(b"x")
         with self.assertRaises(modops.ModopsError):
@@ -330,8 +331,8 @@ class Generation(Env, unittest.TestCase):
         self.assertTrue((folder / "other.esp").is_file())
 
     def test_go_wrapper_never_raises(self):
-        with mock.patch.object(modops, "generate_leveled_merge", side_effect=ValueError("boom")):
-            self.assertEqual("FAILED", modops.go_leveled_merge(self.ctx)["status"])
+        with mock.patch.object(modops, "generate_conflict_patch", side_effect=ValueError("boom")):
+            self.assertEqual("FAILED", modops.go_conflict_patch(self.ctx)["status"])
 
 
 if __name__ == "__main__":

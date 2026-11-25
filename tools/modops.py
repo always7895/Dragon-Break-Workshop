@@ -4330,7 +4330,7 @@ def generate(ctx: Context, entries):
             touched = True
     missing_prebuilt = [e["name"] for e in entries
                         if e.get("kind") == "generated"
-                        and not any(x in e["name"].casefold() for x in ("pandora", "pgpatcher", "leveled list merge"))
+                        and not any(x in e["name"].casefold() for x in ("pandora", "pgpatcher", "leveled list merge", "conflict patch"))
                         and not (ctx.mo2 / "mods" / e["name"]).is_dir()]
     if missing_prebuilt:
         print("[generate] prebuilt external outputs not present: " + ", ".join(missing_prebuilt))
@@ -5132,31 +5132,32 @@ def run_scale_command(args):
     return 0
 
 
-def _leveled_rows(ctx, present):
-    """Make the profile rows of the leveled-list merge match `present`: its mod row at the top of
-    modlist.txt and its plugin last in plugins.txt/loadorder.txt, or all of them removed.
-    A mod row the owner disabled stays disabled and then carries no plugin rows."""
-    import modops_leveled as lv
-    name, plugin = lv.MOD_NAME.casefold(), lv.OUTPUT_NAME.casefold()
+def _conflict_patch_rows(ctx, plugins):
+    """Make the profile rows of the conflict patch match `plugins` (its part plugin names): the mod
+    row at the top of modlist.txt and the plugins last in plugins.txt/loadorder.txt, or all of them
+    removed. A mod row the owner disabled stays disabled and then carries no plugin rows."""
+    import modops_conflict_patch as cp
+    name = cp.MOD_NAME.casefold()
     profile = ctx.profile_dir
     modlist = profile / "modlist.txt"
     rows = modlist.read_text(encoding="utf-8-sig").splitlines() if modlist.is_file() else []
     is_mine = lambda line: line[:1] in "+-" and line[1:].strip().casefold() == name
     mine = [line for line in rows if is_mine(line)]
     mod_rows = [line for line in rows if not is_mine(line)]
-    enabled = present and (not mine or mine[0].startswith("+"))
-    if present:
+    enabled = bool(plugins) and (not mine or mine[0].startswith("+"))
+    if plugins:
         top = next((i for i, line in enumerate(mod_rows) if not line.startswith("#")), len(mod_rows))
-        mod_rows.insert(top, mine[0] if mine else "+" + lv.MOD_NAME)
+        mod_rows.insert(top, mine[0] if mine else "+" + cp.MOD_NAME)
     updates = {"modlist.txt": mod_rows}
+    ours = {p.casefold() for p in plugins} | {cp.part_name(n).casefold() for n in range(1, 33)}
     for filename, star in (("plugins.txt", "*"), ("loadorder.txt", "")):
         path = profile / filename
         lines = path.read_text(encoding="utf-8-sig").splitlines() if path.is_file() else []
         kept = [line for line in lines
                 if not (line.strip() and not line.lstrip().startswith("#")
-                        and line.strip().lstrip("*").strip().casefold() == plugin)]
+                        and line.strip().lstrip("*").strip().casefold() in ours)]
         if enabled:
-            kept.append(star + lv.OUTPUT_NAME)
+            kept.extend(star + p for p in plugins)
         updates[filename] = kept
     for filename, lines in updates.items():
         text = "\n".join(lines) + "\n"
@@ -5166,51 +5167,113 @@ def _leveled_rows(ctx, present):
     return enabled
 
 
-def generate_leveled_merge(ctx, entries=None):
-    """Write "ModOps - Leveled List Merge.esp": leveled-list entries added by several mods survive.
-
-    Runs in go after LOOT and before the CHT fill. The plugin is rebuilt only when the input
-    fingerprint (enabled plugin set and order) changes; the mod folder is generator-owned
-    (receipt .modops-generate.json). scale.leveled_list_merge in the catalogue turns it off.
-    """
-    import modops_conflicts as conflicts
+def retire_leveled_merge(ctx):
+    """Migration: the old "ModOps - Leveled List Merge" mod and plugin are replaced by the conflict
+    patch. Its owned folder is removed through a snapshot and its profile rows dropped; a folder
+    without the old receipt is left alone."""
     import modops_leveled as lv
+    folder = ctx.mo2 / "mods" / lv.MOD_NAME
+    plugin = lv.OUTPUT_NAME.casefold()
+    profile = ctx.profile_dir
+    rows_present = False
+    for filename in ("modlist.txt", "plugins.txt", "loadorder.txt"):
+        path = profile / filename
+        if path.is_file() and any(
+                line.strip().lstrip("+-*").strip().casefold() in (lv.MOD_NAME.casefold(), plugin)
+                for line in path.read_text(encoding="utf-8-sig").splitlines()):
+            rows_present = True
+    owned = False
+    if folder.is_dir() and not folder.is_symlink():
+        try:
+            receipt = load_json(folder / lv.RECEIPT_NAME)
+            owned = receipt.get("schema") == lv.RECEIPT_SCHEMA and receipt.get("mod") == lv.MOD_NAME
+        except (OSError, ValueError, AttributeError):
+            owned = False
+        if not owned:
+            print(f"[conflict-patch] {lv.MOD_NAME} is not an owned folder; left in place")
+    if not owned and not rows_present:
+        return False
+    if owned:
+        snapshot(ctx, mods=[lv.MOD_NAME])
+        _rmtree(folder)
+    for filename in ("modlist.txt", "plugins.txt", "loadorder.txt"):
+        path = profile / filename
+        if not path.is_file():
+            continue
+        lines = path.read_text(encoding="utf-8-sig").splitlines()
+        target = lv.MOD_NAME.casefold() if filename == "modlist.txt" else plugin
+        kept = [line for line in lines
+                if not (line.strip() and not line.lstrip().startswith("#")
+                        and line.strip().lstrip("+-*").strip().casefold() == target)]
+        if kept != lines:
+            write_text(path, "\n".join(kept) + "\n")
+    for stale in ("modops-leveled-hashes.json", "modops-leveled-merge.json"):
+        try:
+            (profile / stale).unlink()
+        except OSError:
+            pass
+    print(f"[conflict-patch] retired the old {lv.MOD_NAME} mod and plugin")
+    return True
+
+
+def generate_conflict_patch(ctx, entries=None):
+    """Write "ModOps - Conflict Patch.esp" (numbered parts when it outgrows one plugin).
+
+    Runs in go after the final LOOT and before the CHT fill. It forwards what Bash Tags, rule (a) and
+    pure additions say should survive a conflict and merges leveled lists. The plugin is rebuilt only
+    when the fingerprint (masterlist sha256, active plugins with sha256, rules version, scale switch)
+    changes; the mod folder is generator-owned (receipt .modops-generate.json).
+    scale.conflict_patch in the catalogue turns it off.
+    """
+    import modops_bashtags as bt
+    import modops_conflict_patch as cp
+    import modops_conflicts as conflicts
     import modops_translate as tr
     catalogue = load_json(ctx.catalogue) if getattr(ctx, "catalogue", None) and ctx.catalogue.is_file() else {}
     scale = catalogue.get("scale", {}) if isinstance(catalogue, dict) else {}
-    switch = scale.get("leveled_list_merge", True) if isinstance(scale, dict) else True
-    output = ctx.mo2 / "mods" / lv.MOD_NAME
+    switch = scale.get("conflict_patch", True) if isinstance(scale, dict) else True
+    output = ctx.mo2 / "mods" / cp.MOD_NAME
     receipt = {}
     if output.exists() or output.is_symlink():
         if output.is_symlink() or not output.is_dir():
-            raise ModopsError(f"{lv.MOD_NAME}: output is not an owned directory")
+            raise ModopsError(f"{cp.MOD_NAME}: output is not an owned directory")
         try:
-            receipt = load_json(output / lv.RECEIPT_NAME)
+            receipt = load_json(output / cp.RECEIPT_NAME)
         except (OSError, ValueError):
-            raise ModopsError(f"{lv.MOD_NAME}: refusing to overwrite a non-owned folder")
-        if receipt.get("schema") != lv.RECEIPT_SCHEMA or receipt.get("mod") != lv.MOD_NAME:
-            raise ModopsError(f"{lv.MOD_NAME}: refusing to overwrite a non-owned folder")
+            raise ModopsError(f"{cp.MOD_NAME}: refusing to overwrite a non-owned folder")
+        if receipt.get("schema") != cp.RECEIPT_SCHEMA or receipt.get("mod") != cp.MOD_NAME:
+            raise ModopsError(f"{cp.MOD_NAME}: refusing to overwrite a non-owned folder")
     if getattr(ctx, "dry", False):
-        print("[leveled] dry run; skipped")
+        print("[conflict-patch] dry run; skipped")
         return {"status": "DRY_RUN"}
+    retire_leveled_merge(ctx)
     if switch is False:
         if output.is_dir():
             _rmtree(output)
-        _leveled_rows(ctx, False)
-        print("[leveled] disabled by scale.leveled_list_merge")
+        _conflict_patch_rows(ctx, [])
+        print("[conflict-patch] disabled by scale.conflict_patch")
         return {"status": "DISABLED"}
-    enabled = [m for m in conflicts.ordered_mods(ctx.profile_dir) if m.casefold() != lv.MOD_NAME.casefold()]
+    enabled = [m for m in conflicts.ordered_mods(ctx.profile_dir) if m.casefold() != cp.MOD_NAME.casefold()]
     visible = conflicts.plugin_paths(ctx.mo2, ctx.game, enabled)
-    own = lv.OUTPUT_NAME.casefold()
-    active = [p for p in tr.active_plugins(ctx.profile_dir) if p.casefold() != own]
+    ours = {cp.part_name(n).casefold() for n in range(1, 33)}
+    active = [p for p in tr.active_plugins(ctx.profile_dir) if p.casefold() not in ours]
     names, seen = [], set()
     for plugin in [*BASE_MASTERS, *active]:
         if plugin.casefold() not in seen:
             seen.add(plugin.casefold())
             names.append(plugin)
     order = [p for p in conflicts.effective_load_order(names, visible, implicit=tr._implicit_plugins(ctx))
-             if p.casefold() in visible]
-    cache_file = ctx.profile_dir / "modops-leveled-hashes.json"
+             if p.casefold() in visible and p.casefold() not in ours]
+    masterlist, masterlist_sha = None, None
+    try:
+        from modops_stability import LOOT_MASTERLIST_PIN
+        path = ctx.tools / "loot-data" / "games" / "Skyrim Special Edition" / "masterlist.yaml"
+        if path.is_file():
+            masterlist = bt.load_masterlist(path, LOOT_MASTERLIST_PIN["sha256"])
+            masterlist_sha = masterlist.sha256
+    except (bt.MasterlistError, OSError, ValueError, KeyError) as exc:
+        print(f"[conflict-patch] masterlist not used: {type(exc).__name__}: {exc}")
+    cache_file = ctx.profile_dir / "modops-conflict-patch-hashes.json"
     try:
         hashes = load_json(cache_file) if cache_file.is_file() else {}
     except (OSError, ValueError):
@@ -5218,62 +5281,85 @@ def generate_leveled_merge(ctx, entries=None):
     if not isinstance(hashes, dict):
         hashes = {}
     before = json.dumps(hashes, sort_keys=True)
-    fingerprint = lv.fingerprint(order, visible, cache=hashes)
+    fingerprint = cp.fingerprint(order, visible, masterlist_sha, switch is not False, cache=hashes)
     if json.dumps(hashes, sort_keys=True) != before:
         write_json(cache_file, hashes)
-    target = output / lv.OUTPUT_NAME
+    listed = [p for p in receipt.get("plugins", []) if isinstance(p, str)]
     if receipt.get("fingerprint") == fingerprint:
-        if receipt.get("plugins") == [lv.OUTPUT_NAME] and target.is_file() and \
-                sha256(target) == receipt.get("files", {}).get(lv.OUTPUT_NAME):
-            _leveled_rows(ctx, True)
-            print(f"[leveled] current: {receipt.get('records', 0)} merged list(s)")
+        files = receipt.get("files", {})
+        if listed and all((output / p).is_file() and sha256(output / p) == files.get(p) for p in listed):
+            _conflict_patch_rows(ctx, listed)
+            print(f"[conflict-patch] current: {receipt.get('records', 0)} record(s) in {len(listed)} plugin(s)")
             return {"status": "CURRENT", "records": receipt.get("records", 0)}
         if receipt.get("plugins") == []:
-            _leveled_rows(ctx, False)
-            print("[leveled] current: nothing to merge")
+            _conflict_patch_rows(ctx, [])
+            print("[conflict-patch] current: nothing to patch")
             return {"status": "CURRENT", "records": 0}
-    result = lv.analyse(order, visible)
-    summary = lv.summarize(result)
-    summary["skipped_rows"] = result["skipped"][:50]
-    summary["errors"] = result["errors"][:20]
-    if not result["plan"]:
+    generated = set(conflicts.generator_owners(ctx.mo2 / "mods", mods=enabled)) | set(conflicts.GENERATOR_PLUGIN_NAMES)
+    generated |= {p.casefold() for p in order if p.casefold().startswith("modops - ")}
+    roots = [Path(ctx.game) / "Data"] if getattr(ctx, "game", None) else []
+    roots += [ctx.mo2 / "mods" / m for m in enabled]
+    tagger = cp.Tagger(order, visible, masterlist, cp.FileFacts(roots, getattr(ctx, "game", None)))
+    result = cp.run(order, visible, generated, tagger.tags)
+    summary = cp.summarize(result)
+    owner_type = cp.type_lookup(result["analysis"]["meta"])
+    data_parts = []
+    for number, items in enumerate(result["parts"], 1):
+        data, info = cp.build_plugin(items, order, visible, number)
+        data_parts.append((info["name"], data, info))
+    summary["masters"] = {name: len(info["masters"]) for name, _d, info in data_parts}
+    if not data_parts:
         if output.is_dir():
             _rmtree(output)
         output.mkdir(parents=True)
-        write_json(output / lv.RECEIPT_NAME, {"schema": lv.RECEIPT_SCHEMA, "mod": lv.MOD_NAME,
+        write_json(output / cp.RECEIPT_NAME, {"schema": cp.RECEIPT_SCHEMA, "mod": cp.MOD_NAME,
                                               "fingerprint": fingerprint, "plugins": [], "files": {},
                                               "records": 0, "summary": summary})
-        _leveled_rows(ctx, False)
-        print("[leveled] nothing to merge; no plugin")
+        write_json(ctx.profile_dir / "modops-conflict-patch.json", summary)
+        _conflict_patch_rows(ctx, [])
+        print("[conflict-patch] nothing to patch; no plugin")
         return {"status": "EMPTY", "records": 0}
-    data, info = lv.build_plugin(result["plan"], order, visible)
-    summary.update(written=info["records"], masters=info["masters"], dropped=info["dropped"][:50])
-    if not info["records"]:
-        raise ModopsError("leveled merge could not write any record")
-    with inherited_temp_dir(ctx.mo2, ".modops-lvl-") as temp:
-        staged = Path(temp) / lv.OUTPUT_NAME
-        staged.write_bytes(data)
-        lv.validate_plugin(staged, info["records"], order, visible)
+    with inherited_temp_dir(ctx.mo2, ".modops-cpatch-") as temp:
+        for name, data, info in data_parts:
+            staged = Path(temp) / name
+            staged.write_bytes(data)
+            cp.validate_plugin(staged, info, order, visible, owner_type)
         if output.is_dir():
             _rmtree(output)
         output.mkdir(parents=True)
-        shutil.copy2(staged, target)
-    write_json(output / lv.RECEIPT_NAME, {"schema": lv.RECEIPT_SCHEMA, "mod": lv.MOD_NAME,
-                                          "fingerprint": fingerprint, "plugins": [lv.OUTPUT_NAME],
-                                          "files": {lv.OUTPUT_NAME: sha256(target)},
-                                          "records": info["records"], "summary": summary})
-    _leveled_rows(ctx, True)
-    write_json(ctx.profile_dir / "modops-leveled-merge.json", summary)
-    print(f"[leveled] generated: {info['records']} merged list(s), {len(info['masters'])} master(s)")
-    return {"status": "GENERATED", "records": info["records"]}
+        for name, _data, _info in data_parts:
+            shutil.copy2(Path(temp) / name, output / name)
+    names_out = [name for name, _d, _i in data_parts]
+    records = sum(info["records"] for _n, _d, info in data_parts)
+    write_json(output / cp.RECEIPT_NAME, {"schema": cp.RECEIPT_SCHEMA, "mod": cp.MOD_NAME,
+                                          "fingerprint": fingerprint, "plugins": names_out,
+                                          "files": {n: sha256(output / n) for n in names_out},
+                                          "records": records, "summary": summary})
+    _conflict_patch_rows(ctx, names_out)
+    write_json(ctx.profile_dir / "modops-conflict-patch.json", summary)
+    print(f"[conflict-patch] generated: {records} record(s), {len(names_out)} plugin(s); "
+          f"{summary['skipped']} skipped")
+    return {"status": "GENERATED", "records": records}
 
 
-def go_leveled_merge(ctx, entries=None):
-    """go step: a leveled-merge failure never fails go; the previous plugin (if any) stays."""
+def go_conflict_patch(ctx, entries=None):
+    """go step: a failure warns and deactivates the patch plugins (like Face Forward); go goes on."""
     try:
-        return generate_leveled_merge(ctx, entries)
+        return generate_conflict_patch(ctx, entries)
     except Exception as exc:
-        print(f"[leveled] warning: merge failed: {type(exc).__name__}: {exc}")
+        print(f"[conflict-patch] warning: patch failed: {type(exc).__name__}: {exc}")
+        try:
+            import modops_conflict_patch as cp
+            ours = {cp.part_name(n).casefold() for n in range(1, 33)}
+            plugins = ctx.profile_dir / "plugins.txt"
+            lines = plugins.read_text(encoding="utf-8-sig").splitlines() if plugins.is_file() else []
+            kept = [line.lstrip("*") if line.strip().lstrip("*").strip().casefold() in ours else line
+                    for line in lines]
+            if kept != lines:
+                write_text(plugins, "\n".join(kept) + "\n")
+                print("[conflict-patch] deactivated the conflict patch plugin(s) after the failure")
+        except Exception as err:
+            print(f"[conflict-patch] warning: could not deactivate the plugin(s): {err}")
         return {"status": "FAILED", "reason": str(exc)}
 
 
@@ -7351,8 +7437,8 @@ def run_go(args):
             write_json(ctx.profile_dir/"modops-loot.json",loot)
         require_generator_ownership(ctx)
         require_valid_load_order(ctx)
-        print("[leveled] merge leveled lists after final LOOT")
-        go_leveled_merge(ctx,entries)
+        print("[conflict-patch] forward tagged and carried conflict winners after final LOOT")
+        go_conflict_patch(ctx,entries)
         refresh_grass()
         print("[localize] existing zh-TW and font overlays")
         localize(ctx,entries)
@@ -7588,7 +7674,7 @@ def _prune_plan(ctx, entries, archives):
     # keep it so the exact receipt is reused instead of recreated on every go.
     keep = {e["name"].casefold() for e in entries} | {
         "skse scripts", FILL_MOD.casefold(), FONT_MOD.casefold(), _REPAIR_MOD.casefold(),
-        _FIRST_RUN_MOD.casefold(), "modops - face forward"}
+        _FIRST_RUN_MOD.casefold(), "modops - face forward", "modops - conflict patch"}
     # Preserve only compatible enabled future-tier mods and their owner-clicked
     # Nexus archives; disabled or runtime-filtered entries keep original prune semantics.
     if ctx.catalogue.is_file():

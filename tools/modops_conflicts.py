@@ -480,8 +480,10 @@ GENERATOR_PLUGIN_NAMES = frozenset((
     "npc appearances merged.esp",          # EasyNPC Output
     "pgpatcher.esp", "pg_1.esp",           # PGPatcher Output
     "dyndolod.esp", "dyndolod.esm", "occlusion.esp",  # DynDOLOD Output
-    "modops - leveled list merge.esp",     # ModOps - Leveled List Merge
+    "modops - leveled list merge.esp",     # ModOps - Leveled List Merge (retired by the conflict patch)
     "modops - face forward.esp",           # ModOps - Face Forward
+    "modops - conflict patch.esp",         # ModOps - Conflict Patch
+    *(f"modops - conflict patch {n}.esp" for n in range(2, 33)),   # numbered parts of a large patch
 ))
 GENERATOR_RECEIPTS = (".modops-autogen.json", ".modops-generate.json")
 

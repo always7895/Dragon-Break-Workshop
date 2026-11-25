@@ -188,6 +188,45 @@ def _mast_name(name):
     return name.encode("cp1252") + b"\0"
 
 
+def row_origins(row):
+    """Origin plugins (casefolded) a plan row's written record refers to, its own record included."""
+    keys = {row["key"][0]}
+    for entry in row["entries"]:
+        if entry[0]:
+            keys.add(entry[0][0])
+        if entry[3] and entry[3][0]:
+            keys.add(entry[3][0][0])
+    if row["record"]["lvlg"]:
+        keys.add(row["record"]["lvlg"][0])
+    return keys
+
+
+def row_record(row, fid):
+    """(FormID, record bytes) of one plan row. `fid(key)` maps (origin, object id) to the FormID in
+    the plugin being written. The winner's header is kept except the compressed flag; LLCT is
+    recounted and every LVLO keeps its padding."""
+    record = row["record"]
+    subs = []
+    for tag, payload in record["subs"]:
+        if tag == b"LVLG":
+            payload = struct.pack("<I", fid(record["lvlg"]))
+        subs.append((tag, payload))
+    # LLCT sits before the first entry; the winner's own order is kept for everything else.
+    head = [s for s in subs if s[0] in (b"EDID", b"OBND", b"LVLD", b"LVLF", b"LVLG")]
+    tail = [s for s in subs if s not in head]
+    body = b"".join(_sub(*s) for s in head) + _sub(b"LLCT", bytes([len(row["entries"])]))
+    for ref, level, count, coed, pad in row["entries"]:
+        body += _sub(b"LVLO", struct.pack("<HHIHBB", level, pad[0], fid(ref), count, pad[1], pad[2]))
+        if coed:
+            body += _sub(b"COED", struct.pack("<I8s", fid(coed[0]), coed[1]))
+    body += b"".join(_sub(*s) for s in tail)
+    header = record["header"]
+    new_flags = struct.unpack_from("<I", header, 8)[0] & ~COMPRESSED
+    data = (header[0:4] + struct.pack("<II", len(body), new_flags)
+            + struct.pack("<I", fid(row["key"])) + header[16:24] + body)
+    return fid(row["key"]), data
+
+
 def build_plugin(plan, order, visible):
     """Bytes of the merge plugin for `plan`, plus {"records", "masters", "dropped"}.
 
@@ -198,20 +237,9 @@ def build_plugin(plan, order, visible):
     position = {str(n).casefold(): i for i, n in enumerate(order)}
     names = {}
 
-    def needed(row):
-        keys = {row["key"][0]}
-        for entry in row["entries"]:
-            if entry[0]:
-                keys.add(entry[0][0])
-            if entry[3] and entry[3][0]:
-                keys.add(entry[3][0][0])
-        if row["record"]["lvlg"]:
-            keys.add(row["record"]["lvlg"][0])
-        return keys
-
     used, kept, dropped = set(), [], []
     for row in sorted(plan, key=lambda r: (position.get(r["key"][0], 0), r["key"][1])):
-        keys = needed(row)
+        keys = row_origins(row)
         unknown = [k for k in keys if k not in visible]
         if unknown or len(used | keys) > MAX_MASTERS:
             dropped.append({**_brief(row), "reason": "unknown master " + unknown[0] if unknown
@@ -233,26 +261,8 @@ def build_plugin(plan, order, visible):
 
     groups = {}
     for row in kept:
-        record = row["record"]
-        subs, entries_at = [], None
-        for tag, payload in record["subs"]:
-            if tag == b"LVLG":
-                payload = struct.pack("<I", fid(record["lvlg"]))
-            subs.append((tag, payload))
-        # LLCT sits before the first entry; the winner's own order is kept for everything else.
-        head = [s for s in subs if s[0] in (b"EDID", b"OBND", b"LVLD", b"LVLF", b"LVLG")]
-        tail = [s for s in subs if s not in head]
-        body = b"".join(_sub(*s) for s in head) + _sub(b"LLCT", bytes([len(row["entries"])]))
-        for ref, level, count, coed, pad in row["entries"]:
-            body += _sub(b"LVLO", struct.pack("<HHIHBB", level, pad[0], fid(ref), count, pad[1], pad[2]))
-            if coed:
-                body += _sub(b"COED", struct.pack("<I8s", fid(coed[0]), coed[1]))
-        body += b"".join(_sub(*s) for s in tail)
-        header = record["header"]
-        new_flags = struct.unpack_from("<I", header, 8)[0] & ~COMPRESSED
-        data = (header[0:4] + struct.pack("<II", len(body), new_flags)
-                + struct.pack("<I", fid(row["key"])) + header[16:24] + body)
-        groups.setdefault(row["type"], []).append((fid(row["key"]), data))
+        form_id, data = row_record(row, fid)
+        groups.setdefault(row["type"], []).append((form_id, data))
     content = b""
     for kind in ("LVLI", "LVLN", "LVSP"):
         rows = sorted(groups.get(kind, []))

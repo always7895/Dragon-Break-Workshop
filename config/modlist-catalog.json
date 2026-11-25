@@ -56098,7 +56098,7 @@
    "plugins": []
   },
   {
-   "name": "ModOps - Leveled List Merge",
+   "name": "ModOps - Conflict Patch",
    "generated_output": true,
    "enabled": true,
    "priority": 1572,
@@ -56772,7 +56772,7 @@
   }
  ],
  "scale": {
-  "leveled_list_merge": true,
+  "conflict_patch": true,
   "frame_limit": "auto",
   "vrr": true,
   "grass_precache": true,
