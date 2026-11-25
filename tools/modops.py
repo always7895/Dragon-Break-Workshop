@@ -412,6 +412,8 @@ def read_catalogue(ctx: Context):
         skipped_names = {e["name"].casefold() for e in skipped}
         rows = [e for e in rows if e["name"].casefold() not in skipped_names]
     rows.sort(key=lambda e: (int(e.get("priority", 0)), e["name"].casefold()))
+    if getattr(ctx, "_texture_tier", None):
+        apply_texture_variants(ctx, rows)  # go only; in memory, never written
     return rows
 
 
@@ -1976,7 +1978,7 @@ def nexus_link(e):
     return f"https://www.nexusmods.com/skyrimspecialedition/mods/{int(e['modid'])}?tab=files&file_id={int(e['fileid'])}"
 
 
-def nexus_click_page(entries, output: Path, *, arrived=()):
+def nexus_click_page(entries, output: Path, *, arrived=(), optional=()):
     """One grouped page that lists only archives still missing, each once."""
     arrived = set(arrived)
     for e in entries:
@@ -2016,6 +2018,13 @@ def nexus_click_page(entries, output: Path, *, arrived=()):
         for category, group in groups.items():
             body += (f'<h2>{html.escape(category)} — {len(group)} needed</h2>\n<ol>\n'
                      + "\n".join(item(e) for e in group) + '\n</ol>\n')
+    optional = [o for o in optional if isinstance(o.get("modid"), int)
+                and isinstance(o.get("fileid"), int)]
+    if optional:
+        body += ('<h2>optional 4K upgrades</h2>\n<p>Not needed for this run: the installed '
+                 'texture file stays until the higher file arrives.</p>\n<ol>\n'
+                 + "\n".join(item(dict(o, archive=o.get("archive", ""))) for o in optional)
+                 + '\n</ol>\n')
     if len(entries) > 25:
         header = header.replace('<title>', '<meta http-equiv="refresh" content="5">\n<title>', 1)
     write_text(output, header + body + '</html>\n')
@@ -2338,7 +2347,7 @@ def open_click_page(page, browser=None):
     return True
 
 def resolve_nexus(ctx: Context, entries, wait_seconds=None, excluded=(), *,
-                  on_ready=None, inventory_only=False):
+                  on_ready=None, inventory_only=False, write_page=True):
     """Watch MD5-verified Nexus archives; inventory mode returns partial matches."""
     if inventory_only and on_ready is not None:
         raise ModopsError("acquire-only cannot accept an install callback")
@@ -2397,7 +2406,9 @@ def resolve_nexus(ctx: Context, entries, wait_seconds=None, excluded=(), *,
             if on_ready is not None:
                 on_ready(entry, path)
     if len(resolved) == len(pending):
-        nexus_click_page(entries, ctx.downloads / "modops-nexus-click.html", arrived=resolved)
+        if write_page:
+            nexus_click_page(entries, ctx.downloads / "modops-nexus-click.html", arrived=resolved,
+                             optional=getattr(ctx, "_texture_optional", ()))
         for key, path in resolved.items():
             if md5(path) != verified[key]:
                 raise ModopsError(f"{path.name}: MD5 changed during download monitoring")
@@ -2511,7 +2522,9 @@ def resolve_nexus(ctx: Context, entries, wait_seconds=None, excluded=(), *,
         if last_page_missing is None or missing != last_page_missing:
             # Full-page progress includes verified and still-missing entries,
             # including the final MD5-verified arrival.
-            nexus_click_page(entries, page, arrived=resolved)
+            if write_page:
+                nexus_click_page(entries, page, arrived=resolved,
+                                 optional=getattr(ctx, "_texture_optional", ()))
             last_page_missing = set(missing)
         if not missing:
             # Recheck the final handoff as well as install_one's pre-extraction check.
@@ -2521,7 +2534,7 @@ def resolve_nexus(ctx: Context, entries, wait_seconds=None, excluded=(), *,
             return {entry["name"]: resolved[key] for key, rows in pending.items() for entry in rows}
         if not opened:
             # Every wait that needs owner clicks (GUI, service, acquire-only) shows the page once.
-            opened = open_click_page(page, getattr(ctx, "browser", None))
+            opened = write_page and open_click_page(page, getattr(ctx, "browser", None))
         if deadline is not None and time.monotonic()>=deadline:
             if inventory_only:
                 return {entry["name"]: resolved[key]
@@ -3018,9 +3031,14 @@ def sort_plugins(ctx: Context, entries, mod_order=None):
         masters[key] = [m.casefold() for m in plugin_masters(file)
                         if m.casefold() in rows]
     rank = {}
+    master_flags = {}
+    from modops_conflicts import hoisted_plugins, is_master_plugin
+    hoisted = hoisted_plugins([name for name, _, _ in rows.values()],
+                              {key: {"path": file} for key, (_, file, _) in rows.items()}, master_flags)
     for key, (name, file, index) in rows.items():
         # ESMs before ordinary plugins while retaining TES4 MAST dependencies.
-        cls = 0 if name in BASE_MASTERS else 1 if name.lower().endswith(".esm") else 2
+        cls = (0 if name in BASE_MASTERS else
+               1 if key in hoisted or is_master_plugin(name, file, master_flags) else 2)
         rank[key] = (cls, priority.get(low_first[index]["name"], index) if index >= 0 else -1,
                      name.casefold())
     from modops_sort import sort_plugin_order
@@ -3051,6 +3069,82 @@ def implicit_game_plugins(ctx):
         names.append(installed[key])
         seen.add(key)
     return names
+
+
+def _generated_mods(ctx: Context):
+    """Names of catalogue entries of kind "generated" (they own the generator plugins they hold)."""
+    try:
+        return [e["name"] for e in load_json(ctx.catalogue).get("entries", [])
+                if e.get("kind") == "generated"]
+    except (OSError, ValueError, AttributeError, TypeError):
+        return []
+
+
+def hide_stale_generator_copies(ctx: Context):
+    """Hide generator output plugins that a non-generator mod provides (MO2 .mohidden rename).
+
+    NPC Appearances Merged.esp and the other generator outputs belong to their generator's mod
+    (the folder with its receipt). A copy in any other enabled mod is stale and would shadow the
+    fresh output. exclude_files cannot drop plugins, so the copy is renamed to <name>.mohidden
+    after a snapshot; nothing is deleted. Returns the hidden rows.
+    """
+    import modops_conflicts as conflicts
+    if getattr(ctx, "dry", False):
+        return []
+    mods_dir = ctx.mo2 / "mods"
+    enabled = conflicts.ordered_mods(ctx.profile_dir)
+    keys = {m.casefold() for m in enabled}
+    owners = {k: v for k, v in conflicts.generator_owners(
+                  mods_dir, generated=_generated_mods(ctx)).items()
+              if any(m.casefold() in keys for m in v)}
+    targets = []
+    for mod in enabled:
+        folder = mods_dir / mod
+        if not folder.is_dir():
+            continue
+        for child in sorted(folder.iterdir()):
+            if (child.is_file() and child.suffix.casefold() in (".esp", ".esm", ".esl")
+                    and child.name.casefold() in owners
+                    and conflicts.is_foreign_generator_output(child.name, mod, owners)):
+                targets.append((mod, child))
+    if not targets:
+        return []
+    snapshot(ctx, mod_files=[child for _, child in targets])
+    rows = []
+    for mod, child in targets:
+        hidden = child.with_name(child.name + ".mohidden")
+        os.replace(child, hidden)
+        rows.append({"mod": mod, "plugin": child.name,
+                     "owner": sorted(owners[child.name.casefold()])})
+        print(f"[generators] hid stale {child.name} in {mod} (owner: "
+              f"{', '.join(sorted(owners[child.name.casefold()]))})")
+    write_json(ctx.profile_dir / "modops-generator-hidden.json",
+               {"schema": "modops.generator-hidden.v1", "hidden": rows})
+    return rows
+
+
+def require_generator_ownership(ctx: Context):
+    """Fail go when a generator output is won by a mod other than its generator, or by a file
+    whose hash differs from the generator's receipt."""
+    import modops_conflicts as conflicts
+    problems = conflicts.generator_ownership_problems(
+        ctx.mo2, conflicts.ordered_mods(ctx.profile_dir), generated=_generated_mods(ctx))
+    if problems:
+        raise ModopsError("generator output ownership violated: " + "; ".join(problems[:8]) +
+                          (f" (+{len(problems) - 8} more)" if len(problems) > 8 else ""))
+
+
+def require_valid_load_order(ctx: Context):
+    """Hard validator: master-flagged plugins first in plugins.txt, and no enabled plugin loads
+    before one of its masters in the engine's effective order."""
+    import modops_conflicts as conflicts
+    visible = conflicts.plugin_paths(ctx.mo2, ctx.game, conflicts.ordered_mods(ctx.profile_dir))
+    problems = conflicts.load_order_problems(ctx.profile_dir, visible, implicit_game_plugins(ctx))
+    write_json(ctx.profile_dir / "modops-load-order.json",
+               {"schema": "modops.load-order.v1", "valid": not problems, "problems": problems})
+    if problems:
+        raise ModopsError("invalid load order (" + str(len(problems)) + " problem(s)): " +
+                          "; ".join(problems[:6]) + (" ..." if len(problems) > 6 else ""))
 
 
 def repair_active_masters(ctx: Context):
@@ -3837,21 +3931,109 @@ def _lod_profile_gate(ctx):
         print("[lod] WARNING: plugin gate after LOD rewrite failed: " + type(exc).__name__)
 
 
-def _lod_after_verify_due(ctx, outcome):
-    """True only for a passed VERIFY with the game closed and local-settings not turning LOD off."""
+_LOD_PASS = ("PASS", "PASS_WITH_NATIVE_EXCEPTIONS")
+
+
+def _english_only_ui(ui):
+    """True when ui_qa failed only because checks showed English text on an otherwise right screen.
+
+    Decided per entry of ui["checks"] (attempts and navigation are ignored): PASS passes; FAIL passes only
+    with verdict screen PASS and language FAIL answering some_english; anything else blocks. The names
+    in ui["missing"] must equal the accepted English checks and the phase must be "all"."""
+    if not isinstance(ui, dict) or ui.get("phase") != "all" or not isinstance(ui.get("checks"), list):
+        return False
+    english = set()
+    for check in ui["checks"]:
+        if not isinstance(check, dict):
+            return False
+        if check.get("status") == "PASS":
+            continue
+        parts = ((check.get("verdict") or {}).get("parts") or {})
+        language = parts.get("language") or {}
+        if not (check.get("status") == "FAIL" and (check.get("verdict") or {}).get("status") == "FAIL"
+                and (parts.get("screen") or {}).get("status") == "PASS"
+                and language.get("status") == "FAIL"
+                and (language.get("answer") or {}).get("choice") == "some_english"):
+            return False
+        english.add(check.get("name"))
+    return bool(english) and set(ui.get("missing") or ()) == english
+
+
+def _lod_world_verdict(world, smoke=False):
+    """(ok, reason) from modops-world.json fields: launch, save, action groups and no crash must pass.
+
+    A UI check failing only on English text, and UNVERIFIED perf or log gates, do not block LOD."""
+    if not isinstance(world, dict):
+        return False, "modops-world.json missing or unreadable"
+    if world.get("status") == "CRASH" or world.get("crashed") or world.get("crash"):
+        return False, "game crashed"
+    if (world.get("startup") or {}).get("status") != "PASS":
+        return False, "startup did not pass"
+    if (world.get("save_check") or {}).get("status") != "PASS":
+        return False, "save_check did not pass"
+    if world.get("game_closed") is not True or world.get("profile_restored") is not True:
+        return False, "game not proven closed or profile not restored"
+    if (world.get("actions") or {}).get("status") != "PASS":
+        return False, "action group did not pass"
+    if (world.get("extra_actions") or {}).get("status") not in _LOD_PASS:
+        return False, "extra action group did not pass"
+    combat = world.get("combat_qa", world.get("combat"))
+    if combat is None and smoke:
+        pass  # the smoke profile skips the combat group
+    elif isinstance(combat, dict) and combat.get("status") == "SKIPPED_SMOKE":
+        pass  # worldqa's own record that the smoke profile skipped it
+    elif not isinstance(combat, dict) or combat.get("status") not in _LOD_PASS:
+        return False, "combat group missing or did not pass"
+    from modops_uiqa import camera_gate
+    if camera_gate(world.get("camera_qa"))[0]:
+        return False, "camera_qa gating group did not pass"
+    for restore in ("qa_player_restore", "qa_equipment_restore"):
+        if restore in world and (world[restore] or {}).get("status") != "VERIFIED":
+            return False, restore + " not VERIFIED"
+    ui = world.get("ui_qa") or {}
+    if ui.get("status") not in _LOD_PASS and not _english_only_ui(ui):
+        return False, "ui_qa failed on more than English text"
+    return True, "launch, save and action groups passed; no crash"
+
+
+def _lod_world(ctx):
+    try:
+        path = Path(ctx.profile_dir) / "modops-world.json"
+        return json.loads(path.read_text(encoding="utf-8-sig")) if path.is_file() else None
+    except (OSError, ValueError, AttributeError, TypeError):
+        return None
+
+
+def _lod_decision(ctx, outcome):
+    """(due, reason). Outcome 0 keeps the old rule; otherwise modops-world.json decides."""
     report = getattr(ctx, "_go_report", None) or {}
-    return (outcome == 0 and report.get("mode") == "VERIFY" and report.get("game_closed") is True
-            and (getattr(ctx, "local_settings", None) or {}).get("lod_after_verify") is not False)
+    if (getattr(ctx, "local_settings", None) or {}).get("lod_after_verify") is False:
+        return False, "local-settings lod_after_verify is false (remove it or set true to run LOD after verify)"
+    if report.get("mode") != "VERIFY":
+        return False, "needs a passed VERIFY (mode " + str(report.get("mode")) + ", outcome " + str(outcome) + ")"
+    if report.get("game_closed") is not True:
+        return False, "game not proven closed (game_closed " + str(report.get("game_closed")) + ")"
+    if outcome == 0:
+        return True, "VERIFY passed"
+    try:
+        from modops_size import profile_size, SMOKE
+        smoke = (ctx.size == SMOKE if getattr(ctx, "size", None) is not None else profile_size(ctx) == SMOKE)
+    except Exception:  # noqa: BLE001 - unknown profile size is treated as a full profile
+        smoke = False
+    ok, why = _lod_world_verdict(_lod_world(ctx), smoke=smoke)
+    if ok:
+        return True, "VERIFY outcome " + str(outcome) + " but " + why
+    return False, "needs a passed VERIFY (mode VERIFY, outcome " + str(outcome) + "): " + why
+
+
+def _lod_after_verify_due(ctx, outcome):
+    """True when the game ran clean enough (see `_lod_decision`) and local-settings allows LOD."""
+    return _lod_decision(ctx, outcome)[0]
 
 
 def _lod_skip_reason(ctx, outcome):
     """Why `_lod_after_verify_due` is False (go prints it, so a skipped LOD run is never silent)."""
-    report = getattr(ctx, "_go_report", None) or {}
-    if (getattr(ctx, "local_settings", None) or {}).get("lod_after_verify") is False:
-        return "local-settings lod_after_verify is false (remove it or set true to run LOD after verify)"
-    if outcome != 0 or report.get("mode") != "VERIFY":
-        return "needs a passed VERIFY (mode " + str(report.get("mode")) + ", outcome " + str(outcome) + ")"
-    return "game not proven closed (game_closed " + str(report.get("game_closed")) + ")"
+    return _lod_decision(ctx, outcome)[1]
 
 
 def _post_verify_lod(ctx, entries):
@@ -6471,6 +6653,7 @@ def run_go(args):
     ctx._go_report = _go_verify_record(args)
     ctx._go_report_writable = False
     args._go_receipt_context = ctx
+    go_texture_tier(ctx, entries)  # in memory only; also applied by read_catalogue below
     from modops_size import describe_go_resize
     describe_go_resize(ctx, load_json(ctx.catalogue), entries,
                        allow_save_loss=bool(getattr(args, "allow_save_loss", False)))
@@ -6506,6 +6689,8 @@ def run_go(args):
         from modops_requirements import audit as requirements_audit, print_summary
         audited, requirements_report = requirements_audit(ctx)
         entries = audited
+        if ctx._texture_tier:
+            apply_texture_variants(ctx, entries)
         print(print_summary(requirements_report))
     except Exception as exc:
         print("[requirements] audit unavailable: " + type(exc).__name__)
@@ -6647,6 +6832,9 @@ def run_go(args):
                 "NEEDS_PRECACHE", "NEEDS_CONSUMER_CONFIG", "SKIPPED"):
             grass = {"status": "SKIPPED", "reason": grass_generation_error}
         grass["runtime_evidence"] = "UNVERIFIED"
+        if not ctx.dry:
+            from modops_stability import grass_apply_policy
+            grass["policy"] = grass_apply_policy(ctx, grass)
         write_json(ctx.profile_dir / "modops-grass-status.json", grass)
         print(f"[grass] {grass['status']}: offline cache evidence only; runtime UNVERIFIED")
         if generate and scale.get("grass_precache", False) and grass["status"] not in (
@@ -6779,6 +6967,9 @@ def run_go(args):
             (ctx.mo2/"mods"/"ModOps - MCM Presets").mkdir(parents=True,exist_ok=True)
         except Exception as exc:
             print(f"[mcm] warning: cannot create preset overlay: {exc}")
+        # A stale copy of a generator output must be hidden before the sort so the order is
+        # computed from the masters of the plugin that will actually win.
+        hide_stale_generator_copies(ctx)
         print("[sort] deterministic fallback order")
         write_profile(ctx,entries)
         from modops_size import commit_go_size
@@ -6820,7 +7011,7 @@ def run_go(args):
         write_json(ctx.profile_dir/"modops-skse-scan.json",dlls)
         _sync_active_plugins_after_isolation(ctx)
         refresh_grass()
-        print(f"[loot] LOOT {LOOT_PIN['tag']} through MO2 (pinned hash)")
+        print(f"[loot] LOOT {LOOT_PIN['tag']} on a plugin-only view outside MO2 (pinned hash)")
         loot=go_loot(ctx,loot_sort)
         refresh_grass()
         write_json(ctx.profile_dir/"modops-loot.json",loot)
@@ -6840,6 +7031,11 @@ def run_go(args):
         print("[generate] Pandora, PGPatcher, prebuilt LOD outputs")
         generated_changed=generate(ctx,entries)
         refresh_grass()
+        if hide_stale_generator_copies(ctx):
+            # A fresh generator output became the winner: its masters may differ from the copy
+            # the order was computed for. Re-sort; the changed plugins.txt hash reruns LOOT below.
+            write_profile(ctx,entries)
+            refresh_grass()
         if (generated_changed or sha256(ctx.profile_dir/"plugins.txt")!=loot_plugins_hash):
             # Generators or Synthesis may add new plugins; keep LOOT's final order
             # and reapply the same capacity/ABI gates before any launch.
@@ -6858,6 +7054,8 @@ def run_go(args):
             loot=go_loot(ctx,loot_sort)
             refresh_grass()
             write_json(ctx.profile_dir/"modops-loot.json",loot)
+        require_generator_ownership(ctx)
+        require_valid_load_order(ctx)
         print("[localize] existing zh-TW and font overlays")
         localize(ctx,entries)
         refresh_grass()
@@ -6931,6 +7129,8 @@ def run_go(args):
               ", ".join(baseline["unverified"][:14]))
     plugin_gate(ctx, fix=True)  # includes post-Synthesis/CHT winners
     repair_active_masters(ctx)
+    require_generator_ownership(ctx)
+    require_valid_load_order(ctx)
     if synthesis_order_hash and sha256(ctx.profile_dir / "plugins.txt") != synthesis_order_hash:
         raise ModopsError("plugin activation changed after Synthesis; rerun go to rebuild before QA")
     refresh_grass(generate=True)
@@ -6967,11 +7167,25 @@ def run_go(args):
         # A pending LOD chain from an earlier go passed this verify: it is accepted.
         import modops_autogen as _lod_autogen
         _lod_autogen.clear_pending_lod(ctx)
-        if _lod_after_verify_due(ctx, outcome):
+        due, why = _lod_decision(ctx, outcome)
+        if due:
+            print("[lod] post-verify LOD starts: " + why)
             _announce_final_verify(ctx)
             _post_verify_lod(ctx, entries)
         else:
-            print("[lod] post-verify LOD not started: " + _lod_skip_reason(ctx, outcome))
+            print("[lod] post-verify LOD not started: " + why)
+    elif ctx._go_report["mode"] == "VERIFY":
+        # An English-only UI failure must not block grass and LOD: both run once at the end
+        # for the final plugin set, grass precache first because DynDOLOD grass LOD uses it.
+        due, why = _lod_decision(ctx, outcome)
+        if due:
+            print("[lod] post-verify LOD starts: " + why)
+            if _post_verify_grass(ctx, scale, grass_precache).get("status") in ("DONE", "FAILED"):
+                refresh_grass()
+            _announce_final_verify(ctx)
+            _post_verify_lod(ctx, entries)
+        else:
+            print("[lod] post-verify LOD not started: " + why)
     return outcome
 
 
@@ -8016,6 +8230,183 @@ def texture_variants(entries, tier):
                             "planned_fileid": fileid, "variant_tier": choice,
                             "metadata": metadata})
     return changes, unavailable
+
+
+KEEP_INSTALLED = "KEEP_INSTALLED"
+
+
+def _variant_fileid(value):
+    return value.get("fileid") if isinstance(value, dict) else value
+
+
+def _variant_rank(variants, fileid):
+    """Tier index of a fileid inside a variants map, or None when unranked."""
+    for key, value in (variants or {}).items():
+        if _variant_fileid(value) == fileid:
+            key = str(key).upper()
+            return TEXTURE_TIERS.index(key) if key in TEXTURE_TIERS else None
+    return None
+
+
+def _receipt_fileid(ctx, entry):
+    """Installed fileid: ModOps receipt, else meta.ini [General] fileid, else None."""
+    mo2 = getattr(ctx, "mo2", None)
+    folder = mo2 / "mods" / entry["name"] if mo2 is not None else None
+    if folder is None or not folder.is_dir():
+        return None, False
+    value = installed_meta(ctx, entry).get("fileid")
+    if value is None:
+        try:
+            text = (folder / "meta.ini").read_text(encoding="utf-8", errors="replace")
+            found = re.search(r"(?mi)^fileid\s*=\s*(\d+)\s*$", text)
+            value = found.group(1) if found else None
+        except OSError:
+            value = None
+    try:
+        return (int(value) if value is not None else None), True
+    except (TypeError, ValueError):
+        return None, True
+
+
+def apply_texture_variants(ctx, entries):
+    """Set each variant entry's fileid and metadata in memory, as plan --apply would.
+
+    An installed entry whose receipt holds a lower variant keeps it until the higher
+    archive is already present and MD5-verified; the higher file is then only listed
+    as an optional upgrade. go never waits on it. A cold install takes the tier.
+    """
+    tier = getattr(ctx, "_texture_tier", None)
+    with_variants = [e for e in entries if e.get("variants")]
+    forced, _ = texture_variants([dict(e, fileid=-1) for e in with_variants], tier)
+    planned = {row["name"].casefold(): row for row in forced}
+    originals = {e.get("name", "").casefold(): e for e in entries}
+    decided = getattr(ctx, "_texture_decided", None)
+    if decided is None:
+        decided = ctx._texture_decided = {}
+    stale = set(getattr(ctx, "_texture_stale", ()))
+    optional = {o["name"]: o for o in getattr(ctx, "_texture_optional", ())}
+    candidates = []
+    for key, change in planned.items():
+        entry = originals[key]
+        if key in decided:
+            continue
+        variants = entry.get("variants") or {}
+        wanted = change["planned_fileid"]
+        if entry.get("fileid") not in {_variant_fileid(v) for v in variants.values()}:
+            stale.add(entry["name"])
+            decided[key] = None  # stale variant map: leave the entry unchanged
+            continue
+        receipt, installed = _receipt_fileid(ctx, entry)
+        rank_receipt = _variant_rank(variants, receipt) if receipt is not None else None
+        rank_wanted = _variant_rank(variants, wanted)
+        if (installed and entry.get("kind") == "nexus" and rank_wanted is not None
+                and receipt != wanted):
+            if rank_receipt is not None and rank_receipt < rank_wanted:
+                candidates.append((entry, change, receipt))
+                continue
+            if receipt is None or receipt not in {_variant_fileid(v) for v in variants.values()}:
+                # Installed without any fileid evidence: below the tier, keep as is.
+                candidates.append((entry, change, KEEP_INSTALLED))
+                continue
+        decided[key] = wanted
+    if candidates:
+        present = set()
+        saved_md5 = getattr(ctx, "verified_nexus_md5", None)
+        try:
+            probe = [dict(e, fileid=c["planned_fileid"]) for e, c, _ in candidates]
+            present = set(resolve_nexus(ctx, probe, wait_seconds=0, inventory_only=True,
+                                        write_page=False))
+        except Exception as exc:  # never block or fail go for an optional upgrade
+            print("[plan] optional texture upgrade check unavailable: " + type(exc).__name__)
+        finally:
+            if saved_md5 is not None:
+                ctx.verified_nexus_md5 = saved_md5
+        for entry, change, receipt in candidates:
+            key = entry["name"].casefold()
+            if entry["name"] in present:
+                decided[key] = change["planned_fileid"]
+            else:
+                decided[key] = receipt
+                optional[entry["name"]] = {
+                    "name": entry["name"], "modid": entry.get("modid"),
+                    "fileid": change["planned_fileid"],
+                    "archive": change["metadata"].get("archive", "")}
+    ctx._texture_stale = sorted(stale)
+    ctx._texture_optional = sorted(optional.values(), key=lambda o: o["name"].casefold())
+    choices = ctx.rules.get("fomod_choices", {}) if isinstance(ctx.rules, dict) else {}
+    changes = []
+    for key, change in planned.items():
+        target = decided.get(key)
+        row = originals[key]
+        if target == KEEP_INSTALLED:
+            row.pop("reinstall", None)  # the installed lower file needs no reinstall
+            continue
+        if target is None:
+            continue
+        if target != change["planned_fileid"]:
+            row.pop("reinstall", None)  # kept at the installed lower variant
+        if target == row.get("fileid"):
+            continue
+        if target == change["planned_fileid"]:
+            metadata = change["metadata"]
+        else:
+            variant = next(({"fileid": target, **v} if isinstance(v, dict) else {"fileid": v}
+                            for v in row["variants"].values() if _variant_fileid(v) == target), {})
+            metadata = {k: variant[k] for k in ("file_name", "file_version", "version", "archive")
+                        if isinstance(variant.get(k), str) and variant[k]}
+        old = row.get("fileid")
+        changes.append({"name": row["name"], "current_fileid": old, "planned_fileid": target})
+        row["fileid"] = target
+        for field in ("file_name", "file_version", "version", "archive"):
+            row[field] = metadata.get(field, "")
+        row.pop("archive_size_bytes", None)
+        old_pin = row.get("fomod_choice_fileid", old)
+        if (isinstance(choices, dict) and type(old_pin) is int
+                and f"{row.get('modid')}:{old_pin}" in choices):
+            row["fomod_choice_fileid"] = old_pin
+    unavailable = [e["name"] for e in with_variants if e["name"].casefold() not in planned]
+    return changes, unavailable
+
+
+def go_texture_tier(ctx, entries):
+    """Pick the hardware texture tier for go; unknown hardware or any error changes nothing."""
+    try:
+        return _go_texture_tier(ctx, entries)
+    except Exception as exc:  # texture choice must never fail go
+        ctx._texture_tier = None
+        print("[plan] texture tier unavailable (" + type(exc).__name__ + "); no automatic changes")
+        return None
+
+
+def _go_texture_tier(ctx, entries):
+    from modops_stability import planning_hardware
+    hardware = planning_hardware(ctx)
+    scale = load_json(ctx.catalogue).get("scale", {})
+    tier = texture_tier(hardware, scale)
+    ctx._texture_tier = tier
+    if tier is None:
+        line = "[plan] texture tier unknown (no automatic changes)"
+        changes, unavailable, stale = [], [], []
+    else:
+        changes, unavailable = apply_texture_variants(ctx, entries)
+        stale = list(getattr(ctx, "_texture_stale", ()))
+        with_variants = sum(1 for e in entries if e.get("variants"))
+        gib = round(hardware["vram_bytes"] / 2**30)
+        height = hardware.get("display_height")
+        line = (f"[plan] texture tier {tier} (VRAM {gib} GiB, "
+                f"{'unknown' if height is None else str(height) + 'p'}): "
+                f"{with_variants - len(unavailable)} entries use {tier} or lower variants "
+                f"({len(changes)} changed), {len(unavailable)} unavailable, "
+                f"{len(stale)} stale_variant_map, "
+                f"{len(getattr(ctx, '_texture_optional', ()))} optional upgrades")
+    print(line)
+    report = getattr(ctx, "_go_report", None)
+    if isinstance(report, dict):
+        report["texture_tier"] = {"tier": tier, "changed": [c["name"] for c in changes],
+                                  "unavailable": list(unavailable),
+                                  "stale_variant_map": stale,
+                                  "optional_upgrades": list(getattr(ctx, "_texture_optional", ()))}
+    return tier
 
 
 def run_plan(args):

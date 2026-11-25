@@ -1,0 +1,394 @@
+"""T8a: combat group, face close-ups, perf gate and Face Discoloration Fix check, all with a faked native reply."""
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from fixture import ROOT  # noqa: E402
+import modops_combat_qa as cq  # noqa: E402
+import modops_worldqa as wq  # noqa: E402
+
+
+class Clock:
+    def __init__(self):
+        self.t = 0.0
+
+    def monotonic(self):
+        return self.t
+
+    def sleep(self, s):
+        self.t += s
+
+
+class World:
+    """A tiny native world: replies carry every field the group reads; flags inject failures."""
+
+    def __init__(self, clock, **fail):
+        self.clock, self.fail, self.calls = clock, set(fail), []
+        self.s = dict(ok=True, ready=True, protected=True, menu_blocked=False, staggered=False, attack_state=0,
+                      weapon_drawn=True, ready_weapon_input_enabled=True, third_person=True, first_person=False,
+                      pos_x=wq.QA_SPOT["x"], pos_y=wq.QA_SPOT["y"], pos_z=wq.QA_SPOT["z"], yaw=wq.QA_SPOT["yaw"],
+                      stamina_current=100.0, shout_equipped=False, dummy_present=False, dummy_loaded=False,
+                      dummy_dead=False, dummy_health=100.0, dummy_distance=140.0, dummy_staggered=False,
+                      dummy_ragdoll=False, dummy_stagger_latched=False, dummy_stagger_events=0,
+                      dummy_ai_held=False, horse_present=False, horse_loaded=False, mounted=False,
+                      tdm_lock_known=True, tdm_target_lock=False, tk_dodging=False, tk_dodge_events=0,
+                      dodge_notify=-1, last_graph_event="", shout_recovery=0.0, right_weapon_type=1,
+                      right_is_sword=True, right_empty=False, face_loaded=False, face_distance=0.0,
+                      face_camera=False, perf_frames=0)
+        self.last_input = None
+        if "lock_unknown" in self.fail:
+            self.s["tdm_lock_known"] = False
+
+    # native side -------------------------------------------------------------------------------
+    def request(self, command, guard=None, timeout=6.0):
+        s = self.s
+        self.calls.append(command)
+        self.clock.t += 0.05
+        ok = True
+        if command == "spot":
+            s.update(pos_x=wq.QA_SPOT["x"], pos_y=wq.QA_SPOT["y"], pos_z=wq.QA_SPOT["z"], yaw=wq.QA_SPOT["yaw"])
+            if "spot" in self.fail:
+                s["pos_x"] += 900
+        elif command == "combat_spawn":
+            if "spawn" in self.fail:
+                ok = False
+            else:
+                s.update(dummy_present=True, dummy_loaded=True, dummy_ai_held=True, dummy_dead=False)
+        elif command == "shout":
+            s["shout_equipped"] = "shout_arm" not in self.fail
+            ok = s["shout_equipped"]
+        elif command == "combat_engage":
+            s["dummy_ai_held"] = False
+        elif command == "combat_heal":
+            s.update(dummy_health=100.0, dummy_stagger_latched=False, dummy_staggered=False)
+        elif command == "combat_hp1":
+            s["dummy_health"] = 1.0
+        elif command == "combat_weapon_1h":
+            s.update(right_weapon_type=1, right_is_sword=True, right_empty=False)
+        elif command == "combat_weapon_2h":
+            s.update(right_weapon_type=5 if "2h" not in self.fail else 1, right_is_sword=False, right_empty=False)
+        elif command == "combat_weapon_unarmed":
+            s.update(right_weapon_type=-1, right_is_sword=False, right_empty=True)
+        elif command == "combat_dodge":
+            s["dodge_notify"] = 0 if "dodge_refused" in self.fail else 1
+            ok = s["dodge_notify"] == 1
+            if "dodge_noanim" not in self.fail:
+                s["tk_dodge_events"] += 1
+            if "dodge_stamina" not in self.fail:
+                s["stamina_current"] = 85.0
+        elif command.startswith("face_") and command != "face_end":
+            ok = "face" not in self.fail
+            s.update(face_loaded=ok, face_camera=ok, first_person=ok, third_person=not ok, face_distance=90.0)
+        elif command == "face_end":
+            s.update(face_camera=False, first_person=False, third_person=True)
+        elif command == "combat_remove":
+            s.update(dummy_present=False, horse_present=False)
+        elif command == "combat_horse":
+            s.update(horse_present=True, horse_loaded="horse" not in self.fail)
+        elif command == "combat_mount":
+            s["mounted"] = "mount" not in self.fail
+        reply = dict(s, ok=ok, command=command)
+        if guard:
+            guard()
+        return reply
+
+    # input side --------------------------------------------------------------------------------
+    def guard(self):
+        return None
+
+    def key(self, name, ms=80, during=None):
+        s = self.s
+        if during:
+            during()
+        if name == "Z":
+            if "shout_cd" not in self.fail:
+                s["shout_recovery"] = 15.0
+            if "shout_stagger" not in self.fail:
+                s["dummy_stagger_latched"] = True
+        elif name == "E" and s["mounted"] and "dismount" not in self.fail:
+            s["mounted"] = False
+
+    def button(self, name, ms, during=None, first_ms=600):
+        s = self.s
+        if name == "middle":
+            if "lock" not in self.fail:
+                s["tdm_target_lock"] = not s["tdm_target_lock"]
+            return
+        s["attack_state"] = 2 if "no_attack_state" not in self.fail else 0
+        if during:
+            during()
+        s["attack_state"] = 0
+        if ms >= 1000:
+            if "power" not in self.fail:
+                s["dummy_staggered"] = True
+        elif "light" not in self.fail:
+            s["dummy_health"] = max(0.0, s["dummy_health"] - 8.0)
+            if s["dummy_health"] <= 1.0 + (0.0 if "kill" not in self.fail else -1) and s["dummy_health"] < 1.5 \
+                    and "kill" not in self.fail:
+                s["dummy_dead"] = True
+            if s["dummy_health"] <= 0 and "kill" not in self.fail:
+                s["dummy_dead"] = True
+        if s["dummy_health"] <= 1.0 and "kill" not in self.fail:
+            s["dummy_dead"] = True
+
+
+def run(**fail):
+    clock = Clock()
+    world = World(clock, **fail)
+    shots = []
+    result = cq.run_combat(world, world, capture=lambda label: shots.append(label) or {"path": label + ".png"},
+                           health_check=lambda: None, window_state=lambda: {"hung": False},
+                           clock=clock.monotonic, sleep=clock.sleep)
+    return result, world, shots
+
+
+def rows(result):
+    return {r["name"]: r for r in result["groups"]}
+
+
+class CombatGroupTests(unittest.TestCase):
+    def test_all_rows_pass_and_world_is_cleaned(self):
+        result, world, shots = run()
+        r = rows(result)
+        self.assertEqual("PASS", result["status"], [(x["name"], x["reason"]) for x in result["groups"]])
+        for name in ("spot", "dummy_spawn", "face_dummy", "shout_arm", "light_attack", "power_attack",
+                     "tdm_lock_on", "tk_dodge", "shout_cast", "two_handed", "unarmed", "kill", "dummy_removed",
+                     "mount_dismount", "face_alvor", "face_sigrid"):
+            self.assertEqual("PASS", r[name]["status"], name)
+        self.assertEqual(["dummy", "alvor", "sigrid"], [f["subject"] for f in result["faces"]])
+        self.assertEqual({"midswing", "shout", "mounted"},
+                         {f["label"] for f in result["frames"] if f["label"] in ("midswing", "shout", "mounted")})
+        self.assertFalse(world.s["dummy_present"] or world.s["horse_present"])
+        self.assertTrue(world.s["third_person"])
+        self.assertEqual("combat_remove", [c for c in world.calls if c == "combat_remove"][-1])
+        self.assertTrue(r["tk_dodge"]["stamina_dropped"])
+
+    def test_failure_paths(self):
+        cases = (("spot", "spot", "QA_SPOT_UNVERIFIED"), ("light", "light_attack", "LIGHT_ATTACK_NO_HEALTH_DROP"),
+                 ("power", "power_attack", "POWER_ATTACK_NO_STAGGER"), ("lock", "tdm_lock_on", "TDM_LOCK_ON_NOT_OBSERVED"),
+                 ("dodge_refused", "tk_dodge", "TK_DODGE_EVENT_REFUSED"),
+                 ("dodge_noanim", "tk_dodge", "TK_DODGE_ANIMATION_NOT_OBSERVED"),
+                 ("2h", "two_handed", None), ("no_attack_state", "two_handed", "TWO_HANDED_NO_ATTACK_STATE"),
+                 ("kill", "kill", "DUMMY_NOT_DEAD"), ("mount", "mount_dismount", "MOUNT_NOT_OBSERVED"),
+                 ("dismount", "mount_dismount", "DISMOUNT_NOT_OBSERVED"), ("face", "face_alvor", "FACE_NOT_FRAMED"),
+                 ("shout_arm", "shout_arm", "SHOUT_NOT_EQUIPPED"))
+        for flag, name, reason in cases:
+            with self.subTest(flag):
+                result, world, _ = run(**{flag: True})
+                row = rows(result)[name]
+                self.assertNotEqual("PASS", row["status"], row)
+                if reason:
+                    self.assertEqual(reason, row["reason"])
+                self.assertEqual("UNVERIFIED", result["status"])
+                self.assertFalse(world.s["dummy_present"] or world.s["horse_present"])
+                self.assertTrue(world.s["third_person"])
+
+    def test_shout_row_passes_only_on_real_cast_evidence(self):
+        result, _, _ = run()
+        self.assertEqual("PASS", rows(result)["shout_cast"]["status"])
+        for fail in ({"shout_cd": True}, {"shout_stagger": True}):   # one signal is enough
+            self.assertEqual("PASS", rows(run(**fail)[0])["shout_cast"]["status"])
+        result, _, _ = run(shout_cd=True, shout_stagger=True)       # no evidence of a cast
+        row = rows(result)["shout_cast"]
+        self.assertNotEqual("PASS", row["status"])
+        self.assertEqual("SHOUT_NOT_CAST_NO_EVIDENCE", row["reason"])
+        self.assertTrue(row["report_only"])
+        self.assertEqual("PASS", rows(result)["shout_arm"]["status"])   # taught + equipped stays proven
+        self.assertEqual("PASS", result["status"])                      # report-only: the group is not failed
+
+    def test_dodge_movement_alone_is_not_a_dodge(self):
+        result, world, _ = run(dodge_noanim=True)
+        self.assertEqual("TK_DODGE_ANIMATION_NOT_OBSERVED", rows(result)["tk_dodge"]["reason"])
+
+    def test_stamina_is_recorded_not_asserted_for_the_event_path(self):
+        result, _, _ = run(dodge_stamina=True)
+        row = rows(result)["tk_dodge"]
+        self.assertEqual("PASS", row["status"])
+        self.assertFalse(row["stamina_dropped"])
+
+    def test_tdm_signal_unreadable_is_unverified(self):
+        result, _, _ = run(lock_unknown=True)
+        self.assertEqual("TDM_GRAPH_VARIABLE_UNREADABLE", rows(result)["tdm_lock_on"]["reason"])
+
+    def test_spawn_failure_skips_dummy_rows(self):
+        result, _, _ = run(spawn=True)
+        r = rows(result)
+        self.assertEqual("DUMMY_NOT_READY", r["dummy_spawn"]["reason"])
+        self.assertEqual("SKIPPED_NO_DUMMY", r["light_attack"]["reason"].split(":")[-1])
+
+    def test_horse_not_loaded_is_unverified(self):
+        result, _, _ = run(horse=True)
+        self.assertEqual("HORSE_NOT_LOADED", rows(result)["mount_dismount"]["reason"])
+
+    def test_budget_exhaustion_is_reported(self):
+        clock = Clock()
+        world = World(clock)
+        result = cq.run_combat(world, world, capture=lambda l: {"path": l}, health_check=lambda: None,
+                               window_state=lambda: {"hung": False}, clock=clock.monotonic, sleep=clock.sleep,
+                               budget_s=0.2)
+        self.assertEqual("UNVERIFIED", result["status"])
+        self.assertTrue(any(r["reason"] == "COMBAT_ACTION_BUDGET" for r in result["groups"]))
+
+    def test_lost_protection_is_unverified(self):
+        clock = Clock()
+        world = World(clock)
+        world.s["protected"] = False
+        result = cq.run_combat(world, world, capture=lambda l: {"path": l}, health_check=lambda: None,
+                               window_state=lambda: {"hung": False}, clock=clock.monotonic, sleep=clock.sleep)
+        self.assertIn("QA_PROTECTION_LOST", rows(result)["spot"]["reason"])
+
+
+class PerfAndGateTests(unittest.TestCase):
+    def monitor(self, base, peak):
+        m = cq.VramMonitor(query=lambda: None)
+        m.baseline_mib, m.peak_mib, m.samples = base, peak, 3
+        return m
+
+    def frames(self, **kw):
+        d = dict(frames=9000, seconds=95.0, median_fps=120.0, p1_low_fps=80.0, avg_fps=118.0, max_frame_ms=30.0)
+        d.update(kw)
+        return d
+
+    def test_native_perf_parses_reply(self):
+        reply = dict(ok=True, perf_frames=10, perf_seconds=1.0, perf_median_fps=100.0, perf_p1_low_fps=70.0,
+                     perf_avg_fps=99.0, perf_max_frame_ms=20.0)
+        self.assertEqual(100.0, cq.native_perf(reply)["median_fps"])
+        self.assertIsNone(cq.native_perf(dict(reply, perf_frames=None)))
+        self.assertIsNone(cq.native_perf(dict(reply, ok=False)))
+        self.assertIsNone(cq.native_perf(None))
+
+    def test_gates(self):
+        m = self.monitor(2000, 20000)
+        self.assertEqual("PASS", cq.evaluate_perf(self.frames(), m)["status"])
+        r = cq.evaluate_perf(self.frames(median_fps=89.9), m)
+        self.assertEqual(("FAIL", "PERF_MEDIAN_FPS_BELOW_90"), (r["status"], r["reason"]))
+        r = cq.evaluate_perf(self.frames(p1_low_fps=59.0), m)
+        self.assertEqual("PERF_P1_LOW_FPS_BELOW_60", r["reason"])
+        r = cq.evaluate_perf(self.frames(), self.monitor(2000, 2000 + 27 * 1024))
+        self.assertEqual(("FAIL", "PERF_VRAM_DELTA_ABOVE_27GB"), (r["status"], r["reason"]))
+        self.assertEqual("PASS", cq.evaluate_perf(self.frames(), self.monitor(2000, 2000 + 27 * 1024 - 1))["status"])
+
+    def test_gate_uses_the_lower_of_whole_and_active_median(self):
+        m = self.monitor(2000, 20000)
+        active = dict(self.frames(median_fps=85.0, seconds=30.0))
+        r = cq.evaluate_perf(self.frames(median_fps=130.0), m, active=active)
+        self.assertEqual(("FAIL", "PERF_MEDIAN_FPS_BELOW_90"), (r["status"], r["reason"]))
+        self.assertEqual(85.0, r["median_fps_active"])
+        r = cq.evaluate_perf(self.frames(median_fps=100.0), m, active=self.frames(median_fps=120.0))
+        self.assertEqual(("PASS", 100.0), (r["status"], r["median_fps_gated"]))
+        self.assertEqual("PASS", cq.evaluate_perf(self.frames(), m, active=None)["status"])
+
+    def test_unavailable_and_short_samples_are_unverified(self):
+        m = self.monitor(2000, 3000)
+        self.assertEqual("PERF_SAMPLE_UNAVAILABLE", cq.evaluate_perf(None, m)["reason"])
+        self.assertEqual("PERF_SAMPLE_UNAVAILABLE", cq.evaluate_perf(self.frames(frames=0), m)["reason"])
+        self.assertEqual("PERF_SAMPLE_TOO_SHORT", cq.evaluate_perf(self.frames(seconds=20.0), m)["reason"])
+        r = cq.evaluate_perf(self.frames(), self.monitor(None, 3000))
+        self.assertEqual(("UNVERIFIED", "PERF_VRAM_UNAVAILABLE"), (r["status"], r["reason"]))
+
+    def test_vram_monitor_tracks_peak_and_nvidia_smi_parse(self):
+        values = iter([1000, 5000, 3000])
+        m = cq.VramMonitor(query=lambda: next(values))
+        self.assertEqual(1000, m.take_baseline())
+        m.sample()
+        m.sample()
+        self.assertEqual((1000, 5000), (m.baseline_mib, m.peak_mib))
+
+        class Out:
+            returncode, stdout = 0, "1200\n31000\n"
+        self.assertEqual(31000, cq.nvidia_smi_used_mib(run=lambda *a, **k: Out()))
+
+        def broken(*a, **k):
+            raise OSError("no nvidia-smi")
+        self.assertIsNone(cq.nvidia_smi_used_mib(run=broken))
+
+
+class FaceFixAndWorldGateTests(unittest.TestCase):
+    def scan(self, dlls):
+        d = Path(tempfile.mkdtemp())
+        (d / "modops-skse-scan.json").write_text(json.dumps({"dlls": dlls}), encoding="utf-8")
+        return d
+
+    def test_face_fix_dll(self):
+        ok = self.scan([{"dll": "FaceGenFixes.dll", "effective": True, "mod": "Face Discoloration Fix SE 1.0.4",
+                         "log_evidence": {"status": "LOADED"}}])
+        self.assertEqual(("PASS", "LOADED"), (cq.face_fix_check(ok)["status"], cq.face_fix_check(ok)["log_status"]))
+        off = self.scan([{"dll": "FaceGenFixes.dll", "effective": False}])
+        self.assertEqual("FACE_FIX_DLL_NOT_EFFECTIVE", cq.face_fix_check(off)["reason"])
+        self.assertEqual("FACE_FIX_DLL_MISSING", cq.face_fix_check(self.scan([{"dll": "x.dll"}]))["reason"])
+        self.assertEqual("SKSE_SCAN_MISSING", cq.face_fix_check(Path(tempfile.mkdtemp()))["reason"])
+
+    def good(self):
+        vision = {"face-dummy": {"status": "PASS"}, "face-alvor": {"status": "PASS"}, "face-sigrid": {"status": "PASS"},
+                  "tpose-mounted": {"status": "PASS"}}
+        return {"combat_qa": {"status": "PASS"}, "perf": {"status": "PASS"},
+                "face_discoloration_fix": {"status": "PASS"}, "combat_vision": vision}
+
+    def test_world_gate(self):
+        self.assertIsNone(cq.world_gate(self.good()))
+        r = self.good()
+        r["combat_qa"] = {"status": "UNVERIFIED", "reason": "COMBAT_ROW_KILL_DUMMY_NOT_DEAD"}
+        self.assertEqual("COMBAT_QA_COMBAT_ROW_KILL_DUMMY_NOT_DEAD", cq.world_gate(r))
+        r = self.good()
+        r["perf"] = {"status": "FAIL", "reason": "PERF_MEDIAN_FPS_BELOW_90"}
+        self.assertEqual("PERF_MEDIAN_FPS_BELOW_90", cq.world_gate(r))
+        r = self.good()
+        del r["perf"]
+        self.assertEqual("PERF_MISSING", cq.world_gate(r))
+        r = self.good()
+        r["face_discoloration_fix"] = {"status": "FAIL", "reason": "FACE_FIX_DLL_MISSING"}
+        self.assertEqual("FACE_FIX_FACE_FIX_DLL_MISSING", cq.world_gate(r))
+        r = self.good()
+        r["combat_vision"]["face-alvor"] = {"status": "FAIL"}
+        self.assertEqual("COMBAT_FACE_CLOSEUP_ALVOR_NOT_PASS", cq.world_gate(r))
+        r = self.good()
+        del r["combat_vision"]["face-sigrid"]
+        self.assertEqual("COMBAT_FACE_CLOSEUP_SIGRID_NOT_PASS", cq.world_gate(r))
+        r = self.good()
+        r["combat_vision"]["tpose-mounted"] = {"status": "FAIL"}
+        self.assertEqual("COMBAT_T_POSE_DETECTED_MOUNTED", cq.world_gate(r))
+        r = self.good()
+        r["combat_vision"]["tpose-mounted"] = {"status": "UNVERIFIED"}
+        self.assertIsNone(cq.world_gate(r))
+
+    def test_vision_judges_use_the_required_question(self):
+        seen = []
+
+        def judge(path, question, choices, expected, profile_dir=None):
+            seen.append((path, question, expected))
+            return {"status": "PASS"}
+        self.assertEqual("PASS", cq.judge_face("a.png", judge)["status"])
+        self.assertIn("match the neck", seen[0][1])
+        self.assertEqual("match", seen[0][2])
+        self.assertEqual("UNVERIFIED", cq.judge_face(None, judge)["status"])
+        self.assertEqual("UNVERIFIED", cq.judge_tpose("a.png", lambda *a, **k: 1 / 0)["status"])
+
+
+class WiringTests(unittest.TestCase):
+    def test_commands_exist_natively_and_in_python(self):
+        src = (ROOT / "tools/qa_coc/ModOpsQACoc.cpp").read_text(encoding="utf-8")
+        new = {"combat_spawn", "combat_engage", "combat_heal", "combat_hp1", "combat_remove", "combat_horse",
+               "combat_mount", "combat_dodge", "combat_weapon_1h", "combat_weapon_2h", "combat_weapon_unarmed",
+               "face_dummy", "face_alvor", "face_sigrid", "face_end", "perf_start", "perf_stop", "perf_sample"}
+        self.assertTrue(new <= wq.NativeQAControl.COMMANDS)
+        for command in new:
+            self.assertIn('command != "%s"' % command, src)
+        for old in ("state", "spot", "camera_frame", "yaw_step", "prepare", "restore"):
+            self.assertIn(old, wq.NativeQAControl.COMMANDS)
+        for needle in ("kBanditBase = 0x1BCD8", "kAlvorRef = 0x13482", "kSigridRef = 0x13483", "TDM_TargetLock",
+                       "NotifyAnimationGraph(kTkDodgeEvent)", "BSTimer::GetSingleton"):
+            self.assertIn(needle, src)
+
+    def test_middle_button_is_sendable(self):
+        sent = []
+        sender = wq.InputSender(1, foreground_pid=lambda: 1, send_scan=lambda *a: None, send_mouse=lambda *a: None,
+                                send_button=lambda name, up: sent.append((name, up)), sleep=lambda s: None)
+        self.assertIn("middle", cq.COMBAT_KEYS["tdm_lock_on"]["button"])
+        self.assertIsNotNone(sender)
+
+
+if __name__ == "__main__":
+    unittest.main()

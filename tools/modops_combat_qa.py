@@ -1,0 +1,621 @@
+"""VERIFY combat group, face close-ups, frame-time gate and the Face Discoloration Fix check.
+
+The group drives one hostile low-level dummy through the fixed native commands of ModOpsQACoc
+(combat_*, face_*, perf_*). Every assertion is a native readback; the player stays protected the whole
+time and the dummy and the horse are always removed again. Nothing here certifies animation quality:
+the T-pose and face frames are advisory vision samples judged after the game phase.
+"""
+from __future__ import annotations
+
+import json
+import math
+import subprocess
+import threading
+import time
+from pathlib import Path
+
+COMBAT_BUDGET_S = 100            # the group targets about 90 s; a hard cap, never an open wait
+FOCUS_WAIT_S = 20
+FACE_LOADED_WAIT_S = 10.0        # an NPC brought to the spot needs a few frames to load
+# Keys the group presses. One place only. TDM lock-on: the mod default uTargetLockKey=258 (middle mouse
+# button) in MCM/Config/TrueDirectionalMovement/settings.ini; config/hotkey-defaults.json records it as
+# "already bound by default". TK Dodge RE Addon reads uDodgeKey from SKSE/Plugins/tk-dodge.toml; the
+# shipped default 274 is a gamepad shoulder button. It stays unbound: the native plugin sends the
+# TKDodgeBack graph event instead (no key is pressed and nothing is rebound).
+COMBAT_KEYS = {
+    "tdm_lock_on": {"button": "middle", "mouse_code": 258,
+                    "source": "TrueDirectionalMovement settings.ini [Keys] uTargetLockKey=258 (default)"},
+    "tk_dodge": {"native_event": "TKDodgeBack", "source": "tk-dodge.toml sDefaultDodgeEvent; uDodgeKey=274 is a "
+                 "gamepad button and stays unbound, so the native plugin sends the graph event"},
+    "shout": {"key": "Z", "dik": 44, "source": "vanilla Shout control"},
+    "activate": {"key": "E", "dik": 18, "source": "vanilla Activate control (dismounts)"},
+    "ready_weapon": {"key": "R", "dik": 19, "source": "vanilla Ready Weapon control"},
+}
+WEAPON_TWO_HANDED = (5, 6)       # WEAPON_TYPE kTwoHandSword, kTwoHandAxe
+DUMMY_REACH = (60.0, 320.0)      # spawn distance window of the held dummy, units
+
+FACE_SUBJECTS = (("dummy", "face_dummy"), ("alvor", "face_alvor"), ("sigrid", "face_sigrid"))
+FACE_QUESTION = ("This is a close-up of a character's face in Skyrim. Does the face skin tone match the "
+                 "neck, with no black or dark face?")
+FACE_CHOICES = {"match": "The face skin tone matches the neck; no black or dark face",
+                "dark": "The face is black, dark, or clearly a different colour from the neck",
+                "unclear": "No face is visible or the image is unreadable"}
+TPOSE_QUESTION = ("Is the character (rider or fighter) in a natural animation pose, not frozen in a T-pose "
+                  "with both arms straight out to the sides?")
+TPOSE_CHOICES = {"normal": "A natural pose (swinging, shouting, riding or standing)",
+                 "t_pose": "A T-pose or A-pose: arms stretched out stiffly, no animation",
+                 "unclear": "No character visible or the image is unreadable"}
+
+PERF_SECONDS_TARGET = 90
+PERF_MIN_SECONDS = 60.0
+PERF_MEDIAN_FPS_MIN = 90.0
+PERF_P1_LOW_FPS_MIN = 60.0
+PERF_VRAM_DELTA_MAX_MIB = 27 * 1024   # 27 GB read as GiB of the nvidia-smi MiB figure
+FACE_FIX_DLL = "facegenfixes.dll"     # Face Discoloration Fix SE 1.0.4
+
+
+class CombatBudgetError(RuntimeError):
+    pass
+
+
+def _num(value):
+    return type(value) in (int, float) and math.isfinite(value)
+
+
+def run_combat(sender, native, capture, *, health_check, window_state,
+               clock=time.monotonic, sleep=time.sleep, budget_s=COMBAT_BUDGET_S):
+    """Run the combat group once. Returns a dict with per-row results; never raises."""
+    started = clock()
+    result = {"status": "UNVERIFIED", "reason": "NOT_STARTED", "groups": [], "budget_s": budget_s,
+              "keys": COMBAT_KEYS, "frames": [], "faces": []}
+
+    def guard_with_focus_wait():
+        waited = clock()
+        while True:
+            try:
+                return sender.guard()
+            except Exception as exc:
+                if type(exc).__name__ != "ForegroundLost" or clock() - waited > FOCUS_WAIT_S:
+                    raise
+                if health_check():
+                    raise RuntimeError("GAME_HEALTH_FAILED")
+                sleep(0.5)
+
+    def checked():
+        if clock() - started > budget_s:
+            raise CombatBudgetError("COMBAT_ACTION_BUDGET")
+        guard_with_focus_wait()
+        if health_check():
+            raise RuntimeError("GAME_HEALTH_FAILED")
+        if window_state().get("hung") is not False:
+            raise RuntimeError("GAME_WINDOW_HUNG")
+
+    def ask(command, *, must_ok=True):
+        checked()
+        reply = native.request(command, guard=sender.guard)
+        if not isinstance(reply, dict) or reply.get("ready") is not True:
+            raise RuntimeError("NATIVE_STATE_UNVERIFIED")
+        if reply.get("protected") is not True:
+            raise RuntimeError("QA_PROTECTION_LOST")
+        if must_ok and reply.get("ok") is not True:
+            raise RuntimeError("NATIVE_" + command.upper() + "_REFUSED")
+        return reply
+
+    def state():
+        return ask("state")
+
+    def until(predicate, timeout, *, command="state", interval=0.15, must_ok=True):
+        """Poll fresh native replies until predicate(reply); returns (last reply, satisfied)."""
+        deadline = min(started + budget_s, clock() + timeout)
+        reply = None
+        while True:
+            reply = ask(command, must_ok=must_ok)
+            if predicate(reply):
+                return reply, True
+            if clock() >= deadline:
+                return reply, False
+            sleep(interval)
+
+    def record(name, fn):
+        row = {"name": name, "status": "UNVERIFIED", "reason": "NOT_RUN"}
+        result["groups"].append(row)
+        t0 = clock()
+        try:
+            row.update(fn())
+        except CombatBudgetError as exc:
+            row.update(status="UNVERIFIED", reason=str(exc))
+        except Exception as exc:
+            row.update(status="UNVERIFIED", reason=type(exc).__name__ + ":" + str(exc)[:90])
+        row["elapsed_s"] = round(clock() - t0, 3)
+        return row
+
+    def verdict(passed, reason_ok, reason_bad, **detail):
+        return dict(detail, status="PASS" if passed else "FAIL", reason=reason_ok if passed else reason_bad)
+
+    def settle_for_input():
+        """Readiness wait (no fixed sleep): not staggered, not mid-attack, no menu."""
+        reply, ok = until(lambda s: s.get("staggered") is False and s.get("attack_state") == 0
+                          and s.get("menu_blocked") is False, 5.0)
+        if not ok:
+            raise RuntimeError("PLAYER_NOT_READY_FOR_INPUT")
+        return reply
+
+    def ensure_drawn():
+        reply = state()
+        if reply.get("weapon_drawn") is True:
+            return reply
+        reply, ok = until(lambda s: s.get("ready_weapon_input_enabled") is True, 3.5)
+        if not ok:
+            raise RuntimeError("READY_WEAPON_PERMISSION_UNVERIFIED")
+        sender.key(COMBAT_KEYS["ready_weapon"]["key"])
+        reply, ok = until(lambda s: s.get("weapon_drawn") is True, 4.0)
+        if not ok:
+            raise RuntimeError("WEAPON_NOT_DRAWN")
+        return reply
+
+    def equip(command, predicate):
+        ask(command)
+        reply, ok = until(predicate, 4.0)
+        if not ok:
+            raise RuntimeError("WEAPON_EQUIP_UNVERIFIED")
+        return reply
+
+    def swing(hold_ms=300, first_ms=120):
+        """One attack press; returns the attack_state samples read while the button is held."""
+        samples = []
+
+        def during():
+            samples.append(state().get("attack_state"))
+        sender.button("left", hold_ms, during=during, first_ms=first_ms)
+        return samples
+
+    def frame(label):
+        checked()
+        shot = capture("combat-" + label)
+        path = shot.get("path") if isinstance(shot, dict) else None
+        if path:
+            result["frames"].append({"label": label, "path": path})
+        return path
+
+    ctx = {"dummy": False}
+
+    # -- rows ------------------------------------------------------------------------------------
+    def at_spot():
+        from modops_worldqa import qa_at_spot
+        reply = ask("spot")
+        reply, ok = until(qa_at_spot, 4.0)
+        return verdict(ok, "QA_SPOT_READ_BACK", "QA_SPOT_UNVERIFIED")
+
+    def dummy_spawn():
+        reply, ok = until(lambda s: s.get("dummy_present") is True and s.get("dummy_loaded") is True
+                          and s.get("dummy_ai_held") is True and _num(s.get("dummy_distance"))
+                          and DUMMY_REACH[0] <= s["dummy_distance"] <= DUMMY_REACH[1]
+                          and s.get("dummy_dead") is False,
+                          FACE_LOADED_WAIT_S, command="combat_spawn", interval=0.3, must_ok=False)
+        ctx["dummy"] = ok
+        return verdict(ok, "DUMMY_SPAWNED_AI_HELD", "DUMMY_NOT_READY",
+                       dummy_distance=reply.get("dummy_distance"), dummy_health=reply.get("dummy_health"))
+
+    def shout_arm():
+        # The native shout command refuses while the player is in combat, so it runs before the dummy engages.
+        reply, ok = until(lambda s: s.get("shout_equipped") is True, 4.0, command="shout", must_ok=False)
+        return verdict(ok, "SHOUT_UNLOCKED_AND_EQUIPPED", "SHOUT_NOT_EQUIPPED")
+
+    def face(name, command):
+        """Frame a face and photograph it; judged later by vision."""
+        reply, ok = until(lambda s: s.get("ok") is True and s.get("face_loaded") is True
+                          and s.get("face_camera") is True and s.get("first_person") is True
+                          and _num(s.get("face_distance")) and s["face_distance"] <= 160.0,
+                          FACE_LOADED_WAIT_S, command=command, interval=0.4, must_ok=False)
+        path = frame("face-" + name) if ok else None
+        after = ask(command, must_ok=False) if ok else reply
+        still = bool(ok and after.get("ok") is True and _num(after.get("face_distance"))
+                     and after["face_distance"] <= 160.0)
+        ask("face_end")
+        back, third = until(lambda s: s.get("third_person") is True, 3.0)
+        if not third:
+            raise RuntimeError("FACE_CAMERA_NOT_RESTORED")
+        if ok and still and path:
+            result["faces"].append({"subject": name, "path": path})
+        passed = bool(ok and still and path)
+        return verdict(passed, "FACE_FRAMED_SCREENSHOT", "FACE_NOT_FRAMED",
+                       subject=name, face_distance=reply.get("face_distance"), screenshot=path)
+
+    def need_dummy():
+        if not ctx["dummy"]:
+            raise RuntimeError("SKIPPED_NO_DUMMY")
+
+    def light_attack():
+        need_dummy()
+        ask("combat_engage")
+        equip("combat_weapon_1h", lambda s: s.get("right_is_sword") is True)
+        ensure_drawn()
+        ask("combat_heal")
+        before = state()
+        health0 = before.get("dummy_health")
+        if not _num(health0) or health0 <= 1.0:
+            raise RuntimeError("DUMMY_HEALTH_UNVERIFIED")
+        samples = []
+        reply = before
+        for _ in range(3):
+            settle_for_input()
+            samples += swing()
+            reply, hit = until(lambda s: _num(s.get("dummy_health")) and s["dummy_health"] < health0 - 0.01
+                               or s.get("dummy_dead") is True, 2.5)
+            if hit:
+                break
+        passed = bool(_num(reply.get("dummy_health")) and reply["dummy_health"] < health0 - 0.01)
+        return verdict(passed, "LIGHT_ATTACK_TARGET_HEALTH_DROPPED", "LIGHT_ATTACK_NO_HEALTH_DROP",
+                       health_before=health0, health_after=reply.get("dummy_health"), attack_states=samples)
+
+    def power_attack():
+        need_dummy()
+        ask("combat_heal")
+        before = settle_for_input()
+        events0 = before.get("dummy_stagger_events") or 0
+        observed = []
+
+        def during():
+            observed.append(state().get("dummy_staggered"))
+            frame("midswing")        # vision sample #1: the swing in progress (T-pose check)
+        sender.button("left", 1400, during=during, first_ms=500)
+        reply, staggered = until(lambda s: s.get("dummy_staggered") is True or s.get("dummy_ragdoll") is True
+                                 or s.get("dummy_stagger_latched") is True
+                                 or (s.get("dummy_stagger_events") or 0) > events0, 3.0)
+        return verdict(staggered, "POWER_ATTACK_TARGET_STAGGERED", "POWER_ATTACK_NO_STAGGER",
+                       dummy_staggered=reply.get("dummy_staggered"),
+                       stagger_events=(reply.get("dummy_stagger_events") or 0) - events0)
+
+    def tdm_lock_on():
+        need_dummy()
+        first = settle_for_input()
+        if first.get("tdm_lock_known") is not True:
+            return {"status": "UNVERIFIED", "reason": "TDM_GRAPH_VARIABLE_UNREADABLE",
+                    "signal": "graph variable TDM_TargetLock on the player"}
+        if first.get("tdm_target_lock") is True:      # already locked: release first
+            sender.button(COMBAT_KEYS["tdm_lock_on"]["button"], 80)
+            until(lambda s: s.get("tdm_target_lock") is False, 2.0)
+        sender.button(COMBAT_KEYS["tdm_lock_on"]["button"], 80)
+        reply, locked = until(lambda s: s.get("tdm_target_lock") is True, 2.5)
+        released = None
+        if locked:
+            sender.button(COMBAT_KEYS["tdm_lock_on"]["button"], 80)
+            after, released = until(lambda s: s.get("tdm_target_lock") is False, 2.0)
+        return verdict(locked, "TDM_LOCK_ON_GRAPH_VARIABLE_TRUE", "TDM_LOCK_ON_NOT_OBSERVED",
+                       signal="graph variable TDM_TargetLock on the player", released=released)
+
+    def tk_dodge():
+        # The key is a gamepad button (not rebound): the native plugin sends the TK Dodge graph event.
+        before = settle_for_input()
+        stamina0, events0 = before.get("stamina_current"), before.get("tk_dodge_events") or 0
+        pos0 = (before.get("pos_x"), before.get("pos_y"))
+        sent = ask("combat_dodge", must_ok=False)
+        accepted = sent.get("ok") is True and sent.get("dodge_notify") == 1
+        seen = {"dodging": False, "min_stamina": stamina0, "moved": 0.0}
+
+        def watch(reading):
+            if reading.get("tk_dodging") is True:
+                seen["dodging"] = True
+            if _num(reading.get("stamina_current")):
+                seen["min_stamina"] = min(seen["min_stamina"], reading["stamina_current"])
+            if all(_num(v) for v in (pos0 + (reading.get("pos_x"), reading.get("pos_y")))):
+                seen["moved"] = max(seen["moved"], math.hypot(reading["pos_x"] - pos0[0], reading["pos_y"] - pos0[1]))
+        watch(sent)
+        reply, event = until(lambda s: watch(s) or (s.get("tk_dodge_events") or 0) > events0
+                             or s.get("tk_dodging") is True or seen["dodging"], 2.0)
+        # Movement is recorded only: a knockback from the engaged dummy must not count as a dodge.
+        animation = bool(event or seen["dodging"])
+        drop = bool(_num(stamina0) and _num(seen["min_stamina"]) and seen["min_stamina"] < stamina0 - 0.5)
+        # The stamina cost is read back and recorded only: TK Dodge may charge it on the key path.
+        return verdict(accepted and animation, "TK_DODGE_EVENT_ACCEPTED_AND_ANIMATION",
+                       "TK_DODGE_EVENT_REFUSED" if not accepted else "TK_DODGE_ANIMATION_NOT_OBSERVED",
+                       event_accepted=accepted, animation_observed=animation, moved_units=round(seen["moved"], 1),
+                       graph_events=(reply.get("tk_dodge_events") or 0) - events0, stamina_before=stamina0,
+                       stamina_min=seen["min_stamina"], stamina_dropped=drop,
+                       last_graph_event=reply.get("last_graph_event"))
+
+    def shout_cast():
+        need_dummy()
+        if state().get("shout_equipped") is not True:
+            raise RuntimeError("NATIVE_SHOUT_NOT_EQUIPPED")
+        ask("combat_heal")
+        before = settle_for_input()
+        events0 = before.get("dummy_stagger_events") or 0
+        cooldown0 = before.get("shout_recovery")
+
+        def during():
+            state()
+            frame("shout")           # vision sample #2: the shout in progress (T-pose check)
+        sender.key(COMBAT_KEYS["shout"]["key"], 1200, during=during)
+        reply, cast = until(lambda s: _num(s.get("shout_recovery")) and s["shout_recovery"] > 0.0, 3.0)
+        reply, staggered = until(lambda s: s.get("dummy_staggered") is True or s.get("dummy_ragdoll") is True
+                                 or s.get("dummy_stagger_latched") is True
+                                 or (s.get("dummy_stagger_events") or 0) > events0, 3.0)
+        # PASS only on real evidence that a shout was cast (cooldown set or the target staggered). The word
+        # of power is never taught (UnlockWord is banned), so in the QA world the key press may cast nothing:
+        # then the row is report-only (SHOUT_NOT_CAST_NO_EVIDENCE, excluded from the group status) and the
+        # shout_arm row keeps the "taught and equipped" evidence. Cooldown may also be suppressed by god mode.
+        evidence = bool(cast or staggered)
+        return dict(verdict(evidence, "SHOUT_CAST_EVIDENCE_COOLDOWN_OR_STAGGER", "SHOUT_NOT_CAST_NO_EVIDENCE",
+                            cooldown_before=cooldown0, cooldown_after=reply.get("shout_recovery"),
+                            cooldown_set=bool(cast), target_staggered=bool(staggered)),
+                    report_only=True, **({} if evidence else {"status": "UNVERIFIED"}))
+
+    def weapon_row(command, predicate, reason_ok, reason_bad):
+        need_dummy()
+        ask("combat_heal")
+        reply = equip(command, predicate)
+        ensure_drawn()
+        settle_for_input()
+        samples = swing()
+        swung = any(type(v) is int and v > 0 for v in samples)
+        after = state()
+        return verdict(swung, reason_ok, reason_bad, weapon_type=reply.get("right_weapon_type"),
+                       attack_states=samples, right_empty=after.get("right_empty"))
+
+    def two_handed():
+        return weapon_row("combat_weapon_2h", lambda s: s.get("right_weapon_type") in WEAPON_TWO_HANDED,
+                          "TWO_HANDED_TYPE_AND_ATTACK_STATE", "TWO_HANDED_NO_ATTACK_STATE")
+
+    def unarmed():
+        return weapon_row("combat_weapon_unarmed", lambda s: s.get("right_empty") is True,
+                          "UNARMED_EMPTY_HAND_AND_ATTACK_STATE", "UNARMED_NO_ATTACK_STATE")
+
+    def kill():
+        need_dummy()
+        equip("combat_weapon_1h", lambda s: s.get("right_is_sword") is True)
+        ensure_drawn()
+        ask("combat_heal")
+        ask("combat_hp1")
+        low, ok = until(lambda s: _num(s.get("dummy_health")) and s["dummy_health"] <= 1.5, 2.0)
+        if not ok:
+            raise RuntimeError("DUMMY_ONE_HEALTH_UNVERIFIED")
+        reply = low
+        for _ in range(5):
+            settle_for_input()
+            swing()
+            reply, dead = until(lambda s: s.get("dummy_dead") is True, 2.0)
+            if dead:
+                break
+        return verdict(reply.get("dummy_dead") is True, "DUMMY_KILLED", "DUMMY_NOT_DEAD",
+                       health_start=1.0, dummy_dead=reply.get("dummy_dead"))
+
+    def remove_dummy():
+        ask("combat_remove")
+        reply, gone = until(lambda s: s.get("dummy_present") is False, 4.0)
+        ctx["dummy"] = False
+        return verdict(gone, "DUMMY_REMOVED", "DUMMY_STILL_PRESENT")
+
+    def mount_dismount():
+        ask("combat_horse")
+        reply, ready = until(lambda s: s.get("horse_present") is True and s.get("horse_loaded") is True,
+                             FACE_LOADED_WAIT_S, command="combat_horse", interval=0.3)
+        if not ready:
+            return {"status": "UNVERIFIED", "reason": "HORSE_NOT_LOADED"}
+        mounted = False
+        for _ in range(3):
+            ask("combat_mount", must_ok=False)
+            reply, mounted = until(lambda s: s.get("mounted") is True, 5.0)
+            if mounted:
+                break
+        tpose_path = frame("mounted") if mounted else None   # vision sample #3: the mounted pose
+        dismounted = False
+        if mounted:
+            for _ in range(3):
+                sender.key(COMBAT_KEYS["activate"]["key"], 120)
+                reply, dismounted = until(lambda s: s.get("mounted") is False, 4.0)
+                if dismounted:
+                    break
+        ask("combat_remove")
+        gone_reply, gone = until(lambda s: s.get("horse_present") is False, 4.0)
+        passed = bool(mounted and dismounted and gone)
+        return verdict(passed, "MOUNTED_TRUE_THEN_FALSE_HORSE_REMOVED",
+                       "MOUNT_NOT_OBSERVED" if not mounted else
+                       "DISMOUNT_NOT_OBSERVED" if not dismounted else "HORSE_STILL_PRESENT",
+                       mounted=mounted, dismounted=dismounted, horse_removed=gone, screenshot=tpose_path)
+
+    try:
+        record("spot", at_spot)
+        record("dummy_spawn", dummy_spawn)
+        record("face_dummy", lambda: face("dummy", "face_dummy") if ctx["dummy"] else
+               {"status": "UNVERIFIED", "reason": "SKIPPED_NO_DUMMY"})
+        record("shout_arm", shout_arm)
+        record("light_attack", light_attack)
+        record("power_attack", power_attack)
+        record("tdm_lock_on", tdm_lock_on)
+        record("tk_dodge", tk_dodge)
+        record("shout_cast", shout_cast)
+        record("two_handed", two_handed)
+        record("unarmed", unarmed)
+        record("kill", kill)
+        record("dummy_removed", remove_dummy)
+        record("mount_dismount", mount_dismount)
+        record("face_alvor", lambda: face("alvor", "face_alvor"))
+        record("face_sigrid", lambda: face("sigrid", "face_sigrid"))
+    finally:
+        # Best effort: the world must never keep the dummy, the horse or the first-person camera.
+        cleanup = {}
+        for command in ("face_end", "combat_remove", "combat_weapon_1h", "spot"):
+            try:
+                reply = native.request(command, guard=sender.guard)
+                cleanup[command] = bool(isinstance(reply, dict) and reply.get("ok") is True)
+            except Exception as exc:
+                cleanup[command] = type(exc).__name__
+        result["cleanup"] = cleanup
+        result["elapsed_s"] = round(clock() - started, 3)
+        failed = [r for r in result["groups"] if r["status"] != "PASS" and not r.get("report_only")]
+        if not result["groups"]:
+            result.update(status="UNVERIFIED", reason="NOT_STARTED")
+        elif failed:
+            result.update(status="UNVERIFIED", reason="COMBAT_ROW_" + failed[0]["name"].upper() + "_" +
+                          str(failed[0].get("reason")))
+        else:
+            result.update(status="PASS", reason="ALL_COMBAT_ROWS_NATIVE_PASS")
+    return result
+
+
+# ---- vision samples (judged after the game phase) ---------------------------------------------------
+
+def _frame_verdict(path, question, choices, expected, judge, profile_dir):
+    if not path:
+        return {"status": "UNVERIFIED", "reason": "SCREENSHOT_MISSING"}
+    try:
+        out = judge(path, question, choices, expected, profile_dir=profile_dir)
+    except Exception as exc:
+        return {"status": "UNVERIFIED", "reason": "JUDGE_" + type(exc).__name__}
+    return out if isinstance(out, dict) else {"status": "UNVERIFIED", "reason": "JUDGE_BAD_RESULT"}
+
+
+def judge_face(path, judge, profile_dir=None):
+    return _frame_verdict(path, FACE_QUESTION, FACE_CHOICES, "match", judge, profile_dir)
+
+
+def judge_tpose(path, judge, profile_dir=None):
+    return _frame_verdict(path, TPOSE_QUESTION, TPOSE_CHOICES, "normal", judge, profile_dir)
+
+
+# ---- Face Discoloration Fix -------------------------------------------------------------------------
+
+def face_fix_check(profile_dir):
+    """Is the Face Discoloration Fix DLL in the effective SKSE list (modops-skse-scan.json)?"""
+    path = Path(profile_dir) / "modops-skse-scan.json"
+    try:
+        scan = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {"status": "UNVERIFIED", "reason": "SKSE_SCAN_MISSING", "dll": FACE_FIX_DLL}
+    for item in scan.get("dlls") or []:
+        if isinstance(item, dict) and str(item.get("dll", "")).lower() == FACE_FIX_DLL:
+            effective = item.get("effective") is True
+            return {"status": "PASS" if effective else "FAIL",
+                    "reason": "FACE_FIX_DLL_EFFECTIVE" if effective else "FACE_FIX_DLL_NOT_EFFECTIVE",
+                    "dll": item.get("dll"), "mod": item.get("mod"), "effective": effective,
+                    "log_status": (item.get("log_evidence") or {}).get("status")}
+    return {"status": "FAIL", "reason": "FACE_FIX_DLL_MISSING", "dll": FACE_FIX_DLL}
+
+
+# ---- performance gate -------------------------------------------------------------------------------
+
+def nvidia_smi_used_mib(run=subprocess.run):
+    """Total VRAM in use on the busiest card (MiB), or None when nvidia-smi cannot answer."""
+    try:
+        out = run(["nvidia-smi", "--query-gpu=memory.used", "--format=csv,noheader,nounits"],
+                  capture_output=True, text=True, timeout=10)
+        if out.returncode != 0:
+            return None
+        values = [int(line.strip()) for line in out.stdout.splitlines() if line.strip().isdigit()]
+        return max(values) if values else None
+    except Exception:   # a missing tool, a timeout or a hostile test double: no reading
+        return None
+
+
+class VramMonitor:
+    """Baseline before launch, then the peak over a polled window (a daemon thread)."""
+
+    def __init__(self, query=nvidia_smi_used_mib, *, interval_s=3.0, sleep=time.sleep):
+        self.query, self.interval_s, self.sleep = query, interval_s, sleep
+        self.baseline_mib = None
+        self.peak_mib = None
+        self.samples = 0
+        self._stop = threading.Event()
+        self._thread = None
+
+    def take_baseline(self):
+        self.baseline_mib = self.query()
+        return self.baseline_mib
+
+    def sample(self):
+        value = self.query()
+        if value is not None:
+            self.samples += 1
+            self.peak_mib = value if self.peak_mib is None else max(self.peak_mib, value)
+        return value
+
+    def start(self):
+        if self._thread is not None:
+            return
+        self._stop.clear()
+
+        def loop():
+            while not self._stop.is_set():
+                self.sample()
+                self._stop.wait(self.interval_s)
+        self._thread = threading.Thread(target=loop, name="vram-monitor", daemon=True)
+        self._thread.start()
+
+    def stop(self):
+        if self._thread is None:
+            return
+        self._stop.set()
+        self._thread.join(timeout=5)
+        self._thread = None
+        self.sample()   # one last reading at the end of the window
+
+
+def native_perf(reply):
+    """The frame-time fields of a native perf reply, or None when it carries none."""
+    if not isinstance(reply, dict) or reply.get("ok") is not True:
+        return None
+    keys = ("perf_frames", "perf_seconds", "perf_median_fps", "perf_p1_low_fps", "perf_avg_fps",
+            "perf_max_frame_ms")
+    if not all(_num(reply.get(k)) for k in keys):
+        return None
+    return {k[len("perf_"):]: reply[k] for k in keys}
+
+
+def evaluate_perf(frames, monitor, active=None):
+    """Gate: median >= 90 fps (the lower of the whole sample and the combat-and-walk part),
+    1% low >= 60 fps, peak VRAM minus baseline < 27 GB."""
+    out = {"status": "UNVERIFIED", "reason": "PERF_NOT_RUN", "target_seconds": PERF_SECONDS_TARGET,
+           "gates": {"median_fps_min": PERF_MEDIAN_FPS_MIN, "p1_low_fps_min": PERF_P1_LOW_FPS_MIN,
+                     "vram_delta_max_mib": PERF_VRAM_DELTA_MAX_MIB}}
+    if frames is None or not frames.get("frames"):
+        out["reason"] = "PERF_SAMPLE_UNAVAILABLE"
+        return out
+    out["frame_time"] = dict(frames)
+    base, peak = monitor.baseline_mib, monitor.peak_mib
+    out["vram"] = {"baseline_mib": base, "peak_mib": peak, "samples": monitor.samples,
+                   "delta_mib": (peak - base) if base is not None and peak is not None else None}
+    if frames.get("seconds", 0) < PERF_MIN_SECONDS:
+        out["reason"] = "PERF_SAMPLE_TOO_SHORT"
+        return out
+    median = frames["median_fps"]
+    if isinstance(active, dict) and _num(active.get("median_fps")) and active.get("frames"):
+        out["median_fps_active"] = active["median_fps"]   # combat + walk only, before the idle extension
+        median = min(median, active["median_fps"])
+    out["median_fps_gated"] = median
+    if median < PERF_MEDIAN_FPS_MIN:
+        out.update(status="FAIL", reason="PERF_MEDIAN_FPS_BELOW_%d" % PERF_MEDIAN_FPS_MIN)
+    elif frames["p1_low_fps"] < PERF_P1_LOW_FPS_MIN:
+        out.update(status="FAIL", reason="PERF_P1_LOW_FPS_BELOW_%d" % PERF_P1_LOW_FPS_MIN)
+    elif out["vram"]["delta_mib"] is None:
+        out["reason"] = "PERF_VRAM_UNAVAILABLE"
+    elif out["vram"]["delta_mib"] >= PERF_VRAM_DELTA_MAX_MIB:
+        out.update(status="FAIL", reason="PERF_VRAM_DELTA_ABOVE_27GB")
+    else:
+        out.update(status="PASS", reason="PERF_GATES_MET")
+    return out
+
+
+# ---- world gate -------------------------------------------------------------------------------------
+
+def world_gate(res, *, combat_vision=None):
+    """The reason the world must be UNVERIFIED because of this task's checks, else None.
+
+    `combat_vision` maps "face-<subject>" and "tpose-<label>" to vision verdicts."""
+    combat = res.get("combat_qa")
+    if not isinstance(combat, dict) or combat.get("status") != "PASS":
+        return "COMBAT_QA_" + str((combat or {}).get("reason") or "MISSING")
+    perf = res.get("perf")
+    if not isinstance(perf, dict) or perf.get("status") != "PASS":
+        return str((perf or {}).get("reason") or "PERF_MISSING") if isinstance(perf, dict) else "PERF_MISSING"
+    fix = res.get("face_discoloration_fix")
+    if not isinstance(fix, dict) or fix.get("status") != "PASS":
+        return "FACE_FIX_" + str((fix or {}).get("reason") or "MISSING")
+    vision = combat_vision if isinstance(combat_vision, dict) else res.get("combat_vision") or {}
+    for subject, _command in FACE_SUBJECTS:
+        if (vision.get("face-" + subject) or {}).get("status") != "PASS":
+            return "COMBAT_FACE_CLOSEUP_" + subject.upper() + "_NOT_PASS"
+    for key, verdict in vision.items():
+        if key.startswith("tpose-") and (verdict or {}).get("status") == "FAIL":
+            return "COMBAT_T_POSE_DETECTED_" + key[len("tpose-"):].upper()
+    return None

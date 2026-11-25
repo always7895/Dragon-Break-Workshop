@@ -782,6 +782,7 @@ class ScaleTuneBaselineSmoke(FakeMO2, unittest.TestCase):
         observed = []
         def popen(cmd, **kw):
             observed.append((cmd, kw))
+            (self.ctx.tools / "loot-view" / "appdata" / "plugins.txt").write_bytes(b"# sorted")
             return SimpleNamespace(returncode=0, communicate=lambda timeout: (
                 "Plugin.esp: dirty ITM records\nRequires mod Other.esp missing master", ""))
         hashes = iter(("old-sha", "new-sha"))
@@ -793,10 +794,10 @@ class ScaleTuneBaselineSmoke(FakeMO2, unittest.TestCase):
         self.assertEqual("loadorder_sha256_changed", result["completion_evidence"])
         self.assertEqual(LOOT_PIN["sha256"],
                          "10685b03a43a77a7644b5c417eb757f6b405425f3c4d9abeaab4faaa967fb6e0")
-        self.assertIn("--auto-sort", observed[0][0][5])
-        self.assertIn("--loot-data-path=", observed[0][0][5])
-        self.assertIn("--game-path=", observed[0][0][5])
-        self.assertIn("Skyrim Special Edition", observed[0][0][5])
+        self.assertIn("--auto-sort", " ".join(observed[0][0]))
+        self.assertIn("--loot-data-path=", " ".join(observed[0][0]))
+        self.assertIn("--game-path=", " ".join(observed[0][0]))
+        self.assertIn("Skyrim Special Edition", " ".join(observed[0][0]))
         self.assertFalse(result["diagnostics_available"])
         self.assertEqual([], result["dirty_plugins"])
         self.assertEqual([], result["missing_requirements"])
@@ -834,7 +835,7 @@ class OwnedProcessCleanupSmoke(FakeMO2, unittest.TestCase):
             killed.return_value.returncode=0
             result = modops_stability.loot_sort(
                 self.ctx, exe=self.base/"LOOT.exe",
-                clock=iter((0, 0, 601)).__next__)
+                clock=iter((0, 0, 1801)).__next__)
             self.assertEqual("FALLBACK", result["status"])
             self.assertIn("TimeoutExpired", result["reason"])
             self.assertEqual(["taskkill","/PID","4101","/T","/F"],killed.call_args.args[0])

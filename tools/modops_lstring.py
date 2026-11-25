@@ -15,7 +15,8 @@ import struct
 import zlib
 from pathlib import Path
 
-from modops_conflicts import PluginError, iter_records, iter_subrecords, read_tes4
+from modops_conflicts import (PluginError, generator_owners, is_foreign_generator_output, iter_records,
+                              iter_subrecords, read_tes4)
 
 LOCALIZED_FLAG = 0x80
 COMPRESSED = 0x00040000
@@ -387,8 +388,13 @@ def find_defects(mo2, enabled_lowest_first, *, skip=(OVERLAY_MOD,), owned=cht_ow
     skipped = {s.casefold() for s in skip}
     rows = []
     sources = [m for m in enabled_lowest_first if m.casefold() not in skipped]
+    # A generator output name (NPC Appearances Merged.esp, DynDOLOD.esp, ...) belongs to its
+    # generator; a copy in a CHT mod is stale and the fresh output is translated by the CHT fill.
+    owners = generator_owners(Path(mo2) / "mods")
     for key, (mod, path) in plugin_winners(mo2, sources).items():
         if not owned(mod):
+            continue
+        if is_foreign_generator_output(path.name, mod, owners):
             continue
         try:
             stat = path.stat()

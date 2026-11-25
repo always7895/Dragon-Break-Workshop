@@ -338,3 +338,61 @@ class TuneSmoke(FakeMO2, unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "after tune"):
                 modops.run_go(self.args)
         self.assertEqual(before, {p: p.read_bytes() for p in paths})
+
+    def test_cs_features_ini_values_and_kept_values(self):
+        import modops_mcm
+        data = json.loads(self.cs.read_text())
+        data.update({"Image Based Lighting": {"EnableIBL": 0}, "Extended Materials": {"EnableTerrain": 0},
+                     "Screen Space Shadows": {"SampleCount": 1},
+                     "HDR Display": {"enableHDR": False}, "Disable at Boot": {"UnifiedWater": True},
+                     "Exponential Height Fog": {"enabled": 0}})
+        self.cs.write_text(json.dumps(data, indent=1), encoding="utf-8")
+        prefs = self.ctx.profile_dir / "SkyrimPrefs.ini"
+        prefs.write_text("[Display]\nbFXAAEnabled=1\nfShadowDistance=8000\n[Particles]\niMaxDesired=750\n"
+                         "[Decals]\nuMaxDecals=1000\n", encoding="utf-8")
+        (self.ctx.profile_dir / "Skyrim.ini").write_text(
+            "[General]\nuGridsToLoad=5\n[Display]\niShadowMapResolutionPrimary=2048\n"
+            "[Decals]\nuMaxSkinDecalPerActor=60\n", encoding="utf-8")
+        tune(self.ctx, hardware=self.hardware)
+        cs = json.loads(self.cs.read_text())
+        self.assertEqual(1, cs["Image Based Lighting"]["EnableIBL"])
+        self.assertEqual(1, cs["Extended Materials"]["EnableTerrain"])
+        self.assertEqual(3, cs["Screen Space Shadows"]["SampleCount"])
+        self.assertIs(False, cs["HDR Display"]["enableHDR"])
+        self.assertIs(True, cs["Disable at Boot"]["UnifiedWater"])
+        self.assertEqual(0, cs["Exponential Height Fog"]["enabled"])
+        self.assertIs(False, cs["Upscaling"]["frameGenerationAllowInMenus"])
+        self.assertEqual(1, cs["Upscaling"]["frameGenerationMode"])
+        ini = modops_stability._tune_values(prefs.read_text())
+        game = modops_stability._tune_values((self.ctx.profile_dir / "Skyrim.ini").read_text())
+        for key, value in {("display", "fshadowdistance"): "10000", ("display", "bdrawlandshadows"): "1",
+                           ("display", "ireflectionresolutiondivider"): "1",
+                           ("particles", "imaxdesired"): "2000", ("decals", "umaxdecals"): "2000",
+                           ("display", "bfxaaenabled"): "0", ("display", "busetaa"): "0",
+                           ("display", "bsaoenable"): "0",
+                           ("display", "bscreenspacereflectionenabled"): "0"}.items():
+            self.assertEqual([value], ini[key], key)
+        for key, value in {("display", "ishadowmapresolutionprimary"): "4096",
+                           ("decals", "umaxskindecalperactor"): "100",
+                           ("general", "ugridstoload"): "5"}.items():
+            self.assertEqual([value], game[key], key)
+        dry = tune(self.ctx, dry_run=True, hardware=self.hardware)
+        self.assertFalse(any("tk-dodge" in c["file"] for c in dry["changes"]))
+        again = tune(self.ctx, hardware=self.hardware)
+        self.assertEqual([], again["changes"])
+        presets = modops.load_json(modops.ROOT / "config" / "mcm-presets.json")
+        modops_mcm._validate(presets)
+        self.assertNotIn("uTargetLockKey", presets["TrueDirectionalMovement"]["Keys"])
+        self.assertEqual(1, presets["Precision"]["Hitstop"]["bEnableHitstop"])
+
+    def test_cs_features_stored_as_booleans_snapshot_and_missing_notes(self):
+        data = json.loads(self.cs.read_text())
+        data.update({"Image Based Lighting": {"EnableIBL": False}, "Extended Materials": {"EnableTerrain": False}})
+        self.cs.write_text(json.dumps(data, indent=1), encoding="utf-8")
+        snapped = []
+        result = tune(self.ctx, hardware=self.hardware, snapshot_fn=lambda paths: snapped.extend(paths) or self.base)
+        cs = json.loads(self.cs.read_text())
+        self.assertIs(True, cs["Image Based Lighting"]["EnableIBL"])
+        self.assertIs(True, cs["Extended Materials"]["EnableTerrain"])
+        self.assertIn(self.cs, snapped)
+        self.assertTrue(any("Screen Space Shadows/SampleCount missing" in n for n in result["notes"]))

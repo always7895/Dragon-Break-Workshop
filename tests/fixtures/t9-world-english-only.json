@@ -1,0 +1,286 @@
+{
+ "status": "UNVERIFIED",
+ "reason": "VISUAL_OR_ACTION_QA_UNVERIFIED",
+ "startup": {
+  "status": "PASS"
+ },
+ "save_check": {
+  "status": "PASS"
+ },
+ "game_closed": true,
+ "profile_restored": true,
+ "crashed": false,
+ "actions": {
+  "status": "PASS"
+ },
+ "extra_actions": {
+  "status": "PASS"
+ },
+ "camera_qa": {
+  "third_person": {
+   "status": "PASS"
+  },
+  "jump_sprint": {
+   "status": "PASS"
+  },
+  "draw_sword": {
+   "status": "PASS"
+  },
+  "light_attacks": {
+   "status": "PASS"
+  },
+  "power_attack": {
+   "status": "PASS"
+  },
+  "block": {
+   "status": "PASS"
+  },
+  "flames": {
+   "status": "PASS"
+  }
+ },
+ "qa_player_restore": {
+  "status": "VERIFIED"
+ },
+ "qa_equipment_restore": {
+  "status": "VERIFIED"
+ },
+ "ui_qa": {
+  "status": "UNVERIFIED",
+  "reason": "UI_SCREEN_OR_NATIVE_UNVERIFIED",
+  "phase": "all",
+  "missing": [
+   "magic",
+   "skills"
+  ],
+  "checks": [
+   {
+    "name": "inventory",
+    "status": "PASS",
+    "verdict": {
+     "status": "PASS",
+     "parts": {
+      "screen": {
+       "status": "PASS",
+       "answer": {
+        "choice": "screen_ok"
+       }
+      },
+      "language": {
+       "status": "PASS",
+       "answer": {
+        "choice": "all_zh"
+       }
+      }
+     }
+    }
+   },
+   {
+    "name": "inventory_closed",
+    "status": "PASS",
+    "proof": "NATIVE_MENU_CLOSED"
+   },
+   {
+    "name": "magic",
+    "status": "FAIL",
+    "verdict": {
+     "status": "FAIL",
+     "parts": {
+      "screen": {
+       "status": "PASS",
+       "answer": {
+        "choice": "screen_ok"
+       }
+      },
+      "language": {
+       "status": "FAIL",
+       "answer": {
+        "choice": "some_english"
+       }
+      }
+     }
+    }
+   },
+   {
+    "name": "magic_closed",
+    "status": "PASS",
+    "proof": "NATIVE_MENU_CLOSED"
+   },
+   {
+    "name": "map",
+    "status": "PASS",
+    "verdict": {
+     "status": "PASS",
+     "parts": {
+      "screen": {
+       "status": "PASS",
+       "answer": {
+        "choice": "screen_ok"
+       }
+      },
+      "language": {
+       "status": "PASS",
+       "answer": {
+        "choice": "all_zh"
+       }
+      }
+     }
+    }
+   },
+   {
+    "name": "map_closed",
+    "status": "PASS",
+    "proof": "NATIVE_MENU_CLOSED"
+   },
+   {
+    "name": "tween",
+    "status": "PASS",
+    "verdict": {
+     "status": "PASS",
+     "parts": {
+      "screen": {
+       "status": "PASS",
+       "answer": {
+        "choice": "screen_ok"
+       }
+      },
+      "language": {
+       "status": "PASS",
+       "answer": {
+        "choice": "all_zh"
+       }
+      }
+     }
+    }
+   },
+   {
+    "name": "skills",
+    "status": "FAIL",
+    "verdict": {
+     "status": "FAIL",
+     "parts": {
+      "screen": {
+       "status": "PASS",
+       "answer": {
+        "choice": "screen_ok"
+       }
+      },
+      "language": {
+       "status": "FAIL",
+       "answer": {
+        "choice": "some_english"
+       }
+      }
+     }
+    }
+   },
+   {
+    "name": "skills_closed",
+    "status": "PASS",
+    "proof": "NATIVE_MENU_CLOSED"
+   },
+   {
+    "name": "journal",
+    "status": "PASS",
+    "verdict": {
+     "status": "PASS",
+     "parts": {
+      "screen": {
+       "status": "PASS",
+       "answer": {
+        "choice": "screen_ok"
+       }
+      },
+      "language": {
+       "status": "PASS",
+       "answer": {
+        "choice": "all_zh"
+       }
+      }
+     }
+    }
+   },
+   {
+    "name": "journal_closed",
+    "status": "PASS",
+    "proof": "NATIVE_MENU_CLOSED"
+   },
+   {
+    "name": "book",
+    "status": "PASS",
+    "verdict": {
+     "status": "PASS",
+     "parts": {
+      "screen": {
+       "status": "PASS",
+       "answer": {
+        "choice": "screen_ok"
+       }
+      },
+      "language": {
+       "status": "PASS",
+       "answer": {
+        "choice": "all_zh"
+       }
+      }
+     }
+    }
+   },
+   {
+    "name": "book_closed",
+    "status": "PASS",
+    "proof": "NATIVE_MENU_CLOSED"
+   },
+   {
+    "name": "mcm_list",
+    "status": "PASS",
+    "verdict": {
+     "status": "PASS",
+     "parts": {
+      "screen": {
+       "status": "PASS",
+       "answer": {
+        "choice": "screen_ok"
+       }
+      },
+      "language": {
+       "status": "PASS",
+       "answer": {
+        "choice": "all_zh"
+       }
+      }
+     }
+    }
+   },
+   {
+    "name": "mcm_page",
+    "status": "PASS",
+    "verdict": {
+     "status": "PASS",
+     "parts": {
+      "screen": {
+       "status": "PASS",
+       "answer": {
+        "choice": "screen_ok"
+       }
+      },
+      "language": {
+       "status": "PASS",
+       "answer": {
+        "choice": "all_zh"
+       }
+      }
+     }
+    }
+   },
+   {
+    "name": "mcm_closed",
+    "status": "PASS",
+    "proof": "NATIVE_MENU_CLOSED"
+   }
+  ]
+ },
+ "combat_qa": {
+  "status": "PASS"
+ }
+}

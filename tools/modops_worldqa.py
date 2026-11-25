@@ -80,6 +80,8 @@ SAMPLE_EVERY = 15        # seconds between CPU / log-size calibration samples wh
 DUMP_WAIT = 20           # seconds to wait for the Crash Logger thread dump after its hotkey
 HOLD_SLICE_MS = 100      # a held key re-checks the foreground guard at least this often
 NATIVE_REQUEST_TIMEOUT_S = 6.0
+AUTOSAVE_TIMER_WARN_S = 540   # the autosave addon fires a Papyrus timer at 10 minutes
+PERF_EXTENSION_MAX_S = 40     # idle extension so the perf sample reaches its minimum length
 NATIVE_RERUN_ERRORS = ("NATIVE_REPLY_TIMEOUT", "NATIVE_REQUEST_PUBLISH_TIMEOUT")
 ACTION_QA_BUDGET_S = 300.0  # fail-closed 5-minute cap; normal native replies much faster
 CAMERA_JUDGED_GROUPS = ("third_person", "jump_sprint", "draw_sword", "light_attacks",
@@ -665,7 +667,7 @@ def _send_mouse(dx, dy):
 
 def _send_button(name, up):
     INPUT, _, MOUSEINPUT = _input_types()
-    flags = {"left": (0x2, 0x4), "right": (0x8, 0x10)}[name][bool(up)]
+    flags = {"left": (0x2, 0x4), "right": (0x8, 0x10), "middle": (0x20, 0x40)}[name][bool(up)]
     inp = INPUT(type=0, mi=MOUSEINPUT(0, 0, 0, flags, 0, 0))
     if ctypes.WinDLL("user32", use_last_error=True).SendInput(1, ctypes.byref(inp), ctypes.sizeof(INPUT)) != 1:
         raise InputNotSent("SendInput mouse button failed")
@@ -1309,7 +1311,12 @@ class NativeQAControl:
     COMMANDS = {"prepare", "state", "flames", "bow", "healing", "book", "open_book",
                 "shout", "equip", "activate", "equipment_restore", "restore",
                 "combat_quiet", "spot", "camera_frame", "camera_unframe",
-                "camera_los", "yaw_step"}
+                "camera_los", "yaw_step",
+                # T8a combat group, face close-ups and frame-time sampler (all argument-free)
+                "combat_spawn", "combat_engage", "combat_heal", "combat_hp1", "combat_remove",
+                "combat_horse", "combat_mount", "combat_dodge", "combat_weapon_1h", "combat_weapon_2h",
+                "combat_weapon_unarmed", "face_dummy", "face_alvor", "face_sigrid", "face_end",
+                "perf_start", "perf_stop", "perf_sample"}
 
     def __init__(self, ctx, pid, *, clock=None, sleep=None):
         self.pid = pid
@@ -1617,6 +1624,27 @@ def action_log_baseline(ctx):
         except OSError as exc:
             result[name] = {"path": str(path), "error": str(exc), "type": type(exc).__name__}
     return result
+
+
+def _apply_log_gates(ctx, res, launched_at, finish):
+    """After the game has closed: OAR, Pandora, BDI and TDM log gates for this run only.
+
+    Recorded under res["log_gates"]; only a blocking gate turns a PASS into UNVERIFIED. Never raises."""
+    if not launched_at or res.get("game_closed") is False:
+        res["log_gates"] = {"status": "N/A", "reason": "GAME_CLOSE_UNVERIFIED", "blockers": []}
+        return
+    import modops_loggates
+    try:
+        gates = modops_loggates.evaluate_run(ctx, launched_at)
+    except Exception as exc:  # a broken gate must not hide the run result
+        gates = {"status": "UNVERIFIED", "reason": "LOG_GATES_UNVERIFIED",
+                 "blockers": ["LOG_GATES_UNVERIFIED"],
+                 "error": f"{type(exc).__name__}: {exc}"}
+    res["log_gates"] = gates
+    for line in modops_loggates.summary_lines(gates):
+        print(line)
+    if gates.get("blockers") and res.get("status") == "PASS":
+        finish(gates["reason"], status="UNVERIFIED")
 
 
 def action_runtime_logs(ctx, launched_at, baseline):
@@ -5519,6 +5547,21 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
     if original_pids:
         finish("SKYRIM_ALREADY_RUNNING")
         return
+    import modops_combat_qa as combat_qa
+    vram = combat_qa.VramMonitor()
+    if visual_checks:
+        vram.take_baseline()   # total card VRAM before launch; the perf gate compares the sample peak with it
+    perf_running = False
+
+    def perf_request(command):
+        """A perf_* native command; a refused or lost reply is recorded, never raised."""
+        if native is None:
+            return None
+        try:
+            return native.request(command, guard=_native_poll_guard(ui_sender.guard))
+        except (NativeQAError, OSError, ValueError, DesktopLeaseError) as exc:
+            evidence.setdefault("perf_errors", []).append({"command": command, "error": str(exc)})
+            return None
     baseline = st.latest_crash(ctx)
     baseline_mtime = baseline["mtime"] + 0.0001 if baseline else time.time()
     command = [str(ctx.mo2 / "ModOrganizer.exe"), "-p", ctx.profile, "moshortcut://:SKSE"]
@@ -6239,6 +6282,30 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
                     timeout=3, max_width=1280, max_bytes=3_000_000),
                 health_check=check,
                 window_state=lambda: owned_skyrim_window_hung(state["pid"]))
+            res["face_discoloration_fix"] = combat_qa.face_fix_check(ctx.profile_dir)
+            if smoke:
+                res["combat_qa"] = {"status": "SKIPPED_SMOKE", "reason": "SMOKE_PROFILE"}
+            else:
+                state["phase"] = "combat_qa"
+                mark("combat_start")
+                perf_request("perf_start")
+                perf_running = True
+                vram.start()
+                res["combat_qa"] = combat_qa.run_combat(
+                    ui_sender, native,
+                    capture=lambda label: capture_window(
+                        state["pid"], run_dir / (label + ".png"),
+                        timeout=3, max_width=1280, max_bytes=3_000_000),
+                    health_check=check,
+                    window_state=lambda: owned_skyrim_window_hung(state["pid"]))
+                perf_request("perf_stop")   # pause: the menu checks below must not enter the sample
+                perf_running = False
+                mark("combat_end")
+                # The autosave mod's Papyrus timer (10 minutes) is not controlled by AUTOSAVE_OFF: record how
+                # long the world has run so a long run is visible.
+                evidence["world_run_s_at_combat_end"] = round(since_launch(), 1)
+                if since_launch() > AUTOSAVE_TIMER_WARN_S:
+                    evidence["autosave_timer_warning"] = "world ran past %d s before the walk" % AUTOSAVE_TIMER_WARN_S
         if visual_checks:
             # All screenshot verdicts are stored; missing model/low confidence
             # never grants a PASS. The owner does not review a contact sheet.
@@ -6287,8 +6354,19 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
                         timeout=3, max_width=1280, max_bytes=3_000_000),
                     profile_dir=ctx.profile_dir, health_check=check,
                     judge=judge_frame, phase="menus", **smoke_ui_flags)
+            combat_jobs = {}
+            combat_result = res.get("combat_qa") if isinstance(res.get("combat_qa"), dict) else {}
+            for item in combat_result.get("faces") or []:
+                combat_jobs["face-" + item["subject"]] = vision_pool.submit(
+                    combat_qa.judge_face, item["path"], judge_frame, ctx.profile_dir)
+            for item in combat_result.get("frames") or []:
+                if item.get("label") in ("midswing", "shout", "mounted"):
+                    combat_jobs["tpose-" + item["label"]] = vision_pool.submit(
+                        combat_qa.judge_tpose, item["path"], judge_frame, ctx.profile_dir)
             res["camera_qa"] = {label: settle_vision(job, label) for label, job in camera_jobs.items()}
+            res["combat_vision"] = {key: settle_vision(job, key) for key, job in combat_jobs.items()}
             res["main_menu_qa"] = settle_vision(menu_job, "main_menu")
+            modops_uiqa.log_english_text("main_menu", res["main_menu_qa"])
             vision_pool.shutdown(wait=False)
             if "CLOSE_UNVERIFIED" in res["ui_qa"].get("reason", ""):
                 if check():
@@ -6316,9 +6394,31 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
         # -- walk
         mark("walk_start")
         state["phase"] = "walk"
+        if visual_checks and not smoke and isinstance(res.get("combat_qa"), dict) and res["combat_qa"].get("groups"):
+            perf_request("perf_start")   # resume the same sample for the walk
+            perf_running = True
         walk = walk_phase(sender, walk_seconds, walk_check, stamp=since_launch,
                           on_action=lambda name: state.update(walk_action=name), recovery=focus)
         state["walk_action"] = None
+        if perf_running:
+            # The sample needs PERF_MIN_SECONDS of frames: extend it by idling (protected player) up to a cap.
+            seen = combat_qa.native_perf(perf_request("perf_sample")) or {}
+            extra = min(PERF_EXTENSION_MAX_S, combat_qa.PERF_MIN_SECONDS + 2 - (seen.get("seconds") or 0))
+            if extra > 0:
+                evidence["perf_extension_s"] = round(extra, 1)
+                # Keep new views rendering while idling: turn the protected player 30 degrees every 2 s.
+                spent = 0.0
+                while spent < extra:
+                    perf_request("yaw_step")
+                    step = min(2.0, extra - spent)
+                    if wait(step):
+                        return
+                    spent += step
+            perf_final = perf_request("perf_stop")
+            perf_running = False
+            vram.stop()
+            res["perf"] = combat_qa.evaluate_perf(combat_qa.native_perf(perf_final), vram, active=seen or None)
+            mark("perf_end")
         res["walk"] = {k: walk[k] for k in ("seconds", "actions", "refused", "status", "log",
                                             "interruptions")}
         mark("walk_end")
@@ -6507,6 +6607,10 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
                     or not ui_ok or (res.get("ui_qa") or {}).get("phase") == "menus"
                     or extra.get("status") not in ("PASS", "PASS_WITH_NATIVE_EXCEPTIONS")):
                 finish("VISUAL_OR_ACTION_QA_UNVERIFIED", status="UNVERIFIED")
+            if res["status"] == "PASS" and not smoke:
+                gate_reason = combat_qa.world_gate(res)
+                if gate_reason:
+                    finish(gate_reason, status="UNVERIFIED")
         require_desktop_lease("worldqa_complete")
     except DesktopLeaseError as exc:
         finish("DESKTOP_LEASE_LOST", error=str(exc))
@@ -6526,6 +6630,10 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
             if (native_prepared and res["qa_player_restore"]["status"] == "UNVERIFIED" and res["status"] != "CRASH"
                     and res["reason"] not in ("IN_GAME_MESSAGE_BOX", "DESKTOP_LEASE_LOST")):
                 finish("QA_PLAYER_RESTORE_UNVERIFIED", status="UNVERIFIED")
+        try:
+            vram.stop()
+        except Exception:
+            pass
         evidence["focus_incidents"] = list(focus.events) if focus is not None else []
         if advisor is not None:
             advisor.stop()  # no frames and no input from here on
@@ -6590,6 +6698,7 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
             if advisor is not None:
                 advisor.join(ADVISOR_JOIN)
                 res["advisor"] = advisor.evidence()
+        _apply_log_gates(ctx, res, state["launched"], finish)
 
 
 def live_world_probe(ctx, *, walk_seconds=WALK_SECONDS, idle_seconds=IDLE_SECONDS,

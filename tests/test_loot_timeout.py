@@ -141,10 +141,10 @@ class LootTimeoutRegression(FakeMO2, unittest.TestCase):
                                return_value=SimpleNamespace(returncode=0)) as killed:
             result = modops.go_loot(self.ctx, lambda ctx: stability.loot_sort(
                 ctx, exe=self.base / "LOOT.exe", runner=lambda *_a, **_kw: proc,
-                clock=iter((0, 0, 601)).__next__))
+                clock=iter((0, 0, 1801)).__next__))
         self.assertEqual("FALLBACK", result["status"])
         self.assertIn("TimeoutExpired", result["reason"])
-        self.assertEqual(600, result["timeout_seconds"])
+        self.assertEqual(1800, result["timeout_seconds"])
         self.assertEqual(modal, result["windows"])
         self.assertEqual(1, len(result["log_errors"]))
         self.assertIn("[error] fake masterlist", result["log_errors"][0])
@@ -175,6 +175,7 @@ class LootTimeoutRegression(FakeMO2, unittest.TestCase):
 
         def fake_runner(command, **_kwargs):
             commands.append(command)
+            (self.ctx.tools / "loot-view" / "appdata" / "plugins.txt").write_bytes(b"# sorted")
             return SimpleNamespace(returncode=0, communicate=lambda timeout: ("", ""))
         hashes = iter(("before-order-hash", "after-order-hash"))
         with mock.patch.object(stability, "ensure_loot_data",
@@ -190,11 +191,11 @@ class LootTimeoutRegression(FakeMO2, unittest.TestCase):
                          result["masterlist"]["sha256"])
         self.assertEqual(stability.LOOT_PRELUDE_PIN["sha256"],
                          result["prelude"]["sha256"])
-        self.assertIn("--loot-data-path=", commands[0][5])
-        self.assertIn("--game-path=", commands[0][5])
-        self.assertIn("--game", commands[0][5])
-        self.assertIn("Skyrim Special Edition", commands[0][5])
-        self.assertIn("--auto-sort", commands[0][5])
+        self.assertIn("--loot-data-path=", " ".join(commands[0]))
+        self.assertIn("--game-path=", " ".join(commands[0]))
+        self.assertIn("--game", " ".join(commands[0]))
+        self.assertIn("Skyrim Special Edition", " ".join(commands[0]))
+        self.assertIn("--auto-sort", " ".join(commands[0]))
 
     def test_case_insensitive_cancel_log_stops_before_deadline(self):
         data = self.base / "loot-data"
@@ -215,7 +216,7 @@ class LootTimeoutRegression(FakeMO2, unittest.TestCase):
                                return_value=SimpleNamespace(returncode=0)) as killed:
             result = modops.go_loot(self.ctx, lambda ctx: stability.loot_sort(
                 ctx, exe=self.base / "LOOT.exe", runner=lambda *_a, **_kw: proc,
-                clock=iter((0, 0, 601)).__next__))
+                clock=iter((0, 0, 1801)).__next__))
         self.assertEqual("FALLBACK", result["status"])
         self.assertEqual("log", result["stop_signal"]["source"])
         self.assertIn("stopped early", result["reason"])
@@ -238,7 +239,7 @@ class LootTimeoutRegression(FakeMO2, unittest.TestCase):
                                return_value=SimpleNamespace(returncode=0)) as killed:
             result = modops.go_loot(self.ctx, lambda ctx: stability.loot_sort(
                 ctx, exe=self.base / "LOOT.exe", runner=lambda *_a, **_kw: proc,
-                clock=iter((0, 0, 601)).__next__))
+                clock=iter((0, 0, 1801)).__next__))
         self.assertEqual("FALLBACK", result["status"])
         self.assertEqual("blocking_modal", result["stop_signal"]["source"])
         self.assertEqual(modal, result["windows"])
@@ -357,7 +358,7 @@ class LootTimeoutRegression(FakeMO2, unittest.TestCase):
             with self.assertRaisesRegex(stability.LootCleanupError, "tree kill failed"):
                 modops.go_loot(self.ctx, lambda ctx: stability.loot_sort(
                     ctx, exe=self.base / "LOOT.exe", runner=lambda *_a, **_kw: proc,
-                    clock=iter((0, 0, 601)).__next__))
+                    clock=iter((0, 0, 1801)).__next__))
 
 
 if __name__ == "__main__":

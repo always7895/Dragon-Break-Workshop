@@ -316,13 +316,270 @@ def plugin_paths(mo2: Path, game: Path | None, enabled_mods):
     return visible
 
 
+ESM_FLAG = 0x1
+MASTER_SUFFIXES = (".esm", ".esl")
+
+
+def is_master_plugin(name, path=None, cache=None):
+    """True when the engine loads the plugin in the master group.
+
+    A plugin is master-flagged by the TES4 ESM flag (0x1) or by a .esm/.esl extension. An
+    unreadable or missing file falls back to the extension alone.
+    """
+    if str(name).casefold().endswith(MASTER_SUFFIXES):
+        return True
+    if path is None:
+        return False
+    key = str(path)
+    if cache is not None and key in cache:
+        return cache[key]
+    flagged = False
+    try:
+        with Path(path).open("rb") as stream:
+            head = stream.read(24)
+        flagged = len(head) == 24 and head[:4] == b"TES4" and bool(
+            struct.unpack_from("<I", head, 8)[0] & ESM_FLAG)
+    except (OSError, struct.error):
+        flagged = False
+    if cache is not None:
+        cache[key] = flagged
+    return flagged
+
+
+BASE_PLUGINS = ("Skyrim.esm", "Update.esm", "Dawnguard.esm", "HearthFires.esm", "Dragonborn.esm")
+
+
+def _plugin_masters(item):
+    if not item:
+        return []
+    try:
+        path = Path(item["path"])
+        with path.open("rb") as stream:
+            return read_tes4(stream, path.stat().st_size)["masters"]
+    except (OSError, ValueError):
+        return []
+
+
+def hoisted_plugins(names, visible, cache=None):
+    """Casefolded non-master plugins that the engine hoists into the master block.
+
+    A non-master that is (transitively) a master of a master-flagged plugin must load before it.
+    """
+    visible = visible or {}
+    listed = {str(n).casefold(): n for n in names}
+    flags, stack = {}, []
+    for key, name in listed.items():
+        item = visible.get(key)
+        flags[key] = is_master_plugin(name, item["path"] if item else None, cache)
+        if flags[key]:
+            stack.append(key)
+    seen = set(stack)
+    hoisted = set()
+    while stack:
+        key = stack.pop()
+        for ref in _plugin_masters(visible.get(key)):
+            ref = ref.casefold()
+            if ref in listed and ref not in seen:
+                seen.add(ref)
+                stack.append(ref)
+                if not flags.get(ref):
+                    hoisted.add(ref)
+    return hoisted
+
+
+def effective_load_order(names, visible=None, cache=None, implicit=BASE_PLUGINS):
+    """The engine's plugin order.
+
+    First the implicit game plugins (`implicit`, in engine order: the base five, then the
+    Skyrim.ccc entries), then the other master-flagged plugins, then the rest. A non-master that
+    masters a master-flagged plugin is hoisted into the master block. Within each group the
+    plugins.txt/loadorder.txt order is kept. `visible` maps casefolded plugin names to
+    {"path": ...} (see plugin_paths) so the TES4 ESM flag can be read.
+    """
+    visible = visible or {}
+    names = list(names)
+    present = {str(n).casefold(): n for n in names}
+    pinned = [present[str(n).casefold()] for n in implicit if str(n).casefold() in present]
+    pinned_keys = {str(n).casefold() for n in pinned}
+    hoisted = hoisted_plugins(names, visible, cache)
+    masters, others = [], []
+    for name in names:
+        key = str(name).casefold()
+        if key in pinned_keys:
+            continue
+        item = visible.get(key)
+        path = item["path"] if item else None
+        if key in hoisted or is_master_plugin(name, path, cache):
+            masters.append(name)
+        else:
+            others.append(name)
+    return pinned + masters + others
+
+
+def read_plugin_list(path, *, active_only=False):
+    """Plugin names of plugins.txt/loadorder.txt in file order ('*' marks active)."""
+    path = Path(path)
+    if not path.is_file():
+        return []
+    rows = []
+    for line in path.read_text(encoding="utf-8-sig").splitlines():
+        text = line.strip()
+        if not text or text.startswith("#"):
+            continue
+        if active_only and not text.startswith("*"):
+            continue
+        rows.append(text.lstrip("*").strip())
+    return rows
+
+
+def load_order_problems(profile, visible, implicit=BASE_PLUGINS):
+    """Hard load-order violations of the profile (empty when valid).
+
+    Checks plugins.txt (enabled rows) for a master-flagged plugin after a non-master, and the
+    effective order for an enabled plugin that loads before one of its enabled masters.
+    """
+    profile = Path(profile)
+    active = read_plugin_list(profile / "plugins.txt", active_only=True)
+    cache = {}
+    problems = []
+    first_other = None
+    hoisted = hoisted_plugins(active, visible, cache)
+    skip = {str(n).casefold() for n in implicit}
+    for name in active:
+        item = visible.get(name.casefold())
+        if item is None or name.casefold() in hoisted:
+            continue  # not visible: left to the missing-plugin handling, like check 2
+        if is_master_plugin(name, item["path"] if item else None, cache):
+            if first_other is not None:
+                problems.append(f"{name} is master-flagged but listed after non-master {first_other} in plugins.txt")
+        elif first_other is None:
+            first_other = name
+    effective = effective_load_order(active, visible, cache, implicit=tuple(implicit) or BASE_PLUGINS)
+    position = {name.casefold(): i for i, name in enumerate(effective)}
+    for name in effective:
+        item = visible.get(name.casefold())
+        if item is None:
+            continue
+        try:
+            with Path(item["path"]).open("rb") as stream:
+                masters = read_tes4(stream, Path(item["path"]).stat().st_size)["masters"]
+        except (OSError, ValueError, PluginError):
+            continue
+        for master in masters:
+            ref = master.casefold()
+            if ref in skip or ref not in position:
+                continue
+            if position[ref] >= position[name.casefold()]:
+                problems.append(f"{name} loads before its master {master} in the effective load order")
+    return problems
+
+
+# Plugins the toolkit's generators write. Only the generator's own mod (the folder that carries
+# its receipt) may provide them; a copy in any other mod is stale and must never win or be filled.
+GENERATOR_PLUGIN_NAMES = frozenset((
+    "npc appearances merged.esp",          # EasyNPC Output
+    "pgpatcher.esp", "pg_1.esp",           # PGPatcher Output
+    "dyndolod.esp", "dyndolod.esm", "occlusion.esp",  # DynDOLOD Output
+))
+GENERATOR_RECEIPTS = (".modops-autogen.json", ".modops-generate.json")
+
+
+def generator_owners(mods_dir, mods=None, generated=()):
+    """{casefolded plugin name: {mod name: receipt sha256 or None}} for generator-owned plugins.
+
+    A mod owns a plugin when its folder carries a generator receipt and holds that plugin at its
+    root. The sha256 comes from the receipt's "files" map when the generator records one.
+    """
+    import json
+    mods_dir = Path(mods_dir)
+    generated_keys = {str(m).casefold() for m in generated}
+    if mods is None:
+        try:
+            mods = [p.name for p in mods_dir.iterdir() if p.is_dir()]
+        except OSError:
+            return {}
+    owners = {}
+    for mod in mods:
+        folder = mods_dir / mod
+        receipt = None
+        for receipt_name in GENERATOR_RECEIPTS:
+            file = folder / receipt_name
+            if file.is_file():
+                try:
+                    receipt = json.loads(file.read_text(encoding="utf-8-sig"))
+                except (OSError, ValueError):
+                    receipt = {}
+                break
+        trusted = receipt is None and (
+            mod.casefold() in generated_keys or mod.casefold() == "dyndolod output"
+            or mod.casefold().startswith("dyndolod output - "))
+        if receipt is None and not trusted:
+            continue
+        if receipt is None:
+            receipt = {}
+        files = receipt.get("files") if isinstance(receipt, dict) else None
+        hashes = {str(k).casefold(): v for k, v in files.items()} if isinstance(files, dict) else {}
+        try:
+            children = list(folder.iterdir())
+        except OSError:
+            continue
+        for item in children:
+            if item.is_file() and item.suffix.casefold() in (".esp", ".esm", ".esl"):
+                if trusted and item.name.casefold() not in GENERATOR_PLUGIN_NAMES:
+                    continue
+                digest = hashes.get(item.name.casefold())
+                owners.setdefault(item.name.casefold(), {})[mod] = (
+                    digest if isinstance(digest, str) else None)
+    return owners
+
+
+def is_foreign_generator_output(plugin, mod, owners):
+    """True when `plugin` is a generator output name provided by a mod that is not its generator."""
+    key = str(plugin).casefold()
+    if key not in GENERATOR_PLUGIN_NAMES and key not in owners:
+        return False
+    if mod is None:
+        return False
+    return str(mod).casefold() not in {m.casefold() for m in owners.get(key, {})}
+
+
+def generator_ownership_problems(mo2, enabled_lowest_first, generated=()):
+    """Winning generator-output plugins that are not the generator's own, or differ from its receipt.
+
+    Only names with a generator folder on disk are checked: with no generator output there is
+    nothing the winner could shadow.
+    """
+    import hashlib
+    mods_dir = Path(mo2) / "mods"
+    owners = generator_owners(mods_dir, generated=generated)
+    enabled_keys = {m.casefold() for m in enabled_lowest_first}
+    problems = []
+    for key, winner in sorted(plugin_paths(Path(mo2), None, enabled_lowest_first).items()):
+        if key not in owners or winner["provider"] is None:
+            continue
+        if not any(m.casefold() in enabled_keys for m in owners[key]):
+            continue
+        mod = winner["provider"]
+        match = next((m for m in owners[key] if m.casefold() == mod.casefold()), None)
+        if match is None:
+            problems.append(f"{winner['name']} is won by {mod}, not by its generator "
+                            f"({', '.join(sorted(owners[key]))})")
+            continue
+        expected = owners[key][match]
+        if expected:
+            actual = hashlib.sha256(Path(winner["path"]).read_bytes()).hexdigest()
+            if actual.casefold() != expected.casefold():
+                problems.append(f"{winner['name']} in {mod} differs from its receipt hash")
+    return problems
+
+
 def scan_plugins(mo2: Path, game: Path | None, profile: Path, enabled_mods):
     visible = plugin_paths(mo2, game, enabled_mods)
     file = profile / "plugins.txt"
     listed = [(s.startswith("*"), s.lstrip("*").strip()) for s in
               file.read_text(encoding="utf-8-sig").splitlines()
               if s.strip() and not s.startswith("#")] if file.is_file() else []
-    active = [name for enabled, name in listed if enabled]
+    active = effective_load_order([name for enabled, name in listed if enabled], visible)
     order = {name.casefold(): i for i, name in enumerate(active)}
     issues = []
     for name in active:

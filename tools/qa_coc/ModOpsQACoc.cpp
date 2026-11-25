@@ -9,13 +9,18 @@
 #include <algorithm>
 #include <atomic>
 #include <array>
+#include <bit>
+#include <cctype>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <mutex>
 #include <optional>
 #include <sstream>
+#include <string>
+#include <string_view>
 #include <system_error>
 #include <thread>
 #include <vector>
@@ -88,6 +93,8 @@ namespace
         bool knowsShout = false, addedShout = false, addedShield = false;
         RE::FormID shout = 0;
         std::int32_t shieldCount = 0;
+        std::int32_t greatswordCount = 0;
+        bool addedGreatsword = false;
     } original;
     struct OriginalZoom { bool captured = false; float target = 0.0f, current = 0.0f; } originalZoom;
     bool qaActivateIssued = false;
@@ -272,6 +279,7 @@ namespace
     auto* QABook() { return RE::TESForm::LookupByID<RE::TESObjectBOOK>(0xF86FE); }
     auto* QAShout() { return RE::TESForm::LookupByID<RE::TESShout>(0x13E07); }   // Unrelenting Force
     auto* QAShield() { return RE::TESForm::LookupByID<RE::TESObjectARMO>(0x12EB6); }  // Iron Shield
+    auto* Greatsword() { return RE::TESForm::LookupByID<RE::TESObjectWEAP>(0x1359D); }  // IronGreatsword (combat QA two-hander)
     void SetCurrentShoutDirect(RE::PlayerCharacter* player, RE::TESShout* shout) {
         auto* process = player->GetActorRuntimeData().currentProcess;
         if (process && process->high) process->high->currentShout = shout;
@@ -319,6 +327,298 @@ namespace
         else if (auto* item = form->As<RE::TESBoundObject>())
             equip->EquipObject(player, item, nullptr, 1, Slot(left), false, true, false, true);
     }
+    // ---- Combat QA (T8a): fixed, argument-free commands -----------------------------------------
+    // One hostile low-level dummy, one horse, the face close-up framing and the frame-time sampler.
+    // Base forms are vanilla Skyrim.esm records (load index 0, so the IDs are plain): they are the
+    // only things that can be spawned; the protocol still takes no form id, path or actor argument.
+    constexpr RE::FormID kBanditBase = 0x1BCD8;   // EncBandit01Melee1HNordM (level-scaled, lowest bandit tier)
+    constexpr RE::FormID kHorseBase = 0x23AB2;    // EncHorseSaddledBrown
+    constexpr RE::FormID kAlvorRef = 0x13482;     // AlvorREF (NPC_ 0x13475)
+    constexpr RE::FormID kSigridRef = 0x13483;    // SigridREF (NPC_ 0x13476)
+    constexpr float kDummyDistance = 140.0f;      // melee reach in front of the QA player
+    constexpr float kHorseDistance = 420.0f;
+    constexpr float kFaceDistance = 90.0f;        // eye-to-face distance of the close-up
+    constexpr float kTwoPi = 6.2831853f;
+    constexpr const char* kTdmLockVariable = "TDM_TargetLock";   // graph variable written by TrueDirectionalMovement
+    constexpr const char* kTkDodgingVariable = "bIsDodging";     // graph variable of TK Dodge RE Addon
+    RE::ActorHandle dummyHandle, horseHandle;
+    bool dummyAiHeld = false, faceCameraActive = false;
+    RE::FormID dummySinkFor = 0;
+    std::atomic<std::uint32_t> tkDodgeEvents{ 0 }, dummyStaggerEvents{ 0 };
+    std::atomic<bool> dummyStaggerLatched{ false };
+    std::mutex lastEventMutex;
+    std::string lastGraphEvent;
+
+    RE::Actor* ActorFromHandle(const RE::ActorHandle& handle) {
+        auto pointer = handle.get();
+        return pointer ? pointer.get() : nullptr;
+    }
+    bool ActorUsable(RE::Actor* actor) { return actor && !actor->IsDeleted() && !actor->IsDisabled(); }
+    float Finite(float value) { return std::isfinite(value) ? value : 0.0f; }
+    RE::NiPoint3 AheadOf(RE::Actor* actor, float distance) {
+        const float yaw = actor->GetAngleZ();
+        return RE::NiPoint3(actor->GetPositionX() + std::sin(yaw) * distance,
+                            actor->GetPositionY() + std::cos(yaw) * distance, actor->GetPositionZ() + 5.0f);
+    }
+    float HeadingTo(const RE::NiPoint3& from, const RE::NiPoint3& to) {
+        float yaw = std::atan2(to.x - from.x, to.y - from.y);  // Skyrim heading: 0 = north (+y), pi/2 = east (+x)
+        if (yaw < 0.0f) yaw += kTwoPi;
+        return yaw;
+    }
+    // Graph events: the player sink counts TK Dodge events, the dummy sink counts stagger events.
+    class GraphEventSink final : public RE::BSTEventSink<RE::BSAnimationGraphEvent>
+    {
+    public:
+        explicit GraphEventSink(bool forPlayer) : player(forPlayer) {}
+        RE::BSEventNotifyControl ProcessEvent(const RE::BSAnimationGraphEvent* event,
+            RE::BSTEventSource<RE::BSAnimationGraphEvent>*) override
+        {
+            const char* raw = event ? event->tag.c_str() : nullptr;
+            if (!raw) return RE::BSEventNotifyControl::kContinue;
+            std::string tag(raw);
+            if (tag.size() > 64) tag.resize(64);
+            std::string lower = tag;
+            for (auto& c : lower) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+            if (player) {
+                if (lower.rfind("tkdr_dodgestart", 0) == 0 || lower.rfind("tkdodge", 0) == 0) tkDodgeEvents.fetch_add(1);
+                std::unique_lock<std::mutex> lock(lastEventMutex, std::try_to_lock);
+                if (lock.owns_lock()) {
+                    lastGraphEvent.clear();
+                    for (char c : tag) if (std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '.') lastGraphEvent.push_back(c);
+                }
+            } else if (lower.find("stagger") != std::string::npos) {
+                dummyStaggerEvents.fetch_add(1);
+            }
+            return RE::BSEventNotifyControl::kContinue;
+        }
+    private:
+        bool player;
+    };
+    GraphEventSink playerGraphSink{ true }, dummyGraphSink{ false };
+    bool playerGraphSinkInstalled = false;
+    int dodgeNotifyResult = -1;   // -1 never sent, 0 refused, 1 accepted (NotifyAnimationGraph return value)
+    constexpr const char* kTkDodgeEvent = "TKDodgeBack";   // sDefaultDodgeEvent of tk-dodge.toml
+    void InstallPlayerGraphSink(RE::PlayerCharacter* player) {
+        if (playerGraphSinkInstalled || !player) return;
+        playerGraphSinkInstalled = player->AddAnimationGraphEventSink(&playerGraphSink);
+        Log(playerGraphSinkInstalled ? "QA_COMBAT_PLAYER_GRAPH_SINK" : "QA_COMBAT_PLAYER_GRAPH_SINK_FAILED");
+    }
+
+    bool CombatActorsPresent() {
+        return ActorUsable(ActorFromHandle(dummyHandle)) || ActorUsable(ActorFromHandle(horseHandle));
+    }
+    void RemoveActor(RE::ActorHandle& handle) {
+        if (auto* actor = ActorFromHandle(handle)) {
+            actor->Disable();
+            actor->SetDelete(true);
+        }
+        handle = RE::ActorHandle();
+    }
+    // Remove the dummy and the horse. A mounted horse is left alone (the caller must dismount first).
+    void CleanupCombatActors(RE::PlayerCharacter* player) {
+        RemoveActor(dummyHandle);
+        dummyAiHeld = false;
+        if (ActorFromHandle(horseHandle) && player && player->IsOnMount()) {
+            Log("QA_COMBAT_HORSE_KEPT_WHILE_MOUNTED");
+        } else {
+            RemoveActor(horseHandle);
+        }
+        Log("QA_COMBAT_ACTORS_REMOVED");
+    }
+    bool SpawnDummy(RE::PlayerCharacter* player) {
+        auto* base = RE::TESForm::LookupByID<RE::TESBoundObject>(kBanditBase);
+        if (!base) return false;
+        auto* dummy = ActorFromHandle(dummyHandle);
+        if (!ActorUsable(dummy)) {
+            auto placed = player->PlaceObjectAtMe(base, false);
+            dummy = placed ? placed->As<RE::Actor>() : nullptr;
+            if (!dummy) return false;
+            dummyHandle = dummy->GetHandle();
+            dummyAiHeld = false;
+            dummyStaggerLatched.store(false);
+            // Unaggressive until the player's first hit engages it (it does not start the fight itself).
+            dummy->AsActorValueOwner()->SetActorValue(RE::ActorValue::kAggression, 0.0f);
+            Log("QA_COMBAT_DUMMY_PLACED");
+        }
+        if (dummySinkFor != dummy->GetFormID() && dummy->AddAnimationGraphEventSink(&dummyGraphSink)) {
+            dummySinkFor = dummy->GetFormID();
+            Log("QA_COMBAT_DUMMY_GRAPH_SINK");
+        }
+        if (!dummyAiHeld) {
+            dummy->SetPosition(AheadOf(player, kDummyDistance), true);
+            dummy->SetAngle(RE::NiPoint3(0.0f, 0.0f, HeadingTo(dummy->GetPosition(), player->GetPosition())));
+            if (dummy->Is3DLoaded()) {   // hold the AI only once the actor has its animation graph
+                dummy->EnableAI(false);
+                dummyAiHeld = true;
+                Log("QA_COMBAT_DUMMY_AI_HELD");
+            }
+        }
+        return true;
+    }
+    bool EngageDummy(RE::PlayerCharacter* player) {
+        auto* dummy = ActorFromHandle(dummyHandle);
+        if (!ActorUsable(dummy) || !dummy->Is3DLoaded()) return false;
+        dummy->EnableAI(true);
+        dummyAiHeld = false;
+        dummy->StartCombat(player);
+        Log("QA_COMBAT_DUMMY_ENGAGED");
+        return true;
+    }
+    bool HealDummy() {
+        auto* dummy = ActorFromHandle(dummyHandle);
+        if (!ActorUsable(dummy) || dummy->IsDead()) return false;
+        auto* owner = dummy->AsActorValueOwner();
+        const float missing = dummy->GetActorValueMax(RE::ActorValue::kHealth) - owner->GetActorValue(RE::ActorValue::kHealth);
+        if (missing > 0.0f) owner->RestoreActorValue(RE::ActorValue::kHealth, missing);
+        dummyStaggerLatched.store(false);
+        return true;
+    }
+    bool DummyToOneHealth() {
+        auto* dummy = ActorFromHandle(dummyHandle);
+        if (!ActorUsable(dummy) || dummy->IsDead()) return false;
+        auto* owner = dummy->AsActorValueOwner();
+        const float health = owner->GetActorValue(RE::ActorValue::kHealth);
+        if (health > 1.0f) owner->DamageActorValue(RE::ActorValue::kHealth, health - 1.0f);
+        Log("QA_COMBAT_DUMMY_ONE_HEALTH");
+        return true;
+    }
+    bool SpawnHorse(RE::PlayerCharacter* player) {
+        auto* base = RE::TESForm::LookupByID<RE::TESBoundObject>(kHorseBase);
+        if (!base) return false;
+        auto* horse = ActorFromHandle(horseHandle);
+        if (!ActorUsable(horse)) {
+            auto placed = player->PlaceObjectAtMe(base, false);
+            horse = placed ? placed->As<RE::Actor>() : nullptr;
+            if (!horse) return false;
+            horseHandle = horse->GetHandle();
+            horse->SetPosition(AheadOf(player, kHorseDistance), true);
+            Log("QA_COMBAT_HORSE_PLACED");
+        }
+        return true;
+    }
+    bool MountHorse(RE::PlayerCharacter* player) {
+        auto* horse = ActorFromHandle(horseHandle);
+        if (!ActorUsable(horse) || !horse->Is3DLoaded() || player->IsOnMount()) return false;
+        const bool issued = horse->ActivateRef(player, 0, nullptr, 1, false);
+        Log(issued ? "QA_COMBAT_MOUNT_REQUESTED" : "QA_COMBAT_MOUNT_REFUSED");
+        return issued;
+    }
+    int RightWeaponType(RE::PlayerCharacter* player) {
+        auto* form = player->GetEquippedObject(false);
+        auto* weapon = form ? form->As<RE::TESObjectWEAP>() : nullptr;
+        return weapon ? static_cast<int>(weapon->GetWeaponType()) : -1;
+    }
+    // Face close-up: the subject (dummy, Alvor, Sigrid) is brought to the fixed spot ahead of the player when
+    // it is not already loaded in the player's cell, then the player is moved to kFaceDistance in front of
+    // its face, turned to it, and the camera is forced to first person. Returns true only once framed.
+    RE::Actor* FaceSubject(int which) {
+        if (which == 0) return ActorFromHandle(dummyHandle);
+        auto* ref = RE::TESForm::LookupByID<RE::TESObjectREFR>(which == 1 ? kAlvorRef : kSigridRef);
+        return ref ? ref->As<RE::Actor>() : nullptr;
+    }
+    float faceDistanceNow = 0.0f;
+    bool faceSubjectLoaded = false;
+    bool FrameFace(RE::PlayerCharacter* player, int which) {
+        auto* subject = FaceSubject(which);
+        faceSubjectLoaded = false;
+        if (!subject || subject->IsDeleted()) return false;
+        if (which != 0 && (subject->IsDisabled() || !subject->Is3DLoaded() ||
+                           subject->GetParentCell() != player->GetParentCell())) {
+            subject->MoveTo(player);   // bring the villager to the QA spot; 3D loads on later frames
+            Log("QA_FACE_NPC_MOVED_TO_SPOT");
+            return false;
+        }
+        if (!subject->Is3DLoaded()) return false;
+        faceSubjectLoaded = true;
+        if (which != 0) {
+            const auto ahead = AheadOf(player, kDummyDistance);
+            subject->SetPosition(ahead, true);
+            subject->SetAngle(RE::NiPoint3(0.0f, 0.0f, HeadingTo(ahead, player->GetPosition())));
+        }
+        const auto target = subject->GetPosition();
+        const auto from = player->GetPosition();
+        const float heading = HeadingTo(from, target);
+        const float length = from.GetDistance(target);
+        if (!std::isfinite(length) || length < 1.0f) return false;
+        const RE::NiPoint3 place(target.x - std::sin(heading) * kFaceDistance,
+                                 target.y - std::cos(heading) * kFaceDistance, target.z);
+        player->SetPosition(place, true);
+        player->SetAngle(RE::NiPoint3(0.0f, 0.0f, heading));
+        if (auto* camera = RE::PlayerCamera::GetSingleton()) { camera->ForceFirstPerson(); faceCameraActive = true; }
+        faceDistanceNow = Finite(player->GetPosition().GetDistance(subject->GetPosition()));
+        return true;
+    }
+
+    // Frame-time sampler. BSTimer is the game's main-loop timer: its fields change once per rendered
+    // frame, so a dedicated poller thread timestamps every change (QueryPerformanceCounter) and stores the
+    // interval. No game object is written; the thread only reads three words and the clock.
+    std::mutex perfMutex;
+    std::vector<float> perfIntervalsMs;
+    std::atomic<bool> perfActive{ false }, perfThreadStarted{ false };
+    struct PerfStats { std::uint32_t frames = 0; float seconds = 0, medianFps = 0, p1LowFps = 0, avgFps = 0, maxMs = 0; } perfLast;
+    constexpr std::size_t kPerfMaxFrames = 200000;
+    void PerfThreadMain() {
+        LARGE_INTEGER freq{};
+        ::QueryPerformanceFrequency(&freq);
+        std::uint64_t previousSignature = 0;
+        LARGE_INTEGER previous{};
+        bool havePrevious = false;
+        while (!controlExpired.load()) {   // ends with the control session
+            if (!perfActive.load()) { havePrevious = false; ::Sleep(5); continue; }
+            auto* timer = RE::BSTimer::GetSingleton();
+            if (!timer) { ::Sleep(5); continue; }
+            // Two words written together by BSTimer::Update (not qpcBaseline, whose update point is unknown).
+            const std::uint64_t signature =
+                (static_cast<std::uint64_t>(std::bit_cast<std::uint32_t>(timer->realTimeDelta)) << 32) ^
+                static_cast<std::uint64_t>(timer->runTimeMS);
+            if (signature != previousSignature) {
+                previousSignature = signature;
+                LARGE_INTEGER now{};
+                ::QueryPerformanceCounter(&now);
+                if (havePrevious && freq.QuadPart > 0) {
+                    const double ms = 1000.0 * static_cast<double>(now.QuadPart - previous.QuadPart) / static_cast<double>(freq.QuadPart);
+                    std::lock_guard<std::mutex> lock(perfMutex);
+                    // Intervals under 1 ms are a torn read of one frame (the words are written one by one).
+                    if (ms >= 1.0 && perfIntervalsMs.size() < kPerfMaxFrames) perfIntervalsMs.push_back(static_cast<float>(ms));
+                }
+                previous = now;
+                havePrevious = true;
+            }
+            ::Sleep(0);
+        }
+    }
+    void PerfStart() {
+        if (!perfThreadStarted.exchange(true)) {
+            { std::lock_guard<std::mutex> lock(perfMutex); perfIntervalsMs.clear(); perfIntervalsMs.reserve(40000); }
+            std::thread worker(PerfThreadMain);
+            worker.detach();   // ends with the control session or the process
+        }
+        perfActive.store(true);
+        Log("QA_PERF_STARTED");
+    }
+    PerfStats PerfCompute() {
+        std::vector<float> copy;
+        { std::lock_guard<std::mutex> lock(perfMutex); copy = perfIntervalsMs; }
+        PerfStats out;
+        out.frames = static_cast<std::uint32_t>(copy.size());
+        if (copy.empty()) { perfLast = out; return out; }
+        double sum = 0.0;
+        for (float v : copy) sum += v;
+        std::sort(copy.begin(), copy.end());
+        const float median = copy[copy.size() / 2];
+        // 1% low = average of the slowest 1% of frames (at least one frame), as a frame rate.
+        const std::size_t worst = std::max<std::size_t>(1, copy.size() / 100);
+        double worstSum = 0.0;
+        for (std::size_t i = copy.size() - worst; i < copy.size(); ++i) worstSum += copy[i];
+        const double worstMean = worstSum / static_cast<double>(worst);
+        out.seconds = static_cast<float>(sum / 1000.0);
+        out.medianFps = median > 0.0f ? 1000.0f / median : 0.0f;
+        out.p1LowFps = worstMean > 0.0 ? static_cast<float>(1000.0 / worstMean) : 0.0f;
+        out.avgFps = sum > 0.0 ? static_cast<float>(1000.0 * static_cast<double>(copy.size()) / sum) : 0.0f;
+        out.maxMs = copy.back();
+        perfLast = out;
+        return out;
+    }
     // Actor's inherited subobjects move in 1.6.629+; direct inherited
     // calls/fields use the compile-time SE layout in a multi-runtime build.
     RE::ActorState* PlayerState(RE::PlayerCharacter* player) {
@@ -337,6 +637,8 @@ namespace
         if (!original.captured) return true;
         if (!player->GetParentCell() || !player->Is3DLoaded()) return false;
         if (!original.equipmentRestoreRequested) {
+            CleanupCombatActors(player);
+            if (faceCameraActive) { if (auto* cam = RE::PlayerCamera::GetSingleton()) cam->ForceThirdPerson(); faceCameraActive = false; }
             ClearHand(player, true); ClearHand(player, false);
             EquipForm(player, RE::TESForm::LookupByID(original.right), false);
             EquipForm(player, RE::TESForm::LookupByID(original.left), true);
@@ -369,6 +671,9 @@ namespace
             }
             if (original.addedShield && QAShield())
                 player->RemoveItem(QAShield(), 1, RE::ITEM_REMOVE_REASON::kRemove, nullptr, nullptr);
+            if (original.addedGreatsword && Greatsword())
+                player->RemoveItem(Greatsword(), 1, RE::ITEM_REMOVE_REASON::kRemove, nullptr, nullptr);
+            original.addedGreatsword = false;
             if (QAShout()) {
                 if (original.addedShout) {
                     if (auto* base = player->GetActorBase(); base && base->actorEffects)
@@ -395,6 +700,8 @@ namespace
             (!IronArrow() || QAItemCount(player, IronArrow()) == original.arrowCount) &&
             (!QABook() || QAItemCount(player, QABook()) == original.bookCount) &&
             (!QAShield() || QAItemCount(player, QAShield()) == original.shieldCount) &&
+            (!Greatsword() || QAItemCount(player, Greatsword()) == original.greatswordCount) &&
+            !CombatActorsPresent() &&
             (!QAShout() || (player->HasShout(QAShout()) == original.knowsShout &&
                 (player->GetCurrentShout() ? player->GetCurrentShout()->GetFormID() : 0) == original.shout)) &&
             PlayerState(player)->IsWeaponDrawn() == original.drawn;
@@ -461,6 +768,7 @@ namespace
         original.knowsShout = QAShout() && player->HasShout(QAShout());
         original.shout = player->GetCurrentShout() ? player->GetCurrentShout()->GetFormID() : 0;
         original.shieldCount = QAItemCount(player, QAShield());
+        original.greatswordCount = QAItemCount(player, Greatsword());
         qaActivateIssued = false;
         original.originalAmmo = player->GetCurrentAmmo() ? player->GetCurrentAmmo()->GetFormID() : 0;
         const bool protectedPlayer = SetVerifiedGodMode(player, true);
@@ -569,6 +877,46 @@ namespace
         out.headClear = head.value_or(false);
         out.feetClear = feet.value_or(false);
         return out;
+    }
+
+    bool CombatAllowed(RE::UI* ui) {
+        return original.captured && !original.restoreRequested && RE::PlayerCharacter::IsGodMode() &&
+               ui && !ui->GameIsPaused();
+    }
+    std::string CombatFields(RE::PlayerCharacter* player, bool ready) {
+        auto* dummy = ready ? ActorFromHandle(dummyHandle) : nullptr;
+        const bool present = ActorUsable(dummy);
+        float health = 0.0f, healthMax = 0.0f, distance = 0.0f;
+        bool dead = false, staggered = false, ragdoll = false, loaded = false;
+        if (present) {
+            health = Finite(dummy->AsActorValueOwner()->GetActorValue(RE::ActorValue::kHealth));
+            healthMax = Finite(dummy->GetActorValueMax(RE::ActorValue::kHealth));
+            distance = Finite(dummy->GetPosition().GetDistance(player->GetPosition()));
+            dead = dummy->IsDead();
+            staggered = dummy->AsActorState() && dummy->AsActorState()->IsStaggered();
+            ragdoll = dummy->IsInRagdollState();
+            loaded = dummy->Is3DLoaded();
+            if (staggered || ragdoll) dummyStaggerLatched.store(true);
+        }
+        auto* horse = ready ? ActorFromHandle(horseHandle) : nullptr;
+        bool lockValue = false, dodgingValue = false;
+        const bool lockKnown = ready && player->GetGraphVariableBool(kTdmLockVariable, lockValue);
+        const bool dodgingKnown = ready && player->GetGraphVariableBool(kTkDodgingVariable, dodgingValue);
+        const int weaponType = ready ? RightWeaponType(player) : -1;
+        const auto perf = perfLast;
+        std::string lastEvent;
+        { std::lock_guard<std::mutex> lock(lastEventMutex); lastEvent = lastGraphEvent; }
+        return fmt::format(
+            R"("dummy_present":{},"dummy_loaded":{},"dummy_dead":{},"dummy_health":{},"dummy_health_max":{},"dummy_distance":{},"dummy_staggered":{},"dummy_ragdoll":{},"dummy_stagger_latched":{},"dummy_stagger_events":{},"dummy_ai_held":{},"horse_present":{},"horse_loaded":{},"mounted":{},"tdm_lock_known":{},"tdm_target_lock":{},"tk_dodging_known":{},"tk_dodging":{},"tk_dodge_events":{},"dodge_notify":{},"last_graph_event":"{}","shout_recovery":{},"right_weapon_type":{},"right_is_sword":{},"right_empty":{},"face_loaded":{},"face_distance":{},"face_camera":{},"perf_active":{},"perf_frames":{},"perf_seconds":{},"perf_median_fps":{},"perf_p1_low_fps":{},"perf_avg_fps":{},"perf_max_frame_ms":{})",
+            present, loaded, dead, health, healthMax, distance, staggered, ragdoll,
+            dummyStaggerLatched.load(), dummyStaggerEvents.load(), dummyAiHeld,
+            ActorUsable(horse), horse && horse->Is3DLoaded(), ready && player->IsOnMount(),
+            lockKnown, lockKnown && lockValue, dodgingKnown, dodgingKnown && dodgingValue,
+            tkDodgeEvents.load(), dodgeNotifyResult, lastEvent, ready ? Finite(player->GetVoiceRecoveryTime()) : 0.0f,
+            weaponType, ready && Sword() && player->GetEquippedObject(false) == Sword(),
+            ready && !player->GetEquippedObject(false), faceSubjectLoaded, faceDistanceNow, faceCameraActive,
+            perfActive.load(), perf.frames, Finite(perf.seconds), Finite(perf.medianFps), Finite(perf.p1LowFps),
+            Finite(perf.avgFps), Finite(perf.maxMs));
     }
 
     ControlResult BuildControlReply(const std::string& id, const std::string& command,
@@ -856,6 +1204,73 @@ namespace
                 Log(ok ? "QA_FLAMES_EQUIP_VERIFIED" : "QA_FLAMES_EQUIP_UNVERIFIED");
             }
         }
+        else if (ready && protectionVerified && command == "combat_spawn") {
+            ok = CombatAllowed(ui);
+            if (ok) { InstallPlayerGraphSink(player); ok = SpawnDummy(player); }
+        }
+        else if (ready && protectionVerified && command == "combat_engage") {
+            ok = CombatAllowed(ui) && EngageDummy(player);
+        }
+        else if (ready && protectionVerified && command == "combat_heal") {
+            ok = CombatAllowed(ui) && HealDummy();
+        }
+        else if (ready && protectionVerified && command == "combat_hp1") {
+            ok = CombatAllowed(ui) && DummyToOneHealth();
+        }
+        else if (ready && protectionVerified && command == "combat_remove") {
+            ok = CombatAllowed(ui);
+            if (ok) CleanupCombatActors(player);
+        }
+        else if (ready && protectionVerified && command == "combat_horse") {
+            ok = CombatAllowed(ui) && SpawnHorse(player);
+        }
+        else if (ready && protectionVerified && command == "combat_dodge") {
+            // The dodge key (uDodgeKey=274) is a gamepad button: send TK Dodge's own graph event instead.
+            ok = CombatAllowed(ui) && PlayerState(player)->GetAttackState() == RE::ATTACK_STATE_ENUM::kNone;
+            if (ok) {
+                InstallPlayerGraphSink(player);
+                const bool accepted = player->NotifyAnimationGraph(kTkDodgeEvent);
+                dodgeNotifyResult = accepted ? 1 : 0;
+                Log(accepted ? "QA_COMBAT_DODGE_EVENT_ACCEPTED" : "QA_COMBAT_DODGE_EVENT_REFUSED");
+            }
+        }
+        else if (ready && protectionVerified && command == "combat_mount") {
+            ok = CombatAllowed(ui) && MountHorse(player);
+        }
+        else if (ready && protectionVerified && (command == "combat_weapon_1h" || command == "combat_weapon_2h" ||
+                                                 command == "combat_weapon_unarmed")) {
+            ok = CombatAllowed(ui) && Sword() && Greatsword() && original.greatswordCount >= 0;
+            if (ok) {
+                ClearHand(player, true); ClearHand(player, false);
+                if (command == "combat_weapon_1h") {
+                    EquipForm(player, Sword(), false);
+                } else if (command == "combat_weapon_2h") {
+                    if (original.greatswordCount == 0 && !original.addedGreatsword) {
+                        player->AddObjectToContainer(Greatsword(), nullptr, 1, nullptr);
+                        original.addedGreatsword = true;
+                    }
+                    EquipForm(player, Greatsword(), false);
+                }
+                // EquipObject can settle on a later game frame: Python reads right_weapon_type back.
+                Log("QA_COMBAT_WEAPON_REQUESTED");
+            }
+        }
+        else if (ready && protectionVerified && (command == "face_dummy" || command == "face_alvor" ||
+                                                 command == "face_sigrid")) {
+            ok = CombatAllowed(ui) &&
+                 FrameFace(player, command == "face_dummy" ? 0 : command == "face_alvor" ? 1 : 2);
+        }
+        else if (ready && protectionVerified && command == "face_end") {
+            ok = CombatAllowed(ui);
+            if (ok) {
+                if (auto* cam = RE::PlayerCamera::GetSingleton()) cam->ForceThirdPerson();
+                faceCameraActive = false;
+                Log("QA_FACE_END");
+            }
+        }
+        else if (ready && command == "perf_start") { PerfStart(); }
+        else if (ready && command == "perf_stop") { perfActive.store(false); PerfCompute(); Log("QA_PERF_STOPPED"); }
+        else if (ready && command == "perf_sample") { PerfCompute(); }
         if (!ok) StopInputTrace();
         auto* tutorials = TutorialSetting();
         auto* camera = RE::PlayerCamera::GetSingleton();
@@ -918,7 +1333,12 @@ namespace
             zoom.valid, zoom.valid ? zoom.target : 0.0f, zoom.valid ? zoom.current : 0.0f,
             originalZoom.captured,
             los.x, los.y, los.z, los.checked, los.headClear, los.feetClear);
-        return { id, command, body, ok, seen, queued, run };
+        std::string full = body;
+        if (!full.empty() && full.back() == '}') {
+            full.pop_back();
+            full += "," + CombatFields(ready ? player : nullptr, ready) + "}";
+        }
+        return { id, command, full, ok, seen, queued, run };
     }
     void PostControl() {
         if (!taskInterface || requestPath.empty() || controlExpired.load()) return;
@@ -941,7 +1361,13 @@ namespace
             command != "shout" && command != "equip" && command != "activate" &&
             command != "combat_quiet" && command != "spot" &&
             command != "camera_frame" && command != "camera_unframe" &&
-            command != "camera_los" && command != "yaw_step") return;
+            command != "camera_los" && command != "yaw_step" &&
+            command != "combat_spawn" && command != "combat_engage" && command != "combat_heal" &&
+            command != "combat_hp1" && command != "combat_remove" && command != "combat_horse" &&
+            command != "combat_mount" && command != "combat_dodge" && command != "combat_weapon_1h" && command != "combat_weapon_2h" &&
+            command != "combat_weapon_unarmed" && command != "face_dummy" && command != "face_alvor" &&
+            command != "face_sigrid" && command != "face_end" && command != "perf_start" &&
+            command != "perf_stop" && command != "perf_sample") return;
         static std::string seenId;
         static Clock::time_point seenAt{};
         static Clock::time_point pendingNoticeAt{};

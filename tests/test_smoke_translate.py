@@ -2342,7 +2342,7 @@ class GapSmoke(FakeMO2, unittest.TestCase):
         self.assertEqual(source, (self.mo2 / "mods/Base/A.esp").read_bytes())
 
     def test_pipeline_fills_localized_npc_full_fields_and_rebuilds_safely(self):
-        plugin = "NPC Appearances Merged.esp"
+        plugin = "NPC Appearances Local.esp"
         source_targets = [
             (0x0F1A49, "矮人高級煉金術士護手", "矮人高階煉金術士護手", 101, "矮人短稱"),
             (0x045BE0, "精靈高級煉金術士護手", "精靈高階煉金術士護手", 102, "精靈短稱"),
@@ -2365,8 +2365,8 @@ class GapSmoke(FakeMO2, unittest.TestCase):
              for _form, _src, _dst, sid, _short in source_targets], "dlstrings")
         self.mod("NPC Data", {
             plugin: source,
-            "Strings/NPC Appearances Merged_english.STRINGS": strings,
-            "Strings/NPC Appearances Merged_english.DLSTRINGS": wrong_table,
+            "Strings/NPC Appearances Local_english.STRINGS": strings,
+            "Strings/NPC Appearances Local_english.DLSTRINGS": wrong_table,
         })
         self.profile(["NPC Data"], [plugin])
         source_path = self.mo2 / "mods/NPC Data" / plugin
@@ -2435,7 +2435,7 @@ class GapSmoke(FakeMO2, unittest.TestCase):
         self.assertEqual(source, source_path.read_bytes())
 
     def test_localized_npc_fill_refuses_unresolved_other_string_ids(self):
-        plugin = "NPC Appearances Merged.esp"
+        plugin = "NPC Appearances Local.esp"
         source = plugin_bytes([group("NPC_", record("NPC_", 0x0F1A49, [
             sub("FULL", z("矮人高級煉金術士護手")),
             sub("SHRT", struct.pack("<I", 77)),

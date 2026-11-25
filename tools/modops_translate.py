@@ -37,7 +37,8 @@ from collections import defaultdict
 from functools import lru_cache
 from pathlib import Path
 
-from modops_conflicts import PluginError, iter_records, iter_subrecords, read_tes4
+from modops_conflicts import (PluginError, effective_load_order, iter_records, iter_subrecords,
+                            read_tes4)
 import modops_s2twp as s2twp
 
 CLASSES = ("CHT", "CHS", "EN", "OTHER", "ID")
@@ -1432,6 +1433,24 @@ class Scan:
     """
 
 
+def _catalogue_generated(ctx):
+    try:
+        from modops import _generated_mods
+        return _generated_mods(ctx)
+    except (AttributeError, ImportError, OSError, TypeError):
+        return []
+
+
+def _implicit_plugins(ctx):
+    """Implicit game plugins in engine order (base five, then Skyrim.ccc entries)."""
+    try:
+        from modops import implicit_game_plugins
+        return implicit_game_plugins(ctx)
+    except (AttributeError, OSError, TypeError):
+        from modops_conflicts import BASE_PLUGINS
+        return BASE_PLUGINS
+
+
 def scan_profile(ctx, extra=(), extra_resources=(), *, validated_targets=None):
     """Read the runtime English resource view. Simulated fill plugins/resources append last.
 
@@ -1457,6 +1476,8 @@ def scan_profile(ctx, extra=(), extra_resources=(), *, validated_targets=None):
         if name.casefold() not in seen:
             seen.add(name.casefold())
             order.append(name)
+    # The engine loads master-flagged plugins (ESM flag, .esm, .esl) first, whatever plugins.txt says.
+    order = effective_load_order(order, visible, implicit=_implicit_plugins(ctx))
     sc.providers, sc.runtime = runtime_resources(ctx, sc.enabled, [n for n in order if n.casefold() in visible])
     for relative, path in extra_resources:
         sc.providers.setdefault(_resource_path(relative), []).append((FILL_MOD, Path(path)))
@@ -3019,6 +3040,17 @@ def build_cht_fill(ctx, dictionary, out_path, scan=None):
     for key, gap in source_overrides.items():
         candidates.setdefault(key, (None, gap))
     positional = harvest_positional(sc)
+    # Generator outputs (NPC Appearances Merged.esp, DynDOLOD.esp, ...) provided by a mod that is
+    # not their generator are stale copies: never fill them.
+    from modops_conflicts import generator_owners, is_foreign_generator_output
+    mo2 = getattr(ctx, "mo2", None)
+    owners = (generator_owners(Path(mo2) / "mods", generated=_catalogue_generated(ctx))
+              if mo2 is not None else {})
+    foreign = {i for i, p in enumerate(sc.parsed)
+               if p["mod"] != GAME_LABEL and is_foreign_generator_output(p["name"], p["mod"], owners)}
+    if foreign:
+        candidates = {k: v for k, v in candidates.items()
+                      if v[1].get("parsed") not in foreign}
     for index, gap in candidates.values():
         cht = usable.get(gap["text"])
         if cht is None:
@@ -3124,7 +3156,9 @@ def build_cht_fill(ctx, dictionary, out_path, scan=None):
         if index in filled:
             continue
         text = gap["text"]
-        if text in usable:
+        if gap["surface"] == "plugin_text" and gap.get("parsed") in foreign:
+            reason = "generator_output_not_owned"
+        elif text in usable:
             if gap["surface"] != "plugin_text":
                 reason = "resource not emitted or source text mismatch"
             elif gap.get("string_id") is not None:
@@ -4086,7 +4120,9 @@ def cht_pipeline_inputs(ctx, dictionary_path=None, scan=None, *, excluded_texts=
         sc.ctx, sc.enabled, sc.cache = ctx, ordered_mods(ctx.profile_dir), {}
         sc.priority = {m: i for i, m in enumerate(sc.enabled)}
         sc.visible = plugin_paths(ctx.mo2, ctx.game, sc.enabled)
-        order = list(dict.fromkeys([*BASE_MASTERS, *active_plugins(ctx.profile_dir)]))
+        order = effective_load_order(
+            list(dict.fromkeys([*BASE_MASTERS, *active_plugins(ctx.profile_dir)])), sc.visible,
+            implicit=_implicit_plugins(ctx))
         sc.providers, sc.runtime = runtime_resources(ctx, sc.enabled, [n for n in order if n.casefold() in sc.visible])
     paths = {item["path"] for item in sc.visible.values()}
     for chain in plugin_copies(sc).values():

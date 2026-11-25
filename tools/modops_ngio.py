@@ -22,6 +22,10 @@ TRIGGER = "PrecacheGrass.txt"
 SCHEMA = "modops.ngio-cache.v1"
 STORE_NAME = "ngio-grass"
 CONSUMER = ("GrassConfig", "Use-grass-cache")
+# D3: a verified cache is consumed with extended distance. Only-load-from-cache stays with go's
+# grass_apply_policy, which alone proves per-cell coverage for the current plugin set and also owns
+# the grass fade distance (12000 only with a ready cache).
+CONSUME = ((*CONSUMER, "true"), ("GrassConfig", "Extend-grass-distance", "true"))
 ONLY_WORLDS = ("GrassConfig", "Only-pregenerate-world-spaces")
 FALLBACK_KEYS = (("GrassConfig", "Use-grass-cache", "false"),
                  ("GrassConfig", "Only-load-from-cache", "false"),
@@ -164,7 +168,7 @@ def claim_cache(ctx, fp, snapshot, *, apply=True):
             shutil.copy2(entry / "Grass" / name, target / name)
         if cgid_files(target) != manifest["files"]:
             raise ValueError("claimed grass cache failed hash verification after copy")
-    _write_ini(ctx, [(*CONSUMER, "true")], snapshot)
+    _write_ini(ctx, list(CONSUME), snapshot)
     trigger_path(ctx).unlink(missing_ok=True)
     report["consumer_enabled"] = _ini_value(ctx, *CONSUMER)
     return report
@@ -205,6 +209,31 @@ def _log_frozen(ctx, since):
         return "appears to have frozen" in log.read_text(encoding="utf-8", errors="replace")[-20000:]
     except OSError:
         return False
+
+
+CACHE_ENABLED_LINE = "Grass Cache is Enabled"
+CACHE_INDEX_RE = r"Indexed (\d+) grass cache files for (\d+) worldspaces"
+
+
+def cache_consumption_evidence(ctx, since=0.0):
+    """In-game proof that NGIO read the cache, from SKSE/NGIO-NG.log (strings read from NGIO-NG 2.0.3).
+
+    `Grass Cache is Enabled. PrecacheGrass.txt is not detected, assuming normal usage.` means the
+    consumer is on; `Indexed N grass cache files for M worldspaces in X ms` means N .cgid files were
+    found and indexed (N > 0 is the cache-hit proof). The log must be newer than `since`."""
+    import re
+    log = ctx.ini / "SKSE" / "NGIO-NG.log"
+    try:
+        if log.stat().st_mtime < since:
+            return {"status": "UNVERIFIED", "reason": "NGIO log older than this launch"}
+        text = log.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return {"status": "UNVERIFIED", "reason": "NGIO log missing"}
+    indexed = re.findall(CACHE_INDEX_RE, text)
+    enabled = CACHE_ENABLED_LINE in text
+    files, worlds = (int(indexed[-1][0]), int(indexed[-1][1])) if indexed else (0, 0)
+    return {"status": "PASS" if enabled and files > 0 else "UNVERIFIED",
+            "consumer_enabled_line": enabled, "indexed_files": files, "worldspaces": worlds}
 
 
 def _fallback(ctx, snapshot, reason, trail, only_worlds_prev=None):
@@ -406,6 +435,8 @@ def ngio_runtime(ctx, *, execute=False, only_worlds=None, launcher=None, idle=No
                 stored = _store_cache(ctx, key, files)
                 if only_worlds:
                     _write_ini(ctx, [(*ONLY_WORLDS, previous_worlds or "")], snapshot)
+                else:
+                    _write_ini(ctx, list(CONSUME), snapshot)  # complete world set
                 return {"state": "GENERATED", "status": "VERIFIED", "fingerprint": fp,
                         "cgid_count": len(files), "stored": stored, "restarts": trail["restarts"],
                         "launches": trail["launches"], "trigger_cleared": not trigger_path(ctx).exists(),

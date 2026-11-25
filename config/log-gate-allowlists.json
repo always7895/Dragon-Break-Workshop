@@ -1,0 +1,571 @@
+{
+ "note": "Baselines for the world QA log gates (modops_loggates). Each entry carries a reason; a line outside the list is reported, and only the named gates can make the world UNVERIFIED.",
+ "pandora_warn_allowlist": [
+  {
+   "pattern": "^WARN : Dispatcher > Mod \\\"Assorted Behavior Fixes [0-9.]+\\\" > PackFile \\\"firstperson~0_master\\\" > Apply > FAILED > Replace Text at #0096/quadVariableValues",
+   "reason": "Assorted Behavior Fixes edits a first person variable value that a later patch already changed; the other 91 nodes of the patch apply and the ABF_EEM verify rule passes"
+  },
+  {
+   "pattern": "^WARN : Validator > defaultfemale~1hm_behavior > Duplicate Event > (Voice_SpellFire_Event|PIE|Collision_Cancel|Collision_AttackEnd) > Index > [0-9]+ > SKIPPED",
+   "reason": "Two patches declare the same event in the shared 1hm_behavior graph; Pandora keeps the first and skips the duplicate"
+  },
+  {
+   "pattern": "^WARN : FNIS Parser > Scan FNIS Animations > (male|female|horse_rider|dlc01|TKDodge|Precision|OpenAnimationReplacer|NickNak|DynamicAnimationReplacer) in (defaultmale|defaultfemale) > FAILED",
+   "reason": "FNIS style folder scan (horse_rider, male, female, dlc01 and the OAR, DAR, Precision, NickNak and TKDodge folders) finds no FNIS list file; these animations load through OAR instead"
+  },
+  {
+   "pattern": "^WARN : FNIS Parser > ProcessFNISAnimationsCreature > (_1stperson/DynamicAnimationReplacer in firstperson|_1stperson/OpenAnimationReplacer in firstperson|atronachfrost/DynamicAnimationReplacer in atronachfrostproject|benthiclurker/openAnimationReplacer in benthiclurkerproject|canine/DynamicAnimationReplacer in dogproject|canine/DynamicAnimationReplacer in wolfproject|canine/OpenAnimationReplacer in dogproject|canine/OpenAnimationReplacer in wolfproject|dragon/OpenAnimationReplacer in dragonproject|draugr/dlc01 in draugrproject|draugr/dlc01 in draugrskeletonproject|falmer/openAnimationReplacer in falmerproject|giant/openAnimationReplacer in giantproject|goat/DynamicAnimationReplacer in goatproject|riekling/openAnimationReplacer in rieklingproject|vampirelord/DynamicAnimationReplacer in vampirelord) > FAILED",
+   "reason": "Creature OAR and DAR folders hold no FNIS list file; they are read by OAR, not by FNIS"
+  },
+  {
+   "pattern": "^WARN : FNISAA .*Missing animation file .*xpe0_mt_sprintforward\\.hkx",
+   "reason": "XPMSE does not ship the xpe0 sprint file; the sprint set uses the other variants"
+  },
+  {
+   "pattern": "^WARN : Failed to detect parent process\\.System\\.IO\\.FileNotFoundException: .*Vanara\\.PInvoke\\.Shared",
+   "reason": "Pandora cannot load Vanara.PInvoke.Shared to detect the launching mod manager; only the parent detection is lost"
+  }
+ ],
+ "bdi_baseline": [
+  {
+   "reason": "Behavior Data Injector 0.1.3 injects the Precision Collision_* events into every character graph and the graphs that lack the event slot refuse it; baseline of the 106 lines (105 distinct pairs) seen on the verified launch of this modlist",
+   "pairs": [
+    {
+     "event": "Collision_AttackStart",
+     "graph": "0_Master.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_Start",
+     "graph": "0_Master.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_Add",
+     "graph": "0_Master.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_Remove",
+     "graph": "0_Master.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_ClearTargets",
+     "graph": "0_Master.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_AttackEnd",
+     "graph": "0_Master.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_Cancel",
+     "graph": "0_Master.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_AttackStart",
+     "graph": "StaggerBehavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_Start",
+     "graph": "StaggerBehavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_Add",
+     "graph": "StaggerBehavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_Remove",
+     "graph": "StaggerBehavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_ClearTargets",
+     "graph": "StaggerBehavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_AttackEnd",
+     "graph": "StaggerBehavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_AttackStart",
+     "graph": "HorseBehavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_Start",
+     "graph": "HorseBehavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_Add",
+     "graph": "HorseBehavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_Remove",
+     "graph": "HorseBehavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_ClearTargets",
+     "graph": "HorseBehavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_AttackEnd",
+     "graph": "HorseBehavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_AttackStart",
+     "graph": "MT_Behavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_Start",
+     "graph": "MT_Behavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_Add",
+     "graph": "MT_Behavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_Remove",
+     "graph": "MT_Behavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_ClearTargets",
+     "graph": "MT_Behavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_AttackEnd",
+     "graph": "MT_Behavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_AttackStart",
+     "graph": "Shout_Behavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_Start",
+     "graph": "Shout_Behavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_Add",
+     "graph": "Shout_Behavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_Remove",
+     "graph": "Shout_Behavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_ClearTargets",
+     "graph": "Shout_Behavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_AttackEnd",
+     "graph": "Shout_Behavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_AttackStart",
+     "graph": "SprintBehavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_Start",
+     "graph": "SprintBehavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_Add",
+     "graph": "SprintBehavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_Remove",
+     "graph": "SprintBehavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_ClearTargets",
+     "graph": "SprintBehavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_AttackEnd",
+     "graph": "SprintBehavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_AttackStart",
+     "graph": "IdleBehavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_Start",
+     "graph": "IdleBehavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_Add",
+     "graph": "IdleBehavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_Remove",
+     "graph": "IdleBehavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_ClearTargets",
+     "graph": "IdleBehavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_AttackEnd",
+     "graph": "IdleBehavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_AttackStart",
+     "graph": "WeapEquip.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_Start",
+     "graph": "WeapEquip.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_Add",
+     "graph": "WeapEquip.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_Remove",
+     "graph": "WeapEquip.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_ClearTargets",
+     "graph": "WeapEquip.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_AttackEnd",
+     "graph": "WeapEquip.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_AttackStart",
+     "graph": "1HM_Locomotion.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_Start",
+     "graph": "1HM_Locomotion.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_Add",
+     "graph": "1HM_Locomotion.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_Remove",
+     "graph": "1HM_Locomotion.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_ClearTargets",
+     "graph": "1HM_Locomotion.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_AttackEnd",
+     "graph": "1HM_Locomotion.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_AttackStart",
+     "graph": "1HM_Behavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_Start",
+     "graph": "1HM_Behavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_Add",
+     "graph": "1HM_Behavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_Remove",
+     "graph": "1HM_Behavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_ClearTargets",
+     "graph": "1HM_Behavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_AttackEnd",
+     "graph": "1HM_Behavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_Cancel",
+     "graph": "1HM_Behavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_AttackStart",
+     "graph": "BashBehavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_Start",
+     "graph": "BashBehavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_Add",
+     "graph": "BashBehavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_Remove",
+     "graph": "BashBehavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_ClearTargets",
+     "graph": "BashBehavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_AttackEnd",
+     "graph": "BashBehavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_AttackStart",
+     "graph": "BlockBehavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_Start",
+     "graph": "BlockBehavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_Add",
+     "graph": "BlockBehavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_Remove",
+     "graph": "BlockBehavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_ClearTargets",
+     "graph": "BlockBehavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_AttackEnd",
+     "graph": "BlockBehavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_AttackStart",
+     "graph": "MagicBehavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_Start",
+     "graph": "MagicBehavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_Add",
+     "graph": "MagicBehavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_Remove",
+     "graph": "MagicBehavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_ClearTargets",
+     "graph": "MagicBehavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_AttackEnd",
+     "graph": "MagicBehavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_Cancel",
+     "graph": "MagicBehavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_AttackStart",
+     "graph": "CrossBow_Direction_Behavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_Start",
+     "graph": "CrossBow_Direction_Behavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_Add",
+     "graph": "CrossBow_Direction_Behavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_Remove",
+     "graph": "CrossBow_Direction_Behavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_ClearTargets",
+     "graph": "CrossBow_Direction_Behavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_AttackEnd",
+     "graph": "CrossBow_Direction_Behavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_AttackStart",
+     "graph": "Bow_Direction_Behavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_Start",
+     "graph": "Bow_Direction_Behavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_Add",
+     "graph": "Bow_Direction_Behavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_Remove",
+     "graph": "Bow_Direction_Behavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_ClearTargets",
+     "graph": "Bow_Direction_Behavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_AttackEnd",
+     "graph": "Bow_Direction_Behavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_AttackStart",
+     "graph": "ShoutMounted_Behavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_Start",
+     "graph": "ShoutMounted_Behavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_Add",
+     "graph": "ShoutMounted_Behavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_Remove",
+     "graph": "ShoutMounted_Behavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_ClearTargets",
+     "graph": "ShoutMounted_Behavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_AttackEnd",
+     "graph": "ShoutMounted_Behavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_AttackStart",
+     "graph": "MagicMountedBehavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_Start",
+     "graph": "MagicMountedBehavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_Add",
+     "graph": "MagicMountedBehavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_Remove",
+     "graph": "MagicMountedBehavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_ClearTargets",
+     "graph": "MagicMountedBehavior.hkb",
+     "kind": "event"
+    },
+    {
+     "event": "Collision_AttackEnd",
+     "graph": "MagicMountedBehavior.hkb",
+     "kind": "event"
+    }
+   ]
+  }
+ ],
+ "tdm_ignore": [
+  {
+   "pattern": "SmoothCam",
+   "reason": "SmoothCam is not installed; TDM logs its absent API"
+  },
+  {
+   "pattern": "IDRC",
+   "reason": "IDRC is not installed; TDM logs its absent API"
+  }
+ ]
+}

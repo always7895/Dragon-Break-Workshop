@@ -56,7 +56,7 @@ LOOT_PRELUDE_PIN = {
     "url": "https://raw.githubusercontent.com/loot/prelude/3ae09f060500468d937f38bf23ffc40b2c950d13/prelude.yaml",
 }
 # 863 active plugins over MO2 USVFS took longer than 150 seconds in prior runs.
-LOOT_TIMEOUT_SECONDS = 600
+LOOT_TIMEOUT_SECONDS = 1800  # plugin-only view outside USVFS; 600 s timed out at 1,053 plugins
 LOOT_POLL_SECONDS = 2  # poll the isolated log and owned windows while GUI is alive
 LOOT_CANCEL_TEXT = "auto-sort has been cancelled"
 # No unobserved debug-log text is accepted as proof of an unchanged sort.
@@ -1065,6 +1065,12 @@ def planning_hardware(ctx):
     return facts
 
 
+# Community Shaders SettingsUser.json values tune owns besides Upscaling.
+CS_FEATURE_SETTINGS = {("Image Based Lighting", "EnableIBL"): 1,
+                       ("Extended Materials", "EnableTerrain"): 1,
+                       ("Screen Space Shadows", "SampleCount"): 3}
+
+
 def _tune_snapshot(ctx, changed, snapshot_fn):
     if snapshot_fn is not None:
         return snapshot_fn(changed)
@@ -1138,7 +1144,7 @@ def tune(ctx, *, fps=None, vrr=None, snapshot_fn=None, dry_run=False, hardware=N
     elif not upscale:
         notes.append("Community Shaders Upscaling settings missing or empty; skipped")
     if not refresh:
-        notes.append("display refresh unknown; frame limit and Community Shaders settings skipped")
+        notes.append("display refresh unknown; frame limit and Community Shaders upscaling skipped")
     elif 120 <= refresh < 200:
         notes.append("frame generation disabled below 200 Hz")
     frame_limit = (None if not refresh else int(fps) if fps is not None else
@@ -1180,12 +1186,17 @@ def tune(ctx, *, fps=None, vrr=None, snapshot_fn=None, dry_run=False, hardware=N
         "settings.ini": {("General", "LocalSettings"): "true", ("General", "LocalSaves"): "true"},
         "Skyrim.ini": {("General", "bUseCombinedObjects"): "1", ("General", "bAlwaysActive"): "1",
                        ("General", "uGridsToLoad"): "5", ("General", "uExterior Cell Buffer"): "36",
+                       ("Display", "iShadowMapResolutionPrimary"): "4096",
+                       ("Decals", "uMaxSkinDecalPerActor"): "100",
                        ("Papyrus", "fUpdateBudgetMS"): "1.2", ("Papyrus", "fExtraTaskletBudgetMS"): "1.2",
                        ("Papyrus", "fPostLoadUpdateTimeMS"): "500", ("Papyrus", "bEnableLogging"): "0",
                        ("Papyrus", "bEnableTrace"): "0"},
         "SkyrimPrefs.ini": {("Display", "bFull Screen"): "0", ("Display", "bBorderless"): "1",
                             ("Display", "iVSyncPresentInterval"): "0",
-                            ("Display", "iShadowMapResolution"): "4096", ("Display", "fShadowDistance"): "8000",
+                            ("Display", "iShadowMapResolution"): "4096", ("Display", "fShadowDistance"): "10000",
+                            ("Display", "bDrawLandShadows"): "1",
+                            ("Display", "iReflectionResolutionDivider"): "1",
+                            ("Particles", "iMaxDesired"): "2000", ("Decals", "uMaxDecals"): "2000",
                             ("Display", "fInteriorShadowDistance"): "3000", ("Display", "bFXAAEnabled"): "0",
                             ("Display", "bUseTAA"): "0", ("Display", "bSAOEnable"): "0",
                             ("Display", "bScreenSpaceReflectionEnabled"): "0",
@@ -1257,6 +1268,7 @@ def tune(ctx, *, fps=None, vrr=None, snapshot_fn=None, dry_run=False, hardware=N
             if row["old"] != [value]:
                 changes.append({"file": str(path), **row})
         files.append({"path": str(path), "settings": entries, "changed": path in outputs})
+    cs_entries = []
     if cs and upscale and refresh:
         desired = {"frameGenerationMode": int(fg), "frameGenerationForceEnable": 0,
                    "frameGenerationAllowInMenus": False, "frameLimitMode": 0,
@@ -1266,21 +1278,37 @@ def tune(ctx, *, fps=None, vrr=None, snapshot_fn=None, dry_run=False, hardware=N
             desired.update(upscaleMethod=3, qualityMode=0)
         desired["reflexLowLatencyMode"] = False if fg else nvidia_rtx
         desired = {key: value for key, value in desired.items() if key in upscale}
-        entries = []
         for key, value in desired.items():
             old = upscale[key]
-            entries.append({"section": "Upscaling", "key": key, "old": old, "new": value})
+            cs_entries.append({"section": "Upscaling", "key": key, "old": old, "new": value})
             if old != value or type(old) is not type(value):
                 upscale[key] = value
-                changes.append({"file": str(cs), **entries[-1]})
+    # Visual features the owner wants on. Only existing keys are set, keeping the
+    # stored type (0/1 integer or boolean). Upscaling, HDR, UnifiedWater and
+    # Exponential Height Fog are deliberately absent so they stay as they are.
+    if cs and isinstance(cs_data, dict):
+        for (section, key), value in CS_FEATURE_SETTINGS.items():
+            block = cs_data.get(section)
+            if not isinstance(block, dict) or key not in block:
+                notes.append(f"Community Shaders {section}/{key} missing from SettingsUser.json; skipped")
+                continue
+            old = block[key]
+            new = bool(value) if isinstance(old, bool) else value
+            cs_entries.append({"section": section, "key": key, "old": old, "new": new})
+            if old != new or type(old) is not type(new):
+                block[key] = new
+    if cs_entries:
         if any(entry["old"] != entry["new"] or type(entry["old"]) is not type(entry["new"])
-               for entry in entries):
+               for entry in cs_entries):
+            for entry in cs_entries:
+                if entry["old"] != entry["new"] or type(entry["old"]) is not type(entry["new"]):
+                    changes.append({"file": str(cs), **entry})
             newline = "\r\n" if "\r\n" in cs_text else "\n"
             updated = json.dumps(cs_data, indent=1, ensure_ascii=False).replace("\n", newline)
             if cs_text.endswith(("\n", "\r")):
                 updated += newline
             outputs[cs] = cs_bom + updated.encode(cs_encoding)
-        files.append({"path": str(cs), "settings": entries, "changed": cs in outputs})
+        files.append({"path": str(cs), "settings": cs_entries, "changed": cs in outputs})
     result = {"schema": "modops.tune.v2", "hardware": hardware,
               "policy": {"vrr": vrr_value, "vrr_source": vrr_source,
                          "fps_override": int(fps) if fps is not None else None},
@@ -1676,8 +1704,12 @@ def ensure_loot(ctx):
     return matches[0]
 
 
-def ensure_loot_data(ctx):
-    """Isolated LOOT state with immutable, SHA256-checked masterlist and prelude."""
+def ensure_loot_data(ctx, game_path=None, local_path=None):
+    """Isolated LOOT state with immutable, SHA256-checked masterlist and prelude.
+
+    game_path and local_path point LOOT at a plugin-only view and its own
+    plugins.txt directory (settings.toml keys path and local_path).
+    """
     if ctx.game is None or not (ctx.game / "SkyrimSE.exe").is_file():
         raise ValueError("LOOT requires a configured Skyrim Special Edition game path")
     data = ctx.tools / "loot-data"
@@ -1705,7 +1737,9 @@ def ensure_loot_data(ctx):
         f"masterlistSource = {json.dumps(LOOT_MASTERLIST_PIN['url'])}\n"
         "minimumHeaderVersion = 1.7\n"
         "name = 'TES V: Skyrim Special Edition'\n"
-        f"path = {json.dumps(str(ctx.game), ensure_ascii=False)}\n"
+        f"path = {json.dumps(str(game_path or ctx.game), ensure_ascii=False)}\n"
+        + (f"local_path = {json.dumps(str(local_path), ensure_ascii=False)}\n"
+           if local_path else "")
     ).encode("utf-8")
     settings_file = data / "settings.toml"
     if not settings_file.is_file() or settings_file.read_bytes() != settings:
@@ -1873,19 +1907,172 @@ def _loot_cleanup_owned(proc):
             f"LOOT owned process cleanup unverified: {type(exc).__name__}; aborting go") from exc
 
 
+def _loot_view_root(ctx):
+    return ctx.tools / "loot-view"
+
+
+def _loot_plugin_lines(path, encoding="utf-8-sig"):
+    """(active, name) rows of a plugins.txt style file; comments skipped."""
+    if not path.is_file():
+        return []
+    rows = []
+    for line in path.read_text(encoding=encoding).splitlines():
+        text = line.strip()
+        if text and not text.startswith("#"):
+            rows.append((text.startswith("*"), text.lstrip("*").strip()))
+    return rows
+
+
+def _loot_remove_view(root):
+    """Remove the view; hardlinks drop only the extra directory entries."""
+    if root.exists():
+        _modops()._rmtree(root)
+
+
+def _loot_link(source, target):
+    try:
+        os.link(source, target)
+        return 0
+    except OSError:
+        shutil.copy2(source, target)  # different volume: still correct, just not free
+        return 1
+
+
+def _loot_build_view(ctx, root):
+    """Plugin-only game view outside USVFS: Data holds hardlinks to the winning
+    plugins, appdata holds the seeded plugins.txt. Nothing else is linked, so
+    LOOT sees no BSAs (asset-overlap edges from archives are not available)."""
+    from modops_conflicts import ordered_mods, plugin_paths
+    _loot_remove_view(root)  # a view left by a crashed run is never reused
+    game, data, appdata = root / "game", root / "game" / "Data", root / "appdata"
+    data.mkdir(parents=True)
+    appdata.mkdir(parents=True)
+    visible = plugin_paths(ctx.mo2, ctx.game, ordered_mods(ctx.profile_dir))
+    listed = _loot_plugin_lines(ctx.profile_dir / "plugins.txt")
+    active = {name.casefold() for on, name in listed if on}
+    order = [name for _on, name in _loot_plugin_lines(ctx.profile_dir / "loadorder.txt")]
+    order += [name for _on, name in listed]
+    implicit = [n for n in _modops().implicit_game_plugins(ctx) if n.casefold() in visible]
+    seen, names = {n.casefold() for n in implicit}, []
+    for name in order:
+        key = name.casefold()
+        if key in visible and key not in seen:
+            seen.add(key)
+            names.append(visible[key]["name"])
+    copied = 0
+    for name in [*implicit, *names]:
+        found = visible[name.casefold()]
+        copied += _loot_link(found["path"], data / found["name"])
+    exe = ctx.game / "SkyrimSE.exe" if ctx.game else None
+    if exe is not None and exe.is_file():
+        _loot_link(exe, game / "SkyrimSE.exe")
+    ccc = ctx.game / "Skyrim.ccc" if ctx.game else None
+    if ccc is not None and ccc.is_file():
+        _loot_link(ccc, game / "Skyrim.ccc")  # keeps creations at their fixed early slots
+    # Skyrim SE plugins.txt omits the implicit plugins, as the game writes it.
+    seed = "".join(("*" if n.casefold() in active else "") + n + "\r\n"
+                   for n in names).encode("cp1252", "replace")
+    (appdata / "plugins.txt").write_bytes(seed)
+    return {"root": root, "game": game, "appdata": appdata, "names": names, "seed": seed,
+            "implicit": implicit, "copied_instead_of_linked": copied}
+
+
+def _loot_apply_order(ctx, view):
+    """Read LOOT's plugins.txt back and write the profile order; raises on any
+    mismatch with the seeded plugin set so a partial result is never applied."""
+    implicit = {n.casefold() for n in view["implicit"]}
+    result = [name for _on, name in
+              _loot_plugin_lines(view["appdata"] / "plugins.txt", "cp1252")
+              if name.casefold() not in implicit]
+    expected = {n.casefold() for n in view["names"]}
+    if len(result) != len(view["names"]) or {n.casefold() for n in result} != expected:
+        raise ValueError("LOOT plugins.txt readback does not match the seeded plugin set")
+    profile = ctx.profile_dir
+    rows = _loot_plugin_lines(profile / "plugins.txt")
+    flags = {name.casefold(): on for on, name in rows}
+    placed = {n.casefold() for n in result} | implicit
+    rest = [(on, name) for on, name in rows if name.casefold() not in placed]
+    old = [name for _on, name in _loot_plugin_lines(profile / "loadorder.txt")]
+    tail = [n for n in old if n.casefold() not in placed]
+    plugins_text = "# Generated by Dragon Break Workshop\n" + "".join(
+        ("*" if flags.get(n.casefold(), True) else "") + n + "\n" for n in view["implicit"]
+    ) + "".join(
+        ("*" if flags.get(n.casefold()) else "") + n + "\n" for n in result) + "".join(
+        ("*" if on else "") + n + "\n" for on, n in rest)
+    order_text = "".join(n + "\n" for n in [*view["implicit"], *result, *tail])
+    order_file = profile / "loadorder.txt"
+    if order_file.is_file() and order_file.read_bytes() == order_text.encode("utf-8"):
+        return False  # LOOT left the order as it was: write nothing
+    plugins_file = profile / "plugins.txt"
+    before = plugins_file.read_bytes() if plugins_file.is_file() else None
+    _modops().write_text(plugins_file, plugins_text)
+    try:
+        _modops().write_text(profile / "loadorder.txt", order_text)
+    except OSError:
+        # The two files are a pair: put the first one back before reporting.
+        if before is None:
+            plugins_file.unlink(missing_ok=True)
+        else:
+            atomic_replace_bytes(plugins_file, before)
+        raise
+    return True
+
+
+def _loot_real_plugins_file():
+    local = os.environ.get("LOCALAPPDATA")
+    return Path(local) / "Skyrim Special Edition" / "plugins.txt" if local else None
+
+
+def _loot_restore_real(real_file, real_before):
+    """Undo any change to the real game AppData plugins.txt; True if one was made."""
+    if real_file is None:
+        return False
+    exists = real_file.is_file()
+    if real_before is None:
+        if exists:
+            real_file.unlink()
+            return True
+        return False
+    if not exists or real_file.read_bytes() != real_before:
+        atomic_replace_bytes(real_file, real_before, durable=True)
+        return True
+    return False
+
+
 def loot_sort(ctx, *, exe=None, runner=None, provision=True, order_digest=None,
               clock=None):
-    """Run pinned-data LOOT via MO2; accept PASS only with completed-sort evidence."""
+    """Run pinned-data LOOT on a plugin-only hardlinked view, outside MO2/USVFS.
+
+    PASS needs completed-sort evidence; the view is always removed afterwards.
+    """
     if exe is None:
         if not provision:
             return {"status": "UNAVAILABLE", "reason": "LOOT executable not provisioned"}
         exe = ensure_loot(ctx)
+    root = _loot_view_root(ctx)
+    real_file = _loot_real_plugins_file()
+    real_before = real_file.read_bytes() if real_file is not None and real_file.is_file() else None
+    try:
+        return _loot_sort_in_view(ctx, exe, runner, order_digest, clock, root,
+                                  real_file, real_before)
+    finally:
+        try:
+            _loot_restore_real(real_file, real_before)  # also on LootCleanupError
+        except OSError as exc:
+            print(f"[loot] real AppData restore failed ({type(exc).__name__}): {real_file}")
+        try:
+            _loot_remove_view(root)
+        except OSError as exc:
+            print(f"[loot] view cleanup failed ({type(exc).__name__}): {root}")
+
+
+def _loot_sort_in_view(ctx, exe, runner, order_digest, clock, root, real_file, real_before):
+    view = _loot_build_view(ctx, root)
     # Verification is mandatory even with an injected executable/runner.
-    data = ensure_loot_data(ctx)
-    args = ["--loot-data-path=" + str(data), "--game-path=" + str(ctx.game),
-            "--game", "Skyrim Special Edition", "--auto-sort"]
-    command = [str(ctx.mo2 / "ModOrganizer.exe"), "-p", ctx.profile,
-               "run", "--arguments", subprocess.list2cmdline(args), str(exe)]
+    data = ensure_loot_data(ctx, game_path=view["game"], local_path=view["appdata"])
+    command = [str(exe), "--loot-data-path=" + str(data),
+               "--game-path=" + str(view["game"]),
+               "--game", "Skyrim Special Edition", "--auto-sort"]
     digest = order_digest or _loot_order_digest
     order_file = ctx.profile_dir / "loadorder.txt"
     before = digest(order_file)
@@ -1894,6 +2081,8 @@ def loot_sort(ctx, *, exe=None, runner=None, provision=True, order_digest=None,
     meta = {
         "version": LOOT_PIN["tag"], "args": command,
         "timeout_seconds": LOOT_TIMEOUT_SECONDS,
+        "view": {"plugins": len(view["names"]) + len(view["implicit"]),
+                 "copied_instead_of_linked": view["copied_instead_of_linked"]},
         "masterlist": {"commit": LOOT_MASTERLIST_PIN["commit"],
                        "sha256": LOOT_MASTERLIST_PIN["sha256"]},
         "prelude": {"commit": LOOT_PRELUDE_PIN["commit"],
@@ -1910,8 +2099,8 @@ def loot_sort(ctx, *, exe=None, runner=None, provision=True, order_digest=None,
     require_desktop_lease("loot_launch")
     try:
         proc = (runner or subprocess.Popen)(
-            command, cwd=ctx.mo2, stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE, text=True)
+            command, cwd=view["root"], stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE, text=True, creationflags=NO_WINDOW)
         deadline = monotonic() + LOOT_TIMEOUT_SECONDS
         while True:
             remaining = deadline - monotonic()
@@ -1946,11 +2135,29 @@ def loot_sort(ctx, *, exe=None, runner=None, provision=True, order_digest=None,
               "stderr_tail": (stderr or "")[-1000:]}
     if signal:
         result["stop_signal"] = signal
+    # The real game AppData must stay untouched; undo any write that leaked out.
+    if _loot_restore_real(real_file, real_before):
+        result["real_appdata_plugins_restored"] = True
+        failure = failure or "LOOT wrote the real AppData plugins.txt (restored); local_path not honoured"
     if failure:
         return {**result, "status": "FALLBACK", "reason": failure}
     if proc.returncode != 0:
         return {**result, "status": "FALLBACK",
                 "reason": f"LOOT exited {proc.returncode}; {hint}"}
+    out_file = view["appdata"] / "plugins.txt"
+    if not out_file.is_file() or out_file.read_bytes() == view["seed"]:
+        # libloadorder writes LF/cp1252, the seed is CRLF: identical bytes mean no LOOT write.
+        return {**result, "status": "FALLBACK", "reason_code": "UNCHANGED_UNVERIFIED",
+                "reason": "LOOT exited 0: load order unchanged (view plugins.txt unchanged or missing); "
+                          "LOOT completion unverified"}
+    try:
+        applied = _loot_apply_order(ctx, view)
+    except (ValueError, OSError) as exc:
+        return {**result, "status": "FALLBACK", "reason": str(exc)}
+    if not applied:
+        return {**result, "status": "FALLBACK", "reason_code": "UNCHANGED_UNVERIFIED",
+                "reason": "LOOT exited 0: load order unchanged (profile left as it was); "
+                          "LOOT completion unverified"}
     after = digest(order_file)
     result["loadorder_sha256_after"] = after
     # A legitimate no-change sort needs a marker observed in a later live run.
@@ -2012,6 +2219,12 @@ def _grass_roots(ctx, *, replacement=None):
 # none of the inputs below, so it never invalidates a cache.
 GRASS_HASH_MAX = 64 * 1024
 GRASS_CONSUMER = ("GrassConfig", "Use-grass-cache")
+# Consumer-side switches the cache does not depend on: never fingerprint inputs, so applying the
+# policy below cannot invalidate the cache it was applied for.
+GRASS_POLICY_KEYS = (("GrassConfig", "Use-grass-cache", "true"),
+                     ("GrassConfig", "Extend-grass-distance", "true"),
+                     ("GrassConfig", "Only-load-from-cache", "true"))
+GRASS_FADE = "12000"
 GRASS_CONSUMER_EDIT = "[GrassConfig] Use-grass-cache = true in SKSE/Plugins/GrassControl.ini"
 _GRASS_CONFIG_REL = "skse/plugins/grasscontrol.ini"
 _GRASS_SKSE_FILES = {_GRASS_CONFIG_REL, "skse/plugins/po3_seasonsofskyrim.ini",
@@ -2111,6 +2324,59 @@ def _grass_enable_consumer(ctx, consumer):
     path.parent.mkdir(parents=True, exist_ok=True)
     atomic_replace_bytes(path, content)
     return path, original
+
+
+GRASS_FADE_KEYS = (("SkyrimPrefs.ini", "Grass", "fGrassStartFadeDistance"),
+                   ("SkyrimPrefs.ini", "Grass", "fGrassMaxStartFadeDistance"),  # Prefs is read after Skyrim.ini
+                   ("Skyrim.ini", "Grass", "fGrassMaxStartFadeDistance"))
+
+
+def _grass_apply_fade(ctx, value):
+    """Write the grass fade distance into the profile INIs; returns the files changed."""
+    changed = []
+    for name, section, key in GRASS_FADE_KEYS:
+        path = ctx.profile_dir / name
+        source = path if path.is_file() else ctx.ini / name
+        text, encoding, bom = _tune_text(source)
+        if _tune_values(text).get((section.casefold(), key.casefold())) == [value]:
+            continue
+        _tune_snapshot(ctx, [path], None)
+        atomic_replace_bytes(path, bom + _section_values(text, {(section, key): value}).encode(encoding))
+        changed.append(name)
+    return changed
+
+
+def grass_apply_policy(ctx, status):
+    """D3: consume the NGIO cache only when it is current; never raises.
+
+    `status` is a grass_precache report. A current cache (receipt fingerprint and zero-missing-cell
+    completeness already proven by grass_precache) sets Use-grass-cache, Extend-grass-distance and
+    Only-load-from-cache to true. Anything else forces Only-load-from-cache=false and leaves
+    Use-grass-cache and Extend-grass-distance as they are. The grass fade is 12000 only with a ready
+    cache, else 7000. bAllowLoadGrass is never touched."""
+    ready = (status or {}).get("status") in ("PASS", "ALREADY_DONE", "PREGENERATED",
+                                             "NEEDS_CONSUMER_CONFIG")
+    wanted = (list(GRASS_POLICY_KEYS) if ready
+              else [("GrassConfig", "Only-load-from-cache", "false")])
+    try:
+        path = Path(_grass_consumer(ctx)["target"])
+        if ctx.game is not None and path.resolve().is_relative_to((ctx.game / "Data").resolve()):
+            return {"applied": False, "reason": "GrassControl.ini lives in game Data"}
+        text, encoding, bom = _tune_text(path)
+        have = _grass_ini_values(text)
+        fade = _grass_apply_fade(ctx, GRASS_FADE if ready else "7000")
+        todo = [(sec, key, val) for sec, key, val in wanted
+                if (have.get((sec.casefold(), key.casefold())) or "").casefold() != val]
+        if not todo:
+            return {"applied": True, "ready": ready, "changed": [], "fade": fade}
+        for sec, key, val in todo:
+            text = _grass_set_flag(text, sec, key, val)
+        _tune_snapshot(ctx, [path], None)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        atomic_replace_bytes(path, bom + text.encode(encoding))
+        return {"applied": True, "ready": ready, "changed": [key for _, key, _ in todo], "fade": fade}
+    except (OSError, ValueError, KeyError, RuntimeError) as exc:
+        return {"applied": False, "reason": f"{type(exc).__name__}: {exc}"[:200]}
 
 
 def _grass_restore_consumer(path, original):
@@ -2255,9 +2521,9 @@ def _grass_inputs(ctx, config):
                 relative[:-4] in plugins or relative.endswith("_ngio.ini")):
             continue
         if relative == _GRASS_CONFIG_REL:
-            consumer_key = (GRASS_CONSUMER[0].casefold(), GRASS_CONSUMER[1].casefold())
+            consumer_keys = {(sec.casefold(), key.casefold()) for sec, key, _ in GRASS_POLICY_KEYS}
             settings = sorted([list(k), v] for k, v in _grass_ini_values(_tune_text(path)[0]).items()
-                              if k != consumer_key)
+                              if k not in consumer_keys)
             if settings:
                 files[relative] = {"provider": owner, "settings": settings}
             continue

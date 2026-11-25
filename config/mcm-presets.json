@@ -16,10 +16,24 @@
   },
   "Precision": {
     "AttackCollisions": {
-      "bAttackCollisionsEnabled": 1
+      "bAttackCollisionsEnabled": 1,
+      "bEnableJumpIframes": 1,
+      "bNoPlayerTeammateAttackCollision": 1
     },
     "Debug": {
       "bDebug": 0
+    },
+    "Trails": {
+      "bDisplayTrails": 1
+    },
+    "Hitstop": {
+      "bEnableHitstop": 1,
+      "bApplyHitstopToTarget": 1
+    },
+    "Recoil": {
+      "bRecoilPlayer": 1,
+      "bRecoilNPC": 1,
+      "bRecoilPowerAttack": 1
     }
   },
   "TrueHUD": {
@@ -92,12 +106,20 @@
       "uSwitchTargetLeftKey": 75,
       "uSwitchTargetRightKey": 77,
       "uTargetLockBehindTargetKey": 72
+    },
+    "TargetLock": {
+      "bAutoTargetNextOnDeath": 1,
+      "bTargetLockHideCrosshair": 1
+    },
+    "HUD": {
+      "bEnableTargetLockReticle": 1
     }
   },
   "SCSI-ACTbfco-Main": {
     "Controls": {
       "iKeyAttackPowerNUM": 79,
-      "iKeyAttackComb": 81
+      "iKeyAttackComb": 81,
+      "bKeyAttackComb": 1
     }
   },
   "__policy__": {

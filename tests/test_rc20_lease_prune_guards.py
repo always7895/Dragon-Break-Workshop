@@ -766,7 +766,7 @@ class LaunchInputAndFocusLeaseTests(unittest.TestCase):
     def test_loot_refusal_is_not_a_sort_fallback(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            ctx = SimpleNamespace(mo2=root, profile_dir=root, profile="Smoke", game=root)
+            ctx = SimpleNamespace(mo2=root, profile_dir=root, profile="Smoke", game=root, tools=root / "tools")
             runner = mock.Mock()
             with mock.patch.dict(os.environ, self._revoked_env(), clear=True), mock.patch.object(
                     modops_stability, "ensure_loot_data", return_value=root):

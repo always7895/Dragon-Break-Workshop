@@ -29,7 +29,7 @@ class OfflineFinishGates(FakeMO2, unittest.TestCase):
             with self.assertRaisesRegex(stability.LootCleanupError, "cleanup unverified"):
                 modops.go_loot(self.ctx, lambda _ctx: stability.loot_sort(
                     self.ctx, exe=self.base / "LOOT.exe", runner=lambda *a, **k: proc,
-                    clock=iter((0, 0, 601)).__next__))
+                    clock=iter((0, 0, 1801)).__next__))
         killed.assert_called_once()
         self.assertEqual(4837, killed.call_args.args[0])
 
@@ -42,7 +42,7 @@ class OfflineFinishGates(FakeMO2, unittest.TestCase):
              mock.patch.object(stability, "terminate_tree", return_value=mock.Mock(returncode=0)) as killed:
             result = modops.go_loot(self.ctx, lambda _ctx: stability.loot_sort(
                 self.ctx, exe=self.base / "LOOT.exe", runner=lambda *a, **k: proc,
-                    clock=iter((0, 0, 601)).__next__))
+                    clock=iter((0, 0, 1801)).__next__))
         self.assertEqual("FALLBACK", result["status"])
         self.assertIn("TimeoutExpired", result["reason"])
         killed.assert_called_once()
@@ -56,7 +56,7 @@ class OfflineFinishGates(FakeMO2, unittest.TestCase):
             with self.assertRaisesRegex(stability.LootCleanupError, "tree kill failed"):
                 modops.go_loot(self.ctx, lambda _ctx: stability.loot_sort(
                     self.ctx, exe=self.base / "LOOT.exe", runner=lambda *a, **k: proc,
-                    clock=iter((0, 0, 601)).__next__))
+                    clock=iter((0, 0, 1801)).__next__))
         proc.wait.assert_not_called()
 
 

@@ -394,6 +394,7 @@ def generate(*, catalogue, audit, summary, blockers_csv, roots, output_html,
                               dry_run=True, acquire_only=True, compact=False)
     ctx = modops.Context(ctxargs)
     entries = modops.read_catalogue(ctx)
+    modops.go_texture_tier(ctx, entries)  # same tier and rules as go
     plan = build_inventory(entries, modops.load_json(Path(audit)),
                            modops.load_json(Path(summary)), blockers, roots,
                            candidates=(modops.load_json(Path(candidate_map))
