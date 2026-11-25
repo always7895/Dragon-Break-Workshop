@@ -51,10 +51,10 @@ Owner-only actions:
 Cost: free only. Use the existing subscriptions; no paid API keys and no new billing.
 
 ## Agents
-- Controller: subscribed Claude Code Opus 5.5, tracked in `.pi/HANDOFF.md`; plans, integrates and commits.
-- Executor: ChatGPT through `@deskmcp`. Executors never commit or touch the Git index.
-- Reviewer: separate subscribed Claude Code Opus 5.5 session in its own Herdr pane, read-only; no extra review gate.
-- If ChatGPT quota is exhausted, execution returns to the subscribed Claude Code Opus 5.5 controller; CI must pass.
+- Controller: subscribed Claude Code Opus 5.5, tracked in `.pi/HANDOFF.md`; plans with Fable 5.2 in plain text, integrates and commits.
+- Executors: Claude Sonnet 5.5 and Haiku 5.5 subagents. Executors never commit or touch the Git index.
+- Reviewer: Carbon; without quota, a separate subscribed Claude Code Opus 5.5 session in its own Herdr pane, read-only; no extra review gate.
+- If no executor is available, execution returns to the controller; CI must pass.
 
 ## Git
 - Work on `develop/**` branches.
