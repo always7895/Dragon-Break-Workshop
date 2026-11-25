@@ -1141,6 +1141,10 @@ def assemble_fomod(extracted: Path, target: Path, rules: dict, entry: dict, acti
             if src.name.lower() == "data":
                 for child in src.iterdir():
                     mappings.append((child, target / child.name))
+            elif (plugin_wanted and src.is_file()
+                  and src.suffix.casefold() in (".esp", ".esm", ".esl")
+                  and src.name.casefold() not in plugin_wanted):
+                continue  # stray root plugin outside the entry's subset (not a FOMOD option)
             else:
                 mappings.append((src, target / src.name))
     queue_files(doc.find("requiredInstallFiles"))

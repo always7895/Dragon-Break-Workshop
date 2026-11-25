@@ -56397,6 +56397,7 @@
   {
    "name": "Environs - Hroggar's House - Patch Collection 2.0.6",
    "enabled": true,
+   "reinstall": "2026-11-25-fomod-stray-root-plugin",
    "priority": 1567,
    "kind": "nexus",
    "modid": 83457,

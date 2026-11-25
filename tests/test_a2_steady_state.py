@@ -1,6 +1,8 @@
 """A2: an unchanged go must not install, retire or prune the same mods every run."""
 import json
+import tempfile
 import unittest
+from pathlib import Path
 
 from fixture import FakeMO2, ROOT, modops
 import modops_first_run as first_run
@@ -92,6 +94,108 @@ class EnvironsPatchSteadyState(FakeMO2, unittest.TestCase):
         self.assertNotIn(PATCH, [p.name for p in victims["mods"]])
         self.assertEqual([], [p for p in modops.stale_owned_mods(self.ctx, selected)
                               if p.name == PATCH])
+
+
+DENIZENS = "Environs - Hroggars House - Denizens of Morthal Patch.esp"
+DENIZENS_FOLDER = "Environs - Hroggars House - Denizens of Morthal Patch"
+# Shape of the 2.0.6 archive (RESULT-A4): the Denizens plugin sits at the archive root
+# beside the Lux plugins, and only a folder-nested copy is referenced by a FOMOD option.
+ARCHIVE_CONFIG = """<?xml version="1.0" encoding="utf-8"?>
+<config>
+ <moduleName>Environs - Hroggar's House - Patch Collection</moduleName>
+ <installSteps order="Explicit">
+  <installStep name="Patches">
+   <optionalFileGroups order="Explicit">
+    <group name="Lux Patches" type="SelectAny">
+     <plugins order="Explicit">
+      <plugin name="Lux Patch">
+       <files><file source="LUX" destination="LUX" priority="0" /></files>
+       <typeDescriptor><type name="Optional"/></typeDescriptor>
+      </plugin>
+     </plugins>
+    </group>
+    <group name="Lux Orbis Patches" type="SelectAny">
+     <plugins order="Explicit">
+      <plugin name="Lux Orbis Patch">
+       <files><file source="LUX_ORBIS" destination="LUX_ORBIS" priority="0" /></files>
+       <typeDescriptor><type name="Optional"/></typeDescriptor>
+      </plugin>
+     </plugins>
+    </group>
+    <group name="Morthal" type="SelectAny">
+     <plugins order="Explicit">
+      <plugin name="Denizens of Morthal Patch">
+       <files>
+        <file source="DENIZENS_FOLDER\\DENIZENS" destination="DENIZENS" priority="0" />
+        <folder source="DENIZENS_FOLDER\\Scripts" destination="Scripts" priority="0" />
+       </files>
+       <typeDescriptor><type name="Optional"/></typeDescriptor>
+      </plugin>
+     </plugins>
+    </group>
+   </optionalFileGroups>
+  </installStep>
+ </installSteps>
+</config>
+"""
+
+
+class EnvironsStrayRootPlugin(FakeMO2, unittest.TestCase):
+    def setUp(self):
+        super().setUp()
+        self.ctx.profile_dir.mkdir(parents=True, exist_ok=True)
+        self.ctx.catalogue = CATALOGUE
+        self.rules = json.loads(RULES.read_text(encoding="utf-8"))
+        self.ctx.rules = self.rules
+        catalogue = json.loads(CATALOGUE.read_text(encoding="utf-8"))
+        self.row = next(e for e in catalogue["entries"] if e["name"] == PATCH)
+        self.src = Path(tempfile.mkdtemp(prefix="a4-archive-", dir=self.base))
+        text = (ARCHIVE_CONFIG.replace("DENIZENS_FOLDER", DENIZENS_FOLDER)
+                .replace("DENIZENS", DENIZENS)
+                .replace("LUX_ORBIS", LUX_ORBIS).replace("LUX", LUX))
+        put(self.src / "fomod" / "ModuleConfig.xml", text.encode("utf-8"))
+        for name in (LUX, LUX_ORBIS, DENIZENS):
+            put(self.src / name, b"plugin")
+        put(self.src / DENIZENS_FOLDER / DENIZENS, b"plugin")
+        put(self.src / DENIZENS_FOLDER / "Scripts" / "stub.pex", b"script")
+
+    def assemble(self, rules):
+        target = self.base / "staged"
+        target.mkdir()
+        answers = modops.assemble_fomod(self.src, target, rules, self.row)
+        return answers, {p.name for p in target.rglob("*") if p.is_file()}
+
+    def test_stray_root_plugin_is_installed_without_the_subset_rule(self):
+        # Control: the pre-fix behaviour, with no fomod_plugins subset for this entry.
+        _answers, installed = self.assemble({})
+        self.assertIn(DENIZENS, installed)
+
+    def test_patch_install_keeps_the_two_lux_plugins_and_drops_denizens(self):
+        answers, installed = self.assemble(self.rules)
+        self.assertEqual({"Lux Patches / Lux Patch",
+                          "Lux Orbis Patches / Lux Orbis Patch"}, set(answers))
+        self.assertIn(LUX, installed)
+        self.assertIn(LUX_ORBIS, installed)
+        self.assertNotIn(DENIZENS, installed)
+        self.assertNotIn("stub.pex", installed)
+
+    def test_live_receipt_without_reinstall_marker_is_reinstalled_once(self):
+        folder = self.mo2 / "mods" / PATCH
+        put(folder / LUX)
+        put(folder / LUX_ORBIS)
+        put(folder / DENIZENS)
+        receipt = {"name": PATCH, "kind": "nexus", "modid": 83457, "fileid": 530410,
+                   "version": "2.0.6", "archive": self.row["archive"],
+                   "fomod": ["Lux Patches / Lux Patch",
+                             "Lux Orbis Patches / Lux Orbis Patch"],
+                   "excluded": [], "install_transform": None, "transformed": [],
+                   "reinstall": None,
+                   "install_rule_inputs": modops.install_rule_inputs(self.rules, self.row)}
+        modops.write_json(folder / ".modops-install.json", receipt)
+        self.assertTrue(modops.requires_install(self.ctx, self.row))
+        receipt["reinstall"] = self.row["reinstall"]
+        modops.write_json(folder / ".modops-install.json", receipt)
+        self.assertFalse(modops.requires_install(self.ctx, self.row))
 
 
 if __name__ == "__main__":
