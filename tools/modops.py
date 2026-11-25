@@ -5132,6 +5132,9 @@ def run_scale_command(args):
     return 0
 
 
+_PATCH_TAIL_PREFIXES = ("modops - cht fill", "modops - face forward")
+
+
 def _conflict_patch_rows(ctx, plugins):
     """Make the profile rows of the conflict patch match `plugins` (its part plugin names): the mod
     row at the top of modlist.txt and the plugins last in plugins.txt/loadorder.txt, or all of them
@@ -5157,7 +5160,18 @@ def _conflict_patch_rows(ctx, plugins):
                 if not (line.strip() and not line.lstrip().startswith("#")
                         and line.strip().lstrip("*").strip().casefold() in ours)]
         if enabled:
-            kept.extend(star + p for p in plugins)
+            # After the last ordinary plugin row (T12b-5): the fills and Face Forward read the patch
+            # as an input, so they load after it, and a fill that LOOT moved ahead of ordinary
+            # plugins must not pull the patch forward. Without ordinary rows it goes before the
+            # first fill or Face Forward row, else last.
+            def tail_row(line):
+                return line.strip().lstrip("*").strip().casefold().startswith(_PATCH_TAIL_PREFIXES)
+            rows = [i for i, line in enumerate(kept)
+                    if line.strip() and not line.lstrip().startswith("#")]
+            normal = [i for i in rows if not tail_row(kept[i])]
+            tail = (normal[-1] + 1 if normal
+                    else next((i for i in rows if tail_row(kept[i])), len(kept)))
+            kept[tail:tail] = [star + p for p in plugins]
         updates[filename] = kept
     for filename, lines in updates.items():
         text = "\n".join(lines) + "\n"
@@ -5546,7 +5560,8 @@ def generate_cht_fill(ctx):
         inputs = {"profile": ctx.profile, "output_path": str(output.resolve()),
                   "enabled_low_first": enabled, "active_plugins": active,
                   "implicit_game_plugins": [p for p in official if p.casefold() in implicit],
-                  "files": paths, "pipeline": pipeline_inputs}
+                  "files": paths, "pipeline": pipeline_inputs,
+                  "conflict_patch": tr.conflict_patch_inputs(visible, active)}
         fingerprint = hashlib.sha256(json.dumps(inputs, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()
 
         def intact():

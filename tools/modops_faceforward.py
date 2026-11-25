@@ -35,6 +35,7 @@ SKIN_GROUP = (b"FTST", b"QNAM", b"NAM9", b"NAMA", b"TINI", b"TINC", b"TINV", b"T
 SKIN_ANCHORS = frozenset((b"ZNAM", b"GNAM", b"NAM5", b"NAM6", b"NAM7", b"NAM8", b"CSDT", b"CSCR",
                           b"DOFT", b"SOFT", b"DPLT", b"CRIF"))
 FILL_PREFIX = "modops - cht fill"
+PATCH_PREFIX = "modops - conflict patch"
 
 
 def _header(path):
@@ -247,8 +248,9 @@ def _sha(path, cache):
 def fingerprint(ctx_like, mods_dir, inputs=(), cache=None):
     """(digest, hash cache) of the load-order inputs.
 
-    Active plugin names up to the last CHT fill plugin, without this plugin (anything that loads
-    after the fill, Face Forward and Synthesis outputs, is not an input); size and mtime of those
+    Active plugin names up to the last CHT fill plugin plus any conflict patch part after it, without
+    this plugin (anything else that loads after the fill, Face Forward and Synthesis outputs, is not
+    an input); size and mtime of those
     plugins, of the archives next to them and of the loose facegeom folder of each mod; the game's
     ESMs and BSAs; and the sha256 (cached by size and mtime) of `inputs`, the winners, sources and
     fill plugins the last build used.
@@ -257,7 +259,10 @@ def fingerprint(ctx_like, mods_dir, inputs=(), cache=None):
     names = list(ctx_like.get("plugin_names") or ())
     fills = [i for i, name in enumerate(names) if name.casefold().startswith(FILL_PREFIX)]
     if fills:
-        names = names[:fills[-1] + 1]
+        # A conflict patch part that loads after the last fill is still an input: Face Forward
+        # copies the final winner, which then may be the patch.
+        late = [n for n in names[fills[-1] + 1:] if n.casefold().startswith(PATCH_PREFIX)]
+        names = names[:fills[-1] + 1] + late
     names = [n for n in names if n.casefold() != PLUGIN.casefold()]
     kept = {n.casefold() for n in names}
     rows, paths = [names], {}

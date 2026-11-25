@@ -28,7 +28,8 @@ OUTPUT_NAME = "ModOps - Conflict Patch.esp"
 RECEIPT_NAME = ".modops-generate.json"
 RECEIPT_SCHEMA = "modops.conflict-patch-receipt.v1"
 VERSION = 1
-MAX_MASTERS = 254
+# One below the engine limit: the patch's own CHT fill masters the part plus all of its masters.
+MAX_MASTERS = 253
 DELETED = 0x20
 LVL_TYPES = (b"LVLI", b"LVLN", b"LVSP")
 # Records whose overrides are placed references or navigation: never diffed, never patched.

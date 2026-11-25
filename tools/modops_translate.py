@@ -1289,6 +1289,58 @@ def _is_generated_fill(plugin):
              (name.startswith(stem + " - ") and name.endswith(".esp"))))
 
 
+CONFLICT_PATCH_MOD = "ModOps - Conflict Patch"
+_CONFLICT_PATCH_NAME = re.compile(r"modops - conflict patch( \d+)?\.esp", re.IGNORECASE)
+
+
+def _is_conflict_patch(plugin):
+    """The generated conflict patch (or one of its numbered parts), not a similarly named user mod."""
+    return (plugin["mod"] == CONFLICT_PATCH_MOD
+            and _CONFLICT_PATCH_NAME.fullmatch(plugin["name"]) is not None)
+
+
+def conflict_patch_skip(plugins):
+    """Records the conflict patch wins, for the fill's skip set.
+
+    `plugins` is the load order as dicts with name, mod and record["records"], lowest first, without
+    any generated fill. A record belongs to the set when the last plugin that holds it is a conflict
+    patch part: the fill of the plugin that lost it must not copy it, and the patch's own fill
+    carries its Chinese text. Returns {(origin, object_id)}.
+    """
+    last = {}
+    for plugin in plugins:
+        if _is_generated_fill(plugin):
+            continue
+        patch = _is_conflict_patch(plugin)
+        for key in plugin["record"]["records"]:
+            last[key] = patch
+    return {key for key, patch in last.items() if patch}
+
+
+def conflict_patch_digest(records):
+    """Stable digest of a skip set (sorted keys), part of the fill fingerprint."""
+    blob = "\n".join(f"{origin}:{object_id:06X}" for origin, object_id in sorted(records))
+    return hashlib.sha256(blob.encode("utf-8")).hexdigest()
+
+
+def conflict_patch_inputs(visible, active):
+    """Fill fingerprint input for the conflict patch: the active patch parts with their sha256 and
+    the digest of the text records they hold (the fills' skip set). A patch change, a new part or a
+    part that is switched off therefore rebuilds every fill. `visible` is plugin_paths(), `active`
+    the active plugin names in load order."""
+    parts, records = [], set()
+    for name in active:
+        item = visible.get(name.casefold())
+        if item is None or item.get("provider") != CONFLICT_PATCH_MOD:
+            continue
+        if _CONFLICT_PATCH_NAME.fullmatch(item["name"]) is None:
+            continue
+        path = Path(item["path"])
+        parts.append([item["name"], hashlib.sha256(path.read_bytes()).hexdigest()])
+        records |= read_plugin_text(path)["records"]
+    return {"plugins": parts, "records": len(records), "skip_sha256": conflict_patch_digest(records)}
+
+
 def _fill_source_prefix_matches(fill, source):
     """Verify a source MAST at its original index and exact fill filename."""
     if (not isinstance(fill, dict) or not isinstance(source, dict) or
@@ -1521,6 +1573,8 @@ def scan_profile(ctx, extra=(), extra_resources=(), *, validated_targets=None):
             continue
         for key in plugin["record"]["records"]:
             sc.fill_record_winners[key] = plugin["path"]
+    # Records the conflict patch wins: no other plugin's fill may copy them (T12b-5).
+    sc.patch_skip = conflict_patch_skip(sc.parsed)
 
     # Refill inputs are English source fields that a generated CHT override
     # already translated. They are not runtime gaps, but must be rebuilt on
@@ -2405,10 +2459,12 @@ def _assert_winning_parent_integrity(path, kind, identity, rewritten,
 
 
 def _fill_one(plugin, items, record_winners, *, load_order=(),
-              winning_cache=None, localized_lookup=None, dictionary=None):
+              winning_cache=None, localized_lookup=None, dictionary=None, force=()):
     """Build one fill plugin for one source plugin.
 
-    `items` is [(gap index, gap, CHT text)]. Source masters + source remain
+    `force` is a set of (origin, object_id) records of this plugin that are copied unchanged even
+    though they have no text to fill (the conflict patch's fill re-asserts a record that another
+    fill had to copy as a parent). `items` is [(gap index, gap, CHT text)]. Source masters + source remain
     an immutable prefix (source child FormIDs unchanged). A winning parent may
     append masters and have only its own FormIDs remapped to the fill indices.
     Returns {"data", "records", "strings", "filled": {gap index}, "skipped": [...]}.
@@ -2416,8 +2472,10 @@ def _fill_one(plugin, items, record_winners, *, load_order=(),
     wanted = defaultdict(dict)
     for index, gap, cht in items:
         wanted[(gap["origin"], gap["object_id"])][(gap["subrecord"], gap["n"])] = (index, gap, cht)
+    for key in force:
+        wanted.setdefault(key, {})
     out = {"records": 0, "strings": 0, "filled": set(), "skipped": [],
-           "validated_targets": {}}
+           "validated_targets": {}, "parent_keys": set(), "keys": set()}
     selected, parents, tree = {}, {}, {}
     winning_cache = {} if winning_cache is None else winning_cache
     localized_fields = defaultdict(dict)
@@ -2546,6 +2604,7 @@ def _fill_one(plugin, items, record_winners, *, load_order=(),
                             next_names.extend(name for name, _raw in extra)
                             next_raw.extend(raw for _name, raw in extra)
                             required[p_pos] = (p_path, data)
+                            out["parent_keys"].add(parent_key)
                         except (OSError, UnicodeError, ValueError, struct.error,
                                 zlib.error, PluginError) as exc:
                             losing_parent = {
@@ -2564,6 +2623,7 @@ def _fill_one(plugin, items, record_winners, *, load_order=(),
             for parent_pos, parent in required.items():
                 selected.setdefault(parent_pos, parent)
             selected[pos] = (path, _record_bytes(bytes(mm[pos:pos + 24]), built[0]))
+            out["keys"].add(key)
             out["strings"] += len(wanted[key])
             out["filled"].update(i for i, _gap, _c in wanted[key].values()
                                  if i is not None)
@@ -3016,7 +3076,7 @@ def build_cht_fill(ctx, dictionary, out_path, scan=None):
     out_path = Path(out_path)
     by_plugin = defaultdict(list)
     skipped = {"localized": defaultdict(int), "unsupported_record": defaultdict(int),
-               "no_dictionary_entry": 0, "records": []}
+               "no_dictionary_entry": 0, "records": [], "conflict_patch_wins": 0}
     # A previously installed fill overrides entire records. Some of its
     # already-translated fields are absent from sc.gaps, but must be rebuilt
     # from the non-generated source on every new go. Never copy a fill plugin
@@ -3051,11 +3111,40 @@ def build_cht_fill(ctx, dictionary, out_path, scan=None):
     if foreign:
         candidates = {k: v for k, v in candidates.items()
                       if v[1].get("parsed") not in foreign}
+    # The conflict patch wins these records (T12b-5): no other plugin's fill copies them, and the
+    # patch's own fill (below, always the last fill) carries their Chinese text. A patch field with
+    # no dictionary entry takes the translated copy of the plugin it was copied from.
+    patch_skip = getattr(sc, "patch_skip", None) or set()
+    patch_positions = {i for i, p in enumerate(sc.parsed) if _is_conflict_patch(p)}
+    patch_base = {}
+    if patch_positions:
+        for i, p in enumerate(sc.parsed):
+            if i not in patch_positions and not _is_generated_fill(p):
+                for key in p["record"]["records"]:
+                    patch_base[key] = p["name"]
+        patch_gaps = {(g["origin"], g["object_id"], g["subrecord"], g["n"]): (i, g)
+                      for i, g in enumerate(sc.gaps)
+                      if g["surface"] == "plugin_text" and g.get("parsed") in patch_positions}
+        kept = {}
+        for ck, cv in candidates.items():
+            gap = cv[1]
+            if (gap["origin"], gap["object_id"]) in patch_skip and gap.get("parsed") not in patch_positions:
+                skipped["conflict_patch_wins"] += 1
+                if ck in patch_gaps:  # the patch's own field replaces the dropped copy
+                    kept[ck] = patch_gaps[ck]
+            else:
+                kept[ck] = cv
+        candidates = kept
     for index, gap in candidates.values():
         cht = usable.get(gap["text"])
         if cht is None:
             hit = positional.get((gap["plugin"].casefold(), gap["record"], gap["origin"], gap["object_id"],
                                   gap["subrecord"], gap["n"]))
+            if hit is None and gap.get("parsed") in patch_positions:
+                holder = patch_base.get((gap["origin"], gap["object_id"]))
+                if holder:
+                    hit = positional.get((holder.casefold(), gap["record"], gap["origin"],
+                                          gap["object_id"], gap["subrecord"], gap["n"]))
             if hit and hit[0] == gap["text"] and gap.get("string_id") is None:
                 # An old translated copy of this very field; the pair is its own authority.
                 by_plugin[gap["parsed"]].append((index, {**gap, "positional": True}, hit[1]))
@@ -3075,11 +3164,32 @@ def build_cht_fill(ctx, dictionary, out_path, scan=None):
     winners = getattr(sc, "fill_record_winners", sc.record_winners)
     order = [p["name"] for p in sc.parsed if not _is_generated_fill(p)]
     winning_cache = {}
-    built = [(sc.parsed[position], _fill_one(
-        sc.parsed[position], items, winners, load_order=order,
-        winning_cache=winning_cache, localized_lookup=sc.strings.lookup,
-        dictionary=usable))
-             for position, items in sorted(by_plugin.items())]
+    def one(position, items, force=()):
+        return (sc.parsed[position], _fill_one(
+            sc.parsed[position], items, winners, load_order=order,
+            winning_cache=winning_cache, localized_lookup=sc.strings.lookup,
+            dictionary=usable, force=force))
+    built = [one(position, items) for position, items in sorted(by_plugin.items())
+             if position not in patch_positions]
+    # The patch's fill comes last. A record the patch wins may still be copied as the parent of a
+    # child another plugin's fill carries (a worldspace or cell of a map marker); the patch fill
+    # then holds that record too, so the final winner stays the patch or its fill.
+    reasserted = set()
+    for _plugin, result in built:
+        reasserted |= result["parent_keys"]
+    reasserted &= patch_skip
+    for position in sorted(patch_positions):
+        force = {key for key in reasserted if key in sc.parsed[position]["record"]["records"]}
+        if by_plugin.get(position) or force:
+            built.append(one(position, by_plugin.get(position, []), force))
+            missing = force - built[-1][1]["keys"]
+            if missing:
+                raise ValueError("conflict patch fill could not re-assert " + ", ".join(
+                    f"{o}:{i:06X}" for o, i in sorted(missing)))
+    held = set().union(*(sc.parsed[p]["record"]["records"] for p in patch_positions)) if patch_positions else set()
+    if reasserted - held:
+        raise ValueError("conflict patch fill could not re-assert " + ", ".join(
+            f"{o}:{i:06X}" for o, i in sorted(reasserted - held)))
     record_refusals = defaultdict(list)
     for p, result in built:
         skipped["records"].extend(result["skipped"])

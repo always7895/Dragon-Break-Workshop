@@ -721,7 +721,7 @@ class Plugin(Env, unittest.TestCase):
                           "subs": [("EDID", [b"x\0"])], "applied": [], "notes": [], "winner": "w"})
                  for i in range(300)]
         parts, dropped = cp.partition(items, order, visible)
-        self.assertEqual([254, 46], [len(p) for p in parts])
+        self.assertEqual([253, 47], [len(p) for p in parts])
         self.assertEqual([], dropped)
         self.assertEqual("ModOps - Conflict Patch.esp", cp.part_name(1))
         self.assertEqual("ModOps - Conflict Patch 2.esp", cp.part_name(2))
