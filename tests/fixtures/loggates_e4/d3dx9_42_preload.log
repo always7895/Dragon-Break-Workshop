@@ -1,0 +1,22 @@
+skse64 plugin preloader - d3dx9_42
+exe path: <GAME>\SkyrimSE.exe
+loaded into SkyrimSE.exe or SkyrimVR.exe, proxying SkyrimSE d3dx9_42 funcs and registering preload hook
+success
+hook triggered, loading dll plugins (meh's loader)
+failed to search dll plugin directory
+DLLPlugin loader finished
+hook triggered, loading skse plugins
+found plugin "_SplashScreen" for preloading
+found plugin "EngineFixes" for preloading
+found plugin "PrivateProfileRedirector" for preloading
+found plugin "SKSEMenuFramework" for preloading
+attempting to load found plugins
+attempting to load "<GAME>\Data\SKSE\Plugins\_SplashScreen.dll"
+loaded successfully and Initialize() called
+attempting to load "<GAME>\Data\SKSE\Plugins\EngineFixes.dll"
+loaded successfully
+attempting to load "<GAME>\Data\SKSE\Plugins\PrivateProfileRedirector.dll"
+loaded successfully
+attempting to load "<GAME>\Data\SKSE\Plugins\SKSEMenuFramework.dll"
+loaded successfully
+loader finished

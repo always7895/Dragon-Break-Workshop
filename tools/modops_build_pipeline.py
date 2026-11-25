@@ -581,10 +581,14 @@ def run_bodyslide(ctx, config, *, execute=False, publish=True,
 
 
 def _merge_current(target, receipt, fingerprint):
-    """True when the additions receipt matches and every added file is intact."""
+    """True when the additions receipt matches and every added file is intact.
+
+    A receipt that still lists owner-managed outputs as stale is never current.
+    """
     if (receipt.get("schema") != "modops.bodyslide-additions.v1"
             or receipt.get("input_fingerprint") != fingerprint
-            or not isinstance(receipt.get("files"), dict)):
+            or not isinstance(receipt.get("files"), dict)
+            or receipt.get("owner_stale")):
         return False
     for relative, digest in receipt["files"].items():
         path = target.joinpath(*relative.split("/"))
@@ -594,15 +598,28 @@ def _merge_current(target, receipt, fingerprint):
 
 
 def _run_bodyslide_merge(ctx, config, *, execute, runner=None):
-    """Build only the configured groups and add files the output lacks.
+    """Build only the configured groups; add missing files and rebuild changed ones.
 
-    The owner-managed BodySlide Output keeps every file it already has; only
-    missing .nif/.tri files are added, tracked in BODY_ADDITIONS. Any build
-    problem is reported as UNVERIFIED and never fails go or touches the output.
+    Fingerprints (stable, documented; E11's PGPatcher gate depends on them):
+    - input_fingerprint = SHA256 of the canonical JSON of {tool files, per-source
+      slider files, config}, without modlist.txt. Any source, tool or config change
+      changes it. Written to the receipt and compared for CURRENT.
+    - source_fingerprints = {source mod: SHA256 of that mod's slider files}, the
+      per-source record. A source whose value differs from the receipt is "changed".
+
+    The owner-managed BodySlide Output keeps every file it has. Files this receipt
+    tracks are replaced when the CLI output for them changed and a source changed
+    (the CLI builds whole groups and does not name slider sets in its outputs, so
+    the rebuild granularity is the tracked file of the configured groups). An
+    owner-managed file whose CLI output differs is listed in owner_stale, the status
+    is UNVERIFIED, and source_fingerprints do not advance, so the next run repeats
+    the check. Any build problem is reported as UNVERIFIED and never touches the owner
+    outputs or fails go.
     """
     tool, tool_files, data, manifest, _ = _body_files(ctx, config)
     manifest.pop("modlist_sha256", None)  # additions must not rebuild on every modlist edit
     fingerprint = _digest(manifest)
+    source_fp = {mod: _digest(rows) for mod, rows in manifest["sources"].items()}
     target = ctx.mo2 / "mods" / config["output_mod"]
     receipt_path = target / config.get("receipt", BODY_ADDITIONS)
     receipt = {}
@@ -611,6 +628,12 @@ def _run_bodyslide_merge(ctx, config, *, execute, runner=None):
             receipt = _modops().load_json(receipt_path)
         except (OSError, ValueError):
             receipt = {}
+    recorded = receipt.get("source_fingerprints")
+    recorded = recorded if isinstance(recorded, dict) else {}
+    # Only a prior toolkit receipt can show a source change; a first build has none.
+    known = receipt.get("schema") == "modops.bodyslide-additions.v1"
+    changed = sorted(mod for mod in source_fp
+                     if known and recorded.get(mod) != source_fp[mod])
     if _merge_current(target, receipt, fingerprint):
         _clear_body_failure_evidence(ctx)
         return {"status": "CURRENT", "mesh_count": 0, "added_count": 0,
@@ -657,31 +680,63 @@ def _run_bodyslide_merge(ctx, config, *, execute, runner=None):
             if result.returncode != 0:
                 raise ValueError(f"BodySlide CLI returned {result.returncode}; output rejected")
             files = _body_output_files(output)
-            existing = set(_safe_tree(target)) if target.is_dir() else set()
+            tree = _safe_tree(target) if target.is_dir() else {}
+            previous = receipt.get("files", {}) if isinstance(receipt.get("files"), dict) else {}
             added = {rel: digest for rel, digest in files.items()
-                     if rel.casefold() not in existing}
+                     if rel.casefold() not in tree}
+            # Tracked files are toolkit-owned: any tracked file whose disk bytes or
+            # recorded digest differ from the new CLI output is rebuilt, whatever
+            # changed (source, preset, groups or tool), so the receipt never records a
+            # digest for bytes that were not produced by this run.
+            rebuilt, owner_stale = {}, []
+            for rel, digest in files.items():
+                if rel in added or rel not in previous:
+                    continue
+                if previous[rel] != digest or _hash(tree[rel.casefold()][1]) != digest:
+                    rebuilt[rel] = digest
+            if changed:
+                # Owner-managed files are only compared when a source changed.
+                for rel, digest in files.items():
+                    if rel in added or rel in previous:
+                        continue
+                    if _hash(tree[rel.casefold()][1]) != digest:
+                        owner_stale.append(rel)
+            # Tracked files the new CLI run no longer produces are removed (toolkit-owned).
+            obsolete = sorted(rel for rel in previous if rel not in files
+                              and _plain(target.joinpath(*rel.split("/"))))
             snapshot = None
-            if added:
+            if added or rebuilt or obsolete:
                 snapshot = _modops().snapshot(ctx, mods=[config["output_mod"]])
                 target.mkdir(parents=True, exist_ok=True)
-                for rel in added:
+                for rel in list(added) + list(rebuilt):
                     destination = target.joinpath(*rel.split("/"))
                     destination.parent.mkdir(parents=True, exist_ok=True)
                     shutil.copy2(output.joinpath(*rel.split("/")), destination)
-            previous = receipt.get("files", {}) if isinstance(receipt.get("files"), dict) else {}
-            kept = {rel: d for rel, d in previous.items()
-                    if _plain(target.joinpath(*rel.split("/"))) and rel not in added}
-            kept.update(added)
+                for rel in obsolete:
+                    target.joinpath(*rel.split("/")).unlink()
+            # Advance source fingerprints only when no owner-managed output is stale.
+            advanced = recorded if owner_stale else source_fp
+            kept = {rel: d for rel, d in files.items() if rel in added or rel in previous}
             if target.is_dir():
                 _modops().write_json(receipt_path, {
                     "schema": "modops.bodyslide-additions.v1",
                     "input_fingerprint": fingerprint, "preset": config["preset"],
                     "groups": list(config["groups"]), "files": dict(sorted(kept.items())),
+                    "source_fingerprints": dict(sorted(advanced.items())),
+                    "rebuilt": sorted(rebuilt), "removed": obsolete,
+                    "owner_stale": sorted(owner_stale),
                     "snapshot": str(snapshot) if snapshot else None})
             _clear_body_failure_evidence(ctx)
-            return {"status": "GENERATED" if added else "CURRENT",
-                    "mesh_count": sum(Path(r).suffix.casefold() == ".nif" for r in files),
-                    "added_count": len(added), "receipt": str(receipt_path)}
+            result = {"status": "GENERATED" if (added or rebuilt or obsolete) else "CURRENT",
+                      "mesh_count": sum(Path(r).suffix.casefold() == ".nif" for r in files),
+                      "added_count": len(added), "rebuilt_count": len(rebuilt),
+                      "removed_count": len(obsolete),
+                      "changed_sources": changed, "receipt": str(receipt_path)}
+            if owner_stale:
+                result.update(status="UNVERIFIED", owner_stale=sorted(owner_stale),
+                              reason="source changed; owner-managed outputs not rebuilt: "
+                                     + ", ".join(sorted(owner_stale)[:20]))
+            return result
     except (ValueError, OSError, subprocess.SubprocessError) as exc:
         if isinstance(exc, subprocess.SubprocessError):
             # A hung or crashing CLI is a failed generation: keep FAILED evidence, never raise.
@@ -713,6 +768,156 @@ def _write_body_failure_evidence(ctx, config, reason, detail):
                                     "timeout_seconds": config.get("timeout_seconds", 1800)})
     except OSError:
         pass
+
+
+SKELETON_FILES = (
+    "meshes/actors/character/character assets/skeleton.nif",
+    "meshes/actors/character/character assets/skeletonbeast.nif",
+    "meshes/actors/character/character assets female/skeleton_female.nif",
+    "meshes/actors/character/character assets female/skeletonbeast_female.nif",
+    "meshes/actors/character/_1stperson/skeleton.nif",
+)
+# A missing male or female body skeleton is a FAIL; the other paths are checked when present.
+SKELETON_REQUIRED = (SKELETON_FILES[0], SKELETON_FILES[2])
+SKELETON_ALLOWED = ("XP32 Maximum Skeleton Special Extended - XPMSSE",)
+BEHAVIOUR_OWNER = "Pandora Output"
+BEHAVIOUR_MASTER = "0_master.hkx"
+
+
+def _is_behaviour(relative):
+    """Compiled Pandora-driven behaviour: meshes/actors/**/behaviors/*.hkx or 0_master.hkx."""
+    low = relative.casefold()
+    if not low.startswith("meshes/actors/"):
+        return False
+    return (low.endswith(".hkx") and "/behaviors/" in low) or low.endswith("/" + BEHAVIOUR_MASTER)
+
+
+def loose_winner_check(mo2, ordered, *, skeleton_allowed=SKELETON_ALLOWED,
+                       behaviour_owner=BEHAVIOUR_OWNER):
+    """Loose-file winners for skeleton and behaviour files (E5 items 3 and 4).
+
+    ordered is lowest-priority first, as modops_conflicts.ordered_mods returns it.
+    Conflicts come from modops_conflicts.scan_files; a skeleton file with a single
+    loose provider takes that provider as winner. BA2 contents are not inspected.
+    Any skeleton winner outside skeleton_allowed, a missing primary skeleton.nif, or
+    a behaviour conflict not won by behaviour_owner is a FAIL.
+    """
+    from modops_conflicts import scan_files
+    mods = Path(mo2) / "mods"
+    conflicts = scan_files(mods, list(ordered))
+    by_key = {row["file"].casefold(): row for row in conflicts}
+    allowed = {name.casefold() for name in skeleton_allowed}
+    skeleton, failures = [], []
+    for rel in SKELETON_FILES:
+        hit = by_key.get(rel.casefold())
+        if hit:
+            owners = hit["losers"] + [hit["winner"]]
+        else:
+            owners = [name for name in ordered if (mods / name / rel).is_file()]
+        if not owners:
+            if rel in SKELETON_REQUIRED:
+                row = {"file": rel, "winner": None, "owners": [],
+                       "status": "FAIL", "reason": "no loose provider for required skeleton"}
+                skeleton.append(row)
+                failures.append(row)
+            continue
+        winner = owners[-1]
+        row = {"file": rel, "winner": winner, "owners": owners,
+               "status": "PASS" if winner.casefold() in allowed else "FAIL"}
+        skeleton.append(row)
+        if row["status"] == "FAIL":
+            failures.append(row)
+    behaviour = []
+    for hit in conflicts:
+        if not _is_behaviour(hit["file"]):
+            continue
+        row = {"file": hit["file"], "winner": hit["winner"], "losers": hit["losers"],
+               "status": "PASS" if hit["winner"].casefold() == behaviour_owner.casefold() else "FAIL"}
+        behaviour.append(row)
+        if row["status"] == "FAIL":
+            failures.append(row)
+    return {"skeleton": skeleton, "behaviour": behaviour,
+            "behaviour_conflicts": len(behaviour), "failures": failures,
+            "status": "FAIL" if failures else "PASS"}
+
+
+def sliderset_coverage(ctx, body, *, himbo=None):
+    """Every enabled mod with CalienteTools/BodySlide/SliderSets must be covered.
+
+    Covered means listed in bodyslide.source_mods, or resolved as a HIMBO source
+    by modops_autogen.resolve_himbo when the himbo block is enabled. Each configured
+    group must be defined by an enabled source mod's SliderGroups. Read-only.
+    Any uncovered set, missing group or unreadable group file is UNVERIFIED.
+    """
+    from modops_conflicts import ordered_mods
+    mods = ctx.mo2 / "mods"
+    enabled = ordered_mods(ctx.profile_dir)
+    sources = [str(name) for name in body.get("source_mods", [])]
+    himbo_status, himbo_sources = None, []
+    if isinstance(himbo, dict) and himbo.get("enabled"):
+        from modops_autogen import resolve_himbo
+        picked = resolve_himbo(ctx, body, himbo)
+        himbo_status = picked["status"]
+        if picked["status"] == "OK":
+            himbo_sources = list(picked.get("source_mods", []))
+    source_cf = {name.casefold() for name in sources}
+    himbo_cf = {name.casefold() for name in himbo_sources}
+    rows, uncovered, groups_found, errors = [], [], set(), []
+    for mod in enabled:
+        sets = mods / mod / "CalienteTools" / "BodySlide" / "SliderSets"
+        if not sets.is_dir():
+            continue
+        count = sum(1 for path in sets.iterdir() if path.is_file())
+        if count == 0:
+            rows.append({"mod": mod, "sets": 0, "covered_by": "empty"})
+            continue
+        if mod.casefold() in source_cf:
+            covered = "source_mods"
+        elif mod.casefold() in himbo_cf:
+            covered = "himbo"
+        else:
+            covered = None
+            uncovered.append(mod)
+        rows.append({"mod": mod, "sets": count, "covered_by": covered})
+    enabled_cf = {name.casefold() for name in enabled}
+    for name in sources:
+        root = mods / name / "CalienteTools" / "BodySlide"
+        if name.casefold() in enabled_cf and root.is_dir():
+            try:
+                groups_found.update(_body_xml_names(root)[1])
+            except (ET.ParseError, OSError) as exc:
+                errors.append(f"{name}: {type(exc).__name__}")
+    missing_groups = sorted(set(body.get("groups", [])) - groups_found)
+    not_enabled = sorted(name for name in sources if name.casefold() not in enabled_cf)
+    clean = not (uncovered or missing_groups or errors or not_enabled)
+    return {"enabled_with_sets": rows, "uncovered": uncovered,
+            "missing_groups": missing_groups, "configured_not_enabled": not_enabled,
+            "errors": errors, "himbo_status": himbo_status,
+            "status": "PASS" if clean else "UNVERIFIED"}
+
+
+MERGE_UNVERIFIED = ("FAILED", "UNVERIFIED", "UNOWNED_OR_TAMPERED_OUTPUT")
+
+
+def e5_verdict(coverage, winners, merge_status=None):
+    """FAIL on any winner failure; otherwise UNVERIFIED, never PASS, when coverage
+    or the merge_missing result is not clean; PASS only when everything is clean."""
+    if winners["status"] == "FAIL":
+        return "FAIL"
+    if coverage["status"] != "PASS" or merge_status in MERGE_UNVERIFIED:
+        return "UNVERIFIED"
+    return "PASS"
+
+
+def e5_report(ctx, body, *, himbo=None, merge_status=None, skeleton_allowed=SKELETON_ALLOWED):
+    """Read-only E5 report. Controller hooks: sliderset_coverage, loose_winner_check, e5_verdict."""
+    coverage = sliderset_coverage(ctx, body, himbo=himbo)
+    from modops_conflicts import ordered_mods
+    winners = loose_winner_check(ctx.mo2, ordered_mods(ctx.profile_dir),
+                                 skeleton_allowed=skeleton_allowed)
+    return {"schema": "modops.e5-build-winners.v1", "coverage": coverage,
+            "winners": winners, "merge_status": merge_status,
+            "status": e5_verdict(coverage, winners, merge_status)}
 
 
 def build_pipeline_status(ctx, config, *, execute=False, publish=True,

@@ -9168,10 +9168,15 @@ def run_build_pipeline_command(args):
             raise ModopsError("root deployment manifest is missing a file map")
         report = deploy_root(ctx, spec["files"])
     else:
-        path = Path(args.config)
-        config = load_json(path) if path.is_file() else {}
-        if config and config.get("schema") != "modops.build-pipeline.config.v1":
-            raise ModopsError("unrecognized build-pipeline config schema")
+        if args.config:
+            path = Path(args.config)
+            config = load_json(path) if path.is_file() else {}
+            if config and config.get("schema") != "modops.build-pipeline.config.v1":
+                raise ModopsError("unrecognized build-pipeline config schema")
+        else:
+            # Default: the catalogue's build_pipeline, the same spec go uses.
+            spec = load_json(ctx.catalogue).get("build_pipeline", {}) if ctx.catalogue.is_file() else {}
+            config = dict(spec, schema="modops.build-pipeline.config.v1") if isinstance(spec, dict) and spec else {}
         report = build_pipeline_status(ctx, config, execute=args.execute,
                                        publish=not args.verify_live,
                                        evidence_path=args.evidence)
@@ -9205,7 +9210,8 @@ def main(argv=None):
         "build-pipeline", help="offline pinned BodySlide/Synthesis, root DLL 0-diff and read-only probes")
     pipeline.add_argument("--profile", default="ModOps-Main")
     pipeline.add_argument("--catalog", default=str(ROOT / "config" / "modlist-catalog.json"))
-    pipeline.add_argument("--config", default=str(ROOT / "config" / "build-pipeline.json"))
+    pipeline.add_argument("--config", default=None,
+                          help="build-pipeline config JSON; default: the catalogue's build_pipeline")
     for option in ("mo2", "game-root", "ini-dir", "downloads",
                    "download-cache", "backup-dir", "tools-dir"):
         pipeline.add_argument("--" + option)

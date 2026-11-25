@@ -25,7 +25,7 @@ def lz4_literal_block(data):
 
 
 def make_sse_save(*, full=(), light=(), compression=2, version=12,
-                  form_version=78, bad_plugin_size=False):
+                  form_version=78, bad_plugin_size=False, location="Riverwood"):
     plugin_data = bytes((len(full),)) + b"".join(map(_wstring, full))
     if form_version >= 78:
         plugin_data += struct.pack("<H", len(light))
@@ -40,7 +40,7 @@ def make_sse_save(*, full=(), light=(), compression=2, version=12,
     else:
         packed = body
     header = (struct.pack("<II", version, 3) + _wstring("Hero") +
-              struct.pack("<I", 20) + _wstring("Riverwood") +
+              struct.pack("<I", 20) + _wstring(location) +
               _wstring("4E 201 10:30") + _wstring("NordRace") +
               struct.pack("<HffQIIH", 1, 2.5, 3.5, 123456789, 2, 1, compression))
     return (b"TESV_SAVEGAME" + struct.pack("<I", len(header)) + header +

@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import re
+from datetime import datetime
 from pathlib import Path
 
 ALLOWLIST_FILE = Path(__file__).resolve().parent.parent / "config" / "log-gate-allowlists.json"
@@ -256,3 +257,219 @@ def evaluate_run(ctx, launched_at, *, allow=None):
     except Exception as exc:  # a gate that cannot run must not leave the world at PASS
         return {"status": "UNVERIFIED", "reason": "LOG_GATES_UNVERIFIED",
                 "error": f"{type(exc).__name__}: {exc}", "blockers": ["LOG_GATES_UNVERIFIED"]}
+
+
+# ---- E4 gates: Papyrus stacks, Engine Fixes d3dx9_42 preload, CommunityShaders, SKSE co-save ----
+# Each gate returns PASS, FAIL or UNVERIFIED with evidence lines. A missing, stale or unreadable log is
+# UNVERIFIED, never FAIL. Not wired into evaluate(): the controller hooks evaluate_e4() at integration.
+
+PAPYRUS_STAMP = "%m/%d/%Y - %I:%M:%S%p"
+PAPYRUS_LOG = ("Logs", "Script", "Papyrus.0.log")  # under the My Games Skyrim Special Edition folder
+_PAPYRUS_ENTRY = re.compile(r"^\[(\d{2}/\d{2}/\d{4} - \d{2}:\d{2}:\d{2}[AP]M)\] (.*)$")
+_PAPYRUS_STACK_MARK = re.compile(r"^stack:\s*$", re.I)
+# PROVISIONAL: "dumping stacks:" and "Dumping stack <id>:" are engine forms from knowledge, not seen in any
+# local log. Confirm against a real VM-overload log before relying on them.
+_PAPYRUS_DUMP_TEXT = re.compile(r"\b(dumping stacks?|stack dump)\b", re.I)
+_PAPYRUS_FRAME = re.compile(r'\.(\w+)\.\w+\(\)\s+-\s+"([^"]*)"')  # <script>.<function>() - "<file>"
+_D3DX9_HOOK = re.compile(r"registering preload hook\s*$", re.I)
+_D3DX9_FAILED = re.compile(r"\bfail", re.I)
+_CS_LINE = re.compile(r"^\[\d{2}:\d{2}:\d{2}\.\d{3}\] \[\d+\] \[([IWEDC])\] (.*)$")
+_CS_FRAMEGEN = re.compile(r"\[Frame Generation\] Frame Generation enabled")
+_CS_UPSCALER = re.compile(r"\[Streamline\] DLSS is available|\[Upscaling\].*\b(enabled|active)\b", re.I)
+# PROVISIONAL: the SKSE "Loading plugin list:" block maps (old -> new) per plugin. A plugin that
+# SKSE gives slot 255 (or 65535 for a light slot) is treated as missing on reload. This is from engine
+# knowledge and needs one live confirmation (load a save with a test plugin disabled).
+_SKSE_PLUGIN_LIST = re.compile(r"^Loading plugin list:\s*$")
+_SKSE_PLUGIN_MAP = re.compile(r"^\s*\((\d+) -> (\d+)\)\s+(.+?)\s*$")
+_SKSE_MISSING_SLOTS = ("255", "65535")
+
+
+def _e4_unverified(reason, **extra):
+    return dict({"status": "UNVERIFIED", "reason": reason, "blocking": True, "evidence": []}, **extra)
+
+
+def _papyrus_entries(text):
+    entries = []
+    for line in text.splitlines():
+        found = _PAPYRUS_ENTRY.match(line)
+        if found:
+            entries.append({"stamp": found.group(1), "message": found.group(2), "stack": False, "frames": []})
+        elif entries and _PAPYRUS_STACK_MARK.match(line):
+            entries[-1]["stack"] = True
+        elif entries and entries[-1]["stack"] and line[:1] in ("\t", " "):
+            entries[-1]["frames"].append(line.strip())
+    for entry in entries:
+        if _PAPYRUS_DUMP_TEXT.search(entry["message"]):
+            entry["stack"] = True
+    return entries
+
+
+def _papyrus_in_window(stamp, since):
+    if since is None:
+        return True
+    try:
+        return datetime.strptime(stamp, PAPYRUS_STAMP) >= since
+    except ValueError:
+        return True
+
+
+def _papyrus_script(frames):
+    """Script of the first non-native frame (the segment before the function name), or '' if none."""
+    for frame in frames:
+        found = _PAPYRUS_FRAME.search(frame)
+        if found and found.group(2) != "<native>":
+            return found.group(1)
+    return ""
+
+
+def _papyrus_listed(entry, rules):
+    """An allowlist rule matches only when its message pattern and its script regex both match.
+
+    Each rule carries 'pattern' (message) and 'script' (fullmatch on the first non-native frame's script).
+    A rule without 'script' is skipped in gate_papyrus, so a message alone can never be allowlisted."""
+    script = _papyrus_script(entry["frames"])
+    return any(msg.search(entry["message"]) and scope.fullmatch(script) for msg, scope in rules)
+
+
+def gate_papyrus(text, allow=None, since=None):
+    """FAIL when a stack block (an error line followed by a 'stack:' block) is outside the allowlist.
+
+    since: datetime; entries stamped before it (earlier sessions) are ignored. Errors are counted only.
+    No entry inside the window is UNVERIFIED, never PASS."""
+    rules = [(re.compile(item["pattern"]), re.compile(item["script"], re.I))
+             for item in (allow or {}).get("papyrus_stack_allowlist") or [] if item.get("script")]
+    entries = _papyrus_entries(text)
+    if not entries:
+        return _e4_unverified("PAPYRUS_FORMAT_UNKNOWN")
+    entries = [e for e in entries if _papyrus_in_window(e["stamp"], since)]
+    if not entries:
+        return _e4_unverified("PAPYRUS_NO_ENTRIES_IN_WINDOW")
+    blocks = [e for e in entries if e["stack"]]
+    unlisted = [e for e in blocks if not _papyrus_listed(e, rules)]
+    errors = sum(1 for e in entries if e["message"].lower().startswith("error:"))
+    evidence = [f"errors={errors} stack_blocks={len(blocks)} unlisted={len(unlisted)}"]
+    for entry in unlisted[:MAX_LISTED]:
+        evidence.append(f"[{entry['stamp']}] {entry['message']}"[:300])
+        evidence.extend(f"    {frame}"[:300] for frame in entry["frames"][:2])
+    row = {"errors": errors, "stack_blocks": len(blocks), "unlisted_stack_blocks": len(unlisted),
+           "evidence": evidence}
+    if unlisted:
+        row.update(status="FAIL", reason="PAPYRUS_STACK_DUMP", blocking=True)
+    else:
+        row.update(status="PASS", reason="PAPYRUS_NO_UNLISTED_STACK", blocking=False)
+    return row
+
+
+def gate_d3dx9_preload(text):
+    """PASS when the d3dx9_42 preloader line 'registering preload hook' is followed by 'success'.
+
+    FAIL only when that line is followed by a failure line. Any other shape is UNVERIFIED."""
+    lines = [line.strip() for line in text.splitlines()]
+    for index, line in enumerate(lines):
+        if not _D3DX9_HOOK.search(line):
+            continue
+        following = lines[index + 1] if index + 1 < len(lines) else ""
+        evidence = [line[:300], following[:300]]
+        if following.casefold() == "success":
+            return {"status": "PASS", "reason": "D3DX9_PRELOAD_OK", "blocking": False, "evidence": evidence}
+        if _D3DX9_FAILED.search(following):
+            return {"status": "FAIL", "reason": "D3DX9_PRELOAD_FAILED", "blocking": True, "evidence": evidence}
+        return _e4_unverified("D3DX9_PRELOAD_NOT_CONFIRMED", evidence=evidence)
+    return _e4_unverified("D3DX9_PRELOAD_LINE_NOT_FOUND")
+
+
+def _cs_is_error(level, message):
+    if level in ("E", "C"):
+        return True
+    return (level != "I" and re.search(r"(?i)\b(fail\w*|error)\b", message) is not None
+            and re.search(r"(?i)shader", message) is not None and re.search(r"(?i)compil", message) is not None)
+
+
+def gate_community_shaders(text):
+    """FAIL on any init or shader compile error line; PASS only when frame generation and the upscaler
+    are both confirmed active. Lines without the CommunityShaders '[time] [thread] [level] message' shape
+    mean an unknown format (UNVERIFIED)."""
+    rows = [m.groups() for m in (_CS_LINE.match(line) for line in text.splitlines()) if m]
+    if not rows:
+        return _e4_unverified("CS_FORMAT_UNKNOWN")
+    errors = [f"[{level}] {message}"[:300] for level, message in rows if _cs_is_error(level, message)]
+    framegen = [message for _level, message in rows if _CS_FRAMEGEN.search(message)]
+    upscaler = [message for _level, message in rows if _CS_UPSCALER.search(message)]
+    evidence = [f"errors={len(errors)} frame_generation={len(framegen)} upscaler={len(upscaler)}"]
+    evidence.extend(errors[:MAX_LISTED])
+    if errors:
+        return {"status": "FAIL", "reason": "CS_INIT_OR_COMPILE_ERROR", "blocking": True,
+                "evidence": evidence, "errors": len(errors)}
+    if not framegen or not upscaler:
+        missing = [name for name, found in (("frame_generation", framegen), ("upscaler", upscaler)) if not found]
+        return _e4_unverified("CS_ACTIVE_NOT_CONFIRMED", detail=",".join(missing), evidence=evidence)
+    return {"status": "PASS", "reason": "CS_CLEAN_ACTIVE", "blocking": False, "evidence": evidence}
+
+
+def _skse_plugin_map(log_text):
+    """(old, new, name) rows of the last 'Loading plugin list:' block; None when the block is absent."""
+    lines = log_text.splitlines()
+    starts = [i for i, line in enumerate(lines) if _SKSE_PLUGIN_LIST.match(line.strip())]
+    if not starts:
+        return None
+    rows = []
+    for line in lines[starts[-1] + 1:]:
+        found = _SKSE_PLUGIN_MAP.match(line)
+        if not found:
+            break
+        rows.append(found.groups())
+    return rows or None
+
+
+def skse_cosave_problems(log_text):
+    """Plugin-list rows that SKSE maps to a missing slot (provisional, see _SKSE_MISSING_SLOTS)."""
+    if not log_text:
+        return []
+    rows = _skse_plugin_map(log_text) or []
+    return [f"({old} -> {new})\t{name}"[:300] for old, new, name in rows if new in _SKSE_MISSING_SLOTS]
+
+
+def gate_skse_cosave(text):
+    """FAIL when a plugin maps to a missing slot; UNVERIFIED when no plugin list block is present."""
+    if not text:
+        return _e4_unverified("SKSE_LOG_FORMAT_UNKNOWN")
+    if _skse_plugin_map(text) is None:
+        return _e4_unverified("SKSE_PLUGIN_LIST_NOT_FOUND")
+    problems = skse_cosave_problems(text)
+    if problems:
+        return {"status": "FAIL", "reason": "SKSE_COSAVE_MISSING_PLUGIN", "blocking": True,
+                "evidence": problems[:MAX_LISTED], "problems": len(problems)}
+    return {"status": "PASS", "reason": "SKSE_PLUGIN_LIST_CLEAN", "blocking": False,
+            "evidence": ["plugin list block present; no plugin maps to a missing slot (provisional)"]}
+
+
+def evaluate_e4(ctx, launched_at, *, allow=None):
+    """The four E4 gates for one world run, keyed by gate name. Never raises: an error is UNVERIFIED.
+
+    Papyrus uses the My Games Logs/Script folder and the run start as its window; d3dx9_42.log is
+    written to the game root; CommunityShaders.log and skse64.log are in the My Games SKSE folder."""
+    names = ("papyrus", "engine_fixes_preload", "community_shaders", "skse_cosave")
+    try:
+        allow = allow if allow is not None else load_allowlists()
+        since = datetime.fromtimestamp(launched_at) if launched_at is not None else None
+        ini_skse = Path(ctx.ini) / "SKSE"
+        specs = (
+            ("papyrus", Path(ctx.ini).joinpath(*PAPYRUS_LOG), "PAPYRUS",
+             lambda text: gate_papyrus(text, allow, since)),
+            ("engine_fixes_preload", Path(ctx.game) / "d3dx9_42.log", "D3DX9_42", gate_d3dx9_preload),
+            ("community_shaders", ini_skse / "CommunityShaders.log", "CS", gate_community_shaders),
+            ("skse_cosave", ini_skse / "skse64.log", "SKSE", gate_skse_cosave),
+        )
+    except Exception as exc:  # a gate that cannot start is UNVERIFIED for every log
+        error = f"{type(exc).__name__}: {exc}"
+        return {name: _e4_unverified("E4_GATES_ERROR", error=error) for name in names}
+    out = {}
+    for name, path, prefix, fn in specs:
+        try:
+            text, problem = read_run_log(path, launched_at)
+            row = fn(text) if text is not None else _e4_unverified(f"{prefix}_{problem}")
+        except Exception as exc:  # a gate that cannot run is UNVERIFIED, never PASS or FAIL
+            row = _e4_unverified(f"{prefix}_ERROR", error=f"{type(exc).__name__}: {exc}")
+        row["path"] = str(path)
+        out[name] = row
+    return out

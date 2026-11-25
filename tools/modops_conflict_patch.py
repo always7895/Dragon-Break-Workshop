@@ -27,7 +27,7 @@ MOD_NAME = "ModOps - Conflict Patch"
 OUTPUT_NAME = "ModOps - Conflict Patch.esp"
 RECEIPT_NAME = ".modops-generate.json"
 RECEIPT_SCHEMA = "modops.conflict-patch-receipt.v1"
-VERSION = 1
+VERSION = 2  # 2: layouts for ACTI ALCH BOOK COBJ CONT INGR LCTN LIGH MGEF SCRL SLGM WEAP, VMAD, lstrings, rule (a) on leveled lists
 # One below the engine limit: the patch's own CHT fill masters the part plus all of its masters.
 MAX_MASTERS = 253
 DELETED = 0x20
@@ -71,6 +71,16 @@ def _arr(element=4, offsets=(0,)):
     return ("arr", element, tuple(offsets))
 
 
+def _lstr():
+    """A localized string (FULL, DESC, ...): an ID in a localized plugin, inline text otherwise."""
+    return ("lstr",)
+
+
+def _sized(table):
+    """A struct whose FormID offsets depend on its size (xEdit keeps an older and a newer layout)."""
+    return ("sized", tuple(sorted((size, tuple(offs)) for size, offs in table.items())))
+
+
 # Audited against xEdit's TES5 definitions (TES5Edit dev-4.1.5, commit 9058a794, Core/wbDefinitionsTES5.pas
 # and wbDefinitionsCommon.pas; facts only). Line numbers are those of that commit. Types are looked up
 # one by one: nothing is shared between record types, because the same signature can mean a
@@ -81,7 +91,7 @@ def _arr(element=4, offsets=(0,)):
 #   wbWorldspaceOBND (NAM0/NAM9) common 731-745, wbOFST common 763-765.
 LAYOUT = {
     "CELL": {  # 6460-6559
-        "EDID": _raw(), "FULL": _raw(), "DATA": _raw(), "XCLC": _raw(12), "XCLL": _raw(), "TVDT": _raw(),
+        "EDID": _raw(), "FULL": _lstr(), "DATA": _raw(), "XCLC": _raw(12), "XCLL": _raw(), "TVDT": _raw(),
         "MHDT": _raw(), "LTMP": _fid(), "LNAM": _raw(), "XCLW": _raw(4), "XNAM": _raw(), "XCLR": _arr(),
         "XLCN": _fid(), "XWCN": _raw(), "XWCS": _raw(), "XWCU": _raw(), "XCWT": _fid(),
         "XOWN": _fid(), "XRNK": _raw(4), "XGLB": _fid(), "XILL": _fid(), "XWEM": _raw(),
@@ -89,32 +99,114 @@ LAYOUT = {
     },
     "OTFT": {"EDID": _raw(), "INAM": _arr()},  # 9771-9774
     "NPC_": {  # 10659-10890; VMAD, DEST, ATKD, ATKE-less attack data and CSDT sounds are not listed
-        "EDID": _raw(), "OBND": _raw(12), "ACBS": _raw(24), "SNAM": _fid(8, (0,)), "INAM": _fid(),
+        "EDID": _raw(), "VMAD": ("vmad",), "OBND": _raw(12), "ACBS": _raw(24), "SNAM": _fid(8, (0,)), "INAM": _fid(),
         "VTCK": _fid(), "TPLT": _fid(), "RNAM": _fid(), "SPCT": _raw(4), "SPLO": _fid(), "WNAM": _fid(),
         "ANAM": _fid(), "ATKR": _fid(), "SPOR": _fid(), "OCOR": _fid(), "GWOR": _fid(), "ECOR": _fid(),
         "PRKZ": _raw(4), "PRKR": _fid(8, (0,)), "COCT": _raw(4), "CNTO": _fid(8, (0,)),
         "COED": ("coed",), "AIDT": _raw(20), "PKID": _fid(), "KSIZ": _raw(4), "KWDA": _arr(),
-        "CNAM": _fid(), "FULL": _raw(), "SHRT": _raw(), "DATA": _raw(0), "DNAM": _raw(), "PNAM": _fid(),
+        "CNAM": _fid(), "FULL": _lstr(), "SHRT": _lstr(), "DATA": _raw(0), "DNAM": _raw(), "PNAM": _fid(),
         "HCLF": _fid(), "ZNAM": _fid(), "GNAM": _fid(), "NAM5": _raw(), "NAM6": _raw(4), "NAM7": _raw(4),
         "NAM8": _raw(4), "CSCR": _fid(), "DOFT": _fid(), "SOFT": _fid(), "DPLT": _fid(), "CRIF": _fid(),
         "FTST": _fid(), "QNAM": _raw(12), "NAM9": _raw(), "NAMA": _raw(16), "TINI": _raw(2),
         "TINC": _raw(4), "TINV": _raw(4), "TIAS": _raw(2),
     },
     "ARMO": {  # 6271-6306; MO2S, MO4S (texture sets) and DEST are not listed
-        "EDID": _raw(), "OBND": _raw(12), "FULL": _raw(), "EITM": _fid(), "EAMT": _raw(2),
+        "EDID": _raw(), "VMAD": ("vmad",), "OBND": _raw(12), "FULL": _lstr(), "EITM": _fid(), "EAMT": _raw(2),
         "MOD2": _raw(), "MO2T": _raw(), "ICON": _raw(), "MICO": _raw(), "MOD4": _raw(), "MO4T": _raw(),
         "ICO2": _raw(), "MIC2": _raw(), "BOD2": _raw(), "BODT": _raw(), "YNAM": _fid(), "ZNAM": _fid(),
         "BMCT": _raw(), "ETYP": _fid(), "BIDS": _fid(), "BAMT": _fid(), "RNAM": _fid(), "KSIZ": _raw(4),
-        "KWDA": _arr(), "DESC": _raw(), "MODL": _fid(), "DATA": _raw(8), "DNAM": _raw(4), "TNAM": _fid(),
+        "KWDA": _arr(), "DESC": _lstr(), "MODL": _fid(), "DATA": _raw(8), "DNAM": _raw(4), "TNAM": _fid(),
     },
     "WRLD": {  # 12925-13022; the cloud model's MODS and OFST are not listed
-        "EDID": _raw(), "RNAM": ("wrnam",), "MHDT": _raw(), "FULL": _raw(), "WCTR": _raw(4), "LTMP": _fid(),
+        "EDID": _raw(), "RNAM": ("wrnam",), "MHDT": _raw(), "FULL": _lstr(), "WCTR": _raw(4), "LTMP": _fid(),
         "XEZN": _fid(), "XLCN": _fid(), "WNAM": _fid(), "PNAM": _raw(2), "CNAM": _fid(), "NAM2": _fid(),
         "NAM3": _fid(), "NAM4": _raw(4), "DNAM": _raw(8), "ICON": _raw(), "MODL": _raw(), "MODT": _raw(),
         "MNAM": _raw(), "ONAM": _raw(16), "NAMA": _raw(4), "DATA": _raw(1), "NAM0": _raw(8), "NAM9": _raw(8),
         "ZNAM": _fid(), "NNAM": _raw(), "XNAM": _raw(), "TNAM": _raw(), "UNAM": _raw(), "XWEM": _raw(),
     },
 }
+# Types added by P3-T12h, audited entry by entry against the same xEdit commit (full SHA
+# 9058a79437367c2cb1b757a9021ab443d743012d; facts only). Line ranges in wbDefinitionsTES5.pas:
+#   ACTI 5376-5405, ALCH 6175-6219, BOOK 6343-6382, CONT 6659-6684, SLGM 7653-7673, LCTN 8732-8826,
+#   INGR 10141-10173, LIGH 10239-10287, MGEF 10584-10596 (wbMGEFData 10491-10582), COBJ 10643-10651,
+#   SCRL 12461-12478 (wbSPIT 12390-12445), WEAP 12803-12923.
+# Shared pieces: wbGenericModel 191-203 (MODL, MODT, MODS), wbDEST 5140-5173, wbICON 5437-5440,
+# wbKSIZ/wbKWDAs 4146-4147, wbCOED 4155-4163, wbCNTO/wbCOCT 4165-4174, wbEffect 6163-6170 (EFID 5955,
+# EFIT 5957-5962 raw 12), wbYNAM/wbZNAM 6160-6161, wbETYP 5714, wbVMAD 4957-4963 with the script and
+# property definitions 4733-4790 (scripts only: these types carry no fragments); in
+# wbDefinitionsCommon.pas: wbOBND 1369-1379, wbAlternateTexture 453-458 (u32 name length, FormID, s32),
+# wbMDOB 555, wbMagicEffectSounds 648-660, wbScriptObjFormatDecider 1606-1626 (object format 1 =
+# FormID first, otherwise unused, alias, FormID). wbCNAM (colour) common 1253-1264.
+_MODEL = {"MODL": _raw(), "MODT": _raw(), "MODS": ("alttex",)}
+_ICON = {"ICON": _raw(), "MICO": _raw()}
+_DEST = {"DEST": _raw(8), "DSTD": _fid(20, (8, 12)), "DMDL": _raw(), "DMDT": _raw(), "DMDS": ("alttex",),
+         "DSTF": _raw(0)}
+_KEYS = {"KSIZ": _raw(4), "KWDA": _arr()}
+_EFFECTS = {"EFID": _fid(), "EFIT": _raw(12), "CTDA": ("ctda",), "CIS1": _raw(), "CIS2": _raw()}
+_SOUNDS = {"YNAM": _fid(), "ZNAM": _fid()}
+LAYOUT.update({
+    "ACTI": {  # 5376-5405
+        "EDID": _raw(), "VMAD": ("vmad",), "OBND": _raw(12), "FULL": _lstr(), **_MODEL, **_DEST, **_KEYS,
+        "PNAM": _raw(4), "SNAM": _fid(), "VNAM": _fid(), "WNAM": _fid(), "RNAM": _lstr(), "FNAM": _raw(2),
+        "KNAM": _fid(),
+    },
+    "ALCH": {  # 6175-6219: ENIT is value s32, flags u32, addiction FormID (8), chance f32, sound FormID (16)
+        "EDID": _raw(), "OBND": _raw(12), "FULL": _lstr(), **_KEYS, "DESC": _lstr(), **_MODEL, **_DEST,
+        **_ICON, **_SOUNDS, "ETYP": _fid(), "DATA": _raw(4), "ENIT": _fid(20, (8, 16)), **_EFFECTS,
+    },
+    "BOOK": {  # 6343-6382: DATA flags u8, type u8, 2 unused, teaches (skill s32, or a spell FormID when
+        # flag 0x04), value u32, weight f32 (the decider is wbBOOKTeachesDecider, 2261-2272)
+        "EDID": _raw(), "VMAD": ("vmad",), "OBND": _raw(12), "FULL": _lstr(), **_MODEL, **_ICON,
+        "DESC": _lstr(), **_DEST, **_SOUNDS, **_KEYS, "DATA": ("book",), "INAM": _fid(), "CNAM": _lstr(),
+    },
+    "CONT": {  # 6659-6684: DATA flags u8 + weight f32
+        "EDID": _raw(), "VMAD": ("vmad",), "OBND": _raw(12), "FULL": _lstr(), **_MODEL, "COCT": _raw(4),
+        "CNTO": _fid(8, (0,)), "COED": ("coed",), **_DEST, "DATA": _raw(5), "SNAM": _fid(), "QNAM": _fid(),
+    },
+    "SLGM": {  # 7653-7673
+        "EDID": _raw(), "OBND": _raw(12), "FULL": _lstr(), **_MODEL, **_ICON, **_DEST, **_SOUNDS, **_KEYS,
+        "DATA": _raw(8), "SOUL": _raw(1), "SLCP": _raw(1), "NAM0": _fid(),
+    },
+    "LCTN": {  # 8732-8826; the reference arrays hold (FormID, FormID, grid) style structs
+        "EDID": _raw(), "ACPR": _arr(12, (0, 4)), "LCPR": _arr(12, (0, 4)), "RCPR": _arr(),
+        "ACUN": _arr(12, (0, 4, 8)), "LCUN": _arr(12, (0, 4, 8)), "RCUN": _arr(),
+        "ACSR": _arr(16, (0, 4, 8)), "LCSR": _arr(16, (0, 4, 8)), "RCSR": _arr(),
+        "ACEC": _fid(None, (0,)), "LCEC": _fid(None, (0,)), "RCEC": _fid(None, (0,)),
+        "ACID": _arr(), "LCID": _arr(), "ACEP": _arr(12, (0, 4)), "LCEP": _arr(12, (0, 4)),
+        "FULL": _lstr(), **_KEYS, "PNAM": _fid(), "NAM1": _fid(), "FNAM": _fid(), "MNAM": _fid(),
+        "RNAM": _raw(4), "NAM0": _fid(), "CNAM": _raw(4),
+    },
+    "INGR": {  # 10141-10173
+        "EDID": _raw(), "VMAD": ("vmad",), "OBND": _raw(12), "FULL": _lstr(), **_KEYS, **_MODEL, **_ICON,
+        **_DEST, "ETYP": _fid(), **_SOUNDS, "DATA": _raw(8), "ENIT": _raw(8), **_EFFECTS,
+    },
+    "LIGH": {  # 10239-10287
+        "EDID": _raw(), "VMAD": ("vmad",), "OBND": _raw(12), "FULL": _lstr(), **_MODEL, **_DEST, **_ICON,
+        "DATA": _raw(), "FNAM": _raw(4), "SNAM": _fid(), "LNAM": _fid(),
+    },
+    "MGEF": {  # 10584-10596; DATA (152 bytes) FormIDs at the offsets xEdit's wbMGEFData gives
+        "EDID": _raw(), "VMAD": ("vmad",), "FULL": _lstr(), "MDOB": _fid(), **_KEYS,
+        "DATA": _fid(152, (8, 24, 32, 36, 72, 76, 92, 96, 100, 108, 116, 120, 124, 128, 132, 136)),
+        "ESCE": _fid(), "SNDD": _arr(8, (4,)), "DNAM": _lstr(), "CTDA": ("ctda",), "CIS1": _raw(),
+        "CIS2": _raw(),
+    },
+    "COBJ": {  # 10643-10651
+        "EDID": _raw(), "COCT": _raw(4), "CNTO": _fid(8, (0,)), "COED": ("coed",), "CTDA": ("ctda",),
+        "CIS1": _raw(), "CIS2": _raw(), "CNAM": _fid(), "BNAM": _fid(), "NAM1": _raw(2),
+    },
+    "SCRL": {  # 12461-12478: SPIT is 36 bytes, the half-cost perk FormID at 32
+        "EDID": _raw(), "OBND": _raw(12), "FULL": _lstr(), **_KEYS, "MDOB": _fid(), "ETYP": _fid(),
+        "DESC": _lstr(), **_MODEL, **_DEST, **_SOUNDS, "DATA": _raw(8), "SPIT": _fid(36, (32,)), **_EFFECTS,
+    },
+    "WEAP": {  # 12803-12923: CRDT keeps its effect FormID at 16 (SSE, 24 bytes) or 12 (16 bytes)
+        "EDID": _raw(), "VMAD": ("vmad",), "OBND": _raw(12), "FULL": _lstr(), **_MODEL, **_ICON,
+        "EITM": _fid(), "EAMT": _raw(2), **_DEST, "ETYP": _fid(), "BIDS": _fid(), "BAMT": _fid(),
+        **_SOUNDS, **_KEYS, "DESC": _lstr(), "MOD3": _raw(), "MO3T": _raw(), "MO3S": ("alttex",),
+        "NNAM": _raw(), "INAM": _fid(), "WNAM": _fid(), "SNAM": _fid(), "XNAM": _fid(), "NAM7": _fid(),
+        "TNAM": _fid(), "UNAM": _fid(), "NAM9": _fid(), "NAM8": _fid(), "DATA": _raw(10), "DNAM": _raw(),
+        "CRDT": _sized({24: (16,), 16: (12,)}), "VNAM": _raw(4), "CNAM": _fid(),
+    },
+})
 # Record layout order (xEdit definition order) for placing a subrecord the winner lacks.
 ORDER = {
     "CELL": ("EDID FULL DATA XCLC XCLL TVDT MHDT LTMP LNAM XCLW XNAM XCLR XLCN XWCN XWCS XWCU XCWT XOWN XRNK "
@@ -127,6 +219,29 @@ ORDER = {
     "ARMO": ("EDID VMAD OBND FULL EITM EAMT MOD2 MO2T MO2S ICON MICO MOD4 MO4T MO4S ICO2 MIC2 BOD2 BODT DEST "
              "YNAM ZNAM BMCT ETYP BIDS BAMT RNAM KSIZ KWDA DESC MODL DATA DNAM TNAM").split(),
 }
+_O_MODEL = "MODL MODT MODS"
+_O_DEST = "DEST DSTD DMDL DMDT DMDS DSTF"
+_O_EFFECTS = "EFID EFIT CTDA CIS1 CIS2"
+ORDER.update({
+    "ACTI": f"EDID VMAD OBND FULL {_O_MODEL} {_O_DEST} KSIZ KWDA PNAM SNAM VNAM WNAM RNAM FNAM KNAM".split(),
+    "ALCH": (f"EDID OBND FULL KSIZ KWDA DESC {_O_MODEL} {_O_DEST} ICON MICO YNAM ZNAM ETYP DATA ENIT "
+             f"{_O_EFFECTS}").split(),
+    "BOOK": f"EDID VMAD OBND FULL {_O_MODEL} ICON MICO DESC {_O_DEST} YNAM ZNAM KSIZ KWDA DATA INAM CNAM".split(),
+    "CONT": f"EDID VMAD OBND FULL {_O_MODEL} COCT CNTO COED {_O_DEST} DATA SNAM QNAM".split(),
+    "SLGM": f"EDID OBND FULL {_O_MODEL} ICON MICO {_O_DEST} YNAM ZNAM KSIZ KWDA DATA SOUL SLCP NAM0".split(),
+    "LCTN": ("EDID ACPR LCPR RCPR ACUN LCUN RCUN ACSR LCSR RCSR ACEC LCEC RCEC ACID LCID ACEP LCEP FULL KSIZ "
+             "KWDA PNAM NAM1 FNAM MNAM RNAM NAM0 CNAM").split(),
+    "INGR": (f"EDID VMAD OBND FULL KSIZ KWDA {_O_MODEL} ICON MICO {_O_DEST} ETYP YNAM ZNAM DATA ENIT "
+             f"{_O_EFFECTS}").split(),
+    "LIGH": f"EDID VMAD OBND {_O_MODEL} {_O_DEST} FULL ICON MICO DATA FNAM SNAM LNAM".split(),
+    "MGEF": f"EDID VMAD FULL MDOB KSIZ KWDA DATA ESCE SNDD DNAM {_O_EFFECTS[10:]}".split(),
+    "COBJ": "EDID COCT CNTO COED CTDA CIS1 CIS2 CNAM BNAM NAM1".split(),
+    "SCRL": (f"EDID OBND FULL KSIZ KWDA MDOB ETYP DESC {_O_MODEL} {_O_DEST} YNAM ZNAM DATA SPIT "
+             f"{_O_EFFECTS}").split(),
+    "WEAP": (f"EDID VMAD OBND FULL {_O_MODEL} ICON MICO EITM EAMT {_O_DEST} ETYP BIDS BAMT YNAM ZNAM KSIZ KWDA "
+             "DESC MOD3 MO3T MO3S NNAM INAM WNAM SNAM XNAM NAM7 TNAM UNAM NAM9 NAM8 DATA DNAM CRDT VNAM "
+             "CNAM").split(),
+})
 
 
 def layout(rtype, sub):
@@ -163,8 +278,153 @@ def resolve(form_id, masters, own):
     raise Skip(f"FORMID_MASTER_INDEX_{index}")
 
 
-def decode_sub(rtype, tag, payload, masters, own, owner_type=None):
-    """Parts of a subrecord: a list of bytes and F objects. Raises Skip on an unknown layout."""
+# Condition (CTDA) function table, from xEdit's wbCTDAFunctions (wbDefinitionsTES5.pas 2345-2750, one
+# entry per function; facts only): "index:XY" where X and Y say what parameter 1 and 2 hold. n = no
+# FormID (integer, float, enum, axis, alias, ...), f = a FormID, r = a FormID unless the condition's
+# type flags say alias (0x02) or package data (0x08), v = the VATS value parameter, whose meaning
+# depends on parameter 1 (wbCTDAParam2VATSValueParamDecider 2834). The decider functions are
+# wbCTDAParam1Decider/wbCTDAParam2Decider (2791-2833). A function that is not listed fails closed.
+_CTDA_TABLE = (
+    "0:nn 1:rn 5:nn 6:nn 8:nn 10:nn 11:nn 12:nn 14:nn 18:nn 24:nn 25:nn 26:nn 27:rn 32:rn 35:nn 36:nn "
+    "39:nn 41:nn 42:rn 43:rn 44:rn 45:rn 46:nn 47:fn 48:nn 49:nn 50:nn 53:rn 56:fn 58:fn 59:fn 60:fr "
+    "61:nn 62:nn 63:nn 64:nn 65:nn 66:rn 67:fn 68:fn 69:fn 70:nn 71:fn 72:fn 73:fn 74:fn 75:nn 77:nn "
+    "79:fn 80:nn 81:nn 84:fn 91:nn 98:nn 99:rn 101:nn 102:nn 103:nn 106:nn 107:nn 108:nn 109:nn 110:nn "
+    "111:nn 112:nn 116:nn 117:fn 118:nn 122:rn 123:nn 125:nn 127:nn 128:nn 129:fn 130:fn 131:nn 132:fn "
+    "133:nn 134:nn 135:nn 136:rn 141:nn 142:nn 143:nn 144:nn 145:nn 146:nn 147:nn 148:nn 149:fn 150:nn "
+    "152:fn 153:nn 154:nn 157:nn 159:nn 161:rn 162:rn 163:fn 170:nn 172:rn 175:nn 176:nn 180:rf 181:nf "
+    "182:fn 185:nn 190:nn 192:nn 193:fn 195:fn 197:fn 199:fn 203:nn 214:fn 215:nn 219:nn 223:fn 224:nn "
+    "225:nn 226:nn 227:nn 228:fn 229:nn 230:fr 235:nn 237:nn 242:nn 244:nn 246:fn 247:nn 248:fn 249:nn "
+    "250:fn 254:nn 255:nn 258:rf 259:rn 261:rn 262:fn 263:nn 264:fn 265:nn 266:nn 267:nn 274:nn 277:nn "
+    "278:fn 280:ff 282:nn 285:nn 286:nn 287:nn 288:nn 289:nn 300:nn 304:nn 305:nn 306:nn 309:nn 310:fn "
+    "312:nn 313:nn 314:nn 315:nn 318:nn 320:nn 323:nn 325:nn 327:nn 329:nn 332:nn 338:nn 339:nn 353:nn "
+    "354:nn 358:nn 359:fn 360:nn 361:nn 362:fn 365:nn 366:fn 367:nn 368:nn 370:rn 372:fn 373:fn 375:fn "
+    "376:fn 378:fn 381:nn 390:nn 391:nn 396:nn 397:nn 398:fn 402:nn 403:rn 407:nv 408:rn 409:fn 410:ff "
+    "414:rn 415:nn 416:nn 426:fn 427:nn 429:nn 430:nn 432:nn 434:nn 435:nn 437:nn 444:fn 445:fn 446:nn "
+    "447:nn 448:fn 449:rn 450:fn 453:nn 454:nn 458:nn 459:fn 463:rn 465:fn 470:nn 473:nn 476:nn 477:rn "
+    "479:fn 487:nn 488:nn 491:nn 493:fn 494:nn 495:nn 497:nn 499:nn 500:nn 501:fn 503:nn 508:nn 513:rn "
+    "515:rn 516:rn 517:rn 518:rn 519:nn 520:nn 521:nn 522:rn 523:rn 524:rn 525:rn 528:nn 530:nn 533:fn "
+    "534:fn 535:fn 543:fn 547:nn 550:fn 552:fn 554:nn 555:nn 560:fn 561:fn 562:fn 563:fn 565:fn 566:nn "
+    "567:nn 568:nn 569:nn 570:nn 571:nn 572:nn 574:nn 576:nf 577:rr 579:fn 580:nn 584:rn 589:nn 590:nn "
+    "591:ff 592:ff 594:nn 595:fn 596:nf 597:nn 598:nn 600:nf 601:nf 602:nn 603:rf 604:nf 605:nf 606:ff "
+    "608:nf 610:nf 611:nn 612:nn 613:nn 614:nn 615:nn 616:nn 617:fn 618:nn 619:nn 620:nn 621:nn 622:nn "
+    "623:nn 624:rn 625:fn 626:nn 627:nn 629:fn 630:rn 631:nn 632:nn 633:nn 635:nn 636:nn 637:nn 638:nn "
+    "639:rn 640:nn 641:nn 642:nn 644:nn 645:nn 646:nn 647:nn 650:rf 651:fn 652:rn 654:nn 655:nn 656:nn "
+    "657:nn 659:nn 660:fn 664:nn 672:nn 673:nn 674:nn 675:nn 676:nn 678:rn 680:nn 681:nn 682:fn 683:nn "
+    "684:nn 691:fn 692:nn 693:fn 694:nn 696:nn 697:fn 698:nn 699:fn 700:nn 701:nn 702:nn 703:nn 704:nn "
+    "705:rn 706:nn 707:fn 709:nn 710:nn 711:nn 713:fn 714:nn 715:nn 716:nn 718:nn 719:rn 720:rn 721:nn "
+    "722:fn 723:nn 724:nn 725:nn 726:nn 730:nn 731:nn 732:nn 733:nn 734:nn 735:nn 1024:nn 1025:nn 1026:nn "
+    "1027:nn 1028:nn "
+)
+CTDA_FUNCTIONS = {int(k): v for k, v in (item.split(":") for item in _CTDA_TABLE.split())}
+VATS_FORMID_PARAMS = frozenset({0, 1, 2, 3, 9, 10})
+
+
+def _ctda_offsets(payload, rtype, tag):
+    """FormID offsets of a CTDA subrecord (32 bytes; 28 without parameter 3): the comparison value
+    when the type flag 0x04 (use global) is set, parameters 1 and 2 by the function table, and the
+    reference at 24 when Run On is Reference (2)."""
+    if len(payload) not in (28, 32):
+        raise Skip(f"LAYOUT_SIZE {rtype}.{tag}")
+    kind, function = payload[0], struct.unpack_from("<H", payload, 8)[0]
+    codes = CTDA_FUNCTIONS.get(function)
+    if codes is None:
+        raise Skip(f"CTDA_FUNCTION_UNKNOWN {function}")
+    offsets = []
+    if kind & 0x04:
+        offsets.append(4)
+    param1 = struct.unpack_from("<i", payload, 12)[0]
+    for at, code in ((12, codes[0]), (16, codes[1])):
+        if code == "r" and not kind & 0x0a:
+            offsets.append(at)
+        elif code == "f":
+            offsets.append(at)
+        elif code == "v" and param1 in VATS_FORMID_PARAMS:
+            offsets.append(at)
+    if struct.unpack_from("<I", payload, 20)[0] == 2:
+        offsets.append(24)
+    return tuple(sorted(offsets))
+
+
+def _vmad_offsets(payload, rtype, tag):
+    """FormID offsets of a scripts-only VMAD: s16 version, s16 object format, u16 script count; per
+    script a u16-length name, u8 flags and a u16 property count; per property a u16-length name, u8
+    type, u8 flags and the value (object, string, int, float, bool or an array of one of them)."""
+    pos, end, offsets = 0, len(payload), []
+
+    def take(n):
+        nonlocal pos
+        if n < 0 or pos + n > end:
+            raise Skip(f"LAYOUT_SIZE {rtype}.{tag}")
+        pos += n
+        return pos - n
+
+    def number(fmt):
+        return struct.unpack_from(fmt, payload, take(struct.calcsize(fmt)))[0]
+
+    def string():
+        take(number("<H"))
+
+    def obj():
+        if object_format == 1:  # FormID, alias s16, unused u16
+            offsets.append(take(8))
+        else:  # unused u16, alias s16, FormID
+            offsets.append(take(8) + 4)
+
+    _version, object_format = number("<h"), number("<h")
+    if object_format not in (1, 2):
+        raise Skip(f"LAYOUT_SIZE {rtype}.{tag}")
+    for _script in range(number("<H")):
+        string()
+        take(1)
+        for _prop in range(number("<H")):
+            string()
+            kind = number("<B")
+            take(1)
+            if kind == 0:
+                continue
+            if kind == 1:
+                obj()
+            elif kind == 2:
+                string()
+            elif kind in (3, 4):
+                take(4)
+            elif kind == 5:
+                take(1)
+            elif kind in (11, 12, 13, 14, 15):
+                for _item in range(number("<I")):
+                    if kind == 11:
+                        obj()
+                    elif kind == 12:
+                        string()
+                    else:
+                        take(1 if kind == 15 else 4)
+            else:
+                raise Skip(f"LAYOUT_SIZE {rtype}.{tag}")
+    if pos != end:  # fragments or trailing data: not a scripts-only VMAD
+        raise Skip(f"LAYOUT_SIZE {rtype}.{tag}")
+    return tuple(offsets)
+
+
+def _alttex_offsets(payload, rtype, tag):
+    """Alternate textures: u32 count, then (u32-length name, texture set FormID, s32 index)."""
+    pos, offsets = 4, []
+    if len(payload) < 4:
+        raise Skip(f"LAYOUT_SIZE {rtype}.{tag}")
+    for _ in range(struct.unpack_from("<I", payload)[0]):
+        if pos + 4 > len(payload):
+            raise Skip(f"LAYOUT_SIZE {rtype}.{tag}")
+        pos += 4 + struct.unpack_from("<I", payload, pos)[0]
+        offsets.append(pos)
+        pos += 8
+    if pos != len(payload):
+        raise Skip(f"LAYOUT_SIZE {rtype}.{tag}")
+    return tuple(offsets)
+
+
+def decode_sub(rtype, tag, payload, masters, own, owner_type=None, strings=None):
+    """Parts of a subrecord: a list of bytes and F objects. Raises Skip on an unknown layout.
+    `strings(rtype, tag, payload)` turns the string ID of a localized plugin into inline text; it is
+    None for a plugin that is not localized."""
     if rtype not in LAYOUT:
         raise Skip(f"UNSUPPORTED_TYPE {rtype}")
     spec = layout(rtype, tag)
@@ -187,6 +447,23 @@ def decode_sub(rtype, tag, payload, masters, own, owner_type=None):
         for at in range(0, len(payload), element):
             parts.extend(_split(payload[at:at + element], offsets, masters, own, at))
         return parts
+    if kind == "lstr":
+        return [payload] if strings is None else [strings(rtype, tag, payload)]
+    if kind == "sized":
+        offsets = dict(spec[1]).get(len(payload))
+        if offsets is None:
+            raise Skip(f"LAYOUT_SIZE {rtype}.{tag}")
+        return _split(payload, offsets, masters, own, 0)
+    if kind == "book":  # DATA: the teaches field is a spell FormID only when flag 0x04 is set
+        if len(payload) != 16:
+            raise Skip(f"LAYOUT_SIZE {rtype}.{tag}")
+        return _split(payload, (4,) if payload[0] & 4 else (), masters, own, 0)
+    if kind == "vmad":
+        return _split(payload, _vmad_offsets(payload, rtype, tag), masters, own, 0)
+    if kind == "alttex":
+        return _split(payload, _alttex_offsets(payload, rtype, tag), masters, own, 0)
+    if kind == "ctda":
+        return _split(payload, _ctda_offsets(payload, rtype, tag), masters, own, 0)
     if kind == "wrnam":  # WRLD large references: s16 Y, s16 X, u32 count, then (FormID, s16, s16) entries
         if len(payload) < 8 or struct.unpack_from("<I", payload, 4)[0] != (len(payload) - 8) // 8                 or (len(payload) - 8) % 8:
             raise Skip(f"LAYOUT_SIZE {rtype}.{tag}")
@@ -269,6 +546,7 @@ class Reader:
 
     def __init__(self, meta, cap=48):
         self.meta, self.cap, self.files = meta, cap, collections.OrderedDict()
+        self.tables = {}
 
     def close(self):
         for handle in self.files.values():
@@ -303,7 +581,63 @@ class Reader:
         if flags & COMPRESSED:
             body = zlib.decompress(body[4:])
         return {"type": rk[2], "flags": flags, "header": header, "subs": list(iter_subrecords(body)),
-                "masters": meta["masters"], "own": meta["name"]}
+                "masters": meta["masters"], "own": meta["name"], "strings": self.strings(pk)}
+
+    def strings(self, pk):
+        """The string-ID resolver of a localized plugin (None for a plugin that is not localized)."""
+        meta = self.meta[pk]
+        if not meta.get("flags", 0) & 0x80:
+            return None
+        if pk not in self.tables:
+            self.tables[pk] = StringTables(meta["path"])
+        return self.tables[pk].resolve
+
+
+class StringTables:
+    """The STRINGS, DLSTRINGS and ILSTRINGS tables of one localized plugin, read through the toolkit's
+    reader (modops_translate.parse_strings) from the plugin's own folder: Strings/<name>_english.<kind>
+    (any other language when there is no English table). Each table is read once."""
+
+    def __init__(self, plugin_path):
+        self.plugin = Path(plugin_path)
+        self.tables = {}
+
+    def _find(self, kind):
+        stem = self.plugin.stem.casefold()
+        for folder in self.plugin.parent.iterdir():
+            if folder.name.casefold() != "strings" or not folder.is_dir():
+                continue
+            files = sorted(f for f in folder.iterdir() if f.suffix.casefold() == "." + kind)
+            ours = [f for f in files if f.stem.casefold().startswith(stem + "_")]
+            english = [f for f in ours if f.stem.casefold() == stem + "_english"]
+            if english or ours:
+                return (english or ours)[0]
+        return None
+
+    def table(self, kind):
+        if kind not in self.tables:
+            from modops_translate import parse_strings
+            path = self._find(kind)
+            if path is None:
+                raise Skip("LOCALIZED_STRINGS_NOT_FOUND")
+            try:
+                self.tables[kind] = parse_strings(path.read_bytes(), kind)
+            except (OSError, ValueError, struct.error):
+                raise Skip("LOCALIZED_STRINGS_UNREADABLE")
+        return self.tables[kind]
+
+    def resolve(self, rtype, tag, payload):
+        """Inline text (with its terminator) of the string ID a localized subrecord holds."""
+        from modops_lstring import table_kind
+        if len(payload) != 4:
+            raise Skip(f"LOCALIZED_STRING_NOT_AN_ID {rtype}.{tag}")
+        sid = struct.unpack("<I", payload)[0]
+        if not sid:
+            return b"\0"
+        text = self.table(table_kind(rtype, tag)).get(sid)
+        if text is None:
+            raise Skip(f"LOCALIZED_STRING_MISSING {rtype}.{tag}")
+        return text + b"\0"
 
 
 def _norm_payload(payload, masters, own, tag, rtype):
@@ -501,22 +835,28 @@ def analyse(order, visible, generated, tagger, *, meta=None, progress=None):
     masters = {pk: frozenset(m.casefold() for m in meta[pk]["masters"]) for pk in keys}
     final, final_reason = collections.Counter(), collections.Counter()
     row_class, row_reason = collections.Counter(), collections.Counter()
-    plans, errors = [], []
+    plans, errors, records = [], [], []
     with Reader(meta) as reader:
         for n, rk in enumerate(cand):
             if progress and n % 2000 == 0:
                 progress(n, len(cand))
             ov = sorted(by[rk], key=pos.get)
             origin, rtype = rk[0], rk[2].decode()
+            label = f"{rtype} {origin}:{rk[1]:06X}"
             if origin not in meta or rk not in meta[origin]["recs"] or origin not in pos:
                 final[R.KEPT] += 1
                 final_reason[(R.KEPT, "NO_BASE_IN_DEFINING_MASTER")] += 1
+                records.append({"label": label, "type": rtype, "class": R.KEPT, "forwards": 0, "winner": None,
+                                "reasons": [[R.KEPT, "NO_BASE_IN_DEFINING_MASTER", ""]]})
                 continue
             winner = ov[-1]
             later_gen = [g for g in gen_by.get(rk, []) if pos[g] > pos[winner]]
             if any(all(o in masters[p] for o in ov if o != p) for p in [winner] + later_gen):
                 final[R.RESOLVED] += 1
                 final_reason[(R.RESOLVED, "WINNER_OR_LATER_PLUGIN_MASTERS_ALL")] += 1
+                records.append({"label": label, "type": rtype, "class": R.RESOLVED, "forwards": 0,
+                                "winner": meta[winner]["name"],
+                                "reasons": [[R.RESOLVED, "WINNER_OR_LATER_PLUGIN_MASTERS_ALL", ""]]})
                 continue
             try:
                 cache = {}
@@ -553,7 +893,7 @@ def analyse(order, visible, generated, tagger, *, meta=None, progress=None):
                             "tagged": bool(cov),
                             "tag_whitelisted": R.whitelisted(rtype, sub, cov) if cov else False,
                             "value": _view(lv_), "pure_add": pure, "cov": tuple(cov)}
-                row_classes, forwards = [], []
+                row_classes, forwards, row_here = [], [], []
                 for sub, rows in per_sub.items():
                     kind = R.untagged_kind(wg.get(sub), wbg.get(sub), equal=same)
                     out = R.classify_group(rtype, sub, winner, kind, rows, masters, pos,
@@ -562,6 +902,7 @@ def analyse(order, visible, generated, tagger, *, meta=None, progress=None):
                         row_class[cls] += 1
                         row_reason[(cls, reason)] += 1
                         row_classes.append(cls)
+                        row_here.append([cls, reason, sub])
                         if cls in (R.FORWARD_TAGGED, R.FORWARD_A):
                             forwards.append({"sub": sub, "loser": loser, "class": cls, "reason": reason,
                                              "tags": rows[loser]["cov"], "base": bases[loser]})
@@ -570,8 +911,12 @@ def analyse(order, visible, generated, tagger, *, meta=None, progress=None):
                     final_reason[(top, "FROM_ROWS")] += 1
                 else:
                     top = R.KEPT
-                    final_reason[(R.KEPT, "WINNER_EQUAL_ONLY" if saw_equal else "NO_FIELD_DIFF_ITM_OF_BASE")] += 1
+                    empty = "WINNER_EQUAL_ONLY" if saw_equal else "NO_FIELD_DIFF_ITM_OF_BASE"
+                    final_reason[(R.KEPT, empty)] += 1
+                    row_here.append([R.KEPT, empty, ""])
                 final[top] += 1
+                records.append({"label": label, "type": rtype, "class": top, "forwards": len(forwards),
+                                "winner": meta[winner]["name"], "reasons": row_here})
                 if forwards:
                     plans.append({"rk": rk, "winner": winner, "holders": holders, "later_gen": later_gen,
                                   "forwards": forwards, "class": top})
@@ -583,7 +928,8 @@ def analyse(order, visible, generated, tagger, *, meta=None, progress=None):
             "record_reasons": {f"{k[0]}|{k[1]}": v for k, v in final_reason.items()},
             "row_classes": dict(row_class),
             "row_reasons": {f"{k[0]}|{k[1]}": v for k, v in row_reason.items()},
-            "plans": plans, "errors": errors, "meta": meta, "positions": pos, "masters": masters}
+            "plans": plans, "records": records, "errors": errors, "meta": meta, "positions": pos,
+            "masters": masters}
 
 
 # ---------------------------------------------------------------- families
@@ -614,6 +960,12 @@ def family_of(rtype, sub):
             continue
         return name
     return None
+
+
+def forwardable(rtype, sub):
+    """True when the writer can forward this subrecord group of a record type: a family primary or a
+    single-value subrecord (derived counters and header flags never are)."""
+    return bool(family_of(rtype, sub)) or sub in SINGLE_SUBS
 
 
 def _items(name, dsubs):
@@ -733,7 +1085,7 @@ def _template_blocks(subs, bit):
 
 def _decode_all(rec, owner_type):
     return [(tag.decode("latin-1"), decode_sub(rec["type"].decode(), tag.decode("latin-1"), payload,
-                                               rec["masters"], rec["own"], owner_type))
+                                               rec["masters"], rec["own"], owner_type, rec.get("strings")))
             for tag, payload in rec["subs"]]
 
 
@@ -743,7 +1095,7 @@ def _decode_all_for(rec, tags, owner_type):
         name = raw_tag.decode("latin-1")
         if name in tags:
             out.append((name, decode_sub(rec["type"].decode(), name, payload, rec["masters"], rec["own"],
-                                         owner_type)))
+                                         owner_type, rec.get("strings"))))
     return out
 
 
@@ -853,8 +1205,6 @@ class Worlds:
         rec = self.reader.record(base, rk)
         if rec["flags"] & DELETED:
             raise Skip("WORLD_DELETED")
-        if self.meta[base]["flags"] & 0x80 and any(t == b"FULL" for t, _ in rec["subs"]):
-            raise Skip("LOCALIZED_WINNER")
         # OFST (cell offsets of the whole worldspace) cannot hold for a patch that carries a few cells
         rec = {**rec, "subs": [(t, p) for t, p in rec["subs"] if t != b"OFST"]}
         dsubs = _decode_all(rec, self.owner_type)
@@ -879,8 +1229,8 @@ def build_record(plan, reader, meta, owner_type, positions, worlds=None):
     wrec = reader.record(base_pk, rk)
     if wrec["flags"] & DELETED:
         raise Skip("WINNER_DELETED")
-    if meta[base_pk]["flags"] & 0x80 and any(t in (b"FULL", b"DESC", b"SHRT") for t, _ in wrec["subs"]):
-        raise Skip("LOCALIZED_WINNER")  # string ids would be read from the patch's own (absent) tables
+    # A localized base: its lstrings are read from its own string tables and written inline (the patch
+    # is not localized); a table that cannot be found fails the record as LOCALIZED_STRINGS_NOT_FOUND.
     world = grid = None
     if rtype == "CELL":
         data = next((p for t, p in wrec["subs"] if t == b"DATA"), b"")
@@ -1010,10 +1360,69 @@ def _lvl_lists(cache, meta, pk):
     return cache[pk]
 
 
-def leveled_rows(plans, t11, meta, positions):
-    """Rows for leveled lists: T11's untagged rows plus tag-driven Relev/Delev.
+LVL_HEAD = (b"EDID", b"OBND", b"LVLD", b"LVLF", b"LVLG")  # the order lv.row_record writes them in
+LVL_FORWARD_A = frozenset({"EDID", "OBND", "LVLD", "LVLF", "LVLG", "LVLO", "MODL", "MODT", "MODC"})
 
-    Returns (rows, skipped, tagged) where `tagged` counts the rows the tags changed.
+
+def _lvl_apply_forward_a(row, record, fws, lists, positions, key, winner_entries):
+    """Untagged rule (a) on a leveled list: the winner carried an old value, so the group of the
+    losing plugin (the last one that changed it) replaces it. LLCT is derived and recounted; header
+    flags are the winner's. Returns True when a group was replaced."""
+    groups, changed = {}, False
+    for fw in fws:
+        if fw["sub"].startswith("~") or fw["sub"] in ("LLCT", "COED"):
+            continue
+        if fw["reason"] == "B_PURE_ADDITION":  # both sides changed: the loser's new entries are added, nothing replaced
+            if fw["sub"] != "LVLO":
+                raise Skip("LEVELED_FORWARD_" + fw["sub"])
+            lrec, brec = lists(fw["loser"])[key], lists(fw["base"])[key]
+            if lrec["problems"] or brec["problems"]:
+                raise Skip("LEVELED_" + (lrec["problems"] or brec["problems"])[0].replace(" ", "_").upper()[:40])
+            have = {(e[0], e[1], e[2]) for e in row["entries"]}
+            base = {(e[0], e[1], e[2]) for e in brec["entries"]}
+            for e in lrec["entries"]:
+                if (e[0], e[1], e[2]) not in have and (e[0], e[1], e[2]) not in base:
+                    row["entries"].append(e)
+                    have.add((e[0], e[1], e[2]))
+                    changed = True
+            continue
+        if fw["sub"] not in LVL_FORWARD_A:
+            raise Skip("LEVELED_FORWARD_" + fw["sub"])
+        best = groups.get(fw["sub"])
+        if best is None or positions[fw["loser"]] > positions[best]:
+            groups[fw["sub"]] = fw["loser"]
+    for sub, loser in groups.items():
+        lrec = lists(loser)[key]
+        if lrec["problems"]:
+            raise Skip("LEVELED_" + lrec["problems"][0].replace(" ", "_").upper()[:40])
+        tag = sub.encode()
+        if tag == b"LVLO":
+            keep = {(e[0], e[1], e[2]) for e in winner_entries}
+            extra = [e for e in row["entries"] if (e[0], e[1], e[2]) not in keep]  # T11's added entries
+            entries = list(lrec["entries"])
+            have = {(e[0], e[1], e[2]) for e in entries}
+            row["entries"] = entries + [e for e in extra if (e[0], e[1], e[2]) not in have]
+            changed = True
+            continue
+        new = next((p for t, p in lrec["subs"] if t == tag), None)
+        subs = [x for x in record["subs"] if x[0] != tag]
+        if new is not None:
+            at = next((i for i, (t, _p) in enumerate(subs) if t in LVL_HEAD and LVL_HEAD.index(t) > LVL_HEAD.index(tag)
+                       ), None) if tag in LVL_HEAD else None
+            subs.insert(len(subs) if at is None else at, (tag, new))
+        record["subs"] = subs
+        if tag == b"LVLG":
+            record["lvlg"] = lrec["lvlg"] if new is not None else None
+        changed = True
+    return changed
+
+
+def leveled_rows(plans, t11, meta, positions):
+    """Rows for leveled lists: T11's untagged rows, tag-driven Relev/Delev and untagged rule (a)
+    forwards (FORWARD_A: LVLO, LVLF, LVLD, LVLG, OBND, model fields; a forward that only holds the
+    derived LLCT writes the winner's record, so it is never dropped).
+
+    Returns (rows, skipped, tagged) where `tagged` counts the rows the tags or rule (a) changed.
     """
     rows = {r["key"]: r for r in t11["plan"]}
     skipped, cache, tagged = [], {}, 0
@@ -1024,7 +1433,8 @@ def leveled_rows(plans, t11, meta, positions):
         key = plan["rk"][:2]
         fws = [f for f in plan["forwards"] if f["class"] == R.FORWARD_TAGGED
                and {"Relev", "Delev"} & set(f["tags"])]
-        if not fws:
+        fws_a = [f for f in plan["forwards"] if f["class"] == R.FORWARD_A]
+        if not fws and not fws_a:
             continue
         winner = plan["winner"]
         try:
@@ -1039,7 +1449,14 @@ def leveled_rows(plans, t11, meta, positions):
                 row["entries"] = list(row["entries"])
             record = dict(row["record"])
             record["subs"] = list(record["subs"])
-            changed = False
+            changed = forced = False
+            if fws_a:
+                bad = next((r["problems"][0] for r in (wrec,) if r["problems"]), None)
+                if bad:
+                    raise Skip("LEVELED_" + bad.replace(" ", "_").upper()[:40])
+                changed |= _lvl_apply_forward_a(row, record, fws_a, lambda pk: _lvl_lists(cache, meta, pk)["lists"],
+                                                positions, key, wrec["entries"])
+                forced = True  # a forwarded row is always written (an LLCT-only forward is the winner's record)
             for fw in sorted({f["loser"] for f in fws}, key=positions.get):
                 mine = [f for f in fws if f["loser"] == fw]
                 tags = {t for f in mine for t in f["tags"]}
@@ -1074,15 +1491,15 @@ def leveled_rows(plans, t11, meta, positions):
                                 record["lvlg"] = lrec["lvlg"]
                             record["subs"] = [(t, new if t == tag else p) for t, p in record["subs"]]
                             changed = True
-            if not changed:
+            if not changed and not forced:
                 continue
             row["entries"].sort(key=lambda e: e[1])
             if len(row["entries"]) > lv.MAX_ENTRIES:
                 raise Skip(f"LEVELED_OVER_{lv.MAX_ENTRIES}_ENTRIES")
             row["record"] = record
-            row["tag_driven"] = True
+            row["tag_driven"] = changed
             rows[key] = row
-            tagged += 1
+            tagged += bool(changed)
         except Skip as exc:
             skipped.append({"record": f"{rtype.decode()} {key[0]}:{key[1]:06X}", "winner": meta[winner]["name"],
                             "reason": exc.reason})
@@ -1391,12 +1808,20 @@ def run(order, visible, generated, tagger, *, meta=None, progress=None):
         item["masters_set"] = frozenset(m.casefold() for m in item["masters"])
     owner_type = type_lookup(meta)
     items, skipped, reasons, applied_rows, notes = [], [], collections.Counter(), collections.Counter(), []
+    no_change = []  # labels the build verified as semantically equal to the winner (T12e)
     with Reader(meta) as reader:
         worlds = Worlds(meta, positions, reader, owner_type)
         for plan in analysis["plans"]:
             if plan["rk"][2] in LVL_TYPES:
                 continue
             rtype = plan["rk"][2].decode()
+            if rtype not in LAYOUT and not any(forwardable(rtype, f["sub"]) for f in plan["forwards"]):
+                # no whitelisted group of this type can be written: the record stays as the winner has it
+                reasons[f"NO_WHITELISTED_GROUP:{rtype}"] += 1
+                skipped.append({"record": f"{rtype} {plan['rk'][0]}:{plan['rk'][1]:06X}",
+                                "winner": meta[plan["winner"]]["name"],
+                                "reason": f"NO_WHITELISTED_GROUP:{rtype}", "class": R.KEPT})
+                continue
             try:
                 built = build_record(plan, reader, meta, owner_type, positions, worlds)
             except Skip as exc:
@@ -1412,6 +1837,7 @@ def run(order, visible, generated, tagger, *, meta=None, progress=None):
             notes.extend({"record": f"{rtype} {plan['rk'][0]}:{plan['rk'][1]:06X}", **n} for n in built["notes"])
             if built["unchanged"]:
                 reasons["NO_CHANGE"] += 1
+                no_change.append(f"{rtype} {plan['rk'][0]}:{plan['rk'][1]:06X}")
                 continue
             items.append(("rec", built))
             for row in built["applied"]:
@@ -1424,7 +1850,8 @@ def run(order, visible, generated, tagger, *, meta=None, progress=None):
     parts, dropped = partition(items, order, visible)
     skipped.extend(dropped)
     return {"analysis": analysis, "items": items, "parts": parts, "skipped": skipped,
-            "skip_reasons": dict(reasons), "group_notes": notes, "applied_rows": dict(applied_rows),
+            "skip_reasons": dict(reasons), "no_change": no_change, "group_notes": notes,
+            "applied_rows": dict(applied_rows),
             "leveled": {"t11_records": len(t11["plan"]),
                         "t11_entries": sum(r["added"] for r in t11["plan"]),
                         "records": len(lvl), "tag_driven_records": lvl_tagged,
@@ -1459,9 +1886,22 @@ def rules_digest():
     blob = json.dumps({"version": VERSION, "leveled": lv.VERSION, "whitelist": R.WHITELIST_TAGS,
                        "facts": B.TAG_FACTS, "layout": LAYOUT, "order": ORDER,
                        "normalize": NORMALIZE_ARRAYS, "sorted": SORTED_ARRAYS, "families": FAMILIES,
-                       "singles": SINGLE_SUBS},
+                       "singles": SINGLE_SUBS, "ctda": CTDA_FUNCTIONS, "vats": VATS_FORMID_PARAMS,
+                       "lvl_forward_a": LVL_FORWARD_A},
                       sort_keys=True, default=lambda o: sorted(o) if isinstance(o, (set, frozenset)) else str(o))
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()
+
+
+def string_files(plugin_path):
+    """The STRINGS, DLSTRINGS and ILSTRINGS tables that sit beside a plugin (Strings/<name>_<language>.*)."""
+    plugin = Path(plugin_path)
+    stem = plugin.stem.casefold() + "_"
+    try:
+        folders = [f for f in plugin.parent.iterdir() if f.name.casefold() == "strings" and f.is_dir()]
+        return sorted(f for folder in folders for f in folder.iterdir()
+                      if f.stem.casefold().startswith(stem) and f.suffix.casefold() in (".strings", ".dlstrings", ".ilstrings"))
+    except OSError:
+        return []
 
 
 # Plugins the LOD tools generate. The patch takes them as bases, so a patch rebuilt only because of
@@ -1487,6 +1927,10 @@ def fingerprint(order, visible, masterlist_sha=None, switch=True, cache=None, sk
             continue
         used.add(str(item["path"]))
         rows.append([name, lv._plugin_sha(item["path"], cache)])
+        # the string tables beside a plugin are inputs too: a localized base is written with its strings inline
+        for table in string_files(item["path"]):
+            used.add(str(table))
+            rows.append([f"{name}/{table.name}", lv._plugin_sha(table, cache)])
     if cache is not None:
         for stale in [k for k in cache if k not in used]:
             del cache[stale]

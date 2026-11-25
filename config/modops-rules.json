@@ -3,6 +3,10 @@
   "translation_mod": "CHT - Updated Mod Translations 20260925",
   "keep_disabled": [],
   "fomod_choices": {
+    "1439:9861": [
+      "Force / Realistic",
+      "Ragdolls / Cretures Only"
+    ],
     "89496:807132": [
       "Body Types / Female Body Type / CBBE 3BA",
       "Body Types / Male Body Type / HIMBO",

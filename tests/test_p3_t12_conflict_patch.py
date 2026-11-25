@@ -3,6 +3,7 @@
 Every rule and every subrecord layout is exercised with synthetic plugins: each test writes real
 plugin bytes, runs the production analysis and writer, re-parses the written plugin and checks it.
 """
+import collections
 import json
 import struct
 import unittest
@@ -169,6 +170,27 @@ class Forwarding(Env, unittest.TestCase):
         path, _i, _d = self.written(result, order, visible)
         subs = self.read_back(path)[("skyrim.esm", 0x800, b"ARMO")]
         self.assertEqual([self.sky_key(0x900), self.sky_key(0x901)], self.keys(subs, "KWDA"))
+
+    def test_analysis_records_agree_with_classes_and_the_run_labels(self):
+        """P3-T12e: analyse()['records'] is one entry per conflict record, its classes equal `classes`,
+        and the labels match the labels of the written records and the build skips."""
+        import modops_conflict_report as RP
+        result, _order, _visible = self.three(
+            [group_of("ARMO", [armo(0x800, "Base", [0x900])])],
+            [group_of("ARMO", [armo(0x800, "Base", [0x900, 0x901])])],
+            [group_of("ARMO", [armo(0x800, "Base", [0x900])])], {})
+        analysis = result["analysis"]
+        records = analysis["records"]
+        self.assertEqual(len(records), analysis["conflict_records"] - len(analysis["errors"]))
+        self.assertEqual(analysis["classes"], dict(collections.Counter(r["class"] for r in records)))
+        label = "ARMO skyrim.esm:000800"
+        self.assertEqual([label], [r["label"] for r in records])
+        self.assertEqual(len(analysis["plans"][0]["forwards"]), records[0]["forwards"])
+        self.assertEqual(label, RP.label_of("ARMO", "skyrim.esm", 0x800))
+        self.assertTrue(RP.written_labels(result["parts"]) <= {r["label"] for r in records})
+        self.assertIn(label, RP.written_labels(result["parts"]))
+        self.assertTrue(result["no_change"] == [] or all(l in {r["label"] for r in records}
+                                                        for l in result["no_change"]))
 
     def test_pure_addition_is_added_to_the_winners_set(self):
         result, order, visible = self.three(
@@ -358,7 +380,7 @@ class Forwarding(Env, unittest.TestCase):
                                                   masters=[SKY], localized=True)})
         result, _o, _v = self.execute(["ModB", "ModA"], ["A.esp", "B.esp"], {"a.esp": {"Keywords"}})
         self.assertEqual([], result["items"])
-        self.assertEqual("LOCALIZED_WINNER", result["skipped"][0]["reason"])
+        self.assertEqual("LOCALIZED_STRINGS_NOT_FOUND", result["skipped"][0]["reason"])  # T12h: no table next to B.esp
 
 
 class Lists(Env, unittest.TestCase):

@@ -1,0 +1,15 @@
+[11/25/2026 - 08:06:23PM] Papyrus log opened (PC)
+[11/25/2026 - 08:06:23PM] Update budget: 1.200000ms (Extra tasklet budget: 1.200000ms, Load screen budget: 500.000000ms)
+[11/25/2026 - 08:06:23PM] Memory page: 128 (min) 512 (max) 153600 (max total)
+[11/25/2026 - 08:06:23PM] warning: Failed to load script order file - initial load time may be slow
+[11/25/2026 - 08:06:26PM] Cannot open store for class "nwsfollowercontrollerscript", missing file?
+[11/25/2026 - 08:06:26PM] Cannot open store for class "fishingpreviewquestscript", missing file?
+[11/25/2026 - 08:06:26PM] Cannot open store for class "CreshawDaggerSetBonusScript", missing file?
+[11/25/2026 - 08:06:27PM] Cannot open store for class "TIF__04108649", missing file?
+[11/25/2026 - 08:06:27PM] error: Script TIF__04108649 cannot be bound to topic info 15108649 on <nullptr quest> because the script does not exist or is not currently loaded
+[11/25/2026 - 08:06:27PM] Cannot open store for class "MAG_BleedingVisual_Script", missing file?
+[11/25/2026 - 08:06:27PM] Cannot open store for class "mag_powerexplosion_script", missing file?
+[11/25/2026 - 08:06:27PM] Cannot open store for class "mag_powercooldownend_script", missing file?
+[11/25/2026 - 08:06:28PM] Cannot open store for class "MAG_JourneymanDistribution_Script", missing file?
+[11/25/2026 - 08:06:28PM] error: Script MAG_JourneymanDistribution_Script cannot be bound to MAG_JourneymanControllerQuest (FE070803) because the script does not exist or is not currently loaded
+[11/25/2026 - 08:06:28PM] Cannot open store for class "MAG_GoHomeBear_Script", missing file?
