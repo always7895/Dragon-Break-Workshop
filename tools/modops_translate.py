@@ -308,7 +308,8 @@ def read_plugin_text(path):
     (inline string) or an int (string ID of a localized plugin). Headers are walked linearly:
     top-level groups of types without text are skipped by their declared size.
     """
-    result = {"masters": [], "localized": False, "records": set(), "texts": [], "errors": []}
+    result = {"masters": [], "localized": False, "records": set(), "texts": [], "errors": [],
+              "edids": {}}
     try:
         _open_plugin(path, lambda mm, size: _walk(mm, size, path, result))
     except (OSError, ValueError, struct.error, zlib.error) as exc:
@@ -350,6 +351,8 @@ def _walk(mm, size, path, result):
         try:
             body = _record_body(mm, pos, end, flags)
             for sub, payload in iter_subrecords(body):
+                if sub == b"EDID":
+                    result["edids"][(origin, form_id & 0xFFFFFF)] = payload.split(b"\0", 1)[0]
                 if sub not in wanted:
                     continue
                 name = sub.decode()
@@ -1502,6 +1505,11 @@ def scan_profile(ctx, extra=(), extra_resources=(), *, validated_targets=None):
     # already translated. They are not runtime gaps, but must be rebuilt on
     # the next go so the previous successful translations are not lost.
     sc.refill_gaps = []
+    # Winning-string classes per source plugin (casefolded name), fill records
+    # attributed to the plugin they copy: the offline counter reads this.
+    sc.plugin_classes = defaultdict(lambda: defaultdict(int))
+    # The ID and OTHER texts themselves (identifiers, symbols), for the explicit kept list.
+    sc.plugin_nonprose = defaultdict(list)
 
     def source_gap(plugin, position, origin, object_id, rtype, sub, n, value,
                    text, cls, strings_file):
@@ -1583,6 +1591,11 @@ def scan_profile(ctx, extra=(), extra_resources=(), *, validated_targets=None):
                     plugin, position, origin, object_id, rtype, sub, n,
                     value, text, cls, source)
             target.count("plugin_text", cls)
+            sc.plugin_classes[current_gap["plugin"].casefold()][cls] += 1
+            if cls in ("ID", "OTHER"):
+                sc.plugin_nonprose[current_gap["plugin"].casefold()].append(
+                    {"plugin": current_gap["plugin"], "formid": current_gap["formid"],
+                     "record": rtype, "subrecord": sub, "class": cls, "text": text})
             if cls in ("EN", "CHS"):
                 target.sample(current_gap["plugin"], current_gap["formid"],
                               rtype, sub, text, source)
@@ -1831,7 +1844,7 @@ def _decoded_copy(sc, copy):
         return copy
     record = read_plugin_text(copy["path"])
     owner = None if copy["mod"] == GAME_LABEL else copy["mod"]
-    texts, counts = {}, defaultdict(int)
+    texts, counts, meta = {}, defaultdict(int), {}
     for origin, object_id, _rtype, sub, n, value in record["texts"]:
         if isinstance(value, int):
             raw, _source = sc.strings.lookup(copy["name"], value, strings_kind(_rtype, sub), owner)
@@ -1842,8 +1855,9 @@ def _decoded_copy(sc, copy):
         text = decode_text(raw)
         cls = classify_source(text)
         texts[(origin, object_id, sub, n)] = (cls, text)
+        meta[(origin, object_id, sub, n)] = (_rtype, record.get("edids", {}).get((origin, object_id)))
         counts[cls] += 1
-    copy.update(record=record, texts=texts, cht=counts["CHT"], en=counts["EN"])
+    copy.update(record=record, texts=texts, meta=meta, cht=counts["CHT"], en=counts["EN"])
     return copy
 
 
@@ -1993,6 +2007,50 @@ def harvest_dictionary(sc):
             conflicts[en] = dict(sorted(options.items(), key=lambda kv: (-kv[1], kv[0])))
     return {"entries": entries, "conflicts": conflicts, "sources": dict(sorted(stats.items())),
             "pairs_total": sum(len(v) for v in pairs.values())}
+
+
+def harvest_positional(sc):
+    """Old translated text carried onto the current original, field by field.
+
+    {(plugin, origin, object_id, subrecord, n): (EN, CHT)} for every plugin shipped by two or more
+    providers where a translated copy (more CHT text than the base copy, as in fit_table) holds
+    Chinese text at a field whose record still exists in the base with English text. Harvest by
+    FormID and subrecord survives an EN text that changed between versions, and an EN text that
+    has two different translations elsewhere (which harvest_dictionary drops as a conflict).
+    The field must have the same record type and the same EDID in the base and the old copy (a
+    compacted or reused FormID is skipped). Simplified Chinese is converted to the Taiwan form
+    first (Mainland wording already in Traditional characters is not changed); the result must be
+    Traditional Chinese and carry the same placeholders and the same digit sequence as the source.
+    A later (higher priority) translation copy wins a disagreement.
+    """
+    found = {}
+    if not hasattr(sc, "cache"):  # a hand-built scan without plugin copies has nothing to harvest
+        return found
+    for chain in plugin_copies(sc).values():
+        copies = [_decoded_copy(sc, copy) for copy in chain if copy["mod"] != FILL_MOD]
+        if len(copies) < 2:
+            continue
+        base = min(copies, key=lambda c: (c["cht"], c["priority"]))
+        for copy in sorted(copies, key=lambda c: c["priority"]):
+            if copy is base or copy["cht"] <= base["cht"]:
+                continue
+            for field, (cls, text) in copy["texts"].items():
+                if cls not in ("CHT", "CHS"):
+                    continue
+                source = base["texts"].get(field)
+                if source is None or source[0] != "EN":
+                    continue
+                rtype, edid = base["meta"].get(field, (None, None))
+                old_rtype, old_edid = copy["meta"].get(field, (None, None))
+                if rtype is None or rtype != old_rtype or not edid or edid != old_edid:
+                    continue
+                target = text if cls == "CHT" else _s2twp_output(text)
+                if classify(target) != "CHT" or _placeholders(source[1]) != _placeholders(target):
+                    continue
+                if re.findall(r"\d+", source[1]) != re.findall(r"\d+", target):
+                    continue
+                found[(base["name"].casefold(), rtype, *field)] = (source[1], target)
+    return found
 
 
 # ---------------------------------------------------------------- fill plugin
@@ -2490,7 +2548,9 @@ def _fill_one(plugin, items, record_winners, *, load_order=(),
                                  if i is not None)
             for (sub, n), (_index, gap, target) in wanted[key].items():
                 source = gap["text"]
-                if _verified_target_pair(source, target, dictionary or {}):
+                if _verified_target_pair(
+                        source, target,
+                        {source: target} if gap.get("positional") else dictionary or {}):
                     out["validated_targets"][(key[0], key[1], sub, n)] = (
                         source, target)
             for (sub, n), pair in localized_targets.items():
@@ -2958,9 +3018,16 @@ def build_cht_fill(ctx, dictionary, out_path, scan=None):
             candidates[key] = (index, gap)
     for key, gap in source_overrides.items():
         candidates.setdefault(key, (None, gap))
+    positional = harvest_positional(sc)
     for index, gap in candidates.values():
         cht = usable.get(gap["text"])
         if cht is None:
+            hit = positional.get((gap["plugin"].casefold(), gap["record"], gap["origin"], gap["object_id"],
+                                  gap["subrecord"], gap["n"]))
+            if hit and hit[0] == gap["text"] and gap.get("string_id") is None:
+                # An old translated copy of this very field; the pair is its own authority.
+                by_plugin[gap["parsed"]].append((index, {**gap, "positional": True}, hit[1]))
+                continue
             if index is not None:
                 skipped["no_dictionary_entry"] += 1
         elif (sc.parsed[gap["parsed"]]["record"]["localized"] and
@@ -3408,26 +3475,28 @@ def _script_font_only_source(text):
     return letters
 
 
-def keep_source_text(text, *, english_words=()):
-    """Source-only exception; known official/dictionary English is not a code."""
+def keep_source_reason(text, *, english_words=()):
+    """Why a source text may stay byte-identical, or None when it must be translated."""
     if _script_font_only_source(text):
-        return True
+        return "cipher script text (Dwemer, Daedric, Falmer, Dragon or mage font)"
     if not isinstance(text, str):
-        return False
-    if _keep_source_bracket_token(text) or _keep_source_book_punctuation(text):
-        return True
+        return None
+    if _keep_source_bracket_token(text):
+        return "technical id (animation or keyword tag)"
+    if _keep_source_book_punctuation(text):
+        return "format token (book markup around punctuation only)"
     visible = _GLOSSARY_HIDDEN.sub(" ", text).strip()
     if (not visible or len("".join(visible.split())) > 12 or
             not re.fullmatch(r"[A-Za-z0-9]+(?:[ \t-]+[A-Za-z0-9]+)*", visible)):
-        return False
+        return None
     if visible in _KEEP_SOURCE_COMPOUND_CODES:
-        return True
+        return "technical id (body mesh code)"
     if (len(visible) == 1 and visible.isupper() or
             re.fullmatch(r"[IVXLCDM]{1,7}", visible)):
-        return True
+        return "format token (single letter or roman numeral)"
     words = re.findall(r"[A-Za-z]+", visible)
     if any(len(word) > 1 and word.islower() for word in words):
-        return False
+        return None
     ordinary = _keep_source_dictionary_words()
     corpus = (english_words if isinstance(english_words, (set, frozenset))
               else frozenset(word.casefold() for word in english_words
@@ -3436,19 +3505,26 @@ def keep_source_text(text, *, english_words=()):
     if any(word not in known_codes and
            (word.casefold() in ordinary or word.casefold() in corpus)
            for word in words):
-        return False
+        return None
     # With no corpus, common all-caps UI words must fail closed. A short
     # consonant acronym, digit-bearing code or reviewed live code may remain.
     coded = bool(re.search(r"[0-9-]", visible))
-    return all(word in known_codes
-               or (word.isupper() and
-                   (len(word) <= 2 or
-                    (len(word) <= 4 and
-                     (coded or not any(c in "AEIOUY" for c in word)))))
-               or (sum(char.isupper() for char in word) >= 3
-                   and any(char.islower() for char in word)
-                   and re.fullmatch(r"(?:[A-Z][a-z]?){3,6}", word))
-               for word in words)
+    if all(word in known_codes
+           or (word.isupper() and
+               (len(word) <= 2 or
+                (len(word) <= 4 and
+                 (coded or not any(c in "AEIOUY" for c in word)))))
+           or (sum(char.isupper() for char in word) >= 3
+               and any(char.islower() for char in word)
+               and re.fullmatch(r"(?:[A-Z][a-z]?){3,6}", word))
+           for word in words):
+        return "technical id (acronym or product code)"
+    return None
+
+
+def keep_source_text(text, *, english_words=()):
+    """Source-only exception; known official/dictionary English is not a code."""
+    return keep_source_reason(text, english_words=english_words) is not None
 
 
 def protected_only_source(text, *, english_words=()):
@@ -3863,15 +3939,17 @@ def cht_todo(sc, filled=(), dictionary=None, *, excluded_texts=(),
     filled = set(filled)
     excluded_texts = set(excluded_texts)
     excluded, surfaces, mod_surfaces = defaultdict(int), defaultdict(int), defaultdict(lambda: defaultdict(int))
-    kept_source = defaultdict(int)
+    kept_source, kept_where = defaultdict(int), {}
     mods = defaultdict(dict)
     for index, gap in enumerate(sc.gaps):
         if index in filled:
             continue
         if gap["class"] not in ("EN", "CHS"):
             continue
-        if keep_source_text(gap["text"], english_words=english_words):
+        reason = keep_source_reason(gap["text"], english_words=english_words)
+        if reason:
             kept_source[gap["text"]] += 1
+            kept_where.setdefault(gap["text"], {"mods": set(), "reason": reason})["mods"].add(gap["mod"])
             continue
         if gap["text"] in excluded_texts:
             excluded[gap["text"]] += 1
@@ -3900,7 +3978,98 @@ def cht_todo(sc, filled=(), dictionary=None, *, excluded_texts=(),
             "excluded": {"strings": sum(excluded.values()), "unique": len(excluded)},
             "kept_source": {"strings": sum(kept_source.values()),
                             "unique": len(kept_source)},
+            "kept_source_entries": [{"text": text, "count": kept_source[text],
+                                     "reason": kept_where[text]["reason"],
+                                     "mods": sorted(kept_where[text]["mods"])}
+                                    for text in sorted(kept_source)],
             "mods": rows}
+
+
+STALE_RECEIPT = "modops-cht-stale.json"
+STALE_ERRORS = []  # receipt read errors of the current process, reported in the fill summary
+
+
+def stale_plugins(profile_dir):
+    """Plugin names that go moved below their original (the profile's modops-cht-stale.json receipt)."""
+    path = Path(profile_dir) / STALE_RECEIPT
+    if not path.is_file():
+        return []
+    try:
+        mods = json.loads(path.read_text(encoding="utf-8-sig")).get("mods", {})
+        return sorted({row["plugin"] for mod in mods.values() for row in mod.get("plugins", ())
+                       if isinstance(row, dict) and isinstance(row.get("plugin"), str)},
+                      key=str.casefold)
+    except (OSError, ValueError, AttributeError) as exc:
+        STALE_ERRORS.append(f"{STALE_RECEIPT}: {type(exc).__name__}: {exc}")
+        return []
+
+
+def stale_english_counts(sc, plugins, *, english_words=()):
+    """Player-visible winning strings of `plugins` that are still English, per plugin.
+
+    Works on a scan that already includes the fill (the installed one, or a simulated one with its
+    validated targets). Counts the same text surface as the fill: the plugin subrecords the scanner
+    knows (FULL, DESC, NNAM, dialogue and so on). Every English string is either `left` (needs a
+    translation) or on the explicit `kept` list with its reason: keep_source_text exceptions and
+    editor-style identifiers. `other` is text with no translatable letters (numbers, symbols) and is
+    not English. The English after the fill is left + kept; it equals the kept list when left is 0.
+    Interface and MCM files are not plugin-bound, so they are counted by the todo, not here.
+    """
+    wanted = {name.casefold(): name for name in plugins}
+    keys = ("total", "CHT", "left", "left_chs", "kept", "identifiers", "other")
+    rows = {name: dict.fromkeys(keys, 0) for name in wanted.values()}
+    kept, left, other = [], [], []
+    for key, classes in sc.plugin_classes.items():
+        if key in wanted:
+            row = rows[wanted[key]]
+            row["total"] = sum(classes.values())
+            row["CHT"] = classes.get("CHT", 0)
+    for key, items in sc.plugin_nonprose.items():
+        if key not in wanted:
+            continue
+        row = rows[wanted[key]]
+        for item in items:
+            if item["class"] == "ID":
+                row["identifiers"] += 1
+                kept.append({**item, "reason": "editor-style identifier (technical id, not prose)"})
+            else:
+                row["other"] += 1
+                other.append(item)
+    for gap in sc.gaps:
+        name = wanted.get(gap["plugin"].casefold()) if gap["surface"] == "plugin_text" else None
+        if name is None or gap["class"] not in ("EN", "CHS"):
+            continue
+        reason = keep_source_reason(gap["text"], english_words=english_words)
+        item = {"plugin": name, "formid": gap["formid"], "record": gap["record"],
+                "subrecord": gap["subrecord"], "class": gap["class"], "text": gap["text"]}
+        if reason:
+            rows[name]["kept"] += 1
+            kept.append({**item, "reason": reason})
+        else:
+            rows[name]["left"] += 1
+            rows[name]["left_chs"] += gap["class"] == "CHS"
+            left.append(item)
+    totals = {k: sum(r[k] for r in rows.values()) for k in keys}
+    totals["english_after"] = totals["left"] + totals["kept"] + totals["identifiers"]
+    return {"plugins": dict(sorted(rows.items(), key=lambda kv: kv[0].casefold())), "totals": totals,
+            "kept": kept, "left": left, "other": other}
+
+
+def stale_report(ctx, dictionary_path=None, plugins=None):
+    """Read-only counter for the installed profile: English left in the stale-CHT plugins after the
+    installed fill. Rebuilds the fill's validated targets like cht_pipeline does, writes nothing."""
+    if dictionary_path:
+        hand_path = Path(dictionary_path)
+    else:  # the same choice generate_cht_fill makes: the profile's learned dictionary first
+        hand_path = ctx.profile_dir / "modops-translate-dictionary.json"  # modops_model_translate.LEARNED_FILE
+        if not hand_path.is_file():
+            hand_path = Path(__file__).resolve().parents[1] / "config" / "cht-dictionary.json"
+    source_scan = scan_profile(ctx)
+    merged = merge_dictionary(load_dictionary(hand_path), harvest_dictionary(source_scan)["entries"])
+    usable, _rejected = _usable_fill_dictionary(source_scan, merged)
+    targets = _validated_installed_fill_targets(source_scan, usable)
+    sc = scan_profile(ctx, validated_targets=targets) if any(targets.values()) else source_scan
+    return stale_english_counts(sc, stale_plugins(ctx.profile_dir) if plugins is None else plugins)
 
 
 def cht_pipeline_inputs(ctx, dictionary_path=None, scan=None, *, excluded_texts=()):
@@ -3986,6 +4155,15 @@ def cht_pipeline(ctx, out_dir, dictionary_path=None, *, excluded_texts=()):
         "fit": {"rows": len(fits), "match": sum(1 for r in fits if r["fit"] == "MATCH"),
                 "stale": sum(1 for r in fits if r["fit"] == "STALE"),
                 "unknown": sum(1 for r in fits if r["fit"] == "UNKNOWN")}}
+
+    del STALE_ERRORS[:]
+    stale = stale_plugins(ctx.profile_dir)
+    if STALE_ERRORS:
+        summary["stale_cht_error"] = list(STALE_ERRORS)
+    if stale:
+        counts = stale_english_counts(after, stale)
+        summary["stale_cht"] = {"plugins": counts["plugins"], "totals": counts["totals"],
+                                "kept": counts["kept"], "left": counts["left"][:200]}
 
     def dump(name, data):
         (out_dir / name).write_text(json.dumps(data, ensure_ascii=False, indent=2, sort_keys=False) + "\n",
@@ -4081,7 +4259,22 @@ def main(argv=None):
                         help="also harvest the dictionary, build the fill plugin(s) and cht-todo.json here")
     parser.add_argument("--dictionary", default=None,
                         help="hand dictionary (default: config/cht-dictionary.json)")
+    parser.add_argument("--stale-report", action="store_true",
+                        help="read-only: count the English left in the stale-CHT plugins (prints JSON, "
+                             "writes stale-english.json to --out when given); nothing else is written")
     args = parser.parse_args(argv)
+    if args.stale_report:
+        import modops
+        report = stale_report(modops.Context(args), args.dictionary)
+        text = json.dumps(report, ensure_ascii=False, indent=2) + "\n"
+        if args.out:
+            Path(args.out).mkdir(parents=True, exist_ok=True)
+            (Path(args.out) / "stale-english.json").write_text(text, encoding="utf-8", newline="\n")
+        t = report["totals"]
+        print(f"[translate] stale plugins: {t['total']} strings, {t['CHT']} CHT, "
+              f"{t['english_after']} English after the fill ({t['kept']} kept source, {t['identifiers']} "
+              f"identifiers, {t['left']} left: {t['left'] - t['left_chs']} EN, {t['left_chs']} CHS)")
+        return 0
     code = run(args, out_dir=args.out)
     if args.fill_dir:
         import modops

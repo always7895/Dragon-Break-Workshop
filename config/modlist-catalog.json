@@ -20736,17 +20736,6 @@
      "status": "Required integration selection; OPTIONAL archive excluded from MAIN-only candidate count.",
      "light": null,
      "counted_in_60": false
-    },
-    {
-     "name": "Environs - Hroggars House - Spaghettis Morthal Patch.esp",
-     "modid": 83457,
-     "fileid": 530410,
-     "file_name": "Environs - Hroggar's House - Patch Collection-83457-2-0-6-1723355750.7z",
-     "file_category": "OPTIONAL",
-     "source_url": "https://www.nexusmods.com/skyrimspecialedition/mods/83457?tab=files",
-     "status": "Required integration selection; OPTIONAL archive excluded from MAIN-only candidate count.",
-     "light": null,
-     "counted_in_60": false
     }
    ],
    "selection_notes": [],
@@ -56419,8 +56408,7 @@
    "archive_size_bytes": 1048678,
    "plugins": [
     "Environs - Hroggars House - Lux Orbis Patch.esp",
-    "Environs - Hroggars House - Lux Patch.esp",
-    "Environs - Hroggars House - Spaghettis Morthal Patch.esp"
+    "Environs - Hroggars House - Lux Patch.esp"
    ],
    "light": null,
    "category": "4 Lighting, weather, water, sky",
@@ -56436,7 +56424,7 @@
    "cht": null,
    "variants": {},
    "runtime_evidence": "No DLL; plugin-only compatibility patches. Plugin names verified against the T27 Nexus file index; installed by plugin-name FOMOD selection (rules fomod_plugins).",
-   "why": "Compatibility patches the catalogue required but never installed (T33 audit G5): Environs - Hroggars House - Lux Orbis Patch.esp, Environs - Hroggars House - Lux Patch.esp, Environs - Hroggars House - Spaghettis Morthal Patch.esp.",
+   "why": "Compatibility patches the catalogue required but never installed (T33 audit G5): Environs - Hroggars House - Lux Orbis Patch.esp, Environs - Hroggars House - Lux Patch.esp.",
    "sources": [
     "https://www.nexusmods.com/skyrimspecialedition/mods/83457",
     "https://www.nexusmods.com/skyrimspecialedition/mods/83457?tab=files&file_id=530410"

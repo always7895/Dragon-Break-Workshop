@@ -238,6 +238,34 @@ def _wait_process_exit(proc, timeout_seconds):
     return proc.poll() is not None
 
 
+def set_aside_old_log(log_path):
+    """Move a previous session's log (plain path only) to `<stem>.prev<ext>`, failing closed.
+
+    Only the newest aside log is kept (older `<stem>.prev*<ext>` files are deleted first, so
+    names never collide or pile up). If the old log still exists after a failed rename it could
+    confirm this run, so LOG_NOT_SET_ASIDE is raised. Returns the aside path or "".
+    """
+    if not isinstance(log_path, (str, os.PathLike)) or not str(log_path):
+        return ""
+    path = Path(log_path)
+    if not path.is_file():
+        return ""
+    aside = path.with_name(f"{path.stem}.prev{path.suffix}")
+    for old in path.parent.glob(f"{path.stem}.prev*{path.suffix}"):
+        if old != aside:
+            try:
+                old.unlink()
+            except OSError:
+                pass  # a locked older aside log must not block this run
+    try:
+        os.replace(path, aside)
+        return str(aside)
+    except OSError as exc:
+        if path.exists():
+            raise AutogenError(f"LOG_NOT_SET_ASIDE: {path}: {type(exc).__name__}") from exc
+        return ""
+
+
 def run_gui_tool(hooks, tool, *, evidence_path):
     """Run one GUI generator end to end.
 
@@ -255,6 +283,7 @@ def run_gui_tool(hooks, tool, *, evidence_path):
         evidence["guard"] = guard(hooks, label, idle_wait_seconds=int(tool.get("idle_wait_seconds", 0)))
         if hooks.launch is None:
             raise AutogenError(f"NO_LAUNCHER: {label}")
+        evidence["old_log"] = set_aside_old_log(tool.get("log_path"))
         proc = hooks.launch(tool["exe"], list(tool.get("args", [])))
         base = {"process": tool.get("process", ""), "title_regex": tool.get("title_regex", ""),
                 "timeout": int(tool.get("ui_timeout_seconds", 120))}

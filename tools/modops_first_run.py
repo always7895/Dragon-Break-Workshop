@@ -83,14 +83,28 @@ def install(ctx):
             saved = json.loads(receipt.read_text(encoding="utf-8"))
         except (OSError, ValueError) as exc:
             raise FirstRunError("invalid first-run receipt") from exc
-        if (saved.get("schema") != SCHEMA or
-                saved.get("dll_sha256") != policy["dll_sha256"] or
-                saved.get("name") != MOD_NAME or
-                not target.is_file() or sha256(target) != policy["dll_sha256"]):
+        if (not isinstance(saved, dict) or saved.get("schema") != SCHEMA or
+                saved.get("name") != MOD_NAME or not target.is_file()):
             raise FirstRunError("existing first-run mod modified; refusing overwrite")
-        return {"status": "EXACT", "path": str(target),
+        on_disk = sha256(target)
+        if saved.get("dll_sha256") == policy["dll_sha256"] and on_disk == policy["dll_sha256"]:
+            return {"status": "EXACT", "path": str(target),
+                    "sha256": policy["dll_sha256"]}
+        # Upgrade only an unmodified older component: the DLL must still match the
+        # receipt's own digest (or already be the new pin after an interrupted upgrade).
+        if on_disk not in (saved.get("dll_sha256"), policy["dll_sha256"]):
+            raise FirstRunError("existing first-run mod modified; refusing overwrite")
+        _write_component(target, receipt, policy)
+        return {"status": "UPGRADED", "path": str(target),
                 "sha256": policy["dll_sha256"]}
     folder.mkdir(parents=True, exist_ok=False)
+    _write_component(target, receipt, policy)
+    return {"status": "INSTALLED", "path": str(target),
+            "sha256": policy["dll_sha256"]}
+
+
+def _write_component(target, receipt, policy):
+    """Write the pinned DLL, verify it, then the receipt; each write is atomic."""
     atomic_replace_bytes(target, DLL.read_bytes(), make_parents=True, durable=True)
     if sha256(target) != policy["dll_sha256"]:
         raise FirstRunError("first-run installed DLL verification failed")
@@ -102,5 +116,3 @@ def install(ctx):
     atomic_replace_bytes(receipt,
                          (json.dumps(saved, sort_keys=True, indent=2) + "\n").encode("utf-8"),
                          make_parents=True, durable=True)
-    return {"status": "INSTALLED", "path": str(target),
-            "sha256": policy["dll_sha256"]}

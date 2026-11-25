@@ -84,7 +84,7 @@ class LodChainTests(FakeMO2, unittest.TestCase):
                 out.mkdir(parents=True, exist_ok=True)
                 (out / "out.bin").write_bytes(name.encode())
                 key = Path(exe).stem.lower()
-                logs[str(Path(exe).parent / ag.DEFAULT_TOOLS[key]["log"])] = "Done\n"
+                logs[str(Path(exe).parent / ag.DEFAULT_TOOLS[key]["log"])] = "Done\nTexGen completed successfully\nDynDOLOD completed successfully\n"
             return _t35.FakeProc(clock=self.clock)
 
         hooks.launch = launch

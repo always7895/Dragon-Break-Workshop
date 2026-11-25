@@ -56,6 +56,41 @@ class NormalFirstRunSmoke(FakeMO2, unittest.TestCase):
             first_run.install(self.ctx)
         self.assertEqual(b"unexpected", dll.read_bytes())
 
+    def _older_component(self, dll_bytes):
+        """Simulate an unmodified component installed under an older pin."""
+        first_run.install(self.ctx)
+        old_sha = hashlib.sha256(dll_bytes).hexdigest()
+        (self.folder / first_run.REL).write_bytes(dll_bytes)
+        receipt = self.folder / first_run.RECEIPT
+        saved = json.loads(receipt.read_text(encoding="utf-8"))
+        saved["dll_sha256"] = old_sha
+        receipt.write_text(json.dumps(saved), encoding="utf-8")
+        return old_sha
+
+    def test_pin_change_upgrades_an_unmodified_older_component(self):
+        self._older_component(b"older pinned dll")
+        result = first_run.install(self.ctx)
+        self.assertEqual("UPGRADED", result["status"])
+        dll = self.folder / first_run.REL
+        self.assertEqual(first_run.DLL.read_bytes(), dll.read_bytes())
+        saved = json.loads((self.folder / first_run.RECEIPT).read_text(encoding="utf-8"))
+        self.assertEqual(first_run.verify_pin()["dll_sha256"], saved["dll_sha256"])
+        self.assertEqual("EXACT", first_run.install(self.ctx)["status"])
+
+    def test_modified_dll_with_older_receipt_is_refused(self):
+        self._older_component(b"older pinned dll")
+        dll = self.folder / first_run.REL
+        dll.write_bytes(b"user edited")
+        with self.assertRaisesRegex(first_run.FirstRunError, "modified"):
+            first_run.install(self.ctx)
+        self.assertEqual(b"user edited", dll.read_bytes())
+
+    def test_same_pin_stays_exact_and_untouched(self):
+        first_run.install(self.ctx)
+        receipt = (self.folder / first_run.RECEIPT).read_bytes()
+        self.assertEqual("EXACT", first_run.install(self.ctx)["status"])
+        self.assertEqual(receipt, (self.folder / first_run.RECEIPT).read_bytes())
+
     def test_source_or_binary_digest_drift_fails_closed(self):
         with mock.patch.object(first_run, "sha256", return_value="0" * 64):
             with self.assertRaisesRegex(first_run.FirstRunError, "pin mismatch"):

@@ -304,7 +304,7 @@ class LodAutomationTests(FakeMO2, unittest.TestCase):
             out = Path(args[1][3:].rstrip("\\"))
             out.mkdir(parents=True, exist_ok=True)
             (out / "out.bin").write_bytes(Path(exe).name.encode())
-            logs[str(Path(exe).parent / (ag.DEFAULT_TOOLS[Path(exe).stem.lower()]["log"]))] = "Done\n"
+            logs[str(Path(exe).parent / (ag.DEFAULT_TOOLS[Path(exe).stem.lower()]["log"]))] = "Done\nTexGen completed successfully\nDynDOLOD completed successfully\n"
             return FakeProc(clock=self.clock)
 
         hooks.launch = launch
@@ -702,7 +702,7 @@ class CatalogueAndRuleTests(unittest.TestCase):
     def test_patch_entries_carry_verified_ids_and_exact_plugins(self):
         expected = {
             (114169, 695720): 11, (113002, 810478): 1, (82410, 532991): 1, (72981, 592438): 2,
-            (78477, 528102): 2, (88024, 478165): 1, (83457, 530410): 3, (85141, 502275): 2,
+            (78477, 528102): 2, (88024, 478165): 1, (83457, 530410): 2, (85141, 502275): 2,
             (76261, 364142): 1}
         found = {}
         for name, plugins in self.rules["fomod_plugins"].items():
@@ -711,7 +711,7 @@ class CatalogueAndRuleTests(unittest.TestCase):
             self.assertEqual("nexus", entry["kind"])
             found[(entry["modid"], entry["fileid"])] = len(plugins)
         self.assertEqual(expected, found)
-        self.assertEqual(24, sum(found.values()))
+        self.assertEqual(23, sum(found.values()))
 
     def test_every_new_patch_plugin_is_a_known_catalogue_compat_row(self):
         known = {x["name"] for e in self.catalogue["entries"] for x in e.get("compatibility_patches") or []}

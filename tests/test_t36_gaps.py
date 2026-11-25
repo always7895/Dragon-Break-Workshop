@@ -72,7 +72,7 @@ class LodDetectionAndResourcesTests(FakeMO2, unittest.TestCase):
             (out / "out.bin").write_bytes(b"ok")
             key = "texgen" if "texgen" in p.stem.lower() else (
                 "xlodgen" if "xlodgen" in p.stem.lower() else "dyndolod")
-            logs[str(p.parent / ag.DEFAULT_TOOLS[key]["log"])] = "Done\n"
+            logs[str(p.parent / ag.DEFAULT_TOOLS[key]["log"])] = "Done\nTexGen completed successfully\nDynDOLOD completed successfully\n"
             return FakeProc(clock=self.clock)
 
         hooks.launch = launch

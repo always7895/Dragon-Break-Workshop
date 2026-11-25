@@ -38,10 +38,15 @@ TOOL_EXE_CANDIDATES = {
 }
 DEFAULT_WORLDSPACES = ["Tamriel", "DLC2SolstheimWorld", "DLC01SoulCairn", "DLC2ApocryphaWorld",
                        "DLC01FalmerValley"]
+# Real success lines. TexGen: "[02:32] TexGen completed successfully" (live log 20261124, line 2184;
+# it never prints "Done"). DynDOLOD: its executable holds the same format string "%s completed
+# successfully" shared with TexGen (read-only string scan of DynDOLODx64.exe, no run).
+TEXGEN_SUCCESS = r"(?m)^.*TexGen completed successfully.*$"
+DYNDOLOD_SUCCESS = r"(?m)^.*DynDOLOD completed successfully.*$"
 DEFAULT_TOOLS = {
     "texgen": {"exe": "TexGen.exe", "process": "TexGen64", "title_regex": "TexGen",
                "output_mod": "TexGen Output", "log": "Logs/TexGen_SSE_log.txt",
-               "success_regex": r"(?m)^.*\bDone\b.*$", "failure_regex": r"(?mi)^.*\bfatal\b.*$",
+               "success_regex": TEXGEN_SUCCESS, "failure_regex": r"(?mi)^.*\bfatal\b.*$",
                "timeout_seconds": 7200},
     "xlodgen": {"exe": "xLODGen.exe", "process": "xLODGen", "title_regex": "LODGen",
                 "output_mod": "xLODGen Terrain Output", "log": "xLODGen_log.txt",
@@ -49,7 +54,7 @@ DEFAULT_TOOLS = {
                 "timeout_seconds": 7200},
     "dyndolod": {"exe": "DynDOLOD.exe", "process": "DynDOLOD64", "title_regex": "DynDOLOD",
                  "output_mod": "DynDOLOD Output", "log": "Logs/DynDOLOD_SSE_log.txt",
-                 "success_regex": r"(?m)^.*\bDone\b.*$", "failure_regex": r"(?mi)^.*\bfatal\b.*$",
+                 "success_regex": DYNDOLOD_SUCCESS, "failure_regex": r"(?mi)^.*\bfatal\b.*$",
                  "timeout_seconds": 10800},
 }
 

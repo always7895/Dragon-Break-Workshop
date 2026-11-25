@@ -3695,6 +3695,10 @@ def run_lod_chain(ctx, entries):
                 result["reason"] = "LOD_CHAIN_INCOMPLETE"
             _lod_profile_gate(ctx)
     write_json(ctx.profile_dir / "modops-lod-run.json", result)
+    for key, row in sorted((result.get("tools") or {}).items()):
+        if isinstance(row, dict) and row.get("status") == "PRESERVED_PREBUILT":
+            print(f"[lod] {key}: PRESERVED_PREBUILT ({row.get('reason')}); prebuilt terrain output "
+                  f"{row.get('mod') or 'MISSING'} kept, xLODGen not run")
     print(f"[lod] {result.get('status')}"
           + (f" ({result.get('reason') or result.get('error')})"
              if (result.get('reason') or result.get('error')) else ""))
@@ -3716,6 +3720,16 @@ def _lod_after_verify_due(ctx, outcome):
     report = getattr(ctx, "_go_report", None) or {}
     return (outcome == 0 and report.get("mode") == "VERIFY" and report.get("game_closed") is True
             and (getattr(ctx, "local_settings", None) or {}).get("lod_after_verify") is not False)
+
+
+def _lod_skip_reason(ctx, outcome):
+    """Why `_lod_after_verify_due` is False (go prints it, so a skipped LOD run is never silent)."""
+    report = getattr(ctx, "_go_report", None) or {}
+    if (getattr(ctx, "local_settings", None) or {}).get("lod_after_verify") is False:
+        return "local-settings lod_after_verify is false (remove it or set true to run LOD after verify)"
+    if outcome != 0 or report.get("mode") != "VERIFY":
+        return "needs a passed VERIFY (mode " + str(report.get("mode")) + ", outcome " + str(outcome) + ")"
+    return "game not proven closed (game_closed " + str(report.get("game_closed")) + ")"
 
 
 def _post_verify_lod(ctx, entries):
@@ -4828,7 +4842,7 @@ def generate_cht_fill(ctx):
         for filename, rows in (("plugins.txt", view_plugins), ("loadorder.txt", view_load)):
             write_text(view.profile_dir / filename, "\n".join(rows) + "\n")
         # The disposable view must retain the runtime configuration used by the scanner.
-        for filename in ("Skyrim.ini", "SkyrimCustom.ini", "initweaks.ini"):
+        for filename in ("Skyrim.ini", "SkyrimCustom.ini", "initweaks.ini", tr.STALE_RECEIPT):
             source = ctx.profile_dir / filename
             if source.is_file():
                 shutil.copy2(source, view.profile_dir / filename)
@@ -6785,6 +6799,8 @@ def run_go(args):
         if _lod_after_verify_due(ctx, outcome):
             _announce_final_verify(ctx)
             _post_verify_lod(ctx, entries)
+        else:
+            print("[lod] post-verify LOD not started: " + _lod_skip_reason(ctx, outcome))
     return outcome
 
 
@@ -6867,8 +6883,12 @@ def _prune_plan(ctx, entries, archives):
     from modops_translate import FILL_MOD
     from modops_fonts import FONT_MOD
     from modops_lstring import OVERLAY_MOD as _REPAIR_MOD
+    from modops_first_run import MOD_NAME as _FIRST_RUN_MOD
+    # First Run is a persistent launch-time SKSE component, not a one-time setup:
+    # keep it so the exact receipt is reused instead of recreated on every go.
     keep = {e["name"].casefold() for e in entries} | {
-        "skse scripts", FILL_MOD.casefold(), FONT_MOD.casefold(), _REPAIR_MOD.casefold()}
+        "skse scripts", FILL_MOD.casefold(), FONT_MOD.casefold(), _REPAIR_MOD.casefold(),
+        _FIRST_RUN_MOD.casefold()}
     # Preserve only compatible enabled future-tier mods and their owner-clicked
     # Nexus archives; disabled or runtime-filtered entries keep original prune semantics.
     if ctx.catalogue.is_file():
