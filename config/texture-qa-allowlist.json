@@ -42,6 +42,1092 @@
       "mesh": "meshes/emissivegemstonesnothing.nif",
       "texture": "textures/clutter/skyking/skooma_n.dds",
       "reason": "Intentional dummy mesh; texture not used in rendered game assets"
+    },
+    {
+      "mod": "Assorted Mesh Fixes",
+      "mesh": "meshes/architecture/windhelm/whouterwall02.nif",
+      "texture": "textures/architecture/windhelm/blankslate.dds",
+      "reason": "unverified, vanilla placement: local or generated folder; texture absent from every enabled mod, author reference gap"
+    },
+    {
+      "mod": "Assorted Mesh Fixes",
+      "mesh": "meshes/architecture/windhelm/whouterwall02.nif",
+      "texture": "textures/architecture/windhelm/outerheadbust.dds",
+      "reason": "unverified, vanilla placement: local or generated folder; texture absent from every enabled mod, author reference gap"
+    },
+    {
+      "mod": "Assorted Mesh Fixes",
+      "mesh": "meshes/architecture/windhelm/whouterwall02.nif",
+      "texture": "textures/architecture/windhelm/stripeuv.dds",
+      "reason": "unverified, vanilla placement: local or generated folder; texture absent from every enabled mod, author reference gap"
+    },
+    {
+      "mod": "Assorted Mesh Fixes",
+      "mesh": "meshes/architecture/windhelm/whouterwall5.nif",
+      "texture": "textures/architecture/windhelm/outerstonewall.dds",
+      "reason": "unverified, vanilla placement: local or generated folder; texture absent from every enabled mod, author reference gap"
+    },
+    {
+      "mod": "Assorted Mesh Fixes",
+      "mesh": "meshes/architecture/windhelm/whouterwall5.nif",
+      "texture": "textures/architecture/windhelm/whice.dds",
+      "reason": "unverified, vanilla placement: local or generated folder; texture absent from every enabled mod, author reference gap"
+    },
+    {
+      "mod": "Assorted Mesh Fixes",
+      "mesh": "meshes/architecture/windhelm/whouterwall5.nif",
+      "texture": "textures/architecture/windhelm/whsnowflat.dds",
+      "reason": "unverified, vanilla placement: local or generated folder; texture absent from every enabled mod, author reference gap"
+    },
+    {
+      "mod": "Assorted Mesh Fixes",
+      "mesh": "meshes/architecture/windhelm/whouterwall6.nif",
+      "texture": "textures/architecture/windhelm/whsnowflat.dds",
+      "reason": "unverified, vanilla placement: local or generated folder; texture absent from every enabled mod, author reference gap"
+    },
+    {
+      "mod": "Azurite Weathers III",
+      "mesh": "meshes/mistsvolumetric/skyrimvolmistbalanced.nif",
+      "texture": "textures/volmist/mistlut.dds",
+      "reason": "no referencing record: no plugin or config uses this volumetric mist mesh; texture not shipped"
+    },
+    {
+      "mod": "Azurite Weathers III",
+      "mesh": "meshes/mistsvolumetric/skyrimvolmistdense.nif",
+      "texture": "textures/volmist/mistlut.dds",
+      "reason": "no referencing record: no plugin or config uses this volumetric mist mesh; texture not shipped"
+    },
+    {
+      "mod": "Azurite Weathers III",
+      "mesh": "meshes/mistsvolumetric/skyrimvolmistsubtle.nif",
+      "texture": "textures/volmist/mistlut.dds",
+      "reason": "no referencing record: no plugin or config uses this volumetric mist mesh; texture not shipped"
+    },
+    {
+      "mod": "Azurite Weathers III",
+      "mesh": "meshes/mistsvolumetric/solstheimvolmista.nif",
+      "texture": "textures/volmist/mist_grey.dds",
+      "reason": "no referencing record: no plugin or config uses this volumetric mist mesh; texture not shipped"
+    },
+    {
+      "mod": "Azurite Weathers III",
+      "mesh": "meshes/mistsvolumetric/solstheimvolmista.nif",
+      "texture": "textures/volmist/mistlut.dds",
+      "reason": "no referencing record: no plugin or config uses this volumetric mist mesh; texture not shipped"
+    },
+    {
+      "mod": "Azurite Weathers III",
+      "mesh": "meshes/mistsvolumetric/solstheimvolmistb.nif",
+      "texture": "textures/volmist/mist_grey.dds",
+      "reason": "no referencing record: no plugin or config uses this volumetric mist mesh; texture not shipped"
+    },
+    {
+      "mod": "Azurite Weathers III",
+      "mesh": "meshes/mistsvolumetric/solstheimvolmistb.nif",
+      "texture": "textures/volmist/mistlut.dds",
+      "reason": "no referencing record: no plugin or config uses this volumetric mist mesh; texture not shipped"
+    },
+    {
+      "mod": "Azurite Weathers III",
+      "mesh": "meshes/misttest_1.nif",
+      "texture": "textures/volmist/mistlut.dds",
+      "reason": "no referencing record: no plugin or config uses this volumetric mist mesh; texture not shipped"
+    },
+    {
+      "mod": "Cloaks of Skyrim SSE 1.2.1",
+      "mesh": "meshes/clothes/cloaksofskyrim/cloakmdwemer_1.nif",
+      "texture": "textures/dwarvenrugs04.dds",
+      "reason": "texture is absent from every enabled mod and the source archive is not cached locally (checked 2026-11-25); author reference gap"
+    },
+    {
+      "mod": "Cloaks of Skyrim SSE 1.2.1",
+      "mesh": "meshes/clothes/cloaksofskyrim/cloakmgreen2.nif",
+      "texture": "textures/clothes/cloaksofskyrim/cloakmgreen2.dds",
+      "reason": "texture is absent from every enabled mod and the source archive is not cached locally (checked 2026-11-25); author reference gap"
+    },
+    {
+      "mod": "College of Winterhold Quest Expansion 1.16",
+      "mesh": "meshes/actors/character/facegendata/facegeom/college of winterhold - quest expansion.esp/00000910.nif",
+      "texture": "textures/actors/character/ranaline/brows/brow_04.dds",
+      "reason": "texture is absent from every enabled mod and the source archive is not cached locally (checked 2026-11-25); author reference gap"
+    },
+    {
+      "mod": "College of Winterhold Quest Expansion 1.16",
+      "mesh": "meshes/actors/character/facegendata/facegeom/college of winterhold - quest expansion.esp/00000910.nif",
+      "texture": "textures/actors/character/ranaline/hair/saskiadiff.dds",
+      "reason": "texture is absent from every enabled mod and the source archive is not cached locally (checked 2026-11-25); author reference gap"
+    },
+    {
+      "mod": "EasyNPC Missing Asset Repair",
+      "mesh": "meshes/actors/character/adelaisa/hair/hair35.nif",
+      "texture": "textures/actors/character/hair/apachii/witcher/hair_white.dds",
+      "reason": "EasyNPC repair copy keeps the author texture path; the texture ships in this repair mod at textures/actors/character/adelaisa/hair/hair_white.dds (actor folder rename), cosmetic hair/skin slot"
+    },
+    {
+      "mod": "EasyNPC Missing Asset Repair",
+      "mesh": "meshes/actors/character/adelaisa/hair/hairline35.nif",
+      "texture": "textures/actors/character/hair/apachii/witcher/hair_white.dds",
+      "reason": "EasyNPC repair copy keeps the author texture path; the texture ships in this repair mod at textures/actors/character/adelaisa/hair/hair_white.dds (actor folder rename), cosmetic hair/skin slot"
+    },
+    {
+      "mod": "EasyNPC Missing Asset Repair",
+      "mesh": "meshes/actors/character/annekke/hair/00hairline01.nif",
+      "texture": "textures/sghairs/00haircurly2.dds",
+      "reason": "EasyNPC repair copy keeps the author texture path; the texture ships in this repair mod at textures/actors/character/annekke/hair/00haircurly2.dds (actor folder rename), cosmetic hair/skin slot"
+    },
+    {
+      "mod": "EasyNPC Missing Asset Repair",
+      "mesh": "meshes/actors/character/eola/hair/010_nightingalef.nif",
+      "texture": "textures/[kijikohair]/010_nightingale_d.dds",
+      "reason": "EasyNPC repair copy keeps the author texture path; the texture ships in this repair mod at textures/actors/character/eola/hair/010_nightingale_d.dds (actor folder rename), cosmetic hair/skin slot"
+    },
+    {
+      "mod": "EasyNPC Missing Asset Repair",
+      "mesh": "meshes/actors/character/eola/hair/010_nightingalehairlinef.nif",
+      "texture": "textures/[kijikohair]/010_nightingale_d.dds",
+      "reason": "EasyNPC repair copy keeps the author texture path; the texture ships in this repair mod at textures/actors/character/eola/hair/010_nightingale_d.dds (actor folder rename), cosmetic hair/skin slot"
+    },
+    {
+      "mod": "EasyNPC Missing Asset Repair",
+      "mesh": "meshes/actors/character/jordis/hair/hair03.nif",
+      "texture": "textures/apachiiskyhairfemale/newsea/longbraids_blonde.dds",
+      "reason": "EasyNPC repair copy keeps the author texture path; the texture ships in this repair mod at textures/actors/character/jordis/hair/longbraids_blonde.dds (actor folder rename), cosmetic hair/skin slot"
+    },
+    {
+      "mod": "EasyNPC Missing Asset Repair",
+      "mesh": "meshes/actors/character/jordis/hair/hairline03.nif",
+      "texture": "textures/apachiiskyhairfemale/newsea/longbraids_blonde.dds",
+      "reason": "EasyNPC repair copy keeps the author texture path; the texture ships in this repair mod at textures/actors/character/jordis/hair/longbraids_blonde.dds (actor folder rename), cosmetic hair/skin slot"
+    },
+    {
+      "mod": "EasyNPC Missing Asset Repair",
+      "mesh": "meshes/actors/character/muiri/hair/tkhair01.nif",
+      "texture": "textures/actors/character/hair/sala hairs/tkhair.dds",
+      "reason": "local or generated folder; texture absent from every enabled mod, author reference gap"
+    },
+    {
+      "mod": "EasyNPC Missing Asset Repair",
+      "mesh": "meshes/actors/character/muiri/hair/tkhairline01.nif",
+      "texture": "textures/actors/character/hair/sala hairs/tkhair.dds",
+      "reason": "local or generated folder; texture absent from every enabled mod, author reference gap"
+    },
+    {
+      "mod": "Get On With It - No more waiting for doors 2.1",
+      "mesh": "meshes/architecture/windhelm/doors/whchdoorl.nif",
+      "texture": "textures/architecture/windhelm/whflatstone01.dds",
+      "reason": "unverified, vanilla placement: texture is not in the source archive of this mod nor in any enabled mod (checked 2026-11-25); author reference gap"
+    },
+    {
+      "mod": "Get On With It - No more waiting for doors 2.1",
+      "mesh": "meshes/architecture/windhelm/doors/whchdoorl.nif",
+      "texture": "textures/architecture/windhelm/whslate01.dds",
+      "reason": "unverified, vanilla placement: texture is not in the source archive of this mod nor in any enabled mod (checked 2026-11-25); author reference gap"
+    },
+    {
+      "mod": "Get On With It - No more waiting for doors 2.1",
+      "mesh": "meshes/architecture/windhelm/doors/whchdoorr.nif",
+      "texture": "textures/architecture/windhelm/whflatstone01.dds",
+      "reason": "unverified, vanilla placement: texture is not in the source archive of this mod nor in any enabled mod (checked 2026-11-25); author reference gap"
+    },
+    {
+      "mod": "Get On With It - No more waiting for doors 2.1",
+      "mesh": "meshes/architecture/windhelm/doors/whchdoorr.nif",
+      "texture": "textures/architecture/windhelm/whslate01.dds",
+      "reason": "unverified, vanilla placement: texture is not in the source archive of this mod nor in any enabled mod (checked 2026-11-25); author reference gap"
+    },
+    {
+      "mod": "Harpies - Mihail Monsters and Animals 2",
+      "mesh": "meshes/magic/windprojectile01.nif",
+      "texture": "textures/effects/cloudtile_2.dds",
+      "reason": "texture is absent from every enabled mod and the source archive is not cached locally (checked 2026-11-25); author reference gap"
+    },
+    {
+      "mod": "Harpies - Mihail Monsters and Animals 2",
+      "mesh": "meshes/magic/windprojectile02.nif",
+      "texture": "textures/effects/cloudtile_2.dds",
+      "reason": "texture is absent from every enabled mod and the source archive is not cached locally (checked 2026-11-25); author reference gap"
+    },
+    {
+      "mod": "Harpies - Mihail Monsters and Animals 2",
+      "mesh": "meshes/magic/windsprayprojectile.nif",
+      "texture": "textures/effects/cloudtile_2.dds",
+      "reason": "texture is absent from every enabled mod and the source archive is not cached locally (checked 2026-11-25); author reference gap"
+    },
+    {
+      "mod": "Ignoble Beds - A Noble and Upper Class Bed Replacer 1.0.7",
+      "mesh": "meshes/clutter/upperclass/upperbeddouble01.nif",
+      "texture": "textures/disgruntledwombats/conversion/beds/bed 6/bed_side_albedob.dds",
+      "reason": "unverified, vanilla placement: texture is not in the source archive of this mod nor in any enabled mod (checked 2026-11-25); author reference gap"
+    },
+    {
+      "mod": "Imps and Homonculus- Mihail Monsters and Animals (SE-AE version) 1",
+      "mesh": "meshes/mihail monsters and animals/argonian/homonculus/maginvbanishfire.nif",
+      "texture": "textures/effects/gradients/gradillusiondark01spectre.dds",
+      "reason": "texture is not in the source archive of this mod nor in any enabled mod (checked 2026-11-25); author reference gap"
+    },
+    {
+      "mod": "Imps and Homonculus- Mihail Monsters and Animals (SE-AE version) 1",
+      "mesh": "meshes/mihail monsters and animals/argonian/homonculus/maginvbanishfire.nif",
+      "texture": "textures/effects/gradients/gradillusiondark01spectrefire.dds",
+      "reason": "texture is not in the source archive of this mod nor in any enabled mod (checked 2026-11-25); author reference gap"
+    },
+    {
+      "mod": "Katana Crafting - SE 3.19.1",
+      "mesh": "meshes/weapons/orichalcum/oritanto_tmp.nif",
+      "texture": "textures/hearsewood.dds",
+      "reason": "texture is not in the source archive of this mod nor in any enabled mod (checked 2026-11-25); author reference gap"
+    },
+    {
+      "mod": "Katana Crafting - SE 3.19.1",
+      "mesh": "meshes/weapons/orichalcum/oritanto_tmp.nif",
+      "texture": "textures/orcisharrow.dds",
+      "reason": "texture is not in the source archive of this mod nor in any enabled mod (checked 2026-11-25); author reference gap"
+    },
+    {
+      "mod": "Katana Crafting - SE 3.19.1",
+      "mesh": "meshes/weapons/orichalcum/oritanto_tmp.nif",
+      "texture": "textures/orcishscabbards.dds",
+      "reason": "texture is not in the source archive of this mod nor in any enabled mod (checked 2026-11-25); author reference gap"
+    },
+    {
+      "mod": "Katana Crafting - SE 3.19.1",
+      "mesh": "meshes/weapons/orichalcum/oritanto_tmp.nif",
+      "texture": "textures/orcishsword.dds",
+      "reason": "texture is not in the source archive of this mod nor in any enabled mod (checked 2026-11-25); author reference gap"
+    },
+    {
+      "mod": "Katana Crafting - SE 3.19.1",
+      "mesh": "meshes/weapons/orichalcum/oritanto_tmp.nif",
+      "texture": "textures/orcshield.dds",
+      "reason": "texture is not in the source archive of this mod nor in any enabled mod (checked 2026-11-25); author reference gap"
+    },
+    {
+      "mod": "LeanWolf's Better-Shaped Weapons SE 2.1.03",
+      "mesh": "meshes/weapons/skyforge/1stpersonskyforgesteelbattleaxe.nif",
+      "texture": "textures/weapons/skyforge/steelbattleaxe.dds",
+      "reason": "Faultier 4K ships textures/PBR/weapons/skyforge/*; no plugin references the skyforge steel meshes (no referencing record)"
+    },
+    {
+      "mod": "LeanWolf's Better-Shaped Weapons SE 2.1.03",
+      "mesh": "meshes/weapons/skyforge/1stpersonskyforgesteeldagger.nif",
+      "texture": "textures/weapons/skyforge/steeldagger.dds",
+      "reason": "Faultier 4K ships textures/PBR/weapons/skyforge/*; no plugin references the skyforge steel meshes (no referencing record)"
+    },
+    {
+      "mod": "LeanWolf's Better-Shaped Weapons SE 2.1.03",
+      "mesh": "meshes/weapons/skyforge/1stpersonskyforgesteeldagger.nif",
+      "texture": "textures/weapons/skyforge/steelscabbards.dds",
+      "reason": "Faultier 4K ships textures/PBR/weapons/skyforge/*; no plugin references the skyforge steel meshes (no referencing record)"
+    },
+    {
+      "mod": "LeanWolf's Better-Shaped Weapons SE 2.1.03",
+      "mesh": "meshes/weapons/skyforge/1stpersonskyforgesteelgreatsword.nif",
+      "texture": "textures/weapons/skyforge/steelclaymore.dds",
+      "reason": "Faultier 4K ships textures/PBR/weapons/skyforge/*; no plugin references the skyforge steel meshes (no referencing record)"
+    },
+    {
+      "mod": "LeanWolf's Better-Shaped Weapons SE 2.1.03",
+      "mesh": "meshes/weapons/skyforge/1stpersonskyforgesteelsword.nif",
+      "texture": "textures/weapons/skyforge/steelscabbards.dds",
+      "reason": "Faultier 4K ships textures/PBR/weapons/skyforge/*; no plugin references the skyforge steel meshes (no referencing record)"
+    },
+    {
+      "mod": "LeanWolf's Better-Shaped Weapons SE 2.1.03",
+      "mesh": "meshes/weapons/skyforge/1stpersonskyforgesteelsword.nif",
+      "texture": "textures/weapons/skyforge/steelsword.dds",
+      "reason": "Faultier 4K ships textures/PBR/weapons/skyforge/*; no plugin references the skyforge steel meshes (no referencing record)"
+    },
+    {
+      "mod": "LeanWolf's Better-Shaped Weapons SE 2.1.03",
+      "mesh": "meshes/weapons/skyforge/skyforgesteelarrow.nif",
+      "texture": "textures/weapons/skyforge/steelarrow.dds",
+      "reason": "Faultier 4K ships textures/PBR/weapons/skyforge/*; no plugin references the skyforge steel meshes (no referencing record)"
+    },
+    {
+      "mod": "LeanWolf's Better-Shaped Weapons SE 2.1.03",
+      "mesh": "meshes/weapons/skyforge/skyforgesteelbattleaxe.nif",
+      "texture": "textures/weapons/skyforge/steelbattleaxe.dds",
+      "reason": "Faultier 4K ships textures/PBR/weapons/skyforge/*; no plugin references the skyforge steel meshes (no referencing record)"
+    },
+    {
+      "mod": "LeanWolf's Better-Shaped Weapons SE 2.1.03",
+      "mesh": "meshes/weapons/skyforge/skyforgesteeldagger.nif",
+      "texture": "textures/weapons/skyforge/steeldagger.dds",
+      "reason": "Faultier 4K ships textures/PBR/weapons/skyforge/*; no plugin references the skyforge steel meshes (no referencing record)"
+    },
+    {
+      "mod": "LeanWolf's Better-Shaped Weapons SE 2.1.03",
+      "mesh": "meshes/weapons/skyforge/skyforgesteeldagger.nif",
+      "texture": "textures/weapons/skyforge/steelscabbards.dds",
+      "reason": "Faultier 4K ships textures/PBR/weapons/skyforge/*; no plugin references the skyforge steel meshes (no referencing record)"
+    },
+    {
+      "mod": "LeanWolf's Better-Shaped Weapons SE 2.1.03",
+      "mesh": "meshes/weapons/skyforge/skyforgesteelgreatsword.nif",
+      "texture": "textures/weapons/skyforge/steelclaymore.dds",
+      "reason": "Faultier 4K ships textures/PBR/weapons/skyforge/*; no plugin references the skyforge steel meshes (no referencing record)"
+    },
+    {
+      "mod": "LeanWolf's Better-Shaped Weapons SE 2.1.03",
+      "mesh": "meshes/weapons/skyforge/skyforgesteelsword.nif",
+      "texture": "textures/weapons/skyforge/steelscabbards.dds",
+      "reason": "Faultier 4K ships textures/PBR/weapons/skyforge/*; no plugin references the skyforge steel meshes (no referencing record)"
+    },
+    {
+      "mod": "LeanWolf's Better-Shaped Weapons SE 2.1.03",
+      "mesh": "meshes/weapons/skyforge/skyforgesteelsword.nif",
+      "texture": "textures/weapons/skyforge/steelsword.dds",
+      "reason": "Faultier 4K ships textures/PBR/weapons/skyforge/*; no plugin references the skyforge steel meshes (no referencing record)"
+    },
+    {
+      "mod": "Legends of Aetherium - New Dungeon - Quest - Armour - Weapons 1.1.3",
+      "mesh": "meshes/loa/actors/dwarvencolossus.nif",
+      "texture": "textures/loa/actors/dwarvenballista.dds",
+      "reason": "texture is not in the source archive of this mod nor in any enabled mod (checked 2026-11-25); author reference gap"
+    },
+    {
+      "mod": "Lux",
+      "mesh": "meshes/dlc02/clutter/dlc2darkelflantern01love.nif",
+      "texture": "textures/effects/glowsoft01_enbl.dds",
+      "reason": "missing requirement: Community Shaders ships ParticleLights/glowsoft01_enbl.ini for this ENB Light texture; no plugin or config references this mesh (no referencing record)"
+    },
+    {
+      "mod": "Lux",
+      "mesh": "meshes/dlc02/clutter/dlc2darkelflantern02love.nif",
+      "texture": "textures/effects/glowsoft01_enbl.dds",
+      "reason": "missing requirement: Community Shaders ships ParticleLights/glowsoft01_enbl.ini for this ENB Light texture; no plugin or config references this mesh (no referencing record)"
+    },
+    {
+      "mod": "Lux",
+      "mesh": "meshes/dlc02/clutter/dlc2darkelflantern03love.nif",
+      "texture": "textures/effects/glowsoft01_enbl.dds",
+      "reason": "missing requirement: Community Shaders ships ParticleLights/glowsoft01_enbl.ini for this ENB Light texture; no plugin or config references this mesh (no referencing record)"
+    },
+    {
+      "mod": "Lux",
+      "mesh": "meshes/dlc02/clutter/dlc2darkelflantern04love.nif",
+      "texture": "textures/effects/glowsoft01_enbl.dds",
+      "reason": "missing requirement: Community Shaders ships ParticleLights/glowsoft01_enbl.ini for this ENB Light texture; no plugin or config references this mesh (no referencing record)"
+    },
+    {
+      "mod": "Lux",
+      "mesh": "meshes/dlc02/clutter/dlc2darkelflantern05love.nif",
+      "texture": "textures/effects/glowsoft01_enbl.dds",
+      "reason": "missing requirement: Community Shaders ships ParticleLights/glowsoft01_enbl.ini for this ENB Light texture; no plugin or config references this mesh (no referencing record)"
+    },
+    {
+      "mod": "Lux",
+      "mesh": "meshes/dlc02/clutter/dlc2darkelflantern06love.nif",
+      "texture": "textures/effects/glowsoft01_enbl.dds",
+      "reason": "missing requirement: Community Shaders ships ParticleLights/glowsoft01_enbl.ini for this ENB Light texture; no plugin or config references this mesh (no referencing record)"
+    },
+    {
+      "mod": "Memorable Bounties - Witcher Inspired Quests 1.0.4",
+      "mesh": "meshes/mb/armors/ulfir/closedsallet_0.nif",
+      "texture": "textures/armor/steelplatemail/platemail_bevor.dds",
+      "reason": "no referencing record (helmet mesh); same files ship at textures/mb/armors/ulfir/"
+    },
+    {
+      "mod": "Memorable Bounties - Witcher Inspired Quests 1.0.4",
+      "mesh": "meshes/mb/armors/ulfir/closedsallet_0.nif",
+      "texture": "textures/armor/steelplatemail/steel_sallet_1.dds",
+      "reason": "no referencing record (helmet mesh); same files ship at textures/mb/armors/ulfir/"
+    },
+    {
+      "mod": "Memorable Bounties - Witcher Inspired Quests 1.0.4",
+      "mesh": "meshes/mb/armors/ulfir/closedsallet_1.nif",
+      "texture": "textures/armor/steelplatemail/platemail_bevor.dds",
+      "reason": "no referencing record (helmet mesh); same files ship at textures/mb/armors/ulfir/"
+    },
+    {
+      "mod": "Memorable Bounties - Witcher Inspired Quests 1.0.4",
+      "mesh": "meshes/mb/armors/ulfir/closedsallet_1.nif",
+      "texture": "textures/armor/steelplatemail/steel_sallet_1.dds",
+      "reason": "no referencing record (helmet mesh); same files ship at textures/mb/armors/ulfir/"
+    },
+    {
+      "mod": "Memorable Bounties - Witcher Inspired Quests 1.0.4",
+      "mesh": "meshes/mb/armors/ulfir/closedsallet_gnd.nif",
+      "texture": "textures/armor/steelplatemail/steel_sallet_1.dds",
+      "reason": "no referencing record (helmet mesh); same files ship at textures/mb/armors/ulfir/"
+    },
+    {
+      "mod": "Memorable Bounties - Witcher Inspired Quests 1.0.4",
+      "mesh": "meshes/mb/armors/ulfir/closedsalletb_0.nif",
+      "texture": "textures/armor/steelplatemail/steel_sallet_1.dds",
+      "reason": "no referencing record (helmet mesh); same files ship at textures/mb/armors/ulfir/"
+    },
+    {
+      "mod": "Memorable Bounties - Witcher Inspired Quests 1.0.4",
+      "mesh": "meshes/mb/armors/ulfir/closedsalletb_1.nif",
+      "texture": "textures/armor/steelplatemail/steel_sallet_1.dds",
+      "reason": "no referencing record (helmet mesh); same files ship at textures/mb/armors/ulfir/"
+    },
+    {
+      "mod": "Memorable Bounties - Witcher Inspired Quests 1.0.4",
+      "mesh": "meshes/mb/armors/ulfir/enclosedsallet_0.nif",
+      "texture": "textures/armor/steelplatemail/platemail_bevor.dds",
+      "reason": "no referencing record (helmet mesh); same files ship at textures/mb/armors/ulfir/"
+    },
+    {
+      "mod": "Memorable Bounties - Witcher Inspired Quests 1.0.4",
+      "mesh": "meshes/mb/armors/ulfir/enclosedsallet_0.nif",
+      "texture": "textures/armor/steelplatemail/steel_sallet_1.dds",
+      "reason": "no referencing record (helmet mesh); same files ship at textures/mb/armors/ulfir/"
+    },
+    {
+      "mod": "Memorable Bounties - Witcher Inspired Quests 1.0.4",
+      "mesh": "meshes/mb/armors/ulfir/enclosedsallet_1.nif",
+      "texture": "textures/armor/steelplatemail/platemail_bevor.dds",
+      "reason": "no referencing record (helmet mesh); same files ship at textures/mb/armors/ulfir/"
+    },
+    {
+      "mod": "Memorable Bounties - Witcher Inspired Quests 1.0.4",
+      "mesh": "meshes/mb/armors/ulfir/enclosedsallet_1.nif",
+      "texture": "textures/armor/steelplatemail/steel_sallet_1.dds",
+      "reason": "no referencing record (helmet mesh); same files ship at textures/mb/armors/ulfir/"
+    },
+    {
+      "mod": "Memorable Bounties - Witcher Inspired Quests 1.0.4",
+      "mesh": "meshes/mb/armors/ulfir/enclosedsallet_gnd.nif",
+      "texture": "textures/armor/steelplatemail/steel_sallet_1.dds",
+      "reason": "no referencing record (helmet mesh); same files ship at textures/mb/armors/ulfir/"
+    },
+    {
+      "mod": "Memorable Bounties - Witcher Inspired Quests 1.0.4",
+      "mesh": "meshes/mb/armors/ulfir/platemailboots_0.nif",
+      "texture": "textures/armor/steelplatemail/platemail_armour_diffuse.dds",
+      "reason": "same files ship at textures/mb/armors/ulfir/ but the plugin has no TXST; body parts can show on Ulfir (unverified)"
+    },
+    {
+      "mod": "Memorable Bounties - Witcher Inspired Quests 1.0.4",
+      "mesh": "meshes/mb/armors/ulfir/platemailcuirass1stperson_1.nif",
+      "texture": "textures/armor/steelplatemail/platemail_armour_diffuse.dds",
+      "reason": "same files ship at textures/mb/armors/ulfir/ but the plugin has no TXST; body parts can show on Ulfir (unverified)"
+    },
+    {
+      "mod": "Memorable Bounties - Witcher Inspired Quests 1.0.4",
+      "mesh": "meshes/mb/armors/ulfir/platemailcuirass1stpersonf_0.nif",
+      "texture": "textures/armor/steelplatemail/platemail_armour_diffuse.dds",
+      "reason": "same files ship at textures/mb/armors/ulfir/ but the plugin has no TXST; body parts can show on Ulfir (unverified)"
+    },
+    {
+      "mod": "Memorable Bounties - Witcher Inspired Quests 1.0.4",
+      "mesh": "meshes/mb/armors/ulfir/platemailcuirass_1.nif",
+      "texture": "textures/armor/steelplatemail/knight_pants_b1.dds",
+      "reason": "same files ship at textures/mb/armors/ulfir/ but the plugin has no TXST; body parts can show on Ulfir (unverified)"
+    },
+    {
+      "mod": "Memorable Bounties - Witcher Inspired Quests 1.0.4",
+      "mesh": "meshes/mb/armors/ulfir/platemailcuirass_1.nif",
+      "texture": "textures/armor/steelplatemail/platemail_armour_diffuse.dds",
+      "reason": "same files ship at textures/mb/armors/ulfir/ but the plugin has no TXST; body parts can show on Ulfir (unverified)"
+    },
+    {
+      "mod": "Memorable Bounties - Witcher Inspired Quests 1.0.4",
+      "mesh": "meshes/mb/armors/ulfir/platemailgauntlets_1.nif",
+      "texture": "textures/armor/steelplatemail/platemail_armour_diffuse.dds",
+      "reason": "same files ship at textures/mb/armors/ulfir/ but the plugin has no TXST; body parts can show on Ulfir (unverified)"
+    },
+    {
+      "mod": "Mrf's College of Winterhold Gate - PBR 1.1",
+      "mesh": "meshes/architecture/winterhold/ocw_winterholdanimdoor02.nif",
+      "texture": "textures/architecture/winterhold/winterholddoor02_d.dds",
+      "reason": "texture is not in the source archive of this mod nor in any enabled mod (checked 2026-11-25); author reference gap"
+    },
+    {
+      "mod": "Nebarra - Fully Custom Voiced Altmer Follower 1.6.1",
+      "mesh": "meshes/architecture/ssgwa/banner/genericbannerred01.nif",
+      "texture": "textures/ssgwa/banner/eecbanner andy5000 tatetaylor/eecobanner.dds",
+      "reason": "texture is not in the source archive of this mod nor in any enabled mod (checked 2026-11-25); author reference gap"
+    },
+    {
+      "mod": "Nebarra - Fully Custom Voiced Altmer Follower 1.6.1",
+      "mesh": "meshes/architecture/ssgwa/banner/genericbannerred02.nif",
+      "texture": "textures/ssgwa/banner/eecbanner andy5000 tatetaylor/eecobanner.dds",
+      "reason": "texture is not in the source archive of this mod nor in any enabled mod (checked 2026-11-25); author reference gap"
+    },
+    {
+      "mod": "Nebarra - Fully Custom Voiced Altmer Follower 1.6.1",
+      "mesh": "meshes/architecture/ssgwa/banner/genericbannerred03.nif",
+      "texture": "textures/ssgwa/banner/eecbanner andy5000 tatetaylor/eecobanner.dds",
+      "reason": "texture is not in the source archive of this mod nor in any enabled mod (checked 2026-11-25); author reference gap"
+    },
+    {
+      "mod": "Nebarra - Fully Custom Voiced Altmer Follower 1.6.1",
+      "mesh": "meshes/architecture/ssgwa/banner/genericbannerred04.nif",
+      "texture": "textures/ssgwa/banner/eecbanner andy5000 tatetaylor/eecobanner.dds",
+      "reason": "texture is not in the source archive of this mod nor in any enabled mod (checked 2026-11-25); author reference gap"
+    },
+    {
+      "mod": "Nebarra - Fully Custom Voiced Altmer Follower 1.6.1",
+      "mesh": "meshes/bstamriel/dungeons/ships/breticships/shipbreticcarryk_cs_sailing.nif",
+      "texture": "textures/bstamriel/dungeons/ships/cyrodiilicships/shipcyrodiilicsails01.dds",
+      "reason": "texture is not in the source archive of this mod nor in any enabled mod (checked 2026-11-25); author reference gap"
+    },
+    {
+      "mod": "Nebarra - Fully Custom Voiced Altmer Follower 1.6.1",
+      "mesh": "meshes/bstamriel/dungeons/ships/cyrodiilicships/interiors/shipeectradeship_interior01.nif",
+      "texture": "textures/bstamriel/dungeons/ships/cyrodiilicships/glasswindow01.dds",
+      "reason": "texture is not in the source archive of this mod nor in any enabled mod (checked 2026-11-25); author reference gap"
+    },
+    {
+      "mod": "Nebarra - Fully Custom Voiced Altmer Follower 1.6.1",
+      "mesh": "meshes/bstamriel/dungeons/ships/cyrodiilicships/interiors/shipeectradeship_interior01.nif",
+      "texture": "textures/bstamriel/dungeons/ships/cyrodiilicships/shipcyrodiilicdeck01.dds",
+      "reason": "texture is not in the source archive of this mod nor in any enabled mod (checked 2026-11-25); author reference gap"
+    },
+    {
+      "mod": "Nebarra - Fully Custom Voiced Altmer Follower 1.6.1",
+      "mesh": "meshes/bstamriel/dungeons/ships/cyrodiilicships/interiors/shipeectradeship_interior01.nif",
+      "texture": "textures/bstamriel/dungeons/ships/cyrodiilicships/shipcyrodiilicrope01.dds",
+      "reason": "texture is not in the source archive of this mod nor in any enabled mod (checked 2026-11-25); author reference gap"
+    },
+    {
+      "mod": "Nebarra - Fully Custom Voiced Altmer Follower 1.6.1",
+      "mesh": "meshes/bstamriel/dungeons/ships/cyrodiilicships/interiors/shipeectradeship_interior01.nif",
+      "texture": "textures/bstamriel/dungeons/ships/cyrodiilicships/shipcyrodiilicwood01.dds",
+      "reason": "texture is not in the source archive of this mod nor in any enabled mod (checked 2026-11-25); author reference gap"
+    },
+    {
+      "mod": "Nebarra - Fully Custom Voiced Altmer Follower 1.6.1",
+      "mesh": "meshes/bstamriel/dungeons/ships/cyrodiilicships/interiors/shipeectradeship_interior01.nif",
+      "texture": "textures/bstamriel/dungeons/ships/cyrodiilicships/shipcyrodiilicwoodside01.dds",
+      "reason": "texture is not in the source archive of this mod nor in any enabled mod (checked 2026-11-25); author reference gap"
+    },
+    {
+      "mod": "Nebarra - Fully Custom Voiced Altmer Follower 1.6.1",
+      "mesh": "meshes/bstamriel/dungeons/ships/cyrodiilicships/shipeectradeship01.nif",
+      "texture": "textures/bstamriel/dungeons/ships/cyrodiilicships/glasswindow01.dds",
+      "reason": "texture is not in the source archive of this mod nor in any enabled mod (checked 2026-11-25); author reference gap"
+    },
+    {
+      "mod": "Nebarra - Fully Custom Voiced Altmer Follower 1.6.1",
+      "mesh": "meshes/bstamriel/dungeons/ships/cyrodiilicships/shipeectradeship01.nif",
+      "texture": "textures/bstamriel/dungeons/ships/cyrodiilicships/shipcyrodiilicdeck01.dds",
+      "reason": "texture is not in the source archive of this mod nor in any enabled mod (checked 2026-11-25); author reference gap"
+    },
+    {
+      "mod": "Nebarra - Fully Custom Voiced Altmer Follower 1.6.1",
+      "mesh": "meshes/bstamriel/dungeons/ships/cyrodiilicships/shipeectradeship01.nif",
+      "texture": "textures/bstamriel/dungeons/ships/cyrodiilicships/shipcyrodiilicrope01.dds",
+      "reason": "texture is not in the source archive of this mod nor in any enabled mod (checked 2026-11-25); author reference gap"
+    },
+    {
+      "mod": "Nebarra - Fully Custom Voiced Altmer Follower 1.6.1",
+      "mesh": "meshes/bstamriel/dungeons/ships/cyrodiilicships/shipeectradeship01.nif",
+      "texture": "textures/bstamriel/dungeons/ships/cyrodiilicships/shipcyrodiilicsails01.dds",
+      "reason": "texture is not in the source archive of this mod nor in any enabled mod (checked 2026-11-25); author reference gap"
+    },
+    {
+      "mod": "Nebarra - Fully Custom Voiced Altmer Follower 1.6.1",
+      "mesh": "meshes/bstamriel/dungeons/ships/cyrodiilicships/shipeectradeship01.nif",
+      "texture": "textures/bstamriel/dungeons/ships/cyrodiilicships/shipcyrodiilicwood01.dds",
+      "reason": "texture is not in the source archive of this mod nor in any enabled mod (checked 2026-11-25); author reference gap"
+    },
+    {
+      "mod": "Nebarra - Fully Custom Voiced Altmer Follower 1.6.1",
+      "mesh": "meshes/bstamriel/dungeons/ships/cyrodiilicships/shipeectradeship01.nif",
+      "texture": "textures/bstamriel/dungeons/ships/cyrodiilicships/shipcyrodiilicwoodside01.dds",
+      "reason": "texture is not in the source archive of this mod nor in any enabled mod (checked 2026-11-25); author reference gap"
+    },
+    {
+      "mod": "Nebarra - Fully Custom Voiced Altmer Follower 1.6.1",
+      "mesh": "meshes/bstamriel/dungeons/ships/cyrodiilicships/shipeectradeship01_sailing.nif",
+      "texture": "textures/bstamriel/dungeons/ships/cyrodiilicships/glasswindow01.dds",
+      "reason": "texture is not in the source archive of this mod nor in any enabled mod (checked 2026-11-25); author reference gap"
+    },
+    {
+      "mod": "Nebarra - Fully Custom Voiced Altmer Follower 1.6.1",
+      "mesh": "meshes/bstamriel/dungeons/ships/cyrodiilicships/shipeectradeship01_sailing.nif",
+      "texture": "textures/bstamriel/dungeons/ships/cyrodiilicships/shipcyrodiilicdeck01.dds",
+      "reason": "texture is not in the source archive of this mod nor in any enabled mod (checked 2026-11-25); author reference gap"
+    },
+    {
+      "mod": "Nebarra - Fully Custom Voiced Altmer Follower 1.6.1",
+      "mesh": "meshes/bstamriel/dungeons/ships/cyrodiilicships/shipeectradeship01_sailing.nif",
+      "texture": "textures/bstamriel/dungeons/ships/cyrodiilicships/shipcyrodiilicrope01.dds",
+      "reason": "texture is not in the source archive of this mod nor in any enabled mod (checked 2026-11-25); author reference gap"
+    },
+    {
+      "mod": "Nebarra - Fully Custom Voiced Altmer Follower 1.6.1",
+      "mesh": "meshes/bstamriel/dungeons/ships/cyrodiilicships/shipeectradeship01_sailing.nif",
+      "texture": "textures/bstamriel/dungeons/ships/cyrodiilicships/shipcyrodiilicsails01.dds",
+      "reason": "texture is not in the source archive of this mod nor in any enabled mod (checked 2026-11-25); author reference gap"
+    },
+    {
+      "mod": "Nebarra - Fully Custom Voiced Altmer Follower 1.6.1",
+      "mesh": "meshes/bstamriel/dungeons/ships/cyrodiilicships/shipeectradeship01_sailing.nif",
+      "texture": "textures/bstamriel/dungeons/ships/cyrodiilicships/shipcyrodiilicwood01.dds",
+      "reason": "texture is not in the source archive of this mod nor in any enabled mod (checked 2026-11-25); author reference gap"
+    },
+    {
+      "mod": "Nebarra - Fully Custom Voiced Altmer Follower 1.6.1",
+      "mesh": "meshes/bstamriel/dungeons/ships/cyrodiilicships/shipeectradeship01_sailing.nif",
+      "texture": "textures/bstamriel/dungeons/ships/cyrodiilicships/shipcyrodiilicwoodside01.dds",
+      "reason": "texture is not in the source archive of this mod nor in any enabled mod (checked 2026-11-25); author reference gap"
+    },
+    {
+      "mod": "Octo's Survey - PBR Mossy and Frozen Mountains 1.0.0",
+      "mesh": "meshes/landscape/rocks/mossy/lawf_rockcliff08_sn.nif",
+      "texture": "textures/landscape/mossy01.dds",
+      "reason": "PGPatcher input: pbrnifpatcher/OctosMountains.json maps this set to the shipped PBR textures; lawf_* meshes have no referencing record"
+    },
+    {
+      "mod": "Octo's Survey - PBR Mossy and Frozen Mountains 1.0.0",
+      "mesh": "meshes/landscape/rocks/snow/lawf_rockcliff08_sn.nif",
+      "texture": "textures/landscape/mountains/mountainslab02_snow.dds",
+      "reason": "PGPatcher input: pbrnifpatcher/OctosMountains.json maps this set to the shipped PBR textures; lawf_* meshes have no referencing record"
+    },
+    {
+      "mod": "Octo's Survey - PBR Mossy and Frozen Mountains 1.0.0",
+      "mesh": "meshes/landscape/rocks/snow/lawf_rockm01.nif",
+      "texture": "textures/landscape/mountains/mountainslab02_snow.dds",
+      "reason": "PGPatcher input: pbrnifpatcher/OctosMountains.json maps this set to the shipped PBR textures; lawf_* meshes have no referencing record"
+    },
+    {
+      "mod": "Octo's Survey - PBR Mossy and Frozen Mountains 1.0.0",
+      "mesh": "meshes/landscape/rocks/snow/lawf_rockm02.nif",
+      "texture": "textures/landscape/mountains/mountainslab02_snow.dds",
+      "reason": "PGPatcher input: pbrnifpatcher/OctosMountains.json maps this set to the shipped PBR textures; lawf_* meshes have no referencing record"
+    },
+    {
+      "mod": "Octo's Survey - PBR Mossy and Frozen Mountains 1.0.0",
+      "mesh": "meshes/landscape/rocks/snow/lawf_rockm03.nif",
+      "texture": "textures/landscape/mountains/mountainslab02_snow.dds",
+      "reason": "PGPatcher input: pbrnifpatcher/OctosMountains.json maps this set to the shipped PBR textures; lawf_* meshes have no referencing record"
+    },
+    {
+      "mod": "Octo's Survey - PBR Mossy and Frozen Mountains 1.0.0",
+      "mesh": "meshes/landscape/rocks/snow/lawf_rockm04.nif",
+      "texture": "textures/landscape/mountains/mountainslab02_snow.dds",
+      "reason": "PGPatcher input: pbrnifpatcher/OctosMountains.json maps this set to the shipped PBR textures; lawf_* meshes have no referencing record"
+    },
+    {
+      "mod": "Octo's Survey - PBR Mossy and Frozen Mountains 1.0.0",
+      "mesh": "meshes/landscape/rocks/snow/lawf_rocks01.nif",
+      "texture": "textures/landscape/mountains/mountainslab02_snow.dds",
+      "reason": "PGPatcher input: pbrnifpatcher/OctosMountains.json maps this set to the shipped PBR textures; lawf_* meshes have no referencing record"
+    },
+    {
+      "mod": "Octo's Survey - PBR Mossy and Frozen Mountains 1.0.0",
+      "mesh": "meshes/landscape/rocks/snow/lawf_rocks02.nif",
+      "texture": "textures/landscape/mountains/mountainslab02_snow.dds",
+      "reason": "PGPatcher input: pbrnifpatcher/OctosMountains.json maps this set to the shipped PBR textures; lawf_* meshes have no referencing record"
+    },
+    {
+      "mod": "Octo's Survey - PBR Mossy and Frozen Mountains 1.0.0",
+      "mesh": "meshes/landscape/rocks/snow/lawf_rocks03.nif",
+      "texture": "textures/landscape/mountains/mountainslab02_snow.dds",
+      "reason": "PGPatcher input: pbrnifpatcher/OctosMountains.json maps this set to the shipped PBR textures; lawf_* meshes have no referencing record"
+    },
+    {
+      "mod": "Precision magic trails 0.20b",
+      "mesh": "meshes/effects/weapontrails/attacktrailmagic_molagbal.nif",
+      "texture": "textures/effects/fireballquad03.dds",
+      "reason": "mesh points to textures/effects/fireballquad03.dds but the same file ships in this mod at textures/weapontrails/fireballquad03.dds; author path mismatch, a plugin texture-set swap may supply it (unverified)"
+    },
+    {
+      "mod": "Sigils of Shalidor 1.1.0",
+      "mesh": "meshes/dungeons/nordic/exterior/magicstonealteration01.nif",
+      "texture": "textures/effects/po3_fullalpha.dds",
+      "reason": "unverified, vanilla placement: missing requirement: Community Shaders ships a ParticleLights ini for po3_fullalpha"
+    },
+    {
+      "mod": "Sigils of Shalidor 1.1.0",
+      "mesh": "meshes/dungeons/nordic/exterior/magicstoneconjuration01.nif",
+      "texture": "textures/effects/po3_fullalpha.dds",
+      "reason": "unverified, vanilla placement: missing requirement: Community Shaders ships a ParticleLights ini for po3_fullalpha"
+    },
+    {
+      "mod": "Sigils of Shalidor 1.1.0",
+      "mesh": "meshes/dungeons/nordic/exterior/magicstonedestruction01.nif",
+      "texture": "textures/effects/po3_fullalpha.dds",
+      "reason": "unverified, vanilla placement: missing requirement: Community Shaders ships a ParticleLights ini for po3_fullalpha"
+    },
+    {
+      "mod": "Sigils of Shalidor 1.1.0",
+      "mesh": "meshes/dungeons/nordic/exterior/magicstoneillusion01.nif",
+      "texture": "textures/effects/po3_fullalpha.dds",
+      "reason": "unverified, vanilla placement: missing requirement: Community Shaders ships a ParticleLights ini for po3_fullalpha"
+    },
+    {
+      "mod": "Sigils of Shalidor 1.1.0",
+      "mesh": "meshes/dungeons/nordic/exterior/magicstonerestoration01.nif",
+      "texture": "textures/effects/po3_fullalpha.dds",
+      "reason": "unverified, vanilla placement: missing requirement: Community Shaders ships a ParticleLights ini for po3_fullalpha"
+    },
+    {
+      "mod": "Simply Better Wolves 1.0",
+      "mesh": "meshes/actors/canine/character assets wolf/wolfpelt1.nif",
+      "texture": "textures/mihail monsters and animals/wolf/cyrodiilian wolf/wolfpelt.dds",
+      "reason": "texture is not in the source archive of this mod nor in any enabled mod (checked 2026-11-25); author reference gap"
+    },
+    {
+      "mod": "Sleepwalking Into A Nightmare - New Daedric Prince Quest 1.0.9",
+      "mesh": "meshes/dungeons/eldritch/dirt_and_rocks/dirt256.nif",
+      "texture": "textures/dungeons/eldritch/soil1.dds",
+      "reason": "texture is not in the source archive of this mod nor in any enabled mod (checked 2026-11-25); author reference gap"
+    },
+    {
+      "mod": "Sleepwalking Into A Nightmare - New Daedric Prince Quest 1.0.9",
+      "mesh": "meshes/dungeons/eldritch/dirt_and_rocks/dirtpile01.nif",
+      "texture": "textures/dungeons/eldritch/soil1.dds",
+      "reason": "texture is not in the source archive of this mod nor in any enabled mod (checked 2026-11-25); author reference gap"
+    },
+    {
+      "mod": "Sleepwalking Into A Nightmare - New Daedric Prince Quest 1.0.9",
+      "mesh": "meshes/dungeons/eldritch/dirt_and_rocks/dirtpile02.nif",
+      "texture": "textures/dungeons/eldritch/soil1.dds",
+      "reason": "texture is not in the source archive of this mod nor in any enabled mod (checked 2026-11-25); author reference gap"
+    },
+    {
+      "mod": "Sleepwalking Into A Nightmare - New Daedric Prince Quest 1.0.9",
+      "mesh": "meshes/dungeons/eldritch/dirt_and_rocks/dirtpile03.nif",
+      "texture": "textures/dungeons/eldritch/soil1.dds",
+      "reason": "texture is not in the source archive of this mod nor in any enabled mod (checked 2026-11-25); author reference gap"
+    },
+    {
+      "mod": "Sleepwalking Into A Nightmare - New Daedric Prince Quest 1.0.9",
+      "mesh": "meshes/dungeons/eldritch/dirt_and_rocks/dirtpile04.nif",
+      "texture": "textures/dungeons/eldritch/soil1.dds",
+      "reason": "texture is not in the source archive of this mod nor in any enabled mod (checked 2026-11-25); author reference gap"
+    },
+    {
+      "mod": "Sleepwalking Into A Nightmare - New Daedric Prince Quest 1.0.9",
+      "mesh": "meshes/dungeons/eldritch/dirt_and_rocks/rockpile01.nif",
+      "texture": "textures/dungeons/eldritch/soil1.dds",
+      "reason": "texture is not in the source archive of this mod nor in any enabled mod (checked 2026-11-25); author reference gap"
+    },
+    {
+      "mod": "Sleepwalking Into A Nightmare - New Daedric Prince Quest 1.0.9",
+      "mesh": "meshes/dungeons/eldritch/dirt_and_rocks/rockpile02.nif",
+      "texture": "textures/dungeons/eldritch/soil1.dds",
+      "reason": "texture is not in the source archive of this mod nor in any enabled mod (checked 2026-11-25); author reference gap"
+    },
+    {
+      "mod": "Sleepwalking Into A Nightmare - New Daedric Prince Quest 1.0.9",
+      "mesh": "meshes/dungeons/eldritch/dirt_and_rocks/rockpile03.nif",
+      "texture": "textures/dungeons/eldritch/soil1.dds",
+      "reason": "texture is not in the source archive of this mod nor in any enabled mod (checked 2026-11-25); author reference gap"
+    },
+    {
+      "mod": "Sleepwalking Into A Nightmare - New Daedric Prince Quest 1.0.9",
+      "mesh": "meshes/dungeons/eldritch/dirt_and_rocks/ventholedirt1.nif",
+      "texture": "textures/dungeons/eldritch/soil1.dds",
+      "reason": "texture is not in the source archive of this mod nor in any enabled mod (checked 2026-11-25); author reference gap"
+    },
+    {
+      "mod": "Sleepwalking Into A Nightmare - New Daedric Prince Quest 1.0.9",
+      "mesh": "meshes/dungeons/eldritch/dirt_and_rocks/ventholedirt2.nif",
+      "texture": "textures/dungeons/eldritch/soil1.dds",
+      "reason": "texture is not in the source archive of this mod nor in any enabled mod (checked 2026-11-25); author reference gap"
+    },
+    {
+      "mod": "Sleepwalking Into A Nightmare - New Daedric Prince Quest 1.0.9",
+      "mesh": "meshes/dungeons/eldritch/dirt_and_rocks/ventholedirt3.nif",
+      "texture": "textures/dungeons/eldritch/soil1.dds",
+      "reason": "texture is not in the source archive of this mod nor in any enabled mod (checked 2026-11-25); author reference gap"
+    },
+    {
+      "mod": "Sleepwalking Into A Nightmare - New Daedric Prince Quest 1.0.9",
+      "mesh": "meshes/dungeons/eldritch/ditches_and_pools/meltedpool1.nif",
+      "texture": "textures/dungeons/eldritch/soil1.dds",
+      "reason": "texture is not in the source archive of this mod nor in any enabled mod (checked 2026-11-25); author reference gap"
+    },
+    {
+      "mod": "Sleepwalking Into A Nightmare - New Daedric Prince Quest 1.0.9",
+      "mesh": "meshes/dungeons/eldritch/ditches_and_pools/meltedpool2.nif",
+      "texture": "textures/dungeons/eldritch/soil1.dds",
+      "reason": "texture is not in the source archive of this mod nor in any enabled mod (checked 2026-11-25); author reference gap"
+    },
+    {
+      "mod": "Sleepwalking Into A Nightmare - New Daedric Prince Quest 1.0.9",
+      "mesh": "meshes/dungeons/eldritch/ditches_and_pools/meltedpool3.nif",
+      "texture": "textures/dungeons/eldritch/soil1.dds",
+      "reason": "texture is not in the source archive of this mod nor in any enabled mod (checked 2026-11-25); author reference gap"
+    },
+    {
+      "mod": "Sleepwalking Into A Nightmare - New Daedric Prince Quest 1.0.9",
+      "mesh": "meshes/dungeons/eldritch/ditches_and_pools/meltedpool4.nif",
+      "texture": "textures/dungeons/eldritch/soil1.dds",
+      "reason": "texture is not in the source archive of this mod nor in any enabled mod (checked 2026-11-25); author reference gap"
+    },
+    {
+      "mod": "Sleepwalking Into A Nightmare - New Daedric Prince Quest 1.0.9",
+      "mesh": "meshes/dungeons/eldritch/furniture/altarcover1a.nif",
+      "texture": "textures/dungeons/eldritch/various/tablecover1a.dds",
+      "reason": "texture is not in the source archive of this mod nor in any enabled mod (checked 2026-11-25); author reference gap"
+    },
+    {
+      "mod": "Sleepwalking Into A Nightmare - New Daedric Prince Quest 1.0.9",
+      "mesh": "meshes/dungeons/eldritch/furniture/altarcover1b.nif",
+      "texture": "textures/dungeons/eldritch/various/tablecover1b.dds",
+      "reason": "texture is not in the source archive of this mod nor in any enabled mod (checked 2026-11-25); author reference gap"
+    },
+    {
+      "mod": "Sleepwalking Into A Nightmare - New Daedric Prince Quest 1.0.9",
+      "mesh": "meshes/dungeons/eldritch/rubble/brokenceiling01.nif",
+      "texture": "textures/dungeons/eldritch/soil1ceiling.dds",
+      "reason": "texture is not in the source archive of this mod nor in any enabled mod (checked 2026-11-25); author reference gap"
+    },
+    {
+      "mod": "Sleepwalking Into A Nightmare - New Daedric Prince Quest 1.0.9",
+      "mesh": "meshes/dungeons/eldritch/rubble/brokenceiling02.nif",
+      "texture": "textures/dungeons/eldritch/soil1ceiling.dds",
+      "reason": "texture is not in the source archive of this mod nor in any enabled mod (checked 2026-11-25); author reference gap"
+    },
+    {
+      "mod": "Sleepwalking Into A Nightmare - New Daedric Prince Quest 1.0.9",
+      "mesh": "meshes/dungeons/eldritch/rubble/brokenceiling03.nif",
+      "texture": "textures/dungeons/eldritch/soil1ceiling.dds",
+      "reason": "texture is not in the source archive of this mod nor in any enabled mod (checked 2026-11-25); author reference gap"
+    },
+    {
+      "mod": "Sleepwalking Into A Nightmare - New Daedric Prince Quest 1.0.9",
+      "mesh": "meshes/dungeons/eldritch/rubble/ceilingrubblepile01.nif",
+      "texture": "textures/dungeons/eldritch/soil1ceiling.dds",
+      "reason": "texture is not in the source archive of this mod nor in any enabled mod (checked 2026-11-25); author reference gap"
+    },
+    {
+      "mod": "Sleepwalking Into A Nightmare - New Daedric Prince Quest 1.0.9",
+      "mesh": "meshes/dungeons/eldritch/rubble/ceilingrubblepile02.nif",
+      "texture": "textures/dungeons/eldritch/soil1ceiling.dds",
+      "reason": "texture is not in the source archive of this mod nor in any enabled mod (checked 2026-11-25); author reference gap"
+    },
+    {
+      "mod": "Sleepwalking Into A Nightmare - New Daedric Prince Quest 1.0.9",
+      "mesh": "meshes/dungeons/eldritch/runners_and_banners/eldritchbanner02.nif",
+      "texture": "textures/dungeons/eldritch/various/banner2.dds",
+      "reason": "texture is not in the source archive of this mod nor in any enabled mod (checked 2026-11-25); author reference gap"
+    },
+    {
+      "mod": "Sleepwalking Into A Nightmare - New Daedric Prince Quest 1.0.9",
+      "mesh": "meshes/dungeons/eldritch/runners_and_banners/eldritchbanner03.nif",
+      "texture": "textures/dungeons/eldritch/various/banner3.dds",
+      "reason": "texture is not in the source archive of this mod nor in any enabled mod (checked 2026-11-25); author reference gap"
+    },
+    {
+      "mod": "Sleepwalking Into A Nightmare - New Daedric Prince Quest 1.0.9",
+      "mesh": "meshes/dungeons/eldritch/runners_and_banners/eldritchrunner2_01.nif",
+      "texture": "textures/dungeons/eldritch/various/runner02.dds",
+      "reason": "texture is not in the source archive of this mod nor in any enabled mod (checked 2026-11-25); author reference gap"
+    },
+    {
+      "mod": "Sleepwalking Into A Nightmare - New Daedric Prince Quest 1.0.9",
+      "mesh": "meshes/dungeons/eldritch/runners_and_banners/eldritchrunner2_02.nif",
+      "texture": "textures/dungeons/eldritch/various/runner02.dds",
+      "reason": "texture is not in the source archive of this mod nor in any enabled mod (checked 2026-11-25); author reference gap"
+    },
+    {
+      "mod": "Sleepwalking Into A Nightmare - New Daedric Prince Quest 1.0.9",
+      "mesh": "meshes/dungeons/eldritch/runners_and_banners/eldritchrunner2_03.nif",
+      "texture": "textures/dungeons/eldritch/various/runner02.dds",
+      "reason": "texture is not in the source archive of this mod nor in any enabled mod (checked 2026-11-25); author reference gap"
+    },
+    {
+      "mod": "Sleepwalking Into A Nightmare - New Daedric Prince Quest 1.0.9",
+      "mesh": "meshes/dungeons/eldritch/runners_and_banners/eldritchrunner2_04.nif",
+      "texture": "textures/dungeons/eldritch/various/runner02.dds",
+      "reason": "texture is not in the source archive of this mod nor in any enabled mod (checked 2026-11-25); author reference gap"
+    },
+    {
+      "mod": "Sleepwalking Into A Nightmare - New Daedric Prince Quest 1.0.9",
+      "mesh": "meshes/dungeons/eldritch/runners_and_banners/eldritchrunner2_05.nif",
+      "texture": "textures/dungeons/eldritch/various/runner02.dds",
+      "reason": "texture is not in the source archive of this mod nor in any enabled mod (checked 2026-11-25); author reference gap"
+    },
+    {
+      "mod": "Sleepwalking Into A Nightmare - New Daedric Prince Quest 1.0.9",
+      "mesh": "meshes/dungeons/eldritch/runners_and_banners/eldritchrunner3_01.nif",
+      "texture": "textures/dungeons/eldritch/various/runner03.dds",
+      "reason": "texture is not in the source archive of this mod nor in any enabled mod (checked 2026-11-25); author reference gap"
+    },
+    {
+      "mod": "Sleepwalking Into A Nightmare - New Daedric Prince Quest 1.0.9",
+      "mesh": "meshes/dungeons/eldritch/runners_and_banners/eldritchrunner3_02.nif",
+      "texture": "textures/dungeons/eldritch/various/runner03.dds",
+      "reason": "texture is not in the source archive of this mod nor in any enabled mod (checked 2026-11-25); author reference gap"
+    },
+    {
+      "mod": "Sleepwalking Into A Nightmare - New Daedric Prince Quest 1.0.9",
+      "mesh": "meshes/dungeons/eldritch/runners_and_banners/eldritchrunner3_03.nif",
+      "texture": "textures/dungeons/eldritch/various/runner03.dds",
+      "reason": "texture is not in the source archive of this mod nor in any enabled mod (checked 2026-11-25); author reference gap"
+    },
+    {
+      "mod": "Sleepwalking Into A Nightmare - New Daedric Prince Quest 1.0.9",
+      "mesh": "meshes/dungeons/eldritch/runners_and_banners/eldritchrunner3_04.nif",
+      "texture": "textures/dungeons/eldritch/various/runner03.dds",
+      "reason": "texture is not in the source archive of this mod nor in any enabled mod (checked 2026-11-25); author reference gap"
+    },
+    {
+      "mod": "Sleepwalking Into A Nightmare - New Daedric Prince Quest 1.0.9",
+      "mesh": "meshes/dungeons/eldritch/runners_and_banners/eldritchrunner3_05.nif",
+      "texture": "textures/dungeons/eldritch/various/runner03.dds",
+      "reason": "texture is not in the source archive of this mod nor in any enabled mod (checked 2026-11-25); author reference gap"
+    },
+    {
+      "mod": "Sleepwalking Into A Nightmare - New Daedric Prince Quest 1.0.9",
+      "mesh": "meshes/dungeons/eldritch/runners_and_banners/eldritchrunnerend2_01.nif",
+      "texture": "textures/dungeons/eldritch/various/runner02.dds",
+      "reason": "texture is not in the source archive of this mod nor in any enabled mod (checked 2026-11-25); author reference gap"
+    },
+    {
+      "mod": "Sleepwalking Into A Nightmare - New Daedric Prince Quest 1.0.9",
+      "mesh": "meshes/dungeons/eldritch/runners_and_banners/eldritchrunnerend2_02.nif",
+      "texture": "textures/dungeons/eldritch/various/runner02.dds",
+      "reason": "texture is not in the source archive of this mod nor in any enabled mod (checked 2026-11-25); author reference gap"
+    },
+    {
+      "mod": "Sleepwalking Into A Nightmare - New Daedric Prince Quest 1.0.9",
+      "mesh": "meshes/dungeons/eldritch/runners_and_banners/eldritchrunnerend3_01.nif",
+      "texture": "textures/dungeons/eldritch/various/runner03.dds",
+      "reason": "texture is not in the source archive of this mod nor in any enabled mod (checked 2026-11-25); author reference gap"
+    },
+    {
+      "mod": "Sleepwalking Into A Nightmare - New Daedric Prince Quest 1.0.9",
+      "mesh": "meshes/dungeons/eldritch/runners_and_banners/eldritchrunnerend3_02.nif",
+      "texture": "textures/dungeons/eldritch/various/runner03.dds",
+      "reason": "texture is not in the source archive of this mod nor in any enabled mod (checked 2026-11-25); author reference gap"
+    },
+    {
+      "mod": "Sleepwalking Into A Nightmare - New Daedric Prince Quest 1.0.9",
+      "mesh": "meshes/dungeons/eldritch/various/bigplanter.nif",
+      "texture": "textures/dungeons/eldritch/soil1.dds",
+      "reason": "texture is not in the source archive of this mod nor in any enabled mod (checked 2026-11-25); author reference gap"
+    },
+    {
+      "mod": "Sleepwalking Into A Nightmare - New Daedric Prince Quest 1.0.9",
+      "mesh": "meshes/dungeons/eldritch/various/bigplanterbroken1.nif",
+      "texture": "textures/dungeons/eldritch/soil1.dds",
+      "reason": "texture is not in the source archive of this mod nor in any enabled mod (checked 2026-11-25); author reference gap"
+    },
+    {
+      "mod": "Sleepwalking Into A Nightmare - New Daedric Prince Quest 1.0.9",
+      "mesh": "meshes/dungeons/eldritch/various/bigplanterbroken2.nif",
+      "texture": "textures/dungeons/eldritch/soil1.dds",
+      "reason": "texture is not in the source archive of this mod nor in any enabled mod (checked 2026-11-25); author reference gap"
+    },
+    {
+      "mod": "Sleepwalking Into A Nightmare - New Daedric Prince Quest 1.0.9",
+      "mesh": "meshes/dungeons/eldritch/various/bigplanterbroken3.nif",
+      "texture": "textures/dungeons/eldritch/soil1.dds",
+      "reason": "texture is not in the source archive of this mod nor in any enabled mod (checked 2026-11-25); author reference gap"
+    },
+    {
+      "mod": "Sleepwalking Into A Nightmare - New Daedric Prince Quest 1.0.9",
+      "mesh": "meshes/dungeons/eldritch/various/bigplanterbroken4.nif",
+      "texture": "textures/dungeons/eldritch/soil1.dds",
+      "reason": "texture is not in the source archive of this mod nor in any enabled mod (checked 2026-11-25); author reference gap"
+    },
+    {
+      "mod": "Sleepwalking Into A Nightmare - New Daedric Prince Quest 1.0.9",
+      "mesh": "meshes/dungeons/eldritch/various/bigplanterhole1.nif",
+      "texture": "textures/dungeons/eldritch/soil1.dds",
+      "reason": "texture is not in the source archive of this mod nor in any enabled mod (checked 2026-11-25); author reference gap"
+    },
+    {
+      "mod": "Sleepwalking Into A Nightmare - New Daedric Prince Quest 1.0.9",
+      "mesh": "meshes/dungeons/eldritch/various/fencedplanter.nif",
+      "texture": "textures/dungeons/eldritch/soil1.dds",
+      "reason": "texture is not in the source archive of this mod nor in any enabled mod (checked 2026-11-25); author reference gap"
+    },
+    {
+      "mod": "Sleepwalking Into A Nightmare - New Daedric Prince Quest 1.0.9",
+      "mesh": "meshes/dungeons/eldritch/various/statue1.nif",
+      "texture": "textures/dungeons/eldritch/statue1.dds",
+      "reason": "texture is not in the source archive of this mod nor in any enabled mod (checked 2026-11-25); author reference gap"
+    },
+    {
+      "mod": "Song of the Green (Auri Follower) 2.2",
+      "mesh": "meshes/018auri/body/cuyibosmerantlers/antlers04.nif",
+      "texture": "textures/actors/character/bosmerihorns/horns.dds",
+      "reason": "mesh points to textures/actors/character/bosmerihorns/horns.dds but the same file ships in this mod at textures/018auri/body/cuyibosmerantlers/horns.dds; author path mismatch, a plugin texture-set swap may supply it (unverified)"
+    },
+    {
+      "mod": "Song of the Green (Auri Follower) 2.2",
+      "mesh": "meshes/018auri/body/sharpenedteeth/mouthhumanf.nif",
+      "texture": "textures/0dv_sharps/sharpteeth.dds",
+      "reason": "mesh points to textures/0dv_sharps/sharpteeth.dds but the same file ships in this mod at textures/018auri/body/sharpenedteeth/sharpteeth.dds; author path mismatch, a plugin texture-set swap may supply it (unverified)"
+    },
+    {
+      "mod": "The Price of Art - Quest Mod 1.0.3",
+      "mesh": "meshes/pa_nim/1st6rvobem_0.nif",
+      "texture": "textures/commoncothes/farmcloth02body1024.dds",
+      "reason": "mesh points to textures/commoncothes/farmcloth02body1024.dds but the same file ships in this mod at textures/pa_nim/farmcloth02body1024.dds; author path mismatch, a plugin texture-set swap may supply it (unverified)"
+    },
+    {
+      "mod": "The Price of Art - Quest Mod 1.0.3",
+      "mesh": "meshes/pa_nim/1st6rvobem_0.nif",
+      "texture": "textures/commoncothes/magejourneyman/m/robe_variant1.dds",
+      "reason": "mesh points to textures/commoncothes/magejourneyman/m/robe_variant1.dds but the same file ships in this mod at textures/pa_nim/robe_variant1.dds; author path mismatch, a plugin texture-set swap may supply it (unverified)"
+    },
+    {
+      "mod": "The Thalmor's Shadow - Taliesin (Custom Voiced Follower) 1.05",
+      "mesh": "meshes/00taliesin/cabin/smallhouse16.nif",
+      "texture": "textures/rbfmemorablebountiesaddon/tabletexture.dds",
+      "reason": "mesh points to textures/rbfmemorablebountiesaddon/tabletexture.dds but the same file ships in this mod at textures/00taliesin/cabin/tabletexture.dds; author path mismatch, a plugin texture-set swap may supply it (unverified)"
+    },
+    {
+      "mod": "Vanilla Weapon Replacer SSE 1.0",
+      "mesh": "meshes/dlc01/weapons/dragonbone/bow.nif",
+      "texture": "textures/bow.dds",
+      "reason": "unverified, vanilla placement: texture is not in the source archive of this mod nor in any enabled mod (checked 2026-11-25); author reference gap"
+    },
+    {
+      "mod": "Vanilla Weapon Replacer SSE 1.0",
+      "mesh": "meshes/weapons/orcish/1stpersonorcishbow.nif",
+      "texture": "textures/weapons/clorcishreplacer/clbow.dds",
+      "reason": "texture is not in the source archive of this mod nor in any enabled mod (checked 2026-11-25); author reference gap"
+    },
+    {
+      "mod": "Vanilla Weapon Replacer SSE 1.0",
+      "mesh": "meshes/weapons/skyforge/1stpersonskyforgesteelshield.nif",
+      "texture": "textures/weapons/skyforge/steelshield.dds",
+      "reason": "PBR set ships at textures/pbr/weapons/skyforge/steelshield.dds (TruePBR resolves the textures/pbr prefix); the flat path is not needed"
+    },
+    {
+      "mod": "Vanilla Weapon Replacer SSE 1.0",
+      "mesh": "meshes/weapons/skyforge/1stpersonskyforgesteelshieldunique.nif",
+      "texture": "textures/weapons/skyforge/steelshieldunique.dds",
+      "reason": "PBR set ships at textures/pbr/weapons/skyforge/steelshieldunique.dds (TruePBR resolves the textures/pbr prefix); the flat path is not needed"
+    },
+    {
+      "mod": "Vanilla Weapon Replacer SSE 1.0",
+      "mesh": "meshes/weapons/skyforge/skyforgesteelarrowflight.nif",
+      "texture": "textures/weapons/skyforge/steelarrow.dds",
+      "reason": "PBR set ships at textures/pbr/weapons/skyforge/steelarrow.dds (TruePBR resolves the textures/pbr prefix); the flat path is not needed"
+    },
+    {
+      "mod": "Wizard Hats 1.4",
+      "mesh": "meshes/sirwho/medieval/medieval_wizard_hat.nif",
+      "texture": "textures/sirwho/medieval/wizard_hat.dds",
+      "reason": "texture is not in the source archive of this mod nor in any enabled mod (checked 2026-11-25); author reference gap"
+    },
+    {
+      "mod": "Wizard Hats 1.4",
+      "mesh": "meshes/sirwho/medieval/medieval_wizard_hat_beast.nif",
+      "texture": "textures/sirwho/medieval/wizard_hat.dds",
+      "reason": "texture is not in the source archive of this mod nor in any enabled mod (checked 2026-11-25); author reference gap"
+    },
+    {
+      "mod": "Wizard Hats 1.4",
+      "mesh": "meshes/sirwho/medieval/medieval_wizard_hat_beast_circlet.nif",
+      "texture": "textures/sirwho/medieval/wizard_hat.dds",
+      "reason": "texture is not in the source archive of this mod nor in any enabled mod (checked 2026-11-25); author reference gap"
+    },
+    {
+      "mod": "Wizard Hats 1.4",
+      "mesh": "meshes/sirwho/medieval/medieval_wizard_hat_circlet.nif",
+      "texture": "textures/sirwho/medieval/wizard_hat.dds",
+      "reason": "texture is not in the source archive of this mod nor in any enabled mod (checked 2026-11-25); author reference gap"
+    },
+    {
+      "mod": "Wizard Hats 1.4",
+      "mesh": "meshes/sirwho/medieval/medieval_wizard_hat_go.nif",
+      "texture": "textures/sirwho/medieval/medieval_wizard_hat_beige.dds",
+      "reason": "texture is not in the source archive of this mod nor in any enabled mod (checked 2026-11-25); author reference gap"
     }
   ]
 }

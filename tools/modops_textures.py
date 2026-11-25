@@ -25,6 +25,8 @@ CACHE_SCHEMA = "modops.textures-cache.v1"
 DEFAULT_BUDGET_SECONDS = 300
 SEVERITY_ORDER = {"PURPLE": 0, "DEGRADED": 1,
                   "UNREACHABLE": 2, "UNVERIFIED": 3, "ALLOWED": 4}
+# Bump to make go re-run PGPatcher once even when the purple mesh set is unchanged.
+PGPATCHER_RERUN_TOKEN = "2026-11-25-texture-triage"
 DEGRADED_SUFFIXES = (
     "_n", "_msn", "_e", "_em", "_m", "_p", "_g", "_s", "_b",
     "_sk", "_h", "_r", "_parallax", "_env", "_spec", "_glow")
@@ -226,6 +228,34 @@ def _unreachable(mesh, enabled_plugins):
     return None
 
 
+FACEGEOM_FOLDER_RE = re.compile(
+    r"^meshes/actors/character/facegendata/facegeom/([^/]+)/([0-9a-f]{8})\.nif$")
+
+
+def _facegen_not_loaded(mesh, owner_dir, memo):
+    """FACEGEN_NOT_LOADED when a facegeom mesh sits in a plugin folder that has no NPC_ record of its own
+    with that id. The engine reads facegen only from the folder of the NPC's origin plugin, so such a
+    mesh (an override's copy, for example OBIS SE over a vanilla NPC) is never drawn."""
+    match = FACEGEOM_FOLDER_RE.match(mesh.casefold().replace("\\", "/"))
+    if not match:
+        return None
+    plugin = match.group(1)
+    memo_key = (str(owner_dir), plugin)
+    if memo_key not in memo:
+        memo[memo_key] = None
+        try:
+            found = next((e for e in owner_dir.iterdir() if e.is_file() and e.name.casefold() == plugin), None)
+            if found is not None:
+                from modops_easynpc_check import npc_records
+                memo[memo_key] = {ident for origin, ident in npc_records(found) if origin == plugin}
+        except (OSError, ValueError, struct.error, ImportError):
+            memo[memo_key] = None
+    ids = memo[memo_key]
+    if ids is None or match.group(2) in ids:
+        return None
+    return "FACEGEN_NOT_LOADED"
+
+
 def _budget(ctx, explicit):
     if explicit is not None:
         value = explicit
@@ -355,6 +385,7 @@ def texture_qa(ctx, entries, *, budget_seconds=None, changed_mods=(),
     updated_cache = dict(cached)
     used_cache_keys = set()
     cache_dirty = False
+    face_ids = {}
 
     result = {
         "schema": "modops.textures.v2", "status": "COMPLETE",
@@ -539,6 +570,8 @@ def texture_qa(ctx, entries, *, budget_seconds=None, changed_mods=(),
             result["unverified_count"] += 1
             continue
         unreachable_reason = _unreachable(mesh, enabled_plugins)
+        if not unreachable_reason:
+            unreachable_reason = _facegen_not_loaded(mesh, mod_root / owner, face_ids)
         if not unreachable_reason and generated_owner(owner):
             providers = source_meshes.get(mesh, ())
             other_mesh_provider = (
@@ -619,6 +652,46 @@ def summary(report):
             "{status}; scanned {scanned_meshes} winners").format(**report)
 
 
+def purple_gate(report):
+    """Go-visible gate on PURPLE rows outside the allowlist; never raises.
+
+    Allowed rows are ALLOWED, so every PURPLE row is outside the allowlist.
+    PGPatcher Output rows are counted separately because the go re-runs
+    PGPatcher for them. Degraded and unreachable rows stay report-only.
+    """
+    rows = report.get("rows") if isinstance(report, dict) else None
+    if (not isinstance(rows, list) or not isinstance(report, dict)
+            or report.get("status") != "COMPLETE"):
+        return {"status": "UNVERIFIED", "purple_outside_allowlist": None,
+                "pgpatcher_purple": None, "mods": {}}
+    if report.get("archive_unverified") or any(
+            isinstance(row, dict) and row.get("reason") == "ARCHIVE_OR_PATH_UNVERIFIED"
+            for row in rows):
+        return {"status": "UNVERIFIED", "purple_outside_allowlist": None,
+                "pgpatcher_purple": None, "mods": {}}
+    mods = {}
+    for row in rows:
+        if isinstance(row, dict) and row.get("severity") == "PURPLE":
+            mods[str(row.get("mod", ""))] = mods.get(str(row.get("mod", "")), 0) + 1
+    total = sum(mods.values())
+    pg = sum(n for mod, n in mods.items() if "pgpatcher" in mod.casefold())
+    return {"status": "PASS" if total == 0 else "FAIL",
+            "purple_outside_allowlist": total, "pgpatcher_purple": pg,
+            "mods": dict(sorted(mods.items()))}
+
+
+def gate_line(gate):
+    if gate["status"] == "UNVERIFIED":
+        return "[textures] GATE purple outside allowlist UNVERIFIED (scan incomplete)"
+    if gate["status"] == "PASS":
+        return "[textures] GATE purple outside allowlist 0 PASS"
+    top = ", ".join("{} {}".format(m, n) for m, n in sorted(
+        gate["mods"].items(), key=lambda kv: (-kv[1], kv[0]))[:5])
+    return ("[textures] GATE purple outside allowlist {} FAIL "
+            "(PGPatcher Output {}; top: {}); review before sign-off").format(
+                gate["purple_outside_allowlist"], gate["pgpatcher_purple"], top)
+
+
 def pgpatcher_purple_signature(profile_dir):
     """Digest of PURPLE rows owned by the PGPatcher output; None when there are none.
 
@@ -640,4 +713,5 @@ def pgpatcher_purple_signature(profile_dir):
                     and "pgpatcher" in str(row.get("mod", "")).casefold())
     if not meshes:
         return None
-    return hashlib.sha256("\n".join(meshes).encode("utf-8")).hexdigest()
+    return hashlib.sha256("\n".join(meshes + [PGPATCHER_RERUN_TOKEN])
+                          .encode("utf-8")).hexdigest()

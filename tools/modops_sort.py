@@ -231,6 +231,28 @@ def sort_mod_priority(selected, dependencies, rules=(), *, sealed_rules=None, na
     return topological(selected, reverse)
 
 
+def pgpatcher_priority(names):
+    """Highest-first order with PGPatcher Output above every non-generated mod.
+
+    Its parallax/PBR patched NIFs are copies of winning meshes, so any mod above
+    it silently reverts them. Outputs that must still win stay above it in their
+    existing relative order: the CHT fill and lstring repair, MCM presets, First
+    Run, EasyNPC Output and the DynDOLOD, TexGen and xLODGen outputs.
+    Returns a new list; a list without PGPatcher Output is unchanged.
+    """
+    names = list(names)
+    pg = [n for n in names if n.casefold() == "pgpatcher output"]
+    if not pg:
+        return names
+    keep = re.compile(
+        r"(?:modops - cht fill|modops - cht lstring repair|modops - mcm presets|"
+        r"modops - first run|easynpc output|(?:dyndolod|texgen|xlodgen terrain) output"
+        r"(?: - e\d+)?)\Z")
+    top = [n for n in names if keep.match(n.casefold())]
+    rest = [n for n in names if n not in top and n not in pg]
+    return top + pg + rest
+
+
 def sort_plugin_order(plugins, masters, rank=None):
     """Earliest-first plugin load order, preserving observed TES4 MAST dependencies."""
     return topological(plugins, masters, rank)

@@ -3123,6 +3123,54 @@ def hide_stale_generator_copies(ctx: Context):
     return rows
 
 
+def hidden_local_files(ctx: Context, entries):
+    """Sorted "mod/path" of catalogue-excluded local files currently hidden as .mohidden."""
+    rows = []
+    for entry in entries:
+        if (isinstance(entry, dict) and entry.get("kind") == "local"
+                and entry.get("exclude_files") and entry.get("enabled", True) is not False):
+            folder = ctx.mo2 / "mods" / entry["name"]
+            for relative in normalized_exclusions(entry):
+                hidden = folder.joinpath(*relative.split("/"))
+                if hidden.with_name(hidden.name + ".mohidden").is_file():
+                    rows.append(entry["name"] + "/" + relative)
+    return sorted(rows)
+
+
+def hide_excluded_local_files(ctx: Context, entries):
+    """Hide catalogue exclude_files of kind "local" entries (MO2 .mohidden rename).
+
+    Local mods have no installer to drop the files, so each present file is renamed to
+    <name>.mohidden after a snapshot. Reversible; nothing is deleted. Returns the hidden paths.
+    """
+    if getattr(ctx, "dry", False):
+        return []
+    targets = []
+    for entry in entries:
+        if (not isinstance(entry, dict) or entry.get("kind") != "local"
+                or not entry.get("exclude_files") or entry.get("enabled", True) is False):
+            continue
+        folder = ctx.mo2 / "mods" / entry["name"]
+        for relative in normalized_exclusions(entry):
+            path = folder.joinpath(*relative.split("/"))
+            if path.is_file() and not path.is_symlink():
+                old = path.with_name(path.name + ".mohidden")
+                if old.is_file():
+                    # Replaced by os.replace below, so it joins the snapshot first.
+                    print(f"[exclude] {path.name} in {entry['name']}: .mohidden already "
+                          "exists; snapshotted, then replaced")
+                    targets.append(old)
+                targets.append(path)
+    if not targets:
+        return []
+    snapshot(ctx, mod_files=targets)
+    hidden = [path for path in targets if path.suffix.casefold() != ".mohidden"]
+    for path in hidden:
+        os.replace(path, path.with_name(path.name + ".mohidden"))
+        print(f"[exclude] hid {path.name} in {path.relative_to(ctx.mo2 / 'mods').parts[0]}")
+    return [str(path) for path in hidden]
+
+
 def require_generator_ownership(ctx: Context):
     """Fail go when a generator output is won by a mod other than its generator, or by a file
     whose hash differs from the generator's receipt."""
@@ -3369,6 +3417,11 @@ def write_profile(ctx: Context, entries):
                   and isinstance(fill_receipt.get("plugins"), list))
     if fill_owned and FILL_MOD.casefold() not in {name.casefold() for name in available}:
         available.append(FILL_MOD)
+    # Face Forward (T4): the generated face override that loads after the CHT fill.
+    import modops_faceforward as _ff
+    ff_owned = _ff.owned(ctx.mo2 / "mods" / _ff.MOD)
+    if ff_owned and _ff.MOD.casefold() not in {name.casefold() for name in available}:
+        available.append(_ff.MOD)
     grass_enabled = False
     modlist = ctx.profile_dir / "modlist.txt"
     old_rows = ([line for line in modlist.read_text(encoding="utf-8-sig").splitlines()
@@ -3436,6 +3489,14 @@ def write_profile(ctx: Context, entries):
             available.insert(0, fill_name)
         else:
             disabled.add(fill_name)
+    ff_name = next((name for name in available if name.casefold() == _ff.MOD.casefold()), None)
+    if ff_owned and ff_name:
+        ff_row = next((line for line in old_rows if line[1:].strip().casefold() == _ff.MOD.casefold()), None)
+        if ff_row is not None and ff_row.startswith("-"):
+            disabled.add(ff_name)
+        else:
+            available.remove(ff_name)
+            available.insert(0, ff_name)
     changed = False
     for name in available:
         if name not in quarantine:
@@ -3447,12 +3508,17 @@ def write_profile(ctx: Context, entries):
         else:
             del quarantine[name]
             changed = True
-    from modops_sort import cht_new_unsafe_winners, cht_safe_priority
+    from modops_sort import (cht_new_unsafe_winners, cht_safe_priority,
+                             pgpatcher_priority)
+    available = pgpatcher_priority(available)
     try:
         available, fit_rows = cht_safe_priority(ctx, available, entries, disabled)
         if fill_owned and fill_name and fill_name not in disabled:
             available.remove(fill_name)
             available.insert(0, fill_name)
+        if ff_owned and ff_name and ff_name not in disabled:
+            available.remove(ff_name)
+            available.insert(0, ff_name)
         # A stale translated plugin copy must not override its newer original.
         # Unattended: move that translation mod just below the original (the
         # original plugin wins, its text stays untranslated there); disable it
@@ -3507,6 +3573,15 @@ def write_profile(ctx: Context, entries):
             off.add(item.casefold())
     if synthesis_name and synthesis_name in disabled:
         off.update(synthesis_keys)
+    ff_keys = set()
+    if ff_owned and ff_name and ff_name.casefold() in enabled_names:
+        if not any(e["name"].casefold() == ff_name.casefold() for e in actual_entries):
+            actual_entries.append({"name": ff_name, "kind": "generated"})
+        try:
+            ff_keys = {str(p).casefold()
+                       for p in load_json(ctx.mo2 / "mods" / ff_name / _ff.RECEIPT).get("plugins", [])}
+        except (OSError, ValueError):
+            ff_keys = set()
     if fill_owned and fill_name and fill_name.casefold() in enabled_names:
         if not any(e["name"].casefold() == fill_name.casefold() for e in actual_entries):
             actual_entries.append({"name": fill_name, "kind": "generated"})
@@ -3519,14 +3594,15 @@ def write_profile(ctx: Context, entries):
         winners = observed_plugins(ctx, [by_mod[name.casefold()] for name in reversed(available)
                                           if name.casefold() in by_mod])
         for key, (plugin, path, _) in winners.items():
-            if key not in fill_keys and key not in synthesis_keys and key not in off and any(
+            if key not in fill_keys and key not in ff_keys and key not in synthesis_keys and key not in off and any(
                     master.casefold() in fill_keys for master in plugin_masters(path)):
                 raise ModopsError(f"plugin depends on the last-loading CHT fill: {plugin}")
     else:
         fill_keys = set()
     plugins = sort_plugins(ctx, actual_entries, available)
-    plugins = ([p for p in plugins if p.casefold() not in fill_keys | synthesis_keys] +
+    plugins = ([p for p in plugins if p.casefold() not in fill_keys | ff_keys | synthesis_keys] +
                [p for p in plugins if p.casefold() in fill_keys] +
+               [p for p in plugins if p.casefold() in ff_keys] +
                [p for p in plugins if p.casefold() in synthesis_keys])
     present = {p.casefold() for p in plugins}
     for line in old_plugin_rows:
@@ -3555,6 +3631,8 @@ def write_profile(ctx: Context, entries):
         by_name.setdefault(grass_output.casefold(), {"name": grass_output, "kind": "generated"})
     if fill_owned and fill_name:
         by_name.setdefault(fill_name.casefold(), {"name": fill_name, "kind": "generated"})
+    if ff_owned and ff_name:
+        by_name.setdefault(ff_name.casefold(), {"name": ff_name, "kind": "generated"})
     mods_dir = ctx.mo2 / "mods"
     existing = ({p.name.casefold(): p for p in mods_dir.iterdir()}
                 if mods_dir.is_dir() else {})
@@ -4184,7 +4262,11 @@ def generate(ctx: Context, entries):
             print("[generate] PGPatcher output rows still point to missing textures; "
                   "re-running PGPatcher once")
         exe_hash = sha256(exe) if exe else receipt.get("exe_sha256")
-        pg_inputs = input_fingerprint({"versions": pg_tools, "exe_sha256": exe_hash})
+        pg_payload = {"versions": pg_tools, "exe_sha256": exe_hash}
+        hidden_local = hidden_local_files(ctx, entries)
+        if hidden_local:
+            pg_payload["hidden_local_files"] = hidden_local
+        pg_inputs = input_fingerprint(pg_payload)
         # Receipts from before LOD outputs were hidden may record a run that
         # PGPatcher aborted; only trust receipts written with lod_hidden.
         if (exe_hash and state.is_file()
@@ -4244,7 +4326,7 @@ def generate(ctx: Context, entries):
             touched = True
     missing_prebuilt = [e["name"] for e in entries
                         if e.get("kind") == "generated"
-                        and not any(x in e["name"].casefold() for x in ("pandora", "pgpatcher"))
+                        and not any(x in e["name"].casefold() for x in ("pandora", "pgpatcher", "leveled list merge"))
                         and not (ctx.mo2 / "mods" / e["name"]).is_dir()]
     if missing_prebuilt:
         print("[generate] prebuilt external outputs not present: " + ", ".join(missing_prebuilt))
@@ -5046,6 +5128,151 @@ def run_scale_command(args):
     return 0
 
 
+def _leveled_rows(ctx, present):
+    """Make the profile rows of the leveled-list merge match `present`: its mod row at the top of
+    modlist.txt and its plugin last in plugins.txt/loadorder.txt, or all of them removed.
+    A mod row the owner disabled stays disabled and then carries no plugin rows."""
+    import modops_leveled as lv
+    name, plugin = lv.MOD_NAME.casefold(), lv.OUTPUT_NAME.casefold()
+    profile = ctx.profile_dir
+    modlist = profile / "modlist.txt"
+    rows = modlist.read_text(encoding="utf-8-sig").splitlines() if modlist.is_file() else []
+    is_mine = lambda line: line[:1] in "+-" and line[1:].strip().casefold() == name
+    mine = [line for line in rows if is_mine(line)]
+    mod_rows = [line for line in rows if not is_mine(line)]
+    enabled = present and (not mine or mine[0].startswith("+"))
+    if present:
+        top = next((i for i, line in enumerate(mod_rows) if not line.startswith("#")), len(mod_rows))
+        mod_rows.insert(top, mine[0] if mine else "+" + lv.MOD_NAME)
+    updates = {"modlist.txt": mod_rows}
+    for filename, star in (("plugins.txt", "*"), ("loadorder.txt", "")):
+        path = profile / filename
+        lines = path.read_text(encoding="utf-8-sig").splitlines() if path.is_file() else []
+        kept = [line for line in lines
+                if not (line.strip() and not line.lstrip().startswith("#")
+                        and line.strip().lstrip("*").strip().casefold() == plugin)]
+        if enabled:
+            kept.append(star + lv.OUTPUT_NAME)
+        updates[filename] = kept
+    for filename, lines in updates.items():
+        text = "\n".join(lines) + "\n"
+        path = profile / filename
+        if not path.is_file() or path.read_text(encoding="utf-8-sig") != text:
+            write_text(path, text)
+    return enabled
+
+
+def generate_leveled_merge(ctx, entries=None):
+    """Write "ModOps - Leveled List Merge.esp": leveled-list entries added by several mods survive.
+
+    Runs in go after LOOT and before the CHT fill. The plugin is rebuilt only when the input
+    fingerprint (enabled plugin set and order) changes; the mod folder is generator-owned
+    (receipt .modops-generate.json). scale.leveled_list_merge in the catalogue turns it off.
+    """
+    import modops_conflicts as conflicts
+    import modops_leveled as lv
+    import modops_translate as tr
+    catalogue = load_json(ctx.catalogue) if getattr(ctx, "catalogue", None) and ctx.catalogue.is_file() else {}
+    scale = catalogue.get("scale", {}) if isinstance(catalogue, dict) else {}
+    switch = scale.get("leveled_list_merge", True) if isinstance(scale, dict) else True
+    output = ctx.mo2 / "mods" / lv.MOD_NAME
+    receipt = {}
+    if output.exists() or output.is_symlink():
+        if output.is_symlink() or not output.is_dir():
+            raise ModopsError(f"{lv.MOD_NAME}: output is not an owned directory")
+        try:
+            receipt = load_json(output / lv.RECEIPT_NAME)
+        except (OSError, ValueError):
+            raise ModopsError(f"{lv.MOD_NAME}: refusing to overwrite a non-owned folder")
+        if receipt.get("schema") != lv.RECEIPT_SCHEMA or receipt.get("mod") != lv.MOD_NAME:
+            raise ModopsError(f"{lv.MOD_NAME}: refusing to overwrite a non-owned folder")
+    if getattr(ctx, "dry", False):
+        print("[leveled] dry run; skipped")
+        return {"status": "DRY_RUN"}
+    if switch is False:
+        if output.is_dir():
+            _rmtree(output)
+        _leveled_rows(ctx, False)
+        print("[leveled] disabled by scale.leveled_list_merge")
+        return {"status": "DISABLED"}
+    enabled = [m for m in conflicts.ordered_mods(ctx.profile_dir) if m.casefold() != lv.MOD_NAME.casefold()]
+    visible = conflicts.plugin_paths(ctx.mo2, ctx.game, enabled)
+    own = lv.OUTPUT_NAME.casefold()
+    active = [p for p in tr.active_plugins(ctx.profile_dir) if p.casefold() != own]
+    names, seen = [], set()
+    for plugin in [*BASE_MASTERS, *active]:
+        if plugin.casefold() not in seen:
+            seen.add(plugin.casefold())
+            names.append(plugin)
+    order = [p for p in conflicts.effective_load_order(names, visible, implicit=tr._implicit_plugins(ctx))
+             if p.casefold() in visible]
+    cache_file = ctx.profile_dir / "modops-leveled-hashes.json"
+    try:
+        hashes = load_json(cache_file) if cache_file.is_file() else {}
+    except (OSError, ValueError):
+        hashes = {}
+    if not isinstance(hashes, dict):
+        hashes = {}
+    before = json.dumps(hashes, sort_keys=True)
+    fingerprint = lv.fingerprint(order, visible, cache=hashes)
+    if json.dumps(hashes, sort_keys=True) != before:
+        write_json(cache_file, hashes)
+    target = output / lv.OUTPUT_NAME
+    if receipt.get("fingerprint") == fingerprint:
+        if receipt.get("plugins") == [lv.OUTPUT_NAME] and target.is_file() and \
+                sha256(target) == receipt.get("files", {}).get(lv.OUTPUT_NAME):
+            _leveled_rows(ctx, True)
+            print(f"[leveled] current: {receipt.get('records', 0)} merged list(s)")
+            return {"status": "CURRENT", "records": receipt.get("records", 0)}
+        if receipt.get("plugins") == []:
+            _leveled_rows(ctx, False)
+            print("[leveled] current: nothing to merge")
+            return {"status": "CURRENT", "records": 0}
+    result = lv.analyse(order, visible)
+    summary = lv.summarize(result)
+    summary["skipped_rows"] = result["skipped"][:50]
+    summary["errors"] = result["errors"][:20]
+    if not result["plan"]:
+        if output.is_dir():
+            _rmtree(output)
+        output.mkdir(parents=True)
+        write_json(output / lv.RECEIPT_NAME, {"schema": lv.RECEIPT_SCHEMA, "mod": lv.MOD_NAME,
+                                              "fingerprint": fingerprint, "plugins": [], "files": {},
+                                              "records": 0, "summary": summary})
+        _leveled_rows(ctx, False)
+        print("[leveled] nothing to merge; no plugin")
+        return {"status": "EMPTY", "records": 0}
+    data, info = lv.build_plugin(result["plan"], order, visible)
+    summary.update(written=info["records"], masters=info["masters"], dropped=info["dropped"][:50])
+    if not info["records"]:
+        raise ModopsError("leveled merge could not write any record")
+    with inherited_temp_dir(ctx.mo2, ".modops-lvl-") as temp:
+        staged = Path(temp) / lv.OUTPUT_NAME
+        staged.write_bytes(data)
+        lv.validate_plugin(staged, info["records"], order, visible)
+        if output.is_dir():
+            _rmtree(output)
+        output.mkdir(parents=True)
+        shutil.copy2(staged, target)
+    write_json(output / lv.RECEIPT_NAME, {"schema": lv.RECEIPT_SCHEMA, "mod": lv.MOD_NAME,
+                                          "fingerprint": fingerprint, "plugins": [lv.OUTPUT_NAME],
+                                          "files": {lv.OUTPUT_NAME: sha256(target)},
+                                          "records": info["records"], "summary": summary})
+    _leveled_rows(ctx, True)
+    write_json(ctx.profile_dir / "modops-leveled-merge.json", summary)
+    print(f"[leveled] generated: {info['records']} merged list(s), {len(info['masters'])} master(s)")
+    return {"status": "GENERATED", "records": info["records"]}
+
+
+def go_leveled_merge(ctx, entries=None):
+    """go step: a leveled-merge failure never fails go; the previous plugin (if any) stays."""
+    try:
+        return generate_leveled_merge(ctx, entries)
+    except Exception as exc:
+        print(f"[leveled] warning: merge failed: {type(exc).__name__}: {exc}")
+        return {"status": "FAILED", "reason": str(exc)}
+
+
 def generate_cht_fill(ctx):
     """Build an owned translation overlay from a fill-free temporary profile view."""
     import copy
@@ -5128,16 +5355,29 @@ def generate_cht_fill(ctx):
             synth_plugins.extend(outputs)
             if not synth_plugins:
                 raise ModopsError("configured Synthesis requires explicit output plugins")
+        # Face Forward (T4) also consumes this fill (it masters a fill plugin), so its owned mod and
+        # plugin rows are dropped from the fill-free view exactly like Synthesis.
+        import modops_faceforward as _ff
+        view_drop = [synth_name] if synth_name else []
+        view_drop_plugins = list(synth_plugins) if synth_name else []
+        if _ff.owned(ctx.mo2 / "mods" / _ff.MOD):
+            view_drop.append(_ff.MOD)
+            try:
+                view_drop_plugins.extend(
+                    str(p) for p in load_json(ctx.mo2 / "mods" / _ff.MOD / _ff.RECEIPT).get("plugins", []))
+            except (OSError, ValueError):
+                view_drop_plugins.append(_ff.PLUGIN)
         view_mods = mod_lines
-        if synth_name:
+        if view_drop:
+            drop_keys = {name.casefold() for name in view_drop}
             view_mods = [line for line in mod_lines
                          if not (line.strip()[:1] in "+-" and
-                                 line.strip()[1:].strip().casefold() == synth_name.casefold())]
+                                 line.strip()[1:].strip().casefold() in drop_keys)]
         write_text(view.profile_dir / "modlist.txt", "\n".join(view_mods) + "\n")
         synth_only = set()
-        if synth_name:
+        if view_drop:
             remaining = conflicts.plugin_paths(ctx.mo2, ctx.game, conflicts.ordered_mods(view.profile_dir))
-            synth_only = {p.casefold() for p in synth_plugins} - set(remaining)
+            synth_only = {p.casefold() for p in view_drop_plugins} - set(remaining)
         def view_rows(rows):
             return [line for line in rows if not (
                 line.strip() and not line.lstrip().startswith("#")
@@ -5915,6 +6155,49 @@ def go_lstring_repair(ctx):
         return None
 
 
+def go_face_forward(ctx, entries):
+    """Generate or refresh the Face Forward override after the CHT fill (scale.face_forward, default on).
+
+    Detection, the facegen model and the plugin build live in modops_faceforward; this only gathers the
+    load order, calls it and re-registers the profile when the mod appeared, changed or was removed.
+    A failure is reported and never stops go: without the plugin the faces simply stay as they are.
+    """
+    import modops_faceforward as faceforward
+    from modops_conflicts import ordered_mods, read_plugin_list
+    try:
+        scale = load_json(ctx.catalogue).get("scale", {}) if ctx.catalogue and ctx.catalogue.is_file() else {}
+        enabled = bool(scale.get("face_forward", True)) if isinstance(scale, dict) else True
+        game = getattr(ctx, "game", None)
+        load_order = {"mods_dir": ctx.mo2 / "mods", "mods_lowest_first": ordered_mods(ctx.profile_dir),
+                      "game_data": (Path(game) / "Data") if game else None,
+                      "plugin_names": read_plugin_list(ctx.profile_dir / "plugins.txt", active_only=True) or None}
+        if getattr(ctx, "dry", False):
+            print("[face-forward] dry run: not generated")
+            return {"status": "DRY_RUN", "changed": False}
+        result = faceforward.run(load_order, ctx.mo2, ctx.profile_dir / faceforward.STATE, enabled=enabled)
+    except Exception as exc:
+        print(f"[face-forward] warning: {type(exc).__name__}: {exc}")
+        # A refreshed CHT fill can leave the old plugin ahead of its master; deactivate it so the
+        # load order stays valid until the next go rebuilds it.
+        plugins = ctx.profile_dir / "plugins.txt"
+        try:
+            lines = plugins.read_text(encoding="utf-8-sig").splitlines() if plugins.is_file() else []
+            name = faceforward.PLUGIN.casefold()
+            kept = [line.lstrip("*") if line.strip().lstrip("*").strip().casefold() == name else line
+                    for line in lines]
+            if kept != lines:
+                write_text(plugins, "\n".join(kept) + "\n")
+                print(f"[face-forward] deactivated {faceforward.PLUGIN} after the failure")
+        except OSError as err:
+            print(f"[face-forward] warning: could not deactivate the plugin: {err}")
+        return None
+    print(f"[face-forward] {result['status']}: {len(result.get('npcs', []))} NPC(s)"
+          + (f"; unfixed {len(result['unfixed'])}" if result.get("unfixed") else ""))
+    if result.get("changed"):
+        write_profile(ctx, entries)
+    return result
+
+
 def go_cht_fill(ctx):
     localize_compare_equipment(ctx)
     go_lstring_repair(ctx)
@@ -6167,16 +6450,23 @@ def post_cht_capacity_gate(ctx, capacity_fn, entries=None):
 def run_texture_qa(ctx, entries, *, changed_mods=()):
     """Best-effort advisory: never let texture QA interrupt a go."""
     try:
-        from modops_textures import texture_qa, summary as textures_summary
+        from modops_textures import (texture_qa, summary as textures_summary,
+                                     purple_gate, gate_line)
         texture_report = texture_qa(ctx, entries, changed_mods=changed_mods)
+        gate = purple_gate(texture_report)
+        texture_report["purple_gate"] = gate["status"]
+        texture_report["purple_outside_allowlist"] = gate["purple_outside_allowlist"]
+        texture_report["purple_pgpatcher"] = gate["pgpatcher_purple"]
         write_json(ctx.profile_dir / "modops-textures.json", texture_report)
         print(textures_summary(texture_report))
+        print(gate_line(gate))
         return texture_report
     except Exception as exc:
         print(f"[textures] QA skipped: {type(exc).__name__}: {exc}")
         report = {"schema": "modops.textures.v2", "status": "ERROR",
                   "error_type": type(exc).__name__, "reason": str(exc),
-                  "rows": [], "purple_count": 0,
+                  "rows": [], "purple_count": 0, "purple_gate": "UNVERIFIED",
+                  "purple_outside_allowlist": None,
                   "degraded_count": 0, "unreachable_count": 0}
         try:
             write_json(ctx.profile_dir / "modops-textures.json", report)
@@ -6970,6 +7260,7 @@ def run_go(args):
         # A stale copy of a generator output must be hidden before the sort so the order is
         # computed from the masters of the plugin that will actually win.
         hide_stale_generator_copies(ctx)
+        hide_excluded_local_files(ctx, entries)
         print("[sort] deterministic fallback order")
         write_profile(ctx,entries)
         from modops_size import commit_go_size
@@ -7056,12 +7347,18 @@ def run_go(args):
             write_json(ctx.profile_dir/"modops-loot.json",loot)
         require_generator_ownership(ctx)
         require_valid_load_order(ctx)
+        print("[leveled] merge leveled lists after final LOOT")
+        go_leveled_merge(ctx,entries)
+        refresh_grass()
         print("[localize] existing zh-TW and font overlays")
         localize(ctx,entries)
         refresh_grass()
         print("[cht] generate Traditional Chinese fill after final LOOT")
         repair_cht_fill_private_acl(ctx)
         go_cht_fill(ctx)
+        refresh_grass()
+        print("[face-forward] repair winning NPCs whose head parts no longer exist")
+        go_face_forward(ctx, entries)
         refresh_grass()
         print("[capacity] post-translation read-only winner count")
         post_cht_capacity_gate(ctx, capacity, entries)
@@ -7273,7 +7570,7 @@ def _prune_plan(ctx, entries, archives):
     # keep it so the exact receipt is reused instead of recreated on every go.
     keep = {e["name"].casefold() for e in entries} | {
         "skse scripts", FILL_MOD.casefold(), FONT_MOD.casefold(), _REPAIR_MOD.casefold(),
-        _FIRST_RUN_MOD.casefold()}
+        _FIRST_RUN_MOD.casefold(), "modops - face forward"}
     # Preserve only compatible enabled future-tier mods and their owner-clicked
     # Nexus archives; disabled or runtime-filtered entries keep original prune semantics.
     if ctx.catalogue.is_file():

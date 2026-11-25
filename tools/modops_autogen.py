@@ -1226,7 +1226,7 @@ def autogen_easynpc(ctx, spec, hooks: Hooks, *, snapshot, restore, execute=True)
         if not produced.is_dir() or not any(p.is_file() for p in produced.rglob("*")):
             raise AutogenError("OUTPUT_EMPTY: easynpc produced no fresh output")
         from modops_easynpc_check import assess_output
-        assessment = assess_output(produced, log_text)
+        assessment = assess_output(produced, log_text, context=_face_context(ctx, output_mod))
         write_state(work / "assessment.json", assessment)
         result["assessment"] = assessment
         if not assessment["complete"]:
@@ -1261,6 +1261,18 @@ def autogen_easynpc(ctx, spec, hooks: Hooks, *, snapshot, restore, execute=True)
             result["disabled"] = _disable_installed_output(ctx, mods, output_mod)
     write_state(state_path, {**result, "input_fingerprint": fingerprint})
     return result
+
+
+def _face_context(ctx, output_mod):
+    """Load-order inputs of the EasyNPC face check; None without a profile load order."""
+    if not (Path(ctx.profile_dir) / "modlist.txt").is_file():
+        return None
+    from modops_conflicts import ordered_mods, read_plugin_list
+    game = getattr(ctx, "game", None)
+    names = read_plugin_list(Path(ctx.profile_dir) / "plugins.txt", active_only=True)
+    return {"mods_dir": ctx.mo2 / "mods", "mods_lowest_first": ordered_mods(ctx.profile_dir),
+            "game_data": (Path(game) / "Data") if game else None,
+            "plugin_names": names or None, "output_mod": output_mod}
 
 
 def _disable_installed_output(ctx, mods, output_mod):

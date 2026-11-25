@@ -13424,11 +13424,21 @@
    ],
    "tier": 1500,
    "version": "1.0",
-   "why": "added by owner URL 2026-11-21",
+   "why": "added by owner URL 2026-11-21; its woodfires meshes are excluded 2026-11-25 because they outrank the Embers XD, FYX and SMIM copies and reference textures/effects/mxwoodburning.dds and mxfireatlas04.dds, which no enabled mod ships",
    "enabled": true,
    "patch_for": [],
    "dependencies": [],
-   "priority": 281
+   "priority": 281,
+   "exclude_files": [
+    "meshes/clutter/woodfires/campfire01burning.nif",
+    "meshes/clutter/woodfires/campfire01landburning.nif",
+    "meshes/clutter/woodfires/campfire01landburningup.nif",
+    "meshes/clutter/woodfires/campfire01landoff.nif",
+    "meshes/clutter/woodfires/campfire01off.nif",
+    "meshes/clutter/woodfires/campfire01offup.nif",
+    "meshes/clutter/woodfires/fireplacewood01burning.nif",
+    "meshes/clutter/woodfires/fireplacewood01off.nif"
+   ]
   },
   {
    "archive": "",
@@ -22441,6 +22451,11 @@
    "requires": [
     "Song of the Green (Auri Follower) 2.2"
    ],
+   "exclude_files": [
+    "meshes/actors/character/facegendata/facegeom/lost heritage - bloodborne inspired quest.esp/00000803.nif",
+    "meshes/actors/character/facegendata/facegeom/lost heritage - bloodborne inspired quest.esp/00000863.nif"
+   ],
+   "exclude_reason": "The archive ships these two facegeom meshes without their facetint textures (modops-textures.json run 20261125); a facegeom mesh without its tint draws a black face, so the engine builds both faces at run time instead (P3 T4).",
    "cht": null,
    "runtime_evidence": "unverified",
    "why": "Lost Heritage is a Bloodborne inspired quest with 3 brand new locations, incredibly high quality voice acting and multiple endings.",
@@ -34321,7 +34336,11 @@
    "archive": "",
    "fileid": null,
    "resolution": null,
-   "plugins": []
+   "plugins": [],
+   "exclude_files": [
+    "meshes/clutter/common/torchpermanent01.nif"
+   ],
+   "why": "torchpermanent01.nif hidden 2026-11-25: it outranks SMIM and references textures/embershd/mx_torchfire01.dds, which no enabled mod ships"
   },
   {
    "name": "V68 T0 - Upper Bench2K",
@@ -56071,6 +56090,14 @@
    "plugins": []
   },
   {
+   "name": "ModOps - Leveled List Merge",
+   "generated_output": true,
+   "enabled": true,
+   "priority": 1572,
+   "kind": "generated",
+   "plugins": []
+  },
+  {
    "name": "TK Dodge RE - Script Free v0.55-rc3",
    "enabled": true,
    "priority": 1557,
@@ -56737,9 +56764,11 @@
   }
  ],
  "scale": {
+  "leveled_list_merge": true,
   "frame_limit": "auto",
   "vrr": true,
   "grass_precache": true,
+  "face_forward": true,
   "plugin_budget": {
    "soft_full": 200,
    "hard_full": 254,

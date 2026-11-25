@@ -2115,9 +2115,9 @@ def _record_bytes(source_header, body):
     return source_header[0:4] + struct.pack("<II", len(body), flags) + source_header[12:24] + body
 
 
-def _tes4_bytes(raw_masters, record_count):
+def _tes4_bytes(raw_masters, record_count, description=b"ModOps CHT dictionary fill\0"):
     body = (_encode_sub(b"HEDR", struct.pack("<fII", 1.71, record_count, 0x800))
-            + _encode_sub(b"CNAM", b"ModOps\0") + _encode_sub(b"SNAM", b"ModOps CHT dictionary fill\0")
+            + _encode_sub(b"CNAM", b"ModOps\0") + _encode_sub(b"SNAM", description)
             + b"".join(_encode_sub(b"MAST", raw) + _encode_sub(b"DATA", b"\0" * 8)
                        for raw in raw_masters))
     return b"TES4" + struct.pack("<II", len(body), 0x200) + struct.pack("<IIHH", 0, 0, 44, 0) + body

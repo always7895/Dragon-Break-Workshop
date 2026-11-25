@@ -480,6 +480,8 @@ GENERATOR_PLUGIN_NAMES = frozenset((
     "npc appearances merged.esp",          # EasyNPC Output
     "pgpatcher.esp", "pg_1.esp",           # PGPatcher Output
     "dyndolod.esp", "dyndolod.esm", "occlusion.esp",  # DynDOLOD Output
+    "modops - leveled list merge.esp",     # ModOps - Leveled List Merge
+    "modops - face forward.esp",           # ModOps - Face Forward
 ))
 GENERATOR_RECEIPTS = (".modops-autogen.json", ".modops-generate.json")
 
