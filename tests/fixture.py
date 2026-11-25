@@ -19,8 +19,11 @@ class FakeMO2:
         self.settings = mock.patch.dict(os.environ, {
             "MODOPS_LOCAL_SETTINGS": str(self.base / "absent.json"),
             "MODOPS_RULES": str(self.base / "rules.json"),
+            "MODOPS_PLUGIN_LIGHT": str(self.base / "absent-plugin-light.json"),
             "MODOPS_BROWSER_DOWNLOADS": str(self.base / "BrowserDownloads"),
             "MODOPS_SKIP_JOB_CHECK": "1",
+            "MODOPS_DOWNLOAD_CACHE": "off",
+            "DBW_NO_OPEN_PAGES": "1",
         })
         self.settings.start()
         self.addCleanup(self.settings.stop)
@@ -42,6 +45,21 @@ class FakeMO2:
             dry_run=False, wait_seconds=0, launch_timeout=0, apply=False, no_world_qa=True, world_review=False)
         self.ctx = modops.Context(self.args)
         self.ctx.rules = {}
+
+    def official_font_assets(self, missing=()):
+        """Opt-in official BSA layout for go tests unrelated to font availability."""
+        from test_smoke_translate import bsa_file
+        resources = {
+            "interface/fontconfig_cn.txt": (
+                b'fontlib "Interface\\fonts_cn.swf"\n'
+                b'map "$EverywhereFont" = "DFMing-B5 Otf W9" Normal\n'),
+            "interface/fonts_cn.swf": b"FWSsynthetic-official-font",
+        }
+        for name in missing:
+            del resources[name]
+        path = self.game / "Data" / "Skyrim - Interface.bsa"
+        path.write_bytes(bsa_file(resources, compressed=True, embedded=True))
+        return path
 
     def entry(self, name="Example Mod", **kw):
         data = {"name": name, "enabled": True, "priority": 0, "kind": "local",

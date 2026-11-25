@@ -6,6 +6,8 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
@@ -127,11 +129,364 @@ class McmPresetSmoke(unittest.TestCase):
         self.assertNotIn("Synth.ini", receipt)
 
 
+    def test_required_preset_applied_and_effective_read_back(self):
+        from fixture import modops
+        (self.profile / "modlist.txt").write_text(
+            "+" + modops_mcm.MOD_NAME + "\n+Synth\n", encoding="utf-8")
+        presets = {**self.presets({"bOn": 1}),
+                   "__policy__": {"required": ["Synth"]}}
+        report = quiet(modops_mcm.apply, self.mo2, self.profile, presets)
+        entry = report["presets"]["Synth"]
+        self.assertEqual("APPLIED", entry["outcome"])
+        self.assertTrue(entry["effective_verified"])
+        self.assertEqual(str(self.target), entry["effective_path"])
+        self.assertEqual([], report["blockers"])
+        self.assertTrue(modops.require_mcm_presets(report))
+
+    def test_declared_ui_owner_is_informational_not_a_failure(self):
+        from fixture import modops
+        owner = "Nordic UI - TrueHUD Patch Style 2 1.2"
+        path = self.mo2 / "mods" / owner / "MCM" / "Settings" / "Synth.ini"
+        path.parent.mkdir(parents=True)
+        path.write_text("[General]\nbOn=7\n", encoding="utf-8")
+        (self.profile / "modlist.txt").write_text(
+            "+" + owner + "\n+Synth\n", encoding="utf-8")
+        presets = {**self.presets({"bOn": 1}),
+                   "__policy__": {"required": ["Synth"],
+                                  "intentional_owners": {"Synth": [owner]}}}
+        report = quiet(modops_mcm.apply, self.mo2, self.profile, presets)
+        entry = report["presets"]["Synth"]
+        self.assertEqual("INTENTIONAL_OWNER", entry["outcome"])
+        self.assertEqual(owner, entry["provider"])
+        self.assertEqual(str(path), entry["provider_path"])
+        self.assertEqual([], report["blockers"])
+        self.assertTrue(modops.require_mcm_presets(report))
+        self.assertFalse(self.target.exists())
+        self.assertIn("bOn=7", path.read_text(encoding="utf-8"))
+
+    def _mcm_go_snapshot(self):
+        from fixture import modops
+        ctx = SimpleNamespace(mo2=self.mo2, profile="Main",
+                              profile_dir=self.profile,
+                              backup=self.mo2 / "backups",
+                              ini=self.mo2 / "ini", game=self.mo2 / "game")
+        for directory in (ctx.backup, ctx.ini, ctx.game):
+            directory.mkdir(parents=True, exist_ok=True)
+        return ctx, modops.snapshot(ctx, mods=[modops_mcm.MOD_NAME])
+
+    def test_required_overwrite_matching_values_remains_effective_in_place(self):
+        from fixture import modops
+        source = self.mo2 / "overwrite" / "MCM" / "Settings" / "Synth.ini"
+        source.parent.mkdir(parents=True)
+        original = b"[General]\nbOn=1\nsCap=owner state\n"
+        source.write_bytes(original)
+        presets = {**self.presets({"bOn": 1}),
+                   "__policy__": {"required": ["Synth"]}}
+        report = quiet(modops_mcm.apply, self.mo2, self.profile, presets)
+        item = report["presets"]["Synth"]
+        self.assertEqual("APPLIED", item["outcome"])
+        self.assertEqual("overwrite", item["effective_via"])
+        self.assertTrue(item["effective_verified"])
+        self.assertEqual(str(source), item["effective_path"])
+        self.assertEqual([], report["blockers"])
+        self.assertTrue(modops.require_mcm_presets(report))
+        self.assertEqual(original, source.read_bytes())
+        self.assertFalse(self.target.exists())
+        again = quiet(modops_mcm.apply, self.mo2, self.profile, presets)
+        self.assertEqual("APPLIED", again["presets"]["Synth"]["outcome"])
+        self.assertEqual(original, source.read_bytes())
+
+    def test_required_overwrite_adoption_keeps_other_keys_and_snapshot_rolls_back(self):
+        from fixture import modops
+        (self.profile / "modlist.txt").write_text(
+            "+" + modops_mcm.MOD_NAME + "\n+Synth\n", encoding="utf-8")
+        source = self.mo2 / "overwrite" / "MCM" / "Settings" / "Synth.ini"
+        source.parent.mkdir(parents=True)
+        original = (b"[General]\nbOn=9\nsCap=owner choice\n"
+                    b"\n[Current]\nsScene=active scene\n"
+                    b"[Diagnostics]\nsLoopStatus=running\n")
+        source.write_bytes(original)
+        untouched = self.mo2 / "overwrite" / "FilterStates.json"
+        untouched.write_bytes(b'{"state":"keep"}')
+        unrelated = source.with_name("Other.ini")
+        unrelated.write_bytes(b"[General]\nbOn=9\n")
+        self.target.parent.mkdir(parents=True)
+        overlay_before = b"[Overlay]\nsOverlay=existing\n"
+        self.target.write_bytes(overlay_before)
+        ctx, snap = self._mcm_go_snapshot()
+        presets = {**self.presets({"bOn": 1}),
+                   "__policy__": {"required": ["Synth"]}}
+        report = quiet(modops_mcm.apply, self.mo2, self.profile, presets,
+                       snapshot_dir=snap)
+        item = report["presets"]["Synth"]
+        self.assertEqual("APPLIED", item["outcome"], item)
+        self.assertTrue(item["effective_verified"])
+        self.assertFalse(source.exists())
+        text = self.target.read_text(encoding="utf-8")
+        for saved in ("bOn=1", "sCap=owner choice", "sScene=active scene",
+                      "sLoopStatus=running", "sOverlay=existing"):
+            self.assertIn(saved, text)
+        self.assertIn("General.sCap", item["owner_kept"])
+        self.assertIn("Current.sScene", item["owner_kept"])
+        receipt = json.loads((self.folder / modops_mcm.RECEIPT).read_text())
+        adopted = receipt["presets"]["Synth"]["overwrite_adoption"]
+        self.assertEqual(modops_mcm._sha256(original), adopted["sha256"])
+        self.assertEqual(original, Path(adopted["snapshot"]).read_bytes())
+        self.assertEqual(b'{"state":"keep"}', untouched.read_bytes())
+        self.assertEqual(b"[General]\nbOn=9\n", unrelated.read_bytes())
+        self.assertEqual([], report["blockers"])
+        # Real go failure hook restores both the managed overlay snapshot and
+        # the exact adopted overwrite file, not just the MCM receipt.
+        quiet(modops.restore_go_failure, ctx, None, snap)
+        self.assertEqual(original, source.read_bytes())
+        self.assertEqual(overlay_before, self.target.read_bytes())
+        self.assertFalse((self.folder / modops_mcm.RECEIPT).exists())
+        self.assertEqual(b'{"state":"keep"}', untouched.read_bytes())
+        self.assertEqual(b"[General]\nbOn=9\n", unrelated.read_bytes())
+
+    def test_overwrite_adoption_link_and_oversize_fail_closed(self):
+        from fixture import modops
+        (self.profile / "modlist.txt").write_text(
+            "+" + modops_mcm.MOD_NAME + "\n+Synth\n", encoding="utf-8")
+        source = self.mo2 / "overwrite" / "MCM" / "Settings" / "Synth.ini"
+        source.parent.mkdir(parents=True)
+        presets = {**self.presets({"bOn": 1}),
+                   "__policy__": {"required": ["Synth"]}}
+        ctx, snap = self._mcm_go_snapshot()
+        source.write_text("[General]\nbOn=9\n", encoding="utf-8")
+        original_link_check = Path.is_symlink
+        with mock.patch.object(Path, "is_symlink", autospec=True,
+                               side_effect=lambda node: node == source or
+                               original_link_check(node)):
+            blocked = quiet(modops_mcm.apply, self.mo2, self.profile, presets,
+                            snapshot_dir=snap)
+        self.assertEqual("OVERWRITE_DRIFT",
+                         blocked["presets"]["Synth"]["outcome"])
+        self.assertIn("link", blocked["blockers"][0]["reason"])
+        self.assertTrue(source.is_file())
+        self.assertFalse(self.target.exists())
+        source.write_bytes(b"[General]\nbOn=9\n" + b"x" * (64 * 1024))
+        oversized = quiet(modops_mcm.apply, self.mo2, self.profile, presets,
+                          snapshot_dir=snap)
+        self.assertEqual("OVERWRITE_DRIFT",
+                         oversized["presets"]["Synth"]["outcome"])
+        self.assertIn("64 KiB", oversized["blockers"][0]["reason"])
+        self.assertFalse(self.target.exists())
+        self.assertTrue(source.is_file())
+        with self.assertRaisesRegex(modops.ModopsError, "overwrite.*Synth.ini"):
+            modops.require_mcm_presets(oversized)
+
+    def test_failed_overwrite_adoption_keeps_block_and_original_file(self):
+        from fixture import modops
+        (self.profile / "modlist.txt").write_text(
+            "+" + modops_mcm.MOD_NAME + "\n+Synth\n", encoding="utf-8")
+        source = self.mo2 / "overwrite" / "MCM" / "Settings" / "Synth.ini"
+        source.parent.mkdir(parents=True)
+        original = b"[General]\nbOn=9\n[Current]\nsScene=unchanged\n"
+        source.write_bytes(original)
+        ctx, snap = self._mcm_go_snapshot()
+        presets = {**self.presets({"bOn": 1}),
+                   "__policy__": {"required": ["Synth"]}}
+        normal_write = modops_mcm._write_atomic
+
+        def fail_overlay(path, payload):
+            if Path(path) == self.target:
+                raise OSError("synthetic disk full during overlay update")
+            return normal_write(path, payload)
+
+        with mock.patch.object(modops_mcm, "_write_atomic",
+                               side_effect=fail_overlay):
+            report = quiet(modops_mcm.apply, self.mo2, self.profile, presets,
+                           snapshot_dir=snap)
+        self.assertEqual("OVERWRITE_DRIFT", report["presets"]["Synth"]["outcome"])
+        self.assertEqual(1, len(report["blockers"]))
+        self.assertIn("synthetic disk full", report["blockers"][0]["reason"])
+        self.assertEqual(original, source.read_bytes())
+        self.assertFalse(self.target.exists())
+        with self.assertRaises(modops.ModopsError):
+            modops.require_mcm_presets(report)
+        # The recorded snapshot itself remains verifiable for later rollback.
+        restored = quiet(modops.restore_go_failure, ctx, None, snap)
+        self.assertEqual(original, source.read_bytes())
+
+    def test_uninstalled_required_preset_not_applicable_but_missing_keys_failed(self):
+        from fixture import modops
+        (self.profile / "modlist.txt").write_text(
+            "+" + modops_mcm.MOD_NAME + "\n+Synth\n", encoding="utf-8")
+        presets = {**self.presets({"bOn": 1}),
+                   "Uninstalled": {"General": {"bEnabled": 1}},
+                   "__policy__": {"required": ["Synth", "Uninstalled"]}}
+        report = quiet(modops_mcm.apply, self.mo2, self.profile, presets)
+        self.assertEqual("APPLIED", report["presets"]["Synth"]["outcome"])
+        self.assertEqual("NOT_APPLICABLE", report["presets"]["Uninstalled"]["outcome"])
+        self.assertEqual([], report["blockers"])
+        self.assertTrue(modops.require_mcm_presets(report))
+        missing = {**self.presets({"bMissing": 1}),
+                   "__policy__": {"required": ["Synth"]}}
+        rejected = quiet(modops_mcm.apply, self.mo2, self.profile, missing)
+        self.assertEqual("FAILED", rejected["presets"]["Synth"]["outcome"])
+        self.assertTrue(rejected["blockers"])
+
+    def test_required_overwrite_drift_fails_gate_with_file_path(self):
+        from fixture import modops
+        path = self.mo2 / "overwrite" / "MCM" / "Settings" / "Synth.ini"
+        path.parent.mkdir(parents=True)
+        path.write_text("[General]\nbOn=9\n", encoding="utf-8")
+        presets = {**self.presets({"bOn": 1}),
+                   "__policy__": {"required": ["Synth"]}}
+        report = quiet(modops_mcm.apply, self.mo2, self.profile, presets)
+        self.assertEqual("OVERWRITE_DRIFT", report["presets"]["Synth"]["outcome"])
+        self.assertEqual(str(path), report["blockers"][0]["file"])
+        self.assertIn("remove or relocate overwrite file", report["blockers"][0]["reason"])
+        with self.assertRaisesRegex(modops.ModopsError, "Synth.*overwrite.*Synth.ini"):
+            modops.require_mcm_presets(report)
+        self.assertEqual("[General]\nbOn=9\n", path.read_text(encoding="utf-8"))
+        self.assertFalse(self.target.exists())
+
+    def test_effective_owner_edit_mismatch_fails_readback_gate(self):
+        from fixture import modops
+        (self.profile / "modlist.txt").write_text(
+            "+" + modops_mcm.MOD_NAME + "\n+Synth\n", encoding="utf-8")
+        presets = {**self.presets({"bOn": 1}),
+                   "__policy__": {"required": ["Synth"]}}
+        first = quiet(modops_mcm.apply, self.mo2, self.profile, presets)
+        self.assertEqual("APPLIED", first["presets"]["Synth"]["outcome"])
+        self.target.write_text(
+            self.target.read_text(encoding="utf-8").replace("bOn=1", "bOn=9"),
+            encoding="utf-8")
+        report = quiet(modops_mcm.apply, self.mo2, self.profile, presets)
+        self.assertEqual("kept", report["presets"]["Synth"]["file"])
+        self.assertEqual("FAILED", report["presets"]["Synth"]["outcome"])
+        self.assertIn("expected '1'", report["presets"]["Synth"]["reason"])
+        self.assertIn("changed in game", report["presets"]["Synth"]["reason"])
+        self.assertIn("remove the edited preset line to re-apply",
+                      report["presets"]["Synth"]["reason"])
+        with self.assertRaisesRegex(modops.ModopsError, "Synth.*expected"):
+            modops.require_mcm_presets(report)
+        self.assertIn("bOn=9", self.target.read_text(encoding="utf-8"))
+        # The message's stated remediation must actually work: deleting the
+        # changed preset line reseeds it while retaining unrelated owner keys.
+        self.target.write_text(
+            self.target.read_text(encoding="utf-8").replace("bOn=9\n", "") +
+            "\n[Owner]\nsMemo=keep me\n", encoding="utf-8")
+        fixed = quiet(modops_mcm.apply, self.mo2, self.profile, presets)
+        self.assertEqual("APPLIED", fixed["presets"]["Synth"]["outcome"])
+        self.assertTrue(fixed["presets"]["Synth"]["effective_verified"])
+        self.assertIn("bOn=1", self.target.read_text(encoding="utf-8"))
+        self.assertIn("sMemo=keep me", self.target.read_text(encoding="utf-8"))
+
+    def test_unknown_provider_and_missing_keys_are_failed(self):
+        from fixture import modops
+        owner = self.mo2 / "mods" / "Unlisted UI" / "MCM" / "Settings" / "Synth.ini"
+        owner.parent.mkdir(parents=True)
+        owner.write_text("[General]\nbOn=8\n", encoding="utf-8")
+        (self.profile / "modlist.txt").write_text(
+            "+Unlisted UI\n+Synth\n", encoding="utf-8")
+        report = quiet(modops_mcm.apply, self.mo2, self.profile, self.presets({"bOn": 1}))
+        self.assertEqual("FAILED", report["presets"]["Synth"]["outcome"])
+        self.assertEqual(1, len(report["blockers"]))
+        owner.unlink()
+        unknown = quiet(modops_mcm.apply, self.mo2, self.profile,
+                        self.presets({"bMissing": 1}))
+        self.assertEqual("FAILED", unknown["presets"]["Synth"]["outcome"])
+        self.assertEqual(1, len(unknown["blockers"]))
+
     def test_dry_run_writes_nothing(self):
         report = quiet(modops_mcm.apply, self.mo2, self.profile,
                        self.presets({"bOn": 1}), dry_run=True)
         self.assertEqual("would-write", report["presets"]["Synth"]["file"])
         self.assertFalse(self.folder.exists())
+
+
+class BundledFirstRunMcmSmoke(unittest.TestCase):
+    """No owner-local BTPS files or external download are required for the MCM settings."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix="btps-first-run-")
+        self.addCleanup(tmp.cleanup)
+        self.mo2 = Path(tmp.name) / "MO2"
+        self.profile = self.mo2 / "profiles" / "Main"
+        self.profile.mkdir(parents=True)
+        (self.mo2 / "mods" / "BTPS").mkdir(parents=True)
+        (self.mo2 / "mods" / "BTPS" / "BetterThirdPersonSelection.esp").write_bytes(b"fixture")
+        (self.mo2 / "mods" / modops_mcm.MOD_NAME).mkdir(parents=True)
+        (self.profile / "modlist.txt").write_text(
+            "+ModOps - MCM Presets\n+BTPS\n", encoding="utf-8")
+        self.presets = {
+            "__policy__": {"required": ["BetterThirdPersonSelection"]},
+            "BetterThirdPersonSelection": {
+                "General": {"bIsEnabledInThirdPerson": 1,
+                            "fMaxInteractionRange": 200.0},
+                "Debug": {"bDraw_RayTraces": 0},
+            },
+        }
+
+    def test_bundled_schema_applied_and_effective_before_launch(self):
+        result = quiet(modops_mcm.apply, self.mo2, self.profile, self.presets)
+        item = result["presets"]["BetterThirdPersonSelection"]
+        self.assertEqual("APPLIED", item["outcome"])
+        self.assertTrue(item["effective_verified"])
+        self.assertEqual("bundled:config/mcm-bundled-schemas.json#BetterThirdPersonSelection",
+                         item["source"])
+        target = (self.mo2 / "mods" / modops_mcm.MOD_NAME / "MCM" /
+                  "Settings" / "BetterThirdPersonSelection.ini")
+        self.assertIn(b"bIsEnabledInThirdPerson=1", target.read_bytes())
+        self.assertIn(b"fMaxInteractionRange=200.0", target.read_bytes())
+        self.assertFalse(result["blockers"])
+        again = quiet(modops_mcm.apply, self.mo2, self.profile, self.presets)
+        self.assertEqual("kept", again["presets"]["BetterThirdPersonSelection"]["file"])
+
+    def test_bundled_schema_refuses_unknown_key_instead_of_partial_success(self):
+        self.presets["BetterThirdPersonSelection"]["General"]["bImaginaryPrompt"] = 1
+        with self.assertRaisesRegex(modops_mcm.MCMPresetError, "schema drift"):
+            quiet(modops_mcm.apply, self.mo2, self.profile, self.presets)
+        self.assertFalse((self.mo2 / "mods" / modops_mcm.MOD_NAME /
+                          "MCM" / "Settings" / "BetterThirdPersonSelection.ini").exists())
+
+    def test_absent_btps_plugin_does_not_claim_preset_applied(self):
+        (self.mo2 / "mods" / "BTPS" / "BetterThirdPersonSelection.esp").unlink()
+        result = quiet(modops_mcm.apply, self.mo2, self.profile, self.presets)
+        item = result["presets"]["BetterThirdPersonSelection"]
+        self.assertEqual("NOT_APPLICABLE", item["outcome"])
+        self.assertFalse((self.mo2 / "mods" / modops_mcm.MOD_NAME /
+                          "MCM" / "Settings" / "BetterThirdPersonSelection.ini").exists())
+
+    def test_real_installed_defaults_take_precedence_over_bundled_schema(self):
+        path = (self.mo2 / "mods" / "BTPS" / "MCM" / "Config" /
+                "BetterThirdPersonSelection" / "settings.ini")
+        path.parent.mkdir(parents=True)
+        path.write_text("[General]\nbIsEnabledInThirdPerson=1\n"
+                        "fMaxInteractionRange=200.0\n"
+                        "[Debug]\nbDraw_RayTraces=0\n", encoding="utf-8")
+        result = quiet(modops_mcm.apply, self.mo2, self.profile, self.presets)
+        item = result["presets"]["BetterThirdPersonSelection"]
+        self.assertEqual("APPLIED", item["outcome"])
+        self.assertTrue(item["source"].startswith("mods/BTPS/MCM/Config"))
+
+
+class McmProfileOverlaySmoke(unittest.TestCase):
+    def test_write_profile_enables_mcm_overlay_with_high_priority(self):
+        from fixture import FakeMO2, modops
+
+        class Synthetic(FakeMO2, unittest.TestCase):
+            pass
+
+        fixture = Synthetic("runTest")
+        fixture.setUp()
+        try:
+            entry = fixture.entry("Source Mod", kind="local")
+            fixture.catalog([entry])
+            (fixture.mo2 / "mods" / entry["name"]).mkdir(parents=True)
+            (fixture.mo2 / "mods" / modops_mcm.MOD_NAME).mkdir(parents=True)
+            fixture.ctx.profile_dir.mkdir(parents=True)
+            modops.write_profile(fixture.ctx, [entry])
+            lines = (fixture.ctx.profile_dir / "modlist.txt").read_text(
+                encoding="utf-8-sig").splitlines()
+            self.assertIn("+" + modops_mcm.MOD_NAME, lines)
+            self.assertLess(lines.index("+" + modops_mcm.MOD_NAME),
+                            lines.index("+" + entry["name"]))
+        finally:
+            fixture.doCleanups()
 
 
 if __name__ == "__main__":

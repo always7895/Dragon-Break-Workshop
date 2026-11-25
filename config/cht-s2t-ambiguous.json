@@ -1,0 +1,3138 @@
+{
+  "schema": "modops.cht-s2t-ambiguous.v1",
+  "chars": [
+    {
+      "s": "发",
+      "t": [
+        "發",
+        "髮"
+      ],
+      "rule": "髮 for hair (頭髮, 髮型, 白髮, 毛髮); else 發 (發生, 發動, 發現, 出發)",
+      "examples": [
+        [
+          "头发",
+          "頭髮"
+        ],
+        [
+          "白发",
+          "白髮"
+        ],
+        [
+          "施发",
+          "施發"
+        ],
+        [
+          "触发",
+          "觸發"
+        ]
+      ]
+    },
+    {
+      "s": "里",
+      "t": [
+        "裡",
+        "里"
+      ],
+      "rule": "裡 for inside/place suffixes (這裡, 那裡, 哪裡, 裡面, 城裡, 地牢裡); 里 for distance unit (英里, 公里), village (鄰里, 故里), and foreign name transliterations (佩里特, 瑪里烏斯, 加布里艾拉, 烏里克)",
+      "examples": [
+        [
+          "这里",
+          "這裡"
+        ],
+        [
+          "地窖里",
+          "地窖裡"
+        ],
+        [
+          "佩里特",
+          "佩里特"
+        ],
+        [
+          "玛里乌斯",
+          "瑪里烏斯"
+        ]
+      ]
+    },
+    {
+      "s": "后",
+      "t": [
+        "後",
+        "后"
+      ],
+      "rule": "后 for queen/empress/sovereign (王后, 皇后, 太后, 天后); else 後 (後面, 之後, 以後, 後退, 身後)",
+      "examples": [
+        [
+          "女巫皇后",
+          "女巫皇后"
+        ],
+        [
+          "向后",
+          "向後"
+        ],
+        [
+          "后果",
+          "後果"
+        ],
+        [
+          "最后",
+          "最後"
+        ]
+      ]
+    },
+    {
+      "s": "干",
+      "t": [
+        "乾",
+        "幹",
+        "干"
+      ],
+      "rule": "乾 for dry/clean/bagua (乾淨, 乾燥, 吸乾, 餅乾, 乾脆, 乾坤); 幹 for trunk/body/do/capable (軀幹, 樹幹, 幹得好, 能幹, 骨幹); 干 for shield/intervene/relate/stem (干預, 干涉, 干擾, 不相干, 若干, 天干)",
+      "examples": [
+        [
+          "擦干净",
+          "擦乾淨"
+        ],
+        [
+          "躯干",
+          "軀幹"
+        ],
+        [
+          "干预",
+          "干預"
+        ],
+        [
+          "干扰",
+          "干擾"
+        ]
+      ]
+    },
+    {
+      "s": "系",
+      "t": [
+        "系",
+        "係",
+        "繫"
+      ],
+      "rule": "系 for system/school/department/lineage (系統, 毀滅系, 恢復系, 派系, 直系); 係 for relation/be (關係, 係數, 實係); 繫 for tie/bind/connect/maintain (維繫, 聯繫, 繫縛, 心繫)",
+      "examples": [
+        [
+          "恢复系法术",
+          "恢復系法術"
+        ],
+        [
+          "供需关系",
+          "供需關係"
+        ],
+        [
+          "维系",
+          "維繫"
+        ],
+        [
+          "系缚的魔族",
+          "繫縛的魔族"
+        ]
+      ]
+    },
+    {
+      "s": "台",
+      "t": [
+        "臺",
+        "檯",
+        "颱",
+        "台"
+      ],
+      "rule": "颱 for typhoon (颱風); 檯 for counter/desk/stage in physical furniture (櫃檯, 梳妝檯, 手術檯); 臺/台 for platform/station/computing console/workbench in Taiwan game usage (控制台, 工作台, 附魔台, 陽台, 平台, 台灣)",
+      "examples": [
+        [
+          "控制台",
+          "控制台"
+        ],
+        [
+          "附魔台",
+          "附魔台"
+        ],
+        [
+          "柜台",
+          "櫃檯"
+        ],
+        [
+          "台风",
+          "颱風"
+        ]
+      ]
+    },
+    {
+      "s": "复",
+      "t": [
+        "復",
+        "複",
+        "覆"
+      ],
+      "rule": "復 for restore/recover/return/revenge (恢復, 復活, 復元, 復仇, 修復, 復甦); 複 for duplicate/complex/compound (複製, 複雜, 重複, 複數); 覆 for cover/overturn/reply/repeatedly (覆蓋, 包覆, 顛覆, 全軍覆沒, 反覆)",
+      "examples": [
+        [
+          "恢复生命",
+          "恢復生命"
+        ],
+        [
+          "次级复元",
+          "次級復元"
+        ],
+        [
+          "复杂",
+          "複雜"
+        ],
+        [
+          "反复刺击",
+          "反覆刺擊"
+        ]
+      ]
+    },
+    {
+      "s": "只",
+      "t": [
+        "隻",
+        "只"
+      ],
+      "rule": "隻 for animal/bird/boat/hand measure word and single item (一隻狼, 兩隻手, 船隻, 單隻); 只 for only/merely (只有, 只是, 只要, 只好, 不只)",
+      "examples": [
+        [
+          "一只恶狼",
+          "一隻惡狼"
+        ],
+        [
+          "船只",
+          "船隻"
+        ],
+        [
+          "只有",
+          "只有"
+        ],
+        [
+          "只要",
+          "只要"
+        ]
+      ]
+    },
+    {
+      "s": "斗",
+      "t": [
+        "鬥",
+        "斗"
+      ],
+      "rule": "鬥 for fight/combat/struggle (戰鬥, 格鬥, 決鬥, 好鬥, 爭鬥, 纏鬥); 斗 forcloak/dipper/measure/funnel (斗篷, 北斗, 煙斗, 漏斗, 一斗米)",
+      "examples": [
+        [
+          "战斗",
+          "戰鬥"
+        ],
+        [
+          "缠斗",
+          "纏鬥"
+        ],
+        [
+          "风暴斗篷",
+          "風暴斗篷"
+        ],
+        [
+          "烈焰斗篷",
+          "烈焰斗篷"
+        ]
+      ]
+    },
+    {
+      "s": "历",
+      "t": [
+        "歷",
+        "曆"
+      ],
+      "rule": "曆 for calendar/almanac/era reckoning (日曆, 曆法, 農曆, 黃曆); 歷 for experience/history/past/transliteration (歷史, 經歷, 來歷, 歷代, 亞歷德人, 亞歷山大)",
+      "examples": [
+        [
+          "矮人历史",
+          "矮人歷史"
+        ],
+        [
+          "亚历德人",
+          "亞歷德人"
+        ],
+        [
+          "经历",
+          "經歷"
+        ],
+        [
+          "历法",
+          "曆法"
+        ]
+      ]
+    },
+    {
+      "s": "松",
+      "t": [
+        "鬆",
+        "松"
+      ],
+      "rule": "鬆 for loose/relax/fluffy (放鬆, 輕鬆, 鬆動, 鬆手, 疏鬆); 松 for pine tree and transliterations (松木, 松樹, 杜松子, 松加德, 馬拉松)",
+      "examples": [
+        [
+          "放松",
+          "放鬆"
+        ],
+        [
+          "让剑松动",
+          "讓劍鬆動"
+        ],
+        [
+          "松木哨塔",
+          "松木哨塔"
+        ],
+        [
+          "松加德",
+          "松加德"
+        ]
+      ]
+    },
+    {
+      "s": "冲",
+      "t": [
+        "衝",
+        "沖"
+      ],
+      "rule": "衝 for charge/rush/collision/clash (衝刺, 衝擊, 衝鋒, 衝突, 俯衝, 首當其衝); 沖 for rinse/infuse/flush with water (沖洗, 沖走, 沖刷, 沖泡, 沖淡)",
+      "examples": [
+        [
+          "致命冲击",
+          "致命衝擊"
+        ],
+        [
+          "冲刺攻击",
+          "衝刺攻擊"
+        ],
+        [
+          "风雨冲走",
+          "風雨沖走"
+        ],
+        [
+          "冲洗",
+          "沖洗"
+        ]
+      ]
+    },
+    {
+      "s": "制",
+      "t": [
+        "製",
+        "制"
+      ],
+      "rule": "製 for manufacture/make/craft/brew/compound (製作, 製造, 調製, 釀製, 縫製, 鋼製, 特製, 重製); 制 for control/system/restrict/subdue (控制, 制服, 制伏, 限制, 制度, 制裁, 壓制)",
+      "examples": [
+        [
+          "制作药水",
+          "製作藥水"
+        ],
+        [
+          "钢制长剑",
+          "鋼製長劍"
+        ],
+        [
+          "控制符文",
+          "控制符文"
+        ],
+        [
+          "制服魔人",
+          "制服魔人"
+        ]
+      ]
+    },
+    {
+      "s": "念",
+      "t": [
+        "念",
+        "唸"
+      ],
+      "rule": "唸 for read aloud/chant/nag (唸咒, 唸書, 碎碎唸); 念 for thought/memory/telekinesis/concept (紀念, 念動術, 意念, 信念, 思念, 概念, 懸念)",
+      "examples": [
+        [
+          "纪念",
+          "紀念"
+        ],
+        [
+          "念动术",
+          "念動術"
+        ],
+        [
+          "信念",
+          "信念"
+        ],
+        [
+          "念咒",
+          "唸咒"
+        ]
+      ]
+    },
+    {
+      "s": "扎",
+      "t": [
+        "紮",
+        "扎"
+      ],
+      "rule": "紮 for camp/station/tie/bind (紮營, 駐紮, 包紮, 捆紮); 扎 for struggle/pierce/prick/transliteration (掙扎, 扎針, 扎根, 阿扎利安)",
+      "examples": [
+        [
+          "扎营",
+          "紮營"
+        ],
+        [
+          "驻扎",
+          "駐紮"
+        ],
+        [
+          "挣扎求生",
+          "掙扎求生"
+        ],
+        [
+          "阿扎利安",
+          "阿扎利安"
+        ]
+      ]
+    },
+    {
+      "s": "托",
+      "t": [
+        "託",
+        "托"
+      ],
+      "rule": "託 for entrust/commission/request/pretext (委託, 受託, 拜託, 託付, 託福, 推託); 托 for hold in palm/support/transliteration (托住, 襯托, 托盤, 托夫迪爾, 托隆, 阿卡托什)",
+      "examples": [
+        [
+          "委托人",
+          "委託人"
+        ],
+        [
+          "受托调查",
+          "受託調查"
+        ],
+        [
+          "托夫迪尔",
+          "托夫迪爾"
+        ],
+        [
+          "击败托隆",
+          "擊敗托隆"
+        ]
+      ]
+    },
+    {
+      "s": "汇",
+      "t": [
+        "匯",
+        "彙"
+      ],
+      "rule": "彙 for lexicon/collection/classify (詞彙, 字彙, 總彙, 彙報, 彙整); 匯 for converge/gather flow/remit/import-export (匯聚, 匯集, 匯合, 匯入, 匯出, 匯流)",
+      "examples": [
+        [
+          "能量汇集点",
+          "能量匯集點"
+        ],
+        [
+          "光线汇聚",
+          "光線匯聚"
+        ],
+        [
+          "导入/汇入",
+          "匯入"
+        ],
+        [
+          "词汇",
+          "詞彙"
+        ]
+      ]
+    },
+    {
+      "s": "占",
+      "t": [
+        "佔",
+        "占"
+      ],
+      "rule": "佔 for occupy/seize/take up share (佔據, 佔領, 佔有, 佔上風, 霸佔, 獨佔); 占 for divination/astrology (占卜, 占星, 占卦)",
+      "examples": [
+        [
+          "占据神殿",
+          "佔據神殿"
+        ],
+        [
+          "占领堡垒",
+          "佔領堡壘"
+        ],
+        [
+          "占上风",
+          "佔上風"
+        ],
+        [
+          "占卜",
+          "占卜"
+        ]
+      ]
+    },
+    {
+      "s": "准",
+      "t": [
+        "準",
+        "准"
+      ],
+      "rule": "准 for approve/permit/allow (批准, 准許, 不准, 獲准); else 準 for accurate/prepare/standard/aim (準備, 瞄準, 精準, 標準, 準確, 準時, 準星)",
+      "examples": [
+        [
+          "瞄准",
+          "瞄準"
+        ],
+        [
+          "准备好",
+          "準備好"
+        ],
+        [
+          "不准胡闹",
+          "不准胡鬧"
+        ],
+        [
+          "请求准许",
+          "請求准許"
+        ]
+      ]
+    },
+    {
+      "s": "征",
+      "t": [
+        "徵",
+        "征"
+      ],
+      "rule": "徵 for symptom/feature/symbol/levy/recruit (特徵, 象徵, 徵求, 徵兆, 病徵, 徵召); 征 for military campaign/journey/conquer (遠征, 征服, 出征, 長征, 征戰)",
+      "examples": [
+        [
+          "辨识特征",
+          "辨識特徵"
+        ],
+        [
+          "象征",
+          "象徵"
+        ],
+        [
+          "远征队",
+          "遠征隊"
+        ],
+        [
+          "征服者",
+          "征服者"
+        ]
+      ]
+    },
+    {
+      "s": "面",
+      "t": [
+        "面",
+        "麵"
+      ],
+      "rule": "麵 for flour/noodles/bread/dough (麵包, 麵粉, 麵條, 麵團); else 面 for face/surface/side/plane (面對, 面具, 表面, 位面, 裡面, 四面八方)",
+      "examples": [
+        [
+          "厚面包",
+          "厚麵包"
+        ],
+        [
+          "面粉",
+          "麵粉"
+        ],
+        [
+          "位面锚",
+          "位面錨"
+        ],
+        [
+          "面具",
+          "面具"
+        ]
+      ]
+    },
+    {
+      "s": "谷",
+      "t": [
+        "谷",
+        "穀"
+      ],
+      "rule": "穀 for grain/cereal/barn (穀物, 穀倉, 稻穀, 五穀); 谷 for valley/gorge (山谷, 峽谷, 裂谷城, 陰根谷, 低谷)",
+      "examples": [
+        [
+          "裂谷城",
+          "裂谷城"
+        ],
+        [
+          "山谷",
+          "山谷"
+        ],
+        [
+          "谷仓",
+          "穀倉"
+        ],
+        [
+          "谷物",
+          "穀物"
+        ]
+      ]
+    },
+    {
+      "s": "采",
+      "t": [
+        "採",
+        "采"
+      ],
+      "rule": "採 for gather/mine/pick/adopt (採集, 採礦, 採購, 採取, 採用); 采 for demeanor/spirit/literary grace (風采, 神采, 文采, 興高采烈, 無精打采)",
+      "examples": [
+        [
+          "采集材料",
+          "採集材料"
+        ],
+        [
+          "采矿",
+          "採礦"
+        ],
+        [
+          "迷人风采",
+          "迷人風采"
+        ],
+        [
+          "无精打采",
+          "無精打采"
+        ]
+      ]
+    },
+    {
+      "s": "尽",
+      "t": [
+        "盡",
+        "儘"
+      ],
+      "rule": "儘 for as much as possible/even though/let (儘快, 儘管, 儘量, 儘早); 盡 for exhaust/end/utmost effort (耗盡, 盡頭, 竭盡全力, 盡可能, 盡力, 殆盡, 無盡)",
+      "examples": [
+        [
+          "尽快带给",
+          "儘快帶給"
+        ],
+        [
+          "尽管如此",
+          "儘管如此"
+        ],
+        [
+          "耗尽法力",
+          "耗盡法力"
+        ],
+        [
+          "砍杀殆尽",
+          "砍殺殆盡"
+        ]
+      ]
+    },
+    {
+      "s": "了",
+      "t": [
+        "了",
+        "瞭"
+      ],
+      "rule": "瞭 for understand clearly/watchtower (瞭解, 明瞭, 一目瞭然, 瞭望塔); else 了 for aspect particle/finish (完成, 結束了, 不了)",
+      "examples": [
+        [
+          "裂谷瞭望塔",
+          "裂谷瞭望塔"
+        ],
+        [
+          "了解",
+          "瞭解"
+        ],
+        [
+          "结束了",
+          "結束了"
+        ],
+        [
+          "直截了当",
+          "直截了當"
+        ]
+      ],
+      "context": "keep source form, warn on inconsistency"
+    },
+    {
+      "s": "借",
+      "t": [
+        "借",
+        "藉"
+      ],
+      "rule": "藉 for by means of/rely on/consolation/pretext (憑藉, 藉由, 藉此, 慰藉, 藉口, 狼藉); 借 for borrow/lend/opportunistic use (借錢, 借用, 借取, 借機)",
+      "examples": [
+        [
+          "凭借圣灵",
+          "憑藉聖靈"
+        ],
+        [
+          "慰藉",
+          "慰藉"
+        ],
+        [
+          "借用力量",
+          "借用力量"
+        ],
+        [
+          "借机攻击",
+          "借機攻擊"
+        ]
+      ],
+      "context": "keep source form, warn on inconsistency"
+    },
+    {
+      "s": "舍",
+      "t": [
+        "捨",
+        "舍"
+      ],
+      "rule": "捨 for give up/abandon/persevere/alms (捨棄, 鍥而不捨, 依依不捨, 捨命, 施捨); 舍 for house/dormitory/humble my (房舍, 農舍, 校舍, 寒舍, 舍弟)",
+      "examples": [
+        [
+          "锲而不舍",
+          "鍥而不捨"
+        ],
+        [
+          "舍弃",
+          "捨棄"
+        ],
+        [
+          "农舍",
+          "農舍"
+        ],
+        [
+          "北房舍",
+          "北房舍"
+        ]
+      ]
+    },
+    {
+      "s": "卷",
+      "t": [
+        "卷",
+        "捲"
+      ],
+      "rule": "捲 for roll up/sweep away/wind up (捲走, 捲入, 捲土重來, 席捲, 龍捲風, 手捲); 卷 for scroll/tome/volume/exam paper (卷軸, 上古卷軸, 第二卷, 書卷, 卷鬚)",
+      "examples": [
+        [
+          "上古卷轴",
+          "上古卷軸"
+        ],
+        [
+          "火球卷轴",
+          "火球卷軸"
+        ],
+        [
+          "一并卷走",
+          "一併捲走"
+        ],
+        [
+          "卷土重来",
+          "捲土重來"
+        ]
+      ]
+    },
+    {
+      "s": "克",
+      "t": [
+        "克",
+        "剋"
+      ],
+      "rule": "剋 for vanquish/bane/counter/restrain (剋星, 相生相剋, 剋死, 剋扣); 克 for overcome/gram/transliteration (克服, 克制, 佛克瑞斯, 烏里克, 秘拉克)",
+      "examples": [
+        [
+          "不死克星",
+          "不死剋星"
+        ],
+        [
+          "吸血鬼克星",
+          "吸血鬼剋星"
+        ],
+        [
+          "克服恐惧",
+          "克服恐懼"
+        ],
+        [
+          "佛克瑞斯",
+          "佛克瑞斯"
+        ]
+      ],
+      "context": "keep source form, warn on inconsistency"
+    },
+    {
+      "s": "回",
+      "t": [
+        "回",
+        "迴"
+      ],
+      "rule": "迴 for reverberate/loop/winding/evade (迴盪, 迴響, 迴圈, 迴避, 迂迴, 輪迴); else 回 for return/reply/time measure (回來, 取回, 召回, 回報, 回答, 回復)",
+      "examples": [
+        [
+          "遗迹中回响",
+          "遺跡中迴響"
+        ],
+        [
+          "低语回荡",
+          "低語迴盪"
+        ],
+        [
+          "取回武器",
+          "取回武器"
+        ],
+        [
+          "召回",
+          "召回"
+        ]
+      ]
+    },
+    {
+      "s": "须",
+      "t": [
+        "須",
+        "鬚"
+      ],
+      "rule": "鬚 for beard/mustache/tentacle/tendril (鬍鬚, 觸鬚, 卷鬚, 根鬚); 須 for must/need/moment (必須, 無須, 須知, 須臾)",
+      "examples": [
+        [
+          "必须",
+          "必須"
+        ],
+        [
+          "无须",
+          "無須"
+        ],
+        [
+          "胡须",
+          "鬍鬚"
+        ],
+        [
+          "触须",
+          "觸鬚"
+        ]
+      ]
+    },
+    {
+      "s": "胡",
+      "t": [
+        "胡",
+        "鬍"
+      ],
+      "rule": "鬍 for beard/mustache (鬍子, 灰鬍子, 鬍鬚, 絡腮鬍); 胡 for reckless/nonsense/northern tribes/transliteration (胡鬧, 胡說八道, 胡德, 二胡, 胡椒)",
+      "examples": [
+        [
+          "灰胡子",
+          "灰鬍子"
+        ],
+        [
+          "大鳞胡子",
+          "大鱗鬍子"
+        ],
+        [
+          "胡说八道",
+          "胡說八道"
+        ],
+        [
+          "不准胡闹",
+          "不准胡鬧"
+        ]
+      ]
+    },
+    {
+      "s": "脏",
+      "t": [
+        "髒",
+        "臟"
+      ],
+      "rule": "臟 for internal body organs (心臟, 內臟, 肝臟, 腎臟, 五臟六腑); 髒 for dirty/filthy (骯髒, 弄髒, 髒話, 髒水)",
+      "examples": [
+        [
+          "魔族心脏",
+          "魔族心臟"
+        ],
+        [
+          "内脏",
+          "內臟"
+        ],
+        [
+          "肮脏的牙齿",
+          "骯髒的牙齒"
+        ],
+        [
+          "弄脏",
+          "弄髒"
+        ]
+      ]
+    },
+    {
+      "s": "苏",
+      "t": [
+        "甦",
+        "蘇"
+      ],
+      "rule": "甦 for revive/awaken from death or sleep (復甦, 甦醒); 蘇 for perilla/transliteration/surname (蘇拉, 蒂莉蘇, 蘇格蘭, 紫蘇, 蘇生)",
+      "examples": [
+        [
+          "开始苏醒",
+          "開始甦醒"
+        ],
+        [
+          "复苏",
+          "復甦"
+        ],
+        [
+          "蒂莉苏",
+          "蒂莉蘇"
+        ],
+        [
+          "苏拉",
+          "蘇拉"
+        ]
+      ]
+    },
+    {
+      "s": "注",
+      "t": [
+        "注",
+        "註"
+      ],
+      "rule": "註 for annotate/note/register (備註, 註明, 註解, 註銷, 註冊); 注 for pour/concentrate/gaze/destined (專注, 注意, 灌注, 注視, 孤注一擲, 注定)",
+      "examples": [
+        [
+          "备注",
+          "備註"
+        ],
+        [
+          "注明",
+          "註明"
+        ],
+        [
+          "灌注能量",
+          "灌注能量"
+        ],
+        [
+          "专注",
+          "專注"
+        ]
+      ]
+    },
+    {
+      "s": "周",
+      "t": [
+        "週",
+        "周"
+      ],
+      "rule": "週 for week/cycle/period/anniversary (週一, 本週, 週末, 幾週, 週期, 週年); 周 for circumference/surrounding/thorough/surname (周圍, 周遭, 周全, 周到, 周朝)",
+      "examples": [
+        [
+          "周期性",
+          "週期性"
+        ],
+        [
+          "几周前",
+          "幾週前"
+        ],
+        [
+          "周围山丘",
+          "周圍山丘"
+        ],
+        [
+          "周遭",
+          "周遭"
+        ]
+      ]
+    },
+    {
+      "s": "向",
+      "t": [
+        "向",
+        "嚮"
+      ],
+      "rule": "嚮 for yearn for/guide (嚮往, 嚮導); else 向 for direction/towards/always (方向, 面向, 向前, 向左, 一向, 傾向)",
+      "examples": [
+        [
+          "令人向往",
+          "令人嚮往"
+        ],
+        [
+          "向导",
+          "嚮導"
+        ],
+        [
+          "方向",
+          "方向"
+        ],
+        [
+          "向你致敬",
+          "向你致敬"
+        ]
+      ]
+    },
+    {
+      "s": "伙",
+      "t": [
+        "夥",
+        "伙"
+      ],
+      "rule": "伙 in 傢伙 (fellow/guy) and 伙食/開伙 (meals); 夥 for partner/companion/group/clerk (夥伴, 同夥, 合夥, 大夥, 夥計)",
+      "examples": [
+        [
+          "好伙伴",
+          "好夥伴"
+        ],
+        [
+          "同伙",
+          "同夥"
+        ],
+        [
+          "家伙",
+          "傢伙"
+        ],
+        [
+          "伙食",
+          "伙食"
+        ]
+      ],
+      "context": "keep source form, warn on inconsistency"
+    },
+    {
+      "s": "尝",
+      "t": [
+        "嘗",
+        "嚐"
+      ],
+      "rule": "嚐 for taste/flavor food or drink (品嚐, 嚐味道, 沒嚐過); 嘗 for attempt/try/ever (嘗試, 未嘗, 何嘗)",
+      "examples": [
+        [
+          "尝试",
+          "嘗試"
+        ],
+        [
+          "未尝",
+          "未嘗"
+        ],
+        [
+          "品尝",
+          "品嚐"
+        ],
+        [
+          "没尝过",
+          "沒嚐過"
+        ]
+      ]
+    },
+    {
+      "s": "喂",
+      "t": [
+        "喂",
+        "餵"
+      ],
+      "rule": "餵 for feed animals/people (餵食, 餵養, 餵馬); 喂 for interjection hey/hello (喂！你聽到我說的話了嗎？)",
+      "examples": [
+        [
+          "喂养",
+          "餵養"
+        ],
+        [
+          "喂食",
+          "餵食"
+        ],
+        [
+          "喂！",
+          "喂！"
+        ],
+        [
+          "喂，你好",
+          "喂，你好"
+        ]
+      ]
+    },
+    {
+      "s": "划",
+      "t": [
+        "劃",
+        "划"
+      ],
+      "rule": "划 for paddle/row/scratch/worthwhile (划船, 划艇, 划算, 划水); 劃 for plan/divide/mark/slash (計畫/計劃, 劃分, 劃破, 籌劃, 比劃)",
+      "examples": [
+        [
+          "划艇",
+          "划艇"
+        ],
+        [
+          "划算",
+          "划算"
+        ],
+        [
+          "划分",
+          "劃分"
+        ],
+        [
+          "划破",
+          "劃破"
+        ]
+      ]
+    },
+    {
+      "s": "并",
+      "t": [
+        "並",
+        "併"
+      ],
+      "rule": "併 for merge/combine/swallow up/together (一併, 合併, 併吞, 併發); 並 for and/moreover/side-by-side/not at all (並且, 並非, 並肩, 並立)",
+      "examples": [
+        [
+          "一并卷走",
+          "一併捲走"
+        ],
+        [
+          "合并",
+          "合併"
+        ],
+        [
+          "并且",
+          "並且"
+        ],
+        [
+          "并非",
+          "並非"
+        ]
+      ]
+    },
+    {
+      "s": "表",
+      "t": [
+        "表",
+        "錶"
+      ],
+      "rule": "錶 for watch/meter/gauge (手錶, 懷錶, 時鐘錶); else 表 for surface/express/table/list (表面, 表情, 表示, 代表, 演員表, 列表)",
+      "examples": [
+        [
+          "怀表",
+          "懷錶"
+        ],
+        [
+          "手表",
+          "手錶"
+        ],
+        [
+          "表面",
+          "表面"
+        ],
+        [
+          "演员表",
+          "演員表"
+        ]
+      ]
+    },
+    {
+      "s": "板",
+      "t": [
+        "板",
+        "闆"
+      ],
+      "rule": "闆 only in 老闆 / 老闆娘 (boss/shopkeeper); else 板 for board/plank/plate/panel (甲板, 石板, 活板門, 鋼板, 木板, 模板)",
+      "examples": [
+        [
+          "旅店老板",
+          "旅店老闆"
+        ],
+        [
+          "老板娘",
+          "老闆娘"
+        ],
+        [
+          "活板门",
+          "活板門"
+        ],
+        [
+          "甲板",
+          "甲板"
+        ]
+      ]
+    },
+    {
+      "s": "别",
+      "t": [
+        "別",
+        "彆"
+      ],
+      "rule": "彆 only in 彆扭 (awkward/stubborn); else 別 for don't/other/leave/distinguish (特別, 別人, 別處, 道別, 區別, 別擔心)",
+      "examples": [
+        [
+          "别扭",
+          "彆扭"
+        ],
+        [
+          "特别版",
+          "特別版"
+        ],
+        [
+          "道别字条",
+          "道別字條"
+        ],
+        [
+          "别人",
+          "別人"
+        ]
+      ]
+    },
+    {
+      "s": "折",
+      "t": [
+        "折",
+        "摺"
+      ],
+      "rule": "摺 for fold paper/cloth or booklet (摺疊, 摺紙, 把它摺整齊, 奏摺, 存摺); 折 for break/snap/turn back/torment/discount (骨折, 折磨, 折返, 轉折, 對折, 打折)",
+      "examples": [
+        [
+          "把它折整齐",
+          "把它摺整齊"
+        ],
+        [
+          "折叠",
+          "摺疊"
+        ],
+        [
+          "骨折热病",
+          "骨折熱病"
+        ],
+        [
+          "折磨",
+          "折磨"
+        ]
+      ]
+    },
+    {
+      "s": "钟",
+      "t": [
+        "鐘",
+        "鍾"
+      ],
+      "rule": "鍾 for concentrate affection/cup/surname (鍾愛, 鍾情, 一見鍾情, 老態龍鍾); 鐘 for bell/clock/time minute (喪鐘花, 分鐘, 鳴鐘者, 時鐘, 警鐘)",
+      "examples": [
+        [
+          "丧钟花",
+          "喪鐘花"
+        ],
+        [
+          "十分钟",
+          "十分鐘"
+        ],
+        [
+          "一见钟情",
+          "一見鍾情"
+        ],
+        [
+          "钟爱",
+          "鍾愛"
+        ]
+      ]
+    },
+    {
+      "s": "致",
+      "t": [
+        "致",
+        "緻"
+      ],
+      "rule": "緻 for fine/delicate/close-textured (細緻, 精緻, 景緻, 標緻, 緊緻); else 致 for cause/send/fatal/utmost (致命, 導致, 致敬, 致意, 一致, 極致, 大致)",
+      "examples": [
+        [
+          "精致",
+          "精緻"
+        ],
+        [
+          "细致",
+          "細緻"
+        ],
+        [
+          "致命一击",
+          "致命一擊"
+        ],
+        [
+          "导致",
+          "導致"
+        ]
+      ]
+    },
+    {
+      "s": "症",
+      "t": [
+        "症",
+        "癥"
+      ],
+      "rule": "癥 only in 癥結 (crux/bottleneck) and 癥候; else 症 for disease/illness/symptom (腦腐症, 綠孢症, 症狀, 症候群, 後遺症)",
+      "examples": [
+        [
+          "症结",
+          "癥結"
+        ],
+        [
+          "脑腐症",
+          "腦腐症"
+        ],
+        [
+          "绿孢症",
+          "綠孢症"
+        ],
+        [
+          "症状",
+          "症狀"
+        ]
+      ]
+    },
+    {
+      "s": "家",
+      "t": [
+        "家",
+        "傢"
+      ],
+      "rule": "傢 in 傢伙 (guy/weapon), 傢俱/家具 (furniture, Taiwan教育部標準字為家具), 傢俬; else 家 for home/family/specialist (家園, 家人, 專家, 哲學家)",
+      "examples": [
+        [
+          "那家伙",
+          "那傢伙"
+        ],
+        [
+          "专家",
+          "專家"
+        ],
+        [
+          "家园",
+          "家園"
+        ],
+        [
+          "家族",
+          "家族"
+        ]
+      ]
+    },
+    {
+      "s": "御",
+      "t": [
+        "禦",
+        "御"
+      ],
+      "rule": "禦 for defend/resist/ward off (防禦, 抵禦); 御 for imperial/drive chariot/govern (御用, 御駕, 統御, 御劍)",
+      "examples": [
+        [
+          "防御",
+          "防禦"
+        ],
+        [
+          "抵御掠夺者",
+          "抵禦掠奪者"
+        ],
+        [
+          "统御",
+          "統御"
+        ],
+        [
+          "御用",
+          "御用"
+        ]
+      ]
+    },
+    {
+      "s": "辟",
+      "t": [
+        "闢",
+        "辟"
+      ],
+      "rule": "闢 for open up/pioneer/refute (開闢, 精闢, 闢謠); 辟 for monarch/restore/ward off evil (復辟, 辟邪, 大辟)",
+      "examples": [
+        [
+          "开辟道路",
+          "開闢道路"
+        ],
+        [
+          "精辟",
+          "精闢"
+        ],
+        [
+          "辟邪",
+          "辟邪"
+        ],
+        [
+          "复辟",
+          "復辟"
+        ]
+      ]
+    },
+    {
+      "s": "蒙",
+      "t": [
+        "蒙",
+        "矇",
+        "濛"
+      ],
+      "rule": "矇 for deceive/blindfold/dim eyesight (欺矇, 矇騙, 眼睛發矇, 灰矇矇); 濛 for drizzle/misty water (細雨濛濛, 霧濛濛); 蒙 for receive/cover/ignorant/transliteration (蒙受, 蒙蔽, 蒙羞, 啟蒙, 阿蒙德)",
+      "examples": [
+        [
+          "蒙受赐予",
+          "蒙受賜予"
+        ],
+        [
+          "野心蒙蔽",
+          "野心蒙蔽"
+        ],
+        [
+          "欺蒙",
+          "欺矇"
+        ],
+        [
+          "细雨蒙蒙",
+          "細雨濛濛"
+        ]
+      ]
+    },
+    {
+      "s": "涂",
+      "t": [
+        "塗",
+        "涂"
+      ],
+      "rule": "涂 only for surname/river name (涂姓); else 塗 for smear/apply poison/paint/mud/confused (塗抹, 塗毒, 糊塗, 一塌糊塗, 塗鴉)",
+      "examples": [
+        [
+          "涂抹毒药",
+          "塗抹毒藥"
+        ],
+        [
+          "武器涂毒",
+          "武器塗毒"
+        ],
+        [
+          "糊涂",
+          "糊塗"
+        ],
+        [
+          "一塌糊涂",
+          "一塌糊塗"
+        ]
+      ]
+    },
+    {
+      "s": "出",
+      "t": [
+        "出",
+        "齣"
+      ],
+      "rule": "齣 only as measure word for plays/dramas (一齣戲, 幾齣好戲); else 出 (出現, 出發, 出去, 出生, 出土)",
+      "examples": [
+        [
+          "一出好戏",
+          "一齣好戲"
+        ],
+        [
+          "出现",
+          "出現"
+        ],
+        [
+          "出土",
+          "出土"
+        ],
+        [
+          "逃出",
+          "逃出"
+        ]
+      ]
+    },
+    {
+      "s": "刮",
+      "t": [
+        "刮",
+        "颳"
+      ],
+      "rule": "颳 for wind blowing (颳風, 颳起大風); 刮 for scrape/loot/shave (搜刮, 刮除, 刮鬍子, 刮目相看)",
+      "examples": [
+        [
+          "搜刮遗迹",
+          "搜刮遺跡"
+        ],
+        [
+          "刮目相看",
+          "刮目相看"
+        ],
+        [
+          "刮大风",
+          "颳大風"
+        ],
+        [
+          "刮风",
+          "颳風"
+        ]
+      ]
+    },
+    {
+      "s": "困",
+      "t": [
+        "困",
+        "睏"
+      ],
+      "rule": "睏 for sleepy/drowsy (發睏, 犯睏, 睏倦); else 困 for trap/stranded/difficult/distressed (困住, 受困, 困難, 困擾, 艱困)",
+      "examples": [
+        [
+          "被困住",
+          "被困住"
+        ],
+        [
+          "非常困难",
+          "非常困難"
+        ],
+        [
+          "发困",
+          "發睏"
+        ],
+        [
+          "困倦",
+          "睏倦"
+        ]
+      ]
+    },
+    {
+      "s": "累",
+      "t": [
+        "累",
+        "纍"
+      ],
+      "rule": "纍 in 傷痕纍纍 / 碩果纍纍 (clusters/heaps); else 累 for tired/accumulate/implicate (累積, 連累, 勞累, 拖累, 日積月累)",
+      "examples": [
+        [
+          "伤痕累累",
+          "傷痕纍纍"
+        ],
+        [
+          "硕果累累",
+          "碩果纍纍"
+        ],
+        [
+          "连累",
+          "連累"
+        ],
+        [
+          "累积",
+          "累積"
+        ]
+      ]
+    },
+    {
+      "s": "仆",
+      "t": [
+        "僕",
+        "仆"
+      ],
+      "rule": "仆 for fall forward/prostrate (前仆後繼, 仆倒); 僕 for servant/thrall/retainer (奴僕, 僕人, 僕從, 公僕, 風塵僕僕)",
+      "examples": [
+        [
+          "亡魂奴仆",
+          "亡魂奴僕"
+        ],
+        [
+          "忠诚仆人",
+          "忠誠僕人"
+        ],
+        [
+          "前仆后继",
+          "前仆後繼"
+        ],
+        [
+          "仆倒",
+          "仆倒"
+        ]
+      ]
+    },
+    {
+      "s": "朴",
+      "t": [
+        "樸",
+        "朴"
+      ],
+      "rule": "朴 for surname (朴姓), 朴刀 (weapon), and tree bark (厚朴); else 樸 for simple/plain/unadorned (樸實, 樸素, 質樸, 純樸, 古樸)",
+      "examples": [
+        [
+          "朴实农夫",
+          "樸實農夫"
+        ],
+        [
+          "古朴",
+          "古樸"
+        ],
+        [
+          "朴刀",
+          "朴刀"
+        ],
+        [
+          "质朴",
+          "質樸"
+        ]
+      ]
+    },
+    {
+      "s": "曲",
+      "t": [
+        "曲",
+        "麴"
+      ],
+      "rule": "麴 for yeast/fermentation starter (酒麴, 紅麴); else 曲 for song/melody/bend/twisted (歌曲, 扭曲, 彎曲, 曲折, 樂曲)",
+      "examples": [
+        [
+          "吟游诗人歌曲",
+          "吟遊詩人歌曲"
+        ],
+        [
+          "扭曲的灵魂",
+          "扭曲的靈魂"
+        ],
+        [
+          "酒曲",
+          "酒麴"
+        ],
+        [
+          "红曲",
+          "紅麴"
+        ]
+      ]
+    },
+    {
+      "s": "坛",
+      "t": [
+        "壇",
+        "罎"
+      ],
+      "rule": "罎 (or 罈) for earthenware jar/jug (酒罎/酒罈, 醋罎); 壇 for altar/shrine/forum (祭壇, 聖壇, 神壇, 論壇)",
+      "examples": [
+        [
+          "野祭坛",
+          "野祭壇"
+        ],
+        [
+          "凯娜瑞丝圣坛",
+          "凱娜瑞絲聖壇"
+        ],
+        [
+          "一坛酒",
+          "一罎酒"
+        ],
+        [
+          "论坛",
+          "論壇"
+        ]
+      ]
+    },
+    {
+      "s": "咸",
+      "t": [
+        "鹹",
+        "咸"
+      ],
+      "rule": "鹹 for salty taste (鹹水, 鹹魚, 鹹味); 咸 for all/universal or hexagram/emperor name (老少咸宜, 咸豐)",
+      "examples": [
+        [
+          "咸水",
+          "鹹水"
+        ],
+        [
+          "咸味",
+          "鹹味"
+        ],
+        [
+          "老少咸宜",
+          "老少咸宜"
+        ],
+        [
+          "咸丰",
+          "咸豐"
+        ]
+      ]
+    },
+    {
+      "s": "郁",
+      "t": [
+        "鬱",
+        "郁"
+      ],
+      "rule": "鬱 for gloomy/melancholy/lush/dense (憂鬱, 陰鬱, 鬱悶, 蔥鬱, 鬱鬱蔥蔥); 郁 for fragrant/rich aroma or elegant (濃郁, 馥郁, 文采郁郁)",
+      "examples": [
+        [
+          "阴郁",
+          "陰鬱"
+        ],
+        [
+          "忧郁",
+          "憂鬱"
+        ],
+        [
+          "香气浓郁",
+          "香氣濃郁"
+        ],
+        [
+          "馥郁",
+          "馥郁"
+        ]
+      ]
+    },
+    {
+      "s": "云",
+      "t": [
+        "雲",
+        "云"
+      ],
+      "rule": "云 for classical 'say' or 'and so on' (人云亦云, 不知所云, 云云); else 雲 for cloud (毒雲術, 灰燼雲, 雲遊騎士, 烏雲, 風雲)",
+      "examples": [
+        [
+          "毒云术",
+          "毒雲術"
+        ],
+        [
+          "云游骑士",
+          "雲遊騎士"
+        ],
+        [
+          "人云亦云",
+          "人云亦云"
+        ],
+        [
+          "不知所云",
+          "不知所云"
+        ]
+      ]
+    },
+    {
+      "s": "朱",
+      "t": [
+        "朱",
+        "硃"
+      ],
+      "rule": "硃 in 硃砂 (cinnabar); else 朱 for vermilion/surname (朱紅, 朱門, 朱姓)",
+      "examples": [
+        [
+          "朱砂",
+          "硃砂"
+        ],
+        [
+          "朱红",
+          "朱紅"
+        ],
+        [
+          "朱门",
+          "朱門"
+        ],
+        [
+          "朱色",
+          "朱色"
+        ]
+      ]
+    },
+    {
+      "s": "筑",
+      "t": [
+        "築",
+        "筑"
+      ],
+      "rule": "筑 for ancient stringed instrument or Guiyang short name; else 築 for build/construct/architecture (建築, 構築物, 築起路障, 修築)",
+      "examples": [
+        [
+          "迷宫建筑",
+          "迷宮建築"
+        ],
+        [
+          "摧毁构筑物",
+          "摧毀構築物"
+        ],
+        [
+          "筑起路障",
+          "築起路障"
+        ],
+        [
+          "修筑",
+          "修築"
+        ]
+      ]
+    },
+    {
+      "s": "吊",
+      "t": [
+        "吊",
+        "弔"
+      ],
+      "rule": "弔 for mourn/condole/weird (憑弔, 弔唁, 弔詭); 吊 for hang/suspend/drawbridge (吊橋, 上吊, 吊燈, 提心吊膽)",
+      "examples": [
+        [
+          "启动吊桥",
+          "啟動吊橋"
+        ],
+        [
+          "上吊自尽",
+          "上吊自盡"
+        ],
+        [
+          "凭吊古迹",
+          "憑弔古蹟"
+        ],
+        [
+          "吊诡",
+          "弔詭"
+        ]
+      ]
+    },
+    {
+      "s": "吁",
+      "t": [
+        "籲",
+        "吁"
+      ],
+      "rule": "籲 for appeal/plead (呼籲); 吁 for sigh/pant (長吁短嘆, 氣喘吁吁)",
+      "examples": [
+        [
+          "呼吁",
+          "呼籲"
+        ],
+        [
+          "气喘吁吁",
+          "氣喘吁吁"
+        ],
+        [
+          "长吁短叹",
+          "長吁短嘆"
+        ],
+        [
+          "吁请",
+          "籲請"
+        ]
+      ]
+    },
+    {
+      "s": "咽",
+      "t": [
+        "咽",
+        "嚥"
+      ],
+      "rule": "嚥 for swallow (吞嚥, 細嚼慢嚥, 嚥下最後一口氣); 咽 for pharynx/throat or choked sobbing (世界咽喉, 咽喉, 哽咽, 嗚咽)",
+      "examples": [
+        [
+          "吞咽",
+          "吞嚥"
+        ],
+        [
+          "细嚼慢咽",
+          "細嚼慢嚥"
+        ],
+        [
+          "咽喉",
+          "咽喉"
+        ],
+        [
+          "哽咽",
+          "哽咽"
+        ]
+      ]
+    },
+    {
+      "s": "卜",
+      "t": [
+        "卜",
+        "蔔"
+      ],
+      "rule": "蔔 only in 蘿蔔 / 胡蘿蔔 / 紅蘿蔔 (radish/carrot); else 卜 for divination/predict (占卜, 未卜先知, 生死未卜)",
+      "examples": [
+        [
+          "胡萝卜",
+          "胡蘿蔔"
+        ],
+        [
+          "红萝卜",
+          "紅蘿蔔"
+        ],
+        [
+          "占卜",
+          "占卜"
+        ],
+        [
+          "生死未卜",
+          "生死未卜"
+        ]
+      ]
+    },
+    {
+      "s": "叶",
+      "t": [
+        "葉",
+        "叶"
+      ],
+      "rule": "叶 only for classical phonetic harmony (叶韻); else 葉 for leaf/foliage/page/era (葉片, 樹葉, 落葉, 百葉)",
+      "examples": [
+        [
+          "叶片",
+          "葉片"
+        ],
+        [
+          "落叶",
+          "落葉"
+        ],
+        [
+          "树叶",
+          "樹葉"
+        ],
+        [
+          "叶韵",
+          "叶韻"
+        ]
+      ]
+    },
+    {
+      "s": "几",
+      "t": [
+        "幾",
+        "几"
+      ],
+      "rule": "几 for small table (茶几, 窗明几淨); else 幾 for how many/several/almost/chance (幾個, 幾週, 幾乎, 機率)",
+      "examples": [
+        [
+          "几个问题",
+          "幾個問題"
+        ],
+        [
+          "几乎",
+          "幾乎"
+        ],
+        [
+          "茶几",
+          "茶几"
+        ],
+        [
+          "窗明几净",
+          "窗明几淨"
+        ]
+      ]
+    },
+    {
+      "s": "丑",
+      "t": [
+        "醜",
+        "丑"
+      ],
+      "rule": "丑 for 2nd Earthly Branch / clown role (小丑, 丑時, 子丑寅卯); 醜 for ugly/shameful/scandal (醜陋, 出醜, 醜聞, 醜惡)",
+      "examples": [
+        [
+          "丑陋",
+          "醜陋"
+        ],
+        [
+          "丑恶",
+          "醜惡"
+        ],
+        [
+          "小丑",
+          "小丑"
+        ],
+        [
+          "丑时",
+          "丑時"
+        ]
+      ]
+    },
+    {
+      "s": "千",
+      "t": [
+        "千",
+        "韆"
+      ],
+      "rule": "韆 only in 鞦韆 (swing); else 千 for thousand (七千級階梯, 上千人, 千萬, 千里)",
+      "examples": [
+        [
+          "七千级阶梯",
+          "七千級階梯"
+        ],
+        [
+          "千万",
+          "千萬"
+        ],
+        [
+          "秋千",
+          "鞦韆"
+        ],
+        [
+          "荡秋千",
+          "盪鞦韆"
+        ]
+      ]
+    },
+    {
+      "s": "秋",
+      "t": [
+        "秋",
+        "鞦"
+      ],
+      "rule": "鞦 only in 鞦韆 (swing); else 秋 for autumn/year (秋天, 秋季, 千秋, 春秋)",
+      "examples": [
+        [
+          "秋千",
+          "鞦韆"
+        ],
+        [
+          "秋天",
+          "秋天"
+        ],
+        [
+          "千秋",
+          "千秋"
+        ],
+        [
+          "秋季",
+          "秋季"
+        ]
+      ]
+    },
+    {
+      "s": "沈",
+      "t": [
+        "沈",
+        "瀋"
+      ],
+      "rule": "瀋 for Shenyang (瀋陽) and juice/liquid (墨瀋); 沈 for surname Shen (沈姓) and variant of 沉",
+      "examples": [
+        [
+          "沈阳",
+          "瀋陽"
+        ],
+        [
+          "沈姓",
+          "沈姓"
+        ],
+        [
+          "墨渖",
+          "墨瀋"
+        ],
+        [
+          "沈默/沉默",
+          "沉默"
+        ]
+      ]
+    },
+    {
+      "s": "获",
+      "t": [
+        "獲",
+        "穫"
+      ],
+      "rule": "穫 for agricultural harvest/reap (收穫, 斬獲/收穫); 獲 for obtain/capture/win (獲得, 尋獲, 獲勝, 捕獲, 查獲)",
+      "examples": [
+        [
+          "寻获宝藏",
+          "尋獲寶藏"
+        ],
+        [
+          "获得奖励",
+          "獲得獎勵"
+        ],
+        [
+          "丰收收获",
+          "豐收收穫"
+        ],
+        [
+          "收获季",
+          "收穫季"
+        ]
+      ]
+    },
+    {
+      "s": "范",
+      "t": [
+        "範",
+        "范"
+      ],
+      "rule": "范 for surname Fan (范姓, 范仲淹); else 範 for scope/range/model/norm (範圍, 典範, 規範, 防範, 示範)",
+      "examples": [
+        [
+          "近战范围",
+          "近戰範圍"
+        ],
+        [
+          "大范围",
+          "大範圍"
+        ],
+        [
+          "防范",
+          "防範"
+        ],
+        [
+          "范姓",
+          "范姓"
+        ]
+      ]
+    },
+    {
+      "s": "余",
+      "t": [
+        "餘",
+        "余"
+      ],
+      "rule": "余 for surname Yu (余姓) or classical first-person pronoun 'I'; else 餘 for remaining/surplus/ember (餘燼, 其餘, 餘生, 多餘, 業餘, 心有餘悸)",
+      "examples": [
+        [
+          "余烬风暴",
+          "餘燼風暴"
+        ],
+        [
+          "其余成员",
+          "其餘成員"
+        ],
+        [
+          "余生",
+          "餘生"
+        ],
+        [
+          "余姓",
+          "余姓"
+        ]
+      ]
+    },
+    {
+      "s": "雇",
+      "t": [
+        "僱",
+        "雇"
+      ],
+      "rule": "僱 for hire/employ verb and 僱傭/僱員 (僱用, 僱傭, 解僱); 雇 in 雇主 (employer); both 僱用 and 雇用 are seen in Taiwan, never 雇佣",
+      "examples": [
+        [
+          "雇用/僱用",
+          "僱用"
+        ],
+        [
+          "雇佣",
+          "僱傭"
+        ],
+        [
+          "雇主",
+          "雇主"
+        ],
+        [
+          "解雇",
+          "解僱"
+        ]
+      ],
+      "context": "keep source form, warn on inconsistency"
+    },
+    {
+      "s": "佣",
+      "t": [
+        "傭",
+        "佣"
+      ],
+      "rule": "佣 for commission fee (佣金); 傭 for mercenary/hired servant (傭兵, 僱傭, 女傭, 傭人)",
+      "examples": [
+        [
+          "雇佣兵",
+          "傭兵"
+        ],
+        [
+          "雇佣",
+          "僱傭"
+        ],
+        [
+          "佣金",
+          "佣金"
+        ],
+        [
+          "仆佣",
+          "僕傭"
+        ]
+      ]
+    },
+    {
+      "s": "炼",
+      "t": [
+        "煉",
+        "鍊"
+      ],
+      "rule": "煉 by default (煉金、修煉、試煉、熔煉、煉獄); 鍊 in 鍛鍊/淬鍊/精鍊, and game text follows the official glossary which uses 鍊金術 for Alchemy",
+      "examples": [
+        [
+          "试炼",
+          "試煉"
+        ],
+        [
+          "修炼",
+          "修煉"
+        ],
+        [
+          "锻炼",
+          "鍛鍊"
+        ],
+        [
+          "炼金术",
+          "鍊金術"
+        ]
+      ]
+    },
+    {
+      "s": "链",
+      "t": [
+        "鏈",
+        "鍊"
+      ],
+      "rule": "鏈 by default (鎖鏈、閃電鏈、鐵鏈、鏈條、食物鏈); 項鍊 uses 鍊",
+      "examples": [
+        [
+          "闪电链",
+          "閃電鏈"
+        ],
+        [
+          "锁链",
+          "鎖鏈"
+        ],
+        [
+          "铁链",
+          "鐵鏈"
+        ],
+        [
+          "项链",
+          "項鍊"
+        ]
+      ]
+    },
+    {
+      "s": "它",
+      "t": [
+        "它",
+        "牠",
+        "祂"
+      ],
+      "rule": "referent-dependent: 祂 for deities/Divines/Daedric Princes, 牠 for animals/beasts/dragons, 它 for inanimate objects/spells/places; warn only, never auto-pick",
+      "examples": [
+        [
+          "承受它力量",
+          "承受祂力量"
+        ],
+        [
+          "它的爪子",
+          "牠的爪子"
+        ],
+        [
+          "将它摧毁",
+          "將它摧毀"
+        ]
+      ],
+      "context": "referent-dependent (deity 祂 vs animal 牠 vs object 它); warn only, never auto-pick"
+    },
+    {
+      "s": "僵",
+      "t": [
+        "殭",
+        "僵"
+      ],
+      "rule": "殭 in 殭屍 (zombie/undead corpse in Taiwan standard; 僵屍 also appears in older translations); 僵 for stiff/deadlock (僵硬, 凍僵, 僵局, 僵持)",
+      "examples": [
+        [
+          "复活僵尸",
+          "復活殭屍"
+        ],
+        [
+          "一具僵尸",
+          "一具殭屍"
+        ],
+        [
+          "冻僵",
+          "凍僵"
+        ],
+        [
+          "僵局",
+          "僵局"
+        ]
+      ]
+    },
+    {
+      "s": "欲",
+      "t": [
+        "欲",
+        "慾"
+      ],
+      "rule": "慾 for noun desire/lust/greed (慾望, 貪慾, 食慾, 嗜血慾); 欲 for verb want to/about to (欲言又止, 隨心所欲, 搖搖欲墜)",
+      "examples": [
+        [
+          "欲望",
+          "慾望"
+        ],
+        [
+          "贪欲",
+          "貪慾"
+        ],
+        [
+          "随心所欲",
+          "隨心所欲"
+        ],
+        [
+          "摇摇欲坠",
+          "搖搖欲墜"
+        ]
+      ]
+    },
+    {
+      "s": "账",
+      "t": [
+        "帳",
+        "賬"
+      ],
+      "rule": "帳 preferred in Taiwan MOE standard for account/ledger/debt (帳簿、算帳、結帳、記帳); 賬 also seen in traditional text",
+      "examples": [
+        [
+          "账簿",
+          "帳簿"
+        ],
+        [
+          "算账",
+          "算帳"
+        ],
+        [
+          "结账",
+          "結帳"
+        ],
+        [
+          "欠账",
+          "欠帳"
+        ]
+      ],
+      "context": "keep source form, warn on inconsistency"
+    },
+    {
+      "s": "秘",
+      "t": [
+        "祕",
+        "秘"
+      ],
+      "rule": "Both 祕 and 秘 are used in Taiwan (教育部正字 祕密/神祕, common/official Skyrim 秘密/神秘/秘藏館/秘術之契); keep consistent within compound",
+      "examples": [
+        [
+          "秘密",
+          "秘密"
+        ],
+        [
+          "神秘",
+          "神秘"
+        ],
+        [
+          "秘藏馆",
+          "秘藏館"
+        ],
+        [
+          "秘术之契",
+          "秘術之契"
+        ]
+      ],
+      "context": "keep source form, warn on inconsistency"
+    },
+    {
+      "s": "污",
+      "t": [
+        "汙",
+        "污"
+      ],
+      "rule": "Both 汙 and 污 are used in Taiwan (教育部正字 汙穢/汙染/玷汙, 污染 also common)",
+      "examples": [
+        [
+          "污秽的阴影",
+          "汙穢的陰影"
+        ],
+        [
+          "污染",
+          "汙染"
+        ],
+        [
+          "同流合污",
+          "同流合汙"
+        ],
+        [
+          "血污",
+          "血汙"
+        ]
+      ],
+      "context": "keep source form, warn on inconsistency"
+    },
+    {
+      "s": "荡",
+      "t": [
+        "盪",
+        "蕩"
+      ],
+      "rule": "盪 for swing/reverberate/shake/turbulent (迴盪, 動盪, 震盪, 激盪, 盪鞦韆); 蕩 for rove/squander/clear out/vast (遊蕩, 放蕩, 坦蕩, 傾家蕩產, 掃蕩)",
+      "examples": [
+        [
+          "低语回荡",
+          "低語迴盪"
+        ],
+        [
+          "动荡的年代",
+          "動盪的年代"
+        ],
+        [
+          "掌管放荡的魔侯",
+          "掌管放蕩的魔侯"
+        ],
+        [
+          "游荡",
+          "遊蕩"
+        ]
+      ]
+    },
+    {
+      "s": "游",
+      "t": [
+        "遊",
+        "游"
+      ],
+      "rule": "游 for swim/water flow/surname (游泳, 上游, 下游, 游水); 遊 for travel/wander/roam/game/bard (吟遊詩人, 雲遊騎士, 旅遊, 漫遊, 遊戲)",
+      "examples": [
+        [
+          "疾速游泳",
+          "疾速游泳"
+        ],
+        [
+          "吟游诗人",
+          "吟遊詩人"
+        ],
+        [
+          "云游骑士",
+          "雲遊騎士"
+        ],
+        [
+          "游戏",
+          "遊戲"
+        ]
+      ]
+    },
+    {
+      "s": "迹",
+      "t": [
+        "跡",
+        "蹟"
+      ],
+      "rule": "蹟 for historical monuments/miracles/deeds (古蹟, 奇蹟, 事蹟, 名勝古蹟); 跡 for footprints/tracks/traces/ruins (遺跡, 蹤跡, 跡象, 血跡, 足跡, 絕跡)",
+      "examples": [
+        [
+          "矮人遗迹",
+          "矮人遺跡"
+        ],
+        [
+          "迹象",
+          "跡象"
+        ],
+        [
+          "事迹",
+          "事蹟"
+        ],
+        [
+          "奇迹",
+          "奇蹟"
+        ]
+      ]
+    },
+    {
+      "s": "锤",
+      "t": [
+        "錘",
+        "鎚"
+      ],
+      "rule": "錘 for weapon warhammer/mace and weight (戰錘, 釘錘, 錘類武器, 海洋之錘); 鎚 for tool hammer/striking (鐵鎚, 敲鎚)",
+      "examples": [
+        [
+          "召唤战锤",
+          "召喚戰錘"
+        ],
+        [
+          "召唤钉锤",
+          "召喚釘錘"
+        ],
+        [
+          "锤类武器",
+          "錘類武器"
+        ],
+        [
+          "铁锤",
+          "鐵鎚"
+        ]
+      ]
+    },
+    {
+      "s": "铲",
+      "t": [
+        "鏟",
+        "剷"
+      ],
+      "rule": "剷 for eradicate/level off (剷除, 剷平); 鏟 for shovel/spade tool (鐵鏟, 鏟子, 鍋鏟)",
+      "examples": [
+        [
+          "铲除强盗",
+          "剷除強盜"
+        ],
+        [
+          "铲平",
+          "剷平"
+        ],
+        [
+          "铁铲",
+          "鐵鏟"
+        ],
+        [
+          "铲子",
+          "鏟子"
+        ]
+      ]
+    },
+    {
+      "s": "铺",
+      "t": [
+        "鋪",
+        "舖"
+      ],
+      "rule": "鋪 by default in Taiwan MOE standard for both verb (鋪路、鋪設) and shop noun (店鋪、雜貨鋪、當鋪、床鋪); 舖 is a common shop-noun variant, do not force 鋪 -> 舖",
+      "examples": [
+        [
+          "店铺",
+          "店鋪"
+        ],
+        [
+          "杂货铺",
+          "雜貨鋪"
+        ],
+        [
+          "当铺",
+          "當鋪"
+        ],
+        [
+          "铺路",
+          "鋪路"
+        ]
+      ],
+      "context": "keep source form, warn on inconsistency"
+    },
+    {
+      "s": "饥",
+      "t": [
+        "飢",
+        "饑"
+      ],
+      "rule": "饑 for famine/crop failure (饑荒); 飢 for hungry/starvation (飢餓, 飢渴, 充飢)",
+      "examples": [
+        [
+          "饥饿感",
+          "飢餓感"
+        ],
+        [
+          "对利爪的饥渴",
+          "對利爪的飢渴"
+        ],
+        [
+          "饥荒",
+          "饑荒"
+        ],
+        [
+          "充饥",
+          "充飢"
+        ]
+      ]
+    },
+    {
+      "s": "岳",
+      "t": [
+        "嶽",
+        "岳"
+      ],
+      "rule": "嶽 for high mountains (山嶽之指, 五嶽); 岳 for wife's parents or surname (岳父, 岳母, 岳飛)",
+      "examples": [
+        [
+          "五岳",
+          "五嶽"
+        ],
+        [
+          "山岳",
+          "山嶽"
+        ],
+        [
+          "岳父",
+          "岳父"
+        ],
+        [
+          "岳母",
+          "岳母"
+        ]
+      ]
+    },
+    {
+      "s": "岩",
+      "t": [
+        "岩",
+        "巖"
+      ],
+      "rule": "Both 岩 and 巖 exist; Taiwan game text uses 岩 for rock/stone/lava (岩石, 黑檀岩, 翠穢岩窟, 熔岩) and 巖 in 峭巖/巖穴",
+      "examples": [
+        [
+          "黑檀岩之肤",
+          "黑檀岩之膚"
+        ],
+        [
+          "翠秽岩窟",
+          "翠穢岩窟"
+        ],
+        [
+          "岩石",
+          "岩石"
+        ],
+        [
+          "熔岩",
+          "熔岩"
+        ]
+      ],
+      "context": "keep source form, warn on inconsistency"
+    },
+    {
+      "s": "凄",
+      "t": [
+        "悽",
+        "淒"
+      ],
+      "rule": "悽 for sad/pitiful/tragic mood (悽慘, 悲悽, 悽惻); 淒 for cold/bleak/desolate wind or rain (淒涼, 淒風苦雨, 淒厲)",
+      "examples": [
+        [
+          "下场很凄惨",
+          "下場很悽慘"
+        ],
+        [
+          "悲凄",
+          "悲悽"
+        ],
+        [
+          "凄凉",
+          "淒涼"
+        ],
+        [
+          "凄厉",
+          "淒厲"
+        ]
+      ],
+      "context": "keep source form, warn on inconsistency"
+    },
+    {
+      "s": "凶",
+      "t": [
+        "兇",
+        "凶"
+      ],
+      "rule": "兇 for fierce/ferocious/murderer (兇猛, 兇手, 兇殘, 兇惡, 行兇); 凶 for inauspicious/famine/evil omen (凶兆, 吉凶, 凶年, 凶牙)",
+      "examples": [
+        [
+          "最凶猛的猎物",
+          "最兇猛的獵物"
+        ],
+        [
+          "谋杀加卢斯的凶手",
+          "謀殺加盧斯的兇手"
+        ],
+        [
+          "吉凶",
+          "吉凶"
+        ],
+        [
+          "凶兆",
+          "凶兆"
+        ]
+      ],
+      "context": "keep source form, warn on inconsistency"
+    },
+    {
+      "s": "升",
+      "t": [
+        "升",
+        "昇",
+        "陞"
+      ],
+      "rule": "升 for rise/increase/liter (提升, 升起, 升天, 公升); 昇 for sun rising/peaceful (旭日東昇, 昇平); 陞 for official promotion (晉陞/晉升)",
+      "examples": [
+        [
+          "威力提升",
+          "威力提升"
+        ],
+        [
+          "海底深处升起",
+          "海底深處升起"
+        ],
+        [
+          "旭日东升",
+          "旭日東昇"
+        ],
+        [
+          "晋升",
+          "晉升"
+        ]
+      ]
+    },
+    {
+      "s": "参",
+      "t": [
+        "參",
+        "蔘"
+      ],
+      "rule": "蔘 for ginseng (人蔘, 黨蔘); 參 for participate/consult/refer (參加, 參與, 參閱, 參數, 參見)",
+      "examples": [
+        [
+          "参与狩猎",
+          "參與狩獵"
+        ],
+        [
+          "请参阅",
+          "請參閱"
+        ],
+        [
+          "参数",
+          "參數"
+        ],
+        [
+          "人参",
+          "人蔘"
+        ]
+      ]
+    },
+    {
+      "s": "哄",
+      "t": [
+        "哄",
+        "鬨"
+      ],
+      "rule": "鬨 for commotion/uproar (起鬨, 一鬨而散, 鬧哄哄/鬧鬨鬨); 哄 for coax/trick (哄騙, 哄小孩)",
+      "examples": [
+        [
+          "起哄",
+          "起鬨"
+        ],
+        [
+          "一哄而散",
+          "一鬨而散"
+        ],
+        [
+          "哄骗",
+          "哄騙"
+        ]
+      ]
+    },
+    {
+      "s": "团",
+      "t": [
+        "團",
+        "糰"
+      ],
+      "rule": "糰 for food ball/dumpling (飯糰, 糯米糰, 湯糰); 團 for group/regiment/lump/orb (三團火焰, 戰友團, 軍團, 謎團, 蔓生團)",
+      "examples": [
+        [
+          "三团火焰",
+          "三團火焰"
+        ],
+        [
+          "谜团",
+          "謎團"
+        ],
+        [
+          "饭团",
+          "飯糰"
+        ]
+      ]
+    },
+    {
+      "s": "当",
+      "t": [
+        "當",
+        "噹"
+      ],
+      "rule": "噹 for onomatopoeia clang/jingle (叮噹、響噹噹); else 當 (當時、當作、應當、上當)",
+      "examples": [
+        [
+          "叮当",
+          "叮噹"
+        ],
+        [
+          "响当当",
+          "響噹噹"
+        ],
+        [
+          "当时",
+          "當時"
+        ],
+        [
+          "应当",
+          "應當"
+        ]
+      ]
+    },
+    {
+      "s": "志",
+      "t": [
+        "志",
+        "誌"
+      ],
+      "rule": "誌 for magazine/record/chronicle/commemorate (雜誌、日誌、標誌、墓誌銘、永誌不忘); 志 for ambition/will (意志、志向、同志、志願)",
+      "examples": [
+        [
+          "日志",
+          "日誌"
+        ],
+        [
+          "标志",
+          "標誌"
+        ],
+        [
+          "意志",
+          "意志"
+        ],
+        [
+          "志向",
+          "志向"
+        ]
+      ]
+    },
+    {
+      "s": "恶",
+      "t": [
+        "惡",
+        "噁"
+      ],
+      "rule": "噁 only in 噁心 (nauseating/disgusting) and interjection; else 惡 for evil/fierce/loathe (邪惡、惡魔、惡鼠、厭惡、可惡)",
+      "examples": [
+        [
+          "恶心",
+          "噁心"
+        ],
+        [
+          "邪恶",
+          "邪惡"
+        ],
+        [
+          "恶魔",
+          "惡魔"
+        ],
+        [
+          "厌恶",
+          "厭惡"
+        ]
+      ]
+    },
+    {
+      "s": "签",
+      "t": [
+        "簽",
+        "籤"
+      ],
+      "rule": "籤 for bamboo lot/divination slip/bookmark/toothpick (抽籤、書籤、牙籤、籤詩); 簽 for sign/signature/label (簽名、簽署、標籤)",
+      "examples": [
+        [
+          "抽签",
+          "抽籤"
+        ],
+        [
+          "书签",
+          "書籤"
+        ],
+        [
+          "签名",
+          "簽名"
+        ],
+        [
+          "标签",
+          "標籤"
+        ]
+      ]
+    },
+    {
+      "s": "摆",
+      "t": [
+        "擺",
+        "襬"
+      ],
+      "rule": "襬 only in 下襬 / 衣襬 / 裙襬 (hem/skirt train); else 擺 for place/swing/pendulum (擺放、搖擺、擺脫、鐘擺)",
+      "examples": [
+        [
+          "下摆",
+          "下襬"
+        ],
+        [
+          "衣摆",
+          "衣襬"
+        ],
+        [
+          "摆放",
+          "擺放"
+        ],
+        [
+          "摆脱",
+          "擺脫"
+        ]
+      ]
+    },
+    {
+      "s": "梁",
+      "t": [
+        "梁",
+        "樑"
+      ],
+      "rule": "樑 in 橋樑 / 棟樑 / 鼻樑 / 屋樑 (structural beam/bridge); 梁 for surname/state name and idioms (梁姓、跳梁小丑、逼上梁山)",
+      "examples": [
+        [
+          "桥梁",
+          "橋樑"
+        ],
+        [
+          "栋梁",
+          "棟樑"
+        ],
+        [
+          "鼻梁",
+          "鼻樑"
+        ],
+        [
+          "跳梁小丑",
+          "跳梁小丑"
+        ]
+      ],
+      "context": "keep source form, warn on inconsistency"
+    },
+    {
+      "s": "纤",
+      "t": [
+        "纖",
+        "縴"
+      ],
+      "rule": "縴 for towrope/tracker (拉縴、縴夫); else 纖 for fine/slender/fiber (纖維、纖細、纖塵)",
+      "examples": [
+        [
+          "拉纤",
+          "拉縴"
+        ],
+        [
+          "纤夫",
+          "縴夫"
+        ],
+        [
+          "纤维",
+          "纖維"
+        ],
+        [
+          "纤细",
+          "纖細"
+        ]
+      ]
+    },
+    {
+      "s": "姜",
+      "t": [
+        "薑",
+        "姜"
+      ],
+      "rule": "姜 for surname Jiang (姜姓、姜太公); else 薑 for ginger plant/root (生薑、老薑、薑湯)",
+      "examples": [
+        [
+          "生姜",
+          "生薑"
+        ],
+        [
+          "姜汤",
+          "薑湯"
+        ],
+        [
+          "老姜",
+          "老薑"
+        ],
+        [
+          "姜太公",
+          "姜太公"
+        ]
+      ]
+    },
+    {
+      "s": "弥",
+      "t": [
+        "彌",
+        "瀰"
+      ],
+      "rule": "瀰 for overflowing water/pervading mist or smoke (瀰漫、煙霧瀰漫、欲蓋彌彰/欲蓋瀰彰); else 彌 for fill/more/full (彌補、彌足珍貴、彌留)",
+      "examples": [
+        [
+          "弥漫",
+          "瀰漫"
+        ],
+        [
+          "烟雾弥漫",
+          "煙霧瀰漫"
+        ],
+        [
+          "弥补",
+          "彌補"
+        ],
+        [
+          "弥留",
+          "彌留"
+        ]
+      ]
+    },
+    {
+      "s": "蜡",
+      "t": [
+        "蠟",
+        "蜡"
+      ],
+      "rule": "蠟 for wax/candle (蠟燭、蜂蠟、封蠟、白蠟); 蜡 only for ancient year-end sacrifice (八蜡)",
+      "examples": [
+        [
+          "蜡烛",
+          "蠟燭"
+        ],
+        [
+          "蜂蜡",
+          "蜂蠟"
+        ],
+        [
+          "封蜡",
+          "封蠟"
+        ],
+        [
+          "八蜡",
+          "八蜡"
+        ]
+      ]
+    },
+    {
+      "s": "腊",
+      "t": [
+        "臘",
+        "腊"
+      ],
+      "rule": "臘 for cured meat and 12th lunar month (臘肉、臘腸、臘月、希臘); 腊 for classical dried meat (乾腊)",
+      "examples": [
+        [
+          "腊肉",
+          "臘肉"
+        ],
+        [
+          "腊月",
+          "臘月"
+        ],
+        [
+          "希腊",
+          "希臘"
+        ],
+        [
+          "干腊",
+          "乾腊"
+        ]
+      ]
+    },
+    {
+      "s": "熏",
+      "t": [
+        "燻",
+        "熏"
+      ],
+      "rule": "燻 for smoke-cured food or 燻烤 (煙燻、燻肉、燻鮭魚); 熏 for fragrance/fume/intoxicate/warm breeze (薰陶/熏陶、利慾熏心、臭氣熏天)",
+      "examples": [
+        [
+          "烟熏",
+          "煙燻"
+        ],
+        [
+          "熏肉",
+          "燻肉"
+        ],
+        [
+          "利欲熏心",
+          "利慾熏心"
+        ],
+        [
+          "臭气熏天",
+          "臭氣熏天"
+        ]
+      ],
+      "context": "keep source form, warn on inconsistency"
+    },
+    {
+      "s": "卤",
+      "t": [
+        "滷",
+        "鹵"
+      ],
+      "rule": "滷 for braised food/stew/gravy (滷肉、滷味、滷汁、滷蛋); 鹵 for rock salt/halogen/bittern or 鹵莽 (鹽鹵、鹵素、鹵莽)",
+      "examples": [
+        [
+          "卤肉",
+          "滷肉"
+        ],
+        [
+          "卤汁",
+          "滷汁"
+        ],
+        [
+          "盐卤",
+          "鹽鹵"
+        ],
+        [
+          "卤素",
+          "鹵素"
+        ]
+      ]
+    },
+    {
+      "s": "痴",
+      "t": [
+        "癡",
+        "痴"
+      ],
+      "rule": "Both 癡 and 痴 are used in Taiwan (MOE standard 癡迷/白癡/癡呆, 痴 also common)",
+      "examples": [
+        [
+          "痴迷",
+          "癡迷"
+        ],
+        [
+          "白痴",
+          "白癡"
+        ],
+        [
+          "痴心",
+          "癡心"
+        ],
+        [
+          "痴呆",
+          "癡呆"
+        ]
+      ],
+      "context": "keep source form, warn on inconsistency"
+    },
+    {
+      "s": "弦",
+      "t": [
+        "弦",
+        "絃"
+      ],
+      "rule": "Taiwan MOE standard uses 弦 for bowstring, musical string, and arc (弓弦、琴弦、心弦、上弦月); 絃 is a variant for musical instruments (管絃樂)",
+      "examples": [
+        [
+          "弓弦",
+          "弓弦"
+        ],
+        [
+          "琴弦",
+          "琴弦"
+        ],
+        [
+          "心弦",
+          "心弦"
+        ],
+        [
+          "管弦乐",
+          "管絃樂"
+        ]
+      ],
+      "context": "keep source form, warn on inconsistency"
+    }
+  ]
+}

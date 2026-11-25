@@ -1,0 +1,1452 @@
+{
+  "schema": "modops.cht-taiwan-terms.v1",
+  "terms": [
+    {
+      "mainland": "软件/軟件",
+      "taiwan": "軟體",
+      "note": "computing/UI"
+    },
+    {
+      "mainland": "硬件",
+      "taiwan": "硬體",
+      "note": "computing/UI"
+    },
+    {
+      "mainland": "固件",
+      "taiwan": "韌體",
+      "note": "computing/UI"
+    },
+    {
+      "mainland": "插件",
+      "taiwan": "外掛程式",
+      "context": "warn only: software plugin; ESP/ESM/ESL mod files also use 插件/模組檔",
+      "note": "software plugin; for Skyrim ESP/ESM/ESL also 插件/模組檔"
+    },
+    {
+      "mainland": "模块/模塊",
+      "taiwan": "模組",
+      "note": "module / mod"
+    },
+    {
+      "mainland": "安装包/安裝包",
+      "taiwan": "安裝檔",
+      "note": "installer package"
+    },
+    {
+      "mainland": "压缩包/壓縮包",
+      "taiwan": "壓縮檔",
+      "note": "archive file"
+    },
+    {
+      "mainland": "解压/解壓",
+      "taiwan": "解壓縮",
+      "note": "extract archive"
+    },
+    {
+      "mainland": "卸载/卸載",
+      "taiwan": "解除安裝",
+      "note": "uninstall mod/software"
+    },
+    {
+      "mainland": "程序",
+      "taiwan": "程式",
+      "context": "warn only: computer program; 順序/手續 procedure also uses 程序 in Taiwan",
+      "note": "computer program"
+    },
+    {
+      "mainland": "代码/代碼",
+      "taiwan": "程式碼",
+      "context": "warn only: source code; 股票代碼/郵遞區號代碼 also use 代碼 in Taiwan",
+      "note": "source code"
+    },
+    {
+      "mainland": "源代码/源代碼",
+      "taiwan": "原始碼",
+      "note": "source code"
+    },
+    {
+      "mainland": "脚本/腳本",
+      "taiwan": "指令碼",
+      "context": "warn only: coding script; theatrical script and modding slang also use 腳本",
+      "note": "Papyrus/coding script; 腳本 also used in game modding"
+    },
+    {
+      "mainland": "函数/函數",
+      "taiwan": "函式",
+      "note": "programming function"
+    },
+    {
+      "mainland": "变量/變量",
+      "taiwan": "變數",
+      "note": "variable"
+    },
+    {
+      "mainland": "全局变量/全局變量",
+      "taiwan": "全域變數",
+      "note": "Skyrim GLOB record / Papyrus global variable"
+    },
+    {
+      "mainland": "局部变量/局部變量",
+      "taiwan": "區域變數",
+      "note": "local variable"
+    },
+    {
+      "mainland": "常量",
+      "taiwan": "常數",
+      "note": "constant"
+    },
+    {
+      "mainland": "数组/數組",
+      "taiwan": "陣列",
+      "note": "array"
+    },
+    {
+      "mainland": "字符串",
+      "taiwan": "字串",
+      "note": "string"
+    },
+    {
+      "mainland": "布尔值/布爾值",
+      "taiwan": "布林值",
+      "note": "boolean value"
+    },
+    {
+      "mainland": "字节/字節",
+      "taiwan": "位元組",
+      "note": "byte"
+    },
+    {
+      "mainland": "比特",
+      "taiwan": "位元",
+      "note": "bit"
+    },
+    {
+      "mainland": "二进制/二進制",
+      "taiwan": "二進位",
+      "note": "binary"
+    },
+    {
+      "mainland": "十六进制/十六進制",
+      "taiwan": "十六進位",
+      "note": "hexadecimal (FormIDs)"
+    },
+    {
+      "mainland": "调试/調試",
+      "taiwan": "除錯",
+      "note": "debug"
+    },
+    {
+      "mainland": "调试模式/調試模式",
+      "taiwan": "除錯模式",
+      "note": "MCM Debug Mode"
+    },
+    {
+      "mainland": "报错/報錯",
+      "taiwan": "發生錯誤",
+      "context": "warn only: UI/log error message; literal report a mistake can be 報錯",
+      "note": "error report / throw error"
+    },
+    {
+      "mainland": "崩溃/崩潰",
+      "taiwan": "當機",
+      "context": "warn only: software/game crash (CTD); emotional/structural collapse is 崩潰",
+      "note": "game crash (CTD); 閃退/崩潰 also seen"
+    },
+    {
+      "mainland": "死机/死機",
+      "taiwan": "當機",
+      "note": "system freeze / hang"
+    },
+    {
+      "mainland": "卡死",
+      "taiwan": "卡住",
+      "context": "warn only: system freeze/hang; literal stuck to death in lore is 卡死",
+      "note": "freeze / stuck"
+    },
+    {
+      "mainland": "帧率/幀率",
+      "taiwan": "影格率",
+      "note": "frame rate (FPS); 幀率 also used in gamer slang"
+    },
+    {
+      "mainland": "帧数/幀數",
+      "taiwan": "影格數",
+      "note": "frame count / FPS"
+    },
+    {
+      "mainland": "刷新率",
+      "taiwan": "更新率",
+      "note": "display refresh rate"
+    },
+    {
+      "mainland": "分辨率",
+      "taiwan": "解析度",
+      "note": "display resolution"
+    },
+    {
+      "mainland": "全屏",
+      "taiwan": "全螢幕",
+      "note": "fullscreen"
+    },
+    {
+      "mainland": "无边框窗口/無邊框窗口",
+      "taiwan": "無邊框視窗",
+      "note": "borderless window"
+    },
+    {
+      "mainland": "窗口",
+      "taiwan": "視窗",
+      "context": "warn only: UI window; literal building window is 窗口/窗戶",
+      "note": "UI window"
+    },
+    {
+      "mainland": "屏幕",
+      "taiwan": "螢幕",
+      "note": "screen / monitor"
+    },
+    {
+      "mainland": "宽屏/寬屏",
+      "taiwan": "寬螢幕",
+      "note": "widescreen"
+    },
+    {
+      "mainland": "带鱼屏/帶魚屏",
+      "taiwan": "超寬螢幕",
+      "note": "ultrawide screen"
+    },
+    {
+      "mainland": "分屏",
+      "taiwan": "分割畫面",
+      "note": "split-screen"
+    },
+    {
+      "mainland": "截屏",
+      "taiwan": "擷取畫面",
+      "note": "screenshot; also 截圖"
+    },
+    {
+      "mainland": "录屏/錄屏",
+      "taiwan": "畫面錄影",
+      "note": "screen recording"
+    },
+    {
+      "mainland": "菜单/菜單",
+      "taiwan": "選單",
+      "context": "warn only: UI/MCM menu; restaurant food menu in taverns is 菜單",
+      "note": "game/MCM menu"
+    },
+    {
+      "mainland": "主菜单/主菜單",
+      "taiwan": "主選單",
+      "note": "main menu"
+    },
+    {
+      "mainland": "暂停菜单/暫停菜單",
+      "taiwan": "暫停選單",
+      "note": "pause menu"
+    },
+    {
+      "mainland": "下拉菜单/下拉菜單",
+      "taiwan": "下拉式選單",
+      "note": "dropdown menu in MCM"
+    },
+    {
+      "mainland": "子菜单/子菜單",
+      "taiwan": "子選單",
+      "note": "submenu"
+    },
+    {
+      "mainland": "右键菜单/右鍵菜單",
+      "taiwan": "右鍵選單",
+      "note": "context menu"
+    },
+    {
+      "mainland": "设置/設置",
+      "taiwan": "設定",
+      "note": "settings / configure"
+    },
+    {
+      "mainland": "偏好设置/偏好設置",
+      "taiwan": "偏好設定",
+      "note": "preferences"
+    },
+    {
+      "mainland": "默认/默認",
+      "taiwan": "預設",
+      "note": "default setting/value"
+    },
+    {
+      "mainland": "默认值/默認值",
+      "taiwan": "預設值",
+      "note": "default value"
+    },
+    {
+      "mainland": "恢复默认/恢復默認",
+      "taiwan": "恢復預設值",
+      "note": "restore defaults"
+    },
+    {
+      "mainland": "重置",
+      "taiwan": "重設",
+      "note": "reset MCM/settings"
+    },
+    {
+      "mainland": "自定义/自定義",
+      "taiwan": "自訂",
+      "note": "custom / customize"
+    },
+    {
+      "mainland": "禁用",
+      "taiwan": "停用",
+      "note": "disable option/mod in MCM/UI"
+    },
+    {
+      "mainland": "激活",
+      "taiwan": "啟用",
+      "context": "warn only: software/option activation; 活化/激發 in alchemy or magic",
+      "note": "activate/enable feature or object"
+    },
+    {
+      "mainland": "调用/調用",
+      "taiwan": "呼叫",
+      "note": "call a function/script"
+    },
+    {
+      "mainland": "运行/運行",
+      "taiwan": "執行",
+      "context": "warn only: run software/script; celestial orbit or mechanism operation is 運行",
+      "note": "run a program/script"
+    },
+    {
+      "mainland": "进程/進程",
+      "taiwan": "處理程序",
+      "note": "OS process"
+    },
+    {
+      "mainland": "线程/線程",
+      "taiwan": "執行緒",
+      "note": "thread"
+    },
+    {
+      "mainland": "多线程/多線程",
+      "taiwan": "多執行緒",
+      "note": "multithreading"
+    },
+    {
+      "mainland": "内存/內存",
+      "taiwan": "記憶體",
+      "note": "RAM / memory"
+    },
+    {
+      "mainland": "显存/顯存",
+      "taiwan": "顯示記憶體",
+      "note": "VRAM"
+    },
+    {
+      "mainland": "虚拟内存/虛擬內存",
+      "taiwan": "虛擬記憶體",
+      "note": "virtual memory / pagefile"
+    },
+    {
+      "mainland": "内存泄漏/內存泄漏",
+      "taiwan": "記憶體洩漏",
+      "note": "memory leak"
+    },
+    {
+      "mainland": "硬盘/硬盤",
+      "taiwan": "硬碟",
+      "note": "hard drive"
+    },
+    {
+      "mainland": "固态硬盘/固態硬盤",
+      "taiwan": "固態硬碟",
+      "note": "SSD"
+    },
+    {
+      "mainland": "C盘/C盤",
+      "taiwan": "C槽",
+      "note": "drive letter"
+    },
+    {
+      "mainland": "U盘/U盤",
+      "taiwan": "隨身碟",
+      "note": "USB flash drive"
+    },
+    {
+      "mainland": "光盘/光盤",
+      "taiwan": "光碟",
+      "note": "optical disc"
+    },
+    {
+      "mainland": "显卡/顯卡",
+      "taiwan": "顯示卡",
+      "note": "graphics card"
+    },
+    {
+      "mainland": "声卡/聲卡",
+      "taiwan": "音效卡",
+      "note": "sound card"
+    },
+    {
+      "mainland": "网卡/網卡",
+      "taiwan": "網路卡",
+      "note": "network card"
+    },
+    {
+      "mainland": "主板",
+      "taiwan": "主機板",
+      "note": "motherboard"
+    },
+    {
+      "mainland": "鼠标/鼠標",
+      "taiwan": "滑鼠",
+      "note": "mouse"
+    },
+    {
+      "mainland": "鼠标左键/鼠標左鍵",
+      "taiwan": "滑鼠左鍵",
+      "note": "left mouse button"
+    },
+    {
+      "mainland": "鼠标右键/鼠標右鍵",
+      "taiwan": "滑鼠右鍵",
+      "note": "right mouse button"
+    },
+    {
+      "mainland": "鼠标中键/鼠標中鍵",
+      "taiwan": "滑鼠中鍵",
+      "note": "middle mouse button"
+    },
+    {
+      "mainland": "鼠标滚轮/鼠標滾輪",
+      "taiwan": "滑鼠滾輪",
+      "note": "mouse wheel"
+    },
+    {
+      "mainland": "光标/光標",
+      "taiwan": "游標",
+      "note": "cursor"
+    },
+    {
+      "mainland": "回车/回車",
+      "taiwan": "Enter鍵",
+      "note": "Enter key"
+    },
+    {
+      "mainland": "空格键/空格鍵",
+      "taiwan": "空白鍵",
+      "note": "Spacebar"
+    },
+    {
+      "mainland": "退格键/退格鍵",
+      "taiwan": "倒退鍵",
+      "note": "Backspace key"
+    },
+    {
+      "mainland": "大写锁定/大寫鎖定",
+      "taiwan": "大寫鎖定鍵",
+      "note": "Caps Lock"
+    },
+    {
+      "mainland": "修饰键/修飾鍵",
+      "taiwan": "輔助鍵",
+      "note": "modifier key (Shift/Ctrl/Alt)"
+    },
+    {
+      "mainland": "按键绑定/按鍵綁定",
+      "taiwan": "按鍵設定",
+      "note": "keybind / key mapping"
+    },
+    {
+      "mainland": "十字键/十字鍵",
+      "taiwan": "方向鍵",
+      "note": "D-pad"
+    },
+    {
+      "mainland": "界面",
+      "taiwan": "介面",
+      "note": "user interface (UI)"
+    },
+    {
+      "mainland": "用户界面/用戶界面",
+      "taiwan": "使用者介面",
+      "note": "user interface"
+    },
+    {
+      "mainland": "交互",
+      "taiwan": "互動",
+      "note": "interaction"
+    },
+    {
+      "mainland": "选项卡/選項卡",
+      "taiwan": "分頁",
+      "note": "UI tab"
+    },
+    {
+      "mainland": "标签页/標籤頁",
+      "taiwan": "分頁",
+      "note": "tab page"
+    },
+    {
+      "mainland": "复选框/複選框",
+      "taiwan": "核取方塊",
+      "note": "checkbox"
+    },
+    {
+      "mainland": "单选框/單選框",
+      "taiwan": "選項按鈕",
+      "note": "radio button"
+    },
+    {
+      "mainland": "滑块/滑塊",
+      "taiwan": "滑桿",
+      "note": "MCM slider"
+    },
+    {
+      "mainland": "滚动条/滾動條",
+      "taiwan": "捲軸",
+      "context": "warn only: UI scrollbar; never replace game item Scroll (卷軸)",
+      "note": "UI scrollbar"
+    },
+    {
+      "mainland": "进度条/進度條",
+      "taiwan": "進度列",
+      "note": "progress bar"
+    },
+    {
+      "mainland": "状态栏/狀態欄",
+      "taiwan": "狀態列",
+      "note": "status bar"
+    },
+    {
+      "mainland": "工具栏/工具欄",
+      "taiwan": "工具列",
+      "note": "toolbar"
+    },
+    {
+      "mainland": "导航栏/導航欄",
+      "taiwan": "導覽列",
+      "note": "navigation bar"
+    },
+    {
+      "mainland": "搜索栏/搜索欄",
+      "taiwan": "搜尋列",
+      "note": "search bar"
+    },
+    {
+      "mainland": "文本框",
+      "taiwan": "文字方塊",
+      "note": "text box"
+    },
+    {
+      "mainland": "输入框/輸入框",
+      "taiwan": "輸入欄",
+      "note": "input box"
+    },
+    {
+      "mainland": "弹窗/彈窗",
+      "taiwan": "彈出式視窗",
+      "note": "popup window / message box"
+    },
+    {
+      "mainland": "提示框",
+      "taiwan": "提示視窗",
+      "note": "tooltip / prompt box"
+    },
+    {
+      "mainland": "悬浮提示/懸浮提示",
+      "taiwan": "工具提示",
+      "note": "hover tooltip"
+    },
+    {
+      "mainland": "布局/佈局",
+      "taiwan": "版面配置",
+      "note": "UI layout"
+    },
+    {
+      "mainland": "控件",
+      "taiwan": "控制項",
+      "note": "UI control widget"
+    },
+    {
+      "mainland": "组件/組件",
+      "taiwan": "元件",
+      "note": "component"
+    },
+    {
+      "mainland": "图标/圖標",
+      "taiwan": "圖示",
+      "note": "icon"
+    },
+    {
+      "mainland": "字号/字號",
+      "taiwan": "字型大小",
+      "note": "font size"
+    },
+    {
+      "mainland": "字体/字體",
+      "taiwan": "字型",
+      "note": "computer font"
+    },
+    {
+      "mainland": "加粗",
+      "taiwan": "粗體",
+      "note": "bold text"
+    },
+    {
+      "mainland": "高亮",
+      "taiwan": "醒目提示",
+      "context": "warn only: UI text highlight; lighting specular highlight is 高光/亮部",
+      "note": "highlight"
+    },
+    {
+      "mainland": "点击/點擊",
+      "taiwan": "點選",
+      "context": "warn only: UI click; 點擊 is also widely used in Taiwan game UIs",
+      "note": "click UI item; 點擊 also used"
+    },
+    {
+      "mainland": "双击/雙擊",
+      "taiwan": "連按兩下",
+      "note": "double-click"
+    },
+    {
+      "mainland": "右击/右擊",
+      "taiwan": "按右鍵",
+      "note": "right-click"
+    },
+    {
+      "mainland": "拖拽",
+      "taiwan": "拖曳",
+      "note": "drag"
+    },
+    {
+      "mainland": "悬停/懸停",
+      "taiwan": "游標停留",
+      "note": "mouse hover"
+    },
+    {
+      "mainland": "文件",
+      "taiwan": "檔案",
+      "context": "warn only: computer file; official/written document in lore is 文件/公文",
+      "note": "computer file"
+    },
+    {
+      "mainland": "文件夹/文件夾",
+      "taiwan": "資料夾",
+      "note": "folder / directory"
+    },
+    {
+      "mainland": "子文件夹/子文件夾",
+      "taiwan": "子資料夾",
+      "note": "subfolder"
+    },
+    {
+      "mainland": "文件名/文件名",
+      "taiwan": "檔案名稱",
+      "note": "filename"
+    },
+    {
+      "mainland": "扩展名/擴展名",
+      "taiwan": "副檔名",
+      "note": "file extension"
+    },
+    {
+      "mainland": "配置文件",
+      "taiwan": "設定檔",
+      "note": "configuration file (INI/JSON/TOML)"
+    },
+    {
+      "mainland": "配置",
+      "taiwan": "設定",
+      "context": "warn only: software/INI configuration; tactical deployment or layout is 配置",
+      "note": "configuration / setup"
+    },
+    {
+      "mainland": "日志/日誌",
+      "taiwan": "紀錄檔",
+      "context": "warn only: software log file; quest/character journal in game is 日誌",
+      "note": "log file"
+    },
+    {
+      "mainland": "保存",
+      "taiwan": "儲存",
+      "context": "warn only: save file/settings; preserve/keep an item or relic is 保存",
+      "note": "save file/settings"
+    },
+    {
+      "mainland": "另存为/另存為",
+      "taiwan": "另存新檔",
+      "note": "save as"
+    },
+    {
+      "mainland": "加载/加載",
+      "taiwan": "載入",
+      "note": "load save/plugin/resource"
+    },
+    {
+      "mainland": "预加载/預加載",
+      "taiwan": "預先載入",
+      "note": "preload"
+    },
+    {
+      "mainland": "重载/重載",
+      "taiwan": "重新載入",
+      "note": "reload"
+    },
+    {
+      "mainland": "刷新",
+      "taiwan": "重新整理",
+      "note": "refresh UI/list; respawn in game is 重生/刷新"
+    },
+    {
+      "mainland": "导入/導入",
+      "taiwan": "匯入",
+      "note": "import settings/preset"
+    },
+    {
+      "mainland": "导出/導出",
+      "taiwan": "匯出",
+      "note": "export settings/preset"
+    },
+    {
+      "mainland": "覆盖/覆蓋",
+      "taiwan": "覆寫",
+      "context": "warn only: overwrite file; physical cover or blanket is 覆蓋",
+      "note": "overwrite file"
+    },
+    {
+      "mainland": "只读/只讀",
+      "taiwan": "唯讀",
+      "note": "read-only"
+    },
+    {
+      "mainland": "缓存/緩存",
+      "taiwan": "快取",
+      "note": "cache"
+    },
+    {
+      "mainland": "剪切",
+      "taiwan": "剪下",
+      "note": "cut to clipboard"
+    },
+    {
+      "mainland": "粘贴/粘貼",
+      "taiwan": "貼上",
+      "note": "paste from clipboard"
+    },
+    {
+      "mainland": "剪贴板/剪貼板",
+      "taiwan": "剪貼簿",
+      "note": "clipboard"
+    },
+    {
+      "mainland": "撤销/撤銷",
+      "taiwan": "復原",
+      "context": "warn only: UI undo action; legal/quest revocation is 撤銷",
+      "note": "undo action in UI"
+    },
+    {
+      "mainland": "重做",
+      "taiwan": "取消復原",
+      "note": "redo action in UI"
+    },
+    {
+      "mainland": "搜索",
+      "taiwan": "搜尋",
+      "note": "search"
+    },
+    {
+      "mainland": "查找",
+      "taiwan": "尋找",
+      "note": "find"
+    },
+    {
+      "mainland": "替换/替換",
+      "taiwan": "取代",
+      "note": "replace"
+    },
+    {
+      "mainland": "过滤/過濾",
+      "taiwan": "篩選",
+      "context": "warn only: UI list filter; liquid/alchemy filtration is 過濾",
+      "note": "filter list/items"
+    },
+    {
+      "mainland": "匹配",
+      "taiwan": "相符",
+      "context": "warn only: string/version match; pairing/matching in general prose is 匹配/配對",
+      "note": "match (e.g. version mismatch 版本不符)"
+    },
+    {
+      "mainland": "不匹配",
+      "taiwan": "不符",
+      "note": "mismatch"
+    },
+    {
+      "mainland": "检测/檢測",
+      "taiwan": "偵測",
+      "context": "warn only: sensor/script detection; lab/medical testing is 檢測",
+      "note": "detect (e.g. Detect Life, XPMSE detection)"
+    },
+    {
+      "mainland": "校验/校驗",
+      "taiwan": "驗證",
+      "note": "verify / checksum validation"
+    },
+    {
+      "mainland": "哈希",
+      "taiwan": "雜湊",
+      "note": "hash"
+    },
+    {
+      "mainland": "数据/數據",
+      "taiwan": "資料",
+      "context": "warn only: general data; statistical figures/numbers can be 數據",
+      "note": "data"
+    },
+    {
+      "mainland": "数据库/數據庫",
+      "taiwan": "資料庫",
+      "note": "database"
+    },
+    {
+      "mainland": "元数据/元數據",
+      "taiwan": "詮釋資料",
+      "note": "metadata"
+    },
+    {
+      "mainland": "信息",
+      "taiwan": "資訊",
+      "context": "warn only: general information (資訊) vs notification message (訊息)",
+      "note": "information; notification message is 訊息"
+    },
+    {
+      "mainland": "提示信息",
+      "taiwan": "提示訊息",
+      "note": "notification / prompt message"
+    },
+    {
+      "mainland": "错误信息/錯誤信息",
+      "taiwan": "錯誤訊息",
+      "note": "error message"
+    },
+    {
+      "mainland": "网络/網絡",
+      "taiwan": "網路",
+      "note": "network / internet"
+    },
+    {
+      "mainland": "联网/聯網",
+      "taiwan": "連線",
+      "note": "connect to network"
+    },
+    {
+      "mainland": "在线/在線",
+      "taiwan": "線上",
+      "note": "online"
+    },
+    {
+      "mainland": "服务器/服務器",
+      "taiwan": "伺服器",
+      "note": "server"
+    },
+    {
+      "mainland": "客户端/客戶端",
+      "taiwan": "用戶端",
+      "note": "client"
+    },
+    {
+      "mainland": "链接/鏈接",
+      "taiwan": "連結",
+      "note": "hyperlink / link"
+    },
+    {
+      "mainland": "端口",
+      "taiwan": "連接埠",
+      "note": "network port"
+    },
+    {
+      "mainland": "带宽/帶寬",
+      "taiwan": "頻寬",
+      "note": "bandwidth"
+    },
+    {
+      "mainland": "音频/音頻",
+      "taiwan": "音訊",
+      "note": "audio"
+    },
+    {
+      "mainland": "视频/視頻",
+      "taiwan": "影片",
+      "note": "video; display settings uses 顯示/視訊"
+    },
+    {
+      "mainland": "流媒体/流媒體",
+      "taiwan": "串流媒體",
+      "note": "streaming media"
+    },
+    {
+      "mainland": "纹理/紋理",
+      "taiwan": "材質貼圖",
+      "context": "warn only: 3D texture map; wood/stone surface grain in prose is 紋理",
+      "note": "3D texture"
+    },
+    {
+      "mainland": "网格/網格",
+      "taiwan": "網格模型",
+      "context": "warn only: 3D NIF mesh; grid/net in general prose is 網格",
+      "note": "3D mesh (NIF)"
+    },
+    {
+      "mainland": "抗锯齿/抗鋸齒",
+      "taiwan": "反鋸齒",
+      "note": "anti-aliasing (AA)"
+    },
+    {
+      "mainland": "各向异性过滤/各向異性過濾",
+      "taiwan": "非均質過濾",
+      "note": "anisotropic filtering (AF)"
+    },
+    {
+      "mainland": "光追",
+      "taiwan": "光線追蹤",
+      "note": "ray tracing"
+    },
+    {
+      "mainland": "贴图丢失/貼圖丟失",
+      "taiwan": "材質遺失",
+      "note": "missing texture (purple mesh)"
+    },
+    {
+      "mainland": "优化/優化",
+      "taiwan": "最佳化",
+      "context": "warn only: software/performance optimization; 優化 is also common in Taiwan",
+      "note": "optimization"
+    },
+    {
+      "mainland": "兼容",
+      "taiwan": "相容",
+      "note": "compatible"
+    },
+    {
+      "mainland": "兼容性",
+      "taiwan": "相容性",
+      "note": "compatibility"
+    },
+    {
+      "mainland": "适配/適配",
+      "taiwan": "支援",
+      "note": "adapt / support"
+    },
+    {
+      "mainland": "支持",
+      "taiwan": "支援",
+      "context": "warn only: technical/feature support; emotional/political support is 支持",
+      "note": "technical/feature support"
+    },
+    {
+      "mainland": "弃用/棄用",
+      "taiwan": "已淘汰",
+      "note": "deprecated (MCM option); 停用/棄用"
+    },
+    {
+      "mainland": "当前/當前",
+      "taiwan": "目前",
+      "note": "current (e.g. current value 目前數值)"
+    },
+    {
+      "mainland": "全局",
+      "taiwan": "全域",
+      "note": "global (MCM global settings 全域設定)"
+    },
+    {
+      "mainland": "常规/常規",
+      "taiwan": "一般",
+      "note": "General settings tab (一般設定)"
+    },
+    {
+      "mainland": "高级/高級",
+      "taiwan": "進階",
+      "note": "Advanced settings tab (進階設定)"
+    },
+    {
+      "mainland": "创建/創建",
+      "taiwan": "建立",
+      "note": "create character/file/object"
+    },
+    {
+      "mainland": "获取/獲取",
+      "taiwan": "取得",
+      "note": "obtain / get item or value"
+    },
+    {
+      "mainland": "查看",
+      "taiwan": "檢視",
+      "context": "warn only: UI view action; inspect/check in narrative dialogue is 查看",
+      "note": "view in UI"
+    },
+    {
+      "mainland": "打印",
+      "taiwan": "列印",
+      "note": "print to log/screen"
+    },
+    {
+      "mainland": "坏档/壞檔",
+      "taiwan": "存檔損毀",
+      "note": "corrupted save"
+    },
+    {
+      "mainland": "回档/回檔",
+      "taiwan": "回溯存檔",
+      "note": "rollback to earlier save"
+    },
+    {
+      "mainland": "作弊码/作弊碼",
+      "taiwan": "密技",
+      "context": "warn only: cheat code; 作弊碼 is also widely used in Taiwan",
+      "note": "cheat code"
+    },
+    {
+      "mainland": "全屏地图/全屏地圖",
+      "taiwan": "全螢幕地圖",
+      "note": "world map UI"
+    },
+    {
+      "mainland": "指南针/指南針",
+      "taiwan": "羅盤",
+      "note": "HUD compass"
+    },
+    {
+      "mainland": "第三人称镜头/第三人稱鏡頭",
+      "taiwan": "第三人稱視角",
+      "note": "3rd person camera; 鏡頭 used when referring to lens/camera rig"
+    },
+    {
+      "mainland": "第一人称镜头/第一人稱鏡頭",
+      "taiwan": "第一人稱視角",
+      "note": "1st person camera"
+    },
+    {
+      "mainland": "镜头晃动/鏡頭晃動",
+      "taiwan": "畫面晃動",
+      "note": "camera shake / headbob"
+    },
+    {
+      "mainland": "视场角/視場角",
+      "taiwan": "視野範圍",
+      "note": "FOV (Field of View)"
+    },
+    {
+      "mainland": "闲置动作/閒置動作",
+      "taiwan": "待機動作",
+      "note": "idle animation"
+    },
+    {
+      "mainland": "碰撞体积/碰撞體積",
+      "taiwan": "碰撞判定框",
+      "note": "hitbox / collision box"
+    },
+    {
+      "mainland": "奶酪",
+      "taiwan": "乳酪",
+      "note": "Cheese (in-game food; 起司 also common in Taiwan)"
+    },
+    {
+      "mainland": "干酪/乾酪",
+      "taiwan": "乳酪",
+      "note": "Cheese"
+    },
+    {
+      "mainland": "黄油/黃油",
+      "taiwan": "奶油",
+      "note": "Butter"
+    },
+    {
+      "mainland": "土豆",
+      "taiwan": "馬鈴薯",
+      "note": "Potato"
+    },
+    {
+      "mainland": "卷心菜/捲心菜",
+      "taiwan": "高麗菜",
+      "context": "warn only: Taiwan daily word is 高麗菜, but Skyrim official glossary uses 捲心菜 for Cabbage",
+      "note": "Cabbage"
+    },
+    {
+      "mainland": "包菜",
+      "taiwan": "高麗菜",
+      "note": "Cabbage"
+    },
+    {
+      "mainland": "西红柿/西紅柿",
+      "taiwan": "番茄",
+      "note": "Tomato"
+    },
+    {
+      "mainland": "胡萝卜/胡蘿蔔",
+      "taiwan": "紅蘿蔔",
+      "context": "warn only: Taiwan daily word is 紅蘿蔔, but Skyrim official glossary uses 胡蘿蔔 for Carrot",
+      "note": "Carrot; 胡蘿蔔 also understood"
+    },
+    {
+      "mainland": "三文鱼/三文魚",
+      "taiwan": "鮭魚",
+      "note": "Salmon"
+    },
+    {
+      "mainland": "金枪鱼/金槍魚",
+      "taiwan": "鮪魚",
+      "note": "Tuna"
+    },
+    {
+      "mainland": "菠萝/菠蘿",
+      "taiwan": "鳳梨",
+      "note": "Pineapple"
+    },
+    {
+      "mainland": "猕猴桃/獼猴桃",
+      "taiwan": "奇異果",
+      "note": "Kiwifruit"
+    },
+    {
+      "mainland": "酸奶",
+      "taiwan": "優格",
+      "note": "Yogurt"
+    },
+    {
+      "mainland": "方便面/方便麵",
+      "taiwan": "泡麵",
+      "note": "Instant noodles"
+    },
+    {
+      "mainland": "盒饭/盒飯",
+      "taiwan": "便當",
+      "note": "Lunchbox / bento"
+    },
+    {
+      "mainland": "夜宵",
+      "taiwan": "宵夜",
+      "note": "Late-night snack"
+    },
+    {
+      "mainland": "供求关系/供求關係",
+      "taiwan": "供需關係",
+      "note": "Supply and Demand"
+    },
+    {
+      "mainland": "联系/聯繫",
+      "taiwan": "聯絡",
+      "context": "warn only: contact a person/faction is 聯絡; link/connect is 關聯/維繫",
+      "note": "contact a person/faction; 關聯 when meaning link/connect"
+    },
+    {
+      "mainland": "计划/計劃",
+      "taiwan": "計畫",
+      "note": "plan (noun & verb in Taiwan standard usage)"
+    },
+    {
+      "mainland": "项目/項目",
+      "taiwan": "專案",
+      "context": "warn only: engineering project is 專案; list/menu item or sport event is 項目",
+      "note": "project"
+    },
+    {
+      "mainland": "质量/質量",
+      "taiwan": "品質",
+      "context": "warn only: product/item quality is 品質; physics mass is 質量",
+      "note": "quality"
+    },
+    {
+      "mainland": "水平",
+      "taiwan": "水準",
+      "context": "warn only: proficiency/quality standard is 水準; horizontal plane is 水平",
+      "note": "standard / level of skill"
+    },
+    {
+      "mainland": "渠道",
+      "taiwan": "管道",
+      "context": "warn only: figurative channel/means is 管道; physical water canal is 渠道",
+      "note": "channel / means"
+    },
+    {
+      "mainland": "通过/通過",
+      "taiwan": "透過",
+      "context": "warn only: by means of/via is 透過; pass through a gate/test is 通過",
+      "note": "by means of / via"
+    },
+    {
+      "mainland": "反馈/反饋",
+      "taiwan": "回饋",
+      "note": "feedback"
+    },
+    {
+      "mainland": "响应/響應",
+      "taiwan": "回應",
+      "note": "response (UI/event)"
+    },
+    {
+      "mainland": "构建/構建",
+      "taiwan": "建構",
+      "context": "warn only: abstract/system construction; 構建 and 建構 are both used",
+      "note": "construct / build"
+    },
+    {
+      "mainland": "激光",
+      "taiwan": "雷射",
+      "note": "laser"
+    },
+    {
+      "mainland": "等离子/等離子",
+      "taiwan": "電漿",
+      "note": "plasma"
+    },
+    {
+      "mainland": "纳米/納米",
+      "taiwan": "奈米",
+      "note": "nano-"
+    },
+    {
+      "mainland": "克隆",
+      "taiwan": "複製",
+      "context": "warn only: duplicate/copy is 複製; biological clone in sci-fi/lore can be 克隆/複製體",
+      "note": "clone"
+    },
+    {
+      "mainland": "综合征/綜合徵",
+      "taiwan": "症候群",
+      "note": "syndrome"
+    },
+    {
+      "mainland": "人工智能",
+      "taiwan": "人工智慧",
+      "note": "AI (NPC AI)"
+    },
+    {
+      "mainland": "智能",
+      "taiwan": "智慧型",
+      "context": "warn only: smart/AI device is 智慧/智慧型; RPG Intelligence stat or mental faculty can be 智力/智能",
+      "note": "smart / intelligent (e.g. smart cast 智慧施法)"
+    },
+    {
+      "mainland": "算法",
+      "taiwan": "演算法",
+      "note": "algorithm"
+    },
+    {
+      "mainland": "碰撞箱",
+      "taiwan": "碰撞框",
+      "note": "collision box"
+    },
+    {
+      "mainland": "空气墙/空氣牆",
+      "taiwan": "隱形牆",
+      "note": "invisible wall"
+    },
+    {
+      "mainland": "飞天/飛天",
+      "taiwan": "浮空",
+      "note": "levitate / fly"
+    },
+    {
+      "mainland": "雇佣/雇傭",
+      "taiwan": "僱用",
+      "note": "hire a mercenary/assassin; noun mercenary is 傭兵"
+    },
+    {
+      "mainland": "雇佣兵/雇傭兵",
+      "taiwan": "傭兵",
+      "note": "mercenary"
+    },
+    {
+      "mainland": "这儿/這兒",
+      "taiwan": "這裡",
+      "context": "warn only: Beijing erhua -> Taiwan standard; preserve if deliberate dialect voice",
+      "note": "here (Beijing erhua -> Taiwan standard)"
+    },
+    {
+      "mainland": "那儿/那兒",
+      "taiwan": "那裡",
+      "context": "warn only: Beijing erhua -> Taiwan standard; preserve if deliberate dialect voice",
+      "note": "there"
+    },
+    {
+      "mainland": "哪儿/哪兒",
+      "taiwan": "哪裡",
+      "context": "warn only: Beijing erhua -> Taiwan standard; preserve if deliberate dialect voice",
+      "note": "where"
+    },
+    {
+      "mainland": "干活/幹活",
+      "taiwan": "工作",
+      "context": "warn only: colloquial mainland phrasing; preserve if rough NPC voice",
+      "note": "do work"
+    },
+    {
+      "mainland": "活儿/活兒",
+      "taiwan": "工作",
+      "context": "warn only: Beijing erhua -> Taiwan standard; preserve if rough NPC voice",
+      "note": "work / job"
+    },
+    {
+      "mainland": "一会儿/一會兒",
+      "taiwan": "一下",
+      "context": "warn only: Beijing erhua -> Taiwan standard; 一會兒 also appears in literary prose",
+      "note": "a moment"
+    },
+    {
+      "mainland": "一点儿/一點兒",
+      "taiwan": "一點",
+      "context": "warn only: Beijing erhua -> Taiwan standard; preserve if deliberate dialect voice",
+      "note": "a little bit"
+    },
+    {
+      "mainland": "差点儿/差點兒",
+      "taiwan": "差點",
+      "context": "warn only: Beijing erhua -> Taiwan standard; preserve if deliberate dialect voice",
+      "note": "almost"
+    },
+    {
+      "mainland": "玩意儿/玩意兒",
+      "taiwan": "東西",
+      "context": "warn only: Beijing erhua -> Taiwan standard; preserve if colloquial NPC voice",
+      "note": "thing / stuff (colloquial)"
+    },
+    {
+      "mainland": "大夫",
+      "taiwan": "醫師",
+      "context": "warn only: modern doctor is 醫師; period/historical healer in dialogue may use 大夫",
+      "note": "doctor / healer"
+    },
+    {
+      "mainland": "立马/立馬",
+      "taiwan": "立刻",
+      "context": "warn only: mainland colloquialism; replace in UI/system text, warn in dialogue",
+      "note": "immediately"
+    },
+    {
+      "mainland": "赶紧/趕緊",
+      "taiwan": "趕快",
+      "context": "warn only: 趕緊 and 趕快 are both used in Taiwan; warn only",
+      "note": "hurry up"
+    },
+    {
+      "mainland": "甭",
+      "taiwan": "不用",
+      "context": "warn only: northern dialect; replace in UI/system text, warn in dialogue",
+      "note": "no need to"
+    },
+    {
+      "mainland": "瞅",
+      "taiwan": "看",
+      "context": "warn only: northern dialect; replace in UI/system text, warn in dialogue",
+      "note": "look at"
+    },
+    {
+      "mainland": "寻思/尋思",
+      "taiwan": "心想",
+      "context": "warn only: northern dialect; replace in UI/system text, warn in dialogue",
+      "note": "think / ponder"
+    },
+    {
+      "mainland": "唠嗑/嘮嗑",
+      "taiwan": "閒聊",
+      "context": "warn only: northern dialect; replace in UI/system text, warn in dialogue",
+      "note": "chat"
+    },
+    {
+      "mainland": "忽悠",
+      "taiwan": "唬弄",
+      "context": "warn only: mainland colloquialism; replace in UI/system text, warn in dialogue",
+      "note": "bluff / deceive"
+    },
+    {
+      "mainland": "猫腻/貓膩",
+      "taiwan": "蹊蹺",
+      "note": "fishy / hidden trick"
+    },
+    {
+      "mainland": "靠谱/靠譜",
+      "taiwan": "可靠",
+      "note": "reliable"
+    },
+    {
+      "mainland": "不靠谱/不靠譜",
+      "taiwan": "不可靠",
+      "note": "unreliable"
+    },
+    {
+      "mainland": "牛逼",
+      "taiwan": "厲害",
+      "note": "awesome (slang)"
+    },
+    {
+      "mainland": "拉胯",
+      "taiwan": "掉漆",
+      "note": "underwhelming / fail"
+    },
+    {
+      "mainland": "内卷/內卷",
+      "taiwan": "惡性競爭",
+      "note": "involution"
+    },
+    {
+      "mainland": "阈值/閾值",
+      "taiwan": "門檻值",
+      "note": "threshold in MCM settings"
+    },
+    {
+      "mainland": "概率",
+      "taiwan": "機率",
+      "note": "probability / chance (e.g. Critical Chance 暴擊機率)"
+    },
+    {
+      "mainland": "几率/幾率",
+      "taiwan": "機率",
+      "note": "chance"
+    },
+    {
+      "mainland": "渐变/漸變",
+      "taiwan": "漸層",
+      "context": "warn only: UI/color gradient is 漸層; gradual change in prose is 漸變",
+      "note": "gradient"
+    },
+    {
+      "mainland": "循环/循環",
+      "taiwan": "迴圈",
+      "context": "warn only: programming loop is 迴圈; animation/natural cycle is 循環",
+      "note": "for/while loop in programming"
+    },
+    {
+      "mainland": "递归/遞歸",
+      "taiwan": "遞迴",
+      "note": "recursion"
+    },
+    {
+      "mainland": "异步/異步",
+      "taiwan": "非同步",
+      "note": "asynchronous"
+    },
+    {
+      "mainland": "队列/隊列",
+      "taiwan": "佇列",
+      "note": "queue"
+    },
+    {
+      "mainland": "堆栈/堆棧",
+      "taiwan": "堆疊",
+      "note": "stack"
+    },
+    {
+      "mainland": "指针/指針",
+      "taiwan": "指標",
+      "context": "warn only: memory/UI pointer is 指標; clock/compass hand is 指針",
+      "note": "memory pointer"
+    },
+    {
+      "mainland": "句柄",
+      "taiwan": "控制代碼",
+      "note": "handle"
+    }
+  ]
+}

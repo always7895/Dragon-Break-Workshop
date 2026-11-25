@@ -1,19 +1,15 @@
 ---
 name: skyrim-mod-update
-description: Installs or updates the Skyrim SE 1.7.104 catalogue in MO2. Use when setting up or refreshing a modlist.
+description: Install or update a pinned Skyrim SE 1.7.104 MO2 profile with Dragon Break Workshop.
 ---
 
-1. Preview: `python -B tools/modops.py go --profile ModOps-Main --dry-run`.
-2. Evaluate texture IDs: `python -B tools/modops.py plan --profile ModOps-Main --tier 4K`;
-   use `--apply` only after inspecting the plan.
-3. Add approved entries: `python -B tools/modops.py grow --add candidates.json --dry-run`;
-   omit `--dry-run` to update the catalogue with a backup.
-4. Install: `python -B tools/modops.py go --profile ModOps-Main` or `go.cmd`.
-   - Missing files appear in `<downloads>/modops-nexus-click.html`.
-   - The owner alone clicks Nexus **Slow Download**; never automate the website.
-   - `go` continues after archives arrive and pass identity checks.
-5. Updates: `python -B tools/modops.py update --profile ModOps-Main`, then `--apply` if approved.
-6. Conflicts: `python -B tools/modops.py conflicts --profile ModOps-Main`; `--fix` repairs declared rules.
-7. Undo a snapshot: `python -B tools/modops.py restore --snapshot <dir>`.
-8. Back up saves before launch; inspect offline and native QA reports separately.
-9. A separate subscribed Claude Code Opus 5.5 reviewer uses its own Herdr pane, read-only.
+Use `DragonBreak.exe` for the normal workflow; a source checkout can start it through `go.cmd`.
+
+1. Preview without installation: `python -B tools/modops.py go --profile ModOps-Main --dry-run`.
+2. Inspect candidate requirements and texture changes with `requirements --profile ModOps-Main --dry-run` or `plan --profile ModOps-Main --tier 4K`. `plan --apply` changes settings.
+3. Only add reviewed entries using `grow --add candidates.json --dry-run`; remove `--dry-run` to update the catalogue with a backup.
+4. Start through the GUI or `python -B tools/modops.py go --profile ModOps-Main` on a configured installation. The owner alone signs in and clicks missing Nexus archives on `modops-nexus-click.html`. Every archive must pass identity checks.
+5. Preview updates with `update --profile ModOps-Main`; use `--apply` only after review. For rollback, use `restore --snapshot <dir>`.
+6. Check the save backup and the current `modops-verify.json` and `modops-world.json` before declaring a tier verified. Tiers above 1,000 remain unverified.
+
+See [README](../../../README.md) and [source policy](../../../docs/MOD-SOURCE-POLICY.md).

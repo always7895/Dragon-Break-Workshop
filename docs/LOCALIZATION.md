@@ -1,24 +1,13 @@
 # Traditional Chinese localization
 
-`go` enables existing translated mods, font overlays and localized MO2 resources.
-It also runs the current dictionary-backed CHT fill pipeline in `tools/modops_translate.py`.
+`go` enables eligible existing Traditional Chinese (Taiwan) overlays, font resources, and the dictionary-backed `ModOps - CHT Fill` overlay after load-order checks. It scans winning plugin text and supported resource/string tables, consults `config/cht-dictionary.json`, and writes fill assets plus `cht-todo.json` for unresolved text. The source mod and working form IDs are preserved where translation is unsafe.
 
-- `config/cht-dictionary.json` is the hand-reviewed CHT dictionary.
-- Scan the winning plugin text, loose resources and supported string tables.
-- Harvest eligible existing CHT translations and consult official glossary entries.
-- Fit-check dictionary replacements and emit a `ModOps - CHT Fill` overlay.
-- Build fill plugins and loose Interface/Strings resources; report skipped entries.
-- Keep fill plugins last in the profile, accounting for declared Synthesis output.
-- Review `<profile>/modops-translate/` and `cht-todo.json` for remaining work.
-- Missing owner-created translation mods must come from local backups or owner downloads.
-
-Inspect coverage without installing:
+Audit an existing profile (writes reports, not an installation):
 
 ```powershell
 python -B tools/modops_translate.py --profile ModOps-Main
 ```
 
-`--fill-dir DIR` also writes harvested dictionaries, fill assets and todo reports
-into that directory. It is not an online Nexus downloader.
+Add `--fill-dir DIR` to write harvested dictionaries and generated fill assets to a separate directory. Review `<mo2_root>/profiles/<profile>/modops-translate/`, `modops-translate.json` and `cht-todo.json` before declaring coverage. Missing owner-created translation archives still require the owner to supply them.
 
-See [README](../README.md) for installation and safety boundaries.
+Known exceptions: **87 kept-original strings**, **2 skipped localization overrides**, and one English Rainbows `.pex` notice. Dictionary conversion is not context-aware; it cannot guarantee every ambiguous phrase is correct. See [README](../README.md).

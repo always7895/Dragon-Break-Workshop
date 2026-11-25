@@ -421,6 +421,60 @@ class DllEvidenceSmoke(CompatFixture, unittest.TestCase):
         self.assertIn("First Winner", text)
         self.assertIn("Second Loser", text)
 
+    def test_declared_update_dll_override_not_reported_as_duplicate(self):
+        winner = self.dll("IED Update", "ImmersiveEquipmentDisplays.dll",
+                          file_version=(1, 7, 4, 1))
+        self.dll("IED Base", "ImmersiveEquipmentDisplays.dll",
+                 runtimes=(OLD_RUNTIME,), file_version=(1, 7, 4, 0))
+        self.profile(["+IED Update", "+IED Base"])
+        self.log([(str(winner), "LOADED")])
+        update = self.entry("IED Update", dependencies=["IED Base"])
+        base = self.entry("IED Base")
+        report = self.report([update, base])
+        self.assertEqual([], report["duplicates"])
+        self.assertEqual(1, len(report["intentional_dll_overrides"]))
+        self.assertEqual("IED Update",
+                         report["intentional_dll_overrides"][0]["winner"])
+        self.assertEqual(["IED Update", "IED Base"],
+                         report["intentional_dll_overrides"][0]["providers"])
+        self.assertEqual("1.7.4.1",
+                         report["intentional_dll_overrides"][0]["winner_file_version"])
+        self.assertIn("[compat] intentional_dll_overrides: ImmersiveEquipmentDisplays.dll",
+                      modops_compat.summary(report))
+        without = self.report([self.entry("IED Update"), base])
+        self.assertEqual(1, len(without["duplicates"]))
+        self.assertEqual([], without["intentional_dll_overrides"])
+        self.assertEqual("LOADED",
+                         next(a for a in report["mods"][0]["artifacts"]
+                              if a["kind"] == "skse_dll")["status"])
+
+    def test_declared_dll_override_requires_loaded_and_newer_fixed_version(self):
+        name = "ImmersiveEquipmentDisplays.dll"
+        winner = self.dll("IED Update", name, file_version=(1, 7, 3, 0))
+        self.dll("IED Base", name, file_version=(1, 7, 4, 0))
+        self.profile(["+IED Update", "+IED Base"])
+        rows = [self.entry("IED Update", dependencies=["IED Base"]),
+                self.entry("IED Base")]
+        self.log([(str(winner), "LOADED")])
+        outdated = self.report(rows)
+        self.assertEqual(1, len(outdated["duplicates"]))
+        self.assertEqual([], outdated["intentional_dll_overrides"])
+        # A current binary without runtime LOADED evidence also stays flagged.
+        self.dll("IED Update", name, file_version=(1, 7, 5, 0))
+        self.log([])
+        unproven = self.report(rows)
+        self.assertEqual(1, len(unproven["duplicates"]))
+        self.assertEqual([], unproven["intentional_dll_overrides"])
+        self.log([(str(winner), "LOADED")])
+        accepted = self.report(rows)
+        self.assertEqual([], accepted["duplicates"])
+        self.assertEqual(1, len(accepted["intentional_dll_overrides"]))
+        # No VS_FIXEDFILEINFO for a loser means no grounded ordering claim.
+        self.dll("IED Base", name)
+        unknown = self.report(rows)
+        self.assertEqual(1, len(unknown["duplicates"]))
+        self.assertEqual([], unknown["intentional_dll_overrides"])
+
     def test_physical_loser_path_rejection_never_poisoned_winner(self):
         self.dll("Winner", "shared.dll")
         loser = self.dll("Loser", "shared.dll")
@@ -480,6 +534,32 @@ class DllEvidenceSmoke(CompatFixture, unittest.TestCase):
 
 
 class PluginCompatibilitySmoke(CompatFixture, unittest.TestCase):
+    def test_plugin_bad_is_fatal_launch_blocker_not_auto_disabled(self):
+        plugin = self.plugin("Bad Light Tax", "BadLight.esp", light=True,
+                             records=(0x023F02,))
+        self.profile(["+Bad Light Tax"], active=["BadLight.esp"])
+        row = self.entry("Bad Light Tax", plugins=["BadLight.esp"])
+        snapshot = mock.Mock()
+        report = self.report([row], fix=True, snapshot_fn=snapshot)
+        artifact = self.artifact(self.rows(report)["Bad Light Tax"], "plugin")
+        self.assertEqual("PLUGIN_BAD", artifact["status"])
+        self.assertIn("ESL new FormIDs", artifact["reason"])
+        self.assertEqual([], report["would_disable"])
+        self.assertEqual([], report["disabled"])
+        snapshot.assert_not_called()
+        self.assertEqual(1, len(report["launch_blockers"]))
+        self.assertEqual("BadLight.esp", report["launch_blockers"][0]["plugin"])
+        with self.assertRaisesRegex(modops.ModopsError, "PLUGIN_BAD.*BadLight"):
+            modops.require_compatible_plugins(report)
+        plugin.write_bytes(tes4(light=False, records=(0x023F02,)))
+        repaired = self.report([row])
+        self.assertEqual("PLUGIN_OK",
+                         self.artifact(self.rows(repaired)["Bad Light Tax"],
+                                       "plugin")["status"])
+        self.assertEqual([], repaired["launch_blockers"])
+        self.assertTrue(modops.require_compatible_plugins(repaired))
+
+
     def test_implicit_base_and_installed_creation_masters_precede_profile_plugins(self):
         creation = "ccTest-Creation.esl"
         masters = (*modops.BASE_MASTERS, creation)
@@ -955,8 +1035,9 @@ class UnreadableProviderSmoke(CompatFixture, unittest.TestCase):
 
 
 class GoCompatReportSmoke(FakeMO2, unittest.TestCase):
-    def test_report_exceptions_keep_install_and_continue_without_rollback(self):
+    def test_compat_or_summary_failure_blocks_game_and_restores_snapshot(self):
         import modops_stability
+        self.official_font_assets()
         archive = self.base / "fixture.zip"
         with zipfile.ZipFile(archive, "w") as stream:
             stream.writestr("Data/retained.txt", b"installed payload")
@@ -967,15 +1048,26 @@ class GoCompatReportSmoke(FakeMO2, unittest.TestCase):
                 "--ini-dir", str(self.ini), "--backup-dir", str(self.ctx.backup),
                 "--tools-dir", str(self.ctx.tools), "--catalog", str(self.ctx.catalogue),
                 "--wait-seconds", "0", "--no-world-qa"]
-        for failure in (IndexError("malformed plugin"), OSError("report destination failed")):
-            with self.subTest(failure=type(failure).__name__), contextlib.ExitStack() as stack:
+        failures = (("compat", IndexError("malformed plugin")),
+                    ("summary", OSError("summary formatting failed")))
+        for which, failure in failures:
+            with self.subTest(which=which), contextlib.ExitStack() as stack:
                 output = stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
+                errors = stack.enter_context(contextlib.redirect_stderr(io.StringIO()))
                 stack.enter_context(mock.patch.object(modops, "download_verified", return_value=archive))
                 stack.enter_context(mock.patch.object(modops, "ensure_7zip", return_value=self.base / "7za.exe"))
                 stack.enter_context(mock.patch.object(modops, "repair_mod_acls"))
                 restore = stack.enter_context(mock.patch.object(modops, "restore"))
-                launch = stack.enter_context(mock.patch.object(modops, "launch", return_value=True))
-                stack.enter_context(mock.patch.object(modops_compat, "compat", side_effect=failure))
+                stage = stack.enter_context(mock.patch.object(modops, "run_one_game_stage", return_value=0))
+                if which == "compat":
+                    stack.enter_context(mock.patch.object(
+                        modops_compat, "compat", side_effect=failure))
+                else:
+                    stack.enter_context(mock.patch.object(
+                        modops_compat, "compat", return_value={"launch_blockers": []}))
+                    stack.enter_context(mock.patch.object(
+                        modops_compat, "summary", side_effect=failure))
+                stack.enter_context(mock.patch("modops_mcm.apply", return_value={"blockers": []}))
                 for name, result in {
                     "capacity": {"over_capacity": False}, "tune": {},
                     "skse_scan": {"disabled": []}, "loot_sort": {"dirty_plugins": []},
@@ -984,11 +1076,11 @@ class GoCompatReportSmoke(FakeMO2, unittest.TestCase):
                     "soak": {"status": "PASS"},
                 }.items():
                     stack.enter_context(mock.patch.object(modops_stability, name, return_value=result))
-                self.assertEqual(0, modops.main(args))
-                restore.assert_not_called()
-                launch.assert_called_once()
-                self.assertEqual(b"installed payload", (self.mo2 / "mods" / "Kept" / "retained.txt").read_bytes())
-                self.assertIn(str(failure), output.getvalue())
+                self.assertEqual(1, modops.main(args))
+                restore.assert_called()
+                stage.assert_not_called()
+                self.assertIn("compat check unavailable", errors.getvalue())
+                self.assertIn(str(failure), errors.getvalue())
 
 
 if __name__ == "__main__":

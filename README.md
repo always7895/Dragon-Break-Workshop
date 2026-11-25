@@ -1,194 +1,71 @@
-# Dragon Break Workshop／龍破工坊 — Skyrim SE 1.7.104
+# Dragon Break Workshop
 
-> **Repository compatibility:** The GitHub path `Skyrim-ModOps`, existing CLI names, `ModOps-Main` profile and saved-data keys stay unchanged. Dragon Break Workshop／龍破工坊 is the public-facing project name.
->
-> **Release status:** This `main` branch contains the established Python CLI baseline. The `DragonBreak.exe` GUI and curated 500-mod starter tier are developed on separate `develop/**` branches; they must pass their own native verification and release gates before being treated as part of this branch. Legal Nexus downloads and required account/UAC actions remain owner-controlled.
+Dragon Break Workshop prepares a Mod Organizer 2 (MO2) profile for Steam Skyrim Special Edition **1.7.104** on Windows. The 1,000 tier has prior live verification on an existing installation. A new run must earn its own `VERIFY_PASS`.
 
-A Python standard-library toolkit installs the **1,057-entry** catalogue into portable Mod Organizer 2 (MO2).
-It verifies archive identities, builds a deterministic profile, generates compatible outputs and checks startup.
-Nexus website downloads always require the owner's clicks; passing offline tests does not prove CTD-free gameplay.
+## Start
 
-## Setup
+You need Windows, Steam Skyrim SE 1.7.104 with the three official DLCs, and internet access. The Python toolkit uses Python 3 and the standard library. The launcher can provision pinned Python and other missing prerequisites. A free Nexus Mods account is needed for missing Nexus archives; Premium is not required.
 
-- Windows, Python 3.12+, Skyrim SE **1.7.104**, compatible SKSE and portable MO2 are required.
-- Copy `config/local-settings.example.json` to the untracked `config/local-settings.json`.
-  Set `game_root` (containing `SkyrimSE.exe`), `mo2_root`, `backup_dir`, and paths as needed.
-- The default quick-start profile is **ModOps-Main**. Direct CLI commands generally require `--profile`.
-- Portable 7-Zip and Pandora use pinned releases and hashes. If SKSE root files are absent,
-  obtain the official archive manually and set `MODOPS_SKSE_ARCHIVE` and `MODOPS_SKSE_SHA256`.
-- Run from a normal Windows terminal or Explorer. A restrictive agent job can prevent MO2 child launches.
-- The catalogue is `config/modlist-catalog.json`; FOMOD preferences are in `config/modops-rules.json`.
+Double-click **`DragonBreak.exe`** in the project root beside `tools/modops.py`. In a source checkout, run **`go.cmd`**; it builds the executable if stale, then starts it. Choose the profile and size in Settings, then Start.
 
-## Quick start
+- **Verify:** the default runs the prepared profile through one SKSE startup and Riverwood world QA, closes the game, and checks cleanup. Only completed checks can produce `VERIFY_PASS`.
+- **Play:** enable `--play` in Settings to keep a normal-profile session open. This is not in-world VERIFY.
+- **Smoke:** a 14-entry test profile, not proof of a fresh full installation.
 
-```powershell
-python -B tools/modops.py go --profile ModOps-Main --dry-run
-.\go.cmd
-```
+The toolkit checks requirements and archive identity, acquires verified GitHub/direct files, installs verified archives, prepares MO2/SKSE and other pinned prerequisites, sets profile order, runs LOOT with a guarded fallback, applies configured generators, prepares Traditional Chinese localization, and checks compatibility before launch. It snapshots affected files before changes and backs up saves before the game starts. Optional generators run only when configured and safe. After a complete VERIFY, guarded cleanup removes obsolete mods, unneeded downloads and older backups; cleanup failure prevents `VERIFY_PASS`.
 
-`go.cmd` elevates when necessary and runs `python -B -u tools/modops.py go --profile ModOps-Main`.
-The live run snapshots the profile/INIs/replaced root files, waits for manually acquired Nexus files,
-installs arrivals and performs launch QA. Saves are backed up before every launch.
+**Owner actions:** sign in, solve CAPTCHA, make any payment or upgrade decision, and click Nexus download links on the automatically opened `<downloads>/modops-nexus-click.html` page. The software never automates Nexus website download clicks. It resumes once the required local archives pass identity checks. Missing bootstrap prerequisites may have a separate download page.
 
-## Go stages, in execution order
+For an already configured installation, the direct CLI is `python -B tools/modops.py go --profile ModOps-Main`; it does **not** bootstrap missing launcher prerequisites. Preview without changes using `go --profile ModOps-Main --dry-run`.
 
-1. `tools` — validate runtime; provide verified 7-Zip/Pandora.
-2. `plan` — read hardware, catalogue and install plan.
-3. `disk-preflight` — estimate required capacity.
-4. `acquire` — verify sources; create the manual Nexus click page.
-5. `install` — stage archives and repair installed payloads.
-6. `sort` — construct profile and fallback ordering.
-7. `capacity` — measure full/light plugin budget; safely flag eligible ESPs.
-8. `tune` — apply supported INIs, display settings and MCM presets.
-9. `skse-scan` — check SKSE DLL evidence.
-10. `loot` — sort through the pinned LOOT under MO2.
-11. `conflicts` — apply declared fixes when configured.
-12. `generate` — Pandora/other declared generators.
-13. `grass` — inspect or build configured grass cache.
-14. `localize` — enable existing CHT overlays.
-15. `cht` — build dictionary-backed CHT fill.
-16. `synthesis` — optional pinned Synthesis patchers.
-17. `xedit-check` — optional native generated-plugin validation.
-18. `baseline` — verify required stability components.
-19. `soak` — main-menu startup and bounded DLL-dialog isolation.
-20. `launch` — in-world QA (unless disabled), then final MO2/SKSE boot.
+## Unattended verification
 
-Following a successful final boot, `go` prunes unused folders/old backups and eligible archives.
-The detailed run logs may repeat LOOT, capacity or grass checks when generated inputs change.
+`DragonBreak.exe --service` consumes a file named `request` in the configured `service.queue` (default `D:\t\runner`). `DragonBreak.exe --install-service` registers the logon task. The service uses `service.worktree` (default `D:\t\verify-wt`), writes `run-<stamp>.log`, `run-<stamp>.exit` and `runner.log`, and honors a `stop` file. Do not place a new request while another run is active.
 
-## Commands
+## Recovery and evidence
 
-Use `python -B tools/modops.py <command> --help` for all options.
-
-| Command | Purpose |
-| --- | --- |
-| `go` | Install, repair and QA the entire selected profile (`--dry-run` previews stages). |
-| `update` | Compare installed versions; `--apply` snapshots and updates. |
-| `conflicts` | Inspect overrides, masters and record conflicts; `--fix` applies declared repairs. |
-| `xedit-check` | Native check for one generated plugin; requires `--plugin`. |
-| `baseline` | Check mandatory runtime components. |
-| `capacity` | Measure full/light plugins; `--fix` safely flags eligible ESPs. |
-| `compat` | Report installed version, DLL and payload compatibility; optional `--fix`. |
-| `grass` | Inspect grass-cache evidence; `--execute` generates. |
-| `loot` | Sort via MO2/LOOT; `--no-provision` avoids downloading LOOT. |
-| `preflight` | Report disk, memory, VRAM and pagefile capacity. |
-| `skse-scan` | Check plugin DLL headers/runtime logs; optional `--fix`. |
-| `soak` | Main-menu QA with optional `--minutes` and disposable `--qa-save`. |
-| `tune` | Apply supported runtime settings; `--dry-run` previews. |
-| `grow` | Validate and add entries with `--add FILE` (`--dry-run` previews). |
-| `plan` | Select 1K/2K/4K file IDs; `--apply` updates catalogue with backup. |
-| `restore` | Restore a named `--snapshot DIR`. |
-| `tools/modops_translate.py` | Standalone CHT coverage, glossary/dictionary harvest and optional fill. |
-
-`tools/modops_mcm.py` is invoked internally by `go`, not a standalone CLI.
-For a 4K plan, use `python -B tools/modops.py plan --profile ModOps-Main --tier 4K`
-and inspect `modops-plan.json` before deciding on `--apply`. Applying changes catalogue file IDs;
-a later install may need different owner-clicked Nexus archives.
-
-## Manual Nexus download
-
-`go` creates `<MO2 downloads>/modops-nexus-click.html` for missing archives.
-The **owner** opens each exact Nexus file link and clicks **Slow Download**.
-Do not script or automate the website download. `go` can wait for arrivals and match them
-to Nexus public file metadata by MD5; GitHub/direct HTTPS require a verified SHA256.
-`--wait-seconds 0` writes the click page and exits when required archives are missing.
-
-## Optional features and qualification (all remain off)
-
-**xEdit:** `xedit.enabled=false`. Test the parsing/isolation contract offline, then qualify
-native MO2 loading with clean, broken and unresolved-FormID generated fixtures;
-require matching logs, target-only results, auto-close and safe rollback before enabling.
+Affected MO2 profile, INI, mod and game-root files are recorded under `<backup_dir>/snapshot-*/manifest.json`. Saves are copied separately to `<backup_dir>/saves-*/manifest.json` **before launch**. Restore a snapshot with:
 
 ```powershell
-python -B -m unittest discover -s tests -p "test_smoke_xedit*.py"
-python -B tools/modops.py xedit-check --profile ModOps-Main --plugin "Generated Patch.esp"
+python -B tools/modops.py restore --snapshot "D:\path\to\snapshot-folder"
 ```
 
-**SkyLink:** `qa_tools.skylink.enabled=false`. The owner must manually obtain the Nexus archive,
-then supply its exact archive name, archive SHA256 and plugin DLL SHA256 in the catalogue.
-Verify the runtime header and a QA-only DLL load; never enable it permanently in the profile.
+This restores snapshot contents, **not** the separate save backup. Check `<mo2_root>/profiles/<profile>/modops-verify.json`, `modops-world.json`, `modops-worldqa/<stamp>/`, other `modops-*.json` receipts, `logs/go-*.log`, and the service queue logs. A file, a log line or a successful offline test alone is not a live-world PASS.
+
+## Controls
+
+The toolkit assigns these keyboard defaults through `config/mcm-presets.json` (MCM Helper settings written by the ModOps MCM Presets mod). Keys are DirectInput scan codes chosen to avoid the vanilla controls and the keys other installed mods use; `config/hotkey-defaults.json` holds the registry and a test enforces it. The owner can rebind any of them in the mod's MCM.
+
+| Feature | Key | Scan code |
+|---|---|---|
+| Photo Mode: open photo mode | F7 | 65 |
+| Photo Mode: open gallery | F8 | 66 |
+| Follower Stats: open window | F6 | 64 |
+| True Directional Movement: switch target left | Numpad 4 | 75 |
+| True Directional Movement: switch target right | Numpad 6 | 77 |
+| True Directional Movement: lock behind target | Numpad 8 | 72 |
+| BFCO: power attack | Numpad 1 | 79 |
+| BFCO: combo power attack | Numpad 3 | 81 |
+
+Already bound by default and left alone: TDM lock-on (middle mouse), TK Dodge (G), Compare Equipment (V), JunkIt (M, N, B), Dialogue History, Open Animation Replacer UI (Shift+O), Immersive Equipment Displays (Backspace). Not assigned: It Just Works (no key needed), Follower Equip Control quick trade (INI-only, no preset channel) and Toggle Compass Hotkey (classic MCM, bind in game).
+
+## Limits
+
+- The **1,000 tier** has live evidence on an existing installation; **1,500 and higher tiers are unverified**. The extra 500 entries at 1,500 are catalogue candidates, not proof of an install. The smoke tier passed a cold install from zero in an isolated root; fresh-PC setup and a fresh full-tier install have not been end-to-end verified.
+- About **2 of 12** recent 1,000-tier VERIFY runs crashed while loading the save-check save right after the in-world action checks. 42 repeated save/load cycles, with and without the QA plugin, did not reproduce it, so the cause is unknown. A crash always fails the run.
+- Another program that opens a console window during VERIFY (for example a scheduled task) can take the foreground. The run then stops as UNVERIFIED instead of typing into that window; rerun it.
+- **87 kept-original strings** and **2 skipped localization overrides** remain. A Rainbows `.pex` notice remains in English.
+- Grass precache may fall back to live grass; a verified grass cache is not guaranteed.
+- Runtime repair has **not** been proven against a real crash. A boot or offline PASS is not proof of crash-free play.
+- RaceMenu has no 1.7.104 build: no character-creation sliders, and the plugins that need it (XPMSE, RaceMenu morph patches) stay disabled; the Compass Navigation Overhaul MCM page is lost for the same runtime reason.
+- Optional framework APIs are not installed (NPCs Names Distributor, Perk Entry Point Extender, SmoothCam, Merge Mapper). The matching plugins log a notice and run without those features; add them to the catalogue only if the features are wanted.
+- Classic (non-MCM Helper) MCM menus cannot be preset. The only owner in-game steps are the ones a catalogue note requires: EVG Conditional Idles (disable Shield Cover and Modesty), Simple Fishing Overhaul (bait mechanic) and new-game-only setups (Starfrost and Survival, Real Rabbits HD, Simple Taxes Extended). MCM Helper menus without a preset are recorded under `__policy__.defaults_ok` in `config/mcm-presets.json`.
+- Missing or incompatible pinned tools, archives, runtime components, or permissions can block the run. Nexus owner clicks remain mandatory for missing Nexus downloads.
+
+## Development
 
 ```powershell
-python -B -m unittest discover -s tests -p "test_smoke_worldqa.py"
-python -B tools/modops.py skse-scan --profile ModOps-Main
-.\go.cmd
+python -B -m unittest discover -s tests -p "test_*.py"
 ```
 
-**Synthesis:** `synthesis.enabled=false` with no patchers. Supply a fully pinned CLI/pipeline,
-settings hashes, explicit outputs and a reviewed patcher map. Test the locked bundle
-offline, then verify generated outputs and plugin-order evidence in a controlled native run.
-
-```powershell
-python -B -m unittest discover -s tests -p "test_smoke_synthesis*.py"
-python -B -m unittest discover -s tests -p "test_synthesis_install.py"
-.\go.cmd
-```
-
-The xEdit and `go.cmd` commands above are **live qualification commands**, not offline checks.
-Keep all three switches off until the controller approves native qualification.
-The current catalogue enables grass precache and the advisory `world_qa.advisor`;
-`--no-world-review` overrides the advisor, and `--no-world-qa` skips in-world QA.
-
-## Catalogue entries and compatibility patches
-
-Entries have `name`, `kind` (`nexus`, `github`, `local`, `translation` or `generated`),
-`enabled`, `priority` and `plugins`; downloaded entries pin `modid`/`fileid` or verified sources.
-Optional fields include `requires`, `patch_for`, `after`, `variants` and runtime constraints.
-At the catalogue root, `patches` may declare known compatibility archives:
-
-```json
-{
-  "patches": [{
-    "requires-all": ["Mod A", "Mod B"],
-    "patch": {
-      "name": "A+B Patch", "kind": "nexus",
-      "modid": 123, "fileid": 456, "archive": "A+B-Patch.7z",
-      "version": "1.0", "plugins": ["ABPatch.esp"],
-      "after": ["Mod A", "Mod B"]
-    }
-  }]
-}
-```
-
-Only list real, verified file IDs in a production catalogue. The current root `patches` list is empty.
-
-## Outputs and troubleshooting
-
-- `<MO2>/profiles/ModOps-Main/`: `modlist.txt`, `plugins.txt`, `loadorder.txt`,
-  snapshots/receipts and `modops-*.json` status reports.
-- Key reports: `modops-plan.json`, `modops-capacity.json`, `modops-loot.json`,
-  `modops-compat.json`, `modops-baseline.json`, `modops-soak.json` and `modops-world.json`.
-- CHT: `modops-translate/`, generated `ModOps - CHT Fill` mod and priority evidence.
-  In-world QA: `modops-worldqa/` (window screenshots and bounded evidence).
-- Missing Nexus files: open the generated click page and complete owner-only downloads.
-  Incomplete payloads appear in `modops-compat.json`; rerunning `go` can repair arrivals.
-- Plugin overflow: inspect `modops-capacity.json`; do not blindly light-flag masters.
-- Soak status **PASS** means the startup probe completed; **BOOTED** means startup was observed
-  but console/gameplay verification was not. Neither alone proves in-world stability.
-- DLL or CTD: read `modops-skse-scan.json`, `modops-soak.json`, Crash Logger and
-  `modops-world.json`; `UNVERIFIED` is not a CTD-free verdict.
-- Failed install: use the snapshot recorded by the run and `restore --snapshot DIR`.
-  Never assume a missing save backup was completed.
-
-## Offline readiness and capacity
-
-- Live `go` gates the **unflagged** full-plugin count before acquisition: 254 hard slots
-  minus 10 reserved = 244 effective. The estimate is 240 full / 287 light;
-  installed TES4 headers and generated outputs require separate post-install checks.
-- For the RTX 5090, `plan --tier 4K` previews **63 file-ID swaps only**. They are
-  **not applied**: the controller preserved the 671 already-downloaded catalogue files.
-
-Remaining gaps:
-- 132 local FOMOD manifests were found; 121 archives contain option groups without
-  explicit owner-approved choices in `config/modops-rules.json`.
-- 16 CHT Nexus mod IDs still lack verified translation archives/file IDs.
-- xEdit, SkyLink and Synthesis stay disabled pending native qualification.
-- MO2 Bridge is not cut over; profile writes remain direct until native safety tests pass.
-  The dated detailed audit was moved to the task scratchpad, not retained in this repo.
-
-## References
-
-- [Localization pipeline](docs/LOCALIZATION.md)
-- [Download/source rules](docs/MOD-SOURCE-POLICY.md)
-- [Agent guide](AGENTS.md)
-- [Nexus help](https://help.nexusmods.com/)
+See [localization](docs/LOCALIZATION.md), [mod sources](docs/MOD-SOURCE-POLICY.md) and [build pipeline](docs/build-pipeline.md).

@@ -42,16 +42,19 @@ class DryRunSmoke(FakeMO2, unittest.TestCase):
         selected = modops.read_catalogue(self.ctx)
         self.assertEqual(["Regular Mod"], [entry["name"] for entry in selected])
 
-    def test_go_cmd_pauses_only_on_failed_game_launch(self):
-        data=(ROOT/"go.cmd").read_bytes()
-        self.assertTrue(data.endswith(b"if errorlevel 1 pause\r\n"))
-        self.assertEqual(data.count(b"\n"),data.count(b"\r\n"))
-        self.assertIn(b"python -B -u tools\\modops.py go --profile ModOps-Main\r\n",data)
+    def test_go_cmd_is_a_minimal_build_then_start_of_the_single_entry(self):
+        data = (ROOT / "go.cmd").read_bytes()
+        self.assertEqual(data.count(b"\n"), data.count(b"\r\n"))
+        self.assertLessEqual(data.count(b"\n"), 7)
+        self.assertIn(b"build.ps1\" -IfStale", data)
+        self.assertIn(b'start "" "%~dp0DragonBreak.exe"', data)
+        self.assertNotIn(b"--console", data)
+        self.assertNotIn(b"modops.py", data)
 
-    def test_readme_documents_soak_statuses(self):
-        readme=(ROOT/"README.md").read_text(encoding="utf-8")
-        self.assertIn("Soak status **PASS**",readme)
-        self.assertIn("**BOOTED**",readme)
+    def test_readme_documents_verify_and_play_modes(self):
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        self.assertIn("VERIFY_PASS", readme)
+        self.assertIn("`--play`", readme)
 
 if __name__ == "__main__":
     unittest.main()

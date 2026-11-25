@@ -1,0 +1,3768 @@
+{
+  "__policy__": {
+    "commit": "ff5f00157d5e2d98da30cb712117376907e7e059",
+    "generated_by": "modops.py plugin-light",
+    "profile": "ModOps-Main"
+  },
+  "plugins": {
+    "00Taliesin.esp": {
+      "light": false,
+      "owners": [
+        "93413:691742"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "018Auri.esp": {
+      "light": false,
+      "owners": [
+        "11278:616495",
+        "136297:613278"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "1DustAdeptArmor.esl": {
+      "light": true,
+      "owners": [
+        "53257:218752"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "1Dwemer.esl": {
+      "light": true,
+      "owners": [
+        "81043:342128"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "1FS.esl": {
+      "light": true,
+      "owners": [
+        "88099:373351",
+        "88112:375324"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "1FalconerArmor.esl": {
+      "light": true,
+      "owners": [
+        "62871:260696",
+        "63868:332154"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "1KwamaCreatures.esp": {
+      "light": false,
+      "owners": [
+        "39218:154898"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "1Markynaz.esl": {
+      "light": true,
+      "owners": [
+        "79753:336403"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "1NDArmor.esl": {
+      "light": true,
+      "owners": [
+        "84280:356771"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "1NGarmor.esl": {
+      "light": true,
+      "owners": [
+        "63772:264812"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "1SilverArmor.esl": {
+      "light": true,
+      "owners": [
+        "79088:333162",
+        "80424:737444"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "1Three-eyedSwallow.esl": {
+      "light": true,
+      "owners": [
+        "77534:326045"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "1WR.esl": {
+      "light": true,
+      "owners": [
+        "60842:252075"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "3BBB.esp": {
+      "light": true,
+      "owners": [
+        "30174:600100",
+        "name:CHT - Individual Mod Translations|archive:|sha256:",
+        "name:zz - FastLean V8 Unified Taiwan CHT Overlay|archive:FastLean V8 Unified Taiwan CHT Overlay|sha256:"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "3DNPC.esp": {
+      "light": false,
+      "owners": [
+        "29194:308366",
+        "29194:377786",
+        "name:zz - FastLean V8 Unified Taiwan CHT Overlay|archive:FastLean V8 Unified Taiwan CHT Overlay|sha256:"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "3DNPC0.esp": {
+      "light": true,
+      "owners": [
+        "29194:308366"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "3DNPC1.esp": {
+      "light": true,
+      "owners": [
+        "29194:308366"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "AHZmoreHUD.esp": {
+      "light": false,
+      "owners": [
+        "12688:819872"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "AHZmoreHUDInventory.esl": {
+      "light": true,
+      "owners": [
+        "18619:819490"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "AI Overhaul - USSEP Patch.esp": {
+      "light": true,
+      "owners": [
+        "name:AI Overhaul SSE 1.9.5|archive:|sha256:",
+        "name:zz - FastLean V8 Unified Taiwan CHT Overlay|archive:FastLean V8 Unified Taiwan CHT Overlay|sha256:"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "AI Overhaul.esp": {
+      "light": false,
+      "owners": [
+        "name:AI Overhaul SSE 1.9.5|archive:|sha256:",
+        "name:zz - FastLean V8 Unified Taiwan CHT Overlay|archive:FastLean V8 Unified Taiwan CHT Overlay|sha256:"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "AMatterOfTime.esp": {
+      "light": false,
+      "owners": [
+        "12937:43572"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "AP - USSEP patch.esp": {
+      "light": true,
+      "owners": [
+        "112709:775751",
+        "name:CHT - Individual Mod Translations|archive:|sha256:",
+        "name:zz - FastLean V8 Unified Taiwan CHT Overlay|archive:FastLean V8 Unified Taiwan CHT Overlay|sha256:"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "AP Solstheim Fix.esp": {
+      "light": true,
+      "owners": [
+        "112709:775751",
+        "name:CHT - Individual Mod Translations|archive:|sha256:",
+        "name:zz - FastLean V8 Unified Taiwan CHT Overlay|archive:FastLean V8 Unified Taiwan CHT Overlay|sha256:"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Abyss - Adamant Patch.esp": {
+      "light": true,
+      "owners": [
+        "83329:472112"
+      ],
+      "rules": "91eeb6fe68564172802346cf0ee1d255c50f128a339260c9b77a4b11fcabf4d2"
+    },
+    "Abyss.esp": {
+      "light": true,
+      "owners": [
+        "136135:571332",
+        "83329:472112"
+      ],
+      "rules": "91eeb6fe68564172802346cf0ee1d255c50f128a339260c9b77a4b11fcabf4d2"
+    },
+    "Adamant.esp": {
+      "light": false,
+      "owners": [
+        "30191:792101",
+        "name:CHT - Runtime Localization Recovery 006|archive:|sha256:",
+        "name:zz - FastLean V8 Unified Taiwan CHT Overlay|archive:FastLean V8 Unified Taiwan CHT Overlay|sha256:"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "AdamantMufflePerk.esp": {
+      "light": true,
+      "owners": [
+        "170483:713811"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Adamant_T&B_Patch.esp": {
+      "light": true,
+      "owners": [
+        "19518:772200"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Aetherius.esp": {
+      "light": true,
+      "owners": [
+        "26686:772611"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Afterlife.esp": {
+      "light": true,
+      "owners": [
+        "name:Afterlife - Resurrected 2.0.1 1.7.99+|archive:Afterlife.-.Resurrected.FOMOD.Installer.7z|sha256:",
+        "name:zz - FastLean V8 Unified Taiwan CHT Overlay|archive:FastLean V8 Unified Taiwan CHT Overlay|sha256:"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Alit.esp": {
+      "light": true,
+      "owners": [
+        "66175:275619"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "AllThievesGuildJobsConcurrently.esp": {
+      "light": true,
+      "owners": [
+        "14883:44724"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "AlternatePerspective.esp": {
+      "light": false,
+      "owners": [
+        "50307:696437",
+        "name:CHT - Individual Mod Translations|archive:|sha256:",
+        "name:zz - FastLean V8 Unified Taiwan CHT Overlay|archive:FastLean V8 Unified Taiwan CHT Overlay|sha256:"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Ambient Warfare.esp": {
+      "light": true,
+      "owners": [
+        "113118:477592"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "AmbientBirdsExpanded.esp": {
+      "light": true,
+      "owners": [
+        "95955:419339"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "AnthorDragonFix.esp": {
+      "light": true,
+      "owners": [
+        "38510:203001"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Apothecary - Fishing Patch.esp": {
+      "light": true,
+      "owners": [
+        "52130:498866"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Apothecary Plus.esp": {
+      "light": true,
+      "owners": [
+        "149554:634345"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Apothecary.esp": {
+      "light": false,
+      "owners": [
+        "52130:447818",
+        "name:zz - FastLean V8 Unified Taiwan CHT Overlay|archive:FastLean V8 Unified Taiwan CHT Overlay|sha256:",
+        "name:zz - Traditional Chinese Localization QA - Apothecary Remediation|archive:|sha256:"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Arcane - Adamant Patch.esp": {
+      "light": true,
+      "owners": [
+        "91602:472100"
+      ],
+      "rules": "356c0d529b7861696b47d75ce0b28357f60cf94ec4ee58cc0daeb314e4239084"
+    },
+    "Arcane.esp": {
+      "light": true,
+      "owners": [
+        "135806:571346",
+        "91602:472100"
+      ],
+      "rules": "356c0d529b7861696b47d75ce0b28357f60cf94ec4ee58cc0daeb314e4239084"
+    },
+    "Arclight - Adamant Patch.esp": {
+      "light": true,
+      "owners": [
+        "90405:472103"
+      ],
+      "rules": "077d336a0e0bc6f932d3a330cea0aa355b8efc9019b90118991b03be9e03f7fc"
+    },
+    "Arclight.esp": {
+      "light": true,
+      "owners": [
+        "136064:571341",
+        "90405:472103"
+      ],
+      "rules": "077d336a0e0bc6f932d3a330cea0aa355b8efc9019b90118991b03be9e03f7fc"
+    },
+    "Arena.esp": {
+      "light": true,
+      "owners": [
+        "33487:399865"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "ArgonianHairPlus.esl": {
+      "light": true,
+      "owners": [
+        "29407:109125"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Artificer - USSEP.esp": {
+      "light": true,
+      "owners": [
+        "99619:469362",
+        "name:zz - FastLean V8 Unified Taiwan CHT Overlay|archive:FastLean V8 Unified Taiwan CHT Overlay|sha256:"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Artificer.esp": {
+      "light": true,
+      "owners": [
+        "99619:469357",
+        "name:zz - FastLean V8 Unified Taiwan CHT Overlay|archive:FastLean V8 Unified Taiwan CHT Overlay|sha256:"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Audio Overhaul Skyrim.esp": {
+      "light": false,
+      "owners": [
+        "12466:387525",
+        "name:zz - FastLean V8 Unified Taiwan CHT Overlay|archive:FastLean V8 Unified Taiwan CHT Overlay|sha256:"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Austio Weapons - SPID.esp": {
+      "light": true,
+      "owners": [
+        "65319:271588"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Austio Weapons.esp": {
+      "light": true,
+      "owners": [
+        "57370:247676"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "AutoSave_10_min.esp": {
+      "light": true,
+      "owners": [
+        "37133:265890"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "AutoSave_Minimalistic.esp": {
+      "light": true,
+      "owners": [
+        "37133:447137"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Azurite Weathers - MCM.esp": {
+      "light": true,
+      "owners": [
+        "139858:625656"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Azurite Weathers III.esp": {
+      "light": true,
+      "owners": [
+        "name:Azurite Weathers III|archive:|sha256:",
+        "name:CHT - Individual Mod Translations|archive:|sha256:",
+        "name:zz - FastLean V8 Unified Taiwan CHT Overlay|archive:FastLean V8 Unified Taiwan CHT Overlay|sha256:"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "BA_BardSongs_AIO.esp": {
+      "light": true,
+      "owners": [
+        "47202:213912"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "BPUFXelzazFollower.esp": {
+      "light": false,
+      "owners": [
+        "62893:668058"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "BandagesforNPCs.esp": {
+      "light": true,
+      "owners": [
+        "61600:334321"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "BarenziahQuestMarkers.esp": {
+      "light": true,
+      "owners": [
+        "name:Barenziah Quest Markers SSE 1.3.1|archive:BarenziahQuestMarkers SSE v1-3-1-684-1-3-1.rar|sha256:"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Better Stealth AI for Followers.esp": {
+      "light": false,
+      "owners": [
+        "17600:536248"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "BetterThirdPersonSelection.esp": {
+      "light": true,
+      "owners": [
+        "name:Better Third Person Selection-0.8.9|archive:|sha256:"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "BlackreachEerieAmbience.esp": {
+      "light": true,
+      "owners": [
+        "112114:531506"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "BlendedRoads.esp": {
+      "light": true,
+      "owners": [
+        "8834:133231"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Bloodmoon.esp": {
+      "light": true,
+      "owners": [
+        "135991:571342",
+        "84304:472110"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "BnP - Skinfix.esp": {
+      "light": true,
+      "owners": [
+        "65274:405621"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Book Covers Skyrim.esp": {
+      "light": false,
+      "owners": [
+        "901:40352"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "BountiesRedone_MissivesExtension.esp": {
+      "light": true,
+      "owners": [
+        "51847:755604",
+        "name:zz - FastLean V8 Unified Taiwan CHT Overlay|archive:FastLean V8 Unified Taiwan CHT Overlay|sha256:"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "BreathingAbyssRemake.esp": {
+      "light": true,
+      "owners": [
+        "141216:645113",
+        "142425:645178"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Brows.esp": {
+      "light": false,
+      "owners": [
+        "1062:85706"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "C.O.I.N - Aetherius Patch.esp": {
+      "light": true,
+      "owners": [
+        "189869:796350"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "C.O.I.N.esp": {
+      "light": true,
+      "owners": [
+        "51439:765231"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "CBBE.esp": {
+      "light": true,
+      "owners": [
+        "198:489053"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "CHT - More to Say 9.0.2 Dialogue CHT Recovery 006.esp": {
+      "light": true,
+      "owners": [
+        "name:CHT - Runtime Localization Recovery 006|archive:|sha256:",
+        "name:zz - FastLean V8 Unified Taiwan CHT Overlay|archive:FastLean V8 Unified Taiwan CHT Overlay|sha256:"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "COIN - Smelting add-on (Gold) - Expensive Version.esp": {
+      "light": true,
+      "owners": [
+        "109302:772887"
+      ],
+      "rules": "4234231a06ae253737da28816a96a72fdeb50b0098a80d8d0db6dca3b4531ae5"
+    },
+    "CRH_USSEP Patch.esp": {
+      "light": true,
+      "owners": [
+        "65708:713588",
+        "name:zz - FastLean V8 Unified Taiwan CHT Overlay|archive:FastLean V8 Unified Taiwan CHT Overlay|sha256:"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Candlehearth.esp": {
+      "light": true,
+      "owners": [
+        "97542:419795"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Cathedral - 3D Mountain Flowers.esp": {
+      "light": true,
+      "owners": [
+        "41312:284821"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Caught Red Handed - Quest Expansion.esp": {
+      "light": true,
+      "owners": [
+        "65708:713588",
+        "name:zz - FastLean V8 Unified Taiwan CHT Overlay|archive:FastLean V8 Unified Taiwan CHT Overlay|sha256:"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Chapter II - Soundtrack mod by Dreyma Music.esp": {
+      "light": true,
+      "owners": [
+        "119731:502388",
+        "37792:739020"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Cloaks - Dawnguard.esp": {
+      "light": false,
+      "owners": [
+        "6369:18422",
+        "name:zz - FastLean V8 Unified Taiwan CHT Overlay|archive:FastLean V8 Unified Taiwan CHT Overlay|sha256:"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Cloaks - USSEP Patch.esp": {
+      "light": true,
+      "owners": [
+        "6369:18422"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Cloaks.esp": {
+      "light": false,
+      "owners": [
+        "6369:18422",
+        "name:zz - FastLean V8 Unified Taiwan CHT Overlay|archive:FastLean V8 Unified Taiwan CHT Overlay|sha256:"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "College Of Winterhold - Quest Expansion.esp": {
+      "light": true,
+      "owners": [
+        "66666:616798",
+        "name:zz - FastLean V8 Unified Taiwan CHT Overlay|archive:FastLean V8 Unified Taiwan CHT Overlay|sha256:"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Companions Radiant Expansion.esp": {
+      "light": true,
+      "owners": [
+        "169920:761560",
+        "name:zz - FastLean V8 Unified Taiwan CHT Overlay|archive:FastLean V8 Unified Taiwan CHT Overlay|sha256:"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "CompassNavigationOverhaul.esp": {
+      "light": true,
+      "owners": [
+        "191684:811885"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Completionist.esp": {
+      "light": true,
+      "owners": [
+        "46358:797550",
+        "name:zz - FastLean V8 Unified Taiwan CHT Overlay|archive:FastLean V8 Unified Taiwan CHT Overlay|sha256:"
+      ],
+      "rules": "e9d669e2bb6864d430a02fb07912abb04587d0043f2167f56658aa7b64455763"
+    },
+    "Comprehensive_Falskaar_Fixes.esp": {
+      "light": true,
+      "owners": [
+        "62819:342081"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Convenient Reading.esp": {
+      "light": true,
+      "owners": [
+        "50202:205659"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "ConvertSpellToTome.esp": {
+      "light": true,
+      "owners": [
+        "81382:343832"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Cooking Gives Alchemy EXP.esp": {
+      "light": true,
+      "owners": [
+        "95595:406706"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Copper Ware.esp": {
+      "light": true,
+      "owners": [
+        "180867:761396"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Craftable Torches.esp": {
+      "light": false,
+      "owners": [
+        "5013:10995"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "CraftingAnimations.esp": {
+      "light": true,
+      "owners": [
+        "116422:576517"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "CritterSpawnMaster.esl": {
+      "light": true,
+      "owners": [
+        "141745:768700"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "DNPCsBB.esp": {
+      "light": true,
+      "owners": [
+        "62895:333103"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "DNPCsBandoliers.esp": {
+      "light": true,
+      "owners": [
+        "67796:333072"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "DNPCsChainShackles.esp": {
+      "light": true,
+      "owners": [
+        "63932:339728"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "DNPCsChordophones.esp": {
+      "light": true,
+      "owners": [
+        "63186:333101"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "DNPCsCirclets.esp": {
+      "light": true,
+      "owners": [
+        "67404:333077"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "DNPCsDruidBackpack.esp": {
+      "light": true,
+      "owners": [
+        "63874:333094"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "DNPCsFingerlessGlove.esp": {
+      "light": true,
+      "owners": [
+        "63943:333088"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "DNPCsFishingGear.esp": {
+      "light": true,
+      "owners": [
+        "63934:333089"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "DNPCsHairFlowers.esp": {
+      "light": true,
+      "owners": [
+        "63310:333099"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "DSQuestPack.esp": {
+      "light": false,
+      "owners": [
+        "4929:265420"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Daedric Armor - Standalone version.esp": {
+      "light": true,
+      "owners": [
+        "58692:360178"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "DaedricInvocationsAddon.esp": {
+      "light": true,
+      "owners": [
+        "150066:750907"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Darkstorm.esp": {
+      "light": false,
+      "owners": [
+        "77718:597966"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "DawnGuardDoors.esp": {
+      "light": true,
+      "owners": [
+        "48217:622403"
+      ],
+      "rules": "8eca1fdc4561430915a87f33068a3664ecc14dfd4db5949a55ee487abb98ebc0"
+    },
+    "DawnguardBanner.esp": {
+      "light": true,
+      "owners": [
+        "48217:622403"
+      ],
+      "rules": "8eca1fdc4561430915a87f33068a3664ecc14dfd4db5949a55ee487abb98ebc0"
+    },
+    "DeadlySpellImpacts.esp": {
+      "light": true,
+      "owners": [
+        "12939:536557"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Defy the Gardener.esp": {
+      "light": false,
+      "owners": [
+        "58079:445298"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Desecration - Adamant Patch.esp": {
+      "light": true,
+      "owners": [
+        "90832:472101"
+      ],
+      "rules": "6c12899bc76a87d422ceb9e4ee9ff41724d9dd93004b6e780ec2da336bd1ef12"
+    },
+    "Desecration.esp": {
+      "light": true,
+      "owners": [
+        "135709:571345",
+        "90832:472101"
+      ],
+      "rules": "6c12899bc76a87d422ceb9e4ee9ff41724d9dd93004b6e780ec2da336bd1ef12"
+    },
+    "Destroy the Dark Brotherhood - Quest Expansion.esp": {
+      "light": true,
+      "owners": [
+        "118229:520202",
+        "name:zz - FastLean V8 Unified Taiwan CHT Overlay|archive:FastLean V8 Unified Taiwan CHT Overlay|sha256:"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "DialogueHistory.esp": {
+      "light": true,
+      "owners": [
+        "name:Dialogue History 2.5.0 1.7.99+|archive:Dialogue.History.FOMOD.Installer.7z|sha256:"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Diseases - I4.esp": {
+      "light": true,
+      "owners": [
+        "94076:400952"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "DistantDragonRoars.esp": {
+      "light": true,
+      "owners": [
+        "112185:500268"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Diverse Fences BOS.esp": {
+      "light": true,
+      "owners": [
+        "104990:566540"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Diverse Glowing Mushroom by Mari.esp": {
+      "light": true,
+      "owners": [
+        "148782:778084",
+        "name:zz - FastLean V8 Unified Taiwan CHT Overlay|archive:FastLean V8 Unified Taiwan CHT Overlay|sha256:"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Diverse HQ PBR Shrubs.esp": {
+      "light": true,
+      "owners": [
+        "154489:778097"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Dremora Spellsword.esp": {
+      "light": true,
+      "owners": [
+        "79810:345475"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "DtDB-QEArtificer Patch.esp": {
+      "light": true,
+      "owners": [
+        "151173:631840",
+        "name:zz - FastLean V8 Unified Taiwan CHT Overlay|archive:FastLean V8 Unified Taiwan CHT Overlay|sha256:"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "DungeonSoundOverhaul.esp": {
+      "light": true,
+      "owners": [
+        "66600:476457"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "DungeonsRevisited.esp": {
+      "light": false,
+      "owners": [
+        "51798:350669"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "DunmerOutfits_DISTR.esp": {
+      "light": true,
+      "owners": [
+        "48261:309676"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "DustAdeptTweaks.esp": {
+      "light": true,
+      "owners": [
+        "58411:307244"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Dwarfsphere.esp": {
+      "light": false,
+      "owners": [
+        "15996:87556",
+        "24004:88522"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "DwarfsphereImprovedPatch.esp": {
+      "light": true,
+      "owners": [
+        "41751:170955"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "DynDOLOD.esm": {
+      "light": false,
+      "owners": [
+        "name:DynDOLOD Output - E115|archive:|sha256:",
+        "name:zz - FastLean V8 Unified Taiwan CHT Overlay|archive:FastLean V8 Unified Taiwan CHT Overlay|sha256:"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "DynDOLOD.esp": {
+      "light": false,
+      "owners": [
+        "name:DynDOLOD Output - E115|archive:|sha256:",
+        "name:zz - FastLean V8 Unified Taiwan CHT Overlay|archive:FastLean V8 Unified Taiwan CHT Overlay|sha256:"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "ETERNAL DARKNESS - Sun and Lighting Bug Fix.esp": {
+      "light": true,
+      "owners": [
+        "173190:725968"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "EVGConditionalIdles.esp": {
+      "light": true,
+      "owners": [
+        "34006:506946"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "EXD-FECPatch.esp": {
+      "light": true,
+      "owners": [
+        "69446:492609"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "EasierRidersDungeonPackSSE.esm.esp": {
+      "light": false,
+      "owners": [
+        "2218:473526",
+        "name:zz - FastLean V8 Unified Taiwan CHT Overlay|archive:FastLean V8 Unified Taiwan CHT Overlay|sha256:"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Embers XD - Light Placer.esp": {
+      "light": true,
+      "owners": [
+        "name:Embers XD|archive:|sha256:"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Embers XD.esm": {
+      "light": false,
+      "owners": [
+        "name:CHT - Individual Mod Translations|archive:|sha256:",
+        "name:Embers XD|archive:|sha256:",
+        "name:zz - FastLean V8 Unified Taiwan CHT Overlay|archive:FastLean V8 Unified Taiwan CHT Overlay|sha256:"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Embers XD.esp": {
+      "light": false,
+      "owners": [
+        "name:CHT - Individual Mod Translations|archive:|sha256:",
+        "name:Embers XD|archive:|sha256:",
+        "name:zz - FastLean V8 Unified Taiwan CHT Overlay|archive:FastLean V8 Unified Taiwan CHT Overlay|sha256:"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Enchantment Tomes Thaumaturgy Patch.esp": {
+      "light": true,
+      "owners": [
+        "148417:620242"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Enchantment Tomes.esp": {
+      "light": false,
+      "owners": [
+        "22477:81243"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Environs - Abandoned Abodes.esp": {
+      "light": true,
+      "owners": [
+        "111874:563850",
+        "82410:532990"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Environs - Greenwood Shack.esp": {
+      "light": true,
+      "owners": [
+        "121211:563867",
+        "73732:529073"
+      ],
+      "rules": "3fceae6ac1adf2ab70c8f2c3f9326ad1efd71c55e4f76cbc72f025070871ef7a"
+    },
+    "Environs - Hroggars House.esp": {
+      "light": true,
+      "owners": [
+        "111838:563877",
+        "83457:529772"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Environs - Kolskeggr.esp": {
+      "light": true,
+      "owners": [
+        "105311:563865",
+        "78477:528100"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Environs - Riften Warehouse.esp": {
+      "light": true,
+      "owners": [
+        "121206:508810",
+        "88024:473705"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Environs - Shrines of Talos.esp": {
+      "light": true,
+      "owners": [
+        "121204:508795",
+        "85141:502274"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Environs - Tundra Farmhouse.esp": {
+      "light": true,
+      "owners": [
+        "121068:563859",
+        "72981:529079"
+      ],
+      "rules": "b0ff28714926ed28613e52993848b12d5c8d9a0f07b570754d2dd9bc6ac7d197"
+    },
+    "Environs - Whiterun Watchtower.esp": {
+      "light": true,
+      "owners": [
+        "105319:445050",
+        "76261:392875"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Environs Master Plugin.esp": {
+      "light": false,
+      "owners": [
+        "91160:393237"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "EquipSpellTomesNELRtoNPCs.esp": {
+      "light": true,
+      "owners": [
+        "61563:339759"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Expressive Facegen Morphs.esl": {
+      "light": true,
+      "owners": [
+        "35785:151138"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Extended Encounters & Pilgrim.esp": {
+      "light": true,
+      "owners": [
+        "188261:789356"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Extended Encounters.esp": {
+      "light": true,
+      "owners": [
+        "44810:769858",
+        "name:zz - FastLean V8 Unified Taiwan CHT Overlay|archive:FastLean V8 Unified Taiwan CHT Overlay|sha256:"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Extended Guard Dialogue.esp": {
+      "light": true,
+      "owners": [
+        "106523:558739"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "FA01RedcapFollower.esp": {
+      "light": false,
+      "owners": [
+        "73441:700625"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "FEC.esp": {
+      "light": true,
+      "owners": [
+        "name:Frozen Electrocuted Combustion 6.1.3 1.7.99+|archive:Frozen.Electrocuted.Combustion.FOMOD.Installer.7z|sha256:",
+        "name:zz - FastLean V8 Unified Taiwan CHT Overlay|archive:FastLean V8 Unified Taiwan CHT Overlay|sha256:"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "FNIS.esp": {
+      "light": true,
+      "owners": [
+        "name:Pandora Behaviour Engine v5.0.0-beta|archive:Pandora_Behaviour_Engine_v5.0.0-beta.zip|sha256:44e295ff246ae1f8f61918828a1114c0a477ccd926cfdd0d5ca10c1ab15b91e3"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Falskaar.esm": {
+      "light": false,
+      "owners": [
+        "2057:23605"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Fish Anywhere.esp": {
+      "light": true,
+      "owners": [
+        "60915:274463"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Flames of Coldharbour - Adamant Patch.esp": {
+      "light": true,
+      "owners": [
+        "85425:472122"
+      ],
+      "rules": "3543faf13e68dec4549c9d17cc4a7fa92204357984943e2021548758338919fa"
+    },
+    "Flames of Coldharbour.esp": {
+      "light": true,
+      "owners": [
+        "136209:616666",
+        "85425:472122"
+      ],
+      "rules": "3543faf13e68dec4549c9d17cc4a7fa92204357984943e2021548758338919fa"
+    },
+    "FlamesOfColdharbour-Pilgrim-Addon.esp": {
+      "light": true,
+      "owners": [
+        "86667:376791"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "FloatingSubtitles.esp": {
+      "light": true,
+      "owners": [
+        "154424:803359"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Flora Additions - Aloe and Agave.esp": {
+      "light": true,
+      "owners": [
+        "119606:501813"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Flora Additions - Boxwood.esp": {
+      "light": true,
+      "owners": [
+        "118901:499312"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Flora Additions - Cypress.esp": {
+      "light": true,
+      "owners": [
+        "117459:494522"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Flora Additions - Mugo Pine.esp": {
+      "light": true,
+      "owners": [
+        "118691:499311"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Flora Additions - Snow Gum.esp": {
+      "light": true,
+      "owners": [
+        "118161:501226"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Flora Additions - Waterplants.esp": {
+      "light": true,
+      "owners": [
+        "116324:509046"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Flora Additions - Willows.esp": {
+      "light": true,
+      "owners": [
+        "116593:497261"
+      ],
+      "rules": "49c86d25050187f1fdb51c3468058678bdf4d3fdcd910f09025d8ef633fe981b"
+    },
+    "Follower Stats.esp": {
+      "light": true,
+      "owners": [
+        "159406:700496"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "ForgottenCity.esp": {
+      "light": false,
+      "owners": [
+        "1179:32847",
+        "name:zz - FastLean V8 Unified Taiwan CHT Overlay|archive:FastLean V8 Unified Taiwan CHT Overlay|sha256:"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Fury - an Adamant Addon.esp": {
+      "light": true,
+      "owners": [
+        "169966:794470",
+        "name:zz - FastLean V8 Unified Taiwan CHT Overlay|archive:FastLean V8 Unified Taiwan CHT Overlay|sha256:"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "GDOS - Glorious Solitude Door - Rotation Fix.esp": {
+      "light": true,
+      "owners": [
+        "32376:320976"
+      ],
+      "rules": "b060bd1d73cb5558f37700d8557a6eaf5b7373895dccc6cac78eaa9dd34e8ad4"
+    },
+    "GDOS - Splendid Mechanized Dwemer Door.esp": {
+      "light": true,
+      "owners": [
+        "32376:320976"
+      ],
+      "rules": "b060bd1d73cb5558f37700d8557a6eaf5b7373895dccc6cac78eaa9dd34e8ad4"
+    },
+    "Giant_New_Anim.esl": {
+      "light": true,
+      "owners": [
+        "83317:783901"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "GleamingGlaciers.esp": {
+      "light": true,
+      "owners": [
+        "156970:811999"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Gourmet - 3DNPC.esp": {
+      "light": true,
+      "owners": [
+        "97050:491300"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Gourmet - AI Overhaul.esp": {
+      "light": true,
+      "owners": [
+        "97050:491300"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Gourmet.esp": {
+      "light": true,
+      "owners": [
+        "96876:767021"
+      ],
+      "rules": "8fbfc223d8779c9947e71fd67dfe9182d3fd788b91a0ee638b98704582124db4"
+    },
+    "GourmetFishing.esp": {
+      "light": true,
+      "owners": [
+        "96876:767021"
+      ],
+      "rules": "8fbfc223d8779c9947e71fd67dfe9182d3fd788b91a0ee638b98704582124db4"
+    },
+    "GourmetMysticism.esp": {
+      "light": true,
+      "owners": [
+        "96876:767021"
+      ],
+      "rules": "8fbfc223d8779c9947e71fd67dfe9182d3fd788b91a0ee638b98704582124db4"
+    },
+    "GourmetSurvival.esp": {
+      "light": true,
+      "owners": [
+        "96876:767021"
+      ],
+      "rules": "8fbfc223d8779c9947e71fd67dfe9182d3fd788b91a0ee638b98704582124db4"
+    },
+    "GourmetUSSEP.esp": {
+      "light": true,
+      "owners": [
+        "96876:767021"
+      ],
+      "rules": "8fbfc223d8779c9947e71fd67dfe9182d3fd788b91a0ee638b98704582124db4"
+    },
+    "GrandPaladinSE.esp": {
+      "light": false,
+      "owners": [
+        "46867:499034"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "HGAE.esp": {
+      "light": true,
+      "owners": [
+        "165370:692352"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "HIMBO.esp": {
+      "light": true,
+      "owners": [
+        "46311:728973"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "HLIORemi.esp": {
+      "light": false,
+      "owners": [
+        "51874:748194"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Halffaces - Diverse (BOS) wooden bowl.esp": {
+      "light": true,
+      "owners": [
+        "115561:486465"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "HammetDungeon01.esm": {
+      "light": false,
+      "owners": [
+        "12186:731222",
+        "name:zz - FastLean V8 Unified Taiwan CHT Overlay|archive:FastLean V8 Unified Taiwan CHT Overlay|sha256:"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "HammetDungeon02.esm": {
+      "light": false,
+      "owners": [
+        "95339:731231"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Headhunter - Bounties Redone.esp": {
+      "light": true,
+      "owners": [
+        "51847:755604",
+        "name:zz - FastLean V8 Unified Taiwan CHT Overlay|archive:FastLean V8 Unified Taiwan CHT Overlay|sha256:"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "HeartOfTheReach.esp": {
+      "light": false,
+      "owners": [
+        "129770:544507",
+        "76494:495143"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "HorseFix.esp": {
+      "light": true,
+      "owners": [
+        "132110:555297"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "HothFollower.esp": {
+      "light": false,
+      "owners": [
+        "16137:96662",
+        "23768:106185"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "HouseOfHorrorsQuestExpansion.esp": {
+      "light": true,
+      "owners": [
+        "57285:788389",
+        "name:zz - FastLean V8 Unified Taiwan CHT Overlay|archive:FastLean V8 Unified Taiwan CHT Overlay|sha256:"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Hunt for the Spectre.esp": {
+      "light": true,
+      "owners": [
+        "105044:619765",
+        "name:zz - FastLean V8 Unified Taiwan CHT Overlay|archive:FastLean V8 Unified Taiwan CHT Overlay|sha256:"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "I4IconAddon.esp": {
+      "light": true,
+      "owners": [
+        "85702:796498"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "I4WeaponIconsOverhaul.esp": {
+      "light": true,
+      "owners": [
+        "106432:533080"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "IcePenguinWorldMap.esp": {
+      "light": false,
+      "owners": [
+        "5804:13793"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Icfur Exist PBR landscapes.esp": {
+      "light": true,
+      "owners": [
+        "143767:745008"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Identity Crisis.esp": {
+      "light": false,
+      "owners": [
+        "39634:745546"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "ImTalkinHere.esp": {
+      "light": true,
+      "owners": [
+        "93694:497980"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Infiltration - Quest Expansion.esp": {
+      "light": true,
+      "owners": [
+        "name:Infiltration - Quest Expansion 1.02|archive:|sha256:",
+        "name:zz - FastLean V8 Unified Taiwan CHT Overlay|archive:FastLean V8 Unified Taiwan CHT Overlay|sha256:"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Ingredient Descriptions.esp": {
+      "light": true,
+      "owners": [
+        "129755:611651"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Inigo Official Patch SE.esp": {
+      "light": true,
+      "owners": [
+        "62868:549240"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Inigo.esp": {
+      "light": false,
+      "owners": [
+        "1461:10496"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Innocence Lost - Quest Expansion.esp": {
+      "light": true,
+      "owners": [
+        "80974:628376",
+        "name:zz - FastLean V8 Unified Taiwan CHT Overlay|archive:FastLean V8 Unified Taiwan CHT Overlay|sha256:"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Innocence Lost QE - USSEP Patch.esp": {
+      "light": true,
+      "owners": [
+        "80974:628376",
+        "name:zz - FastLean V8 Unified Taiwan CHT Overlay|archive:FastLean V8 Unified Taiwan CHT Overlay|sha256:"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Inquisition - Adamant Patch.esp": {
+      "light": true,
+      "owners": [
+        "74302:476617"
+      ],
+      "rules": "e86f6bb0adcab746acdd108b28b3a37401254d3d15819287d61246183c794f40"
+    },
+    "Inquisition.esp": {
+      "light": true,
+      "owners": [
+        "135990:571349",
+        "74302:476617"
+      ],
+      "rules": "e86f6bb0adcab746acdd108b28b3a37401254d3d15819287d61246183c794f40"
+    },
+    "IronEdgeStandalone.esp": {
+      "light": true,
+      "owners": [
+        "65717:278224",
+        "name:zz - FastLean V8 Unified Taiwan CHT Overlay|archive:FastLean V8 Unified Taiwan CHT Overlay|sha256:"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "ItBeatsForHer.esp": {
+      "light": true,
+      "owners": [
+        "22956:206675"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "JRMoonpathtoElsweyrPatch.esp": {
+      "light": false,
+      "owners": [
+        "15882:48820",
+        "24388:85882"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "JS Dwarven Oil SE.esp": {
+      "light": true,
+      "owners": [
+        "66770:511393"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "JS Instruments of Skyrim SE - Uniques.esp": {
+      "light": true,
+      "owners": [
+        "51959:213096"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "JS Knapsacks SE.esp": {
+      "light": true,
+      "owners": [
+        "85447:541317"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Journeyman.esp": {
+      "light": true,
+      "owners": [
+        "92220:795193",
+        "name:zz - FastLean V8 Unified Taiwan CHT Overlay|archive:FastLean V8 Unified Taiwan CHT Overlay|sha256:"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "KS Hairdo's.esp": {
+      "light": false,
+      "owners": [
+        "6817:628148",
+        "name:zz - FastLean V8 Unified Taiwan CHT Overlay|archive:FastLean V8 Unified Taiwan CHT Overlay|sha256:"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "KWFPatch_FC.esp": {
+      "light": false,
+      "owners": [
+        "2227:110014"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Katana-Apothecary.esp": {
+      "light": true,
+      "owners": [
+        "69622:620250"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Katana.esp": {
+      "light": false,
+      "owners": [
+        "69622:620250"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "KatanaCrafting.esp": {
+      "light": true,
+      "owners": [
+        "5306:726901"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "KhajiitWillFollow.esp": {
+      "light": false,
+      "owners": [
+        "2227:747503"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Know Your Enemy Remaster.esp": {
+      "light": true,
+      "owners": [
+        "137361:649957",
+        "name:zz - FastLean V8 Unified Taiwan CHT Overlay|archive:FastLean V8 Unified Taiwan CHT Overlay|sha256:"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "LeapsOfFaith.esp": {
+      "light": true,
+      "owners": [
+        "53074:448275",
+        "name:zz - FastLean V8 Unified Taiwan CHT Overlay|archive:FastLean V8 Unified Taiwan CHT Overlay|sha256:"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "LegendsOfAetherium.esp": {
+      "light": false,
+      "owners": [
+        "69807:583722"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Level Up Jingles.esp": {
+      "light": true,
+      "owners": [
+        "188641:790913"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Lightpower.esl": {
+      "light": true,
+      "owners": [
+        "113360:686506"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "LoadScreenCompendium.esp": {
+      "light": true,
+      "owners": [
+        "name:CHT - Final Translation Patch|archive:|sha256:",
+        "name:Lore-Friendly Load Screen Compendium 2.1 - 16-9 4K|archive:|sha256:",
+        "name:zz - FastLean V8 Unified Taiwan CHT Overlay|archive:FastLean V8 Unified Taiwan CHT Overlay|sha256:"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Lost Heritage - Bloodborne Inspired Quest.esp": {
+      "light": true,
+      "owners": [
+        "101682:738253"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Lunaris - Adamant Patch.esp": {
+      "light": true,
+      "owners": [
+        "80852:472124"
+      ],
+      "rules": "5b3d5fee25b4e7da8908f16df1a3ef581d540c1e5acaa15379202fd0f4ebb356"
+    },
+    "Lunaris.esp": {
+      "light": true,
+      "owners": [
+        "135616:571343",
+        "80852:472124"
+      ],
+      "rules": "5b3d5fee25b4e7da8908f16df1a3ef581d540c1e5acaa15379202fd0f4ebb356"
+    },
+    "LurkerAnim.esl": {
+      "light": true,
+      "owners": [
+        "83105:762934"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Lux - HDR.esp": {
+      "light": true,
+      "owners": [
+        "153919:785223"
+      ],
+      "rules": "3bcb502c4158b369d7c3c2b78480c96a1e9d0d85aaf4500e1008c93b9daf808c"
+    },
+    "Lux - Hammet Dungeon 01 Patch.esp": {
+      "light": true,
+      "owners": [
+        "138331:763379"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Lux - Master plugin.esm": {
+      "light": true,
+      "owners": [
+        "name:Lux|archive:|sha256:",
+        "name:zz - FastLean V8 Unified Taiwan CHT Overlay|archive:FastLean V8 Unified Taiwan CHT Overlay|sha256:"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Lux - No grass in caves patch.esp": {
+      "light": true,
+      "owners": [
+        "name:CHT - Individual Mod Translations|archive:|sha256:",
+        "name:Lux|archive:|sha256:",
+        "name:zz - FastLean V8 Unified Taiwan CHT Overlay|archive:FastLean V8 Unified Taiwan CHT Overlay|sha256:"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Lux - Resources.esp": {
+      "light": true,
+      "owners": [
+        "name:Lux - Resources|archive:|sha256:",
+        "name:zz - FastLean V8 Unified Taiwan CHT Overlay|archive:FastLean V8 Unified Taiwan CHT Overlay|sha256:"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Lux - USSEP patch.esp": {
+      "light": true,
+      "owners": [
+        "name:CHT - Individual Mod Translations|archive:|sha256:",
+        "name:Lux|archive:|sha256:",
+        "name:zz - FastLean V8 Unified Taiwan CHT Overlay|archive:FastLean V8 Unified Taiwan CHT Overlay|sha256:"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Lux CS - Bulbs.esp": {
+      "light": true,
+      "owners": [
+        "153919:785223"
+      ],
+      "rules": "3bcb502c4158b369d7c3c2b78480c96a1e9d0d85aaf4500e1008c93b9daf808c"
+    },
+    "Lux CS Templates - Default.esp": {
+      "light": true,
+      "owners": [
+        "153919:785223"
+      ],
+      "rules": "3bcb502c4158b369d7c3c2b78480c96a1e9d0d85aaf4500e1008c93b9daf808c"
+    },
+    "Lux Orbis - 3DNPC patch.esp": {
+      "light": true,
+      "owners": [
+        "name:Lux Orbis - Patch Hub 4.7|archive:|sha256:",
+        "name:zz - FastLean V8 Unified Taiwan CHT Overlay|archive:FastLean V8 Unified Taiwan CHT Overlay|sha256:"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Lux Orbis - Alternate Perspective.esp": {
+      "light": true,
+      "owners": [
+        "name:Lux Orbis - Patch Hub 4.7|archive:|sha256:",
+        "name:zz - FastLean V8 Unified Taiwan CHT Overlay|archive:FastLean V8 Unified Taiwan CHT Overlay|sha256:"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Lux Orbis - Embers XD patch.esp": {
+      "light": true,
+      "owners": [
+        "name:Lux Orbis 4.5|archive:|sha256:",
+        "name:zz - FastLean V8 Unified Taiwan CHT Overlay|archive:FastLean V8 Unified Taiwan CHT Overlay|sha256:"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Lux Orbis - Master plugin.esm": {
+      "light": true,
+      "owners": [
+        "name:Lux Orbis 4.5|archive:|sha256:",
+        "name:zz - FastLean V8 Unified Taiwan CHT Overlay|archive:FastLean V8 Unified Taiwan CHT Overlay|sha256:"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Lux Orbis - USMP Patch.esp": {
+      "light": true,
+      "owners": [
+        "name:Lux Orbis 4.5|archive:|sha256:",
+        "name:zz - FastLean V8 Unified Taiwan CHT Overlay|archive:FastLean V8 Unified Taiwan CHT Overlay|sha256:"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Lux Orbis - USSEP patch.esp": {
+      "light": true,
+      "owners": [
+        "name:Lux Orbis 4.5|archive:|sha256:",
+        "name:zz - FastLean V8 Unified Taiwan CHT Overlay|archive:FastLean V8 Unified Taiwan CHT Overlay|sha256:"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Lux Orbis CS.esp": {
+      "light": true,
+      "owners": [
+        "153919:785223"
+      ],
+      "rules": "3bcb502c4158b369d7c3c2b78480c96a1e9d0d85aaf4500e1008c93b9daf808c"
+    },
+    "Lux Orbis.esp": {
+      "light": true,
+      "owners": [
+        "name:Lux Orbis 4.5|archive:|sha256:",
+        "name:zz - FastLean V8 Unified Taiwan CHT Overlay|archive:FastLean V8 Unified Taiwan CHT Overlay|sha256:"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Lux.esp": {
+      "light": false,
+      "owners": [
+        "name:CHT - Individual Mod Translations|archive:|sha256:",
+        "name:Lux|archive:|sha256:",
+        "name:zz - FastLean V8 Unified Taiwan CHT Overlay|archive:FastLean V8 Unified Taiwan CHT Overlay|sha256:"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "LuxOrbisCagebrazier_Patch_windhelm.esp": {
+      "light": false,
+      "owners": [
+        "68214:284533"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "MAS Books Fix.esp": {
+      "light": true,
+      "owners": [
+        "27434:99577"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "MAS Landscape Fixes.esp": {
+      "light": true,
+      "owners": [
+        "27434:99586"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "MCM Unlocked.esp": {
+      "light": true,
+      "owners": [
+        "180186:799445"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "MCMHelper.esp": {
+      "light": true,
+      "owners": [
+        "53000:795510"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "MHufb001.esp": {
+      "light": false,
+      "owners": [
+        "16705:65107"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Magical Potion Sounds.esp": {
+      "light": true,
+      "owners": [
+        "138932:584620"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Manbeast.esp": {
+      "light": true,
+      "owners": [
+        "44746:443146",
+        "name:zz - FastLean V8 Unified Taiwan CHT Overlay|archive:FastLean V8 Unified Taiwan CHT Overlay|sha256:"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Maraf.esp": {
+      "light": false,
+      "owners": [
+        "50886:346922",
+        "name:zz - FastLean V8 Unified Taiwan CHT Overlay|archive:FastLean V8 Unified Taiwan CHT Overlay|sha256:"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "McmRecorder.esp": {
+      "light": true,
+      "owners": [
+        "61719:258619"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Memorable Bounties - Witcher Inspired Quests.esp": {
+      "light": false,
+      "owners": [
+        "99311:619800"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Missives.esp": {
+      "light": false,
+      "owners": [
+        "17576:98093",
+        "name:zz - FastLean V8 Unified Taiwan CHT Overlay|archive:FastLean V8 Unified Taiwan CHT Overlay|sha256:"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "MissivesExpansion.esp": {
+      "light": true,
+      "owners": [
+        "name:Missives - Voice and Quest Expansion 1.6.3|archive:|sha256:",
+        "name:zz - FastLean V8 Unified Taiwan CHT Overlay|archive:FastLean V8 Unified Taiwan CHT Overlay|sha256:"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "MoonAndStar_MAS.esp": {
+      "light": false,
+      "owners": [
+        "4301:9510"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "MoonsAndStars.esp": {
+      "light": true,
+      "owners": [
+        "73336:796638"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "MorePainfulNPCDeathSounds.esp": {
+      "light": true,
+      "owners": [
+        "25702:313162"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Morning Fogs SSE.esp": {
+      "light": false,
+      "owners": [
+        "21436:86475",
+        "32867:124905"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Mortar and Pestle.esp": {
+      "light": true,
+      "owners": [
+        "87105:717333"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Mundus.esp": {
+      "light": true,
+      "owners": [
+        "33411:792107",
+        "name:zz - FastLean V8 Unified Taiwan CHT Overlay|archive:FastLean V8 Unified Taiwan CHT Overlay|sha256:"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "MundusUSSEP.esp": {
+      "light": true,
+      "owners": [
+        "33411:792107"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "MurderOfSongbirds.esp": {
+      "light": true,
+      "owners": [
+        "111766:488886"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "MysticismMagic.esp": {
+      "light": false,
+      "owners": [
+        "27839:787777",
+        "name:zz - FastLean V8 Unified Taiwan CHT Overlay|archive:FastLean V8 Unified Taiwan CHT Overlay|sha256:"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "NPCs Take Cover.esp": {
+      "light": true,
+      "owners": [
+        "111890:754030"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "NPCsWearWeddingBands.esp": {
+      "light": true,
+      "owners": [
+        "69048:330922"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "NPCs_Wear_Amulets_Of_Mara.esp": {
+      "light": true,
+      "owners": [
+        "66125:363999",
+        "88456:374996"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Natura - Adamant Patch.esp": {
+      "light": true,
+      "owners": [
+        "77826:432959"
+      ],
+      "rules": "13a7d65e33f22c86610d9726fe3e5ca0038e58d70c9c0c23942aa0730c586ff3"
+    },
+    "Natura.esp": {
+      "light": true,
+      "owners": [
+        "136136:571334",
+        "77826:432959"
+      ],
+      "rules": "13a7d65e33f22c86610d9726fe3e5ca0038e58d70c9c0c23942aa0730c586ff3"
+    },
+    "Necrom-Pilgrim-Addon.esp": {
+      "light": true,
+      "owners": [
+        "86650:368176"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Necrom.esp": {
+      "light": true,
+      "owners": [
+        "136213:571617",
+        "86292:472107"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "NightmarePlane.esp": {
+      "light": false,
+      "owners": [
+        "141047:593558",
+        "145639:609215"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Nilheim_MiscQuestExpansion-USSEP.esp": {
+      "light": true,
+      "owners": [
+        "53792:655965",
+        "name:zz - FastLean V8 Unified Taiwan CHT Overlay|archive:FastLean V8 Unified Taiwan CHT Overlay|sha256:"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Nilheim_MiscQuestExpansion.esp": {
+      "light": true,
+      "owners": [
+        "53792:655965",
+        "name:zz - FastLean V8 Unified Taiwan CHT Overlay|archive:FastLean V8 Unified Taiwan CHT Overlay|sha256:"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "NoBSAIProjectileDodge.esp": {
+      "light": true,
+      "owners": [
+        "1763:66415"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "NoFadingAudioFX.esp": {
+      "light": true,
+      "owners": [
+        "51577:210919"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Nordic Winds.esp": {
+      "light": true,
+      "owners": [
+        "112370:600108"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "OCF.esp": {
+      "light": true,
+      "owners": [
+        "81469:583103"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Obsidian Mountain Fogs.esp": {
+      "light": true,
+      "owners": [
+        "71189:298412"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Occlusion.esp": {
+      "light": true,
+      "owners": [
+        "name:DynDOLOD Output - E115|archive:|sha256:",
+        "name:zz - FastLean V8 Unified Taiwan CHT Overlay|archive:FastLean V8 Unified Taiwan CHT Overlay|sha256:"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Octos Mountains.esp": {
+      "light": true,
+      "owners": [
+        "163517:725649"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "PBR_Caves.esp": {
+      "light": true,
+      "owners": [
+        "131152:671608"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "PGPatcher.esp": {
+      "light": true,
+      "owners": [
+        "name:PGPatcher Output|archive:|sha256:"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "PG_1.esp": {
+      "light": true,
+      "owners": [
+        "name:PGPatcher Output|archive:|sha256:"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "PaarthurnaxQuestExpansion.esp": {
+      "light": true,
+      "owners": [
+        "51711:756573",
+        "name:zz - FastLean V8 Unified Taiwan CHT Overlay|archive:FastLean V8 Unified Taiwan CHT Overlay|sha256:"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "PhotoMode.esp": {
+      "light": true,
+      "owners": [
+        "name:Photo Mode 3.0.4 1.7.99+|archive:PhotoMode.FOMOD.Installer.7z|sha256:"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Pilgrim.esp": {
+      "light": false,
+      "owners": [
+        "54099:777833",
+        "name:zz - FastLean V8 Unified Taiwan CHT Overlay|archive:FastLean V8 Unified Taiwan CHT Overlay|sha256:"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "PotionDrinkingGrantsAlchemyXP.esp": {
+      "light": true,
+      "owners": [
+        "125587:527229"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "PraedyApocrypha.esp": {
+      "light": true,
+      "owners": [
+        "127944:537761"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Precision.esp": {
+      "light": true,
+      "owners": [
+        "72347:798533"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Priests Have Amulet.esp": {
+      "light": true,
+      "owners": [
+        "115148:503811"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "ProjectAHO - StartWhenYouWant.esp": {
+      "light": false,
+      "owners": [
+        "21386:122180"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "QND SPID 4th Daedric.esp": {
+      "light": true,
+      "owners": [
+        "94649:409718"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "QND SPID 4th Dust Adept.esp": {
+      "light": true,
+      "owners": [
+        "94649:409718"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "QND SPID 4th Dwemer.esp": {
+      "light": true,
+      "owners": [
+        "94649:409718"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "QND SPID 4th Falconer.esp": {
+      "light": true,
+      "owners": [
+        "94649:409718"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "QND SPID 4th Infantry.esp": {
+      "light": true,
+      "owners": [
+        "94649:409718"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "QND SPID 4th Markynaz.esp": {
+      "light": true,
+      "owners": [
+        "94649:409718"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "QND SPID 4th Mythic Dawn.esp": {
+      "light": true,
+      "owners": [
+        "94649:409718"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "QND SPID 4th Northern God.esp": {
+      "light": true,
+      "owners": [
+        "94649:409718"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "QND SPID 4th Silver.esp": {
+      "light": true,
+      "owners": [
+        "94649:409718"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "QND SPID 4th Three-Eyed Swallow.esp": {
+      "light": true,
+      "owners": [
+        "94649:409718"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "QND SPID 4th Wind Ruler.esp": {
+      "light": true,
+      "owners": [
+        "94649:409718"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Quest Journal Limit Bug Fixer.esp": {
+      "light": true,
+      "owners": [
+        "56130:368254"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "QuestJournalSearch.esp": {
+      "light": true,
+      "owners": [
+        "191344:803933"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "QuickLootIE.esp": {
+      "light": true,
+      "owners": [
+        "120075:806802"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "RMB SPID - Core Definitions.esp": {
+      "light": true,
+      "owners": [
+        "63625:754890"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "RUSTIC SOULGEMS - Unsorted - ESL.esp": {
+      "light": true,
+      "owners": [
+        "5785:84678",
+        "name:zz - FastLean V8 Unified Taiwan CHT Overlay|archive:FastLean V8 Unified Taiwan CHT Overlay|sha256:"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "RaceMenuMorphsCBBE.esp": {
+      "light": true,
+      "owners": [
+        "30174:600100"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "RaceMenuMorphsHIMBO.esp": {
+      "light": true,
+      "owners": [
+        "46311:728973"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Radiant Quest Marker SE.esp": {
+      "light": true,
+      "owners": [
+        "19605:180897",
+        "name:zz - FastLean V8 Unified Taiwan CHT Overlay|archive:FastLean V8 Unified Taiwan CHT Overlay|sha256:"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Rainbows Remade.esp": {
+      "light": true,
+      "owners": [
+        "88161:374391"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Rally's Crates.esp": {
+      "light": true,
+      "owners": [
+        "80417:471836"
+      ],
+      "rules": "538bddb9ea194ebdd67e74d51af98b3bf7c933f4f437af9c0730bcd0c449eb67"
+    },
+    "RallysDisplayCases.esp": {
+      "light": true,
+      "owners": [
+        "81764:632467"
+      ],
+      "rules": "8523a83b73d180dadbf8cf9b2dd4fc9460ed694bf5a307ddf3d541c305879f81"
+    },
+    "RallysQuill_Inkwell.esp": {
+      "light": true,
+      "owners": [
+        "107609:470744"
+      ],
+      "rules": "3fc7788e8576d30788ac3f9aefbc586876e560b290e6728a723f1285cea83161"
+    },
+    "RealRabbitsHD.esp": {
+      "light": true,
+      "owners": [
+        "29223:210896",
+        "75632:317244"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "RedMountainPlumeSE.esp": {
+      "light": true,
+      "owners": [
+        "66048:275132"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Regional Sounds Expansion.esp": {
+      "light": true,
+      "owners": [
+        "77829:630280"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Reverb Interior Sounds Expansion.esp": {
+      "light": true,
+      "owners": [
+        "77947:354860"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Reverb Interior Sounds Expansion_VolumeSlider_Rain.esp": {
+      "light": true,
+      "owners": [
+        "77947:354860"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Reverb Interior Sounds Expansion_VolumeSlider_Thunder.esp": {
+      "light": true,
+      "owners": [
+        "77947:354860"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "RieklingAimImproved.esp": {
+      "light": true,
+      "owners": [
+        "169036:706422"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "RieklingsInWater.esp": {
+      "light": true,
+      "owners": [
+        "55907:229827"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "SCSI-ACTbfco-Main.esp": {
+      "light": true,
+      "owners": [
+        "117052:808124",
+        "name:zz - FastLean V8 Unified Taiwan CHT Overlay|archive:FastLean V8 Unified Taiwan CHT Overlay|sha256:"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "SMIM-SE-Merged-All.esp": {
+      "light": false,
+      "owners": [
+        "name:SMIM SE 2-08|archive:|sha256:",
+        "name:zz - FastLean V8 Unified Taiwan CHT Overlay|archive:FastLean V8 Unified Taiwan CHT Overlay|sha256:"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "SOSPhysicsManager.esp": {
+      "light": true,
+      "owners": [
+        "30174:600100"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "SSE-Terrain-Tamriel-Extend.esm": {
+      "light": false,
+      "owners": [
+        "name:SSE Terrain Tamriel Extend 2.0 - Generation Resource|archive:|sha256:"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "SSPlayableInstruments.esp": {
+      "light": true,
+      "owners": [
+        "35312:168342"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Saeri_Khajiit_Hair.esp": {
+      "light": false,
+      "owners": [
+        "22486:77790"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Saltcraft - Vanilla Flavored.esp": {
+      "light": false,
+      "owners": [
+        "44195:572350"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "SandboxWhenIdle.esp": {
+      "light": true,
+      "owners": [
+        "name:Sandbox When Idle 1.5.0 1.7.99+|archive:Sandbox.When.Idle.FOMOD.Installer.7z|sha256:",
+        "name:zz - FastLean V8 Unified Taiwan CHT Overlay|archive:FastLean V8 Unified Taiwan CHT Overlay|sha256:"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Scion.esp": {
+      "light": true,
+      "owners": [
+        "41639:469383",
+        "name:zz - FastLean V8 Unified Taiwan CHT Overlay|archive:FastLean V8 Unified Taiwan CHT Overlay|sha256:"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Scrolls Are Common - Mysticism.esp": {
+      "light": true,
+      "owners": [
+        "76057:667100"
+      ],
+      "rules": "0deeb7e557ea7829ea1d010733086501793e6eb38a536781d335ac74d1fb9d7d"
+    },
+    "Scrolls Are Common - Vanilla.esp": {
+      "light": true,
+      "owners": [
+        "76057:667100"
+      ],
+      "rules": "0deeb7e557ea7829ea1d010733086501793e6eb38a536781d335ac74d1fb9d7d"
+    },
+    "Seeking Magic.esp": {
+      "light": true,
+      "owners": [
+        "154542:646918",
+        "name:zz - FastLean V8 Unified Taiwan CHT Overlay|archive:FastLean V8 Unified Taiwan CHT Overlay|sha256:"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Seeking Out Sneaks.esp": {
+      "light": true,
+      "owners": [
+        "80416:339449"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Shadows Of Sunlight - In Small Exterior World Spaces.esp": {
+      "light": true,
+      "owners": [
+        "41368:220750"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Shalks.esp": {
+      "light": true,
+      "owners": [
+        "67041:279407"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Shirley.esp": {
+      "light": false,
+      "owners": [
+        "45956:214549"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "ShootingStars.esp": {
+      "light": true,
+      "owners": [
+        "73090:571517"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Shroom Beetles.esp": {
+      "light": true,
+      "owners": [
+        "69828:291873"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Sidequests of Skyrim.esp": {
+      "light": true,
+      "owners": [
+        "54245:450338",
+        "name:zz - FastLean V8 Unified Taiwan CHT Overlay|archive:FastLean V8 Unified Taiwan CHT Overlay|sha256:"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Simple Fishing Overhaul.esp": {
+      "light": true,
+      "owners": [
+        "103440:453831",
+        "108914:459881"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "SimpleCrossbowIntegration.esp": {
+      "light": true,
+      "owners": [
+        "87647:380831"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "SimpleTaxes.esp": {
+      "light": false,
+      "owners": [
+        "14216:41864"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "SimpleTaxes_Extended.esp": {
+      "light": false,
+      "owners": [
+        "179401:760053"
+      ],
+      "rules": "c7a0b443a7ac4a34a551d52bcb353590538c3be41666b0eebfb3d9b54edc3c1f"
+    },
+    "Simplicity of Seeding.esp": {
+      "light": true,
+      "owners": [
+        "94428:635948"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Skaal Outfit.esp": {
+      "light": true,
+      "owners": [
+        "57226:235792"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "SkyHUD.esp": {
+      "light": true,
+      "owners": [
+        "463:61422"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "SkyUI_SE.esp": {
+      "light": true,
+      "owners": [
+        "12604:749043"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Smart_NPC_Potions.esp": {
+      "light": true,
+      "owners": [
+        "40102:731202"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Solitude StatueEuterpe .esp": {
+      "light": true,
+      "owners": [
+        "94526:811870"
+      ],
+      "rules": "d437c1d1107e53a81d9fe12a79525f12192872868c8a3b0e561906564492f191"
+    },
+    "Solitude StatueGaiusMucius.esp": {
+      "light": true,
+      "owners": [
+        "94526:811870"
+      ],
+      "rules": "d437c1d1107e53a81d9fe12a79525f12192872868c8a3b0e561906564492f191"
+    },
+    "Solitude StatueJason.esp": {
+      "light": true,
+      "owners": [
+        "94526:811870"
+      ],
+      "rules": "d437c1d1107e53a81d9fe12a79525f12192872868c8a3b0e561906564492f191"
+    },
+    "Solitude StatueMarsAndMinerva - Bound Until Death quest patch by Xtudo.esp": {
+      "light": true,
+      "owners": [
+        "94526:811870"
+      ],
+      "rules": "d437c1d1107e53a81d9fe12a79525f12192872868c8a3b0e561906564492f191"
+    },
+    "Solitude StatueMarsAndMinerva.esp": {
+      "light": true,
+      "owners": [
+        "94526:811870"
+      ],
+      "rules": "d437c1d1107e53a81d9fe12a79525f12192872868c8a3b0e561906564492f191"
+    },
+    "Solitude StatuePolyhymnia.esp": {
+      "light": true,
+      "owners": [
+        "94526:811870"
+      ],
+      "rules": "d437c1d1107e53a81d9fe12a79525f12192872868c8a3b0e561906564492f191"
+    },
+    "Solstheim Ash Particle with Embers - Replacer.esp": {
+      "light": true,
+      "owners": [
+        "89384:378951"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Sonders_Keyword_Distribution.esp": {
+      "light": true,
+      "owners": [
+        "93995:703398"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Sorcerer.esp": {
+      "light": false,
+      "owners": [
+        "95196:787781"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "SorcererScrollTables.esp": {
+      "light": true,
+      "owners": [
+        "124693:523032"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "SoulesqueMusic.esp": {
+      "light": true,
+      "owners": [
+        "119731:502388"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Sounds of Towns and Cities.esp": {
+      "light": true,
+      "owners": [
+        "127561:537391"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Spaghetti's Cities - AIO.esp": {
+      "light": true,
+      "owners": [
+        "84735:370767",
+        "name:zz - FastLean V8 Unified Taiwan CHT Overlay|archive:FastLean V8 Unified Taiwan CHT Overlay|sha256:"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Spaghetti's Towns - AIO.esp": {
+      "light": true,
+      "owners": [
+        "89775:380880",
+        "name:zz - FastLean V8 Unified Taiwan CHT Overlay|archive:FastLean V8 Unified Taiwan CHT Overlay|sha256:"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "StaffEnchanting.esp": {
+      "light": true,
+      "owners": [
+        "132680:797163"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Starfrost.esp": {
+      "light": true,
+      "owners": [
+        "97536:788209"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Static Journal Fixed - BOS.esp": {
+      "light": true,
+      "owners": [
+        "189438:796397"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Stellaris - Adamant Patch.esp": {
+      "light": true,
+      "owners": [
+        "86833:472106"
+      ],
+      "rules": "32a145f972c1dcddccef93e6dc2d123f035e7ce787ebd40db95ce5c5266821fa"
+    },
+    "Stellaris.esp": {
+      "light": true,
+      "owners": [
+        "135706:571344",
+        "86833:472106"
+      ],
+      "rules": "32a145f972c1dcddccef93e6dc2d123f035e7ce787ebd40db95ce5c5266821fa"
+    },
+    "Stormcrown.esp": {
+      "light": true,
+      "owners": [
+        "128236:537919",
+        "90659:493442"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Stormfang.esp": {
+      "light": true,
+      "owners": [
+        "24505:157282"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "SunandStoneAtronach.esp": {
+      "light": false,
+      "owners": [
+        "75215:506072"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "SurvivalMode-WeaponSpeedPatch.esp": {
+      "light": true,
+      "owners": [
+        "90719:384982"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "SurvivalModeImproved.esp": {
+      "light": true,
+      "owners": [
+        "78244:794456"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "THGF.esp": {
+      "light": false,
+      "owners": [
+        "46591:189712"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "TKDodgeAddon.esp": {
+      "light": true,
+      "owners": [
+        "125238:800181"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "TSR_TeldrynSerious.esp": {
+      "light": false,
+      "owners": [
+        "10655:78329",
+        "5541:30797"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "TSR_TeldrynSeriousPatch.esp": {
+      "light": true,
+      "owners": [
+        "32415:300158"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "TerrainHelper.esp": {
+      "light": true,
+      "owners": [
+        "86492:810029"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Thaumaturgy.esp": {
+      "light": false,
+      "owners": [
+        "57138:787801",
+        "name:zz - FastLean V8 Unified Taiwan CHT Overlay|archive:FastLean V8 Unified Taiwan CHT Overlay|sha256:",
+        "name:zz - Traditional Chinese Localization QA - Thaumaturgy Remediation|archive:|sha256:"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "The Eyes Of Beauty - Elves Edition.esp": {
+      "light": false,
+      "owners": [
+        "16185:156982"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "The Heart Of Dibella - Quest Expansion.esp": {
+      "light": true,
+      "owners": [
+        "94863:832273",
+        "name:zz - FastLean V8 Unified Taiwan CHT Overlay|archive:FastLean V8 Unified Taiwan CHT Overlay|sha256:"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "The Price of Art.esp": {
+      "light": true,
+      "owners": [
+        "108516:649963"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "The Standing Sound Stones.esp": {
+      "light": true,
+      "owners": [
+        "119471:502521"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "The Tale of Tsatampra Xiros.esp": {
+      "light": false,
+      "owners": [
+        "36707:148667"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "The Whispering Door - Quest Expansion.esp": {
+      "light": true,
+      "owners": [
+        "76606:696088",
+        "name:zz - FastLean V8 Unified Taiwan CHT Overlay|archive:FastLean V8 Unified Taiwan CHT Overlay|sha256:"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "The Whispering Door QE - 3DNPC Patch.esp": {
+      "light": true,
+      "owners": [
+        "76606:696088",
+        "name:zz - FastLean V8 Unified Taiwan CHT Overlay|archive:FastLean V8 Unified Taiwan CHT Overlay|sha256:"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "The Whispering Door QE - More To Say Patch.esp": {
+      "light": true,
+      "owners": [
+        "76606:696088",
+        "name:zz - FastLean V8 Unified Taiwan CHT Overlay|archive:FastLean V8 Unified Taiwan CHT Overlay|sha256:"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "The Whispering Door QE - USSEP Patch.esp": {
+      "light": true,
+      "owners": [
+        "76606:696088",
+        "name:zz - FastLean V8 Unified Taiwan CHT Overlay|archive:FastLean V8 Unified Taiwan CHT Overlay|sha256:"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "TheBawbsWardenOfTheCoast.esp": {
+      "light": false,
+      "owners": [
+        "79828:420142"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "TheEyesOfBeauty.esp": {
+      "light": false,
+      "owners": [
+        "16185:157401"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "TheOnlyCureQuestExpansion.esp": {
+      "light": true,
+      "owners": [
+        "57683:559119",
+        "name:zz - FastLean V8 Unified Taiwan CHT Overlay|archive:FastLean V8 Unified Taiwan CHT Overlay|sha256:"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Thuldor's Smithing Tweaks.esp": {
+      "light": true,
+      "owners": [
+        "116116:488389"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "TreasuryExchange.esp": {
+      "light": false,
+      "owners": [
+        "131682:756674"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Triumvirate - Mage Archetypes.esp": {
+      "light": false,
+      "owners": [
+        "39170:237933"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Triumvirate Pilgrim Patch.esp": {
+      "light": true,
+      "owners": [
+        "62204:257818"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "True Weapons-SPID.esp": {
+      "light": true,
+      "owners": [
+        "65281:271452"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "True Weapons.esp": {
+      "light": true,
+      "owners": [
+        "38596:154714"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "TrueDirectionalMovement.esp": {
+      "light": true,
+      "owners": [
+        "51614:798770"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "TrueHUD.esl": {
+      "light": true,
+      "owners": [
+        "62775:798218"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "UHDAP - MusicHQ.esp": {
+      "light": true,
+      "owners": [
+        "18115:57834"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Unique FX Shader Sounds.esp": {
+      "light": true,
+      "owners": [
+        "128556:555423"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Unmarked Locations Pack - All In One.esp": {
+      "light": false,
+      "owners": [
+        "113660:664039"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Unofficial Skyrim Modders Patch.esp": {
+      "light": false,
+      "owners": [
+        "name:CHT - USSEP and Core Fixes|archive:|sha256:",
+        "name:Unofficial Skyrim Modder's Patch - USMP|archive:|sha256:",
+        "name:zz - FastLean V8 Unified Taiwan CHT Overlay|archive:FastLean V8 Unified Taiwan CHT Overlay|sha256:"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Vanilla Market Stalls - Animated.esp": {
+      "light": true,
+      "owners": [
+        "110246:468866"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Vanilla PBR.esp": {
+      "light": true,
+      "owners": [
+        "174091:824470"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "ViewableFactionRanks.esp": {
+      "light": true,
+      "owners": [
+        "17924:348001"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Vulcano - Adamant Patch.esp": {
+      "light": true,
+      "owners": [
+        "88689:472105"
+      ],
+      "rules": "9509cc79a308296c2762ee3bde71a6e5c0ee9fc0a94bf7b62274b898f1288491"
+    },
+    "Vulcano.esp": {
+      "light": true,
+      "owners": [
+        "136210:571616",
+        "88689:472105"
+      ],
+      "rules": "9509cc79a308296c2762ee3bde71a6e5c0ee9fc0a94bf7b62274b898f1288491"
+    },
+    "Vvardvark.esp": {
+      "light": true,
+      "owners": [
+        "64571:268280"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "WAVY Waterfalls Effect.esp": {
+      "light": true,
+      "owners": [
+        "126073:534507"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "WERoad02Fix.esp": {
+      "light": true,
+      "owners": [
+        "150951:630974"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Waking Nightmare.esp": {
+      "light": false,
+      "owners": [
+        "34329:146721"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "WealthyMarks.esp": {
+      "light": true,
+      "owners": [
+        "77438:325550"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "WhalesOffTheCoast.esp": {
+      "light": true,
+      "owners": [
+        "111681:506003"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Whiterun Runic Stone.esp": {
+      "light": true,
+      "owners": [
+        "97397:812053"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "WildwoodEchoes.esp": {
+      "light": true,
+      "owners": [
+        "112008:741901"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Winterhold Xenophon College statue.esp": {
+      "light": true,
+      "owners": [
+        "96026:813848"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "WredCanineLoyalty.esp": {
+      "light": true,
+      "owners": [
+        "79560:516548"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "WrongSwordInTheStone.esp": {
+      "light": true,
+      "owners": [
+        "188635:790887",
+        "name:zz - FastLean V8 Unified Taiwan CHT Overlay|archive:FastLean V8 Unified Taiwan CHT Overlay|sha256:"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Wyrmstooth.esp": {
+      "light": false,
+      "owners": [
+        "45565:670394"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "XMeadPBR.esp": {
+      "light": true,
+      "owners": [
+        "145140:607253"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "XPMSE.esp": {
+      "light": false,
+      "owners": [
+        "1988:469854"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "Yazakh.esp": {
+      "light": false,
+      "owners": [
+        "68568:410189"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "atlas map markers overhaul.esp": {
+      "light": true,
+      "owners": [
+        "137793:609509",
+        "name:zz - FastLean V8 Unified Taiwan CHT Overlay|archive:FastLean V8 Unified Taiwan CHT Overlay|sha256:"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "atlas map markers.esp": {
+      "light": true,
+      "owners": [
+        "24104:609074",
+        "name:zz - FastLean V8 Unified Taiwan CHT Overlay|archive:FastLean V8 Unified Taiwan CHT Overlay|sha256:"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "ballistacrashfix.esp": {
+      "light": true,
+      "owners": [
+        "73859:309757"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "bleedoutFix.esp": {
+      "light": true,
+      "owners": [
+        "95489:623932"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "dunPOISoldiersRaidOnStartTweak.esp": {
+      "light": true,
+      "owners": [
+        "62925:260981"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "dvh_Acquired_Tolerance_AddOn_Option_02.esp": {
+      "light": true,
+      "owners": [
+        "189060:792620",
+        "name:zz - FastLean V8 Unified Taiwan CHT Overlay|archive:FastLean V8 Unified Taiwan CHT Overlay|sha256:"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "enchantment tomes - platinum's cut.esp": {
+      "light": true,
+      "owners": [
+        "185632:777802"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "eve - slaughterfish fast travel fix.esp": {
+      "light": true,
+      "owners": [
+        "129228:542800"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "evgCLAMBER.esp": {
+      "light": true,
+      "owners": [
+        "114753:506903"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "evgSIRENROOT.esm": {
+      "light": false,
+      "owners": [
+        "70917:747488"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "fth_ItJustWorks.esp": {
+      "light": true,
+      "owners": [
+        "185927:782332"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "gildergreen regrown.esp": {
+      "light": true,
+      "owners": [
+        "348:802654",
+        "name:zz - FastLean V8 Unified Taiwan CHT Overlay|archive:FastLean V8 Unified Taiwan CHT Overlay|sha256:"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "guardencounters.esp": {
+      "light": true,
+      "owners": [
+        "22622:359558",
+        "name:zz - FastLean V8 Unified Taiwan CHT Overlay|archive:FastLean V8 Unified Taiwan CHT Overlay|sha256:"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "hideQuestItems.esp": {
+      "light": true,
+      "owners": [
+        "51243:555797"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "ksws04.esp": {
+      "light": true,
+      "owners": [
+        "89496:807132"
+      ],
+      "rules": "f5a0d828f7ae065cbf80b23313251a2bd778fd0ea127166d1697ddadb82fe815"
+    },
+    "ksws04_quest.esp": {
+      "light": true,
+      "owners": [
+        "89510:734836"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "mihailancientskeletons.esp": {
+      "light": true,
+      "owners": [
+        "137834:578355",
+        "34368:433333"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "mihailbantamguar.esp": {
+      "light": true,
+      "owners": [
+        "27363:303426"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "mihailcrowsandravens.esp": {
+      "light": true,
+      "owners": [
+        "98555:418076"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "mihailcrystalgolem.esp": {
+      "light": true,
+      "owners": [
+        "137837:578359",
+        "24591:250791"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "mihailemperorpenguin.esp": {
+      "light": true,
+      "owners": [
+        "62696:260112"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "mihailesocenturion.esp": {
+      "light": true,
+      "owners": [
+        "27354:279488"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "mihailfalmerkid.esp": {
+      "light": true,
+      "owners": [
+        "185838:778561",
+        "name:zz - FastLean V8 Unified Taiwan CHT Overlay|archive:FastLean V8 Unified Taiwan CHT Overlay|sha256:"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "mihailfrogs.esp": {
+      "light": true,
+      "owners": [
+        "120998:647998"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "mihailghouls.esp": {
+      "light": true,
+      "owners": [
+        "36552:579794",
+        "name:zz - FastLean V8 Unified Taiwan CHT Overlay|archive:FastLean V8 Unified Taiwan CHT Overlay|sha256:"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "mihailgiantsnakes.esp": {
+      "light": true,
+      "owners": [
+        "36548:507650"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "mihailgoblins.esp": {
+      "light": true,
+      "owners": [
+        "24525:404684"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "mihailgrahl.esp": {
+      "light": true,
+      "owners": [
+        "27640:426659",
+        "name:zz - FastLean V8 Unified Taiwan CHT Overlay|archive:FastLean V8 Unified Taiwan CHT Overlay|sha256:"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "mihailharpy.esp": {
+      "light": false,
+      "owners": [
+        "51477:499461",
+        "name:zz - FastLean V8 Unified Taiwan CHT Overlay|archive:FastLean V8 Unified Taiwan CHT Overlay|sha256:"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "mihailhawkandtern.esp": {
+      "light": true,
+      "owners": [
+        "90518:383970"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "mihailhousecat.esp": {
+      "light": true,
+      "owners": [
+        "30496:324407"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "mihailhummingbird.esp": {
+      "light": true,
+      "owners": [
+        "78759:331784"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "mihailicecarvedsteed_standalone.esp": {
+      "light": true,
+      "owners": [
+        "95044:403849"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "mihailimpsandhomonculus.esp": {
+      "light": true,
+      "owners": [
+        "101380:429166"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "mihailkagoutiandguar.esp": {
+      "light": false,
+      "owners": [
+        "89558:379793"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "mihaillanddreugh.esp": {
+      "light": true,
+      "owners": [
+        "27248:584660"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "mihailmimic.esp": {
+      "light": true,
+      "owners": [
+        "27711:316445"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "mihailminotaurs.esp": {
+      "light": true,
+      "owners": [
+        "72454:508793"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "mihailmountainlion.esp": {
+      "light": true,
+      "owners": [
+        "24552:287213"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "mihailnordicsentinel.esp": {
+      "light": true,
+      "owners": [
+        "24549:475357",
+        "name:zz - FastLean V8 Unified Taiwan CHT Overlay|archive:FastLean V8 Unified Taiwan CHT Overlay|sha256:"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "mihailogresandettins.esp": {
+      "light": true,
+      "owners": [
+        "96235:508797"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "mihailogrim.esp": {
+      "light": true,
+      "owners": [
+        "27243:475401"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "mihailpigeon.esp": {
+      "light": true,
+      "owners": [
+        "27238:370357"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "mihailringneckedpheasant.esp": {
+      "light": true,
+      "owners": [
+        "95121:404052"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "mihailrooster.esp": {
+      "light": true,
+      "owners": [
+        "127387:534095"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "mihailseaturtle.esp": {
+      "light": true,
+      "owners": [
+        "122141:512708"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "mihailsewerrat.esp": {
+      "light": true,
+      "owners": [
+        "137591:577348"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "mihailslaughterfishfabricant.esp": {
+      "light": true,
+      "owners": [
+        "82052:346705"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "mihailsnowwhales.esp": {
+      "light": true,
+      "owners": [
+        "43598:370685"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "mihailsprites.esp": {
+      "light": true,
+      "owners": [
+        "100007:423542",
+        "name:zz - FastLean V8 Unified Taiwan CHT Overlay|archive:FastLean V8 Unified Taiwan CHT Overlay|sha256:"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "mihailstormgolem.esp": {
+      "light": true,
+      "owners": [
+        "24794:287090"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "mihailundeadsnowelf.esp": {
+      "light": true,
+      "owners": [
+        "136899:574553",
+        "87023:368464"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "mihailvampirelords.esp": {
+      "light": false,
+      "owners": [
+        "29191:333878",
+        "name:zz - FastLean V8 Unified Taiwan CHT Overlay|archive:FastLean V8 Unified Taiwan CHT Overlay|sha256:"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "mihailvigilant.esp": {
+      "light": true,
+      "owners": [
+        "88612:375534",
+        "name:zz - FastLean V8 Unified Taiwan CHT Overlay|archive:FastLean V8 Unified Taiwan CHT Overlay|sha256:"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "mihailwraiths.esp": {
+      "light": true,
+      "owners": [
+        "24558:316455"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "mihailzombies.esp": {
+      "light": true,
+      "owners": [
+        "24526:368769"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "moonpath.esp": {
+      "light": false,
+      "owners": [
+        "24386:85875",
+        "4341:19300"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "moretodo.esp": {
+      "light": true,
+      "owners": [
+        "22622:359558",
+        "name:zz - FastLean V8 Unified Taiwan CHT Overlay|archive:FastLean V8 Unified Taiwan CHT Overlay|sha256:"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "moretosaycityguards.esp": {
+      "light": true,
+      "owners": [
+        "22622:359558",
+        "name:zz - FastLean V8 Unified Taiwan CHT Overlay|archive:FastLean V8 Unified Taiwan CHT Overlay|sha256:"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "moretosayfalkreath.esp": {
+      "light": true,
+      "owners": [
+        "22622:359558",
+        "name:zz - FastLean V8 Unified Taiwan CHT Overlay|archive:FastLean V8 Unified Taiwan CHT Overlay|sha256:"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "moretosaygeneric.esp": {
+      "light": true,
+      "owners": [
+        "22622:359558",
+        "name:zz - FastLean V8 Unified Taiwan CHT Overlay|archive:FastLean V8 Unified Taiwan CHT Overlay|sha256:"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "moretosaykarthwasten.esp": {
+      "light": true,
+      "owners": [
+        "22622:359558",
+        "name:zz - FastLean V8 Unified Taiwan CHT Overlay|archive:FastLean V8 Unified Taiwan CHT Overlay|sha256:"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "moretosayriften.esp": {
+      "light": true,
+      "owners": [
+        "22622:359558",
+        "name:zz - FastLean V8 Unified Taiwan CHT Overlay|archive:FastLean V8 Unified Taiwan CHT Overlay|sha256:"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "moretosayriverwood.esp": {
+      "light": true,
+      "owners": [
+        "22622:359558",
+        "name:zz - FastLean V8 Unified Taiwan CHT Overlay|archive:FastLean V8 Unified Taiwan CHT Overlay|sha256:"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "moretosayrorikstead.esp": {
+      "light": true,
+      "owners": [
+        "22622:359558",
+        "name:zz - FastLean V8 Unified Taiwan CHT Overlay|archive:FastLean V8 Unified Taiwan CHT Overlay|sha256:"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "moretosayshorsstone.esp": {
+      "light": true,
+      "owners": [
+        "22622:359558",
+        "name:zz - FastLean V8 Unified Taiwan CHT Overlay|archive:FastLean V8 Unified Taiwan CHT Overlay|sha256:"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "moretosaywhiterun.esp": {
+      "light": true,
+      "owners": [
+        "22622:359558",
+        "name:zz - FastLean V8 Unified Taiwan CHT Overlay|archive:FastLean V8 Unified Taiwan CHT Overlay|sha256:"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "moretosaywinterhold.esp": {
+      "light": true,
+      "owners": [
+        "22622:359558",
+        "name:zz - FastLean V8 Unified Taiwan CHT Overlay|archive:FastLean V8 Unified Taiwan CHT Overlay|sha256:"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "mtsfollowerbanter.esp": {
+      "light": true,
+      "owners": [
+        "22622:359558",
+        "name:zz - FastLean V8 Unified Taiwan CHT Overlay|archive:FastLean V8 Unified Taiwan CHT Overlay|sha256:"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "nchardak waterfall fix.esp": {
+      "light": true,
+      "owners": [
+        "63862:649686"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "ogFalkreathHauntings.esp": {
+      "light": true,
+      "owners": [
+        "20733:173119"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "priestsgrantblessings.esp": {
+      "light": true,
+      "owners": [
+        "22622:359558",
+        "name:zz - FastLean V8 Unified Taiwan CHT Overlay|archive:FastLean V8 Unified Taiwan CHT Overlay|sha256:"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "secretofrorikstead.esp": {
+      "light": true,
+      "owners": [
+        "22622:359558",
+        "name:zz - FastLean V8 Unified Taiwan CHT Overlay|archive:FastLean V8 Unified Taiwan CHT Overlay|sha256:"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "ssGWAltmerFollower.esp": {
+      "light": false,
+      "owners": [
+        "42343:725623"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "stuck on screen fix.esp": {
+      "light": true,
+      "owners": [
+        "96531:636480"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "toggle compass hotkey.esp": {
+      "light": true,
+      "owners": [
+        "63247:319199"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "trade & barter.esp": {
+      "light": false,
+      "owners": [
+        "23081:586734"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "unofficial skyrim special edition patch.esp": {
+      "light": false,
+      "owners": [
+        "name:CHT - USSEP and Core Fixes|archive:|sha256:",
+        "name:Unofficial Skyrim Special Edition Patch - USSEP|archive:|sha256:"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    "water mod.esp": {
+      "light": true,
+      "owners": [
+        "56520:817459"
+      ],
+      "rules": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    }
+  }
+}

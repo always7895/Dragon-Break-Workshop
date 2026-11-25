@@ -1,13 +1,19 @@
+import base64
+import contextlib
+import copy
+import datetime as dt
 import hashlib
 import http.client
 import io
 import json
 import os
+import struct
 import threading
 import time
 import subprocess
 import tempfile
 import zipfile
+import zlib
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -169,8 +175,9 @@ class ProfileIniSmoke(WorldQaSmoke):
 
 
 class ScenarioSmoke(unittest.TestCase):
-    def test_the_ini_override_only_enables_papyrus_logging_and_never_sets_a_startup_command(self):
-        self.assertEqual({("Papyrus", "bEnableLogging"): "1"}, wq.ini_overrides()["Skyrim.ini"])
+    def test_qa_ini_overrides_enable_logging_disable_tutorials_without_startup_command(self):
+        self.assertEqual({("Papyrus", "bEnableLogging"): "1", ("Interface", "bShowTutorials"): "0"},
+                         wq.ini_overrides()["Skyrim.ini"])
 
     def test_qa_launch_stops_autosaves_and_never_redirects_the_save_path(self):
         overrides = wq.ini_overrides()
@@ -191,26 +198,26 @@ COMMIT = "7b27b1c44659d5e67e94e733d0800eda02b6ac49"
 
 
 class QaModSmoke(WorldQaSmoke):
-    """The QA-only COC On Load mod: pinned download, modlist/plugins restore, write_profile and prune."""
+    """VERIFY-only local DLL/source pin, owned modlist restore, and prune."""
 
     def setUp(self):
         super().setUp()
-        self.genuine = {wq.COC_DLL: DLL_BYTES, wq.COC_INI: INI_TEXT.encode()}
-        self.served = dict(self.genuine)
-        self.urls = []
+        self.source = self.base / "ModOpsQACoc.cpp"
+        self.built = self.base / "ModOpsQACoc.dll"
+        self.source.write_bytes(b"synthetic pinned plugin source")
+        self.built.write_bytes(DLL_BYTES)
         self.pin()
-
-        def urlopen(request, timeout=None):
-            self.urls.append(request.full_url)
-            return io.BytesIO(self.served[request.full_url.split("/Data/", 1)[1]])
-        for patcher in (mock.patch.object(modops.urllib.request, "urlopen", urlopen),
+        for patcher in (mock.patch.object(wq, "QA_COC_SOURCE", self.source),
+                        mock.patch.object(wq, "QA_COC_BUILT_DLL", self.built),
                         mock.patch.object(stability, "parse_skse_version", return_value=dict(HEADER_OK))):
             patcher.start()
             self.addCleanup(patcher.stop)
 
     def pin(self, **changes):
-        block = {"repo": "Owner/Repo", "commit": COMMIT, "source": "https://example.invalid/",
-                 "files": {rel: hashlib.sha256(data).hexdigest() for rel, data in self.genuine.items()}}
+        block = {"upstream_commit": wq.QA_COC_UPSTREAM_COMMIT,
+                 "commonlib_commit": wq.QA_COC_COMMONLIB_COMMIT,
+                 "dll_sha256": hashlib.sha256(DLL_BYTES).hexdigest(),
+                 "source_sha256": hashlib.sha256(self.source.read_bytes()).hexdigest()}
         block.update(changes)
         catalogue = {"schema": "modops.modlist-catalog.v1", "entries": []}
         catalogue["qa_tools"] = {wq.COC_TOOL: block}
@@ -220,62 +227,48 @@ class QaModSmoke(WorldQaSmoke):
     def mod(self):
         return self.mo2 / "mods" / wq.COC_MOD
 
-    def test_the_mod_is_built_from_the_pinned_commit_with_the_qa_settings_and_the_distributed_keys(self):
+    def test_the_mod_is_installed_from_pinned_local_source_and_dll(self):
         info = wq.ensure_qa_mod(self.ctx)
-        base = f"https://raw.githubusercontent.com/Owner/Repo/{COMMIT}/Data/"
-        self.assertEqual([base + wq.COC_DLL, base + wq.COC_INI], sorted(self.urls))
         self.assertEqual(DLL_BYTES, (self.mod / wq.COC_DLL).read_bytes())
-        ini = (self.mod / wq.COC_INI).read_text(encoding="utf-8")
-        for line in ("sCocLocation = riverwood", "bAutoExecute = 1", "bAutoSetCocLocation = 0",
-                     ";coc location, eg Riverwood", "sSetCocLocationConsoleCommand=SetCocOnLoadLocation to",
-                     "[LOG]\niMinLevel=1"):
-            self.assertIn(line, ini)
+        self.assertEqual([wq.COC_DLL], [str(x.relative_to(self.mod)).replace("\\", "/")
+                                        for x in self.mod.rglob("*") if x.is_file()])
         self.assertEqual((wq.COC_MOD, COMMIT), (info["mod"], info["commit"]))
         self.assertEqual(("HEADER_OK", True), (info["header"]["status"], info["header"]["address_library_independent"]))
 
-    def test_a_second_run_uses_the_cache_and_repairs_a_tampered_mod(self):
+    def test_a_second_run_repairs_a_tampered_owned_mod(self):
         wq.ensure_qa_mod(self.ctx)
-        fetched = len(self.urls)
         (self.mod / wq.COC_DLL).write_bytes(b"tampered")
-        (self.mod / wq.COC_INI).write_text("junk", encoding="utf-8")
         wq.ensure_qa_mod(self.ctx)
-        self.assertEqual(fetched, len(self.urls))
         self.assertEqual(DLL_BYTES, (self.mod / wq.COC_DLL).read_bytes())
-        self.assertIn("sCocLocation = riverwood", (self.mod / wq.COC_INI).read_text(encoding="utf-8"))
 
-    def test_a_damaged_cache_entry_is_downloaded_again_not_trusted(self):
-        wq.ensure_qa_mod(self.ctx)
-        cached = next((self.mo2 / "modops" / "qa-tools").rglob("CocOnLoad.dll"))
-        cached.write_bytes(b"damaged")
-        (self.mod / wq.COC_DLL).unlink()
-        wq.ensure_qa_mod(self.ctx)
-        self.assertEqual(3, len(self.urls))
-        self.assertEqual(DLL_BYTES, (self.mod / wq.COC_DLL).read_bytes())
+    def test_a_missing_local_build_refuses_before_installing(self):
+        self.built.unlink()
+        with self.assertRaisesRegex(wq.QaToolError, "missing"):
+            wq.ensure_qa_mod(self.ctx)
+        self.assertFalse(self.mod.exists())
 
     def test_a_hash_mismatch_refuses_and_installs_nothing(self):
-        for rel in (wq.COC_DLL, wq.COC_INI):
-            with self.subTest(file=rel):
-                self.served[rel] = b"not what the catalogue pins"
-                with self.assertRaises(wq.QaToolError) as raised:
+        for path in (self.source, self.built):
+            with self.subTest(path=path):
+                genuine = path.read_bytes()
+                path.write_bytes(b"not what the catalogue pins")
+                with self.assertRaisesRegex(wq.QaToolError, "SHA256 mismatch"):
                     wq.ensure_qa_mod(self.ctx)
-                self.assertIn("SHA256 mismatch", str(raised.exception))
                 self.assertFalse(self.mod.exists())
-                cache = self.mo2 / "modops" / "qa-tools" / f"{wq.COC_TOOL}-{COMMIT[:12]}"
-                self.assertFalse((cache / rel).exists())  # the mismatching file is never cached
-                self.assertEqual([], list(cache.rglob("*.part")))
-                self.served[rel] = self.genuine[rel]
+                path.write_bytes(genuine)
 
-    def test_a_truncated_or_failed_download_refuses_instead_of_escaping(self):
-        for error in (http.client.IncompleteRead(b"ab", 10), http.client.BadStatusLine("x"),
-                      ConnectionResetError("reset"), TimeoutError("timed out")):
-            with self.subTest(error=type(error).__name__):
-                response = mock.MagicMock()
-                response.__enter__.return_value.read.side_effect = error
-                with mock.patch.object(modops.urllib.request, "urlopen", return_value=response):
-                    with self.assertRaises(wq.QaToolError) as raised:
-                        wq.ensure_qa_mod(self.ctx)
-                self.assertIn(type(error).__name__, str(raised.exception))
-                self.assertFalse(self.mod.exists())
+    def test_a_verify_install_never_downloads_or_uses_network(self):
+        with mock.patch.object(modops, "download_verified",
+                               side_effect=AssertionError("network prohibited")):
+            wq.ensure_qa_mod(self.ctx)
+        self.assertEqual(DLL_BYTES, (self.mod / wq.COC_DLL).read_bytes())
+
+    def test_owned_qa_mod_refuses_unpinned_extra_files(self):
+        wq.ensure_qa_mod(self.ctx)
+        extra = self.mod / "SKSE" / "Plugins" / "extra.dll"
+        extra.write_bytes(b"rogue")
+        with self.assertRaisesRegex(wq.QaToolError, "unexpected file"):
+            wq.ensure_qa_mod(self.ctx)
 
     def test_a_header_that_does_not_declare_this_runtime_refuses_before_installing(self):
         stability.parse_skse_version.return_value = {
@@ -285,20 +278,18 @@ class QaModSmoke(WorldQaSmoke):
         self.assertIn("HEADER_BAD", str(raised.exception))
         self.assertFalse(self.mod.exists())
 
-    def test_a_missing_or_malformed_catalogue_pin_refuses_without_any_download(self):
-        good = {rel: hashlib.sha256(data).hexdigest() for rel, data in self.genuine.items()}
-        for label, changes in (("short commit", {"commit": "7b27b1c4"}),
-                               ("bad hash", {"files": {**good, wq.COC_DLL: "abc"}}),
-                               ("missing file", {"files": {wq.COC_DLL: good[wq.COC_DLL]}}),
-                               ("bad repo", {"repo": "../x"})):
-            with self.subTest(label):
+    def test_a_missing_or_malformed_catalogue_pin_refuses_without_any_install(self):
+        for label, changes in (("wrong source commit", {"upstream_commit": "7b27b1c4"}),
+                               ("wrong CommonLib", {"commonlib_commit": "wrong"}),
+                               ("bad DLL hash", {"dll_sha256": "abc"}),
+                               ("bad source hash", {"source_sha256": None})):
+            with self.subTest(label=label):
                 self.pin(**changes)
                 with self.assertRaises(wq.QaToolError):
                     wq.ensure_qa_mod(self.ctx)
         modops.write_json(self.base / "catalog.json", {"schema": "modops.modlist-catalog.v1", "entries": []})
         with self.assertRaises(wq.QaToolError):
             wq.ensure_qa_mod(self.ctx)
-        self.assertEqual([], self.urls)
         self.assertFalse(self.mod.exists())
 
     def test_the_qa_line_goes_first_after_the_header_and_replaces_a_leftover_line(self):
@@ -364,14 +355,14 @@ class QaModSmoke(WorldQaSmoke):
         self.assertTrue((self.mod / wq.COC_DLL).is_file())
 
     def test_the_log_shows_whether_this_launch_loaded_the_plugin(self):
-        loaded = "plugin CocOnLoad.dll (00000001 CocOnLoad 01000010) loaded correctly (handle 7)"
+        loaded = "plugin ModOpsQACoc.dll (00000001 ModOpsQACoc 01000010) loaded correctly (handle 7)"
         init = "SKSE64 runtime: initialize (version = 2.3.1 01070680 01DC0000)\n"
         other = "plugin Other.dll (00000001 Other 00000001) loaded correctly (handle 1)\n"
-        rejected = "plugin CocOnLoad.dll (00000001 CocOnLoad 01000010) reported as incompatible during load 0 (handle 0)"
+        rejected = "plugin ModOpsQACoc.dll (00000001 ModOpsQACoc 01000010) reported as incompatible during load 0 (handle 0)"
         log = self.ini / "SKSE" / "skse64.log"
         log.parent.mkdir(parents=True, exist_ok=True)
         since = time.time() - 100
-        cases = (("loaded", init + "checking plugin C:\\Data\\SKSE\\Plugins\\CocOnLoad.dll\n" + loaded + "\n", True),
+        cases = (("loaded", init + "checking plugin C:\\Data\\SKSE\\Plugins\\ModOpsQACoc.dll\n" + loaded + "\n", True),
                  ("absent", init + other, False),
                  ("rejected", init + rejected + "\n", False),
                  ("only the previous launch loaded it", init + loaded + "\n" + init + other, False))
@@ -421,6 +412,51 @@ class GuardSmoke(unittest.TestCase):
         self.assertTrue(result["refused"])
         self.assertEqual(0, result["actions"])
         self.assertEqual([], events)
+
+    def popup_sender(self, popups):
+        """Skyrim (4242) in front except for `popups` windows of other programs, each in front
+        for 3 foreground reads; events record what was sent and which PID was in front."""
+        state = {"reads": 0, "popups": list(popups)}
+        events = []
+        def foreground():
+            state["reads"] += 1
+            if state["popups"] and state["reads"] % 40 == 0:
+                state["popup_left"] = 3
+                state["popup_pid"] = state["popups"].pop(0)
+            if state.get("popup_left"):
+                state["popup_left"] -= 1
+                return state["popup_pid"]
+            return 4242
+        sender = wq.InputSender(4242, foreground_pid=foreground,
+                                send_scan=lambda code, up: events.append(("key", code, up, state.get("popup_left"))),
+                                send_mouse=lambda dx, dy: events.append(("mouse", dx, dy, state.get("popup_left"))),
+                                sleep=lambda s: None)
+        return sender, events
+
+    def test_a_brief_popup_pauses_the_walk_and_it_goes_on_when_skyrim_is_back(self):
+        sender, events = self.popup_sender([555])
+        result = wq.walk_phase(sender, wq.WALK_SECONDS, lambda: False)
+        self.assertEqual("DONE", result["status"])
+        self.assertFalse(result["refused"])
+        self.assertEqual(1, len(result["interruptions"]))
+        self.assertEqual(555, result["interruptions"][0]["thief_pid"])
+        # every key down was sent while Skyrim was in front
+        self.assertFalse([e for e in events if e[0] == "key" and e[2] is False and e[3]])
+
+    def test_more_popups_than_allowed_end_the_walk_as_not_foreground(self):
+        sender, _ = self.popup_sender([555] * (wq.WALK_MAX_INTERRUPTIONS + 1))
+        result = wq.walk_phase(sender, max(20.0, wq.WALK_SECONDS), lambda: False)
+        self.assertEqual("NOT_FOREGROUND", result["status"])
+        self.assertEqual(wq.WALK_MAX_INTERRUPTIONS, len(result["interruptions"]))
+
+    def test_a_health_failure_during_a_pause_fails_the_walk(self):
+        sender, _ = self.popup_sender([555])
+        # the guard counts each refusal: the process "exits" once the popup took the foreground
+        result = wq.walk_phase(sender, wq.WALK_SECONDS,
+                               lambda: "PROCESS_EXIT" if sender.refused else False)
+        self.assertEqual("FAILED", result["status"])
+        self.assertEqual("PROCESS_EXIT", result["failure"])
+        self.assertEqual([], result["interruptions"])
 
     def test_the_walk_holds_only_w_and_never_a_modifier_key(self):
         sender, events = self.sender(foreground=4242)
@@ -559,6 +595,23 @@ class CrashMappingSmoke(WorldQaSmoke):
 
 
 class WorldSignalSmoke(WorldQaSmoke):
+    def test_message_box_requires_exact_native_event(self):
+        for lines in ([], ["event=QA_MENU_OPEN_EVENT"], ["menu_blocked=true"],
+                      ["event=QA_MESSAGE_BOX_OPEN_EVENT_OTHER"]):
+            with self.subTest(lines=lines), mock.patch.object(wq, "_coc_log_lines", return_value=lines):
+                self.assertIsNone(wq.message_box_menu_evidence(self.ctx, 1))
+
+    def test_message_box_open_close_and_reopen_events(self):
+        opened = "event=QA_MESSAGE_BOX_OPEN_EVENT tid=4"
+        closed = "event=QA_MESSAGE_BOX_CLOSE_EVENT tid=4"
+        for lines, expected in (([opened], True), ([opened, closed], False),
+                                ([closed, opened], True)):
+            with self.subTest(lines=lines), mock.patch.object(wq, "_coc_log_lines", return_value=lines):
+                value = wq.message_box_menu_evidence(self.ctx, 1)
+                self.assertEqual(expected, bool(value))
+                if expected:
+                    self.assertEqual(opened, value["line"])
+
     STAMP = "[11/09/2026 - 01:00:00PM] "
 
     def append(self, text):
@@ -1008,7 +1061,11 @@ class CaptureFramesSmoke(unittest.TestCase):
         rgb = bytes(v for y in range(2) for x in range(4) for v in (x, y, 9))
         out, path = self.capture(rgb, 4, 2, max_width=2)
         data = path.read_bytes()
-        self.assertEqual({"path": str(path), "size": [2, 1]}, out)
+        self.assertEqual(str(path), out["path"])
+        self.assertEqual([2, 1], out["size"])
+        self.assertEqual([16, 9], out["image"]["grid_size"])
+        self.assertEqual(2304, out["image"]["sample_count"])
+        self.assertGreater(out["image"]["spread_luma"], 0)
         self.assertEqual((2, 1), (int.from_bytes(data[16:20], "big"), int.from_bytes(data[20:24], "big")))
 
     def test_a_png_over_the_byte_limit_is_refused_and_no_file_is_written(self):
@@ -1065,11 +1122,65 @@ class AdvisorWiringSmoke(WorldQaSmoke):
 class ProbeFlowSmoke(WorldQaSmoke):
     """live_world_probe against a fake launcher: no game, no MO2, no real input."""
 
+    def test_in_game_message_box_stops_arrival_with_screenshot_without_input(self):
+        event = {"open": True, "source": "MessageBoxMenu_open_close_event", "line": "opened"}
+        with mock.patch.object(wq, "message_box_menu_evidence", return_value=event), \
+             mock.patch.object(wq, "capture_window", return_value={"path": "message.png"}) as capture:
+            result, calls = self.run_probe(pids=lambda: {4242}, forbid_win32=True)
+        self.assertEqual(("UNVERIFIED", "IN_GAME_MESSAGE_BOX"), (result["status"], result["reason"]))
+        self.assertEqual("message.png", result["evidence"]["in_game_message_box"]["screenshot"]["path"])
+        self.assertEqual(1, capture.call_count)
+        self.assertEqual([], calls["scan"])
+        self.assertEqual([], calls["mouse"])
+        self.assert_inis_restored()
+
+    def test_in_game_message_box_during_walk_has_its_own_reason(self):
+        active = {"open": False}
+        with mock.patch.object(wq, "message_box_menu_evidence", side_effect=lambda *_: (
+                {"open": True, "source": "MessageBoxMenu_open_close_event", "line": "opened"}
+                if active["open"] else None)), \
+             mock.patch.object(wq, "capture_window", return_value={"path": "walk-message.png"}):
+            result, _ = self.run_probe(pids=lambda: {4242},
+                before_walk_hook=lambda: active.update(open=True))
+        self.assertEqual("IN_GAME_MESSAGE_BOX", result["reason"])
+        self.assertEqual("walk-message.png", result["evidence"]["in_game_message_box"]["screenshot"]["path"])
+        self.assert_inis_restored()
+
+    def test_message_box_capture_error_does_not_hide_blocking_reason(self):
+        with mock.patch.object(wq, "message_box_menu_evidence", return_value={"open": True}), \
+             mock.patch.object(wq, "capture_window", side_effect=OSError("capture denied")):
+            result, calls = self.run_probe(pids=lambda: {4242})
+        self.assertEqual("IN_GAME_MESSAGE_BOX", result["reason"])
+        self.assertIn("capture denied", result["evidence"]["in_game_message_box"]["screenshot"]["error"])
+        self.assertEqual([], calls["scan"])
+        self.assert_inis_restored()
+
+    def test_message_box_reason_keeps_native_restore_diagnostic(self):
+        active = {"open": False}
+        with mock.patch.object(wq, "message_box_menu_evidence", side_effect=lambda *_: (
+                {"open": True} if active["open"] else None)), \
+             mock.patch.object(wq, "capture_window", return_value={"path": "action-message.png"}):
+            result, _ = self.run_probe(pids=lambda: {4242}, calibrated=True,
+                action_result={"status": "FAIL", "reason": "GAME_HEALTH_FAILED"},
+                action_hook=lambda: active.update(open=True), restore_result={"status": "UNVERIFIED"})
+        self.assertEqual("IN_GAME_MESSAGE_BOX", result["reason"])
+        self.assertEqual("UNVERIFIED", result["qa_player_restore"]["status"])
+        self.assertEqual("UNVERIFIED", result["status"])
+        self.assert_inis_restored()
+
     def run_probe(self, *, pids, foreground=4242, signal=True, crash=None, dialog=None, calibrated=False,
                   loaded=True, forbid_win32=False, dump_files=None, stop=None, walk_hook=None, coc=None,
                   qa_error=None, stale=False, mo2_busy=False, coc_failure=None, advisor_client=None,
-                  settle=0, idle=0, flip_foreground_on_enter=False, report=False):
+                  settle=0, idle=0, flip_foreground_on_enter=False, report=False,
+                  ime_guard_factory=None, responsive=None, screenshots_override=None, protection_result=None,
+                  protection_hook=None, action_result=None, action_hook=None, restore_result=None,
+                  restore_hook=None, before_walk_hook=None, probe_kwargs=None, ctx_settings=None,
+                  budget=None):
         calls = {"scan": [], "mouse": []}
+        if ctx_settings is not None:
+            self.ctx.local_settings = ctx_settings
+        if budget is not None:
+            self.ctx._go_launch_budget = budget
         profile = self.ctx.profile_dir
         for name, data in (("modlist.txt", b"# header\n+ModA\n-ModC\n"), ("plugins.txt", b"*A.esp\n")):
             if not (profile / name).exists():
@@ -1123,7 +1234,63 @@ class ProbeFlowSmoke(WorldQaSmoke):
             if flip_foreground_on_enter and a == (wq.SCAN["Enter"], False):
                 flip["lost"] = True
 
+        class FakeFocus:
+            def __init__(self, pid, *, mode="verify"):
+                self.pid = pid
+                self.events = []
+
+            def is_front(self):
+                return foreground_pid() == self.pid
+
+            def wait(self, **_kwargs):
+                event = {"lost_t": 0, "back_t": None, "thief_pid": foreground_pid(),
+                         "thief_exe": "synthetic.exe", "owner_input": True,
+                         "action": "refused", "reason": "owner_input"}
+                self.events.append(event)
+                return {"back": False, "failure": None, "event": event}
+
+        class FakeImeGuard:
+            def __init__(self, pid):
+                self.last = {"status": "IME_UNVERIFIED", "pid": pid, "hwnd": None,
+                             "error": "FAKE_TEST_ONLY"}
+
+            def ensure(self, *, hwnd=None, refresh=False, retry=False, phase=None):
+                return dict(self.last)
+
+        self.protection_calls = []
+        self.startup_gate_calls = []
+        def protect(*args, **kwargs):
+            self.protection_calls.append(args)
+            if protection_hook:
+                protection_hook()
+            return protection_result or {"status": "SENT", "command": "prepare"}
+
         patches = [
+            mock.patch.object(wq, "NativeQAControl", return_value=mock.Mock(
+                 cleanup=mock.Mock(return_value=[]), restore=mock.Mock(
+                     side_effect=lambda **kw: (restore_hook() if restore_hook else None) or
+                     restore_result or {"status": "VERIFIED"}))),
+            mock.patch.object(wq, "run_action_qa", side_effect=lambda *a, **kw:
+                              (action_hook() if action_hook else None) or action_result or {"status": "PASS"}),
+            mock.patch.object(wq, "protect_qa_player", side_effect=protect),
+            # The startup-quiet gate has its own offline tests (test_action_startup_quiet);
+            # here the flow only needs it to report a quiet, ready start, in order.
+            mock.patch("modops_worldqa_startup.await_action_startup_quiet",
+                       side_effect=lambda **kw: self.startup_gate_calls.append(
+                           len(self.protection_calls)) or {"status": "PASS"}),
+            mock.patch("modops_ime.GameImeGuard", ime_guard_factory or FakeImeGuard),
+            mock.patch.object(stability, "FocusRecovery", FakeFocus),
+            mock.patch.object(stability, "_skyrim_hwnd", return_value=100),
+            mock.patch.object(stability, "_last_input_tick", return_value=1000),
+            mock.patch.object(stability, "_foreground_window_info",
+                              side_effect=lambda: {"hwnd": 100 if foreground_pid() == 4242 else 200,
+                                                   "pid": foreground_pid(),
+                                                   "exe": "skyrimse.exe" if foreground_pid() == 4242 else "other.exe",
+                                                   "class": "Skyrim" if foreground_pid() == 4242 else "Other",
+                                                   "title": "Skyrim Special Edition" if foreground_pid() == 4242 else "Other"}),
+            mock.patch.object(wq, "_skyrim_hwnd", return_value=100),
+            mock.patch.object(wq, "_foreground_hwnd",
+                              side_effect=lambda: 100 if foreground_pid() == 4242 else 200),
             mock.patch.object(wq.subprocess, "Popen", side_effect=start),
             mock.patch.object(wq.time, "sleep", lambda _s: None),
             mock.patch.object(modops, "skyrim_running", lambda: launched["yes"]),
@@ -1162,15 +1329,21 @@ class ProbeFlowSmoke(WorldQaSmoke):
             mock.patch.object(wq, "_send_scan", send_scan),
             mock.patch.object(wq, "_send_mouse", lambda *a: calls["mouse"].append(a)),
         ]
+        if responsive is not None:
+            patches.append(mock.patch.object(wq, "owned_skyrim_window_hung",
+                                             return_value=responsive))
         if forbid_win32:
             patches.append(mock.patch.object(wq.ctypes, "WinDLL", create=True,
                                              side_effect=AssertionError("no Win32 call on this path")))
-        if walk_hook:
+        if walk_hook or before_walk_hook:
             real_walk = wq.walk_phase
 
             def walk(*a, **k):
+                if before_walk_hook:
+                    before_walk_hook()
                 out = real_walk(*a, **k)
-                walk_hook()
+                if walk_hook:
+                    walk_hook()
                 return out
             patches.append(mock.patch.object(wq, "walk_phase", walk))
         for p in patches:
@@ -1178,9 +1351,145 @@ class ProbeFlowSmoke(WorldQaSmoke):
             self.addCleanup(p.stop)
         run = wq.world_qa if report else wq.live_world_probe
         result = run(self.ctx, walk_seconds=7, idle_seconds=idle,
-                     screenshots=advisor_client is not None, review=advisor_client is not None,
-                     advisor_client=advisor_client)
+                     screenshots=(advisor_client is not None if screenshots_override is None
+                                  else screenshots_override),
+                     review=advisor_client is not None, advisor_client=advisor_client,
+                     **(probe_kwargs or {}))
         return result, calls
+
+    def test_unreadable_stale_absent_oar_log_does_not_abort_probe(self):
+        oar = self.ini/"SKSE/OpenAnimationReplacer.log"
+        oar.parent.mkdir(parents=True, exist_ok=True)
+        oar.write_text("old FATAL\n", encoding="utf-8")
+        os.utime(oar, (1, 1))
+        read_bytes = Path.read_bytes
+        def read(path):
+            if path == oar:
+                raise PermissionError("stale absent OAR log denied")
+            return read_bytes(path)
+        with mock.patch.object(Path, "read_bytes", read):
+            result, _ = self.run_probe(pids=lambda: {4242}, calibrated=True)
+        self.assertTrue(result["walk"]["actions"])
+        self.assertEqual("PASS", result["actions"]["status"])
+        error = result["evidence"]["action_log_baseline_errors"][oar.name]
+        self.assertEqual("PermissionError", error["type"])
+        self.assertEqual("stale absent OAR log denied", error["error"])
+        self.assertEqual(str(oar), error["path"])
+        self.assert_inis_restored()
+
+    def test_health_protection_is_once_before_walk_and_recorded(self):
+        def before_walk():
+            self.assertEqual(1, len(self.protection_calls))
+        result, _ = self.run_probe(pids=lambda: {4242}, walk_hook=before_walk)
+        self.assertEqual(1, len(self.protection_calls))
+        self.assertEqual("prepare", result["qa_player_protection"]["command"])
+        self.assertEqual([1], self.startup_gate_calls)
+        self.assertTrue(result["walk"]["actions"])
+        self.assert_inis_restored()
+
+    def test_refused_health_protection_stops_before_walk(self):
+        result, _ = self.run_probe(pids=lambda: {4242}, protection_result={"status": "REFUSED"})
+        self.assertEqual("QA_PLAYER_PROTECTION_UNVERIFIED", result["reason"])
+        self.assertEqual("UNVERIFIED", result["status"])
+        self.assertNotIn("walk", result)
+        self.assert_inis_restored()
+
+    def test_exit_during_health_protection_keeps_the_crash_reason(self):
+        alive = {"value": True}
+        result, _ = self.run_probe(pids=lambda: {4242} if alive["value"] else set(),
+            protection_result={"status": "REFUSED"}, protection_hook=lambda: alive.update(value=False))
+        self.assertEqual(("CRASH", "PROCESS_EXIT"), (result["status"], result["reason"]))
+        self.assert_inis_restored()
+
+    def test_action_failure_blocks_world_pass_and_idle(self):
+        result, _ = self.run_probe(pids=lambda: {4242}, calibrated=True,
+            action_result={"status": "FAIL", "reason": "ACTION_WINDOW_HUNG"})
+        self.assertEqual("UNVERIFIED", result["status"])
+        self.assertEqual("ACTION_QA_ACTION_WINDOW_HUNG", result["reason"])
+        self.assertNotIn("walk", result)
+        self.assertNotIn("idle_end", [r["event"] for r in result["evidence"]["timeline"]])
+        self.assert_inis_restored()
+
+    def test_action_crash_preserves_crash_and_native_restore_failure_blocks_pass(self):
+        alive = {"value": True}
+        result, _ = self.run_probe(pids=lambda: {4242} if alive["value"] else set(), calibrated=True,
+            action_result={"status": "FAIL", "reason": "GAME_HEALTH_FAILED"},
+            action_hook=lambda: alive.update(value=False))
+        self.assertEqual(("CRASH", "PROCESS_EXIT"), (result["status"], result["reason"]))
+        self.assert_inis_restored()
+
+    def test_native_restore_failure_cannot_certify_world(self):
+        result, _ = self.run_probe(pids=lambda: {4242}, calibrated=True,
+                                  restore_result={"status": "UNVERIFIED"})
+        self.assertEqual(("UNVERIFIED", "QA_PLAYER_RESTORE_UNVERIFIED"),
+                         (result["status"], result["reason"]))
+        # T22: protection stays through walk, idle and the save-check; the full
+        # restore runs last, so the walk happened and the failure still blocks PASS.
+        self.assertIn("walk", result)
+        self.assert_inis_restored()
+
+    def test_prepare_actions_walk_then_restore_verified(self):
+        order = []
+        result, _ = self.run_probe(
+            pids=lambda: {4242}, calibrated=True,
+            protection_hook=lambda: order.append("prepare"),
+            action_hook=lambda: order.append("actions"),
+            restore_hook=lambda: order.append("restore"),
+            before_walk_hook=lambda: order.append("walk"))
+        self.assertEqual(["prepare", "actions", "walk", "restore"], order)
+        self.assertEqual("VERIFIED", result["qa_player_restore"]["status"])
+        self.assertTrue(result["walk"]["actions"])
+
+    def test_ime_retry_at_responsive_menu_settle_succeeds_before_walk(self):
+        import modops_ime as ime
+
+        class FakeBackend:
+            def __init__(self):
+                self.reads = 0
+                self.open = True
+                self.messages = []
+
+            def pid_of(self, hwnd):
+                return 4242 if hwnd in (100, 200) else None
+
+            def get_context(self, hwnd):
+                return None  # the real cross-process path may not expose HIMC
+
+            def default_ime_hwnd(self, hwnd):
+                return 200
+
+            def message(self, hwnd, command, value=0, timeout_ms=300):
+                self.messages.append((hwnd, command, timeout_ms))
+                if command == 5:
+                    self.reads += 1
+                    if self.reads == 1:
+                        raise TimeoutError("loading thread is busy")
+                    return int(self.open)
+                self.open = False
+                return 1
+
+        backend = FakeBackend()
+        real_guard = ime.GameImeGuard  # capture before run_probe patches the symbol
+        def factory(pid):
+            return real_guard(pid, backend=backend,
+                                    main_hwnd=lambda _pid: 100)
+        result, _ = self.run_probe(
+            pids=lambda: {4242},
+            ime_guard_factory=factory,
+            responsive={"source": "IsHungAppWindow",
+                        "window_found": True, "hung": False})
+        self.assertEqual("IME_CLOSED", result["ime"]["status"])
+        self.assertEqual(2, result["ime"]["attempt_count"])
+        self.assertEqual(["first_seen", "menu_settled"],
+                         [entry["phase"] for entry in result["ime"]["attempts"]])
+        self.assertEqual(["IME_UNVERIFIED", "IME_CLOSED"],
+                         [entry["status"] for entry in result["ime"]["attempts"]])
+        self.assertEqual(False, result["ime"]["after"])
+        self.assertTrue(all(hwnd == 200 and timeout <= 300
+                            for hwnd, _, timeout in backend.messages))
+        self.assertTrue(result["evidence"]["ime_responsiveness"])
+        self.assertEqual("menu_settled",
+                         result["evidence"]["ime_responsiveness"][0]["phase"])
 
     def assert_inis_restored(self):
         for name in wq.PROFILE_INIS:
@@ -1209,7 +1518,7 @@ class ProbeFlowSmoke(WorldQaSmoke):
         self.assertEqual([True], [f["skyrim"] for f in result["evidence"]["foreground"]])
         timeline = [e["event"] for e in result["evidence"]["timeline"]]
         self.assertEqual(["skyrim_started", "data_loaded", "coc_plugin_loaded", "menu_settled", "world_signal",
-                          "walk_start", "walk_end", "idle_end"], timeline)
+                          "actions_start", "actions_end", "walk_start", "walk_end", "idle_start", "idle_end"], timeline)
         self.assertIn("launched_at", result["evidence"])
         self.assertEqual({"done": True, "events": []}, result["evidence"]["papyrus"])
         self.assertEqual("forward", result["walk"]["log"][0]["action"])
@@ -1220,6 +1529,47 @@ class ProbeFlowSmoke(WorldQaSmoke):
         result, _calls = self.run_probe(pids=lambda: {4242}, calibrated=True)
         self.assertEqual(("PASS", "ALIVE"), (result["status"], result["reason"]))
         self.assertTrue(result["verified"])
+
+    def test_run_recaptures_occluded_walk_before_idle_and_preserves_all_files(self):
+        bright = WorldCalibrationSmoke.synthetic_image(reverse=True)
+        dim = copy.deepcopy(bright)
+        dim["mean_luma"], dim["spread_luma"] = 5.98, 3.01
+        images = {"after-walk": dim, "after-walk-recovery-1": dim,
+                  "after-walk-recovery-2": bright}
+        def fake_capture(pid, path, **kwargs):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"synthetic screenshot")
+            return {"path": str(path), "image": copy.deepcopy(images.get(path.stem, bright)),
+                    "size": [64, 36]}
+        with mock.patch.object(wq, "capture_window", side_effect=fake_capture):
+            result, calls = self.run_probe(pids=lambda: {4242}, calibrated=True,
+                                           screenshots_override=True)
+        self.assertIn("walk", result, repr(result))
+        recovery = result["walk"]["occlusion_recovery"]
+        self.assertEqual((True, 2, True),
+                         (recovery["triggered"], recovery["attempts"], recovery["recovered"]))
+        self.assertEqual(["arrival", "after-walk-occluded-1",
+                          "after-walk-occluded-2", "after-walk", "final"],
+                         [row["label"] for row in result["screenshots"]])
+        self.assertEqual(bright, next(row["image"] for row in result["screenshots"]
+                                      if row["label"] == "after-walk"))
+        self.assertEqual(2, sum((scan, up) == (wq.SCAN["S"], False)
+                                for scan, up in calls["scan"]))
+        self.assertTrue(all(Path(row["path"]).is_file() for row in result["screenshots"]))
+        self.assertEqual("idle_start", result["evidence"]["calibration"]["samples"][-2]["label"]
+                         if len(result["evidence"]["calibration"]["samples"]) >= 2
+                         else "idle_start")
+        self.assert_inis_restored()
+
+    def test_run_without_screenshots_never_attempts_occlusion_recovery(self):
+        with mock.patch.object(wq, "recover_after_walk_occlusion",
+                               side_effect=AssertionError("screenshots are disabled")) as recovery:
+            result, calls = self.run_probe(pids=lambda: {4242}, calibrated=True,
+                                           screenshots_override=False)
+        recovery.assert_not_called()
+        self.assertNotIn("occlusion_recovery", result["walk"])
+        self.assertEqual([], result["screenshots"])
+        self.assertNotIn(wq.SCAN["S"], [code for code, up in calls["scan"]])
 
     def test_no_signal_is_a_timeout_not_a_crash_and_sends_no_input(self):
         result, calls = self.run_probe(pids=lambda: {4242}, signal=False, calibrated=True)
@@ -1422,7 +1772,7 @@ class ProbeFlowSmoke(WorldQaSmoke):
         log = self.ini / "SKSE" / "crash-qa.log"
         log.parent.mkdir(parents=True)
         log.write_text(crash_log("CALL STACK ([P]robable / [S]tack scan):\n" + frames([
-            ("P", "SkyrimSE.exe", "+0D2B8D8"), ("P", "CocOnLoad.dll", "+0001234")])), encoding="utf-8")
+            ("P", "SkyrimSE.exe", "+0D2B8D8"), ("P", "ModOpsQACoc.dll", "+0001234")])), encoding="utf-8")
         crash = {"log": str(log), "mtime": 1.0, "suspects": {}}
         seen = iter([{4242}])
         result, _calls = self.run_probe(pids=lambda: next(seen, set()), crash=crash)
@@ -1583,11 +1933,11 @@ class ProbeFlowSmoke(WorldQaSmoke):
         self.assertEqual("WORLD_UNCALIBRATED", result["reason"])
 
     def test_the_coc_log_failure_scan_reads_only_this_launchs_log(self):
-        log = self.ini / "SKSE" / "CocOnLoad.log"
+        log = self.ini / "SKSE" / wq.COC_LOG
         log.parent.mkdir(parents=True)
-        log.write_text("[info] started\n[error] msgQueue not found\n[error] empty command\n", encoding="utf-8")
+        log.write_text("[info] started\n[error] event=QA_CONSOLE_NOT_READY\n", encoding="utf-8")
         mtime = log.stat().st_mtime
-        self.assertEqual("[error] msgQueue not found", wq.coc_command_failure(self.ctx, mtime - 1))
+        self.assertEqual("[error] event=QA_CONSOLE_NOT_READY", wq.coc_command_failure(self.ctx, mtime - 1))
         self.assertIsNone(wq.coc_command_failure(self.ctx, mtime + 5))  # an older launch's log
         log.write_text("[info] command sent\n", encoding="utf-8")
         self.assertIsNone(wq.coc_command_failure(self.ctx, 0))
@@ -1701,6 +2051,81 @@ class ProbeFlowSmoke(WorldQaSmoke):
         self.assertTrue(result["evidence"]["skylink_profile_warning"])
 
 
+    def _s7_budget(self):
+        backup = self.ctx.backup / "s7-budget"
+        backup.mkdir(parents=True, exist_ok=True)
+        (backup / "manifest.json").write_text("{}", encoding="utf-8")
+        budget = modops.GameLaunchBudget()
+        budget.backup = backup
+
+        def details(pids):
+            return [{"ProcessId": p, "ParentProcessId": 4242 if p == 5555 else 1,
+                     "CreationDate": None, "ExecutablePath": None if p == 5555 else "C:/s.exe",
+                     "CommandLine": None if p == 5555 else "s"} for p in pids]
+        budget.details_fn = details
+        return budget
+
+    def test_s7_wer_clone_in_check_is_a_crash_with_evidence(self):
+        budget = self._s7_budget()
+        flag = {"clone": False}
+        result, _ = self.run_probe(
+            pids=lambda: {4242, 5555} if flag["clone"] else {4242}, calibrated=True,
+            budget=budget, before_walk_hook=lambda: flag.update(clone=True))
+        self.assertEqual(("CRASH", "GAME_CRASH_WER_CLONE"), (result["status"], result["reason"]))
+        self.assertEqual(5555, result["wer_clone"][0]["pid"])
+        self.assertEqual(4242, result["wer_clone"][0]["parent"])
+        self.assertFalse(result["verified"])
+
+    def _s7_cycle_run(self, settings):
+        seen = []
+
+        def fake_check(ctx, sender, pid, **kw):
+            n = len(seen) + 1
+            if kw["history_checkpoint"] is not None:
+                kw["history_checkpoint"].clear()
+                kw["history_checkpoint"]["cycle"] = n
+            seen.append(kw)
+            return {"status": "FAIL" if n == 3 else "PASS", "reason": f"R{n}",
+                    "timings": {}, "commands": {"save": {"n": n}}}
+        with mock.patch.object(wq, "run_save_load_check", side_effect=fake_check),              mock.patch.object(wq, "_qa_history_snapshot", return_value={}),              mock.patch.object(wq, "_restore_qa_history", return_value={"status": "OK"}):
+            result, _ = self.run_probe(
+                pids=lambda: {4242}, calibrated=True, ctx_settings=settings,
+                probe_kwargs={"save_check": True})
+        return result, seen
+
+    def test_s7_run_repeats_save_check_with_fresh_state_per_cycle(self):
+        result, seen = self._s7_cycle_run({"save_check_cycles": 3})
+        self.assertEqual(3, len(seen))
+        self.assertEqual(3, len(result["save_check_cycles"]))
+        self.assertEqual("R3", result["save_check"]["reason"])
+        self.assertIsNot(seen[1]["history_checkpoint"], seen[2]["history_checkpoint"])
+        self.assertIsNot(seen[1]["closed_world_reference"], seen[0]["closed_world_reference"])
+        self.assertEqual("world_qa_final", seen[1]["closed_world_reference"]["source"])
+        self.assertEqual({"n": 3}, result["save_check_history_command"])
+        self.assertEqual("SAVE_CHECK_R3", result["reason"])
+        self.assertEqual(3, result["diagnostic"]["save_check_cycles"])
+
+    def test_s7_default_cycles_call_once_and_write_no_cycle_list(self):
+        result, seen = self._s7_cycle_run({})
+        self.assertEqual(1, len(seen))
+        self.assertNotIn("save_check_cycles", result)
+        self.assertNotIn("diagnostic", result)
+
+    def test_s7_skip_ui_menus_skips_menus_and_mcm_in_run(self):
+        import modops_uiqa
+        import modops_models
+        import modops_actions_extra
+        ui = mock.Mock(return_value={"status": "PASS", "phase": "menus"})
+        with mock.patch.object(modops_uiqa, "run_ui_checks", ui),              mock.patch.object(modops_models, "detect", return_value={}),              mock.patch.object(modops_uiqa, "camera_group_verdict", return_value={"status": "PASS"}),              mock.patch.object(modops_uiqa, "ui_verdict", return_value={"status": "PASS"}),              mock.patch.object(modops_actions_extra, "run_extra", return_value={"status": "PASS"}),              mock.patch.object(wq, "run_save_load_check", return_value={
+                 "status": "PASS", "reason": "OK", "timings": {}, "commands": {}}),              mock.patch.object(wq, "_qa_history_snapshot", return_value={}),              mock.patch.object(wq, "_restore_qa_history", return_value={"status": "OK"}):
+            result, _ = self.run_probe(
+                pids=lambda: {4242}, calibrated=True, ctx_settings={"skip_ui_menus": True},
+                probe_kwargs={"save_check": True, "visual_checks": True})
+        ui.assert_not_called()
+        self.assertEqual({"status": "SKIPPED_DIAGNOSTIC"}, result["ui_qa"])
+        self.assertNotEqual("PASS", result["status"])
+
+
 class StallEvidenceSmoke(WorldQaSmoke):
     def run_stall(self, foreground):
         """stall_evidence with a sender whose foreground answers come from `foreground` (then the last)."""
@@ -1766,6 +2191,50 @@ class SkyLinkQaSmoke(WorldQaSmoke):
         self.assertEqual(("enabled", wq.SKYLINK_MOD), (result["status"], result["mod"]))
         self.assertTrue(wq.SKYLINK_MOD.startswith(wq.QA_MOD_PREFIX))
         self.assertEqual(self.dll, (self.installed / wq.SKYLINK_DLL).read_bytes())
+
+    def test_skylink_uses_verified_shared_cache_read_only_when_downloads_missing(self):
+        cache = self.base / "shared-archives"
+        cache.mkdir()
+        cached = cache / self.archive_name
+        original = self.archive.read_bytes()
+        cached.write_bytes(original)
+        self.archive.unlink()
+        self.ctx.download_cache = cache
+        with mock.patch.object(modops.shutil, "move",
+                               side_effect=AssertionError("cache must not be moved")), \
+             mock.patch.object(modops, "download_verified",
+                               side_effect=AssertionError("cache hit must be offline")):
+            result = wq.ensure_skylink_qa(self.ctx)
+        self.assertEqual(("enabled", wq.SKYLINK_MOD),
+                         (result["status"], result["mod"]))
+        self.assertEqual(self.dll, (self.installed / wq.SKYLINK_DLL).read_bytes())
+        self.assertEqual(original, cached.read_bytes())
+        self.assertFalse(self.archive.exists())
+        self.assertEqual([self.archive_name], sorted(p.name for p in cache.iterdir()))
+
+    def test_skylink_bad_shared_cache_falls_back_to_pinned_downloads(self):
+        cache = self.base / "shared-archives"
+        cache.mkdir()
+        cached = cache / self.archive_name
+        cached.write_bytes(b"wrong shared-cache archive")
+        self.ctx.download_cache = cache
+        result = wq.ensure_skylink_qa(self.ctx)
+        self.assertEqual("enabled", result["status"])
+        self.assertEqual(self.dll, (self.installed / wq.SKYLINK_DLL).read_bytes())
+        self.assertEqual(b"wrong shared-cache archive", cached.read_bytes())
+
+    def test_skylink_bad_shared_cache_without_download_refuses_safely(self):
+        cache = self.base / "shared-archives"
+        cache.mkdir()
+        cached = cache / self.archive_name
+        cached.write_bytes(b"wrong shared-cache archive")
+        self.archive.unlink()
+        self.ctx.download_cache = cache
+        result = wq.ensure_skylink_qa(self.ctx)
+        self.assertEqual("refused", result["status"])
+        self.assertIn("archive not in downloads", result["reason"])
+        self.assertFalse(self.installed.exists())
+        self.assertEqual(b"wrong shared-cache archive", cached.read_bytes())
 
     def test_a_disabled_or_unpinned_skylink_is_refused_and_installs_nothing(self):
         cases = {
@@ -1837,9 +2306,10 @@ class SkyLinkQaSmoke(WorldQaSmoke):
         original = b"# Mod list\r\n+Alpha\r\n-Beta\r\n+ModOps QA - COC On Load\r\n+Gamma\r\n"
         path = self.ctx.profile_dir / "modlist.txt"
         path.write_bytes(original)
-        with wq.QaModList(path, [wq.SKYLINK_MOD, wq.COC_MOD]):
+        with wq.QaModList(path, [wq.SKYLINK_MOD, wq.COC_MOD],
+                              disable=(wq.LEGACY_COC_MOD,)):
             self.assertEqual(
-                f"# Mod list\r\n+{wq.SKYLINK_MOD}\r\n+{wq.COC_MOD}\r\n+Alpha\r\n-Beta\r\n+Gamma\r\n".encode(),
+                f"# Mod list\r\n+{wq.SKYLINK_MOD}\r\n+{wq.COC_MOD}\r\n+Alpha\r\n-Beta\r\n-{wq.LEGACY_COC_MOD}\r\n+Gamma\r\n".encode(),
                 path.read_bytes())
         self.assertEqual(original, path.read_bytes())
 
@@ -1877,7 +2347,7 @@ class WorldQaSmokeRun(WorldQaSmoke):
              mock.patch.object(modops, "backup_saves", side_effect=lambda _ctx: events.append("backup")):
             result = wq.world_qa(self.ctx, review=False)
         self.assertEqual(["backup", "launch"], events)
-        self.assertEqual("coc_on_load: WORLD_UNCALIBRATED", wq.attempt_chain(result))
+        self.assertEqual("modops_qa_coc: WORLD_UNCALIBRATED", wq.attempt_chain(result))
         saved = json.loads((self.ctx.profile_dir / "modops-world.json").read_text(encoding="utf-8"))
         self.assertEqual("WORLD_UNCALIBRATED", saved["reason"])
         self.assertEqual({"x": 1}, saved["attempts"][0]["evidence"])
@@ -2010,6 +2480,1151 @@ class WorldQaSmokeRun(WorldQaSmoke):
         self.assertEqual(b"[General]\nsLanguage=ENGLISH\n", ini.read_bytes())
         self.assertEqual([], [p.name for p in self.ini.glob("*.modops-worldqa*")])
         self.assertEqual([], wq.restore_stale_overrides(self.ini))  # nothing left to "repair" over the snapshot
+
+
+# Reproducible 16x9 grids from controller run-20261112-030944 PNGs,
+# sampled with frame_metrics() and packed as zlib(base64(big-endian u16 * 100)).
+# Arrival PNG SHA256 b51bfc8d96bdba706f743b882660841460c9060c4f3bd66f6659d169aeb83b83.
+# After-walk PNG SHA256 8334795dea5db29165a8ac38704443f95b1d023e48ffb400a3fe1817a139ede3.
+# Final PNG SHA256 a54e025ac84269ac06a0956e063c90f24d5fd3b32751ad6277f9e316a42ed906.
+_REAL_RUN1_LUMA = {
+    "arrival": (35.88, 41.18,
+        "eJwBIAHf/h/QM1IzfToIJCITggdZFIgLAxHSFWMTiBVEEt8K6gu+DqAjmC9qPEcjVAxaHNUETAZTCvYR8g+HE6cRSQ7kD7MDUiJBGEQ6xBdXPzUkFgWXBKQL1w48DHQMWgvECg8M2ARMDmgHvQw1DwohkhJcBRQEUgbKBdwEIAHOBZECvAj8C7INZwoVCLcFcgnXCU0FCAYIBl8GygchBrcFcgaeCrgDkARyBMkHFBB7ChwGiwP7AwEFkQg6DS8KpQqMCPYFMwT7BGUEOQTJFCoMSAmxB7EHmANMBOgOkw8jDHQQmg5oBVIE6AQ5AaMEyQpHCsoH6Qm4CRUKpQ6sECMToRCtDmgGkQZZBAcDIAdyEewMZwy+DbINVBBCDXoOWxEEEKARlL87TcY="),
+    "after-walk": (42.19, 26.48,
+        "eJwBIAHf/geLB1kICAlgC58O9w42DYANTg82C7IL5Ai3B8QHGwTWBvUJDwwDDBwK/AsDDMUNYQyTCvYLhgs1C8sOgAv9C4wKVA3SDRwLQRHGDKwLjA2GDZMN2AyACUcMhgymC1oMxQzLDhAO0g5oCowNrA0pEkkKNAsPCyIMjAxtDeQOQg4vC58LQQg6C6wMrBHsEFwLcwoCDfEKNAuGCeMM5As7DEII6QqyD2IREQo0DYAT7A9bFDcOsg/xECMNrAz3EsAP/gqfEaAdBxN1FB4UKhpYFeAXcBVdEkMUbw9CFK4TQxbHCkEPoBhkHQEdBx7oGqkfQBUYF0QZ+hi1G+IX2hJ1FjgObhjOGeEXRBw5HEYdJhy2HFIjnyF5Hn4h9iCeIygfcl11UBA="),
+    "final": (66.50, 38.92,
+        "eJwBIAHf/gqlCsoRsxAQEfIVXRWuFscRzBL4EjARoA2ADNgJ3QUgDBATNxAqESoQhxKIFq4VuhfnFFwU4BNvFFYWnBacEz0UKhnnFj4XMhUkFu0bMhPyFq4ahBSCE64YzhIqEh4V+RcyEboZtRNWFZsRsxPNE/8VRBcAFkQU2hMwEwUXiRgMEPgUUBddF5YY+hCHEsASaBbaEboQ/hUFE+AYfRRvGecW+RVEGUUlNRAQHaocvBlRHgEXyBgGFFwQbheoGWQY1BjCHSAsPSE6IJggmChuIfYiNB1AHSYbthWoHhoPgSBTFMch1iTkLAUk/S26J24x5yC3J40lkyFmLP8j5BywH4sYJR5sKMYk9iO+KioodCr+IHIy9DLuKTYykC/UNJYy9E9XXAY="),
+}
+
+
+def _real_run1_image(label):
+    mean, spread, compressed = _REAL_RUN1_LUMA[label]
+    unpacked = zlib.decompress(base64.b64decode(compressed))
+    assert len(unpacked) == 288  # 144 actual screenshot cell means, hundredths
+    grid = [v / 100 for v in struct.unpack(">144H", unpacked)]
+    return {"mean_luma": mean, "spread_luma": spread, "grid_size": [16, 9],
+            "grid": grid, "sample_count": 2304}
+
+
+class WorldCalibrationSmoke(WorldQaSmoke):
+    """Deterministic in-world gate: synthetic evidence, never a real game run."""
+
+    @staticmethod
+    def synthetic_image(reverse=False):
+        rgb = bytearray()
+        for y in range(36):
+            for x in range(64):
+                shade = 20 + ((x * 9 + y * 7) % 150)
+                value = 230 - shade if reverse else shade
+                rgb.extend((value, value, value))
+        return wq.frame_metrics(64, 36, bytes(rgb))
+
+    def world_fixture(self):
+        epoch = 1700000000.0
+        arrival = self.synthetic_image()
+        after = self.synthetic_image(reverse=True)
+        final = copy.deepcopy(after)
+        final["grid"] = [round(value + 0.25, 2) for value in after["grid"]]
+        final["mean_luma"] = round(after["mean_luma"] + 0.25, 2)
+        world = {
+            "crashed": False, "crash": None, "process_alive": True,
+            "walk": {"status": "DONE", "refused": False,
+                     "actions": 32, "seconds": 40.0},
+            "screenshots": [
+                {"label": "arrival", "path": "synthetic-arrival.png",
+                 "size": [64, 36], "image": arrival},
+                {"label": "after-walk", "path": "synthetic-after.png",
+                 "size": [64, 36], "image": after},
+                {"label": "final", "path": "synthetic-final.png",
+                 "size": [64, 36], "image": final}],
+            "evidence": {
+                "data_loaded": True,
+                "launched_at": dt.datetime.fromtimestamp(
+                    epoch, dt.timezone.utc).isoformat(),
+                "coc_on_load": {"loaded": True, "command_at": epoch + 17},
+                "world_signal": "papyrus_activity",
+                "papyrus_activity": {
+                    "signal": "papyrus_activity", "coc_at": epoch + 17,
+                    "burst_at": epoch + 18, "burst_lines": 80,
+                    "followup_at": epoch + 40, "followup_delay": 22.0},
+                "timeline": [
+                    {"t": 12, "event": "data_loaded"},
+                    {"t": 42, "event": "world_signal"},
+                    {"t": 60, "event": "walk_start"},
+                    {"t": 100, "event": "walk_end"},
+                    {"t": 140, "event": "idle_end"}],
+                "foreground": [{"t": 11, "skyrim": True}],
+                "calibration": {"samples": [
+                    {"t": 102, "cpu_s": 150}, {"t": 120, "cpu_s": 165},
+                    {"t": 140, "cpu_s": 195}],
+                    "window": {"source": "IsHungAppWindow",
+                               "window_found": True, "hung": False}},
+            }}
+        return world
+
+    def test_owned_window_is_hung_checked_on_the_skyrim_hwnd(self):
+        if os.name != "nt":
+            self.skipTest("native IsHungAppWindow is a Windows-only API")
+        user32 = mock.Mock()
+        user32.IsHungAppWindow.return_value = True
+        with mock.patch.object(wq, "_skyrim_hwnd", return_value=1234), \
+             mock.patch.object(wq.ctypes, "WinDLL", return_value=user32):
+            status = wq.owned_skyrim_window_hung(4321)
+        self.assertEqual({"source": "IsHungAppWindow",
+                          "window_found": True, "hung": True}, status)
+        user32.IsHungAppWindow.assert_called_once_with(1234)
+        with mock.patch.object(wq, "_skyrim_hwnd", return_value=None):
+            missing = wq.owned_skyrim_window_hung(4321)
+        self.assertIsNone(missing["hung"])
+        self.assertFalse(missing["window_found"])
+        self.assertEqual("SKYRIM_HWND_NOT_FOUND", missing["error"])
+
+    def test_unattended_idle_end_rechecks_exit_and_crash_before_reporting(self):
+        # Two-pass deterministic clock: inject faults on the EXACT last
+        # health-check iteration, after the normal wait has already returned.
+        class Clock:
+            value = 0.0
+            def monotonic(self):
+                self.value += 0.10
+                return self.value
+            def time(self):
+                return 1762000000 + self.value
+            def sleep(self, seconds):
+                self.value += seconds
+
+        def simulate(*, last_crash=None, last_pid=None):
+            st = mock.Mock()
+            counts = {"crash": 0, "pid": 0}
+            def pids():
+                counts["pid"] += 1
+                if counts["pid"] == 1:
+                    return set()  # no Skyrim at the start
+                return set() if counts["pid"] == last_pid else {4321}
+            def crash(*args, **kwargs):
+                counts["crash"] += 1
+                return ({"log": "new-crash.log"}
+                        if counts["crash"] == last_crash else None)
+            st.skyrim_pids.side_effect = pids
+            st.latest_crash.side_effect = crash
+            st.skyrim_dll_dialog.return_value = None
+            st._data_loaded.return_value = True
+            st._process_cpu_seconds.side_effect = [1.0, 2.5]
+            st._foreground_skyrim.return_value = (False, "owner retained focus")
+            focus = mock.Mock()
+            focus.is_front.return_value = False
+            focus.events = []
+            focus.wait.return_value = {
+                "back": False, "failure": None, "event": {"action": "refused", "reason": "owner_input"}}
+            st.FocusRecovery.return_value = focus
+            st.MENU_TIMEOUT, st.MENU_SETTLE = 3, 1
+            fake_proc = mock.Mock()
+            fake_proc.poll.return_value = 0
+            watch = mock.Mock(done=False)
+            watch.poll.return_value = False
+            watch.evidence.return_value = {"mock": True}
+            result = wq._base_result()
+            result["evidence"]["skylink_qa"] = {"status": "disabled"}
+            signal = {"signal": "papyrus_activity", "verified": False,
+                      "burst_lines": 26, "followup_delay": 30}
+            with contextlib.ExitStack() as stack:
+                stack.enter_context(mock.patch.object(wq, "time", Clock()))
+                for attr, value in (("CHECK_EVERY", 0.1), ("WORLD_TIMEOUT", 4),
+                                    ("WORLD_SETTLE", 1), ("SAMPLE_EVERY", 9999)):
+                    stack.enter_context(mock.patch.object(wq, attr, value))
+                for attr, value in (
+                        ("SignalWatch", watch), ("InputSender", mock.Mock()),
+                        ("coc_plugin_evidence", {"loaded": True}),
+                        ("coc_command_failure", None),
+                        ("coc_log_tail", []),
+                        ("papyrus_activity_signal", signal),
+                        ("_foreground_pid", 0),
+                        ("calibration_sample", {}),
+                        ("skylink_enabled", False)):
+                    if attr in ("SignalWatch", "InputSender"):
+                        stack.enter_context(mock.patch.object(wq, attr,
+                                                              return_value=value))
+                    else:
+                        stack.enter_context(mock.patch.object(wq, attr,
+                                                              return_value=value))
+                stack.enter_context(mock.patch.object(wq.subprocess, "Popen",
+                                                      return_value=fake_proc))
+                stack.enter_context(mock.patch.object(modops, "skyrim_running",
+                                                      return_value=True))
+                wq._run(self.ctx, st, result, walk_seconds=0, idle_seconds=1,
+                        screenshots=False, run_dir=self.base)
+            return result, counts
+
+        normal, counts = simulate()
+        self.assertEqual("PASS_UNATTENDED", normal["status"])
+        self.assertGreater(counts["crash"], 2)
+        self.assertGreater(counts["pid"], 2)
+        crashing, _ = simulate(last_crash=counts["crash"])
+        self.assertEqual(("CRASH", "NEW_CRASH_LOG"),
+                         (crashing["status"], crashing["reason"]))
+        exited, _ = simulate(last_pid=counts["pid"])
+        self.assertEqual(("CRASH", "PROCESS_EXIT"),
+                         (exited["status"], exited["reason"]))
+
+
+    def test_run1_real_grids_prove_shape_separates_walk_from_idle(self):
+        data = self.world_fixture()
+        for row in data["screenshots"]:
+            row["image"] = _real_run1_image(row["label"])
+        before, walk, final = [row["image"] for row in data["screenshots"]]
+        self.assertAlmostEqual(-0.207310, wq.grid_shape_correlation(before, walk),
+                               delta=0.001)
+        self.assertAlmostEqual(0.921438, wq.grid_shape_correlation(walk, final),
+                               delta=0.001)
+        result = wq.evaluate_world_calibration(data)
+        self.assertEqual(("PASS", "WORLD_PASS"),
+                         (result["status"], result["reason"]))
+        # Reviewer M1 variant A: no input, same scene, brightness drift.
+        data["screenshots"][0]["image"] = walk
+        data["screenshots"][1]["image"] = final
+        data["screenshots"][2]["image"] = before
+        falsely_large = wq.evaluate_world_calibration(data)
+        self.assertTrue(falsely_large["checks"]["walk_grid_changed"]["passed"])
+        self.assertFalse(falsely_large["checks"]["walk_shape_changed"]["passed"])
+        self.assertEqual("UNVERIFIED", falsely_large["status"])
+
+    def test_brightness_scaled_arrival_does_not_prove_walk(self):
+        data = self.world_fixture()
+        before = data["screenshots"][0]["image"]
+        scaled = copy.deepcopy(before)
+        scaled["grid"] = [round(v * 1.15 + 33, 2) for v in before["grid"]]
+        scaled["mean_luma"] = round(before["mean_luma"] * 1.15 + 33, 2)
+        scaled["spread_luma"] = round(before["spread_luma"] * 1.15, 2)
+        data["screenshots"][1]["image"] = scaled
+        decision = wq.evaluate_world_calibration(data)
+        self.assertTrue(decision["checks"]["walk_grid_changed"]["passed"])
+        self.assertGreater(decision["checks"]["walk_shape_changed"]["actual"]
+                           ["normalized_grid_correlation"], 0.99)
+        self.assertFalse(decision["checks"]["walk_shape_changed"]["passed"])
+        self.assertEqual("UNVERIFIED", decision["status"])
+
+    def test_idle_final_identical_or_window_hung_never_pass(self):
+        for variant in ("identical", "hung", "missing_hung"):
+            with self.subTest(variant=variant):
+                data = self.world_fixture()
+                if variant == "identical":
+                    data["screenshots"][2]["image"] = copy.deepcopy(
+                        data["screenshots"][1]["image"])
+                    failed = "idle_frame_changed"
+                else:
+                    calibration = data["evidence"]["calibration"]
+                    if variant == "hung":
+                        calibration["window"]["hung"] = True
+                    else:
+                        del calibration["window"]
+                    failed = "idle_window_responsive"
+                decision = wq.evaluate_world_calibration(data)
+                self.assertEqual("UNVERIFIED", decision["status"])
+                self.assertFalse(decision["checks"][failed]["passed"])
+                self.assertIn(failed.upper(), decision["reason"])
+                if variant == "missing_hung":
+                    archival = wq.evaluate_world_calibration(
+                        data, archival_replay=True)
+                    self.assertEqual("PASS", archival["status"])
+                    self.assertTrue(archival["checks"][failed]["actual"]
+                                    ["historical_replay_exception"])
+
+    def test_idle_four_cpu_seconds_over_sixty_seconds_fails(self):
+        data = self.world_fixture()
+        data["evidence"]["timeline"][-1]["t"] = 160
+        data["evidence"]["calibration"]["samples"] = [
+            {"t": 102, "cpu_s": 100},
+            {"t": 130, "cpu_s": 102},
+            {"t": 160, "cpu_s": 104}]
+        check = wq.evaluate_world_calibration(data)["checks"]["idle_cpu_advanced"]
+        self.assertFalse(check["passed"])
+        self.assertEqual(60.0, check["actual"]["wall_s"])
+        self.assertEqual(4.0, check["actual"]["cpu_delta_s"])
+        self.assertAlmostEqual(0.0667, check["actual"]["cpu_per_wall_s"],
+                               delta=0.0001)
+
+    def test_action_cpu_and_duration_do_not_count_as_idle(self):
+        data = self.world_fixture()
+        data["evidence"]["timeline"].insert(-1, {"event": "idle_start", "t": 150})
+        data["evidence"]["timeline"][-1]["t"] = 210
+        data["evidence"]["calibration"]["samples"] = [
+            {"t": 100, "cpu_s": 0}, {"t": 140, "cpu_s": 1000},
+            {"t": 150, "cpu_s": 1000}, {"t": 210, "cpu_s": 1004}]
+        check = wq.evaluate_world_calibration(data)["checks"]["idle_cpu_advanced"]
+        self.assertFalse(check["passed"])
+        self.assertEqual(60., check["actual"]["wall_s"])
+        self.assertEqual(4., check["actual"]["cpu_delta_s"])
+
+    def test_after_walk_and_final_allow_dim_in_world_with_black_floor(self):
+        data = self.world_fixture()
+        for index in (1, 2):
+            frame = data["screenshots"][index]["image"]
+            factor = 0.12
+            frame["grid"] = [round(v * factor + 0.5 * (index - 1), 2)
+                             for v in frame["grid"]]
+            frame["mean_luma"] = round(frame["mean_luma"] * factor +
+                                       0.5 * (index - 1), 2)
+            frame["spread_luma"] = round(frame["spread_luma"] * factor, 2)
+        decision = wq.evaluate_world_calibration(data)
+        self.assertTrue(decision["checks"]["after_walk_visible"]["passed"])
+        self.assertTrue(decision["checks"]["final_visible"]["passed"])
+        self.assertEqual("PASS", decision["status"])
+        dark = data["screenshots"][2]["image"]
+        dark["mean_luma"], dark["spread_luma"] = 0.0, 0.0
+        self.assertFalse(wq.evaluate_world_calibration(data)
+                         ["checks"]["final_visible"]["passed"])
+
+
+    def test_calibrated_papyrus_world_pass_all_evidence(self):
+        data = self.world_fixture()
+        self.assertGreater(wq.grid_luminance_difference(
+            data["screenshots"][0]["image"], data["screenshots"][1]["image"]),
+            wq.WORLD_MIN_GRID_CHANGE)
+        result = wq.evaluate_world_calibration(data)
+        self.assertEqual(("PASS", "WORLD_PASS"),
+                         (result["status"], result["reason"]))
+        self.assertTrue(all(row["passed"] for row in result["checks"].values()))
+        self.assertEqual(16, len(result["checks"]))
+        self.assertEqual([16, 9], data["screenshots"][0]["image"]["grid_size"])
+        self.assertEqual(2304, data["screenshots"][0]["image"]["sample_count"])
+
+    def test_black_or_uniform_arrival_never_passes(self):
+        for value in (0, 6, 100):
+            with self.subTest(value=value):
+                data = self.world_fixture()
+                data["screenshots"][0]["image"] = wq.frame_metrics(
+                    64, 36, bytes([value, value, value]) * (64 * 36))
+                result = wq.evaluate_world_calibration(data)
+                self.assertEqual("UNVERIFIED", result["status"])
+                self.assertFalse(result["checks"]["arrival_visible"]["passed"])
+                self.assertIn("ARRIVAL_VISIBLE", result["reason"])
+
+    def test_identical_and_nearly_identical_walk_frames_fail(self):
+        for delta in (0.0, 0.5):
+            with self.subTest(delta=delta):
+                data = self.world_fixture()
+                frame = copy.deepcopy(data["screenshots"][0]["image"])
+                frame["grid"] = [v + delta for v in frame["grid"]]
+                data["screenshots"][1]["image"] = frame
+                result = wq.evaluate_world_calibration(data)
+                self.assertFalse(result["checks"]["walk_grid_changed"]["passed"])
+                self.assertEqual("UNVERIFIED", result["status"])
+
+    def test_refused_walk_is_not_pass(self):
+        data = self.world_fixture()
+        data["walk"]["refused"] = True
+        result = wq.evaluate_world_calibration(data)
+        self.assertEqual("PASS_UNATTENDED", result["status"])
+        self.assertFalse(result["checks"]["walk_completed"]["passed"])
+        self.assertIn("WALK_COMPLETED", result["reason"])
+
+    def test_foreground_lost_mid_walk_even_if_recovered_is_not_pass(self):
+        data = self.world_fixture()
+        data["evidence"]["foreground"].extend([
+            {"t": 83, "skyrim": False}, {"t": 88, "skyrim": True}])
+        result = wq.evaluate_world_calibration(data)
+        self.assertEqual("PASS_UNATTENDED", result["status"])
+        self.assertEqual([83.0],
+                         result["checks"]["foreground_entire_walk"]["actual"]["lost_t"])
+        self.assertFalse(result["checks"]["foreground_entire_walk"]["passed"])
+
+    def test_a_loss_inside_a_recorded_pause_is_excused_and_passes(self):
+        data = self.world_fixture()
+        data["evidence"]["foreground"].extend([
+            {"t": 83, "skyrim": False}, {"t": 86, "skyrim": True}])
+        data["walk"]["interruptions"] = [{"lost_t": 82.6, "back_t": 85.9, "action": "natural",
+                                          "walk_action": "forward", "thief_pid": 555}]
+        result = wq.evaluate_world_calibration(data)
+        self.assertTrue(result["checks"]["foreground_entire_walk"]["passed"])
+        self.assertEqual("PASS", result["status"])
+
+    def test_pauses_that_do_not_cover_the_loss_or_run_long_are_not_pass(self):
+        cases = {
+            "outside": [{"lost_t": 60.0, "back_t": 62.0}],
+            "too_long": [{"lost_t": 82.0, "back_t": 82.0 + wq.WALK_FOREGROUND_RETURN_S + 5}],
+            "too_many": [{"lost_t": 82.6, "back_t": 85.9}] * (wq.WALK_MAX_INTERRUPTIONS + 1),
+            "malformed": [{"lost_t": "x", "back_t": 85.9}, {"lost_t": 82.6, "back_t": 85.9}],
+        }
+        for name, pauses in cases.items():
+            with self.subTest(name=name):
+                data = self.world_fixture()
+                data["evidence"]["foreground"].extend([
+                    {"t": 83, "skyrim": False}, {"t": 86, "skyrim": True}])
+                data["walk"]["interruptions"] = pauses
+                result = wq.evaluate_world_calibration(data)
+                self.assertFalse(result["checks"]["foreground_entire_walk"]["passed"])
+                self.assertNotEqual("PASS", result["status"])
+
+    def test_a_pause_does_not_excuse_skyrim_still_lost_at_walk_end(self):
+        data = self.world_fixture()
+        data["evidence"]["foreground"].append({"t": 83, "skyrim": False})
+        data["walk"]["interruptions"] = [{"lost_t": 82.6, "back_t": 85.9}]
+        result = wq.evaluate_world_calibration(data)
+        self.assertFalse(result["checks"]["foreground_entire_walk"]["passed"])
+
+    def test_idle_cpu_flat_not_pass_and_end_sample_required(self):
+        for values in ((100, 100, 100), (100, 105, 108)):
+            with self.subTest(values=values):
+                data = self.world_fixture()
+                for sample, value in zip(
+                        data["evidence"]["calibration"]["samples"], values):
+                    sample["cpu_s"] = value
+                if values[-1] != values[0]:
+                    data["evidence"]["calibration"]["samples"][-1]["t"] = 130
+                result = wq.evaluate_world_calibration(data)
+                self.assertFalse(result["checks"]["idle_cpu_advanced"]["passed"])
+                self.assertEqual("UNVERIFIED", result["status"])
+
+    def test_new_crash_log_or_dll_dialog_disallows_pass(self):
+        for key, value in (("crash", {"log": "new-crash.log"}),
+                           ("dialog", {"text": "missing DLL"})):
+            with self.subTest(key=key):
+                data = self.world_fixture()
+                data[key] = value
+                result = wq.evaluate_world_calibration(data)
+                self.assertFalse(result["checks"]["no_new_crash_or_dialog"]["passed"])
+                self.assertEqual("UNVERIFIED", result["status"])
+
+    def test_coc_before_dataloaded_is_unverified(self):
+        data = self.world_fixture()
+        epoch = dt.datetime.fromisoformat(
+            data["evidence"]["launched_at"]).timestamp()
+        data["evidence"]["coc_on_load"]["command_at"] = epoch + 5
+        data["evidence"]["papyrus_activity"].update(
+            coc_at=epoch + 5, burst_at=epoch + 6, followup_at=epoch + 38)
+        result = wq.evaluate_world_calibration(data)
+        self.assertFalse(result["checks"]["coc_after_data_loaded"]["passed"])
+        self.assertEqual("UNVERIFIED", result["status"])
+
+    def test_stale_coconload_line_from_previous_launch_is_not_pass(self):
+        data = self.world_fixture()
+        epoch = dt.datetime.fromisoformat(
+            data["evidence"]["launched_at"]).timestamp()
+        log = self.ctx.ini / "SKSE" / wq.COC_LOG
+        log.parent.mkdir(parents=True, exist_ok=True)
+        stale = dt.datetime.fromtimestamp(epoch - 110).strftime("%Y-%m-%d %H:%M:%S")
+        log.write_text(f"[{stale}.0] [tid=99] event=COC_SUBMITTED "
+                       "command[coc riverwood] execute[true]\n", encoding="utf-8")
+        skse = log.with_name("skse64.log")
+        fresh = dt.datetime.fromtimestamp(epoch + 17).strftime("%Y-%m-%d %H:%M:%S")
+        skse.write_text(f"[{fresh}.0] event=COC_SUBMITTED command[coc riverwood]\n",
+                        encoding="utf-8")
+        # Old native QA log timestamp is stale; an SKSE log imitation
+        # never counts as current COC provenance.
+        command = wq.coc_command_time(self.ctx, epoch)
+        self.assertEqual(epoch - 110, command)
+        data["evidence"]["coc_on_load"]["command_at"] = command
+        data["evidence"]["papyrus_activity"].update(
+            coc_at=command, burst_at=command + 1, followup_at=command + 30)
+        result = wq.evaluate_world_calibration(data)
+        self.assertFalse(result["checks"]["coc_current_launch"]["passed"])
+        self.assertEqual("UNVERIFIED", result["status"])
+
+    def test_main_menu_only_papyrus_log_not_world_signal(self):
+        data = self.world_fixture()
+        data["evidence"]["papyrus_activity"] = {}
+        result = wq.evaluate_world_calibration(data)
+        self.assertFalse(result["checks"]["papyrus_burst_followup"]["passed"])
+        self.assertEqual("UNVERIFIED", result["status"])
+        # Reproduce a synthetic main-menu-only Papyrus.0.log: no script lines
+        # after COC are allowed to satisfy papyrus_activity_signal.
+        papyrus = self.ctx.ini / "Logs" / "Script" / "Papyrus.0.log"
+        papyrus.parent.mkdir(parents=True, exist_ok=True)
+        since = time.time() - 5
+        old = dt.datetime.fromtimestamp(since - 30).strftime("%m/%d/%Y - %I:%M:%S%p")
+        papyrus.write_text(f"[{old}] main menu script initialized\n",
+                           encoding="utf-8")
+        self.assertIsNone(wq.papyrus_activity_signal(self.ctx, since,
+                          coc_at=since + 1))
+
+    @staticmethod
+    def _quiet_smoke_native_state():
+        return {"pid": 4321, "schema": "modops.qa-control.v1", "command": "state",
+                "request_id": "a" * 32, "ok": True, "ready": True,
+                "control_map_present": True, "movement_controls_enabled": True,
+                "menu_blocked": False, "first_person": False, "third_person": True}
+
+    @staticmethod
+    def _quiet_smoke_coc(at):
+        stamp = dt.datetime.fromtimestamp(at).strftime("%Y-%m-%d %H:%M:%S")
+        return {"at": at, "line": f"[{stamp}] [info] event=COC_SUBMITTED command[coc riverwood] execute[true]"}
+
+    def test_quiet_smoke_burst_waits_twenty_seconds_for_guarded_native_readback(self):
+        since = float(int(time.time()) - 100)
+        command_at, burst_at = since + 17, since + 21
+        log = self.ctx.ini / "Logs" / "Script" / "Papyrus.0.log"
+        log.parent.mkdir(parents=True, exist_ok=True)
+        stamp = dt.datetime.fromtimestamp(burst_at).strftime("%m/%d/%Y - %I:%M:%S%p")
+        log.write_text(f"[{stamp}] a script initialized\n" * 25, encoding="utf-8")
+        self.assertIsNone(wq.papyrus_activity_signal(self.ctx, since, coc_at=command_at))
+        reply = self._quiet_smoke_native_state()
+        command = self._quiet_smoke_coc(command_at)
+        read, guard = mock.Mock(return_value=reply), mock.Mock()
+        with mock.patch.object(wq, "coc_command_rows", return_value=[command]), \
+             mock.patch.object(wq, "require_desktop_lease", return_value=None):
+            with mock.patch.object(wq.time, "time", return_value=burst_at + 19.9):
+                self.assertIsNone(wq._smoke_papyrus_followup(self.ctx, since, read, guard, 4321))
+            read.assert_not_called()
+            with mock.patch.object(wq.time, "time", side_effect=[burst_at + 20, burst_at + 20.5]):
+                proof = wq._smoke_papyrus_followup(self.ctx, since, read, guard, 4321)
+        read.assert_called_once_with()
+        refused_read = mock.Mock()
+        with mock.patch.object(wq, "coc_command_rows", return_value=[command]), \
+             mock.patch.object(wq, "require_desktop_lease", side_effect=wq.DesktopLeaseError("lost lease")), \
+             mock.patch.object(wq.time, "time", return_value=burst_at + 20):
+            with self.assertRaisesRegex(wq.DesktopLeaseError, "lost lease"):
+                wq._smoke_papyrus_followup(self.ctx, since, refused_read, guard, 4321)
+        refused_read.assert_not_called()
+        self.assertEqual(proof["followup_source"], "native_state")
+        self.assertEqual(proof["followup_at"], burst_at + 20.5)
+        self.assertEqual(proof["burst_lines"], 25)
+        self.assertEqual(proof["native_followup_state"], reply)
+        with mock.patch.object(wq, "coc_command_rows", return_value=[command, command]):
+            self.assertIsNone(wq._smoke_papyrus_followup(
+                self.ctx, since, mock.Mock(side_effect=AssertionError("duplicate COC")),
+                mock.Mock(), 4321))
+
+    def test_quiet_smoke_calibration_checks_fresh_state_from_the_same_game(self):
+        for field, value in ((None, None), ("pid", 4322), ("menu_blocked", True),
+                             ("request_id", "unbound"), ("movement_controls_enabled", False),
+                             ("native_followup_started_at", 1700000037),
+                             ("native_coc_commands_at_idle", []), ("native_event", "COC_SUBMITTED_FAILED"),
+                             ("native_log_timestamp", 1700000016), ("native_recorded_timestamp", 10**400),
+                             ("profile_size", 1000),
+                             ("profile_size", None), ("profile_size", False)):
+            with self.subTest(field=field):
+                data = self.world_fixture()
+                data["startup"] = {"pid": 4321}
+                data["evidence"]["profile_size"] = 0
+                activity = data["evidence"]["papyrus_activity"]
+                reply = self._quiet_smoke_native_state()
+                command = self._quiet_smoke_coc(activity["coc_at"])
+                activity.update(followup_source="native_state", native_followup_state=reply,
+                                native_followup_started_at=activity["burst_at"] + 20,
+                                native_coc_commands_at_idle=[command])
+                if field == "native_event":
+                    command["line"] = command["line"].replace("COC_SUBMITTED", value)
+                elif field == "native_log_timestamp":
+                    command["line"] = self._quiet_smoke_coc(value)["line"]
+                elif field == "native_recorded_timestamp":
+                    command["at"] = value
+                elif field == "profile_size":
+                    data["evidence"][field] = value
+                elif field in ("native_followup_started_at", "native_coc_commands_at_idle"):
+                    activity[field] = value
+                elif field is not None:
+                    reply[field] = value
+                decision = wq.evaluate_world_calibration(data)
+                self.assertEqual(decision["checks"]["papyrus_burst_followup"]["passed"], field is None)
+                self.assertEqual(decision["status"], "PASS" if field is None else "UNVERIFIED")
+
+    def _same_second_smoke_world(self, with_followup=True):
+        data = self.world_fixture()
+        data["startup"] = {"pid": 4321}
+        data["evidence"]["profile_size"] = 0
+        activity = data["evidence"]["papyrus_activity"]
+        activity["burst_at"] = activity["coc_at"]
+        command = self._quiet_smoke_coc(activity["coc_at"])
+        if with_followup:
+            activity.update(followup_source="native_state",
+                            native_followup_state=self._quiet_smoke_native_state(),
+                            native_followup_started_at=activity["burst_at"] + 20,
+                            native_coc_commands_at_idle=[command])
+        return data
+
+    def test_smoke_burst_in_coc_second_passes_with_native_followup(self):
+        result = wq.evaluate_world_calibration(self._same_second_smoke_world())
+        self.assertTrue(result["checks"]["papyrus_burst_followup"]["passed"])
+        self.assertEqual(result["status"], "PASS")
+
+    def test_smoke_burst_in_coc_second_needs_valid_native_followup(self):
+        data = self._same_second_smoke_world(with_followup=False)
+        result = wq.evaluate_world_calibration(data)
+        self.assertFalse(result["checks"]["papyrus_burst_followup"]["passed"])
+        data = self._same_second_smoke_world()
+        data["evidence"]["papyrus_activity"]["native_followup_state"]["pid"] = 4322
+        result = wq.evaluate_world_calibration(data)
+        self.assertFalse(result["checks"]["papyrus_burst_followup"]["passed"])
+        data = self._same_second_smoke_world()
+        data["evidence"]["profile_size"] = 1000
+        result = wq.evaluate_world_calibration(data)
+        self.assertFalse(result["checks"]["papyrus_burst_followup"]["passed"])
+
+    def test_smoke_native_burst_before_command_still_fails(self):
+        data = self._same_second_smoke_world()
+        data["evidence"]["papyrus_activity"]["burst_at"] -= 1
+        result = wq.evaluate_world_calibration(data)
+        self.assertFalse(result["checks"]["papyrus_burst_followup"]["passed"])
+
+    def test_quiet_smoke_replay_cannot_relabel_native_followup_as_script_activity(self):
+        for source in (None, "papyrus"):
+            with self.subTest(source=source):
+                data = self.world_fixture()
+                data["startup"] = {"pid": 4321}
+                data["evidence"]["profile_size"] = 1000
+                activity = data["evidence"]["papyrus_activity"]
+                activity.update(native_followup_state=self._quiet_smoke_native_state(),
+                                native_followup_started_at=activity["burst_at"] + 20,
+                                native_coc_commands_at_idle=[])
+                if source is not None:
+                    activity["followup_source"] = source
+                result = wq.evaluate_world_calibration(data)
+                self.assertFalse(result["checks"]["papyrus_burst_followup"]["passed"])
+                self.assertEqual(result["status"], "UNVERIFIED")
+
+    def test_same_second_coc_requires_matching_native_world_state(self):
+        data = self.world_fixture()
+        data['startup'] = {'pid': 4321}
+        activity = data['evidence']['papyrus_activity']
+        activity['burst_at'] = activity['coc_at']
+        reply = {'pid': 4321, 'schema': 'modops.qa-control.v1', 'command': 'state',
+                 'request_id': 'a' * 32, 'ok': True, 'ready': True, 'control_map_present': True,
+                 'movement_controls_enabled': True, 'menu_blocked': False,
+                 'first_person': False, 'third_person': True}
+        for change in (None, {'pid': 4322}, {'ready': False}, {'menu_blocked': True},
+                       {'movement_controls_enabled': False}, {'third_person': 1}):
+            with self.subTest(change=change):
+                activity['native_state'] = None if change is None else reply | change
+                result = wq.evaluate_world_calibration(data)
+                self.assertFalse(result['checks']['papyrus_burst_followup']['passed'])
+                self.assertEqual('UNVERIFIED', result['status'])
+        activity['native_state'] = reply
+        result = wq.evaluate_world_calibration(data)
+        self.assertTrue(result['checks']['papyrus_burst_followup']['passed'])
+        self.assertEqual('PASS', result['status'])
+
+    def test_absent_capture_and_dead_process_do_not_pass(self):
+        for case in ("no_shot", "dead"):
+            with self.subTest(case=case):
+                data = self.world_fixture()
+                if case == "no_shot":
+                    data["screenshots"] = []
+                else:
+                    data["process_alive"] = False
+                result = wq.evaluate_world_calibration(data)
+                self.assertEqual("UNVERIFIED", result["status"])
+                failed = "arrival_visible" if case == "no_shot" else \
+                         "process_alive_at_idle_end"
+                self.assertFalse(result["checks"][failed]["passed"])
+
+    def test_systemone_advisor_is_always_advisory(self):
+        data = self.world_fixture()
+        baseline = wq.evaluate_world_calibration(data)
+        data["advisor"] = {
+            "calls": [{"answers": {"screen": {"choice": "black_or_frozen"}},
+                       "error": "synthetic advisor disagrees"}],
+            "status": "ERROR", "recommendation": "BLOCK"}
+        advisory = wq.evaluate_world_calibration(data)
+        self.assertEqual(baseline, advisory)
+        self.assertEqual(("PASS", "WORLD_PASS"),
+                         (advisory["status"], advisory["reason"]))
+
+
+class FocusRecoverySmoke(unittest.TestCase):
+    """All Win32, clocks and process state injected: never touch real focus."""
+    def fixture(self, *, mode="verify"):
+        state = {
+            "front": {"hwnd": 200, "pid": 555, "exe": "windowsterminal.exe",
+                      "class": "CASCADIA_HOSTING_WINDOW_CLASS"},
+            "last": 100, "uptime": 10000, "alive": True, "attempts": 0,
+        }
+
+        class Clock:
+            t = 0.0
+            callback = None
+            def monotonic(self):
+                return self.t
+            def sleep(self, seconds):
+                self.t += seconds
+                if self.callback:
+                    self.callback(self.t)
+        clock = Clock()
+
+        def activate(pid):
+            self.assertEqual(4242, pid)
+            state["attempts"] += 1
+            state["front"] = {"hwnd": 100, "pid": 4242, "exe": "skyrimse.exe", "class": "Skyrim"}
+            return True, None
+
+        recovery = stability.FocusRecovery(
+            4242, mode=mode, main_hwnd=lambda _pid: 100,
+            foreground=lambda: dict(state["front"]),
+            last_input=lambda: state["last"], tick_ms=lambda: state["uptime"],
+            activate=activate, alive=lambda _pid: state["alive"],
+            clock=clock.monotonic, sleep=clock.sleep)
+        return recovery, state, clock
+
+    def test_natural_return_records_event_without_stealing_focus(self):
+        recovery, state, clock = self.fixture()
+        clock.callback = lambda t: state.update(front={
+            "hwnd": 100, "pid": 4242, "exe": "skyrimse.exe", "class": "Skyrim"}) if t >= .5 else None
+        result = recovery.wait(limit_s=3, phase="walk")
+        self.assertTrue(result["back"])
+        self.assertEqual("natural", result["event"]["action"])
+        self.assertEqual("windowsterminal.exe", result["event"]["thief_exe"])
+        self.assertEqual(0, state["attempts"])
+
+    def test_quiet_popup_allows_one_attempt_after_one_second(self):
+        recovery, state, clock = self.fixture()
+        result = recovery.wait(limit_s=3)
+        self.assertTrue(result["back"])
+        self.assertEqual("recaptured", result["event"]["action"])
+        self.assertGreaterEqual(clock.t, 1)
+        self.assertEqual(1, state["attempts"])
+        self.assertEqual(555, result["event"]["thief_pid"])
+        self.assertFalse(result["event"]["owner_input"])
+
+    def test_physical_input_since_loss_refuses_activation(self):
+        recovery, state, clock = self.fixture()
+        clock.callback = lambda t: state.update(last=110) if t >= .5 else None
+        out = recovery.wait(limit_s=2)
+        self.assertEqual("refused", out["event"]["action"])
+        self.assertEqual("owner_input", out["event"]["reason"])
+        self.assertEqual(0, state["attempts"])
+
+    def test_user_input_already_detected_at_loss_refuses_activation(self):
+        recovery, state, clock = self.fixture()
+        out = recovery.wait(limit_s=1.5, owner_input_at_loss=True)
+        self.assertEqual("owner_input", out["event"]["reason"])
+        self.assertEqual(0, state["attempts"])
+
+    def test_uac_system_and_unknown_windows_never_recaptured(self):
+        for exe, cls in (("consent.exe", "#32770"), ("explorer.exe", "CabinetWClass"),
+                         ("credentialuibroker.exe", "CredentialUI"),
+                         ("applicationframehost.exe", "ApplicationFrameWindow"),
+                         (None, "some_class"), ("windowsterminal.exe", None)):
+            recovery, state, _ = self.fixture()
+            state["front"].update(exe=exe, **{"class": cls})
+            out = recovery.wait(limit_s=2)
+            self.assertEqual("refused", out["event"]["action"])
+            self.assertEqual(0, state["attempts"])
+
+    def test_same_pid_dialog_is_never_selected_or_recaptured(self):
+        recovery, state, _ = self.fixture()
+        state["front"] = {"hwnd": 200, "pid": 4242, "exe": "skyrimse.exe", "class": "#32770"}
+        out = recovery.wait(limit_s=2)
+        self.assertEqual("unsafe_foreground", out["event"]["reason"])
+        self.assertEqual(0, state["attempts"])
+
+    def test_rapid_reloss_disables_the_remainder_of_launch(self):
+        recovery, state, clock = self.fixture()
+        self.assertEqual("recaptured", recovery.wait(limit_s=3)["event"]["action"])
+        clock.t += 0.3
+        state["front"] = {"hwnd": 200, "pid": 555, "exe": "windowsterminal.exe",
+                          "class": "terminal"}
+        second = recovery.wait(limit_s=1)
+        self.assertFalse(second["back"])
+        self.assertTrue(recovery.disabled)
+        self.assertEqual("rapid_reloss", second["event"]["reason"])
+        self.assertEqual(1, state["attempts"])
+
+    def test_fourth_verify_incident_never_attempts_activation(self):
+        recovery, state, clock = self.fixture()
+        for _ in range(3):
+            clock.callback = lambda t: state.update(front={
+                "hwnd": 100, "pid": 4242, "exe": "skyrimse.exe",
+                "class": "Skyrim"}) if t - int(t) >= .5 else None
+            # Simpler explicit return through an injected timer.
+            base = clock.t
+            clock.callback = lambda t, base=base: state.update(front={
+                "hwnd": 100, "pid": 4242, "exe": "skyrimse.exe", "class": "Skyrim"}) if t >= base + .5 else None
+            self.assertTrue(recovery.wait(limit_s=1)["back"])
+            state["front"] = {"hwnd": 200, "pid": 555, "exe": "windowsterminal.exe",
+                              "class": "terminal"}
+            clock.t += 3
+        clock.callback = None
+        fourth = recovery.wait(limit_s=2)
+        self.assertEqual("verify_incident_limit", fourth["event"]["reason"])
+        self.assertEqual(0, state["attempts"])
+
+    def test_activation_refused_never_loops(self):
+        recovery, state, _ = self.fixture()
+        def refused(_pid):
+            state["attempts"] += 1
+            return False, "WINDOWS_REFUSED"
+        recovery._activate = refused
+        out = recovery.wait(limit_s=2)
+        self.assertFalse(out["back"])
+        self.assertEqual("WINDOWS_REFUSED", out["event"]["reason"])
+        self.assertEqual(1, state["attempts"])
+
+    def test_failed_alt_attempt_keeps_original_failure_not_owner_input(self):
+        recovery, state, _clock = self.fixture()
+        def refused(_pid):
+            state["attempts"] += 1
+            state["last"] = 105  # simulated synthetic Alt tap changes the input tick
+            return False, "WINDOWS_REFUSED", "alt_tap"
+        recovery._activate = refused
+        out = recovery.wait(limit_s=3)
+        self.assertFalse(out["back"])
+        self.assertEqual("WINDOWS_REFUSED", out["event"]["reason"])
+        self.assertEqual("alt_tap", out["event"]["activation_input"])
+        self.assertFalse(out["event"]["owner_input"])
+        self.assertEqual(1, state["attempts"])
+
+    def test_successful_activation_reports_no_input_when_direct(self):
+        recovery, state, _ = self.fixture()
+        out = recovery.wait(limit_s=3)
+        self.assertTrue(out["back"])
+        self.assertEqual("none", out["event"]["activation_input"])
+        self.assertEqual(1, state["attempts"])
+
+    def test_low_level_activation_tries_no_input_before_one_alt_fallback(self):
+        def simulate(*, direct=False, retry=False, interference=None,
+                     authorized=True):
+            state = {"hwnd": 200, "tick": 100, "calls": 0}
+            user32 = mock.Mock()
+
+            def set_front(hwnd):
+                self.assertEqual(100, hwnd)
+                state["calls"] += 1
+                if direct or (retry and state["calls"] == 2):
+                    state["hwnd"] = hwnd
+                if interference == "foreign_window":
+                    state["hwnd"] = 300
+                if interference == "physical_input":
+                    state["tick"] = 101
+
+            def key(vk, scan, flags, extra):
+                self.assertEqual(0x12, vk)
+                state["tick"] = 105  # synthetic Alt changes GetLastInputInfo
+            user32.SetForegroundWindow.side_effect = set_front
+            user32.keybd_event.side_effect = key
+            trace = {}
+            with mock.patch.object(stability, "_skyrim_hwnd", return_value=100), \
+                 mock.patch.object(stability, "_window_pid",
+                                   side_effect=lambda h: 4242 if h == 100 else 555), \
+                 mock.patch.object(stability, "_foreground_hwnd",
+                                   side_effect=lambda: state["hwnd"]), \
+                 mock.patch.object(stability, "_last_input_tick",
+                                   side_effect=lambda: state["tick"]):
+                outcome = stability._foreground_skyrim(4242, trace=trace, user32=user32,
+                                                       allow_alt=authorized)
+            return outcome, trace, state, user32
+
+        result, trace, state, user32 = simulate(direct=True)
+        self.assertEqual((True, None), result)
+        self.assertEqual("none", trace["activation_input"])
+        self.assertEqual(1, state["calls"])
+        user32.keybd_event.assert_not_called()
+
+        # A diagnostic caller without D4 authorization never sends Alt.
+        result, trace, state, user32 = simulate(authorized=False)
+        self.assertFalse(result[0])
+        self.assertEqual("none", trace["activation_input"])
+        self.assertEqual(1, state["calls"])
+        user32.keybd_event.assert_not_called()
+
+        result, trace, state, user32 = simulate(retry=True)
+        self.assertEqual((True, None), result)
+        self.assertEqual("alt_tap", trace["activation_input"])
+        self.assertEqual(2, state["calls"])
+        self.assertEqual([0, 2], [a.args[2] for a in user32.keybd_event.call_args_list])
+
+        result, trace, state, user32 = simulate()
+        self.assertFalse(result[0])
+        self.assertEqual("alt_tap", trace["activation_input"])
+        self.assertEqual(2, state["calls"])
+        self.assertEqual(2, user32.keybd_event.call_count)
+
+        for interference in ("foreign_window", "physical_input"):
+            with self.subTest(interference=interference):
+                result, trace, state, user32 = simulate(interference=interference)
+                self.assertFalse(result[0])
+                self.assertEqual("none", trace["activation_input"])
+                self.assertEqual(1, state["calls"])
+                user32.keybd_event.assert_not_called()
+
+    def test_d4_denial_never_invokes_activator_or_alt(self):
+        for situation in ("owner", "credential", "appframe", "dialog",
+                          "unknown", "disabled", "rapid", "limit"):
+            with self.subTest(situation=situation):
+                recovery, state, _clock = self.fixture()
+                if situation == "credential":
+                    state["front"]["exe"] = "credentialuibroker.exe"
+                elif situation == "appframe":
+                    state["front"]["exe"] = "applicationframehost.exe"
+                elif situation == "dialog":
+                    state["front"].update(pid=4242, **{"class": "#32770"})
+                elif situation == "unknown":
+                    state["front"]["exe"] = None
+                elif situation == "disabled":
+                    recovery.disabled = True
+                elif situation == "rapid":
+                    recovery._recovered_at = 0.0
+                elif situation == "limit":
+                    recovery.events = [{}, {}, {}]
+                recovery._activate = mock.Mock(
+                    side_effect=AssertionError("activator/Alt must never run"))
+                out = recovery.wait(limit_s=1.5,
+                                    owner_input_at_loss=situation == "owner")
+                self.assertFalse(out["back"])
+                recovery._activate.assert_not_called()
+                self.assertEqual("none", out["event"]["activation_input"])
+
+    def test_process_exit_during_pause_stops_recovery(self):
+        recovery, state, clock = self.fixture()
+        clock.callback = lambda t: state.update(alive=False) if t >= .5 else None
+        out = recovery.wait(limit_s=5)
+        self.assertEqual("PROCESS_EXIT", out["failure"])
+        self.assertEqual(0, state["attempts"])
+
+    def test_play_guardian_cooldown_and_exit(self):
+        recovery, state, clock = self.fixture(mode="play")
+        self.assertTrue(recovery.wait(limit_s=3)["back"])
+        clock.t += 4
+        state["front"] = {"hwnd": 200, "pid": 555, "exe": "windowsterminal.exe",
+                          "class": "terminal"}
+        out = recovery.wait(limit_s=2)
+        self.assertEqual("play_cooldown", out["event"]["reason"])
+        self.assertEqual(1, state["attempts"])
+        # A thread never outlives its owned game process.
+        sequence = iter([{4242}, set()])
+        guardian = stability.PlayFocusGuardian(
+            4242, recovery=recovery, pids=lambda: next(sequence, set()), poll_s=0)
+        guardian.run()
+        guardian.stop()
+        self.assertIsNone(guardian._thread)
+
+    def test_play_owner_alt_tabs_then_reads_for_120_seconds_one_incident(self):
+        recovery, state, clock = self.fixture(mode="play")
+        state["front"] = {"hwnd": 100, "pid": 4242, "exe": "skyrimse.exe",
+                          "class": "Skyrim"}
+        foreign = {"hwnd": 200, "pid": 555, "exe": "browser.exe",
+                   "class": "Chrome_WidgetWin_1"}
+
+        def advance(t):
+            state["uptime"] = 10000 + int(t * 1000)
+            if t >= 5:
+                state["front"] = foreign
+                state["last"] = 15000  # real owner input exactly when focus is lost
+        clock.callback = advance
+
+        class SimulatedStop:
+            def is_set(self):
+                return clock.t >= 125
+
+            def wait(self, seconds):
+                clock.sleep(max(seconds, .5))
+
+        guardian = stability.PlayFocusGuardian(
+            4242, recovery=recovery, pids=lambda: {4242}, poll_s=.5)
+        guardian._stop = SimulatedStop()
+        guardian.run()  # deterministic fake clock, no threads or real windows
+        self.assertGreaterEqual(clock.t, 125)
+        self.assertEqual(0, state["attempts"])
+        self.assertEqual(1, len(recovery.events))
+        self.assertTrue(recovery.events[0]["owner_input"])
+        self.assertEqual("owner_input", recovery.events[0]["reason"])
+        self.assertEqual("refused", recovery.events[0]["action"])
+
+    def test_play_late_owner_return_closes_the_original_loss_event(self):
+        recovery, state, clock = self.fixture(mode="play")
+        game = {"hwnd": 100, "pid": 4242, "exe": "skyrimse.exe", "class": "Skyrim"}
+        browser = {"hwnd": 200, "pid": 555, "exe": "browser.exe",
+                   "class": "Chrome_WidgetWin_1"}
+        state["front"] = game
+
+        def advance(t):
+            state["uptime"] = 10000 + int(t * 1000)
+            if 5 <= t < 125:
+                state["front"], state["last"] = browser, 15000
+            elif t >= 125:
+                state["front"] = game
+        clock.callback = advance
+
+        class FakeStop:
+            def is_set(self):
+                return clock.t >= 130
+            def wait(self, interval):
+                clock.sleep(max(.5, interval))
+
+        guardian = stability.PlayFocusGuardian(
+            4242, recovery=recovery, pids=lambda: {4242}, poll_s=.5)
+        guardian._stop = FakeStop()
+        guardian.run()
+        self.assertEqual(1, len(recovery.events))
+        incident = recovery.events[0]
+        self.assertTrue(incident["owner_input"])
+        self.assertEqual("owner_input", incident["reason"])
+        self.assertEqual("refused", incident["action"])
+        self.assertGreaterEqual(incident["back_t"], 125)
+        self.assertTrue(incident["returned_after_refusal"])
+        self.assertEqual(0, state["attempts"])
+
+    def test_event_memory_caps_at_last_fifty_records(self):
+        recovery, state, clock = self.fixture(mode="play")
+        state["front"] = {"hwnd": 100, "pid": 4242, "exe": "skyrimse.exe",
+                          "class": "Skyrim"}
+        for index in range(65):
+            clock.t = float(index)
+            self.assertTrue(recovery.wait(limit_s=0)["back"])
+        self.assertEqual(50, len(recovery.events))
+        self.assertEqual(15, recovery.events[0]["lost_t"])
+        self.assertEqual(64, recovery.events[-1]["lost_t"])
+
+    def test_hwnd_guard_refuses_same_pid_dialog_and_different_pid(self):
+        for foreground_pid, hwnd in ((4242, 200), (9999, 100)):
+            events = []
+            sender = wq.InputSender(
+                4242, foreground_pid=lambda: foreground_pid,
+                foreground_hwnd=lambda: hwnd, main_hwnd=lambda _pid: 100,
+                last_input=lambda: 101,
+                send_scan=lambda code, up: events.append(("key", code, up)),
+                send_mouse=lambda dx, dy: events.append(("mouse", dx, dy)),
+                sleep=lambda _: None)
+            with self.assertRaises(wq.ForegroundLost):
+                sender.key("W")
+            with self.assertRaises(wq.ForegroundLost):
+                sender.mouse(10, 0)
+            self.assertEqual([], events)
+
+    def test_held_key_released_when_main_hwnd_loses_focus(self):
+        events = []
+        state = {"hwnd": 100}
+        sender = wq.InputSender(
+            4242, foreground_pid=lambda: 4242,
+            foreground_hwnd=lambda: state["hwnd"], main_hwnd=lambda _pid: 100,
+            last_input=lambda: 101,
+            send_scan=lambda code, up: events.append((code, up)),
+            send_mouse=lambda *_: None,
+            sleep=lambda _: state.update(hwnd=200))
+        with self.assertRaises(wq.ForegroundLost):
+            sender.key("W", hold_ms=300)
+        self.assertEqual([(0x11, False), (0x11, True)], events)
+
+
+class PerProcessDpiAndForegroundOwnerTests(WorldQaSmoke):
+    def test_game_launch_env_sets_highdpiaware_only_on_child_copy(self):
+        import modops_shared
+        with mock.patch.dict(os.environ, {}, clear=True):
+            env = modops_shared.game_launch_env()
+            self.assertEqual("HighDpiAware", env["__COMPAT_LAYER"])
+            self.assertNotIn("__COMPAT_LAYER", os.environ)
+        with mock.patch.dict(os.environ, {"__COMPAT_LAYER": "RunAsInvoker HIGHDPIAWARE"}, clear=True):
+            env = modops_shared.game_launch_env()
+            self.assertEqual("RunAsInvoker HIGHDPIAWARE", env["__COMPAT_LAYER"])
+        env = modops_shared.game_launch_env({"__COMPAT_LAYER": "Win8RTM", "KEEP": "1"})
+        self.assertEqual("Win8RTM HighDpiAware", env["__COMPAT_LAYER"])
+        self.assertEqual("1", env["KEEP"])
+
+    def test_game_launchers_pass_per_process_highdpiaware_env(self):
+        self.ctx._go_launch_budget = mock.Mock(launch_attempts=0, game_pids=set())
+        with mock.patch.dict(os.environ, {}, clear=True):
+            # 1. modops_worldqa._run
+            st = mock.Mock()
+            st.skyrim_pids.return_value = set()
+            st.latest_crash.return_value = None
+            st.stop_owned_skyrim.return_value = []
+            mo2 = mock.Mock()
+            mo2.poll.return_value = 0
+            clock = [0.0]
+            def tick():
+                clock[0] += 100.0
+                return clock[0]
+            res = wq._base_result()
+            with mock.patch.object(modops, "skyrim_running", return_value=False), \
+                 mock.patch.object(wq.subprocess, "Popen", return_value=mo2) as popen_wq, \
+                 mock.patch.object(wq.time, "monotonic", side_effect=tick), \
+                 mock.patch.object(wq.time, "sleep", return_value=None):
+                wq._run(self.ctx, st, res, walk_seconds=0, idle_seconds=0,
+                        screenshots=False, run_dir=self.base)
+            self.assertEqual("HighDpiAware", popen_wq.call_args.kwargs["env"]["__COMPAT_LAYER"])
+            self.assertNotIn("__COMPAT_LAYER", os.environ)
+
+            # 2. modops.launch
+            pids = iter((set(), {99}, {99}, set()))
+            t = [0.0]
+            def mono():
+                t[0] += 31.0
+                return t[0]
+            with mock.patch.object(modops, "skyrim_running", return_value=False), \
+                 mock.patch.object(modops, "game_save_backup"), \
+                 mock.patch.object(modops, "game_launch_claim"), \
+                 mock.patch.object(modops, "game_pid_observed"), \
+                 mock.patch.object(wq, "restore_stale_overrides"), \
+                 mock.patch.object(wq, "prepare_plain_launch_qa", return_value={}), \
+                 mock.patch.object(stability, "skyrim_pids", side_effect=lambda: next(pids, set())), \
+                 mock.patch.object(stability, "skyrim_dll_dialog", return_value=None), \
+                 mock.patch.object(stability, "stop_owned_skyrim"), \
+                 mock.patch.object(modops.subprocess, "Popen", return_value=mo2) as popen_launch, \
+                 mock.patch.object(modops.time, "monotonic", side_effect=mono), \
+                 mock.patch.object(modops.time, "sleep", return_value=None):
+                self.assertTrue(modops.launch(self.ctx, keep_open=False))
+            self.assertEqual("HighDpiAware", popen_launch.call_args.kwargs["env"]["__COMPAT_LAYER"])
+            self.assertNotIn("__COMPAT_LAYER", os.environ)
+
+            # 3. modops_stability.live_soak_probe
+            with mock.patch.object(stability, "skyrim_pids", return_value=set()), \
+                 mock.patch.object(modops, "skyrim_running", return_value=True), \
+                 mock.patch.object(stability, "skyrim_dll_dialog", return_value=None), \
+                 mock.patch.object(stability, "latest_crash", return_value=None), \
+                 mock.patch.object(stability, "stop_owned_skyrim"), \
+                 mock.patch.object(stability, "_data_loaded", return_value=True), \
+                 mock.patch.object(stability, "MENU_SETTLE", 0), \
+                 mock.patch.object(stability.time, "sleep"), \
+                 mock.patch.object(stability.subprocess, "Popen", return_value=mo2) as popen_soak:
+                stability.live_soak_probe(self.ctx, minutes=1)
+            self.assertEqual("HighDpiAware", popen_soak.call_args.kwargs["env"]["__COMPAT_LAYER"])
+            self.assertNotIn("__COMPAT_LAYER", os.environ)
+
+    def test_foreground_loss_records_stealing_window_owner(self):
+        self.assertIn("title", stability._foreground_window_info() if os.name == "nt"
+                      else {"title": None})
+        state = {"front": True, "launched": False, "sleeps": 0}
+        st = mock.Mock()
+        st.skyrim_pids.side_effect = lambda: {4242} if state["launched"] else set()
+        st.skyrim_dll_dialog.return_value = None
+        st.latest_crash.return_value = None
+        st._data_loaded.side_effect = [False, True]
+        st._process_cpu_seconds.return_value = 5.0
+        st.MENU_TIMEOUT, st.MENU_SETTLE = 5, 0
+        st._foreground_window_info.return_value = {
+            "hwnd": 777, "pid": 8888, "exe": "powershell.exe",
+            "class": "ConsoleWindowClass", "title": "Windows PowerShell",
+        }
+        focus = mock.Mock(events=[], is_front=mock.Mock(return_value=False),
+                          wait=mock.Mock(return_value={"back": False, "failure": None, "event": {}}))
+        st.FocusRecovery.return_value = focus
+        watch = mock.Mock(poll=mock.Mock(return_value=False), evidence=mock.Mock(return_value={"done": False, "events": []}))
+        mo2 = mock.Mock(poll=mock.Mock(return_value=0))
+        res = wq._base_result()
+        res["evidence"]["skylink_qa"] = {"status": "disabled"}
+
+        def popen_launch(*_a, **_kw):
+            state["launched"] = True
+            return mo2
+
+        def fake_sleep(_s):
+            state["sleeps"] += 1
+            if state["sleeps"] >= 2:
+                state["front"] = False
+
+        with mock.patch.object(modops, "skyrim_running", side_effect=lambda: state["launched"]), \
+             mock.patch.object(modops, "game_launch_claim"), \
+             mock.patch.object(modops, "game_pid_observed"), \
+             mock.patch.object(wq.subprocess, "Popen", side_effect=popen_launch), \
+             mock.patch.object(wq, "SignalWatch", return_value=watch), \
+             mock.patch.object(wq, "InputSender", return_value=mock.Mock()), \
+             mock.patch("modops_ime.GameImeGuard", return_value=mock.Mock(last={"status": "IME_CLOSED"}, ensure=mock.Mock(return_value={"status": "IME_CLOSED"}))), \
+             mock.patch.object(wq, "_skyrim_hwnd", return_value=100), \
+             mock.patch.object(wq, "_foreground_pid", side_effect=lambda: 4242 if state["front"] else 8888), \
+             mock.patch.object(wq, "_foreground_hwnd", side_effect=lambda: 100 if state["front"] else 777), \
+             mock.patch.object(wq, "coc_plugin_evidence", return_value={"loaded": True}), \
+             mock.patch.object(wq, "coc_command_failure", return_value=None), \
+             mock.patch.object(wq, "_papyrus_marker", return_value=None), \
+             mock.patch.object(wq, "_coc_log_lines", return_value=[]), \
+             mock.patch.object(wq, "papyrus_activity_signal", return_value=None), \
+             mock.patch.object(wq, "WORLD_TIMEOUT", 0.01), \
+             mock.patch.object(wq.time, "sleep", side_effect=fake_sleep):
+            wq._run(self.ctx, st, res, walk_seconds=0, idle_seconds=0,
+                    screenshots=False, run_dir=self.base)
+        fg = res["evidence"]["foreground"]
+        self.assertEqual([True, False], [row["skyrim"] for row in fg])
+        self.assertEqual(
+            {"title": "Windows PowerShell", "pid": 8888, "exe": "powershell.exe",
+             "class": "ConsoleWindowClass", "hwnd": 777},
+            fg[1]["owner"],
+        )
 
 
 if __name__ == "__main__":

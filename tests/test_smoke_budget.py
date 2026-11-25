@@ -19,13 +19,15 @@ class PluginBudgetSmoke(FakeMO2, unittest.TestCase):
         (self.ctx.profile_dir / "modlist.txt").write_text(
             "\n".join(lines) + "\n", encoding="utf-8")
 
-    def assert_budget(self, result, *, full, light, measured, assumed, unreadable, safe):
+    def assert_budget(self, result, *, full, light, measured, assumed, unreadable, safe, recorded=0):
         self.assertEqual(full, result["full"])
         self.assertEqual(light, result["light"])
         self.assertEqual(measured, result["measured"])
+        self.assertEqual(recorded, result["recorded"])
         self.assertEqual(assumed, result["assumed"])
         self.assertEqual(unreadable, result["unreadable"])
-        self.assertEqual(full + light, measured + assumed + unreadable)
+        self.assertEqual(recorded, result["recorded_full"] + result["recorded_light"])
+        self.assertEqual(full + light, measured + recorded + assumed + unreadable)
         self.assertEqual(safe, result["safe_esl_candidates"])
         self.assertEqual(full - safe, result["projected_full"])
         self.assertEqual(light + safe, result["projected_light"])
@@ -59,6 +61,20 @@ class PluginBudgetSmoke(FakeMO2, unittest.TestCase):
         self.assert_budget(result, full=11, light=3, measured=5, assumed=8,
                            unreadable=1, safe=1)
         self.assertEqual(before, good.read_bytes())
+
+    def test_installed_but_profile_disabled_header_is_measured(self):
+        flagged = bytearray(real_tes4())
+        struct.pack_into("<I", flagged, 8, 0x200)
+        self.put_plugin("Dormant", "Dormant.esp", flagged)
+        self.profile(["-Dormant"])
+        result = measure_plugin_budget(
+            self.ctx, [self.entry("Dormant", plugins=["Dormant.esp"], light=False)])
+        self.assertEqual(1, result["measured"])
+        self.assertEqual(1, result["light"])
+        self.assertEqual(1, result["measured_light"])
+        self.assertEqual(0, result["assumed_light"])
+        self.assertEqual("Dormant",
+                         result["installed_headers_observed"][0]["provider"])
 
     def test_profile_priority_disabled_and_overwrite_winners(self):
         light = bytearray(real_tes4())

@@ -117,24 +117,39 @@ class PlanHardwareSmoke(FakeMO2, unittest.TestCase):
         self.catalog([source, generated])
         defaults = self.mo2 / "mods" / "Source MCM" / "MCM" / "Config" / "BetterThirdPersonSelection" / "settings.ini"
         defaults.parent.mkdir(parents=True, exist_ok=True)
-        defaults.write_text("[General]\nbIsEnabledInFirstPerson=1\n", encoding="utf-8")
+        real_presets = modops.load_json(modops.ROOT / "config" / "mcm-presets.json")
+        default_lines = []
+        for section, pairs in real_presets["BetterThirdPersonSelection"].items():
+            default_lines.append(f"[{section}]")
+            for key, value in pairs.items():
+                default_lines.append(f"{key}={1 if key == 'bIsEnabledInFirstPerson' else value}")
+            default_lines.append("")
+        defaults.write_text("\n".join(default_lines), encoding="utf-8")
         self.args.soak_minutes = 1
         self.args.qa_save = None
         self.args.no_world_review = True
         real_apply = modops_mcm.apply
         observed = {}
-        def apply(mo2, profile_dir, presets, dry_run=False):
+        def apply(mo2, profile_dir, presets, dry_run=False, *, snapshot_dir=None):
             lines = (profile_dir / "modlist.txt").read_text(encoding="utf-8").splitlines()
             self.assertLess(lines.index("+ModOps - MCM Presets"), lines.index("+Source MCM"))
             self.assertFalse(dry_run)
+            self.assertIsNotNone(snapshot_dir)
             if fail:
                 raise ValueError("preset failure for test")
-            report = real_apply(mo2, profile_dir, presets, dry_run=dry_run)
+            self.assertEqual(real_presets, presets)
+            report = real_apply(mo2, profile_dir, presets, dry_run=dry_run,
+                                snapshot_dir=snapshot_dir)
             target = mo2 / "mods" / "ModOps - MCM Presets" / "MCM" / "Settings" / "BetterThirdPersonSelection.ini"
             observed["written"] = target.read_text(encoding="utf-8")
             self.assertEqual("ok", report["presets"]["BetterThirdPersonSelection"]["status"])
+            self.assertEqual("APPLIED", report["presets"]["BetterThirdPersonSelection"]["outcome"])
+            for pid in set(real_presets) - {"BetterThirdPersonSelection", "__policy__"}:
+                self.assertEqual("NOT_APPLICABLE", report["presets"][pid]["outcome"])
+            self.assertEqual([], report["blockers"])
             return report
         class StopAfterMCM(Exception): pass
+        scanned = mock.Mock(side_effect=StopAfterMCM())
         patches = [mock.patch.object(modops, "build_identity", return_value="offline"),
                    mock.patch.object(modops, "ensure_7zip", return_value=self.base / "7z.exe"),
                    mock.patch.object(modops, "ensure_skse"), mock.patch.object(modops, "ensure_engine_part2"),
@@ -144,23 +159,29 @@ class PlanHardwareSmoke(FakeMO2, unittest.TestCase):
                    mock.patch.object(modops_stability, "disk_preflight", return_value={"warnings": []}),
                    mock.patch.object(modops_stability, "capacity", return_value={"over_capacity": False}),
                    mock.patch.object(modops_stability, "tune", return_value={}),
-                   mock.patch.object(modops_stability, "skse_scan", side_effect=StopAfterMCM()),
+                   mock.patch.object(modops_stability, "skse_scan", side_effect=scanned),
                    mock.patch.object(modops_mcm, "apply", side_effect=apply)]
-        with contextlib.ExitStack() as stack, contextlib.redirect_stdout(io.StringIO()) as out:
+        with contextlib.ExitStack() as stack, contextlib.redirect_stdout(io.StringIO()):
             for patch in patches:
                 stack.enter_context(patch)
-            with self.assertRaises(StopAfterMCM):
-                modops.run_go(self.args)
+            if fail:
+                with self.assertRaisesRegex(
+                        modops.ModopsError, "preset application FAILED: preset failure for test"):
+                    modops.run_go(self.args)
+            else:
+                with self.assertRaises(StopAfterMCM):
+                    modops.run_go(self.args)
         if fail:
-            self.assertIn("preset application failed: preset failure for test", out.getvalue())
+            scanned.assert_not_called()
         else:
+            scanned.assert_called_once()
             self.assertIn("bIsEnabledInFirstPerson=0", observed["written"])
         self.assertFalse((self.mo2 / "mods" / "ModOps - MCM Presets").exists())
 
     def test_go_mcm_overlay_enabled_and_writes(self):
         self.go_to_mcm()
 
-    def test_go_mcm_failure_does_not_stop_pipeline(self):
+    def test_go_mcm_failure_blocks_pipeline_before_skse_scan(self):
         self.go_to_mcm(fail=True)
 
 

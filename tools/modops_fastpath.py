@@ -1,0 +1,144 @@
+"""Conservative content-hash receipt for the unmodified GO prelaunch pipeline.
+
+Only an exact previously certified prelaunch installation can fast-path.
+A missing, extra, changed, unhashable or symlinked watched input is a cache miss.
+This is not a substitute for runtime process/crash, compatibility or save gates.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+from pathlib import Path
+
+SCHEMA = "modops.go-fastpath.v2"
+RECEIPT = "modops-go-fastpath.json"
+OUTPUT_FILES = ("modlist.txt", "plugins.txt", "Skyrim.ini", "SkyrimPrefs.ini",
+                "modops-loot.json", "modops-capacity.json", "modops-baseline.json",
+                "modops-compat.json", "modops-skse-scan.json", "modops-cht-priority.json")
+CONFIG_FILES = ("modlist-catalog.json", "modops-rules.json",
+                "cht-dictionary.json", "mcm-presets.json", "local-settings.json")
+
+
+def digest(path):
+    value = hashlib.sha256()
+    with Path(path).open("rb") as stream:
+        for block in iter(lambda: stream.read(1 << 20), b""):
+            value.update(block)
+    return value.hexdigest()
+
+
+def _safe_file(path):
+    p = Path(path)
+    if not p.is_file() or p.is_symlink():
+        return False
+    return not any(parent.is_symlink() or getattr(parent, "is_junction", lambda: False)()
+                   for parent in p.parents)
+
+
+def watched(ctx, entries):
+    """Watch inputs, output certificates, installed receipts and mod membership.
+
+    File contents are SHA-256; mod folder identities and install receipts must
+    also agree. External edits to unlisted loose files are not silently
+    certified; a caller must run normal requires_install and payload checks.
+    """
+    root = Path(__file__).resolve().parents[1]
+    files = {}
+    for name in CONFIG_FILES:
+        p = root / "config" / name
+        if p.exists(): files["config/" + name] = p
+    for p in sorted((root / "tools").glob("*.py")):
+        files["tools/" + p.name] = p
+    for name in ("ModOpsQACoc.cpp", "dist/ModOpsQACoc.dll"):
+        p = root / "tools/qa_coc" / name
+        if p.exists(): files["qa_coc/" + name] = p
+    for name in OUTPUT_FILES:
+        p = ctx.profile_dir / name
+        if p.exists(): files["profile/" + name] = p
+    mod_dir = ctx.mo2 / "mods"
+    selected = {e["name"].casefold() for e in entries}
+    members = sorted(p.name.casefold() for p in mod_dir.iterdir() if p.is_dir())
+    metadata = {"selected": sorted(selected), "members": members,
+                "game_runtime": str(ctx.game / "SkyrimSE.exe"),
+                "profile": str(ctx.profile_dir)}
+    for e in entries:
+        folder = mod_dir / e["name"]
+        if not folder.is_dir() or folder.is_symlink():
+            raise OSError("missing or linked managed mod: " + e["name"])
+        receipt = folder / ".modops-install.json"
+        if receipt.is_file(): files["receipt/" + e["name"]] = receipt
+    # Include every state receipt; an added or removed state changes the listing.
+    states = ctx.mo2 / "modops" / "states"
+    if states.is_dir():
+        for p in sorted(states.glob("*.json")):
+            files["state/" + p.name] = p
+    # Hash engine binary and generated overlay manifests; not whole game assets.
+    exe = ctx.game / "SkyrimSE.exe"
+    if exe.is_file(): files["engine"] = exe
+    for mod in ("ModOps - CHT Fill", "ModOps - MCM Presets"):
+        folder = mod_dir / mod
+        if folder.is_dir():
+            for p in sorted(folder.rglob("*")):
+                if p.is_file():
+                    files["overlay/" + mod + "/" + p.relative_to(folder).as_posix()] = p
+    return metadata, files
+
+
+def manifest(ctx, entries):
+    metadata, files = watched(ctx, entries)
+    if any(not _safe_file(p) for p in files.values()):
+        raise OSError("watched file is missing or linked")
+    return {"metadata": metadata, "files": {name: digest(p) for name, p in files.items()}}
+
+
+def _receipt(ctx):
+    return ctx.profile_dir / RECEIPT
+
+
+def current(ctx, entries, *, requires_install):
+    """Return a PRELAUNCH cache hit; live world is ALWAYS reverified."""
+    path = _receipt(ctx)
+    try:
+        proof = json.loads(path.read_text(encoding="utf-8"))
+        if proof.get("schema") != SCHEMA or proof.get("prelaunch_complete") is not True:
+            return False
+        before = proof.get("manifest")
+        if not isinstance(before, dict) or not before.get("files"):
+            return False
+        current_manifest = manifest(ctx, entries)
+        if current_manifest != before:
+            return False
+        if any(requires_install(ctx, e) for e in entries):
+            return False
+        from modops_overwrite import pending
+        if pending(ctx, entries):
+            return False
+        return True
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return False
+
+
+def seal(ctx, entries, *, source="go-prelaunch", evidence_hashes=None):
+    """Certify only successful prelaunch invariants, NEVER world QA or save PASS.
+
+    A live game failure never invalidates a hash-proven completed install.
+    Subsequent go MUST rerun its process/crash/dialog/world/save gates.
+    """
+    path = _receipt(ctx)
+    proof = {"schema": SCHEMA, "prelaunch_complete": True,
+             "source": source, "manifest": manifest(ctx, entries)}
+    if evidence_hashes is not None:
+        if not isinstance(evidence_hashes, dict) or any(
+                not isinstance(k, str) or not isinstance(v, str)
+                for k,v in evidence_hashes.items()):
+            raise ValueError("PRELAUNCH_EVIDENCE_INVALID")
+        proof["evidence_hashes"] = evidence_hashes
+    temp = path.with_name(path.name + ".new")
+    try:
+        with temp.open("w", encoding="utf-8", newline="\n") as stream:
+            json.dump(proof, stream, separators=(",", ":"), sort_keys=True)
+        os.replace(temp, path)
+    finally:
+        temp.unlink(missing_ok=True)
+    return path

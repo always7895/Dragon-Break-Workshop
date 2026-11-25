@@ -1,0 +1,610 @@
+"""Read-only static install audit (plan --static-audit). Temp fixtures only."""
+import json
+import os
+import struct
+import subprocess
+import sys
+import unittest
+import zipfile
+from pathlib import Path
+
+from fixture import FakeMO2, modops
+import modops_audit as audit
+import modops_size
+
+
+def tes4(masters=()):
+    payload = b"".join(b"MAST" + struct.pack("<H", len(m) + 1) + m.encode() + b"\x00"
+                       for m in masters)
+    return b"TES4" + struct.pack("<I", len(payload)) + bytes(16) + payload
+
+
+class StaticAuditSmoke(FakeMO2, unittest.TestCase):
+    def nexus(self, name, modid, fileid, **kw):
+        return self.entry(name, kind="nexus", modid=modid, fileid=fileid, **kw)
+
+    def receipt(self, row, fomod=(), inputs=None):
+        # A current receipt must identify the exact archive bytes, not merely
+        # contain an arbitrary 64-character SHA-looking placeholder.
+        filename = row.get("archive") or row.get("file_name")
+        source = self.mo2 / "downloads" / filename if filename else None
+        return {"name": row["name"], "kind": row["kind"],
+                "modid": row["modid"], "fileid": row["fileid"],
+                "version": row["version"],
+                "archive": filename,
+                "sha256": modops.sha256(source) if source and source.is_file()
+                          else "a" * 64,
+                "fomod": list(fomod),
+                "install_rule_inputs": inputs if inputs is not None else
+                                       modops.install_rule_inputs(self.ctx.rules, row)}
+
+    def plain_archive(self, filename, files=None):
+        with zipfile.ZipFile(self.mo2 / "downloads" / filename, "w") as z:
+            for name, payload in (files or {"Data/README.txt": b"fixture"}).items():
+                z.writestr(name, payload)
+
+    def fomod_archive(self, filename, *, group="Group", choice="Default",
+                      source="Payload/asset.txt", output="asset.txt",
+                      payload=b"fixture", module_dependencies="", extra=""):
+        xml = (f'<config>{module_dependencies}<installSteps>'
+               f'<installStep name="Step"><optionalFileGroups>'
+               f'<group name="{group}" type="SelectExactlyOne"><plugins>'
+               f'<plugin name="{choice}"><files><file source="{source}" '
+               f'destination="{output}"/></files></plugin>'
+               f'</plugins></group></optionalFileGroups></installStep>'
+               f'</installSteps>{extra}</config>')
+        with zipfile.ZipFile(self.mo2 / "downloads" / filename, "w") as z:
+            z.writestr("fomod/ModuleConfig.xml", xml)
+            if payload is not None:
+                z.writestr(source, payload)
+
+    def install(self, name, receipt=None, files=None):
+        folder = self.mo2 / "mods" / name
+        folder.mkdir(parents=True, exist_ok=True)
+        if receipt is not None:
+            modops.write_json(folder / ".modops-install.json", receipt)
+        for relative, data in (files or {}).items():
+            path = folder / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+        return folder
+
+    def snapshot(self):
+        return {str(p): p.read_bytes() for p in self.mo2.rglob("*") if p.is_file()}
+
+    def run_audit(self, **kw):
+        kw.setdefault("presets", {})
+        return audit.static_audit(self.ctx, **kw)
+
+
+    def test_pass_is_read_only_and_counts_rules(self):
+        self.ctx.rules = {"fomod_choices": {"1:10": ["Step / Group / Option A"]}}
+        rows = [self.nexus("Pinned", 1, 10, plugins=["Pinned.esp"],
+                           archive="Pinned.zip"),
+                self.nexus("Resolved", 2, 20, archive="Resolved.zip"),
+                self.nexus("Provider", 3, 30, plugins=["Shared.esm"],
+                           archive="Provider.zip"),
+                self.nexus("Flat", 5, 50, archive="Flat.zip")]
+        self.catalog(rows)
+        self.fomod_archive("Pinned.zip", choice="Option A",
+                           source="Payload/Pinned.esp", output="Pinned.esp",
+                           payload=tes4(["Skyrim.esm", "Shared.esm"]))
+        self.fomod_archive("Resolved.zip")
+        self.plain_archive("Provider.zip", {"Data/Shared.esm": tes4()})
+        self.plain_archive("Flat.zip", {"Data/Flat.dll": b"MZ"})
+        self.install("Pinned", self.receipt(rows[0], ["Group / Option A"]),
+                     {"Pinned.esp": tes4(["Skyrim.esm", "Shared.esm"])})
+        self.install("Resolved", self.receipt(rows[1], ["Group / Default"]))
+        self.install("Provider", self.receipt(rows[2]),
+                     {"Shared.esm": tes4()})
+        self.install("Flat", self.receipt(rows[3]), {"Flat.dll": b"MZ"})
+        before = self.snapshot()
+        report = self.run_audit()
+        self.assertEqual(before, self.snapshot())
+        fomod = report["sections"]["fomod"]
+        self.assertEqual((2, 2, 100.0),
+                         (fomod["fomod_archives"], fomod["covered"],
+                          fomod["coverage_percent"]))
+        self.assertEqual(4, fomod["archive_entries"])
+        self.assertEqual(2, fomod["non_fomod_verified"])
+        self.assertEqual([], fomod["no_evidence"])
+        self.assertEqual({"pin": 1, "preference": 0, "resolver": 1},
+                         fomod["by_rule"])
+        self.assertTrue(all(x.get("replay_verified") for x in fomod["items"]))
+        self.assertTrue(all(x.get("archive_sha256_verified")
+                            for x in fomod["classifications"]))
+        self.assertEqual({}, fomod["unmatched_pins"])
+        self.assertEqual([], report["sections"]["masters"]["unresolved"])
+        self.assertEqual(2, report["sections"]["masters"]["masters_checked"])
+        self.assertTrue(report["sections"]["slots"]["ok"])
+        # Base-game Survival mode is not certified by a mod archive replay;
+        # a green FOMOD/master report alone is not unattended readiness.
+        self.assertTrue(report["sections"]["masters"]["ok"])
+        self.assertEqual(("FAIL", "AUDITED"), (report["result"], report["size_label"]))
+        self.assertEqual(1500, report["higher_tiers"][0]["size"])
+        self.assertTrue(all(t["label"] == "UNVERIFIED" for t in report["higher_tiers"]))
+
+    def test_stale_receipt_archive_only_fomod_and_orphan_pin_fail(self):
+        self.ctx.rules = {"fomod_choices": {"9:99": ["Gone"]}}
+        self.catalog([self.nexus("Stale", 3, 30),
+                      self.nexus("ArchiveOnly", 4, 40, file_name="ArchiveOnly.zip")])
+        self.install("Stale", {"fomod": ["Group / X"],
+                               "install_rule_inputs": {"old": 1}})
+        with zipfile.ZipFile(self.mo2 / "downloads" / "ArchiveOnly.zip", "w") as z:
+            z.writestr("fomod/ModuleConfig.xml", "<config/>")
+        f = self.run_audit()["sections"]["fomod"]
+        self.assertEqual(["ArchiveOnly", "Stale"], f["uncovered"])
+        self.assertEqual(["Stale"], f["no_evidence"])
+        self.assertEqual(1, f["known_fomod_archives"])
+        self.assertEqual(2, f["fomod_archives"])
+        self.assertEqual(["9:99"], f["orphan_pins"])
+        self.assertEqual(0.0, f["coverage_percent"])
+        self.ctx.rules = {"fomod_preferences":
+                          [{"mod_glob": "ArchiveOnly*", "option_substring": "Main"}]}
+        f = self.run_audit()["sections"]["fomod"]
+        self.assertEqual(["ArchiveOnly", "Stale"], f["uncovered"])
+
+    def test_unresolved_and_higher_tier_masters(self):
+        consumer = self.nexus("Consumer", 1, 11, plugins=["Consumer.esp"],
+                              archive="Consumer.zip")
+        later = self.nexus("Later", 2, 22, tier=1500,
+                           plugins=["Later.esm"], archive="Later.zip")
+        self.catalog([consumer, later])
+        self.plain_archive("Consumer.zip", {
+            "Data/Consumer.esp": tes4(["Later.esm", "Missing.esm"])})
+        self.plain_archive("Later.zip", {"Data/Later.esm": tes4()})
+        self.install("Consumer", self.receipt(consumer),
+                     {"Consumer.esp": tes4(["Later.esm", "Missing.esm"])})
+        self.install("Later", self.receipt(later), {"Later.esm": tes4()})
+        masters = self.run_audit()["sections"]["masters"]
+        self.assertEqual(["Later.esm", "Missing.esm"],
+                         [row["master"] for row in masters["unresolved"]])
+        self.ctx.size = 1500
+        report = self.run_audit()
+        self.assertEqual(["Missing.esm"],
+                         [row["master"] for row in
+                          report["sections"]["masters"]["unresolved"]])
+        self.assertEqual("UNVERIFIED", report["size_label"])
+
+    def test_first_run_prompts(self):
+        ngio = self.nexus("NGIO", 1, 11, archive="NGIO.zip")
+        ied = self.nexus("IED", 2, 22, archive="IED.zip")
+        asker = self.nexus("Asker", 3, 33, archive="Asker.zip")
+        self.catalog([ngio, ied, asker])
+        self.plain_archive("NGIO.zip", {
+            "Data/SKSE/Plugins/NGIO-NG.dll": b"MZ",
+            "Data/SKSE/Plugins/GrassControl.ini":
+                b"[Debug]\nAsked-Enable-Raycast-Warning=true\n"})
+        self.plain_archive("IED.zip", {
+            "Data/SKSE/Plugins/ImmersiveEquipmentDisplays.ini":
+                b"[GUI]\nDisableIntroBanner=false\n"})
+        self.plain_archive("Asker.zip", {
+            "Data/SKSE/Plugins/Asker.ini": b"[Main]\nbAskedOnce=false\n"})
+        self.install("NGIO", self.receipt(ngio),
+                     {"SKSE/Plugins/NGIO-NG.dll": b"MZ"})
+        self.install("IED", self.receipt(ied), {
+            "SKSE/Plugins/ImmersiveEquipmentDisplays.ini":
+                b"[GUI]\nDisableIntroBanner=false\n"})
+        self.install("Asker", self.receipt(asker))
+        report = self.run_audit(presets={"__policy__": {"required": ["Needed"]}})
+        prompts = {p["id"]: p for p in report["sections"]["first_run"]["prompts"]}
+        self.assertTrue(prompts["ngio-raycast-warning"]["applies"])
+        self.assertTrue(prompts["ngio-raycast-warning"]["handled"])
+        self.assertFalse(prompts["skse-plugin-message-box"]["handled"])
+        self.assertFalse(prompts["ied-intro-banner"]["handled"])
+        self.assertTrue(prompts["vanilla-survival-prompt"]["applies"])
+        self.assertEqual(["Needed"], prompts["mcm-first-run"]["providers_missing"])
+        self.assertFalse(prompts["mcm-first-run"]["handled"])
+        self.assertIn("Needed", prompts["mcm-first-run"]["reason"])
+        self.assertEqual(["Asker: asker.ini bAskedOnce"],
+                         report["sections"]["first_run"]["unregistered_keys"])
+        self.assertEqual("FAIL", report["result"])
+        # A changed live INI cannot change the attested fresh verdict.
+        self.install("IED", files={
+            "SKSE/Plugins/ImmersiveEquipmentDisplays.ini":
+                b"[GUI]\nDisableIntroBanner=true\n"})
+        prompts = {p["id"]: p for p in self.run_audit()["sections"]["first_run"]["prompts"]}
+        self.assertFalse(prompts["ied-intro-banner"]["handled"])
+        self.assertTrue(prompts["mcm-first-run"]["handled"])
+
+    def test_size_labels_in_cli_outputs(self):
+        self.assertEqual("AUDITED", modops_size.size_label(1000))
+        self.assertEqual("UNVERIFIED", modops_size.size_label(1500))
+        self.assertEqual("AUDITED", modops_size.size_label(modops_size.SMOKE))
+        value = {"entries": [self.entry("A"), self.entry("B", tier=1500)], "scale": {}}
+        self.assertEqual([1500], modops_size.sizes_json(value)["unverified"])
+        lines = []
+        modops_size.tier_budget_table(value, reporter=lines.append)
+        self.assertNotIn("UNVERIFIED", lines[0])
+        self.assertTrue(lines[1].endswith(" UNVERIFIED"))
+
+    def test_cli_static_audit_writes_only_output(self):
+        self.catalog([self.entry("A")])
+        output = self.base / "report.json"
+        settings = self.base / "settings.json"
+        settings.write_text(json.dumps({"mo2_root": str(self.mo2),
+                                        "game_root": str(self.game)}), encoding="utf-8")
+        before = self.snapshot()
+        env = dict(os.environ, MODOPS_LOCAL_SETTINGS=str(settings))
+        process = subprocess.run(
+            [sys.executable, "-B", str(Path(modops.__file__)), "plan", "--static-audit",
+             "--profile", "Smoke", "--catalog", str(self.ctx.catalogue),
+             "--output", str(output)],
+            capture_output=True, text=True, timeout=60, env=env)
+        self.assertIn("[audit] tiers above 1000: UNVERIFIED", process.stdout, process.stderr)
+        self.assertEqual(before, self.snapshot())
+        self.assertEqual(audit.SCHEMA, modops.load_json(output)["schema"])
+
+    def test_unknown_pinned_archive_is_not_100_percent_coverage(self):
+        self.ctx.rules = {"fomod_choices": {"89496:807132":
+                                           ["Step / Armor / Enabled"]}}
+        self.catalog([self.nexus("Winged Hussar Armor and Weapons 1.3",
+                                 89496, 807132)])
+        f = self.run_audit()["sections"]["fomod"]
+        self.assertEqual((0, 1, 0.0), (f["covered"], f["fomod_archives"],
+                                      f["coverage_percent"]))
+        self.assertEqual(["Winged Hussar Armor and Weapons 1.3"],
+                         f["no_evidence"])
+        self.assertEqual("pin", f["unknown"][0]["rule"])
+        self.assertEqual("UNKNOWN", f["classifications"][0]["classification"])
+        self.assertEqual("FAIL", self.run_audit()["result"])
+
+    def test_fomod_pin_and_preference_must_match_actual_receipt(self):
+        rows = [self.nexus("Pinned", 1, 10),
+                self.nexus("Preferred", 2, 20)]
+        self.ctx.rules = {
+            "fomod_choices": {"1:10": ["Step / Armors / Heavy"]},
+            "fomod_preferences": [{"mod_glob": "Preferred",
+                                   "group": "Install", "option_substring": "English"}]}
+        self.catalog(rows)
+        self.install("Pinned", self.receipt(rows[0], ["Armors / Light"]))
+        self.install("Preferred", self.receipt(rows[1], ["Install / French"]))
+        f = self.run_audit()["sections"]["fomod"]
+        self.assertEqual(0, f["covered"])
+        self.assertIn("Pinned", f["unmatched_pins"])
+        self.assertIn("Preferred", f["unmatched_preferences"])
+        self.assertEqual("FAIL", self.run_audit()["result"])
+
+    def test_live_owner_local_master_cannot_prove_fresh_closure(self):
+        consumer = self.nexus("Consumer", 1, 11, archive="Consumer.zip",
+                              plugins=["Consumer.esp"])
+        rows = [consumer, self.entry("Owner Local Master", plugins=["Shared.esm"])]
+        self.catalog(rows)
+        self.plain_archive("Consumer.zip", {
+            "Data/Consumer.esp": tes4(["Shared.esm"])})
+        self.install("Consumer", self.receipt(consumer), {
+            "Consumer.esp": tes4(["Shared.esm"])})
+        self.install("Owner Local Master", files={"Shared.esm": tes4()})
+        masters = self.run_audit()["sections"]["masters"]
+        self.assertEqual(1, len(masters["unresolved"]))
+        missing = masters["unresolved"][0]
+        self.assertEqual(("Consumer", "Consumer.esp", "Shared.esm"),
+                         (missing["mod"], missing["plugin"], missing["master"]))
+        self.assertIn("owner-local", missing["reason"])
+        self.assertEqual("Owner Local Master",
+                         missing["observed_nonfresh_providers"][0]["name"])
+        manifest = {x["name"]: x for x in masters["fresh_manifest"]}
+        self.assertFalse(manifest["Owner Local Master"]["fresh_eligible"])
+        self.assertEqual("owner-local-absent",
+                         manifest["Owner Local Master"]["fresh_source"])
+        self.assertFalse(masters["ok"])
+
+    def test_pin_is_exact_not_option_prefix(self):
+        self.assertTrue(audit._pin_matches("Step / Armor / Heavy",
+                                           ["Armor / Heavy"]))
+        self.assertFalse(audit._pin_matches("Step / Armor / Heavy",
+                                            ["Armor / Heavyweight"]))
+        self.assertFalse(audit._pin_matches("Step / Armor / Heavy",
+                                            ["Other / Heavy"]))
+
+    def test_unverified_fomod_provider_and_missing_header_fail_closed(self):
+        consumer = self.nexus("Consumer", 1, 10, plugins=["Consumer.esp"],
+                              archive="Consumer.zip")
+        unproven = self.nexus("Unproven", 2, 20, plugins=["Unproven.esm"],
+                             archive="Unproven.zip")
+        never = self.nexus("Never Deployed", 3, 30, plugins=["Missing.esp"],
+                           archive="Missing.zip")
+        self.catalog([consumer, unproven, never])
+        self.plain_archive("Consumer.zip", {
+            "Data/Consumer.esp": tes4(["Unproven.esm"])})
+        self.plain_archive("Missing.zip")
+        with zipfile.ZipFile(self.mo2 / "downloads" / "Unproven.zip", "w") as z:
+            z.writestr("fomod/ModuleConfig.xml", "<config/>")
+        self.install("Consumer", self.receipt(consumer), {
+            "Consumer.esp": tes4(["Unproven.esm"])})
+        self.install("Unproven", files={"Unproven.esm": tes4()})
+        m = self.run_audit()["sections"]["masters"]
+        self.assertEqual("Unproven.esm", m["unresolved"][0]["master"])
+        self.assertEqual("candidate provider not reproducible from verified fresh archives",
+                         m["unresolved"][0]["reason"])
+        self.assertEqual(["Missing.esp", "Unproven.esm"],
+                         [x["plugin"] for x in m["declared_not_deployed"]])
+        self.assertFalse(m["ok"])
+
+    def test_ngio_existing_false_and_unresolved_dialogs_fail(self):
+        ngio = self.nexus("NGIO", 1, 10, archive="NGIO.zip")
+        self.catalog([ngio])
+        self.plain_archive("NGIO.zip", {
+            "Data/SKSE/Plugins/NGIO-NG.dll": b"MZ",
+            "Data/SKSE/Plugins/GrassControl.ini":
+                b"[Debug]\nAsked-Enable-Raycast-Warning=false\n"})
+        self.install("NGIO", self.receipt(ngio), files={
+            "SKSE/Plugins/NGIO-NG.dll": b"MZ",
+            "SKSE/Plugins/GrassControl.ini":
+                b"[Debug]\nAsked-Enable-Raycast-Warning=false\n"})
+        (self.game / "Data" / "ccQDRSSE001-SurvivalMode.esl").write_bytes(b"fake")
+        entries = {r["id"]: r for r in
+                   self.run_audit()["sections"]["first_run"]["prompts"]}
+        self.assertEqual("false", entries["ngio-raycast-warning"]["effective_value"])
+        self.assertFalse(entries["ngio-raycast-warning"]["handled"])
+        self.assertFalse(entries["vanilla-survival-prompt"]["handled"])
+        self.assertEqual("VERIFY-only QA marker",
+                         entries["vanilla-survival-prompt"]["resolution"])
+        self.assertFalse(entries["skse-plugin-message-box"]["handled"])
+        self.assertEqual("detector-aborts-only",
+                         entries["skse-plugin-message-box"]["resolution"])
+
+    def test_owner_local_banner_override_not_present_on_fresh_machine(self):
+        ied = self.nexus("IED", 1, 10, archive="IED.zip")
+        self.catalog([ied, self.entry("CHT Override",
+                                      kind="translation", priority=10000)])
+        self.plain_archive("IED.zip", {
+            "Data/SKSE/Plugins/ImmersiveEquipmentDisplays.ini":
+                b"[GUI]\nDisableIntroBanner=false\n"})
+        self.install("IED", self.receipt(ied), files={
+            "SKSE/Plugins/ImmersiveEquipmentDisplays.ini":
+                b"[GUI]\nDisableIntroBanner=false\n"})
+        self.install("CHT Override", files={
+            "SKSE/Plugins/ImmersiveEquipmentDisplays.ini":
+                b"[GUI]\nDisableIntroBanner=true\n"})
+        p = {x["id"]: x for x in
+             self.run_audit()["sections"]["first_run"]["prompts"]}
+        self.assertEqual("true", p["ied-intro-banner"]["value"])
+        self.assertEqual("false", p["ied-intro-banner"]["fresh_value"])
+        self.assertFalse(p["ied-intro-banner"]["handled"])
+
+    def test_fomod_receipt_without_source_archive_is_never_covered(self):
+        row = self.nexus("NoArchive", 10, 100, archive="NoArchive.zip")
+        self.catalog([row])
+        self.install("NoArchive", self.receipt(row, ["Group / Actual"]))
+        report = self.run_audit()
+        f = report["sections"]["fomod"]
+        self.assertEqual((0, 1), (f["covered"], f["fomod_archives"]))
+        self.assertEqual("FOMOD_UNCOVERED", f["classifications"][0]["classification"])
+        self.assertIn("archive missing", f["items"][0]["reason"])
+        self.assertEqual("FAIL", report["result"])
+
+    def test_sha_mismatch_and_wrong_archive_name_never_cover_fomod(self):
+        row = self.nexus("WrongDigest", 10, 101, archive="WrongDigest.zip")
+        self.catalog([row])
+        self.fomod_archive("WrongDigest.zip", choice="Actual")
+        receipt = self.receipt(row, ["Group / Actual"])
+        receipt["sha256"] = "0" * 64
+        self.install("WrongDigest", receipt)
+        result = self.run_audit()["sections"]["fomod"]
+        self.assertEqual(0, result["covered"])
+        self.assertIn("SHA-256 mismatch", result["items"][0]["reason"])
+        receipt = self.receipt(row, ["Group / Actual"])
+        receipt["archive"] = "another.zip"
+        self.install("WrongDigest", receipt)
+        result = self.run_audit()["sections"]["fomod"]
+        self.assertEqual(0, result["covered"])
+        self.assertIn("filename differs", result["items"][0]["reason"])
+
+    def test_fomod_replay_rejects_missing_module_dependency(self):
+        row = self.nexus("UnmetDependency", 11, 110, archive="UnmetDependency.zip")
+        self.catalog([row])
+        self.fomod_archive(
+            row["archive"], choice="Actual",
+            module_dependencies=('<moduleDependencies>'
+                                 '<fileDependency file="Missing.esp" state="Active"/>'
+                                 '</moduleDependencies>'))
+        self.install(row["name"], self.receipt(row, ["Group / Actual"]))
+        f = self.run_audit()["sections"]["fomod"]
+        self.assertEqual((0, "FOMOD_UNCOVERED"),
+                         (f["covered"], f["classifications"][0]["classification"]))
+        self.assertIn("moduleDependencies not met", f["items"][0]["reason"])
+
+    def test_fomod_replay_rejects_unmatched_actual_options(self):
+        row = self.nexus("ImaginaryOption", 11, 111, archive="ImaginaryOption.zip")
+        self.catalog([row])
+        self.fomod_archive(row["archive"], choice="Actual")
+        self.install(row["name"], self.receipt(row, ["Group / Imaginary"]))
+        f = self.run_audit()["sections"]["fomod"]
+        self.assertEqual(0, f["covered"])
+        self.assertIn("replayed FOMOD options differ", f["items"][0]["reason"])
+
+    def test_fomod_xml_pin_step_conflict_and_missing_payload(self):
+        row = self.nexus("BadStep", 12, 120, archive="BadStep.zip")
+        self.ctx.rules = {"fomod_choices": {"12:120":
+                                           ["WrongStep / Group / Actual"]}}
+        self.catalog([row])
+        self.fomod_archive(row["archive"], choice="Actual")
+        self.install(row["name"], self.receipt(row, ["Group / Actual"]))
+        f = self.run_audit()["sections"]["fomod"]
+        self.assertEqual(0, f["covered"])
+        self.assertIn("pin absent from exact ModuleConfig", f["items"][0]["reason"])
+        self.ctx.rules = {}
+        self.fomod_archive(row["archive"], choice="Actual", payload=None)
+        self.install(row["name"], self.receipt(row, ["Group / Actual"]))
+        f = self.run_audit()["sections"]["fomod"]
+        self.assertEqual(0, f["covered"])
+        self.assertIn("missing", f["items"][0]["reason"].lower())
+
+    def test_fomod_unknown_file_state_even_if_missing_branch_succeeds(self):
+        row = self.nexus("UnknownDependency", 12, 121, archive="UnknownDependency.zip")
+        self.catalog([row])
+        self.fomod_archive(
+            row["archive"], choice="Actual",
+            module_dependencies=('<moduleDependencies>'
+                                 '<fileDependency file="OtherMod.esp" state="Missing"/>'
+                                 '</moduleDependencies>'))
+        self.install(row["name"], self.receipt(row, ["Group / Actual"]))
+        f = self.run_audit()["sections"]["fomod"]
+        self.assertEqual(0, f["covered"])
+        self.assertIn("fileDependency state not proven", f["items"][0]["reason"])
+
+    def test_fomod_unknown_dependency_tag_is_not_silently_accepted(self):
+        row = self.nexus("UnknownTag", 13, 130, archive="UnknownTag.zip")
+        self.catalog([row])
+        self.fomod_archive(row["archive"], choice="Actual",
+            module_dependencies=('<moduleDependencies>'
+                                 '<customDependency flag="X"/>'
+                                 '</moduleDependencies>'))
+        self.install(row["name"], self.receipt(row, ["Group / Actual"]))
+        f = self.run_audit()["sections"]["fomod"]
+        self.assertEqual(0, f["covered"])
+        self.assertIn("unhandled FOMOD dependency type", f["items"][0]["reason"])
+
+    def test_fomod_declared_plugin_absent_after_replay_is_uncovered(self):
+        row = self.nexus("MissingOutput", 13, 131, archive="MissingOutput.zip",
+                         plugins=["NeverInstalled.esp"])
+        self.catalog([row])
+        self.fomod_archive(row["archive"], choice="Actual")
+        self.install(row["name"], self.receipt(row, ["Group / Actual"]))
+        f = self.run_audit()["sections"]["fomod"]
+        self.assertEqual(0, f["covered"])
+        self.assertIn("declared output absent", f["items"][0]["reason"])
+
+    def test_nonfomod_variant_subdir_is_dry_run_not_listing_only(self):
+        row = self.nexus("Variant", 14, 140, archive="Variant.zip")
+        self.ctx.rules = {"variant_subdir": {"14:140": "MAIN"}}
+        self.catalog([row])
+        self.plain_archive(row["archive"], {"MAIN/actual.txt": "good",
+                                            "EXTRAS/ignore.txt": "other"})
+        self.install(row["name"], self.receipt(row))
+        f = self.run_audit()["sections"]["fomod"]
+        self.assertEqual("NON_FOMOD_VERIFIED",
+                         f["classifications"][0]["classification"])
+        self.assertTrue(f["classifications"][0]["replay_verified"])
+        self.ctx.rules["variant_subdir"]["14:140"] = "MISSING"
+        self.install(row["name"], self.receipt(row))
+        f = self.run_audit()["sections"]["fomod"]
+        self.assertEqual(0, f["non_fomod_verified"])
+        self.assertEqual("UNKNOWN", f["classifications"][0]["classification"])
+        self.assertIn("variant_subdir", f["unknown"][0]["reason"])
+
+    def test_nonfomod_archive_needs_exact_sha_and_attested_receipt(self):
+        row = self.nexus("NonFomod", 14, 141, archive="NonFomod.zip")
+        self.catalog([row])
+        self.plain_archive(row["archive"])
+        f = self.run_audit()["sections"]["fomod"]
+        self.assertEqual("UNKNOWN", f["classifications"][0]["classification"])
+        self.assertIn("no current receipt", f["unknown"][0]["reason"])
+        receipt = self.receipt(row)
+        receipt["sha256"] = "f" * 64
+        self.install(row["name"], receipt)
+        f = self.run_audit()["sections"]["fomod"]
+        self.assertEqual("UNKNOWN", f["classifications"][0]["classification"])
+        self.assertIn("SHA-256 mismatch", f["unknown"][0]["reason"])
+        self.install(row["name"], self.receipt(row))
+        f = self.run_audit()["sections"]["fomod"]
+        self.assertEqual("NON_FOMOD_VERIFIED",
+                         f["classifications"][0]["classification"])
+
+    def test_unsafe_archive_and_duplicate_fomod_configs_fail_closed(self):
+        row = self.nexus("Unsafe", 15, 150, archive="Unsafe.zip")
+        self.catalog([row])
+        self.fomod_archive(row["archive"], choice="Actual")
+        with zipfile.ZipFile(self.mo2 / "downloads" / row["archive"], "a") as z:
+            z.writestr("../outside.txt", "attack")
+        self.install(row["name"], self.receipt(row, ["Group / Actual"]))
+        f = self.run_audit()["sections"]["fomod"]
+        self.assertEqual(0, f["covered"])
+        self.assertIn("offline assembly failed", f["items"][0]["reason"])
+        self.fomod_archive(row["archive"], choice="Actual")
+        with zipfile.ZipFile(self.mo2 / "downloads" / row["archive"], "a") as z:
+            z.writestr("Another/fomod/ModuleConfig.xml", "<config/>")
+        self.install(row["name"], self.receipt(row, ["Group / Actual"]))
+        f = self.run_audit()["sections"]["fomod"]
+        self.assertEqual(0, f["covered"])
+        self.assertIn("exactly one FOMOD ModuleConfig", f["items"][0]["reason"])
+
+    def test_good_base_game_dependency_can_replay(self):
+        row = self.nexus("BaseDependency", 16, 160, archive="BaseDependency.zip")
+        self.catalog([row])
+        self.fomod_archive(
+            row["archive"], choice="Actual",
+            module_dependencies=('<moduleDependencies>'
+                                 '<fileDependency file="Skyrim.esm" state="Active"/>'
+                                 '</moduleDependencies>'))
+        self.install(row["name"], self.receipt(row, ["Group / Actual"]))
+        f = self.run_audit()["sections"]["fomod"]
+        self.assertEqual(1, f["covered"])
+        self.assertTrue(f["items"][0]["replay"]["output_files"] >= 1)
+
+
+
+    def test_replay_master_ignores_live_only_provider(self):
+        consumer = self.nexus("Consumer", 71, 710, archive="Consumer.zip",
+                              plugins=["Consumer.esp"])
+        provider = self.nexus("Provider", 72, 720, archive="Provider.zip")
+        self.catalog([consumer, provider])
+        self.plain_archive("Consumer.zip", {
+            "Data/Consumer.esp": tes4(["Ghost.esm"])})
+        self.plain_archive("Provider.zip", {
+            "Data/README.txt": b"not a master"})
+        self.install("Consumer", self.receipt(consumer), {
+            "Consumer.esp": tes4(["Ghost.esm"])})
+        self.install("Provider", self.receipt(provider), {
+            "Ghost.esm": tes4()})
+        report = self.run_audit()
+        self.assertTrue(report["sections"]["fomod"]["ok"])
+        m = report["sections"]["masters"]
+        self.assertEqual(["Ghost.esm"], [x["master"] for x in m["unresolved"]])
+        self.assertFalse(m["ok"])
+        self.assertEqual("FAIL", report["result"])
+        self.assertNotIn("Ghost.esm",
+                         report["sections"]["fomod"]["classifications"][1]
+                         ["replay"]["output_plugins"])
+
+    def test_replay_consumer_not_live_still_checks_missing_master(self):
+        consumer = self.nexus("UnobservedConsumer", 73, 730,
+                              archive="UnobservedConsumer.zip")
+        self.catalog([consumer])
+        self.plain_archive(consumer["archive"], {
+            "Data/Consumer.esp": tes4(["Missing.esm"])})
+        self.install("UnobservedConsumer", self.receipt(consumer))
+        report = self.run_audit()
+        self.assertTrue(report["sections"]["fomod"]["ok"])
+        m = report["sections"]["masters"]
+        self.assertEqual(1, m["masters_checked"])
+        self.assertEqual(["Missing.esm"], [x["master"] for x in m["unresolved"]])
+        self.assertEqual("FAIL", report["result"])
+
+    def test_replayed_new_skse_dll_not_live_is_unhandled(self):
+        row = self.nexus("NewSKSE", 80, 800, archive="NewSKSE.zip")
+        self.catalog([row])
+        self.plain_archive(row["archive"], {
+            "Data/SKSE/Plugins/FirstRunModal.dll": b"MZ"})
+        self.install(row["name"], self.receipt(row))
+        report = self.run_audit()
+        self.assertTrue(report["sections"]["fomod"]["ok"])
+        p = {x["id"]: x for x in report["sections"]["first_run"]["prompts"]}
+        self.assertTrue(p["skse-plugin-message-box"]["applies"])
+        self.assertFalse(p["skse-plugin-message-box"]["handled"])
+        self.assertIn("firstrunmodal.dll",
+                      str(p["skse-plugin-message-box"]["dll_evidence"]))
+        self.assertEqual("FAIL", report["result"])
+
+    def test_replayed_ied_ini_is_unsafe_despite_safe_live_override(self):
+        row = self.nexus("IED", 81, 810, archive="IED.zip")
+        self.catalog([row])
+        self.plain_archive(row["archive"], {
+            "Data/SKSE/Plugins/ImmersiveEquipmentDisplays.ini":
+                b"[GUI]\nDisableIntroBanner=false\n"})
+        self.install("IED", self.receipt(row), files={
+            "SKSE/Plugins/ImmersiveEquipmentDisplays.ini":
+                b"[GUI]\nDisableIntroBanner=true\n"})
+        report = self.run_audit()
+        self.assertTrue(report["sections"]["fomod"]["ok"])
+        p = {x["id"]: x for x in report["sections"]["first_run"]["prompts"]}
+        self.assertEqual("true", p["ied-intro-banner"]["value"])
+        self.assertEqual("false", p["ied-intro-banner"]["fresh_value"])
+        self.assertFalse(p["ied-intro-banner"]["handled"])
+        self.assertEqual("FAIL", report["result"])
+
+
+
+if __name__ == "__main__":
+    unittest.main()

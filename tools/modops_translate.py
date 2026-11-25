@@ -28,14 +28,17 @@ import configparser
 import hashlib
 import json
 import mmap
+import os
 import re
 import struct
 import time
 import zlib
 from collections import defaultdict
+from functools import lru_cache
 from pathlib import Path
 
 from modops_conflicts import PluginError, iter_records, iter_subrecords, read_tes4
+import modops_s2twp as s2twp
 
 CLASSES = ("CHT", "CHS", "EN", "OTHER", "ID")
 SAMPLE_LIMIT = 20
@@ -58,28 +61,41 @@ RECORD_SUBRECORDS = {
     "FURN": ("FULL",), "KEYM": ("FULL", "DESC"), "AMMO": ("FULL", "DESC"),
     "SCRL": ("FULL", "DESC"), "SLGM": ("FULL",), "LIGH": ("FULL",), "TREE": ("FULL",),
     "SHOU": ("FULL", "DESC"), "WOOP": ("FULL", "TNAM"), "EXPL": ("FULL",), "HAZD": ("FULL",),
+    # Skill names and descriptions of the Skills menu: an overhaul such as Adamant overrides
+    # them with inline English, and the base-game STRINGS cannot reach those records.
+    "AVIF": ("FULL", "DESC"),
 }
 _SUBS = {k.encode(): frozenset(s.encode() for s in v) for k, v in RECORD_SUBRECORDS.items()}
+# Localized records in these types have an audited text-field layout. Any IDs
+# in these fields must resolve through strings_kind() before the copied record
+# can be emitted as nonlocalized; all other record types remain fail-closed.
+_LOCALIZED_TEXT_LAYOUTS = {
+    b"MGEF": frozenset((b"FULL", b"DESC", b"DNAM")),
+    b"ACTI": frozenset((b"FULL", b"RNAM")),
+    b"FLOR": frozenset((b"FULL", b"RNAM")),
+    # NPC FULL/SHRT are both STRINGS; other fields such as RNAM stay opaque
+    # binary data and are retained byte-for-byte by _rebuild_body().
+    b"NPC_": frozenset((b"FULL", b"SHRT")),
+}
 # INFO and REFR are nested under DIAL and CELL/WRLD, never separate top-level groups.
 _TOP_GROUPS = frozenset(_SUBS) - {b"INFO", b"REFR"}
 
-# A small, deliberately conservative list: characters that exist only in Simplified Chinese
-# (their Traditional forms are different characters), not characters shared by both scripts.
+def _known_traditional_characters():
+    """Use reviewed shipped CHT targets to recognize Traditional usage absent from OpenCC."""
+    path = Path(__file__).resolve().parents[1] / "config" / "cht-dictionary.json"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, UnicodeError, ValueError):
+        return frozenset()
+    entries = data.get("entries", {}) if isinstance(data, dict) else {}
+    if not isinstance(entries, dict):
+        return frozenset()
+    return frozenset(char for value in entries.values()
+                     if isinstance(value, str) for char in value)
+
+
 SIMPLIFIED_ONLY = frozenset(
-    "们这个来说时为对发过会还与无书东车见长门问间开关闭点电马鸟鱼龙艺乐医药剑级战术师风陆锁钱银铁铜宝"
-    "网络线选项设备热键载图标题讯请该两处经际显继续习写读语话谁访详许论证评译误让调资质费贵赛赢导爱权"
-    "极样现产业进动员团园围国场头实将尔乌万专丛丝严丧临丽举义乡买乱争亏亚亲亿从仓仪价众优传伤伦伪体侠"
-    "侣侦侧债倾偿储儿党兰兴养兽册军农冲决况冻净凉减凤击创删别剂剧劝办务励劲劳势勋华协单卖卫厂历厉压厌"
-    "县参双变叙号叹听启吴员响唤喷嘱圣坏块坚坛垒备够夹夺奋奖妇妈娱婴孙学宁宠审宪宫宽宾寻寿尘尝尽层属"
-    "岁岛币帅帐带帮广庆库应庙废异弃张弹强归当录彻径忆忧怀态总恋恶悬惊惯愿懒戏户扑执扩扫扬护报担拟拥拦"
-    "择挂挡挤挥捡换损摄摆摇敌数斩断旧晋晓暂机杀杂条杨构枪柜栏树桥检楼欢欧殴残毁毕气汇汉济浅测"
-    "浓涂润涨渐温湾满滚灭灯灵灾炉烁烂烟烦烧爷牵牺独狭狮猎献环玛琐电画畅疗疯窍窝竞竖笔筑简类粮紧红纪约"
-    "纯纱纳纵纷纸纹线练组细织终绍结绕绘给绝统绩绪维综绿缓编缘缩罚罗耻聪肤肾胀胁胆脏脑脚脸腾舰艰节苏荐"
-    "荡荣莱获营萨蓝虏虑虚虫蚀补装裤规视览觉计订认讨训议记讲讳设识诈诉试诗诚诞询诸诺课谅谈谊谋谎谓谢谦"
-    "谨谱贝贞负贡财责贤败账货贩贪贫购贯贱贴贷贸贺贼贾赋赌赏赐赔赖赚赞赠赵趋跃踪轨轩转轮软轰轻较辅辆辈"
-    "辉辑输辞边达迁迈运远违连迟适递逻遗邮邻郑释针钉钓钢钥钦钻铃铭销锅锋锐锤锦锯镇镜镰闪闯闷闸闹闻阀阁"
-    "阅队阳阴阵阶陈险随隐隶难雾静页顶顺须顾顿预领频颗颜额飘飞饥饭饮饰饱饲馆驱驶驻驾骂骄验骑骗骤髅鲜鸡"
-    "鸣鸭鸿鹅鹰麦齐齿龄龟")
+    s2twp.simplified_only_characters() - _known_traditional_characters())
 
 _TAG = re.compile(r"<[^>]*>|%[-+#0-9.]*[a-zA-Z%]|\$[A-Za-z_][A-Za-z0-9_]*|\{[0-9]+\}")
 
@@ -90,15 +106,57 @@ def _is_cjk(ch):
             or 0x20000 <= code <= 0x2A6DF)
 
 
-def classify(text):
-    """CHT / CHS / EN / OTHER for one user-facing string."""
+def _s2twp_output(text):
+    """Convert CJK prose while retaining format codes and opaque placeholders."""
+    if not any(_is_cjk(ch) for ch in text):
+        return text
+    output = []
+    position = 0
+    for match in _TAG.finditer(text):
+        output.append(s2twp.convert(text[position:match.start()]))
+        output.append(match.group(0))
+        position = match.end()
+    output.append(s2twp.convert(text[position:]))
+    return "".join(output)
+
+
+def _translation_for(text, dictionary):
+    """Prefer explicit authority, then use deterministic Taiwan S2T for CJK."""
+    if text in dictionary and classify_source(text) in ("EN", "CHS"):
+        return dictionary[text]
+    converted = _s2twp_output(text)
+    return converted if converted != text else None
+
+
+def _verified_target_pair(source, target, dictionary):
+    """Whether a target is the exact validated output for an untranslated source."""
+    return (isinstance(source, str) and isinstance(target, str) and
+            source != target and classify_source(source) in ("EN", "CHS") and
+            classify(target) == "CHT" and
+            _translation_for(source, dictionary) == target)
+
+
+def _validated_output_class(text, pair):
+    """Classify as target only when its source-to-target replacement was validated."""
+    if (isinstance(pair, tuple) and len(pair) == 2 and
+            pair[1] == text and pair[0] != pair[1] and
+            classify_source(pair[0]) in ("EN", "CHS") and
+            classify(pair[1]) == "CHT"):
+        return classify(text)
+    return classify_source(text)
+
+
+def _classify(text, *, source=False):
     cjk = False
-    for ch in text:
+    script_text = _TAG.sub(" ", text) if source else text
+    for ch in script_text:
         if _is_cjk(ch):
             cjk = True
             if ch in SIMPLIFIED_ONLY:
                 return "CHS"
     if cjk:
+        if source and _s2twp_output(text) != text:
+            return "CHS"
         return "CHT"
     plain = _TAG.sub(" ", text)
     ascii_letters = False
@@ -110,6 +168,16 @@ def classify(text):
     if not ascii_letters:
         return "OTHER"
     return "ID" if is_identifier(text) else "EN"
+
+
+def classify(text):
+    """Classify one user-facing string, accepting valid Traditional variants."""
+    return _classify(text)
+
+
+def classify_source(text):
+    """Classify source text using script characters and the protected full CHT conversion."""
+    return _classify(text, source=True)
 
 
 _IDENT_CHARS = re.compile(r"[A-Za-z0-9_.:\-]+")
@@ -183,7 +251,7 @@ def fill_strings(data, kind, dictionary):
     directory, body, changed = bytearray(), bytearray(), {}
     for sid, start, text_start, end in _string_entries(data, kind):
         text = decode_text(data[text_start:end - 1])
-        replacement = dictionary.get(text) if classify(text) in ("EN", "CHS") else None
+        replacement = _translation_for(text, dictionary) if dictionary else None
         directory.extend(struct.pack("<II", sid, len(body)))
         if replacement is None:
             body.extend(data[start:end])
@@ -342,80 +410,7 @@ def plugin_header(path):
     return _open_plugin(path, read)
 
 
-def _lz4_block(data, out, limit, floor=0):
-    """Decode LZ4 literals and overlapping matches within declared output bounds."""
-    pos = 0
-
-    def length(value):
-        nonlocal pos
-        if value == 15:
-            while True:
-                if pos >= len(data):
-                    raise ValueError("truncated LZ4 length")
-                extra = data[pos]
-                pos += 1
-                value += extra
-                if extra != 255:
-                    break
-        return value
-
-    while pos < len(data):
-        token = data[pos]
-        pos += 1
-        count = length(token >> 4)
-        if pos + count > len(data) or len(out) + count > limit:
-            raise ValueError("LZ4 literal exceeds bounds")
-        out.extend(data[pos:pos + count])
-        pos += count
-        if pos == len(data):
-            break
-        if pos + 2 > len(data):
-            raise ValueError("truncated LZ4 match")
-        offset = struct.unpack_from("<H", data, pos)[0]
-        pos += 2
-        count = length(token & 15) + 4
-        if not offset or offset > len(out) - floor or len(out) + count > limit:
-            raise ValueError("LZ4 match exceeds bounds")
-        while count:
-            take = min(offset, count)
-            out.extend(out[len(out) - offset:len(out) - offset + take])
-            count -= take
-
-
-def _lz4_decode(data, expected):
-    out = bytearray()
-    if not data.startswith(b"\x04\x22\x4d\x18"):
-        _lz4_block(data, out, expected)
-    else:
-        if len(data) < 7:
-            raise ValueError("truncated LZ4 frame")
-        flags = data[4]
-        if flags >> 6 != 1 or flags & 1:
-            raise ValueError("unsupported LZ4 frame version/dictionary")
-        pos = 6 + (8 if flags & 8 else 0) + 1
-        while True:
-            if pos + 4 > len(data):
-                raise ValueError("truncated LZ4 block header")
-            size = struct.unpack_from("<I", data, pos)[0]
-            pos += 4
-            if not size:
-                break
-            raw, size = bool(size & 0x80000000), size & 0x7fffffff
-            if pos + size > len(data):
-                raise ValueError("truncated LZ4 block")
-            block = data[pos:pos + size]
-            if raw:
-                out.extend(block)
-            else:
-                _lz4_block(block, out, expected, len(out) if flags & 0x20 else 0)
-            if len(out) > expected:
-                raise ValueError("LZ4 output exceeds declared size")
-            pos += size + (4 if flags & 0x10 else 0)
-        if pos + (4 if flags & 4 else 0) != len(data):
-            raise ValueError("LZ4 frame length differs from payload")
-    if len(out) != expected:
-        raise ValueError("BSA expanded size mismatch")
-    return bytes(out)
+from modops_lz4 import _lz4_block, _lz4_decode
 
 
 class _BSAResource:
@@ -459,6 +454,21 @@ def _resource_path(relative):
     return relative
 
 
+def _decode_bsa_name(raw):
+    """Decode each independent BSA name without losing Chinese/legacy bytes.
+
+    UTF-8 keeps CJK stems exact; legacy CP1252 covers ANSI accents; Latin-1
+    finally provides a total, reversible byte mapping for undefined CP1252.
+    Structural filename-table errors remain fatal in _bsa_resources.
+    """
+    for encoding in ("utf-8", "cp1252", "latin-1"):
+        try:
+            return raw.decode(encoding, errors="strict")
+        except UnicodeDecodeError:
+            continue
+    raise AssertionError("latin-1 decoder must accept every byte")
+
+
 def _bsa_resources(path):
     """Read v104/v105 directory metadata only; selected resource bodies are lazy."""
     size = path.stat().st_size
@@ -481,18 +491,28 @@ def _bsa_resources(path):
             raise ValueError("BSA folder/file counts disagree")
         entries = []
         for count in counts:
-            folder = exact(exact(1)[0]).rstrip(b"\0").decode("utf-8")
+            # Folder and member names may be UTF-8, CP1252, GBK or opaque
+            # legacy bytes. Decode per-name, never abort on encoding alone.
+            folder = _decode_bsa_name(exact(exact(1)[0]).rstrip(b"\0"))
             for _ in range(count):
                 _hash, length, position = struct.unpack("<QII", exact(16))
                 if position + (length & 0x3fffffff) > size:
                     raise ValueError("BSA file entry exceeds archive")
                 entries.append((folder, length, position))
-        names = exact(name_bytes).split(b"\0")
-        if len(names) != files + 1 or names[-1]:
-            raise ValueError("BSA file-name count differs")
+        # A v105 filename table may end with NUL padding or stale bytes.
+        # The header's counted files, not split() length, define members.
+        raw_names = exact(name_bytes)
+        names, at = [], 0
+        for index in range(files):
+            terminator = raw_names.find(b"\0", at)
+            if terminator <= at:
+                raise ValueError(f"BSA filename {index} missing or empty: {path}")
+            names.append(raw_names[at:terminator])
+            at = terminator + 1
         resources = {}
         for name, (folder, length, position) in zip(names, entries):
-            rel = _resource_path((folder + "/" if folder else "") + name.decode("utf-8"))
+            rel = _resource_path((folder + "/" if folder else "") +
+                                 _decode_bsa_name(name))
             if (rel.startswith("strings/") and rel.rsplit(".", 1)[-1] in ("strings", "dlstrings", "ilstrings")
                     or _TRANSLATION_FILE.match(rel)):
                 if rel in resources:
@@ -501,28 +521,76 @@ def _bsa_resources(path):
         return resources
 
 
+def _decode_ini_bytes(data):
+    """Try Unicode first, then Windows-compatible legacy code pages."""
+    try:
+        return data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        for codec in ("cp1252", "mbcs"):
+            try:
+                return data.decode(codec)
+            except (UnicodeDecodeError, LookupError):
+                continue
+        raise UnicodeDecodeError("utf-8", data, 0, min(1, len(data)),
+                                 "no supported INI text encoding")
+
+
+def _lenient_main_ini(data):
+    """Engine-style INI: first (section, key) wins within each source file.
+
+    Later files remain a separate layer and can override the earlier value.
+    A header ends at its first ']', even when followed by an inline comment.
+    """
+    lines, section, seen = [], None, set()
+    for line in _decode_ini_bytes(data).splitlines():
+        content = line.strip()
+        if not content or content.startswith((";", "#")):
+            continue
+        if content.startswith("["):
+            close = content.find("]")
+            if close > 1 and content[1:close].strip():
+                section = content[1:close].strip()
+                lines.append("[" + section.casefold() + "]")  # the engine ignores section case
+            continue
+        if section is not None and "=" in line:
+            key, value = line.split("=", 1)
+            name = key.strip()
+            identity = (section.casefold(), name.casefold())
+            if name and identity not in seen:
+                seen.add(identity)
+                lines.append(name + "=" + value)
+    return "\n".join(lines) + "\n"
+
+
 def _runtime_settings(ctx):
     parser = configparser.ConfigParser(interpolation=None, strict=False)
-    paths = []
-    if ctx.game:
-        paths.append(ctx.game / "Skyrim_Default.ini")
     main = ctx.profile_dir / "Skyrim.ini"
     if not main.is_file() and getattr(ctx, "ini", None):
         main = ctx.ini / "Skyrim.ini"
-    paths.extend((main, ctx.profile_dir / "SkyrimCustom.ini", ctx.profile_dir / "initweaks.ini"))
-    inputs = {}
+    # Skyrim_Default.ini is a template, not a runtime layer. It is only
+    # consulted if no active Skyrim.ini exists at either profile location.
+    paths = ([ctx.game / "Skyrim_Default.ini"]
+             if not main.is_file() and getattr(ctx, "game", None) else [])
+    if main.is_file():
+        paths.append(main)
+    paths.extend((ctx.profile_dir / "SkyrimCustom.ini", ctx.profile_dir / "initweaks.ini"))
+    inputs, ignored = {}, []
     for path in paths:
         if path.is_file():
             data = path.read_bytes()
             inputs[str(path)] = hashlib.sha256(data).hexdigest()
-            parser.read_string(data.decode("utf-8-sig"))
-    language = parser.get("General", "sLanguage", fallback="ENGLISH").casefold()
+            # Main game INIs are engine-lenient. Junk lines cannot hide an
+            # sLanguage or archive list elsewhere in the same file.
+            decoded = _lenient_main_ini(data)
+            parser.read_string(decoded)
+    language = parser.get("general", "sLanguage", fallback="ENGLISH").casefold()
     if language != "english":
         raise ValueError("CHT fill requires runtime sLanguage=ENGLISH")
     archives = []
     for key in ("sResourceArchiveList", "sResourceArchiveList2"):
-        archives.extend(n.strip() for n in parser.get("Archive", key, fallback="").split(",") if n.strip())
-    return {"language": language, "configured_archives": archives, "ini_inputs": inputs}
+        archives.extend(n.strip() for n in parser.get("archive", key, fallback="").split(",") if n.strip())
+    return {"language": language, "configured_archives": archives,
+            "ini_inputs": inputs, "ini_ignored": ignored}
 
 
 def runtime_resources(ctx, enabled, order):
@@ -548,9 +616,20 @@ def runtime_resources(ctx, enabled, order):
             data = ini.read_bytes()
             settings["ini_inputs"][str(ini)] = hashlib.sha256(data).hexdigest()
             parser = configparser.ConfigParser(interpolation=None, strict=False)
-            parser.read_string(data.decode("utf-8-sig"))
-            for key in ("sResourceArchiveList", "sResourceArchiveList2"):
-                names.extend(n.strip() for n in parser.get("Archive", key, fallback="").split(",") if n.strip())
+            try:
+                parser.read_string(_decode_ini_bytes(data))
+            except (configparser.Error, UnicodeDecodeError) as exc:
+                # SPID distributions or non-decodable config files must not
+                # abort the entire CHT fill.
+                settings["ini_ignored"].append(
+                    {"path": str(ini), "reason": type(exc).__name__})
+            else:
+                for section in parser.sections():
+                    if section.casefold() != "archive":  # the engine ignores section case
+                        continue
+                    for key in ("sResourceArchiveList", "sResourceArchiveList2"):
+                        names.extend(n.strip() for n in
+                                     parser.get(section, key, fallback="").split(",") if n.strip())
         names.extend((stem + ".bsa", stem + " - textures.bsa"))
     found, loaded = defaultdict(list), set()
     settings["loaded_archives"] = []
@@ -606,6 +685,23 @@ def resource_providers(mo2, enabled_lowest_first, game=None):
                 rel = ("interface/" + path.relative_to(interface).as_posix()).casefold()
                 if _TRANSLATION_FILE.match(rel):
                     found[rel].append((name, path))
+        tween = _child(interface, "tweenoptions") if interface and interface.is_dir() else None
+        if tween and tween.is_dir():
+            # Tween Menu Overhaul reads its tab labels (menuName) from these JSON files.
+            for path in tween.glob("*.json"):
+                found[("interface/tweenoptions/" + path.name).casefold()].append((name, path))
+            # categories/categories.json holds the four banner names (character, inventory,
+            # journal, world) that the SKSE plugin loads at startup.
+            sub = _child(tween, "categories")
+            if sub and sub.is_dir():
+                for path in sub.glob("*.json"):
+                    found[("interface/tweenoptions/categories/" + path.name).casefold()].append((name, path))
+        scripts = _child(folder, "scripts")
+        if scripts and scripts.is_dir():
+            # Startup notification literals live in compiled scripts (see PEX_NOTIFICATIONS).
+            for path in scripts.glob("*.pex"):
+                if path.is_file() and pex_notification_literals_for(path.stem):
+                    found[("scripts/" + path.name).casefold()].append((name, path))
         mcm = _child(folder, "mcm")
         config = _child(mcm, "config") if mcm and mcm.is_dir() else None
         if config and config.is_dir():
@@ -667,8 +763,7 @@ class _ModRow:
                 "problems": self.problems}
 
 
-def _decode_file(path):
-    raw = path.read_bytes()
+def _decode_data(raw):
     if raw[:2] in (b"\xff\xfe", b"\xfe\xff"):
         return raw.decode("utf-16")
     if b"\0" in raw[:200]:
@@ -679,16 +774,25 @@ def _decode_file(path):
         return decode_text(raw)
 
 
-def parse_translation_txt(path):
-    """{casefolded key: value} of a '$KEY<TAB>value' interface translation file."""
+def _decode_file(path):
+    return _decode_data(Path(path).read_bytes())
+
+
+def _parse_translation_txt_data(data):
+    """{casefolded key: value} of a '$KEY<TAB>value' translation file's bytes."""
     keys = {}
-    for line in _decode_file(path).splitlines():
+    for line in _decode_data(data).splitlines():
         line = line.lstrip("\ufeff")
         if not line.startswith("$"):
             continue
         key, _, value = line.partition("\t")
         keys[key.strip().casefold()] = value.rstrip("\r\n")
     return keys
+
+
+def parse_translation_txt(path):
+    """{casefolded key: value} of a '$KEY<TAB>value' Interface file."""
+    return _parse_translation_txt_data(path.read_bytes())
 
 
 def fill_translation_txt(data, dictionary):
@@ -702,7 +806,8 @@ def fill_translation_txt(data, dictionary):
         encoded = line.encode("utf-16-le")
         content = line.rstrip("\r\n")
         key, sep, value = content.partition("\t")
-        replacement = dictionary.get(value) if key.startswith("$") and sep and classify(value) in ("EN", "CHS") else None
+        replacement = (_translation_for(value, dictionary)
+                       if dictionary and key.startswith("$") and sep else None)
         if replacement is None:
             parts.append(data[offset:offset + len(encoded)])
         else:
@@ -718,7 +823,9 @@ def fill_translation_txt(data, dictionary):
     return b"".join(parts), changed
 
 
-_MCM_TEXT_KEYS = frozenset({"text", "help", "pagedisplayname", "displayname", "modname", "label",
+# modName is MCM Helper's stable settings/keybind/Papyrus identifier, not
+# display copy. It must retain its MCM/Config/<folder> spelling verbatim.
+_MCM_TEXT_KEYS = frozenset({"text", "help", "pagedisplayname", "displayname", "label",
                             "title", "description", "tooltip"})
 
 
@@ -740,11 +847,538 @@ def mcm_display_strings(node, parent_key=""):
             yield from mcm_display_strings(item, parent_key)
 
 
+_TWEEN_MENU_NAME = re.compile(
+    r'("(?:menuName|top|left|right|bottom)"\s*:\s*)"((?:[^"\\]|\\.)*)"')
+
+
+# Papyrus Debug.Notification literals that appear in the HUD at every start. The compiled script
+# keeps each literal as one length-prefixed entry of its string table (no offsets point into it),
+# so a last-wins copy with the dictionary's text is a pure table rewrite. Only the listed literals
+# of the listed scripts are touched; the installed mod is never edited. ski_configmanager (SkyUI
+# framework) is deliberately NOT here: a live run showed its fill copy reverted to the shipped
+# bytes by an unidentified writer, so "MCM: Registered N new menu(s)." is a documented language
+# exception in modops_uiqa instead.
+PEX_NOTIFICATIONS = {
+    "pdgaxp_playerscript": ("PDGAXP Initialised!",),
+    # DynDOLOD start notification (T22): the Quest script shows the literal when the DLL
+    # returns no last message; the Resources master script shows it unconditionally.
+    "sheson_dyndolod_quest": ("DynDOLOD successfully initialized",),
+    "sheson_dyndolod_master": ("DynDOLOD successfully initialized",),
+    # Completionist notificationText* variables (T32) and the other player-visible HUD or message
+    # literals found by scanning the winning scripts of all enabled mods. A key ending in "__" is a
+    # prefix for a family of fragment scripts. Developer, debug and error-path literals stay English.
+    "completionist_mcmscript": ("Completionist: Entry Complete - ", "Completionist: Entry Complete - Stone of Barenziah!", " Collectable Items!", " Has Collectable Items!", " Has ", "Loose Items", "Collectables", "Items On NPC's", "Items In Containers", "Completionist: Updated To Version: ", "Completionist: Update Failed", "Completionist: Start Up Tasks Complete", "Completionist: Running Updates...", "Completionist: Version: ", " - Ready To Use", " - Word 1 (", " - Word 2 (", ") - Learnt!", "Completionist: ",),
+    "completionist_updatescript": ("=== Completionist ===\nVersion 5.0.0.0 has undergone extensive changes to the patch framework\nPlease start a new game or alternatively make a manual save, exit the game and clean your save file with 'Resaver' to ensure the mod still works correctly.",),
+    "ak69_tif__": ("Shale pulls you into a bear hug.", "This may need a unique key.", "Katana hugs you briefly but firmly.", "Megara gives you a tight, cheerful hug.",),
+    "ak69katanacheckrelationshipscript": ("Cautious: -5 | Civil: 0 | Friendly: 2 | Warm: 5 | Current: ",),
+    "arniel_meetthere": ("Arniel will try to travel alone to the destination",),
+    "cow_arnielmeetthere1": ("Arniel is waiting for you at the location",),
+    "cow_arniel_meetthere2": ("Arniel is waiting for you at the location",),
+    "cow_arnielstuckforreal": ("Arniel is waiting for you at the location",),
+    "azuritepresets": ("No Seasons.", "Seasonal.", "The air humidifies.", "The climate normalizes.", "Your world views have been cleared.",),
+    "azuriteseasons": ("Evening Star: Beginning of Winter",),
+    "convertspellstotomes": ("Spell not found in list", "Spell not found in right hand",),
+    "ilqe_wine": ("The wine hasn't been poisoned", "There's no point in poisoning the wine anymore", "You can't do this while being observed", "The wine has already been poisoned", "The wine has been poisoned",),
+    "ktn_weaponattunementscript": ("Weapon Attunement - Active", "Weapon Attunement - Inactive",),
+    "leap_script": ("Nice jump!",),
+    "mag_bloodclawsarmor_script": ("Spell cast!",),
+    "quicklootiemaintenance": ("QuickLoot IE: Running updates...", "QuickLoot IE: Updated to version ", "Migrating control presets",),
+    "refreshquestlogscript": ("Quest journal refresh finished", "Starting quest journal refresh",),
+    "evgsr05leverpulldoor - orig": ("The lever cannot be pulled while submerged.",),
+    "evgsr05luckyasfeasteregg": ("Failsafe: Player might be stuck between doors. Teleporting..",),
+    "evgsr05watertimer": ("The button cannot be used right now.",),
+    "evgsr06pelresurfacetrigsc1": ("Peletius has resurfaced..", "Peletius has been underwater for 20 seconds..",),
+    "evgsr08cubeleverss": ("The lever handle broke!", "You replace the lever handle.", "The lever cannot be used without a new handle.",),
+    "evgsr08foundcrilnote": ("Tilael may want to see this..",),
+    "evgsr09raisewater2": ("The button does nothing now.",),
+    "fec_mcm": ("[FEC] MCM settings saved!", "[FEC] MCM settings reset!", "[FEC] Loaded NPC reset started", "[FEC] : ", " loaded NPCs reset; ", " had effects", " was successfully reset!", " has no effects applied", "No NPC reference selected!",),
+    "fskr_teachshoutsscript": ("Falskaar's shout learned.", "Falskaar's shout Unlocked.", "Shout cooldown reset.",),
+    "fskr_tif__": ("Player is being confronted!", "Player is resisting arrest!", "Bounty paid!", "Sent to jail.",),
+    "hidequestitemsquestscript": ("Hide quest items cancelled: busy",),
+    "j3xcrossbowautoschematicsscript": ("You have learned how to craft a new item!",),
+    "randomquestmcmscript": ("You have disabled all location-independent quests. This may cause unimmersive dialog in certain locations if no enabled quests are available for that location.",),
+    "tsr_ashantiunconscious": ("Ashanti is unconscious.",),
+    "tsr_geldiscoastunconscious": ("Geldis is unconscious.",),
+    "tsr_doormeltmessagescript": ("The hinges and lock have melted due to the heat. Find another way out!",),
+    "vv02_tif__": ("Taliesin gave you Berwhale", "You gave back Berwhale", "Taliesin took back Berwhale", "Summon Taliesin added", "You and Taliesin are official.", "You and Taliesin agreed to remain friends", "Taliesin feels safe with you.", "Taliesin feels closer with you.", "Taliesin looks a little uncomfortable.", "Taliesin picked up Skjor's Dagger", "Taliesin is annoyed", "Taliesin gives you a flute",),
+    "vv_tallysummonspellscript": ("Summon Taliesin added",),
+    "ahzmainquest": ("Uninstalling moreHUD",),
+    "ssgwanebarramaintancescript": ("Nebarra: Added To AFT Blacklist Faction", "Nebarra: Added To AI Overhaul Blacklist Faction",),
+    "mus3bphysicsmanager": ("Apply Actor SMP Physics List done", "CBBE 3BA Physics Manager : Json load failed", "CBBE 3BA Physics Manager : Json Save failed",),
+    "apheadchoppingscriptextension": ("dependence broken.",),
+    "mus3baddonmcm": (" 3BA CBPC Mode", " 3BA SMP Mode", " is female", "Cannot use unless ", "Cannot use unless the Player's female", "Cleaning SMP Actor List done", "Cleaning SMP Actor List...", "Player 3BA CBPC Mode", "Player 3BA SMP Mode",),
+}
+_PEX_MAGIC = bytes((0xFA, 0x57, 0xC0, 0xDE))
+
+
+def pex_notification_literals_for(script):
+    """The literals to localise in `script`: its own entry plus any family prefix entry ("__")."""
+    key = script.casefold()
+    wanted = PEX_NOTIFICATIONS.get(key, ())
+    for prefix, literals in PEX_NOTIFICATIONS.items():
+        if prefix.endswith("__") and key.startswith(prefix):
+            wanted = wanted + literals
+    return wanted
+
+
+def _pex_string_table(data):
+    """(start of the table, [string bytes], end of the table) of a Skyrim .pex."""
+    if data[:4] != _PEX_MAGIC:
+        raise ValueError("not a Skyrim .pex")
+    pos = 16  # magic, major, minor, game id, compile time
+    for _ in range(3):  # source file, user, computer
+        length = struct.unpack_from(">H", data, pos)[0]
+        pos += 2 + length
+    count = struct.unpack_from(">H", data, pos)[0]
+    start, pos = pos, pos + 2
+    strings = []
+    for _ in range(count):
+        length = struct.unpack_from(">H", data, pos)[0]
+        strings.append(data[pos + 2:pos + 2 + length])
+        pos += 2 + length
+    if pos > len(data):
+        raise ValueError("truncated .pex string table")
+    return start, strings, pos
+
+
+_PEX_OP_ARGS = {0: 0, 1: 3, 2: 3, 3: 3, 4: 3, 5: 3, 6: 3, 7: 3, 8: 3, 9: 3, 10: 2, 11: 2,
+                12: 2, 13: 2, 14: 2, 15: 3, 16: 3, 17: 3, 18: 3, 19: 3, 20: 1, 21: 2, 22: 2,
+                26: 1, 27: 3, 28: 3, 29: 3, 30: 2, 31: 2, 32: 3, 33: 3, 34: 4, 35: 4, 36: 3,
+                37: 1, 38: 3, 39: 3, 40: 5, 41: 5, 42: 3, 43: 3, 44: 1, 45: 3, 46: 1, 47: 5}
+_PEX_VARIADIC = {23: 3, 24: 2, 25: 3}  # callmethod, callparent, callstatic: fixed args then a count
+_PEX_NOTIFY_CALLS = frozenset({("debug", "notification"), ("debug", "messagebox")})
+
+
+def _pex_parse(data):
+    """([(function, [(op, [identifier names of the call])], [string literals], [(op, args)])],
+    [(variable, initial string)]) of a Skyrim .pex. An arg is (kind, text) for an identifier
+    (1) or string (2) and (kind, number) otherwise.
+
+    Literals are the type-2 (string) values inside the function's instructions. Raises
+    ValueError/struct.error for a script that cannot be parsed to its exact end."""
+    _, strings, pos = _pex_string_table(data)
+
+    def text(index):
+        return strings[index].decode("utf-8", "replace")
+
+    def u(fmt):
+        nonlocal pos
+        value = struct.unpack_from(fmt, data, pos)
+        pos += struct.calcsize(fmt)
+        return value[0]
+
+    def value():
+        kind = u(">B")
+        if kind == 0:
+            return kind, None
+        if kind in (1, 2):
+            return kind, u(">H")
+        if kind in (3, 4):
+            return kind, u(">i")
+        if kind == 5:
+            return kind, u(">B")
+        raise ValueError("bad .pex value type")
+
+    if u(">B"):  # debug info
+        pos += 8
+        for _ in range(u(">H")):
+            pos += 7
+            lines = u(">H")
+            pos += 2 * lines
+    for _ in range(u(">H")):  # user flags
+        pos += 3
+    found, variables = [], []
+
+    def function(name):
+        u(">H"), u(">H"), u(">I"), u(">B")
+        for _ in range(2):  # parameters, then locals: a count and (name, type) pairs each
+            for _ in range(u(">H")):
+                u(">H"), u(">H")
+        calls, literals, instrs = [], [], []
+        for _ in range(u(">H")):
+            op = u(">B")
+            if op in _PEX_VARIADIC:
+                args = [value() for _ in range(_PEX_VARIADIC[op])]
+                extra = value()
+                args += [value() for _ in range(extra[1])]
+                calls.append((op, [text(a[1]) for a in args if a[0] == 1]))
+            elif op in _PEX_OP_ARGS:
+                args = [value() for _ in range(_PEX_OP_ARGS[op])]
+            else:
+                raise ValueError("unknown .pex opcode")
+            literals.extend(text(a[1]) for a in args if a[0] == 2)
+            instrs.append((op, [(a[0], text(a[1])) if a[0] in (1, 2) else (a[0], a[1])
+                                for a in args]))
+        found.append((name, calls, literals, instrs))
+
+    for _ in range(u(">H")):  # objects
+        u(">H"), u(">I"), u(">H"), u(">H"), u(">I"), u(">H")
+        for _ in range(u(">H")):  # variables
+            var_name, _type, _flags = u(">H"), u(">H"), u(">I")
+            initial = value()
+            if initial[0] == 2:
+                variables.append((text(var_name), text(initial[1])))
+        for _ in range(u(">H")):  # properties
+            u(">H"), u(">H"), u(">H"), u(">I")
+            flags = u(">B")
+            if flags & 4:
+                u(">H")
+            else:
+                if flags & 1:
+                    function("(get)")
+                if flags & 2:
+                    function("(set)")
+        for _ in range(u(">H")):  # states
+            u(">H")
+            for _ in range(u(">H")):
+                function(text(u(">H")))
+    if pos != len(data):
+        raise ValueError("trailing bytes after .pex objects")
+    return found, variables
+
+
+def _pex_literal_parts(instrs, index, name, depth=0):
+    """String literals that flow into identifier `name` before instruction `index` (assign, cast
+    and strcat chains only; any other writer ends the chain)."""
+    if depth > 8:
+        return []
+    for i in range(index - 1, -1, -1):
+        op, args = instrs[i]
+        if op in (13, 14, 27) and args and args[0] == (1, name):
+            parts = []
+            for arg in args[1:]:
+                if arg[0] == 2:
+                    parts.append(arg[1])
+                elif arg[0] == 1:
+                    parts.extend(_pex_literal_parts(instrs, i, arg[1], depth + 1))
+            return parts
+        if ((op in (23, 25, 28, 32, 38) and len(args) > 2 and args[2] == (1, name)) or
+                (op in (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 15, 16, 17, 18, 19, 30, 31, 36)
+                 and args and args[0] == (1, name))):
+            return []  # written by something that is not a text copy or concatenation
+    return []
+
+
+def pex_notification_literals(data):
+    """[(function, call, [string literals])] for every Debug.Notification or Debug.MessageBox
+    call: the literal arguments themselves and literals concatenated into a temporary argument."""
+    result = []
+    for name, _calls, _lits, instrs in _pex_parse(data)[0]:
+        for index, (op, args) in enumerate(instrs):
+            if op != 25 or len(args) < 3 or args[0][0] != 1 or args[1][0] != 1:
+                continue
+            call = (args[0][1].casefold(), args[1][1].casefold())
+            if call not in _PEX_NOTIFY_CALLS:
+                continue
+            parts = []
+            for arg in args[3:4]:  # the first call argument: the message text
+                if arg[0] == 2:
+                    parts.append(arg[1])
+                elif arg[0] == 1:
+                    parts.extend(_pex_literal_parts(instrs, index, arg[1]))
+            result.append((name, call[1], parts))
+    return result
+
+
+def fill_pex_notifications(data, script, dictionary):
+    """Replace the listed notification literals of one compiled script. Returns (bytes, {src: target})."""
+    wanted = pex_notification_literals_for(script)
+    start, strings, end = _pex_string_table(data)
+    changed = {}
+    out = []
+    for raw in strings:
+        try:
+            text = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            out.append(raw)
+            continue
+        target = None
+        if text in wanted:
+            core = text.strip()
+            lead, trail = text[:len(text) - len(text.lstrip())], text[len(text.rstrip()):]
+            value = dictionary.get(text) or dictionary.get(core)
+            if value and value != core and value != text:
+                target = (lead + value + trail) if value.strip() == value else value
+        if target is None or len(target.encode("utf-8")) > 0xFFFF:
+            out.append(raw)
+            continue
+        changed[text] = target
+        out.append(target.encode("utf-8"))
+    if not changed:
+        return data, {}
+    table = struct.pack(">H", len(out)) + b"".join(struct.pack(">H", len(x)) + x for x in out)
+    return data[:start] + table + data[end:], changed
+
+
+def fill_tween_json(data, dictionary):
+    """Replace the English tab label (menuName) of one Tween Menu Overhaul option file.
+
+    The label is literal text in the mod's JSON (not a $KEY), so the generated fill ships a
+    last-wins copy of the file with the dictionary's Traditional Chinese label; the installed
+    mod is never edited. Returns (bytes, {source: target})."""
+    text = data.decode("utf-8-sig")
+    bom = b"\xef\xbb\xbf" if data.startswith(b"\xef\xbb\xbf") else b""
+    changed = {}
+
+    def swap(match):
+        source = json.loads('"' + match.group(2) + '"')
+        if classify_source(source) not in ("EN", "CHS"):
+            return match.group(0)
+        target = _translation_for(source, dictionary)
+        if target is None or target == source:
+            return match.group(0)
+        changed[source] = target
+        return match.group(1) + json.dumps(target, ensure_ascii=False)
+
+    out = _TWEEN_MENU_NAME.sub(swap, text)
+    return bom + out.encode("utf-8"), changed
+
+
+# Compare Equipment NG draws its item-card and button text from the plain-text values of
+# SKSE/Plugins/CompareEquipmentNG_translation.ini (the SWF only holds the key names). The plugin
+# writes that file into the MO2 overwrite folder on first start, where it outranks every mod, so
+# a fill mod cannot carry it. Per-key table (not the global dictionary: "Light" or "None" would
+# otherwise rewrite unrelated game strings).
+CE_TRANSLATION_INI = "SKSE/Plugins/CompareEquipmentNG_translation.ini"
+CE_TRANSLATIONS = {
+    "quickloot ie hint text": "比較",
+    "buttoncomparetext": "比較",
+    "comparingto": "比較對象",
+    "damagelabeltext": "傷害:",
+    "critlabeltext": "暴擊:",
+    "nonetext": "無",
+    "armortypelabeltext": "護甲類型:",
+    "heavyarmor": "重甲",
+    "lightarmor": "輕甲",
+    "clotharmor": "布衣",
+    "armorratinglabeltext": "護甲值:",
+    "goldlabeltext": "金幣價值:",
+    "effectslabeltext": "效果:",
+    "equippedto": "裝備於",
+    "slotslabeltext": "部位:",
+    "lefthand": "左手",
+    "righthand": "右手",
+    "bothhands": "雙手",
+    "speedlabeltext": "速度:",
+    "reachlabeltext": "攻擊距離:",
+    "staggerlabeltext": "硬直:",
+    "keytext": "圖例:",
+    "settingsreloaded": "CompareEquipmentNG：設定已重新載入",
+}
+_CE_VALUE = re.compile(r"((?:<[^>]*>)*)([^<]*)((?:</[^>]*>)*)")
+
+
+def fill_compare_translation_ini(data):
+    """Translate the known value texts of CompareEquipmentNG_translation.ini.
+
+    Only values whose inner text is still English are replaced; HTML wrappers, comments, other
+    keys, line endings and the BOM are kept. Returns (bytes, {key: new value})."""
+    bom = b"\xef\xbb\xbf" if data.startswith(b"\xef\xbb\xbf") else b""
+    text = data.decode("utf-8-sig")
+    changed, out = {}, []
+    for line in text.splitlines(keepends=True):
+        body = line.rstrip("\r\n")
+        ending = line[len(body):]
+        key, sep, value = body.partition("=")
+        low = key.strip().casefold()
+        if body.lstrip().startswith("#") or not sep or low not in CE_TRANSLATIONS:
+            out.append(line)
+            continue
+        match = _CE_VALUE.fullmatch(value.strip())
+        if match is None or classify_source(match.group(2)) != "EN":
+            out.append(line)
+            continue
+        new_inner = CE_TRANSLATIONS[low]
+        new_value = match.group(1) + new_inner + match.group(3)
+        changed[low] = new_value
+        lead = value[:len(value) - len(value.lstrip())]
+        out.append(f"{key}={lead}{new_value}{ending}")
+    return bom + "".join(out).encode("utf-8"), changed
+
+
+def localize_compare_equipment_ini(mo2, backup_dir=None):
+    """Rewrite the overwrite copy of CompareEquipmentNG_translation.ini in place.
+
+    Backs the original up once (backup_dir) and writes atomically. Returns the number of changed
+    keys (0 when the file is absent or already Chinese)."""
+    path = Path(mo2) / "overwrite" / CE_TRANSLATION_INI
+    if not path.is_file() or path.is_symlink():
+        return 0
+    raw = path.read_bytes()
+    try:
+        data, changed = fill_compare_translation_ini(raw)
+    except UnicodeError:
+        return 0
+    if not changed:
+        return 0
+    if backup_dir is not None:
+        backup = Path(backup_dir) / (path.name + ".orig")
+        if not backup.exists():
+            backup.parent.mkdir(parents=True, exist_ok=True)
+            backup.write_bytes(raw)
+    temp = path.with_name(path.name + ".modops-tmp")
+    temp.write_bytes(data)
+    os.replace(temp, path)
+    return len(changed)
+
+
+def fill_mcm_config(data, dictionary):
+    """Translate only scanner-visible MCM Helper config.json string values.
+
+    Never substitute JSON object keys, IDs, types, data paths or $KEY refs.
+    Preserve the source UTF-8 BOM decision; emit valid JSON with the same
+    field order, structure and non-display values.
+    """
+    bom = b"\xef\xbb\xbf" if data.startswith(b"\xef\xbb\xbf") else b""
+    raw = data.decode("utf-8-sig")
+    document = json.loads(raw)
+    changes = {}
+
+    def value(text):
+        if text.startswith("$") or not dictionary:
+            return text
+        translated = _translation_for(text, dictionary)
+        if translated is None:
+            return text
+        if not isinstance(translated, str):
+            raise ValueError("MCM translation is not a string")
+        changes[text] = translated
+        return translated
+
+    def visit(node):
+        if isinstance(node, dict):
+            for key, item in node.items():
+                low = str(key).casefold()
+                if isinstance(item, str) and low in _MCM_TEXT_KEYS:
+                    node[key] = value(item)
+                elif low == "options" and isinstance(item, list):
+                    node[key] = [value(x) if isinstance(x, str) else x
+                                 for x in item]
+                else:
+                    visit(item)
+        elif isinstance(node, list):
+            for item in node:
+                visit(item)
+
+    visit(document)
+    if not changes:
+        return data, {}
+    rendered = json.dumps(document, ensure_ascii=False, indent=2)
+    if raw.endswith("\n"):
+        rendered += "\n"
+    return bom + rendered.encode("utf-8"), changes
+
+
 # ---------------------------------------------------------------- the scan
 
 FILL_MOD = "ModOps - CHT Fill"
 FILL_NAME = "ModOps - CHT Fill.esp"
 _PLACEHOLDER = _TAG
+
+
+def _is_generated_fill(plugin):
+    """Only our generated ESPs, not similarly named user translation mods."""
+    stem = Path(FILL_NAME).stem.casefold()
+    name = plugin["name"].casefold()
+    return (plugin["mod"] == FILL_MOD and
+            (name == FILL_NAME.casefold() or
+             (name.startswith(stem + " - ") and name.endswith(".esp"))))
+
+
+def _fill_source_prefix_matches(fill, source):
+    """Verify a source MAST at its original index and exact fill filename."""
+    if (not isinstance(fill, dict) or not isinstance(source, dict) or
+            not all(k in source for k in ("name", "mod", "record")) or
+            not _is_generated_fill(fill) or _is_generated_fill(source)):
+        return False
+    masters = fill["record"].get("masters", ())
+    own = source["record"].get("masters", ())
+    index = len(own)
+    if (index >= len(masters) or
+            tuple(n.casefold() for n in masters[:index]) !=
+            tuple(n.casefold() for n in own) or
+            masters[index].casefold() != source["name"].casefold()):
+        return False
+    name = fill["name"].casefold()
+    if name == FILL_NAME.casefold():
+        return True  # Single-fill file has no source stem.
+    expected = (Path(FILL_NAME).stem + " - " +
+                Path(source["name"]).stem + Path(FILL_NAME).suffix).casefold()
+    return name == expected
+
+
+def _verified_fill_source_position(fill, parsed, original):
+    """Identify one fill source from its prefix MAST index and exact filename.
+
+    The fill's source master is at index len(source.record.masters);
+    extra winning-parent masters may follow it. For a named multi-fill ESP,
+    the source stem must also match the fill's filename exactly. A single
+    ModOps - CHT Fill.esp has no stem; choose the earliest prefix-valid
+    source with a non-fill winning record inside the fill. Never infer a
+    source from the trailing MAST or an unverified FormID alone.
+    """
+    if not _is_generated_fill(fill):
+        return None
+    candidates = []
+    for position, source in enumerate(parsed):
+        if not _fill_source_prefix_matches(fill, source):
+            continue
+        support = sum(original.get(key) == position for key in
+                      fill["record"]["records"])
+        if support:
+            candidates.append((len(source["record"]["masters"]), position))
+    if not candidates:
+        return None
+    candidates.sort()
+    # For the unnamed single-fill case, an appended winning patch can
+    # itself appear to be a later prefix-valid source. The first real
+    # contributing source precedes any appended patch by construction.
+    if len(candidates) > 1 and candidates[0][0] == candidates[1][0]:
+        return None
+    return candidates[0][1]
+
+
+def _original_fill_sources(parsed, final):
+    """Map generated overrides only to verified original non-fill winners.
+
+    Source MAST is at len(source's own masters), not masters[-1].
+    A copied winning parent belongs to the real non-fill winner W only
+    when W is in the verified fill's appended master suffix; it must
+    never be attributed to the obsolete losing source.
+    """
+    original = {}
+    for position, plugin in enumerate(parsed):
+        if _is_generated_fill(plugin):
+            continue
+        for key in plugin["record"]["records"]:
+            original[key] = position
+    fill_sources = {}
+    sources = {}
+    for key, position in final.items():
+        fill = parsed[position]
+        if not _is_generated_fill(fill):
+            continue
+        if position not in fill_sources:
+            fill_sources[position] = _verified_fill_source_position(
+                fill, parsed, original)
+        source_position = fill_sources[position]
+        if source_position is None:
+            continue
+        original_position = original.get(key)
+        if original_position == source_position:
+            sources[key] = source_position
+        elif original_position is not None:
+            # Only a real non-fill winner copied as a parent may use the
+            # appended MAST suffix. Never attribute W's English FULL to
+            # the source whose obsolete parent lost to W.
+            source = parsed[source_position]
+            fill_masters = fill["record"]["masters"]
+            appended = {name.casefold() for name in
+                        fill_masters[len(source["record"]["masters"]) + 1:]}
+            winner = parsed[original_position]
+            if winner["name"].casefold() in appended:
+                sources[key] = original_position
+    return sources
 
 
 def _placeholders(text):
@@ -795,11 +1429,12 @@ class Scan:
     """
 
 
-def scan_profile(ctx, extra=(), extra_resources=()):
+def scan_profile(ctx, extra=(), extra_resources=(), *, validated_targets=None):
     """Read the runtime English resource view. Simulated fill plugins/resources append last.
 
     `extra` contains (plugin name, path); `extra_resources` contains (relative path, path).
-    Neither changes the profile nor installs the generated files.
+    Neither changes the profile nor installs the generated files. `validated_targets` is produced
+    by build_cht_fill and maps only source/conversion-checked replacements to their targets.
     """
     from modops import BASE_MASTERS
     from modops_conflicts import ordered_mods, plugin_paths
@@ -824,6 +1459,7 @@ def scan_profile(ctx, extra=(), extra_resources=()):
         sc.providers.setdefault(_resource_path(relative), []).append((FILL_MOD, Path(path)))
     sc.winners = {rel: chain[-1] for rel, chain in sc.providers.items()}
     sc.strings = _Strings(sc.providers)
+    validated_targets = validated_targets or {}
     rows = {}
 
     def row(mod):
@@ -851,6 +1487,35 @@ def scan_profile(ctx, extra=(), extra_resources=()):
         for key in plugin["record"]["records"]:
             final[key] = position
     sc.record_winners = {key: sc.parsed[position]["path"] for key, position in final.items()}
+    sc.fill_source_positions = _original_fill_sources(sc.parsed, final)
+    # For *every* copied parent, recover the actual non-generated winner,
+    # not the generated Fill and not a losing source parent. Refill provenance
+    # is narrower: only physical records whose own source wins without Fill.
+    sc.fill_record_winners = {}
+    for plugin in sc.parsed:
+        if _is_generated_fill(plugin):
+            continue
+        for key in plugin["record"]["records"]:
+            sc.fill_record_winners[key] = plugin["path"]
+
+    # Refill inputs are English source fields that a generated CHT override
+    # already translated. They are not runtime gaps, but must be rebuilt on
+    # the next go so the previous successful translations are not lost.
+    sc.refill_gaps = []
+
+    def source_gap(plugin, position, origin, object_id, rtype, sub, n, value,
+                   text, cls, strings_file):
+        """Record physical translation provenance, not a generated fill owner."""
+        name = plugin["name"]
+        return {"mod": plugin["mod"], "surface": "plugin_text", "plugin": name,
+                "formid": f"{origin}:{object_id:06X}", "record": rtype,
+                "subrecord": sub, "n": n, "text": text, "class": cls,
+                "strings": strings_file, "parsed": position,
+                "origin": origin, "object_id": object_id,
+                "string_id": value if isinstance(value, int) else None,
+                "strings_path": (
+                    f"strings/{Path(name).stem}_english.{strings_kind(rtype, sub)}".casefold()
+                    if isinstance(value, int) else None)}
 
     # Pass 2: classify winning strings.
     sc.gaps = []
@@ -859,38 +1524,81 @@ def scan_profile(ctx, extra=(), extra_resources=()):
         target = row(plugin["mod"])
         name = plugin["name"]
         for origin, object_id, rtype, sub, n, value in plugin["record"]["texts"]:
+            record_key = (origin, object_id)
             key = (origin, object_id, sub, n)
+            source_position = sc.fill_source_positions.get(record_key)
+            is_fill = _is_generated_fill(plugin)
             source = None
             if isinstance(value, int):
                 raw, source = sc.strings.lookup(name, value, strings_kind(rtype, sub))
                 if raw is None:
-                    if final[(origin, object_id)] == position:
+                    if final[record_key] == position:
                         target.count("plugin_text", "unresolved")
                     continue
             else:
                 raw = value
             text = decode_text(raw)
-            cls = classify(text)
-            if cls in ("EN", "ID", "CHT"):
+            pair = validated_targets.get("plugin_text", {}).get(key)
+            if isinstance(value, int):
+                strings_path = (
+                    f"strings/{Path(name).stem}_english."
+                    f"{strings_kind(rtype, sub)}".casefold())
+                pair = validated_targets.get("localized_strings", {}).get(
+                    (strings_path, value), pair)
+            cls = _validated_output_class(text, pair)
+            # Generated outputs cannot be mined as independent translation
+            # evidence: their CHT text originated in our own dictionary.
+            if cls in ("EN", "ID", "CHT") and not is_fill:
                 sc.occurrences[key].append((cls, text))
-            if final[(origin, object_id)] != position:
+            if final[record_key] != position:
+                if (source_position == position and cls in ("EN", "CHS")):
+                    # A previous fill may already have translated this source.
+                    # Preserve it as a refill input for the next complete fill,
+                    # without counting it as a runtime untranslated gap.
+                    sc.refill_gaps.append(source_gap(
+                        plugin, position, origin, object_id, rtype, sub, n,
+                        value, text, cls, source))
                 target.count("plugin_text", "overridden")
                 continue
+            if is_fill:
+                if source_position is None:
+                    # Do not invent an owner for an orphan/stale fill record.
+                    # EN/CHS remains unverified rather than being attributed
+                    # to ModOps - CHT Fill as if it were a translation source.
+                    if cls in ("EN", "CHS"):
+                        target.count("plugin_text", "unresolved")
+                        if not target.problems:
+                            target.problems.append(
+                                f"{name}: generated override has no verified active source")
+                    else:
+                        target.count("plugin_text", cls)
+                    continue
+                origin_plugin = sc.parsed[source_position]
+                current_gap = source_gap(
+                    origin_plugin, source_position, origin, object_id, rtype,
+                    sub, n, value, text, cls, source)
+                target = row(origin_plugin["mod"])
+            else:
+                current_gap = source_gap(
+                    plugin, position, origin, object_id, rtype, sub, n,
+                    value, text, cls, source)
             target.count("plugin_text", cls)
             if cls in ("EN", "CHS"):
-                formid = f"{origin}:{object_id:06X}"
-                target.sample(name, formid, rtype, sub, text, source)
-                sc.gaps.append({"mod": plugin["mod"], "surface": "plugin_text", "plugin": name,
-                                "formid": formid, "record": rtype, "subrecord": sub, "n": n,
-                                "text": text, "class": cls, "strings": source, "parsed": position,
-                                "origin": origin, "object_id": object_id,
-                                "string_id": value if isinstance(value, int) else None,
-                                "strings_path": (f"strings/{Path(name).stem}_english.{strings_kind(rtype, sub)}".casefold()
-                                                 if isinstance(value, int) else None)})
+                target.sample(current_gap["plugin"], current_gap["formid"],
+                              rtype, sub, text, source)
+                sc.gaps.append(current_gap)
 
     # English is the runtime file; Chinese-suffixed files are comparison/harvest sources only.
     translations = []
     for rel, (mod, path) in sorted(sc.winners.items()):
+        is_fill = mod == FILL_MOD
+        if is_fill:
+            source = next((name for name, _path in
+                           reversed(sc.providers.get(rel, ()))
+                           if name != FILL_MOD), None)
+            if source is None:
+                continue
+            mod = source
         match = _TRANSLATION_FILE.match(rel)
         if not match or match.group(2) != "english":
             continue
@@ -913,7 +1621,9 @@ def scan_profile(ctx, extra=(), extra_resources=()):
                 entry["missing_in_chinese"] += 1
                 if len(entry["missing_samples"]) < 10:
                     entry["missing_samples"].append(key)
-            cls = classify(value)
+            cls = _validated_output_class(
+                value, validated_targets.get("translation_txt", {}).get(
+                    (rel, key)))
             target.count("translation_txt", cls)
             if cls in ("EN", "CHS"):
                 target.sample(rel, key, "txt", "value", value)
@@ -928,6 +1638,14 @@ def scan_profile(ctx, extra=(), extra_resources=()):
     for rel, (mod, path) in sorted(sc.winners.items()):
         if not rel.startswith("mcm/config/"):
             continue
+        is_fill = mod == FILL_MOD
+        if is_fill:
+            source = next((name for name, _path in
+                           reversed(sc.providers.get(rel, ()))
+                           if name != FILL_MOD), None)
+            if source is None:
+                continue
+            mod = source
         entry = {"file": rel, "provider": mod, "strings": 0, "cjk": 0, "keyed": 0}
         try:
             data = json.loads(_decode_file(path))
@@ -937,14 +1655,16 @@ def scan_profile(ctx, extra=(), extra_resources=()):
             mcm.append(entry)
             continue
         target = row(mod)
-        for text in mcm_display_strings(data):
+        for ordinal, text in enumerate(mcm_display_strings(data)):
             if not text.strip():
                 continue
             entry["strings"] += 1
             if text.startswith("$"):
                 entry["keyed"] += 1  # a key into Interface/Translations, judged there
                 continue
-            cls = classify(text)
+            cls = _validated_output_class(
+                text, validated_targets.get("mcm_config", {}).get(
+                    (rel, ordinal)))
             target.count("mcm_config", cls)
             if cls in ("CHT", "CHS"):
                 entry["cjk"] += 1
@@ -1120,7 +1840,7 @@ def _decoded_copy(sc, copy):
         else:
             raw = value
         text = decode_text(raw)
-        cls = classify(text)
+        cls = classify_source(text)
         texts[(origin, object_id, sub, n)] = (cls, text)
         counts[cls] += 1
     copy.update(record=record, texts=texts, cht=counts["CHT"], en=counts["EN"])
@@ -1182,7 +1902,7 @@ def usable_dictionary(entries):
     """
     usable, rejected = {}, []
     for en, cht in entries.items():
-        if classify(en) not in ("EN", "CHS"):
+        if classify_source(en) not in ("EN", "CHS"):
             rejected.append({"en": en, "reason": "key is not plain English or Simplified Chinese text"})
         elif classify(cht) != "CHT":
             rejected.append({"en": en, "reason": "value is not Traditional Chinese"})
@@ -1191,6 +1911,19 @@ def usable_dictionary(entries):
         else:
             usable[en] = cht
     return usable, rejected
+
+
+def _usable_fill_dictionary(sc, dictionary):
+    """Apply deterministic fallback to current gaps, then enforce fill acceptance rules."""
+    fallback = dict(dictionary)
+    for gap in (*sc.gaps, *getattr(sc, "refill_gaps", ())):
+        text = gap.get("text")
+        if not isinstance(text, str) or text in fallback:
+            continue
+        converted = _translation_for(text, {})
+        if converted is not None:
+            fallback[text] = converted
+    return usable_dictionary(fallback)
 
 
 def harvest_dictionary(sc):
@@ -1226,6 +1959,8 @@ def harvest_dictionary(sc):
     merged = defaultdict(list)
     for chain in plugin_copies(sc).values():
         for copy in chain:
+            if copy["mod"] == FILL_MOD:
+                continue  # own generated fill is never external CHT evidence
             for key, item in _decoded_copy(sc, copy)["texts"].items():
                 if item[0] in ("EN", "ID", "CHT"):
                     merged[(chain[0]["name"].casefold(),) + key].append(item)
@@ -1237,13 +1972,15 @@ def harvest_dictionary(sc):
         if not match:
             continue
         for _mod, path in chain:
+            if _mod == FILL_MOD:
+                continue  # generated loose translations are derived outputs
             try:
                 values = parse_translation_txt(path)
             except (OSError, ValueError):
                 stats["interface_unreadable"] += 1
                 continue
             for key, value in values.items():
-                stems[match.group(1)][key].append((classify(value), value))
+                stems[match.group(1)][key].append((classify_source(value), value))
     for keys in stems.values():
         for items in keys.values():
             feed("interface", items)
@@ -1331,18 +2068,287 @@ def _record_paths(mm, size, start):
         cursor = rec[4]
 
 
-def _fill_one(plugin, items, record_winners):
+# Skyrim SE parent records: explicit subrecord classification for FormID
+# rewriting. A name not in either set is NOT safe to copy. In particular,
+# VMAD and water-current structures require dedicated decoders, rather
+# than a generic 4-byte substitution. WRLD RNAM has one below.
+_PARENT_FORM_IDS = {
+    b"DIAL": frozenset((b"BNAM", b"QNAM")),  # branch, owning quest
+    b"CELL": frozenset((b"LTMP", b"XLCN", b"XCWT", b"XOWN",
+                        b"XILL", b"XCCM", b"XCAS", b"XEZN",
+                        b"XCMO", b"XCIM")),
+    b"WRLD": frozenset((b"LTMP", b"XEZN", b"XLCN", b"WNAM",
+                        b"CNAM", b"NAM2", b"NAM3", b"INAM",
+                        b"ZNAM")),
+}
+_PARENT_FORM_ID_ARRAYS = {
+    b"DIAL": frozenset(),
+    b"CELL": frozenset((b"XCLR",)),  # four-byte REGN FormIDs
+    b"WRLD": frozenset(),
+}
+_PARENT_NON_FORM_IDS = {
+    b"DIAL": frozenset((b"EDID", b"FULL", b"PNAM", b"DATA",
+                        b"SNAM", b"TIFC")),
+    b"CELL": frozenset((b"EDID", b"FULL", b"DATA", b"XCLC",
+                        b"XCLL", b"XCLW", b"XNAM", b"XWEM",
+                        b"XRNK", b"TVDT", b"MHDT")),
+    b"WRLD": frozenset((b"EDID", b"FULL", b"WCTR", b"PNAM",
+                        b"NAM4", b"DNAM", b"ICON", b"MICO",
+                        b"MODL", b"MODT", b"MNAM", b"ONAM",
+                        b"NAMA", b"DATA", b"NAM0", b"NAM9",
+                        b"TNAM", b"UNAM", b"XWEM", b"NNAM",
+                        b"XNAM", b"MHDT")),
+}
+# Fixed-size *non*-FormID values that could otherwise be mistaken for IDs.
+_PARENT_FIXED_NO_IDS = {
+    b"DIAL": {b"PNAM": (4,), b"DATA": (4,), b"SNAM": (4,),
+              b"TIFC": (4,)},
+    b"CELL": {b"DATA": (1, 2), b"XCLW": (4,), b"XRNK": (4,)},
+    b"WRLD": {b"PNAM": (2,), b"NAM4": (4,), b"DNAM": (8,),
+              b"ONAM": (16,), b"NAMA": (4,), b"DATA": (1,),
+              b"NAM0": (8,), b"NAM9": (8,)},
+}
+
+
+def _winning_parent_index(path, cache):
+    """One read-only lookup per winner file; never copy its child GRUPs."""
+    if path not in cache:
+        def collect(mm, size):
+            header = read_tes4(mm, size)
+            origins = _origins(header["masters"], path)
+            rows = {}
+            for (pos, kind, flags, form, end, _dial), _groups in _record_paths(
+                    mm, size, header["start"]):
+                if kind not in _PARENT_FORM_IDS or not form:
+                    continue
+                index = form >> 24
+                if index >= len(origins):
+                    continue
+                key = (kind, (origins[index], form & 0xFFFFFF))
+                # A duplicate record header within one winning file is
+                # ambiguous. Never take an arbitrary first/last candidate.
+                rows[key] = None if key in rows else bytes(mm[pos:end])
+            return (header["masters"], header["raw_masters"],
+                    bool(header["flags"] & 0x80), rows)
+        cache[path] = _open_plugin(path, collect)
+    return cache[path]
+
+
+def _remap_winning_parent(path, kind, identity, master_names, raw_masters,
+                          load_order, cache):
+    """Return (uncompressed winning record, additional MAST pairs).
+
+    Prefix masters are fixed because source child bytes use their indices.
+    Both the header FormID and the only explicitly typed FormID subrecords
+    are remapped. Unknown structures fail closed, never guessed by alignment.
+    """
+    wmasters, wraw, localized, entries = _winning_parent_index(path, cache)
+    winner = entries.get((kind, identity))
+    if winner is None:
+        raise ValueError("winning parent record missing or ambiguous")
+    if localized:
+        raise ValueError("winning parent is localized")
+    origins = [*(name.casefold() for name in wmasters), path.name.casefold()]
+    if len(set(origins)) != len(origins):
+        raise ValueError("winning parent has duplicate master names")
+    header = winner[:24]
+    if header[:4] != kind:
+        raise ValueError("winning parent record type differs")
+    compressed = bool(struct.unpack_from("<I", header, 8)[0] & 0x00040000)
+    body = winner[24:]
+    if compressed:
+        if len(body) < 4:
+            raise ValueError("winning parent compressed data too short")
+        length = struct.unpack_from("<I", body)[0]
+        body = zlib.decompress(body[4:])
+        if len(body) != length:
+            raise ValueError("winning parent decompressed size differs")
+    values = [struct.unpack_from("<I", header, 12)[0]]
+    chunks = []
+    for tag, payload in iter_subrecords(body):
+        if kind == b"WRLD" and tag == b"RNAM":
+            # One RNAM: grid Y:i16, grid X:i16, count:u32, then
+            # count entries of (ref:FormID, y:i16, x:i16). The first
+            # eight bytes hold no FormID. Never rewrite grid/count.
+            if len(payload) < 8:
+                raise ValueError("winning parent malformed subrecord RNAM")
+            count = struct.unpack_from("<I", payload, 4)[0]
+            if len(payload) != 8 + 8 * count:
+                raise ValueError("winning parent malformed subrecord RNAM")
+            offsets = range(8, len(payload), 8)
+        elif tag in _PARENT_FORM_IDS[kind]:
+            if len(payload) != 4:
+                raise ValueError("winning parent malformed subrecord " +
+                                 tag.decode("latin-1"))
+            offsets = (0,)
+        elif tag in _PARENT_FORM_ID_ARRAYS[kind]:
+            if len(payload) % 4:
+                raise ValueError("winning parent malformed subrecord " +
+                                 tag.decode("latin-1"))
+            offsets = range(0, len(payload), 4)
+        elif tag in _PARENT_NON_FORM_IDS[kind]:
+            allowed = _PARENT_FIXED_NO_IDS[kind].get(tag)
+            if allowed and len(payload) not in allowed:
+                raise ValueError("winning parent malformed subrecord " +
+                                 tag.decode("latin-1"))
+            offsets = ()
+        else:
+            raise ValueError("winning parent has unmapped subrecord " +
+                             tag.decode("latin-1"))
+        chunks.append((tag, payload, offsets))
+        values.extend(struct.unpack_from("<I", payload, offset)[0]
+                      for offset in offsets)
+    required = {path.name.casefold()}  # Explicitly depend on winning patch.
+    for value in values:
+        if value == 0:
+            continue
+        index = value >> 24
+        if index >= 0xFE:
+            raise ValueError(f"winning parent unsupported light/dynamic FormID {value:08X}")
+        if index >= len(origins):
+            raise ValueError(f"winning parent unresolved FormID {value:08X}")
+        required.add(origins[index])
+    names = {name.casefold() for name in master_names}
+    choices = {name.casefold(): (name, raw)
+               for name, raw in zip(wmasters, wraw)}
+    choices[path.name.casefold()] = (
+        path.name, path.name.encode("cp1252") + b"\0")
+    order = {name.casefold(): i for i, name in enumerate(load_order)}
+    missing = required - names
+    if any(name not in order for name in missing):
+        raise ValueError("winning parent required master not in load order: " +
+                         ", ".join(sorted(missing - order.keys())))
+    if len(master_names) + len(missing) > 254:
+        raise ValueError("winning parent exceeds 254 full-master limit")
+    extra = [choices[name] for name in sorted(missing, key=order.__getitem__)]
+    final = {name.casefold(): i for i, name in enumerate(
+        (*master_names, *(name for name, _raw in extra)))}
+
+    def remap(value):
+        if value == 0:
+            return 0
+        origin = origins[value >> 24]
+        return (final[origin] << 24) | (value & 0xFFFFFF)
+
+    rebuilt = []
+    for tag, payload, offsets in chunks:
+        if offsets:
+            data = bytearray(payload)
+            for offset in offsets:
+                value = struct.unpack_from("<I", data, offset)[0]
+                struct.pack_into("<I", data, offset, remap(value))
+            payload = bytes(data)
+        rebuilt.append(_encode_sub(tag, payload))
+    updated = bytearray(header)
+    struct.pack_into("<I", updated, 12, remap(values[0]))
+    return _record_bytes(bytes(updated), b"".join(rebuilt)), extra
+
+
+def _parent_semantic_record(raw, kind, master_names):
+    """Compare full parent content modulo verified FormID-index remapping.
+
+    Every subrecord stays byte-identical except explicitly classified
+    FormID slots. Decode slots to (origin plugin, object ID), including
+    the header FormID; never regard an unknown tag as opaque safe data.
+    """
+    if len(raw) < 24 or raw[:4] != kind:
+        raise ValueError("winning parent integrity mismatch: record header")
+    size, flags, form = struct.unpack_from("<III", raw, 4)
+    if size != len(raw) - 24:
+        raise ValueError("winning parent integrity mismatch: record length")
+    body = raw[24:]
+    if flags & 0x00040000:
+        if len(body) < 4:
+            raise ValueError("winning parent integrity mismatch: compressed size")
+        expected = struct.unpack_from("<I", body)[0]
+        body = zlib.decompress(body[4:])
+        if len(body) != expected:
+            raise ValueError("winning parent integrity mismatch: decompressed size")
+    names = tuple(name.casefold() for name in master_names)
+    if len(names) > 254 or len(set(names)) != len(names):
+        raise ValueError("winning parent integrity mismatch: full-master limit or duplicates")
+
+    def reference(value):
+        if not value:
+            return None
+        index = value >> 24
+        if index >= len(names) or index >= 0xFE:
+            raise ValueError("winning parent integrity mismatch: FormID master index")
+        return names[index], value & 0xFFFFFF
+
+    fields = []
+    for tag, payload in iter_subrecords(body):
+        if kind == b"WRLD" and tag == b"RNAM":
+            if len(payload) < 8 or len(payload) != (
+                    8 + 8 * struct.unpack_from("<I", payload, 4)[0]):
+                raise ValueError("winning parent integrity mismatch: RNAM layout")
+            offsets = range(8, len(payload), 8)
+        elif tag in _PARENT_FORM_IDS[kind]:
+            if len(payload) != 4:
+                raise ValueError("winning parent integrity mismatch: FormID size")
+            offsets = (0,)
+        elif tag in _PARENT_FORM_ID_ARRAYS[kind]:
+            if len(payload) % 4:
+                raise ValueError("winning parent integrity mismatch: FormID array")
+            offsets = range(0, len(payload), 4)
+        elif tag in _PARENT_NON_FORM_IDS[kind]:
+            allowed = _PARENT_FIXED_NO_IDS[kind].get(tag)
+            if allowed and len(payload) not in allowed:
+                raise ValueError("winning parent integrity mismatch: fixed subrecord")
+            offsets = ()
+        else:
+            raise ValueError("winning parent has unmapped subrecord " +
+                             tag.decode("latin-1"))
+        template = bytearray(payload)
+        references = []
+        for offset in offsets:
+            references.append(reference(struct.unpack_from("<I", payload, offset)[0]))
+            template[offset:offset + 4] = b"\0" * 4
+        fields.append((tag, bytes(template), tuple(references)))
+    return (kind, flags & ~0x00040000, raw[16:24],
+            reference(form), tuple(fields))
+
+
+def _assert_winning_parent_integrity(path, kind, identity, rewritten,
+                                     master_names, extra, cache):
+    """Independent build-time comparison with the real W record; fail closed."""
+    masters, _raw, _localized, rows = _winning_parent_index(path, cache)
+    original = rows.get((kind, identity))
+    if original is None:
+        raise ValueError("winning parent integrity mismatch: missing original")
+    target_names = [*master_names, *(name for name, _raw in extra)]
+    if len(target_names) > 254:
+        raise ValueError("winning parent integrity mismatch: exceeds 254 full masters")
+    before = _parent_semantic_record(original, kind, [*masters, path.name])
+    after = _parent_semantic_record(rewritten, kind, target_names)
+    if before != after:
+        raise ValueError("winning parent integrity mismatch: subrecord or FormID differs")
+
+
+def _fill_one(plugin, items, record_winners, *, load_order=(),
+              winning_cache=None, localized_lookup=None, dictionary=None):
     """Build one fill plugin for one source plugin.
 
-    `items` is [(gap index, gap, CHT text)]. The fill carries the source plugin's master chain plus
-    the source plugin itself, so every FormID in a copied record keeps its meaning with no rewriting.
+    `items` is [(gap index, gap, CHT text)]. Source masters + source remain
+    an immutable prefix (source child FormIDs unchanged). A winning parent may
+    append masters and have only its own FormIDs remapped to the fill indices.
     Returns {"data", "records", "strings", "filled": {gap index}, "skipped": [...]}.
     """
     wanted = defaultdict(dict)
     for index, gap, cht in items:
-        wanted[(gap["origin"], gap["object_id"])][(gap["subrecord"], gap["n"])] = (index, cht)
-    out = {"records": 0, "strings": 0, "filled": set(), "skipped": []}
+        wanted[(gap["origin"], gap["object_id"])][(gap["subrecord"], gap["n"])] = (index, gap, cht)
+    out = {"records": 0, "strings": 0, "filled": set(), "skipped": [],
+           "validated_targets": {}}
     selected, parents, tree = {}, {}, {}
+    winning_cache = {} if winning_cache is None else winning_cache
+    localized_fields = defaultdict(dict)
+    if plugin["record"]["localized"]:
+        # A localized ESP may still contain inline MGEF.DNAM / ACTI.RNAM /
+        # FLOR.RNAM. The fill ESP is intentionally nonlocalized, so any
+        # accompanying string IDs must be resolved and inlined as well.
+        for origin, oid, kind, sub, n, value in plugin["record"]["texts"]:
+            if isinstance(value, int):
+                localized_fields[(origin, oid, kind)][(sub, n)] = value
 
     def build(mm, size):
         header = read_tes4(mm, size)
@@ -1369,7 +2375,48 @@ def _fill_one(plugin, items, record_winners):
             key = (origins[index], form_id & 0xFFFFFF) if index < len(origins) else None
             if key not in wanted:
                 continue
-            replacements = {sub: cht for sub, (_i, cht) in wanted[key].items()}
+            replacements = {sub: cht for sub, (_i, _gap, cht) in wanted[key].items()}
+            localized_targets = {}
+            if plugin["record"]["localized"]:
+                # Fail closed for unfamiliar localized inline layouts. Every
+                # selected field and every localized ID in the record must be
+                # in the audited schema before IDs are resolved and inlined.
+                audited_fields = _LOCALIZED_TEXT_LAYOUTS.get(kind)
+                localized_record_fields = localized_fields.get(
+                    (key[0], key[1], kind.decode()), {})
+                selected_fields = {sub.encode() for sub, _n in replacements}
+                if (audited_fields is None or
+                        not selected_fields <= audited_fields or
+                        any(sub.encode() not in audited_fields
+                            for sub, _n in localized_record_fields)):
+                    out["skipped"].append({"formid": f"{key[0]}:{key[1]:06X}",
+                                           "record": kind.decode(),
+                                           "reason": "localized inline record type not audited"})
+                    continue
+                unresolved = None
+                for field, sid in localized_record_fields.items():
+                    if field in replacements:
+                        continue
+                    if localized_lookup is None:
+                        unresolved = f"{field[0]} ID {sid}: no localized resource resolver"
+                        break
+                    raw, _source = localized_lookup(
+                        plugin["name"], sid, strings_kind(kind.decode(), field[0]))
+                    if raw is None:
+                        unresolved = f"{field[0]} ID {sid}: localized resource unavailable"
+                        break
+                    text = decode_text(raw)
+                    if "\0" in text:
+                        unresolved = f"{field[0]} ID {sid}: invalid localized text"
+                        break
+                    target = (dictionary or {}).get(text, text)
+                    replacements[field] = target
+                    if _verified_target_pair(text, target, dictionary or {}):
+                        localized_targets[field] = (text, target)
+                if unresolved:
+                    out["skipped"].append({"formid": f"{key[0]}:{key[1]:06X}",
+                                           "record": kind.decode(), "reason": unresolved})
+                    continue
             try:
                 built = _rebuild_body(_record_body(mm, pos, end, flags), subs, replacements)
             except (ValueError, struct.error, zlib.error) as exc:
@@ -1382,6 +2429,10 @@ def _fill_one(plugin, items, record_winners):
             if not path:
                 raise ValueError(f"fill record has no top-level GRUP at {pos}")
             required, losing_parent = {}, None
+            # Work on tentative master additions: an unsafe parent must not
+            # change the fill's MAST list or count a child as translated.
+            next_names = list(out["masters"])
+            next_raw = list(out["raw_masters"])
             for depth, group_pos in enumerate(path):
                 label, group_type = struct.unpack_from("<II", mm, group_pos + 8)
                 parent_kind = {1: b"WRLD", 6: b"CELL", 7: b"DIAL"}.get(group_type)
@@ -1394,23 +2445,56 @@ def _fill_one(plugin, items, record_winners):
                         raise ValueError(f"unresolved parent FormID {label:08X} at {p_pos}")
                     parent_key = (origins[label >> 24], label & 0xFFFFFF)
                     winner = record_winners.get(parent_key)
-                    if winner != plugin["path"]:
-                        losing_parent = {"formid": f"{key[0]}:{key[1]:06X}", "record": kind.decode(),
-                                         "parent": f"{parent_key[0]}:{parent_key[1]:06X}",
-                                         "reason": f"required parent loses to {winner}"}
-                        break
-                    required[p_pos] = (p_path, bytes(mm[p_pos:p_end]))
+                    if winner == plugin["path"]:
+                        required[p_pos] = (p_path, bytes(mm[p_pos:p_end]))
+                    elif p_pos in selected:
+                        # This parent has already been remapped and emitted
+                        # by a previous selected child.
+                        required[p_pos] = selected[p_pos]
+                    else:
+                        try:
+                            if (not isinstance(winner, Path) or
+                                    (winner.name.casefold().startswith(
+                                        Path(FILL_NAME).stem.casefold()) and
+                                     winner.parent.name == FILL_MOD)):
+                                raise ValueError("winning parent is not a real active plugin")
+                            data, extra = _remap_winning_parent(
+                                winner, parent_kind, parent_key, next_names,
+                                next_raw, load_order, winning_cache)
+                            _assert_winning_parent_integrity(
+                                winner, parent_kind, parent_key, data,
+                                next_names, extra, winning_cache)
+                            next_names.extend(name for name, _raw in extra)
+                            next_raw.extend(raw for _name, raw in extra)
+                            required[p_pos] = (p_path, data)
+                        except (OSError, UnicodeError, ValueError, struct.error,
+                                zlib.error, PluginError) as exc:
+                            losing_parent = {
+                                "formid": f"{key[0]}:{key[1]:06X}",
+                                "record": kind.decode(),
+                                "parent": f"{parent_key[0]}:{parent_key[1]:06X}",
+                                "winner": str(winner), "reason": str(exc)}
+                            break
                 elif group_type in (8, 9, 10):
                     if depth == 0 or struct.unpack_from("<II", mm, path[depth - 1] + 8) != (label, 6):
                         raise ValueError(f"CELL child GRUP has a mismatched parent at {group_pos}")
             if losing_parent:
                 out["skipped"].append(losing_parent)
                 continue
+            out["masters"], out["raw_masters"] = next_names, next_raw
             for parent_pos, parent in required.items():
                 selected.setdefault(parent_pos, parent)
             selected[pos] = (path, _record_bytes(bytes(mm[pos:pos + 24]), built[0]))
-            out["strings"] += len(replacements)
-            out["filled"].update(i for i, _c in wanted[key].values())
+            out["strings"] += len(wanted[key])
+            out["filled"].update(i for i, _gap, _c in wanted[key].values()
+                                 if i is not None)
+            for (sub, n), (_index, gap, target) in wanted[key].items():
+                source = gap["text"]
+                if _verified_target_pair(source, target, dictionary or {}):
+                    out["validated_targets"][(key[0], key[1], sub, n)] = (
+                        source, target)
+            for (sub, n), pair in localized_targets.items():
+                out["validated_targets"][(key[0], key[1], sub, n)] = pair
         # Retain only selected branches; parent records do not drag in their siblings/children.
         for pos, (path, data) in selected.items():
             branch = tree
@@ -1443,14 +2527,183 @@ def _fill_one(plugin, items, record_winners):
     return out
 
 
+_CHT_SKSE_FONT = "NotoSansJP-Medium.ttf"  # Smaller installed OFL fallback.
+_CHT_FULL_CJK_FONT = "JunkItOverlay-CJK.ttf"  # Complete Hant glyph set.
+_CHT_FONT_TARGETS = (
+    ("Dialogue History ", "Interface/DialogueHistory/fonts.ini",
+     frozenset({"buttonfont", "titlefont", "localhistoryfont",
+                "globalhistoryfont"})),
+    ("Floating Subtitles ", "Interface/FloatingSubtitles/fonts.ini",
+     frozenset({"primaryfont", "secondaryfont"})),
+)
+
+
+def _patch_cht_font_ini(raw, sections, *, font=_CHT_SKSE_FONT):
+    """Rewrite only selected sFont values, leaving every other INI byte alone."""
+    bom = b"\xef\xbb\xbf" if raw.startswith(b"\xef\xbb\xbf") else b""
+    try:
+        text = raw.decode("utf-8-sig")
+        parser = configparser.ConfigParser(interpolation=None, strict=True)
+        parser.read_string(text)
+    except (UnicodeError, configparser.Error):
+        return raw, {}
+    present = {section.casefold(): section for section in parser.sections()}
+    if not sections <= set(present):
+        return raw, {}
+    if any(not parser.has_option(present[section], "sFont")
+           for section in sections):
+        return raw, {}
+    changed, current, parts = {}, None, []
+    for line in text.splitlines(keepends=True):
+        ending = "\r\n" if line.endswith("\r\n") else (
+            "\n" if line.endswith("\n") else (
+                "\r" if line.endswith("\r") else ""))
+        body = line[:-len(ending)] if ending else line
+        heading = re.fullmatch(r"\s*\[\s*([^\]\r\n]+?)\s*\]\s*", body)
+        if heading:
+            current = heading.group(1).strip().casefold()
+        match = re.fullmatch(
+            r"(\s*sFont\s*=\s*)([^;#\r\n]*?)(\s*(?:[;#].*)?)",
+            body, flags=re.IGNORECASE)
+        if current in sections and match is not None:
+            before = match.group(2).strip()
+            if before != font:
+                body = match.group(1) + font + match.group(3)
+                changed[current] = font
+        parts.append(body + ending)
+    if not changed:
+        return raw, {}
+    output = bom + "".join(parts).encode("utf-8")
+    return output, changed
+
+
+def _cht_skse_font_fills(sc):
+    """Prepare a last-wins CHT overlay for two installed SKSE font INIs.
+
+    Both mods load sFont filenames from Interface/ImGuiIcons/Fonts (their
+    default Jost files only exist there). Prefer a locally installed,
+    OFL-licensed, full-CJK font, copied into the generated Fill along with
+    the source license notices; otherwise use the smaller installed OFL
+    Noto Sans JP. Never publish a config whose font would be unavailable.
+    """
+    ctx = getattr(sc, "ctx", None)
+    mo2 = getattr(ctx, "mo2", None)
+    enabled = getattr(sc, "enabled", ())
+    if mo2 is None or not enabled:
+        return []
+    base = Path(mo2) / "mods"
+    font_ready = any(
+        (base / mod / "Interface/ImGuiIcons/Fonts" /
+         _CHT_SKSE_FONT).is_file() and
+        (base / mod / "Interface/ImGuiIcons/Fonts/OFL.txt").is_file()
+        for mod in enabled if mod != FILL_MOD)
+    if not font_ready:
+        return []
+    selected_font, cjk_sources = _CHT_SKSE_FONT, None
+    # Noto Sans JP misses several common Traditional Chinese glyphs (e.g.
+    # 嗯/夠/啟). Junk It's OFL-derived overlay provides full CJK coverage;
+    # preserve its two upstream OFL notices when repackaging it.
+    for mod in enabled:
+        if not mod.startswith("Junk It ") or mod == FILL_MOD:
+            continue
+        directory = base / mod / "Interface/JunkIt"
+        names = (_CHT_FULL_CJK_FONT, "LICENSE.md",
+                 "OFL.txt", "ResourceHanRounded-OFL.txt")
+        paths = {name: directory / name for name in names}
+        if not all(path.is_file() for path in paths.values()):
+            continue
+        try:
+            licenses = {name: paths[name].read_bytes() for name in names[1:]}
+            if (b"SIL OPEN FONT LICENSE" not in licenses["OFL.txt"]
+                    or b"SIL OPEN FONT LICENSE" not in
+                    licenses["ResourceHanRounded-OFL.txt"]
+                    or b"JunkItOverlay-CJK.ttf" not in licenses["LICENSE.md"]):
+                continue
+        except OSError:
+            continue
+        selected_font, cjk_sources = _CHT_FULL_CJK_FONT, (
+            mod, paths, licenses)
+        break
+    prepared = []
+    for mod_prefix, relative, sections in _CHT_FONT_TARGETS:
+        installed = any(
+            mod.startswith(mod_prefix) and
+            (base / mod / relative).is_file()
+            for mod in enabled)
+        if not installed:
+            continue
+        if (Path(mo2) / "overwrite" / relative).exists():
+            continue  # MO2 overwrite would beat the generated fill.
+        source = next(
+            ((mod, base / mod / relative) for mod in reversed(enabled)
+             if mod != FILL_MOD and (base / mod / relative).is_file()),
+            None)
+        if source is None:
+            continue
+        owner, path = source
+        try:
+            raw = path.read_bytes()
+            data, changed = _patch_cht_font_ini(
+                raw, sections, font=selected_font)
+        except OSError:
+            continue
+        if not changed:
+            continue
+        info = {
+            "relative": relative, "source": str(path),
+            "source_mod": owner, "surface": "font_ini",
+            "strings": len(changed),
+            "source_sha256": hashlib.sha256(raw).hexdigest(),
+            "sha256": hashlib.sha256(data).hexdigest()}
+        prepared.append((relative.casefold(), info, data, changed))
+    if prepared and cjk_sources is not None:
+        mod, paths, licenses = cjk_sources
+        # ImGui Icons is the consumer's font directory; the original font
+        # remains untouched under JunkIt, and all OFL notices travel with it.
+        asset_names = (
+            (_CHT_FULL_CJK_FONT, _CHT_FULL_CJK_FONT, "font_asset"),
+            ("LICENSE.md", "JunkItOverlay-CJK-LICENSE.md", "font_license"),
+            ("OFL.txt", "JunkItOverlay-CJK-Quicksand-OFL.txt", "font_license"),
+            ("ResourceHanRounded-OFL.txt",
+             "JunkItOverlay-CJK-ResourceHanRounded-OFL.txt",
+             "font_license"))
+        for original, destination, surface in asset_names:
+            path = paths[original]
+            data = (path.read_bytes() if original == _CHT_FULL_CJK_FONT
+                    else licenses[original])
+            relative = "Interface/ImGuiIcons/Fonts/" + destination
+            sha = hashlib.sha256(data).hexdigest()
+            info = {
+                "relative": relative, "source": str(path),
+                "source_mod": mod, "surface": surface, "strings": 0,
+                "source_sha256": sha, "sha256": sha}
+            prepared.append((relative.casefold(), info, data, {}))
+    return prepared
+
+
 def _resource_fills(sc, dictionary):
     """Prepare complete winning resources before any output is written."""
     localized = {Path(p["name"]).stem.casefold() for p in sc.parsed if p["record"]["localized"]}
     prepared = []
     for rel, (owner, source) in sorted(sc.winners.items()):
+        if owner == FILL_MOD:
+            # A previous generated loose fill is not a source for the next
+            # generation. Start from the latest actual non-generated provider
+            # so old dictionary entries are rebuilt instead of inherited.
+            original = next(((mod, path) for mod, path in
+                             reversed(sc.providers.get(rel, ()))
+                             if mod != FILL_MOD), None)
+            if original is None:
+                continue
+            owner, source = original
         match = _TRANSLATION_FILE.match(rel)
         if match and match.group(2) == "english":
-            if not any(classify(v) in ("EN", "CHS") and v in dictionary
+            # Use the same resolver as the writer: CHS values can be converted
+            # by the deterministic S2TWP fallback even without a dictionary
+            # key. Requiring exact dictionary membership here made a repeat
+            # build omit files whose only prior translations came from that
+            # fallback.
+            if not any(_translation_for(v, dictionary) is not None
                        for v in parse_translation_txt(source).values()):
                 continue
             raw = source.read_bytes()
@@ -1464,18 +2717,192 @@ def _resource_fills(sc, dictionary):
             raw = source.read_bytes()
             data, changed = fill_strings(raw, kind, dictionary)
             relative, surface = "Strings/" + source.name, "localized_strings"
+        elif re.fullmatch(r"interface/tweenoptions/(?:categories/)?[^/]+\.json", rel):
+            raw = source.read_bytes()
+            try:
+                data, changed = fill_tween_json(raw, dictionary)
+            except (UnicodeError, ValueError):
+                continue
+            relative = ("Interface/tweenoptions/" +
+                        ("categories/" if "/categories/" in rel else "") + source.name)
+            surface = "tween_json"
+        elif re.fullmatch(r"scripts/[^/]+\.pex", rel):
+            raw = source.read_bytes()
+            try:
+                data, changed = fill_pex_notifications(raw, source.stem, dictionary)
+            except (ValueError, struct.error):
+                continue  # An unparsable script is never rewritten.
+            relative, surface = "Scripts/" + source.name, "pex_notifications"
+        elif re.fullmatch(r"mcm/config/[^/]+/config\.json", rel):
+            raw = source.read_bytes()
+            try:
+                data, changed = fill_mcm_config(raw, dictionary)
+            except (UnicodeError, ValueError):
+                continue  # A malformed or non-UTF-8 config cannot be rewritten.
+            relative = "MCM/Config/" + source.parent.name + "/" + source.name
+            surface = "mcm_config"
         else:
             continue
         if not changed:
             continue
         if owner == "(overwrite)":
             raise ValueError(f"MO2 overwrite would outrank the fill mod: {rel}")
+        # TXT/STRINGS changes are keyed by unique physical entries; MCM
+        # changes are keyed by source text and may appear in several labels.
+        occurrences = (sum(text in changed for text in mcm_display_strings(
+            json.loads(raw.decode("utf-8-sig"))))
+            if surface == "mcm_config" else len(changed))
         info = {"relative": relative, "source": str(source), "source_mod": owner,
-                "surface": surface, "strings": len(changed),
+                "surface": surface, "strings": occurrences,
                 "source_sha256": hashlib.sha256(raw).hexdigest(),
                 "sha256": hashlib.sha256(data).hexdigest()}
-        prepared.append((rel, info, data, changed))
+        prepared.append((rel, info, data, changed, raw))
+    prepared.extend(_cht_skse_font_fills(sc))
     return prepared
+
+
+def _validated_resource_targets(rel, info, data, changed, dictionary,
+                                source_data=None):
+    """Validate resource replacements against their unchanged source and exact conversion."""
+    surface = info.get("surface")
+    if surface not in ("translation_txt", "localized_strings", "mcm_config"):
+        return {}
+    if source_data is None:
+        source_data = Path(info["source"]).read_bytes()
+    if hashlib.sha256(source_data).hexdigest() != info["source_sha256"]:
+        raise ValueError(f"fill source changed during generation: {info['source']}")
+    if hashlib.sha256(data).hexdigest() != info["sha256"]:
+        raise ValueError(f"fill output digest mismatch: {info['relative']}")
+    result = {}
+    if surface == "translation_txt":
+        source_values = _parse_translation_txt_data(source_data)
+        output_values = _parse_translation_txt_data(data)
+        for key, target in changed.items():
+            source = source_values.get(key)
+            if (output_values.get(key) == target and
+                    _verified_target_pair(source, target, dictionary)):
+                result[(rel, key)] = (source, target)
+    elif surface == "localized_strings":
+        kind = rel.rsplit(".", 1)[-1]
+        source_values = parse_strings(source_data, kind)
+        output_values = parse_strings(data, kind)
+        for string_id, target in changed.items():
+            source_raw = source_values.get(string_id)
+            output_raw = output_values.get(string_id)
+            if source_raw is None or output_raw is None:
+                continue
+            source, output = decode_text(source_raw), decode_text(output_raw)
+            if (output == target and
+                    _verified_target_pair(source, target, dictionary)):
+                result[(rel, string_id)] = (source, target)
+    else:
+        source_doc = json.loads(source_data.decode("utf-8-sig"))
+        output_doc = json.loads(data.decode("utf-8-sig"))
+        source_values = list(mcm_display_strings(source_doc))
+        output_values = list(mcm_display_strings(output_doc))
+        if len(source_values) != len(output_values):
+            return result
+        for ordinal, (source, target) in enumerate(zip(source_values, output_values)):
+            if (target != source and changed.get(source) == target and
+                    _verified_target_pair(source, target, dictionary)):
+                result[(rel, ordinal)] = (source, target)
+    return result
+
+
+def _plugin_field_text(sc, plugin, identity, *, original=False):
+    """Read one field from a parsed plugin, resolving IDs from the right resource view."""
+    for origin, object_id, rtype, sub, n, value in plugin["record"]["texts"]:
+        if (origin, object_id, sub, n) != identity:
+            continue
+        if isinstance(value, int):
+            kind = strings_kind(rtype, sub)
+            owner = None
+            if original:
+                rel = (f"strings/{Path(plugin['name']).stem}_english."
+                       f"{kind}".casefold())
+                owner = next((name for name, _path in
+                              reversed(sc.providers.get(rel, ()))
+                              if name != FILL_MOD), None)
+                if owner is None:
+                    return None
+            raw, _source = sc.strings.lookup(
+                plugin["name"], value, kind, owner)
+            if raw is None:
+                return None
+        else:
+            raw = value
+        return decode_text(raw)
+    return None
+
+
+def _validated_installed_fill_targets(sc, dictionary):
+    """Recover prior-fill targets only when source and exact conversion still match."""
+    targets = {"plugin_text": {}, "localized_strings": {},
+               "translation_txt": {}, "mcm_config": {}}
+    for fill in sc.parsed:
+        if not _is_generated_fill(fill):
+            continue
+        for origin, object_id, _rtype, sub, n, _value in fill["record"]["texts"]:
+            identity = (origin, object_id, sub, n)
+            source_position = sc.fill_source_positions.get((origin, object_id))
+            if source_position is None:
+                continue
+            source = _plugin_field_text(
+                sc, sc.parsed[source_position], identity, original=True)
+            target = _plugin_field_text(sc, fill, identity)
+            if (source is not None and target is not None and
+                    _verified_target_pair(source, target, dictionary)):
+                targets["plugin_text"][identity] = (source, target)
+
+    for rel, (owner, output_path) in sc.winners.items():
+        if owner != FILL_MOD:
+            continue
+        source = next(((name, path) for name, path in
+                       reversed(sc.providers.get(rel, ()))
+                       if name != FILL_MOD), None)
+        if source is None:
+            continue
+        try:
+            source_data, output_data = source[1].read_bytes(), output_path.read_bytes()
+            if _TRANSLATION_FILE.match(rel) and rel.endswith("_english.txt"):
+                source_values = _parse_translation_txt_data(source_data)
+                output_values = _parse_translation_txt_data(output_data)
+                for key, source_text in source_values.items():
+                    target = output_values.get(key)
+                    if (target is not None and target != source_text and
+                            _verified_target_pair(source_text, target, dictionary)):
+                        targets["translation_txt"][(rel, key)] = (
+                            source_text, target)
+            elif rel.startswith("strings/") and "_english." in rel:
+                kind = rel.rsplit(".", 1)[-1]
+                source_values = parse_strings(source_data, kind)
+                output_values = parse_strings(output_data, kind)
+                for string_id, source_raw in source_values.items():
+                    output_raw = output_values.get(string_id)
+                    if output_raw is None:
+                        continue
+                    source_text = decode_text(source_raw)
+                    target = decode_text(output_raw)
+                    if (target != source_text and
+                            _verified_target_pair(source_text, target, dictionary)):
+                        targets["localized_strings"][(rel, string_id)] = (
+                            source_text, target)
+            elif re.fullmatch(r"mcm/config/[^/]+/config\.json", rel):
+                source_values = list(mcm_display_strings(
+                    json.loads(source_data.decode("utf-8-sig"))))
+                output_values = list(mcm_display_strings(
+                    json.loads(output_data.decode("utf-8-sig"))))
+                if len(source_values) == len(output_values):
+                    for ordinal, (source_text, target) in enumerate(
+                            zip(source_values, output_values)):
+                        if (target != source_text and
+                                _verified_target_pair(source_text, target, dictionary)):
+                            targets["mcm_config"][(rel, ordinal)] = (
+                                source_text, target)
+        except (OSError, UnicodeError, ValueError, struct.error, zlib.error):
+            # Unreadable prior output is never evidence of a valid replacement.
+            continue
+    return targets
 
 
 def build_cht_fill(ctx, dictionary, out_path, scan=None):
@@ -1493,8 +2920,10 @@ def build_cht_fill(ctx, dictionary, out_path, scan=None):
     otherwise "<out stem> - <source stem><suffix>" next to it. Every fill must load last (after the
     plugin it copies and anything that overrides it). Output preserves source group/record order;
     unselected children and siblings are not copied.
-    A required parent that loses to another plugin is not resurrected: its child fill is
-    skipped with provenance. Unencodable source master names skip only that source plugin.
+    When a required parent loses, copy the winner's parent (not the source's
+    obsolete version), remap its known FormIDs and append only proven masters.
+    Unknown parent layouts and unsafe master dependencies skip that child with
+    provenance. Unencodable source master names skip only that source plugin.
     Malformed record bodies fail closed before publication and include plugin/FormID/file offset.
 
     Returns plugin-only `files` plus separate `resource_files`, per-surface counts, total strings,
@@ -1502,58 +2931,166 @@ def build_cht_fill(ctx, dictionary, out_path, scan=None):
     not just its ESPs; its loose English resources must win over earlier providers.
     """
     sc = scan or scan_profile(ctx)
-    usable, rejected = usable_dictionary(dictionary)
+    usable, rejected = _usable_fill_dictionary(sc, dictionary)
     out_path = Path(out_path)
     by_plugin = defaultdict(list)
     skipped = {"localized": defaultdict(int), "unsupported_record": defaultdict(int),
                "no_dictionary_entry": 0, "records": []}
+    # A previously installed fill overrides entire records. Some of its
+    # already-translated fields are absent from sc.gaps, but must be rebuilt
+    # from the non-generated source on every new go. Never copy a fill plugin
+    # as the master of its successor.
+    source_overrides = {
+        (g["origin"], g["object_id"], g["subrecord"], g["n"]): g
+        for g in getattr(sc, "refill_gaps", ())}
+    candidates = {}
     for index, gap in enumerate(sc.gaps):
         if gap["surface"] != "plugin_text":
             continue
+        key = (gap["origin"], gap["object_id"], gap["subrecord"], gap["n"])
+        original = source_overrides.get(key)
+        # The current runtime gap index counts as filled only if its text
+        # still matches the physical source that we will actually copy.
+        if original is not None:
+            candidates[key] = (index if original["text"] == gap["text"]
+                               else None, original)
+        else:
+            candidates[key] = (index, gap)
+    for key, gap in source_overrides.items():
+        candidates.setdefault(key, (None, gap))
+    for index, gap in candidates.values():
         cht = usable.get(gap["text"])
         if cht is None:
-            skipped["no_dictionary_entry"] += 1
-        elif sc.parsed[gap["parsed"]]["record"]["localized"]:
-            continue  # handled by whole-table resource fills, without adding an ESP
+            if index is not None:
+                skipped["no_dictionary_entry"] += 1
+        elif (sc.parsed[gap["parsed"]]["record"]["localized"] and
+              gap.get("string_id") is not None):
+            # Only a real localized string ID belongs to the loose STRINGS
+            # resource path. A localized plugin can also contain inline
+            # MGEF.DNAM / ACTI.RNAM / FLOR.RNAM that needs a record override.
+            continue
         else:
             by_plugin[gap["parsed"]].append((index, gap, cht))
-    built = [(sc.parsed[position], _fill_one(sc.parsed[position], items, sc.record_winners))
+    # For nested CELL/WRLD/DIAL records, the verified original source must
+    # win the parent check rather than the generated fill being replaced.
+    winners = getattr(sc, "fill_record_winners", sc.record_winners)
+    order = [p["name"] for p in sc.parsed if not _is_generated_fill(p)]
+    winning_cache = {}
+    built = [(sc.parsed[position], _fill_one(
+        sc.parsed[position], items, winners, load_order=order,
+        winning_cache=winning_cache, localized_lookup=sc.strings.lookup,
+        dictionary=usable))
              for position, items in sorted(by_plugin.items())]
-    for _p, b in built:
-        skipped["records"].extend(b["skipped"])
+    record_refusals = defaultdict(list)
+    for p, result in built:
+        skipped["records"].extend(result["skipped"])
+        for entry in result["skipped"]:
+            formid = entry.get("formid")
+            if formid:
+                record_refusals[(p["name"].casefold(), formid)].append(entry["reason"])
+            elif entry.get("plugin"):
+                record_refusals[(p["name"].casefold(), None)].append(entry["reason"])
     built = [(p, b) for p, b in built if b["records"]]
     resources = _resource_fills(sc, usable)
     files, filled = [], set()
+    validated_targets = {
+        "plugin_text": {}, "localized_strings": {},
+        "translation_txt": {}, "mcm_config": {}}
     if built:
         out_path.parent.mkdir(parents=True, exist_ok=True)
     for plugin, b in built:
         target = out_path if len(built) == 1 else out_path.with_name(
             f"{out_path.stem} - {Path(plugin['name']).stem}{out_path.suffix}")
         target.write_bytes(b["data"])
+        actual = {}
+        for origin, object_id, _rtype, sub, n, value in read_plugin_text(target)["texts"]:
+            if isinstance(value, int):
+                continue
+            actual[(origin, object_id, sub, n)] = decode_text(value)
+        for identity, pair in b["validated_targets"].items():
+            if actual.get(identity) != pair[1]:
+                raise ValueError(
+                    f"fill replacement did not round-trip: {plugin['name']} "
+                    f"{identity[0]}:{identity[1]:06X} {identity[2]}.{identity[3]}")
+            validated_targets["plugin_text"][identity] = pair
         filled |= b["filled"]
         files.append({"path": str(target), "source": plugin["name"], "source_mod": plugin["mod"],
                       "records": b["records"], "strings": b["strings"], "masters": b["masters"]})
     resource_files, changes = [], {}
-    for rel, info, data, changed in resources:
+    for resource in resources:
+        if len(resource) == 5:
+            rel, info, data, changed, source_data = resource
+        else:
+            rel, info, data, changed = resource
+            source_data = None
+        field = {"localized_strings": "localized_strings",
+                 "translation_txt": "translation_txt",
+                 "mcm_config": "mcm_config"}.get(info["surface"])
+        if field:
+            validated_targets[field].update(_validated_resource_targets(
+                rel, info, data, changed, usable, source_data))
         target = out_path.parent / info["relative"]
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(data)
         resource_files.append({**info, "path": str(target)})
         changes[rel] = changed
     for index, gap in enumerate(sc.gaps):
-        rel = gap["plugin"] if gap["surface"] == "translation_txt" else gap.get("strings_path")
-        key = gap["formid"] if gap["surface"] == "translation_txt" else gap.get("string_id")
+        if gap["surface"] == "translation_txt":
+            rel, key = gap["plugin"], gap["formid"]
+        elif gap["surface"] == "mcm_config":
+            rel, key = gap["plugin"], gap["text"]
+        else:
+            rel, key = gap.get("strings_path"), gap.get("string_id")
         if key in changes.get(rel, {}) and usable.get(gap["text"]) == changes[rel][key]:
             filled.add(index)
     counts = {"plugin_text": sum(f["strings"] for f in files),
               "translation_txt": 0, "localized_strings": 0}
     for resource in resource_files:
-        counts[resource["surface"]] += resource["strings"]
+        counts[resource["surface"]] = (
+            counts.get(resource["surface"], 0) + resource["strings"])
+    # Account for every remaining runtime gap. In particular, a usable
+    # dictionary key must never disappear between candidate selection,
+    # localized-table preparation, record emission and final scan projection.
+    rejected_by_text = {row["en"]: row["reason"] for row in rejected}
+    skipped_gaps, reasons, by_mod = [], defaultdict(int), defaultdict(lambda: defaultdict(int))
+    for index, gap in enumerate(sc.gaps):
+        if index in filled:
+            continue
+        text = gap["text"]
+        if text in usable:
+            if gap["surface"] != "plugin_text":
+                reason = "resource not emitted or source text mismatch"
+            elif gap.get("string_id") is not None:
+                reason = "localized STRINGS resource not emitted or ID missing"
+            else:
+                parsed = sc.parsed[gap["parsed"]]
+                refusals = record_refusals.get(
+                    (parsed["name"].casefold(), gap["formid"]), ())
+                refusals = refusals or record_refusals.get(
+                    (parsed["name"].casefold(), None), ())
+                reason = "; ".join(dict.fromkeys(refusals)) if refusals else (
+                    "plugin record not emitted despite usable dictionary")
+        elif text in rejected_by_text:
+            reason = "dictionary rejected: " + rejected_by_text[text]
+        else:
+            reason = "no_dictionary_entry"
+        item = {k: gap.get(k) for k in (
+            "mod", "plugin", "formid", "record", "subrecord", "n",
+            "surface", "text", "string_id", "strings_path")}
+        item["reason"] = reason
+        skipped_gaps.append(item)
+        reasons[reason] += 1
+        by_mod[gap["mod"]][reason] += 1
+    skipped["gaps"] = skipped_gaps
+    skipped["by_reason"] = dict(sorted(reasons.items()))
+    skipped["by_mod"] = {name: dict(sorted(counts.items()))
+                         for name, counts in sorted(by_mod.items())}
     skipped["localized"] = dict(skipped["localized"])
     skipped["unsupported_record"] = dict(skipped["unsupported_record"])
     return {"files": files, "resource_files": resource_files, "surface_strings": counts,
             "strings": sum(counts.values()), "records": sum(f["records"] for f in files),
-            "skipped": skipped, "rejected_entries": rejected, "filled": filled, "scan": sc}
+            "skipped": skipped, "rejected_entries": rejected, "filled": filled,
+            "validated_targets": validated_targets, "scan": sc}
 
 
 # ---------------------------------------------------------------- translator batches
@@ -1562,6 +3099,41 @@ _PROTECTED = re.compile(r"<[^>]*>|%[-+#0-9.]*[a-zA-Z%]|\$[A-Za-z_][A-Za-z0-9_]*|
 _WORD = re.compile(r"[A-Za-z0-9']+")
 _MAX_TERM_WORDS = 8
 
+# Closed list of unambiguous English *function* words; only individual words
+# are suppressed. A multi-word term such as "Font Size" is never filtered
+# just because it contains one of these words. No fuzzy stemming or model
+# judgement: the rule is deterministic and version-independent.
+_GLOSSARY_STOPWORDS = frozenset("""
+    a an the i me my mine myself we us our ours ourselves you your yours
+    yourself yourselves he him his himself she her hers herself it its itself
+    they them their theirs themselves this these that those who whom whose
+    whoever what which whatever whichever someone anyone everyone nobody
+    somebody anybody everybody something anything everything nothing
+    each every either neither both all any some none few many much more most
+    another other others such several enough less little
+    of in on at to for from with by as into onto upon out off up down
+    over under above below across through between among around about
+    along against beside besides behind beyond before after during since
+    until till within without toward towards throughout underneath
+    and or but nor yet if than then because although though unless while
+    whereas whether so lest
+    am is are was were be been being do does did doing done have has had
+    having can could may might must shall should will would
+    not no yes oh ah uh um hmm hey hi okay ok oops alas aye
+""".split())
+
+
+def is_glossary_stopword(term):
+    """True only for a standalone function word (trailing punctuation ignored).
+
+    The original glossary may contain "Me." or "Your:"; neither may force a
+    literal translation in a long sentence. Proper/multiword names remain.
+    """
+    if not isinstance(term, str):
+        return False
+    word = term.strip().rstrip(".,!?;:…'\"’”)]}")
+    return word.casefold() in _GLOSSARY_STOPWORDS
+
 
 def protected_tokens(text):
     """Tokens a translation must keep: tags, printf/$KEY/{n} placeholders and numbers (sorted), plus
@@ -1569,43 +3141,650 @@ def protected_tokens(text):
     return sorted(_PROTECTED.findall(text)), text.count("\n")
 
 
-def batch_problems(source, translation):
+def batch_problems(source, translation, *, english_words=()):
     """Why `translation` may not stand for `source` in the dictionary, or None when it may."""
-    if classify(translation) != "CHT":
+    if (classify(translation) != "CHT" and
+            not (source == translation and
+                 protected_only_source(source, english_words=english_words))):
         return "value is not Traditional Chinese"
     if protected_tokens(source) != protected_tokens(translation):
         return "tags, placeholders, numbers or line breaks differ"
     return None
 
 
-def glossary_index(entries, limit_words=_MAX_TERM_WORDS):
-    """{casefolded words joined by space: (EN, CHT)} of the short entries of a harvested dictionary."""
-    index = {}
+# Do not treat token spellings in URLs, image refs, paths or markup as prose.
+# Preserve spacing/newlines while masking so mid-sentence context remains exact.
+_CORPUS_NONPROSE = re.compile(
+    r"""(?ix)
+    <[^>]*>
+    | https?://[^\s<>"']+
+    | \bwww\.[^\s<>"']+
+    | \b(?:img|image|icon|path|file):[^\s<>"']+
+    | (?<!\w)[A-Za-z]:[\\/][^\s<>"']+
+    | (?<!\w)[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+(?:[/\\][^\s<>"']*)?
+    | (?<!\w)[A-Za-z0-9_-]+(?:[/\\][A-Za-z0-9_.-]+)+
+    """)
+
+
+def corpus_case_counts(texts, counts=None):
+    """Count lowercase and *mid-sentence* capitalised official English tokens.
+
+    Each key maps to [lowercase_count, mid_sentence_capital_count]. A single
+    typo or a font/asset token cannot override hundreds of proper-name uses.
+    """
+    counts = {} if counts is None else counts
+    for text in texts:
+        if not isinstance(text, str):
+            continue
+        clean = _CORPUS_NONPROSE.sub(
+            lambda match: " " * len(match.group()), text)
+        for token in _WORD.finditer(clean):
+            word = token.group()
+            key = word.casefold()
+            if word.islower():
+                counts.setdefault(key, [0, 0])[0] += 1
+            elif word[:1].isupper():
+                prefix = clean[:token.start()].rstrip(" \t")
+                if prefix and prefix[-1] not in ".!?…\n\r\"'“”‘’<>:)]}":
+                    counts.setdefault(key, [0, 0])[1] += 1
+    return counts
+
+
+def lowercase_corpus_words(texts):
+    """Legacy convenience view; the enforceable rule uses case counts."""
+    return {key for key, (low, _cap) in corpus_case_counts(texts).items()
+            if low}
+
+
+def is_enforced_glossary_term(term, lowercase_words=()):
+    """Long terms survive; an ambiguous single common word is not a proper name.
+
+    A one-word dictionary *key* still has an exact= authority check when that
+    entire key is translated. Only enforcing it inside longer text is relaxed.
+    Mixed-use proper names such as Hold/Reach are intentionally suppressed
+    when observed lowercase in the official corpus: sentence-initial capitals
+    are not sufficient proof of a proper name.
+    """
+    if not isinstance(term, str) or is_glossary_stopword(term):
+        return False
+    words = _WORD.findall(term)
+    return bool(words) and (len(words) != 1 or
+                            words[0].casefold() not in lowercase_words)
+
+
+_GLOSSARY_EN_ENDINGS = (".", "?", "!", "…")
+_GLOSSARY_ZH_SENTENCE = frozenset("。？！；，…")
+
+
+def glossary_ambiguous_keys(entries, official_ambiguous=(), chosen_keys=()):
+    """Block fixed-dictionary collisions; respect reviewed hand/override choices.
+
+    An official key with multiple variants has no official single value. If a
+    hand dictionary or explicit override supplies one, that choice resolves
+    *official* ambiguity. Different translations for casefold-colliding keys
+    inside the merged dictionary remain blocked, even when chosen manually.
+    """
+    values = defaultdict(set)
+    for en, zh in entries.items():
+        if isinstance(en, str) and isinstance(zh, str):
+            values[en.casefold()].add(zh)
+    collisions = {en for en, variants in values.items() if len(variants) > 1}
+    chosen = {en.casefold() for en in chosen_keys if isinstance(en, str)}
+    official = {en.casefold() for en in official_ambiguous
+                if isinstance(en, str)}
+    return frozenset(collisions | (official - chosen))
+
+
+def glossary_term_value(en, zh, *, lowercase_words=(),
+                        ambiguous_keys=(), mainland_terms=()):
+    """Return the enforceable CHT term or None; one policy for prompts/QA.
+
+    R1 rejects sentence-like pairs, R2 rejects ambiguous or implausibly long
+    bilingual matches, R3 rejects mainland values that QA itself would veto.
+    The conservative size ceiling is based on official name-like pairs:
+    p99 Chinese lengths for one/two/three/four English words are about
+    5/9/14/11 chars. Permit at least 10, then 4 extra per English word
+    plus six; ignore runtime <Alias=...> markup in the length comparison.
+    """
+    if (not isinstance(zh, str) or not zh or
+            not is_enforced_glossary_term(en, lowercase_words)):
+        return None
+    words = _WORD.findall(en)
+    if (not words or len(words) > 4 or
+            en.rstrip().endswith(_GLOSSARY_EN_ENDINGS) or
+            any(mark in zh for mark in _GLOSSARY_ZH_SENTENCE) or
+            en.casefold() in ambiguous_keys or
+            any(bad and bad in zh for bad in mainland_terms)):
+        return None
+    display = re.sub(r"<[^>]*>", "", zh)
+    if len("".join(display.split())) > max(10, 4 * len(words) + 6):
+        return None
+    return zh
+
+
+class _GlossaryIndex(dict):
+    """Keep a single canonical (EN, CHT) per key plus all valid case forms.
+
+    Existing callers can still access index[key] and index.values() as before.
+    Form variants are not separate dictionary terms or prompt entries.
+    """
+    def __init__(self):
+        super().__init__()
+        self.forms = {}
+
+
+def glossary_index(entries, limit_words=_MAX_TERM_WORDS, *,
+                   lowercase_words=(), ambiguous_keys=(), mainland_terms=()):
+    """Casefolded index with every approved same-translation surface form."""
+    blocked = glossary_ambiguous_keys(entries, ambiguous_keys)
+    index = _GlossaryIndex()
     for en, cht in entries.items():
         words = _WORD.findall(en)
-        if 0 < len(words) <= limit_words and len(en) <= 80 and en.strip() == en:
-            index.setdefault(" ".join(w.casefold() for w in words), (en, cht))
+        if (0 < len(words) <= limit_words and len(en) <= 80
+                and en.strip() == en and
+                glossary_term_value(en, cht, lowercase_words=lowercase_words,
+                                    ambiguous_keys=blocked,
+                                    mainland_terms=mainland_terms) is not None):
+            key = " ".join(w.casefold() for w in words)
+            previous = index.setdefault(key, (en, cht))
+            # A casefold collision with another CHT value remains rejected
+            # by glossary_ambiguous_keys; never mix translations as aliases.
+            if previous[1] == cht:
+                variants = index.forms.setdefault(key, [])
+                if en not in variants:
+                    variants.append(en)
     return index
 
 
+# Glossary names are never inferred from a tag, bracketed metadata or a
+# formatting control. The original validation of placeholders remains separate.
+_GLOSSARY_HIDDEN = re.compile(
+    r"<[^>]*>|\[[^\]]*\]|%(?:[0-9]+\$)?[-+#0-9.]*[A-Za-z%]"
+    r"|\$[A-Za-z_][A-Za-z0-9_]*|\{[0-9]+\}")
+
+
+# Non-linguistic source text may be kept literally; never decide this
+# category from a model answer or a Chinese dictionary translation.
+_SCRIPT_FONT_FACES = frozenset(
+    ("magescriptfont", "dwemerfont", "daedricfont", "falmerfont", "dragonfont"))
+_SOURCE_TAG = re.compile(r"<!--.*?-->|<[^>]*>", re.DOTALL)
+_FONT_FACE = re.compile(r"""\bface\s*=\s*(['"])\$([A-Za-z]+Font)\1""", re.I)
+# Confirmed opaque tokens in the 2026-11-15 ModOps-Main 38-batch live queue.
+# Do not expand from untrusted model output or ordinary all-caps English text.
+_KEEP_SOURCE_LONG_CODES = frozenset(("NOTUSED", "PDGAXP", "PLAYSTATION", "OohQ", "Th"))
+_KEEP_SOURCE_VOWEL_CODES = frozenset(
+    ("ARMR", "BFCO", "FEC", "MCE", "RIT", "XBOW", "XBOX", "ZAP", "HUD"))
+_KEEP_SOURCE_COMPOUND_CODES = frozenset(("CBBE 3BA",))
+_KEEP_SOURCE_BRACKET_TOKEN = re.compile(r"\[([A-Za-z0-9_/-]+)\]\Z")
+# Only actual book layout tags, not arbitrary [stage directions].
+_KEEP_SOURCE_BOOK_TAG = re.compile(
+    r"\[pagebreak\]|<\s*/?\s*(?:font|p|br|b|i|u|div|span|center|strong|em|img|hr)\b[^>]*>",
+    re.I)
+
+
+def _keep_source_bracket_token(text):
+    """Recognize compact animation/keyword identifiers, not spoken directions."""
+    match = _KEEP_SOURCE_BRACKET_TOKEN.fullmatch(text)
+    if not match:
+        return False
+    token = match.group(1)
+    if re.fullmatch(r"/[A-Za-z_][A-Za-z0-9_-]*/", token):
+        return True
+    if re.fullmatch(r"(?:is|has)[A-Z][A-Za-z0-9_]*", token):
+        return True
+    # Lower-camel animation tags such as [staggerN] are deliberately kept.
+    if re.fullmatch(r"[a-z][A-Za-z0-9_]*[A-Z][A-Za-z0-9_]*", token):
+        return True
+    parts = token.split("-")
+    return (len(parts) > 1
+            and all(re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", part)
+                    for part in parts)
+            and any(re.search(r"[a-z][A-Z]|[0-9]|_", part)
+                    for part in parts))
+
+
+def _keep_source_book_punctuation(text):
+    """Keep marked-up book pages only when their visible content is punctuation."""
+    if not _KEEP_SOURCE_BOOK_TAG.search(text):
+        return False
+    visible = "".join(_KEEP_SOURCE_BOOK_TAG.sub("", text).split())
+    if not visible:
+        return False
+    import unicodedata
+    return all(unicodedata.category(char).startswith("P") for char in visible)
+
+
+@lru_cache(maxsize=1)
+def _keep_source_dictionary_words():
+    """Known lexical words block uppercase English prose from passing as codes."""
+    words = set(_GLOSSARY_STOPWORDS)
+    words.update("""
+        sky junk iron sword armor armour bow blade blades load heavy
+        dummy vanilla sack vile maul conditioning inhale shout shouts
+        spell dragon attack press start save cancel open close play
+        yes no hello world word words item items name names page
+        light dark water fire steel gold silver stone music temp teleport
+    """.split())
+    try:
+        document = json.loads((Path(__file__).resolve().parents[1] /
+                               "config/cht-dictionary.json").read_text(encoding="utf-8-sig"))
+        entries = document.get("entries", {}) if isinstance(document, dict) else {}
+        if isinstance(entries, dict):
+            words.update(key.casefold() for key in entries
+                         if isinstance(key, str) and
+                         re.fullmatch(r"[A-Za-z]{2,}", key))
+    except (OSError, UnicodeError, ValueError):
+        pass
+    return frozenset(words)
+
+
+def _script_font_only_source(text):
+    """Every visible letter must be rendered using one of five cipher fonts."""
+    if not isinstance(text, str) or "<font" not in text.casefold():
+        return False
+    active, previous, letters = [], 0, False
+    for tag in _SOURCE_TAG.finditer(text):
+        visible = text[previous:tag.start()]
+        if any(ch.isalpha() for ch in visible):
+            if not active or not active[-1]:
+                return False
+            letters = True
+        markup = tag.group()
+        if re.match(r"<\s*/\s*font\b", markup, re.I):
+            if not active:
+                return False
+            active.pop()
+        elif re.match(r"<\s*font\b", markup, re.I):
+            face = _FONT_FACE.search(markup)
+            inherited = active[-1] if active else False
+            active.append((face.group(2).casefold() in _SCRIPT_FONT_FACES)
+                          if face else inherited if "face" not in markup.casefold()
+                          else False)
+        previous = tag.end()
+    if any(ch.isalpha() for ch in text[previous:]):
+        if not active or not active[-1]:
+            return False
+        letters = True
+    return letters
+
+
+def keep_source_text(text, *, english_words=()):
+    """Source-only exception; known official/dictionary English is not a code."""
+    if _script_font_only_source(text):
+        return True
+    if not isinstance(text, str):
+        return False
+    if _keep_source_bracket_token(text) or _keep_source_book_punctuation(text):
+        return True
+    visible = _GLOSSARY_HIDDEN.sub(" ", text).strip()
+    if (not visible or len("".join(visible.split())) > 12 or
+            not re.fullmatch(r"[A-Za-z0-9]+(?:[ \t-]+[A-Za-z0-9]+)*", visible)):
+        return False
+    if visible in _KEEP_SOURCE_COMPOUND_CODES:
+        return True
+    if (len(visible) == 1 and visible.isupper() or
+            re.fullmatch(r"[IVXLCDM]{1,7}", visible)):
+        return True
+    words = re.findall(r"[A-Za-z]+", visible)
+    if any(len(word) > 1 and word.islower() for word in words):
+        return False
+    ordinary = _keep_source_dictionary_words()
+    corpus = (english_words if isinstance(english_words, (set, frozenset))
+              else frozenset(word.casefold() for word in english_words
+                             if isinstance(word, str)))
+    known_codes = _KEEP_SOURCE_LONG_CODES | _KEEP_SOURCE_VOWEL_CODES
+    if any(word not in known_codes and
+           (word.casefold() in ordinary or word.casefold() in corpus)
+           for word in words):
+        return False
+    # With no corpus, common all-caps UI words must fail closed. A short
+    # consonant acronym, digit-bearing code or reviewed live code may remain.
+    coded = bool(re.search(r"[0-9-]", visible))
+    return all(word in known_codes
+               or (word.isupper() and
+                   (len(word) <= 2 or
+                    (len(word) <= 4 and
+                     (coded or not any(c in "AEIOUY" for c in word)))))
+               or (sum(char.isupper() for char in word) >= 3
+                   and any(char.islower() for char in word)
+                   and re.fullmatch(r"(?:[A-Z][a-z]?){3,6}", word))
+               for word in words)
+
+
+def protected_only_source(text, *, english_words=()):
+    """Non-linguistic source may remain byte-identical without requiring CJK."""
+    return (isinstance(text, str) and (
+            (_GLOSSARY_HIDDEN.search(text) is not None
+             and all(re.search(r"[A-Za-z]", span) is None
+                     for span in _glossary_visible_segments(text)))
+            or keep_source_text(text, english_words=english_words)))
+
+
+def _glossary_visible_segments(text):
+    """Yield contiguous, non-placeholder spans; terms cannot cross a gap."""
+    previous = 0
+    for match in _GLOSSARY_HIDDEN.finditer(text):
+        if previous < match.start():
+            yield text[previous:match.start()]
+        previous = match.end()
+    if previous < len(text):
+        yield text[previous:]
+
+
+# Same English surface can refer to a material, a UI action, a character,
+# or a compositional name. Only these source-visible alternate senses are
+# advisory; the standalone dictionary and other proper names stay mandatory.
+_GLOSSARY_CONTEXT_VARIANTS = {
+    "iron": (r"\bIron Maiden\b", r"\bMeteoric Iron\b",
+             r"\bAtronach Iron\b", r"\bIron Hearts\b",
+             r"\bHot Iron\b", r"\bIron as Tribute\b"),
+    "load": (r"\bHeavy[- ]Load\b", r"\bHowl Load\b"),
+    "dummy": (r"\b(?:Animal Strength|Animal Vitality|Totem Blessing) Dummy\b",
+              r"\bDummy Ability\b"),
+    "vanilla": (r"\bVanilla (?:Cake|Extract|Bean|Powder|Icing|Cream)\b",
+                r"\bChocolate Vanilla\b",
+                r"\bExtract from Vanilla Plant\b",
+                r"\b(?:tsp|teaspoons?|cups?)\s+(?:of\s+)?Vanilla\b"),
+    "sack": (r"\bSack of Flour\b",),
+    "bow": (r"\bBow down\b",),
+    "the pale": (r"\bthe Pale Lady\b",),
+    "shouts": (r"\bShouts from\b",),
+    "vile": (r"(?:^|[.!?…]\s+)Vile[.!?…]",),
+    "maul": (r"\bSpiked Maul\b",),
+    "conditioning": (r"\bConditioning Kit\b",),
+    "blades": (r"\bBlades of Akatosh\b",),
+    "inhale": (r"\(\s*Inhale\s*\)",),
+}
+_GLOSSARY_CONTEXT_PATTERNS = {
+    key: tuple(re.compile(expr, re.I) for expr in variants)
+    for key, variants in _GLOSSARY_CONTEXT_VARIANTS.items()}
+
+
+def glossary_context_advisory(source, term):
+    """Advisory only when EVERY occurrence has a known alternate sense."""
+    if not isinstance(source, str) or not isinstance(term, str):
+        return False
+    key = " ".join(word.casefold() for word in _WORD.findall(term))
+    contexts = _GLOSSARY_CONTEXT_PATTERNS.get(key)
+    if not contexts:
+        return False
+    words = _WORD.findall(term)
+    find = re.compile(r"(?<![A-Za-z0-9_])" + r"\s+".join(map(re.escape, words)) +
+                      r"(?![A-Za-z0-9_])", re.I)
+    seen = False
+    for segment in _glossary_visible_segments(source):
+        for match in find.finditer(segment):
+            seen = True
+            if not any(candidate.start() <= match.start() and
+                       match.end() <= candidate.end()
+                       for pattern in contexts
+                       for candidate in pattern.finditer(segment)):
+                return False
+    return seen
+
+
+def glossary_term_occurs(text, term, surface_forms=()):
+    """Case-exact match of one approved spelling or any same-value variant.
+
+    A single lowercase-only word never enforces a glossary translation.
+    Tags, bracketed metadata and formatting codes stay invisible, and a term
+    cannot bridge across a protected span.
+    """
+    if not isinstance(text, str) or not isinstance(term, str) or not term:
+        return False
+    candidates = (term, *surface_forms)
+    visible = tuple(_glossary_visible_segments(text))
+    for form in candidates:
+        if not isinstance(form, str) or not form:
+            continue
+        tokens = _WORD.findall(form)
+        if len(tokens) == 1 and tokens[0].islower():
+            continue
+        expression = re.compile(
+            r"(?<!\w)(?<![A-Za-z]-)" + re.escape(form) +
+            r"(?!\w)(?!-[A-Za-z])")
+        if any(expression.search(part) for part in visible):
+            return True
+    return False
+
+
+def _glossary_surface_at(segment, start, end, forms):
+    """Exact surface spelling at one visible span, including hyphen guards."""
+    if ((start and (segment[start - 1].isalnum() or
+                    segment[start - 1] == "_")) or
+            (end < len(segment) and (
+                segment[end].isalnum() or segment[end] == "_")) or
+            (start >= 2 and segment[start - 1] == "-" and
+             segment[start - 2].isalpha()) or
+            (end + 1 < len(segment) and segment[end] == "-" and
+             segment[end + 1].isalpha())):
+        return None
+    surface = segment[start:end]
+    for form in forms:
+        words = _WORD.findall(form)
+        if (form == surface and words and
+                not (len(words) == 1 and words[0].islower())):
+            return form
+    return None
+
+
 def glossary_hits(text, index, limit=14):
-    """Glossary terms that occur in `text` (longest first, no term inside an already taken longer one).
-    Returns [[EN, CHT], ...] so a translator reuses established names."""
-    words = [w.casefold() for w in _WORD.findall(text)]
-    taken = [False] * len(words)
-    hits = []
-    for size in range(min(_MAX_TERM_WORDS, len(words)), 0, -1):
-        for start in range(len(words) - size + 1):
-            if any(taken[start:start + size]):
-                continue
-            found = index.get(" ".join(words[start:start + size]))
-            if found and found[0].casefold() != " ".join(words).casefold():
-                hits.append(list(found))
+    """Case-exact glossary hits, one pair per canonical key across all forms."""
+    hits, seen_keys = [], set()
+    for segment in _glossary_visible_segments(text):
+        words = list(_WORD.finditer(segment))
+        taken = [False] * len(words)
+        for size in range(min(_MAX_TERM_WORDS, len(words)), 0, -1):
+            for start in range(len(words) - size + 1):
+                if any(taken[start:start + size]):
+                    continue
+                surface = " ".join(m.group().casefold()
+                                   for m in words[start:start + size])
+                if surface in seen_keys:
+                    continue
+                found = index.get(surface)
+                if not found or is_glossary_stopword(found[0]):
+                    continue
+                start_at = words[start].start()
+                end_at = words[start + size - 1].end()
+                forms = getattr(index, "forms", {}).get(surface, (found[0],))
+                # This span-level guard also rejects Black inside Black-Briar
+                # and Stone inside Stone-Fire without hiding their compounds.
+                matched = _glossary_surface_at(
+                    segment, start_at, end_at, forms)
+                if (matched is None or
+                        text.strip().casefold() == found[0].casefold()
+                        or glossary_context_advisory(text, matched)):
+                    continue
+                hits.append([matched, found[1]])
+                seen_keys.add(surface)
                 taken[start:start + size] = [True] * size
-    return hits[:limit]
+                if len(hits) >= limit:
+                    return hits
+    return hits
 
 
-def todo_batches(sc, known=(), skip_mods=(), size=300, index=None):
+_GLOSSARY_SUPPORT_CACHE = {}
+
+
+def _glossary_support_signature(index, known_pairs, trusted, official_keys,
+                                case_counts, min_contexts, consensus_pct,
+                                official_pairs):
+    """Content-address both evidence pools and the value/core policy."""
+    h = hashlib.sha256()
+
+    def put(*values):
+        for value in values:
+            payload = str(value).encode("utf-8")
+            h.update(len(payload).to_bytes(4, "big"))
+            h.update(payload)
+
+    put("support.v3.value-core.official-or-combined", min_contexts, consensus_pct)
+    for key in sorted(trusted):
+        put("reviewed", key)
+    for key in sorted(official_keys):
+        put("official", key)
+    for key, (en, zh) in sorted(index.items()):
+        put("term", key, en, zh)
+        for form in getattr(index, "forms", {}).get(key, ()):
+            put("form", form)
+        if key in official_keys:
+            put("caps", key, repr(case_counts.get(key)))
+    for en, zh in sorted(known_pairs.items()):
+        if isinstance(en, str) and isinstance(zh, str):
+            put("pair", en, zh)
+    # Two official/harvested partitions may have identical merged pairs,
+    # but different official-only consensus. Both must invalidate the cache.
+    for en, zh in sorted(official_pairs.items()):
+        if isinstance(en, str) and isinstance(zh, str):
+            put("official-pair", en, zh)
+    return h.digest()
+
+
+def _glossary_support_copy(evidence):
+    return {
+        key: (value.copy() if isinstance(value, dict)
+              else list(value) if isinstance(value, list) else value)
+        for key, value in evidence.items()}
+
+
+def glossary_supported_keys(index, known_pairs, authoritative_keys=(),
+                            min_contexts=3, consensus_pct=60,
+                            *, official_keys=(), case_counts=None):
+    """V1-V5: enforce a term's *value* inside other strings only if supported.
+
+    Other distinct, case-exact EN sources (never the term's own standalone
+    translation) vote from static official+harvested pairs. A full value
+    passes with >=3 contexts and >=60% agreement in either all static pairs
+    or the official-only subset. Otherwise, the longest proper all-CJK
+    prefix of >=2 characters meeting that same rule becomes the enforceable
+    core. Reviewed hand/override terms with <3 contexts retain their full
+    value; other unsupported terms are dropped. No TitleCase exception and
+    no learned/model evidence. Exact whole-string dictionary authority is
+    unaffected because only the returned term index is adjusted.
+    """
+    trusted = {
+        " ".join(word.casefold() for word in _WORD.findall(en))
+        for en in authoritative_keys if isinstance(en, str)}
+    official_pairs = official_keys if isinstance(official_keys, dict) else {}
+    official_keys = frozenset(
+        " ".join(word.casefold() for word in _WORD.findall(en))
+        for en in official_keys if isinstance(en, str))
+    case_counts = case_counts if isinstance(case_counts, dict) else {}
+    cache_key = _glossary_support_signature(
+        index, known_pairs, trusted, official_keys, case_counts,
+        min_contexts, consensus_pct, official_pairs)
+    cached = _GLOSSARY_SUPPORT_CACHE.get(cache_key)
+    if cached is not None:
+        keys, evidence = cached
+        return set(keys), _glossary_support_copy(evidence)
+
+    # Lists hold references to existing static CHT values, not model output.
+    # A term is counted once per OTHER source even if it appears repeatedly.
+    values, official_values = defaultdict(list), defaultdict(list)
+    total, agree = defaultdict(int), defaultdict(int)
+    official_total, official_agree = defaultdict(int), defaultdict(int)
+    forms = getattr(index, "forms", {})
+    max_words = max((len(key.split(" ")) for key in index), default=0)
+    for english, chinese in known_pairs.items():
+        if not isinstance(english, str) or not isinstance(chinese, str):
+            continue
+        observed = set()
+        for segment in _glossary_visible_segments(english):
+            words = list(_WORD.finditer(segment))
+            for start in range(len(words)):
+                part = []
+                for length in range(1, min(max_words, len(words)-start) + 1):
+                    part.append(words[start + length - 1].group().casefold())
+                    key = " ".join(part)
+                    if (key not in index or key in observed or
+                            english.casefold() == index[key][0].casefold()):
+                        continue
+                    end = words[start + length - 1].end()
+                    if _glossary_surface_at(
+                            segment, words[start].start(), end,
+                            forms.get(key, (index[key][0],))) is not None:
+                        observed.add(key)
+        official = english in official_pairs and official_pairs[english] == chinese
+        for key in observed:
+            full = index[key][1]
+            values[key].append(chinese)
+            total[key] += 1
+            if full in chinese:
+                agree[key] += 1
+            if official:
+                official_values[key].append(chinese)
+                official_total[key] += 1
+                if full in chinese:
+                    official_agree[key] += 1
+
+    def passes(count, matches):
+        return (count >= min_contexts and
+                matches * 100 >= count * consensus_pct)
+
+    supported, enforced_values, basis = set(), {}, {}
+    for key, (_en, full) in index.items():
+        n = total[key]
+        if n < min_contexts:
+            if key in trusted:
+                supported.add(key)
+                enforced_values[key] = full
+                basis[key] = "reviewed-no-evidence"
+            continue
+        if passes(official_total[key], official_agree[key]):
+            chosen, why = full, "official-full"
+        elif passes(n, agree[key]):
+            chosen, why = full, "combined-full"
+        else:
+            chosen, why = None, None
+            # Accept only proper prefixes made entirely of CJK ideographs.
+            # The first passing prefix is the longest valid core.
+            for length in range(len(full) - 1, 1, -1):
+                core = full[:length]
+                if not all(
+                        0x3400 <= ord(c) <= 0x9fff or
+                        0xf900 <= ord(c) <= 0xfaff or
+                        0x20000 <= ord(c) <= 0x2ebef for c in core):
+                    continue
+                if passes(official_total[key], sum(
+                        core in text for text in official_values[key])):
+                    chosen, why = core, "official-core"
+                    break
+                if passes(n, sum(core in text for text in values[key])):
+                    chosen, why = core, "combined-core"
+                    break
+        if chosen is not None:
+            supported.add(key)
+            enforced_values[key] = chosen
+            basis[key] = why
+
+    evidence = {"tested": len(index), "supported": len(supported),
+                "total": dict(total), "agree": dict(agree),
+                "official_total": dict(official_total),
+                "official_agree": dict(official_agree),
+                "enforced_values": enforced_values,
+                "basis": basis}
+    # S3: one bounded content-addressed cache entry; callers get fresh maps.
+    _GLOSSARY_SUPPORT_CACHE.clear()
+    _GLOSSARY_SUPPORT_CACHE[cache_key] = (
+        frozenset(supported), _glossary_support_copy(evidence))
+    return supported, evidence
+
+
+def glossary_filter_supported(index, supported, enforced_values=None):
+    """Return enforcement-only terms; never change whole-string authority."""
+    enforced_values = enforced_values or {}
+    selected = _GlossaryIndex()
+    for key, pair in index.items():
+        if key in supported:
+            selected[key] = (pair[0], enforced_values.get(key, pair[1]))
+            if key in index.forms:
+                selected.forms[key] = list(index.forms[key])
+    return selected
+
+
+def todo_batches(sc, known=(), skip_mods=(), size=300, index=None,
+                 include_kept_source=False, english_words=()):
     """Untranslated texts for a translator, in batches of about `size`.
 
     Skips texts already in `known` (a dictionary) and gaps of mods whose names start with
@@ -1616,7 +3795,10 @@ def todo_batches(sc, known=(), skip_mods=(), size=300, index=None):
     known, skip_mods = set(known), tuple(skip_mods)
     items = {}
     for gap in sc.gaps:
-        if gap["text"] in known or (skip_mods and gap["mod"].startswith(skip_mods)):
+        if (gap["text"] in known or
+                (not include_kept_source and keep_source_text(
+                    gap["text"], english_words=english_words)) or
+                (skip_mods and gap["mod"].startswith(skip_mods))):
             continue
         if gap["surface"] != "plugin_text":
             rank = 1
@@ -1668,7 +3850,8 @@ def save_dictionary(path, entries):
 
 # ---------------------------------------------------------------- what is still missing
 
-def cht_todo(sc, filled=(), dictionary=None, *, excluded_texts=()):
+def cht_todo(sc, filled=(), dictionary=None, *, excluded_texts=(),
+             english_words=()):
     """Untranslated strings that remain after a fill, grouped by mod for a translator.
 
     Per mod: unique texts, occurrence counts and one context sample. Optional exact-text
@@ -1680,11 +3863,15 @@ def cht_todo(sc, filled=(), dictionary=None, *, excluded_texts=()):
     filled = set(filled)
     excluded_texts = set(excluded_texts)
     excluded, surfaces, mod_surfaces = defaultdict(int), defaultdict(int), defaultdict(lambda: defaultdict(int))
+    kept_source = defaultdict(int)
     mods = defaultdict(dict)
     for index, gap in enumerate(sc.gaps):
         if index in filled:
             continue
         if gap["class"] not in ("EN", "CHS"):
+            continue
+        if keep_source_text(gap["text"], english_words=english_words):
+            kept_source[gap["text"]] += 1
             continue
         if gap["text"] in excluded_texts:
             excluded[gap["text"]] += 1
@@ -1711,6 +3898,8 @@ def cht_todo(sc, filled=(), dictionary=None, *, excluded_texts=()):
             "strings": sum(r["strings"] for r in rows), "unique": sum(r["unique"] for r in rows),
             "surfaces": dict(sorted(surfaces.items())),
             "excluded": {"strings": sum(excluded.values()), "unique": len(excluded)},
+            "kept_source": {"strings": sum(kept_source.values()),
+                            "unique": len(kept_source)},
             "mods": rows}
 
 
@@ -1760,18 +3949,23 @@ def cht_pipeline(ctx, out_dir, dictionary_path=None, *, excluded_texts=()):
     """
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    sc = scan_profile(ctx)
+    source_scan = scan_profile(ctx)
     hand_path = Path(dictionary_path) if dictionary_path else Path(__file__).resolve().parents[1] / "config" / "cht-dictionary.json"
     hand = load_dictionary(hand_path)
-    harvested = harvest_dictionary(sc)
+    harvested = harvest_dictionary(source_scan)
     merged = merge_dictionary(hand, harvested["entries"])
+    prior_usable, _prior_rejected = _usable_fill_dictionary(source_scan, merged)
+    prior_targets = _validated_installed_fill_targets(source_scan, prior_usable)
+    sc = (scan_profile(ctx, validated_targets=prior_targets)
+          if any(prior_targets.values()) else source_scan)
     fits = fit_table(sc)
     excluded_texts = tuple(sorted(set(excluded_texts)))
     inputs = cht_pipeline_inputs(ctx, hand_path, sc, excluded_texts=excluded_texts)
     fingerprint = hashlib.sha256(json.dumps(inputs, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()
     fill = build_cht_fill(ctx, merged, out_dir / "fill" / FILL_NAME, scan=sc)
     after = scan_profile(ctx, extra=[(Path(f["path"]).name, f["path"]) for f in fill["files"]],
-                         extra_resources=[(f["relative"], f["path"]) for f in fill["resource_files"]])
+                         extra_resources=[(f["relative"], f["path"]) for f in fill["resource_files"]],
+                         validated_targets=fill["validated_targets"])
     before, now = sc.report["overall"], after.report["overall"]
     todo = cht_todo(after, dictionary=merged, excluded_texts=excluded_texts)
     summary = {

@@ -1,0 +1,1278 @@
+// ModOpsQACoc: VERIFY-only, main/UI-task-safe successor to CocOnLoad.
+// Concept based on Dylbill-Iroh/Skyrim_CocOnLoad @ 7b27b1c44659d5e67e94e733d0800eda02b6ac49.
+// Copyright (C) 2026 Dragon Break Workshop contributors.
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include <RE/Skyrim.h>
+#include <SKSE/SKSE.h>
+#include <Windows.h>
+
+#include <algorithm>
+#include <atomic>
+#include <array>
+#include <chrono>
+#include <cmath>
+#include <filesystem>
+#include <fstream>
+#include <mutex>
+#include <optional>
+#include <sstream>
+#include <system_error>
+#include <thread>
+#include <vector>
+
+namespace
+{
+    using Clock = std::chrono::steady_clock;
+    constexpr auto kTimeout = std::chrono::seconds(180);
+    constexpr auto kMenuSettle = std::chrono::milliseconds(2500);  // console held back after the menu renders
+    constexpr auto kCommand = "coc riverwood";
+    // Fixed QA spot on the open Riverwood road (Tamriel cell 4,-12): the road runs
+    // west to east at y about -47080 (the cell centre lies on it); nothing stands within 200 units of the
+    // line for 400 units west of the spot, so the zoomed-out camera has a clear view.
+    // Skyrim heading 0 = north, pi/2 = east: the player faces east along the road. (T42 tried west,
+    // 3*pi/2, and put the camera inside a pine: six judged groups failed; T43 restores pi/2 and adds
+    // the camera_los / yaw_step line-of-sight guard below.)
+    constexpr float kSpotX = 18450.0f, kSpotY = -47085.0f, kSpotZ = -100.0f;
+    constexpr float kSpotYaw = 1.5707964f;
+    constexpr float kSpotMaxSourceDistance = 3000.0f;
+    // QA-only third-person framing: the farthest zoom offset (the vanilla wheel clamps at 1.0),
+    // pinned on both the target and the current value and read back in every state reply.
+    constexpr float kFrameZoom = 1.0f;
+    // Camera line-of-sight guard (T43): the camera must see the player's head and feet. A hit that stops
+    // the ray more than kLosMargin units before its end is an obstruction; the last units are the
+    // player's own capsule and never count. yaw_step rotates the player by kYawStep (30 degrees).
+    constexpr float kLosMargin = 40.0f, kYawStep = 0.5235988f, kFeetLift = 12.0f, kHeadFallback = 110.0f;
+    constexpr auto kCommandEntry = "_global.Console.ConsoleInstance.CommandEntry.text";
+
+    enum class Phase : std::uint8_t {
+        Idle,
+        AwaitMainMenu,
+        AwaitConsole,
+        Submitting,
+        Done,
+        Failed
+    };
+
+    std::atomic<Phase> phase{ Phase::Idle };
+    std::atomic<bool> pollPending{ false };
+    std::atomic<bool> entered{ false };
+    Clock::time_point deadline{};
+    const SKSE::TaskInterface* taskInterface = nullptr;
+    bool menuSinkInstalled = false;  // accessed only by the game task
+    bool controlPending = false;  // protected by controlResultMutex
+    std::uint64_t controlGeneration = 0;
+    std::string controlQueuedId;
+    std::atomic<bool> controlExpired{ false };
+    std::filesystem::path requestPath, replyPath, inputTracePath;
+    std::string lastRequest;
+    std::string pendingRequest, pendingCommand, pendingBody;
+    bool pendingOK = false;
+    struct ControlResult {
+        std::string id, command, body;
+        bool ok;
+        Clock::time_point seen, queued, run;
+    };
+    std::mutex controlResultMutex;
+    std::optional<ControlResult> completedControl;
+    Clock::time_point pendingRun{};
+
+    struct OriginalState {
+        bool captured = false, god = false, tutorials = false, knowsFlames = false;
+        bool addedSword = false, drawn = false, equipmentRestored = false;
+        bool equipmentRestoreRequested = false, restoreRequested = false;
+        RE::FormID right = 0, left = 0;  // IDs survive the disposable save reload.
+        std::int32_t swordCount = 0, bowCount = 0, arrowCount = 0, bookCount = 0;
+        bool addedBow = false, addedArrows = false, addedBook = false;
+        bool knowsHealing = false;
+        RE::FormID originalAmmo = 0;
+        bool knowsShout = false, addedShout = false, addedShield = false;
+        RE::FormID shout = 0;
+        std::int32_t shieldCount = 0;
+    } original;
+    struct OriginalZoom { bool captured = false; float target = 0.0f, current = 0.0f; } originalZoom;
+    bool qaActivateIssued = false;
+    RE::FormID qaBookRef = 0;
+    bool bookBaseFormTried = false;
+
+    void Log(std::string_view event)
+    {
+        // SKSE's log pattern includes full wall-clock date/time and task thread id.
+        SKSE::log::info("event={} tid={}", event, ::GetCurrentThreadId());
+    }
+
+    struct InputTraceRecord {
+        std::uint32_t id = 0;
+        DWORD tid = 0;
+        float value = 0.0f, held = 0.0f;
+        std::uint64_t epochMs = 0;
+        std::array<char, 64> name{};
+        bool nameTruncated = false;
+    };
+    std::atomic<bool> inputTraceEnabled{ false };
+    std::atomic<bool> inputTraceSinkInstalled{ false };
+    std::atomic<std::uint32_t> inputTraceDropped{ 0 };
+    std::atomic<bool> inputTraceOverflowReported{ false };
+    std::atomic<bool> inputTraceWriterStop{ false };
+    std::atomic<unsigned> inputTraceSignals{ 0 };
+    std::mutex inputTraceMutex, inputTraceLifecycleMutex;
+    std::array<int, 256> inputTraceBuckets{};
+    std::array<InputTraceRecord, 512> inputTraceBuffer{};
+    std::size_t inputTraceHead = 0, inputTraceSize = 0;
+    std::uint32_t inputTraceCount = 0;
+    RE::BSInputDeviceManager* inputTraceManager = nullptr;
+
+    class InputTraceSink final : public RE::BSTEventSink<RE::InputEvent*>
+    {
+    public:
+        RE::BSEventNotifyControl ProcessEvent(RE::InputEvent* const* events,
+            RE::BSTEventSource<RE::InputEvent*>*) override
+        {
+            if (!inputTraceEnabled.load() || !events) return RE::BSEventNotifyControl::kContinue;
+            for (auto* event = *events; event; event = event->next) {
+                if (event->GetDevice() != RE::INPUT_DEVICE::kKeyboard) continue;
+                auto* button = event->AsButtonEvent();
+                if (!button) continue;
+                const auto id = button->GetIDCode();
+                const auto value = button->Value();
+                const auto held = button->HeldDuration();
+                bool emit = false;
+                {
+                    // Never wait on input dispatch. Contention is evidence too.
+                    std::unique_lock<std::mutex> lock(inputTraceMutex, std::try_to_lock);
+                    if (!lock.owns_lock()) { inputTraceDropped.fetch_add(1); continue; }
+                    if (!inputTraceEnabled.load()) break;
+                    if (value <= 0.0f || held <= 0.0f || !std::isfinite(held) || id >= inputTraceBuckets.size()) {
+                        emit = true;
+                        if (id < inputTraceBuckets.size()) inputTraceBuckets[id] = -1;
+                    } else {
+                        const auto bucket = static_cast<int>(std::min(held, 3600.0f));
+                        if (bucket > inputTraceBuckets[id]) { inputTraceBuckets[id] = bucket; emit = true; }
+                    }
+                    if (emit) {
+                        if (inputTraceCount >= inputTraceBuffer.size() || inputTraceSize >= inputTraceBuffer.size()) {
+                            inputTraceDropped.fetch_add(1);
+                        } else {
+                            auto& record = inputTraceBuffer[(inputTraceHead + inputTraceSize) % inputTraceBuffer.size()];
+                            record = InputTraceRecord{};
+                            record.id = id; record.value = value; record.held = held; record.tid = ::GetCurrentThreadId();
+                            FILETIME stamp{};
+                            ::GetSystemTimeAsFileTime(&stamp);
+                            const auto ticks = (static_cast<std::uint64_t>(stamp.dwHighDateTime) << 32) | stamp.dwLowDateTime;
+                            record.epochMs = ticks / 10000ULL - 11644473600000ULL;
+                            const char* name = button->GetUserEvent().c_str();
+                            std::size_t i = 0;
+                            for (; i + 1 < record.name.size() && name[i]; ++i) record.name[i] = name[i];
+                            record.nameTruncated = name[i] != '\0';
+                            ++inputTraceSize; ++inputTraceCount;
+                        }
+                    }
+                }
+            }
+            return RE::BSEventNotifyControl::kContinue;
+        }
+    };
+    InputTraceSink inputTraceSink;
+
+    void InstallInputTraceSink()
+    {
+        std::lock_guard<std::mutex> lifecycle(inputTraceLifecycleMutex);
+        if (controlExpired.load()) return;
+        if (inputTraceSinkInstalled.load()) return;
+        if (auto* manager = RE::BSInputDeviceManager::GetSingleton()) {
+            manager->AddEventSink(&inputTraceSink);
+            inputTraceManager = manager;
+            inputTraceSinkInstalled.store(true);
+            inputTraceSignals.fetch_or(1);
+        } else {
+            inputTraceSignals.fetch_or(2);
+        }
+    }
+
+    void StartInputTrace()
+    {
+        {
+            std::lock_guard<std::mutex> lifecycle(inputTraceLifecycleMutex);
+            if (controlExpired.load() || !inputTraceSinkInstalled.load()) return;
+            std::lock_guard<std::mutex> lock(inputTraceMutex);
+            inputTraceBuckets.fill(-1);
+            inputTraceCount = 0;
+            inputTraceOverflowReported.store(false);
+            inputTraceEnabled.store(true);
+        }
+        inputTraceSignals.fetch_or(4);
+    }
+
+    void StopInputTrace()
+    {
+        bool hadTrace = false;
+        {
+            std::lock_guard<std::mutex> lifecycle(inputTraceLifecycleMutex);
+            hadTrace = inputTraceEnabled.exchange(false);
+            if (inputTraceSinkInstalled.exchange(false)) {
+                if (inputTraceManager) inputTraceManager->RemoveEventSink(&inputTraceSink);
+                inputTraceManager = nullptr;
+                hadTrace = true;
+            }
+        }
+        if (hadTrace) inputTraceSignals.fetch_or(8);
+    }
+
+    void DrainInputTrace(std::ostream& out)
+    {
+        // Only the dedicated trace writer calls this. File I/O never holds a
+        // buffer or lifecycle lock and never shares the SKSE logger's lock.
+        const auto signals = inputTraceSignals.exchange(0);
+        if (signals & 1) out << "event=QA_INPUT_TRACE_SINK_INSTALLED\n";
+        if (signals & 2) out << "event=QA_INPUT_TRACE_SINK_UNAVAILABLE\n";
+        if (signals & 4) out << "event=QA_INPUT_TRACE_STARTED\n"
+                             << "event=QA_SPRINT_TRACE running=ActorState1.running[bit7] sprinting=ActorState1.sprinting[bit8]\n";
+        if (signals & 8) out << "event=QA_INPUT_TRACE_STOPPED\n";
+        for (std::size_t i = 0; i < 512; ++i) {
+            InputTraceRecord record;
+            {
+                std::lock_guard<std::mutex> lock(inputTraceMutex);
+                if (!inputTraceSize) break;
+                record = inputTraceBuffer[inputTraceHead];
+                inputTraceHead = (inputTraceHead + 1) % inputTraceBuffer.size();
+                --inputTraceSize;
+            }
+            out << "event=QA_INPUT_EVENT device=keyboard id_code=" << record.id
+                << " user_event=[" << record.name.data() << "] name_truncated=" << record.nameTruncated
+                << " value=" << record.value << " held_duration=" << record.held
+                << " event_epoch_ms=" << record.epochMs << " tid=" << record.tid << '\n';
+        }
+        const auto dropped = inputTraceDropped.exchange(0);
+        if (dropped && !inputTraceOverflowReported.exchange(true))
+            out << "event=QA_INPUT_TRACE_OVERFLOW dropped_at_least=" << dropped << '\n';
+        out.flush();
+    }
+
+    void StartInputTraceWriter()
+    {
+        const auto path = inputTracePath;
+        std::thread writer([path] {
+            std::ofstream out(path, std::ios::out | std::ios::trunc);
+            while (!inputTraceWriterStop.load()) {
+                DrainInputTrace(out);
+                std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            }
+            DrainInputTrace(out);
+        });
+        writer.detach();  // never joined by control or expiry
+    }
+
+    // Player and UI game objects are touched only by SKSE tasks.
+    // The PID-scoped, nonce-correlated local protocol has no arbitrary console
+    // command, form id, path, actor or world-edit argument.
+    auto* Sword() { return RE::TESForm::LookupByID<RE::TESObjectWEAP>(0x12EB7); }
+    auto* Flames() { return RE::TESForm::LookupByID<RE::SpellItem>(0x12FCD); }
+    auto* Healing() { return RE::TESForm::LookupByID<RE::SpellItem>(0x12FCC); }
+    auto* LongBow() { return RE::TESForm::LookupByID<RE::TESObjectWEAP>(0x3B562); }
+    auto* IronArrow() { return RE::TESForm::LookupByID<RE::TESAmmo>(0x1397D); }
+    auto* QABook() { return RE::TESForm::LookupByID<RE::TESObjectBOOK>(0xF86FE); }
+    auto* QAShout() { return RE::TESForm::LookupByID<RE::TESShout>(0x13E07); }   // Unrelenting Force
+    auto* QAShield() { return RE::TESForm::LookupByID<RE::TESObjectARMO>(0x12EB6); }  // Iron Shield
+    void SetCurrentShoutDirect(RE::PlayerCharacter* player, RE::TESShout* shout) {
+        auto* process = player->GetActorRuntimeData().currentProcess;
+        if (process && process->high) process->high->currentShout = shout;
+    }
+    auto* Slot(bool left) { return RE::TESForm::LookupByID<RE::BGSEquipSlot>(left ? 0x13F43 : 0x13F42); }
+    RE::FormID EquippedID(RE::PlayerCharacter* player, bool left) {
+        auto* form = player->GetEquippedObject(left);
+        return form ? form->GetFormID() : 0;
+    }
+    auto* TutorialSetting() {
+        auto* settings = RE::INISettingCollection::GetSingleton();
+        return settings ? settings->GetSetting("bShowTutorials:Interface") : nullptr;
+    }
+    bool SetVerifiedGodMode(RE::PlayerCharacter* player, bool enabled) {
+        player->SetGodMode(enabled);
+        if (RE::PlayerCharacter::IsGodMode() != enabled) {
+            // This is the same global read by CommonLibSSE-NG's IsGodMode().
+            static REL::Relocation<bool*> godMode{ RELOCATION_ID(517711, 404238) };
+            *godMode = enabled;
+        }
+        return RE::PlayerCharacter::IsGodMode() == enabled;
+    }
+    std::int32_t SwordCount(RE::PlayerCharacter* player) {
+        auto counts = player->GetInventoryCounts();
+        const auto found = counts.find(Sword());
+        return found == counts.end() ? 0 : found->second;
+    }
+    std::int32_t QAItemCount(RE::PlayerCharacter* player, RE::TESBoundObject* item) {
+        if (!item) return -1;
+        const auto counts = player->GetInventoryCounts();
+        const auto found = counts.find(item);
+        return found == counts.end() ? 0 : found->second;
+    }
+    void ClearHand(RE::PlayerCharacter* player, bool left) {
+        auto* form = player->GetEquippedObject(left);
+        if (!form) return;
+        if (auto* spell = form->As<RE::SpellItem>()) player->DeselectSpell(spell);
+        else if (auto* item = form->As<RE::TESBoundObject>())
+            RE::ActorEquipManager::GetSingleton()->UnequipObject(player, item, nullptr, 1, Slot(left), false, true, false, true);
+    }
+    void EquipForm(RE::PlayerCharacter* player, RE::TESForm* form, bool left) {
+        if (!form) return;
+        auto* equip = RE::ActorEquipManager::GetSingleton();
+        if (auto* spell = form->As<RE::SpellItem>()) equip->EquipSpell(player, spell, Slot(left));
+        else if (auto* item = form->As<RE::TESBoundObject>())
+            equip->EquipObject(player, item, nullptr, 1, Slot(left), false, true, false, true);
+    }
+    // Actor's inherited subobjects move in 1.6.629+; direct inherited
+    // calls/fields use the compile-time SE layout in a multi-runtime build.
+    RE::ActorState* PlayerState(RE::PlayerCharacter* player) {
+        return player ? player->AsActorState() : nullptr;
+    }
+    struct StaminaSample { float current = 0.0f, maximum = 0.0f; bool valid = false; };
+    StaminaSample ReadStamina(RE::PlayerCharacter* player) {
+        if (!player) return {};
+        auto* owner = player->AsActorValueOwner();
+        if (!owner) return {};
+        const float current = owner->GetActorValue(RE::ActorValue::kStamina);
+        const float maximum = player->GetActorValueMax(RE::ActorValue::kStamina);
+        return { current, maximum, std::isfinite(current) && std::isfinite(maximum) };
+    }
+    bool RestoreEquipment(RE::PlayerCharacter* player) {
+        if (!original.captured) return true;
+        if (!player->GetParentCell() || !player->Is3DLoaded()) return false;
+        if (!original.equipmentRestoreRequested) {
+            ClearHand(player, true); ClearHand(player, false);
+            EquipForm(player, RE::TESForm::LookupByID(original.right), false);
+            EquipForm(player, RE::TESForm::LookupByID(original.left), true);
+            if (original.addedSword) {
+                player->RemoveItem(Sword(), 1, RE::ITEM_REMOVE_REASON::kRemove, nullptr, nullptr);
+                original.addedSword = false;
+            }
+            if (!original.knowsFlames && player->HasSpell(Flames())) player->RemoveSpell(Flames());
+            if (Healing() && !original.knowsHealing && player->HasSpell(Healing()))
+                player->RemoveSpell(Healing());
+            if (original.originalAmmo && RE::TESForm::LookupByID<RE::TESAmmo>(original.originalAmmo))
+                RE::ActorEquipManager::GetSingleton()->EquipObject(player,
+                    RE::TESForm::LookupByID<RE::TESAmmo>(original.originalAmmo),
+                    nullptr, 1, nullptr, false, true, false, true);
+            if (original.addedBow && LongBow())
+                player->RemoveItem(LongBow(), 1, RE::ITEM_REMOVE_REASON::kRemove, nullptr, nullptr);
+            if (original.addedArrows && IronArrow())
+                player->RemoveItem(IronArrow(), 30, RE::ITEM_REMOVE_REASON::kRemove, nullptr, nullptr);
+            if (qaBookRef) {
+                if (auto* placed = RE::TESForm::LookupByID<RE::TESObjectREFR>(qaBookRef)) {
+                    placed->Disable();
+                    placed->SetDelete(true);
+                }
+                qaBookRef = 0;
+            }
+            if (QABook()) {
+                const auto held = QAItemCount(player, QABook());
+                if (held > original.bookCount)
+                    player->RemoveItem(QABook(), held - original.bookCount, RE::ITEM_REMOVE_REASON::kRemove, nullptr, nullptr);
+            }
+            if (original.addedShield && QAShield())
+                player->RemoveItem(QAShield(), 1, RE::ITEM_REMOVE_REASON::kRemove, nullptr, nullptr);
+            if (QAShout()) {
+                if (original.addedShout) {
+                    if (auto* base = player->GetActorBase(); base && base->actorEffects)
+                        base->actorEffects->RemoveShout(QAShout());
+                    original.addedShout = false;
+                }
+                const auto* current = player->GetCurrentShout();
+                if ((current ? current->GetFormID() : 0) != original.shout) {
+                    if (original.shout && RE::TESForm::LookupByID<RE::TESShout>(original.shout))
+                        RE::ActorEquipManager::GetSingleton()->EquipShout(player,
+                            RE::TESForm::LookupByID<RE::TESShout>(original.shout));
+                    else SetCurrentShoutDirect(player, nullptr);
+                }
+            }
+            original.addedBow = original.addedArrows = original.addedBook = original.addedShield = false; bookBaseFormTried = false;
+            player->DrawWeaponMagicHands(original.drawn);
+            original.equipmentRestoreRequested = true;
+        }
+        const bool verified = EquippedID(player, false) == original.right &&
+            EquippedID(player, true) == original.left && SwordCount(player) == original.swordCount &&
+            player->HasSpell(Flames()) == original.knowsFlames &&
+            (!Healing() || player->HasSpell(Healing()) == original.knowsHealing) &&
+            (!LongBow() || QAItemCount(player, LongBow()) == original.bowCount) &&
+            (!IronArrow() || QAItemCount(player, IronArrow()) == original.arrowCount) &&
+            (!QABook() || QAItemCount(player, QABook()) == original.bookCount) &&
+            (!QAShield() || QAItemCount(player, QAShield()) == original.shieldCount) &&
+            (!QAShout() || (player->HasShout(QAShout()) == original.knowsShout &&
+                (player->GetCurrentShout() ? player->GetCurrentShout()->GetFormID() : 0) == original.shout)) &&
+            PlayerState(player)->IsWeaponDrawn() == original.drawn;
+        original.equipmentRestored = verified;
+        Log(verified ? "QA_EQUIPMENT_RESTORED_VERIFIED" : "QA_EQUIPMENT_RESTORE_UNVERIFIED");
+        return verified;
+    }
+    // Third-person zoom offsets (ThirdPersonState 0x74/0x78 on every SE/AE runtime); the
+    // camera state array is only indexed on non-VR runtimes.
+    RE::ThirdPersonState* ThirdPersonCameraState(RE::PlayerCamera* camera) {
+        if (!camera || REL::Module::IsVR()) return nullptr;
+        return static_cast<RE::ThirdPersonState*>(
+            camera->GetRuntimeData().cameraStates[RE::CameraState::kThirdPerson].get());
+    }
+    struct ZoomSample { float target = 0.0f, current = 0.0f; bool valid = false; };
+    ZoomSample ReadZoom(RE::PlayerCamera* camera) {
+        auto* state = ThirdPersonCameraState(camera);
+        if (!state) return {};
+        const float target = state->targetZoomOffset, current = state->currentZoomOffset;
+        return { target, current, std::isfinite(target) && std::isfinite(current) };
+    }
+    bool RestoreAll() {
+        if (!original.captured) return true;
+        auto* player = RE::PlayerCharacter::GetSingleton();
+        auto* tutorials = TutorialSetting();
+        if (!player || !tutorials) return false;
+        const bool equipment = RestoreEquipment(player);
+        if (!original.restoreRequested) {
+            SetVerifiedGodMode(player, original.god);
+            tutorials->SetBool(original.tutorials);
+            original.restoreRequested = true;
+        }
+        if (originalZoom.captured) {
+            if (auto* third = ThirdPersonCameraState(RE::PlayerCamera::GetSingleton())) {
+                third->targetZoomOffset = originalZoom.target;
+                third->currentZoomOffset = originalZoom.current;
+            }
+            originalZoom.captured = false;
+        }
+        const bool verified = equipment && RE::PlayerCharacter::IsGodMode() == original.god &&
+            tutorials->GetBool() == original.tutorials;
+        Log(verified ? "QA_NATIVE_STATE_RESTORED_VERIFIED" : "QA_NATIVE_STATE_RESTORE_UNVERIFIED");
+        if (verified) original.captured = false;
+        return verified;
+    }
+    bool PreparePlayer(RE::PlayerCharacter* player) {
+        auto* tutorials = TutorialSetting();
+        auto* equip = RE::ActorEquipManager::GetSingleton();
+        if (!tutorials || !equip || !Sword() || !Flames() || !Slot(true) || !Slot(false) || original.captured)
+            return false;
+        original = OriginalState{};
+        original.captured = true;
+        original.god = RE::PlayerCharacter::IsGodMode();
+        original.tutorials = tutorials->GetBool();
+        original.right = EquippedID(player, false);
+        original.left = EquippedID(player, true);
+        original.drawn = PlayerState(player)->IsWeaponDrawn();
+        original.knowsFlames = player->HasSpell(Flames());
+        original.swordCount = SwordCount(player);
+        original.bowCount = QAItemCount(player, LongBow());
+        original.arrowCount = QAItemCount(player, IronArrow());
+        original.bookCount = QAItemCount(player, QABook());
+        original.knowsHealing = Healing() && player->HasSpell(Healing());
+        original.knowsShout = QAShout() && player->HasShout(QAShout());
+        original.shout = player->GetCurrentShout() ? player->GetCurrentShout()->GetFormID() : 0;
+        original.shieldCount = QAItemCount(player, QAShield());
+        qaActivateIssued = false;
+        original.originalAmmo = player->GetCurrentAmmo() ? player->GetCurrentAmmo()->GetFormID() : 0;
+        const bool protectedPlayer = SetVerifiedGodMode(player, true);
+        tutorials->SetBool(false);
+        Log("QA_PROTECTION_SET_REQUESTED");
+        if (!protectedPlayer) return false;
+        if (original.swordCount == 0) {
+            player->AddObjectToContainer(Sword(), nullptr, 1, nullptr);
+            original.addedSword = true; Log("QA_SWORD_ADDED");
+        }
+        ClearHand(player, true); ClearHand(player, false);
+        equip->EquipObject(player, Sword(), nullptr, 1, Slot(false), false, true, false, true);
+        Log("QA_SWORD_EQUIP_REQUESTED");
+        const bool verified = RE::PlayerCharacter::IsGodMode() && !tutorials->GetBool() &&
+            player->GetEquippedObject(false) == Sword() && player->GetEquippedObject(true) == nullptr;
+        Log(verified ? "QA_PREPARE_VERIFIED" : "QA_PREPARE_UNVERIFIED");
+        return verified;
+    }
+    struct KeyboardBinding {
+        std::uint32_t scan;
+        bool enabled;
+    };
+    KeyboardBinding ReadKeyboardBinding(RE::ControlMap* map, const RE::BSFixedString& event) {
+        if (!map) return { 0xFFFFFFFFu, false };
+        RE::ControlMap::UserEventMapping mapping{};
+        if (!map->GetMappingFromEventName(event, RE::UserEvents::INPUT_CONTEXT_ID::kGameplay,
+                RE::INPUT_DEVICE::kKeyboard, mapping))
+            return { RE::ControlMap::kInvalid, false };
+        // kInvalid is the ungrouped sentinel; preserve every actual group, including plugin-assigned bits.
+        auto groups = mapping.userEventGroupFlag;
+        groups.reset(RE::UserEvents::USER_EVENT_FLAG::kInvalid);
+        return { mapping.inputKey, mapping.inputKey > 0 && mapping.inputKey < RE::ControlMap::kInvalid &&
+            !map->GetRuntimeData().ignoreKeyboardMouse && map->AreControlsEnabled(groups.get()) };
+    }
+    bool StandardBindings(const RE::ControlMap* map, bool readyWeaponOnR, bool forwardOnW, bool jumpOnSpace) {
+        return map && readyWeaponOnR && forwardOnW && jumpOnSpace &&
+            map->GetMappedKey("Toggle POV", RE::INPUT_DEVICE::kKeyboard) == 0x21 &&
+            map->GetMappedKey("Right Attack/Block", RE::INPUT_DEVICE::kMouse) == 0 &&
+            map->GetMappedKey("Left Attack/Block", RE::INPUT_DEVICE::kMouse) == 1;
+    }
+    bool PublishControlReply() {
+        const auto destination = replyPath.wstring() + L"." + std::wstring(pendingRequest.begin(), pendingRequest.end());
+        const auto temp = destination + L".tmp";
+        std::ofstream output(temp, std::ios::binary | std::ios::trunc);
+        output << pendingBody;
+        output.flush();
+        const bool written = output.good();
+        output.close();
+        if (!written || output.fail()) {
+            Log("QA_CONTROL_REPLY_WRITE_FAILED");
+            return false;
+        }
+        if (!::MoveFileExW(temp.c_str(), destination.c_str(), MOVEFILE_WRITE_THROUGH)) {
+            SKSE::log::warn("event=QA_CONTROL_REPLY_MOVE_FAILED request={} error={} tid={}",
+                            pendingRequest, ::GetLastError(), ::GetCurrentThreadId());
+            return false;
+        }
+        lastRequest = pendingRequest;
+        SKSE::log::info("event=QA_CONTROL_REPLY request={} command={} ok={} tid={} run_to_publish_ms={}",
+                        pendingRequest, pendingCommand, pendingOK, ::GetCurrentThreadId(),
+                        std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now()-pendingRun).count());
+        pendingRequest.clear(); pendingCommand.clear(); pendingBody.clear();
+        return true;
+    }
+    // Native line-of-sight probe from the live third-person camera to the player's head and feet.
+    // checked is false whenever any input is missing, so Python treats the shot as unverified.
+    struct LosResult {
+        bool checked = false, headClear = false, feetClear = false;
+        float x = 0.0f, y = 0.0f, z = 0.0f;
+    };
+    // true = clear, false = obstructed; nullopt = the pick itself failed.
+    std::optional<bool> RayClear(RE::bhkWorld* world, const RE::NiPoint3& from, const RE::NiPoint3& to) {
+        if (!world) return std::nullopt;
+        const float scale = RE::bhkWorld::GetWorldScale();
+        const float length = from.GetDistance(to);
+        if (!std::isfinite(scale) || scale <= 0.0f || !std::isfinite(length) || length <= kLosMargin)
+            return std::nullopt;
+        RE::bhkPickData pick;
+        pick.rayInput.from = RE::hkVector4(from * scale);
+        pick.rayInput.to = RE::hkVector4(to * scale);
+        pick.ray = pick.rayInput.to - pick.rayInput.from;
+        pick.rayInput.filterInfo.SetCollisionLayer(RE::COL_LAYER::kLOS);
+        pick.rayOutput.Reset();
+        bool hit = false;
+        {
+            RE::BSReadLockGuard lock(world->worldLock);
+            hit = world->PickObject(pick);
+        }
+        if (pick.pickFailed) return std::nullopt;
+        if (!hit || !pick.rayOutput.HasHit()) return true;
+        return pick.rayOutput.hitFraction * length >= length - kLosMargin;
+    }
+    LosResult ProbeCameraLos(RE::PlayerCharacter* player, RE::PlayerCamera* camera) {
+        LosResult out;
+        if (!player || !camera || !camera->IsInThirdPerson() || !camera->cameraRoot) return out;
+        auto* cell = player->GetParentCell();
+        auto* world = cell ? cell->GetbhkWorld() : nullptr;
+        const RE::NiPoint3 eye = camera->cameraRoot->world.translate;
+        float height = player->GetHeight();
+        if (!std::isfinite(height) || height < 40.0f) height = kHeadFallback;
+        const RE::NiPoint3 base = player->GetPosition();
+        const auto head = RayClear(world, eye, RE::NiPoint3(base.x, base.y, base.z + height * 0.92f));
+        const auto feet = RayClear(world, eye, RE::NiPoint3(base.x, base.y, base.z + kFeetLift));
+        out.x = eye.x; out.y = eye.y; out.z = eye.z;
+        out.checked = head.has_value() && feet.has_value() && std::isfinite(eye.x + eye.y + eye.z);
+        out.headClear = head.value_or(false);
+        out.feetClear = feet.value_or(false);
+        return out;
+    }
+
+    ControlResult BuildControlReply(const std::string& id, const std::string& command,
+                                    Clock::time_point seen, Clock::time_point queued, Clock::time_point run) {
+        auto* player = RE::PlayerCharacter::GetSingleton();
+        auto* ui = RE::UI::GetSingleton();
+        const bool ready = player && player->GetParentCell() && player->Is3DLoaded() && ui &&
+            !ui->IsMenuOpen(RE::MainMenu::MENU_NAME) && !ui->IsMenuOpen(RE::LoadingMenu::MENU_NAME);
+        bool protectionVerified = true;
+        if (ready && original.captured && !original.restoreRequested) {
+            auto* tutorials = TutorialSetting();
+            if (!RE::PlayerCharacter::IsGodMode() || (tutorials && tutorials->GetBool())) {
+                protectionVerified = SetVerifiedGodMode(player, true);
+                if (tutorials) tutorials->SetBool(false);
+                Log("QA_PROTECTION_REESTABLISHED");
+            }
+        }
+        bool ok = ready && protectionVerified;
+        LosResult los;
+        if (command == "restore" || command == "equipment_restore") StopInputTrace();
+        if (command == "restore") ok = RestoreAll();
+        else if (command == "state" && original.restoreRequested) ok = RestoreAll();
+        else if (ready && command == "state" && original.equipmentRestoreRequested) ok = RestoreEquipment(player) && protectionVerified;
+        else if (ready && protectionVerified && command == "prepare") {
+            ok = PreparePlayer(player);
+            if (ok) { InstallInputTraceSink(); StartInputTrace(); }
+        }
+        else if (ready && command == "equipment_restore") ok = RestoreEquipment(player) && protectionVerified;
+        else if (ready && protectionVerified && command == "book") {
+            auto* book = QABook();
+            ok = original.captured && book && original.bookCount >= 0 &&
+                 !book->TeachesSkill() && !book->TeachesSpell();
+            if (ok && original.bookCount == 0 && !original.addedBook) {
+                player->AddObjectToContainer(book, nullptr, 1, nullptr);
+                original.addedBook = true;
+            }
+            ok = ok && QAItemCount(player, book) > 0;
+        }
+        else if (ready && protectionVerified && command == "open_book") {
+            auto* book = QABook();
+            ok = original.captured && book && !ui->GameIsPaused() &&
+                 QAItemCount(player, book) > 0 &&
+                 !book->TeachesSkill() && !book->TeachesSpell();
+            if (ok && qaBookRef) {
+                // Second phase: the placed copy has loaded by now. Activate it like the game does.
+                auto* placed = RE::TESForm::LookupByID<RE::TESObjectREFR>(qaBookRef);
+                ok = placed && placed->Is3DLoaded() && placed->ActivateRef(player, 0, nullptr, 1, false);
+                Log(ok ? "QA_BOOK_WORLD_ACTIVATE_REQUESTED" : "QA_BOOK_WORLD_NOT_READY");
+            } else if (ok) {
+                ok = !bookBaseFormTried && book->Read(player);
+                Log(ok ? "QA_BOOK_OPEN_REQUESTED" : "QA_BOOK_READ_REFUSED");
+                if (!ok && !bookBaseFormTried) {
+                    // Same menu entry the inventory uses: open the book page from its base form.
+                    bookBaseFormTried = true;
+                    RE::BookMenu::OpenMenuFromBaseForm(book);
+                    ok = true;
+                    Log("QA_BOOK_BASEFORM_REQUESTED");
+                } else if (!ok) {
+                    // Inventory Read() was refused: place one copy (activated by the next request,
+                    // once its 3D has loaded). It is disabled and deleted again on restore.
+                    auto placed = player->PlaceObjectAtMe(book, false);
+                    if (placed) {
+                        qaBookRef = placed->GetFormID();
+                        ok = true;
+                    }
+                    Log(ok ? "QA_BOOK_WORLD_PLACED" : "QA_BOOK_OPEN_REFUSED");
+                }
+            }
+        }
+        else if (ready && protectionVerified && command == "bow") {
+            ok = original.captured && !player->IsInCombat() && LongBow() &&
+                 IronArrow() && original.bowCount >= 0 && original.arrowCount >= 0;
+            if (ok) {
+                if (original.bowCount == 0 && !original.addedBow) {
+                    player->AddObjectToContainer(LongBow(), nullptr, 1, nullptr);
+                    original.addedBow = true;
+                }
+                if (original.arrowCount < 30 && !original.addedArrows) {
+                    player->AddObjectToContainer(IronArrow(), nullptr, 30, nullptr);
+                    original.addedArrows = true;
+                }
+                ClearHand(player, true); ClearHand(player, false);
+                auto* equip = RE::ActorEquipManager::GetSingleton();
+                equip->EquipObject(player, LongBow(), nullptr, 1, Slot(false), false, true, false, true);
+                equip->EquipObject(player, IronArrow(), nullptr, 1, nullptr, false, true, false, true);
+                // EquipObject can settle on a later game frame. "ok" means
+                // the bounded protected request was issued, NOT equipped.
+                // Python must read fresh native bow_right+arrow_current before
+                // it can inject any attack button.
+                const bool immediate = player->GetEquippedObject(false) == LongBow() &&
+                    player->GetCurrentAmmo() == IronArrow();
+                Log(immediate ? "QA_BOW_EQUIP_IMMEDIATE" : "QA_BOW_EQUIP_PENDING");
+            }
+        }
+        else if (ready && protectionVerified && command == "shout") {
+            auto* shout = QAShout();
+            ok = original.captured && !player->IsInCombat() && shout;
+            if (ok) {
+                if (!player->HasShout(shout)) {
+                    player->AddShout(shout);
+                    if (!player->HasShout(shout)) {
+                        // The actor-level call did not teach it: use the base spell list.
+                        if (auto* base = player->GetActorBase(); base && base->actorEffects)
+                            base->actorEffects->AddShout(shout);
+                    }
+                    original.addedShout = !original.knowsShout && player->HasShout(shout);
+                }
+                RE::ActorEquipManager::GetSingleton()->EquipShout(player, shout);
+                if (player->HasShout(shout) && player->GetCurrentShout() != shout)
+                    SetCurrentShoutDirect(player, shout);  // the field EquipShout itself writes
+                SKSE::log::info("event=QA_SHOUT_DIAG has_shout={} current_is_qa={} added={} tid={}",
+                                player->HasShout(shout), player->GetCurrentShout() == shout,
+                                original.addedShout, ::GetCurrentThreadId());
+            }
+        }
+        else if (ready && protectionVerified && command == "equip") {
+            auto* shield = QAShield();
+            ok = original.captured && !player->IsInCombat() && shield && original.shieldCount >= 0;
+            if (ok) {
+                if (original.shieldCount == 0 && !original.addedShield) {
+                    player->AddObjectToContainer(shield, nullptr, 1, nullptr);
+                    original.addedShield = true;
+                }
+                ClearHand(player, true);
+                RE::ActorEquipManager::GetSingleton()->EquipObject(player, shield, nullptr, 1,
+                    nullptr, false, true, false, true);
+                Log("QA_SHIELD_EQUIP_REQUESTED");
+            }
+        }
+        else if (ready && protectionVerified && command == "activate") {
+            ok = original.captured && !ui->GameIsPaused() && !ui->IsMenuOpen(RE::ContainerMenu::MENU_NAME);
+            RE::TESObjectREFR* best = nullptr;
+            if (ok) {
+                float bestDistance = 1.0e30f;
+                RE::TES::GetSingleton()->ForEachReferenceInRange(player, 3000.0f, [&](RE::TESObjectREFR* ref) {
+                    if (!ref || ref == player || ref->IsDisabled() || ref->IsDeleted() || !ref->Is3DLoaded())
+                        return RE::BSContainer::ForEachResult::kContinue;
+                    auto* base = ref->GetBaseObject();
+                    if (!base || !base->As<RE::TESObjectCONT>() || ref->IsLocked() || ref->IsCrimeToActivate())
+                        return RE::BSContainer::ForEachResult::kContinue;
+                    const float distance = ref->GetPosition().GetDistance(player->GetPosition());
+                    if (distance < bestDistance) { bestDistance = distance; best = ref; }
+                    return RE::BSContainer::ForEachResult::kContinue;
+                });
+                ok = best != nullptr;
+                Log(ok ? "QA_ACTIVATE_TARGET_FOUND" : "QA_ACTIVATE_TARGET_MISSING");
+            }
+            if (ok) {
+                ok = best->ActivateRef(player, 0, nullptr, 1, false);
+                qaActivateIssued = ok;
+                Log(ok ? "QA_ACTIVATE_REQUESTED" : "QA_ACTIVATE_REFUSED");
+            }
+        }
+        else if (ready && protectionVerified && command == "combat_quiet") {
+            // VERIFY-only: the disposable COC world may put the protected player
+            // in combat with a Riverwood spawn before action QA. Do not disable AI,
+            // alter factions or touch actors fighting one another. No arbitrary
+            // actor IDs, commands, locations or parameters are accepted.
+            ok = original.captured && !original.restoreRequested &&
+                 RE::PlayerCharacter::IsGodMode() && !ui->GameIsPaused();
+            if (ok && player->IsInCombat()) {
+                std::vector<RE::Actor*> aggressors;
+                bool overflow = false;
+                if (auto* world = RE::TES::GetSingleton()) {
+                    world->ForEachReferenceInRange(player, 3000.0f, [&](RE::TESObjectREFR* ref) {
+                        auto* actor = ref ? ref->As<RE::Actor>() : nullptr;
+                        if (actor && actor != player && actor->Is3DLoaded() &&
+                            actor->IsInCombat() && actor->IsCombatTarget(player)) {
+                            if (aggressors.size() < 12) aggressors.push_back(actor);
+                            else overflow = true;
+                        }
+                        return RE::BSContainer::ForEachResult::kContinue;
+                    });
+                } else {
+                    ok = false;
+                }
+                // Collect before mutating: never partially clear a crowd when
+                // the bounded target set cannot be observed in full.
+                if (overflow) { ok = false; Log("QA_COMBAT_TARGET_LIMIT"); }
+                if (ok) {
+                    for (auto* actor : aggressors) {
+                        SKSE::log::info("event=QA_COMBAT_TARGET form_id={:08X} name=[{}] tid={}",
+                                        actor->GetFormID(), actor->GetName(), ::GetCurrentThreadId());
+                        actor->StopCombat();  // only a nearby actor targeting the QA player
+                    }
+                    player->StopCombat();
+                    SKSE::log::info("event=QA_COMBAT_QUIET_REQUESTED affected={} "
+                                    "player_still_in_combat={} tid={}",
+                                    aggressors.size(), player->IsInCombat(), ::GetCurrentThreadId());
+                }
+            } else if (ok) {
+                Log("QA_COMBAT_ALREADY_QUIET");
+            }
+            // ok = accepted, NOT a proof of calm. Python requires fresh
+            // in_combat=false, camera XOR and four fast state replies.
+        }
+        else if (ready && protectionVerified && command == "spot") {
+            // VERIFY-only: put the protected disposable player on the fixed open
+            // road spot facing along the road. Refused far from the spot (wrong
+            // world) or while paused; Python reads the position back from state.
+            auto* cell = player->GetParentCell();
+            const float dx = player->GetPositionX() - kSpotX, dy = player->GetPositionY() - kSpotY;
+            ok = original.captured && !original.restoreRequested &&
+                 RE::PlayerCharacter::IsGodMode() && !ui->GameIsPaused() &&
+                 cell && cell->IsExteriorCell() &&
+                 std::sqrt(dx * dx + dy * dy) < kSpotMaxSourceDistance;
+            if (ok) {
+                player->SetPosition(RE::NiPoint3(kSpotX, kSpotY, kSpotZ), true);
+                player->SetAngle(RE::NiPoint3(0.0f, 0.0f, kSpotYaw));
+                Log("QA_SPOT_REQUESTED");
+            } else {
+                Log("QA_SPOT_REFUSED");
+            }
+        }
+        else if (ready && protectionVerified && command == "camera_frame") {
+            // VERIFY-only: pin the third-person zoom at the farthest offset so the whole body
+            // is framed. The original offsets are kept once for camera_unframe; Python reads
+            // zoom_target/zoom_current back from state and fails closed otherwise.
+            auto* camera = RE::PlayerCamera::GetSingleton();
+            auto* third = ThirdPersonCameraState(camera);
+            ok = original.captured && !original.restoreRequested && !ui->GameIsPaused() &&
+                 third && camera->IsInThirdPerson();
+            if (ok) {
+                if (!originalZoom.captured) {
+                    originalZoom = { true, third->targetZoomOffset, third->currentZoomOffset };
+                }
+                third->targetZoomOffset = kFrameZoom;
+                third->currentZoomOffset = kFrameZoom;
+                Log("QA_CAMERA_FRAME_REQUESTED");
+            } else {
+                Log("QA_CAMERA_FRAME_REFUSED");
+            }
+        }
+        else if (ready && protectionVerified && command == "camera_unframe") {
+            auto* camera = RE::PlayerCamera::GetSingleton();
+            auto* third = ThirdPersonCameraState(camera);
+            ok = third && originalZoom.captured;
+            if (ok) {
+                third->targetZoomOffset = originalZoom.target;
+                third->currentZoomOffset = originalZoom.current;
+                originalZoom.captured = false;
+                Log("QA_CAMERA_UNFRAME_REQUESTED");
+            } else {
+                Log("QA_CAMERA_UNFRAME_REFUSED");
+            }
+        }
+        else if (ready && protectionVerified && command == "camera_los") {
+            // VERIFY-only, read-only: ray-cast from the live camera to the player's head and feet.
+            los = ProbeCameraLos(player, RE::PlayerCamera::GetSingleton());
+            ok = los.checked;
+            Log(ok ? "QA_CAMERA_LOS_CHECKED" : "QA_CAMERA_LOS_UNAVAILABLE");
+        }
+        else if (ready && protectionVerified && command == "yaw_step") {
+            // VERIFY-only: turn the protected QA player 30 degrees; the third-person camera follows.
+            ok = original.captured && !original.restoreRequested && !ui->GameIsPaused();
+            if (ok) {
+                constexpr float kTwoPi = 6.2831853f;
+                float yaw = std::fmod(player->GetAngleZ() + kYawStep, kTwoPi);
+                if (yaw < 0.0f) yaw += kTwoPi;
+                player->SetAngle(RE::NiPoint3(player->GetAngleX(), player->GetAngleY(), yaw));
+                Log("QA_YAW_STEP_REQUESTED");
+            } else {
+                Log("QA_YAW_STEP_REFUSED");
+            }
+        }
+        else if (ready && protectionVerified && command == "healing") {
+            ok = original.captured && !player->IsInCombat() && Healing() && Slot(true);
+            if (ok) {
+                if (!player->HasSpell(Healing())) player->AddSpell(Healing());
+                ClearHand(player, true); ClearHand(player, false);
+                RE::ActorEquipManager::GetSingleton()->EquipSpell(player, Healing(), Slot(true));
+                const bool immediate = player->GetEquippedObject(true) == Healing();
+                Log(immediate ? "QA_HEALING_EQUIP_IMMEDIATE" : "QA_HEALING_EQUIP_PENDING");
+                // Actual spell equip/cast is independently checked by Python
+                // from subsequent protected native state replies.
+            }
+        }
+        else if (ready && protectionVerified && command == "flames") {
+            ok = original.captured && !original.equipmentRestored && !player->IsInCombat() && Flames() && Slot(true);
+            if (ok) {
+                if (!player->HasSpell(Flames())) { player->AddSpell(Flames()); Log("QA_FLAMES_ADDED"); }
+                RE::ActorEquipManager::GetSingleton()->EquipSpell(player, Flames(), Slot(true));
+                Log("QA_FLAMES_EQUIP_REQUESTED");
+                ok = player->HasSpell(Flames()) && player->GetEquippedObject(true) == Flames();
+                Log(ok ? "QA_FLAMES_EQUIP_VERIFIED" : "QA_FLAMES_EQUIP_UNVERIFIED");
+            }
+        }
+        if (!ok) StopInputTrace();
+        auto* tutorials = TutorialSetting();
+        auto* camera = RE::PlayerCamera::GetSingleton();
+        auto* controlMap = RE::ControlMap::GetSingleton();
+        static const RE::BSFixedString readyWeaponEvent("Ready Weapon");
+        static const RE::BSFixedString jumpEvent("Jump"), sprintEvent("Sprint"), forwardEvent("Forward");
+        const auto readyWeapon = ReadKeyboardBinding(controlMap, readyWeaponEvent);
+        const auto jump = ReadKeyboardBinding(controlMap, jumpEvent);
+        const auto sprint = ReadKeyboardBinding(controlMap, sprintEvent);
+        const auto forward = ReadKeyboardBinding(controlMap, forwardEvent);
+        const bool readyWeaponOnR = readyWeapon.scan == 0x13, jumpOnSpace = jump.scan == 0x39, forwardOnW = forward.scan == 0x11;
+        const bool movementEnabled = controlMap && controlMap->IsMovementControlsEnabled();
+        const bool readyWeaponInputEnabled = readyWeaponOnR && readyWeapon.enabled && controlMap->IsFightingControlsEnabled();
+        const bool jumpInputEnabled = jumpOnSpace && jump.enabled && controlMap->IsJumpingControlsEnabled();
+        const bool sprintInputEnabled = forwardOnW && forward.enabled && sprint.enabled && sprint.scan != forward.scan && movementEnabled;
+        auto* crosshair = RE::CrosshairPickData::GetSingleton();
+        auto target = crosshair ? crosshair->GetActiveTarget().get() : RE::NiPointer<RE::TESObjectREFR>{};
+        const bool aimActor = target && target->As<RE::Actor>();
+        const float pitch = ready ? player->GetAngleX() : 0.0f;
+        const auto stamina = ReadStamina(ready ? player : nullptr);
+        const auto zoom = ReadZoom(camera);
+        const auto body = fmt::format(
+            R"({{"schema":"modops.qa-control.v1","pid":{},"request_id":"{}","command":"{}","ok":{},"ready":{},"protected":{},"tutorials_disabled":{},"sword_right":{},"left_empty":{},"flames_left":{},"in_combat":{},"third_person":{},"first_person":{},"weapon_drawn":{},"sprinting":{},"running":{},"sprint_scan":{},"moving_forward":{},"walking":{},"sneaking":{},"swimming":{},"sitting":{},"staggered":{},"control_map_present":{},"movement_controls_enabled":{},"ready_weapon_input_enabled":{},"jump_input_enabled":{},"sprint_input_enabled":{},"stamina_valid":{},"stamina_current":{},"stamina_max":{},"blocking":{},"casting_flames":{},"attack_state":{},"pitch":{},"aim_actor":{},"aim_known":{},"bindings_standard":{},"equipment_restored":{},"restored":{},"menu_blocked":{},"original_protected":{},"original_tutorials":{},"original_right":{},"original_left":{},"bow_right":{},"arrow_current":{},"healing_left":{},"casting_healing":{},"book_available":{},"activate_safe":{},"shout_ready":{},"book_menu_open":{},"inventory_menu_open":{},"magic_menu_open":{},"map_menu_open":{},"stats_menu_open":{},"journal_menu_open":{},"shout_equipped":{},"container_menu_open":{},"shield_worn":{},"activate_issued":{},"pos_x":{},"pos_y":{},"pos_z":{},"yaw":{},"zoom_valid":{},"zoom_target":{},"zoom_current":{},"zoom_framed_by_qa":{},"camera_x":{},"camera_y":{},"camera_z":{},"los_checked":{},"los_head_clear":{},"los_feet_clear":{}}})",
+            ::GetCurrentProcessId(), id, command, ok, ready, RE::PlayerCharacter::IsGodMode(),
+            tutorials && !tutorials->GetBool(), ready && player->GetEquippedObject(false) == Sword(),
+            ready && !player->GetEquippedObject(true), ready && player->GetEquippedObject(true) == Flames(),
+            ready && player->IsInCombat(), camera && camera->IsInThirdPerson(), camera && camera->IsInFirstPerson(),
+            ready && PlayerState(player)->IsWeaponDrawn(), ready && PlayerState(player)->IsSprinting(), ready && PlayerState(player)->IsRunning(), sprint.scan,
+            ready && static_cast<bool>(PlayerState(player)->actorState1.movingForward), ready && PlayerState(player)->IsWalking(),
+            ready && PlayerState(player)->IsSneaking(), ready && PlayerState(player)->IsSwimming(), ready && PlayerState(player)->IsSitting(),
+            ready && PlayerState(player)->IsStaggered(), controlMap != nullptr, movementEnabled,
+            readyWeaponInputEnabled, jumpInputEnabled, sprintInputEnabled,
+            stamina.valid, stamina.valid ? stamina.current : 0.0f, stamina.valid ? stamina.maximum : 0.0f, ready && player->IsBlocking(),
+            ready && Flames() && player->IsCasting(Flames()), ready ? static_cast<int>(PlayerState(player)->GetAttackState()) : 0,
+            std::isfinite(pitch) ? pitch : 0.0f, aimActor, crosshair != nullptr, StandardBindings(controlMap, readyWeaponOnR, forwardOnW, jumpOnSpace),
+            original.equipmentRestored, !original.captured,
+            ui && (ui->GameIsPaused() || ui->IsMenuOpen(RE::MessageBoxMenu::MENU_NAME) || ui->IsMenuOpen(RE::Console::MENU_NAME)),
+            original.god, original.tutorials, original.right, original.left,
+            ready && player->GetEquippedObject(false) == LongBow(),
+            ready && player->GetCurrentAmmo() == IronArrow(),
+            ready && player->GetEquippedObject(true) == Healing(),
+            ready && Healing() && player->IsCasting(Healing()),
+            ready && QABook() && QAItemCount(player, QABook()) > 0,
+            ready && target && target->GetBaseObject() &&
+                (target->GetBaseObject()->As<RE::TESObjectDOOR>() ||
+                 target->GetBaseObject()->As<RE::TESObjectCONT>()),
+            ready && player->GetCurrentShout() && player->HasShout(player->GetCurrentShout()),
+            ui && ui->IsMenuOpen(RE::BookMenu::MENU_NAME),
+            ui && ui->IsMenuOpen(RE::InventoryMenu::MENU_NAME),
+            ui && ui->IsMenuOpen(RE::MagicMenu::MENU_NAME),
+            ui && ui->IsMenuOpen(RE::MapMenu::MENU_NAME),
+            ui && ui->IsMenuOpen(RE::StatsMenu::MENU_NAME),
+            ui && ui->IsMenuOpen(RE::JournalMenu::MENU_NAME),
+            ready && QAShout() && player->GetCurrentShout() == QAShout() && player->HasShout(QAShout()),
+            ui && ui->IsMenuOpen(RE::ContainerMenu::MENU_NAME),
+            ready && QAShield() && player->GetWornArmor(QAShield()->GetFormID()) != nullptr,
+            qaActivateIssued,
+            ready ? player->GetPositionX() : 0.0f, ready ? player->GetPositionY() : 0.0f,
+            ready ? player->GetPositionZ() : 0.0f, ready ? player->GetAngleZ() : 0.0f,
+            zoom.valid, zoom.valid ? zoom.target : 0.0f, zoom.valid ? zoom.current : 0.0f,
+            originalZoom.captured,
+            los.x, los.y, los.z, los.checked, los.headClear, los.feetClear);
+        return { id, command, body, ok, seen, queued, run };
+    }
+    void PostControl() {
+        if (!taskInterface || requestPath.empty() || controlExpired.load()) return;
+        {
+            std::lock_guard<std::mutex> lock(controlResultMutex);
+            if (completedControl) {
+                pendingRequest = completedControl->id; pendingCommand = completedControl->command;
+                pendingBody = completedControl->body; pendingOK = completedControl->ok;
+                pendingRun = completedControl->run; completedControl.reset();
+            }
+        }
+        std::error_code ec;
+        if (!std::filesystem::is_regular_file(requestPath, ec) || std::filesystem::file_size(requestPath, ec) > 128) return;
+        std::string id, command, extra;
+        { std::ifstream input(requestPath); input >> id >> command >> extra; }
+        if (id.size() != 32 || !extra.empty() || id.find_first_not_of("0123456789abcdef") != std::string::npos) return;
+        if (command != "prepare" && command != "state" && command != "flames" &&
+            command != "bow" && command != "healing" && command != "book" &&
+            command != "open_book" && command != "equipment_restore" && command != "restore" &&
+            command != "shout" && command != "equip" && command != "activate" &&
+            command != "combat_quiet" && command != "spot" &&
+            command != "camera_frame" && command != "camera_unframe" &&
+            command != "camera_los" && command != "yaw_step") return;
+        static std::string seenId;
+        static Clock::time_point seenAt{};
+        static Clock::time_point pendingNoticeAt{};
+        if (id != seenId) {
+            seenId = id; seenAt = Clock::now();
+            SKSE::log::info("event=QA_CONTROL_REQUEST_SEEN request={} command={} tid={}", id, command, ::GetCurrentThreadId());
+        }
+        if (id == pendingRequest) { PublishControlReply(); return; }
+        if (id == lastRequest) return;
+        std::uint64_t generation = 0;
+        std::string superseded;
+        bool samePending = false;
+        {
+            std::lock_guard<std::mutex> lock(controlResultMutex);
+            if (controlPending && controlQueuedId == id) samePending = true;
+            else {
+                if (controlPending) superseded = controlQueuedId;
+                controlQueuedId = id;
+                generation = ++controlGeneration;
+                controlPending = true;
+            }
+        }
+        if (samePending) {
+            const auto now = Clock::now();
+            if (now - pendingNoticeAt >= std::chrono::seconds(1)) {
+                pendingNoticeAt = now;
+                SKSE::log::info("event=QA_CONTROL_PENDING request={} seen_to_now_ms={} tid={}", id,
+                                std::chrono::duration_cast<std::chrono::milliseconds>(now-seenAt).count(), ::GetCurrentThreadId());
+            }
+            return;
+        }
+        if (!superseded.empty())
+            SKSE::log::info("event=QA_CONTROL_PENDING_SUPERSEDED request={} previous={} tid={}", id, superseded, ::GetCurrentThreadId());
+        pendingRequest.clear(); pendingCommand.clear(); pendingBody.clear();
+        const auto queued = Clock::now();
+        SKSE::log::info("event=QA_CONTROL_TASK_QUEUED request={} seen_to_queue_ms={} tid={}", id,
+                        std::chrono::duration_cast<std::chrono::milliseconds>(queued-seenAt).count(), ::GetCurrentThreadId());
+        taskInterface->AddUITask([id, command, seen = seenAt, queued, generation] {
+            const auto run = Clock::now();
+            const auto tid = ::GetCurrentThreadId();
+            SKSE::log::info("event=QA_CONTROL_TASK_RUN request={} queue_to_run_ms={} tid={}", id,
+                            std::chrono::duration_cast<std::chrono::milliseconds>(run-queued).count(), tid);
+            {
+                std::lock_guard<std::mutex> lock(controlResultMutex);
+                if (generation != controlGeneration) {
+                    SKSE::log::info("event=QA_CONTROL_TASK_SUPERSEDED request={} tid={}", id, ::GetCurrentThreadId());
+                    return;
+                }
+            }
+            try {
+                auto result = BuildControlReply(id, command, seen, queued, run);
+                std::lock_guard<std::mutex> lock(controlResultMutex);
+                if (generation == controlGeneration) {
+                    completedControl = std::move(result);
+                    controlPending = false;
+                }
+            } catch (const std::exception& ex) {
+                StopInputTrace();
+                SKSE::log::error("event=QA_CONTROL_TASK_FAILED request={} error={} tid={}", id, ex.what(), tid);
+                std::lock_guard<std::mutex> lock(controlResultMutex);
+                if (generation == controlGeneration) controlPending = false;
+            }
+        });
+    }
+
+    void Stop(std::string_view reason)
+    {
+        phase.store(Phase::Failed);
+        Log(reason);
+    }
+
+    void Poll();
+
+    void PostPoll()
+    {
+        // SKSE BSTaskPool::ProcessTasks drains until EMPTY. Never call this
+        // from Poll(): only event notifications and the EXTERNAL clock poster
+        // may queue a task. pollPending bounds the queue to one outstanding job.
+        const auto current = phase.load();
+        if (!taskInterface || current == Phase::Idle ||
+            current == Phase::Done || current == Phase::Failed) {
+            return;
+        }
+        bool expected = false;
+        if (pollPending.compare_exchange_strong(expected, true)) {
+            taskInterface->AddTask([] {
+                Poll();
+                pollPending.store(false);
+            });
+        }
+    }
+
+    class MenuSignal final : public RE::BSTEventSink<RE::MenuOpenCloseEvent>
+    {
+    public:
+        RE::BSEventNotifyControl ProcessEvent(
+            const RE::MenuOpenCloseEvent* event,
+            RE::BSTEventSource<RE::MenuOpenCloseEvent>*) override
+        {
+            if (event && event->opening) {
+                const std::string_view name{ event->menuName.c_str() };
+                if (name == RE::MainMenu::MENU_NAME ||
+                    name == RE::Console::MENU_NAME) {
+                    Log("QA_MENU_OPEN_EVENT");
+                    PostPoll();  // no game/UI object access in this callback
+                }
+            }
+            return RE::BSEventNotifyControl::kContinue;
+        }
+    };
+    MenuSignal menuSignal;
+
+    void StartClockPoster()
+    {
+        // Only this detached *timer* thread sleeps. It never accesses UI,
+        // movie, queue state or game objects: it only posts one SKSE task at
+        // a time from outside the main-thread draining callback.
+        StartInputTraceWriter();
+        const auto stopAt = Clock::now() + std::chrono::seconds(900);
+        std::thread poster([stopAt] {
+            while (Clock::now() < stopAt) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                const auto current = phase.load();
+                if (current != Phase::Done && current != Phase::Failed) PostPoll();
+                PostControl();
+            }
+            controlExpired.store(true);
+            StopInputTrace();
+            inputTraceWriterStop.store(true);
+            taskInterface->AddTask([] { RestoreAll(); Log("QA_NATIVE_SESSION_EXPIRED"); });
+        });
+        poster.detach();
+        Log("QA_CLOCK_POSTER_STARTED");
+    }
+
+    bool PrepareSurvivalPrompt()
+    {
+        // VERIFY-only, before the main-menu COC creates the disposable world.
+        // Resolve by local FormID + file, never by a load-order-dependent ID.
+        auto* data = RE::TESDataHandler::GetSingleton();
+        if (!data) {
+            Log("QA_SURVIVAL_DATA_UNVERIFIED");
+            return false;
+        }
+        constexpr auto file = "ccQDRSSE001-SurvivalMode.esl";
+        auto* prompted = data->LookupForm<RE::TESGlobal>(0x8DF, file);
+        if (!prompted) {
+            Log("QA_SURVIVAL_PROMPT_ABSENT");
+            return true;
+        }
+        auto* enabled = data->LookupForm<RE::TESGlobal>(0x826, file);
+        auto* toggle = data->LookupForm<RE::TESGlobal>(0x828, file);
+        if (!enabled || !toggle) {
+            Log("QA_SURVIVAL_MODE_UNVERIFIED");
+            return false;
+        }
+        if (enabled->value != 0.0f || toggle->value != 0.0f) {
+            Log("QA_SURVIVAL_MODE_NOT_OFF");
+            return false;
+        }
+        prompted->value = 1.0f;
+        Log("QA_SURVIVAL_PROMPT_MARKED");
+        return true;
+    }
+
+    void SubmitOnUI()
+    {
+        // Only UI-task code may touch Scaleform movie objects or synthesize keys.
+        if (phase.load() != Phase::Submitting) {
+            return;
+        }
+        auto* ui = RE::UI::GetSingleton();
+        if (!ui || !ui->IsMenuOpen(RE::Console::MENU_NAME)) {
+            Stop("QA_CONSOLE_NOT_READY closed_before_submission");
+            return;
+        }
+        const auto menu = ui->GetMenu<RE::Console>();
+        if (!menu || !menu->uiMovie) {
+            Stop("QA_CONSOLE_NOT_READY movie_missing");
+            return;
+        }
+
+        // Fail closed if the expected command text field is not exposed.
+        RE::GFxValue field;
+        if (!menu->uiMovie->GetVariable(&field, kCommandEntry)) {
+            Stop("QA_CONSOLE_NOT_READY command_field_missing");
+            return;
+        }
+        if (!PrepareSurvivalPrompt()) {
+            Stop("QA_CONSOLE_NOT_READY survival_state_unverified");
+            return;
+        }
+        if (!menu->uiMovie->SetVariable(kCommandEntry, kCommand)) {
+            Stop("QA_CONSOLE_NOT_READY set_variable_failed");
+            return;
+        }
+        Log("QA_COMMAND_SET");
+
+        // One and only one Enter. Never call ExecuteCommand or CenterOnCell.
+        RE::GFxKeyEvent enter{};
+        enter.keyCode = RE::GFxKey::Code::kKP_Enter;
+        enter.type = RE::GFxEvent::EventType::kKeyDown;
+        enter.asciiCode = 28;
+        phase.store(Phase::Done);  // latch before the synchronous event dispatch
+        const auto result = menu->uiMovie->HandleEvent(enter);
+        if (result == RE::GFxMovieView::HEResult::kNotHandled) {
+            Stop("QA_CONSOLE_NOT_READY enter_not_handled");
+            return;
+        }
+        SKSE::log::info("event=COC_SUBMITTED command[coc riverwood] execute[true] tid={}",
+                        ::GetCurrentThreadId());
+
+        // Do not synthesize a trailing Grave. Hide only if Console is still open.
+        if (ui->IsMenuOpen(RE::Console::MENU_NAME)) {
+            if (auto* queue = RE::UIMessageQueue::GetSingleton()) {
+                queue->AddMessage(RE::Console::MENU_NAME, RE::UI_MESSAGE_TYPE::kHide, nullptr);
+                Log("QA_CONSOLE_HIDE_QUEUED");
+            }
+        }
+    }
+
+    void Poll()
+    {
+        const auto current = phase.load();
+        if (current == Phase::Idle || current == Phase::Done || current == Phase::Failed) {
+            return;
+        }
+        if (Clock::now() >= deadline) {
+            auto expected = current;
+            if (phase.compare_exchange_strong(expected, Phase::Failed)) {
+                Log(current == Phase::AwaitMainMenu ?
+                    "QA_MENU_NOT_READY timeout_180s" : "QA_CONSOLE_NOT_READY timeout_180s");
+            }
+            return;
+        }
+
+        auto* ui = RE::UI::GetSingleton();
+        if (ui && !menuSinkInstalled) {
+            ui->AddEventSink<RE::MenuOpenCloseEvent>(&menuSignal);
+            menuSinkInstalled = true;
+            Log("QA_MENU_SINK_INSTALLED");
+        }
+        if (current == Phase::AwaitMainMenu) {
+            if (ui && !ui->IsMenuOpen(RE::LoadWaitSpinner::MENU_NAME) &&
+                ui->IsMenuOpen(RE::MainMenu::MENU_NAME)) {
+                const auto mainMenu = ui->GetMenu<RE::MainMenu>();
+                if (mainMenu && mainMenu->uiMovie) {
+                    // The rendered menu is the screenshot target: hold the console back for a
+                    // fixed settle so VERIFY can photograph the genuine menu after this event.
+                    static Clock::time_point menuReadyAt{};
+                    if (menuReadyAt == Clock::time_point{}) {
+                        menuReadyAt = Clock::now();
+                        Log("QA_MAIN_MENU_READY");
+                    }
+                    if (Clock::now() - menuReadyAt < kMenuSettle) return;
+                    if (auto* queue = RE::UIMessageQueue::GetSingleton()) {
+                        queue->AddMessage(RE::Console::MENU_NAME,
+                                          RE::UI_MESSAGE_TYPE::kShow, nullptr);
+                        phase.store(Phase::AwaitConsole);
+                        Log("QA_CONSOLE_SHOW_QUEUED");
+                    }
+                }
+            }
+        } else if (current == Phase::AwaitConsole) {
+            if (ui && ui->IsMenuOpen(RE::Console::MENU_NAME)) {
+                const auto menu = ui->GetMenu<RE::Console>();
+                if (menu && menu->uiMovie) {
+                    Log("QA_CONSOLE_READY");
+                    phase.store(Phase::Submitting);
+                    if (auto* tasks = SKSE::GetTaskInterface()) {
+                        tasks->AddUITask([] { SubmitOnUI(); });
+                        Log("QA_SUBMIT_UI_TASK_QUEUED");
+                    } else {
+                        Stop("QA_CONSOLE_NOT_READY ui_task_interface_missing");
+                        return;
+                    }
+                }
+            }
+        }
+        // Return to BSTaskPool. The event sink / independent clock poster
+        // queues subsequent checks AFTER the current task has completed.
+    }
+
+    void OnMessage(SKSE::MessagingInterface::Message* message)
+    {
+        if (!message || message->type != SKSE::MessagingInterface::kDataLoaded) {
+            return;
+        }
+        bool expected = false;
+        if (!entered.compare_exchange_strong(expected, true)) {
+            Log("QA_DUPLICATE_DATA_LOADED_IGNORED");
+            return;
+        }
+        deadline = Clock::now() + kTimeout;
+        if (auto directory = SKSE::log::log_directory()) {
+            const auto prefix = "ModOpsQACoc-" + std::to_string(::GetCurrentProcessId());
+            inputTracePath = *directory / "ModOpsQACoc.trace.log";
+            requestPath = *directory / (prefix + ".request");
+            replyPath = *directory / (prefix + ".reply");
+            std::error_code ec;
+            std::filesystem::remove(requestPath, ec);
+            std::filesystem::remove(replyPath, ec);
+        }
+        phase.store(Phase::AwaitMainMenu);
+        Log("QA_DATA_LOADED_ARMED");
+        PostPoll();  // one initial check, never self-queued from Poll()
+        try {
+            StartClockPoster();
+        } catch (const std::system_error&) {
+            inputTraceWriterStop.store(true);
+            StopInputTrace();
+            Stop("QA_MENU_NOT_READY clock_poster_start_failed");
+        }
+    }
+}
+
+SKSEPluginLoad(const SKSE::LoadInterface* skse)
+{
+    SKSE::Init(skse, SKSE::InitInfo{
+        .log = true,
+        .logLevel = spdlog::level::info,
+        .logName = "ModOpsQACoc",
+        .logPattern = "[%Y-%m-%d %H:%M:%S.%e] [tid=%t] [%l] %v"
+    });
+    Log("QA_PLUGIN_LOADED");
+    taskInterface = SKSE::GetTaskInterface();
+    if (!taskInterface ||
+        !SKSE::GetMessagingInterface()->RegisterListener(OnMessage)) {
+        Log("QA_PLUGIN_INIT_FAILED");
+        return false;
+    }
+    Log("QA_PLUGIN_INITIALIZED_VERIFY_ONLY");
+    return true;
+}

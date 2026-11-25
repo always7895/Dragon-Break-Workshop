@@ -1,6 +1,7 @@
-# Skyrim-ModOps agent guide
+# Dragon Break Workshop agent guide
 
-A small Python toolkit takes Skyrim Special Edition (runtime 1.7.104) from zero to a modded launch
+Dragon Break Workshop uses a small Python toolkit to take Skyrim Special Edition (runtime 1.7.104)
+from zero to a modded launch
 through Mod Organizer 2, with optional Traditional Chinese localization. Owner chat is in
 Traditional Chinese; code, commits and docs are in English.
 
@@ -13,9 +14,10 @@ This file replaces all earlier governance rules.
 - `tools/modops_{skylink,worldqa,xedit,translate}.py`: QA, optional native checks and CHT pipeline.
 - `tools/modops_{synthesis,synthesis_install}.py`: pinned optional patch generation.
 - `tools/modops_shared.py`: common hashing, JSON, atomic file writes and owned process cleanup.
-- `config/modlist-catalog.json`: 1,057-entry catalogue; `config/modops-rules.json`: FOMOD rules.
+- `tools/launcher/`: local C# 5 WinForms GUI, administrator manifest and offline build script.
+- `config/modlist-catalog.json`: 1,557-entry catalogue (tier 1500 is UNVERIFIED); `config/modops-rules.json`: FOMOD rules.
 - `config/cht-dictionary.json`, `config/mcm-presets.json`, `config/synthesis-*-lock.json`: data and pins.
-- `config/local-settings.json`: untracked paths; `README.md`/`docs/`: guidance; `tests/`: offline smoke tests.
+- `config/local-settings.json`: untracked paths and options (`lod_after_verify`, default true: false skips the post-verify LOD run); `README.md`/`docs/`: guidance; `tests/`: offline smoke tests.
 
 ## Build and test
 ```powershell
@@ -31,7 +33,7 @@ It byte-compiles Python, parses `.ps1` files with PowerShell 5.1 and runs the sm
 - GitHub Actions are pinned to full commit SHAs.
 
 ## Authority
-The owner authorizes all Skyrim-ModOps actions without asking: MO2, profiles, mods, plugins,
+The owner authorizes all Dragon Break Workshop actions without asking: MO2, profiles, mods, plugins,
 SKSE/DLLs, generators, INIs, localization, game launches and file deletion.
 
 The only protections kept:

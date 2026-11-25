@@ -1,0 +1,991 @@
+{
+  "schema": "modops.cht-glossary-overrides.v1",
+  "overrides": [
+    {
+      "english": "Alchemy",
+      "official": "鍊金術",
+      "choose": "鍊金術",
+      "source": "official"
+    },
+    {
+      "english": "Alchemy Lab",
+      "official": "鍊金設備",
+      "choose": "鍊金設備",
+      "source": "official"
+    },
+    {
+      "english": "Alteration",
+      "official": "變換系",
+      "choose": "變換系",
+      "source": "official"
+    },
+    {
+      "english": "Arcanaeum",
+      "official": "秘藏館",
+      "choose": "秘藏館",
+      "source": "official"
+    },
+    {
+      "english": "Arcane Enchanter",
+      "official": "附魔台",
+      "choose": "附魔台",
+      "source": "official"
+    },
+    {
+      "english": "Archery",
+      "official": "箭術",
+      "choose": "箭術",
+      "source": "official"
+    },
+    {
+      "english": "Arkay",
+      "official": "阿爾凱",
+      "choose": "阿爾凱",
+      "source": "official"
+    },
+    {
+      "english": "Armor Rating",
+      "official": "護甲值",
+      "choose": "護甲值",
+      "source": "official"
+    },
+    {
+      "english": "Atronach",
+      "official": "元素",
+      "choose": "元素",
+      "source": "official"
+    },
+    {
+      "english": "Bane of the Undead",
+      "official": "亡靈毀滅術",
+      "choose": "亡靈毀滅術",
+      "source": "official"
+    },
+    {
+      "english": "Blades",
+      "official": "刀鋒衛士",
+      "choose": "刀鋒衛士",
+      "source": "official"
+    },
+    {
+      "english": "Blizzard",
+      "official": "暴風雪",
+      "choose": "暴風雪",
+      "source": "official"
+    },
+    {
+      "english": "Butter",
+      "official": "奶油",
+      "choose": "奶油",
+      "source": "official"
+    },
+    {
+      "english": "Cabbage",
+      "official": "捲心菜",
+      "choose": "捲心菜",
+      "source": "official"
+    },
+    {
+      "english": "Calm",
+      "official": "鎮定術",
+      "choose": "鎮定術",
+      "source": "official"
+    },
+    {
+      "english": "Candlelight",
+      "official": "燭光術",
+      "choose": "燭光術",
+      "source": "official"
+    },
+    {
+      "english": "Carrot",
+      "official": "胡蘿蔔",
+      "choose": "胡蘿蔔",
+      "source": "official"
+    },
+    {
+      "english": "Carry Weight",
+      "official": "負重",
+      "choose": "負重",
+      "source": "official"
+    },
+    {
+      "english": "Chain Lightning",
+      "official": "閃電鏈",
+      "choose": "閃電鏈",
+      "source": "official"
+    },
+    {
+      "english": "Chaurus",
+      "official": "巢蟻",
+      "choose": "巢蟻",
+      "source": "official"
+    },
+    {
+      "english": "Close Greater Wounds",
+      "official": null,
+      "choose": "進階傷口癒合術",
+      "source": "consistency"
+    },
+    {
+      "english": "Close Wounds",
+      "official": "傷口癒合術",
+      "choose": "傷口癒合術",
+      "source": "official"
+    },
+    {
+      "english": "Conjuration",
+      "official": "召喚系",
+      "choose": "召喚系",
+      "source": "official"
+    },
+    {
+      "english": "Conjure Flaming Familiar",
+      "official": "召喚火焰魔寵",
+      "choose": "召喚火焰魔寵",
+      "source": "official"
+    },
+    {
+      "english": "Conjure Frost Atronach",
+      "official": "召喚寒霜元素",
+      "choose": "召喚寒霜元素",
+      "source": "official"
+    },
+    {
+      "english": "Conjure Seeker",
+      "official": "召喚追尋者",
+      "choose": "召喚追尋者",
+      "source": "official"
+    },
+    {
+      "english": "Cooking Pot",
+      "official": "烹飪器具",
+      "choose": "烹飪器具",
+      "source": "official"
+    },
+    {
+      "english": "Courage",
+      "official": "勇氣術",
+      "choose": "勇氣術",
+      "source": "official"
+    },
+    {
+      "english": "Cyrodiil",
+      "official": "賽瑞迪爾",
+      "choose": "賽瑞迪爾",
+      "source": "official"
+    },
+    {
+      "english": "Dark Brotherhood",
+      "official": "黑暗兄弟會",
+      "choose": "黑暗兄弟會",
+      "source": "official"
+    },
+    {
+      "english": "Dawnguard",
+      "official": "暮光守衛",
+      "choose": "暮光守衛",
+      "source": "official"
+    },
+    {
+      "english": "Dawnstar",
+      "official": "晨星城",
+      "choose": "晨星城",
+      "source": "official"
+    },
+    {
+      "english": "Dead Thrall",
+      "official": "亡魂奴僕",
+      "choose": "亡魂奴僕",
+      "source": "official"
+    },
+    {
+      "english": "Debilitation",
+      "official": null,
+      "choose": "衰弱術",
+      "source": "consistency"
+    },
+    {
+      "english": "Destruction",
+      "official": "毀滅系",
+      "choose": "毀滅系",
+      "source": "official"
+    },
+    {
+      "english": "Dragonhide",
+      "official": "龍皮術",
+      "choose": "龍皮術",
+      "source": "official"
+    },
+    {
+      "english": "Dragonsreach",
+      "official": "龍臨堡",
+      "choose": "龍臨堡",
+      "source": "official"
+    },
+    {
+      "english": "Draugr",
+      "official": "諾德亡靈",
+      "choose": "諾德亡靈",
+      "source": "official"
+    },
+    {
+      "english": "Dungeon",
+      "official": "地牢",
+      "choose": "地牢",
+      "source": "official"
+    },
+    {
+      "english": "Dwarven Centurion",
+      "official": "矮人百夫長",
+      "choose": "矮人百夫長",
+      "source": "official"
+    },
+    {
+      "english": "Ebonyflesh",
+      "official": "黑檀甲術",
+      "choose": "黑檀甲術",
+      "source": "official"
+    },
+    {
+      "english": "Enchantment",
+      "official": "附魔",
+      "choose": "附魔",
+      "source": "official"
+    },
+    {
+      "english": "Esbern",
+      "official": "伊思本",
+      "choose": "伊思本",
+      "source": "official"
+    },
+    {
+      "english": "Falkreath",
+      "official": "佛克瑞斯",
+      "choose": "佛克瑞斯",
+      "source": "official"
+    },
+    {
+      "english": "Familiar",
+      "official": "魔寵",
+      "choose": "魔寵",
+      "source": "official"
+    },
+    {
+      "english": "Fast Healing",
+      "official": "快速治癒術",
+      "choose": "快速治癒術",
+      "source": "official"
+    },
+    {
+      "english": "Fear",
+      "official": "威懼術",
+      "choose": "威懼術",
+      "source": "official"
+    },
+    {
+      "english": "Feather",
+      "official": null,
+      "choose": "羽落術",
+      "source": "consistency"
+    },
+    {
+      "english": "Fire Resistance",
+      "official": "火焰抗性",
+      "choose": "火焰抗性",
+      "source": "official"
+    },
+    {
+      "english": "Flames",
+      "official": "火舌術",
+      "choose": "火舌術",
+      "source": "official"
+    },
+    {
+      "english": "Flaming Familiar",
+      "official": "烈焰魔寵",
+      "choose": "烈焰魔寵",
+      "source": "official"
+    },
+    {
+      "english": "Follower",
+      "official": "追隨者",
+      "choose": "追隨者",
+      "source": "official",
+      "note": "controller: corrected by counting the official strings"
+    },
+    {
+      "english": "Font of Life",
+      "official": null,
+      "choose": "生命泉水",
+      "source": "consistency"
+    },
+    {
+      "english": "Forsworn",
+      "official": "棄誓者",
+      "choose": "棄誓者",
+      "source": "official"
+    },
+    {
+      "english": "Frenzy",
+      "official": "狂亂",
+      "choose": "狂亂",
+      "source": "official"
+    },
+    {
+      "english": "Frost Atronach",
+      "official": "寒霜元素",
+      "choose": "寒霜元素",
+      "source": "official"
+    },
+    {
+      "english": "Frost Cloak",
+      "official": "寒霜斗篷",
+      "choose": "寒霜斗篷",
+      "source": "official"
+    },
+    {
+      "english": "Frost Resistance",
+      "official": "寒霜抗性",
+      "choose": "寒霜抗性",
+      "source": "official"
+    },
+    {
+      "english": "Frost Rune",
+      "official": "寒霜符文",
+      "choose": "寒霜符文",
+      "source": "official"
+    },
+    {
+      "english": "Frostbite",
+      "official": "霜噬術",
+      "choose": "霜噬術",
+      "source": "official"
+    },
+    {
+      "english": "Fury",
+      "official": "憤怒術",
+      "choose": "憤怒術",
+      "source": "official"
+    },
+    {
+      "english": "Gargoyle Brute",
+      "official": "石像鬼殘暴者",
+      "choose": "石像鬼殘暴者",
+      "source": "official"
+    },
+    {
+      "english": "Greater Healing",
+      "official": null,
+      "choose": "高級治癒術",
+      "source": "consistency"
+    },
+    {
+      "english": "Greater Ward",
+      "official": "高級結界術",
+      "choose": "高級結界術",
+      "source": "official"
+    },
+    {
+      "english": "Grelod",
+      "official": "桂羅",
+      "choose": "桂羅",
+      "source": "official"
+    },
+    {
+      "english": "Grindstone",
+      "official": "磨刀石",
+      "choose": "磨刀石",
+      "source": "official"
+    },
+    {
+      "english": "Hagraven",
+      "official": "烏鴉鬼婆",
+      "choose": "烏鴉鬼婆",
+      "source": "official"
+    },
+    {
+      "english": "Harmony",
+      "official": "和睦術",
+      "choose": "和睦術",
+      "source": "official"
+    },
+    {
+      "english": "Heal Other",
+      "official": "治癒他人",
+      "choose": "治癒他人",
+      "source": "official"
+    },
+    {
+      "english": "Healing Hands",
+      "official": "治癒之手",
+      "choose": "治癒之手",
+      "source": "official"
+    },
+    {
+      "english": "Health",
+      "official": "生命",
+      "choose": "生命",
+      "source": "official"
+    },
+    {
+      "english": "Helgen",
+      "official": "聖地鎮",
+      "choose": "聖地鎮",
+      "source": "official"
+    },
+    {
+      "english": "High Hrothgar",
+      "official": "高吼峰",
+      "choose": "高吼峰",
+      "source": "official"
+    },
+    {
+      "english": "Hysteria",
+      "official": "心魔術",
+      "choose": "心魔術",
+      "source": "official"
+    },
+    {
+      "english": "Ice Storm",
+      "official": "冰風暴",
+      "choose": "冰風暴",
+      "source": "official"
+    },
+    {
+      "english": "Ice Wraith",
+      "official": "冰怨靈",
+      "choose": "冰怨靈",
+      "source": "official"
+    },
+    {
+      "english": "Illusion",
+      "official": "幻術系",
+      "choose": "幻術系",
+      "source": "official"
+    },
+    {
+      "english": "Incinerate",
+      "official": "烈焰焚燒",
+      "choose": "烈焰焚燒",
+      "source": "official"
+    },
+    {
+      "english": "Invisibility",
+      "official": "隱身術",
+      "choose": "隱身術",
+      "source": "official"
+    },
+    {
+      "english": "Ironflesh",
+      "official": "鐵甲術",
+      "choose": "鐵甲術",
+      "source": "official"
+    },
+    {
+      "english": "Ivarstead",
+      "official": "紫杉鎮",
+      "choose": "紫杉鎮",
+      "source": "official"
+    },
+    {
+      "english": "Khalbad's Rest",
+      "official": null,
+      "choose": "卡爾巴德之憩",
+      "source": "consistency"
+    },
+    {
+      "english": "Kynareth",
+      "official": "凱娜瑞絲",
+      "choose": "凱娜瑞絲",
+      "source": "official"
+    },
+    {
+      "english": "Magelight",
+      "official": "魔光術",
+      "choose": "魔光術",
+      "source": "official"
+    },
+    {
+      "english": "Magic Resistance",
+      "official": "魔法抗性",
+      "choose": "魔法抗性",
+      "source": "official"
+    },
+    {
+      "english": "Magicka",
+      "official": "法力",
+      "choose": "法力",
+      "source": "official"
+    },
+    {
+      "english": "Magnus",
+      "official": "瑪格努斯",
+      "choose": "瑪格努斯",
+      "source": "official"
+    },
+    {
+      "english": "Mammoth",
+      "official": "長毛象",
+      "choose": "長毛象",
+      "source": "official"
+    },
+    {
+      "english": "Markarth",
+      "official": "馬卡斯城",
+      "choose": "馬卡斯城",
+      "source": "official"
+    },
+    {
+      "english": "Mayhem",
+      "official": "暴亂術",
+      "choose": "暴亂術",
+      "source": "official"
+    },
+    {
+      "english": "Miraak",
+      "official": "秘拉克",
+      "choose": "秘拉克",
+      "source": "official"
+    },
+    {
+      "english": "Morthal",
+      "official": "墨索爾",
+      "choose": "墨索爾",
+      "source": "official"
+    },
+    {
+      "english": "Mudcrab",
+      "official": "泥沼蟹",
+      "choose": "泥沼蟹",
+      "source": "official"
+    },
+    {
+      "english": "Muffle",
+      "official": "靜行",
+      "choose": "靜行",
+      "source": "official"
+    },
+    {
+      "english": "Oakflesh",
+      "official": "木甲術",
+      "choose": "木甲術",
+      "source": "official"
+    },
+    {
+      "english": "Oblivion",
+      "official": "湮滅",
+      "choose": "湮滅",
+      "source": "official"
+    },
+    {
+      "english": "One-handed",
+      "official": "單手武器",
+      "choose": "單手武器",
+      "source": "official"
+    },
+    {
+      "english": "Paarthurnax",
+      "official": "帕圖納克斯",
+      "choose": "帕圖納克斯",
+      "source": "official"
+    },
+    {
+      "english": "Pacify",
+      "official": "停戰術",
+      "choose": "停戰術",
+      "source": "official"
+    },
+    {
+      "english": "Parry",
+      "official": null,
+      "choose": "招架",
+      "source": "review"
+    },
+    {
+      "english": "Perk",
+      "official": "額外能力",
+      "choose": "額外能力",
+      "source": "official",
+      "note": "controller: corrected by counting the official strings"
+    },
+    {
+      "english": "Peryite",
+      "official": "魄伊特",
+      "choose": "魄伊特",
+      "source": "official"
+    },
+    {
+      "english": "Pickpocket",
+      "official": "扒竊",
+      "choose": "扒竊",
+      "source": "official"
+    },
+    {
+      "english": "Poison Resistance",
+      "official": "毒素抗性",
+      "choose": "毒素抗性",
+      "source": "official"
+    },
+    {
+      "english": "Potato",
+      "official": "馬鈴薯",
+      "choose": "馬鈴薯",
+      "source": "official"
+    },
+    {
+      "english": "Power attack",
+      "official": "強攻擊",
+      "choose": "強攻擊",
+      "source": "official"
+    },
+    {
+      "english": "Rage",
+      "official": "心靈狂怒",
+      "choose": "心靈狂怒",
+      "source": "official"
+    },
+    {
+      "english": "Raise Zombie",
+      "official": "喚醒僵屍",
+      "choose": "喚醒僵屍",
+      "source": "official"
+    },
+    {
+      "english": "Rally",
+      "official": "重振術",
+      "choose": "重振術",
+      "source": "official"
+    },
+    {
+      "english": "Reanimate Corpse",
+      "official": "復活屍體",
+      "choose": "復活屍體",
+      "source": "official"
+    },
+    {
+      "english": "Repel Undead",
+      "official": "驅離不死生物",
+      "choose": "驅離不死生物",
+      "source": "official"
+    },
+    {
+      "english": "Restoration",
+      "official": "恢復系",
+      "choose": "恢復系",
+      "source": "official"
+    },
+    {
+      "english": "Riften",
+      "official": "裂谷城",
+      "choose": "裂谷城",
+      "source": "official"
+    },
+    {
+      "english": "Riverwood",
+      "official": "河木鎮",
+      "choose": "河木鎮",
+      "source": "official"
+    },
+    {
+      "english": "Rorikstead",
+      "official": "洛利克鎮",
+      "choose": "洛利克鎮",
+      "source": "official"
+    },
+    {
+      "english": "Rout",
+      "official": "潰退術",
+      "choose": "潰退術",
+      "source": "official"
+    },
+    {
+      "english": "Sabre Cat",
+      "official": "劍齒虎",
+      "choose": "劍齒虎",
+      "source": "official"
+    },
+    {
+      "english": "Salmon",
+      "official": "鮭魚",
+      "choose": "鮭魚",
+      "source": "official"
+    },
+    {
+      "english": "Seeker",
+      "official": "追尋者",
+      "choose": "追尋者",
+      "source": "official"
+    },
+    {
+      "english": "Shock Resistance",
+      "official": "電擊抗性",
+      "choose": "電擊抗性",
+      "source": "official"
+    },
+    {
+      "english": "Skeever",
+      "official": "惡鼠",
+      "choose": "惡鼠",
+      "source": "official"
+    },
+    {
+      "english": "Skooma",
+      "official": "斯庫瑪",
+      "choose": "斯庫瑪",
+      "source": "official"
+    },
+    {
+      "english": "Skyrim",
+      "official": "天際省",
+      "choose": "天際省",
+      "source": "official"
+    },
+    {
+      "english": "Slaughterfish",
+      "official": "食人魚",
+      "choose": "食人魚",
+      "source": "official"
+    },
+    {
+      "english": "Smelter",
+      "official": "熔爐",
+      "choose": "熔爐",
+      "source": "official"
+    },
+    {
+      "english": "Smithing",
+      "official": "鐵匠",
+      "choose": "鐵匠",
+      "source": "official"
+    },
+    {
+      "english": "Sneak",
+      "official": "潛行",
+      "choose": "潛行",
+      "source": "official"
+    },
+    {
+      "english": "Solitude",
+      "official": "獨孤城",
+      "choose": "獨孤城",
+      "source": "official"
+    },
+    {
+      "english": "Solstheim",
+      "official": "索瑟海姆",
+      "choose": "索瑟海姆",
+      "source": "official"
+    },
+    {
+      "english": "Soul Trap",
+      "official": "攝魂陷阱",
+      "choose": "攝魂陷阱",
+      "source": "official"
+    },
+    {
+      "english": "Sovngarde",
+      "official": "英靈殿",
+      "choose": "英靈殿",
+      "source": "official"
+    },
+    {
+      "english": "Spectral Sabre Cat",
+      "official": null,
+      "choose": "靈劍齒虎",
+      "source": "consistency"
+    },
+    {
+      "english": "Spectral Steed",
+      "official": null,
+      "choose": "靈駒",
+      "source": "consistency"
+    },
+    {
+      "english": "Speech",
+      "official": "口才",
+      "choose": "口才",
+      "source": "official"
+    },
+    {
+      "english": "Spriggan",
+      "official": "樹精",
+      "choose": "樹精",
+      "source": "official"
+    },
+    {
+      "english": "Stagger",
+      "official": "失衡",
+      "choose": "失衡",
+      "source": "official"
+    },
+    {
+      "english": "Stamina",
+      "official": "精力",
+      "choose": "精力",
+      "source": "official"
+    },
+    {
+      "english": "Steadfast Ward",
+      "official": "堅固結界術",
+      "choose": "堅固結界術",
+      "source": "official"
+    },
+    {
+      "english": "Stendarr's Aura",
+      "official": "斯坦德爾的光環",
+      "choose": "斯坦德爾的光環",
+      "source": "official"
+    },
+    {
+      "english": "Stendarr's Mercy",
+      "official": null,
+      "choose": "斯坦德爾的慈悲",
+      "source": "consistency"
+    },
+    {
+      "english": "Stoneflesh",
+      "official": "石甲術",
+      "choose": "石甲術",
+      "source": "official"
+    },
+    {
+      "english": "Stormcloaks",
+      "official": "風暴斗篷",
+      "choose": "風暴斗篷",
+      "source": "official"
+    },
+    {
+      "english": "Sun Damage",
+      "official": "太陽傷害",
+      "choose": "太陽傷害",
+      "source": "official"
+    },
+    {
+      "english": "Tanning Rack",
+      "official": "製皮架",
+      "choose": "製皮架",
+      "source": "official"
+    },
+    {
+      "english": "Terror",
+      "official": "恐懼",
+      "choose": "恐懼",
+      "source": "official"
+    },
+    {
+      "english": "Thalmor",
+      "official": "梭默",
+      "choose": "梭默",
+      "source": "official"
+    },
+    {
+      "english": "The Companions",
+      "official": "戰友團",
+      "choose": "戰友團",
+      "source": "official"
+    },
+    {
+      "english": "Thieves Guild",
+      "official": "盜賊公會",
+      "choose": "盜賊公會",
+      "source": "official"
+    },
+    {
+      "english": "Throat of the World",
+      "official": "世界咽喉",
+      "choose": "世界咽喉",
+      "source": "official"
+    },
+    {
+      "english": "Tomato",
+      "official": "番茄",
+      "choose": "番茄",
+      "source": "official"
+    },
+    {
+      "english": "Troll",
+      "official": "巨魔",
+      "choose": "巨魔",
+      "source": "official"
+    },
+    {
+      "english": "Turn Greater Undead",
+      "official": "驅趕強力不死生物",
+      "choose": "驅趕強力不死生物",
+      "source": "official"
+    },
+    {
+      "english": "Turn Lesser Undead",
+      "official": "驅趕次級不死生物",
+      "choose": "驅趕次級不死生物",
+      "source": "official"
+    },
+    {
+      "english": "Turn Undead",
+      "official": "驅趕不死生物",
+      "choose": "驅趕不死生物",
+      "source": "official"
+    },
+    {
+      "english": "Two-handed",
+      "official": "雙手武器",
+      "choose": "雙手武器",
+      "source": "official"
+    },
+    {
+      "english": "Volkihar Hound",
+      "official": null,
+      "choose": "弗基哈爾獵犬",
+      "source": "consistency"
+    },
+    {
+      "english": "Wall of Flames",
+      "official": "烈焰之牆",
+      "choose": "烈焰之牆",
+      "source": "official"
+    },
+    {
+      "english": "Wall of Storms",
+      "official": "雷電之牆",
+      "choose": "雷電之牆",
+      "source": "official"
+    },
+    {
+      "english": "Windhelm",
+      "official": "風舵城",
+      "choose": "風舵城",
+      "source": "official"
+    },
+    {
+      "english": "Winterhold",
+      "official": "冬堡",
+      "choose": "冬堡",
+      "source": "official"
+    },
+    {
+      "english": "Workbench",
+      "official": "工作台",
+      "choose": "工作台",
+      "source": "official"
+    },
+    {
+      "english": "Wrathman",
+      "official": "狂暴亡靈",
+      "choose": "狂暴亡靈",
+      "source": "official"
+    },
+    {
+      "english": "Wrathman Marksman",
+      "official": null,
+      "choose": "狂暴亡靈神射手",
+      "source": "consistency"
+    },
+    {
+      "english": "Wrathman Warlock",
+      "official": null,
+      "choose": "狂暴亡靈男巫",
+      "source": "consistency"
+    }
+  ]
+}

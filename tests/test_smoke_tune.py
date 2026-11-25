@@ -12,6 +12,123 @@ from modops_stability import tune
 
 
 class TuneSmoke(FakeMO2, unittest.TestCase):
+    def add_ngio(self):
+        dll = self.mo2 / "mods" / "NGIO" / "SKSE" / "Plugins" / "NGIO-NG.dll"
+        dll.parent.mkdir(parents=True)
+        dll.write_bytes(b"fixture NGIO")
+        modlist = self.ctx.profile_dir / "modlist.txt"
+        modlist.write_text("+NGIO\n" + modlist.read_text(encoding="utf-8"), encoding="utf-8")
+        return dll.parent / "GrassControl.ini"
+
+    def test_ngio_fresh_prompt_marker_is_snapshotted_and_restorable(self):
+        self.add_ngio()
+        target = self.mo2 / "overwrite" / "SKSE" / "Plugins" / "GrassControl.ini"
+        result = tune(self.ctx, hardware=self.hardware)
+        self.assertIn(b"Asked-Enable-Raycast-Warning = true", target.read_bytes())
+        self.assertNotIn(b"Ray-cast-error-message", target.read_bytes())
+        manifest = json.loads((Path(result["snapshot"]) / "manifest.json").read_text())
+        self.assertTrue(any(r["rel"] == "overwrite/SKSE/Plugins/GrassControl.ini" and
+                            r["exists"] is False for r in manifest["records"]))
+        before = target.read_bytes()
+        self.assertIsNone(tune(self.ctx, hardware=self.hardware)["snapshot"])
+        self.assertEqual(before, target.read_bytes())
+        modops.restore(Path(result["snapshot"]))
+        self.assertFalse(target.exists())
+
+    def test_ngio_existing_asked_false_is_corrected_and_owner_warning_kept(self):
+        target = self.add_ngio()
+        for asked, warning in (("true", "false"), ("false", "true")):
+            with self.subTest(asked=asked):
+                raw = ("[Debug]\r\nAsked-Enable-Raycast-Warning = " + asked +
+                       " ; owner\r\n[RayCastConfig]\r\nRay-cast-error-message = " + warning + "\r\n").encode()
+                target.write_bytes(raw)
+                result = tune(self.ctx, hardware=self.hardware)
+                updated = target.read_bytes()
+                self.assertIn(b"Asked-Enable-Raycast-Warning = true ; owner\r\n", updated)
+                self.assertIn(("Ray-cast-error-message = " + warning).encode(), updated)
+                self.assertEqual(updated.count(b"\n"), updated.count(b"\r\n"))
+                if asked == "false":
+                    self.assertNotEqual(raw, updated)
+                    modops.restore(Path(result["snapshot"]))
+                    self.assertEqual(raw, target.read_bytes())
+
+    def test_ngio_missing_marker_preserves_warning_bom_and_comments(self):
+        target = self.add_ngio()
+        raw = b"\xef\xbb\xbf[Debug]\r\n; owner comment\r\n[RayCastConfig]\r\nRay-cast-error-message = false\r\n"
+        target.write_bytes(raw)
+        result = tune(self.ctx, hardware=self.hardware)
+        updated = target.read_bytes()
+        self.assertTrue(updated.startswith(b"\xef\xbb\xbf"))
+        self.assertIn(b"; owner comment\r\n", updated)
+        self.assertIn(b"Ray-cast-error-message = false\r\n", updated)
+        self.assertIn(b"Asked-Enable-Raycast-Warning = true\r\n", updated)
+        modops.restore(Path(result["snapshot"]))
+        self.assertEqual(raw, target.read_bytes())
+
+    def test_ngio_overwrite_precedence_corrects_false_and_restores(self):
+        lower = self.add_ngio()
+        lower.write_text("[Debug]\n", encoding="utf-8")
+        target = self.mo2 / "overwrite" / "SKSE" / "Plugins" / "GrassControl.ini"
+        target.parent.mkdir(parents=True)
+        raw = b"[Debug]\nAsked-Enable-Raycast-Warning=false\n"
+        target.write_bytes(raw)
+        result = tune(self.ctx, hardware=self.hardware)
+        self.assertIn(b"Asked-Enable-Raycast-Warning = true\n", target.read_bytes())
+        self.assertEqual("[Debug]\n", lower.read_text(encoding="utf-8"))
+        modops.restore(Path(result["snapshot"]))
+        self.assertEqual(raw, target.read_bytes())
+
+    def test_ngio_snapshot_failure_prevents_first_run_ini_creation(self):
+        self.add_ngio()
+        target = self.mo2 / "overwrite" / "SKSE" / "Plugins" / "GrassControl.ini"
+        with self.assertRaisesRegex(OSError, "snapshot denied"):
+            tune(self.ctx, hardware=self.hardware, snapshot_fn=mock.Mock(side_effect=OSError("snapshot denied")))
+        self.assertFalse(target.exists())
+
+    def test_absent_ngio_does_not_create_prompt_preferences(self):
+        tune(self.ctx, hardware=self.hardware)
+        self.assertFalse((self.mo2 / "overwrite" / "SKSE" / "Plugins" / "GrassControl.ini").exists())
+
+    def test_ied_intro_false_is_forced_in_normal_tune_and_restored(self):
+        mod = self.mo2 / "mods" / "IED" / "SKSE" / "Plugins"
+        mod.mkdir(parents=True)
+        (mod / "ImmersiveEquipmentDisplays.dll").write_bytes(b"fixture")
+        ini = mod / "ImmersiveEquipmentDisplays.ini"
+        original = b"\xef\xbb\xbf[GUI]\r\nDisableIntroBanner=false ; owner\r\nOther=kept\r\n"
+        ini.write_bytes(original)
+        profile = self.ctx.profile_dir / "modlist.txt"
+        profile.write_text("+IED\n" + profile.read_text(encoding="utf-8"), encoding="utf-8")
+        result = tune(self.ctx, hardware=self.hardware)
+        updated = ini.read_bytes()
+        self.assertIn(b"DisableIntroBanner = true ; owner\r\n", updated)
+        self.assertIn(b"Other=kept\r\n", updated)
+        self.assertTrue(updated.startswith(b"\xef\xbb\xbf"))
+        modops.restore(Path(result["snapshot"]))
+        self.assertEqual(original, ini.read_bytes())
+
+    def test_ied_missing_ini_is_generated_only_if_dll_enabled(self):
+        mod = self.mo2 / "mods" / "IED" / "SKSE" / "Plugins"
+        mod.mkdir(parents=True)
+        (mod / "ImmersiveEquipmentDisplays.dll").write_bytes(b"fixture")
+        profile = self.ctx.profile_dir / "modlist.txt"
+        profile.write_text("+IED\n" + profile.read_text(encoding="utf-8"), encoding="utf-8")
+        target = self.mo2 / "overwrite" / "SKSE" / "Plugins" / "ImmersiveEquipmentDisplays.ini"
+        result = tune(self.ctx, hardware=self.hardware)
+        self.assertIn(b"DisableIntroBanner = true", target.read_bytes())
+        modops.restore(Path(result["snapshot"]))
+        self.assertFalse(target.exists())
+
+    def test_oar_welcome_banner_is_disabled_for_fresh_mod(self):
+        mod = self.mo2 / "mods" / "OAR" / "SKSE" / "Plugins"
+        mod.mkdir(parents=True)
+        (mod / "OpenAnimationReplacer.dll").write_bytes(b"fixture")
+        target = mod / "OpenAnimationReplacer.ini"
+        target.write_text("[UI]\nbShowWelcomeBanner=true\n", encoding="utf-8")
+        profile = self.ctx.profile_dir / "modlist.txt"
+        profile.write_text("+OAR\n" + profile.read_text(encoding="utf-8"), encoding="utf-8")
+        tune(self.ctx, hardware=self.hardware)
+        self.assertIn("bShowWelcomeBanner = false", target.read_text(encoding="utf-8"))
+
     def setUp(self):
         super().setUp()
         self.ctx.profile_dir.mkdir()
@@ -216,6 +333,7 @@ class TuneSmoke(FakeMO2, unittest.TestCase):
              mock.patch.object(modops_stability, "disk_preflight", return_value={"warnings": []}), \
              mock.patch.object(modops_stability, "capacity", return_value={"over_capacity": False}), \
              mock.patch.object(modops_stability, "_tune_hardware", return_value=self.hardware), \
+             mock.patch("modops_mcm.apply", return_value={"blockers": []}), \
              mock.patch.object(modops_stability, "skse_scan", side_effect=ValueError("after tune")):
             with self.assertRaisesRegex(ValueError, "after tune"):
                 modops.run_go(self.args)
