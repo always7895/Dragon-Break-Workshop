@@ -5,7 +5,7 @@
 - Current state and next action: `.pi/HANDOFF.md` (local, untracked).
 - The subscribed Claude Code Opus 5.5 controller handles integration and commits.
 - A separate subscribed Claude Code Opus 5.5 reviewer operates read-only in its own Herdr pane.
-- Hard implementation goes to ChatGPT through `@deskmcp`; take over if its quota is exhausted.
+- Plans are agreed with Fable 5.2 in plain text; Sonnet 5.5 or Haiku 5.5 subagents implement.
 - Commit identity (with a `Co-Authored-By` trailer):
   `git -c user.name="Claude Code" -c user.email="claude-code@local.invalid" commit -- <paths>`
 - Push and verify CI:
