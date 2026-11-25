@@ -51,7 +51,9 @@ Already bound by default and left alone: TDM lock-on (middle mouse), TK Dodge (G
 
 ## Limits
 
-- The **1,000 tier** has prior live evidence on an existing installation; **1,500 and higher tiers are unverified**. The extra 500 entries at 1,500 are catalogue candidates, not proof of an install. Fresh-PC setup, fresh full-tier install and the smoke tier have not been end-to-end verified.
+- The **1,000 tier** has live evidence on an existing installation; **1,500 and higher tiers are unverified**. The extra 500 entries at 1,500 are catalogue candidates, not proof of an install. The smoke tier passed a cold install from zero in an isolated root; fresh-PC setup and a fresh full-tier install have not been end-to-end verified.
+- About **2 of 12** recent 1,000-tier VERIFY runs crashed while loading the save-check save right after the in-world action checks. 42 repeated save/load cycles, with and without the QA plugin, did not reproduce it, so the cause is unknown. A crash always fails the run.
+- Another program that opens a console window during VERIFY (for example a scheduled task) can take the foreground. The run then stops as UNVERIFIED instead of typing into that window; rerun it.
 - **87 kept-original strings** and **2 skipped localization overrides** remain. A Rainbows `.pex` notice remains in English.
 - Grass precache may fall back to live grass; a verified grass cache is not guaranteed.
 - Runtime repair has **not** been proven against a real crash. A boot or offline PASS is not proof of crash-free play.
