@@ -322,13 +322,38 @@ def _papyrus_script(frames):
     return ""
 
 
+_PAPYRUS_OWNER = re.compile(r"^\[(.*?)\]\.\w+\.\w+\(\)\s+-\s+\"")
+_PAPYRUS_QUEST = re.compile(r"(?:^|\s)quest\s+(\S+)\s+\(")
+
+
+def _papyrus_quest(frames):
+    """Quest name of the first non-native frame owner ('[alias Player on quest Q (id)]' or '[Q (id)]'), or ''."""
+    for frame in frames:
+        found = _PAPYRUS_FRAME.search(frame)
+        if found and found.group(2) != "<native>":
+            owner = _PAPYRUS_OWNER.match(frame)
+            if not owner:
+                return ""
+            text = owner.group(1)
+            quest = _PAPYRUS_QUEST.search(text)
+            if quest:
+                return quest.group(1)
+            bare = re.match(r"(\S+)\s+\([0-9A-Fa-f]+\)$", text)
+            return bare.group(1) if bare else ""
+    return ""
+
+
 def _papyrus_listed(entry, rules):
     """An allowlist rule matches only when its message pattern and its script regex both match.
 
-    Each rule carries 'pattern' (message) and 'script' (fullmatch on the first non-native frame's script).
+    Each rule carries 'pattern' (message) and 'script' (fullmatch on the first non-native frame's script),
+    and may carry 'quest' (fullmatch on the quest named by that frame's owner; an unknown quest never matches).
     A rule without 'script' is skipped in gate_papyrus, so a message alone can never be allowlisted."""
     script = _papyrus_script(entry["frames"])
-    return any(msg.search(entry["message"]) and scope.fullmatch(script) for msg, scope in rules)
+    quest = _papyrus_quest(entry["frames"])
+    return any(msg.search(entry["message"]) and scope.fullmatch(script)
+               and (owner is None or (quest and owner.fullmatch(quest)))
+               for msg, scope, owner in rules)
 
 
 def gate_papyrus(text, allow=None, since=None):
@@ -336,7 +361,8 @@ def gate_papyrus(text, allow=None, since=None):
 
     since: datetime; entries stamped before it (earlier sessions) are ignored. Errors are counted only.
     No entry inside the window is UNVERIFIED, never PASS."""
-    rules = [(re.compile(item["pattern"]), re.compile(item["script"], re.I))
+    rules = [(re.compile(item["pattern"]), re.compile(item["script"], re.I),
+              re.compile(item["quest"], re.I) if item.get("quest") else None)
              for item in (allow or {}).get("papyrus_stack_allowlist") or [] if item.get("script")]
     entries = _papyrus_entries(text)
     if not entries:

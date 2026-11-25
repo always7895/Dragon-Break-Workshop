@@ -543,8 +543,12 @@ def _row_from_source(parsed, info, chosen, manifest):
 
 def screen_one(url, catalogue, *, nexus=nexus_metadata, github=github_metadata,
                rules=None, file_id=None, ctx=None, depth=0, visited=None,
-               cache=None):
-    """A verdict always contains explicit evidence gaps, never a guessed ACCEPT."""
+               cache=None, additional_file=False):
+    """A verdict always contains explicit evidence gaps, never a guessed ACCEPT.
+
+    `additional_file=True` screens one more file of a mod that is already in the catalogue (a
+    compatibility patch that lives on the target mod's own page). The file must differ from the
+    catalogue's files of that mod; it becomes its own entry with its own name."""
     import modops
     parsed = parse_url(url)
     cache = {} if cache is None else cache
@@ -622,13 +626,29 @@ def screen_one(url, catalogue, *, nexus=nexus_metadata, github=github_metadata,
             elif not good:
                 _reason(result, "DLL runtime not proven; header gate after download", "REVIEW")
         already = ids.get(modid)
+        if additional_file and already is not None:
+            if any(e.get("modid") == modid and e.get("fileid") == chosen["fileId"] for e in entries):
+                _reason(result, "this Nexus file is already in the catalogue", "ALREADY_INSTALLED")
+                return result
+            already = None
+            _reason(result, "additional file of an installed mod", None)
+        if additional_file:
+            # a patch file is its own entry: the name carries the file, never the mod alone
+            file_label = str(chosen.get("name") or chosen["fileId"])
+            taken = {str(e.get("name", "")).casefold() for e in entries}
+            name = result["entry"]["name"]
+            if file_label.casefold() not in name.casefold():
+                name = f"{result['name']} - {file_label} {chosen.get('version') or ''}".strip()
+            if name.casefold() in taken:
+                name = f"{name} (file {chosen['fileId']})"
+            result["entry"]["name"] = name
         if already is not None:
             if type(already.get("fileid")) is int and already["fileid"] < chosen["fileId"]:
                 _reason(result, "mod already installed; use update", "UPDATE_AVAILABLE")
             else:
                 _reason(result, "Nexus mod ID already in catalogue", "ALREADY_INSTALLED")
             return result
-        group, prior = _exclusive(
+        group, prior = (None, []) if additional_file else _exclusive(
             catalogue, rules, modid, name=result["name"],
             category=info.get("category") or info.get("categories") or "")
         if prior:
@@ -686,7 +706,7 @@ def screen_one(url, catalogue, *, nexus=nexus_metadata, github=github_metadata,
                 result["also_needed"].append({"name": dependency.get("name", "external/DLC"),
                                                "verdict": "REVIEW"})
                 _reason(result, "off-site or DLC requirement", "REVIEW")
-        result["translation_row"] = _translation_screen(
+        result["translation_row"] = None if additional_file else _translation_screen(
             result, info, result["entry"], ids, target_size)
         result["translation"] = (result["translation_row"]["entry"]
                                  if result["translation_row"] else None)
@@ -1104,12 +1124,18 @@ def apply_selected(ctx, catalogue, results, *, include_review=False,
                          if isinstance(old, dict)
                          for plugin in old.get("plugins", ())
                          if isinstance(plugin, str)}
-    staged_ids = set()
+    staged_ids, staged_pairs = set(), set()
     for entry in new_entries:
         mid = entry.get("modid")
         if type(mid) is int and mid > 0:
             if mid in existing_ids or mid in staged_ids:
-                raise modops.ModopsError("duplicate or already installed Nexus modid")
+                # a patch file of an installed mod page: a different file with a named target
+                pair = (mid, entry.get("fileid"))
+                if not entry.get("patch_for") or pair in staged_pairs or any(
+                        (old.get("modid"), old.get("fileid")) == pair
+                        for old in catalogue.get("entries", ()) if isinstance(old, dict)):
+                    raise modops.ModopsError("duplicate or already installed Nexus modid")
+            staged_pairs.add((mid, entry.get("fileid")))
             staged_ids.add(mid)
         current = {str(name).casefold() for name in entry.get("plugins", ())}
         if current & installed_plugins:

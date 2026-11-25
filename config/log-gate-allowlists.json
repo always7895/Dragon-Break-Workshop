@@ -155,6 +155,17 @@
    "pattern": "Cannot call Enable\\(\\) on a None object",
    "script": "_VBM_BossSummonStormOnLoadScript",
    "reason": "Depths of the Reach 2.0 (row 24): boss summon reference is empty at load"
+  },
+  {
+   "pattern": "Cannot add a None inventory event filter to this reference alias",
+   "script": "Completionist_LoadScript",
+   "reason": "Completionist NG 5.0.0.4 (latest MAIN, fileid 797550) calls AddInventoryEventFilter(None) in OnPlayerLoadGame on every load (Completionist_LoadScript.psc line 19); the engine rejects the None filter and the alias keeps receiving every item event. The plugin VMAD and ItemScript/PinnedItemScript pex are consistent in the original and the FastLean overlay copy, so this is upstream and has no catalogue fix"
+  },
+  {
+   "pattern": "Cannot call OnGameReload\\(\\) on a None object",
+   "script": "SKI_PlayerLoadGameAlias",
+   "quest": "vvvMarkHomeQuest",
+   "reason": "My Home is Your Home 1.21sse attaches SkyUI SKI_PlayerLoadGameAlias to alias Player of vvvMarkHomeQuest (ski_playerloadgamealias is in the plugin, lower case) but vvvMarkHomeQuest extends Quest, not SKI_QuestBase, so the cast gives None on every save load. No MHIYH script defines OnGameReload, so nothing is lost. Scoped to this quest: the same script under another quest still FAILs"
   }
  ],
  "pandora_warn_allowlist": [

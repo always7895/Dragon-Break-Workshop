@@ -13,12 +13,22 @@ Pandora writes only the "character" project to the --output folder. Creature
 projects (giant) and the first-person files are written through the MO2 virtual
 file system into MO2's overwrite folder, so adopt_overwrite_outputs() moves those
 fresh .hkx files into the output mod before verification.
+
+Pandora also rewrites files that already exist in a source mod in place (the VFS
+writes through to the winning mod folder). snapshot_meshes() records them before
+the run; relocate_in_place() moves the changed bytes into the output mod and
+restores the original from the archive (ArchiveOriginals). find_leaked() and
+recover_leaked() repair damage left by an earlier run.
 """
 from __future__ import annotations
 
 import configparser
+import copy
+import hashlib
 import json
 import os
+import shutil
+import tempfile
 from pathlib import Path
 
 PANDORA_BASE_PREFIX = "pandora behaviour engine"
@@ -246,3 +256,257 @@ def verify_output(output: Path, plan, spec):
     if missing:
         raise PandoraPatchMissing("PANDORA_PATCH_MISSING " + "; ".join(missing))
     return sorted(c for c in plan["active"] if c in rules)
+
+
+# ---- in-place writes through the MO2 VFS ----------------------------------------
+
+WATCH_ROOT = Path("meshes") / "actors"
+WATCH_SUFFIXES = (".hkx", ".hkt")
+OUTPUT_MOD = "pandora output"
+
+
+class PandoraInPlaceError(RuntimeError):
+    """An in-place Pandora write could not be moved out and restored."""
+
+
+def _sha(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _md5(path: Path) -> str:
+    h = hashlib.md5()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def snapshot_meshes(mods_dir: Path, enabled_mods):
+    """{(mod, rel): (size, mtime_ns, sha256)} for behaviour files of enabled mods.
+
+    Only meshes/actors/**/*.hkx|.hkt are watched; Pandora Output is skipped
+    because Pandora owns it.
+    """
+    snap = {}
+    for mod in enabled_mods:
+        if mod.casefold() == OUTPUT_MOD:
+            continue
+        root = mods_dir / mod / WATCH_ROOT
+        if not root.is_dir():
+            continue
+        for path in root.rglob("*"):
+            if (path.suffix.casefold() not in WATCH_SUFFIXES or path.is_symlink()
+                    or not path.is_file()):
+                continue
+            st = path.stat()
+            rel = path.relative_to(mods_dir / mod).as_posix()
+            snap[(mod, rel)] = (st.st_size, st.st_mtime_ns, _sha(path))
+    return snap
+
+
+def changed_in_place(snap, mods_dir: Path):
+    """Snapshot entries whose file now differs: [(mod, rel, before_sha, now_sha)]."""
+    out = []
+    for (mod, rel), (size, mtime, digest) in sorted(snap.items()):
+        path = mods_dir / mod / rel
+        try:
+            st = path.stat()
+        except OSError:
+            continue
+        if st.st_size == size and st.st_mtime_ns == mtime:
+            continue
+        now = _sha(path)
+        if now != digest:
+            out.append((mod, rel, digest, now))
+    return out
+
+
+def _copy_atomic(src: Path, dst: Path):
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dst.with_name(dst.name + ".tmp")
+    shutil.copyfile(src, tmp)
+    os.replace(tmp, dst)
+
+
+def _move_out_and_restore(items, mods_dir: Path, output: Path, originals):
+    """items: [(mod, rel, original_sha, generated_sha)]. Fail closed on any problem."""
+    by_mod = {}
+    for mod, rel, _want, _now in items:
+        by_mod.setdefault(mod, []).append(rel)
+    staged = {}
+    try:
+        for mod, rels in by_mod.items():  # fetch every original before touching anything
+            got = originals(mod, rels)
+            for rel in rels:
+                src = (got or {}).get(rel)
+                if src is None or not Path(src).is_file():
+                    raise PandoraInPlaceError(f"{mod}: no archive original for {rel}")
+                staged[(mod, rel)] = Path(src)
+        for mod, rel, want, _now in items:
+            if _sha(staged[(mod, rel)]) != want:
+                raise PandoraInPlaceError(
+                    f"{mod}: archive original of {rel} is not the expected {want[:12]}")
+    except PandoraInPlaceError:
+        raise
+    except Exception as exc:
+        raise PandoraInPlaceError(f"restore impossible: {exc}") from exc
+    moved = []
+    for mod, rel, want, now in items:
+        live = mods_dir / mod / rel
+        try:
+            if _sha(live) != now:
+                raise PandoraInPlaceError(f"{mod}: {rel} changed again while moving")
+            _copy_atomic(live, output / rel)
+            _copy_atomic(staged[(mod, rel)], live)
+        except OSError as exc:
+            raise PandoraInPlaceError(f"{mod}: {rel} move failed: {exc}") from exc
+        moved.append({"mod": mod, "path": rel, "generated_sha256": now,
+                      "restored_sha256": want})
+    return moved
+
+
+def relocate_in_place(snap, mods_dir: Path, output: Path, originals):
+    """After a run: move in-place changed files into output, restore the originals.
+
+    originals(mod, rels) -> {rel: Path of the archive original}. Returns the list
+    for the Pandora Output receipt (key "in_place_moved"). Raises
+    PandoraInPlaceError (fail closed) when an original cannot be produced.
+    """
+    items = changed_in_place(snap, mods_dir)
+    return _move_out_and_restore(items, mods_dir, output, originals) if items else []
+
+
+def previous_output_paths(output: Path):
+    """meshes/... relative paths listed in Pandora_Engine/PreviousOutput.txt."""
+    path = output / "Pandora_Engine" / "PreviousOutput.txt"
+    rels = []
+    if not path.is_file():
+        return rels
+    for line in path.read_text(encoding="utf-8-sig", errors="replace").splitlines():
+        line = line.strip().replace("\\", "/")
+        marker = line.casefold().rfind("data/meshes/")
+        if marker >= 0:
+            rels.append(line[marker + 5:])
+    return rels
+
+
+def find_leaked(mods_dir: Path, enabled_mods, output: Path, originals):
+    """Mod-folder files listed in PreviousOutput.txt whose hash differs from the archive.
+
+    Returns {"leaked": [(mod, rel, original_sha, current_sha)], "unknown": [(mod, rel, why)]}.
+    A differing file counts as leaked only when its mtime is newer than the mod's install
+    receipt; an older differing file (a FOMOD variant the sandbox cannot rebuild) is unknown.
+    A mod whose listed files are all older than the receipt is not reinstalled at all.
+    """
+    wanted = previous_output_paths(output)
+    leaked, unknown, by_mod = [], [], {}
+    for mod in enabled_mods:
+        if mod.casefold() == OUTPUT_MOD:
+            continue
+        hits = [rel for rel in wanted if (mods_dir / mod / rel).is_file()]
+        if not hits:
+            continue
+        try:
+            stamp = (mods_dir / mod / ".modops-install.json").stat().st_mtime_ns
+        except OSError:
+            stamp = -1  # no receipt: the reinstall provider will report it unknown
+        # An installed payload is never newer than its receipt; a Pandora write is.
+        if any((mods_dir / mod / r).stat().st_mtime_ns > stamp for r in hits):
+            by_mod[mod] = (hits, stamp)
+    for mod, (rels, stamp) in by_mod.items():
+        try:
+            got = originals(mod, rels)
+        except Exception as exc:
+            unknown += [(mod, r, str(exc)) for r in rels]
+            continue
+        for rel in rels:
+            src = (got or {}).get(rel)
+            if src is None or not Path(src).is_file():
+                unknown.append((mod, rel, "file absent from the archive reinstall"))
+                continue
+            want, now = _sha(Path(src)), _sha(mods_dir / mod / rel)
+            if want == now:
+                continue
+            if (mods_dir / mod / rel).stat().st_mtime_ns > stamp:
+                leaked.append((mod, rel, want, now))
+            else:
+                unknown.append((mod, rel, "differs from archive but predates the install receipt"))
+    return {"leaked": leaked, "unknown": unknown}
+
+
+def recover_leaked(report, mods_dir: Path, output: Path, originals, dry=True):
+    """Move leaked files into output and restore archive originals (dry by default)."""
+    items = report["leaked"]
+    if report["unknown"] and not dry:
+        raise PandoraInPlaceError("unknown originals: " + "; ".join(
+            f"{m}/{r}: {why}" for m, r, why in report["unknown"]))
+    if dry or not items:
+        return [{"mod": m, "path": r, "generated_sha256": n, "restored_sha256": w}
+                for m, r, w, n in items]
+    return _move_out_and_restore(items, mods_dir, output, originals)
+
+
+RECEIPT_KEYS = ("sha256", "fomod", "excluded", "transformed", "install_transform",
+                "install_rule_inputs", "esl_flag_clears")
+
+
+class ArchiveOriginals:
+    """originals provider backed by the installer: reinstall the mod into a temp tree.
+
+    Runs modops.install_one on a copy of ctx whose mo2 is a temp dir (dry, no cache
+    retention), so the real MO2 is never written. entries maps mod name to the
+    catalogue entry (fallback: the install receipt). Call close() when done.
+    """
+
+    def __init__(self, ctx, modops, entries=None):
+        self.ctx, self.modops, self.entries = ctx, modops, entries or {}
+        self.tmp = Path(tempfile.mkdtemp(prefix="pandora-orig-"))
+        self.done = {}
+
+    def __call__(self, mod, rels):
+        if mod not in self.done:
+            self.done[mod] = self._install(mod)
+        return {rel: self.done[mod] / rel for rel in rels}
+
+    def _install(self, mod):
+        ctx, m = self.ctx, self.modops
+        folder = ctx.mo2 / "mods" / mod
+        meta = folder / ".modops-install.json"
+        if not meta.is_file():
+            raise PandoraInPlaceError(f"{mod}: no install receipt")
+        receipt = m.load_json(meta)
+        entry = dict(self.entries.get(mod) or {})
+        if not entry:
+            entry = {k: receipt.get(k) for k in ("name", "kind", "modid", "fileid", "version")}
+        cache = getattr(ctx, "download_cache", None)
+        archive = (cache / receipt["archive"]) if cache and receipt.get("archive") else None
+        if archive is None or not archive.is_file():
+            raise PandoraInPlaceError(f"{mod}: archive {receipt.get('archive')} not in cache")
+        if not receipt.get("sha256"):
+            raise PandoraInPlaceError(f"{mod}: install receipt has no sha256")
+        sandbox = Path(tempfile.mkdtemp(dir=self.tmp))
+        (sandbox / "mods").mkdir()
+        c2 = copy.copy(ctx)
+        c2.mo2, c2.dry, c2.acquire_only = sandbox, True, False
+        c2.download_cache = None  # never retain or index into the real cache
+        if entry.get("kind") == "nexus":
+            known = getattr(ctx, "verified_nexus_md5", {}) or {}
+            c2.verified_nexus_md5 = {mod: known.get(mod) or _md5(archive)}
+        try:
+            m.install_one(c2, entry, archive, expected_sha256=receipt.get("sha256"))
+        except Exception as exc:
+            raise PandoraInPlaceError(f"{mod}: archive reinstall failed: {exc}") from exc
+        got = sandbox / "mods" / mod
+        fresh = m.load_json(got / ".modops-install.json")
+        diff = [k for k in RECEIPT_KEYS if fresh.get(k) != receipt.get(k)]
+        if diff:
+            raise PandoraInPlaceError(
+                f"{mod}: reinstall differs from the live install receipt ({', '.join(diff)})")
+        return got
+
+    def close(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)

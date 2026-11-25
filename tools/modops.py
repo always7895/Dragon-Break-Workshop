@@ -4643,7 +4643,13 @@ def detect_updates(ctx: Context, entries, *, nexus_lookup=None, github_lookup=No
                 current = versions[e["name"]]
                 options = [f for f in candidates if f.get("category") in ("MAIN", "UPDATE", 1, 4)
                            or str(f.get("category", "")).lower() in ("main", "update")]
-                if title:
+                if title and e.get("patch_for"):
+                    # A patch (or translation) file is its own line: never fall back to the
+                    # page's main files, whatever the category of the patch file is.
+                    options = [f for f in candidates
+                               if str(f.get("category", "")).upper() not in ("ARCHIVED", "OLD_VERSION", "REMOVED", "DELETED")
+                               and str(f.get("name", "")).casefold().startswith(title.casefold())]
+                elif title:
                     matching = [f for f in options if str(f.get("name", "")).casefold().startswith(title.casefold())]
                     if matching:
                         options = matching
