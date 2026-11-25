@@ -489,5 +489,155 @@ class McmProfileOverlaySmoke(unittest.TestCase):
             fixture.doCleanups()
 
 
+class VerifyAppliedSmoke(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(prefix="mcm-verify-")
+        self.addCleanup(temp.cleanup)
+        self.mo2 = Path(temp.name) / "MO2"
+        self.profile = self.mo2 / "profiles" / "Main"
+        self.profile.mkdir(parents=True)
+        (self.mo2 / "mods").mkdir()
+        (self.mo2 / "overwrite").mkdir()
+        (self.profile / "modlist.txt").write_text("+Synth\n", encoding="utf-8")
+        cfg = self.mo2 / "mods" / "Synth" / "MCM" / "Config" / "Synth"
+        cfg.mkdir(parents=True)
+        self.defaults = cfg / "settings.ini"
+        self.defaults.write_text(DEFAULTS, encoding="utf-8")
+        self.ctx = SimpleNamespace(mo2=self.mo2, profile_dir=self.profile)
+        self.presets = {"Synth": {"General": {"bOn": 1}}}
+        self.overlay = self.mo2 / "mods" / modops_mcm.MOD_NAME / "MCM" / "Settings" / "Synth.ini"
+        self.overwrite = self.mo2 / "overwrite" / "MCM" / "Settings" / "Synth.ini"
+
+    def set_modlist(self, *names):
+        self.profile.joinpath("modlist.txt").write_text(
+            "".join(f"+{name}\n" for name in names), encoding="utf-8")
+
+    def write_applied(self, presets=None):
+        self.set_modlist(modops_mcm.MOD_NAME, "Synth")
+        quiet(modops_mcm.apply, self.mo2, self.profile, presets or self.presets)
+
+    def test_equal_values_pass(self):
+        self.write_applied()
+        result = modops_mcm.verify_applied(self.ctx, self.presets)
+        self.assertEqual("PASS", result["status"])
+        self.assertEqual([], result["differences"])
+        self.assertEqual(["Synth"], [c["preset"] for c in result["checked"]])
+
+    def test_different_value_fails_with_difference(self):
+        self.write_applied()
+        self.overlay.write_text("[General]\nbOn=0\n", encoding="utf-8")
+        result = modops_mcm.verify_applied(self.ctx, self.presets)
+        self.assertEqual("FAIL", result["status"])
+        self.assertEqual(1, len(result["differences"]))
+        self.assertIn("expected '1', got '0'", result["differences"][0])
+
+    def test_missing_file_fails(self):
+        self.set_modlist("Synth")
+        result = modops_mcm.verify_applied(self.ctx, self.presets)
+        self.assertEqual("FAIL", result["status"])
+        self.assertIn("no MCM/Settings/Synth.ini provider", result["differences"][0])
+
+    def test_missing_key_fails(self):
+        self.write_applied()
+        self.overlay.write_text("[General]\nsCap=abc\n", encoding="utf-8")
+        result = modops_mcm.verify_applied(self.ctx, self.presets)
+        self.assertEqual("FAIL", result["status"])
+        self.assertIn("missing key", result["differences"][0])
+
+    def test_unknown_key_fails_verification(self):
+        self.write_applied()
+        presets = {"Synth": {"General": {"bOn": 1, "bGone": 1}}}
+        result = modops_mcm.verify_applied(self.ctx, presets)
+        self.assertEqual("FAIL", result["status"])
+        self.assertEqual({"Synth": ["General.bGone (unknown key)"]}, result["skipped_keys"])
+        self.assertIn("bGone", result["differences"][0])
+
+    def test_numbers_compare_numerically(self):
+        self.defaults.write_text("[General]\nbOn=0\nfScale=1.0\n", encoding="utf-8")
+        presets = {"Synth": {"General": {"fScale": 1.5}}}
+        self.write_applied(presets)
+        self.overlay.write_text("[General]\nfScale=1.500000\n", encoding="utf-8")
+        self.assertEqual("PASS", modops_mcm.verify_applied(self.ctx, presets)["status"])
+        self.overlay.write_text("[General]\nfScale=1.6\n", encoding="utf-8")
+        self.assertEqual("FAIL", modops_mcm.verify_applied(self.ctx, presets)["status"])
+
+    def test_overwrite_takes_precedence_over_overlay(self):
+        self.write_applied()
+        self.overwrite.parent.mkdir(parents=True)
+        self.overwrite.write_text("[General]\nbOn=0\n", encoding="utf-8")
+        result = modops_mcm.verify_applied(self.ctx, self.presets)
+        self.assertEqual("FAIL", result["status"])
+        self.assertEqual("overwrite", result["checked"][0]["provider"])
+        self.assertIn("got '0'", result["differences"][0])
+
+    def test_declared_intentional_owner_is_listed_not_compared(self):
+        owner = self.mo2 / "mods" / "Owner" / "MCM" / "Settings"
+        owner.mkdir(parents=True)
+        (owner / "Synth.ini").write_text("[General]\nbOn=0\n", encoding="utf-8")
+        self.set_modlist("Owner", "Synth")
+        presets = dict(self.presets, __policy__={"intentional_owners": {"Synth": ["Owner"]}})
+        result = modops_mcm.verify_applied(self.ctx, presets)
+        self.assertEqual("PASS", result["status"])
+        self.assertEqual(["Synth"], [r["preset"] for r in result["intentional_owner"]])
+
+    def test_overlay_winner_is_compared_even_if_listed_as_owner(self):
+        self.write_applied()
+        self.overlay.write_text("[General]\nbOn=0\n", encoding="utf-8")
+        presets = dict(self.presets, __policy__={
+            "intentional_owners": {"Synth": [modops_mcm.MOD_NAME]}})
+        result = modops_mcm.verify_applied(self.ctx, presets)
+        self.assertEqual("FAIL", result["status"])
+        self.assertEqual([], result["intentional_owner"])
+
+    def test_not_applicable_preset_alone_is_not_a_pass(self):
+        presets = {"Other": {"General": {"bOn": 1}}}
+        result = modops_mcm.verify_applied(self.ctx, presets)
+        self.assertEqual(["Other"], result["not_applicable"])
+        self.assertEqual("FAIL", result["status"])
+        self.assertEqual(["no applicable preset to verify"], result["differences"])
+
+    def test_unreadable_defaults_fail_with_difference(self):
+        self.defaults.write_text("not an ini file\n", encoding="utf-8")
+        result = modops_mcm.verify_applied(self.ctx, self.presets)
+        self.assertEqual("FAIL", result["status"])
+        self.assertIn("defaults unreadable", result["differences"][0])
+
+    def test_duplicate_preset_key_fails_with_difference(self):
+        presets = {"Synth": {"General": {"bOn": 1, "BON": 1}}}
+        result = modops_mcm.verify_applied(self.ctx, presets)
+        self.assertEqual("FAIL", result["status"])
+        self.assertIn("duplicate key", result["differences"][0])
+
+    def test_coverage_splits_defaults_ok_from_unreviewed(self):
+        cfg = self.mo2 / "mods" / "Other" / "MCM" / "Config"
+        for pid in ("Other", "Third"):
+            (cfg / pid).mkdir(parents=True)
+            (cfg / pid / "settings.ini").write_text(DEFAULTS, encoding="utf-8")
+        self.set_modlist("Other", "Synth")
+        presets = {"Synth": {"General": {"bOn": 1}},
+                   "__policy__": {"defaults_ok": {"Other": "author defaults kept"}}}
+        report = modops_mcm.mcm_coverage(self.ctx, presets)
+        self.assertEqual(2, report["mods_with_mcm"])
+        self.assertEqual([{"mod": "Other", "mcm_id": "Other",
+                           "reason": "author defaults kept"}], report["without_preset_ok"])
+        self.assertEqual([{"mod": "Other", "mcm_id": "Third"}],
+                         report["without_preset_unreviewed"])
+        presets["__policy__"] = {}
+        report = modops_mcm.mcm_coverage(self.ctx, presets)
+        self.assertEqual([], report["without_preset_ok"])
+        self.assertEqual([{"mod": "Other", "mcm_id": "Other"},
+                          {"mod": "Other", "mcm_id": "Third"}],
+                         report["without_preset_unreviewed"])
+
+    def test_coverage_ignores_config_that_is_a_file(self):
+        bad = self.mo2 / "mods" / "Bad" / "MCM"
+        bad.mkdir(parents=True)
+        (bad / "Config").write_text("not a folder", encoding="utf-8")
+        self.set_modlist("Bad", "Synth")
+        report = modops_mcm.mcm_coverage(self.ctx, self.presets)
+        self.assertEqual({"mods_with_mcm": 1, "without_preset_ok": [],
+                          "without_preset_unreviewed": []}, report)
+
+
 if __name__ == "__main__":
     unittest.main()

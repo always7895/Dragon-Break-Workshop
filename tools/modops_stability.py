@@ -1070,6 +1070,50 @@ CS_FEATURE_SETTINGS = {("Image Based Lighting", "EnableIBL"): 1,
                        ("Extended Materials", "EnableTerrain"): 1,
                        ("Screen Space Shadows", "SampleCount"): 3}
 
+# DXGI/D3D proxies that can sit in front of Community Shaders' swap chain and fight its frame generation.
+PROXY_DLL_NAMES = ("d3d9.dll", "d3d10.dll", "d3d10_1.dll", "d3d11.dll", "d3d12.dll", "dxgi.dll")
+# Mod folder names (casefolded) allowed to ship one of those proxies, each with its reason.
+# Empty: no proxy is pre-approved, so any proxy found makes tune FAIL.
+PROXY_ALLOWLIST = {}
+
+
+def dxgi_proxy_report(ctx, allowlist=None, root_receipt=None):
+    """Read-only DXGI/D3D proxy scan. Only game-root copies can FAIL.
+
+    The game root is what Skyrim loads, so only a game-root proxy is unknown unless its sha256
+    matches a file of an allowlisted enabled mod or an entry in root_receipt ({name: sha256}
+    from a root deployment receipt, which modops itself wrote). Mod and overwrite copies are
+    reported only: they are not loaded from the game root.
+    """
+    from modops_conflicts import profile_mods
+    allowed = {name.casefold() for name in (PROXY_ALLOWLIST if allowlist is None else allowlist)}
+    enabled = [name for name, on in profile_mods(ctx.profile_dir) if on]  # highest priority first
+    rows = []
+    for proxy in PROXY_DLL_NAMES:
+        for owner, root in [("overwrite", ctx.mo2 / "overwrite")] + [(n, ctx.mo2 / "mods" / n) for n in enabled]:
+            path = root / proxy
+            if path.is_file():
+                rows.append({"proxy": proxy, "location": "overwrite" if owner == "overwrite" else "mods",
+                             "owner": owner, "path": str(path), "report_only": True,
+                             "allowed": owner.casefold() in allowed})
+        if ctx.game and (ctx.game / proxy).is_file():
+            path = ctx.game / proxy
+            digest = _modops().sha256(path)
+            owner = None
+            for name in enabled:
+                candidate = ctx.mo2 / "mods" / name / proxy
+                if candidate.is_file() and _modops().sha256(candidate) == digest:
+                    owner = name
+                    break
+            if owner is None and root_receipt and root_receipt.get(proxy) == digest:
+                owner = "root-receipt"
+            allowed_row = owner is not None and (owner == "root-receipt" or owner.casefold() in allowed)
+            rows.append({"proxy": proxy, "location": "game_root", "owner": owner, "path": str(path),
+                         "sha256": digest, "report_only": False, "allowed": allowed_row})
+    unknown = [row for row in rows if not row["report_only"] and not row["allowed"]]
+    return {"schema": "modops.dxgi-proxy.v2", "found": rows, "unknown": unknown,
+            "status": "FAIL" if unknown else "PASS"}
+
 
 def _tune_snapshot(ctx, changed, snapshot_fn):
     if snapshot_fn is not None:
@@ -1131,6 +1175,14 @@ def tune(ctx, *, fps=None, vrr=None, snapshot_fn=None, dry_run=False, hardware=N
     cs = _find_config(ctx, "SKSE/Plugins/CommunityShaders/SettingsUser.json")
     if not engine or not base:
         raise ValueError("tune requires installed EngineFixes.toml and SSEDisplayTweaks.ini")
+    proxies = dxgi_proxy_report(ctx)
+    if proxies["unknown"]:
+        raise ValueError("; ".join(
+            f"game-root DXGI/D3D proxy {row['path']} (sha256 {row['sha256'][:12]}, not owned by an "
+            "allowlisted mod) would fight Community Shaders frame generation. Fix: delete that file from the "
+            "game root, or if a mod owns it, add the mod's folder name to PROXY_ALLOWLIST in "
+            "tools/modops_stability.py with a reason"
+            for row in proxies["unknown"]))
     notes = []
     cs_text, cs_encoding, cs_bom = _tune_text(cs) if cs else ("", "utf-8", b"")
     cs_data = json.loads(cs_text) if cs else {}
@@ -1275,28 +1327,50 @@ def tune(ctx, *, fps=None, vrr=None, snapshot_fn=None, dry_run=False, hardware=N
                    "reflexLowLatencyBoost": False, "reflexUseFPSLimit": False,
                    "presetDLSS": 0, "sharpnessEnabledDLSS": False}
         if nvidia_rtx:
+            # DLAA is DLSS with qualityMode 0. Verified against doodlum/skyrim-community-shaders
+            # at dd2677fc4020db1da91b39cebef3dbfbe8913983 (HEAD checked 2026-11-26). No v1.9.1 tag
+            # exists upstream (latest tag v1.8.3); the enum lines below are identical at v1.8.3
+            # (2f2919a71bed6132b125e41781304c8f6f73d002), but its preset lines are 240/252-253, so
+            # the cpp line numbers are HEAD-specific:
+            # src/Features/Upscaling.h:43-49 UpscaleMethod {kNONE=0, kTAA=1, kFSR=2, kDLSS=3};
+            # src/Features/Upscaling.cpp:232-237 DLSS preset list ends with "DLAA" (index 4);
+            # Upscaling.cpp:249-250 presetIndex = 4 - qualityMode, so qualityMode 0 selects DLAA.
             desired.update(upscaleMethod=3, qualityMode=0)
         desired["reflexLowLatencyMode"] = False if fg else nvidia_rtx
-        desired = {key: value for key, value in desired.items() if key in upscale}
+        missing = [key for key in desired if key not in upscale]
+        if missing:
+            raise ValueError("Community Shaders Upscaling keys missing from SettingsUser.json, "
+                             "tune cannot set owned keys: " + ", ".join(missing))
         for key, value in desired.items():
             old = upscale[key]
             cs_entries.append({"section": "Upscaling", "key": key, "old": old, "new": value})
             if old != value or type(old) is not type(value):
                 upscale[key] = value
-    # Visual features the owner wants on. Only existing keys are set, keeping the
-    # stored type (0/1 integer or boolean). Upscaling, HDR, UnifiedWater and
+    # Visual features the owner wants on. A missing owned key raises (no silent skip),
+    # and the stored type (0/1 integer or boolean) is kept. Upscaling, HDR, UnifiedWater and
     # Exponential Height Fog are deliberately absent so they stay as they are.
     if cs and isinstance(cs_data, dict):
         for (section, key), value in CS_FEATURE_SETTINGS.items():
             block = cs_data.get(section)
             if not isinstance(block, dict) or key not in block:
-                notes.append(f"Community Shaders {section}/{key} missing from SettingsUser.json; skipped")
-                continue
+                raise ValueError(f"Community Shaders {section}/{key} missing from SettingsUser.json; "
+                                 "tune cannot set owned keys")
             old = block[key]
             new = bool(value) if isinstance(old, bool) else value
             cs_entries.append({"section": section, "key": key, "old": old, "new": new})
             if old != new or type(old) is not type(new):
                 block[key] = new
+        # Effects11 reads enbseries\enbeffect.fx even without an ENB preset and logs [E] errors.
+        # CS 1.9.1 keys a boot-disabled feature by its short name under "Disable at Boot"
+        # (src/State.cpp:423-428, Effects11.h GetShortName "Effects11"), so set that bool true.
+        boot = cs_data.get("Disable at Boot", {})
+        if not isinstance(boot, dict):
+            raise ValueError("Community Shaders 'Disable at Boot' is not an object in SettingsUser.json")
+        old = boot.get("Effects11")
+        cs_entries.append({"section": "Disable at Boot", "key": "Effects11", "old": old, "new": True})
+        if old is not True:
+            boot["Effects11"] = True
+            cs_data["Disable at Boot"] = boot
     if cs_entries:
         if any(entry["old"] != entry["new"] or type(entry["old"]) is not type(entry["new"])
                for entry in cs_entries):

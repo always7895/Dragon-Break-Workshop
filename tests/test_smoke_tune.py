@@ -145,7 +145,12 @@ class TuneSmoke(FakeMO2, unittest.TestCase):
         self.lower_custom.write_text("[Render]\nFramerateLimit=55\n", encoding="utf-8")
         self.cs.write_text(json.dumps({"Upscaling": {"upscaleMethod": 2, "qualityMode": 1,
             "frameGenerationMode": 0, "frameLimitMode": 1, "reflexLowLatencyMode": True,
-            "frameGenerationAllowInMenus": True}, "other": {"untouched": True}}, indent=2), encoding="utf-8")
+            "frameGenerationAllowInMenus": True, "frameGenerationForceEnable": 0,
+            "reflexLowLatencyBoost": False, "reflexUseFPSLimit": False, "presetDLSS": 0,
+            "sharpnessEnabledDLSS": False},
+            "Image Based Lighting": {"EnableIBL": 1}, "Extended Materials": {"EnableTerrain": 1},
+            "Screen Space Shadows": {"SampleCount": 3},
+            "other": {"untouched": True}}, indent=2), encoding="utf-8")
         modops.write_text(self.ctx.profile_dir / "modlist.txt", "+High\n+Low\n+Engine\n+Display\n+Shaders\n")
         self.hardware = {"width": 3840, "height": 2160, "refresh_hz": 240, "vrr": None,
                          "gpu": "NVIDIA GeForce RTX 5090", "vram_mib": 32607,
@@ -211,18 +216,46 @@ class TuneSmoke(FakeMO2, unittest.TestCase):
                           report["framerate_limit"]))
 
     def test_nested_upscaling_name_does_not_shadow_top_level(self):
-        data = {"Disable at Boot": {"Upscaling": False, "Other": "繁體"},
-                "Upscaling": {"frameGenerationMode": 0, "qualityMode": 1, "upscaleMethod": 2}}
+        data = json.loads(self.cs.read_text(encoding="utf-8"))
+        data["Disable at Boot"] = {"Upscaling": False, "Other": "繁體"}
         self.cs.write_text(json.dumps(data, indent=1, ensure_ascii=False), encoding="utf-8")
         tune(self.ctx, hardware=self.hardware)
         updated = json.loads(self.cs.read_text(encoding="utf-8"))
-        self.assertEqual(data["Disable at Boot"], updated["Disable at Boot"])
-        self.assertEqual({"frameGenerationMode": 1, "qualityMode": 0, "upscaleMethod": 3},
-                         updated["Upscaling"])
+        self.assertEqual({"Upscaling": False, "Other": "繁體", "Effects11": True}, updated["Disable at Boot"])
+        self.assertEqual((3, 0, 1), (updated["Upscaling"]["upscaleMethod"], updated["Upscaling"]["qualityMode"],
+                                     updated["Upscaling"]["frameGenerationMode"]))
         self.assertIn("繁體", self.cs.read_text(encoding="utf-8"))
 
+    def test_effects11_disabled_at_boot_is_set_and_idempotent(self):
+        data = json.loads(self.cs.read_text(encoding="utf-8"))
+        data["Disable at Boot"] = {"UnifiedWater": True, "Effects11": False}
+        self.cs.write_text(json.dumps(data, indent=1), encoding="utf-8")
+        result = tune(self.ctx, hardware=self.hardware)
+        boot = json.loads(self.cs.read_text())["Disable at Boot"]
+        self.assertEqual({"UnifiedWater": True, "Effects11": True}, boot)
+        self.assertIn(("Disable at Boot", "Effects11", False, True),
+                      [(c["section"], c["key"], c["old"], c["new"]) for c in result["changes"]
+                       if c["key"] == "Effects11"])
+        again = tune(self.ctx, hardware=self.hardware)
+        self.assertEqual([], [c for c in again["changes"] if c["key"] == "Effects11"])
+        self.assertEqual(boot, json.loads(self.cs.read_text())["Disable at Boot"])
+
+    def test_effects11_added_when_block_absent_and_non_object_fails(self):
+        self.assertNotIn("Disable at Boot", json.loads(self.cs.read_text()))
+        tune(self.ctx, hardware=self.hardware)
+        self.assertEqual({"Effects11": True}, json.loads(self.cs.read_text())["Disable at Boot"])
+        data = json.loads(self.cs.read_text())
+        data["Disable at Boot"] = ["not", "an", "object"]
+        self.cs.write_text(json.dumps(data), encoding="utf-8")
+        before = self.cs.read_bytes()
+        with self.assertRaisesRegex(ValueError, "Disable at Boot' is not an object"):
+            tune(self.ctx, hardware=self.hardware)
+        self.assertEqual(before, self.cs.read_bytes())
+
     def test_missing_or_empty_upscaling_block_is_skipped(self):
-        for data in ({"Disable at Boot": {"Upscaling": False}}, {"Upscaling": {}}):
+        features = json.loads(self.cs.read_text())
+        features = {key: features[key] for key in ("Image Based Lighting", "Extended Materials", "Screen Space Shadows")}
+        for data in ({"Disable at Boot": {"Upscaling": False}, **features}, {"Upscaling": {}, **features}):
             with self.subTest(data=data):
                 self.cs.write_text(json.dumps(data), encoding="utf-8")
                 old = self.cs.read_bytes()
@@ -232,12 +265,14 @@ class TuneSmoke(FakeMO2, unittest.TestCase):
                 self.assertEqual(old, self.cs.read_bytes())
 
     def test_unknown_refresh_preserves_cs_and_frame_limit_even_with_override(self):
-        before_cs = self.cs.read_bytes()
+        before_upscale = json.loads(self.cs.read_text())["Upscaling"]
         report = tune(self.ctx, hardware=dict(self.hardware, refresh_hz=None), fps=90)
         self.assertIsNone(report["framerate_limit"])
         self.assertIsNone(report["frame_generation"])
         self.assertTrue(any("refresh unknown" in note for note in report["notes"]))
-        self.assertEqual(before_cs, self.cs.read_bytes())
+        after = json.loads(self.cs.read_text())
+        self.assertEqual(before_upscale, after["Upscaling"])
+        self.assertIs(True, after["Disable at Boot"]["Effects11"])
         self.assertIn(b"FramerateLimit=237", self.custom.read_bytes())
 
     def test_no_fg_60hz_and_vrr_caps_when_shaders_missing(self):
@@ -390,9 +425,107 @@ class TuneSmoke(FakeMO2, unittest.TestCase):
         data.update({"Image Based Lighting": {"EnableIBL": False}, "Extended Materials": {"EnableTerrain": False}})
         self.cs.write_text(json.dumps(data, indent=1), encoding="utf-8")
         snapped = []
-        result = tune(self.ctx, hardware=self.hardware, snapshot_fn=lambda paths: snapped.extend(paths) or self.base)
+        tune(self.ctx, hardware=self.hardware, snapshot_fn=lambda paths: snapped.extend(paths) or self.base)
         cs = json.loads(self.cs.read_text())
         self.assertIs(True, cs["Image Based Lighting"]["EnableIBL"])
         self.assertIs(True, cs["Extended Materials"]["EnableTerrain"])
         self.assertIn(self.cs, snapped)
-        self.assertTrue(any("Screen Space Shadows/SampleCount missing" in n for n in result["notes"]))
+
+    def test_missing_owned_feature_key_fails_tune_without_writes(self):
+        data = json.loads(self.cs.read_text())
+        del data["Screen Space Shadows"]["SampleCount"]
+        self.cs.write_text(json.dumps(data, indent=1), encoding="utf-8")
+        before = {p: p.read_bytes() for p in (self.cs, self.custom, self.base_display, self.engine)}
+        with self.assertRaisesRegex(ValueError, "Screen Space Shadows/SampleCount missing"):
+            tune(self.ctx, hardware=self.hardware)
+        self.assertEqual(before, {p: p.read_bytes() for p in before})
+        self.assertFalse((self.ctx.profile_dir / "modops-tune.json").exists())
+
+    def test_missing_owned_upscaling_key_fails_tune(self):
+        data = json.loads(self.cs.read_text())
+        del data["Upscaling"]["presetDLSS"]
+        self.cs.write_text(json.dumps(data, indent=1), encoding="utf-8")
+        before = self.cs.read_bytes()
+        with self.assertRaisesRegex(ValueError, "Upscaling keys missing.*presetDLSS"):
+            tune(self.ctx, hardware=self.hardware)
+        self.assertEqual(before, self.cs.read_bytes())
+
+    def test_dlaa_values_written_only_on_rtx(self):
+        # Pinned source: doodlum/skyrim-community-shaders dd2677fc4020db1da91b39cebef3dbfbe8913983.
+        # UpscaleMethod kDLSS = 3 and qualityMode 0 selects DLAA in the DLSS preset list.
+        tune(self.ctx, hardware=self.hardware)
+        settings = json.loads(self.cs.read_text())["Upscaling"]
+        self.assertEqual((3, 0), (settings["upscaleMethod"], settings["qualityMode"]))
+        data = json.loads(self.cs.read_text())
+        data["Upscaling"].update(upscaleMethod=2, qualityMode=1)
+        self.cs.write_text(json.dumps(data, indent=1), encoding="utf-8")
+        tune(self.ctx, hardware=dict(self.hardware, gpu="AMD Radeon RX 7900 XTX"))
+        settings = json.loads(self.cs.read_text())["Upscaling"]
+        self.assertEqual((2, 1), (settings["upscaleMethod"], settings["qualityMode"]))
+
+    def test_proxy_not_found_passes(self):
+        report = modops_stability.dxgi_proxy_report(self.ctx)
+        self.assertEqual(("PASS", [], []), (report["status"], report["found"], report["unknown"]))
+        tune(self.ctx, hardware=self.hardware)
+
+    def test_unowned_game_root_proxy_fails_tune(self):
+        (self.game / "dxgi.dll").write_bytes(b"fake proxy")
+        report = modops_stability.dxgi_proxy_report(self.ctx)
+        self.assertEqual("FAIL", report["status"])
+        self.assertEqual([("dxgi.dll", "game_root", None)],
+                         [(r["proxy"], r["location"], r["owner"]) for r in report["unknown"]])
+        with self.assertRaisesRegex(ValueError, "game-root DXGI/D3D proxy .*dxgi.dll .*PROXY_ALLOWLIST"):
+            tune(self.ctx, hardware=self.hardware)
+
+    def test_mod_and_overwrite_proxies_are_report_only(self):
+        for root, owner in ((self.mo2 / "mods" / "ReShade", "ReShade"), (self.mo2 / "overwrite", "overwrite")):
+            with self.subTest(owner=owner):
+                root.mkdir(parents=True, exist_ok=True)
+                (root / "d3d11.dll").write_bytes(b"fake proxy")
+                if owner == "ReShade":
+                    profile = self.ctx.profile_dir / "modlist.txt"
+                    profile.write_text("+ReShade\n" + profile.read_text(encoding="utf-8"), encoding="utf-8")
+                report = modops_stability.dxgi_proxy_report(self.ctx)
+                self.assertEqual("PASS", report["status"])
+                self.assertEqual([owner], [r["owner"] for r in report["found"]])
+                tune(self.ctx, hardware=self.hardware)
+                (root / "d3d11.dll").unlink()
+
+    def test_game_root_copy_owned_by_allowlisted_mod_by_sha256(self):
+        mod = self.mo2 / "mods" / "ReShade"
+        mod.mkdir(parents=True)
+        (mod / "dxgi.dll").write_bytes(b"fake proxy")
+        profile = self.ctx.profile_dir / "modlist.txt"
+        profile.write_text("+ReShade\n" + profile.read_text(encoding="utf-8"), encoding="utf-8")
+        with mock.patch.dict(modops_stability.PROXY_ALLOWLIST, {"reshade": "test allowlist"}, clear=True):
+            (self.game / "dxgi.dll").write_bytes(b"fake proxy")
+            report = modops_stability.dxgi_proxy_report(self.ctx)
+            self.assertEqual("PASS", report["status"])
+            game = [r for r in report["found"] if r["location"] == "game_root"]
+            self.assertEqual([("ReShade", True)], [(r["owner"], r["allowed"]) for r in game])
+            tune(self.ctx, hardware=self.hardware)
+            # Same name, different bytes: not the mod's file, so unowned again.
+            (self.game / "dxgi.dll").write_bytes(b"other proxy")
+            with self.assertRaisesRegex(ValueError, "game-root DXGI/D3D proxy"):
+                tune(self.ctx, hardware=self.hardware)
+
+    def test_root_receipt_sha_owns_game_root_copy(self):
+        (self.game / "dxgi.dll").write_bytes(b"deployed by modops")
+        digest = modops_stability._modops().sha256(self.game / "dxgi.dll")
+        report = modops_stability.dxgi_proxy_report(self.ctx, root_receipt={"dxgi.dll": digest})
+        self.assertEqual("PASS", report["status"])
+        self.assertEqual("root-receipt", report["found"][0]["owner"])
+        report = modops_stability.dxgi_proxy_report(self.ctx, root_receipt={"dxgi.dll": "0" * 64})
+        self.assertEqual("FAIL", report["status"])
+
+    def test_streamline_and_dlss_dlls_are_not_flagged(self):
+        names = ("nvngx_dlss.dll", "sl.dlss.dll", "sl.interposer.dll", "sl.common.dll",
+                 "sl.reflex.dll", "sl.pcl.dll", "nvngx_dlssg.dll")
+        mod = self.mo2 / "mods" / "CommunityShaders"
+        mod.mkdir(parents=True)
+        for name in names:
+            (self.game / name).write_bytes(b"streamline or dlss")
+            (mod / name).write_bytes(b"streamline or dlss")
+        report = modops_stability.dxgi_proxy_report(self.ctx)
+        self.assertEqual(("PASS", [], []), (report["status"], report["found"], report["unknown"]))
+        tune(self.ctx, hardware=self.hardware)

@@ -388,9 +388,85 @@ def rollback_fresh_outputs(ctx, reason):
     return done
 
 
-def lod_fingerprint(ctx):
-    """LOD-relevant load order: output mods excluded so a finished run stays current."""
-    return plugin_fingerprint(ctx, skip=lambda name: bool(OUTPUT_RE.match(name)))
+# Plugins whose content cannot change LOD geometry: CHT fill and lstring repair only touch strings
+# (a post-LOD fill pass covers names). The conflict patch and Cleaned Plugins overlay are NOT listed.
+LOD_STRING_ONLY_RE = re.compile(r"(?i)^modops - cht (fill|lstring repair)")
+_LOD_SHA_CACHE = {}
+
+
+def _cached_sha(path, cache):
+    """sha256 of a file, cached by path, size and mtime_ns in `cache`."""
+    stat = os.stat(path)
+    row = cache.get(str(path))
+    if row and row[0] == stat.st_size and row[1] == stat.st_mtime_ns:
+        return row[2]
+    digest = hashlib.sha256(Path(path).read_bytes()).hexdigest()
+    cache[str(path)] = [stat.st_size, stat.st_mtime_ns, digest]
+    return digest
+
+
+def lod_skipped(name):
+    return bool(OUTPUT_RE.match(name)) or bool(LOD_STRING_ONLY_RE.match(name))
+
+
+CONFLICT_PATCH_MOD = "ModOps - Conflict Patch"
+LOD_OUTPUT_PLUGIN_NAMES = ("dyndolod.esp", "dyndolod.esm", "occlusion.esp")
+
+
+def _patch_rows(ctx, mod, plugins, cache):
+    """Rows of the conflict patch. Its bytes include the DynDOLOD.esp and Occlusion.esp bases, so
+    hashing them would stale LOD after every LOD run; use the receipt's lod_fingerprint (patch inputs
+    without the LOD outputs) instead. A receipt without it falls back to the file bytes."""
+    receipt = read_state(ctx.mo2 / "mods" / mod / ".modops-generate.json")
+    value = receipt.get("lod_fingerprint") if isinstance(receipt, dict) else None
+    if isinstance(value, str) and value:
+        return [[mod, "patch-inputs", value]]
+    rows = []
+    for plugin in plugins:
+        try:
+            digest = _cached_sha(plugin, cache)
+        except OSError:
+            digest = "unreadable"
+        rows.append([mod, plugin.name, digest])
+    return rows
+
+
+def _active_plugin_rows(ctx, output_plugins):
+    """Active plugins.txt names in order, without LOD outputs and string-only CHT plugins."""
+    try:
+        from modops_conflicts import read_plugin_list
+        names = read_plugin_list(Path(ctx.profile_dir) / "plugins.txt", active_only=True)
+    except (OSError, ValueError, ImportError):
+        return []
+    return [n for n in names if n.casefold() not in output_plugins and not LOD_STRING_ONLY_RE.match(n)
+            and n.casefold() not in LOD_OUTPUT_PLUGIN_NAMES]
+
+
+def lod_fingerprint(ctx, cache=None):
+    """LOD-relevant load order by content: mod, plugin name and sha256 of every plugin that feeds LOD,
+    then the active plugins.txt rows in order.
+
+    Output mods and the string-only CHT plugins are excluded so a finished run stays current and a
+    translation change does not force LOD regeneration; a same-size content change does stale it."""
+    cache = _LOD_SHA_CACHE if cache is None else cache
+    rows, output_plugins = [], set()
+    for mod in enabled_mods(ctx.profile_dir):
+        plugins = _plugins(ctx.mo2 / "mods" / mod)
+        if lod_skipped(mod):
+            if OUTPUT_RE.match(mod):
+                output_plugins.update(p.name.casefold() for p in plugins)
+            continue
+        if mod.casefold().startswith(CONFLICT_PATCH_MOD.casefold()):
+            rows.extend(_patch_rows(ctx, mod, plugins, cache))
+            continue
+        for plugin in plugins:
+            try:
+                digest = _cached_sha(plugin, cache)
+            except OSError:
+                digest = "unreadable"
+            rows.append([mod, plugin.name, digest])
+    rows.append(["plugins.txt", _active_plugin_rows(ctx, output_plugins)])
+    return sha256_text(rows)
 
 
 def resolve_output_mod(mods_dir: Path, base: str):

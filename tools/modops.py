@@ -5296,10 +5296,15 @@ def generate_conflict_patch(ctx, entries=None):
         hashes = {}
     before = json.dumps(hashes, sort_keys=True)
     fingerprint = cp.fingerprint(order, visible, masterlist_sha, switch is not False, cache=hashes)
+    # E2: LOD staleness uses the patch inputs without the LOD outputs (a copy keeps the cache whole).
+    lod_fp = cp.lod_input_fingerprint(order, visible, masterlist_sha, switch is not False, cache=dict(hashes))
     if json.dumps(hashes, sort_keys=True) != before:
         write_json(cache_file, hashes)
     listed = [p for p in receipt.get("plugins", []) if isinstance(p, str)]
     if receipt.get("fingerprint") == fingerprint:
+        if receipt.get("lod_fingerprint") != lod_fp and output.is_dir():
+            receipt["lod_fingerprint"] = lod_fp
+            write_json(output / cp.RECEIPT_NAME, receipt)
         files = receipt.get("files", {})
         if listed and all((output / p).is_file() and sha256(output / p) == files.get(p) for p in listed):
             _conflict_patch_rows(ctx, listed)
@@ -5327,7 +5332,8 @@ def generate_conflict_patch(ctx, entries=None):
             _rmtree(output)
         output.mkdir(parents=True)
         write_json(output / cp.RECEIPT_NAME, {"schema": cp.RECEIPT_SCHEMA, "mod": cp.MOD_NAME,
-                                              "fingerprint": fingerprint, "plugins": [], "files": {},
+                                              "fingerprint": fingerprint, "lod_fingerprint": lod_fp,
+                                              "plugins": [], "files": {},
                                               "records": 0, "summary": summary})
         write_json(ctx.profile_dir / "modops-conflict-patch.json", summary)
         _conflict_patch_rows(ctx, [])
@@ -5346,7 +5352,8 @@ def generate_conflict_patch(ctx, entries=None):
     names_out = [name for name, _d, _i in data_parts]
     records = sum(info["records"] for _n, _d, info in data_parts)
     write_json(output / cp.RECEIPT_NAME, {"schema": cp.RECEIPT_SCHEMA, "mod": cp.MOD_NAME,
-                                          "fingerprint": fingerprint, "plugins": names_out,
+                                          "fingerprint": fingerprint, "lod_fingerprint": lod_fp,
+                                          "plugins": names_out,
                                           "files": {n: sha256(output / n) for n in names_out},
                                           "records": records, "summary": summary})
     _conflict_patch_rows(ctx, names_out)

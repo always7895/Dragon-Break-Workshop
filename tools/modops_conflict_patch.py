@@ -1464,7 +1464,17 @@ def rules_digest():
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()
 
 
-def fingerprint(order, visible, masterlist_sha=None, switch=True, cache=None):
+# Plugins the LOD tools generate. The patch takes them as bases, so a patch rebuilt only because of
+# them must not stale LOD again (E2): lod_input_fingerprint leaves them out.
+LOD_OUTPUT_PLUGINS = frozenset(("dyndolod.esp", "dyndolod.esm", "occlusion.esp"))
+
+
+def lod_input_fingerprint(order, visible, masterlist_sha=None, switch=True, cache=None):
+    """fingerprint() without the LOD output plugins (DynDOLOD.esp, Occlusion.esp, ...)."""
+    return fingerprint(order, visible, masterlist_sha, switch, cache, skip_names=LOD_OUTPUT_PLUGINS)
+
+
+def fingerprint(order, visible, masterlist_sha=None, switch=True, cache=None, skip_names=()):
     """Digest of everything the patch depends on: the masterlist sha256, the active plugins with
     their sha256 (`cache` maps path -> [size, mtime_ns, sha256]), the rules and TAG_FACTS version
     and the scale switch. Every "ModOps - *" output is excluded (the patch's own fill, Face Forward,
@@ -1473,7 +1483,7 @@ def fingerprint(order, visible, masterlist_sha=None, switch=True, cache=None):
     for name in order:
         key = str(name).casefold()
         item = visible.get(key)
-        if item is None or key.startswith("modops - "):
+        if item is None or key.startswith("modops - ") or key in skip_names:
             continue
         used.add(str(item["path"]))
         rows.append([name, lv._plugin_sha(item["path"], cache)])

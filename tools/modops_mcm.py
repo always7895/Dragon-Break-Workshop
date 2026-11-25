@@ -661,3 +661,175 @@ def apply(mo2_dir, profile_dir, presets, dry_run=False, *, snapshot_dir=None):
     print(f"[mcm] {'would write' if dry_run else 'wrote'} into {folder} "
           f"(receipt {report['receipt']}, in profile: {in_profile})")
     return report
+
+
+PRESETS_FILE = Path(__file__).resolve().parent.parent / "config" / "mcm-presets.json"
+
+
+def _load_presets(presets=None):
+    if presets is None:
+        presets = json.loads(PRESETS_FILE.read_text(encoding="utf-8"))
+    _validate(presets)
+    return presets
+
+
+def _expected_pairs(mods_dir: Path, enabled, pid, sections):
+    """Canonical (section, key, value) triples that apply() would write for one preset.
+
+    Read-only: mirrors the defaults lookup of _plan_preset without choosing a provider.
+    Returns (source, applied, skipped) or (None, None, None) when the preset is not applicable.
+    Raises MCMPresetError on unreadable defaults, duplicate keys or unrenderable values.
+    """
+    source_mod, defaults = _defaults(mods_dir, enabled, pid)
+    if defaults is None:
+        btps_installed = pid == "BetterThirdPersonSelection" and any(
+            _find(mods_dir / name, ("BetterThirdPersonSelection.esp",)) for name in enabled)
+        raw = _bundled_defaults(pid, sections) if btps_installed else None
+        if raw is None:
+            return None, None, None
+        source = f"bundled:config/mcm-bundled-schemas.json#{pid}"
+    else:
+        raw = defaults.read_bytes()
+        source = f"mods/{source_mod}/MCM/Config/{pid}/settings.ini"
+    try:
+        parser = configparser.ConfigParser(interpolation=None, strict=False, delimiters=("=",))
+        parser.optionxform = str
+        parser.read_string(raw.decode("utf-8-sig", errors="replace"))
+    except configparser.Error as exc:
+        raise MCMPresetError(f"{pid}: unreadable defaults: {exc}") from exc
+    index = _index(parser)
+    applied, skipped, seen = [], [], set()
+    for section, pairs in sections.items():
+        found = index.get(section.casefold())
+        for key, value in pairs.items():
+            if found is None:
+                skipped.append(f"{section}.{key} (unknown section)")
+                continue
+            canon_section, keys = found
+            canon_key = keys.get(key.casefold())
+            if canon_key is None:
+                skipped.append(f"{section}.{key} (unknown key)")
+                continue
+            if (canon_section, canon_key) in seen:
+                raise MCMPresetError(f"{pid}: duplicate key {section}.{key}")
+            seen.add((canon_section, canon_key))
+            applied.append((canon_section, canon_key, _render(value)))
+    return source, applied, skipped
+
+
+def _same_value(expected: str, actual: str) -> bool:
+    """Exact text match, or numeric equality when both sides parse as numbers (1.5 == 1.500000)."""
+    if actual == expected:
+        return True
+    try:
+        return float(expected) == float(actual)
+    except (TypeError, ValueError):
+        return False
+
+
+def verify_applied(ctx, presets=None):
+    """Read-only check that the VFS-winning MCM/Settings/<id>.ini carries every preset value.
+
+    Run after the game has closed. The winner is the same provider apply() uses: Overwrite
+    first, then the enabled mods in modlist order. A preset key the defaults do not define
+    is a FAIL, as apply() reports it (the key is also listed under "skipped_keys"). A provider
+    declared in __policy__.intentional_owners is listed under "intentional_owner" and not
+    compared, as apply() does, unless the overlay itself is the winner. Returns a dict with
+    "status" set to PASS or FAIL and "differences" listing each mismatch, missing key or error.
+    """
+    presets = _load_presets(presets)
+    mo2, profile = Path(ctx.mo2), Path(ctx.profile_dir)
+    mods_dir = mo2 / "mods"
+    everything = enabled_mods(profile)
+    enabled = [n for n in everything if n.casefold() != MOD_NAME.casefold()]
+    _required, intentional_owners = _policy(presets)
+    result = {"status": "FAIL", "checked": [], "not_applicable": [], "differences": [],
+              "skipped_keys": {}, "intentional_owner": []}
+    for pid, sections in presets.items():
+        if pid == "__policy__":
+            continue
+        try:
+            source, applied, skipped = _expected_pairs(mods_dir, enabled, pid, sections)
+        except (OSError, MCMPresetError) as exc:
+            result["differences"].append(f"{pid}: defaults unreadable: {exc}")
+            continue
+        if source is None:
+            result["not_applicable"].append(pid)
+            continue
+        if skipped:
+            result["skipped_keys"][pid] = skipped
+            result["differences"].extend(
+                f"{pid} {item}: not defined by {source}" for item in skipped)
+        if not applied:
+            result["differences"].append(f"{pid}: no valid preset keys")
+            continue
+        provider, path = _provider(mo2, mods_dir, everything, pid)
+        if path is None:
+            result["differences"].append(f"{pid}: no MCM/Settings/{pid}.ini provider")
+            continue
+        owners = {str(n).casefold() for n in intentional_owners.get(pid, ())}
+        if provider.casefold() != MOD_NAME.casefold() and provider.casefold() in owners:
+            # apply() records a declared UI owner as intentional; its values are not enforced.
+            result["intentional_owner"].append({"preset": pid, "provider": provider,
+                                                "path": str(path)})
+            continue
+        try:
+            actual = _written_pairs(path.read_bytes())
+        except (OSError, MCMPresetError) as exc:
+            result["differences"].append(f"{pid}: {path} unreadable: {exc}")
+            continue
+        index = {s.casefold(): {k.casefold(): v for k, v in keys.items()}
+                 for s, keys in actual.items()}
+        for section, key, value in applied:
+            seen = index.get(section.casefold(), {}).get(key.casefold())
+            if seen is None:
+                result["differences"].append(
+                    f"{pid} {section}.{key}: missing key in {provider} {path}")
+            elif not _same_value(value, seen):
+                result["differences"].append(
+                    f"{pid} {section}.{key}: expected {value!r}, got {seen!r} in {provider} {path}")
+        result["checked"].append({"preset": pid, "provider": provider,
+                                  "path": str(path), "source": source,
+                                  "keys": len(applied)})
+    verified = result["checked"] or result["intentional_owner"]
+    if verified and not result["differences"]:
+        result["status"] = "PASS"
+    elif not verified and not result["differences"]:
+        result["differences"].append("no applicable preset to verify")
+    return result
+
+
+def mcm_coverage(ctx, presets=None):
+    """Report only: enabled mods with MCM/Config/<id>/settings.ini and no preset for that id.
+
+    Ids listed in __policy__.defaults_ok are reported under without_preset_ok with their reason;
+    any other id is reported under without_preset_unreviewed for the owner to decide.
+    """
+    presets = _load_presets(presets)
+    ok = {str(pid).casefold(): why
+          for pid, why in presets.get("__policy__", {}).get("defaults_ok", {}).items()}
+    known = {pid.casefold() for pid in presets if pid != "__policy__"}
+    mo2, profile = Path(ctx.mo2), Path(ctx.profile_dir)
+    mods_dir = mo2 / "mods"
+    rows, ok_rows, unreviewed = [], [], []
+    for name in enabled_mods(profile):
+        if name.casefold() == MOD_NAME.casefold():
+            continue
+        mcm = _child(mods_dir / name, "MCM")
+        config = _child(mcm, "Config") if mcm is not None else None
+        if config is None or not config.is_dir():
+            continue
+        ids = sorted(child.name for child in config.iterdir()
+                     if child.is_dir() and (child / "settings.ini").is_file())
+        if not ids:
+            continue
+        rows.append({"mod": name, "mcm_ids": ids})
+        for pid in ids:
+            if pid.casefold() in known:
+                continue
+            if pid.casefold() in ok:
+                ok_rows.append({"mod": name, "mcm_id": pid, "reason": ok[pid.casefold()]})
+            else:
+                unreviewed.append({"mod": name, "mcm_id": pid})
+    return {"mods_with_mcm": len(rows), "without_preset_ok": ok_rows,
+            "without_preset_unreviewed": unreviewed}
