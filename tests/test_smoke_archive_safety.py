@@ -1,3 +1,4 @@
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -77,13 +78,63 @@ class ArchiveSafetySmoke(unittest.TestCase):
                 self.assertFalse(self.out.exists())
 
     def test_aliases_and_file_directory_collisions(self):
-        for names in (['Foo/a', 'foo/b'], ['one', 'one/two'],
-                      ['x/a', 'x/A'], ['same', 'same']):
+        for names in (['one', 'one/two'], ['One', 'one/two'], ['x/a', 'x/A'],
+                      ['same', 'same'], ['Foo/a', 'foo/', 'Foo'], ['a', 'A/']):
             with self.subTest(names=names):
                 self.make_zip(names)
                 with self.assertRaises(modops.ModopsError):
                     modops.extract(self.archive, self.out)
                 self.assertFalse(self.out.exists())
+
+    def test_zip_case_variant_directories_merge_to_first_spelling(self):
+        self.make_zip(['Meshes/', 'Meshes/x.nif', 'meshes/y.nif', 'meshes/', 'Textures/a/b.dds',
+                       'textures/A/c.dds'])
+        modops.extract(self.archive, self.out)
+        self.assertEqual(['Meshes', 'Textures'], sorted(p.name for p in self.out.iterdir()))
+        self.assertEqual(['x.nif', 'y.nif'], sorted(p.name for p in (self.out / 'Meshes').iterdir()))
+        self.assertEqual({'b.dds', 'c.dds'},
+                         {p.name for p in (self.out / 'Textures' / 'a').iterdir()})
+
+    def run_fake_seven(self, members, staged):
+        seven = self.root / '7z.exe'
+        seven.touch()
+        archive = self.root / 'test.7z'
+        listing = self.seven_listing(members)
+
+        def run(command, **kwargs):
+            if command[1] == 'x':
+                stage = Path(next(a[2:] for a in command if a.startswith('-o')))
+                for name in staged:
+                    (stage / name).parent.mkdir(parents=True, exist_ok=True)
+                    (stage / name).write_bytes(b'content')
+                return SimpleNamespace(returncode=0, stdout='', stderr='')
+            return SimpleNamespace(returncode=0, stdout=listing, stderr='')
+
+        with mock.patch.object(modops.subprocess, 'run', side_effect=run):
+            modops.extract(archive, self.out, seven)
+
+    def test_seven_zip_case_variant_directories_merge(self):
+        members = ('Path = Meshes\\x.nif\nFolder = -\n\n'
+                   'Path = meshes\\y.nif\nFolder = -\n\n')
+        for staged in (['Meshes/x.nif', 'Meshes/y.nif'], ['meshes/x.nif', 'meshes/y.nif']):
+            with self.subTest(staged=staged):
+                self.run_fake_seven(members, staged)
+                self.assertEqual({'x.nif', 'y.nif'},
+                                 {p.name for p in next(self.out.iterdir()).iterdir()})
+                shutil.rmtree(self.out)
+
+    def test_seven_zip_case_variant_files_and_collisions_fail(self):
+        for members in ('Path = a\nFolder = -\n\nPath = A\nFolder = -\n\n',
+                        'Path = a\nFolder = -\n\nPath = A\\b\nFolder = -\n\n',
+                        'Path = d\\x\nFolder = -\n\nPath = D\\X\nFolder = -\n\n'):
+            with self.subTest(members=members), self.assertRaises(modops.ModopsError):
+                self.run_fake_seven(members, ['a'])
+            self.assertFalse(self.out.exists())
+
+    def test_seven_zip_output_mismatch_beyond_case_fails(self):
+        members = 'Path = Meshes\\x.nif\nFolder = -\n\n'
+        with self.assertRaises(modops.ModopsError):
+            self.run_fake_seven(members, ['Meshes/other.nif'])
 
     def test_backslash_zip_paths_and_directories(self):
         self.make_zip(['Data\\', 'Data\\Meshes\\', 'Data\\Meshes\\日本語-é-😀.nif',

@@ -663,6 +663,31 @@ def _preflight_paths(base, entries, *, overwrite=False):
                 raise ModopsError("archive path conflicts with existing file or directory")
 
 
+def _canonical_entries(entries):
+    """Reuse the first spelling of every directory part, as mod managers do.
+
+    File names keep their own spelling, so a file/directory collision or two
+    files differing only in case still fail in _preflight_paths."""
+    spelling, aligned, unique, dirs = {}, [], [], set()
+    for name, directory in entries:
+        parts = archive_member(name).split("/")
+        out = []
+        for index, part in enumerate(parts):
+            if index < len(parts) - 1 or directory:
+                key = "/".join(out + [part]).casefold()
+                out.append(spelling.setdefault(key, part))
+            else:
+                out.append(part)
+        name = "/".join(out)
+        aligned.append((name, directory))
+        if directory:
+            if name.casefold() in dirs:
+                continue
+            dirs.add(name.casefold())
+        unique.append((name, directory))
+    return aligned, unique
+
+
 # Adapted under MIT from Vhodnoylogin/MO2-ApI-Bridge,
 # src/main/plugin_mo2aibridge/archives.py at commit
 # d4e5bb0cdf7a799e591cc8628561ef0601abc467.
@@ -763,7 +788,9 @@ def extract(archive: Path, out: Path, seven_zip=None):
                     continue
                 entries.append((archive_member(name), directory))
                 infos.append(info)
-            _preflight_paths(out, entries)
+            aligned, unique = _canonical_entries(entries)
+            _preflight_paths(out, unique)
+            entries = aligned
             out.mkdir(parents=True, exist_ok=True)
             case_cache = {}
             for info, (name, directory) in zip(infos, entries):
@@ -786,6 +813,7 @@ def extract(archive: Path, out: Path, seven_zip=None):
     if listing.returncode:
         raise ModopsError(f"7-Zip listing failed for {archive.name}: {listing.stderr[-400:]}")
     entries = _seven_zip_members(listing.stdout)
+    entries = _canonical_entries(entries)[1]
     _preflight_paths(out, entries)
     with tempfile.TemporaryDirectory(prefix="modops-archive-") as temp:
         stage = Path(temp)
@@ -800,9 +828,11 @@ def extract(archive: Path, out: Path, seven_zip=None):
             if _is_link(p) or not p.resolve().is_relative_to(stage.resolve()):
                 raise ModopsError("archive extracted outside its staging directory")
             actual.append((p.relative_to(stage).as_posix(), p.is_dir()))
+        actual = _canonical_entries(actual)[1]
         _preflight_paths(stage, actual)
-        expected_files = {name for name, directory in entries if not directory}
-        if {name for name, directory in actual if not directory} != expected_files:
+        # On-disk spelling may differ from the listing (Windows merges directories).
+        expected_files = {name.casefold() for name, directory in entries if not directory}
+        if {name.casefold() for name, directory in actual if not directory} != expected_files:
             raise ModopsError("7-Zip output does not match its listing")
         _copy_payloads([(p, out / p.name) for p in stage.iterdir()], out)
 
