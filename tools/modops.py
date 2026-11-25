@@ -274,6 +274,7 @@ class Context:
         settings_path = Path(os.environ.get("MODOPS_LOCAL_SETTINGS", ROOT / "config" / "local-settings.json"))
         settings = load_json(settings_path) if settings_path.is_file() else {}
         self.local_settings = settings  # Shared with go's optional save/reload check.
+        self.browser = config_value("browser", "MODOPS_BROWSER", settings)
         self.mo2 = Path(args.mo2 or config_value("mo2_root", "MODOPS_MO2_ROOT", settings, r"E:\Modding\Skyrim\MO2"))
         game_data = config_value("game_data", "MODOPS_GAME_DATA", settings)
         game_root = args.game_root or config_value("game_root", "MODOPS_GAME_ROOT", settings)
@@ -2214,12 +2215,22 @@ def retain_in_cache(ctx: Context, entry: dict, archive: Path, digest: str):
         return None
 
 
-def open_click_page(page):
+def open_click_page(page, browser=None):
     """Open the Nexus click page on the owner's desktop; True once it has been tried."""
     opener = getattr(os, "startfile", None)
     if opener is None or os.environ.get("DBW_NO_OPEN_PAGES") == "1":
         return False
     print(f"[acquire] opening {page}; click each file, go continues automatically")
+    if browser:
+        exe = Path(str(browser))
+        if exe.is_absolute() and exe.suffix.lower() == ".exe" and exe.is_file():
+            with contextlib.suppress(OSError):
+                subprocess.Popen([str(browser), Path(page).resolve().as_uri()], shell=False,
+                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                 stderr=subprocess.DEVNULL, close_fds=True, creationflags=NO_WINDOW)
+                return True
+        else:
+            print(f"[acquire] WARNING: configured browser is not an existing absolute .exe path: {browser}; using the default browser")
     with contextlib.suppress(OSError):
         opener(str(page))
     return True
@@ -2408,7 +2419,7 @@ def resolve_nexus(ctx: Context, entries, wait_seconds=None, excluded=(), *,
             return {entry["name"]: resolved[key] for key, rows in pending.items() for entry in rows}
         if not opened:
             # Every wait that needs owner clicks (GUI, service, acquire-only) shows the page once.
-            opened = open_click_page(page)
+            opened = open_click_page(page, getattr(ctx, "browser", None))
         if deadline is not None and time.monotonic()>=deadline:
             if inventory_only:
                 return {entry["name"]: resolved[key]

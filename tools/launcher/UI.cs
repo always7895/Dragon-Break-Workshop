@@ -505,6 +505,10 @@ namespace DragonBreak { internal static class Look {
                 ? (string)configured : Path.Combine(settings.Mo2Root, "downloads");
             string path = Path.Combine(folder, "modops-nexus-click.html"); if (!File.Exists(path)) {
                 MessageBox.Show(this, L.Get("logMissing", settings.Language), "Dragon Break Workshop"); return; }
+            object browser; string exe = Environment.GetEnvironmentVariable("MODOPS_BROWSER");
+            if (String.IsNullOrWhiteSpace(exe) && local.TryGetValue("browser", out browser) && browser is string) exe = (string)browser;
+            if (!String.IsNullOrWhiteSpace(exe) && Regex.IsMatch(exe, @"^([A-Za-z]:\\|\\\\).+\.exe$", RegexOptions.IgnoreCase) && File.Exists(exe)) { try {
+                Process.Start(new ProcessStartInfo(exe, "\"" + new Uri(path).AbsoluteUri + "\"") { UseShellExecute = false }); return; } catch (Exception) { } }
             Process.Start(new ProcessStartInfo(path) { UseShellExecute = true }); } private void ToggleLog() {
             logHidden = !logHidden; logFrame.Visible = !logHidden; logSummary.Visible = logHidden;
             logSummary.Text = lastMessage.Length > 0 ? lastMessage : L.Get("empty", settings.Language);

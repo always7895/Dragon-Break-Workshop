@@ -17,7 +17,7 @@ This file replaces all earlier governance rules.
 - `tools/launcher/`: local C# 5 WinForms GUI, administrator manifest and offline build script.
 - `config/modlist-catalog.json`: 1,557-entry catalogue (tier 1500 is UNVERIFIED); `config/modops-rules.json`: FOMOD rules.
 - `config/cht-dictionary.json`, `config/mcm-presets.json`, `config/synthesis-*-lock.json`: data and pins.
-- `config/local-settings.json`: untracked paths and options (`lod_after_verify`, default true: false skips the post-verify LOD run); `README.md`/`docs/`: guidance; `tests/`: offline smoke tests.
+- `config/local-settings.json`: untracked paths and options (`lod_after_verify`, default true: false skips the post-verify LOD run; `browser`, optional absolute path of the browser that opens owner download pages, env `MODOPS_BROWSER`); `README.md`/`docs/`: guidance; `tests/`: offline smoke tests.
 
 ## Build and test
 ```powershell

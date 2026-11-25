@@ -303,8 +303,19 @@ class NativeOps:
         finally:
             kernel.CloseHandle(info.hProcess)
 
-    def open_page(self, path):
-        webbrowser.open(path.resolve().as_uri())
+    def open_page(self, path, browser=None):
+        uri = path.resolve().as_uri()
+        exe = Path(str(browser)) if browser else None
+        if exe and exe.is_absolute() and exe.suffix.lower() == ".exe" and exe.is_file():
+            try:
+                subprocess.Popen([str(browser), uri], shell=False, stdin=subprocess.DEVNULL,
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True)
+                return
+            except OSError:
+                pass
+        elif browser:
+            print(f"WARNING: configured browser is not an existing absolute .exe path: {browser}; using the default browser")
+        webbrowser.open(uri)
 
 
 def _regular(path):
@@ -713,7 +724,8 @@ def main(argv=None):
             except OwnerDownloadsRequired as pending:
                 print(f"[bootstrap] Owner download required: {pending.page}", flush=True)
                 if not opened:
-                    bootstrap.ops.open_page(pending.page)
+                    configured = os.environ.get("MODOPS_BROWSER") or (getattr(bootstrap, "settings", None) or {}).get("browser")
+                    bootstrap.ops.open_page(pending.page, configured if isinstance(configured, str) else None)
                     opened = True
                 while time.monotonic() < deadline:
                     if all(bootstrap.find_archive(name) for name in pending.missing):
