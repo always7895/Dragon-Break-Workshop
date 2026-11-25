@@ -273,7 +273,7 @@ def _replay_archive(ctx, row, rules, archive, seven_zip, *, expected_fomod,
         if expected_fomod:
             if len(configs) != 1:
                 raise ValueError("expected exactly one FOMOD ModuleConfig.xml")
-            doc = ET.parse(configs[0]).getroot()
+            doc = modops.read_fomod_xml(configs[0])
             if doc.tag != "config":
                 raise ValueError("unsupported FOMOD ModuleConfig root")
             for group in doc.findall(".//optionalFileGroups/group"):

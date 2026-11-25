@@ -1099,6 +1099,40 @@ def _choice_provides(choice, root, wanted):
     return False
 
 
+_XML_DECL = re.compile(r"^\s*<\?xml[^>]*?\?>", re.I)
+_XML_DECL_ENC = re.compile(r"""\s+encoding\s*=\s*(?:"([^"]*)"|'([^']*)')""", re.I)
+
+
+def read_fomod_xml(path: Path):
+    """Parse FOMOD XML by its real encoding; mod managers ignore a wrong declaration."""
+    raw = Path(path).read_bytes()
+    if raw.startswith(b"\xef\xbb\xbf"):
+        text = raw[3:].decode("utf-8", "replace")
+    elif raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+        text = raw.decode("utf-16", "replace")
+    elif b"\x00" in raw[:256]:
+        text = raw.decode("utf-16-le" if raw[1:2] == b"\x00" else "utf-16-be", "replace")
+    else:
+        try:
+            text = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            head = _XML_DECL.match(raw[:512].decode("ascii", "ignore"))
+            declared = _XML_DECL_ENC.search(head.group(0)) if head else None
+            name = (declared.group(1) or declared.group(2)) if declared else ""
+            try:
+                text = raw.decode(name or "cp1252")
+            except (LookupError, UnicodeDecodeError):
+                text = raw.decode("cp1252", "replace")
+    text = text.lstrip("\ufeff")
+    head = _XML_DECL.match(text)
+    if head:
+        text = _XML_DECL_ENC.sub("", head.group(0)) + text[head.end():]
+    try:
+        return ET.fromstring(text)
+    except ET.ParseError as exc:
+        raise ModopsError(f"{Path(path).name}: invalid FOMOD XML: {exc}") from exc
+
+
 def assemble_fomod(extracted: Path, target: Path, rules: dict, entry: dict, active_file=None):
     root = normalize_root(extracted)
     configs = [p for p in root.rglob("ModuleConfig.xml")
@@ -1141,7 +1175,7 @@ def assemble_fomod(extracted: Path, target: Path, rules: dict, entry: dict, acti
         return []
     if len(configs) != 1:
         raise ModopsError("multiple FOMOD manifests; cannot choose automatically")
-    doc = ET.parse(configs[0]).getroot()
+    doc = read_fomod_xml(configs[0])
     root = configs[0].parent.parent
     answers = []
     # Same effective choices/preferences are saved in the install receipt;
