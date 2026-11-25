@@ -47,7 +47,7 @@ class StaleCHTHarvestTests(FakeMO2, unittest.TestCase):
         self.mod("Base (CHT)", {PLUGIN: self.plugin(
             self.weap(0x800, FULL="鐵劍"),
             self.weap(0x801, FULL="門"), self.weap(0x802, FULL="大門"),
-            self.weap(0x803, FULL="高級封印"),
+            self.weap(0x803, FULL="高级封印"),
             self.weap(0x804, FULL="舊版文字", DESC="治療點數"),
             self.weap(0x806, FULL="只存在於舊版"))})
         self.profile(["Base", "Base (CHT)"], [PLUGIN])
@@ -58,9 +58,9 @@ class StaleCHTHarvestTests(FakeMO2, unittest.TestCase):
         return path
 
     def test_taiwan_idiom_target_is_converted_not_dropped(self):
-        # "高級" is Traditional characters but Mainland wording: Taiwan usage is "高階".
-        self.assertEqual("高階封印", tr._s2twp_output("高級封印"))
-        self.assertEqual("CHS", tr.classify_source("高級封印"))
+        # "高级" is Simplified wording: Taiwan usage is "高階".
+        self.assertEqual("高階封印", tr._s2twp_output("高级封印"))
+        self.assertEqual("CHS", tr.classify_source("高级封印"))
 
     def test_positional_harvest_is_by_formid_and_subrecord(self):
         self.stale_profile()

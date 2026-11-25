@@ -98,6 +98,9 @@ def _known_traditional_characters():
 SIMPLIFIED_ONLY = frozenset(
     s2twp.simplified_only_characters() - _known_traditional_characters())
 
+# Valid Traditional characters that, in mod text, are in practice Simplified spellings (建筑, 万分).
+_SOURCE_SIMPLIFIED_HINTS = frozenset("万筑")
+
 _TAG = re.compile(r"<[^>]*>|%[-+#0-9.]*[a-zA-Z%]|\$[A-Za-z_][A-Za-z0-9_]*|\{[0-9]+\}")
 
 
@@ -153,11 +156,11 @@ def _classify(text, *, source=False):
     for ch in script_text:
         if _is_cjk(ch):
             cjk = True
-            if ch in SIMPLIFIED_ONLY:
+            if ch in SIMPLIFIED_ONLY or (source and ch in _SOURCE_SIMPLIFIED_HINTS):
                 return "CHS"
     if cjk:
-        if source and _s2twp_output(text) != text:
-            return "CHS"
+        # Traditional-script text is CHT even when s2twp would rewrite it (that only
+        # over-converts names and Taiwan vocabulary); only SIMPLIFIED_ONLY characters mark CHS.
         return "CHT"
     plain = _TAG.sub(" ", text)
     ascii_letters = False
@@ -2015,6 +2018,16 @@ def _usable_fill_dictionary(sc, dictionary):
     return usable_dictionary(fallback)
 
 
+_GLUED_EDID = re.compile(r"^[A-Za-z][A-Za-z0-9_]{3,}(?=[\u4e00-\u9fff])")
+
+
+def broken_cht_copy(en, cht):
+    """A harvested CHT value that starts with an ASCII identifier glued to Chinese text (an EDID
+    from a broken copy, e.g. AudioTemplate奶牛) which the English source does not contain."""
+    match = _GLUED_EDID.match(cht)
+    return bool(match) and match.group(0).casefold() not in en.casefold()
+
+
 def harvest_dictionary(sc):
     """Consistent EN -> CHT pairs found wherever one source holds EN and another CHT for the same
     (FormID, subrecord, occurrence) or Interface key.
@@ -2036,7 +2049,9 @@ def harvest_dictionary(sc):
         stats[source + "_identifier_skipped"] += sum(1 for c, _ in items if c == "ID")
         for en in {t for c, t in items if c == "EN"}:
             for cht in chts:
-                if _placeholders(en) != _placeholders(cht):
+                if broken_cht_copy(en, cht):
+                    stats["broken_cht_skipped"] += 1
+                elif _placeholders(en) != _placeholders(cht):
                     stats["placeholder_mismatch"] += 1
                 else:
                     pairs[en][cht] += 1
@@ -3491,8 +3506,9 @@ def glossary_index(entries, limit_words=_MAX_TERM_WORDS, *,
     index = _GlossaryIndex()
     for en, cht in entries.items():
         words = _WORD.findall(en)
+        # A label that carries a format placeholder ("Master ({})") is not a name to enforce.
         if (0 < len(words) <= limit_words and len(en) <= 80
-                and en.strip() == en and
+                and en.strip() == en and "{" not in en and "{" not in cht and
                 glossary_term_value(en, cht, lowercase_words=lowercase_words,
                                     ambiguous_keys=blocked,
                                     mainland_terms=mainland_terms) is not None):

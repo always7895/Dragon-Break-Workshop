@@ -2224,17 +2224,41 @@ def string_files(plugin_path):
 LOD_OUTPUT_PLUGINS = frozenset(("dyndolod.esp", "dyndolod.esm", "occlusion.esp"))
 
 
-def lod_input_fingerprint(order, visible, masterlist_sha=None, switch=True, cache=None):
+def lod_input_fingerprint(order, visible, masterlist_sha=None, switch=True, cache=None,
+                          exclusions=None, tags=None):
     """fingerprint() without the LOD output plugins (DynDOLOD.esp, Occlusion.esp, ...)."""
-    return fingerprint(order, visible, masterlist_sha, switch, cache, skip_names=LOD_OUTPUT_PLUGINS)
+    return fingerprint(order, visible, masterlist_sha, switch, cache, skip_names=LOD_OUTPUT_PLUGINS,
+                       exclusions=exclusions, tags=tags)
 
 
-def fingerprint(order, visible, masterlist_sha=None, switch=True, cache=None, skip_names=()):
+MASTERLIST_STALE_DAYS = 180
+
+
+def masterlist_pin_info(pin, today=None):
+    """{"commit", "sha256", "pinned", "age_days", "stale"} of the LOOT masterlist pin (the pin's own
+    "pinned" date, ISO). Reported in the receipt and summary; never part of the fingerprint."""
+    import datetime
+    info = {"commit": pin.get("commit"), "sha256": pin.get("sha256"), "pinned": pin.get("pinned"),
+            "age_days": None, "stale": False}
+    try:
+        day = datetime.date.fromisoformat(str(pin.get("pinned")))
+        info["age_days"] = ((today or datetime.date.today()) - day).days
+        info["stale"] = info["age_days"] > MASTERLIST_STALE_DAYS
+    except ValueError:
+        pass
+    return info
+
+
+def fingerprint(order, visible, masterlist_sha=None, switch=True, cache=None, skip_names=(),
+                exclusions=None, tags=None):
     """Digest of everything the patch depends on: the masterlist sha256, the active plugins with
-    their sha256 (`cache` maps path -> [size, mtime_ns, sha256]), the rules and TAG_FACTS version
-    and the scale switch. Every "ModOps - *" output is excluded (the patch's own fill, Face Forward,
-    the lstring repair), so a rebuild of those never changes it."""
-    rows, used = [], set()
+    their sha256 (`cache` maps path -> [size, mtime_ns, sha256]) and the string tables beside them,
+    the rules, coverage tables, VERSION and vmad-fixes (rules_digest), the scale switch, the
+    exclusion set (`exclusions`: the generator-owned plugin names the analysis skips) and the Bash
+    Tags (`tags`: key -> tag set, the Tagger result; masterlist conditions read file facts, so they
+    can change without any plugin byte changing). Every "ModOps - *" output is excluded (the
+    patch's own fill, Face Forward, the lstring repair), so a rebuild of those never changes it."""
+    rows, used, tag_rows = [], set(), []
     for name in order:
         key = str(name).casefold()
         item = visible.get(key)
@@ -2242,6 +2266,8 @@ def fingerprint(order, visible, masterlist_sha=None, switch=True, cache=None, sk
             continue
         used.add(str(item["path"]))
         rows.append([name, lv._plugin_sha(item["path"], cache)])
+        if tags is not None:
+            tag_rows.append([key, sorted(tags(key))])
         # the string tables beside a plugin are inputs too: a localized base is written with its strings inline
         for table in string_files(item["path"]):
             used.add(str(table))
@@ -2250,5 +2276,6 @@ def fingerprint(order, visible, masterlist_sha=None, switch=True, cache=None, sk
         for stale in [k for k in cache if k not in used]:
             del cache[stale]
     blob = json.dumps({"rules": rules_digest(), "masterlist": masterlist_sha, "scale": bool(switch),
-                       "plugins": rows}, ensure_ascii=False)
+                       "plugins": rows, "exclusions": sorted(str(x).casefold() for x in exclusions or ()),
+                       "tags": tag_rows}, ensure_ascii=False)
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()

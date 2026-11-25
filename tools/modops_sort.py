@@ -232,25 +232,34 @@ def sort_mod_priority(selected, dependencies, rules=(), *, sealed_rules=None, na
 
 
 def pgpatcher_priority(names):
-    """Highest-first order with PGPatcher Output above every non-generated mod.
+    """Highest-first order of the generated outputs that must beat ordinary mods.
 
-    Its parallax/PBR patched NIFs are copies of winning meshes, so any mod above
-    it silently reverts them. Outputs that must still win stay above it in their
-    existing relative order: the CHT fill and lstring repair, MCM presets, First
-    Run, EasyNPC Output and the DynDOLOD, TexGen and xLODGen outputs.
-    Returns a new list; a list without PGPatcher Output is unchanged.
+    Tiers, highest first:
+    1. (only when PGPatcher Output is listed) outputs that must still win over
+       it, in their existing relative order: the CHT fill and lstring repair,
+       MCM presets, First Run, EasyNPC Output and the DynDOLOD, TexGen and
+       xLODGen outputs;
+    2. PGPatcher Output: its parallax/PBR patched NIFs are copies of winning
+       meshes, so any mod above it silently reverts them;
+    3. BodySlide Output and Pandora Output, directly below PGPatcher (its input
+       is the BodySlide build) and above every ordinary mod: a source mod above
+       them would shadow the rebuilt body meshes or the merged behaviours.
+    Returns a new list; a list without any of these outputs is unchanged.
     """
     names = list(names)
     pg = [n for n in names if n.casefold() == "pgpatcher output"]
-    if not pg:
+    built = [n for n in names if n.casefold() in ("bodyslide output", "pandora output")]
+    if not pg and not built:
         return names
-    keep = re.compile(
-        r"(?:modops - cht fill|modops - cht lstring repair|modops - mcm presets|"
-        r"modops - first run|easynpc output|(?:dyndolod|texgen|xlodgen terrain) output"
-        r"(?: - e\d+)?)\Z")
-    top = [n for n in names if keep.match(n.casefold())]
-    rest = [n for n in names if n not in top and n not in pg]
-    return top + pg + rest
+    top = []
+    if pg:
+        keep = re.compile(
+            r"(?:modops - cht fill|modops - cht lstring repair|modops - mcm presets|"
+            r"modops - first run|easynpc output|(?:dyndolod|texgen|xlodgen terrain) output"
+            r"(?: - e\d+)?)\Z")
+        top = [n for n in names if keep.match(n.casefold())]
+    rest = [n for n in names if n not in top and n not in pg and n not in built]
+    return top + pg + built + rest
 
 
 def sort_plugin_order(plugins, masters, rank=None):

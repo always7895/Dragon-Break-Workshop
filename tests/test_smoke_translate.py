@@ -2314,7 +2314,7 @@ class GapSmoke(FakeMO2, unittest.TestCase):
 
     def test_pipeline_localized_parent_refusal_keeps_chs_and_todo(self):
         dialog = record("DIAL", 0x800, [sub("FULL", z("Topic"))])
-        response = record("INFO", 0x801, [sub("NAM1", z("干部"))])
+        response = record("INFO", 0x801, [sub("NAM1", z("干部门"))])
         source = plugin_bytes([group("DIAL", dialog +
             group(struct.pack("<I", 0x800), response, 7))])
         localized_parent = plugin_bytes([group("DIAL", record(
@@ -2337,16 +2337,16 @@ class GapSmoke(FakeMO2, unittest.TestCase):
         self.assertEqual({"winning parent is localized": 1},
                          result["fill"]["skipped"]["by_reason"])
         entries = [entry for mod in todo["mods"] for entry in mod["entries"]]
-        self.assertEqual([("干部", "CHS")],
+        self.assertEqual([("干部门", "CHS")],
                          [(entry["text"], entry["class"]) for entry in entries])
         self.assertEqual(source, (self.mo2 / "mods/Base/A.esp").read_bytes())
 
     def test_pipeline_fills_localized_npc_full_fields_and_rebuilds_safely(self):
         plugin = "NPC Appearances Local.esp"
         source_targets = [
-            (0x0F1A49, "矮人高級煉金術士護手", "矮人高階煉金術士護手", 101, "矮人短稱"),
-            (0x045BE0, "精靈高級煉金術士護手", "精靈高階煉金術士護手", 102, "精靈短稱"),
-            (0x102D63, "翠琉璃高級毀滅護甲", "翠琉璃高階毀滅護甲", 103, "琉璃短稱"),
+            (0x0F1A49, "矮人高级炼金术士护手", "矮人高階煉金術士護手", 101, "矮人短稱"),
+            (0x045BE0, "精灵高级炼金术士护手", "精靈高階煉金術士護手", 102, "精靈短稱"),
+            (0x102D63, "翠琉璃高级毁灭护甲", "翠琉璃高階毀滅護甲", 103, "琉璃短稱"),
         ]
         source_records = []
         for index, (form_id, source_text, _target, string_id, _short) in enumerate(source_targets):
@@ -2437,7 +2437,7 @@ class GapSmoke(FakeMO2, unittest.TestCase):
     def test_localized_npc_fill_refuses_unresolved_other_string_ids(self):
         plugin = "NPC Appearances Local.esp"
         source = plugin_bytes([group("NPC_", record("NPC_", 0x0F1A49, [
-            sub("FULL", z("矮人高級煉金術士護手")),
+            sub("FULL", z("矮人高级炼金术士护手")),
             sub("SHRT", struct.pack("<I", 77)),
             sub("RNAM", struct.pack("<I", 0x01000500)),
         ]))], localized=True)
@@ -2445,7 +2445,7 @@ class GapSmoke(FakeMO2, unittest.TestCase):
         self.profile(["NPC Data"], [plugin])
         hand = self.base / "npc-hand.json"
         hand.write_text(json.dumps({"entries": {
-            "矮人高級煉金術士護手": "矮人高階煉金術士護手"}}), encoding="utf-8")
+            "矮人高级炼金术士护手": "矮人高階煉金術士護手"}}), encoding="utf-8")
 
         result = tr.cht_pipeline(self.ctx, self.base / "npc-missing-id", hand)
         self.assertEqual((1, 1), (result["coverage"]["before"]["CHS"],
@@ -2476,9 +2476,9 @@ class GapSmoke(FakeMO2, unittest.TestCase):
 
     def test_generated_copied_field_without_validated_replacement_uses_source_class(self):
         source = plugin_bytes([group("DIAL", record(
-            "DIAL", 0x800, [sub("FULL", z("干部"))]))])
+            "DIAL", 0x800, [sub("FULL", z("干部门"))]))])
         copied = plugin_bytes([group("DIAL", record(
-            "DIAL", 0x00000800, [sub("FULL", z("干部"))]))],
+            "DIAL", 0x00000800, [sub("FULL", z("干部门"))]))],
             masters=["A.esp"])
         self.mod("Base", {"A.esp": source})
         self.mod(tr.FILL_MOD, {tr.FILL_NAME: copied})
@@ -2486,12 +2486,12 @@ class GapSmoke(FakeMO2, unittest.TestCase):
 
         scan = tr.scan_profile(self.ctx)
         self.assertEqual(1, scan.report["overall"]["CHS"])
-        self.assertEqual(["干部"], [gap["text"] for gap in scan.gaps])
-        self.assertEqual(["干部"], [gap["text"] for gap in scan.refill_gaps])
+        self.assertEqual(["干部门"], [gap["text"] for gap in scan.gaps])
+        self.assertEqual(["干部门"], [gap["text"] for gap in scan.refill_gaps])
 
     def test_pipeline_rebuild_validates_installed_conversion_and_preserves_fill(self):
         source_text, target_text = "Moldy Troll Fat", "發霉的巨魔脂肪"
-        self.assertEqual("CHS", tr.classify_source(target_text))
+        self.assertEqual("CHT", tr.classify_source(target_text))
         self.assertEqual("CHT", tr.classify(target_text))
         self.mod("Base", {"Base.esp": self.plugin(
             self.weap(0x800, FULL=source_text))})

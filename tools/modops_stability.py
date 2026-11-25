@@ -47,6 +47,7 @@ LOOT_PIN = {
 # The SHA256 values are from the raw content at those exact commits.
 LOOT_MASTERLIST_PIN = {
     "commit": "86055b8651fe6b17ef10e641172f6a75434a4d60",
+    "pinned": "2026-11-12",
     "sha256": "143506305430371d0ae8ed9694884a772dc7a7056bf78b0aec8b653f084bae94",
     "url": "https://raw.githubusercontent.com/loot/skyrimse/86055b8651fe6b17ef10e641172f6a75434a4d60/masterlist.yaml",
 }

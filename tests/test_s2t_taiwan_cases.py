@@ -234,6 +234,11 @@ class S2TTaiwanCaseAudit(FakeMO2, unittest.TestCase):
         cases = _production_cases()
         self.assertEqual(122, len(cases))
         self.assertGreaterEqual(len(S2T_CASES) + len(TAIWAN_CASES), 60)
+        # Only sources the scan treats as untranslated (EN, or a Simplified-only character)
+        # go through the fill; Traditional-script wording is left alone (see the loop below).
+        cases = [case for case in cases
+                 if translate.classify_source(case[1]) in ("EN", "CHS")]
+        self.assertGreaterEqual(len(cases), 80)
         dictionary = dict(self.hand)
         dictionary.update({source: expected for _, source, expected in
                            OFFICIAL_TERM_CASES})
@@ -248,9 +253,10 @@ class S2TTaiwanCaseAudit(FakeMO2, unittest.TestCase):
 
         for source, expected in (("信息", "資訊"), ("屏幕", "螢幕"),
                                  ("硬件", "硬體")):
-            self.assertEqual("CHS", translate.classify_source(source))
+            # Traditional-script wording is not CHS (only Simplified-only characters are).
+            self.assertEqual("CHT", translate.classify_source(source))
             self.assertIn(expected, {target for _, _, target in TAIWAN_CASES})
-            self.assertEqual(2, sum(gap["text"] == source for gap in scan.gaps))
+            self.assertEqual(0, sum(gap["text"] == source for gap in scan.gaps))
         expected_gap_rows = sum(
             translate.classify_source(source) in ("EN", "CHS")
             for _, source, _ in cases)

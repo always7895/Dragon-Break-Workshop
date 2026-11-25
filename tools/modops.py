@@ -3840,7 +3840,50 @@ def advise_owner_run(ctx: Context, entries, ordered_mods):
     return None
 
 
-def run_autogen(ctx: Context, entries, ordered_mods):
+def run_himbo_early(ctx: Context):
+    """Run the HIMBO BodySlide merge once, before PGPatcher; returns its report or None.
+
+    Never raises for tool failures (same contract as run_autogen).
+    """
+    if ctx.dry or not ctx.catalogue.is_file() or not ctx.profile_dir.is_dir():
+        return None
+    build = load_json(ctx.catalogue).get("build_pipeline") or {}
+    himbo = build.get("himbo")
+    if not (isinstance(himbo, dict) and himbo.get("enabled")
+            and isinstance(build.get("bodyslide"), dict)):
+        return None
+    import modops_autogen as autogen
+    from modops_build_pipeline import run_bodyslide
+    try:
+        return autogen.run_himbo(ctx, build["bodyslide"], himbo, run_bodyslide=run_bodyslide)
+    except (ValueError, OSError, subprocess.SubprocessError) as exc:
+        return {"status": "UNVERIFIED", "reason": type(exc).__name__ + ": " + str(exc)}
+
+
+def body_receipt_fingerprints(ctx: Context, catalogue):
+    """input_fingerprint of every BodySlide and HIMBO receipt on disk (E11 gate for PGPatcher)."""
+    build = (catalogue.get("build_pipeline") or {}) if isinstance(catalogue, dict) else {}
+    body = build.get("bodyslide")
+    if not isinstance(body, dict) or not body.get("enabled") or not body.get("output_mod"):
+        return {}
+    himbo = build.get("himbo")
+    names = {".modops-bodyslide.json", body.get("receipt", ".modops-bodyslide-additions.json")}
+    if isinstance(himbo, dict) and himbo.get("enabled"):
+        names.add(himbo.get("receipt", ".modops-bodyslide-additions-himbo.json"))
+    out = {}
+    for name in sorted(names):
+        path = ctx.mo2 / "mods" / body["output_mod"] / name
+        if path.is_file():
+            try:
+                value = load_json(path).get("input_fingerprint")
+            except (OSError, ValueError):
+                value = None
+            if value:
+                out[name] = value
+    return out
+
+
+def run_autogen(ctx: Context, entries, ordered_mods, himbo_report=None):
     """Unattended HIMBO BodySlide, LOD and EasyNPC generation (owner rule 2026-11-24).
 
     Returns True when an output changed. Tool, UI, budget and GPU failures are recorded
@@ -3863,13 +3906,16 @@ def run_autogen(ctx: Context, entries, ordered_mods):
     hooks = autogen.default_hooks(ctx)
     build = catalogue.get("build_pipeline") or {}
     himbo = build.get("himbo")
-    if isinstance(himbo, dict) and himbo.get("enabled") and isinstance(build.get("bodyslide"), dict):
+    if himbo_report is not None:  # already run before PGPatcher by generate (E11)
+        report["himbo"] = himbo_report
+    elif isinstance(himbo, dict) and himbo.get("enabled") and isinstance(build.get("bodyslide"), dict):
         from modops_build_pipeline import run_bodyslide
         try:
             report["himbo"] = autogen.run_himbo(ctx, build["bodyslide"], himbo,
                                                 run_bodyslide=run_bodyslide)
         except (ValueError, OSError, subprocess.SubprocessError) as exc:
             report["himbo"] = {"status": "UNVERIFIED", "reason": type(exc).__name__ + ": " + str(exc)}
+    if "himbo" in report:
         touched = touched or report["himbo"].get("status") == "GENERATED"
     # LOD (TexGen, xLODGen, DynDOLOD) never runs here: it is post-verify and best effort
     # (run_lod_chain), so a long or failing LOD run can never block the go and verify gate.
@@ -4550,6 +4596,31 @@ def generate(ctx: Context, entries):
             orig.close()
     else:
         print("[generate] no Pandora target; skip")
+    build_spec = (load_json(ctx.catalogue).get("build_pipeline", {})
+                  if ctx.catalogue.is_file() else {})
+    if isinstance(build_spec, dict) and isinstance(build_spec.get("bodyslide"), dict) and build_spec["bodyslide"].get("enabled"):
+        from modops_build_pipeline import run_bodyslide
+        try:
+            body = run_bodyslide(ctx, build_spec["bodyslide"], execute=True, publish=True)
+        except ValueError as exc:
+            if not build_spec["bodyslide"].get("merge_missing"):
+                raise
+            # Additive KSA/extra-set builds are advisory: report, never fail go.
+            body = {"status": "UNVERIFIED", "reason": str(exc)}
+        ctx._bodyslide_status = body.get("status")  # read by the E5 report
+        print(f"[generate] BodySlide {body['status']}: {body.get('mesh_count', 0)} meshes"
+              + (f"; {body['added_count']} added" if "added_count" in body else "")
+              + (f" ({body['reason']})" if body.get("reason") else ""))
+        if body["status"] == "GENERATED":
+            touched = True
+    himbo_report = run_himbo_early(ctx)
+    if himbo_report is not None:
+        print(f"[generate] HIMBO {himbo_report.get('status')}"
+              + (f" ({himbo_report['reason']})" if himbo_report.get("reason") else ""))
+        if himbo_report.get("status") == "GENERATED":
+            touched = True
+    body_inputs = (body_receipt_fingerprints(ctx, load_json(ctx.catalogue))
+                   if ctx.catalogue.is_file() else {})
     pg_needed = any("pgpatcher output" in e["name"].casefold()
                     for e in entries if e.get("enabled", True))
     if pg_needed:
@@ -4577,6 +4648,7 @@ def generate(ctx: Context, entries):
         if (exe_hash and state.is_file()
                 and receipt.get("modlist_sha256") == plan_hash
                 and receipt.get("input_fingerprint") == pg_inputs
+                and receipt.get("body_inputs", {}) == body_inputs
                 and not (texture_rerun and exe is not None)
                 and receipt.get("lod_hidden") and (output / "PGPatcher.esp").is_file()):
             if exe is None:
@@ -4603,6 +4675,7 @@ def generate(ctx: Context, entries):
                         raise ModopsError("PGPatcher finished without PGPatcher.esp; it likely stopped on an error dialog")
                     write_json(state, {"modlist_sha256": plan_hash, "generator": "PGPatcher",
                                        "input_fingerprint": pg_inputs, "exe_sha256": exe_hash,
+                                       "body_inputs": body_inputs,
                                        "lod_hidden": True,
                                        "texture_purple_sha256": purple_signature})
                 except Exception:
@@ -4613,30 +4686,13 @@ def generate(ctx: Context, entries):
                 if had_output:
                     shutil.rmtree(previous)
                 touched = True
-    build_spec = (load_json(ctx.catalogue).get("build_pipeline", {})
-                  if ctx.catalogue.is_file() else {})
-    if isinstance(build_spec, dict) and isinstance(build_spec.get("bodyslide"), dict) and build_spec["bodyslide"].get("enabled"):
-        from modops_build_pipeline import run_bodyslide
-        try:
-            body = run_bodyslide(ctx, build_spec["bodyslide"], execute=True, publish=True)
-        except ValueError as exc:
-            if not build_spec["bodyslide"].get("merge_missing"):
-                raise
-            # Additive KSA/extra-set builds are advisory: report, never fail go.
-            body = {"status": "UNVERIFIED", "reason": str(exc)}
-        ctx._bodyslide_status = body.get("status")  # read by the E5 report
-        print(f"[generate] BodySlide {body['status']}: {body.get('mesh_count', 0)} meshes"
-              + (f"; {body['added_count']} added" if "added_count" in body else "")
-              + (f" ({body['reason']})" if body.get("reason") else ""))
-        if body["status"] == "GENERATED":
-            touched = True
     missing_prebuilt = [e["name"] for e in entries
                         if e.get("kind") == "generated"
                         and not any(x in e["name"].casefold() for x in ("pandora", "pgpatcher", "leveled list merge", "conflict patch"))
                         and not (ctx.mo2 / "mods" / e["name"]).is_dir()]
     if missing_prebuilt:
         print("[generate] prebuilt external outputs not present: " + ", ".join(missing_prebuilt))
-    if run_autogen(ctx, entries, ordered_mods):
+    if run_autogen(ctx, entries, ordered_mods, himbo_report=himbo_report):
         touched = True
     advise_owner_run(ctx, entries, ordered_mods)
     if touched:
@@ -5545,7 +5601,8 @@ def generate_conflict_patch(ctx, entries=None):
 
     Runs in go after the final LOOT and before the CHT fill. It forwards what Bash Tags, rule (a) and
     pure additions say should survive a conflict and merges leveled lists. The plugin is rebuilt only
-    when the fingerprint (masterlist sha256, active plugins with sha256, rules version, scale switch)
+    when the fingerprint (masterlist sha256, active plugins and string tables with sha256, rules and
+    vmad-fixes version, scale switch, exclusion set, Bash Tags)
     changes; the mod folder is generator-owned (receipt .modops-generate.json).
     scale.conflict_patch in the catalogue turns it off.
     """
@@ -5597,6 +5654,12 @@ def generate_conflict_patch(ctx, entries=None):
             masterlist_sha = masterlist.sha256
     except (bt.MasterlistError, OSError, ValueError, KeyError) as exc:
         print(f"[conflict-patch] masterlist not used: {type(exc).__name__}: {exc}")
+    pin_info = {}
+    if masterlist_sha:
+        from modops_stability import LOOT_MASTERLIST_PIN
+        pin_info = cp.masterlist_pin_info(LOOT_MASTERLIST_PIN)
+        if pin_info.get("stale"):
+            print(f"[conflict-patch] warning: masterlist pin is {pin_info['age_days']} day(s) old")
     cache_file = ctx.profile_dir / "modops-conflict-patch-hashes.json"
     try:
         hashes = load_json(cache_file) if cache_file.is_file() else {}
@@ -5605,32 +5668,42 @@ def generate_conflict_patch(ctx, entries=None):
     if not isinstance(hashes, dict):
         hashes = {}
     before = json.dumps(hashes, sort_keys=True)
-    fingerprint = cp.fingerprint(order, visible, masterlist_sha, switch is not False, cache=hashes)
-    # E2: LOD staleness uses the patch inputs without the LOD outputs (a copy keeps the cache whole).
-    lod_fp = cp.lod_input_fingerprint(order, visible, masterlist_sha, switch is not False, cache=dict(hashes))
-    if json.dumps(hashes, sort_keys=True) != before:
-        write_json(cache_file, hashes)
-    listed = [p for p in receipt.get("plugins", []) if isinstance(p, str)]
-    if receipt.get("fingerprint") == fingerprint:
-        if receipt.get("lod_fingerprint") != lod_fp and output.is_dir():
-            receipt["lod_fingerprint"] = lod_fp
-            write_json(output / cp.RECEIPT_NAME, receipt)
-        files = receipt.get("files", {})
-        if listed and all((output / p).is_file() and sha256(output / p) == files.get(p) for p in listed):
-            _conflict_patch_rows(ctx, listed)
-            print(f"[conflict-patch] current: {receipt.get('records', 0)} record(s) in {len(listed)} plugin(s)")
-            return {"status": "CURRENT", "records": receipt.get("records", 0)}
-        if receipt.get("plugins") == []:
-            _conflict_patch_rows(ctx, [])
-            print("[conflict-patch] current: nothing to patch")
-            return {"status": "CURRENT", "records": 0}
+    # The exclusion set and the Bash Tags are inputs too: they change without any plugin byte changing.
     generated = set(conflicts.generator_owners(ctx.mo2 / "mods", mods=enabled)) | set(conflicts.GENERATOR_PLUGIN_NAMES)
     generated |= {p.casefold() for p in order if p.casefold().startswith("modops - ")}
     roots = [Path(ctx.game) / "Data"] if getattr(ctx, "game", None) else []
     roots += [ctx.mo2 / "mods" / m for m in enabled]
     tagger = cp.Tagger(order, visible, masterlist, cp.FileFacts(roots, getattr(ctx, "game", None)))
+    # "ModOps - *" outputs come and go after the patch (fills, Face Forward); they never stale it.
+    excluded = {g for g in generated if not g.startswith("modops - ")}
+    fingerprint = cp.fingerprint(order, visible, masterlist_sha, switch is not False, cache=hashes,
+                                 exclusions=excluded, tags=tagger.tags)
+    # E2: LOD staleness uses the patch inputs without the LOD outputs (a copy keeps the cache whole).
+    lod_fp = cp.lod_input_fingerprint(order, visible, masterlist_sha, switch is not False, cache=dict(hashes),
+                                      exclusions=excluded, tags=tagger.tags)
+    if json.dumps(hashes, sort_keys=True) != before:
+        write_json(cache_file, hashes)
+    listed = [p for p in receipt.get("plugins", []) if isinstance(p, str)]
+    if receipt.get("fingerprint") == fingerprint:
+        if (receipt.get("lod_fingerprint") != lod_fp or receipt.get("masterlist") != pin_info) and output.is_dir():
+            receipt["lod_fingerprint"] = lod_fp
+            receipt["masterlist"] = pin_info
+            write_json(output / cp.RECEIPT_NAME, receipt)
+        # a plugin in the folder that the receipt does not list is stale output (an old part)
+        stray = [p.name for p in output.iterdir()
+                 if p.is_file() and p.suffix.casefold() in (".esp", ".esm", ".esl") and p.name not in listed]
+        files = receipt.get("files", {})
+        if not stray and listed and all((output / p).is_file() and sha256(output / p) == files.get(p) for p in listed):
+            _conflict_patch_rows(ctx, listed)
+            print(f"[conflict-patch] current: {receipt.get('records', 0)} record(s) in {len(listed)} plugin(s)")
+            return {"status": "CURRENT", "records": receipt.get("records", 0), "masterlist": pin_info}
+        if not stray and receipt.get("plugins") == []:
+            _conflict_patch_rows(ctx, [])
+            print("[conflict-patch] current: nothing to patch")
+            return {"status": "CURRENT", "records": 0, "masterlist": pin_info}
     result = cp.run(order, visible, generated, tagger.tags)
     summary = cp.summarize(result)
+    summary["masterlist"] = pin_info
     owner_type = cp.type_lookup(result["analysis"]["meta"])
     data_parts = []
     for number, items in enumerate(result["parts"], 1):
@@ -5643,12 +5716,12 @@ def generate_conflict_patch(ctx, entries=None):
         output.mkdir(parents=True)
         write_json(output / cp.RECEIPT_NAME, {"schema": cp.RECEIPT_SCHEMA, "mod": cp.MOD_NAME,
                                               "fingerprint": fingerprint, "lod_fingerprint": lod_fp,
-                                              "plugins": [], "files": {},
+                                              "masterlist": pin_info, "plugins": [], "files": {},
                                               "records": 0, "summary": summary})
         write_json(ctx.profile_dir / "modops-conflict-patch.json", summary)
         _conflict_patch_rows(ctx, [])
         print("[conflict-patch] nothing to patch; no plugin")
-        return {"status": "EMPTY", "records": 0}
+        return {"status": "EMPTY", "records": 0, "masterlist": pin_info}
     with inherited_temp_dir(ctx.mo2, ".modops-cpatch-") as temp:
         for name, data, info in data_parts:
             staged = Path(temp) / name
@@ -5663,14 +5736,15 @@ def generate_conflict_patch(ctx, entries=None):
     records = sum(info["records"] for _n, _d, info in data_parts)
     write_json(output / cp.RECEIPT_NAME, {"schema": cp.RECEIPT_SCHEMA, "mod": cp.MOD_NAME,
                                           "fingerprint": fingerprint, "lod_fingerprint": lod_fp,
-                                          "plugins": names_out,
+                                          "masterlist": pin_info, "plugins": names_out,
                                           "files": {n: sha256(output / n) for n in names_out},
                                           "records": records, "summary": summary})
     _conflict_patch_rows(ctx, names_out)
     write_json(ctx.profile_dir / "modops-conflict-patch.json", summary)
     print(f"[conflict-patch] generated: {records} record(s), {len(names_out)} plugin(s); "
-          f"{summary['skipped']} skipped")
-    return {"status": "GENERATED", "records": records}
+          f"{summary['skipped']} skipped"
+          + (f"; masterlist pin {pin_info['age_days']} day(s) old" if pin_info.get("age_days") is not None else ""))
+    return {"status": "GENERATED", "records": records, "masterlist": pin_info}
 
 
 def go_conflict_patch(ctx, entries=None):

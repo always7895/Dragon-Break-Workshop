@@ -50,26 +50,21 @@ class S2TwpTests(unittest.TestCase):
         self.assertNotIn("雇", translate.SIMPLIFIED_ONLY)
         self.assertIn(("发型", "髮型"), s2twp.one_to_many_expectations("发型"))
         self.assertIn("发", s2twp.one_to_many_characters())
-        self.assertEqual("CHS", translate.classify_source("干部"))
+        self.assertEqual("CHS", translate.classify_source("干部门"))
         self.assertEqual("CHT", translate.classify("干涉"))
         self.assertEqual("CHT", translate.classify("一群"))
         self.assertTrue(s2twp.has_simplified_phrase_difference("后面"))
 
-    def test_taiwan_phrase_only_sources_are_detected_as_simplified(self):
-        for source, expected in (("信息", "資訊"), ("屏幕", "螢幕"),
-                                 ("硬件", "硬體")):
+    def test_traditional_script_sources_are_not_chs(self):
+        # Only SIMPLIFIED_ONLY characters make a source CHS; Taiwan phrase or variant
+        # rewrites of Traditional-script text (names, 黑檀岩長劍, 薩里克) are not a reason.
+        for source in ("信息", "屏幕", "硬件", "我支持你。", "黑檀岩長劍",
+                       "竹筐後背包：鮮花", "遠征", "薩里克", "那卷軸", "家具"):
+            with self.subTest(source=source):
+                self.assertEqual("CHT", translate.classify_source(source))
+        for source in ("发型", "黑檀岩长剑", "干部门"):
             with self.subTest(source=source):
                 self.assertEqual("CHS", translate.classify_source(source))
-                self.assertEqual("CHT", translate.classify(expected))
-                self.assertTrue(s2twp.has_taiwan_phrase_difference(source))
-                self.assertEqual({source: expected},
-                                 translate.usable_dictionary(
-                                     {source: expected})[0])
-
-        # Taiwan phrase detection is a source rule; valid Traditional target
-        # wording must be judged by the target validator.
-        self.assertEqual("CHS", translate.classify_source("我支持你。"))
-        self.assertEqual("CHT", translate.classify("我支持你。"))
 
     def test_source_detection_uses_full_conversion_not_intermediate_st_stage(self):
         traditional = (

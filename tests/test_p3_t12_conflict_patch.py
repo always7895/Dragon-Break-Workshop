@@ -794,5 +794,162 @@ class Plugin(Env, unittest.TestCase):
         self.assertEqual({"FORWARD_TAGGED": 1}, result["analysis"]["classes"])
 
 
+class Renewal(Env, unittest.TestCase):
+    """T12d: the patch is renewed when, and only when, an input changed (fake plugins, real go step)."""
+
+    TEXT = "plugins:\n  - name: A.esp\n    tag:\n      - Keywords\n"
+
+    def setUp(self):
+        super().setUp()
+        self.sha = "sha-1"
+        self.game_plugin(SKY, plugin([group_of("ARMO", [armo(0x800, "Base", [0x900])])], masters=()))
+        self.mod("ModA", {"A.esp": plugin([group_of("ARMO", [armo(0x800, "Base", [0x900, 0x901])])])})
+        self.mod("ModB", {"B.esp": plugin([group_of("ARMO", [armo(0x800, "Winner", [0x900])])])})
+        self.profile(["ModB", "ModA"], ["A.esp", "B.esp"])
+        path = self.ctx.tools / "loot-data" / "games" / "Skyrim Special Edition" / "masterlist.yaml"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(self.TEXT, encoding="utf-8")
+        self.output = self.mo2 / "mods" / cp.MOD_NAME
+
+    def go(self):
+        from unittest import mock
+        loader = lambda _path, _sha: bt.Masterlist(bt.parse_yaml(self.TEXT), self.sha)
+        with mock.patch.object(modops, "BASE_MASTERS", (SKY,)),                 mock.patch.object(bt, "load_masterlist", side_effect=loader),                 mock.patch.object(cp, "run", wraps=cp.run) as run:
+            result = modops.generate_conflict_patch(self.ctx)
+        return result, run.call_count
+
+    def assertRebuilds(self, expected=True):
+        result, calls = self.go()
+        self.assertEqual(1 if expected else 0, calls, result)
+        return result
+
+    def test_first_run_builds_and_second_run_is_a_no_op(self):
+        self.assertEqual("GENERATED", self.assertRebuilds()["status"])
+        again = self.assertRebuilds(False)
+        self.assertEqual("CURRENT", again["status"])
+        receipt = json.loads((self.output / cp.RECEIPT_NAME).read_text(encoding="utf-8"))
+        self.assertIn("age_days", receipt["masterlist"])
+        self.assertIn("age_days", receipt["summary"]["masterlist"])
+        self.assertEqual(receipt["masterlist"], again["masterlist"])
+
+    def test_add_remove_and_add_back_a_plugin(self):
+        self.go()
+        self.mod("ModC", {"C.esp": plugin([group_of("ARMO", [armo(0x801, "Other", [0x900])])])})
+        self.profile(["ModC", "ModB", "ModA"], ["A.esp", "B.esp", "C.esp"])
+        self.assertRebuilds()
+        self.assertRebuilds(False)
+        self.profile(["ModB", "ModA"], ["A.esp", "B.esp"])          # removed
+        self.assertRebuilds()
+        self.assertRebuilds(False)
+        self.profile(["ModC", "ModB", "ModA"], ["A.esp", "B.esp", "C.esp"])  # added back
+        self.assertRebuilds()
+        self.assertRebuilds(False)
+
+    def test_update_and_same_size_update(self):
+        self.go()
+        path = self.mo2 / "mods" / "ModB" / "B.esp"
+        original = path.read_bytes()
+        path.write_bytes(original.replace(b"Winner", b"Winnes"))     # same size
+        self.assertEqual(len(original), path.stat().st_size)
+        self.assertRebuilds()
+        self.assertRebuilds(False)
+        path.write_bytes(plugin([group_of("ARMO", [armo(0x800, "Winner2", [0x900, 0x902])])]))  # new size
+        self.assertRebuilds()
+        self.assertRebuilds(False)
+
+    def test_mtime_only_touch_does_not_rebuild(self):
+        import os
+        self.go()
+        path = self.mo2 / "mods" / "ModB" / "B.esp"
+        stat = path.stat()
+        os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns + 5_000_000_000))
+        self.assertRebuilds(False)
+        cache = json.loads((self.ctx.profile_dir / "modops-conflict-patch-hashes.json").read_text(encoding="utf-8"))
+        self.assertEqual(stat.st_mtime_ns + 5_000_000_000, cache[str(path)][1])   # the rehash refreshed the stamp
+
+    def test_rules_version_and_vmad_fixes_rebuild(self):
+        from unittest import mock
+        self.go()
+        with mock.patch.object(cp, "VERSION", cp.VERSION + 1000):
+            self.assertRebuilds()
+        self.assertRebuilds()           # back to the real rules: the receipt has the bumped digest
+        self.assertRebuilds(False)
+        with mock.patch.object(cp, "load_vmad_fixes", return_value=[{
+                "id": "t", "plugin": "Nope.esp", "type": "NPC_", "object_id": 1, "script": "S", "properties": [
+                    {"name": "P", "type": "Object", "target": {
+                        "plugin": "Nope.esp", "object_id": 2, "type": "ARMO", "edid": "E"}}]}]):
+            self.assertRebuilds()
+        self.assertRebuilds()
+
+    def test_masterlist_change_rebuilds(self):
+        self.go()
+        self.sha = "sha-2"
+        self.assertRebuilds()
+        self.assertRebuilds(False)
+
+    def test_exclusion_change_rebuilds(self):
+        from unittest import mock
+        self.go()
+        names = frozenset(conflicts.GENERATOR_PLUGIN_NAMES | {"b.esp"})
+        with mock.patch.object(conflicts, "GENERATOR_PLUGIN_NAMES", names):
+            self.assertRebuilds()
+            self.assertRebuilds(False)
+        self.assertRebuilds()
+
+    def test_bash_tag_inputs_rebuild_without_any_plugin_change(self):
+        self.go()
+        self.TEXT = ("plugins:\n  - name: A.esp\n    tag:\n      - Keywords\n"
+                     "  - name: B.esp\n    tag:\n      - Names\n")
+        self.sha = "sha-1"           # same pinned file hash, different effective tags
+        self.assertRebuilds()
+        self.assertRebuilds(False)
+
+    def test_stale_part_is_cleaned_and_the_empty_patch_removes_the_plugin(self):
+        self.go()
+        (self.output / cp.part_name(2)).write_bytes(b"stale")       # a part the receipt does not list
+        self.assertRebuilds()
+        self.assertFalse((self.output / cp.part_name(2)).exists())
+        self.mod("ModA", {"A.esp": plugin([group_of("ARMO", [armo(0x800, "Base", [0x900])])])})  # no conflict left
+        result = self.assertRebuilds()
+        self.assertEqual("EMPTY", result["status"])
+        self.assertFalse((self.output / cp.OUTPUT_NAME).exists())
+        self.assertNotIn(cp.OUTPUT_NAME, (self.ctx.profile_dir / "plugins.txt").read_text(encoding="utf-8"))
+        self.assertRebuilds(False)
+
+    def chain(self):
+        import modops_faceforward as ff
+        import modops_translate as tr
+        mods = conflicts.ordered_mods(self.ctx.profile_dir)
+        visible = conflicts.plugin_paths(self.mo2, self.game, mods)
+        active = [SKY, "A.esp", "B.esp", cp.OUTPUT_NAME]
+        fill = self.mo2 / "mods" / tr.FILL_MOD
+        fill.mkdir(parents=True, exist_ok=True)
+        if not (fill / "ModOps - CHT Fill.esp").exists():
+            (fill / "ModOps - CHT Fill.esp").write_bytes(b"fill")
+        like = {"mods_dir": self.mo2 / "mods", "mods_lowest_first": [*mods, tr.FILL_MOD],
+                "plugin_names": [SKY, "A.esp", "B.esp", "ModOps - CHT Fill.esp", cp.OUTPUT_NAME]}
+        return tr.conflict_patch_inputs(visible, active), ff.fingerprint(like, self.mo2 / "mods")[0]
+
+    def test_cht_fill_and_face_forward_fingerprints_chain_on_the_patch(self):
+        self.go()
+        fill_a, ff_a = self.chain()
+        self.assertRebuilds(False)
+        fill_b, ff_b = self.chain()
+        self.assertEqual((fill_a, ff_a), (fill_b, ff_b))             # a no-op patch leaves both alone
+        path = self.mo2 / "mods" / "ModB" / "B.esp"
+        path.write_bytes(plugin([group_of("ARMO", [armo(0x800, "Winner", [0x900, 0x902])])]))
+        self.assertRebuilds()                                          # the patch changed ...
+        fill_c, ff_c = self.chain()
+        self.assertNotEqual(fill_a, fill_c)                            # ... so the fill re-runs
+        self.assertNotEqual(ff_a, ff_c)                                # ... and so does Face Forward
+
+    def test_pin_age_is_reported(self):
+        import datetime
+        info = cp.masterlist_pin_info({"commit": "c", "sha256": "s", "pinned": "2026-01-01"},
+                                      today=datetime.date(2026, 11, 12))
+        self.assertEqual((315, True), (info["age_days"], info["stale"]))
+        self.assertIsNone(cp.masterlist_pin_info({})["age_days"])
+
+
 if __name__ == "__main__":
     unittest.main()
