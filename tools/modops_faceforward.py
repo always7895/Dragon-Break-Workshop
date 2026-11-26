@@ -109,7 +109,8 @@ def _load_order(ctx_like):
     """(FaceModel over every NPC of the active load order without the Face Forward mod)."""
     mods = [m for m in ctx_like["mods_lowest_first"] if m.casefold() != MOD.casefold()]
     names = [n for n in (ctx_like.get("plugin_names") or ()) if n.casefold() != PLUGIN.casefold()]
-    return chk.FaceModel(ctx_like["mods_dir"], mods, ctx_like.get("game_data"), names or None, wanted=None)
+    return chk.FaceModel(ctx_like["mods_dir"], mods, ctx_like.get("game_data"), names or None, wanted=None,
+                         implicit=ctx_like.get("implicit_plugins"))
 
 
 def detect(model):

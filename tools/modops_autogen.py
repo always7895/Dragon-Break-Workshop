@@ -1254,8 +1254,13 @@ def autogen_easynpc(ctx, spec, hooks: Hooks, *, snapshot, restore, execute=True)
     state_path = ctx.profile_dir / "modops-easynpc-auto.json"
     state = read_state(state_path)
     output_mod = resolve_output_mod(mods, spec.get("output_mod", EASYNPC_DEFAULTS["output_mod"]))
+    # The profile state and the output folder are restored independently (a go failure rolls the
+    # profile back but keeps the output): CURRENT also needs the output's receipt to name these
+    # inputs, else the state describes another build and EasyNPC runs again. A foreign edit of a
+    # CURRENT output keeps its receipt and is left to the generator ownership check.
     if state.get("input_fingerprint") == fingerprint and state.get("status") == "CURRENT" \
-            and (mods / output_mod).is_dir() and (state.get("assessment") or {}).get("complete") is True:
+            and (mods / output_mod).is_dir() and (state.get("assessment") or {}).get("complete") is True \
+            and read_state(mods / output_mod / ".modops-autogen.json").get("input_fingerprint") == fingerprint:
         return {"status": "CURRENT", "fingerprint": fingerprint}
     # A build already judged incomplete or crashing for these exact inputs is not repeated;
     # a changed plugin set changes the fingerprint and allows a new attempt.
@@ -1272,9 +1277,12 @@ def autogen_easynpc(ctx, spec, hooks: Hooks, *, snapshot, restore, execute=True)
         if exe:
             break
     if exe is None:
-        return {"status": "TOOL_MISSING", "note": "EasyNPC executable not found under MO2 tools or mods"}
+        disabled = _disable_mismatched_output(ctx, mods, output_mod)
+        return {"status": "TOOL_MISSING", "note": "EasyNPC executable not found under MO2 tools or mods",
+                "disabled": disabled}
     if not execute:
-        return {"status": "NEEDS_GENERATION", "fingerprint": fingerprint}
+        disabled = _disable_mismatched_output(ctx, mods, output_mod)
+        return {"status": "NEEDS_GENERATION", "fingerprint": fingerprint, "disabled": disabled}
     work = ctx.mo2 / "modops" / "autogen" / "easynpc"
     shutil.rmtree(work, ignore_errors=True)
     out = work / "output"
@@ -1333,8 +1341,9 @@ def autogen_easynpc(ctx, spec, hooks: Hooks, *, snapshot, restore, execute=True)
         result.update(status="FAILED", error=str(exc))
         if getattr(exc, "ui_tree", None):
             result["ui_tree"] = exc.ui_tree
-        if str(exc).startswith("OUTPUT_INCOMPLETE"):
-            result["disabled"] = _disable_installed_output(ctx, mods, output_mod)
+        # Any failed regeneration (not only a rejected build) leaves the earlier output in place;
+        # it stays enabled only when its receipt proves a complete build with these files.
+        result["disabled"] = _disable_installed_output(ctx, mods, output_mod)
     write_state(state_path, {**result, "input_fingerprint": fingerprint})
     return result
 
@@ -1348,19 +1357,60 @@ def _face_context(ctx, output_mod):
     names = read_plugin_list(Path(ctx.profile_dir) / "plugins.txt", active_only=True)
     return {"mods_dir": ctx.mo2 / "mods", "mods_lowest_first": ordered_mods(ctx.profile_dir),
             "game_data": (Path(game) / "Data") if game else None,
-            "plugin_names": names or None, "output_mod": output_mod}
+            "plugin_names": names or None, "output_mod": output_mod,
+            "implicit_plugins": implicit_plugins(ctx)}
+
+
+def implicit_plugins(ctx):
+    """Implicit game plugins in engine order (base five, then Skyrim.ccc creations; see
+    modops.implicit_game_plugins)."""
+    try:
+        from modops import implicit_game_plugins
+        return implicit_game_plugins(ctx)
+    except (AttributeError, OSError, TypeError):
+        from modops_conflicts import BASE_PLUGINS
+        return list(BASE_PLUGINS)
 
 
 def _disable_installed_output(ctx, mods, output_mod):
-    """Never keep an earlier output enabled unless its receipt proves a complete build."""
+    """Never keep an earlier output enabled unless its receipt proves a complete build whose files
+    are the ones on disk (a partial rollback can leave an older plugin next to a newer receipt)."""
     folder = mods / output_mod
     if not folder.is_dir() or getattr(ctx, "dry", False):
         return False
     receipt = _read_install_receipt(folder) or read_state(folder / ".modops-autogen.json")
-    if (receipt.get("assessment") or {}).get("complete") is True:
+    if (receipt.get("assessment") or {}).get("complete") is True and receipt_files_match(folder, receipt):
         return False
     quarantine_outputs(ctx, [output_mod])
     return disable_output(ctx, output_mod)
+
+
+def _disable_mismatched_output(ctx, mods, output_mod):
+    """Disable an output whose generator receipt names other files than the ones on disk (the
+    paths that return before a regeneration: the ownership check would fail go on it anyway)."""
+    folder = mods / output_mod
+    if not folder.is_dir() or getattr(ctx, "dry", False):
+        return False
+    receipt = read_state(folder / ".modops-autogen.json")
+    if not receipt.get("files") or receipt_files_match(folder, receipt):
+        return False
+    quarantine_outputs(ctx, [output_mod])
+    return disable_output(ctx, output_mod)
+
+
+def receipt_files_match(folder, receipt):
+    """True when every file the receipt hashes exists under `folder` with that sha256."""
+    files = receipt.get("files") if isinstance(receipt, dict) else None
+    if not isinstance(files, dict) or not files:
+        return False
+    for rel, digest in files.items():
+        path = Path(folder).joinpath(*str(rel).split("/"))
+        try:
+            if not path.is_file() or hashlib_sha256(path) != str(digest).casefold():
+                return False
+        except OSError:
+            return False
+    return True
 
 
 # HIMBO BodySlide ---------------------------------------------------------------------

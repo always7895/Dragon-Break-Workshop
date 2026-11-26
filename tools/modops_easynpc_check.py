@@ -11,9 +11,10 @@ BSA carried facegen for only 3 of them. A build counts as complete only when
 * (face check, needs a load-order context) the output does not add face/facegen mismatches. The
   engine reads facegen only at facegeom/<origin plugin>/<id>.nif and facetint/<origin>/<id>.dds;
   an NPC is a black-face candidate when the record that wins it (head parts completed with the race
-  defaults, PNAM FTST NAM9 QNAM NAMA TINI TINC TINV TIAS HCLF TIND RNAM) differs from the record of
-  the plugin that provides that facegen. The candidates are counted with the output and without it;
-  the check fails only when the output increases them, otherwise it reports both counts. Later
+  defaults, PNAM FTST NAM9 QNAM NAMA TINI TINC TINV HCLF TIND RNAM) differs from the record of
+  the plugin that provides that facegen. Each NPC is assessed with the output and without it; the
+  check fails when any NPC is a candidate with the output and not without it (net fixes on other
+  NPCs do not hide it), and reports both counts. Later
   plugins override some merged records, so the output does not win every NPC it lists
   (`overridden_later`).
 """
@@ -376,7 +377,11 @@ def face_diff(a, b, tables):
     """Names of the fields in which two NPC dicts describe different faces.
 
     PNAM compares as the effective head part set (race defaults completed), RNAM as the race, QNAM
-    floats within 1/100, tint layers as one TINT group, the other fields byte for byte.
+    floats within 1/100, tint layers (TINI with TINC colour and TINV value) as one TINT group, the
+    other fields byte for byte. TIAS is not compared: it is the layer's chargen preset index
+    (CommonLibSSE TESNPC::Layer::preset), while the colour and value it picked are stored in TINC
+    and TINV, so it does not change the face. EasyNPC writes -1 there where USSEP keeps the preset
+    (dunBluePalaceMareMaiden, run 2026-11-26: identical layers, TIAS only).
     """
     diff = set()
     if a["rnam"] != b["rnam"]:
@@ -389,8 +394,10 @@ def face_diff(a, b, tables):
         for tag, payload in row["face"]:
             if tag == b"TINI":
                 layers.append([payload])
-            elif tag in (b"TINC", b"TINV", b"TIAS", b"TIND") and layers:
+            elif tag in (b"TINC", b"TINV", b"TIND") and layers:
                 layers[-1].append((tag, payload))
+            elif tag == b"TIAS":
+                continue
             elif tag != b"PNAM":
                 fields.setdefault(tag, []).append(payload)
         return fields, sorted(map(repr, layers))
@@ -586,7 +593,9 @@ class FaceModel:
     """
 
     def __init__(self, mods_dir, mods_lowest_first, game_data, plugin_names=None, esp=None,
-                 esp_name=ESP_NAME, produced=None, output_mod=None, wanted=None):
+                 esp_name=ESP_NAME, produced=None, output_mod=None, wanted=None, implicit=None):
+        from modops_conflicts import BASE_PLUGINS
+        implicit = BASE_PLUGINS if implicit is None else implicit
         self.own = esp_name.casefold()
         skip = (output_mod or "").casefold() if esp is not None else ""
         mods = [m for m in mods_lowest_first if m.casefold() != skip]
@@ -596,11 +605,18 @@ class FaceModel:
         listed = [n for n in (plugin_names or ()) if n.casefold() in self.plugins or n.casefold() == self.own]
         if plugin_names is None:
             listed = sorted(self.plugins, key=lambda n: (self.owner.get(n) is not None, n))
+        else:
+            # MO2 writes plugins.txt without the implicit game plugins (base masters, Skyrim.ccc
+            # creations); the engine loads them first anyway, in its own order (effective_load_order
+            # pins them). Without them every vanilla facegen source has no record (source_unknown).
+            have = {n.casefold() for n in listed}
+            listed += [self.plugins[str(n).casefold()].name for n in implicit
+                       if str(n).casefold() in self.plugins and str(n).casefold() not in have]
         if esp is not None and self.own not in {n.casefold() for n in listed}:
             listed.append(esp_name)
         from modops_conflicts import effective_load_order
         visible = {n.casefold(): {"path": self.plugins.get(n.casefold(), esp)} for n in listed}
-        self.order = [n.casefold() for n in effective_load_order(listed, visible)]
+        self.order = [n.casefold() for n in effective_load_order(listed, visible, implicit=implicit)]
         self.position = {n: i for i, n in enumerate(self.order)}
         self.index = facegen_sources(mods_dir, mods, game_data, self.order)
         self.wanted = wanted
@@ -714,7 +730,7 @@ class FaceModel:
 
 
 def face_coverage(produced, esp_name, mods_dir, mods_lowest_first, game_data=None, plugin_names=None,
-                  output_mod=None):
+                  output_mod=None, implicit=None):
     """Count NPCs whose face data differs from the facegen the engine loads, with and without the output.
 
     Engine model: the winner of an NPC is the last active plugin with a record for it; facegen is read
@@ -729,18 +745,35 @@ def face_coverage(produced, esp_name, mods_dir, mods_lowest_first, game_data=Non
 
     The output ("on") is compared with the load order without it ("off", with the plugins that master
     it dropped as the go masters guard does). A later plugin can override some merged records, so
-    the output does not win all of them: `overridden_later` counts those.
-    Returns {"on": counts, "off": counts, "regression", "head_candidates", "tint_only", ...}.
+    the output does not win all of them: `overridden_later` counts those. The gate is per NPC: the
+    output regresses when any NPC is a mismatch with it and not without it (`new_mismatches`, EDID
+    and form); the counts are reported only, since net fixes on other NPCs must not hide a new
+    black face. A new mismatch won by a later plugin (such as a patch that masters the output and so
+    loads only with it) whose head parts dangle and whose facegen source is usable is what Face
+    Forward repairs later in the same go (modops_faceforward.detect): it is listed in
+    `left_to_face_forward`, not in the regression, and go_face_forward reports it if it stays
+    unfixed. `implicit` lists the implicit game plugins in engine order (default: the base five).
+    Returns {"on": counts, "off": counts, "regression", "new_mismatches", "left_to_face_forward",
+    "head_candidates", "tint_only", ...}.
     """
     produced = Path(produced)
     esp = next((p for p in produced.rglob("*.esp") if p.name.casefold() == esp_name.casefold()), None)
-    model = FaceModel(mods_dir, mods_lowest_first, game_data, plugin_names, esp, esp_name, produced, output_mod)
+    model = FaceModel(mods_dir, mods_lowest_first, game_data, plugin_names, esp, esp_name, produced, output_mod,
+                      implicit=implicit)
     result = {"on": {}, "off": {}, "overrides": len(model.out_rows), "head_candidates": [], "tint_only": 0,
-              "overridden_later": 0}
+              "overridden_later": 0, "new_mismatches": [], "left_to_face_forward": []}
+    with_output = {}
     for on in (True, False):
         counts = {}
         for key in sorted(model.out_rows):
             verdict, win, row, plugin, src, geom, diff = model.assess(key, on)
+            if on:
+                with_output[key] = (verdict, win, row, diff)
+            elif with_output[key][0] == "mismatch" and verdict != "mismatch":
+                _, owin, orow, odiff = with_output[key]
+                result["new_mismatches"].append({
+                    "edid": orow["edid"], "form": "%s:%s" % key, "winner": owin,
+                    "fields": sorted(odiff), "without": verdict})
             if on and win is not None and win != model.own:
                 result["overridden_later"] += 1
             if on and verdict == "mismatch":
@@ -752,7 +785,14 @@ def face_coverage(produced, esp_name, mods_dir, mods_lowest_first, game_data=Non
                     result["tint_only"] += 1
             counts[verdict] = counts.get(verdict, 0) + 1
         result["on" if on else "off"] = counts
-    result["regression"] = result["on"].get("mismatch", 0) > result["off"].get("mismatch", 0)
+    later = [m for m in result["new_mismatches"] if m["winner"] != model.own]
+    if later:
+        from modops_faceforward import detect
+        repairable = {"%s:%s" % key for key, _, source, _ in detect(model) if source}
+        result["left_to_face_forward"] = [m for m in later if m["form"] in repairable]
+        result["new_mismatches"] = [m for m in result["new_mismatches"]
+                                    if m not in result["left_to_face_forward"]]
+    result["regression"] = bool(result["new_mismatches"])
     return result
 
 
@@ -792,14 +832,17 @@ def assess_output(produced, log_text, esp_name=ESP_NAME, context=None):
         try:
             cover = face_coverage(produced, esp.name, context["mods_dir"], context["mods_lowest_first"],
                                   context.get("game_data"), context.get("plugin_names"),
-                                  context.get("output_mod"))
+                                  context.get("output_mod"), context.get("implicit_plugins"))
         except (OSError, ValueError, struct.error, ImportError) as exc:
             verdict["problems"].append("FACE_COVERAGE_UNREADABLE: " + type(exc).__name__)
         else:
             verdict["face_coverage"] = cover
             if cover["regression"]:
+                new = cover["new_mismatches"]
+                shown = ", ".join("%s %s (%s)" % (m["edid"], m["form"], "/".join(m["fields"])) for m in new[:10])
                 verdict["problems"].append(
-                    f"FACE_COVERAGE_REGRESSION: the output adds face/facegen mismatches "
+                    f"FACE_COVERAGE_REGRESSION: the output adds face/facegen mismatches on {len(new)} NPC(s): "
+                    f"{shown}{', ...' if len(new) > 10 else ''} "
                     f"({cover['on'].get('mismatch', 0)} with it, {cover['off'].get('mismatch', 0)} without)")
     verdict["complete"] = not verdict["problems"]
     return verdict

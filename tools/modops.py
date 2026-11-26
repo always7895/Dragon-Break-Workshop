@@ -6706,7 +6706,8 @@ def go_face_forward(ctx, entries):
         game = getattr(ctx, "game", None)
         load_order = {"mods_dir": ctx.mo2 / "mods", "mods_lowest_first": ordered_mods(ctx.profile_dir),
                       "game_data": (Path(game) / "Data") if game else None,
-                      "plugin_names": read_plugin_list(ctx.profile_dir / "plugins.txt", active_only=True) or None}
+                      "plugin_names": read_plugin_list(ctx.profile_dir / "plugins.txt", active_only=True) or None,
+                      "implicit_plugins": implicit_game_plugins(ctx) if game else None}
         if getattr(ctx, "dry", False):
             print("[face-forward] dry run: not generated")
             return {"status": "DRY_RUN", "changed": False}
@@ -6726,12 +6727,50 @@ def go_face_forward(ctx, entries):
                 print(f"[face-forward] deactivated {faceforward.PLUGIN} after the failure")
         except OSError as err:
             print(f"[face-forward] warning: could not deactivate the plugin: {err}")
+        _report_face_forward_leftovers(ctx, None)
         return None
     print(f"[face-forward] {result['status']}: {len(result.get('npcs', []))} NPC(s)"
           + (f"; unfixed {len(result['unfixed'])}" if result.get("unfixed") else ""))
     if result.get("changed"):
         write_profile(ctx, entries)
+    _report_face_forward_leftovers(ctx, result)
     return result
+
+
+def _report_face_forward_leftovers(ctx, result):
+    """Report the NPCs the EasyNPC face gate left to Face Forward that this run did not repair.
+
+    The gate (modops_easynpc_check.face_coverage `left_to_face_forward`) accepts a build whose new
+    face mismatches Face Forward repairs; when Face Forward failed (`result` None), is disabled or
+    leaves any of them unfixed, they are a face regression of this run, printed and recorded as
+    `easynpc_face_regression` in the Face Forward state file. Returns the forms.
+    """
+    import modops_faceforward as faceforward
+    try:
+        state = json.loads((ctx.profile_dir / "modops-easynpc-auto.json").read_text(encoding="utf-8-sig"))
+        cover = state["assessment"]["face_coverage"] if state.get("status") == "CURRENT" else {}
+        left = [row["form"] for row in cover.get("left_to_face_forward") or ()]
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        left = []
+    fixed = set((result or {}).get("npcs") or ())
+    missing = [form for form in left if form not in fixed]
+    state_path = ctx.profile_dir / faceforward.STATE
+    try:
+        ff_state = json.loads(state_path.read_text(encoding="utf-8-sig")) if state_path.is_file() else {}
+    except (OSError, ValueError):
+        ff_state = {}
+    if not isinstance(ff_state, dict):
+        ff_state = {}
+    if missing or ff_state.get("easynpc_face_regression"):
+        ff_state["easynpc_face_regression"] = missing
+        try:
+            write_text(state_path, json.dumps(ff_state, indent=1, sort_keys=True) + "\n")
+        except OSError as err:
+            print(f"[face-forward] warning: face regression not recorded: {err}")
+    if missing:
+        print(f"[face-forward] FACE_REGRESSION: {len(missing)} NPC(s) the EasyNPC gate left to Face Forward "
+              "are not repaired: " + ", ".join(missing[:10]) + (", ..." if len(missing) > 10 else ""))
+    return missing
 
 
 def go_cht_fill(ctx):
@@ -6917,11 +6956,45 @@ def go_failure_keep_predicate(snap: Path):
     return keep, sorted(kept.values())
 
 
+def keep_generator_rewrites(rec, dest, payload):
+    """Keep predicate for the go-failure restore of per-file snapshots (capacity, compaction).
+
+    A generator output folder is replaced as a whole (its own snapshot is not rolled back on a go
+    failure). A per-file snapshot taken before that rewrite would put back one stale file next to
+    the new receipt, so the output would match neither build (run 2026-11-26: the older
+    NPC Appearances Merged.esp next to the receipt of the new build). Such a file is kept when its
+    current bytes match the generator receipt and the snapshot copy does not; any other file,
+    including a foreign edit that differs from the receipt, is restored as usual.
+    """
+    import modops_conflicts
+    parts = rec["rel"].split("/")
+    if rec["root"] != "mods" or rec.get("directory") or len(parts) < 2:
+        return False
+    folder = dest.parents[len(parts) - 2]
+    for name in modops_conflicts.GENERATOR_RECEIPTS:
+        receipt_path = folder / name
+        if not receipt_path.is_file():
+            continue
+        try:
+            files = json.loads(receipt_path.read_text(encoding="utf-8-sig")).get("files")
+            hashes = {str(k).casefold(): v for k, v in files.items()}
+        except (OSError, ValueError, AttributeError):
+            return False
+        expected = hashes.get("/".join(parts[1:]).casefold())
+        if not isinstance(expected, str) or expected.casefold() == str(rec.get("sha256")).casefold():
+            return False
+        try:
+            return dest.is_file() and sha256(dest).casefold() == expected.casefold()
+        except OSError:
+            return False
+    return False
+
+
 def restore_go_failure(ctx, tuning, snap):
     safe_go_failure_notice("[go] failure; restoring tune and pre-install snapshots")
     try:
         for extra in reversed(getattr(ctx, "_extra_snapshots", ())):
-            restore(Path(extra))
+            restore(Path(extra), keep=keep_generator_rewrites)
         if tuning and tuning.get("snapshot"):
             restore(Path(tuning["snapshot"]))
     finally:
