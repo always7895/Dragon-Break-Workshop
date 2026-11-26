@@ -102,7 +102,9 @@ def _patch_checks(sc):
             cls = tr.classify(text)
             out["texts"][cls] += 1
             out["by_record"][rtype] = out["by_record"].get(rtype, 0) + 1
-            if cls in ("EN", "CHS") and not tr.keep_source_reason(text):
+            # Kana text is Japanese, never Chinese: it fails the patch gate even when
+            # classify() calls the mixed kanji and kana string CHT.
+            if (cls in ("EN", "CHS") and not tr.keep_source_reason(text)) or tr.has_kana(text):
                 out["english"].append({"formid": f"{origin}:{oid:06X}", "record": rtype,
                                        "subrecord": sub, "text": text, "plugin": plugin["name"]})
     out["texts"] = dict(out["texts"])
@@ -208,13 +210,24 @@ def verify_final_winners(ctx, *, allowlist_path=None, scan=None, language="engli
             allowed += 1
         else:
             left.append(gap)
+    # Japanese source text the fill did not replace is player-visible Japanese: scan_profile keeps
+    # it out of sc.gaps (class JA), so it is gated here. Text kept as source (names, codes) and
+    # allowlisted entries follow the same rules as English.
+    japanese = []
+    for gap in getattr(sc, "japanese_gaps", ()):
+        if gap["surface"] == "translation_txt" and gap["text"].startswith("$"):
+            continue
+        if tr.keep_source_reason(gap["text"]) or _allowed(gap, entries) is not None:
+            continue
+        japanese.append(gap)
     by_mod = Counter(g["mod"] for g in left)
     by_plugin = Counter(g["plugin"] for g in left)
     by_surface = Counter(g["surface"] for g in left)
     patch = _patch_checks(sc)
     files, file_problems, runtime_keys = _translation_files(sc, language)
     raw = _raw_keys(sc, runtime_keys)
-    counts = {"english_left": len(left), "english_kept_source": kept, "english_allowlisted": allowed,
+    counts = {"english_left": len(left), "japanese_left": len(japanese),
+              "english_kept_source": kept, "english_allowlisted": allowed,
               "translation_files": len(files), "translation_file_problems": len(file_problems),
               "raw_keys": len(raw), "raw_key_uses": sum(len(v) for v in raw.values()),
               "conflict_patch_records": patch["records"],
@@ -222,11 +235,14 @@ def verify_final_winners(ctx, *, allowlist_path=None, scan=None, language="engli
               "allowlist_problems": len(allow_problems)}
     return {
         "schema": SCHEMA, "profile": ctx.profile, "plugins_scanned": len(sc.parsed),
-        "ok": not (left or file_problems or raw or patch["english"] or allow_problems),
+        "ok": not (left or japanese or file_problems or raw or patch["english"] or allow_problems),
         "counts": counts, "by_surface": dict(by_surface),
         "top_mods": by_mod.most_common(15), "top_plugins": by_plugin.most_common(15),
         "samples": [{k: g[k] for k in ("mod", "surface", "plugin", "formid", "record",
                                         "subrecord", "text", "class")} for g in left[:sample_limit]],
+        "japanese_samples": [{k: g[k] for k in ("mod", "surface", "plugin", "formid", "record",
+                                                "subrecord", "text", "class")}
+                             for g in japanese[:sample_limit]],
         "conflict_patch": patch, "translation_problems": file_problems,
         "raw_key_samples": {k: v[:3] for k, v in sorted(raw.items())[:sample_limit]},
         "allowlist_problems": allow_problems}

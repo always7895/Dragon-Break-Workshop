@@ -17,7 +17,9 @@ OUTPUT_FILES = ("modlist.txt", "plugins.txt", "Skyrim.ini", "SkyrimPrefs.ini",
                 "modops-loot.json", "modops-capacity.json", "modops-baseline.json",
                 "modops-compat.json", "modops-skse-scan.json", "modops-cht-priority.json")
 CONFIG_FILES = ("modlist-catalog.json", "modops-rules.json",
-                "cht-dictionary.json", "mcm-presets.json", "local-settings.json")
+                "cht-dictionary.json", "mcm-presets.json", "local-settings.json",
+                "cht-owner-terms.json", "cht-japanese-source.json", "cht-glossary-overrides.json",
+                "cht-taiwan-terms.json", "cht-s2t-ambiguous.json")
 
 
 def digest(path):
@@ -45,9 +47,13 @@ def watched(ctx, entries):
     """
     root = Path(__file__).resolve().parents[1]
     files = {}
-    for name in CONFIG_FILES:
-        p = root / "config" / name
-        if p.exists(): files["config/" + name] = p
+    # Every top-level config JSON can change a generated output; tools/*.py below covers every
+    # translation module (modops_closure.py, modops_owner_terms.py, ...).
+    config = root / "config"
+    names = set(CONFIG_FILES) | ({p.name for p in config.glob("*.json")} if config.is_dir() else set())
+    for name in sorted(names):
+        p = config / name
+        if p.is_file(): files["config/" + name] = p
     for p in sorted((root / "tools").glob("*.py")):
         files["tools/" + p.name] = p
     for name in ("ModOpsQACoc.cpp", "dist/ModOpsQACoc.dll"):

@@ -379,7 +379,7 @@ def _check_purple(run: _Run):
 
 
 def _check_english(run: _Run):
-    crit = "English final-winner scan 0, raw $ keys 0, translation files clean"
+    crit = "English and Japanese final-winner scan 0, raw $ keys 0, translation files clean"
     data, bad = _fresh_read(run, "english_scan", crit, FINALSCAN)
     if bad:
         return bad
@@ -388,7 +388,7 @@ def _check_english(run: _Run):
     counts = data.get("counts")
     if data.get("schema") != FINALSCAN_SCHEMA or not isinstance(counts, dict):
         return _row("english_scan", crit, MISSING, FINALSCAN, "schema or counts missing")
-    needed = ("english_left", "raw_keys", "translation_file_problems")
+    needed = ("english_left", "japanese_left", "raw_keys", "translation_file_problems")
     absent = [k for k in needed if counts.get(k) is None]
     if absent or data.get("ok") is None:
         return _row("english_scan", crit, MISSING, FINALSCAN, "missing field " + ", ".join(absent or ["ok"]))

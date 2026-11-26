@@ -45,8 +45,13 @@ class RuleLoading(unittest.TestCase):
 
     def test_shipped_rules(self):
         rules = {r.id: r for r in ot.load_rules(REAL)}
-        self.assertEqual({"aedra", "daedra", "daedric"}, set(rules))
+        self.assertEqual({"aedra", "aedric", "daedra", "daedric"}, set(rules))
         self.assertEqual((("創世神", "聖靈"),), rules["aedra"].pairs)
+        self.assertEqual((("創世神", "聖靈"),), rules["aedric"].pairs)
+        self.assertEqual(("魔侯", "迪德拉"), rules["daedra"].accept)
+        self.assertEqual(("魔侯", "迪德拉"), rules["daedric"].accept)
+        self.assertEqual(("伊德拉",), rules["aedra"].accept)
+        self.assertEqual(("伊德拉",), rules["aedric"].accept)
         self.assertEqual((("魔族", "魔神"), ("外來神", "魔神")), rules["daedra"].pairs)
         self.assertEqual((("魔族", "魔神"),), rules["daedric"].pairs)
         for rule in rules.values():
@@ -223,12 +228,15 @@ class VanillaTables(unittest.TestCase):
         self.assertEqual(2, slot[0][1]["strings"])
         table = {k: tr.decode_text(v) for k, v in tr.parse_strings(slot[0][2], "strings").items()}
         self.assertEqual({1: "魔神護甲", 2: "黃金"}, table)
-        # IDs the gap fill already wrote are not edited again and not counted twice
+        # IDs the gap fill already wrote are rewritten too (its key can be a Chinese text no owner
+        # trigger sees), without being counted twice
         slot = [(rel, {"relative": "Strings/cht.strings", "strings": 1, "sha256": "x"}, prior,
                  {1: "魔族護甲"}, raw)]
         tr._owner_term_fills(sc, slot)
-        self.assertEqual({1: "魔族護甲"}, slot[0][3])
+        self.assertEqual({1: "魔神護甲"}, slot[0][3])
         self.assertEqual(1, slot[0][1]["strings"])
+        table = {k: tr.decode_text(v) for k, v in tr.parse_strings(slot[0][2], "strings").items()}
+        self.assertEqual("魔神護甲", table[1])
         # a corrupt baseline or a non-UTF-8 table is skipped with a reason, never raised
         class Corrupt:
             name = "x.strings"

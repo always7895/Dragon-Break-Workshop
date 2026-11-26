@@ -445,6 +445,8 @@ def check_answer(item, translated, *, taiwan=(), ambiguous=(), exact=None,
     en = item["en"]
     if not isinstance(translated, str) or not translated:
         return "nonempty string translation required"
+    if tr._KANA.search(translated):
+        return "kana (Japanese) text is not Chinese"
     # R3: an official mainland value cannot be an exact requirement when
     # this same validator will reject that exact value immediately afterward.
     if (exact is not None and

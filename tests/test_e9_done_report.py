@@ -61,8 +61,8 @@ def good_reports():
         },
         "modops-textures.json": {"purple_gate": "PASS"},
         "modops-finalscan.json": {"schema": "modops.finalscan.v1", "ok": True,
-                                  "counts": {"english_left": 0, "raw_keys": 0, "translation_file_problems": 0,
-                                             "allowlist_problems": 0}},
+                                  "counts": {"english_left": 0, "japanese_left": 0, "raw_keys": 0,
+                                             "translation_file_problems": 0, "allowlist_problems": 0}},
         "modops-e5.json": {"merge_status": "GENERATED",
                            "winners": {"status": "PASS", "skeleton": [{"winner": "XPMSSE"}]}},
         "modops-mcm-verify.json": {"status": "PASS"},
@@ -287,15 +287,22 @@ class DoneReportTests(unittest.TestCase):
 
     def test_english_scan_uses_finalscan_contract(self):
         def scan(**counts):
-            base = {"english_left": 0, "raw_keys": 0, "translation_file_problems": 0, "allowlist_problems": 0}
+            base = {"english_left": 0, "japanese_left": 0, "raw_keys": 0, "translation_file_problems": 0,
+                    "allowlist_problems": 0}
             base.update(counts)
             return {"schema": "modops.finalscan.v1", "ok": not any(base.values()), "counts": base}
-        for counts in ({"english_left": 2}, {"raw_keys": 1}, {"translation_file_problems": 1},
+        for counts in ({"english_left": 2}, {"japanese_left": 1}, {"raw_keys": 1}, {"translation_file_problems": 1},
                        {"allowlist_problems": 1}):
             report = self.run_report({"modops-finalscan.json": scan(**counts)})
             self.assert_row(report, "english_scan", "NOT_DONE")
         report = self.run_report({"modops-finalscan.json": {"schema": "modops.finalscan.v1", "ok": True,
                                                             "counts": {"english_left": 0}}})
+        self.assert_row(report, "english_scan", "MISSING")
+        # an older report without japanese_left cannot show that Japanese text is gone
+        report = self.run_report({"modops-finalscan.json": {
+            "schema": "modops.finalscan.v1", "ok": True,
+            "counts": {"english_left": 0, "raw_keys": 0, "translation_file_problems": 0,
+                       "allowlist_problems": 0}}})
         self.assert_row(report, "english_scan", "MISSING")
         report = self.run_report({"modops-finalscan.json": dict(scan(), ok=False)})
         self.assert_row(report, "english_scan", "NOT_DONE")
@@ -550,6 +557,28 @@ class GoHookTests(unittest.TestCase):
 
     def tearDown(self):
         self._tmp.cleanup()
+
+    def test_done_report_sees_the_post_lod_launch_pids(self):
+        budget = SimpleNamespace(record=lambda: {"launch_attempts": 1, "game_pids": [202], "wer_clones": []})
+        self.ctx._go_launch_budget = budget
+        self.ctx._go_report = {"mode": "VERIFY", "game_pids": [101], "result": "VERIFY_PASS"}
+        fake = {"status": "DONE", "rows": []}
+        with mock.patch.object(modops_done, "done_report", return_value=fake) as call:
+            self.modops.go_done_report(self.ctx)
+        self.assertEqual(call.call_args.args[1]["game_pids"], [202])
+
+    def test_post_lod_final_verify_and_cht_receipt_failure_update_the_report(self):
+        src = (TOOLS / "modops.py").read_text(encoding="utf-8")
+        lod = src[src.index("def post_lod_final_verify"):src.index("def finish_after_lod")]
+        self.assertIn("report.update(ctx._go_launch_budget.record())", lod)
+        cht = src[src.index('check_cht_fill_receipt(fill_folder, "after-game"'):]
+        self.assertIn('post_verify_failed(ctx, "CHT_FILL_RECEIPT")', cht[:500])
+        self.assertLess(cht.index('post_verify_failed(ctx, "CHT_FILL_RECEIPT")'), cht.index("return 1"))
+
+    def test_post_verify_failed_turns_a_verify_pass_into_not_done(self):
+        report = good_go_report()
+        self.modops.post_verify_failed(SimpleNamespace(_go_report=report), "CHT_FILL_RECEIPT")
+        self.assertEqual(report["result"], "POST_VERIFY_FAILED")
 
     def test_second_go_marker_is_truthful(self):
         marker = self.modops.go_second_go_marker(self.ctx, "abc", rebuilt=[])

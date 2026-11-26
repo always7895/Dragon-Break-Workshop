@@ -320,6 +320,11 @@ class Rules:
                     for en, variants in (data.get("ambiguous", {}) or {}).items()}
                 case_counts = data.get("case_counts")
                 lowercase = frozenset(data.get("lowercase_words", ()) or ())
+        # The official cache keeps a text with one remaining variant under "ambiguous" only; once
+        # the owner layer has folded the variants (Daedra: 魔族 / 外來神 -> 魔神) it is a plain pair.
+        for en, variants in ambiguous_official.items():
+            if isinstance(variants, dict) and len(variants) == 1:
+                official.setdefault(en, next(iter(variants)))
         # Official usage overrides the mainland list: 高級結界術 is the official spelling.
         blob = chr(10).join(official.values())
         self.taiwan = tuple(t for t in taiwan if blob.count(t) < 3)
@@ -336,7 +341,10 @@ class Rules:
         self.mt = mt
         # Whole-text authority: a reviewed override, else an unambiguous official pair. It always
         # wins over every term rule below.
-        blocked = {k.casefold() for k in ambiguous_official}
+        # An official text with several renderings is ambiguous, unless the owner layer folded them
+        # into one (Daedra: 魔族 or 外來神 both became 魔神): then the owner form is its exact pair.
+        blocked = {k.casefold() for k, variants in ambiguous_official.items()
+                   if not (isinstance(variants, dict) and len(variants) == 1)}
         self.exact = {k: v for k, v in official.items() if k.casefold() not in blocked}
         self.exact.update(overrides)
         self._ordinary = (tr._keep_source_dictionary_words() | tr._GLOSSARY_STOPWORDS
@@ -361,6 +369,9 @@ class Rules:
             forms = {zh, *ALT_FORMS.get(en, ())}
             for variant in ambiguous_official.get(en, ()) if isinstance(ambiguous_official, dict) else ():
                 forms.add(variant)
+            for rule in self.owner:  # 迪德拉, 伊德拉 and 魔侯 are allowed next to 魔神 and 聖靈
+                if rule.matches(en):
+                    forms.update(rule.forms())
             self.terms[en] = frozenset(forms)
         # Official phrases (2 to 6 words): when one is in the English and its official CHT is in the
         # answer, the single-term rules for the words inside it are not enforced there.
@@ -385,6 +396,11 @@ class Rules:
         self._by_word = defaultdict(list)
         for en in self.terms:
             self._by_word[_WORDS.findall(en)[0].casefold()].append(en)
+
+    def _owner_form_present(self, term, cht):
+        """True when an owner rule the term triggers has one of its allowed forms in `cht`; the
+        owner check (`missing_forms`) already enforces it, so the glossary row must not object."""
+        return any(f in cht for rule in self.owner if rule.matches(term) for f in rule.forms())
 
     def _common_word(self, word):
         folded = word.casefold()
@@ -515,6 +531,11 @@ class Rules:
         stale = owner_terms.old_forms(en, cht, self.owner)
         if stale:
             return "owner term: " + ", ".join(f"use {new} not {old}" for _r, old, new in stale)
+        if self.exact.get(en) != cht:
+            absent = owner_terms.missing_forms(en, cht, self.owner)
+            if absent:
+                return "owner term: " + ", ".join(
+                    f"{rid} needs " + " or ".join(forms) for rid, forms in absent)
         if len(_BRACKET.findall(en)) != len(_BRACKET.findall(cht)) or \
                 en.count("[") != cht.count("[") or en.count("]") != cht.count("]"):
             return "square brackets differ"
@@ -523,7 +544,8 @@ class Rules:
             return "short player-visible label too long"
         exact = self.exact.get(en)
         terms = [] if exact == cht or row.get("class") != "EN" else [
-            h for h in tr.glossary_hits(en, self.index) if h[0] not in self.whole_text_only]
+            h for h in tr.glossary_hits(en, self.index) if h[0] not in self.whole_text_only
+            and not self._owner_form_present(h[0], cht)]
         item = {"en": en, "terms": terms,
                 "where": f"{row.get('record', '')}.{row.get('field', '')} {row.get('plugin', '')}"}
         reason = self.mt.check_answer(item, cht, taiwan=self.taiwan, ambiguous=self.ambiguous,

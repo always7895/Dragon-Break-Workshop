@@ -4357,6 +4357,7 @@ def post_lod_final_verify(ctx, args, entries, capacity_fn):
     ctx._go_launch_budget = GameLaunchBudget()  # a second, separate launch for the final verify
     print("[lod] LOD generated in this run: final VERIFY launch")
     outcome = run_one_game_stage(ctx, args, entries)
+    report.update(ctx._go_launch_budget.record())  # the final launch's pids, not the pre-LOD copy
     if outcome == 0:
         autogen.clear_pending_lod(ctx)
         try:
@@ -5966,10 +5967,19 @@ def generate_cht_fill(ctx):
         dictionary = (learned if learned.is_file() else
                       ROOT / "config" / "cht-dictionary.json")
         add("dictionary", dictionary)
+        # The disposable view profile holds no official-name cache: hand the real one to the
+        # validator that vets reused text (`tr._t6a_problem` reads `ctx.official_cache`).
+        view.official_cache = ctx.profile_dir / model_translate.OFFICIAL_FILE
         if ctx.game:
             add("game/Skyrim.ccc", ctx.game / "Skyrim.ccc")
-        for module in (tr, conflicts, model_translate, sys.modules[__name__]):
+        import modops_closure
+        import modops_owner_terms
+        for module in (tr, conflicts, model_translate, modops_closure, modops_owner_terms,
+                       sys.modules[__name__]):
             add("implementation/" + Path(module.__file__).name, Path(module.__file__))
+        add("config/cht-japanese-source.json", tr.JAPANESE_SOURCE_PATH)
+        # The validator that vets reused text reads the profile's official-name cache.
+        add("profile/" + model_translate.OFFICIAL_FILE, ctx.profile_dir / model_translate.OFFICIAL_FILE)
         pipeline_inputs = tr.cht_pipeline_inputs(view, dictionary_path=dictionary)
         ini_inputs = pipeline_inputs["runtime"]["ini_inputs"]
         for filename in ("Skyrim.ini", "SkyrimCustom.ini", "initweaks.ini"):
@@ -8018,6 +8028,8 @@ def run_go(args):
         check_cht_fill_receipt(fill_folder, "after-game", cht_fill_enabled(ctx.profile_dir))
     except ModopsError as exc:
         print("[cht] " + str(exc))
+        if ctx._go_report.get("result") == "VERIFY_PASS":
+            post_verify_failed(ctx, "CHT_FILL_RECEIPT")
         return 1
     lod_result = grass_result = None
     if outcome == 0 and ctx._go_report["mode"] == "VERIFY":
@@ -8084,6 +8096,10 @@ def go_done_report(ctx, *, pipeline_started=None):
         return None
     ctx._done_written = True  # the failure path in _record_go_verification skips a second write
     try:
+        report = getattr(ctx, "_go_report", None)
+        budget = getattr(ctx, "_go_launch_budget", None)
+        if isinstance(report, dict) and budget is not None:
+            report.update(budget.record())  # the live launch record, as _persist_go_report would
         import modops_done
         report = modops_done.done_report(ctx, getattr(ctx, "_go_report", None),
                                          go_started=getattr(ctx, "_go_started", None),
@@ -8111,6 +8127,7 @@ def final_english_report(ctx):
     counts = report.get("counts") or {}
     print("[english] final winners: " + ("PASS" if report.get("ok") else "FAIL")
           + "; english_left=" + str(counts.get("english_left"))
+          + " japanese_left=" + str(counts.get("japanese_left"))
           + " raw_keys=" + str(counts.get("raw_keys"))
           + " translation_file_problems=" + str(counts.get("translation_file_problems")))
     if isinstance(getattr(ctx, "_go_report", None), dict):

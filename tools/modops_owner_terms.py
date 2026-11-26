@@ -17,11 +17,16 @@ _CACHE = {}
 
 
 class Rule:
-    __slots__ = ("id", "trigger", "pairs", "scope", "reason")
+    __slots__ = ("id", "trigger", "pairs", "scope", "reason", "accept")
 
-    def __init__(self, id, trigger, pairs, scope, reason):
+    def __init__(self, id, trigger, pairs, scope, reason, accept=()):
         self.id, self.trigger, self.pairs = id, trigger, pairs
         self.scope, self.reason = scope, reason
+        self.accept = tuple(accept)  # official compounds that stand in for the new form
+
+    def forms(self):
+        """The CHT forms that satisfy this rule when its trigger matches."""
+        return tuple(dict.fromkeys((*(new for _old, new in self.pairs), *self.accept)))
 
     def matches(self, english):
         return isinstance(english, str) and self.trigger.search(english) is not None
@@ -74,7 +79,10 @@ def _parse(data):
         for field in ("scope", "reason"):
             if not (isinstance(row.get(field), str) and row[field].strip()):
                 raise ValueError(f"owner terms {rid}: {field} is required")
-        rules.append(Rule(rid, regex, tuple(pairs), row["scope"], row["reason"]))
+        accept = row.get("accept", [])
+        if not (isinstance(accept, list) and all(isinstance(x, str) and x for x in accept)):
+            raise ValueError(f"owner terms {rid}: accept must be a list of strings")
+        rules.append(Rule(rid, regex, tuple(pairs), row["scope"], row["reason"], accept))
     return tuple(rules)
 
 
@@ -113,4 +121,18 @@ def old_forms(english, cht, rules=None):
         for rule in (load_rules() if rules is None else rules):
             if rule.matches(english):
                 found.extend((rule.id, old, new) for old, new in rule.pairs if old in cht)
+    return found
+
+
+def missing_forms(english, cht, rules=None):
+    """[(rule id, accepted forms)] of every rule the English text triggers whose CHT form is absent.
+
+    Rewriting old forms is not enough: a transliteration (艾迪拉, 戴德拉) or a synonym (惡魔) is
+    neither an old form nor the owner's form. A triggered rule needs its new form, or one of its
+    accepted official compounds (魔侯 for a Daedric Prince), in the value."""
+    found = []
+    if isinstance(english, str) and isinstance(cht, str):
+        for rule in (load_rules() if rules is None else rules):
+            if rule.matches(english) and not any(form in cht for form in rule.forms()):
+                found.append((rule.id, rule.forms()))
     return found

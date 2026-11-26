@@ -2696,7 +2696,15 @@ def run_visits_stage(res, evidence, *, sky_ok, sender, capture, wait, sample, al
         # A focus thief before any key: one bounded return and one resend, never after a key was sent.
         if (isinstance(outcome, dict) and outcome.get("status") == "REFUSED_FOREGROUND" and
                 outcome.get("keys") == 0 and recover_focus is not None and recover_focus()):
-            outcome = dict(once(), focus_retry=True)
+            # The focus loss may have opened the pause or system menu: sample the world again and
+            # resend only into a loaded world.
+            fresh = safe_sample()
+            if isinstance(fresh, dict) and fresh.get("loaded") is True:
+                world_closed["verified"] = True
+                outcome = dict(once(), focus_retry=True)
+            else:
+                world_closed["verified"] = False
+                outcome = dict(outcome, focus_retry=True, world_after_focus=fresh)
         return outcome
 
     visits, failure, aborted = vm.run_visits(
@@ -5650,6 +5658,7 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
     native = None
     native_prepared = False
     native_restored = False
+    visits_failed = False  # an earlier VISIT_* failure reason must survive the restore check
     state = {"pid": None, "launched": 0.0, "watch": None, "sampled": 0.0, "foreground": None,
              "phase": "launch", "signal": None, "walk_action": None, "advised": float("-inf"),
              "advice_n": 0, "idle_loss_handled": False}
@@ -6702,6 +6711,7 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
                     finish=finish, mark=mark, since_launch=since_launch,
                     latest_crash=lambda: st.latest_crash(ctx, after=baseline_mtime),
                     recover_focus=visit_recover):
+                visits_failed = True
                 return
         # Full native restore after the save-check and the MCM pages (T22).
         try:
@@ -6732,7 +6742,8 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
             if isinstance(getattr(native, "receipts", None), list):
                 evidence["qa_native_control"] = list(native.receipts)
             if (native_prepared and res["qa_player_restore"]["status"] == "UNVERIFIED" and res["status"] != "CRASH"
-                    and res["reason"] not in ("IN_GAME_MESSAGE_BOX", "DESKTOP_LEASE_LOST")):
+                    and res["reason"] not in ("IN_GAME_MESSAGE_BOX", "DESKTOP_LEASE_LOST")
+                    and not visits_failed):
                 finish("QA_PLAYER_RESTORE_UNVERIFIED", status="UNVERIFIED")
         try:
             vram.stop()

@@ -335,11 +335,30 @@ class Stage(unittest.TestCase):
 
     def test_focus_loss_before_any_key_retries_once(self):
         recovered = []
-        out = self.run_stage(self.sample_fn(self.PASSING), recover=lambda: recovered.append(1) or True,
+        out = self.run_stage(self.sample_fn(["riverwood"] + self.PASSING), recover=lambda: recovered.append(1) or True,
                              sender_status=["REFUSED_FOREGROUND", "SENT", "SENT"])
         self.assertFalse(out)
         self.assertEqual(1, len(recovered))
         self.assertTrue(self.res["visits"]["whiterun"]["console"] is not None)
+
+    def test_focus_retry_resamples_the_world_and_does_not_resend_into_a_menu(self):
+        out = self.run_stage(self.sample_fn(["riverwood", "loading"]), recover=lambda: True,
+                             sender_status="REFUSED_FOREGROUND")
+        self.assertTrue(out)
+        self.assertEqual(1, len(self.labels))  # one send only: the resample was not a loaded world
+        self.assertFalse(self.sent_proof["verified"])
+
+    def test_focus_retry_proof_is_fresh_when_the_world_is_loaded(self):
+        self.assertFalse(self.run_stage(self.sample_fn(["riverwood", "riverwood"] + self.PASSING[1:]),
+                                        recover=lambda: True,
+                                        sender_status=["REFUSED_FOREGROUND", "SENT", "SENT"]))
+        self.assertEqual(3, len(self.labels))
+
+    def test_worldqa_restore_check_keeps_an_earlier_visit_failure_reason(self):
+        src = (Path(wq.__file__)).read_text(encoding="utf-8")
+        self.assertIn("visits_failed = True", src)
+        tail = src[src.index("and res[\"reason\"] not in (\"IN_GAME_MESSAGE_BOX\""):]
+        self.assertIn("and not visits_failed", tail[:200])
 
     def test_focus_loss_without_recovery_fails(self):
         self.assertTrue(self.run_stage(self.sample_fn(["riverwood"]), recover=lambda: False,

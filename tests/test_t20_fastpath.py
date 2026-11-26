@@ -81,5 +81,38 @@ class T20HashFastpath(unittest.TestCase):
         self.assertFalse(self.current())
 
 
+
+
+class C1CoverageTests(T20HashFastpath):
+    def test_manifest_watches_every_config_json_and_translation_module(self):
+        files = fp.manifest(self.ctx, self.entries)["files"]
+        root = Path(fp.__file__).resolve().parents[1]
+        for path in sorted((root / "config").glob("*.json")):
+            self.assertIn("config/" + path.name, files, path.name)
+        for name in ("cht-owner-terms.json", "cht-japanese-source.json", "cht-glossary-overrides.json",
+                     "cht-taiwan-terms.json", "cht-s2t-ambiguous.json"):
+            self.assertIn("config/" + name, files)
+            self.assertIn(name, fp.CONFIG_FILES)
+        for name in ("modops_closure.py", "modops_owner_terms.py", "modops_translate.py"):
+            self.assertIn("tools/" + name, files)
+
+    def test_changed_owner_terms_config_invalidates(self):
+        fp.seal(self.ctx, self.entries)
+        self.assertTrue(self.current())
+        real = fp.digest
+        target = "cht-owner-terms.json"
+        calls = []
+
+        def changed(path):
+            calls.append(Path(path).name)
+            return "changed" if Path(path).name == target else real(path)
+        fp.digest = changed
+        try:
+            self.assertFalse(self.current())
+        finally:
+            fp.digest = real
+        self.assertIn(target, calls)
+
+
 if __name__ == "__main__":
     unittest.main()

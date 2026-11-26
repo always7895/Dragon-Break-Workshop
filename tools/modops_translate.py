@@ -126,7 +126,10 @@ def _s2twp_output(text):
 
 
 def _translation_for(text, dictionary):
-    """Prefer explicit authority, then use deterministic Taiwan S2T for CJK."""
+    """Prefer explicit authority, then use deterministic Taiwan S2T for CJK. Text with kana is
+    Japanese: it has no translation here, never a kana-bearing s2twp pseudo-CHT."""
+    if not isinstance(text, str) or _KANA.search(text):
+        return None
     if text in dictionary and classify_source(text) in ("EN", "CHS"):
         return dictionary[text]
     converted = _s2twp_output(text)
@@ -195,6 +198,26 @@ def _validated_pair(text, pair):
             (classify_source(pair[0]) in ("EN", "CHS") or is_japanese_source(
                 pair[0], japanese_plugin=True)) and
             classify(pair[1]) == "CHT" and not has_kana(pair[1]))
+
+
+def _owner_fold(text):
+    """`text` with every owner rule's old form rewritten, whatever the English trigger."""
+    for rule in owner_terms.load_rules():
+        for old, new in rule.pairs:
+            text = text.replace(old, new)
+    return text
+
+
+def _verified_owner_pair(source, target, dictionary):
+    """Like `_verified_target_pair`, for a target the owner layer rewrote after the dictionary
+    value was written (the layer works from the English baseline, so a Chinese key never
+    triggers it): the two agree once the owner forms are folded."""
+    if not (isinstance(source, str) and isinstance(target, str) and source != target and
+            classify_source(source) in ("EN", "CHS") and classify(target) == "CHT" and
+            not has_kana(target)):
+        return False
+    expected = _translation_for(source, dictionary)
+    return expected is not None and _owner_fold(expected) == _owner_fold(target)
 
 
 def _validated_output_class(text, pair):
@@ -1706,8 +1729,11 @@ def scan_profile(ctx, extra=(), extra_resources=(), *, validated_targets=None):
                     f"{strings_kind(rtype, sub)}".casefold())
                 pair = validated_targets.get("localized_strings", {}).get(
                     (strings_path, value), pair)
+            # A record belongs to a Japanese plugin by the plugin that carries it or by the
+            # plugin that defines its FormID (a PGPatcher or conflict copy of its records).
             cls = scan_class(text, pair, japanese_plugin=(
-                name.casefold() in ja_plugins and not is_fill))
+                (name.casefold() in ja_plugins or str(origin).casefold() in ja_plugins)
+                and not is_fill))
             # Generated outputs cannot be mined as independent translation
             # evidence: their CHT text originated in our own dictionary.
             if cls in ("EN", "ID", "CHT") and not is_fill:
@@ -2063,7 +2089,7 @@ def _decoded_copy(sc, copy):
         else:
             raw = value
         text = decode_text(raw)
-        cls = classify_source(text)
+        cls = source_class(text)
         texts[(origin, object_id, sub, n)] = (cls, text)
         meta[(origin, object_id, sub, n)] = (_rtype, record.get("edids", {}).get((origin, object_id)))
         counts[cls] += 1
@@ -2219,7 +2245,7 @@ def harvest_dictionary(sc):
                 stats["interface_unreadable"] += 1
                 continue
             for key, value in values.items():
-                stems[match.group(1)][key].append((classify_source(value), value))
+                stems[match.group(1)][key].append((source_class(value), value))
     for keys in stems.values():
         for items in keys.values():
             feed("interface", items)
@@ -2270,7 +2296,8 @@ def harvest_positional(sc):
                 if rtype is None or rtype != old_rtype or not edid or edid != old_edid:
                     continue
                 target = text if cls == "CHT" else _s2twp_output(text)
-                if classify(target) != "CHT" or _placeholders(source[1]) != _placeholders(target):
+                if (classify(target) != "CHT" or _KANA.search(target) or
+                        _placeholders(source[1]) != _placeholders(target)):
                     continue
                 if re.findall(r"\d+", source[1]) != re.findall(r"\d+", target):
                     continue
@@ -3139,12 +3166,13 @@ def _owner_term_fills(sc, prepared):
             base = chain[0][1].read_bytes()
             raw = winner_source.read_bytes()
             current = prepared[slot][2] if slot is not None else raw
-            # IDs the gap fill already wrote carry the owner terms through the dictionary.
-            done = prepared[slot][3] if slot is not None else ()
+            # No ID is skipped, not even one the gap fill wrote: its key is the winner's own text,
+            # which can be Simplified Chinese (驱逐魔族 -> 驅逐魔族) that no owner trigger sees.
+            # The rewrite is idempotent where the owner form is already there.
             if strings:
-                data, changed = owner_term_strings(base, current, rel.rsplit(".", 1)[-1], done)
+                data, changed = owner_term_strings(base, current, rel.rsplit(".", 1)[-1])
             else:
-                data, changed = owner_term_txt(base, current, done)
+                data, changed = owner_term_txt(base, current)
         except (OSError, ValueError, struct.error, UnicodeError, zlib.error) as exc:
             # A corrupt archive member or an unparsable/non-UTF-8 table is never rewritten and
             # never aborts the fill.
@@ -3191,7 +3219,8 @@ def _validated_resource_targets(rel, info, data, changed, dictionary,
         for key, target in changed.items():
             source = source_values.get(key)
             if (output_values.get(key) == target and
-                    _verified_target_pair(source, target, dictionary)):
+                    (_verified_target_pair(source, target, dictionary) or
+                     _verified_owner_pair(source, target, dictionary))):
                 result[(rel, key)] = (source, target)
     elif surface == "localized_strings":
         kind = rel.rsplit(".", 1)[-1]
@@ -3204,7 +3233,8 @@ def _validated_resource_targets(rel, info, data, changed, dictionary,
                 continue
             source, output = decode_text(source_raw), decode_text(output_raw)
             if (output == target and
-                    _verified_target_pair(source, target, dictionary)):
+                    (_verified_target_pair(source, target, dictionary) or
+                     _verified_owner_pair(source, target, dictionary))):
                 result[(rel, string_id)] = (source, target)
     else:
         source_doc = json.loads(source_data.decode("utf-8-sig"))
@@ -3215,7 +3245,8 @@ def _validated_resource_targets(rel, info, data, changed, dictionary,
             return result
         for ordinal, (source, target) in enumerate(zip(source_values, output_values)):
             if (target != source and changed.get(source) == target and
-                    _verified_target_pair(source, target, dictionary)):
+                    (_verified_target_pair(source, target, dictionary) or
+                     _verified_owner_pair(source, target, dictionary))):
                 result[(rel, ordinal)] = (source, target)
     return result
 
@@ -3347,12 +3378,15 @@ def _t6a_problem(ctx, gap, cht):
 
     Fails closed: when the validator cannot be built, nothing is reused."""
     try:
-        official = Path(ctx.profile_dir) / "modops-cht-official.json"
+        official = getattr(ctx, "official_cache", None) or (
+            Path(ctx.profile_dir) / "modops-cht-official.json")
+        official = Path(official)
         official = official if official.is_file() else None
-        if _T6A.get("official") != str(official) or "rules" not in _T6A:
+        stamp = (str(official), official.stat().st_mtime_ns if official else None)
+        if _T6A.get("official") != stamp or "rules" not in _T6A:
             import modops_closure
             _T6A["rules"] = modops_closure.Rules(official_cache=official)
-            _T6A["official"] = str(official)
+            _T6A["official"] = stamp
         row = {"en": gap["text"], "class": gap.get("class", "EN"), "record": gap.get("record", ""),
                "field": gap.get("subrecord", ""), "plugin": gap.get("plugin", "")}
         return _T6A["rules"].problem(row, cht)
@@ -3426,7 +3460,7 @@ def japanese_problem(ja, cht):
     Chinese without kana, keep placeholders, tags, numbers and edge whitespace, and differ from `ja`."""
     if not isinstance(ja, str) or not isinstance(cht, str) or not cht.strip():
         return "not text"
-    if has_kana(cht):
+    if _KANA.search(cht):
         return "target still has kana"
     if ja == cht:
         return "target equals source"
@@ -3437,6 +3471,8 @@ def japanese_problem(ja, cht):
         return "edge whitespace differs"
     if _placeholders(ja) != _placeholders(cht):
         return "placeholders differ"
+    if protected_tokens(ja) != protected_tokens(cht):
+        return "tags, placeholders, numbers or line breaks differ"
     return None
 
 
@@ -3785,7 +3821,10 @@ def build_cht_fill(ctx, dictionary, out_path, scan=None, japanese_source=None):
             rel, key = gap["plugin"], gap["text"]
         else:
             rel, key = gap.get("strings_path"), gap.get("string_id")
-        if key in changes.get(rel, {}) and usable.get(gap["text"]) == changes[rel][key]:
+        if key in changes.get(rel, {}) and (
+                usable.get(gap["text"]) == changes[rel][key] or
+                (gap["text"] in usable and
+                 _owner_fold(usable[gap["text"]]) == _owner_fold(changes[rel][key]))):
             filled.add(index)
     counts = {"plugin_text": sum(f["strings"] for f in files),
               "translation_txt": 0, "localized_strings": 0}
@@ -3901,8 +3940,15 @@ def protected_tokens(text):
     return sorted(_PROTECTED.findall(text)), text.count("\n")
 
 
+def source_class(text):
+    """`classify_source`, except that text with kana is "JA": it is Japanese, never CHT or CHS."""
+    return "JA" if isinstance(text, str) and _KANA.search(text) else classify_source(text)
+
+
 def batch_problems(source, translation, *, english_words=()):
     """Why `translation` may not stand for `source` in the dictionary, or None when it may."""
+    if isinstance(translation, str) and _KANA.search(translation):
+        return "value contains kana (Japanese text is not Chinese)"
     if (classify(translation) != "CHT" and
             not (source == translation and
                  protected_only_source(source, english_words=english_words))):
@@ -4788,8 +4834,16 @@ def cht_pipeline_inputs(ctx, dictionary_path=None, scan=None, *, excluded_texts=
     for chain in plugin_copies(sc).values():
         paths.update(copy["path"] for copy in chain)
     hand = Path(dictionary_path) if dictionary_path else Path(__file__).resolve().parents[1] / "config/cht-dictionary.json"
+    root = Path(__file__).resolve().parents[1]
     paths.update((hand, Path(__file__), Path(__import__("modops_conflicts").__file__),
-                  owner_terms.DEFAULT_PATH, Path(owner_terms.__file__)))
+                  owner_terms.DEFAULT_PATH, Path(owner_terms.__file__),
+                  # The Japanese-source rows, the T6a validator that vets reused text, the data
+                  # it checks against (glossary, Taiwan and ambiguous term tables) and the S2T converter all change the generated fill.
+                  JAPANESE_SOURCE_PATH, Path(__import__("modops_closure").__file__),
+                  Path(s2twp.__file__),
+                  root / "config" / "cht-glossary-overrides.json",
+                  root / "config" / "cht-taiwan-terms.json",
+                  root / "config" / "cht-s2t-ambiguous.json"))
     files = {}
     for path in sorted(paths):
         if path.is_file():
