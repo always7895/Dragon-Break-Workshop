@@ -3533,6 +3533,13 @@ def write_profile(ctx: Context, entries):
                             f"{row['new_provider']} ({row['fit']}: {', '.join(row['reasons'])})"
                             for row in unsafe)
         raise ModopsError("refusing newly winning stale or unreadable translations: " + details)
+    # The missing-asset repair ranks below every mod and keeps only files nobody else ships.
+    import modops_repair
+    from modops_sort import repair_lowest_priority
+    available = repair_lowest_priority(available)
+    if not getattr(ctx, "dry", False):
+        modops_repair.prune(ctx.mo2, [n for n in reversed(available) if n not in disabled],
+                            profile_dir=ctx.profile_dir)
     enabled_names = {name.casefold() for name in available if name not in disabled}
     actual_entries = [e for e in entries if e["name"].casefold() in enabled_names]
     if synthesis_name and synthesis_name.casefold() in enabled_names and not any(

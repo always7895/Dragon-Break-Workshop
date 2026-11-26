@@ -522,3 +522,17 @@ def cht_new_unsafe_winners(ctx, proposed_high_first, disabled, fit_rows):
                        "base_mod": row.get("base_mod"),
                        "fit": fit, "reasons": reasons})
     return unsafe
+
+
+REPAIR_MOD = "EasyNPC Missing Asset Repair"
+
+
+def repair_lowest_priority(names):
+    """Highest-first order with the missing-asset repair below every other mod.
+
+    The repair only fills files nobody else ships, so it must never win a conflict.
+    Returns a new list; a list without the repair is unchanged.
+    """
+    names = list(names)
+    repair = [n for n in names if n.casefold() == REPAIR_MOD.casefold()]
+    return [n for n in names if n not in repair] + repair
