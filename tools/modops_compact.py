@@ -344,9 +344,11 @@ def external_blocker(ctx, path, provider, active_mods=None):
     if not path.parent.is_dir():
         return "NO_PROVIDER"
     if provider.casefold() == "generated" or any(
-            (path.parent / marker).exists() for marker in
+            (path.parent / marker).exists() or (path.parent / marker).is_symlink()
+            for marker in
             (".modops-synthesis.json", ".modops-cht-fill.json",
-             ".modops-generate.json", ".modops-grass.json")):
+             ".modops-generate.json", ".modops-grass.json",
+             ".modops-autogen.json")):
         return "GENERATED_OUTPUT"
     if active_mods is None:
         active_mods = ordered_mods(ctx.profile_dir)

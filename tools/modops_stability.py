@@ -14,6 +14,7 @@ import os
 import re
 import shutil
 import signal
+import stat
 import struct
 import subprocess
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)  # console children never open a window
@@ -60,6 +61,9 @@ LOOT_PRELUDE_PIN = {
 LOOT_TIMEOUT_SECONDS = 1800  # plugin-only view outside USVFS; 600 s timed out at 1,053 plugins
 LOOT_POLL_SECONDS = 2  # poll the isolated log and owned windows while GUI is alive
 LOOT_CANCEL_TEXT = "auto-sort has been cancelled"
+LOOT_LOAD_MARKER = "parsing the prelude and masterlist"
+LOOT_LOG_HEAD_BYTES = 256 * 1024
+LOOT_LOG_TAIL_BYTES = 512 * 1024
 # No unobserved debug-log text is accepted as proof of an unchanged sort.
 # Populate only after a separately authorised live run confirms exact markers.
 LOOT_SORT_COMPLETE_MARKERS = ()
@@ -448,7 +452,8 @@ def measure_plugin_budget(ctx, entries):
                 light = path.suffix.lower() == ".esl" or bool(flags & LIGHT_FLAG)
                 result["measured_plugin_classes"].append(
                     {"plugin": identity["name"], "light": light})
-                if not light and not flags & 1 and path.suffix.lower() == ".esp" and item["provider"]:
+                if (not light and not flags & 1 and path.suffix.lower() == ".esp" and item["provider"]
+                        and not _capacity_generated_provider(ctx, item["provider"])):
                     try:
                         info = scan_formids(path)
                         safe, _ = eligibility(info)
@@ -502,10 +507,13 @@ def _capacity_generated_provider(ctx, provider):
     A marker is enough to withhold writes: malformed or stale evidence must not
     turn an output into a writable ordinary mod. Provider locality prevents a
     same-named plugin in another mod from being mistaken for generated output.
+    Autogen/generate receipts hash every output file: an ESL flag written by
+    capacity(fix=True) into EasyNPC Output or Pandora/PGPatcher output made
+    the final generator ownership check fail with "differs from its receipt hash".
     """
     root = ctx.mo2 / "mods" / provider
     for name in (".modops-synthesis.json", ".modops-cht-fill.json",
-                 ".modops-grass.json"):
+                 ".modops-grass.json", ".modops-autogen.json", ".modops-generate.json"):
         marker = root / name
         if marker.exists() or marker.is_symlink():
             return True
@@ -1851,8 +1859,50 @@ def _loot_qt_dialog(win):
             and klass.startswith("qt") and "qwindow" in klass)
 
 
-def _loot_stop_signal(data, windows):
-    """Fail closed on fresh cancellation text or a blocking owned window."""
+def _loot_log_errors(data):
+    """(log size, [error] lines logged after masterlist loading began).
+
+    LOOT cancels --auto-sort when any error message is displayed and then stays
+    open without logging again; its own start-up errors (theme style sheet) come
+    before the masterlist is parsed and are ignored.
+    """
+    log = data / "LOOTDebugLog.txt"
+    marker_bytes = LOOT_LOAD_MARKER.encode("ascii")
+    try:
+        if not log.is_file():
+            return 0, []
+        with log.open("rb") as stream:
+            stream.seek(0, 2)
+            size = stream.tell()
+            # The log is truncated before launch, so the marker sits near the start;
+            # a long trace must not push it out of the tail window.
+            stream.seek(0)
+            head = stream.read(LOOT_LOG_HEAD_BYTES)
+            index = head.lower().find(marker_bytes)
+            tail_start = max(0, size - LOOT_LOG_TAIL_BYTES)
+            if index < 0:
+                stream.seek(tail_start)
+                index = stream.read().lower().find(marker_bytes)
+                if index < 0:
+                    return size, []
+                index += tail_start
+            start = max(index, tail_start)
+            stream.seek(start)
+            text = stream.read().decode("utf-8-sig", "replace")
+    except OSError:
+        return 0, []
+    lines = text.splitlines()
+    if start > index:
+        lines = lines[1:]  # first line of a mid-file window may be partial
+    return size, [line[:500] for line in lines if "[error]" in line.casefold()]
+
+
+def _loot_stop_signal(data, windows, state=None):
+    """Fail closed on fresh cancellation text, logged errors or a blocking window.
+
+    With a state dict, an [error] line after masterlist loading stops the run
+    once the log has not grown for one more poll (auto-sort is then cancelled).
+    """
     log = data / "LOOTDebugLog.txt"
     try:
         if log.is_file():
@@ -1872,6 +1922,14 @@ def _loot_stop_signal(data, windows):
         if win.get("visible") and (win.get("modal") or _loot_qt_dialog(win)):
             return {"source": "blocking_modal", "message": title[:500],
                     "pid": win.get("pid"), "class": win.get("class")}
+    if state is not None:
+        size, errors = _loot_log_errors(data)
+        key = (size, len(errors)) if errors else None
+        settled = key is not None and state.get("log_key") == key
+        state["log_key"] = key
+        if settled:
+            return {"source": "log_error", "message": errors[0],
+                    "errors": errors[:10], "error_count": len(errors)}
     return None
 
 
@@ -2005,18 +2063,68 @@ def _loot_remove_view(root):
 
 
 def _loot_link(source, target):
+    """Hardlink a writable regular file; copy symlinks and read-only files.
+
+    The read-only attribute lives on the shared NTFS file record: a hardlink to a
+    read-only file cannot be unlinked, and clearing it during cleanup would strip
+    the attribute from the real game or mod file.
+    """
     try:
-        os.link(source, target)
-        return 0
+        mode = os.lstat(source).st_mode
+        if not stat.S_ISLNK(mode) and mode & stat.S_IWRITE:
+            os.link(source, target)
+            return 0
     except OSError:
-        shutil.copy2(source, target)  # different volume: still correct, just not free
-        return 1
+        pass
+    shutil.copy2(source, target)  # read-only, symlink or other volume: a private copy
+    os.chmod(target, stat.S_IREAD | stat.S_IWRITE)
+    return 1
+
+
+def _loot_link_requirement_files(ctx, game, data):
+    """Link the non-plugin files LOOT masterlist conditions test.
+
+    A missing SKSE DLL or ../skse64_loader.exe raises an error message, and
+    LOOT cancels --auto-sort while any error message is displayed. Game-root
+    files and the winning SKSE/Plugins DLL/INI files are linked (no BSAs);
+    symlinks are skipped.
+    """
+    from modops_conflicts import ordered_mods
+
+    def plain(path):
+        return path.is_file() and not path.is_symlink()
+
+    copied = 0
+    if ctx.game and ctx.game.is_dir():
+        for path in sorted(ctx.game.iterdir()):
+            if plain(path) and not (game / path.name).exists():
+                copied += _loot_link(path, game / path.name)
+    sources = [ctx.game / "Data" / "SKSE" / "Plugins"] if ctx.game else []
+    sources += [ctx.mo2 / "mods" / name / "SKSE" / "Plugins"
+                for name in ordered_mods(ctx.profile_dir)]
+    sources.append(ctx.mo2 / "overwrite" / "SKSE" / "Plugins")  # highest priority
+    target = data / "SKSE" / "Plugins"
+    for folder in sources:  # lowest priority first; later mods replace earlier links
+        if not folder.is_dir():
+            continue
+        for path in sorted(folder.iterdir()):
+            if plain(path) and path.suffix.lower() in (".dll", ".ini"):
+                target.mkdir(parents=True, exist_ok=True)
+                dest = target / path.name
+                if dest.exists() or dest.is_symlink():
+                    try:
+                        dest.unlink()
+                    except PermissionError:
+                        os.chmod(dest, stat.S_IREAD | stat.S_IWRITE)
+                        dest.unlink()
+                copied += _loot_link(path, dest)
+    return copied
 
 
 def _loot_build_view(ctx, root):
     """Plugin-only game view outside USVFS: Data holds hardlinks to the winning
-    plugins, appdata holds the seeded plugins.txt. Nothing else is linked, so
-    LOOT sees no BSAs (asset-overlap edges from archives are not available)."""
+    plugins, appdata holds the seeded plugins.txt. Besides game-root files and SKSE
+    DLL/INI files nothing else is linked, so LOOT sees no BSAs (asset-overlap edges from archives are not available)."""
     from modops_conflicts import ordered_mods, plugin_paths
     _loot_remove_view(root)  # a view left by a crashed run is never reused
     game, data, appdata = root / "game", root / "game" / "Data", root / "appdata"
@@ -2044,6 +2152,7 @@ def _loot_build_view(ctx, root):
     ccc = ctx.game / "Skyrim.ccc" if ctx.game else None
     if ccc is not None and ccc.is_file():
         _loot_link(ccc, game / "Skyrim.ccc")  # keeps creations at their fixed early slots
+    copied += _loot_link_requirement_files(ctx, game, data)
     # Skyrim SE plugins.txt omits the implicit plugins, as the game writes it.
     seed = "".join(("*" if n.casefold() in active else "") + n + "\r\n"
                    for n in names).encode("cp1252", "replace")
@@ -2152,7 +2261,8 @@ def _loot_sort_in_view(ctx, exe, runner, order_digest, clock, root, real_file, r
     order_file = ctx.profile_dir / "loadorder.txt"
     before = digest(order_file)
     hint = ("LOOT cancels auto-sort on any error message "
-            "(masterlist, missing master, plugin check); inspect isolated LOOT log")
+            "(masterlist, missing master, plugin check, missing required file); "
+            "inspect isolated LOOT log")
     meta = {
         "version": LOOT_PIN["tag"], "args": command,
         "timeout_seconds": LOOT_TIMEOUT_SECONDS,
@@ -2167,7 +2277,7 @@ def _loot_sort_in_view(ctx, exe, runner, order_digest, clock, root, real_file, r
         "diagnostics_available": False,
     }
     proc, windows, stdout, stderr, failure = None, [], "", "", None
-    signal = None
+    signal, poll_state = None, {}
     # Never let yesterday's cancellation message trigger a new run.
     atomic_replace_bytes(data / "LOOTDebugLog.txt", b"", make_parents=True, durable=True)
     monotonic = clock or time.monotonic
@@ -2189,7 +2299,7 @@ def _loot_sort_in_view(ctx, exe, runner, order_digest, clock, root, real_file, r
                 break
             except subprocess.TimeoutExpired:
                 windows = _loot_windows(proc.pid)
-                signal = _loot_stop_signal(data, windows)
+                signal = _loot_stop_signal(data, windows, poll_state)
                 if signal:
                     # This branch cannot return PASS even if the load order changed.
                     _loot_cleanup_owned(proc)
