@@ -31,6 +31,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import modops_owner_terms as owner_terms  # noqa: E402
 import modops_translate as tr  # noqa: E402
 from modops_conflicts import iter_records, iter_subrecords, read_tes4  # noqa: E402
 
@@ -290,7 +291,7 @@ VERB_STARTS = frozenset((
 ALT_FORMS = {
     "Tamriel": ("泰姆瑞爾",), "Dwemer": ("鍛莫", "矮人"), "The Rift": ("裂痕", "裂谷"),
     "Bosmer": ("木精靈", "波茲莫"), "Dunmer": ("丹莫", "暗精靈"), "Altmer": ("傲爾特莫", "高等精靈"),
-    "Orsimer": ("歐瑞斯莫", "獸人"), "Daedra": ("魔族",), "Shrine of Mehrunes Dagon": ("神殿", "祭壇"),
+    "Orsimer": ("歐瑞斯莫", "獸人"), "Daedra": ("魔神",), "Shrine of Mehrunes Dagon": ("神殿", "祭壇"),
     "Whiterun": ("白漫",), "Solitude": ("獨孤城",), "Dragonborn": ("龍裔",), "Skyrim": ("天際",),
 }
 _QUOTED = re.compile(r"[（(「『\"“][^）)」』\"”]*[）)」』\"”]")
@@ -303,7 +304,8 @@ class Rules:
         import modops_model_translate as mt
         taiwan = tuple(dict.fromkeys((*mt._taiwan_terms(), *MAINLAND_EXTRA)))
         self.ambiguous = mt._ambiguous_examples()
-        overrides = mt._overrides(overrides_path)
+        self.owner = owner_terms.load_rules()  # owner terms beat official, hand and override forms
+        overrides = owner_terms.apply_table(mt._overrides(overrides_path), self.owner)
         official = {}
         ambiguous_official, case_counts, lowercase = {}, None, ()
         if official_cache:
@@ -311,7 +313,11 @@ class Rules:
             if isinstance(data, dict) and isinstance(data.get("entries"), dict):
                 official = {k: v for k, v in data["entries"].items()
                             if isinstance(k, str) and isinstance(v, str)}
-                ambiguous_official = data.get("ambiguous", {}) or {}
+                official = owner_terms.apply_table(official, self.owner)
+                ambiguous_official = {
+                    en: ({owner_terms.apply(en, v, self.owner): n for v, n in variants.items()}
+                         if isinstance(variants, dict) else variants)
+                    for en, variants in (data.get("ambiguous", {}) or {}).items()}
                 case_counts = data.get("case_counts")
                 lowercase = frozenset(data.get("lowercase_words", ()) or ())
         # Official usage overrides the mainland list: 高級結界術 is the official spelling.
@@ -342,7 +348,8 @@ class Rules:
         for en, zh in official.items():
             if en.casefold() not in blocked and self._official_term(en, zh):
                 terms[en] = zh
-        terms.update(glossary_table_terms(glossary_md) if glossary_md else {})
+        terms.update(owner_terms.apply_table(glossary_table_terms(glossary_md))
+                     if glossary_md else {})
         terms.update(overrides)
         self.terms, self.whole_text_only = {}, set()
         for en, zh in terms.items():
@@ -363,6 +370,18 @@ class Rules:
             if (2 <= len(words) <= 6 and len(en) <= 60 and len(zh) <= 24 and _CJK.search(zh)
                     and re.fullmatch(r"[A-Za-z' ,.-]+", en)):
                 self._phrases[_WORDS.findall(en)[0].casefold()].append((en.rstrip(" ."), zh))
+        # Official multi-word names (Merryfair Farm, The Ragged Flagon, Agent Lorcalin ...) that the
+        # term table above does not hold: every word capitalised (or of/the/and), 2 to 4 words, a
+        # short plain Chinese value. They are checked case-sensitively, as whole phrases.
+        self.names = {}
+        for en, zh in official.items():
+            words = en.split()
+            if (en.casefold() in blocked or en in self.terms or not 2 <= len(words) <= 4
+                    or len(en) > 40 or not re.fullmatch(r"[A-Z][A-Za-z'-]*(?: (?:of|the|and|[A-Z][A-Za-z'-]*))+", en)
+                    or words[0] in VERB_STARTS or words[0] in ("Board", "Take", "Leave", "Pick") or not 2 <= len(zh) <= 10
+                    or not re.fullmatch(r"[一-鿿．·-]+", zh)):
+                continue
+            self.names[en] = zh
         self._by_word = defaultdict(list)
         for en in self.terms:
             self._by_word[_WORDS.findall(en)[0].casefold()].append(en)
@@ -408,6 +427,7 @@ class Rules:
                 if zh in cht and phrase in visible:
                     visible = visible.replace(phrase, " " * len(phrase))
         folded = {w.casefold() for w in _WORDS.findall(visible)}
+        folded |= {w[:-2] for w in folded if w.endswith("'s") and len(w) > 3}  # Ogmund's -> ogmund
         found = []
         for word in folded:
             for term in self._by_word.get(word, ()):
@@ -432,6 +452,32 @@ class Rules:
                     and term.casefold() in self._ordinary):
                 continue  # a sentence-initial ordinary word is not the name
             return "glossary term not preserved: " + term + " (" + " or ".join(sorted(forms)) + ")"
+        return None
+
+    def _name_problem(self, en, cht):
+        """An official multi-word name in `en` must appear with its official value in `cht`.
+
+        A name inside a longer Title Case phrase (Cyrod Leather Hood, Giant Ebony Greatsword) is a
+        different item and is skipped, as is a quest line that merely starts like an official one."""
+        visible = tr._GLOSSARY_HIDDEN.sub(lambda m: " " * len(m.group()), en)
+        hits = []
+        for name, zh in self.names.items():
+            if name not in visible:
+                continue
+            for m in re.finditer(r"(?<![A-Za-z0-9-])" + re.escape(name) + r"(?![A-Za-z0-9-])", visible):
+                before = re.search(r"([A-Za-z'-]+)[ ]$", visible[:m.start()])
+                after = re.match(r" ([A-Za-z'-]+)", visible[m.end():])
+                if before and before.group(1)[0].isupper() and not before.group(1).endswith("'s"):
+                    continue  # embedded in a longer Title Case phrase
+                if after and after.group(1)[0].isupper():
+                    continue
+                hits.append((m.start(), m.end(), name, zh))
+        for start, end, name, zh in sorted(hits):
+            if any(o[:3] != (start, end, name) and o[0] <= start and end <= o[1] and o[1] - o[0] > end - start
+                   for o in hits):
+                continue  # inside a longer official name
+            if zh not in cht and (len(zh) < 3 or zh[:-1] not in cht):
+                return "official name not preserved: " + name + " (" + zh + ")"
         return None
 
     def _english_left(self, en, cht):
@@ -462,6 +508,11 @@ class Rules:
             return "empty translation"
         if _EDGE.match(cht).groups() != _EDGE.match(en).groups():
             return "leading or trailing whitespace differs"
+        if tr._KANA.search(en) or tr._KANA.search(cht):
+            return "kana (Japanese) text"
+        stale = owner_terms.old_forms(en, cht, self.owner)
+        if stale:
+            return "owner term: " + ", ".join(f"use {new} not {old}" for _r, old, new in stale)
         if len(_BRACKET.findall(en)) != len(_BRACKET.findall(cht)) or \
                 en.count("[") != cht.count("[") or en.count("]") != cht.count("]"):
             return "square brackets differ"
@@ -480,7 +531,8 @@ class Rules:
             return reason + ": use " + exact
         if exact == cht:
             return reason  # the official pair for the whole text always wins over a term rule
-        return reason or self._term_problem(en, cht) or self._english_left(en, cht)
+        return (reason or self._term_problem(en, cht) or self._name_problem(en, cht)
+                or self._english_left(en, cht))
 
 
 # ---------------------------------------------------------------- import

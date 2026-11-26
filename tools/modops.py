@@ -6053,6 +6053,8 @@ def generate_cht_fill(ctx):
                 copied = copy_fill(row["path"], row["relative"])
                 if sha256(copied) != row["sha256"]:
                     raise ModopsError("CHT pipeline returned a damaged resource")
+            if (fill_root / tr.SOURCE_RECEIPT_NAME).is_file():
+                copy_fill(fill_root / tr.SOURCE_RECEIPT_NAME, tr.SOURCE_RECEIPT_NAME)
             reports = temp / "reports"
             reports.mkdir()
             for report in report_names:

@@ -2410,7 +2410,8 @@ class ModelTranslationSmoke(unittest.TestCase):
             self.ctx, self.profile, official_loader=lambda *_: self.official))
 
     def test_live_sentence_rejections_cleanup_without_model_call(self):
-        source = "Ask Friend. beside the courtyard gate."
+        # "Ask" is a hand-dictionary term since the Vigilant import, so a different first word is used.
+        source = "Query Friend. beside the courtyard gate."
         name = "Meet Thalmor beside the stone gate."
         self.official["entries"] = {
             "Friend.": "我需要一點錢。", "Thalmor": "梭默"}

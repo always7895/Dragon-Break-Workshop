@@ -259,6 +259,39 @@ class ImportSmoke(unittest.TestCase):
         self.assertEqual((1, 1, 0), (summary["added"], summary["source_chinese"], summary["rejected"]))
         self.assertNotIn("这是已经是中文的文字", self.entries())
 
+    def test_official_multi_word_names_must_keep_their_official_value(self):
+        cache = self.root / "official-names.json"
+        cache.write_text(json.dumps({"entries": {
+            "Merryfair Farm": "梅瑞菲爾農場", "The Ragged Flagon": "漏壺", "Agent Lorcalin": "洛卡林特使",
+            "Leather Hood": "革製兜帽", "Board the Katariah": "登上卡塔瑞亞"},
+            "ambiguous": {}, "lowercase_words": [], "case_counts": {}}), encoding="utf-8")
+        rules = cl.Rules(official_cache=cache)
+
+        def why(en, cht):
+            return rules.problem({"en": en, "class": "EN", "record": "QUST", "field": "NNAM",
+                                  "plugin": "A.esp"}, cht)
+        en = "Take the hidden treasure near Merryfair Farm, outside Riften."
+        self.assertIn("official name not preserved: Merryfair Farm",
+                      why(en, "從歡樂集市農場附近取走寶物，就在裂谷城外。"))
+        self.assertIsNone(why(en, "從梅瑞菲爾農場附近取走寶物，就在裂谷城外。"))
+        self.assertIn("The Ragged Flagon", why("Return to Vekel in The Ragged Flagon", "回到破爛酒瓶找維克爾"))
+        self.assertIsNone(why("Return to Vekel in The Ragged Flagon", "回到漏壺找維克爾"))
+        # a name inside a longer Title Case phrase is another item; a quest line is not a name
+        self.assertIsNone(why("Cyrod Leather Hood", "西羅帝爾皮兜帽"))
+        self.assertIsNone(why("Board the Katariah in Solitude's harbor", "登上獨孤城港口的卡塔瑞亞號"))
+        self.assertIn("Agent Lorcalin", why("Agent Lorcalin,", "特務洛卡林："))
+
+    def test_possessive_names_are_checked(self):
+        cache = self.root / "official-poss.json"
+        cache.write_text(json.dumps({"entries": {
+            "Ogmund": "歐格蒙", "Meet Ogmund today": "今天見歐格蒙", "See Ogmund now": "現在見歐格蒙"},
+            "ambiguous": {}, "lowercase_words": [], "case_counts": {}}), encoding="utf-8")
+        rules = cl.Rules(official_cache=cache)
+        row = {"en": "Find evidence of Ogmund's worship.", "class": "EN", "record": "QUST",
+               "field": "NNAM", "plugin": "A.esp"}
+        self.assertIn("Ogmund", rules.problem(row, "找出奧格蒙德崇拜的證據。") or "")
+        self.assertIsNone(rules.problem(row, "找出歐格蒙崇拜的證據。"))
+
     def test_official_phrase_suppresses_inner_term_rules(self):
         cache = self.root / "official2.json"
         cache.write_text(json.dumps({"entries": {"Aedra and Daedra": "創世神與外來神"},
@@ -272,9 +305,12 @@ class ImportSmoke(unittest.TestCase):
         def why(en, cht):
             return rules.problem({"en": en, "class": "EN", "record": "INFO", "field": "NAM1",
                                   "plugin": "A.esp"}, cht)
-        self.assertIsNone(why("Aedra and Daedra.", "創世神與外來神。"))
-        self.assertIn("Daedra", why("The Daedra rule here.", "外來神在此統治。"))
-        self.assertIsNone(why("The Daedra rule here.", "魔族在此統治。"))
+        # Owner terms (T6c) beat the official pair: 聖靈 and 魔神, never 創世神, 外來神 or 魔族.
+        self.assertIsNone(why("Aedra and Daedra.", "聖靈與魔神。"))
+        self.assertIn("owner term", why("Aedra and Daedra.", "創世神與外來神。"))
+        self.assertIn("owner term", why("The Daedra rule here.", "外來神在此統治。"))
+        self.assertIn("owner term", why("The Daedra rule here.", "魔族在此統治。"))
+        self.assertIsNone(why("The Daedra rule here.", "魔神在此統治。"))
 
     def test_import_copies_source_edge_whitespace(self):
         path = self.write("e.jsonl", [self.row("Ends with space. ", "結尾有空白。"),

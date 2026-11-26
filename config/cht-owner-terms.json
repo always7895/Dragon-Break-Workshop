@@ -1,0 +1,30 @@
+{
+  "schema": "modops.owner-terms.v1",
+  "note": "Owner terminology layer (2026-11-26, binding). Applied after the authority merge, so it beats official > hand > overrides > model. A rule fires on an English text that matches `trigger`; every `replace` pair then rewrites the CHT value (old to new, in order). The validator rejects an old form in a text that matches the trigger.",
+  "rules": [
+    {
+      "id": "aedra",
+      "trigger": "\\bAedra\\b",
+      "flags": "i",
+      "replace": [["創世神", "聖靈"]],
+      "scope": "Every CHT text (vanilla strings, official DLC, mods, fill) whose English source contains the word Aedra.",
+      "reason": "Owner decision 2026-11-26: Aedra are 聖靈. Official Bethesda CHT uses 創世神."
+    },
+    {
+      "id": "daedra",
+      "trigger": "\\bDaedra\\b",
+      "flags": "i",
+      "replace": [["魔族", "魔神"], ["外來神", "魔神"]],
+      "scope": "Every CHT text whose English source contains the word Daedra.",
+      "reason": "Owner decision 2026-11-26: Daedra are 魔神. Official Bethesda CHT uses 魔族 (most) or 外來神."
+    },
+    {
+      "id": "daedric",
+      "trigger": "\\bDaedric\\b",
+      "flags": "i",
+      "replace": [["魔族", "魔神"]],
+      "scope": "Every CHT text whose English source contains the adjective Daedric (Daedric Prince, Daedric artifact, Daedric Armor ...). Official item names that do not contain 魔族 are kept as they are.",
+      "reason": "Owner named only the nouns; the adjective follows them so the game reads consistently (魔神王子, 魔神神器). Recorded choice, reversible by deleting this rule."
+    }
+  ]
+}

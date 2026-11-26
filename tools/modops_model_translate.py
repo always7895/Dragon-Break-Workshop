@@ -15,6 +15,7 @@ from collections import Counter, defaultdict
 from pathlib import Path
 
 import modops_models as models
+import modops_owner_terms as owner_terms
 import modops_translate as tr
 import modops_archive_refs as archives
 import modops_s2twp as s2twp
@@ -84,6 +85,7 @@ def _rules_digest(official, entries, hand, overrides, taiwan, s2t):
     return _digest({"official_sources": official.get("sources", []),
                     "official": _digest(entries), "hand": _digest(hand),
                     "overrides": _digest(overrides),
+                    "owner_terms": owner_terms.digest(),
                     "taiwan": _digest(taiwan), "s2t": _digest(s2t)})
 
 
@@ -391,7 +393,8 @@ def _authority_tables(official, hand, overrides, learned):
             if (isinstance(key, str) and isinstance(value, str) and
                     tr.batch_problems(key, value) is None):
                 pick[key] = value
-    return pick
+    # The owner terminology layer comes last: it beats official > hand > overrides > model.
+    return owner_terms.apply_table(pick)
 
 
 def _overrides(path=None):
@@ -1059,7 +1062,7 @@ def _chosen_glossary_keys(fixed, hand, overrides):
 def _queue_plan(ctx, profile, *, scan=None, official_loader=None):
     """Use the exact live-job authority, batching and rules for offline queues."""
     sc = scan if scan is not None else tr.scan_profile(ctx)
-    harvested = tr.harvest_dictionary(sc)["entries"]
+    harvested = owner_terms.apply_table(tr.harvest_dictionary(sc)["entries"])
     hand = tr.load_dictionary(ROOT / "config/cht-dictionary.json")
     overrides = _overrides()
     getter = official_loader if official_loader is not None else official_glossary
@@ -2239,7 +2242,7 @@ def translate_profile(ctx, *, state_dir=None, settings=None, scan=None,
                 str(target) if target.is_file() else None, "calls": 0}
 
     sc = scan if scan is not None else tr.scan_profile(ctx)
-    harvested = tr.harvest_dictionary(sc)["entries"]
+    harvested = owner_terms.apply_table(tr.harvest_dictionary(sc)["entries"])
     hand = tr.load_dictionary(ROOT / "config/cht-dictionary.json")
     overrides = _overrides()
     getter = official_loader if official_loader is not None else official_glossary

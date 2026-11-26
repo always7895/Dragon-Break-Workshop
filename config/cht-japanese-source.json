@@ -1,0 +1,1112 @@
+{
+ "schema": "modops.cht-japanese-source.v1",
+ "entries": [
+  {
+   "plugin": "AnimatedShips.esl",
+   "formid": "animatedships.esl:000816",
+   "record": "SPEL",
+   "subrecord": "FULL",
+   "n": 0,
+   "ja": "マッドクラブの能力",
+   "cht": "泥沼蟹的能力"
+  },
+  {
+   "plugin": "AnimatedShips.esl",
+   "formid": "animatedships.esl:000824",
+   "record": "ACTI",
+   "subrecord": "FULL",
+   "n": 0,
+   "ja": "帝国軍船",
+   "cht": "帝國軍艦"
+  },
+  {
+   "plugin": "AnimatedShips.esl",
+   "formid": "animatedships.esl:00081F",
+   "record": "ACTI",
+   "subrecord": "FULL",
+   "n": 0,
+   "ja": "海賊船",
+   "cht": "海盜船"
+  },
+  {
+   "plugin": "AnimatedShips.esl",
+   "formid": "animatedships.esl:00082F",
+   "record": "ACTI",
+   "subrecord": "FULL",
+   "n": 0,
+   "ja": "レドラン家の船",
+   "cht": "瑞多然家族的船"
+  },
+  {
+   "plugin": "AnimatedShips.esl",
+   "formid": "animatedships.esl:000832",
+   "record": "ACTI",
+   "subrecord": "FULL",
+   "n": 0,
+   "ja": "レドラン家の船",
+   "cht": "瑞多然家族的船"
+  },
+  {
+   "plugin": "AnimatedShips.esl",
+   "formid": "animatedships.esl:000836",
+   "record": "ACTI",
+   "subrecord": "FULL",
+   "n": 0,
+   "ja": "海賊船",
+   "cht": "海盜船"
+  },
+  {
+   "plugin": "AnimatedShips.esl",
+   "formid": "animatedships.esl:00083B",
+   "record": "ACTI",
+   "subrecord": "FULL",
+   "n": 0,
+   "ja": "カタリア号",
+   "cht": "卡塔莉亞號"
+  },
+  {
+   "plugin": "AnimatedShips.esl",
+   "formid": "animatedships.esl:00083C",
+   "record": "ACTI",
+   "subrecord": "FULL",
+   "n": 0,
+   "ja": "カタリア号",
+   "cht": "卡塔莉亞號"
+  },
+  {
+   "plugin": "AnimatedShips.esl",
+   "formid": "animatedships.esl:00083F",
+   "record": "ACTI",
+   "subrecord": "FULL",
+   "n": 0,
+   "ja": "帝国軍船",
+   "cht": "帝國軍艦"
+  },
+  {
+   "plugin": "AnimatedShips.esl",
+   "formid": "animatedships.esl:000A8D",
+   "record": "ACTI",
+   "subrecord": "FULL",
+   "n": 0,
+   "ja": "カタリア号",
+   "cht": "卡塔莉亞號"
+  },
+  {
+   "plugin": "AnimatedShips.esl",
+   "formid": "animatedships.esl:000A14",
+   "record": "ACTI",
+   "subrecord": "FULL",
+   "n": 0,
+   "ja": "海賊船",
+   "cht": "海盜船"
+  },
+  {
+   "plugin": "AnimatedShips.esl",
+   "formid": "animatedships.esl:000A15",
+   "record": "ACTI",
+   "subrecord": "FULL",
+   "n": 0,
+   "ja": "帝国軍船",
+   "cht": "帝國軍艦"
+  },
+  {
+   "plugin": "AnimatedShips.esl",
+   "formid": "animatedships.esl:00095F",
+   "record": "CONT",
+   "subrecord": "FULL",
+   "n": 0,
+   "ja": "宝箱",
+   "cht": "寶箱"
+  },
+  {
+   "plugin": "AnimatedShips.esl",
+   "formid": "animatedships.esl:000853",
+   "record": "CONT",
+   "subrecord": "FULL",
+   "n": 0,
+   "ja": "宝箱",
+   "cht": "寶箱"
+  },
+  {
+   "plugin": "AnimatedShips.esl",
+   "formid": "animatedships.esl:000855",
+   "record": "CONT",
+   "subrecord": "FULL",
+   "n": 0,
+   "ja": "宝箱",
+   "cht": "寶箱"
+  },
+  {
+   "plugin": "AnimatedShips.esl",
+   "formid": "animatedships.esl:000852",
+   "record": "CONT",
+   "subrecord": "FULL",
+   "n": 0,
+   "ja": "宝箱",
+   "cht": "寶箱"
+  },
+  {
+   "plugin": "AnimatedShips.esl",
+   "formid": "animatedships.esl:000856",
+   "record": "CONT",
+   "subrecord": "FULL",
+   "n": 0,
+   "ja": "宝箱",
+   "cht": "寶箱"
+  },
+  {
+   "plugin": "AnimatedShips.esl",
+   "formid": "animatedships.esl:000854",
+   "record": "CONT",
+   "subrecord": "FULL",
+   "n": 0,
+   "ja": "宝箱",
+   "cht": "寶箱"
+  },
+  {
+   "plugin": "AnimatedShips.esl",
+   "formid": "animatedships.esl:000851",
+   "record": "CONT",
+   "subrecord": "FULL",
+   "n": 0,
+   "ja": "宝箱",
+   "cht": "寶箱"
+  },
+  {
+   "plugin": "AnimatedShips.esl",
+   "formid": "animatedships.esl:000960",
+   "record": "CONT",
+   "subrecord": "FULL",
+   "n": 0,
+   "ja": "宝箱",
+   "cht": "寶箱"
+  },
+  {
+   "plugin": "AnimatedShips.esl",
+   "formid": "animatedships.esl:000AA7",
+   "record": "NPC_",
+   "subrecord": "FULL",
+   "n": 0,
+   "ja": "交易商人",
+   "cht": "貿易商人"
+  },
+  {
+   "plugin": "AnimatedShips.esl",
+   "formid": "animatedships.esl:000882",
+   "record": "NPC_",
+   "subrecord": "FULL",
+   "n": 0,
+   "ja": "海賊",
+   "cht": "海盜"
+  },
+  {
+   "plugin": "AnimatedShips.esl",
+   "formid": "animatedships.esl:000883",
+   "record": "NPC_",
+   "subrecord": "FULL",
+   "n": 0,
+   "ja": "ダンマー",
+   "cht": "暗精靈"
+  },
+  {
+   "plugin": "AnimatedShips.esl",
+   "formid": "animatedships.esl:000A75",
+   "record": "NPC_",
+   "subrecord": "FULL",
+   "n": 0,
+   "ja": "交易商人",
+   "cht": "貿易商人"
+  },
+  {
+   "plugin": "AnimatedShips.esl",
+   "formid": "animatedships.esl:000880",
+   "record": "NPC_",
+   "subrecord": "FULL",
+   "n": 0,
+   "ja": "ウィンターホールド衛兵",
+   "cht": "冬堡衛兵"
+  },
+  {
+   "plugin": "AnimatedShips.esl",
+   "formid": "animatedships.esl:000A8F",
+   "record": "NPC_",
+   "subrecord": "FULL",
+   "n": 0,
+   "ja": "カタリア婦人",
+   "cht": "卡塔莉亞夫人"
+  },
+  {
+   "plugin": "AnimatedShips.esl",
+   "formid": "animatedships.esl:0009F9",
+   "record": "NPC_",
+   "subrecord": "FULL",
+   "n": 0,
+   "ja": "帝国軍兵士",
+   "cht": "帝國士兵"
+  },
+  {
+   "plugin": "AnimatedShips.esl",
+   "formid": "animatedships.esl:000879",
+   "record": "NPC_",
+   "subrecord": "FULL",
+   "n": 0,
+   "ja": "魚売り",
+   "cht": "魚販"
+  },
+  {
+   "plugin": "AnimatedShips.esl",
+   "formid": "animatedships.esl:00087A",
+   "record": "NPC_",
+   "subrecord": "FULL",
+   "n": 0,
+   "ja": "ホーカー商人",
+   "cht": "海象商人"
+  },
+  {
+   "plugin": "AnimatedShips.esl",
+   "formid": "animatedships.esl:00087D",
+   "record": "NPC_",
+   "subrecord": "FULL",
+   "n": 0,
+   "ja": "交易商人",
+   "cht": "貿易商人"
+  },
+  {
+   "plugin": "AnimatedShips.esl",
+   "formid": "animatedships.esl:000874",
+   "record": "NPC_",
+   "subrecord": "FULL",
+   "n": 0,
+   "ja": "ソリチュード衛兵",
+   "cht": "獨孤城衛兵"
+  },
+  {
+   "plugin": "AnimatedShips.esl",
+   "formid": "animatedships.esl:000877",
+   "record": "NPC_",
+   "subrecord": "FULL",
+   "n": 0,
+   "ja": "傭兵魔術師",
+   "cht": "傭兵法師"
+  },
+  {
+   "plugin": "AnimatedShips.esl",
+   "formid": "animatedships.esl:000884",
+   "record": "NPC_",
+   "subrecord": "FULL",
+   "n": 0,
+   "ja": "ウィンドヘルム衛兵",
+   "cht": "風舵城衛兵"
+  },
+  {
+   "plugin": "AnimatedShips.esl",
+   "formid": "animatedships.esl:000885",
+   "record": "NPC_",
+   "subrecord": "FULL",
+   "n": 0,
+   "ja": "ダンマー商人",
+   "cht": "暗精靈商人"
+  },
+  {
+   "plugin": "AnimatedShips.esl",
+   "formid": "animatedships.esl:000886",
+   "record": "NPC_",
+   "subrecord": "FULL",
+   "n": 0,
+   "ja": "ドーンスター衛兵",
+   "cht": "晨星城衛兵"
+  },
+  {
+   "plugin": "AnimatedShips.esl",
+   "formid": "animatedships.esl:000887",
+   "record": "NPC_",
+   "subrecord": "FULL",
+   "n": 0,
+   "ja": "レドランの衛兵",
+   "cht": "瑞多然禁衛隊"
+  },
+  {
+   "plugin": "AnimatedShips.esl",
+   "formid": "animatedships.esl:000888",
+   "record": "NPC_",
+   "subrecord": "FULL",
+   "n": 0,
+   "ja": "船乗り",
+   "cht": "水手"
+  },
+  {
+   "plugin": "AnimatedShips.esl",
+   "formid": "animatedships.esl:000889",
+   "record": "NPC_",
+   "subrecord": "FULL",
+   "n": 0,
+   "ja": "イヌ",
+   "cht": "狗"
+  },
+  {
+   "plugin": "AnimatedShips.esl",
+   "formid": "animatedships.esl:00088A",
+   "record": "NPC_",
+   "subrecord": "FULL",
+   "n": 0,
+   "ja": "船乗り",
+   "cht": "水手"
+  },
+  {
+   "plugin": "AnimatedShips.esl",
+   "formid": "animatedships.esl:000890",
+   "record": "NPC_",
+   "subrecord": "FULL",
+   "n": 0,
+   "ja": "イヌ",
+   "cht": "狗"
+  },
+  {
+   "plugin": "AnimatedShips.esl",
+   "formid": "animatedships.esl:000891",
+   "record": "NPC_",
+   "subrecord": "FULL",
+   "n": 0,
+   "ja": "船乗り",
+   "cht": "水手"
+  },
+  {
+   "plugin": "AnimatedShips.esl",
+   "formid": "animatedships.esl:000A55",
+   "record": "NPC_",
+   "subrecord": "FULL",
+   "n": 0,
+   "ja": "海賊",
+   "cht": "海盜"
+  },
+  {
+   "plugin": "AnimatedShips.esl",
+   "formid": "animatedships.esl:000894",
+   "record": "NPC_",
+   "subrecord": "FULL",
+   "n": 0,
+   "ja": "釣り人",
+   "cht": "釣客"
+  },
+  {
+   "plugin": "AnimatedShips.esl",
+   "formid": "animatedships.esl:000895",
+   "record": "NPC_",
+   "subrecord": "FULL",
+   "n": 0,
+   "ja": "イヌ",
+   "cht": "狗"
+  },
+  {
+   "plugin": "AnimatedShips.esl",
+   "formid": "animatedships.esl:000A68",
+   "record": "NPC_",
+   "subrecord": "FULL",
+   "n": 0,
+   "ja": "トレジャーハンター",
+   "cht": "寶物獵人"
+  },
+  {
+   "plugin": "AnimatedShips.esl",
+   "formid": "animatedships.esl:0009F4",
+   "record": "NPC_",
+   "subrecord": "FULL",
+   "n": 0,
+   "ja": "帝国軍兵士",
+   "cht": "帝國士兵"
+  },
+  {
+   "plugin": "AnimatedShips.esl",
+   "formid": "animatedships.esl:0009F6",
+   "record": "NPC_",
+   "subrecord": "FULL",
+   "n": 0,
+   "ja": "帝国軍兵士",
+   "cht": "帝國士兵"
+  },
+  {
+   "plugin": "AnimatedShips.esl",
+   "formid": "animatedships.esl:0009F7",
+   "record": "NPC_",
+   "subrecord": "FULL",
+   "n": 0,
+   "ja": "帝国軍団長",
+   "cht": "帝國軍團長"
+  },
+  {
+   "plugin": "AnimatedShips.esl",
+   "formid": "animatedships.esl:0009F8",
+   "record": "NPC_",
+   "subrecord": "FULL",
+   "n": 0,
+   "ja": "帝国軍兵士",
+   "cht": "帝國士兵"
+  },
+  {
+   "plugin": "AnimatedShips.esl",
+   "formid": "animatedships.esl:0009FA",
+   "record": "NPC_",
+   "subrecord": "FULL",
+   "n": 0,
+   "ja": "帝国軍兵士",
+   "cht": "帝國士兵"
+  },
+  {
+   "plugin": "AnimatedShips.esl",
+   "formid": "animatedships.esl:000A8E",
+   "record": "NPC_",
+   "subrecord": "FULL",
+   "n": 0,
+   "ja": "船乗り",
+   "cht": "水手"
+  },
+  {
+   "plugin": "AnimatedShips.esl",
+   "formid": "animatedships.esl:000A13",
+   "record": "NPC_",
+   "subrecord": "FULL",
+   "n": 0,
+   "ja": "配達人",
+   "cht": "信使"
+  },
+  {
+   "plugin": "AnimatedShips.esl",
+   "formid": "animatedships.esl:000862",
+   "record": "NPC_",
+   "subrecord": "FULL",
+   "n": 0,
+   "ja": "釣り人",
+   "cht": "釣客"
+  },
+  {
+   "plugin": "AnimatedShips.esl",
+   "formid": "animatedships.esl:000863",
+   "record": "NPC_",
+   "subrecord": "FULL",
+   "n": 0,
+   "ja": "海賊",
+   "cht": "海盜"
+  },
+  {
+   "plugin": "AnimatedShips.esl",
+   "formid": "animatedships.esl:000864",
+   "record": "NPC_",
+   "subrecord": "FULL",
+   "n": 0,
+   "ja": "ソリチュード衛兵",
+   "cht": "獨孤城衛兵"
+  },
+  {
+   "plugin": "AnimatedShips.esl",
+   "formid": "animatedships.esl:000866",
+   "record": "NPC_",
+   "subrecord": "FULL",
+   "n": 0,
+   "ja": "レドランの衛兵",
+   "cht": "瑞多然禁衛隊"
+  },
+  {
+   "plugin": "AnimatedShips.esl",
+   "formid": "animatedships.esl:000878",
+   "record": "NPC_",
+   "subrecord": "FULL",
+   "n": 0,
+   "ja": "ハチミツ酒の商人",
+   "cht": "蜜酒商人"
+  },
+  {
+   "plugin": "AnimatedShips.esl",
+   "formid": "animatedships.esl:000A43",
+   "record": "NPC_",
+   "subrecord": "FULL",
+   "n": 0,
+   "ja": "スケルトン",
+   "cht": "骷髏"
+  },
+  {
+   "plugin": "AnimatedShips.esl",
+   "formid": "animatedships.esl:000A44",
+   "record": "NPC_",
+   "subrecord": "FULL",
+   "n": 0,
+   "ja": "スケルトン",
+   "cht": "骷髏"
+  },
+  {
+   "plugin": "AnimatedShips.esl",
+   "formid": "animatedships.esl:000A53",
+   "record": "NPC_",
+   "subrecord": "FULL",
+   "n": 0,
+   "ja": "スケルトン",
+   "cht": "骷髏"
+  },
+  {
+   "plugin": "AnimatedShips.esl",
+   "formid": "animatedships.esl:000A54",
+   "record": "NPC_",
+   "subrecord": "FULL",
+   "n": 0,
+   "ja": "スケルトン",
+   "cht": "骷髏"
+  },
+  {
+   "plugin": "AnimatedShips.esl",
+   "formid": "animatedships.esl:000A56",
+   "record": "NPC_",
+   "subrecord": "FULL",
+   "n": 0,
+   "ja": "海賊の船長",
+   "cht": "海盜船長"
+  },
+  {
+   "plugin": "AnimatedShips.esl",
+   "formid": "animatedships.esl:000A73",
+   "record": "NPC_",
+   "subrecord": "FULL",
+   "n": 0,
+   "ja": "鶏",
+   "cht": "雞"
+  },
+  {
+   "plugin": "AnimatedShips.esl",
+   "formid": "animatedships.esl:000A71",
+   "record": "NPC_",
+   "subrecord": "FULL",
+   "n": 0,
+   "ja": "ヤギ",
+   "cht": "山羊"
+  },
+  {
+   "plugin": "AnimatedShips.esl",
+   "formid": "animatedships.esl:000A70",
+   "record": "NPC_",
+   "subrecord": "FULL",
+   "n": 0,
+   "ja": "イヌ",
+   "cht": "狗"
+  },
+  {
+   "plugin": "AnimatedShips.esl",
+   "formid": "animatedships.esl:000875",
+   "record": "NPC_",
+   "subrecord": "FULL",
+   "n": 0,
+   "ja": "交易商人",
+   "cht": "貿易商人"
+  },
+  {
+   "plugin": "AnimatedShips.esl",
+   "formid": "animatedships.esl:000881",
+   "record": "NPC_",
+   "subrecord": "FULL",
+   "n": 0,
+   "ja": "交易商人",
+   "cht": "貿易商人"
+  },
+  {
+   "plugin": "AnimatedShips.esl",
+   "formid": "animatedships.esl:000872",
+   "record": "NPC_",
+   "subrecord": "FULL",
+   "n": 0,
+   "ja": "リフテン衛兵",
+   "cht": "裂谷城衛兵"
+  },
+  {
+   "plugin": "AnimatedShips.esl",
+   "formid": "animatedships.esl:000873",
+   "record": "NPC_",
+   "subrecord": "FULL",
+   "n": 0,
+   "ja": "ダンマー",
+   "cht": "暗精靈"
+  },
+  {
+   "plugin": "AnimatedShips.esl",
+   "formid": "animatedships.esl:000A77",
+   "record": "NPC_",
+   "subrecord": "FULL",
+   "n": 0,
+   "ja": "配達人",
+   "cht": "信使"
+  },
+  {
+   "plugin": "AnimatedShips.esl",
+   "formid": "animatedships.esl:000961",
+   "record": "NPC_",
+   "subrecord": "FULL",
+   "n": 0,
+   "ja": "ハチミツ酒の商人",
+   "cht": "蜜酒商人"
+  },
+  {
+   "plugin": "AnimatedShips.esl",
+   "formid": "animatedships.esl:000A42",
+   "record": "NPC_",
+   "subrecord": "FULL",
+   "n": 0,
+   "ja": "スケルトン",
+   "cht": "骷髏"
+  },
+  {
+   "plugin": "AnimatedShips.esl",
+   "formid": "animatedships.esl:000965",
+   "record": "NPC_",
+   "subrecord": "FULL",
+   "n": 0,
+   "ja": "盗品商",
+   "cht": "贓物商"
+  },
+  {
+   "plugin": "AnimatedShips.esl",
+   "formid": "animatedships.esl:00086A",
+   "record": "NPC_",
+   "subrecord": "FULL",
+   "n": 0,
+   "ja": "海賊",
+   "cht": "海盜"
+  },
+  {
+   "plugin": "AnimatedShips.esl",
+   "formid": "animatedships.esl:00086F",
+   "record": "NPC_",
+   "subrecord": "FULL",
+   "n": 0,
+   "ja": "ウィンドヘルム衛兵",
+   "cht": "風舵城衛兵"
+  },
+  {
+   "plugin": "AnimatedShips.esl",
+   "formid": "animatedships.esl:000870",
+   "record": "NPC_",
+   "subrecord": "FULL",
+   "n": 0,
+   "ja": "スコールの狩人",
+   "cht": "斯卡爾獵人"
+  },
+  {
+   "plugin": "AnimatedShips.esl",
+   "formid": "animatedships.esl:000871",
+   "record": "NPC_",
+   "subrecord": "FULL",
+   "n": 0,
+   "ja": "リフテン衛兵",
+   "cht": "裂谷城衛兵"
+  },
+  {
+   "plugin": "AnimatedShips.esl",
+   "formid": "animatedships.esl:00086D",
+   "record": "NPC_",
+   "subrecord": "FULL",
+   "n": 0,
+   "ja": "配達人",
+   "cht": "信使"
+  },
+  {
+   "plugin": "AnimatedShips.esl",
+   "formid": "animatedships.esl:0009F5",
+   "record": "NPC_",
+   "subrecord": "FULL",
+   "n": 0,
+   "ja": "帝国軍兵士",
+   "cht": "帝國士兵"
+  },
+  {
+   "plugin": "AnimatedShips.esl",
+   "formid": "animatedships.esl:00088B",
+   "record": "NPC_",
+   "subrecord": "FULL",
+   "n": 0,
+   "ja": "船乗り",
+   "cht": "水手"
+  },
+  {
+   "plugin": "AnimatedShips.esl",
+   "formid": "animatedships.esl:000945",
+   "record": "NPC_",
+   "subrecord": "FULL",
+   "n": 0,
+   "ja": "盗品商",
+   "cht": "贓物商"
+  },
+  {
+   "plugin": "AnimatedShips.esl",
+   "formid": "animatedships.esl:000867",
+   "record": "NPC_",
+   "subrecord": "FULL",
+   "n": 0,
+   "ja": "ドーンスター衛兵",
+   "cht": "晨星城衛兵"
+  },
+  {
+   "plugin": "AnimatedShips.esl",
+   "formid": "animatedships.esl:00087F",
+   "record": "NPC_",
+   "subrecord": "FULL",
+   "n": 0,
+   "ja": "ウィンターホールド衛兵",
+   "cht": "冬堡衛兵"
+  },
+  {
+   "plugin": "PG_1.esp",
+   "formid": "animatedships.esl:00083A",
+   "record": "ACTI",
+   "subrecord": "FULL",
+   "n": 0,
+   "ja": "スコールの長船",
+   "cht": "斯卡爾長船"
+  },
+  {
+   "plugin": "PG_1.esp",
+   "formid": "vigilant.esm:219B51",
+   "record": "ACTI",
+   "subrecord": "RNAM",
+   "n": 0,
+   "ja": "読む",
+   "cht": "閱讀"
+  },
+  {
+   "plugin": "PG_1.esp",
+   "formid": "vigilant.esm:51C03F",
+   "record": "ACTI",
+   "subrecord": "FULL",
+   "n": 0,
+   "ja": "ベルハルザの記念碑",
+   "cht": "貝爾哈爾札紀念碑"
+  },
+  {
+   "plugin": "PG_1.esp",
+   "formid": "vigilant.esm:51C03F",
+   "record": "ACTI",
+   "subrecord": "RNAM",
+   "n": 0,
+   "ja": "読む",
+   "cht": "閱讀"
+  },
+  {
+   "plugin": "PG_1.esp",
+   "formid": "animatedships.esl:000820",
+   "record": "ACTI",
+   "subrecord": "FULL",
+   "n": 0,
+   "ja": "ドーンスターの長船",
+   "cht": "晨星城長船"
+  },
+  {
+   "plugin": "PG_1.esp",
+   "formid": "animatedships.esl:00082C",
+   "record": "ACTI",
+   "subrecord": "FULL",
+   "n": 0,
+   "ja": "ウィンドヘルムの長船",
+   "cht": "風舵城長船"
+  },
+  {
+   "plugin": "PG_1.esp",
+   "formid": "animatedships.esl:000835",
+   "record": "ACTI",
+   "subrecord": "FULL",
+   "n": 0,
+   "ja": "ウィンターホールドの長船",
+   "cht": "冬堡長船"
+  },
+  {
+   "plugin": "PG_1.esp",
+   "formid": "animatedships.esl:000A6C",
+   "record": "ACTI",
+   "subrecord": "FULL",
+   "n": 0,
+   "ja": "ドーンスターの長船",
+   "cht": "晨星城長船"
+  },
+  {
+   "plugin": "PG_1.esp",
+   "formid": "vigilant.esm:0DA64C",
+   "record": "ACTI",
+   "subrecord": "FULL",
+   "n": 0,
+   "ja": "バルブ",
+   "cht": "閥門"
+  },
+  {
+   "plugin": "PG_1.esp",
+   "formid": "vigilant.esm:060D23",
+   "record": "ACTI",
+   "subrecord": "FULL",
+   "n": 0,
+   "ja": "レバー",
+   "cht": "拉杆"
+  },
+  {
+   "plugin": "PG_1.esp",
+   "formid": "animatedships.esl:00082E",
+   "record": "ACTI",
+   "subrecord": "FULL",
+   "n": 0,
+   "ja": "リフテンの長船",
+   "cht": "裂谷城長船"
+  },
+  {
+   "plugin": "PG_1.esp",
+   "formid": "animatedships.esl:000838",
+   "record": "ACTI",
+   "subrecord": "FULL",
+   "n": 0,
+   "ja": "ソリチュードの長船",
+   "cht": "獨孤城長船"
+  },
+  {
+   "plugin": "PG_1.esp",
+   "formid": "animatedships.esl:00084B",
+   "record": "ACTI",
+   "subrecord": "FULL",
+   "n": 0,
+   "ja": "ウィンドヘルムの長船",
+   "cht": "風舵城長船"
+  },
+  {
+   "plugin": "PG_1.esp",
+   "formid": "animatedships.esl:00084D",
+   "record": "ACTI",
+   "subrecord": "FULL",
+   "n": 0,
+   "ja": "ソリチュードの長船",
+   "cht": "獨孤城長船"
+  },
+  {
+   "plugin": "PG_1.esp",
+   "formid": "animatedships.esl:000827",
+   "record": "ACTI",
+   "subrecord": "FULL",
+   "n": 0,
+   "ja": "スコールの長船",
+   "cht": "斯卡爾長船"
+  },
+  {
+   "plugin": "PG_1.esp",
+   "formid": "animatedships.esl:000825",
+   "record": "ACTI",
+   "subrecord": "FULL",
+   "n": 0,
+   "ja": "スコールの長船",
+   "cht": "斯卡爾長船"
+  },
+  {
+   "plugin": "PG_1.esp",
+   "formid": "vigilant.esm:1B7EFF",
+   "record": "ARMO",
+   "subrecord": "FULL",
+   "n": 0,
+   "ja": "白狼の毛皮(犬用)",
+   "cht": "白狼毛皮（犬用）"
+  },
+  {
+   "plugin": "PG_1.esp",
+   "formid": "vigilant.esm:0A5886",
+   "record": "ARMO",
+   "subrecord": "FULL",
+   "n": 0,
+   "ja": "精鋭番人のブーツ",
+   "cht": "精銳警戒者靴"
+  },
+  {
+   "plugin": "PG_1.esp",
+   "formid": "vigilant.esm:0D568D",
+   "record": "ARMO",
+   "subrecord": "FULL",
+   "n": 0,
+   "ja": "ラマエの枯れたバラ",
+   "cht": "拉瑪埃的枯萎玫瑰"
+  },
+  {
+   "plugin": "PG_1.esp",
+   "formid": "vigilant.esm:117C07",
+   "record": "ARMO",
+   "subrecord": "FULL",
+   "n": 0,
+   "ja": "選ばれし者のブーツ",
+   "cht": "被選者長靴"
+  },
+  {
+   "plugin": "PG_1.esp",
+   "formid": "vigilant.esm:11C357",
+   "record": "ARMO",
+   "subrecord": "FULL",
+   "n": 0,
+   "ja": "選ばれし者のブーツ",
+   "cht": "被選者長靴"
+  },
+  {
+   "plugin": "PG_1.esp",
+   "formid": "vigilant.esm:117C09",
+   "record": "ARMO",
+   "subrecord": "FULL",
+   "n": 0,
+   "ja": "選ばれし者のローブ",
+   "cht": "被選者長袍"
+  },
+  {
+   "plugin": "PG_1.esp",
+   "formid": "vigilant.esm:11C35A",
+   "record": "ARMO",
+   "subrecord": "FULL",
+   "n": 0,
+   "ja": "選ばれし者のローブ",
+   "cht": "被選者長袍"
+  },
+  {
+   "plugin": "PG_1.esp",
+   "formid": "vigilant.esm:0CAA70",
+   "record": "ARMO",
+   "subrecord": "FULL",
+   "n": 0,
+   "ja": "木の指輪",
+   "cht": "木戒指"
+  },
+  {
+   "plugin": "PG_1.esp",
+   "formid": "vigilant.esm:0A588B",
+   "record": "ARMO",
+   "subrecord": "FULL",
+   "n": 0,
+   "ja": "精鋭番人のフード",
+   "cht": "精英警戒者兜帽"
+  },
+  {
+   "plugin": "PG_1.esp",
+   "formid": "vigilant.esm:0A588C",
+   "record": "ARMO",
+   "subrecord": "FULL",
+   "n": 0,
+   "ja": "守護者のフード",
+   "cht": "長老警戒者兜帽"
+  },
+  {
+   "plugin": "PG_1.esp",
+   "formid": "vigilant.esm:0A58A1",
+   "record": "ARMO",
+   "subrecord": "FULL",
+   "n": 0,
+   "ja": "精鋭番人のフード",
+   "cht": "精英警戒者兜帽"
+  },
+  {
+   "plugin": "PG_1.esp",
+   "formid": "vigilant.esm:0A58A2",
+   "record": "ARMO",
+   "subrecord": "FULL",
+   "n": 0,
+   "ja": "守護者のフード",
+   "cht": "長老警戒者兜帽"
+  },
+  {
+   "plugin": "PG_1.esp",
+   "formid": "vigilant.esm:4EB5EA",
+   "record": "ARMO",
+   "subrecord": "FULL",
+   "n": 0,
+   "ja": "苦行者のマスク(精鋭)",
+   "cht": "苦行者面具（精英）"
+  },
+  {
+   "plugin": "PG_1.esp",
+   "formid": "vigilant.esm:4EB5EB",
+   "record": "ARMO",
+   "subrecord": "FULL",
+   "n": 0,
+   "ja": "苦行者のマスク(守護者)",
+   "cht": "苦行者面具（長老）"
+  },
+  {
+   "plugin": "PG_1.esp",
+   "formid": "vigilant.esm:0A5887",
+   "record": "ARMO",
+   "subrecord": "FULL",
+   "n": 0,
+   "ja": "精鋭番人のローブ",
+   "cht": "精英警戒者護甲"
+  },
+  {
+   "plugin": "PG_1.esp",
+   "formid": "vigilant.esm:0A5888",
+   "record": "ARMO",
+   "subrecord": "FULL",
+   "n": 0,
+   "ja": "守護者のローブ",
+   "cht": "長老警戒者護甲"
+  },
+  {
+   "plugin": "PG_1.esp",
+   "formid": "vigilant.esm:0A589B",
+   "record": "ARMO",
+   "subrecord": "FULL",
+   "n": 0,
+   "ja": "精鋭番人のローブ",
+   "cht": "精英警戒者長袍"
+  },
+  {
+   "plugin": "PG_1.esp",
+   "formid": "vigilant.esm:0A589C",
+   "record": "ARMO",
+   "subrecord": "FULL",
+   "n": 0,
+   "ja": "守護者のローブ",
+   "cht": "長老警戒者護甲"
+  },
+  {
+   "plugin": "PG_1.esp",
+   "formid": "vigilant.esm:117C08",
+   "record": "ARMO",
+   "subrecord": "FULL",
+   "n": 0,
+   "ja": "選ばれし者の手袋",
+   "cht": "被選者手套"
+  },
+  {
+   "plugin": "PG_1.esp",
+   "formid": "vigilant.esm:11C358",
+   "record": "ARMO",
+   "subrecord": "FULL",
+   "n": 0,
+   "ja": "選ばれし者の手袋",
+   "cht": "被選者手套"
+  },
+  {
+   "plugin": "PG_1.esp",
+   "formid": "vigilant.esm:1DB8F8",
+   "record": "ARMO",
+   "subrecord": "FULL",
+   "n": 0,
+   "ja": "皇帝のローブ",
+   "cht": "帝王長袍"
+  },
+  {
+   "plugin": "PG_1.esp",
+   "formid": "vigilant.esm:474527",
+   "record": "DOOR",
+   "subrecord": "FULL",
+   "n": 0,
+   "ja": "木の扉",
+   "cht": "木門"
+  },
+  {
+   "plugin": "PG_1.esp",
+   "formid": "vigilant.esm:1B7F00",
+   "record": "MISC",
+   "subrecord": "FULL",
+   "n": 0,
+   "ja": "白狼の毛皮",
+   "cht": "白狼毛皮"
+  },
+  {
+   "plugin": "PG_1.esp",
+   "formid": "vigilant.esm:0AB4CA",
+   "record": "WEAP",
+   "subrecord": "FULL",
+   "n": 0,
+   "ja": "錆びた首狩りの斧",
+   "cht": "生鏽的行刑斧"
+  }
+ ]
+}

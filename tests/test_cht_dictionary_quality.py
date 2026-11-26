@@ -58,6 +58,14 @@ SOFT_TERMS = frozenset((
 # description, a generic "companions" (King Edward), "Blades" as the Nine Divines' blades, Cabbage,
 # (3 Blades keys are base debt: 刀鋒隊/刀鋒會 instead of 刀鋒衛士), and 4 texts whose translation legitimately leaves a place name out.
 EXEMPT_KEYS = frozenset((
+    ('Feather', 'da51757be4ce'),  # Kyne's Feather is an item, not the Feather spell (羽落術)
+    ('Feather', 'a73ee0a24b41'),
+    ('Feather', 'e98b0317e2cb'),
+    ('Feather', '3b7b20ec2ef5'),
+    ('Feather', 'ad8a9948f331'),
+    ('Feather', '2c76f3299162'),
+    ('Harmony', 'a64c51d5242c'),  # a handwritten note, the word is not the spell
+    ('Rout', 'edc99cb676da'),  # the word in a book's structure outline, not the spell
     ('Blades', '6a488e32cb96'),
     ('Blades', '06de63f3f9ac'),
     ('Blades', 'bc095c6d5a19'),

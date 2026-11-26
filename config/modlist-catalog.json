@@ -12341,6 +12341,9 @@
    ],
    "requires": [],
    "runtime_evidence": "metadata only; installed headers unverified",
+   "selection_notes": [
+    "FOMOD language group: select English. The first option (Japanese) installs a Japanese-only AnimatedShips.esl; the English ESL has the same 160 text fields in English (rule pin 110260:476969)."
+   ],
    "sources": [
     "https://www.nexusmods.com/skyrimspecialedition/mods/110260",
     "https://www.nexusmods.com/skyrimspecialedition/mods/110260?tab=files&file_id=476969"
@@ -47837,6 +47840,9 @@
     "PapyrusUtil AE SE - Scripting Utility Functions 4.8"
    ],
    "runtime_evidence": "metadata only; installed headers unverified",
+   "selection_notes": [
+    "FOMOD language group: select English. The first option (Japanese) installs a Japanese-only Vigilant.esm and Japanese MCM tables, so Japanese text reached the player; the English ESM has the same 7,447 text fields in English and is the translation source (rule pin 11849:764410)."
+   ],
    "sources": [
     "https://www.nexusmods.com/skyrimspecialedition/mods/11849",
     "https://www.nexusmods.com/skyrimspecialedition/mods/11849?tab=files&file_id=764410"

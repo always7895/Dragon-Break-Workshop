@@ -39,9 +39,10 @@ from pathlib import Path
 
 from modops_conflicts import (PluginError, effective_load_order, iter_records, iter_subrecords,
                             read_tes4)
+import modops_owner_terms as owner_terms
 import modops_s2twp as s2twp
 
-CLASSES = ("CHT", "CHS", "EN", "OTHER", "ID")
+CLASSES = ("CHT", "CHS", "EN", "OTHER", "ID", "JA")
 SAMPLE_LIMIT = 20
 GAME_LABEL = "(game Data)"
 SCHEMA = "modops.translate.v1"
@@ -132,22 +133,84 @@ def _translation_for(text, dictionary):
     return converted if converted != text else None
 
 
-def _verified_target_pair(source, target, dictionary):
+def _verified_target_pair(source, target, dictionary, *, japanese=False):
     """Whether a target is the exact validated output for an untranslated source."""
+    if japanese:
+        return (isinstance(source, str) and isinstance(target, str) and source != target and
+                classify(target) == "CHT" and not has_kana(target) and
+                dictionary.get(source) == target)
     return (isinstance(source, str) and isinstance(target, str) and
             source != target and classify_source(source) in ("EN", "CHS") and
             classify(target) == "CHT" and
             _translation_for(source, dictionary) == target)
 
 
+# Hiragana and katakana letters; the katakana middle dot U+30FB is also used in Chinese names.
+_KANA = re.compile(r"[ぁ-ゖゝ-ゟァ-ヺー-ヿ]")
+# A plugin is a Japanese-source plugin when kana appears in at least this share of its CJK strings
+# (and in at least JA_PLUGIN_MIN_KANA of them). Kanji-only strings of such a plugin are Japanese too.
+JA_PLUGIN_MIN_KANA = 5
+JA_PLUGIN_SHARE = 0.2
+
+
+def has_kana(text):
+    """Whether `text` holds hiragana or katakana: Japanese, never Chinese."""
+    return isinstance(text, str) and _KANA.search(_TAG.sub(" ", text)) is not None
+
+
+def japanese_plugins(parsed):
+    """Casefolded names of the real (non-fill) plugins whose own inline text is Japanese.
+
+    Kana in a minority of strings (a Chinese mod quoting a Japanese name) does not qualify.
+    """
+    names = set()
+    for plugin in parsed:
+        if _is_generated_fill(plugin):
+            continue
+        cjk = kana = 0
+        for _o, _i, _r, _s, _n, value in plugin["record"]["texts"]:
+            if isinstance(value, int):
+                continue
+            text = decode_text(value)
+            kanji = has_kana(text)
+            if kanji or any(_is_cjk(ch) for ch in _TAG.sub(" ", text)):
+                cjk += 1
+                kana += kanji
+        if kana >= JA_PLUGIN_MIN_KANA and kana >= JA_PLUGIN_SHARE * cjk:
+            names.add(plugin["name"].casefold())
+    return names
+
+
+def is_japanese_source(text, *, japanese_plugin=False):
+    """Japanese player-visible text: any kana, or CJK text without kana inside a Japanese plugin."""
+    if has_kana(text):
+        return True
+    return japanese_plugin and any(_is_cjk(ch) for ch in _TAG.sub(" ", text))
+
+
+def _validated_pair(text, pair):
+    """Whether `pair` is a source-to-target replacement that produced exactly `text`."""
+    return (isinstance(pair, tuple) and len(pair) == 2 and
+            pair[1] == text and pair[0] != pair[1] and
+            (classify_source(pair[0]) in ("EN", "CHS") or is_japanese_source(
+                pair[0], japanese_plugin=True)) and
+            classify(pair[1]) == "CHT" and not has_kana(pair[1]))
+
+
 def _validated_output_class(text, pair):
     """Classify as target only when its source-to-target replacement was validated."""
-    if (isinstance(pair, tuple) and len(pair) == 2 and
-            pair[1] == text and pair[0] != pair[1] and
-            classify_source(pair[0]) in ("EN", "CHS") and
-            classify(pair[1]) == "CHT"):
+    if _validated_pair(text, pair):
         return classify(text)
     return classify_source(text)
+
+
+def scan_class(text, pair, *, japanese_plugin=False):
+    """`_validated_output_class`, except Japanese text that no validated fill replaced is "JA"
+    (it is neither Chinese nor English: it is never converted, harvested or counted as CHT)."""
+    if not _validated_pair(text, pair) and is_japanese_source(
+            text, japanese_plugin=japanese_plugin):
+        return "JA"
+    return _validated_output_class(text, pair)
 
 
 def _classify(text, *, source=False):
@@ -763,8 +826,9 @@ class _ModRow:
     def as_dict(self):
         totals = self.totals()
         untranslated = totals["EN"] + totals["CHS"]
-        judged = totals["CHT"] + untranslated
+        judged = totals["CHT"] + untranslated + totals["JA"]
         return {"mod": self.name, "plugins": sorted(self.plugins), "untranslated": untranslated,
+                "japanese_source": totals["JA"],
                 "percent_cht": round(100.0 * totals["CHT"] / judged, 2) if judged else None,
                 "totals": totals, "surfaces": self.surfaces, "samples": self.samples,
                 "problems": self.problems}
@@ -1567,6 +1631,15 @@ def scan_profile(ctx, extra=(), extra_resources=(), *, validated_targets=None):
             final[key] = position
     sc.record_winners = {key: sc.parsed[position]["path"] for key, position in final.items()}
     sc.fill_source_positions = _original_fill_sources(sc.parsed, final)
+    # The real (non-generated) winner of every record: a generated fill that
+    # wins a record can have been copied from a losing source, in which case
+    # this winner is the plugin whose English the next fill must translate.
+    sc.original_winners = {}
+    for position, plugin in enumerate(sc.parsed):
+        if _is_generated_fill(plugin):
+            continue
+        for key in plugin["record"]["records"]:
+            sc.original_winners[key] = position
     # For *every* copied parent, recover the actual non-generated winner,
     # not the generated Fill and not a losing source parent. Refill provenance
     # is narrower: only physical records whose own source wins without Fill.
@@ -1605,6 +1678,8 @@ def scan_profile(ctx, extra=(), extra_resources=(), *, validated_targets=None):
 
     # Pass 2: classify winning strings.
     sc.gaps = []
+    sc.japanese_gaps = []
+    ja_plugins = japanese_plugins(sc.parsed)
     sc.occurrences = defaultdict(list)
     for position, plugin in enumerate(sc.parsed):
         target = row(plugin["mod"])
@@ -1631,16 +1706,21 @@ def scan_profile(ctx, extra=(), extra_resources=(), *, validated_targets=None):
                     f"{strings_kind(rtype, sub)}".casefold())
                 pair = validated_targets.get("localized_strings", {}).get(
                     (strings_path, value), pair)
-            cls = _validated_output_class(text, pair)
+            cls = scan_class(text, pair, japanese_plugin=(
+                name.casefold() in ja_plugins and not is_fill))
             # Generated outputs cannot be mined as independent translation
             # evidence: their CHT text originated in our own dictionary.
             if cls in ("EN", "ID", "CHT") and not is_fill:
                 sc.occurrences[key].append((cls, text))
             if final[record_key] != position:
-                if (source_position == position and cls in ("EN", "CHS")):
-                    # A previous fill may already have translated this source.
-                    # Preserve it as a refill input for the next complete fill,
-                    # without counting it as a runtime untranslated gap.
+                if (cls in ("EN", "CHS", "JA") and
+                        (source_position == position or
+                         (_is_generated_fill(sc.parsed[final[record_key]]) and
+                          sc.original_winners.get(record_key) == position))):
+                    # A previous fill may already have translated this source,
+                    # or a fill copied from a losing source overrides this
+                    # real winner. Preserve it as a refill input for the next
+                    # complete fill, without counting it as a runtime gap.
                     sc.refill_gaps.append(source_gap(
                         plugin, position, origin, object_id, rtype, sub, n,
                         value, text, cls, source))
@@ -1651,7 +1731,7 @@ def scan_profile(ctx, extra=(), extra_resources=(), *, validated_targets=None):
                     # Do not invent an owner for an orphan/stale fill record.
                     # EN/CHS remains unverified rather than being attributed
                     # to ModOps - CHT Fill as if it were a translation source.
-                    if cls in ("EN", "CHS"):
+                    if cls in ("EN", "CHS", "JA"):
                         target.count("plugin_text", "unresolved")
                         if not target.problems:
                             target.problems.append(
@@ -1678,6 +1758,10 @@ def scan_profile(ctx, extra=(), extra_resources=(), *, validated_targets=None):
                 target.sample(current_gap["plugin"], current_gap["formid"],
                               rtype, sub, text, source)
                 sc.gaps.append(current_gap)
+            elif cls == "JA":
+                target.sample(current_gap["plugin"], current_gap["formid"],
+                              rtype, sub, text, source)
+                sc.japanese_gaps.append(current_gap)
 
     # English is the runtime file; Chinese-suffixed files are comparison/harvest sources only.
     translations = []
@@ -1712,10 +1796,16 @@ def scan_profile(ctx, extra=(), extra_resources=(), *, validated_targets=None):
                 entry["missing_in_chinese"] += 1
                 if len(entry["missing_samples"]) < 10:
                     entry["missing_samples"].append(key)
-            cls = _validated_output_class(
+            cls = scan_class(
                 value, validated_targets.get("translation_txt", {}).get(
                     (rel, key)))
             target.count("translation_txt", cls)
+            if cls == "JA":
+                target.sample(rel, key, "txt", "value", value)
+                sc.japanese_gaps.append({
+                    "mod": mod, "surface": "translation_txt", "plugin": rel, "formid": key,
+                    "record": "txt", "subrecord": "value", "n": 0, "text": value,
+                    "class": cls, "strings": None})
             if cls in ("EN", "CHS"):
                 target.sample(rel, key, "txt", "value", value)
                 sc.gaps.append({"mod": mod, "surface": "translation_txt", "plugin": rel, "formid": key,
@@ -1753,10 +1843,16 @@ def scan_profile(ctx, extra=(), extra_resources=(), *, validated_targets=None):
             if text.startswith("$"):
                 entry["keyed"] += 1  # a key into Interface/Translations, judged there
                 continue
-            cls = _validated_output_class(
+            cls = scan_class(
                 text, validated_targets.get("mcm_config", {}).get(
                     (rel, ordinal)))
             target.count("mcm_config", cls)
+            if cls == "JA":
+                target.sample(rel, "-", "json", "display text", text)
+                sc.japanese_gaps.append({
+                    "mod": mod, "surface": "mcm_config", "plugin": rel, "formid": "-",
+                    "record": "json", "subrecord": "display text", "n": 0, "text": text,
+                    "class": cls, "strings": None})
             if cls in ("CHT", "CHS"):
                 entry["cjk"] += 1
             if cls in ("EN", "CHS"):
@@ -1770,7 +1866,7 @@ def scan_profile(ctx, extra=(), extra_resources=(), *, validated_targets=None):
                   key=lambda m: (-m["untranslated"], m["mod"].casefold()))
     counted = CLASSES + ("unresolved", "overridden")
     overall = {c: sum(m["totals"][c] for m in mods) for c in counted}
-    judged = overall["CHT"] + overall["EN"] + overall["CHS"]
+    judged = overall["CHT"] + overall["EN"] + overall["CHS"] + overall["JA"]
     surfaces = {}
     for m in mods:
         for name, counts in m["surfaces"].items():
@@ -1778,16 +1874,52 @@ def scan_profile(ctx, extra=(), extra_resources=(), *, validated_targets=None):
             for key, value in counts.items():
                 into[key] += value
     for counts in surfaces.values():
-        j = counts["CHT"] + counts["EN"] + counts["CHS"]
+        j = counts["CHT"] + counts["EN"] + counts["CHS"] + counts["JA"]
         counts["percent_cht"] = round(100.0 * counts["CHT"] / j, 2) if j else None
     sc.report = {"schema": SCHEMA, "profile": ctx.profile, "plugins_scanned": len(sc.parsed),
                  "active_plugins_not_found": missing,
                  "overall": {**overall, "untranslated": overall["EN"] + overall["CHS"],
+                             "japanese_source": overall["JA"],
                              "identifier_skipped": overall["ID"],
                              "percent_cht": round(100.0 * overall["CHT"] / judged, 2) if judged else None},
                  "surfaces": surfaces, "mods": mods, "translation_files": translations,
-                 "mcm_configs": mcm, "seconds": round(time.monotonic() - started, 1)}
+                 "mcm_configs": mcm, "japanese_source": japanese_report(sc),
+                 "seconds": round(time.monotonic() - started, 1)}
     return sc
+
+
+def installed_language_options(ctx, mod):
+    """The FOMOD options recorded at install time for `mod` that name a language (best effort)."""
+    try:
+        receipt = json.loads((Path(ctx.mo2) / "mods" / mod / ".modops-install.json").read_text(
+            encoding="utf-8"))
+    except (OSError, ValueError, TypeError, AttributeError):
+        return []
+    return [str(o) for o in receipt.get("fomod", ()) if re.search(r"(?i)language|lang", str(o))]
+
+
+def japanese_report(sc, *, samples=5):
+    """Gap report of the Japanese player-visible strings (class japanese_source).
+
+    Per mod: count, plugins, surfaces, samples, and the language option the installer picked (the
+    usual cause: a FOMOD language group whose first option is Japanese while an English one exists).
+    """
+    mods = {}
+    for gap in sc.japanese_gaps:
+        row = mods.setdefault(gap["mod"], {"count": 0, "plugins": defaultdict(int),
+                                           "surfaces": defaultdict(int), "samples": []})
+        row["count"] += 1
+        row["plugins"][gap["plugin"]] += 1
+        row["surfaces"][gap["surface"]] += 1
+        if len(row["samples"]) < samples:
+            row["samples"].append({k: gap.get(k) for k in ("plugin", "formid", "record", "subrecord", "text")})
+    for mod, row in mods.items():
+        row["plugins"] = dict(sorted(row["plugins"].items()))
+        row["surfaces"] = dict(sorted(row["surfaces"].items()))
+        row["installed_language_options"] = installed_language_options(sc.ctx, mod)
+        row["classification"] = "japanese_source"
+    return {"count": len(sc.japanese_gaps),
+            "mods": dict(sorted(mods.items(), key=lambda kv: (-kv[1]["count"], kv[0].casefold())))}
 
 
 def build_report(ctx):
@@ -1994,7 +2126,9 @@ def usable_dictionary(entries):
     """
     usable, rejected = {}, []
     for en, cht in entries.items():
-        if classify_source(en) not in ("EN", "CHS"):
+        if _KANA.search(en) or _KANA.search(cht):
+            rejected.append({"en": en, "reason": "kana (Japanese) text is not converted"})
+        elif classify_source(en) not in ("EN", "CHS"):
             rejected.append({"en": en, "reason": "key is not plain English or Simplified Chinese text"})
         elif classify(cht) != "CHT":
             rejected.append({"en": en, "reason": "value is not Traditional Chinese"})
@@ -2010,12 +2144,13 @@ def _usable_fill_dictionary(sc, dictionary):
     fallback = dict(dictionary)
     for gap in (*sc.gaps, *getattr(sc, "refill_gaps", ())):
         text = gap.get("text")
-        if not isinstance(text, str) or text in fallback:
+        if not isinstance(text, str) or text in fallback or _KANA.search(text):
             continue
         converted = _translation_for(text, {})
         if converted is not None:
             fallback[text] = converted
-    return usable_dictionary(fallback)
+    # The owner terminology layer is the last word, after official, hand and model values.
+    return usable_dictionary(owner_terms.apply_table(fallback))
 
 
 _GLUED_EDID = re.compile(r"^[A-Za-z][A-Za-z0-9_]{3,}(?=[\u4e00-\u9fff])")
@@ -2646,7 +2781,8 @@ def _fill_one(plugin, items, record_winners, *, load_order=(),
                 source = gap["text"]
                 if _verified_target_pair(
                         source, target,
-                        {source: target} if gap.get("positional") else dictionary or {}):
+                        {source: target} if gap.get("positional") else dictionary or {},
+                        japanese=bool(gap.get("japanese_source"))):
                     out["validated_targets"][(key[0], key[1], sub, n)] = (
                         source, target)
             for (sub, n), pair in localized_targets.items():
@@ -2913,8 +3049,127 @@ def _resource_fills(sc, dictionary):
                 "source_sha256": hashlib.sha256(raw).hexdigest(),
                 "sha256": hashlib.sha256(data).hexdigest()}
         prepared.append((rel, info, data, changed, raw))
+    _owner_term_fills(sc, prepared)
     prepared.extend(_cht_skse_font_fills(sc))
     return prepared
+
+
+def owner_term_strings(base, current, kind, skip=()):
+    """Rewrite entries of the CHT STRINGS table `current` whose English text in `base` (same ID)
+    triggers an owner rule. IDs in `skip` are left alone. Returns (data, {id: new text}); `data` is
+    `current` when nothing changes. An entry that is not valid UTF-8 (mojibake in the source table)
+    is copied byte for byte and never rewritten; only UTF-8 entries that a rule matches change. A
+    structural error in the table raises ValueError and the caller skips the whole table."""
+    rules = owner_terms.load_rules()
+    english = parse_strings(base, kind)
+    directory, body, changed = bytearray(), bytearray(), {}
+    for sid, start, text_start, end in _string_entries(current, kind):
+        replacement = None
+        try:
+            old = current[text_start:end - 1].decode("utf-8")
+        except UnicodeDecodeError:
+            old = None
+        if old is not None and sid in english and sid not in skip:
+            new = owner_terms.apply(decode_text(english[sid]), old, rules)
+            replacement = new if new != old else None
+        directory.extend(struct.pack("<II", sid, len(body)))
+        if replacement is None:
+            body.extend(current[start:end])
+        else:
+            raw = replacement.encode("utf-8") + b"\0"
+            if kind != "strings":
+                body.extend(struct.pack("<I", len(raw)))
+            body.extend(raw)
+            changed[sid] = replacement
+    if not changed:
+        return current, changed
+    return struct.pack("<II", len(directory) // 8, len(body)) + directory + body, changed
+
+
+def owner_term_txt(base, current, skip=()):
+    """Same for an Interface translation file: key by key, English value from `base`."""
+    if not current.startswith(b"\xff\xfe"):
+        raise ValueError("Interface translation must have a UTF-16LE BOM")
+    rules = owner_terms.load_rules()
+    english = _parse_translation_txt_data(base)
+    parts, changed, offset = [current[:2]], {}, 2
+    for line in current[2:].decode("utf-16-le").splitlines(keepends=True):
+        encoded = line.encode("utf-16-le")
+        content = line.rstrip("\r\n")
+        key, sep, value = content.partition("\t")
+        new = (owner_terms.apply(english.get(key.strip().casefold()), value, rules)
+               if key.startswith("$") and sep and key.strip().casefold() not in skip else value)
+        if new == value:
+            parts.append(current[offset:offset + len(encoded)])
+        else:
+            prefix = len((key + sep).encode("utf-16-le"))
+            suffix = len(content.encode("utf-16-le"))
+            parts.extend((current[offset:offset + prefix], new.encode("utf-16-le"),
+                          current[offset + suffix:offset + len(encoded)]))
+            changed[key.strip().casefold()] = new
+        offset += len(encoded)
+    return b"".join(parts), changed
+
+
+def _owner_term_fills(sc, prepared):
+    """Vanilla and mod CHT tables that the gap fill never touches: where the lowest provider holds
+    the English of the same ID/key and an owner rule triggers on it, write the winning table again
+    with the owner terms. Builds on the fill's own output of the same file when there is one."""
+    if not owner_terms.load_rules():
+        return
+    localized = {Path(p["name"]).stem.casefold() for p in sc.parsed if p["record"]["localized"]}
+    index = {item[0]: n for n, item in enumerate(prepared)}
+    sc.owner_term_skips = skips = []
+    for rel in sorted(sc.winners):
+        match = _TRANSLATION_FILE.match(rel)
+        strings = rel.startswith("strings/") and "_english." in rel
+        if not (strings or (match and match.group(2) == "english")):
+            continue
+        chain = [item for item in sc.providers.get(rel, ()) if item[0] != FILL_MOD]
+        if len(chain) < 2:
+            continue
+        if strings and rel[len("strings/"):].rsplit("_english.", 1)[0] not in localized:
+            continue
+        # The winner is the last non-generated provider; the lowest one is the English baseline.
+        winner_owner, winner_source = chain[-1]
+        if winner_owner == "(overwrite)":
+            continue
+        slot = index.get(rel)
+        try:
+            base = chain[0][1].read_bytes()
+            raw = winner_source.read_bytes()
+            current = prepared[slot][2] if slot is not None else raw
+            # IDs the gap fill already wrote carry the owner terms through the dictionary.
+            done = prepared[slot][3] if slot is not None else ()
+            if strings:
+                data, changed = owner_term_strings(base, current, rel.rsplit(".", 1)[-1], done)
+            else:
+                data, changed = owner_term_txt(base, current, done)
+        except (OSError, ValueError, struct.error, UnicodeError, zlib.error) as exc:
+            # A corrupt archive member or an unparsable/non-UTF-8 table is never rewritten and
+            # never aborts the fill.
+            skips.append({"resource": rel, "provider": winner_owner,
+                          "reason": f"{type(exc).__name__}: {exc}"[:160]})
+            continue
+        if not changed:
+            continue
+        if slot is not None:
+            old_rel, info, _old_data, old_changed, source_data = prepared[slot]
+            info = {**info, "strings": info["strings"] + len(set(changed) - set(old_changed)),
+                    "sha256": hashlib.sha256(data).hexdigest()}
+            prepared[slot] = (old_rel, info, data, {**old_changed, **changed}, source_data)
+            continue
+        if strings:
+            relative, surface = "Strings/" + winner_source.name, "localized_strings"
+        else:
+            relative = ("Interface/" + ("Translations/" if rel.startswith("interface/translations/")
+                                        else "") + winner_source.name)
+            surface = "translation_txt"
+        info = {"relative": relative, "source": str(winner_source), "source_mod": winner_owner,
+                "surface": surface, "strings": len(changed), "owner_terms": True,
+                "source_sha256": hashlib.sha256(raw).hexdigest(),
+                "sha256": hashlib.sha256(data).hexdigest()}
+        prepared.append((rel, info, data, changed, raw))
 
 
 def _validated_resource_targets(rel, info, data, changed, dictionary,
@@ -3061,7 +3316,168 @@ def _validated_installed_fill_targets(sc, dictionary):
     return targets
 
 
-def build_cht_fill(ctx, dictionary, out_path, scan=None):
+SOURCE_RECEIPT_NAME = "cht-fill-source-receipt.json"
+SOURCE_RECEIPT_SCHEMA = "modops.cht-fill-source-receipt.v1"
+
+
+def reuse_problem(en, cht):
+    """Why a translation may not be reused for `en`, or None. Kana is never accepted: Japanese text
+    is not Chinese and must not be converted by s2twp into a kana-bearing 'CHT'."""
+    if not isinstance(en, str) or not isinstance(cht, str) or not cht:
+        return "not text"
+    if _KANA.search(en) or _KANA.search(cht):
+        return "kana (Japanese) text"
+    if en == cht:
+        return "target equals source"
+    if classify_source(en) not in ("EN", "CHS"):
+        return "source is not English or Simplified Chinese"
+    if (en != en.strip() or cht != cht.strip()) and (
+            en[:len(en) - len(en.lstrip())] != cht[:len(cht) - len(cht.lstrip())] or
+            en[len(en.rstrip()):] != cht[len(cht.rstrip()):]):
+        return "edge whitespace differs"
+    return batch_problems(en, cht) or (
+        "placeholders differ" if _placeholders(en) != _placeholders(cht) else None)
+
+
+_T6A = {}
+
+
+def _t6a_problem(ctx, gap, cht):
+    """The T6a import check (modops_closure.Rules.problem) for a reused translation, or None.
+
+    Fails closed: when the validator cannot be built, nothing is reused."""
+    try:
+        official = Path(ctx.profile_dir) / "modops-cht-official.json"
+        official = official if official.is_file() else None
+        if _T6A.get("official") != str(official) or "rules" not in _T6A:
+            import modops_closure
+            _T6A["rules"] = modops_closure.Rules(official_cache=official)
+            _T6A["official"] = str(official)
+        row = {"en": gap["text"], "class": gap.get("class", "EN"), "record": gap.get("record", ""),
+               "field": gap.get("subrecord", ""), "plugin": gap.get("plugin", "")}
+        return _T6A["rules"].problem(row, cht)
+    except Exception as exc:  # noqa: BLE001 - an unavailable validator must reject, not crash
+        return "validator unavailable: " + type(exc).__name__
+
+
+def _read_source_receipts(sc):
+    """Fill fields whose source English was recorded when the fill was built.
+
+    Returns ({(source plugin, origin, object id, sub, n): (English, CHT)}, stats). Only a receipt
+    sitting next to an installed generated fill counts, only when that fill file still has the
+    recorded digest, still carries the recorded text at that field, and the pair passes
+    `reuse_problem`. A fill built before receipts existed has none and gives no authority.
+    """
+    hits, stats = {}, {"used": 0, "by_plugin": defaultdict(int),
+                       "rejected": defaultdict(int), "receipts": 0}
+    seen = {}
+    for fill in getattr(sc, "parsed", ()):
+        if not _is_generated_fill(fill):
+            continue
+        folder = Path(fill["path"]).parent
+        if folder not in seen:
+            seen[folder] = None
+            try:
+                data = json.loads((folder / SOURCE_RECEIPT_NAME).read_text(encoding="utf-8"))
+                if data.get("schema") == SOURCE_RECEIPT_SCHEMA and isinstance(data.get("fills"), dict):
+                    seen[folder] = data["fills"]
+                    stats["receipts"] += 1
+            except (OSError, ValueError):
+                pass
+        entry = (seen[folder] or {}).get(fill["name"])
+        if not isinstance(entry, dict):
+            continue
+        try:
+            digest = hashlib.sha256(Path(fill["path"]).read_bytes()).hexdigest()
+        except OSError:
+            continue
+        if digest != entry.get("sha256"):
+            stats["rejected"]["fill changed since the receipt"] += 1
+            continue
+        current = {}
+        for origin, object_id, _rtype, sub, n, value in fill["record"]["texts"]:
+            if not isinstance(value, int):
+                current[(origin, object_id, sub, n)] = decode_text(value)
+        for row in entry.get("entries", ()):
+            try:
+                plugin, origin, object_id, sub, n, en, cht = row
+                key = (origin, int(object_id), sub, int(n))
+            except (TypeError, ValueError):
+                stats["rejected"]["malformed row"] += 1
+                continue
+            if current.get(key) != cht:
+                stats["rejected"]["fill text differs from the receipt"] += 1
+                continue
+            problem = reuse_problem(en, cht)
+            if problem:
+                stats["rejected"][problem] += 1
+                continue
+            hits[(plugin.casefold(), *key)] = (en, cht)
+    return hits, stats
+
+
+JAPANESE_SOURCE_SCHEMA = "modops.cht-japanese-source.v1"
+JAPANESE_SOURCE_PATH = Path(__file__).resolve().parent.parent / "config" / "cht-japanese-source.json"
+_JA_FORMID = re.compile(r"^([^:]+):([0-9A-Fa-f]{1,8})$")
+
+
+def japanese_problem(ja, cht):
+    """Why `cht` may not stand for the Japanese text `ja`, or None. The target must be Traditional
+    Chinese without kana, keep placeholders, tags, numbers and edge whitespace, and differ from `ja`."""
+    if not isinstance(ja, str) or not isinstance(cht, str) or not cht.strip():
+        return "not text"
+    if has_kana(cht):
+        return "target still has kana"
+    if ja == cht:
+        return "target equals source"
+    if classify(cht) != "CHT":
+        return "target is not Traditional Chinese"
+    if (ja[:len(ja) - len(ja.lstrip())] != cht[:len(cht) - len(cht.lstrip())] or
+            ja[len(ja.rstrip()):] != cht[len(cht.rstrip()):]):
+        return "edge whitespace differs"
+    if _placeholders(ja) != _placeholders(cht):
+        return "placeholders differ"
+    return None
+
+
+def read_japanese_source(path=None):
+    """Positional Japanese-source translations: {(origin, object id, sub, n): {ja: cht}}.
+
+    The file is config/cht-japanese-source.json: {"schema": ..., "entries": [{"plugin", "formid"
+    ("origin:HEX"), "subrecord", "n", "ja", "cht"}]}. A translation applies only to the exact
+    Japanese text at the exact record field; it is never matched by text alone. `plugin` records
+    where the text was read; a generated copy of the record (PGPatcher output) shares the field.
+    Returns (hits, rejected).
+    """
+    path = Path(path) if path else JAPANESE_SOURCE_PATH
+    hits, rejected = {}, defaultdict(int)
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return hits, dict(rejected)
+    if not isinstance(data, dict) or data.get("schema") != JAPANESE_SOURCE_SCHEMA:
+        return hits, {"schema": 1}
+    for row in data.get("entries", ()):
+        try:
+            match = _JA_FORMID.match(row["formid"])
+            key = (match.group(1).casefold(), int(match.group(2), 16),
+                   row["subrecord"], int(row.get("n", 0)))
+            row["plugin"].casefold()
+            ja, cht = row["ja"], row["cht"]
+        except (KeyError, AttributeError, TypeError, ValueError):
+            rejected["malformed row"] += 1
+            continue
+        problem = japanese_problem(ja, cht)
+        if problem:
+            rejected[problem] += 1
+        elif not is_japanese_source(ja, japanese_plugin=True):
+            rejected["source is not Japanese"] += 1
+        else:
+            hits.setdefault(key, {})[ja] = cht
+    return hits, dict(rejected)
+
+
+def build_cht_fill(ctx, dictionary, out_path, scan=None, japanese_source=None):
     """Write ESL-flagged plugin(s) that fill untranslated plugin text from `dictionary`.
 
     A record is overridden only when its winning text is EN/CHS and its exact text has an entry in
@@ -3088,6 +3504,10 @@ def build_cht_fill(ctx, dictionary, out_path, scan=None):
     """
     sc = scan or scan_profile(ctx)
     usable, rejected = _usable_fill_dictionary(sc, dictionary)
+    ja_hits, ja_rejected = read_japanese_source(japanese_source)
+    # Translations that came from an old translated copy (not from the dictionary) are kept
+    # only through the fill's own source receipt: same plugin, record and field, same English.
+    receipt_hits, receipt_stats = _read_source_receipts(sc)
     out_path = Path(out_path)
     by_plugin = defaultdict(list)
     skipped = {"localized": defaultdict(int), "unsupported_record": defaultdict(int),
@@ -3115,6 +3535,26 @@ def build_cht_fill(ctx, dictionary, out_path, scan=None):
     for key, gap in source_overrides.items():
         candidates.setdefault(key, (None, gap))
     positional = harvest_positional(sc)
+    # Japanese-source text (class JA) has no English key: it is translated only from the positional
+    # Japanese-source file, never by dictionary, s2twp or harvest.
+    for gap in getattr(sc, "japanese_gaps", ()):
+        if gap["surface"] == "plugin_text":
+            candidates.setdefault((gap["origin"], gap["object_id"], gap["subrecord"], gap["n"]),
+                                  (None, gap))
+    ja_skips, ja_emitted = [], []
+
+    def ja_skip(gap, reason):
+        ja_skips.append({k: gap.get(k) for k in (
+            "mod", "plugin", "formid", "record", "subrecord", "n", "text")} | {"reason": reason})
+
+    # Refill inputs (no runtime gap index) never drop silently: each one is
+    # emitted or lands in skipped["refill"] with the reason it was not.
+    refill_skips, refill_emitted = [], []
+
+    def refill_skip(gap, reason):
+        refill_skips.append({k: gap.get(k) for k in (
+            "mod", "plugin", "formid", "record", "subrecord", "n", "text")} | {"reason": reason})
+
     # Generator outputs (NPC Appearances Merged.esp, DynDOLOD.esp, ...) provided by a mod that is
     # not their generator are stale copies: never fill them.
     from modops_conflicts import generator_owners, is_foreign_generator_output
@@ -3124,6 +3564,9 @@ def build_cht_fill(ctx, dictionary, out_path, scan=None):
     foreign = {i for i, p in enumerate(sc.parsed)
                if p["mod"] != GAME_LABEL and is_foreign_generator_output(p["name"], p["mod"], owners)}
     if foreign:
+        for v in candidates.values():
+            if v[0] is None and v[1].get("parsed") in foreign:
+                refill_skip(v[1], "generator_output_not_owned")
         candidates = {k: v for k, v in candidates.items()
                       if v[1].get("parsed") not in foreign}
     # The conflict patch wins these records (T12b-5): no other plugin's fill copies them, and the
@@ -3145,12 +3588,28 @@ def build_cht_fill(ctx, dictionary, out_path, scan=None):
             gap = cv[1]
             if (gap["origin"], gap["object_id"]) in patch_skip and gap.get("parsed") not in patch_positions:
                 skipped["conflict_patch_wins"] += 1
+                if cv[0] is None:
+                    refill_skip(gap, "conflict patch wins the record")
                 if ck in patch_gaps:  # the patch's own field replaces the dropped copy
                     kept[ck] = patch_gaps[ck]
             else:
                 kept[ck] = cv
         candidates = kept
     for index, gap in candidates.values():
+        if gap.get("class") == "JA":
+            hit = ja_hits.get((str(gap["origin"]).casefold(), gap["object_id"],
+                               gap["subrecord"], gap["n"]))
+            if gap.get("string_id") is not None:
+                ja_skip(gap, "japanese source in a localized STRINGS table is not filled")
+            elif hit is None:
+                ja_skip(gap, "no japanese-source translation at this field")
+            elif gap["text"] not in hit:
+                ja_skip(gap, "japanese source text changed")
+            else:
+                by_plugin[gap["parsed"]].append(
+                    (None, {**gap, "positional": True, "japanese_source": True}, hit[gap["text"]]))
+                ja_emitted.append(gap)
+            continue
         cht = usable.get(gap["text"])
         if cht is None:
             hit = positional.get((gap["plugin"].casefold(), gap["record"], gap["origin"], gap["object_id"],
@@ -3160,12 +3619,38 @@ def build_cht_fill(ctx, dictionary, out_path, scan=None):
                 if holder:
                     hit = positional.get((holder.casefold(), gap["record"], gap["origin"],
                                           gap["object_id"], gap["subrecord"], gap["n"]))
+            if hit is None and gap.get("string_id") is None:
+                kept = receipt_hits.get((gap["plugin"].casefold(), gap["origin"], gap["object_id"],
+                                         gap["subrecord"], gap["n"]))
+                if kept is not None and kept[0] == gap["text"]:
+                    hit = kept
+                    receipt_stats["used"] += 1
+                    receipt_stats["by_plugin"][gap["plugin"]] += 1
+                elif kept is not None:
+                    receipt_stats["rejected"]["source English changed"] += 1
             if hit and hit[0] == gap["text"] and gap.get("string_id") is None:
+                # Owner terms first, then the T6a import checks: a positional or receipt
+                # hit is old text and never skips either layer.
+                reused = owner_terms.apply(hit[0], hit[1])
+                problem = reuse_problem(hit[0], reused) or _t6a_problem(ctx, gap, reused)
+                hit = (hit[0], reused)
+                if problem:
+                    receipt_stats["rejected"][problem] += 1
+                    if index is not None:
+                        skipped["no_dictionary_entry"] += 1
+                    else:
+                        refill_skip(gap, "refill: positional translation rejected: " + problem)
+                    continue
                 # An old translated copy of this very field; the pair is its own authority.
                 by_plugin[gap["parsed"]].append((index, {**gap, "positional": True}, hit[1]))
+                if index is None:
+                    refill_emitted.append(gap)
                 continue
             if index is not None:
                 skipped["no_dictionary_entry"] += 1
+            else:
+                refill_skip(gap, "refill: no dictionary, harvested, positional or receipt "
+                                 "translation for the winner's text")
         elif (sc.parsed[gap["parsed"]]["record"]["localized"] and
               gap.get("string_id") is not None):
             # Only a real localized string ID belongs to the loose STRINGS
@@ -3174,16 +3659,20 @@ def build_cht_fill(ctx, dictionary, out_path, scan=None):
             continue
         else:
             by_plugin[gap["parsed"]].append((index, gap, cht))
+            if index is None:
+                refill_emitted.append(gap)
     # For nested CELL/WRLD/DIAL records, the verified original source must
     # win the parent check rather than the generated fill being replaced.
     winners = getattr(sc, "fill_record_winners", sc.record_winners)
     order = [p["name"] for p in sc.parsed if not _is_generated_fill(p)]
     winning_cache = {}
     def one(position, items, force=()):
-        return (sc.parsed[position], _fill_one(
+        result = _fill_one(
             sc.parsed[position], items, winners, load_order=order,
             winning_cache=winning_cache, localized_lookup=sc.strings.lookup,
-            dictionary=usable, force=force))
+            dictionary=usable, force=force)
+        result["items"] = items
+        return (sc.parsed[position], result)
     built = [one(position, items) for position, items in sorted(by_plugin.items())
              if position not in patch_positions]
     # The patch's fill comes last. A record the patch wins may still be copied as the parent of a
@@ -3214,6 +3703,23 @@ def build_cht_fill(ctx, dictionary, out_path, scan=None):
                 record_refusals[(p["name"].casefold(), formid)].append(entry["reason"])
             elif entry.get("plugin"):
                 record_refusals[(p["name"].casefold(), None)].append(entry["reason"])
+    emitted_keys = {(p["path"], key) for p, b in built for key in b["keys"]}
+    for gap in refill_emitted:
+        if (sc.parsed[gap["parsed"]]["path"], (gap["origin"], gap["object_id"])) in emitted_keys:
+            continue
+        parsed = sc.parsed[gap["parsed"]]
+        refusals = (record_refusals.get((parsed["name"].casefold(), gap["formid"]), ()) or
+                    record_refusals.get((parsed["name"].casefold(), None), ()))
+        refill_skip(gap, "; ".join(dict.fromkeys(refusals)) if refusals else
+                    "refill record not emitted despite a translation")
+    for gap in ja_emitted:
+        if (sc.parsed[gap["parsed"]]["path"], (gap["origin"], gap["object_id"])) in emitted_keys:
+            continue
+        parsed = sc.parsed[gap["parsed"]]
+        refusals = (record_refusals.get((parsed["name"].casefold(), gap["formid"]), ()) or
+                    record_refusals.get((parsed["name"].casefold(), None), ()))
+        ja_skip(gap, "; ".join(dict.fromkeys(refusals)) if refusals else
+                "japanese-source record not emitted despite a translation")
     built = [(p, b) for p, b in built if b["records"]]
     resources = _resource_fills(sc, usable)
     files, filled = [], set()
@@ -3222,10 +3728,19 @@ def build_cht_fill(ctx, dictionary, out_path, scan=None):
         "translation_txt": {}, "mcm_config": {}}
     if built:
         out_path.parent.mkdir(parents=True, exist_ok=True)
+    receipt_fills = {}
     for plugin, b in built:
         target = out_path if len(built) == 1 else out_path.with_name(
             f"{out_path.stem} - {Path(plugin['name']).stem}{out_path.suffix}")
         target.write_bytes(b["data"])
+        # Source receipt: the English each non-dictionary (positional) translation was made from.
+        rows = [[plugin["name"], gap["origin"], gap["object_id"], gap["subrecord"], gap["n"],
+                 gap["text"], cht]
+                for _index, gap, cht in b.get("items", ())
+                if gap.get("positional") and not gap.get("japanese_source")
+                and (gap["origin"], gap["object_id"]) in b["keys"]]
+        receipt_fills[target.name] = {
+            "sha256": hashlib.sha256(b["data"]).hexdigest(), "entries": rows}
         actual = {}
         for origin, object_id, _rtype, sub, n, value in read_plugin_text(target)["texts"]:
             if isinstance(value, int):
@@ -3240,6 +3755,11 @@ def build_cht_fill(ctx, dictionary, out_path, scan=None):
         filled |= b["filled"]
         files.append({"path": str(target), "source": plugin["name"], "source_mod": plugin["mod"],
                       "records": b["records"], "strings": b["strings"], "masters": b["masters"]})
+    if receipt_fills:
+        receipt_path = out_path.parent / SOURCE_RECEIPT_NAME
+        receipt_path.write_text(json.dumps(
+            {"schema": SOURCE_RECEIPT_SCHEMA, "fills": receipt_fills},
+            ensure_ascii=False, sort_keys=True) + "\n", encoding="utf-8", newline="\n")
     resource_files, changes = [], {}
     for resource in resources:
         if len(resource) == 5:
@@ -3308,9 +3828,23 @@ def build_cht_fill(ctx, dictionary, out_path, scan=None):
         reasons[reason] += 1
         by_mod[gap["mod"]][reason] += 1
     skipped["gaps"] = skipped_gaps
+    skipped["refill"] = refill_skips
+    for item in refill_skips:
+        reasons[item["reason"]] += 1
+    skipped["receipt_reuse"] = {
+        "receipts": receipt_stats["receipts"], "used": receipt_stats["used"],
+        "by_plugin": dict(sorted(receipt_stats["by_plugin"].items())),
+        "rejected": dict(sorted(receipt_stats["rejected"].items()))}
+    skipped["japanese_source"] = {
+        "gaps": ja_skips, "emitted": len(ja_emitted) - sum(
+            1 for item in ja_skips if item["reason"].startswith("japanese-source record not emitted")),
+        "rejected_entries": ja_rejected}
+    for item in ja_skips:
+        reasons[item["reason"]] += 1
     skipped["by_reason"] = dict(sorted(reasons.items()))
     skipped["by_mod"] = {name: dict(sorted(counts.items()))
                          for name, counts in sorted(by_mod.items())}
+    skipped["owner_terms"] = list(getattr(sc, "owner_term_skips", ()))
     skipped["localized"] = dict(skipped["localized"])
     skipped["unsupported_record"] = dict(skipped["unsupported_record"])
     return {"files": files, "resource_files": resource_files, "surface_strings": counts,
@@ -4254,7 +4788,8 @@ def cht_pipeline_inputs(ctx, dictionary_path=None, scan=None, *, excluded_texts=
     for chain in plugin_copies(sc).values():
         paths.update(copy["path"] for copy in chain)
     hand = Path(dictionary_path) if dictionary_path else Path(__file__).resolve().parents[1] / "config/cht-dictionary.json"
-    paths.update((hand, Path(__file__), Path(__import__("modops_conflicts").__file__)))
+    paths.update((hand, Path(__file__), Path(__import__("modops_conflicts").__file__),
+                  owner_terms.DEFAULT_PATH, Path(owner_terms.__file__)))
     files = {}
     for path in sorted(paths):
         if path.is_file():
@@ -4311,8 +4846,11 @@ def cht_pipeline(ctx, out_dir, dictionary_path=None, *, excluded_texts=()):
         "fill": {"files": fill["files"], "records": fill["records"], "strings": fill["strings"],
                  "resource_files": fill["resource_files"], "surface_strings": fill["surface_strings"],
                  "skipped": fill["skipped"], "load_order": "load the whole fill mod and its plugins last"},
-        "coverage": {"before": {k: before[k] for k in ("CHT", "CHS", "EN", "ID", "OTHER", "untranslated", "percent_cht")},
-                     "after": {k: now[k] for k in ("CHT", "CHS", "EN", "ID", "OTHER", "untranslated", "percent_cht")}},
+        "coverage": {"before": {k: before[k] for k in ("CHT", "CHS", "EN", "ID", "OTHER", "JA", "untranslated", "percent_cht")},
+                     "after": {k: now[k] for k in ("CHT", "CHS", "EN", "ID", "OTHER", "JA", "untranslated", "percent_cht")}},
+        "japanese_source": {"before": sc.report["japanese_source"]["count"],
+                            "after": after.report["japanese_source"]["count"],
+                            "mods_after": after.report["japanese_source"]["mods"]},
         "todo": {"strings": todo["strings"], "unique": todo["unique"], "mods": len(todo["mods"])},
         "fit": {"rows": len(fits), "match": sum(1 for r in fits if r["fit"] == "MATCH"),
                 "stale": sum(1 for r in fits if r["fit"] == "STALE"),
@@ -4345,6 +4883,7 @@ def render_markdown(report, mod_limit=None):
              f"Profile `{report['profile']}`: {report['plugins_scanned']} plugins scanned, "
              f"**{pct(o['percent_cht'])} CHT** ({o['CHT']} CHT, {o['CHS']} CHS, {o['EN']} EN, "
              f"{o['ID']} editor-style identifiers skipped, {o['OTHER']} other, "
+             f"{o['JA']} Japanese source (kana, never counted as CHT), "
              f"{o['overridden']} overridden by a later plugin, "
              f"{o['unresolved']} unresolved string IDs). Untranslated = EN + CHS = **{o['untranslated']}**. "
              "Read-only; plugins are never edited.", "",
