@@ -34,6 +34,26 @@ class FakeOps:
         self.snapshot_fails = False
         self.installer_exit = 0
         self.vc_consent = True
+        # Bare-PC probes: a launched game, a healthy pagefile, excluded folders.
+        self.program_roots = [case.base / "Program Files", case.base / "Program Files (x86)"]
+        self.registry_path = str(case.game)
+        self.paging_files = ["?:\\pagefile.sys"]
+        self.exclusions = [str(case.base)]
+
+    def program_files(self):
+        return [str(path) for path in self.program_roots]
+
+    def game_registry_path(self):
+        return self.registry_path
+
+    def pagefile_entries(self):
+        return self.paging_files
+
+    def defender_exclusions(self):
+        return self.exclusions
+
+    def open_page(self, path, browser=None):
+        self.events.append(("open_page", str(path)))
 
     def steam_roots(self):
         return [self.case.steam]
@@ -107,6 +127,9 @@ class FreshBootstrapOffline(unittest.TestCase):
         text = ('"libraryfolders" { "0" { "path" ' + json.dumps(str(self.steam)) +
                 ' } "1" { "path" ' + json.dumps(str(self.library)) + ' "apps" { "489830" "1" } } }')
         (self.steam / "steamapps" / "libraryfolders.vdf").write_text(text, encoding="utf-8")
+        (self.game / "Data").mkdir()
+        for master in boot.REQUIRED_MASTERS:
+            (self.game / "Data" / master).write_bytes(b"TES4 synthetic master")
         (self.library / "steamapps" / "appmanifest_489830.acf").write_text(
             '"AppState" { "appid" "489830" "installdir" "Skyrim Special Edition" }', encoding="utf-8")
         self.owner_downloads = self.base / "Owner Downloads"

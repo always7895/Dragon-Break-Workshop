@@ -38,6 +38,78 @@ DEEPEST_INSTALLED_MOD_PATH = 194
 DEEPEST_MOD_RELATIVE_PATH = 159
 INSTALL_STAGING_PREFIX = len(".modops-stage-") + 32 + len("\\unpacked\\")
 VC_RUNTIME_PAGE = "https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist"
+# The modlist needs the base game, its update and all three official DLC masters.
+REQUIRED_MASTERS = ("Skyrim.esm", "Update.esm", "Dawnguard.esm", "HearthFires.esm", "Dragonborn.esm")
+PAGEFILE_MIN_MB = 20480
+OWNER_WAIT_SECONDS = 3600
+STATE_SCHEMA = "dragonbreak.bootstrap-state.v1"
+PAGEFILE_STEP = (
+    "Press Win+R, run sysdm.cpl, open Advanced > Performance Settings > Advanced > Virtual memory > "
+    "Change, select the system drive, choose 'System managed size' (or a custom maximum of at least "
+    f"{PAGEFILE_MIN_MB} MB), click Set and OK, then restart Windows.")
+DEFENDER_STEP = (
+    "Open Windows Security > Virus & threat protection > Manage settings > Exclusions > "
+    "Add or remove exclusions > Add an exclusion > Folder, and add each folder listed here.")
+STEAM_UPDATE_STEP = (
+    "In Steam open Library, right-click Skyrim Special Edition > Properties > Updates and set "
+    "Automatic Updates to 'Only update this game when I launch it'; always start the game from "
+    "Dragon Break Workshop, never with Steam's Play button. A Steam update past 1.7.104 stops every "
+    "SKSE plugin and bootstrap refuses to continue until 1.7.104 is restored.")
+
+
+def pagefile_status(entries):
+    """Classify the registry PagingFiles value: (status, detail).
+
+    Entries are "<path> <initial MB> <maximum MB>"; "?:\\pagefile.sys", a bare
+    path or sizes "0 0" mean Windows manages the size.
+    """
+    if entries is None:
+        return "UNVERIFIED", "the pagefile setting could not be read"
+    managed, maximum = False, 0
+    for entry in (str(value).strip() for value in entries):
+        if not entry:
+            continue
+        parts = entry.split()
+        sizes = [int(value) for value in parts[1:3] if value.isdigit()]
+        if parts[0].startswith("?:") or len(sizes) < 2 or sizes == [0, 0]:
+            managed = True
+        else:
+            maximum += sizes[1]
+    if managed:
+        return "OK", "system-managed pagefile"
+    if maximum >= PAGEFILE_MIN_MB:
+        return "OK", f"custom pagefile maximum {maximum} MB"
+    if maximum:
+        return "WARN", f"custom pagefile maximum is {maximum} MB, below {PAGEFILE_MIN_MB} MB"
+    return "WARN", "no pagefile is configured"
+
+
+def _folded(path):
+    """Comparable form: junctions and 8.3 short names resolved, case folded."""
+    return os.path.normcase(os.path.realpath(str(path))).rstrip("\\/")
+
+
+def under_any(path, roots):
+    """The first root that is path itself or one of its ancestors, else None."""
+    target = _folded(path)
+    for root in roots:
+        base = _folded(root) if root else ""
+        if base and (target == base or target.startswith(base + os.sep)):
+            return root
+    return None
+
+
+def defender_uncovered(folders, exclusions):
+    """Folders not covered by a plain Defender folder exclusion (wildcards ignored)."""
+    plain = [value for value in exclusions if value and not re.search(r"[*?%]", value)]
+    return [folder for folder in folders if under_any(folder, plain) is None]
+
+
+def steam_auto_update(manifest_text):
+    """AutoUpdateBehavior of an appmanifest: 0 always, 1 only on launch, 2 high priority."""
+    state = parse_vdf(manifest_text).get("AppState", {})
+    value = state.get("AutoUpdateBehavior", "0") if isinstance(state, dict) else "0"
+    return str(value)
 
 
 class BootstrapError(RuntimeError):
@@ -246,6 +318,48 @@ class NativeOps:
         except FileNotFoundError:
             return False
 
+    def program_files(self):
+        return [value for value in dict.fromkeys(
+            os.environ.get(name) for name in ("ProgramFiles", "ProgramFiles(x86)", "ProgramW6432")) if value]
+
+    def game_registry_path(self):
+        """Bethesda's 'Installed Path', written when the game first starts from Steam."""
+        import winreg
+        try:
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,
+                                r"SOFTWARE\Bethesda Softworks\Skyrim Special Edition",
+                                0, winreg.KEY_READ | winreg.KEY_WOW64_32KEY) as handle:
+                value = winreg.QueryValueEx(handle, "Installed Path")[0]
+            return value if isinstance(value, str) and value.strip() else None
+        except OSError:
+            return None
+
+    def pagefile_entries(self):
+        import winreg
+        try:
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,
+                                r"SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management",
+                                0, winreg.KEY_READ | winreg.KEY_WOW64_64KEY) as handle:
+                value = winreg.QueryValueEx(handle, "PagingFiles")[0]
+        except OSError:
+            return None
+        return [value] if isinstance(value, str) else list(value)
+
+    def defender_exclusions(self):
+        """Read-only Get-MpPreference; None when Defender or the list is not readable."""
+        try:
+            checked = subprocess.run(
+                ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+                 "(Get-MpPreference -ErrorAction Stop).ExclusionPath"],
+                capture_output=True, text=True, timeout=60)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        lines = [line.strip() for line in checked.stdout.splitlines() if line.strip()]
+        # Non-administrators receive "N/A: Must be an administrator to view exclusions".
+        if checked.returncode or any(line.startswith("N/A") for line in lines):
+            return None
+        return lines
+
     def verify_microsoft_signature(self, exe):
         helper = Path(__file__).with_name("bootstrap-signature.ps1")
         checked = subprocess.run(
@@ -335,6 +449,7 @@ class Bootstrap:
             raise BootstrapError("Invalid bootstrap profile")
         self.profile = profile
         self.cache = self.project / ".bootstrap" / "downloads"
+        self.state_path = self.project / ".bootstrap" / "state.json"
         self.receipt = {"schema": "dragonbreak.bootstrap.v1", "artifacts": [], "snapshots": []}
         self.seven_zip = None
 
@@ -443,6 +558,7 @@ class Bootstrap:
             raise BootstrapError("Existing local setting downloads_dir is empty or invalid; configure it before Start")
         if not Path(settings["downloads_dir"]).is_absolute():
             raise BootstrapError("Local setting downloads_dir must be an absolute path")
+        self.refuse_program_files(game, settings)
         require_short_install_root(Path(settings["mo2_root"]).resolve())
         self.settings, self.game = settings, game
         self.context = SimpleNamespace(game=game, mo2=Path(settings["mo2_root"]).resolve(),
@@ -452,6 +568,118 @@ class Bootstrap:
         payload = (json.dumps(settings, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
         if not settings_path.exists() or json.loads(settings_path.read_text(encoding="utf-8")) != settings:
             atomic_replace_bytes(settings_path, payload, make_parents=True)
+
+    def tools_dir(self, settings):
+        """Same default as modops.Context: <mo2 parent>/ModOps-Tools."""
+        value = settings.get("tools_dir")
+        if isinstance(value, str) and value.strip() and Path(value).is_absolute():
+            return Path(value)
+        return Path(settings["mo2_root"]).resolve().parent / "ModOps-Tools"
+
+    def refuse_program_files(self, game, settings):
+        """UAC-protected roots break MO2's VFS, SKSE installs and tool writes."""
+        protected = self.ops.program_files()
+        game_step = ("In Steam open Settings > Storage, add a library folder outside Program Files "
+                     "(for example D:\\SteamLibrary), select Skyrim Special Edition and choose Move; "
+                     "if config/local-settings.json sets game_root or game_data, update them, then start again.")
+        folder_step = ("Move the Dragon Break Workshop folder to a short path outside Program Files such "
+                       "as C:\\DBW, or set mo2_root, tools_dir and downloads_dir in config/local-settings.json "
+                       "to folders outside Program Files, then start again.")
+        for label, path, step in (("Skyrim game folder", game, game_step),
+                                  ("Dragon Break Workshop folder", self.project, folder_step),
+                                  ("MO2 folder", Path(settings["mo2_root"]), folder_step),
+                                  ("Tools folder", self.tools_dir(settings), folder_step),
+                                  ("Downloads folder", Path(settings["downloads_dir"]), folder_step)):
+            root = under_any(path, protected)
+            if root is not None:
+                raise BootstrapError(
+                    f"{label} is inside {root}: {path}. Windows protects Program Files with UAC, so MO2, "
+                    f"SKSE and the mod tools cannot write there reliably. {step}")
+
+    def refuse_unlaunched_game(self):
+        """A game never started from Steam lacks its registry install path and INIs."""
+        inis = [self.context.ini / name for name in ("Skyrim.ini", "SkyrimPrefs.ini")]
+        if any(path.exists() for path in inis) or self.ops.game_registry_path():
+            return
+        raise BootstrapError(
+            "Skyrim Special Edition has never been started on this PC: there are no INIs in "
+            f"{self.context.ini} and no Bethesda 'Installed Path' registry entry. Owner step: in Steam set "
+            "Skyrim Special Edition > Properties > Updates to 'Only update this game when I launch it' "
+            "(cancel any update Steam starts), start it once (Play), wait for the launcher or main menu, "
+            "quit, then start again.")
+
+    def refuse_missing_masters(self):
+        data = self.game / "Data"
+        missing = [name for name in REQUIRED_MASTERS if not (data / name).is_file()]
+        if missing:
+            raise BootstrapError(
+                f"Required game masters are missing from {data}: {', '.join(missing)}. Skyrim Special "
+                "Edition always includes Dawnguard, HearthFires and Dragonborn, so the install is damaged "
+                "or a tool deleted them. Restore them from a backup of this game version, or run Steam > "
+                "Library > right-click Skyrim Special Edition > Properties > Installed Files > Verify "
+                "integrity of game files (this downloads Steam's current version: afterwards the game must "
+                "still report 1.7.104), then start again.")
+
+    def preflight(self):
+        """Advisory WARN/UNVERIFIED rows with exact owner steps; never refuses."""
+        rows = []
+        status, detail = pagefile_status(self.ops.pagefile_entries())
+        rows.append({"check": "pagefile", "status": status, "detail": detail,
+                     "owner_step": None if status == "OK" else PAGEFILE_STEP})
+        folders = [str(path) for path in dict.fromkeys(
+            (self.game, self.context.mo2, self.tools_dir(self.settings), Path(self.settings["downloads_dir"])))]
+        exclusions = self.ops.defender_exclusions()
+        if exclusions is None:
+            rows.append({"check": "defender_exclusions", "status": "UNVERIFIED",
+                         "detail": "Windows Defender exclusions are not readable without administrator "
+                                   "rights or Defender is not active; check them yourself: " + "; ".join(folders),
+                         "owner_step": DEFENDER_STEP})
+        else:
+            uncovered = defender_uncovered(folders, exclusions)
+            rows.append({"check": "defender_exclusions", "status": "WARN" if uncovered else "OK",
+                         "detail": ("not excluded from scanning: " + "; ".join(uncovered)) if uncovered
+                         else "all game, MO2, tools and downloads folders are excluded",
+                         "owner_step": DEFENDER_STEP if uncovered else None})
+        manifest = self.game.parent.parent / f"appmanifest_{STEAM_APP_ID}.acf"
+        if self.game.parent.name.casefold() == "common" and manifest.is_file():
+            behavior = steam_auto_update(manifest.read_text(encoding="utf-8-sig"))
+            ok = behavior == "1"
+            rows.append({"check": "steam_auto_update", "status": "OK" if ok else "WARN",
+                         "detail": f"appmanifest AutoUpdateBehavior={behavior}" +
+                                   ("" if ok else " (Steam updates the game automatically)"),
+                         "owner_step": None if ok else STEAM_UPDATE_STEP})
+        else:
+            rows.append({"check": "steam_auto_update", "status": "UNVERIFIED",
+                         "detail": f"no Steam appmanifest next to {self.game}", "owner_step": STEAM_UPDATE_STEP})
+        for row in rows:
+            step = f" Owner step: {row['owner_step']}" if row["owner_step"] else ""
+            print(f"[preflight] {row['status']} {row['check']}: {row['detail']}.{step}", flush=True)
+        self.receipt["preflight"] = rows
+        return rows
+
+    def load_state(self):
+        if not self.state_path.exists():
+            return {}
+        if not _regular(self.state_path):
+            raise BootstrapError("Unsafe bootstrap state file")
+        try:
+            state = json.loads(self.state_path.read_text(encoding="utf-8"))
+        except ValueError:
+            return {}
+        return state if isinstance(state, dict) and state.get("schema") == STATE_SCHEMA else {}
+
+    def save_state(self, **changes):
+        state = self.load_state()
+        state.update(changes, schema=STATE_SCHEMA)
+        _regular(self.state_path)
+        atomic_replace_bytes(self.state_path, (json.dumps(state, indent=2) + "\n").encode("utf-8"),
+                             make_parents=True)
+        return state
+
+    def _step_done(self, name):
+        state = self.load_state()
+        done = [step for step in state.get("completed", []) if step != name] + [name]
+        self.save_state(completed=done, receipt=self.receipt)
 
     def extractor(self):
         if self.seven_zip is None:
@@ -669,9 +897,27 @@ class Bootstrap:
         finally:
             self._clean_stage(stage)
 
+    def resume_from_state(self):
+        """Carry receipts of an interrupted run forward; completed steps re-verify cheaply."""
+        state = self.load_state()
+        if state.get("status") != "WAITING_OWNER_DOWNLOADS":
+            return
+        previous = state.get("receipt") if isinstance(state.get("receipt"), dict) else {}
+        for key in ("artifacts", "snapshots", "inis"):
+            earlier = [item for item in previous.get(key, []) if item not in self.receipt.get(key, [])]
+            if earlier:
+                self.receipt[key] = earlier + self.receipt.get(key, [])
+        done = ", ".join(state.get("completed", [])) or "none"
+        print(f"[bootstrap] Resuming the run that stopped while waiting for owner downloads "
+              f"({', '.join(state.get('missing', []))}); completed steps: {done}", flush=True)
+
     def prepare(self):
         self.discover()
+        self.refuse_unlaunched_game()
+        self.refuse_missing_masters()
         print("[bootstrap] Skyrim 1.7.104 detected; provisioning verified prerequisites")
+        if "preflight" not in self.receipt:
+            self.preflight()
         needed = []
         if not all(_regular(self.game / name) for name in ("skse64_loader.exe", "skse64_1_7_104.dll")):
             needed.append("skse")
@@ -694,16 +940,61 @@ class Bootstrap:
             if manual:
                 raise OwnerDownloadsRequired(page, manual)
         self.ensure_runtime()
+        self._step_done("runtime")
         self.ensure_inis()
+        self._step_done("inis")
         self.ensure_mo2()
+        self._step_done("mo2")
         self.install_root_archive("skse", ["skse64_loader.exe", "skse64_1_7_104.dll"])
+        self._step_done("skse")
         for package in self.pins.get("root_packages", []):
             self.install_root_archive(package["artifact"], package["files"])
+            self._step_done(package["artifact"])
         self.configure_mo2()
         self.receipt["status"] = "PROVISIONED"
         target = self.context.mo2 / "modops" / "bootstrap.json"
         atomic_replace_bytes(target, (json.dumps(self.receipt, indent=2) + "\n").encode(), make_parents=True)
+        self.save_state(status="PROVISIONED", missing=[], receipt=self.receipt)
         return self.receipt
+
+
+def provision(bootstrap, *, clock=time.monotonic, sleep=time.sleep, wait_seconds=OWNER_WAIT_SECONDS):
+    """Prepare, waiting up to wait_seconds per run for owner downloads.
+
+    On timeout the state file keeps the pending list and the opened page, so the
+    next Start resumes at the owner-download step instead of starting over.
+    """
+    deadline = clock() + wait_seconds
+    state = bootstrap.load_state()
+    bootstrap.resume_from_state()
+    opened = (state.get("missing") or None, state.get("page")) if state.get("page_opened") else None
+    while True:
+        try:
+            return bootstrap.prepare()
+        except OwnerDownloadsRequired as pending:
+            print(f"[bootstrap] Owner download required: {pending.page}", flush=True)
+            if opened != (pending.missing, str(pending.page)):
+                configured = os.environ.get("MODOPS_BROWSER") or (getattr(bootstrap, "settings", None) or {}).get("browser")
+                bootstrap.ops.open_page(pending.page, configured if isinstance(configured, str) else None)
+                opened = (pending.missing, str(pending.page))
+            else:
+                print("[bootstrap] The download page was opened by the earlier run; waiting for the files", flush=True)
+            previous = bootstrap.load_state()
+            since = previous.get("waiting_since") if previous.get("status") == "WAITING_OWNER_DOWNLOADS" else None
+            bootstrap.save_state(status="WAITING_OWNER_DOWNLOADS", missing=pending.missing,
+                                 page=str(pending.page), page_opened=True,
+                                 waiting_since=since or time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+                                 receipt=bootstrap.receipt)
+            while clock() < deadline:
+                if all(bootstrap.find_archive(name) for name in pending.missing):
+                    break
+                sleep(1)
+            else:
+                raise BootstrapError(
+                    f"Required owner downloads did not arrive within {wait_seconds // 60} minutes: "
+                    f"{', '.join(pending.missing)}. Progress is saved in {bootstrap.state_path}. Download "
+                    f"the files from {pending.page}, then press Start again: bootstrap resumes at this "
+                    "step and keeps the finished ones.")
 
 
 def main(argv=None):
@@ -715,24 +1006,8 @@ def main(argv=None):
     if "--profile" in args:
         profile = args[args.index("--profile") + 1]
     bootstrap = Bootstrap(Path(__file__).resolve().parents[1], profile=profile)
-    deadline, opened = time.monotonic() + 3600, False
     try:
-        while True:
-            try:
-                bootstrap.prepare()
-                break
-            except OwnerDownloadsRequired as pending:
-                print(f"[bootstrap] Owner download required: {pending.page}", flush=True)
-                if not opened:
-                    configured = os.environ.get("MODOPS_BROWSER") or (getattr(bootstrap, "settings", None) or {}).get("browser")
-                    bootstrap.ops.open_page(pending.page, configured if isinstance(configured, str) else None)
-                    opened = True
-                while time.monotonic() < deadline:
-                    if all(bootstrap.find_archive(name) for name in pending.missing):
-                        break
-                    time.sleep(1)
-                else:
-                    raise BootstrapError("Required owner downloads did not arrive within one hour")
+        provision(bootstrap)
         import modops
         return modops.main(args)
     except (BootstrapError, OSError, ValueError, KeyError) as exc:
