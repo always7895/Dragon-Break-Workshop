@@ -651,7 +651,7 @@ def _shown(ctx, go_report):
 LABEL_ZH = {
     "verify": "LOD 後的驗證啟動通過", "lod": "LOD 為最新且指紋相符", "grass": "草地快取為最新",
     "loot": "LOOT 排序通過", "world": "世界檢查通過", "combat": "戰鬥檢查通過", "performance": "效能檢查通過",
-    "visits": "白漆城與地城造訪無當機紀錄", "log_papyrus": "Papyrus 日誌閘門通過",
+    "visits": "白漫城與地城造訪無當機紀錄", "log_papyrus": "Papyrus 日誌閘門通過",
     "log_d3dx9_preload": "d3dx9_42 預載閘門通過", "log_community_shaders": "Community Shaders 日誌閘門通過",
     "log_skse_cosave": "SKSE 存檔附屬檔日誌閘門通過", "purple": "紫色貼圖閘門通過",
     "english_scan": "最終贏家英文掃描為零、原始 $ 鍵為零", "conflict_patch": "衝突補丁分類不變式成立",

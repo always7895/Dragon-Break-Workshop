@@ -33,6 +33,7 @@ NON_CANON = (
     ("Magicka", "魔力", 400),
     ("Stamina", "耐力|體力", 400),
     (r"\bGreat War\b", "(?<!浩)大戰(?!爭)", None),  # official and owner 2026-11-26: Great War is 浩大戰爭
+    ("Whiterun", "雪漫|白漆", None),  # official and owner 2026-11-26: Whiterun is 白漫城
     ("Dragonhide", "龍皮術重甲|龍皮術輕甲", None),
     ("Morthal", "莫薩|莫索", None),
     ("Falkreath", "法克里斯|福克雷斯", None),
