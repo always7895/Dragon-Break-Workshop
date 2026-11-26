@@ -471,6 +471,8 @@ class Rules:
                     continue  # embedded in a longer Title Case phrase
                 if after and after.group(1)[0].isupper():
                     continue
+                if re.match(r" of [A-Z]", visible[m.end():]):
+                    continue  # "The Pit of Strife" is another name, not The Pit
                 hits.append((m.start(), m.end(), name, zh))
         for start, end, name, zh in sorted(hits):
             if any(o[:3] != (start, end, name) and o[0] <= start and end <= o[1] and o[1] - o[0] > end - start

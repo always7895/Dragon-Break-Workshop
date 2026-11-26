@@ -281,6 +281,21 @@ class ImportSmoke(unittest.TestCase):
         self.assertIsNone(why("Board the Katariah in Solitude's harbor", "登上獨孤城港口的卡塔瑞亞號"))
         self.assertIn("Agent Lorcalin", why("Agent Lorcalin,", "特務洛卡林："))
 
+    def test_official_name_followed_by_of_is_another_name(self):
+        cache = self.root / "official-of.json"
+        cache.write_text(json.dumps({"entries": {"The Pit": "地窖", "Mjoll the Lioness": "雌獅穆月爾"},
+                                     "ambiguous": {}, "lowercase_words": [], "case_counts": {}}),
+                         encoding="utf-8")
+        rules = cl.Rules(official_cache=cache)
+
+        def why(en, cht):
+            return rules.problem({"en": en, "class": "EN", "record": "BOOK", "field": "FULL",
+                                  "plugin": "A.esp"}, cht)
+        self.assertIsNone(why("The Pit of Strife", "紛爭深坑"))
+        self.assertIsNone(why("[pagebreak]\r\nThe Pit of Strife:\r\n", "[pagebreak]\r\n紛爭之坑：\r\n"))
+        self.assertIn("The Pit", why("Meet me at The Pit tonight", "今晚在坑洞見面"))
+        self.assertIsNone(why("Meet me at The Pit tonight", "今晚在地窖見面"))
+
     def test_possessive_names_are_checked(self):
         cache = self.root / "official-poss.json"
         cache.write_text(json.dumps({"entries": {
