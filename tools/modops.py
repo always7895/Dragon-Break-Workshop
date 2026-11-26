@@ -8015,7 +8015,30 @@ def run_go(args):
         # E1: LOD or grass failure fails go; a LOD chain generated now gets the final VERIFY.
         outcome = finish_after_lod(ctx, args, entries, outcome, lod_result, grass_result, capacity)
         outcome = e3_last_step(ctx, outcome)  # E3: the last VERIFY step
+        final_english_report(ctx)  # E7: report only; the done report gates on it
     return outcome
+
+
+def final_english_report(ctx):
+    """E7: scan the final winners after the last fill and write modops-finalscan.json.
+    The result never changes the go outcome; the done report (E9) reads it."""
+    if ctx.dry:
+        return None
+    try:
+        import modops_finalscan
+        report = modops_finalscan.verify_final_winners(ctx)
+    except (OSError, ValueError, KeyError, TypeError, ModopsError) as exc:
+        report = {"schema": "modops.finalscan.v1", "ok": False,
+                  "error": type(exc).__name__ + ": " + str(exc)[:300]}
+    write_json(ctx.profile_dir / "modops-finalscan.json", report)
+    counts = report.get("counts") or {}
+    print("[english] final winners: " + ("PASS" if report.get("ok") else "FAIL")
+          + "; english_left=" + str(counts.get("english_left"))
+          + " raw_keys=" + str(counts.get("raw_keys"))
+          + " translation_file_problems=" + str(counts.get("translation_file_problems")))
+    if isinstance(getattr(ctx, "_go_report", None), dict):
+        ctx._go_report["final_english"] = "PASS" if report.get("ok") else "FAIL"
+    return report
 
 
 def require_mcm_presets(report):

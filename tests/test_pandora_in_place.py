@@ -182,6 +182,9 @@ class ArchiveOriginalsTests(unittest.TestCase):
             mods = self.ctx.mo2 / "mods"
             (mods / "A" / REL).parent.mkdir(parents=True, exist_ok=True)
             (mods / "A" / REL).write_bytes(b"installed variant")
+            # Newer than the receipt, so it is checked; never rely on the clock tick.
+            stamp = (mods / "A" / ".modops-install.json").stat().st_mtime
+            os.utime(mods / "A" / REL, (stamp + 10, stamp + 10))
             rep = pandora.find_leaked(mods, ["A"], listed(mods, REL), orig)
             self.assertEqual([], rep["leaked"])
             self.assertEqual(1, len(rep["unknown"]))

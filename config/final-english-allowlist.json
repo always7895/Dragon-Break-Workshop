@@ -1,0 +1,5 @@
+{
+  "schema": "modops.final-english-allowlist.v1",
+  "note": "Each entry needs a reason and at least one matcher: surface, mod, plugin, formid, record, subrecord, text.",
+  "entries": []
+}
