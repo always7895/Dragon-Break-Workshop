@@ -400,7 +400,7 @@ class VerdictAuthoritySmoke(ZeroDependencyBase):
                     importers.add(path.name)
         # Visual/UI QA is now an owner-required optional model entrypoint.
         # Core crash, stability, URL and non-visual gates remain model independent.
-        self.assertEqual({"modops.py", "modops_model_translate.py",
+        self.assertEqual({"modops.py", "modops_closure.py", "modops_model_translate.py",
                           "modops_vision.py", "modops_worldqa.py"}, importers)
 
     def test_go_ignores_model_translation_result(self):

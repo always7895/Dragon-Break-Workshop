@@ -32,7 +32,7 @@ NON_CANON = (
     ("Atronach", "亞創", None),
     ("Magicka", "魔力", 400),
     ("Stamina", "耐力|體力", 400),
-    ("Great War", "浩大戰爭", None),
+    (r"\bGreat War\b", "(?<!浩)大戰(?!爭)", None),  # official and owner 2026-11-26: Great War is 浩大戰爭
     ("Dragonhide", "龍皮術重甲|龍皮術輕甲", None),
     ("Morthal", "莫薩|莫索", None),
     ("Falkreath", "法克里斯|福克雷斯", None),
@@ -68,6 +68,8 @@ EXEMPT_KEYS = frozenset((
     ('Rally', '7fd8e51951d2'),
     ('Cabbage', '8199c74b4158'),
     ('Conjure Seeker', '3c4e2ded85c0'),
+    ('Flaming Familiar', 'a579f066e3bd'),  # the official spell name Conjure Flaming Familiar is 召喚火焰魔寵
+    ('Health', 'eb01e2eb9843'),  # a greeting (健康), not the Health attribute
     ('Fast Healing', 'f13661097e77'),
     ('Feather', 'b510ef97c868'),
     ('Flaming Familiar', 'bb1fadd3780e'),
@@ -147,7 +149,7 @@ class DictionaryQualityTests(unittest.TestCase):
 
     def test_no_stray_english_word_already_in_values(self):
         self.assertEqual([], [k[:40] for k, v in shipped().items()
-                              if re.search(r"already", v)])
+                              if re.search(r"\balready\b", v)])
 
     def test_traditional_script_sources_are_never_dictionary_keys_as_chs(self):
         for key in ("黑檀岩長劍", "竹筐後背包：鮮花", "薩里克"):

@@ -1,5 +1,60 @@
 {
   "schema": "modops.final-english-allowlist.v1",
   "note": "Each entry needs a reason and at least one matcher: surface, mod, plugin, formid, record, subrecord, text.",
-  "entries": []
+  "entries": [
+    {
+      "mod": "VIGILANT SE 1.8.2",
+      "record": "ACTI",
+      "subrecord": "FULL",
+      "text": "GL - Jh - 01",
+      "reason": "Internal puzzle code shown on an activator; it is not words and has no translation."
+    },
+    {
+      "mod": "VIGILANT SE 1.8.2",
+      "record": "ACTI",
+      "subrecord": "FULL",
+      "text": "GL - Ky - 02",
+      "reason": "Internal puzzle code shown on an activator; it is not words and has no translation."
+    },
+    {
+      "mod": "VIGILANT SE 1.8.2",
+      "record": "ACTI",
+      "subrecord": "FULL",
+      "text": "GL - Mn - 03",
+      "reason": "Internal puzzle code shown on an activator; it is not words and has no translation."
+    },
+    {
+      "mod": "VIGILANT SE 1.8.2",
+      "record": "ACTI",
+      "subrecord": "FULL",
+      "text": "Un - Ic - 01",
+      "reason": "Internal puzzle code shown on an activator; it is not words and has no translation."
+    },
+    {
+      "mod": "VIGILANT SE 1.8.2",
+      "record": "ACTI",
+      "subrecord": "FULL",
+      "text": "Un - Jh - 02",
+      "reason": "Internal puzzle code shown on an activator; it is not words and has no translation."
+    },
+    {
+      "mod": "VIGILANT SE 1.8.2",
+      "record": "ACTI",
+      "subrecord": "FULL",
+      "text": "Un - Ak - 03",
+      "reason": "Internal puzzle code shown on an activator; it is not words and has no translation."
+    },
+    {
+      "plugin": "3DNPC.esp",
+      "formid": "3dnpc.esp:2967A3",
+      "text": "可以啊，這裡有一些鹿肉，每一個獵人餐桌上的必備佳肴。這裡還有一些酒可以涮鹿肉。",
+      "reason": "Already Traditional Chinese from the CHT overlay; one variant character (呐 or 肴) is read as Simplified, and the localized parent record means the fill cannot rewrite it."
+    },
+    {
+      "plugin": "3DNPC.esp",
+      "formid": "3dnpc.esp:245ABF",
+      "text": "我完全不在意，我的愛人。呐，這是用滿滿的愛還有蔬菜做的。或者說，又健康，又暖心。",
+      "reason": "Already Traditional Chinese from the CHT overlay; one variant character (呐 or 肴) is read as Simplified, and the localized parent record means the fill cannot rewrite it."
+    }
+  ]
 }

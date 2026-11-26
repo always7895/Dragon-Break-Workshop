@@ -137,7 +137,7 @@ HAND_ENGLISH_CASES = (
     ("en-006", "Basic Smithing", "基礎鍛造"),
     ("en-007", "Enchanting Mastery", "附魔精通"),
     ("en-008", "Vampire Lord", "吸血鬼領主"),
-    ("en-009", "Scroll of Banish Daedra", "驅逐魔族卷軸"),
+    ("en-009", "Scroll of Banish Daedra", "驅逐魔神卷軸"),  # owner term 2026-11-26: Daedra is 魔神
 )
 
 # Confirmed against the existing official glossary cache; these values are

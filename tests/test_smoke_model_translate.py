@@ -1395,28 +1395,29 @@ class ModelTranslationSmoke(unittest.TestCase):
 
     def test_l1_derived_noise_filtered_but_supported_name_and_official_kept(self):
         """Source-specific translations are not automatically game-wide names."""
-        learned = {"Black Marsh": "黑沼死池術", "Auri": "悠璃"}
+        # A fictional name: the real hand dictionary must not change the support counts.
+        learned = {"Black Marsh": "黑沼死池術", "Qyrelle": "綺瑞兒"}
         for i in range(6):
-            learned[f"Auri shares a secret {chr(97 + i)}."] = (
-                "悠璃分享了秘密。" if i < 4 else "有人分享了秘密。")
+            learned[f"Qyrelle shares a secret {chr(97 + i)}."] = (
+                "綺瑞兒分享了秘密。" if i < 4 else "有人分享了秘密。")
         for i in range(5):
             learned[f"The Black Marsh landscape {chr(97 + i)}."] = (
                 "黑沼死池術的研究。" if i == 0 else "黑沼的景色。")
         trans._save_profile_dictionary(
             self.profile / trans.LEARNED_FILE, learned)
         self.official["entries"] = {"Khajiit": "虎人"}
-        source = "Visit Black Marsh with Auri and Khajiit."
+        source = "Visit Black Marsh with Qyrelle and Khajiit."
         scan = fixture_scan(source)
-        # S2: Auri support comes from independently harvested mod CHT, not
+        # S2: Qyrelle support comes from independently harvested mod CHT, not
         # the learned sentences above. Black Marsh stays inconsistent.
         harvested_support = self.synthetic_official_support()["entries"]
-        # Auri is independently present as a harvested mod-name pair, not
+        # Qyrelle is independently present as a harvested mod-name pair, not
         # merely a new model-learned name inferred from surrounding text.
-        harvested_support["Auri"] = "悠璃"
+        harvested_support["Qyrelle"] = "綺瑞兒"
         for i in range(5):
             letter = chr(97 + i)
-            harvested_support[f"Auri walks along the road {letter}."] = (
-                "悠璃沿路前進。")
+            harvested_support[f"Qyrelle walks along the road {letter}."] = (
+                "綺瑞兒沿路前進。")
             harvested_support[f"Black Marsh atlas page {letter}."] = (
                 "黑沼死池術圖譜。" if i == 0 else "黑沼地圖。")
         with mock.patch.object(tr, "harvest_dictionary",
@@ -1429,30 +1430,30 @@ class ModelTranslationSmoke(unittest.TestCase):
             plan["dictionary"], lowercase_words=plan["lowercase_words"],
             ambiguous_keys=plan["ambiguous_keys"],
             mainland_terms=plan["taiwan"])
-        self.assertIn("auri", diagnostic)
-        self.assertIn("Auri shares a secret a.", plan["dictionary"])
-        subset = {"Auri": plan["dictionary"]["Auri"]}
+        self.assertIn("qyrelle", diagnostic)
+        self.assertIn("Qyrelle shares a secret a.", plan["dictionary"])
+        subset = {"Qyrelle": plan["dictionary"]["Qyrelle"]}
         direct = tr.glossary_index(subset)
         support_direct, evidence_direct = tr.glossary_supported_keys(
             direct, plan["dictionary"])
-        self.assertIn("auri", support_direct, (
-            evidence_direct["total"].get("auri"),
-            evidence_direct["agree"].get("auri")))
-        self.assertIn("auri", plan["learned_supported"],
-                      (plan["support_evidence"]["total"].get("auri"),
-                       plan["support_evidence"]["agree"].get("auri")))
+        self.assertIn("qyrelle", support_direct, (
+            evidence_direct["total"].get("qyrelle"),
+            evidence_direct["agree"].get("qyrelle")))
+        self.assertIn("qyrelle", plan["learned_supported"],
+                      (plan["support_evidence"]["total"].get("qyrelle"),
+                       plan["support_evidence"]["agree"].get("qyrelle")))
         self.assertIn("khajiit", plan["learned_supported"])
         self.assertEqual(
-            {("Auri", "悠璃"), ("Khajiit", "虎人")},
+            {("Qyrelle", "綺瑞兒"), ("Khajiit", "虎人")},
             {tuple(pair) for pair in plan["todo"][0]["terms"]})
         self.assertEqual(
-            "glossary term not preserved: Auri",
+            "glossary term not preserved: Qyrelle",
             trans.check_answer(
                 plan["todo"][0], "請與虎人前往黑沼。",
                 taiwan=plan["taiwan"],
                 ambiguous=plan["s2t"]))
         self.assertIsNone(trans.check_answer(
-            plan["todo"][0], "請與悠璃和虎人前往黑沼。",
+            plan["todo"][0], "請與綺瑞兒和虎人前往黑沼。",
             taiwan=plan["taiwan"], ambiguous=plan["s2t"]))
 
     def test_l3_protected_only_bound_response_reopens_old_not_cht_strike(self):
