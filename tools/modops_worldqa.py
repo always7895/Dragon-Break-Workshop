@@ -600,7 +600,9 @@ SCAN = {"W": 0x11, "S": 0x1F, "LShift": 0x2A, "LCtrl": 0x1D, "F12": 0x58, "Enter
         "A": 0x1E, "M": 0x32, "P": 0x19, "Q": 0x10, "H": 0x23,
         "K": 0x25, "L": 0x26, "F": 0x21, "LAlt": 0x38, "Escape": 0x01, "Minus": 0x0C,
         "J": 0x24, "B": 0x30, "Z": 0x2C, "Tab": 0x0F, "Up": 0xC8,
-        "Down": 0xD0, "Left": 0xCB, "Right": 0xCD}
+        "Down": 0xD0, "Left": 0xCB, "Right": 0xCD,
+        # Console text for the in-world visits (modops_visits): the extra unshifted keys they type.
+        "T": 0x14, "U": 0x16, "G": 0x22, "N": 0x31, "1": 0x02, "0": 0x0B}
 
 
 def _foreground_pid():
@@ -2660,8 +2662,69 @@ def run_action_qa(sender, native, *, capture, health_check, process_alive,
     return result
 
 
+def visits_due(visual_checks, smoke, screenshots, status):
+    """The visit stage runs only on a full visual, non-smoke, screenshot run that has passed so far."""
+    return bool(visual_checks and not smoke and screenshots and status == "PASS")
+
+
+def run_visits_stage(res, evidence, *, sky_ok, sender, capture, wait, sample, alive, crash_probe, finish,
+                     mark, since_launch, latest_crash, recover_focus=None, clock=time.monotonic):
+    """The VERIFY visit stage. Writes res["visits"]; returns True when the caller must stop (failure recorded)."""
+    import modops_visits as vm
+    mark("visits_start")
+    if not sky_ok:
+        res["visits"] = vm.unavailable_blocks("SKYLINK_UNAVAILABLE")
+        finish("VISIT_SKYLINK_UNAVAILABLE", status="UNVERIFIED")
+        return True
+
+    def safe_sample():
+        try:
+            return sample()
+        except Exception as exc:  # a sampler bug is a failed observation, never an abort
+            return {"loaded": False, "reason": f"sampler raised {type(exc).__name__}"}
+
+    def send_for(command, before):
+        key = next(spec["key"] for spec in vm.VISITS if spec["command"] == command)
+        world_closed = {"verified": isinstance(before, dict) and before.get("loaded") is True,
+                        "source": "skylink_loaded_world"}
+
+        def once():
+            return send_guarded_console_command(
+                sender, command, capture=lambda label: capture(f"visit-{key}-{label}"),
+                visit_world_closed=world_closed)
+        outcome = once()
+        # A focus thief before any key: one bounded return and one resend, never after a key was sent.
+        if (isinstance(outcome, dict) and outcome.get("status") == "REFUSED_FOREGROUND" and
+                outcome.get("keys") == 0 and recover_focus is not None and recover_focus()):
+            outcome = dict(once(), focus_retry=True)
+        return outcome
+
+    visits, failure, aborted = vm.run_visits(
+        send_for=send_for, sample=safe_sample, tick=wait, alive=alive, crash_probe=crash_probe, clock=clock)
+    res["visits"] = visits
+    evidence["visits_stage"] = {"stage_s": round(since_launch(), 1)}
+    mark("visits_end")
+    if aborted:
+        return True  # check() inside wait() already recorded the crash or exit
+    if failure:
+        if failure[1] == "NEW_CRASH_LOG":
+            finish("NEW_CRASH_LOG", crash=latest_crash())
+        elif failure[1] == "PROCESS_EXIT":
+            finish("PROCESS_EXIT", crash=latest_crash())
+        else:
+            finish(vm.failure_reason(failure), status="UNVERIFIED")
+        return True
+    return False
+
+
+def _visit_commands():
+    import modops_visits
+    return modops_visits.VISIT_COMMANDS
+
+
 def send_guarded_console_command(sender, command, *, capture=None, epoch=None,
-                                 clock=None, sleep=None, closed_world_reference=None):
+                                 clock=None, sleep=None, closed_world_reference=None,
+                                 visit_world_closed=None):
     """One whitelisted command with same-launch, foreground-guarded console proof.
 
     The before frame must match a prior trusted, closed in-world screenshot,
@@ -2672,10 +2735,15 @@ def send_guarded_console_command(sender, command, *, capture=None, epoch=None,
     # Validate the entire scan-code sequence before even opening the console.
     # A shifted letter (e.g. Shift+O) can trigger an SKSE ImGui hotkey, and
     # underscore also needs Shift. Only unmodified ASCII letters/space are safe.
+    # The in-world visit commands (modops_visits.VISIT_COMMANDS) are allowed only with a caller-proven
+    # closed world (visit_world_closed, SkyLink loaded and menu-free) and may contain digits.
+    visit = (visit_world_closed is not None and
+             command in _visit_commands())
     if (not isinstance(command, str) or not command or
-            any(char != " " and not ("a" <= char <= "z") for char in command)):
+            any(char != " " and not ("a" <= char <= "z" or (visit and "0" <= char <= "9"))
+                for char in command)):
         raise ValueError("QA console command has modifier-required or unsupported characters")
-    if command not in ("save " + QA_SAVE_NAME, "load " + QA_SAVE_NAME):
+    if not visit and command not in ("save " + QA_SAVE_NAME, "load " + QA_SAVE_NAME):
         raise ValueError("only the fixed QA save/load commands are allowed")
     epoch = epoch or time.time
     clock = clock or time.monotonic
@@ -2716,7 +2784,12 @@ def send_guarded_console_command(sender, command, *, capture=None, epoch=None,
             outcome["save_refusal"] = menu
             outcome["refusal_frame"] = original
             return result("REFUSED", "SAVE_REFUSED_BY_GAME" if kind == "save" else "QA_MENU_BLOCKING")
-        closed = _console_closed_reference_proof(closed_world_reference, original, sender)
+        if visit:
+            closed = {"verified": visit_world_closed.get("verified") is True and
+                      _save_check_world_frame(original),
+                      "source": visit_world_closed.get("source"), "reason": "SKYLINK_LOADED_WORLD"}
+        else:
+            closed = _console_closed_reference_proof(closed_world_reference, original, sender)
         outcome["before_world_proof"] = closed  # stable evidence key for review
         outcome["before_closed_world_proof"] = closed
         if not closed["verified"]:
@@ -6573,18 +6646,6 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
                     return
                 finish("UI_MENU_CLOSE_UNVERIFIED")
                 return
-        # Full native restore after the save-check and the MCM pages (T22).
-        try:
-            restored = native.restore(alive=lambda: state["pid"] in st.skyrim_pids())
-        except (NativeQAError, OSError, ValueError) as exc:
-            restored = {"status": "UNVERIFIED", "error": str(exc)}
-        res["qa_player_restore"] = restored
-        native_restored = True
-        if restored["status"] != "VERIFIED":
-            if check():
-                return
-            finish("QA_PLAYER_RESTORE_UNVERIFIED", status="UNVERIFIED")
-            return
         if visual_checks and res["status"] == "PASS":
             # Only the action-specific, explicitly recorded native absence
             # exceptions are acceptable; an image/model UNVERIFIED is never PASS.
@@ -6616,6 +6677,44 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
                 gate_reason = combat_qa.world_gate(res)
                 if gate_reason:
                     finish(gate_reason, status="UNVERIFIED")
+        if visits_due(visual_checks, smoke, screenshots, res["status"]):
+            # In-world visits for the done report: Whiterun, then one dungeon (modops_visits). They run
+            # after the visual and combat gates, so a failed gate is never masked and costs no loads.
+            state["phase"] = "visits"
+            sky_ok = evidence["skylink"]["enabled"] and evidence["skylink"]["plugin_loaded"]
+
+            def visit_recover():
+                if focus is None:
+                    return False
+                back = focus.wait(check=check, limit_s=8.0, stamp=since_launch, phase="visits")
+                return back.get("back") is True and not back.get("failure")
+
+            def visit_crash():
+                found = st.latest_crash(ctx, after=baseline_mtime)
+                return found["log"] if found else None
+
+            import modops_skylink
+            if run_visits_stage(
+                    res, evidence, sky_ok=sky_ok, sender=sender, capture=shot, wait=wait,
+                    sample=lambda: modops_skylink.world_state(state["pid"], timeout=SKYLINK_TIMEOUT),
+                    alive=lambda: state["pid"] in st.skyrim_pids(),
+                    crash_probe=visit_crash,
+                    finish=finish, mark=mark, since_launch=since_launch,
+                    latest_crash=lambda: st.latest_crash(ctx, after=baseline_mtime),
+                    recover_focus=visit_recover):
+                return
+        # Full native restore after the save-check and the MCM pages (T22).
+        try:
+            restored = native.restore(alive=lambda: state["pid"] in st.skyrim_pids())
+        except (NativeQAError, OSError, ValueError) as exc:
+            restored = {"status": "UNVERIFIED", "error": str(exc)}
+        res["qa_player_restore"] = restored
+        native_restored = True
+        if restored["status"] != "VERIFIED":
+            if check():
+                return
+            finish("QA_PLAYER_RESTORE_UNVERIFIED", status="UNVERIFIED")
+            return
         require_desktop_lease("worldqa_complete")
     except DesktopLeaseError as exc:
         finish("DESKTOP_LEASE_LOST", error=str(exc))

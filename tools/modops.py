@@ -4361,7 +4361,8 @@ def post_lod_final_verify(ctx, args, entries, capacity_fn):
         autogen.clear_pending_lod(ctx)
         try:
             from modops_fastpath import seal as fastpath_seal
-            fastpath_seal(ctx, entries, source="go-prelaunch-and-world-verified")
+            fastpath_seal(ctx, entries, source="go-prelaunch-and-world-verified",
+                         pipeline_started=getattr(ctx, "_go_started", None))
         except (OSError, ValueError, TypeError) as exc:
             print("[fastpath] final verify receipt refused: " + type(exc).__name__)
     return outcome
@@ -5710,6 +5711,10 @@ def generate_conflict_patch(ctx, entries=None):
             return {"status": "CURRENT", "records": 0, "masterlist": pin_info}
     result = cp.run(order, visible, generated, tagger.tags)
     summary = cp.summarize(result)
+    fix_rows = result.get("vmad_fixes", [])
+    fix_skipped = [r for r in fix_rows if r.get("status") == cp.FIX_SKIPPED]
+    summary["vmad_fix"] = {"configured": len(fix_rows), "skipped": len(fix_skipped),
+                           "invariant": not fix_skipped}  # E9 reads this from the receipt
     summary["masterlist"] = pin_info
     owner_type = cp.type_lookup(result["analysis"]["meta"])
     data_parts = []
@@ -5755,7 +5760,23 @@ def generate_conflict_patch(ctx, entries=None):
 
 
 def go_conflict_patch(ctx, entries=None):
-    """go step: a failure warns and deactivates the patch plugins (like Face Forward); go goes on."""
+    """go step: a failure warns and deactivates the patch plugins (like Face Forward); go goes on.
+    The outcome and the receipt fingerprint go into the go report for the done report (E9)."""
+    result = _go_conflict_patch(ctx, entries)
+    report = getattr(ctx, "_go_report", None)
+    if isinstance(report, dict) and isinstance(result, dict):
+        info = {"status": result.get("status")}
+        try:
+            import modops_conflict_patch as cp
+            receipt = load_json(ctx.mo2 / "mods" / cp.MOD_NAME / cp.RECEIPT_NAME)
+            info["fingerprint"] = receipt.get("fingerprint")
+        except (OSError, ValueError, TypeError, AttributeError):
+            info["fingerprint"] = None
+        report["conflict_patch"] = info
+    return result
+
+
+def _go_conflict_patch(ctx, entries=None):
     try:
         return generate_conflict_patch(ctx, entries)
     except Exception as exc:
@@ -7138,6 +7159,15 @@ def _record_go_verification(run):
                         raise
                     safe_go_failure_notice("[verify] report write failed: " +
                                            type(write_error).__name__)
+            if (ctx is not None and not getattr(ctx, "_done_written", False)
+                    and getattr(ctx, "_go_report_writable", False)
+                    and not getattr(ctx, "acquire_only", False)
+                    and isinstance(getattr(ctx, "_go_report", None), dict)
+                    and ctx._go_report.get("mode") == "VERIFY"):
+                try:  # R2-2: a failed or early-return go never leaves an old DONE; never masks the error
+                    go_done_report(ctx)
+                except Exception as done_error:  # noqa: BLE001
+                    safe_go_failure_notice("[done] failure-path report failed: " + type(done_error).__name__)
     return tracked
 
 
@@ -7249,7 +7279,7 @@ def run_one_game_stage(ctx, args, entries):
 
     review = modops_worldqa.advisor_wanted(ctx, args)
     report["advisor_enabled"] = review
-    print(f"[verify] one game: kDataLoaded -> COC Riverwood -> walk {modops_worldqa.WALK_SECONDS} s -> stability {modops_worldqa.IDLE_SECONDS} s, full UI+camera QA")
+    print(f"[verify] one game: kDataLoaded -> COC Riverwood -> walk {modops_worldqa.WALK_SECONDS} s -> stability {modops_worldqa.IDLE_SECONDS} s, full UI+camera QA, then Whiterun and dungeon visits")
     check_requested = bool(getattr(args, "save_check", False) or getattr(args, "_smoke", False))
     world = modops_worldqa.world_qa(ctx, review=review, save_check=check_requested, visual_checks=True)
     if check_requested:
@@ -7429,6 +7459,7 @@ def run_go(args):
     if getattr(args, "qa_save", None) is not None:
         raise ModopsError("go --qa-save is obsolete; use standalone soak")
     ctx = Context(args)
+    ctx._go_started = time.time()  # E9: start of this go (wall clock epoch)
     from modops_size import profile_size, SMOKE
     smoke = (ctx.size == SMOKE if ctx.size is not None else profile_size(ctx) == SMOKE)
     if smoke and (getattr(args, "play", False) or getattr(args, "no_world_qa", False)):
@@ -7537,13 +7568,20 @@ def run_go(args):
             require_compatible_plugins(dlls)
             print("[fastpath] SHA-256 receipt current: unchanged install, sort,"
                   " LOOT, generators, translation skipped; safety gates verified")
+            from modops_fastpath import compared_summary, stored_pipeline_started
+            compared = compared_summary(ctx)
+            pipeline_started = stored_pipeline_started(ctx)
             outcome = run_one_game_stage(ctx, args, entries)
             if outcome == 0:
                 try:
                     fastpath_seal(ctx, entries)
                 except (OSError, ValueError, TypeError) as exc:
                     print("[fastpath] receipt refresh refused: " + type(exc).__name__)
-            return e3_last_step(ctx, outcome)
+            outcome = e3_last_step(ctx, outcome)
+            final_english_report(ctx)  # E7
+            go_second_go_marker(ctx, compared, rebuilt=[], outcome=outcome)
+            go_done_report(ctx, pipeline_started=pipeline_started)
+            return outcome
         print("[fastpath] safety gate changed: full prelaunch pipeline required")
     skylink_found=modops_worldqa.skylink_profile_warning(ctx)
     if skylink_found:
@@ -7964,7 +8002,8 @@ def run_go(args):
     if ctx._go_report["mode"] == "VERIFY":
         try:
             from modops_fastpath import seal as fastpath_seal
-            fastpath_seal(ctx, entries, source="go-prelaunch-completed")
+            fastpath_seal(ctx, entries, source="go-prelaunch-completed",
+                         pipeline_started=getattr(ctx, "_go_started", None))
             print("[fastpath] SHA-256 prelaunch receipt sealed (world not yet certified)")
         except (OSError, ValueError, TypeError) as exc:
             print("[fastpath] prelaunch seal refused: " + type(exc).__name__)
@@ -7982,7 +8021,8 @@ def run_go(args):
     if outcome == 0 and ctx._go_report["mode"] == "VERIFY":
         try:
             from modops_fastpath import seal as fastpath_seal
-            fastpath_seal(ctx, entries, source="go-prelaunch-and-world-verified")
+            fastpath_seal(ctx, entries, source="go-prelaunch-and-world-verified",
+                         pipeline_started=getattr(ctx, "_go_started", None))
         except (OSError, ValueError, TypeError) as exc:
             print("[fastpath] successful run, receipt refresh refused: " + type(exc).__name__)
         grass_result = _post_verify_grass(ctx, scale, grass_precache)
@@ -8016,7 +8056,42 @@ def run_go(args):
         outcome = finish_after_lod(ctx, args, entries, outcome, lod_result, grass_result, capacity)
         outcome = e3_last_step(ctx, outcome)  # E3: the last VERIFY step
         final_english_report(ctx)  # E7: report only; the done report gates on it
+        go_done_report(ctx)  # E9: the very last step; never changes the exit code
     return outcome
+
+
+def go_second_go_marker(ctx, compared, rebuilt, outcome=0):
+    """E9: record what the fastpath decision compared and rebuilt (nothing, on the fastpath).
+    PASS only when the go itself passed (outcome 0) and nothing was rebuilt."""
+    if ctx.dry:
+        return None
+    status = "REBUILT" if rebuilt else ("PASS" if outcome == 0 else "FAIL")
+    marker = {"schema": "modops.second-go.v1", "status": status, "outcome": outcome,
+              "generated_at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
+              "compared": compared or "", "rebuilt": list(rebuilt)}
+    try:
+        write_json(ctx.profile_dir / "modops-second-go.json", marker)
+    except (OSError, ValueError, TypeError) as exc:
+        print("[done] second-go marker write failed: " + type(exc).__name__)
+    return marker
+
+
+def go_done_report(ctx, *, pipeline_started=None):
+    """E9: write modops-done.json and print the overall status. Never changes the go exit code."""
+    if ctx.dry:
+        return None
+    ctx._done_written = True  # the failure path in _record_go_verification skips a second write
+    try:
+        import modops_done
+        report = modops_done.done_report(ctx, getattr(ctx, "_go_report", None),
+                                         go_started=getattr(ctx, "_go_started", None),
+                                         pipeline_started=pipeline_started, from_go=True)
+    except Exception as exc:  # noqa: BLE001 - a report failure must not fail go
+        safe_go_failure_notice("[done] report unavailable: " + type(exc).__name__ + ": " + str(exc)[:200])
+        return None
+    open_rows = [r["id"] for r in report["rows"] if r["status"] != "DONE"]
+    safe_go_failure_notice("[done] " + report["status"] + (": " + ", ".join(open_rows) if open_rows else ""))
+    return report
 
 
 def final_english_report(ctx):

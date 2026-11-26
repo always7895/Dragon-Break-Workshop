@@ -119,7 +119,36 @@ def current(ctx, entries, *, requires_install):
         return False
 
 
-def seal(ctx, entries, *, source="go-prelaunch", evidence_hashes=None):
+def stored_pipeline_started(ctx):
+    """Epoch start of the full go that sealed the current receipt, or None when not recorded."""
+    try:
+        value = json.loads(_receipt(ctx).read_text(encoding="utf-8")).get("pipeline_started")
+    except (OSError, ValueError, TypeError, AttributeError):
+        return None
+    return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+
+def receipt_digest(ctx):
+    """SHA-256 of the current receipt file, or None."""
+    try:
+        return digest(_receipt(ctx))
+    except OSError:
+        return None
+
+
+def compared_summary(ctx):
+    """What a fastpath decision compared: receipt hash, canonical manifest digest and watched file count."""
+    try:
+        proof = json.loads(_receipt(ctx).read_text(encoding="utf-8"))
+        manifest_data = proof.get("manifest") or {}
+        canonical = json.dumps(manifest_data, separators=(",", ":"), sort_keys=True).encode("utf-8")
+        return {"receipt_sha256": receipt_digest(ctx), "manifest_sha256": hashlib.sha256(canonical).hexdigest(),
+                "watched_files": len(manifest_data.get("files") or {}), "source": proof.get("source")}
+    except (OSError, ValueError, TypeError, AttributeError):
+        return None
+
+
+def seal(ctx, entries, *, source="go-prelaunch", evidence_hashes=None, pipeline_started=None):
     """Certify only successful prelaunch invariants, NEVER world QA or save PASS.
 
     A live game failure never invalidates a hash-proven completed install.
@@ -128,6 +157,10 @@ def seal(ctx, entries, *, source="go-prelaunch", evidence_hashes=None):
     path = _receipt(ctx)
     proof = {"schema": SCHEMA, "prelaunch_complete": True,
              "source": source, "manifest": manifest(ctx, entries)}
+    # Start of the full go that ran the pipeline; a fastpath refresh keeps the stored value.
+    started = pipeline_started if pipeline_started is not None else stored_pipeline_started(ctx)
+    if started is not None:
+        proof["pipeline_started"] = float(started)
     if evidence_hashes is not None:
         if not isinstance(evidence_hashes, dict) or any(
                 not isinstance(k, str) or not isinstance(v, str)
