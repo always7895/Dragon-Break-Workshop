@@ -164,10 +164,17 @@ class OwnerClickListSmoke(unittest.TestCase):
                 "owner-click-list", "--catalog", "catalog.json",
                 "--audit", "audit.json", "--audit-summary", "summary.json",
                 "--audit-csv", "blockers.csv", "--cache-root", "cache",
-                "--output", "page.html", "--json-output", "page.json"])
+                "--output", "page.html", "--json-output", "page.json", "--size", "2000"])
         self.assertEqual(0, result)
         self.assertEqual(["cache"], generated.call_args.kwargs["roots"])
         self.assertEqual("page.json", generated.call_args.kwargs["output_json"])
+        self.assertEqual(2000, generated.call_args.kwargs["size"])
+
+    def test_size_must_match_audit_tier(self):
+        entries = [self.entry("A", "nexus", "a.zip", modid=1, fileid=2)]
+        report, summary, blockers = self.evidence(entries)  # audit report is tier 1000
+        with self.assertRaisesRegex(ValueError, "tier_matches_size"):
+            owner.build_inventory(entries, report, summary, blockers, [self.cache], size=2000)
 
 
 class OwnerLocalMetadataSmoke(unittest.TestCase):

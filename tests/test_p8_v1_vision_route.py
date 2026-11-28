@@ -41,6 +41,11 @@ class VisionRouteTests(unittest.TestCase):
         self.assertEqual(["claude-cli"], [b for b, _ in calls])
         self.assertEqual(("PASS", "claude-cli"), (out["status"], out["backend"]))
 
+    def test_listing_without_jobs_uses_the_default_order(self):
+        listing = {"backends": LISTING["backends"]}
+        out = vision.judge(self.img, "q", CHOICES, "a", listing=listing, invoke=lambda b, *a: GOOD)
+        self.assertEqual(("PASS", "claude-cli"), (out["status"], out["backend"]))
+
     def test_claude_quota_falls_to_agy_then_both_out_is_unverified_naming_both(self):
         self.assertEqual("agy", self.judge(lambda b, *a: GOOD if b == "agy" else QUOTA)["backend"])
         vision.reset_tripped_backends()
@@ -86,8 +91,48 @@ class VisionRouteTests(unittest.TestCase):
                                      vision._prompt("q", CHOICES), timeout=22)
         self.assertEqual("a", out["answer"]["choice"])
         self.assertNotIn("--json-schema", seen["argv"])
-        self.assertEqual(22, seen["kw"]["timeout"])
+        self.assertAlmostEqual(22, seen["kw"]["timeout"], delta=0.5)  # minus the (near zero) queue wait
         self.assertEqual("22s", seen["argv"][seen["argv"].index("--print-timeout") + 1])
+
+    def test_claude_full_slot_still_leaves_agy_at_least_13s(self):
+        clock, got = [0.0], {}
+
+        def fake(b, m, d, mime, p, *, timeout):
+            got[b] = timeout
+            clock[0] += timeout  # each attempt burns its whole slot
+            return QUOTA
+        with mock.patch.object(vision.time, "monotonic", side_effect=lambda: clock[0]), \
+             mock.patch.object(vision, "_llm_result", side_effect=fake):
+            vision.judge(self.img, "q", CHOICES, "a", listing=LISTING)
+        self.assertAlmostEqual(14, got["claude-cli"], delta=0.01)
+        self.assertGreaterEqual(got["agy"], 13)
+
+    def test_unavailable_later_backend_takes_no_reserve(self):
+        listing = {"jobs": {"vision": [{"backend": "claude-cli"}, {"backend": "agy"}, {"backend": "none"}]},
+                   "backends": [{"name": "claude-cli", "status": "AVAILABLE"},
+                                {"name": "agy", "status": "UNAVAILABLE"}]}
+        got = {}
+        with mock.patch.object(vision, "_llm_result",
+                               side_effect=lambda b, m, d, mime, p, *, timeout: got.setdefault(b, timeout) and QUOTA):
+            vision.judge(self.img, "q", CHOICES, "a", listing=listing)
+        self.assertAlmostEqual(vision.MODEL_TIMEOUT, got["claude-cli"], delta=0.5)
+
+    def test_agy_without_model_uses_vision_flash_medium(self):
+        listing = {"jobs": {"vision": [{"backend": "agy"}]}, "backends": [{"name": "agy", "status": "AVAILABLE"}]}
+        seen = []
+        vision.judge(self.img, "q", CHOICES, "a", listing=listing,
+                     invoke=lambda b, m, *a: seen.append(m) or GOOD)
+        self.assertEqual(["gemini-3.8-flash-medium"], seen)
+
+    def test_agy_queue_wait_is_bounded_by_its_timeout(self):
+        held = [vision._AGY_SEMAPHORE.acquire() for _ in range(4)]  # saturate the 4-slot pool
+        self.addCleanup(lambda: [vision._AGY_SEMAPHORE.release() for _ in held])
+        with mock.patch.object(vision, "_stable_native_executable", return_value="agy.exe"), \
+             mock.patch.object(models, "_process") as proc:
+            out = vision._llm_result("agy", "gemini-3.8-flash-medium", self.img.read_bytes(), "image/png",
+                                     vision._prompt("q", CHOICES), timeout=0.2)
+        self.assertEqual("AGY_BUSY", out["error"])
+        proc.assert_not_called()
 
 
 if __name__ == "__main__":

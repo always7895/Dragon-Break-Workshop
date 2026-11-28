@@ -73,7 +73,7 @@ def _catalogue_names(entries):
     return collections.Counter(e["name"] for e in entries)
 
 
-def _reconcile(entries, report, summary, rows):
+def _reconcile(entries, report, summary, rows, size=1000):
     archive_entries = [e for e in entries if e.get("kind") in ARCHIVE_KINDS]
     owner_entries = [e for e in entries if e.get("kind") in LOCAL_KINDS]
     m = report["sections"]["masters"]
@@ -93,7 +93,7 @@ def _reconcile(entries, report, summary, rows):
         "blockers_count": len(rows) == summary["row_count"],
         "blockers_by_group": dict(collections.Counter(r["group"] for r in rows)) ==
                              summary["counts"],
-        "tier_is_1000": report["size"] == 1000,
+        "tier_matches_size": report["size"] == size,
     }
     if not all(checks.values()):
         raise ValueError("T04 audit/catalogue reconciliation failed: " +
@@ -168,9 +168,9 @@ def _local_candidate(entry, explicit, metadata):
 
 
 def build_inventory(entries, audit_report, audit_summary, blockers, roots, *,
-                    candidates=None):
-    """Plan all 1000-tier archive sources without touching any cache/profile."""
-    checks = _reconcile(entries, audit_report, audit_summary, blockers)
+                    candidates=None, size=1000):
+    """Plan all archive sources for one tier without touching any cache/profile."""
+    checks = _reconcile(entries, audit_report, audit_summary, blockers, size)
     candidates = candidates or {}
     if set(candidates) - {e["name"] for e in entries if e.get("kind") in LOCAL_KINDS}:
         raise ValueError("candidate map has unknown owner-local names")
@@ -263,7 +263,7 @@ def build_inventory(entries, audit_report, audit_summary, blockers, roots, *,
             count["owner_local_total"] != count["owner_local_nexus_candidates"] +
             count["owner_local_no_public_source"]):
         raise ValueError("owner click list failed cardinality reconciliation")
-    return {"schema": "dbw.owner-click-list.v1", "size": 1000,
+    return {"schema": "dbw.owner-click-list.v1", "size": size,
             "source_audit": {"row_count": audit_summary["row_count"],
                              "groups": audit_summary["counts"],
                              "reconciliation": checks,
@@ -292,14 +292,14 @@ def render_html(plan):
     target = plan["owner_download_target"]
     out = ['<!doctype html>', '<html lang="en"><head><meta charset="utf-8">',
            '<meta name="viewport" content="width=device-width,initial-scale=1">',
-           '<title>Dragon Break Workshop | 1000-tier owner click list</title>',
+           '<title>Dragon Break Workshop | ' + str(plan["size"]) + '-tier owner click list</title>',
            '<style>body{font:15px/1.5 system-ui,sans-serif;max-width:1080px;margin:2em auto;padding:0 1em;color:#222}'
            'h1,h2{line-height:1.2}li{margin:.35em 0;overflow-wrap:anywhere}'
            'a{color:#155f95}code{background:#f0f0f0;padding:.1em .3em}'
            'details{margin:1em 0;padding:.5em 1em;border:1px solid #ddd;border-radius:5px}'
            '.warn{border-left:3px solid #bc7600;padding-left:1em}'
            'small{color:#555}.stats{font-weight:600}</style></head><body>',
-           '<h1>1000-tier — owner manual download checklist</h1>',
+           '<h1>' + str(plan["size"]) + '-tier — owner manual download checklist</h1>',
            '<p class="stats">Audit: ' + str(counts["archive_catalogue_entries"]) +
            ' archive entries / ' + str(counts["unique_archive_identities"]) +
            ' unique files; ' + str(counts["sha256_verified"]) +
@@ -377,7 +377,7 @@ def render_html(plan):
 
 
 def generate(*, catalogue, audit, summary, blockers_csv, roots, output_html,
-             output_json, candidate_map=None, mo2_root=None):
+             output_json, candidate_map=None, mo2_root=None, size=1000):
     roots = [Path(x).resolve() for x in roots]
     if len(set(roots)) != len(roots):
         raise ValueError("duplicate cache roots")
@@ -386,7 +386,7 @@ def generate(*, catalogue, audit, summary, blockers_csv, roots, output_html,
             raise ValueError("report destination overlaps a read-only cache")
     with Path(blockers_csv).open("r", encoding="utf-8-sig", newline="") as handle:
         blockers = list(csv.DictReader(handle))
-    ctxargs = SimpleNamespace(profile="ModOps-Main", size=1000,
+    ctxargs = SimpleNamespace(profile="ModOps-Main", size=size,
                               command="owner-click-list", catalog=str(catalogue),
                               mo2=str(mo2_root) if mo2_root else None,
                               game_root=None, ini_dir=None, downloads=None,
@@ -398,7 +398,7 @@ def generate(*, catalogue, audit, summary, blockers_csv, roots, output_html,
     plan = build_inventory(entries, modops.load_json(Path(audit)),
                            modops.load_json(Path(summary)), blockers, roots,
                            candidates=(modops.load_json(Path(candidate_map))
-                                       if candidate_map else None))
+                                       if candidate_map else None), size=size)
     plan["catalogue_sha256"] = hashlib.sha256(Path(catalogue).read_bytes()).hexdigest()
     plan["reports"] = {"html": str(output_html), "json": str(output_json)}
     modops.write_json(Path(output_json), plan)

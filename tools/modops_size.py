@@ -385,8 +385,9 @@ def tier_budget_table(catalogue, *, ctx=None, reporter=None, max_size=None, prep
     budget_policy = plugin_budget_policy(catalogue)
     full_limit = budget_policy["hard_full"] - budget_policy["reserve_full"]
     light_limit = budget_policy["light"]
-    tiers = sorted(int(tier) for tier in counts(catalogue)
-                   if max_size is None or int(tier) <= max_size)
+    tiers = sorted({int(tier) for tier in counts(catalogue)
+                    if max_size is None or int(tier) <= max_size}
+                   | ({max_size} if max_size not in (None, SMOKE) else set()))
     if max_size == SMOKE:
         tiers = [SMOKE]
     result = []

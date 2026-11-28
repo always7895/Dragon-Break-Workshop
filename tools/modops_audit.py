@@ -1351,9 +1351,9 @@ def finding_keys(name, section):
                 | {f"orphan_pin:{k}" for k in section["orphan_pins"]}
                 | {f"orphan_preference:{g}" for g in section["orphan_preferences"]})
     if name == "masters":
-        return ({f"unresolved:{x['mod']}|{x['plugin']}|{x['master']}" for x in section["unresolved"]}
+        return ({f"unresolved:{x['mod']}|{x['plugin']}|{x['master']}|{x['reason']}" for x in section["unresolved"]}
                 | {f"declared:{x['mod']}|{x['plugin']}" for x in section["declared_not_deployed"]}
-                | {f"consumer:{x['mod']}|{x['plugin']}" for x in section["unverified_consumers"]}
+                | {f"consumer:{x['mod']}|{x['plugin']}|{x['reason']}" for x in section["unverified_consumers"]}
                 | {f"generated:{x['mod']}" for x in section["generated_unverified"]}
                 | {f"game_master:{m}" for m in section["loose_game_data_masters"]})
     return ({f"unverified:{x['mod']}|{x['reason']}" for x in section["unverified_sources"]}

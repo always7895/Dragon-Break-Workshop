@@ -922,7 +922,7 @@ PROMPTS = [
 
 
 class StaticAuditBaselineTests(unittest.TestCase):
-    def sections(self, uncovered=(), unresolved=(), prompts=()):
+    def sections(self, uncovered=(), unresolved=(), prompts=(), reason="absent"):
         return {
             "fomod": {"ok": not uncovered, "uncovered": list(uncovered), "unmatched_pins": {},
                       "unmatched_preferences": {}, "orphan_pins": [], "orphan_preferences": [],
@@ -932,7 +932,8 @@ class StaticAuditBaselineTests(unittest.TestCase):
             "masters": {"ok": not unresolved, "declared_not_deployed": [],
                         "unverified_consumers": [], "generated_unverified": [],
                         "loose_game_data_masters": [], "unresolved": [
-                            {"mod": m, "plugin": "a.esp", "master": "b.esp"} for m in unresolved]},
+                            {"mod": m, "plugin": "a.esp", "master": "b.esp", "reason": reason}
+                            for m in unresolved]},
             "first_run": {"ok": not prompts, "unverified_sources": [], "prompts": list(prompts),
                           "unregistered_keys": []},
         }
@@ -951,6 +952,7 @@ class StaticAuditBaselineTests(unittest.TestCase):
         cases = {
             "fomod": self.sections(**dict(base, uncovered=["Old Mod", "New Mod"])),
             "masters": self.sections(**dict(base, unresolved=["Old Master", "New Master"])),
+            "masters reason": self.sections(**dict(base, reason="owner-local only")),
             "first_run mcm": self.sections(**dict(base, prompts=[grown_prompts[0]] + PROMPTS[1:])),
             "first_run ini": self.sections(**dict(base, prompts=[PROMPTS[0], grown_prompts[1], PROMPTS[2]])),
             "first_run skse": self.sections(**dict(base, prompts=PROMPTS[:2] + [grown_prompts[2]])),

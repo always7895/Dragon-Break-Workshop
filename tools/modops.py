@@ -10449,8 +10449,9 @@ def main(argv=None):
                    "download-cache", "backup-dir", "tools-dir"):
         translate_cli.add_argument("--" + option)
     click_list = subs.add_parser("owner-click-list",
-        help="read-only 1000-tier archive inventory and grouped owner click page")
+        help="read-only archive inventory and grouped owner click page for one tier")
     click_list.add_argument("--catalog", default=str(ROOT / "config" / "modlist-catalog.json"))
+    click_list.add_argument("--size", type=int, default=1000)
     click_list.add_argument("--audit", required=True)
     click_list.add_argument("--audit-summary", required=True)
     click_list.add_argument("--audit-csv", required=True)
@@ -10642,7 +10643,7 @@ def main(argv=None):
                             summary=args.audit_summary, blockers_csv=args.audit_csv,
                             roots=args.cache_root, output_html=args.output,
                             output_json=args.json_output, candidate_map=args.candidate_map,
-                            mo2_root=args.mo2)
+                            mo2_root=args.mo2, size=args.size)
             print("[owner-click-list] " + json.dumps(plan["counts"], sort_keys=True))
             return 0
         if args.command == "pin-cache":

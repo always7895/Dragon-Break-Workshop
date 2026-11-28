@@ -346,6 +346,34 @@ class TextureSmoke(FakeMO2, unittest.TestCase):
         self.add("PGPatcher Output", mesh=mesh, raw=b"textures\\screenshots\\unlisted.dds")
         self.assertEqual(1, texture_qa(self.ctx, [generated, source])["purple_count"])
 
+    def test_pgpatcher_exemption_ends_when_source_mesh_is_fixed(self):
+        mesh = "meshes/photomode/fullscreen01.nif"
+        raw = b"textures\\screenshots\\screenshot_0.dds"
+        photo = "Photo Mode 3.0.4 1.7.99+"
+        generated = self.add("PGPatcher Output", mesh=mesh, raw=raw)
+        (self.ctx.profile_dir / "modlist.txt").write_text(
+            "+PGPatcher Output\n+" + photo + "\n", encoding="utf-8")
+        source = self.entry(photo)
+        self.add(photo, mesh=mesh, raw=raw)
+        self.assertEqual(1, texture_qa(self.ctx, [generated, source])["allowed_count"])
+        self.add(photo, mesh=mesh, raw=b"textures\\screenshots\\fixed.dds")  # source no longer has the path
+        result = texture_qa(self.ctx, [generated, source])
+        self.assertEqual((0, 1), (result["allowed_count"], result["purple_count"]))
+
+    def test_archive_owner_picks_highest_priority_mod_bsa(self):
+        mesh = "meshes/zz/one.nif"
+        generated = self.add("PGPatcher Output", mesh=mesh, raw=b"textures\\clutter\\missing.dds")
+        for name in ("Alpha", "Zed"):  # Alpha sorts first, Zed is the higher priority
+            folder = self.mo2 / "mods" / name
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / (name + ".bsa")).write_bytes(fake_bsa("meshes/zz", ["one.nif"]))
+        (self.ctx.profile_dir / "modlist.txt").write_text(
+            "+PGPatcher Output\n+Zed\n+Alpha\n", encoding="utf-8")
+        (self.ctx.profile_dir / "plugins.txt").write_text("*Alpha.esp\n*Zed.esp\n", encoding="utf-8")
+        result = texture_qa(self.ctx, [generated, self.entry("Alpha", plugins=["Alpha.esp"]),
+                                       self.entry("Zed", plugins=["Zed.esp"])])
+        self.assertEqual("Zed", result["rows"][0]["source_mod"])
+
     def test_allowlist_entry_of_unrelated_mod_does_not_exempt_pgpatcher_mesh(self):
         # Shirley's own entry (mesh + texture) must not apply when the source is another mod.
         row = next(r for r in json.loads((Path(__file__).resolve().parents[1] / "config" /

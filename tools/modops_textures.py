@@ -97,6 +97,17 @@ def _normalize_texture(value):
     return result[0] if result is not None else None
 
 
+def _source_has(folder, rel, texture):
+    """Re-read a loose source mesh now: does it still carry this texture path?"""
+    try:
+        mesh = folder / rel
+        if mesh.stat().st_size > MAX_NIF_SIZE:
+            return False
+        return any(item["path"] == texture for item in texture_slots(mesh.read_bytes()))
+    except (OSError, ValueError):
+        return False
+
+
 def _is_diffuse(path):
     stem = path.rsplit("/", 1)[-1][:-4]
     return not stem.endswith(DEGRADED_SUFFIXES)
@@ -438,6 +449,10 @@ def texture_qa(ctx, entries, *, budget_seconds=None, changed_mods=(),
 
     archive_resources, vanilla_archives, archive_problems = set(), set(), []
     archive_owner = {}  # mesh -> mod whose BSA ships it (a mod BSA beats GAME_DATA)
+
+    def archive_rank(name):  # highest-priority mod wins; GAME_DATA loses to any mod
+        return 1 << 31 if name == "GAME_DATA" else priority.get(name.casefold(), 1 << 30)
+
     for label, archive in sorted(set(archives), key=lambda item: str(item[1]).casefold()):
         if now() >= deadline:
             result["status"] = "PARTIAL_TIME_LIMIT"
@@ -465,7 +480,8 @@ def texture_qa(ctx, entries, *, budget_seconds=None, changed_mods=(),
                 rel = member["name"].replace("\\", "/").casefold().lstrip("/")
                 if rel.endswith((".dds", ".nif")):
                     archive_resources.add(rel)
-                    if rel.endswith(".nif") and archive_owner.get(rel, "GAME_DATA") == "GAME_DATA":
+                    if rel.endswith(".nif") and (rel not in archive_owner or
+                                                 archive_rank(label) < archive_rank(archive_owner[rel])):
                         archive_owner[rel] = label
                     if label == "GAME_DATA":
                         vanilla_archives.add(rel)
@@ -516,8 +532,9 @@ def texture_qa(ctx, entries, *, budget_seconds=None, changed_mods=(),
         is_vanilla = mesh in vanilla or mesh in vanilla_archives
         origin_chain = source_meshes.get(mesh, ())
         upstream = None
+        upstream_loose = len(origin_chain) > 1  # shortcut: archive-only sources trust the curated row, no re-read
         if "pgpatcher" in owner.casefold():
-            upstream = origin_chain[-2] if len(origin_chain) > 1 else archive_owner.get(mesh)
+            upstream = origin_chain[-2] if upstream_loose else archive_owner.get(mesh)
         try:
             stat = file.stat()
             if stat.st_size > MAX_NIF_SIZE:
@@ -551,10 +568,12 @@ def texture_qa(ctx, entries, *, budget_seconds=None, changed_mods=(),
                    and item["path"] not in archive_resources]
         still_missing = []
         for item in missing:
-            # PGPatcher only re-emits the source mod's mesh: its allowlist entry applies.
+            # PGPatcher only re-emits the source mod's mesh: its allowlist entry applies while
+            # that loose source mesh still carries the same missing path.
             reason = next((allowed_refs[key] for who in (owner, upstream) if who
                            for key in [(who.casefold(), mesh.casefold(), item["path"].casefold())]
-                           if key in allowed_refs), None)
+                           if key in allowed_refs and (who == owner or not upstream_loose or
+                                                       _source_has(mod_root / who, mesh, item["path"]))), None)
             if reason is None:
                 still_missing.append(item)
                 continue

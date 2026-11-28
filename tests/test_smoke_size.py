@@ -256,6 +256,10 @@ class SizeUnitsSmoke(FakeMO2, unittest.TestCase):
         table=tier_budget_table(data,ctx=None,max_size=1000)
         self.assertEqual([1000],[r["size"] for r in table])
         self.assertFalse(table[0]["over"])
+        # shortcut: no catalogue tier-2000 key exists yet; the requested size still gets its own row
+        table=tier_budget_table(data,ctx=None,max_size=2000)
+        self.assertEqual([1000,1500,2000],[r["size"] for r in table])
+        self.assertEqual(table[1]["full"],table[2]["full"])
         self.ctx.command="go"
         self.ctx.size=1000
         self.assertIsInstance(modops.enforce_install_budget(self.ctx,
