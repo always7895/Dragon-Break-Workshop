@@ -319,6 +319,46 @@ class TextureSmoke(FakeMO2, unittest.TestCase):
         self.assertEqual("Original", result["rows"][0]["source_mod"])
         self.assertNotIn("suggestion", result["rows"][0])
 
+    def test_pgpatcher_mesh_uses_source_mod_allowlist_loose_and_bsa(self):
+        mesh = "meshes/photomode/fullscreen01.nif"
+        raw = b"textures\\screenshots\\screenshot_0.dds"
+        photo = "Photo Mode 3.0.4 1.7.99+"
+        generated = self.add("PGPatcher Output", mesh=mesh, raw=raw)
+        (self.ctx.profile_dir / "modlist.txt").write_text(
+            "+PGPatcher Output\n+" + photo + "\n", encoding="utf-8")
+        # Source mesh only in the mod's active BSA: attributed through the archive.
+        source = self.entry(photo)
+        source["plugins"] = ["PhotoMode.esp"]
+        folder = self.mo2 / "mods" / photo
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "PhotoMode.bsa").write_bytes(
+            fake_bsa("meshes/photomode", ["fullscreen01.nif"]))
+        (self.ctx.profile_dir / "plugins.txt").write_text("*PhotoMode.esp\n", encoding="utf-8")
+        bsa = texture_qa(self.ctx, [generated, source])
+        self.assertEqual((1, 0), (bsa["allowed_count"], bsa["purple_count"]))
+        self.assertEqual(photo, bsa["rows"][0]["source_mod"])
+        # Loose source mesh: the chain names it, and the allowlist keys on that source.
+        (folder / "PhotoMode.bsa").unlink()
+        self.add(photo, mesh=mesh, raw=raw)
+        loose = texture_qa(self.ctx, [generated, source])
+        self.assertEqual((1, 0), (loose["allowed_count"], loose["purple_count"]))
+        # A texture the source mod has no allowlist entry for still fails.
+        self.add("PGPatcher Output", mesh=mesh, raw=b"textures\\screenshots\\unlisted.dds")
+        self.assertEqual(1, texture_qa(self.ctx, [generated, source])["purple_count"])
+
+    def test_allowlist_entry_of_unrelated_mod_does_not_exempt_pgpatcher_mesh(self):
+        # Shirley's own entry (mesh + texture) must not apply when the source is another mod.
+        row = next(r for r in json.loads((Path(__file__).resolve().parents[1] / "config" /
+                   "texture-qa-allowlist.json").read_text(encoding="utf-8"))["entries"]
+                   if r["mod"].startswith("Shirley"))
+        raw = row["texture"].replace("/", "\\").encode()
+        generated = self.add("PGPatcher Output", mesh=row["mesh"], raw=raw)
+        other = self.add("Unrelated Mod", mesh=row["mesh"], raw=raw)
+        (self.ctx.profile_dir / "modlist.txt").write_text(
+            "+PGPatcher Output\n+Unrelated Mod\n", encoding="utf-8")
+        result = texture_qa(self.ctx, [generated, other])
+        self.assertEqual((0, 1), (result["allowed_count"], result["purple_count"]))
+
     def test_go_advisory_no_raise_on_bad_context_bsa_unicode_or_write(self):
         import modops_textures as tx
         base = self.add("Broken")

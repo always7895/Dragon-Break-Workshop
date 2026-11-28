@@ -31856,7 +31856,13 @@
    "dependencies": [],
    "priority": 842,
    "archive_size_bytes": 260116455,
-   "sha256": "2f833c6a82ca344479698e9df26b110caaaca700550bca9ca02b170ab271525f"
+   "sha256": "2f833c6a82ca344479698e9df26b110caaaca700550bca9ca02b170ab271525f",
+   "exclude_files": [
+    "meshes/actors/character/facegendata/facegeom/dawnguard.esm/000093a1.nif",
+    "textures/actors/character/facegendata/facetint/dawnguard.esm/000093a1.dds",
+    "textures/actors/character/facegendata/facetint/dawnguard.esm/000093a1.tga"
+   ],
+   "exclude_reason": "The archive ships stray facegen for Jiub (dawnguard.esm 000093A1), baked from the mod's own edited Jiub record; it outranks the game facegen the EasyNPC output relies on, so the output record and the loaded face disagree (FACE_COVERAGE_REGRESSION, P8 L1)."
   },
   {
    "name": "Kanjs - Mudcrab and Giant Crab 1.1",
@@ -43519,7 +43525,9 @@
    "archive_plugins_all_branches": [
     "XMeadPBR.esp"
    ],
-   "enabled": true,
+   "enabled": false,
+   "keep_installed": true,
+   "disabled_reason": "Dropped (P8 L1 round 2): PGPatcher 2.4.0 never converts meshes/xmead/juniper.nif (no log reason; the mesh holds two shapes, ale_bc and juniper_bc, unlike its nine siblings), so the raw mesh points at textures/xmead/*.dds that only exist under textures/pbr and renders purple in game. No mesh fallback exists. The installed folder is kept, never deleted.",
    "archive": "Mead Replacer PBR-145140-1-0-1-1742347653.7z",
    "patch_for": [],
    "dependencies": [

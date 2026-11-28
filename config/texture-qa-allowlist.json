@@ -1128,6 +1128,498 @@
       "mesh": "meshes/sirwho/medieval/medieval_wizard_hat_go.nif",
       "texture": "textures/sirwho/medieval/medieval_wizard_hat_beige.dds",
       "reason": "texture is not in the source archive of this mod nor in any enabled mod (checked 2026-11-25); author reference gap"
+    },
+    {
+      "mod": "The Thalmor's Shadow - Taliesin (Custom Voiced Follower) 1.05",
+      "mesh": "meshes/00taliesin/cabin/smallhouse16.nif",
+      "texture": "textures/rbfmemorablebountiesaddon/tabletexture_n.dds",
+      "reason": "PGPatcher re-emitted this mod's mesh; the source mesh references the same texture and no mod or archive ships it (L1 purple triage)"
+    },
+    {
+      "mod": "Song of the Green (Auri Follower) 2.2",
+      "mesh": "meshes/018auri/elk_mount.nif",
+      "texture": "textures/spinat/actors/elk/dragonbonehelmet.dds",
+      "reason": "PGPatcher re-emitted this mod's mesh; the source mesh references the same texture and no mod or archive ships it (L1 purple triage)"
+    },
+    {
+      "mod": "Song of the Green (Auri Follower) 2.2",
+      "mesh": "meshes/018auri/elk_mount.nif",
+      "texture": "textures/spinat/actors/elk/gazela.dds",
+      "reason": "PGPatcher re-emitted this mod's mesh; the source mesh references the same texture and no mod or archive ships it (L1 purple triage)"
+    },
+    {
+      "mod": "Lux",
+      "mesh": "meshes/architecture/solitude/interiors/lux_sshrinelsec01.nif",
+      "texture": "textures/architecture/solitude/lux_swindow03.dds",
+      "reason": "PGPatcher re-emitted this mod's mesh; the source mesh references the same texture and no mod or archive ships it (L1 purple triage)"
+    },
+    {
+      "mod": "Lux",
+      "mesh": "meshes/architecture/solitude/interiors/lux_sshrinelsec01.nif",
+      "texture": "textures/architecture/solitude/lux_swindow03_g.dds",
+      "reason": "PGPatcher re-emitted this mod's mesh; the source mesh references the same texture and no mod or archive ships it (L1 purple triage)"
+    },
+    {
+      "mod": "Lux",
+      "mesh": "meshes/architecture/solitude/interiors/lux_sshrinelsec01.nif",
+      "texture": "textures/architecture/solitude/lux_swindow03_n.dds",
+      "reason": "PGPatcher re-emitted this mod's mesh; the source mesh references the same texture and no mod or archive ships it (L1 purple triage)"
+    },
+    {
+      "mod": "GAME_DATA",
+      "mesh": "meshes/architecture/windhelm/wharena01.nif",
+      "texture": "textures/architecture/windhelm/anotherwall1_nrmfdh.dds",
+      "reason": "unverified, vanilla placement: PGPatcher re-emitted a game-archive mesh that already references a texture no mod or archive ships (vanilla/CC asset gap, L1 purple triage)"
+    },
+    {
+      "mod": "GAME_DATA",
+      "mesh": "meshes/architecture/windhelm/wharena01.nif",
+      "texture": "textures/architecture/windhelm/arena3b_n.dds",
+      "reason": "unverified, vanilla placement: PGPatcher re-emitted a game-archive mesh that already references a texture no mod or archive ships (vanilla/CC asset gap, L1 purple triage)"
+    },
+    {
+      "mod": "GAME_DATA",
+      "mesh": "meshes/architecture/windhelm/wharena01.nif",
+      "texture": "textures/architecture/windhelm/wharenawallstains.dds",
+      "reason": "unverified, vanilla placement: PGPatcher re-emitted a game-archive mesh that already references a texture no mod or archive ships (vanilla/CC asset gap, L1 purple triage)"
+    },
+    {
+      "mod": "Remiel-Custom Voiced Dwemer Specialist and Companion 1.7.6",
+      "mesh": "meshes/armor/hlioremi/practical_pirate_0.nif",
+      "texture": "textures/armor/practical_pirate/practical_pirate.dds",
+      "reason": "PGPatcher re-emitted a mesh from this mod's BSA; the mesh references a texture the mod never ships and no other mod or archive provides it (L1 purple triage)"
+    },
+    {
+      "mod": "Remiel-Custom Voiced Dwemer Specialist and Companion 1.7.6",
+      "mesh": "meshes/armor/hlioremi/practical_pirate_0.nif",
+      "texture": "textures/armor/practical_pirate/practical_pirate_n.dds",
+      "reason": "PGPatcher re-emitted a mesh from this mod's BSA; the mesh references a texture the mod never ships and no other mod or archive provides it (L1 purple triage)"
+    },
+    {
+      "mod": "Remiel-Custom Voiced Dwemer Specialist and Companion 1.7.6",
+      "mesh": "meshes/armor/hlioremi/practical_pirate_1.nif",
+      "texture": "textures/armor/practical_pirate/practical_pirate.dds",
+      "reason": "PGPatcher re-emitted a mesh from this mod's BSA; the mesh references a texture the mod never ships and no other mod or archive provides it (L1 purple triage)"
+    },
+    {
+      "mod": "Remiel-Custom Voiced Dwemer Specialist and Companion 1.7.6",
+      "mesh": "meshes/armor/hlioremi/practical_pirate_1.nif",
+      "texture": "textures/armor/practical_pirate/practical_pirate_n.dds",
+      "reason": "PGPatcher re-emitted a mesh from this mod's BSA; the mesh references a texture the mod never ships and no other mod or archive provides it (L1 purple triage)"
+    },
+    {
+      "mod": "Remiel-Custom Voiced Dwemer Specialist and Companion 1.7.6",
+      "mesh": "meshes/armor/hlioremi/practical_pirate_boots_0.nif",
+      "texture": "textures/armor/practical_pirate/practical_pirate_boots.dds",
+      "reason": "PGPatcher re-emitted a mesh from this mod's BSA; the mesh references a texture the mod never ships and no other mod or archive provides it (L1 purple triage)"
+    },
+    {
+      "mod": "Remiel-Custom Voiced Dwemer Specialist and Companion 1.7.6",
+      "mesh": "meshes/armor/hlioremi/practical_pirate_boots_0.nif",
+      "texture": "textures/armor/practical_pirate/practical_pirate_boots_n.dds",
+      "reason": "PGPatcher re-emitted a mesh from this mod's BSA; the mesh references a texture the mod never ships and no other mod or archive provides it (L1 purple triage)"
+    },
+    {
+      "mod": "Remiel-Custom Voiced Dwemer Specialist and Companion 1.7.6",
+      "mesh": "meshes/armor/hlioremi/practical_pirate_boots_1.nif",
+      "texture": "textures/armor/practical_pirate/practical_pirate_boots.dds",
+      "reason": "PGPatcher re-emitted a mesh from this mod's BSA; the mesh references a texture the mod never ships and no other mod or archive provides it (L1 purple triage)"
+    },
+    {
+      "mod": "Remiel-Custom Voiced Dwemer Specialist and Companion 1.7.6",
+      "mesh": "meshes/armor/hlioremi/practical_pirate_boots_1.nif",
+      "texture": "textures/armor/practical_pirate/practical_pirate_boots_n.dds",
+      "reason": "PGPatcher re-emitted a mesh from this mod's BSA; the mesh references a texture the mod never ships and no other mod or archive provides it (L1 purple triage)"
+    },
+    {
+      "mod": "Remiel-Custom Voiced Dwemer Specialist and Companion 1.7.6",
+      "mesh": "meshes/armor/hlioremi/practical_pirate_gauntlets_0.nif",
+      "texture": "textures/armor/practical_pirate/practical_pirate_gauntlets.dds",
+      "reason": "PGPatcher re-emitted a mesh from this mod's BSA; the mesh references a texture the mod never ships and no other mod or archive provides it (L1 purple triage)"
+    },
+    {
+      "mod": "Remiel-Custom Voiced Dwemer Specialist and Companion 1.7.6",
+      "mesh": "meshes/armor/hlioremi/practical_pirate_gauntlets_0.nif",
+      "texture": "textures/armor/practical_pirate/practical_pirate_gauntlets_n.dds",
+      "reason": "PGPatcher re-emitted a mesh from this mod's BSA; the mesh references a texture the mod never ships and no other mod or archive provides it (L1 purple triage)"
+    },
+    {
+      "mod": "Remiel-Custom Voiced Dwemer Specialist and Companion 1.7.6",
+      "mesh": "meshes/armor/hlioremi/practical_pirate_gauntlets_1.nif",
+      "texture": "textures/armor/practical_pirate/practical_pirate_gauntlets.dds",
+      "reason": "PGPatcher re-emitted a mesh from this mod's BSA; the mesh references a texture the mod never ships and no other mod or archive provides it (L1 purple triage)"
+    },
+    {
+      "mod": "Remiel-Custom Voiced Dwemer Specialist and Companion 1.7.6",
+      "mesh": "meshes/armor/hlioremi/practical_pirate_gauntlets_1.nif",
+      "texture": "textures/armor/practical_pirate/practical_pirate_gauntlets_n.dds",
+      "reason": "PGPatcher re-emitted a mesh from this mod's BSA; the mesh references a texture the mod never ships and no other mod or archive provides it (L1 purple triage)"
+    },
+    {
+      "mod": "Nebarra - Fully Custom Voiced Altmer Follower 1.6.1",
+      "mesh": "meshes/bstamriel/dungeons/ships/cyrodiilicships/interiors/shipeectradeship_interior01.nif",
+      "texture": "textures/bstamriel/dungeons/ships/cyrodiilicships/glasswindow01_g.dds",
+      "reason": "PGPatcher re-emitted this mod's mesh; the source mesh references the same texture and no mod or archive ships it (L1 purple triage)"
+    },
+    {
+      "mod": "Nebarra - Fully Custom Voiced Altmer Follower 1.6.1",
+      "mesh": "meshes/bstamriel/dungeons/ships/cyrodiilicships/interiors/shipeectradeship_interior01.nif",
+      "texture": "textures/bstamriel/dungeons/ships/cyrodiilicships/glasswindow01_n.dds",
+      "reason": "PGPatcher re-emitted this mod's mesh; the source mesh references the same texture and no mod or archive ships it (L1 purple triage)"
+    },
+    {
+      "mod": "Nebarra - Fully Custom Voiced Altmer Follower 1.6.1",
+      "mesh": "meshes/bstamriel/dungeons/ships/cyrodiilicships/interiors/shipeectradeship_interior01.nif",
+      "texture": "textures/bstamriel/dungeons/ships/cyrodiilicships/shipcyrodiilicdeck01_n.dds",
+      "reason": "PGPatcher re-emitted this mod's mesh; the source mesh references the same texture and no mod or archive ships it (L1 purple triage)"
+    },
+    {
+      "mod": "Nebarra - Fully Custom Voiced Altmer Follower 1.6.1",
+      "mesh": "meshes/bstamriel/dungeons/ships/cyrodiilicships/interiors/shipeectradeship_interior01.nif",
+      "texture": "textures/bstamriel/dungeons/ships/cyrodiilicships/shipcyrodiilicrope01_n.dds",
+      "reason": "PGPatcher re-emitted this mod's mesh; the source mesh references the same texture and no mod or archive ships it (L1 purple triage)"
+    },
+    {
+      "mod": "Nebarra - Fully Custom Voiced Altmer Follower 1.6.1",
+      "mesh": "meshes/bstamriel/dungeons/ships/cyrodiilicships/interiors/shipeectradeship_interior01.nif",
+      "texture": "textures/bstamriel/dungeons/ships/cyrodiilicships/shipcyrodiilicwood01_n.dds",
+      "reason": "PGPatcher re-emitted this mod's mesh; the source mesh references the same texture and no mod or archive ships it (L1 purple triage)"
+    },
+    {
+      "mod": "Nebarra - Fully Custom Voiced Altmer Follower 1.6.1",
+      "mesh": "meshes/bstamriel/dungeons/ships/cyrodiilicships/interiors/shipeectradeship_interior01.nif",
+      "texture": "textures/bstamriel/dungeons/ships/cyrodiilicships/shipcyrodiilicwoodside01_n.dds",
+      "reason": "PGPatcher re-emitted this mod's mesh; the source mesh references the same texture and no mod or archive ships it (L1 purple triage)"
+    },
+    {
+      "mod": "GAME_DATA",
+      "mesh": "meshes/creationclub/bgssse001/effects/fishing/fishingeffectalikri01.nif",
+      "texture": "textures/creationclub/bgssse001/rods/lurealikiri.dds",
+      "reason": "unverified, vanilla placement: PGPatcher re-emitted a game-archive mesh that already references a texture no mod or archive ships (vanilla/CC asset gap, L1 purple triage)"
+    },
+    {
+      "mod": "GAME_DATA",
+      "mesh": "meshes/creationclub/bgssse001/effects/fishing/fishingeffectalikri01.nif",
+      "texture": "textures/creationclub/bgssse001/rods/lurealikiri_n.dds",
+      "reason": "unverified, vanilla placement: PGPatcher re-emitted a game-archive mesh that already references a texture no mod or archive ships (vanilla/CC asset gap, L1 purple triage)"
+    },
+    {
+      "mod": "Copper Ware  PBR and CM 1.0.1",
+      "mesh": "meshes/dlc01/clutter/vampireclutter/cv_coppergobletblood01.nif",
+      "texture": "textures/blood/gobblood.dds",
+      "reason": "PGPatcher re-emitted this mod's mesh; the source mesh references the same texture and no mod or archive ships it (L1 purple triage)"
+    },
+    {
+      "mod": "Copper Ware  PBR and CM 1.0.1",
+      "mesh": "meshes/dlc01/clutter/vampireclutter/cv_coppergobletblood02.nif",
+      "texture": "textures/blood/gobblood.dds",
+      "reason": "PGPatcher re-emitted this mod's mesh; the source mesh references the same texture and no mod or archive ships it (L1 purple triage)"
+    },
+    {
+      "mod": "Copper Ware  PBR and CM 1.0.1",
+      "mesh": "meshes/dlc01/clutter/vampireclutter/cv_copperjugblood01.nif",
+      "texture": "textures/blood/gobblood.dds",
+      "reason": "PGPatcher re-emitted this mod's mesh; the source mesh references the same texture and no mod or archive ships it (L1 purple triage)"
+    },
+    {
+      "mod": "Sleepwalking Into A Nightmare - New Daedric Prince Quest 1.0.9",
+      "mesh": "meshes/dungeons/eldritch/rubble/brokenceiling01.nif",
+      "texture": "textures/dungeons/eldritch/soil1_n.dds",
+      "reason": "PGPatcher re-emitted this mod's mesh; the source mesh references the same texture and no mod or archive ships it (L1 purple triage)"
+    },
+    {
+      "mod": "Sleepwalking Into A Nightmare - New Daedric Prince Quest 1.0.9",
+      "mesh": "meshes/dungeons/eldritch/rubble/brokenceiling02.nif",
+      "texture": "textures/dungeons/eldritch/soil1_n.dds",
+      "reason": "PGPatcher re-emitted this mod's mesh; the source mesh references the same texture and no mod or archive ships it (L1 purple triage)"
+    },
+    {
+      "mod": "Sleepwalking Into A Nightmare - New Daedric Prince Quest 1.0.9",
+      "mesh": "meshes/dungeons/eldritch/rubble/brokenceiling03.nif",
+      "texture": "textures/dungeons/eldritch/soil1_n.dds",
+      "reason": "PGPatcher re-emitted this mod's mesh; the source mesh references the same texture and no mod or archive ships it (L1 purple triage)"
+    },
+    {
+      "mod": "Sleepwalking Into A Nightmare - New Daedric Prince Quest 1.0.9",
+      "mesh": "meshes/dungeons/eldritch/rubble/ceilingrubblepile01.nif",
+      "texture": "textures/dungeons/eldritch/soil1_n.dds",
+      "reason": "PGPatcher re-emitted this mod's mesh; the source mesh references the same texture and no mod or archive ships it (L1 purple triage)"
+    },
+    {
+      "mod": "Sleepwalking Into A Nightmare - New Daedric Prince Quest 1.0.9",
+      "mesh": "meshes/dungeons/eldritch/rubble/ceilingrubblepile02.nif",
+      "texture": "textures/dungeons/eldritch/soil1_n.dds",
+      "reason": "PGPatcher re-emitted this mod's mesh; the source mesh references the same texture and no mod or archive ships it (L1 purple triage)"
+    },
+    {
+      "mod": "Sleepwalking Into A Nightmare - New Daedric Prince Quest 1.0.9",
+      "mesh": "meshes/dungeons/eldritch/various/bigplanter.nif",
+      "texture": "textures/dungeons/eldritch/soil1_n.dds",
+      "reason": "PGPatcher re-emitted this mod's mesh; the source mesh references the same texture and no mod or archive ships it (L1 purple triage)"
+    },
+    {
+      "mod": "Sleepwalking Into A Nightmare - New Daedric Prince Quest 1.0.9",
+      "mesh": "meshes/dungeons/eldritch/various/bigplanterbroken1.nif",
+      "texture": "textures/dungeons/eldritch/soil1_n.dds",
+      "reason": "PGPatcher re-emitted this mod's mesh; the source mesh references the same texture and no mod or archive ships it (L1 purple triage)"
+    },
+    {
+      "mod": "Sleepwalking Into A Nightmare - New Daedric Prince Quest 1.0.9",
+      "mesh": "meshes/dungeons/eldritch/various/bigplanterhole1.nif",
+      "texture": "textures/dungeons/eldritch/soil1_n.dds",
+      "reason": "PGPatcher re-emitted this mod's mesh; the source mesh references the same texture and no mod or archive ships it (L1 purple triage)"
+    },
+    {
+      "mod": "Sleepwalking Into A Nightmare - New Daedric Prince Quest 1.0.9",
+      "mesh": "meshes/dungeons/eldritch/various/fencedplanter.nif",
+      "texture": "textures/dungeons/eldritch/soil1_n.dds",
+      "reason": "PGPatcher re-emitted this mod's mesh; the source mesh references the same texture and no mod or archive ships it (L1 purple triage)"
+    },
+    {
+      "mod": "GAME_DATA",
+      "mesh": "meshes/dungeons/testscalerefnpc01.nif",
+      "texture": "textures/actors/character/male/malebody1024_1_msn.dds",
+      "reason": "PGPatcher re-emitted a game-archive mesh that already references a texture no mod or archive ships (vanilla/CC asset gap, L1 purple triage)"
+    },
+    {
+      "mod": "GAME_DATA",
+      "mesh": "meshes/dungeons/testscalerefnpc01.nif",
+      "texture": "textures/actors/character/male/malehands_0.dds",
+      "reason": "PGPatcher re-emitted a game-archive mesh that already references a texture no mod or archive ships (vanilla/CC asset gap, L1 purple triage)"
+    },
+    {
+      "mod": "GAME_DATA",
+      "mesh": "meshes/dungeons/testscalerefnpc01.nif",
+      "texture": "textures/actors/character/male/malehands_0_msn.dds",
+      "reason": "PGPatcher re-emitted a game-archive mesh that already references a texture no mod or archive ships (vanilla/CC asset gap, L1 purple triage)"
+    },
+    {
+      "mod": "GAME_DATA",
+      "mesh": "meshes/dungeons/testscalerefnpc01.nif",
+      "texture": "textures/actors/character/male/malehands_0_sk.dds",
+      "reason": "PGPatcher re-emitted a game-archive mesh that already references a texture no mod or archive ships (vanilla/CC asset gap, L1 purple triage)"
+    },
+    {
+      "mod": "Lore Weapon Expansion SE 1.4c",
+      "mesh": "meshes/elvar/weapons/third era/cyrodiil/silver/1stpersonshortsword.nif",
+      "texture": "textures/insanity/weapons/third era/cyrodiil/steel/scabbard.dds",
+      "reason": "PGPatcher re-emitted a mesh from this mod's BSA; the mesh references a texture the mod never ships and no other mod or archive provides it (L1 purple triage)"
+    },
+    {
+      "mod": "Lore Weapon Expansion SE 1.4c",
+      "mesh": "meshes/elvar/weapons/third era/cyrodiil/silver/1stpersonshortsword.nif",
+      "texture": "textures/insanity/weapons/third era/cyrodiil/steel/scabbard_n.dds",
+      "reason": "PGPatcher re-emitted a mesh from this mod's BSA; the mesh references a texture the mod never ships and no other mod or archive provides it (L1 purple triage)"
+    },
+    {
+      "mod": "Lore Weapon Expansion SE 1.4c",
+      "mesh": "meshes/elvar/weapons/third era/cyrodiil/silver/shortsword.nif",
+      "texture": "textures/insanity/weapons/third era/cyrodiil/steel/scabbard.dds",
+      "reason": "PGPatcher re-emitted a mesh from this mod's BSA; the mesh references a texture the mod never ships and no other mod or archive provides it (L1 purple triage)"
+    },
+    {
+      "mod": "Lore Weapon Expansion SE 1.4c",
+      "mesh": "meshes/elvar/weapons/third era/cyrodiil/silver/shortsword.nif",
+      "texture": "textures/insanity/weapons/third era/cyrodiil/steel/scabbard_n.dds",
+      "reason": "PGPatcher re-emitted a mesh from this mod's BSA; the mesh references a texture the mod never ships and no other mod or archive provides it (L1 purple triage)"
+    },
+    {
+      "mod": "Shirley - A Skyrim Follower Mod 1.0.6",
+      "mesh": "meshes/omesean/rose/rosesword.nif",
+      "texture": "textures/omesean/echtra/calamincubemap.dds",
+      "reason": "PGPatcher re-emitted a mesh from this mod's BSA; the mesh references a texture the mod never ships and no other mod or archive provides it (L1 purple triage)"
+    },
+    {
+      "mod": "Shirley - A Skyrim Follower Mod 1.0.6",
+      "mesh": "meshes/omesean/rose/rosesword.nif",
+      "texture": "textures/omesean/echtra/scabbard_d.dds",
+      "reason": "PGPatcher re-emitted a mesh from this mod's BSA; the mesh references a texture the mod never ships and no other mod or archive provides it (L1 purple triage)"
+    },
+    {
+      "mod": "Shirley - A Skyrim Follower Mod 1.0.6",
+      "mesh": "meshes/omesean/rose/rosesword.nif",
+      "texture": "textures/omesean/echtra/scabbard_n.dds",
+      "reason": "PGPatcher re-emitted a mesh from this mod's BSA; the mesh references a texture the mod never ships and no other mod or archive provides it (L1 purple triage)"
+    },
+    {
+      "mod": "Shirley - A Skyrim Follower Mod 1.0.6",
+      "mesh": "meshes/omesean/rose/rosesword.nif",
+      "texture": "textures/omesean/echtra/scabbard_s.dds",
+      "reason": "PGPatcher re-emitted a mesh from this mod's BSA; the mesh references a texture the mod never ships and no other mod or archive provides it (L1 purple triage)"
+    },
+    {
+      "mod": "Redcap the Riekling - A Fully Voice-Acted Immersive Follower and Quest 1.4.20",
+      "mesh": "meshes/redcapfollower/redcaparmor/fa01redcapnetcharmor.nif",
+      "texture": "textures/actors/dlc02/netch/bettynetch.dds",
+      "reason": "PGPatcher re-emitted a mesh from this mod's BSA; the mesh references a texture the mod never ships and no other mod or archive provides it (L1 purple triage)"
+    },
+    {
+      "mod": "Redcap the Riekling - A Fully Voice-Acted Immersive Follower and Quest 1.4.20",
+      "mesh": "meshes/redcapfollower/redcaparmor/fa01redcapnetcharmor.nif",
+      "texture": "textures/actors/dlc02/netch/bettynetch_b.dds",
+      "reason": "PGPatcher re-emitted a mesh from this mod's BSA; the mesh references a texture the mod never ships and no other mod or archive provides it (L1 purple triage)"
+    },
+    {
+      "mod": "Redcap the Riekling - A Fully Voice-Acted Immersive Follower and Quest 1.4.20",
+      "mesh": "meshes/redcapfollower/redcaparmor/fa01redcapnetcharmor.nif",
+      "texture": "textures/actors/dlc02/netch/bettynetch_m.dds",
+      "reason": "PGPatcher re-emitted a mesh from this mod's BSA; the mesh references a texture the mod never ships and no other mod or archive provides it (L1 purple triage)"
+    },
+    {
+      "mod": "Redcap the Riekling - A Fully Voice-Acted Immersive Follower and Quest 1.4.20",
+      "mesh": "meshes/redcapfollower/redcaparmor/fa01redcapnetcharmor.nif",
+      "texture": "textures/actors/dlc02/netch/bettynetch_n.dds",
+      "reason": "PGPatcher re-emitted a mesh from this mod's BSA; the mesh references a texture the mod never ships and no other mod or archive provides it (L1 purple triage)"
+    },
+    {
+      "mod": "Redcap the Riekling - A Fully Voice-Acted Immersive Follower and Quest 1.4.20",
+      "mesh": "meshes/redcapfollower/redcaparmor/fa01redcapnetcharmor.nif",
+      "texture": "textures/actors/dlc02/netch/bettynetchinner.dds",
+      "reason": "PGPatcher re-emitted a mesh from this mod's BSA; the mesh references a texture the mod never ships and no other mod or archive provides it (L1 purple triage)"
+    },
+    {
+      "mod": "Redcap the Riekling - A Fully Voice-Acted Immersive Follower and Quest 1.4.20",
+      "mesh": "meshes/redcapfollower/redcaparmor/fa01redcapskeeverarmor.nif",
+      "texture": "textures/redcapfollower/fa01rieklinghelmet_d.dds",
+      "reason": "PGPatcher re-emitted a mesh from this mod's BSA; the mesh references a texture the mod never ships and no other mod or archive provides it (L1 purple triage)"
+    },
+    {
+      "mod": "Redcap the Riekling - A Fully Voice-Acted Immersive Follower and Quest 1.4.20",
+      "mesh": "meshes/redcapfollower/redcaparmor/fa01redcapskeeverarmor.nif",
+      "texture": "textures/redcapfollower/fa01rieklinghelmet_n.dds",
+      "reason": "PGPatcher re-emitted a mesh from this mod's BSA; the mesh references a texture the mod never ships and no other mod or archive provides it (L1 purple triage)"
+    },
+    {
+      "mod": "Redcap the Riekling - A Fully Voice-Acted Immersive Follower and Quest 1.4.20",
+      "mesh": "meshes/redcapfollower/redcaparmor/fa01redcapsweetrollarmor.nif",
+      "texture": "textures/redcapfollower/fa01rieklinghelmet_d.dds",
+      "reason": "PGPatcher re-emitted a mesh from this mod's BSA; the mesh references a texture the mod never ships and no other mod or archive provides it (L1 purple triage)"
+    },
+    {
+      "mod": "Redcap the Riekling - A Fully Voice-Acted Immersive Follower and Quest 1.4.20",
+      "mesh": "meshes/redcapfollower/redcaparmor/fa01redcapsweetrollarmor.nif",
+      "texture": "textures/redcapfollower/fa01rieklinghelmet_n.dds",
+      "reason": "PGPatcher re-emitted a mesh from this mod's BSA; the mesh references a texture the mod never ships and no other mod or archive provides it (L1 purple triage)"
+    },
+    {
+      "mod": "Shirley - A Skyrim Follower Mod 1.0.6",
+      "mesh": "meshes/shirley/clutter/books/openbooknew01.nif",
+      "texture": "textures/clutter/books/openbooknew/book page 2.dds",
+      "reason": "PGPatcher re-emitted a mesh from this mod's BSA; the mesh references a texture the mod never ships and no other mod or archive provides it (L1 purple triage)"
+    },
+    {
+      "mod": "Shirley - A Skyrim Follower Mod 1.0.6",
+      "mesh": "meshes/shirley/clutter/books/openbooknew01.nif",
+      "texture": "textures/clutter/books/openbooknew/book page 3.dds",
+      "reason": "PGPatcher re-emitted a mesh from this mod's BSA; the mesh references a texture the mod never ships and no other mod or archive provides it (L1 purple triage)"
+    },
+    {
+      "mod": "Shirley - A Skyrim Follower Mod 1.0.6",
+      "mesh": "meshes/shirley/decoration/arts/canvas.nif",
+      "texture": "textures/oaristys/the witcher/decoration/arts/canvas.dds",
+      "reason": "PGPatcher re-emitted a mesh from this mod's BSA; the mesh references a texture the mod never ships and no other mod or archive provides it (L1 purple triage)"
+    },
+    {
+      "mod": "Shirley - A Skyrim Follower Mod 1.0.6",
+      "mesh": "meshes/shirley/decoration/arts/canvas.nif",
+      "texture": "textures/oaristys/the witcher/decoration/arts/canvas_n.dds",
+      "reason": "PGPatcher re-emitted a mesh from this mod's BSA; the mesh references a texture the mod never ships and no other mod or archive provides it (L1 purple triage)"
+    },
+    {
+      "mod": "Shirley - A Skyrim Follower Mod 1.0.6",
+      "mesh": "meshes/shirley/decoration/arts/palette.nif",
+      "texture": "textures/kal_sdps/miscellaneous/palette_paint.dds",
+      "reason": "PGPatcher re-emitted a mesh from this mod's BSA; the mesh references a texture the mod never ships and no other mod or archive provides it (L1 purple triage)"
+    },
+    {
+      "mod": "Shirley - A Skyrim Follower Mod 1.0.6",
+      "mesh": "meshes/shirley/decoration/arts/palette.nif",
+      "texture": "textures/kal_sdps/miscellaneous/palette_paint_n.dds",
+      "reason": "PGPatcher re-emitted a mesh from this mod's BSA; the mesh references a texture the mod never ships and no other mod or archive provides it (L1 purple triage)"
+    },
+    {
+      "mod": "Shirley - A Skyrim Follower Mod 1.0.6",
+      "mesh": "meshes/shirley/decoration/clothesline01.nif",
+      "texture": "textures/stroti/resource pack ii/metal/rust.dds",
+      "reason": "PGPatcher re-emitted a mesh from this mod's BSA; the mesh references a texture the mod never ships and no other mod or archive provides it (L1 purple triage)"
+    },
+    {
+      "mod": "Shirley - A Skyrim Follower Mod 1.0.6",
+      "mesh": "meshes/shirley/decoration/clothesline01.nif",
+      "texture": "textures/stroti/resource pack ii/metal/rust_n.dds",
+      "reason": "PGPatcher re-emitted a mesh from this mod's BSA; the mesh references a texture the mod never ships and no other mod or archive provides it (L1 purple triage)"
+    },
+    {
+      "mod": "Shirley - A Skyrim Follower Mod 1.0.6",
+      "mesh": "meshes/shirley/decoration/clothesline01.nif",
+      "texture": "textures/stroti/resource pack ii/wood/wood.dds",
+      "reason": "PGPatcher re-emitted a mesh from this mod's BSA; the mesh references a texture the mod never ships and no other mod or archive provides it (L1 purple triage)"
+    },
+    {
+      "mod": "Shirley - A Skyrim Follower Mod 1.0.6",
+      "mesh": "meshes/shirley/decoration/clothesline01.nif",
+      "texture": "textures/stroti/resource pack ii/wood/wood_n.dds",
+      "reason": "PGPatcher re-emitted a mesh from this mod's BSA; the mesh references a texture the mod never ships and no other mod or archive provides it (L1 purple triage)"
+    },
+    {
+      "mod": "Shirley - A Skyrim Follower Mod 1.0.6",
+      "mesh": "meshes/shirley/decoration/dicegame_static.nif",
+      "texture": "textures/stroti/resource pack ii/dice/leather01.dds",
+      "reason": "PGPatcher re-emitted a mesh from this mod's BSA; the mesh references a texture the mod never ships and no other mod or archive provides it (L1 purple triage)"
+    },
+    {
+      "mod": "Shirley - A Skyrim Follower Mod 1.0.6",
+      "mesh": "meshes/shirley/decoration/dicegame_static.nif",
+      "texture": "textures/stroti/resource pack ii/dice/leather01_n.dds",
+      "reason": "PGPatcher re-emitted a mesh from this mod's BSA; the mesh references a texture the mod never ships and no other mod or archive provides it (L1 purple triage)"
+    },
+    {
+      "mod": "Shirley - A Skyrim Follower Mod 1.0.6",
+      "mesh": "meshes/shirley/decoration/scrubber.nif",
+      "texture": "textures/stroti/resource pack ii/wood/wood.dds",
+      "reason": "PGPatcher re-emitted a mesh from this mod's BSA; the mesh references a texture the mod never ships and no other mod or archive provides it (L1 purple triage)"
+    },
+    {
+      "mod": "Shirley - A Skyrim Follower Mod 1.0.6",
+      "mesh": "meshes/shirley/decoration/scrubber.nif",
+      "texture": "textures/stroti/resource pack ii/wood/wood_n.dds",
+      "reason": "PGPatcher re-emitted a mesh from this mod's BSA; the mesh references a texture the mod never ships and no other mod or archive provides it (L1 purple triage)"
+    },
+    {
+      "mod": "Shirley - A Skyrim Follower Mod 1.0.6",
+      "mesh": "meshes/shirley/decoration/windthingy01.nif",
+      "texture": "textures/metalchopper.dds",
+      "reason": "PGPatcher re-emitted a mesh from this mod's BSA; the mesh references a texture the mod never ships and no other mod or archive provides it (L1 purple triage)"
+    },
+    {
+      "mod": "Shirley - A Skyrim Follower Mod 1.0.6",
+      "mesh": "meshes/shirley/decoration/windthingy01.nif",
+      "texture": "textures/metalchopper_n.dds",
+      "reason": "PGPatcher re-emitted a mesh from this mod's BSA; the mesh references a texture the mod never ships and no other mod or archive provides it (L1 purple triage)"
+    },
+    {
+      "mod": "Shirley - A Skyrim Follower Mod 1.0.6",
+      "mesh": "meshes/shirley/decoration/windthingy01.nif",
+      "texture": "textures/stroti/resource pack ii/wood/wood.dds",
+      "reason": "PGPatcher re-emitted a mesh from this mod's BSA; the mesh references a texture the mod never ships and no other mod or archive provides it (L1 purple triage)"
+    },
+    {
+      "mod": "Shirley - A Skyrim Follower Mod 1.0.6",
+      "mesh": "meshes/shirley/decoration/windthingy01.nif",
+      "texture": "textures/stroti/resource pack ii/wood/wood_n.dds",
+      "reason": "PGPatcher re-emitted a mesh from this mod's BSA; the mesh references a texture the mod never ships and no other mod or archive provides it (L1 purple triage)"
+    },
+    {
+      "mod": "Shirley - A Skyrim Follower Mod 1.0.6",
+      "mesh": "meshes/shirley/decoration/windthingy01.nif",
+      "texture": "textures/stroti/resource pack ii/wood/woodpostdark01.dds",
+      "reason": "PGPatcher re-emitted a mesh from this mod's BSA; the mesh references a texture the mod never ships and no other mod or archive provides it (L1 purple triage)"
+    },
+    {
+      "mod": "Shirley - A Skyrim Follower Mod 1.0.6",
+      "mesh": "meshes/shirley/decoration/windthingy01.nif",
+      "texture": "textures/stroti/resource pack ii/wood/woodpostdark01_n.dds",
+      "reason": "PGPatcher re-emitted a mesh from this mod's BSA; the mesh references a texture the mod never ships and no other mod or archive provides it (L1 purple triage)"
     }
   ]
 }

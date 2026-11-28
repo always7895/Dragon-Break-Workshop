@@ -146,6 +146,26 @@ class CatalogueAndOrder(unittest.TestCase):
         self.assertNotIn("cozy campfires 1.0", mods)
         self.assertFalse(any("torch permanent" in m for m in mods))
 
+    def test_kagouti_stray_jiub_facegen_is_excluded(self):
+        root = Path(__file__).resolve().parents[1]
+        entries = json.loads((root / "config" / "modlist-catalog.json")
+                             .read_text(encoding="utf-8"))["entries"]
+        kagouti = next(e for e in entries if e["name"].startswith("Kagoutis and Guars- Mihail"))
+        self.assertEqual({"meshes/actors/character/facegendata/facegeom/dawnguard.esm/000093a1.nif",
+                          "textures/actors/character/facegendata/facetint/dawnguard.esm/000093a1.dds",
+                          "textures/actors/character/facegendata/facetint/dawnguard.esm/000093a1.tga"},
+                         set(modops.normalized_exclusions(kagouti)))
+
+    def test_xocco3_mead_is_dropped_not_allowlisted(self):
+        root = Path(__file__).resolve().parents[1]
+        entries = json.loads((root / "config" / "modlist-catalog.json")
+                             .read_text(encoding="utf-8"))["entries"]
+        mead = next(e for e in entries if e["name"].startswith("Xocco3's Mead"))
+        self.assertIs(False, mead["enabled"])
+        self.assertIs(True, mead["keep_installed"])
+        self.assertTrue(mead["disabled_reason"])
+        self.assertFalse(any(k[0].startswith("xocco3") for k in modops_textures._allowed_texture_references()))
+
     def test_vanilla_placement_rows_are_marked_unverified(self):
         allowed = modops_textures._allowed_texture_references()
         key = next(k for k in allowed if k[0].startswith("get on with it"))

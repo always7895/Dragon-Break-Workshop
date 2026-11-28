@@ -437,6 +437,7 @@ def texture_qa(ctx, entries, *, budget_seconds=None, changed_mods=(),
     result["winner_count"] = len(winners)
 
     archive_resources, vanilla_archives, archive_problems = set(), set(), []
+    archive_owner = {}  # mesh -> mod whose BSA ships it (a mod BSA beats GAME_DATA)
     for label, archive in sorted(set(archives), key=lambda item: str(item[1]).casefold()):
         if now() >= deadline:
             result["status"] = "PARTIAL_TIME_LIMIT"
@@ -464,6 +465,8 @@ def texture_qa(ctx, entries, *, budget_seconds=None, changed_mods=(),
                 rel = member["name"].replace("\\", "/").casefold().lstrip("/")
                 if rel.endswith((".dds", ".nif")):
                     archive_resources.add(rel)
+                    if rel.endswith(".nif") and archive_owner.get(rel, "GAME_DATA") == "GAME_DATA":
+                        archive_owner[rel] = label
                     if label == "GAME_DATA":
                         vanilla_archives.add(rel)
         except (ArchiveUnverified, OSError, ValueError) as exc:
@@ -512,7 +515,9 @@ def texture_qa(ctx, entries, *, budget_seconds=None, changed_mods=(),
                 pass
         is_vanilla = mesh in vanilla or mesh in vanilla_archives
         origin_chain = source_meshes.get(mesh, ())
-        upstream = origin_chain[-2] if "pgpatcher" in owner.casefold() and len(origin_chain) > 1 else None
+        upstream = None
+        if "pgpatcher" in owner.casefold():
+            upstream = origin_chain[-2] if len(origin_chain) > 1 else archive_owner.get(mesh)
         try:
             stat = file.stat()
             if stat.st_size > MAX_NIF_SIZE:
@@ -546,8 +551,10 @@ def texture_qa(ctx, entries, *, budget_seconds=None, changed_mods=(),
                    and item["path"] not in archive_resources]
         still_missing = []
         for item in missing:
-            reason = allowed_refs.get((owner.casefold(), mesh.casefold(),
-                                       item["path"].casefold()))
+            # PGPatcher only re-emits the source mod's mesh: its allowlist entry applies.
+            reason = next((allowed_refs[key] for who in (owner, upstream) if who
+                           for key in [(who.casefold(), mesh.casefold(), item["path"].casefold())]
+                           if key in allowed_refs), None)
             if reason is None:
                 still_missing.append(item)
                 continue
