@@ -2444,19 +2444,35 @@ def _winning_parent_index(path, cache):
     return cache[path]
 
 
+def _inline_parent_full(path, kind, payload, resolve):
+    """Inline payload for a localized winner's FULL string ID: resolve(path, kind, tag, id) gives
+    the text (None when unavailable); ID 0 is an empty name. Unresolvable IDs fail closed."""
+    if len(payload) != 4:
+        raise ValueError("winning parent localized FULL is not a string ID")
+    sid = struct.unpack("<I", payload)[0]
+    if sid == 0:
+        return b"\0"
+    text = resolve(path, kind, b"FULL", sid)
+    if not isinstance(text, str) or "\0" in text:
+        raise ValueError(f"winning parent localized FULL ID {sid} is unavailable")
+    return text.encode("utf-8") + b"\0"
+
+
 def _remap_winning_parent(path, kind, identity, master_names, raw_masters,
-                          load_order, cache):
+                          load_order, cache, resolve=None):
     """Return (uncompressed winning record, additional MAST pairs).
 
     Prefix masters are fixed because source child bytes use their indices.
     Both the header FormID and the only explicitly typed FormID subrecords
     are remapped. Unknown structures fail closed, never guessed by alignment.
+    A localized winner's FULL string ID is inlined through `resolve`
+    (see _inline_parent_full), because every fill plugin is nonlocalized.
     """
     wmasters, wraw, localized, entries = _winning_parent_index(path, cache)
     winner = entries.get((kind, identity))
     if winner is None:
         raise ValueError("winning parent record missing or ambiguous")
-    if localized:
+    if localized and resolve is None:
         raise ValueError("winning parent is localized")
     origins = [*(name.casefold() for name in wmasters), path.name.casefold()]
     if len(set(origins)) != len(origins):
@@ -2476,6 +2492,8 @@ def _remap_winning_parent(path, kind, identity, master_names, raw_masters,
     values = [struct.unpack_from("<I", header, 12)[0]]
     chunks = []
     for tag, payload in iter_subrecords(body):
+        if localized and tag == b"FULL":
+            payload = _inline_parent_full(path, kind, payload, resolve)
         if kind == b"WRLD" and tag == b"RNAM":
             # One RNAM: grid Y:i16, grid X:i16, count:u32, then
             # count entries of (ref:FormID, y:i16, x:i16). The first
@@ -2554,12 +2572,13 @@ def _remap_winning_parent(path, kind, identity, master_names, raw_masters,
     return _record_bytes(bytes(updated), b"".join(rebuilt)), extra
 
 
-def _parent_semantic_record(raw, kind, master_names):
+def _parent_semantic_record(raw, kind, master_names, inline_full=None):
     """Compare full parent content modulo verified FormID-index remapping.
 
     Every subrecord stays byte-identical except explicitly classified
     FormID slots. Decode slots to (origin plugin, object ID), including
     the header FormID; never regard an unknown tag as opaque safe data.
+    `inline_full` maps a localized FULL string ID payload to its inline text.
     """
     if len(raw) < 24 or raw[:4] != kind:
         raise ValueError("winning parent integrity mismatch: record header")
@@ -2588,6 +2607,8 @@ def _parent_semantic_record(raw, kind, master_names):
 
     fields = []
     for tag, payload in iter_subrecords(body):
+        if inline_full is not None and tag == b"FULL":
+            payload = inline_full(payload)
         if kind == b"WRLD" and tag == b"RNAM":
             if len(payload) < 8 or len(payload) != (
                     8 + 8 * struct.unpack_from("<I", payload, 4)[0]):
@@ -2620,16 +2641,20 @@ def _parent_semantic_record(raw, kind, master_names):
 
 
 def _assert_winning_parent_integrity(path, kind, identity, rewritten,
-                                     master_names, extra, cache):
+                                     master_names, extra, cache, resolve=None):
     """Independent build-time comparison with the real W record; fail closed."""
-    masters, _raw, _localized, rows = _winning_parent_index(path, cache)
+    masters, _raw, localized, rows = _winning_parent_index(path, cache)
     original = rows.get((kind, identity))
     if original is None:
         raise ValueError("winning parent integrity mismatch: missing original")
+    if localized and resolve is None:
+        raise ValueError("winning parent is localized")
     target_names = [*master_names, *(name for name, _raw in extra)]
     if len(target_names) > 254:
         raise ValueError("winning parent integrity mismatch: exceeds 254 full masters")
-    before = _parent_semantic_record(original, kind, [*masters, path.name])
+    before = _parent_semantic_record(
+        original, kind, [*masters, path.name],
+        (lambda payload: _inline_parent_full(path, kind, payload, resolve)) if localized else None)
     after = _parent_semantic_record(rewritten, kind, target_names)
     if before != after:
         raise ValueError("winning parent integrity mismatch: subrecord or FormID differs")
@@ -2663,6 +2688,16 @@ def _fill_one(plugin, items, record_winners, *, load_order=(),
         for origin, oid, kind, sub, n, value in plugin["record"]["texts"]:
             if isinstance(value, int):
                 localized_fields[(origin, oid, kind)][(sub, n)] = value
+
+    def parent_text(path, kind, tag, sid):
+        """A localized winning parent's text as the scanner reads it, translated by exact key."""
+        if localized_lookup is None:
+            return None
+        raw, _source = localized_lookup(path.name, sid, strings_kind(kind.decode(), tag.decode()))
+        if raw is None:
+            return None
+        text = decode_text(raw)
+        return (dictionary or {}).get(text, text)
 
     def build(mm, size):
         header = read_tes4(mm, size)
@@ -2774,10 +2809,10 @@ def _fill_one(plugin, items, record_winners, *, load_order=(),
                                 raise ValueError("winning parent is not a real active plugin")
                             data, extra = _remap_winning_parent(
                                 winner, parent_kind, parent_key, next_names,
-                                next_raw, load_order, winning_cache)
+                                next_raw, load_order, winning_cache, resolve=parent_text)
                             _assert_winning_parent_integrity(
                                 winner, parent_kind, parent_key, data,
-                                next_names, extra, winning_cache)
+                                next_names, extra, winning_cache, resolve=parent_text)
                             next_names.extend(name for name, _raw in extra)
                             next_raw.extend(raw for _name, raw in extra)
                             required[p_pos] = (p_path, data)

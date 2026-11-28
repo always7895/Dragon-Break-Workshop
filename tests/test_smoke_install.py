@@ -508,15 +508,18 @@ class XEditSmoke(FakeMO2, unittest.TestCase):
         folder=self.mo2/"mods"/"Dirty"
         folder.mkdir()
         (folder/"Dirty.esp").write_bytes(b"TES4"+bytes(24))
+        (folder/".modops-install.json").write_text('{"name": "Dirty"}', encoding="utf-8")
         self.assertEqual("SKIP",modops.run_quick_auto_clean(
-            self.ctx,["Dirty.esp"],["Dirty"])[0]["status"])
+            self.ctx,["Dirty.esp"],["Dirty"],allowlist=["Dirty.esp"])[0]["status"])
         (self.ini/"Skyrim.ini").write_text("[General]\n", encoding="utf-8")
         exe=self.base/"SSEEdit.exe"
         exe.write_bytes(b"fake")
         with mock.patch.dict(os.environ, {"MODOPS_XEDIT_EXE":str(exe)}), \
              mock.patch.object(modops.subprocess,"Popen") as executed:
             executed.return_value.wait.return_value=0
-            status=modops.run_quick_auto_clean(self.ctx,["Dirty.esp"],["Dirty"])
+            self.assertEqual("NOT_ALLOWLISTED",modops.run_quick_auto_clean(
+                self.ctx,["Dirty.esp"],["Dirty"])[0]["reason"])
+            status=modops.run_quick_auto_clean(self.ctx,["Dirty.esp"],["Dirty"],allowlist=["Dirty.esp"])
         self.assertEqual("RAN",status[0]["status"])
         cmd=executed.call_args.args[0]
         self.assertEqual(["run","--arguments"],cmd[3:5])

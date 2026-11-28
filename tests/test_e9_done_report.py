@@ -72,6 +72,8 @@ def good_reports():
                                   "generated_at": "2099-01-01T00:00:00+00:00"},
         "modops-refcount.json": {"status": "REPORTED", "total": 1234, "spec_count": 99},
         "modops-grass-auto.json": {"status": "DONE", "fingerprint": "grassfp"},
+        "modops-deleted-records.json": {"status": "WARN", "udr": {"winning": 3},
+                                        "navmesh": {"winning_deleted": [], "official_winning_deleted": [{}]}},
     }
 
 
@@ -222,11 +224,12 @@ class DoneReportTests(unittest.TestCase):
         self.write_profile()
         old = time.time() - 3600
         for name in ("modops-loot.json", "modops-newgame-e3.json", "modops-e5.json", "modops-mcm-verify.json",
-                     "modops-world.json", "modops-textures.json", "modops-finalscan.json"):
+                     "modops-world.json", "modops-textures.json", "modops-finalscan.json",
+                     "modops-deleted-records.json"):
             os.utime(self.profile / name, (old, old))
         report = self.run_report(write_reports=False, go_started=time.time() - 60)
         for rid in ("loot", "newgame_e3", "bodyslide", "xpmsse", "mcm", "world", "combat", "performance",
-                    "log_papyrus", "purple", "english_scan", "visits"):
+                    "log_papyrus", "purple", "english_scan", "visits", "deleted_records"):
             row = self.assert_row(report, rid, "NOT_DONE")
             self.assertIn("STALE", row["reason"], rid)
         self.assertIn("舊報告", report["summary_zh"])
@@ -234,6 +237,14 @@ class DoneReportTests(unittest.TestCase):
     def test_fresh_reports_pass_with_go_start(self):
         report = self.run_report(go_started=time.time() - 60)
         self.assertEqual(report["status"], "DONE", [r for r in report["rows"] if r["status"] != "DONE"])
+
+    # --- deleted records (F11) -----------------------------------------------------------
+    def test_deleted_records_fail_or_unverified_is_not_done_and_absent_is_missing(self):
+        for status in ("FAIL", "UNVERIFIED"):
+            report = self.run_report({"modops-deleted-records.json": {"status": status}})
+            self.assert_row(report, "deleted_records", "NOT_DONE")
+        report = self.run_report({"modops-deleted-records.json": None})
+        self.assert_row(report, "deleted_records", "MISSING")
 
     # --- lod / grass ---------------------------------------------------------------------
     def test_lod_not_current_is_not_done(self):

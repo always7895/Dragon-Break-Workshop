@@ -592,3 +592,86 @@ def run_pre_prune_barrier(
     if direct_backup_manifests(ctx.backup) != direct_backups:
         raise RuntimeError("Backup roots changed during pre-prune preservation")
     return receipt
+
+
+def process_start(pid):
+    """Return Windows process creation FILETIME, None when gone, or unknown.
+
+    Never call os.kill(pid, 0) on Windows: the OS signal backend may terminate
+    the target instead of merely probing its existence.
+    """
+    if type(pid) is not int or pid < 1:
+        return "unknown"
+    if os.name == "nt":
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        kernel.OpenProcess.restype = wintypes.HANDLE
+        handle = kernel.OpenProcess(0x1000, False, pid)
+        if not handle:
+            return None if ctypes.get_last_error() in (87, 1168) else "unknown"
+        try:
+            created, exited, kernel_time, user_time = (wintypes.FILETIME(),
+                wintypes.FILETIME(), wintypes.FILETIME(), wintypes.FILETIME())
+            kernel.GetProcessTimes.argtypes = [wintypes.HANDLE,
+                ctypes.POINTER(wintypes.FILETIME), ctypes.POINTER(wintypes.FILETIME),
+                ctypes.POINTER(wintypes.FILETIME), ctypes.POINTER(wintypes.FILETIME)]
+            kernel.GetProcessTimes.restype = wintypes.BOOL
+            kernel.GetExitCodeProcess.argtypes = [wintypes.HANDLE,
+                                                  ctypes.POINTER(wintypes.DWORD)]
+            kernel.GetExitCodeProcess.restype = wintypes.BOOL
+            status = wintypes.DWORD()
+            if (not kernel.GetExitCodeProcess(handle, ctypes.byref(status)) or
+                    not kernel.GetProcessTimes(handle, ctypes.byref(created),
+                        ctypes.byref(exited), ctypes.byref(kernel_time),
+                        ctypes.byref(user_time))):
+                return "unknown"
+            if status.value != 259:  # STILL_ACTIVE
+                return None
+            return (created.dwHighDateTime << 32) | created.dwLowDateTime
+        finally:
+            kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+            kernel.CloseHandle(handle)
+    # POSIX test/runtime fallback: /proc stat field 22 is process start time.
+    try:
+        raw = (Path("/proc") / str(pid) / "stat").read_text(encoding="ascii")
+        return int(raw.rsplit(")", 1)[1].split()[19])
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError, IndexError):
+        return "unknown"
+
+
+OWNER_SUFFIX = ".modops-owner.json"
+
+
+def owner_record():
+    """Owner record of this process for a folder a later run must not touch while it lives."""
+    return {"pid": os.getpid(), "start": process_start(os.getpid())}
+
+
+def owner_gone(record):
+    """True when the process of an owner record is gone or its pid now names another process.
+    An unreadable or unknown record counts as live: the folder is left alone."""
+    if not isinstance(record, dict):
+        return False
+    current = process_start(record.get("pid"))
+    if current is None:
+        return True
+    if current == "unknown" or record.get("start") in (None, "unknown"):
+        return False
+    return current != record.get("start")
+
+
+@contextmanager
+def aside_owner(target):
+    """Mark the aside folders of target (<name>.modops-new/-old/-prev) as this process's while
+    it replaces target, so a recovery run by another process leaves them alone. A kill leaves
+    the marker behind; its owner is then gone and the asides are recovered."""
+    target = Path(target)
+    marker = target.with_name(target.name + OWNER_SUFFIX)
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_text(json.dumps(owner_record()), encoding="utf-8")
+    try:
+        yield marker
+    finally:
+        marker.unlink(missing_ok=True)

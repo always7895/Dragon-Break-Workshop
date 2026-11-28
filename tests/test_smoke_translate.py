@@ -2313,6 +2313,7 @@ class GapSmoke(FakeMO2, unittest.TestCase):
         self.assertNotEqual(result["inputs"], tr.cht_pipeline_inputs(self.ctx, hand))
 
     def test_pipeline_localized_parent_refusal_keeps_chs_and_todo(self):
+        # The localized winning parent's FULL (ID 8) is missing from its STRINGS table.
         dialog = record("DIAL", 0x800, [sub("FULL", z("Topic"))])
         response = record("INFO", 0x801, [sub("NAM1", z("干部门"))])
         source = plugin_bytes([group("DIAL", dialog +
@@ -2323,7 +2324,7 @@ class GapSmoke(FakeMO2, unittest.TestCase):
         self.mod("Base", {"A.esp": source})
         self.mod("Patch", {
             "Patch.esp": localized_parent,
-            "Strings/Patch_english.STRINGS": strings_file([(8, "主題")])})
+            "Strings/Patch_english.STRINGS": strings_file([(9, "主題")])})
         self.profile(["Base", "Patch"], ["A.esp", "Patch.esp"])
         hand = self.base / "empty.json"
         hand.write_text('{"entries":{}}', encoding="utf-8")
@@ -2334,7 +2335,7 @@ class GapSmoke(FakeMO2, unittest.TestCase):
         self.assertEqual(1, result["coverage"]["before"]["CHS"])
         self.assertEqual(1, result["coverage"]["after"]["CHS"])
         self.assertEqual(1, result["todo"]["strings"])
-        self.assertEqual({"winning parent is localized": 1},
+        self.assertEqual({"winning parent localized FULL ID 8 is unavailable": 1},
                          result["fill"]["skipped"]["by_reason"])
         entries = [entry for mod in todo["mods"] for entry in mod["entries"]]
         self.assertEqual([("干部门", "CHS")],

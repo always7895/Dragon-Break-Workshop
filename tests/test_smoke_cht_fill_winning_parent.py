@@ -9,7 +9,7 @@ from fixture import FakeMO2
 import modops_translate as tr
 import modops_model_translate as mt
 from modops_conflicts import iter_subrecords
-from test_smoke_translate import group, plugin_bytes, record, sub, z
+from test_smoke_translate import group, plugin_bytes, record, strings_file, sub, z
 
 
 def u32(value):
@@ -264,6 +264,37 @@ class WinningParentFillSmoke(FakeMO2, unittest.TestCase):
         self.assertEqual(z("歡迎甲"), rows["INFO", 0x801]["fields"][b"NAM1"])
         self.assertEqual(z("歡迎乙"), rows["INFO", 0x802]["fields"][b"NAM1"])
         self.assertEqual([], result["skipped"]["records"])
+
+    def test_localized_winning_parent_is_inlined_or_fail_closed(self):
+        # A localized winner (an lstring-repaired or overlay plugin) of the DIAL must not block
+        # the translated child INFOs: the nonlocalized fill carries its FULL as inline text.
+        dial, info = 0x800, 0x801
+        src = plugin_bytes([group("DIAL",
+            record("DIAL", dial, [sub("FULL", z("Source topic"))]) +
+            group(u32(dial), record("INFO", info, [sub("NAM1", z("Welcome one"))]), 7))])
+        winning = plugin_bytes([group("DIAL",
+            record("DIAL", 0x00000800, [sub("FULL", u32(7)), sub("QNAM", u32(0x00000777))]))],
+            masters=["A.esp"], localized=True)
+        self.install("A", src, "A.esp")
+        self.install("W", winning, "W.esp")
+        self.profile(["A", "W"], ["A.esp", "W.esp"])
+        for strings, expected in (([(7, "勝出話題")], z("勝出話題")), ([(8, "其他")], None)):
+            with self.subTest(strings=strings):
+                self.install("W", strings_file(strings), "Strings/W_english.strings")
+                scan, result = self.fill({"Welcome one": "歡迎甲"})
+                if expected is None:
+                    self.assertEqual([], result["files"])
+                    self.assertIn("unavailable", result["skipped"]["records"][0]["reason"])
+                    self.assertIn("Welcome one", {gap["text"] for gap in scan.gaps})
+                    continue
+                self.assertEqual([], result["skipped"]["records"])
+                self.assertEqual({0}, result["filled"])
+                header, rows = self.inspect(result["files"][0]["path"])
+                self.assertFalse(header["flags"] & 0x80)
+                self.assertEqual(["A.esp", "W.esp"], header["masters"])
+                self.assertEqual(expected, rows["DIAL", dial]["fields"][b"FULL"])
+                self.assertEqual(u32(0x00000777), rows["DIAL", dial]["fields"][b"QNAM"])
+                self.assertEqual(z("歡迎甲"), rows["INFO", info]["fields"][b"NAM1"])
 
     def test_two_nested_losing_parents_are_copied_without_other_siblings(self):
         world_id, cell_id, child_id = 0x800, 0x801, 0x802

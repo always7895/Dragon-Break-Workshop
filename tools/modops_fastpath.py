@@ -154,13 +154,29 @@ def compared_summary(ctx):
         return None
 
 
+DELETED_RECORDS_REPORT = "modops-deleted-records.json"  # modops_deleted_records.REPORT (F11)
+
+
+def _deleted_records_unverified(ctx):
+    try:
+        data = json.loads((ctx.profile_dir / DELETED_RECORDS_REPORT).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False  # no F11 report (dry or older go): nothing claimed either way
+    return isinstance(data, dict) and data.get("status") == "UNVERIFIED"
+
+
 def seal(ctx, entries, *, source="go-prelaunch", evidence_hashes=None, pipeline_started=None):
     """Certify only successful prelaunch invariants, NEVER world QA or save PASS.
 
     A live game failure never invalidates a hash-proven completed install.
     Subsequent go MUST rerun its process/crash/dialog/world/save gates.
+    An UNVERIFIED deleted-records scan (F11) refuses the seal and drops any older receipt,
+    so the next go reruns the full pipeline and the scan instead of fast-pathing past it.
     """
     path = _receipt(ctx)
+    if _deleted_records_unverified(ctx):
+        path.unlink(missing_ok=True)
+        raise ValueError("DELETED_RECORDS_UNVERIFIED")
     proof = {"schema": SCHEMA, "prelaunch_complete": True,
              "source": source, "manifest": manifest(ctx, entries)}
     # Start of the full go that ran the pipeline; a fastpath refresh keeps the stored value.

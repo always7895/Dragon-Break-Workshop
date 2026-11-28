@@ -46,6 +46,29 @@ class SortSmoke(FakeMO2, unittest.TestCase):
         lines = (self.ctx.profile_dir / "modlist.txt").read_text(encoding="utf-8")
         self.assertIn("+SKSE Scripts", lines)
 
+    def test_keep_plugin_order_retains_loot_order_and_masters(self):
+        # Face Forward re-registers the profile after the final LOOT run and the CHT fill:
+        # the existing order must survive, or record winners change under the fill.
+        entries = [self.entry(name) for name in ("A", "B", "C", "D")]
+        for name, masters in (("A", []), ("B", []), ("C", []), ("D", ["A.esp"])):
+            root = self.mo2 / "mods" / name
+            root.mkdir()
+            (root / (name + ".esp")).write_bytes(tes4(masters))
+        modops.write_profile(self.ctx, entries)
+        plugins = self.ctx.profile_dir / "plugins.txt"
+
+        def order():
+            return [line.lstrip("*") for line in plugins.read_text(encoding="utf-8").splitlines()
+                    if line and not line.startswith("#")]
+        computed = order()
+        loot = ["C.esp", "D.esp", "B.esp", "A.esp"]  # D before its master A: not loadable as is
+        self.assertNotEqual(computed, loot)
+        plugins.write_text("".join("*" + p + "\n" for p in loot), encoding="utf-8")
+        modops.write_profile(self.ctx, entries, keep_plugin_order=True)
+        self.assertEqual(["C.esp", "B.esp", "A.esp", "D.esp"], order())
+        modops.write_profile(self.ctx, entries)
+        self.assertEqual(computed, order())
+
     def test_write_parse_resolve_highest_enabled_provider(self):
         from modops_conflicts import ordered_mods, plugin_paths, scan_files
 

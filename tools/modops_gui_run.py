@@ -391,31 +391,33 @@ def install_output(ctx, snapshot, restore, produced: Path, mod_name: str, *,
         raise AutogenError(f"OUTPUT_TARGET_IS_LINK: {mod_name}")
     snap = snapshot(ctx, mods=[mod_name])
     stage = target.with_name(target.name + ".modops-new")
-    try:
-        if stage.exists():
-            shutil.rmtree(stage)
-        shutil.copytree(produced, stage)
-        receipt = {"schema": schema, "input_fingerprint": fingerprint, "files": files}
-        receipt.update(extra or {})
-        (stage / receipt_name).write_text(json.dumps(receipt, indent=1, sort_keys=True) + "\n",
-                                          encoding="utf-8", newline="\n")
-        if target.exists():
-            old = target.with_name(target.name + ".modops-old")
-            if old.exists():
-                shutil.rmtree(old)
-            os.replace(target, old)
-            try:
+    from modops_shared import aside_owner
+    with aside_owner(target):  # another process's recovery leaves the asides alone
+        try:
+            if stage.exists():
+                shutil.rmtree(stage)
+            shutil.copytree(produced, stage)
+            receipt = {"schema": schema, "input_fingerprint": fingerprint, "files": files}
+            receipt.update(extra or {})
+            (stage / receipt_name).write_text(json.dumps(receipt, indent=1, sort_keys=True) + "\n",
+                                              encoding="utf-8", newline="\n")
+            if target.exists():
+                old = target.with_name(target.name + ".modops-old")
+                if old.exists():
+                    shutil.rmtree(old)
+                os.replace(target, old)
+                try:
+                    os.replace(stage, target)
+                except OSError:
+                    os.replace(old, target)
+                    raise
+                shutil.rmtree(old, ignore_errors=True)
+            else:
                 os.replace(stage, target)
-            except OSError:
-                os.replace(old, target)
-                raise
-            shutil.rmtree(old, ignore_errors=True)
-        else:
-            os.replace(stage, target)
-    except BaseException:
-        shutil.rmtree(stage, ignore_errors=True)
-        restore(snap)
-        raise
+        except BaseException:
+            shutil.rmtree(stage, ignore_errors=True)
+            restore(snap)
+            raise
     return {"mod": mod_name, "files": len(files), "snapshot": str(snap)}
 
 

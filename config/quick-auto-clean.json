@@ -1,0 +1,5 @@
+{
+  "schema": "modops.quick-auto-clean-allowlist.v1",
+  "note": "xEdit Quick Auto Clean runs only on dirty plugins listed here or on the official DLC masters (Update, Dawnguard, HearthFires, Dragonborn), and only when an MO2 mod with an install receipt provides the plugin. Each entry: {\"plugin\": \"Name.esp\", \"reason\": \"why cleaning is vetted\"}.",
+  "plugins": []
+}

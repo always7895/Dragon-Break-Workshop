@@ -33,7 +33,7 @@ class TempCase(unittest.TestCase):
 
 
 class E1FinalVerify(TempCase):
-    def run_tail(self, lod, grass=None, outcome=0, holders=False, gate_error=None):
+    def run_tail(self, lod, grass=None, outcome=0, holders=False, gate_error=None, deleted_error=None):
         ctx = make_ctx(self.root)
         calls = []
         budgets = []
@@ -48,6 +48,11 @@ class E1FinalVerify(TempCase):
             if gate_error:
                 raise modops.ModopsError(gate_error)
 
+        def deleted(c):
+            calls.append("deleted")
+            if deleted_error:
+                raise modops.ModopsError(deleted_error)
+
         with mock.patch.object(modops, "write_profile", lambda *a: calls.append("profile")), \
                 mock.patch.object(modops, "_post_lod_gates", gates), \
                 mock.patch.object(modops, "run_one_game_stage", stage), \
@@ -60,6 +65,7 @@ class E1FinalVerify(TempCase):
                 mock.patch.object(modops, "pagefile_report", lambda: {"status": "REPORTED"}),                 mock.patch.object(modops, "repair_active_masters", lambda c: calls.append("repair")),                 mock.patch.object(modops, "require_generator_ownership", lambda c: calls.append("owner")),                 mock.patch("modops_plugincheck.gate", lambda c, fix=False, **k: calls.append("plugin_gate")), \
                 mock.patch("modops_autogen.load_pending_lod", lambda c: [{"mod": "DynDOLOD Output"}]), \
                 mock.patch("modops_autogen.clear_pending_lod", lambda c: calls.append("clear")), \
+                mock.patch.object(modops, "go_deleted_records_gate", deleted), \
                 mock.patch("modops_fastpath.seal", lambda *a, **k: calls.append("seal")):
             result = modops.finish_after_lod(ctx, SimpleNamespace(), [], outcome, lod, grass,
                                              lambda *a, **k: {})
@@ -102,8 +108,17 @@ class E1FinalVerify(TempCase):
 
     def test_generated_lod_rebuilds_the_tail_in_order_without_a_second_lod(self):
         _result, calls, _b, _c = self.run_tail({"status": "CURRENT", "pending": ["x"]})
-        order = [c for c in calls if c in ("gates", "patch", "fill", "face", "verify")]
-        self.assertEqual(["gates", "patch", "fill", "face", "gates", "verify"], order)
+        order = [c for c in calls if c in ("gates", "patch", "fill", "face", "deleted", "verify", "seal")]
+        self.assertEqual(["gates", "patch", "fill", "face", "gates", "deleted", "verify", "seal"], order)
+
+    def test_deleted_navmesh_in_the_post_lod_set_stops_before_verify_and_seal(self):
+        result, calls, _b, ctx = self.run_tail({"status": "CURRENT", "pending": ["x"]},
+                                               deleted_error="winning deleted navmesh: A.esp 00000800")
+        self.assertEqual(1, result)
+        self.assertNotIn("verify", calls)
+        self.assertNotIn("seal", calls)
+        self.assertEqual("POST_LOD_GATE", ctx._go_report["post_verify_failure"])
+        self.assertEqual("POST_VERIFY_FAILED", ctx._go_report["result"])
 
     def test_gate_failure_stops_before_the_final_verify(self):
         result, calls, _b, ctx = self.run_tail({"status": "CURRENT", "pending": ["x"]},
@@ -130,6 +145,7 @@ class E1FinalVerify(TempCase):
                 mock.patch("modops_plugincheck.gate", lambda *a, **k: None), \
                 mock.patch("modops_autogen.load_pending_lod", lambda c: []), \
                 mock.patch("modops_autogen.clear_pending_lod", lambda c: None), \
+                mock.patch.object(modops, "go_deleted_records_gate", lambda c: None), \
                 mock.patch("modops_fastpath.seal", lambda *a, **k: None):
             modops.post_lod_final_verify(ctx, SimpleNamespace(), [], lambda *a, **k: {})
         self.assertEqual(1, ctx._go_report["first_verify_launch"]["launch_attempts"])

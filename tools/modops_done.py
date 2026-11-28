@@ -12,13 +12,14 @@ Reports read (profile folder unless noted):
   the conflict patch receipt (mods/ModOps - Conflict Patch/.modops-generate.json summary) and,
   when newer than that receipt, modops-conflict-report.json (T12e),
   modops-e5.json (E5), modops-mcm-verify.json (E6a), modops-newgame-e3.json (E3),
-  modops-second-go.json (controller marker), modops-refcount.json (report only), and the
+  modops-second-go.json (controller marker), modops-refcount.json (report only),
+  modops-deleted-records.json (F11) and the
   PGPatcher receipt in mods/PGPatcher Output. CS is compared now through
   modops_stability.tune(dry_run=True); grass is bound to the current fingerprint.
 Controller hooks: done_report(ctx, go_report=None, go_started=...) is called last in go; the
 in-memory go report is ctx._go_report. Every per-run file must be written at or after go_started.
 Allowlists: config/log-gate-allowlists.json and config/texture-qa-allowlist.json (repo config),
-plus config/final-english-allowlist.json (E7) when present.
+plus config/final-english-allowlist.json (E7) and config/quick-auto-clean.json (F11) when present.
 """
 from __future__ import annotations
 
@@ -38,7 +39,8 @@ CONFLICT_RECEIPT = ".modops-generate.json"
 PGPATCHER_RECEIPT = Path("PGPatcher Output") / ".modops-generate.json"
 REPO_ROOT = Path(__file__).resolve().parent.parent
 ALLOWLIST_FILES = ("config/log-gate-allowlists.json", "config/texture-qa-allowlist.json")
-OPTIONAL_ALLOWLIST_FILES = ("config/final-english-allowlist.json",)  # E7; checked when present
+OPTIONAL_ALLOWLIST_FILES = ("config/final-english-allowlist.json",  # E7; checked when present
+                            "config/quick-auto-clean.json")  # F11 vetted QuickAutoClean plugins
 BODY_STATUSES = ("CURRENT", "GENERATED")
 
 
@@ -540,6 +542,22 @@ def _check_mcm(run: _Run):
     return _row("mcm", crit, DONE if value == "PASS" else NOT_DONE, ev, str(value))
 
 
+def _check_deleted_records(run: _Run):
+    crit = "no winning deleted navmesh outside the official game plugins (F11)"
+    ev = "modops-deleted-records.json"
+    data, bad = _fresh_read(run, "deleted_records", crit, ev, anchor="pipeline")
+    if bad:
+        return bad
+    status = data.get("status")
+    if status is None:
+        return _row("deleted_records", crit, MISSING, ev, "no status field")
+    navmesh = data.get("navmesh") if isinstance(data.get("navmesh"), dict) else {}
+    shown = (f"{status}: winning deleted navmeshes {len(navmesh.get('winning_deleted') or [])}, "
+             f"official {len(navmesh.get('official_winning_deleted') or [])}, winning deleted references "
+             f"{(data.get('udr') or {}).get('winning')} (report only)")
+    return _row("deleted_records", crit, DONE if status in ("PASS", "WARN") else NOT_DONE, ev, shown)
+
+
 def _check_cs(run: _Run):
     crit = "Community Shaders comparison equal (E6b, tune dry run)"
     ev = "modops_stability.tune(dry_run=True)"
@@ -658,6 +676,7 @@ LABEL_ZH = {
     "bodyslide": "BodySlide 最新且 PGPatcher 輸入相符", "xpmsse": "XPMSSE 骨架勝出", "mcm": "MCM 比對相符",
     "cs": "Community Shaders 設定比對相符", "newgame_e3": "新遊戲、存檔、讀檔與附屬檔閘門通過",
     "second_go": "立即第二次 go 不重建任何項目", "freshness": "已知本次 go 的開始時間", "allowlists": "所有例外都在附理由的白名單中",
+    "deleted_records": "非官方外掛沒有勝出的已刪除導航網格",
 }
 STATE_ZH = {DONE: "完成", NOT_DONE: "未完成", MISSING: "缺報告"}
 
@@ -720,6 +739,7 @@ def done_report(ctx, go_report=None, *, go_started=None, pipeline_started=None, 
         _check_bodyslide(run),
         _check_xpmsse(run),
         _check_mcm(run),
+        _check_deleted_records(run),
         _check_cs(run),
         _check_newgame(run),
         _check_second_go(run),

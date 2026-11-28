@@ -137,7 +137,7 @@ class Last305Smoke(FakeMO2, unittest.TestCase):
         self.assertEqual(1, result["skipped"]["by_reason"]["no_dictionary_entry"])
         self.assertEqual("Open  door", result["skipped"]["gaps"][0]["text"])
 
-    def test_localized_parent_winner_is_explicitly_refused_not_silent(self):
+    def test_localized_parent_without_its_string_is_explicitly_refused_not_silent(self):
         dialog = record("DIAL", 0x800, [sub("FULL", z("Original topic"))])
         response = record("INFO", 0x801, [sub("NAM1", z("Coastal greeting"))])
         source = plugin_bytes([group(
@@ -148,16 +148,17 @@ class Last305Smoke(FakeMO2, unittest.TestCase):
         self.mod("Base", {"A.esp": source})
         self.mod("Patch", {"Patch.esp": winning_dial,
                            "Strings/Patch_english.STRINGS": strings_file(
-                               [(8, "Winning topic")])})
+                               [(9, "Other topic")])})
         self.profile(["Base", "Patch"], ["A.esp", "Patch.esp"])
         before, result, after = self.fill({"Coastal greeting": "海岸問候"})
         self.assertGreaterEqual(len(before.gaps), 1)
         self.assertEqual([], result["files"])
+        reason = "winning parent localized FULL ID 8 is unavailable"
         reasons = [item["reason"] for item in result["skipped"]["gaps"]
                    if item["text"] == "Coastal greeting"]
         self.assertEqual(1, len(reasons))
-        self.assertIn("winning parent is localized", reasons[0])
-        self.assertTrue(any("winning parent is localized" in x["reason"]
+        self.assertIn(reason, reasons[0])
+        self.assertTrue(any(reason in x["reason"]
                             for x in result["skipped"]["records"]))
         self.assertTrue(any(x["text"] == "Coastal greeting" for x in after.gaps))
 

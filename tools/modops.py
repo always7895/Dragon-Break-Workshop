@@ -39,7 +39,9 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from modops_shared import (
+    OWNER_SUFFIX,
     DesktopLeaseError,
+    aside_owner,
     atomic_replace_bytes,
     backup_completion_identity,
     backup_directory_identity,
@@ -47,7 +49,10 @@ from modops_shared import (
     game_launch_env,
     hash_file,
     inherited_temp_dir,
+    owner_gone,
+    owner_record,
     pre_prune_barrier_script,
+    process_start,
     read_json,
     require_desktop_lease,
     run_pre_prune_barrier,
@@ -1768,8 +1773,11 @@ def github_folder_intact(folder: Path, entry: dict) -> bool:
 
 
 @contextlib.contextmanager
-def staging_dir(parent: Path, prefix: str):
-    """Create a unique staging directory that inherits its parent's ACL."""
+def staging_dir(parent: Path, prefix: str, *, owner=False):
+    """Create a unique staging directory that inherits its parent's ACL.
+
+    owner=True records this process (pid and start time) in the directory, so a later go can
+    tell a staging directory abandoned by a killed process from one still in use."""
     for _ in range(100):
         path = parent / (prefix + os.urandom(16).hex())
         try:
@@ -1780,6 +1788,8 @@ def staging_dir(parent: Path, prefix: str):
     else:
         raise ModopsError(f"cannot create staging directory under {parent}")
     try:
+        if owner:
+            write_json(path / OWNER_SUFFIX, owner_record())
         yield path
     finally:
         _rmtree(path)
@@ -1909,7 +1919,7 @@ def install_one(ctx: Context, entry: dict, archive: Path, *, expected_sha256=Non
     digest = sha256(archive)
     if expected_sha256:
         check_hash(archive, expected_sha256)
-    with staging_dir(ctx.mo2 / "mods", ".modops-stage-") as temp:
+    with staging_dir(ctx.mo2 / "mods", ".modops-stage-", owner=True) as temp:
         unpacked, staged = temp / "unpacked", temp / "staged"
         extract(archive, unpacked, ctx.seven_zip)
         staged.mkdir()
@@ -1933,9 +1943,17 @@ def install_one(ctx: Context, entry: dict, archive: Path, *, expected_sha256=Non
             "esl_flag_clears": esl_clears,
             "install_rule_inputs": install_rule_inputs(ctx.rules, entry),
         })
+        # The old folder moves aside into the staging directory instead of being deleted in
+        # place: a kill can then never leave a half-deleted folder that still holds its receipt.
+        previous = temp / "previous"
         if target.exists():
-            shutil.rmtree(target)
-        os.replace(staged, target)
+            os.replace(target, previous)
+        try:
+            os.replace(staged, target)
+        except BaseException:
+            if previous.exists() and not target.exists():
+                os.replace(previous, target)
+            raise
     # Small atomic receipt per mod allows 3000+ installs to resume.
     identity = hashlib.sha256(name.casefold().encode("utf-8")).hexdigest()[:20]
     state = ctx.mo2 / "modops" / "states" / (identity + ".json")
@@ -3001,8 +3019,12 @@ def observed_plugins(ctx: Context, entries):
     return results
 
 
-def sort_plugins(ctx: Context, entries, mod_order=None):
-    """Sort plugin masters from the winning copies under highest-first mod priority."""
+def sort_plugins(ctx: Context, entries, mod_order=None, previous=None):
+    """Sort plugin masters from the winning copies under highest-first mod priority.
+
+    `previous` (an existing load order, earliest first) keeps every listed plugin in that
+    relative order wherever its masters allow; unlisted plugins follow in the computed order.
+    """
     by_name = {entry["name"].casefold(): entry for entry in entries}
     fallback = sort_mods(entries)
     selected = [by_name[name.casefold()]["name"] for name in (mod_order or ())
@@ -3018,6 +3040,9 @@ def sort_plugins(ctx: Context, entries, mod_order=None):
                         if m.casefold() in rows]
     rank = {}
     master_flags = {}
+    previous_pos = {}
+    for name in previous or ():
+        previous_pos.setdefault(name.casefold(), len(previous_pos))
     from modops_conflicts import hoisted_plugins, is_master_plugin
     hoisted = hoisted_plugins([name for name, _, _ in rows.values()],
                               {key: {"path": file} for key, (_, file, _) in rows.items()}, master_flags)
@@ -3025,7 +3050,8 @@ def sort_plugins(ctx: Context, entries, mod_order=None):
         # ESMs before ordinary plugins while retaining TES4 MAST dependencies.
         cls = (0 if name in BASE_MASTERS else
                1 if key in hoisted or is_master_plugin(name, file, master_flags) else 2)
-        rank[key] = (cls, priority.get(low_first[index]["name"], index) if index >= 0 else -1,
+        rank[key] = (cls, previous_pos.get(key, len(previous_pos)),
+                     priority.get(low_first[index]["name"], index) if index >= 0 else -1,
                      name.casefold())
     from modops_sort import sort_plugin_order
     try:
@@ -3345,8 +3371,13 @@ def _separator_snapshot_names(ctx, entries):
             if folder.name.casefold() not in reserved and _separator_managed(folder)}
 
 
-def write_profile(ctx: Context, entries):
-    """Write MO2 modlist highest-first; retain quarantines and owned output state."""
+def write_profile(ctx: Context, entries, *, keep_plugin_order=False):
+    """Write MO2 modlist highest-first; retain quarantines and owned output state.
+
+    `keep_plugin_order` keeps the current plugins.txt order (LOOT's final order and the CHT
+    fill order it was generated against) for every plugin it lists, for registering an
+    output that is generated after the final LOOT run.
+    """
     ctx.profile_dir.mkdir(parents=True, exist_ok=True)
     if not (ctx.profile_dir / "settings.ini").exists():
         write_text(ctx.profile_dir / "settings.ini",
@@ -3592,7 +3623,9 @@ def write_profile(ctx: Context, entries):
                 raise ModopsError(f"plugin depends on the last-loading CHT fill: {plugin}")
     else:
         fill_keys = set()
-    plugins = sort_plugins(ctx, actual_entries, available)
+    plugins = sort_plugins(ctx, actual_entries, available, previous=(
+        [line.strip().lstrip("*").strip() for line in old_plugin_rows
+         if line.strip() and not line.lstrip().startswith("#")] if keep_plugin_order else None))
     plugins = ([p for p in plugins if p.casefold() not in fill_keys | ff_keys | synthesis_keys] +
                [p for p in plugins if p.casefold() in fill_keys] +
                [p for p in plugins if p.casefold() in ff_keys] +
@@ -4270,6 +4303,35 @@ def go_refcount_report(ctx):
     return report
 
 
+def go_deleted_records_gate(ctx):
+    """F11 after the order is final, before the prelaunch seal (and again after a post-LOD rebuild,
+    before the final seal): deleted NAVM/REFR/ACHR/PGRE of the active load order
+    (modops_deleted_records, cached by plugin and load-order hash).
+
+    Writes modops-deleted-records.json. Only a FAIL (a winning deleted navmesh outside the
+    official game plugins) stops go; WARN is reported; UNVERIFIED is reported and refuses the
+    fastpath seal (modops_fastpath.seal)."""
+    if ctx.dry or not ctx.profile_dir.is_dir():
+        return None
+    import modops_deleted_records
+    try:
+        report = modops_deleted_records.run(ctx)
+    except Exception as exc:  # noqa: BLE001 - a broken check is UNVERIFIED, never a hidden PASS
+        report = {"schema": modops_deleted_records.SCHEMA, "status": "UNVERIFIED",
+                  "error": f"{type(exc).__name__}: {exc}"}
+        write_json(ctx.profile_dir / modops_deleted_records.REPORT, report)
+        print(f"[deleted] UNVERIFIED: {report['error']}")
+    else:
+        print(modops_deleted_records.summary(report))
+    if isinstance(getattr(ctx, "_go_report", None), dict):
+        ctx._go_report["deleted_records"] = report["status"]
+    if report["status"] == "FAIL":
+        rows = report["navmesh"]["winning_deleted"]
+        raise ModopsError("winning deleted navmesh: " + "; ".join(
+            f"{r['plugin']} {r['form_id']}" for r in rows[:5]) + " (see modops-deleted-records.json)")
+    return report
+
+
 def pagefile_report():
     """Commit limit and free commit from GlobalMemoryStatusEx. Read only; go never changes it."""
     if os.name != "nt":
@@ -4363,6 +4425,8 @@ def post_lod_final_verify(ctx, args, entries, capacity_fn):
         go_cht_fill(ctx)
         go_face_forward(ctx, entries)
         _post_lod_gates(ctx, capacity_fn)
+        # F11: the final plugin set (LOD chain and rebuilt tail) is scanned before the final seal.
+        go_deleted_records_gate(ctx)
     except ModopsError as exc:
         print("[lod] post-LOD gate failed: " + str(exc))
         post_verify_failed(ctx, "POST_LOD_GATE")
@@ -4588,6 +4652,9 @@ def generate(ctx: Context, entries):
                     print("[generate] Pandora patches without a verify rule: " + ", ".join(unchecked))
                 exe = ctx.pandora or ensure_pandora(ctx)
                 snap = in_place_guard(modops_pandora.snapshot_meshes, mods_dir, enabled_names)
+                # Pandora writes into the output folder itself: drop the receipt first so a kill
+                # or failure mid-run leaves no "already current" claim on a partial output.
+                state.unlink(missing_ok=True)
                 gen_error = None
                 try:
                     run_mo2_generator(ctx, exe, ["--auto_run", "--auto_close", "-o", str(output)], "Pandora")
@@ -4647,6 +4714,9 @@ def generate(ctx: Context, entries):
                     for e in entries if e.get("enabled", True))
     if pg_needed:
         output = ctx.mo2 / "mods" / "PGPatcher Output"
+        for action in ([] if getattr(ctx, "dry", False)
+                       else recover_interrupted_output(output)):  # a killed run left a partial output
+            print("[recover] " + action)
         state = output / ".modops-generate.json"
         exe = find_pgpatcher(ctx)
         pg_tools = [(e["name"], e.get("version"), e.get("tag")) for e in entries
@@ -4683,30 +4753,29 @@ def generate(ctx: Context, entries):
             else:
                 carry_pgpatcher_settings(ctx, exe)
                 previous = output.with_name(output.name + ".modops-prev")
-                if previous.exists():
-                    shutil.rmtree(previous)
-                had_output = output.is_dir()
-                if had_output:
-                    output.rename(previous)
-                output.mkdir(parents=True, exist_ok=True)
-                try:
-                    with lod_outputs_disabled(ctx):
-                        run_mo2_generator(ctx, exe, ["--autostart"], "PGPatcher",
-                                          done_file=output / "PGPatcher.esp")
-                    if not (output / "PGPatcher.esp").is_file():
-                        raise ModopsError("PGPatcher finished without PGPatcher.esp; it likely stopped on an error dialog")
-                    write_json(state, {"modlist_sha256": plan_hash, "generator": "PGPatcher",
-                                       "input_fingerprint": pg_inputs, "exe_sha256": exe_hash,
-                                       "body_inputs": body_inputs,
-                                       "lod_hidden": True,
-                                       "texture_purple_sha256": purple_signature})
-                except Exception:
-                    shutil.rmtree(output)
+                with aside_owner(output):  # another process's recovery leaves .modops-prev alone
+                    had_output = output.is_dir()
                     if had_output:
-                        previous.rename(output)
-                    raise
-                if had_output:
-                    shutil.rmtree(previous)
+                        output.rename(previous)
+                    output.mkdir(parents=True, exist_ok=True)
+                    try:
+                        with lod_outputs_disabled(ctx):
+                            run_mo2_generator(ctx, exe, ["--autostart"], "PGPatcher",
+                                              done_file=output / "PGPatcher.esp")
+                        if not (output / "PGPatcher.esp").is_file():
+                            raise ModopsError("PGPatcher finished without PGPatcher.esp; it likely stopped on an error dialog")
+                        write_json(state, {"modlist_sha256": plan_hash, "generator": "PGPatcher",
+                                           "input_fingerprint": pg_inputs, "exe_sha256": exe_hash,
+                                           "body_inputs": body_inputs,
+                                           "lod_hidden": True,
+                                           "texture_purple_sha256": purple_signature})
+                    except Exception:
+                        shutil.rmtree(output)
+                        if had_output:
+                            previous.rename(output)
+                        raise
+                    if had_output:
+                        shutil.rmtree(previous)
                 touched = True
     missing_prebuilt = [e["name"] for e in entries
                         if e.get("kind") == "generated"
@@ -5183,9 +5252,14 @@ def xedit_executable(ctx: Context):
     return None
 
 
-def run_quick_auto_clean(ctx: Context, dirty, active):
-    """Use xEdit only for explicitly declared dirty, non-vanilla MO2 plugins."""
+def run_quick_auto_clean(ctx: Context, dirty, active, *, allowlist=None):
+    """xEdit Quick Auto Clean for allowlisted dirty plugins only (official DLC masters plus
+    config/quick-auto-clean.json; modops_deleted_records.qac_allowlist). The plugin must come from
+    an MO2 mod with an install receipt: the cleaned SHA-256 is recorded there (quick_auto_clean),
+    so a later go skips a plugin that is still that file and a reinstall cleans it again."""
     from modops_conflicts import plugin_paths
+    from modops_deleted_records import qac_allowlist
+    allowed = qac_allowlist() if allowlist is None else {str(p).casefold() for p in allowlist}
     paths = plugin_paths(ctx.mo2, ctx.game, active)
     exe = xedit_executable(ctx)
     outcome = []
@@ -5193,8 +5267,30 @@ def run_quick_auto_clean(ctx: Context, dirty, active):
         if not isinstance(plugin, str) or not plugin.lower().endswith((".esp", ".esm", ".esl")):
             raise ModopsError("dirty_plugins must name ESP/ESM/ESL files")
         target = paths.get(plugin.casefold())
+        if plugin.casefold() not in allowed:
+            outcome.append({"plugin": plugin, "status": "SKIP", "reason": "NOT_ALLOWLISTED"})
+            continue
         if not target or not target["provider"]:
             outcome.append({"plugin": plugin, "status": "SKIP", "reason": "NOT_AN_INSTALLED_MO2_PLUGIN"})
+            continue
+        receipt_path = ctx.mo2 / "mods" / target["provider"] / ".modops-install.json"
+        try:
+            receipt = load_json(receipt_path) if receipt_path.is_file() else None
+        except (OSError, ValueError):
+            receipt = None
+        if not isinstance(receipt, dict):
+            outcome.append({"plugin": plugin, "status": "SKIP", "reason": "NO_INSTALL_RECEIPT"})
+            continue
+        before = sha256(target["path"])
+        cleaned = receipt.get("quick_auto_clean") if isinstance(receipt.get("quick_auto_clean"), dict) else {}
+        record = cleaned.get(plugin.casefold())
+        if isinstance(record, dict) and record.get("after_sha256") == before:
+            outcome.append({"plugin": plugin, "status": "CURRENT", "sha256": before})
+        elif (isinstance(record, dict) and record.get("output") == "OUTPUT_IN_OVERWRITE"
+              and record.get("before_sha256") == before):
+            # This exact mod file was already cleaned into overwrite: report it, never rerun xEdit.
+            outcome.append({"plugin": plugin, "status": "SKIP", "reason": "OUTPUT_IN_OVERWRITE",
+                            "sha256": before})
         elif exe is None:
             outcome.append({"plugin": plugin, "status": "SKIP", "reason": "XEDIT_NOT_INSTALLED"})
         elif ctx.game is None or not (ctx.ini / "Skyrim.ini").is_file():
@@ -5203,7 +5299,21 @@ def run_quick_auto_clean(ctx: Context, dirty, active):
             args = ["-quickautoclean", "-autoexit", "-D:" + str(ctx.game / "Data"),
                     "-I:" + str(ctx.ini / "Skyrim.ini"), plugin]
             run_mo2_generator(ctx, exe, args, "xEdit Quick Auto Clean")
-            outcome.append({"plugin": plugin, "status": "RAN"})
+            overwrite = ctx.mo2 / "overwrite" / target["name"]
+            if overwrite.is_file():
+                # The cleaned copy is not the receipt's file: record that this mod file was
+                # cleaned into overwrite (keyed to its SHA-256) so the next go does not redo it.
+                record = {"before_sha256": before, "after_sha256": None, "output": "OUTPUT_IN_OVERWRITE",
+                          "overwrite_sha256": sha256(overwrite), "cleaned_at": now()}
+                write_json(receipt_path, dict(receipt, quick_auto_clean=dict(cleaned, **{plugin.casefold(): record})))
+                outcome.append({"plugin": plugin, "status": "UNVERIFIED", "reason": "OUTPUT_IN_OVERWRITE",
+                                **record})
+                continue
+            after = sha256(target["path"])
+            record = {"before_sha256": before, "after_sha256": after, "changed": before != after,
+                      "cleaned_at": now()}
+            write_json(receipt_path, dict(receipt, quick_auto_clean=dict(cleaned, **{plugin.casefold(): record})))
+            outcome.append({"plugin": plugin, "status": "RAN", **record})
     return outcome
 
 
@@ -5810,6 +5920,77 @@ def _go_conflict_patch(ctx, entries=None):
         return {"status": "FAILED", "reason": str(exc)}
 
 
+CHT_FILL_RECEIPT = ".modops-cht-fill.json"
+CHT_FILL_REPORTS = ("cht-fit.json", "cht-dictionary-harvested.json", "cht-fill-summary.json",
+                    "cht-todo.json")
+CHT_FILL_PARK = "parked-cht-fill"
+
+
+def _cht_fill_park(ctx):
+    backup = getattr(ctx, "backup", None)
+    return Path(backup) / CHT_FILL_PARK if backup else None
+
+
+def park_rebuilt_cht_fill(ctx, snap):
+    """A failed go restores a CHT fill it rebuilt, because the rebuild was made against the load
+    order the restore takes back. The rebuilt fill and its reports are copied under the backup
+    root first; the next fill run republishes them, instead of rebuilding, when its input
+    fingerprint equals theirs. Returns the park folder or None."""
+    import modops_translate as tr
+    park = _cht_fill_park(ctx)
+    manifest = load_json(Path(snap) / "manifest.json")
+    rec = next((r for r in manifest.get("records", []) if r.get("root") == "mods"
+                and str(r.get("rel", "")).casefold() == tr.FILL_MOD.casefold()), None)
+    folder = ctx.mo2 / "mods" / tr.FILL_MOD
+    if park is None or rec is None or not rec["exists"] or not _generator_output_current(folder):
+        return None
+    receipt = load_json(folder / CHT_FILL_RECEIPT)
+    reports = receipt.get("report_outputs")
+    reports_dir = ctx.profile_dir / "modops-translate"
+    if (not receipt.get("fingerprint") or not isinstance(reports, dict)
+            or set(reports) != set(CHT_FILL_REPORTS)
+            or any(not (reports_dir / n).is_file() or sha256(reports_dir / n) != d
+                   for n, d in reports.items())):
+        return None
+    stage = park.with_name(park.name + ".tmp")
+    for path in (stage, park):
+        if path.exists():
+            _rmtree(path)
+    (stage / "reports").mkdir(parents=True)
+    for report in CHT_FILL_REPORTS:
+        shutil.copy2(reports_dir / report, stage / "reports" / report)
+    shutil.copytree(folder, stage / "output")
+    os.replace(stage, park)
+    return park
+
+
+def _parked_cht_fill(ctx, name, schema, fingerprint):
+    """Receipt of the parked fill when it was built from exactly these inputs and is intact."""
+    park = _cht_fill_park(ctx)
+    if park is None or not park.is_dir():
+        return None
+    out = park / "output"
+    try:
+        receipt = load_json(out / CHT_FILL_RECEIPT)
+        reports = receipt.get("report_outputs")
+        if (receipt.get("schema") != schema or receipt.get("mod") != name
+                or receipt.get("fingerprint") != fingerprint
+                or not isinstance(receipt.get("plugins"), list)
+                or not isinstance(reports, dict) or set(reports) != set(CHT_FILL_REPORTS)):
+            return None
+        entries = list(out.rglob("*"))
+        if any(p.is_symlink() for p in entries):
+            return None
+        actual = {p.relative_to(out).as_posix(): sha256(p) for p in entries
+                  if p.is_file() and p.relative_to(out).as_posix() != CHT_FILL_RECEIPT}
+        if (actual != receipt.get("outputs")
+                or any(sha256(park / "reports" / n) != d for n, d in reports.items())):
+            return None
+    except (OSError, ValueError, AttributeError):
+        return None
+    return receipt
+
+
 def generate_cht_fill(ctx):
     """Build an owned translation overlay from a fill-free temporary profile view."""
     import copy
@@ -5820,10 +6001,10 @@ def generate_cht_fill(ctx):
 
     name = tr.FILL_MOD
     output = ctx.mo2 / "mods" / name
-    receipt_name = ".modops-cht-fill.json"
+    receipt_name = CHT_FILL_RECEIPT
     schema = "modops.cht-fill-receipt.v1"
     reports_dir = ctx.profile_dir / "modops-translate"
-    report_names = ("cht-fit.json", "cht-dictionary-harvested.json", "cht-fill-summary.json", "cht-todo.json")
+    report_names = CHT_FILL_REPORTS
     if reports_dir.is_symlink() or getattr(reports_dir, "is_junction", lambda: False)():
         raise ModopsError("CHT report directory must not be a link")
     if reports_dir.exists() and not reports_dir.is_dir():
@@ -6022,10 +6203,21 @@ def generate_cht_fill(ctx):
                             for p, digest in reports_expected.items()))
 
         cached = receipt.get("fingerprint") == fingerprint and intact()
+        parked = None if cached else _parked_cht_fill(ctx, name, schema, fingerprint)
         package = temp / "package"
         if cached:
             plugins = receipt["plugins"]
             candidate = output
+        elif parked is not None:
+            # A failed go rebuilt this fill from these same inputs, then restored the old one.
+            park = _cht_fill_park(ctx)
+            shutil.copytree(park / "output", package,
+                            ignore=lambda folder, names: [receipt_name]
+                            if Path(folder) == park / "output" else [])
+            reports = temp / "reports"
+            shutil.copytree(park / "reports", reports)
+            plugins = list(parked["plugins"])
+            candidate = package
         else:
             work = temp / "pipeline"
             result = tr.cht_pipeline(view, out_dir=work, dictionary_path=dictionary)
@@ -6227,7 +6419,11 @@ def generate_cht_fill(ctx):
                 else:
                     path.write_bytes(data)
             raise
-        print("[cht] " + ("current" if cached else "generated") + f": {len(plugins)} fill plugin(s)")
+        park = _cht_fill_park(ctx)
+        if park is not None and park.exists():
+            _rmtree(park)  # republished, or made stale by the fill now in place
+        print("[cht] " + ("current" if cached else "reused parked" if parked is not None
+                          else "generated") + f": {len(plugins)} fill plugin(s)")
         return {"cached": cached, "plugins": plugins}
 
 
@@ -6745,7 +6941,9 @@ def go_face_forward(ctx, entries):
     print(f"[face-forward] {result['status']}: {len(result.get('npcs', []))} NPC(s)"
           + (f"; unfixed {len(result['unfixed'])}" if result.get("unfixed") else ""))
     if result.get("changed"):
-        write_profile(ctx, entries)
+        # Face Forward is generated after the final LOOT run and the CHT fill: a fresh
+        # sort here would replace LOOT's order, change record winners and strand the fill.
+        write_profile(ctx, entries, keep_plugin_order=True)
     _report_face_forward_leftovers(ctx, result)
     return result
 
@@ -6941,21 +7139,67 @@ def _receipt_ok(folder: Path):
     return meta
 
 
+def _generator_receipt_hashes(folder: Path):
+    """(receipt name, {relative path casefolded: sha256}) of the generator receipt in folder.
+
+    The autogen/generate receipts list their files under "files", the CHT fill receipt under
+    "outputs". The first receipt present decides: (name, None) when it is unreadable or lists no
+    hash map, (None, None) when the folder holds no such receipt."""
+    import modops_conflicts
+    for name, key in ([(n, "files") for n in modops_conflicts.GENERATOR_RECEIPTS]
+                      + [(".modops-cht-fill.json", "outputs")]):
+        receipt_path = folder / name
+        if not receipt_path.is_file():
+            continue
+        try:
+            files = json.loads(receipt_path.read_text(encoding="utf-8-sig")).get(key)
+            return name, {str(k).casefold(): v for k, v in files.items()}
+        except (OSError, ValueError, AttributeError):
+            return name, None
+    return None, None
+
+
+def _generator_output_current(folder: Path):
+    """True when folder holds exactly the files its generator receipt lists, byte for byte
+    (MO2's meta.ini aside). A partial, mixed or edited output is never current."""
+    if folder.is_symlink() or not folder.is_dir():
+        return False
+    name, hashes = _generator_receipt_hashes(folder)
+    if not hashes:
+        return False
+    skip = {name.casefold(), "meta.ini"}
+    try:
+        on_disk = {p.relative_to(folder).as_posix().casefold(): p
+                   for p in folder.rglob("*") if p.is_file()}
+        on_disk = {k: p for k, p in on_disk.items() if k not in skip}
+        wanted = {k: v for k, v in hashes.items() if k not in skip}
+        return (set(on_disk) == set(wanted) and
+                all(isinstance(v, str) and sha256(on_disk[k]).casefold() == v.casefold()
+                    for k, v in wanted.items()))
+    except OSError:
+        return False
+
+
 def go_failure_keep_predicate(snap: Path):
     """Keep predicate for restore(): completed installs (valid receipt) of folders that did not
-    exist before the run, under the mods root, with their state files. Returns (predicate, kept_names)."""
+    exist before the run, under the mods root, with their state files, and new generator output
+    folders whose files match their receipt exactly. Neither is in the restored profile, so both
+    stay off. A rebuilt output is restored: it was made against the inputs the restore takes back
+    (park_rebuilt_cht_fill keeps a reusable copy of the CHT fill). Returns (predicate,
+    kept_names, kept_outputs)."""
     manifest = load_json(Path(snap) / "manifest.json")
     kept = {}
+    outputs = {}
     for i, rec in enumerate(manifest.get("records", [])):
-        if rec.get("root") != "mods" or "/" in rec["rel"] or rec["exists"]:
-            continue
-        folder = Path(manifest["roots"]["mods"]) / rec["rel"]
-        current = _receipt_ok(folder)
-        if current is None:
+        if rec.get("root") != "mods" or "/" in rec["rel"]:
             continue
         if rec["exists"]:
-            continue  # replaced folder: the old profile still enables it, so restore it
-        kept[rec["rel"].casefold()] = rec["rel"]
+            continue  # replaced install or rebuilt output: the restored profile still enables it
+        folder = Path(manifest["roots"]["mods"]) / rec["rel"]
+        if _generator_output_current(folder):
+            outputs[rec["rel"].casefold()] = rec["rel"]
+        elif _receipt_ok(folder) is not None:
+            kept[rec["rel"].casefold()] = rec["rel"]
     identities = {hashlib.sha256(k.encode("utf-8")).hexdigest()[:20] + ".json" for k in kept}
 
     def keep(rec, dest, payload):
@@ -6965,8 +7209,122 @@ def go_failure_keep_predicate(snap: Path):
         if rec["root"] != "mods":
             return False
         top = rel.split("/", 1)[0].casefold()
-        return top in kept
-    return keep, sorted(kept.values())
+        return top in kept or top in outputs
+    return keep, sorted(kept.values()), sorted(outputs.values())
+
+
+STALE_STAGING_SECONDS = 3600
+
+
+def _owner_abandoned(marker: Path, fallback: Path):
+    """The owner process recorded in marker is gone (or its pid names another process now).
+    Without a readable record (older builds, a kill while writing it) the owner counts as gone
+    once fallback has not changed for STALE_STAGING_SECONDS."""
+    try:
+        record = load_json(marker)
+    except (OSError, ValueError):
+        record = None
+    if not isinstance(record, dict):
+        try:
+            return time.time() - fallback.stat().st_mtime > STALE_STAGING_SECONDS
+        except OSError:
+            return False
+    return owner_gone(record)
+
+
+def _staging_abandoned(folder: Path):
+    """An install staging directory whose owner process is gone."""
+    return _owner_abandoned(folder / OWNER_SUFFIX, folder)
+
+
+def _return_parked_install(mods: Path, staging: Path):
+    """install_one parks the old folder as <staging>/previous before it publishes the new one.
+    A kill in between leaves the target missing: the old install goes back, so the profile
+    keeps an intact mod until the next go reinstalls it."""
+    meta = _receipt_ok(staging / "previous")
+    if meta is None:
+        return []
+    try:
+        name = simple_name(meta["name"])
+    except ModopsError:
+        return []
+    target = mods / name
+    if target.exists() or target.is_symlink():
+        return []
+    os.replace(staging / "previous", target)
+    return [f"{name}: interrupted reinstall; previous install put back"]
+
+
+def recover_interrupted_output(target: Path):
+    """Make a generator output whole again after its replacement was killed.
+
+    install_output copies the new output to <name>.modops-new and parks the previous one as
+    <name>.modops-old; PGPatcher parks it as <name>.modops-prev and runs into <name>. Neither
+    aside name is ever enabled. A target that carries its generator receipt was published; the
+    parked copy is leftover. Otherwise the target is partial or missing: the parked previous
+    output (with its own receipt) goes back, and the generator decides afresh whether to run."""
+    import modops_conflicts
+    marker = target.with_name(target.name + OWNER_SUFFIX)
+    if marker.is_file():
+        if not _owner_abandoned(marker, marker):
+            return []  # its replacement is still running in another process
+        marker.unlink(missing_ok=True)
+    actions = []
+    fresh = target.with_name(target.name + ".modops-new")
+    if fresh.is_dir() and not fresh.is_symlink():
+        _rmtree(fresh)
+        actions.append(f"{target.name}: removed unpublished output copy")
+    for suffix in (".modops-old", ".modops-prev"):
+        aside = target.with_name(target.name + suffix)
+        if not aside.is_dir() or aside.is_symlink():
+            continue
+        if target.is_dir() and any((target / name).is_file()
+                                   for name in modops_conflicts.GENERATOR_RECEIPTS):
+            _rmtree(aside)
+            actions.append(f"{target.name}: removed leftover previous output")
+            continue
+        if target.is_symlink():
+            continue  # never follow or delete through a link
+        if target.exists():
+            _rmtree(target)
+        os.replace(aside, target)
+        actions.append(f"{target.name}: interrupted output dropped; previous output restored")
+    return actions
+
+
+def recover_interrupted_go(ctx):
+    """Start of go: undo what a killed go left half done, so only the interrupted stage reruns.
+
+    Abandoned install staging (mods/.modops-stage-*) is removed; an interrupted install left its
+    target either untouched or missing, so requires_install redoes that mod alone. Interrupted
+    generator replacements are made whole by recover_interrupted_output, unless another live
+    process still owns them."""
+    mods = ctx.mo2 / "mods"
+    if not mods.is_dir():
+        return []
+    actions, bases = [], set()
+    for folder in sorted(mods.iterdir()):
+        name = folder.name
+        if folder.is_symlink():
+            continue
+        if folder.is_file() and name.endswith(OWNER_SUFFIX) and len(name) > len(OWNER_SUFFIX):
+            bases.add(name[:-len(OWNER_SUFFIX)])  # a killed run's marker without asides
+        if not folder.is_dir():
+            continue
+        if name.startswith(".modops-stage-"):
+            if _staging_abandoned(folder):
+                actions += _return_parked_install(mods, folder)
+                _rmtree(folder)
+                actions.append(f"removed abandoned install staging {name}")
+            continue
+        for suffix in (".modops-new", ".modops-old", ".modops-prev"):
+            if name.endswith(suffix) and len(name) > len(suffix):
+                bases.add(name[:-len(suffix)])
+    for base in sorted(bases):
+        actions += recover_interrupted_output(mods / base)
+    for action in actions:
+        print("[recover] " + action)
+    return actions
 
 
 def keep_generator_rewrites(rec, dest, payload):
@@ -6979,28 +7337,20 @@ def keep_generator_rewrites(rec, dest, payload):
     current bytes match the generator receipt and the snapshot copy does not; any other file,
     including a foreign edit that differs from the receipt, is restored as usual.
     """
-    import modops_conflicts
     parts = rec["rel"].split("/")
     if rec["root"] != "mods" or rec.get("directory") or len(parts) < 2:
         return False
     folder = dest.parents[len(parts) - 2]
-    for name in modops_conflicts.GENERATOR_RECEIPTS:
-        receipt_path = folder / name
-        if not receipt_path.is_file():
-            continue
-        try:
-            files = json.loads(receipt_path.read_text(encoding="utf-8-sig")).get("files")
-            hashes = {str(k).casefold(): v for k, v in files.items()}
-        except (OSError, ValueError, AttributeError):
-            return False
-        expected = hashes.get("/".join(parts[1:]).casefold())
-        if not isinstance(expected, str) or expected.casefold() == str(rec.get("sha256")).casefold():
-            return False
-        try:
-            return dest.is_file() and sha256(dest).casefold() == expected.casefold()
-        except OSError:
-            return False
-    return False
+    _, hashes = _generator_receipt_hashes(folder)
+    if hashes is None:
+        return False
+    expected = hashes.get("/".join(parts[1:]).casefold())
+    if not isinstance(expected, str) or expected.casefold() == str(rec.get("sha256")).casefold():
+        return False
+    try:
+        return dest.is_file() and sha256(dest).casefold() == expected.casefold()
+    except OSError:
+        return False
 
 
 def restore_go_failure(ctx, tuning, snap):
@@ -7018,13 +7368,22 @@ def restore_go_failure(ctx, tuning, snap):
         finally:
             try:
                 try:
-                    keep, kept_names = go_failure_keep_predicate(snap)
+                    keep, kept_names, kept_outputs = go_failure_keep_predicate(snap)
                 except Exception:
-                    keep, kept_names = None, []  # unreadable manifest: restore() reports it
+                    keep, kept_names, kept_outputs = None, [], []  # unreadable manifest: restore() reports it
+                try:
+                    if park_rebuilt_cht_fill(ctx, snap):
+                        safe_go_failure_notice("[restore] parked the rebuilt CHT fill; the next go "
+                                               "reuses it if its inputs are unchanged")
+                except Exception as exc:
+                    safe_go_failure_notice(f"[restore] CHT fill not parked: {type(exc).__name__}")
                 restore(snap, keep=keep)
                 if kept_names:
                     safe_go_failure_notice(f"[restore] kept {len(kept_names)} completed new mod installs "
                                            "(not enabled); next go continues from them")
+                if kept_outputs:
+                    safe_go_failure_notice(f"[restore] kept {len(kept_outputs)} generator outputs that "
+                                           "match their receipts: " + ", ".join(kept_outputs))
             finally:
                 # MCM adoption stores the former overwrite INI inside the
                 # same go snapshot; restore it after ordinary mod rollback.
@@ -7097,54 +7456,6 @@ def run_texture_qa(ctx, entries, *, changed_mods=()):
         return report
 
 
-def _go_process_start(pid):
-    """Return Windows process creation FILETIME, None when gone, or unknown.
-
-    Never call os.kill(pid, 0) on Windows: the OS signal backend may terminate
-    the target instead of merely probing its existence.
-    """
-    if type(pid) is not int or pid < 1:
-        return "unknown"
-    if os.name == "nt":
-        from ctypes import wintypes
-        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
-        kernel.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
-        kernel.OpenProcess.restype = wintypes.HANDLE
-        handle = kernel.OpenProcess(0x1000, False, pid)
-        if not handle:
-            return None if ctypes.get_last_error() in (87, 1168) else "unknown"
-        try:
-            created, exited, kernel_time, user_time = (wintypes.FILETIME(),
-                wintypes.FILETIME(), wintypes.FILETIME(), wintypes.FILETIME())
-            kernel.GetProcessTimes.argtypes = [wintypes.HANDLE,
-                ctypes.POINTER(wintypes.FILETIME), ctypes.POINTER(wintypes.FILETIME),
-                ctypes.POINTER(wintypes.FILETIME), ctypes.POINTER(wintypes.FILETIME)]
-            kernel.GetProcessTimes.restype = wintypes.BOOL
-            kernel.GetExitCodeProcess.argtypes = [wintypes.HANDLE,
-                                                  ctypes.POINTER(wintypes.DWORD)]
-            kernel.GetExitCodeProcess.restype = wintypes.BOOL
-            status = wintypes.DWORD()
-            if (not kernel.GetExitCodeProcess(handle, ctypes.byref(status)) or
-                    not kernel.GetProcessTimes(handle, ctypes.byref(created),
-                        ctypes.byref(exited), ctypes.byref(kernel_time),
-                        ctypes.byref(user_time))):
-                return "unknown"
-            if status.value != 259:  # STILL_ACTIVE
-                return None
-            return (created.dwHighDateTime << 32) | created.dwLowDateTime
-        finally:
-            kernel.CloseHandle.argtypes = [wintypes.HANDLE]
-            kernel.CloseHandle(handle)
-    # POSIX test/runtime fallback: /proc stat field 22 is process start time.
-    try:
-        raw = (Path("/proc") / str(pid) / "stat").read_text(encoding="ascii")
-        return int(raw.rsplit(")", 1)[1].split()[19])
-    except FileNotFoundError:
-        return None
-    except (OSError, ValueError, IndexError):
-        return "unknown"
-
-
 def _go_lock_paths(ctx):
     """Stable OS-lock path, outside the profile snapshot/restore boundary."""
     stem = hashlib.sha256(ctx.profile.casefold().encode("utf-8")).hexdigest()[:20]
@@ -7193,7 +7504,7 @@ def _exclusive_go_profile(run):
             try:
                 write_json(info, {
                     "pid": os.getpid(),
-                    "process_start": _go_process_start(os.getpid()),
+                    "process_start": process_start(os.getpid()),
                     "started_utc": now()})
             except (OSError, ValueError, TypeError):
                 safe_go_failure_notice("[go] warning: optional lock metadata unavailable")
@@ -7600,6 +7911,7 @@ def run_go(args):
     enforce_install_budget(ctx, entries)  # fail before snapshots/acquisition/profile writes
     initialize_go_profile_marker(ctx)
     require_owned_profile(ctx)
+    recover_interrupted_go(ctx)  # a killed go: only its interrupted stage runs again
     ctx._go_report_writable = not ctx.acquire_only
     if not ctx.acquire_only:
         require_job_breakaway()
@@ -8089,6 +8401,7 @@ def run_go(args):
     require_generator_ownership(ctx)
     require_valid_load_order(ctx)
     go_refcount_report(ctx)  # E12: report only, order is final here
+    go_deleted_records_gate(ctx)  # F11: a winning deleted navmesh fails go before the seal
     if synthesis_order_hash and sha256(ctx.profile_dir / "plugins.txt") != synthesis_order_hash:
         raise ModopsError("plugin activation changed after Synthesis; rerun go to rebuild before QA")
     refresh_grass(generate=True)
