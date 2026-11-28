@@ -4406,13 +4406,13 @@ def go_refcount_report(ctx):
 
 
 def go_deleted_records_gate(ctx):
-    """F11 after the order is final, before the prelaunch seal (and again after a post-LOD rebuild,
-    before the final seal): deleted NAVM/REFR/ACHR/PGRE of the active load order
+    """F11 after the order is final, before the final seal (and again after a post-LOD rebuild):
+    deleted NAVM/REFR/ACHR/PGRE of the active load order
     (modops_deleted_records, cached by plugin and load-order hash).
 
     Writes modops-deleted-records.json. Only a FAIL (a winning deleted navmesh outside the
     official game plugins) stops go; WARN is reported; UNVERIFIED is reported and refuses the
-    fastpath seal (modops_fastpath.seal)."""
+    fastpath seal (modops_fastpath.final_seal)."""
     if ctx.dry or not ctx.profile_dir.is_dir():
         return None
     import modops_deleted_records
@@ -4639,13 +4639,7 @@ def post_lod_final_verify(ctx, args, entries, capacity_fn):
         except (OSError, ValueError, TypeError) as exc:
             print("[lod] could not mark the gates FAIL: " + type(exc).__name__)
     if outcome == 0:
-        autogen.clear_pending_lod(ctx)
-        try:
-            from modops_fastpath import seal as fastpath_seal
-            fastpath_seal(ctx, entries, source="go-prelaunch-and-world-verified",
-                         pipeline_started=getattr(ctx, "_go_started", None))
-        except (OSError, ValueError, TypeError) as exc:
-            print("[fastpath] final verify receipt refused: " + type(exc).__name__)
+        autogen.clear_pending_lod(ctx)  # the fastpath seal follows the done report (go_final_seal)
     return outcome
 
 
@@ -8180,7 +8174,7 @@ def run_go(args):
     enforce_install_budget(ctx, entries)
     if ctx.acquire_only:
         return run_acquire_only_inventory(ctx, entries, wait_seconds=args.wait_seconds)
-    from modops_fastpath import current as fastpath_current, seal as fastpath_seal
+    from modops_fastpath import current as fastpath_current
     # A LOD chain generated after the previous verify is enabled by this go's profile write and
     # loaded into ctx._autogen_fresh, so a crash or failed save-check rolls it back. It always
     # takes the full path: the fast path never rewrites the profile.
@@ -8209,15 +8203,13 @@ def run_go(args):
             from modops_fastpath import compared_summary
             compared = compared_summary(ctx)
             outcome = run_one_game_stage(ctx, args, entries)
-            if outcome == 0:
-                try:
-                    fastpath_seal(ctx, entries)
-                except (OSError, ValueError, TypeError) as exc:
-                    print("[fastpath] receipt refresh refused: " + type(exc).__name__)
             outcome = e3_last_step(ctx, outcome)
             final_english_report(ctx)  # E7
             go_second_go_marker(ctx, compared, rebuilt=[], outcome=outcome)
-            return critical_outcome(go_done_report(ctx, pipeline_started=pipeline_started), outcome)
+            done = go_done_report(ctx, pipeline_started=pipeline_started)
+            outcome = critical_outcome(done, outcome)
+            go_final_seal(ctx, entries, outcome, done)  # F13: the refresh keeps the stored start
+            return outcome
         if open_gates:
             print("[fastpath] critical gate open (" + ", ".join(r["id"] for r in open_gates) +
                   "): full prelaunch pipeline required")
@@ -8637,23 +8629,12 @@ def run_go(args):
     if synthesis_order_hash and sha256(ctx.profile_dir / "plugins.txt") != synthesis_order_hash:
         raise ModopsError("plugin activation changed after Synthesis; rerun go to rebuild before QA")
     go_texture_refresh(ctx, entries)  # F2: the purple gate judges the report after the generators
-    # F2: after the last report a critical row reads, before grass, the prelaunch seal and the
-    # game. Outside the restore block: finished work stays for the next go.
+    # F2: after the last report a critical row reads, before grass and the game. Outside the restore block: finished work stays for the next go.
     require_critical_gates(ctx)
     refresh_grass(generate=True)
-    # The installation pipeline has already cleared capacity, DLL, plugin,
-    # MCM, dependencies and compatibility gates. Certify THAT phase now,
-    # regardless of whether the independent game/world/UI phase later passes.
-    # This receipt never asserts a game PASS and is only re-used after fresh
-    # hash and safety gates in the next go.
-    if ctx._go_report["mode"] == "VERIFY":
-        try:
-            from modops_fastpath import seal as fastpath_seal
-            fastpath_seal(ctx, entries, source="go-prelaunch-completed",
-                         pipeline_started=getattr(ctx, "_go_started", None))
-            print("[fastpath] SHA-256 prelaunch receipt sealed (world not yet certified)")
-        except (OSError, ValueError, TypeError) as exc:
-            print("[fastpath] prelaunch seal refused: " + type(exc).__name__)
+    # F13: no prelaunch seal; go_final_seal writes the only receipt, after the post-LOD checks,
+    # the final VERIFY and the done report. This receipt never asserts a save PASS and is only
+    # re-used after fresh hash and safety gates in the next go.
     # Single SKSE request in all go modes. Once QA starts, no regeneration,
     # soak, recovery retry or plain-profile final boot can change the inputs.
     fill_folder = ctx.mo2 / "mods" / "ModOps - CHT Fill"
@@ -8668,12 +8649,6 @@ def run_go(args):
         return 1
     lod_result = grass_result = None
     if outcome == 0 and ctx._go_report["mode"] == "VERIFY":
-        try:
-            from modops_fastpath import seal as fastpath_seal
-            fastpath_seal(ctx, entries, source="go-prelaunch-and-world-verified",
-                         pipeline_started=getattr(ctx, "_go_started", None))
-        except (OSError, ValueError, TypeError) as exc:
-            print("[fastpath] successful run, receipt refresh refused: " + type(exc).__name__)
         grass_result = _post_verify_grass(ctx, scale, grass_precache)
         if grass_result.get("status") in ("DONE", "FAILED"):
             refresh_grass()
@@ -8705,7 +8680,10 @@ def run_go(args):
         outcome = finish_after_lod(ctx, args, entries, outcome, lod_result, grass_result, capacity)
         outcome = e3_last_step(ctx, outcome)  # E3: the last VERIFY step
         final_english_report(ctx)  # E7: report only; the done report gates on it
-        outcome = critical_outcome(go_done_report(ctx), outcome)  # E9 + F2: the very last step
+        done = go_done_report(ctx)
+        outcome = critical_outcome(done, outcome)  # E9 + F2
+        go_final_seal(ctx, entries, outcome, done, source="go-prelaunch-and-world-verified",
+                      pipeline_started=getattr(ctx, "_go_started", None))  # F13: the very last step
     return outcome
 
 
@@ -8734,6 +8712,19 @@ def require_critical_gates(ctx, *, pipeline_started=None):
     failures = critical_gate_failures(ctx, pipeline_started=pipeline_started, warn=True)
     if failures:
         raise ModopsError("critical gate FAIL, game not launched: " + _critical_text(failures))
+
+
+def go_final_seal(ctx, entries, outcome, done, **kwargs):
+    """F13: the fastpath seal of a VERIFY go, after the done report and every post-LOD check and the
+    final VERIFY (modops_fastpath.final_blockers); a refused seal never fails go."""
+    if ctx.dry:
+        return None
+    from modops_fastpath import final_seal
+    try:
+        return final_seal(ctx, entries, outcome, done, **kwargs)
+    except (OSError, ValueError, TypeError) as exc:
+        print("[fastpath] final seal refused: " + type(exc).__name__)
+        return None
 
 
 def critical_outcome(report, outcome):

@@ -169,13 +169,14 @@ class WinnerTests(DeletedRecordsBase):
         self.ctx.game = self.base / "game"
         self.order("Base.esm")
         self.assertEqual("PASS", modops.go_deleted_records_gate(self.ctx)["status"])
-        receipt = modops_fastpath.seal(self.ctx, [])
+        self.ctx._go_report = {"result": "VERIFY_PASS"}
+        done = {"rows": [{"id": "lod", "status": "DONE"}]}
+        receipt = modops_fastpath.final_seal(self.ctx, [], 0, done)
         self.assertTrue(receipt.is_file())
         self.write("Bad.esp", b"not a plugin")
         self.order("Base.esm", "Bad.esp")
         self.assertEqual("UNVERIFIED", modops.go_deleted_records_gate(self.ctx)["status"])
-        with self.assertRaisesRegex(ValueError, "DELETED_RECORDS_UNVERIFIED"):
-            modops_fastpath.seal(self.ctx, [])
+        self.assertIsNone(modops_fastpath.final_seal(self.ctx, [], 0, done))
         self.assertFalse(receipt.exists())
 
 

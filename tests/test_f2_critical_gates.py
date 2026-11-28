@@ -10,6 +10,7 @@ TOOLS = Path(__file__).resolve().parents[1] / "tools"
 sys.path.insert(0, str(TOOLS))
 import modops  # noqa: E402
 import modops_done  # noqa: E402
+import modops_fastpath  # noqa: E402
 import test_e9_done_report as e9  # noqa: E402
 import test_s1h_idempotence as s1h  # noqa: E402
 
@@ -249,7 +250,8 @@ class GoPathWithGatesEnabled(s1h.GoIdempotenceTests):
         stage.assert_not_called()
 
     def test_open_gate_blocks_the_fast_path_and_the_fast_path_exit_follows_the_done_report(self):
-        first, _ = self.go_with([])  # gates neutral: the first go completes and seals the receipt
+        # gates neutral: the first go completes and seals the receipt (F13 blockers: test_f13_*)
+        first, _ = self.go_with([mock.patch("modops_fastpath.final_blockers", lambda *a: [])])
         self.assertEqual(0, first)
         stage = mock.Mock(return_value=0)
         code, output = self.go_with(self.real_gates(self.OPEN) + [
@@ -264,6 +266,7 @@ class GoPathWithGatesEnabled(s1h.GoIdempotenceTests):
             mock.patch.object(modops, "go_done_report", lambda *a, **k: open_report)])
         self.assertIn("SHA-256 receipt current", output)  # the shortcut was taken
         self.assertEqual(1, code)
+        self.assertFalse((self.ctx.profile_dir / modops_fastpath.RECEIPT).exists())  # the old seal is removed
 
 
 if __name__ == "__main__":

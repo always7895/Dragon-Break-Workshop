@@ -110,7 +110,7 @@ class E1FinalVerify(TempCase):
     def test_generated_lod_rebuilds_the_tail_in_order_without_a_second_lod(self):
         _result, calls, _b, _c = self.run_tail({"status": "CURRENT", "pending": ["x"]})
         order = [c for c in calls if c in ("gates", "patch", "fill", "face", "deleted", "verify", "seal")]
-        self.assertEqual(["gates", "patch", "fill", "face", "gates", "deleted", "verify", "seal"], order)
+        self.assertEqual(["gates", "patch", "fill", "face", "gates", "deleted", "verify"], order)  # F13: sealed later
 
     def test_deleted_navmesh_in_the_post_lod_set_stops_before_verify_and_seal(self):
         result, calls, _b, ctx = self.run_tail({"status": "CURRENT", "pending": ["x"]},

@@ -15,7 +15,9 @@ SCHEMA = "modops.go-fastpath.v2"
 RECEIPT = "modops-go-fastpath.json"
 OUTPUT_FILES = ("modlist.txt", "plugins.txt", "Skyrim.ini", "SkyrimPrefs.ini",
                 "modops-loot.json", "modops-capacity.json", "modops-baseline.json",
-                "modops-compat.json", "modops-skse-scan.json", "modops-cht-priority.json")
+                "modops-compat.json", "modops-skse-scan.json", "modops-cht-priority.json",
+                # F13: LOD and grass receipts; a regenerated chain or changed gates is a cache miss
+                "modops-lod-auto.json", "modops-lod-gates.json", "modops-grass-auto.json")
 CONFIG_FILES = ("modlist-catalog.json", "modops-rules.json",
                 "cht-dictionary.json", "mcm-presets.json", "local-settings.json",
                 "cht-owner-terms.json", "cht-japanese-source.json", "cht-glossary-overrides.json",
@@ -65,9 +67,10 @@ def watched(ctx, entries):
     mod_dir = ctx.mo2 / "mods"
     selected = {e["name"].casefold() for e in entries}
     members = sorted(p.name.casefold() for p in mod_dir.iterdir() if p.is_dir())
+    from modops_done import _grass_cache_status  # F13: live grass cache status is a seal input
     metadata = {"selected": sorted(selected), "members": members,
                 "game_runtime": str(ctx.game / "SkyrimSE.exe"),
-                "profile": str(ctx.profile_dir)}
+                "profile": str(ctx.profile_dir), "grass_cache": _grass_cache_status(ctx)}
     for e in entries:
         folder = mod_dir / e["name"]
         if not folder.is_dir() or folder.is_symlink():
@@ -157,26 +160,13 @@ def compared_summary(ctx):
 DELETED_RECORDS_REPORT = "modops-deleted-records.json"  # modops_deleted_records.REPORT (F11)
 
 
-def _deleted_records_unverified(ctx):
-    try:
-        data = json.loads((ctx.profile_dir / DELETED_RECORDS_REPORT).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return False  # no F11 report (dry or older go): nothing claimed either way
-    return isinstance(data, dict) and data.get("status") == "UNVERIFIED"
-
-
 def seal(ctx, entries, *, source="go-prelaunch", evidence_hashes=None, pipeline_started=None):
     """Certify only successful prelaunch invariants, NEVER world QA or save PASS.
 
     A live game failure never invalidates a hash-proven completed install.
     Subsequent go MUST rerun its process/crash/dialog/world/save gates.
-    An UNVERIFIED deleted-records scan (F11) refuses the seal and drops any older receipt,
-    so the next go reruns the full pipeline and the scan instead of fast-pathing past it.
     """
     path = _receipt(ctx)
-    if _deleted_records_unverified(ctx):
-        path.unlink(missing_ok=True)
-        raise ValueError("DELETED_RECORDS_UNVERIFIED")
     proof = {"schema": SCHEMA, "prelaunch_complete": True,
              "source": source, "manifest": manifest(ctx, entries)}
     # Start of the full go that ran the pipeline; a fastpath refresh keeps the stored value.
@@ -197,3 +187,44 @@ def seal(ctx, entries, *, source="go-prelaunch", evidence_hashes=None, pipeline_
     finally:
         temp.unlink(missing_ok=True)
     return path
+
+
+def _report_status(ctx, name):
+    try:
+        data = json.loads((ctx.profile_dir / name).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data.get("status") if isinstance(data, dict) else None
+
+
+def final_blockers(ctx, outcome, done):
+    """F13: why the final seal must not be written. Reuses the existing verdicts: the done report's
+    F2 critical rows and its `lod` row (chain, fingerprint and post-LOD gates), the F11 report and
+    the VERIFY result."""
+    from modops_done import critical_open
+    why = []
+    result = (getattr(ctx, "_go_report", None) or {}).get("result")
+    if outcome != 0 or result != "VERIFY_PASS":
+        why.append(f"VERIFY outcome {outcome}, result {result}")
+    if not isinstance(done, dict) or not done.get("rows"):
+        why.append("done report missing")
+    else:
+        why += [f"critical row {r.get('id')} {r.get('status')}" for r in critical_open(done)]
+        lod = [r.get("status") for r in done["rows"] if r.get("id") == "lod"]
+        if lod != ["DONE"]:
+            why.append(f"lod row {lod[0] if lod else 'missing'}")
+    status = _report_status(ctx, DELETED_RECORDS_REPORT)
+    if status not in ("PASS", "WARN"):
+        why.append(f"{DELETED_RECORDS_REPORT} {status or 'missing'}")
+    return why
+
+
+def final_seal(ctx, entries, outcome, done, **kwargs):
+    """F13: the only seal of a VERIFY go, called after the done report. Any blocker leaves no seal
+    and removes a stale one, so the next go reruns the full pipeline."""
+    why = final_blockers(ctx, outcome, done)
+    if why:
+        _receipt(ctx).unlink(missing_ok=True)
+        print("[fastpath] no seal: " + "; ".join(why))
+        return None
+    return seal(ctx, entries, **kwargs)
