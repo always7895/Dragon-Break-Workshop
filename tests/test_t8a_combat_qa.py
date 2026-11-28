@@ -39,6 +39,7 @@ class World:
                       right_is_sword=True, right_empty=False, face_loaded=False, face_distance=0.0,
                       face_camera=False, perf_frames=0)
         self.last_input = None
+        self.aimed = False   # the engaged dummy circles: only a swing right after face_dummy can hit
         if "lock_unknown" in self.fail:
             self.s["tdm_lock_known"] = False
 
@@ -82,6 +83,7 @@ class World:
         elif command.startswith("face_") and command != "face_end":
             ok = "face" not in self.fail
             s.update(face_loaded=ok, face_camera=ok, first_person=ok, third_person=not ok, face_distance=90.0)
+            self.aimed = ok
         elif command == "face_end":
             s.update(face_camera=False, first_person=False, third_person=True)
         elif command == "combat_remove":
@@ -117,6 +119,7 @@ class World:
             if "lock" not in self.fail:
                 s["tdm_target_lock"] = not s["tdm_target_lock"]
             return
+        aimed, self.aimed = self.aimed, False
         s["attack_state"] = 2 if "no_attack_state" not in self.fail else 0
         if during:
             during()
@@ -124,14 +127,14 @@ class World:
         if ms >= 1000:
             if "power" not in self.fail:
                 s["dummy_staggered"] = True
-        elif "light" not in self.fail:
+        elif "light" not in self.fail and aimed:
             s["dummy_health"] = max(0.0, s["dummy_health"] - 8.0)
             if s["dummy_health"] <= 1.0 + (0.0 if "kill" not in self.fail else -1) and s["dummy_health"] < 1.5 \
                     and "kill" not in self.fail:
                 s["dummy_dead"] = True
             if s["dummy_health"] <= 0 and "kill" not in self.fail:
                 s["dummy_dead"] = True
-        if s["dummy_health"] <= 1.0 and "kill" not in self.fail:
+        if aimed and s["dummy_health"] <= 1.0 and "kill" not in self.fail:
             s["dummy_dead"] = True
 
 
@@ -185,6 +188,15 @@ class CombatGroupTests(unittest.TestCase):
                 self.assertEqual("UNVERIFIED", result["status"])
                 self.assertFalse(world.s["dummy_present"] or world.s["horse_present"])
                 self.assertTrue(world.s["third_person"])
+
+    def test_swings_aim_at_the_dummy_first_and_never_pass_without_a_hit(self):
+        result, world, _ = run()
+        row = rows(result)["light_attack"]
+        self.assertEqual(("PASS", 140.0), (row["status"], row["dummy_distance"]))
+        result, _, _ = run(face=True)    # cannot face the dummy: unverified, not a pass
+        row = rows(result)["light_attack"]
+        self.assertEqual("UNVERIFIED", row["status"])
+        self.assertIn("DUMMY_AIM_UNVERIFIED", row["reason"])
 
     def test_shout_row_passes_only_on_real_cast_evidence(self):
         result, _, _ = run()

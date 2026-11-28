@@ -169,6 +169,15 @@ def run_combat(sender, native, capture, *, health_check, window_state,
         sender.button("left", hold_ms, during=during, first_ms=first_ms)
         return samples
 
+    def aim_at_dummy():
+        """Stand in melee reach facing the dummy, camera back in third person. The engaged dummy circles
+        the player; a swing made facing away cannot hit (L1 run 4: three swings, health 35 -> 35)."""
+        reply, ok = until(face_framed, FACE_LOADED_WAIT_S, command="face_dummy", interval=0.4, must_ok=False)
+        ask("face_end")
+        back, third = until(lambda s: s.get("third_person") is True, 3.0)
+        if not (ok and third):
+            raise RuntimeError("DUMMY_AIM_UNVERIFIED")
+
     def frame(label):
         checked()
         shot = capture("combat-" + label)
@@ -201,12 +210,13 @@ def run_combat(sender, native, capture, *, health_check, window_state,
         reply, ok = until(lambda s: s.get("shout_equipped") is True, 4.0, command="shout", must_ok=False)
         return verdict(ok, "SHOUT_UNLOCKED_AND_EQUIPPED", "SHOUT_NOT_EQUIPPED")
 
+    def face_framed(s):
+        return (s.get("ok") is True and s.get("face_loaded") is True and s.get("face_camera") is True
+                and s.get("first_person") is True and _num(s.get("face_distance")) and s["face_distance"] <= 160.0)
+
     def face(name, command):
         """Frame a face and photograph it; judged later by vision."""
-        reply, ok = until(lambda s: s.get("ok") is True and s.get("face_loaded") is True
-                          and s.get("face_camera") is True and s.get("first_person") is True
-                          and _num(s.get("face_distance")) and s["face_distance"] <= 160.0,
-                          FACE_LOADED_WAIT_S, command=command, interval=0.4, must_ok=False)
+        reply, ok = until(face_framed, FACE_LOADED_WAIT_S, command=command, interval=0.4, must_ok=False)
         path = frame("face-" + name) if ok else None
         after = ask(command, must_ok=False) if ok else reply
         still = bool(ok and after.get("ok") is True and _num(after.get("face_distance"))
@@ -238,6 +248,7 @@ def run_combat(sender, native, capture, *, health_check, window_state,
         samples = []
         reply = before
         for _ in range(3):
+            aim_at_dummy()
             settle_for_input()
             samples += swing()
             reply, hit = until(lambda s: _num(s.get("dummy_health")) and s["dummy_health"] < health0 - 0.01
@@ -246,7 +257,8 @@ def run_combat(sender, native, capture, *, health_check, window_state,
                 break
         passed = bool(_num(reply.get("dummy_health")) and reply["dummy_health"] < health0 - 0.01)
         return verdict(passed, "LIGHT_ATTACK_TARGET_HEALTH_DROPPED", "LIGHT_ATTACK_NO_HEALTH_DROP",
-                       health_before=health0, health_after=reply.get("dummy_health"), attack_states=samples)
+                       health_before=health0, health_after=reply.get("dummy_health"), attack_states=samples,
+                       dummy_distance=reply.get("dummy_distance"))
 
     def power_attack():
         need_dummy()
@@ -372,6 +384,7 @@ def run_combat(sender, native, capture, *, health_check, window_state,
             raise RuntimeError("DUMMY_ONE_HEALTH_UNVERIFIED")
         reply = low
         for _ in range(5):
+            aim_at_dummy()
             settle_for_input()
             swing()
             reply, dead = until(lambda s: s.get("dummy_dead") is True, 2.0)
