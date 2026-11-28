@@ -76,8 +76,9 @@ STEPS = ("tools", "plan", "disk-preflight", "acquire", "install", "sort",
          "generate", "grass", "localize", "cht", "synthesis", "xedit-check", "baseline", "verify")
 DOWNLOAD_SUFFIXES = {".zip", ".7z", ".rar"}
 # Archive cache kept on a non-system drive so a Windows reinstall needs no
-# repeat Nexus clicks. "off" disables it; existing cache files are never edited.
-DEFAULT_DOWNLOAD_CACHE = Path("E:/DBW-Cache")
+# repeat Nexus clicks: <drive of the MO2 root>\DBW-Cache unless local-settings
+# download_cache_dir says otherwise. "off" disables it; existing cache files are never edited.
+DOWNLOAD_CACHE_NAME = "DBW-Cache"
 CACHE_DISABLED = frozenset(("off", "none", "false", "0", "disabled"))
 CACHE_INDEX = "dbw-cache-index.json"
 QUARANTINE_DIR = ".dbw-quarantine"
@@ -258,24 +259,36 @@ def check_download_cache_paths(ctx):
             raise ModopsError("download_cache_dir overlaps writable " + label)
 
 
-def default_download_cache():
-    """E:/DBW-Cache only when drive E: exists and is not the Windows system drive."""
+def default_mo2_root():
+    """The portable MO2 that bootstrap installs beside the toolkit (modops_bootstrap discover)."""
+    return ROOT / "MO2"
+
+
+def read_local_settings():
+    """config/local-settings.json (or MODOPS_LOCAL_SETTINGS) as a dict; {} when absent."""
+    path = Path(os.environ.get("MODOPS_LOCAL_SETTINGS", ROOT / "config" / "local-settings.json"))
+    return load_json(path) if path.is_file() else {}
+
+
+def default_download_cache(mo2):
+    """<drive of mo2>\\DBW-Cache when that drive exists and is not the Windows system drive."""
     if os.name != "nt":
         return None
-    drive = DEFAULT_DOWNLOAD_CACHE.drive
+    drive = Path(os.path.abspath(mo2)).drive
     system = (os.environ.get("SystemDrive") or "C:").rstrip("\\/")
-    if drive.casefold() == system.casefold() or not Path(drive + "\\").is_dir():
+    if (not drive or drive.startswith("\\\\") or drive.casefold() == system.casefold()
+            or not Path(drive + "\\").is_dir()):
         return None
-    return DEFAULT_DOWNLOAD_CACHE
+    return Path(drive + "\\") / DOWNLOAD_CACHE_NAME
 
 
 class Context:
     def __init__(self, args):
-        settings_path = Path(os.environ.get("MODOPS_LOCAL_SETTINGS", ROOT / "config" / "local-settings.json"))
-        settings = load_json(settings_path) if settings_path.is_file() else {}
+        settings = read_local_settings()
         self.local_settings = settings  # Shared with go's optional save/reload check.
         self.browser = config_value("browser", "MODOPS_BROWSER", settings)
-        self.mo2 = Path(args.mo2 or config_value("mo2_root", "MODOPS_MO2_ROOT", settings, r"E:\Modding\Skyrim\MO2"))
+        self.mo2 = Path(args.mo2 or config_value("mo2_root", "MODOPS_MO2_ROOT", settings,
+                                                 str(default_mo2_root())))
         game_data = config_value("game_data", "MODOPS_GAME_DATA", settings)
         game_root = args.game_root or config_value("game_root", "MODOPS_GAME_ROOT", settings)
         self.game = Path(game_root) if game_root else (Path(game_data).parent if game_data else None)
@@ -294,7 +307,7 @@ class Context:
         elif cache_dir:
             self.download_cache = Path(cache_dir)
         else:
-            self.download_cache = default_download_cache()
+            self.download_cache = default_download_cache(self.mo2)
             try:
                 check_download_cache_paths(self)
             except ModopsError:

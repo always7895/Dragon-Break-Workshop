@@ -1,7 +1,8 @@
 ﻿# PowerShell 5.1; deterministic VERIFY-only ModOpsQACoc build (LF, UTF-8 BOM).
 # All downloads are pinned and validated; never uses a floating branch or latest.
 param(
-    [string] $CacheRoot = 'D:/AI/temp/qa_coc_deps',
+    # Pinned dependency cache shared with tools/first_run/build-offline.ps1.
+    [string] $CacheRoot = (Join-Path $env:LOCALAPPDATA 'DragonBreak\qa_coc_deps'),
     [string] $BuildRoot = ''
 )
 

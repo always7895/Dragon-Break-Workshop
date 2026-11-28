@@ -235,7 +235,7 @@ namespace DragonBreak { internal static class Program {
             return Tags.TryGetValue(tag, out stage) ? stage : -1;
         }
     } internal sealed class LauncherSettings {
-        internal string Profile = "ModOps-Main"; internal string Mo2Root = @"E:\Modding\Skyrim\MO2";
+        internal string Profile = "ModOps-Main"; internal string Mo2Root = Path.Combine(ServiceOptions.AppRoot, "MO2");
         internal string GameData = ""; internal string BackupDir = ""; internal string Language = "zh";
         internal bool Play; internal int Size = 1000; internal bool ServiceAutostart = true;
         internal ServiceOptions Service = new ServiceOptions(); internal static string UserFile {
@@ -254,7 +254,7 @@ namespace DragonBreak { internal static class Program {
                 if (File.Exists(oldSettings)) ui = JsonStore.Read(oldSettings); // read-only migration
             }
             s.Service = ServiceOptions.Read(local); s.ServiceAutostart = StartupTask.Preferred(local);
-            s.Mo2Root = Value(local, "mo2_root", s.Mo2Root);
+            s.Mo2Root = Value(local, "mo2_root", Path.Combine(root, "MO2"));
             s.BackupDir = Value(local, "backup_dir", ""); s.GameData = Value(local, "game_data", "");
             if (String.IsNullOrWhiteSpace(s.GameData)) { string gameRoot = Value(local, "game_root", "");
                 if (!String.IsNullOrWhiteSpace(gameRoot)) s.GameData = Path.Combine(gameRoot, "Data"); }
@@ -379,7 +379,7 @@ internal static class SelfTest { internal static int Run() {
                       t.ArchiveTotal == 671 && t.Total == 1057, "Nexus vs plan totals");
                 t.Feed("[acquire] identified 670/671 Nexus archives by MD5");
                 Check(t.MissingNexus, "real missing report");
-                t.Feed("[acquire] opening E:\\\\Modding\\\\Skyrim\\\\MO2\\\\downloads\\\\modops-nexus-click.html; click each file, go continues automatically");
+                t.Feed("[acquire] opening C:\\\\DBW\\\\MO2\\\\downloads\\\\modops-nexus-click.html; click each file, go continues automatically");
                 Check(t.MissingNexus, "real click-page report");
                 t.Feed("\uFEFF[install] existing Already Installed");
                 Check(t.Active == 2 && t.InstalledCount == 1 && t.MissingNexus,
@@ -426,7 +426,7 @@ internal static class SelfTest { internal static int Run() {
                 JsonStore.Write(config, new Dictionary<string, object> {
                     {"unknown_key","preserved"}, {"game_root", @"C:\Test\Game"} });
                 var s = LauncherSettings.Load(tmp, ui);
-                Check(s.Profile == "ModOps-Main" && s.Language == "zh", "defaults");
+                Check(s.Profile == "ModOps-Main" && s.Language == "zh" && s.Mo2Root == Path.Combine(tmp, "MO2"), "defaults");
                 s.Profile = "Safe Profile"; s.Mo2Root = @"D:\Test\MO2";
                 s.GameData = @"C:\Test\Game\Data"; s.BackupDir = @"D:\Test\Backups";
                 s.Language = "en"; s.Play = true; s.Size = 1500;

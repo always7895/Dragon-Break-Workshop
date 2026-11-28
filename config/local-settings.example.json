@@ -1,13 +1,20 @@
 {
-  "mo2_root": "E:\\Modding\\Skyrim\\MO2",
-  "game_root": "REPLACE_WITH_GAME_INSTALL_FOLDER",
-  "backup_dir": "REPLACE_WITH_BACKUP_FOLDER",
-  "tools_dir": "REPLACE_WITH_PORTABLE_TOOL_FOLDER",
-  "downloads_dir": "E:\\Modding\\Skyrim\\MO2\\downloads",
-  "ini_dir": "REPLACE_WITH_MY_GAMES_SKYRIM_FOLDER",
+  "_notes": {
+    "about": "Copy to config/local-settings.json only to override a default. Every key is optional; a missing key uses the derivation noted here. JSON has no comments, so these notes are data that every reader ignores.",
+    "mo2_root": "Absolute path. Default: <toolkit folder>\\MO2, the portable MO2 that Start (bootstrap) installs.",
+    "game_root": "Absolute path of the Skyrim Special Edition folder. Default: found in the Steam library folders by Start, which then records it here.",
+    "game_data": "Alternative to game_root: <game folder>\\Data.",
+    "backup_dir": "Absolute path. Default: <toolkit folder>\\Backups after Start; otherwise <parent of mo2_root>\\ModOps-Backups.",
+    "tools_dir": "Absolute path. Default: <parent of mo2_root>\\ModOps-Tools.",
+    "downloads_dir": "Absolute path. Default: <mo2_root>\\downloads.",
+    "download_cache_dir": "Absolute path, or \"off\". Default: <drive of mo2_root>\\DBW-Cache when that drive is not the Windows system drive; otherwise no cache.",
+    "ini_dir": "Absolute path. Default: <Documents>\\My Games\\Skyrim Special Edition.",
+    "runner_dir": "Run-log folder that lean trims. Default: service.queue when set; otherwise the launcher default queue for the default mo2_root only.",
+    "studio_root": "Folder holding the System One `studio` package for the optional live advisor. Default: none (the package must be importable).",
+    "service.queue": "Absolute path of the verification service request folder. Default: %LOCALAPPDATA%\\DragonBreak\\runner.",
+    "service.worktree": "Absolute path of the toolkit the service runs go from. Default: the folder DragonBreak.exe runs from."
+  },
   "service": {
-    "queue": "D:\\t\\runner",
-    "worktree": "D:\\t\\verify-wt",
     "profile": "ModOps-Main",
     "wait_seconds": 900
   }

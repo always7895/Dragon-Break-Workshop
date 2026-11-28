@@ -13,8 +13,11 @@ using System.Windows.Forms;
 
 namespace DragonBreak {
     internal sealed class ServiceOptions {
-        internal string Queue = @"D:\t\runner";
-        internal string Worktree = @"D:\t\verify-wt";
+        // Machine-derived defaults: queue under %LOCALAPPDATA%\DragonBreak, worktree = DragonBreak.exe's folder.
+        internal static string AppRoot { get { return AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\', '/'); } }
+        internal static string DefaultQueue { get { return Path.Combine(Environment.GetFolderPath(
+            Environment.SpecialFolder.LocalApplicationData), "DragonBreak", "runner"); } }
+        internal string Queue = DefaultQueue, Worktree = AppRoot;
         internal string Profile = "ModOps-Main";
         internal int WaitSeconds = 900;
 
@@ -1168,8 +1171,10 @@ namespace DragonBreak {
                       VerificationApplication.ActualSessionEnd(0x0016, new IntPtr(1)),
                       "only accepted WM_ENDSESSION disables service; query/cancel do not");
                 var defaults = ServiceOptions.Read(new Dictionary<string, object>());
-                Check(defaults.Queue == @"D:\t\runner" &&
-                      defaults.Worktree == @"D:\t\verify-wt" &&
+                Check(defaults.Queue == ServiceOptions.DefaultQueue &&
+                      defaults.Queue.StartsWith(Environment.GetFolderPath(
+                          Environment.SpecialFolder.LocalApplicationData), StringComparison.OrdinalIgnoreCase) &&
+                      defaults.Worktree == AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\', '/') &&
                       defaults.Profile == "ModOps-Main" && defaults.WaitSeconds == 900,
                       "service default settings");
                 var custom = ServiceOptions.Read(new Dictionary<string, object> {

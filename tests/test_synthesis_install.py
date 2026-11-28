@@ -134,7 +134,8 @@ class ProvisioningTests(unittest.TestCase):
         lock_dir.mkdir(parents=True)
         lock_bytes = b'{"dependencies":{}}'
         (lock_dir / "Project.json").write_bytes(lock_bytes)
-        manifest = {"dependency_locks": {"Project/packages.lock.json": digest(lock_bytes)}}
+        manifest = {"dependency_locks": {"Project/packages.lock.json": digest(lock_bytes)},
+                    "provenance": {"build_evidence": r"X:\qualified\build\build-evidence.json"}}
         packages = [{"id": "pkg" + str(i), "version": "1.0.0",
                      "file": "pkg" + str(i) + ".1.0.0.nupkg", "sha256": "a" * 64}
                     for i in range(3)]

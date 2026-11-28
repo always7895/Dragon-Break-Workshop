@@ -317,7 +317,13 @@ class DefaultCacheSmoke(FakeMO2, unittest.TestCase):
     def test_default_is_never_the_system_drive(self):
         with mock.patch.object(modops.os, "name", "nt"), \
              mock.patch.dict(os.environ, {"SystemDrive": "E:"}):
-            self.assertIsNone(modops.default_download_cache())
+            self.assertIsNone(modops.default_download_cache(Path("E:/Games/MO2")))
+
+    def test_default_follows_the_mo2_drive(self):
+        drive = Path(os.path.abspath(self.mo2)).drive
+        with mock.patch.object(modops.os, "name", "nt"), \
+             mock.patch.dict(os.environ, {"SystemDrive": "Q:" if drive.upper() != "Q:" else "R:"}):
+            self.assertEqual(Path(drive + "\\") / "DBW-Cache", modops.default_download_cache(self.mo2))
 
 
 class NoNexusDownloadAutomation(unittest.TestCase):

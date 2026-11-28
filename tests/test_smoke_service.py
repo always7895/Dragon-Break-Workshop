@@ -62,9 +62,7 @@ class VerificationServiceSmoke(unittest.TestCase):
     def test_settings_example_and_source_gates(self):
         settings = json.loads(
             (REPO / "config" / "local-settings.example.json").read_text(encoding="utf-8"))
-        self.assertEqual({"queue": r"D:\t\runner", "worktree": r"D:\t\verify-wt",
-                          "profile": "ModOps-Main", "wait_seconds": 900},
-                         settings["service"])
+        self.assertEqual({"profile": "ModOps-Main", "wait_seconds": 900}, settings["service"])
         source = (REPO / "tools" / "launcher" / "Service.cs").read_text(encoding="utf-8")
         program = (REPO / "tools" / "launcher" / "Program.cs").read_text(encoding="utf-8")
         self.assertIn('args[0] == "--service"', program)

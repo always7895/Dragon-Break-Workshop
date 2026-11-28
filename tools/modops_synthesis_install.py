@@ -11,7 +11,7 @@ import errno
 import hashlib
 import json
 import os
-from pathlib import Path, PurePosixPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 import re
 import shutil
 import subprocess
@@ -171,11 +171,11 @@ def _build(work, output, manifest):
     props = ["-p:LibraryTargetFrameworks=net10.0", "-p:RestorePackagesWithLockFile=true", "-p:NuGetAudit=false", "-p:GitVersion_AllowShallowEnabled=true", "-p:DisableGitVersionTask=true", "-p:Version=0.36.6", "-p:AssemblyVersion=0.36.6.0", "-p:FileVersion=0.36.6.0", "-p:InformationalVersion=0.36.6+" + _COMMIT, "-p:EnableSourceControlManagerQueries=false", "-p:EnableSourceLink=false", "-p:SelfContained=true", "-p:RuntimeFrameworkVersion=10.0.14"]
     props.extend(["-p:UseSharedCompilation=false", "-p:UseRazorBuildServer=false",
                   "-nodeReuse:false"])
-    # Qualified PDBs contain absolute source paths. Map the isolated source
-    # root to that recorded virtual path; the old directory is never accessed.
-    qualified_source = (r"D:\AI\temp\claude\0b0bf3c45979ac06"
-                        r"\6b9cca7f-abc3-4dc7-a836-b295af0bcd0f\scratchpad"
-                        r"\synthesis-cli-build-ocmc8bi8\source\Synthesis-" + _COMMIT)
+    # Qualified PDBs contain absolute source paths. Map the isolated source root to the
+    # path the qualified build recorded (beside its pinned build_evidence in the lock
+    # manifest); that recorded directory is never accessed.
+    qualified_source = str(PureWindowsPath(manifest["provenance"]["build_evidence"]).parent
+                           / "source" / ("Synthesis-" + _COMMIT))
     props.append("-p:PathMap=" + str(source) + "=" + qualified_source)
     commands = [[exe, "restore", project, "--locked-mode", "--force", "--no-http-cache", "--configfile", str(config), "--packages", env["NUGET_PACKAGES"], "-r", "win-x64"], [exe, "build", project, "--no-restore", "--configuration", "Release", "-r", "win-x64"], [exe, "publish", project, "--no-restore", "--no-build", "--configuration", "Release", "-r", "win-x64", "--self-contained", "true", "--output", str(output)]]
     for command in commands:

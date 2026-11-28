@@ -171,6 +171,10 @@ class RunnerAndTempTests(LeanBase, unittest.TestCase):
     def test_default_runner_only_for_the_real_install(self):
         self.assertIsNone(modops_lean.default_runner(self.ctx))
 
+    def test_default_runner_is_the_configured_service_queue(self):
+        self.ctx.local_settings = {"service": {"queue": str(self.runner)}}
+        self.assertEqual(self.runner, modops_lean.default_runner(self.ctx))
+
     def test_stale_toolkit_temp_folders_only(self):
         old = touch(self.temp_dir / "fresh-bootstrap-1" / "a.bin", age=3 * DAY)
         old_mod = touch(self.temp_dir / "modops-xyz" / "a.bin", age=2 * DAY)

@@ -51,11 +51,10 @@ class SingleEntryDocs(unittest.TestCase):
         self.assertIn("DragonBreak.exe --service", readme)
         self.assertNotIn("--console", readme)
 
-    def test_service_default_queue_is_the_legacy_runner_directory(self):
+    def test_service_queue_file_contract(self):
         service = (ROOT / "tools" / "launcher" / "Service.cs").read_text(encoding="utf-8")
         for name in ('"request"', '"stop"', '"service.lock"', '"runner.log"'):
             self.assertIn(name, service)
-        self.assertIn('Queue = @"D:\\t\\runner"', service)
 
 
 if __name__ == "__main__":

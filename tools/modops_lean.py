@@ -22,8 +22,6 @@ KEEP_SNAPSHOTS = 3
 KEEP_SAVES = 5
 KEEP_RUNNER = 20
 TEMP_MAX_AGE = 86400
-DEFAULT_MO2 = r"E:\Modding\Skyrim\MO2"
-DEFAULT_RUNNER = r"D:\t\runner"
 RUN_NAME = re.compile(r"\d{8}-\d{6}")
 RUNNER_FILE = re.compile(r"(run-[0-9A-Za-z-]+)\.(log|exit)\Z")
 BACKUP_REF = re.compile(r"(?:snapshot|saves)-\d{8}T\d{6}Z-[0-9a-f]{6}", re.IGNORECASE)
@@ -262,13 +260,27 @@ def orphan_report(ctx, entries):
     return report
 
 
+def default_service_queue():
+    """The launcher's default service queue (ServiceOptions in tools/launcher/Service.cs)."""
+    local = os.environ.get("LOCALAPPDATA")
+    return Path(local) / "DragonBreak" / "runner" if local else None
+
+
 def default_runner(ctx):
+    """The verification service queue whose run logs lean trims: runner_dir, else the configured
+    service.queue, else the launcher's default queue for the default (bootstrap) MO2 install."""
     import modops
-    configured = os.environ.get("MODOPS_RUNNER_DIR") or ctx.local_settings.get("runner_dir")
+    settings = ctx.local_settings if isinstance(ctx.local_settings, dict) else {}
+    configured = os.environ.get("MODOPS_RUNNER_DIR") or settings.get("runner_dir")
     if configured:
         return Path(configured) if str(configured).casefold() not in ("off", "none") else None
-    if str(ctx.mo2).replace("/", "\\").rstrip("\\").casefold() == DEFAULT_MO2.casefold():
-        return Path(DEFAULT_RUNNER)
+    service = settings.get("service")
+    queue = service.get("queue") if isinstance(service, dict) else None
+    if isinstance(queue, str) and queue.strip():
+        return Path(queue)
+    if os.path.normcase(os.path.abspath(ctx.mo2)) == os.path.normcase(
+            os.path.abspath(modops.default_mo2_root())):
+        return default_service_queue()
     return None
 
 

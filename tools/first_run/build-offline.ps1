@@ -1,6 +1,7 @@
 ﻿# Windows PowerShell 5.1; verified cached dependencies only. No downloads.
 param(
-    [string] $CacheRoot = 'D:/AI/temp/qa_coc_deps',
+    # The cache tools/qa_coc/build.ps1 fills (same default).
+    [string] $CacheRoot = (Join-Path $env:LOCALAPPDATA 'DragonBreak\qa_coc_deps'),
     [string] $BuildRoot = ''
 )
 $ErrorActionPreference = 'Stop'

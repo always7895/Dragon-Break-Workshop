@@ -150,7 +150,6 @@ def diagnostic_knobs(ctx):
     if type(skip) is not bool:
         raise ValueError("local-settings skip_ui_menus must be boolean (true or false)")
     return cycles, skip
-STUDIO_ROOT = Path("D:/AI_Projects/_studio")
 FREEZING = b"VM is freezing..."
 THAWING = b"VM is thawing..."
 DRIVER_ERRORS = (OSError, ValueError, UnicodeError, subprocess.TimeoutExpired)
@@ -5043,9 +5042,18 @@ def advisor_wanted(ctx, args):
     return bool(getattr(args, "world_review", False)) or advisor_default(ctx)
 
 
+def studio_root():
+    """Folder that holds the `studio` package of the System One client: MODOPS_STUDIO_ROOT, else
+    local-settings studio_root; None when neither is set (the package must then be importable)."""
+    import modops
+    configured = os.environ.get("MODOPS_STUDIO_ROOT") or modops.read_local_settings().get("studio_root")
+    return Path(configured) if isinstance(configured, str) and configured.strip() else None
+
+
 def _studio_client():
-    if str(STUDIO_ROOT) not in sys.path:
-        sys.path.insert(0, str(STUDIO_ROOT))
+    root = studio_root()
+    if root is not None and str(root) not in sys.path:
+        sys.path.insert(0, str(root))
     from studio.systemone import SystemOneClient
     return SystemOneClient()  # auto_start is off: it never starts the service
 

@@ -20,7 +20,7 @@ For an already configured installation, the direct CLI is `python -B tools/modop
 
 ## Unattended verification
 
-`DragonBreak.exe --service` consumes a file named `request` in the configured `service.queue` (default `D:\t\runner`). `DragonBreak.exe --install-service` registers the logon task. The service uses `service.worktree` (default `D:\t\verify-wt`), writes `run-<stamp>.log`, `run-<stamp>.exit` and `runner.log`, and honors a `stop` file. Do not place a new request while another run is active.
+`DragonBreak.exe --service` consumes a file named `request` in the configured `service.queue` (default `%LOCALAPPDATA%\DragonBreak\runner`). `DragonBreak.exe --install-service` registers the logon task. The service uses `service.worktree` (default: the folder `DragonBreak.exe` runs from), writes `run-<stamp>.log`, `run-<stamp>.exit` and `runner.log`, and honors a `stop` file. Do not place a new request while another run is active. Every path in `config/local-settings.json` is optional; `config/local-settings.example.json` lists each key with its derived default.
 
 ## Recovery and evidence
 
