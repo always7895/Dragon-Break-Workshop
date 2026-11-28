@@ -201,6 +201,24 @@ def run_combat(sender, native, capture, *, health_check, window_state,
         if at_spot()["status"] != "PASS":
             raise RuntimeError("QA_SPOT_UNVERIFIED")
 
+    def engage(tries, attempt, predicate, timeout):
+        """Aim at the dummy, settle, attempt (a swing or a shout), wait for the real evidence, up to `tries`
+        times; always back to the QA spot. Every row that must land on the circling dummy goes through here
+        (L1 run 6: a power attack from the spot missed, rows 4-5 only passed because the player stood at
+        the dummy). Returns (last reply, evidence seen)."""
+        reply = None
+        try:
+            for _ in range(tries):
+                aim_at_dummy()
+                settle_for_input()
+                attempt()
+                reply, seen = until(predicate, timeout)
+                if seen:
+                    return reply, True
+        finally:
+            back_to_spot()
+        return reply, False
+
     def dummy_spawn():
         reply, ok = until(lambda s: s.get("dummy_present") is True and s.get("dummy_loaded") is True
                           and s.get("dummy_ai_held") is True and _num(s.get("dummy_distance"))
@@ -252,18 +270,9 @@ def run_combat(sender, native, capture, *, health_check, window_state,
         if not _num(health0) or health0 <= 1.0:
             raise RuntimeError("DUMMY_HEALTH_UNVERIFIED")
         samples = []
-        reply = before
-        try:
-            for _ in range(3):
-                aim_at_dummy()
-                settle_for_input()
-                samples += swing()
-                reply, hit = until(lambda s: _num(s.get("dummy_health")) and s["dummy_health"] < health0 - 0.01
-                                   or s.get("dummy_dead") is True, 2.5)
-                if hit:
-                    break
-        finally:
-            back_to_spot()
+        reply, _hit = engage(3, lambda: samples.extend(swing()),
+                             lambda s: _num(s.get("dummy_health")) and s["dummy_health"] < health0 - 0.01
+                             or s.get("dummy_dead") is True, 2.5)
         passed = bool(_num(reply.get("dummy_health")) and reply["dummy_health"] < health0 - 0.01)
         return verdict(passed, "LIGHT_ATTACK_TARGET_HEALTH_DROPPED", "LIGHT_ATTACK_NO_HEALTH_DROP",
                        health_before=health0, health_after=reply.get("dummy_health"), attack_states=samples,
@@ -272,17 +281,15 @@ def run_combat(sender, native, capture, *, health_check, window_state,
     def power_attack():
         need_dummy()
         ask("combat_heal")
-        before = settle_for_input()
-        events0 = before.get("dummy_stagger_events") or 0
-        observed = []
+        events0 = state().get("dummy_stagger_events") or 0
 
         def during():
-            observed.append(state().get("dummy_staggered"))
+            state()
             frame("midswing")        # vision sample #1: the swing in progress (T-pose check)
-        sender.button("left", 1400, during=during, first_ms=500)
-        reply, staggered = until(lambda s: s.get("dummy_staggered") is True or s.get("dummy_ragdoll") is True
-                                 or s.get("dummy_stagger_latched") is True
-                                 or (s.get("dummy_stagger_events") or 0) > events0, 3.0)
+        reply, staggered = engage(2, lambda: sender.button("left", 1400, during=during, first_ms=500),
+                                  lambda s: s.get("dummy_staggered") is True or s.get("dummy_ragdoll") is True
+                                  or s.get("dummy_stagger_latched") is True
+                                  or (s.get("dummy_stagger_events") or 0) > events0, 3.0)
         return verdict(staggered, "POWER_ATTACK_TARGET_STAGGERED", "POWER_ATTACK_NO_STAGGER",
                        dummy_staggered=reply.get("dummy_staggered"),
                        stagger_events=(reply.get("dummy_stagger_events") or 0) - events0)
@@ -340,23 +347,28 @@ def run_combat(sender, native, capture, *, health_check, window_state,
         if state().get("shout_equipped") is not True:
             raise RuntimeError("NATIVE_SHOUT_NOT_EQUIPPED")
         ask("combat_heal")
-        before = settle_for_input()
+        before = state()
         events0 = before.get("dummy_stagger_events") or 0
         cooldown0 = before.get("shout_recovery")
 
         def during():
             state()
             frame("shout")           # vision sample #2: the shout in progress (T-pose check)
-        sender.key(COMBAT_KEYS["shout"]["key"], 1200, during=during)
-        reply, cast = until(lambda s: _num(s.get("shout_recovery")) and s["shout_recovery"] > 0.0, 3.0)
-        reply, staggered = until(lambda s: s.get("dummy_staggered") is True or s.get("dummy_ragdoll") is True
-                                 or s.get("dummy_stagger_latched") is True
-                                 or (s.get("dummy_stagger_events") or 0) > events0, 3.0)
+
+        def cast_of(s):
+            return _num(s.get("shout_recovery")) and s["shout_recovery"] > 0.0
+
+        def stagger_of(s):
+            return bool(s.get("dummy_staggered") is True or s.get("dummy_ragdoll") is True
+                        or s.get("dummy_stagger_latched") is True or (s.get("dummy_stagger_events") or 0) > events0)
+        # Evidence is read inside the aimed window: the stagger flag is gone once the player is back at the spot.
+        reply, evidence = engage(1, lambda: sender.key(COMBAT_KEYS["shout"]["key"], 1200, during=during),
+                                 lambda s: cast_of(s) or stagger_of(s), 4.0)
+        cast, staggered = cast_of(reply), stagger_of(reply)
         # PASS only on real evidence that a shout was cast (cooldown set or the target staggered). The word
         # of power is never taught (UnlockWord is banned), so in the QA world the key press may cast nothing:
         # then the row is report-only (SHOUT_NOT_CAST_NO_EVIDENCE, excluded from the group status) and the
         # shout_arm row keeps the "taught and equipped" evidence. Cooldown may also be suppressed by god mode.
-        evidence = bool(cast or staggered)
         return dict(verdict(evidence, "SHOUT_CAST_EVIDENCE_COOLDOWN_OR_STAGGER", "SHOUT_NOT_CAST_NO_EVIDENCE",
                             cooldown_before=cooldown0, cooldown_after=reply.get("shout_recovery"),
                             cooldown_set=bool(cast), target_staggered=bool(staggered)),
@@ -392,17 +404,7 @@ def run_combat(sender, native, capture, *, health_check, window_state,
                         2.0, command="combat_hp1", must_ok=False)
         if not ok:
             raise RuntimeError("DUMMY_ONE_HEALTH_UNVERIFIED")
-        reply = low
-        try:
-            for _ in range(5):
-                aim_at_dummy()
-                settle_for_input()
-                swing()
-                reply, dead = until(lambda s: s.get("dummy_dead") is True, 2.0)
-                if dead:
-                    break
-        finally:
-            back_to_spot()
+        reply, _dead = engage(5, swing, lambda s: s.get("dummy_dead") is True, 2.0)
         return verdict(reply.get("dummy_dead") is True, "DUMMY_KILLED", "DUMMY_NOT_DEAD",
                        health_start=1.0, dummy_dead=reply.get("dummy_dead"))
 

@@ -172,6 +172,12 @@
    "script": "ski_favoritesmanager",
    "quest": "SKI_FavoritesManagerInstance",
    "reason": "SkyUI 6.11: on the first start of a fresh game SKI_ConfigMenu.OnInit runs OnConfigInit, which reads the favorites group hotkeys (GetGroupHotkeys) before SKI_FavoritesManager has filled its arrays; live L1 run 3 logged 8 identical blocks (one per group) at 02:00:50, every stack ends in SKI_ConfigMenu.OnInit via MCM_ConfigBase.OnGameReload, and none appeared in the three earlier sessions. MCM Recorder 1.0.7 ships Scripts/SKI_ConfigBase.pex that overrides SkyUI's base script and may be part of the cause (inference: the manager fills its arrays right after, so only the first hotkey read is lost). Scoped to the SkyUI favorites manager script and quest; the rule format has no function field, so any None-array dump in another function of that script on that quest is hidden too"
+  },
+  {
+   "pattern": "UICosmeticMenu\\.OnGameReload\\(\\) being called on an invalid object",
+   "script": "UIMenuLoad",
+   "quest": "UICosmeticMenu",
+   "reason": "UIExtensions 1.2.0: every start logs 'Script CosmeticMenu cannot be bound to UICosmeticMenu' and 'Unable to link types' for OpenMenu/OnLoadMenu (a type the script needs is not loaded; CosmeticMenu.pex and UIMenuLoad.pex are both in UIExtensions.bsa, so the cause is a missing dependency, not a lost file; not traced further), so the quest script object is invalid and the alias UIMenuLoad.OnPlayerLoadGame call is aborted on each save load. The dump first showed in L1 run 6 (07:04:34) because that was the first run whose save-check reload passed; the bind errors were already in runs 3-5. Only the unused cosmetic menu is lost. Scoped to the UIMenuLoad script on the UICosmeticMenu quest"
   }
  ],
  "pandora_warn_allowlist": [

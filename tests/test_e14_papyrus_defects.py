@@ -62,6 +62,14 @@ class LiveDefects(unittest.TestCase):
             row = self.run_gate(block(msg, frame(script, "GetGroupHotkeys", who)))
             self.assertEqual(1, row["unlisted_stack_blocks"], script)
 
+    def test_uiextensions_cosmetic_menu_listed_for_its_script_and_quest_only(self):
+        msg = "UICosmeticMenu.OnGameReload() being called on an invalid object"
+        owner = "alias Player on quest UICosmeticMenu (6E000E06)"
+        self.assertEqual(0, self.run_gate(block(msg, frame("UIMenuLoad", "OnPlayerLoadGame", owner)))["unlisted_stack_blocks"])
+        for script, who in (("SomeOtherScript", owner), ("UIMenuLoad", "alias Player on quest OtherQuest (6E000E07)")):
+            row = self.run_gate(block(msg, frame(script, "OnPlayerLoadGame", who)))
+            self.assertEqual(1, row["unlisted_stack_blocks"], script)
+
     def test_quest_field_never_matches_a_framesless_block(self):
         row = self.run_gate(STAMP + SKI + "\nstack:\n")
         self.assertEqual(1, row["unlisted_stack_blocks"])

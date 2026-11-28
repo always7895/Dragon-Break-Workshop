@@ -111,9 +111,10 @@ class World:
         if during:
             during()
         if name == "Z":
+            aimed, self.aimed = self.aimed, False
             if "shout_cd" not in self.fail:
                 s["shout_recovery"] = 15.0
-            if "shout_stagger" not in self.fail:
+            if "shout_stagger" not in self.fail and aimed:
                 s["dummy_stagger_latched"] = True
         elif name == "E" and s["mounted"] and "dismount" not in self.fail:
             s["mounted"] = False
@@ -130,7 +131,7 @@ class World:
             during()
         s["attack_state"] = 0
         if ms >= 1000:
-            if "power" not in self.fail:
+            if "power" not in self.fail and aimed:
                 s["dummy_staggered"] = True
         elif "light" not in self.fail and aimed:
             s["dummy_health"] = max(0.0, s["dummy_health"] - 8.0)
@@ -208,7 +209,8 @@ class CombatGroupTests(unittest.TestCase):
         self.assertEqual("PASS", result["status"], [(x["name"], x["reason"]) for x in result["groups"]])
         self.assertEqual(2, world.calls.count("combat_hp1"))
         self.assertTrue(wq.qa_at_spot(world.s))
-        self.assertGreaterEqual(world.calls.count("spot"), 4)   # row, after light attack, after kill, cleanup
+        # row, after light attack, power attack, shout, kill, cleanup (L1 run 6: power attack from the spot missed)
+        self.assertGreaterEqual(world.calls.count("spot"), 6)
 
     def test_shout_row_passes_only_on_real_cast_evidence(self):
         result, _, _ = run()
