@@ -1056,6 +1056,17 @@ def _console_closed_reference_proof(reference, before, sender):
     # Preserve raw delta as diagnostic evidence only; water animation can
     # move it by several luma levels while the camera/HUD structure agrees.
     proof["verified"] = correlation >= CONSOLE_CLOSED_MATCH_MIN_CORR
+    if (not proof["verified"] and reference["source"] == "pre_load_closed" and
+            _postload_console_panel_proof(before)["closed"]):
+        # The saved-close frame is >2 s old and the third-person camera and idle actor keep
+        # moving after the save (live L1 run 3: corr 0.64 with no panel). The verified save
+        # close, same PID and no input since carry the provenance. The panel detector cannot
+        # see game menus/popups, so a fresh no-input native state (menu_blocked false, same
+        # PID) must also show a usable 3D world; no native state keeps it uncertain.
+        native_world = reference.get("native_world")
+        proof["panel_absent"] = True
+        proof["native_world_observed"] = bool(callable(native_world) and native_world() is True)
+        proof["verified"] = proof["native_world_observed"]
     if proof["verified"]:
         proof["reason"] = "CLOSED_WORLD_REFERENCE_MATCH"
     return proof
@@ -3475,6 +3486,18 @@ def run_save_load_check(ctx, sender, pid, *, health_check, process_alive,
         # The save command has already proved its own closing Grave. Ensure the
         # pre-load closed-world frame still matches that verified frame before
         # trusting it as the load command's baseline. No input in between.
+        def preload_native_world():
+            # Read-only native state (sends no keys); any failure keeps the check UNVERIFIED.
+            if post_load_state is None:
+                return False
+            try:
+                state = post_load_state()
+            except (NativeQAError, ForegroundLost, OSError, ValueError) as exc:
+                result["preload_native_state"] = {"error": str(exc)}
+                return False
+            result["preload_native_state"] = state
+            return qa_native_world_observed(state, pid)
+
         save_command = result["commands"]["save"]
         verified_close = ((save_command.get("console_close_proof") or {}).get("closed") is True
                           and save_command.get("sent_at_verified_close") == sender.sent)
@@ -3485,6 +3508,7 @@ def run_save_load_check(ctx, sender, pid, *, health_check, process_alive,
             "world_qa_passed": (closed_world_reference or {}).get("world_qa_passed"),
             "walk_checks": (closed_world_reference or {}).get("walk_checks"),
             "save_close_verified": verified_close,
+            "native_world": preload_native_world,
         }
         preload_proof = _console_closed_reference_proof(load_reference, before, sender)
         result["preload_closed_world_proof"] = preload_proof

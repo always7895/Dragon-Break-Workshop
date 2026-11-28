@@ -54,6 +54,14 @@ class LiveDefects(unittest.TestCase):
         row = self.run_gate(block(SKI, frame("SomeOtherAlias", "OnPlayerLoadGame", mhiyh)))
         self.assertEqual(1, row["unlisted_stack_blocks"])
 
+    def test_skyui_favorites_none_array_listed_for_its_script_and_quest_only(self):
+        msg = "Cannot access an element of a None array"
+        owner = "SKI_FavoritesManagerInstance (FE02882A)"
+        self.assertEqual(0, self.run_gate(block(msg, frame("ski_favoritesmanager", "GetGroupHotkeys", owner)))["unlisted_stack_blocks"])
+        for script, who in (("SomeOtherScript", owner), ("ski_favoritesmanager", "OtherQuest (FE02882B)")):
+            row = self.run_gate(block(msg, frame(script, "GetGroupHotkeys", who)))
+            self.assertEqual(1, row["unlisted_stack_blocks"], script)
+
     def test_quest_field_never_matches_a_framesless_block(self):
         row = self.run_gate(STAMP + SKI + "\nstack:\n")
         self.assertEqual(1, row["unlisted_stack_blocks"])

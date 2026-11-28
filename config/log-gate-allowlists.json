@@ -166,6 +166,12 @@
    "script": "SKI_PlayerLoadGameAlias",
    "quest": "vvvMarkHomeQuest",
    "reason": "My Home is Your Home 1.21sse attaches SkyUI SKI_PlayerLoadGameAlias to alias Player of vvvMarkHomeQuest (ski_playerloadgamealias is in the plugin, lower case) but vvvMarkHomeQuest extends Quest, not SKI_QuestBase, so the cast gives None on every save load. No MHIYH script defines OnGameReload, so nothing is lost. Scoped to this quest: the same script under another quest still FAILs"
+  },
+  {
+   "pattern": "Cannot access an element of a None array",
+   "script": "ski_favoritesmanager",
+   "quest": "SKI_FavoritesManagerInstance",
+   "reason": "SkyUI 6.11: on the first start of a fresh game SKI_ConfigMenu.OnInit runs OnConfigInit, which reads the favorites group hotkeys (GetGroupHotkeys) before SKI_FavoritesManager has filled its arrays; live L1 run 3 logged 8 identical blocks (one per group) at 02:00:50, every stack ends in SKI_ConfigMenu.OnInit via MCM_ConfigBase.OnGameReload, and none appeared in the three earlier sessions. MCM Recorder 1.0.7 ships Scripts/SKI_ConfigBase.pex that overrides SkyUI's base script and may be part of the cause (inference: the manager fills its arrays right after, so only the first hotkey read is lost). Scoped to the SkyUI favorites manager script and quest; the rule format has no function field, so any None-array dump in another function of that script on that quest is hidden too"
   }
  ],
  "pandora_warn_allowlist": [

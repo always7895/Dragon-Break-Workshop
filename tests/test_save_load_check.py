@@ -708,6 +708,46 @@ class SaveLoadOffline(unittest.TestCase):
         self.assertTrue(result["commands"]["load"]["before_world_proof"]["verified"])
         self.assertEqual(3, self.sender.keys.count("Grave"))
 
+    def _mirror_before_load(self):
+        original = self.capture
+
+        def moved_actor(label):
+            frame = original(label)
+            if label == "save-check-before-load":
+                grid = frame["image"]["grid"]
+                # Mirror each row: same row means (no panel), different spatial shape.
+                frame["image"]["grid"] = [v for r in range(9) for v in reversed(grid[r * 16:r * 16 + 16])]
+            return frame
+
+        self.capture = moved_actor
+
+    def test_moving_actor_without_panel_allows_load_reference(self):
+        self._mirror_before_load()
+        result = self.run_check(post_load_state=mock.Mock(return_value=self.postload_native_state()))
+        proof = result["preload_closed_world_proof"]
+        self.assertLess(proof["grid_correlation"], wq.CONSOLE_CLOSED_MATCH_MIN_CORR)
+        self.assertTrue(proof["verified"] and proof["panel_absent"] and proof["native_world_observed"], proof)
+        self.assertEqual("PASS", result["status"], result)
+
+    def _assert_moving_actor_refused(self, probe):
+        self._mirror_before_load()
+        result = self.run_check(post_load_state=probe)
+        self.assertEqual(("UNVERIFIED", "LOAD_INPUT_CONSOLE_STATE_UNCERTAIN"),
+                         (result["status"], result["reason"]))
+        self.assertFalse(result["preload_closed_world_proof"]["native_world_observed"])
+        self.assertEqual(["save " + wq.QA_SAVE_NAME], self.sender.commands)
+        self.assertEqual(2, self.sender.keys.count("Grave"))
+
+    def test_moving_actor_with_blocked_menu_refuses_load(self):
+        self._assert_moving_actor_refused(
+            mock.Mock(return_value=self.postload_native_state(menu_blocked=True)))
+
+    def test_moving_actor_without_native_state_refuses_load(self):
+        self._assert_moving_actor_refused(None)
+
+    def test_moving_actor_with_failed_native_read_refuses_load(self):
+        self._assert_moving_actor_refused(mock.Mock(side_effect=wq.NativeQAError("no state")))
+
     def test_large_panel_overlay_structure_refuses_before_first_grave(self):
         original = self.capture
 
