@@ -1175,7 +1175,7 @@ class ProbeFlowSmoke(WorldQaSmoke):
                   ime_guard_factory=None, responsive=None, screenshots_override=None, protection_result=None,
                   protection_hook=None, action_result=None, action_hook=None, restore_result=None,
                   restore_hook=None, before_walk_hook=None, probe_kwargs=None, ctx_settings=None,
-                  budget=None):
+                  budget=None, native_setup=None):
         calls = {"scan": [], "mouse": []}
         if ctx_settings is not None:
             self.ctx.local_settings = ctx_settings
@@ -1265,11 +1265,14 @@ class ProbeFlowSmoke(WorldQaSmoke):
                 protection_hook()
             return protection_result or {"status": "SENT", "command": "prepare"}
 
+        native_mock = mock.Mock(
+            cleanup=mock.Mock(return_value=[]), restore=mock.Mock(
+                side_effect=lambda **kw: (restore_hook() if restore_hook else None) or
+                restore_result or {"status": "VERIFIED"}))
+        if native_setup:
+            native_setup(native_mock)
         patches = [
-            mock.patch.object(wq, "NativeQAControl", return_value=mock.Mock(
-                 cleanup=mock.Mock(return_value=[]), restore=mock.Mock(
-                     side_effect=lambda **kw: (restore_hook() if restore_hook else None) or
-                     restore_result or {"status": "VERIFIED"}))),
+            mock.patch.object(wq, "NativeQAControl", return_value=native_mock),
             mock.patch.object(wq, "run_action_qa", side_effect=lambda *a, **kw:
                               (action_hook() if action_hook else None) or action_result or {"status": "PASS"}),
             mock.patch.object(wq, "protect_qa_player", side_effect=protect),
@@ -2124,6 +2127,317 @@ class ProbeFlowSmoke(WorldQaSmoke):
         ui.assert_not_called()
         self.assertEqual({"status": "SKIPPED_DIAGNOSTIC"}, result["ui_qa"])
         self.assertNotEqual("PASS", result["status"])
+
+    def _visual_run(self, *, camera_verdict, native_setup=None, deadline_s=None, ui_hook=None,
+                    session_s=None, save_effect=None, probe_kwargs=None, ui_phases=False,
+                    extra_patches=(), run_kwargs=None):
+        """visual_checks=True with every vision, UI and save step faked; returns the result.
+        session_s: a fake native clock (self.fake_clock["now"]) and a session of that many seconds."""
+        import modops_uiqa
+        import modops_models
+        import modops_actions_extra
+
+        def fake_ui(*a, **kw):
+            if ui_hook is not None:
+                ui_hook(kw)
+            return {"status": "PASS", "phase": kw["phase"] if ui_phases else "menus"}
+        patches = [
+            mock.patch.object(modops_uiqa, "run_ui_checks", side_effect=fake_ui),
+            mock.patch.object(modops_models, "detect", return_value={}),
+            mock.patch.object(modops_uiqa, "camera_group_verdict", side_effect=camera_verdict),
+            mock.patch.object(modops_uiqa, "ui_verdict", return_value={"status": "PASS"}),
+            mock.patch.object(modops_actions_extra, "run_extra", return_value={"status": "PASS"}),
+            mock.patch.object(wq, "run_save_load_check", side_effect=save_effect or (lambda *a, **kw: {
+                "status": "PASS", "reason": "OK", "timings": {}, "commands": {}})),
+            mock.patch.object(wq, "_qa_history_snapshot", return_value={}),
+            mock.patch.object(wq, "_restore_qa_history", return_value={"status": "OK"}),
+            mock.patch.object(wq, "MAIN_MENU_SIGNAL_WAIT_S", 0.0),  # no rendered-menu event here
+            mock.patch.object(wq, "PERF_EXTENSION_MAX_S", 0)]  # wait() spins: time.sleep is patched
+        self.fake_clock = {"now": 1000.0}
+        if session_s is not None:
+            patches += [mock.patch.object(wq, "native_now", side_effect=lambda: self.fake_clock["now"]),
+                        mock.patch.object(wq, "native_session_end",
+                                          side_effect=lambda *_a: self.fake_clock["now"] + session_s)]
+        if deadline_s is not None:
+            patches.append(mock.patch.object(wq, "native_session_deadline",
+                                             side_effect=lambda *_a: time.time() + deadline_s))
+        patches += list(extra_patches)
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
+        result, _ = self.run_probe(pids=lambda: {4242}, calibrated=True, native_setup=native_setup,
+                                   probe_kwargs=dict({"save_check": True, "visual_checks": True},
+                                                     **(probe_kwargs or {})), **(run_kwargs or {}))
+        return result
+
+    def _budget_run(self, *, left_after_menus, save_spends=0.0):
+        """Fake clock run: the menu phase leaves `left_after_menus` s of the 900 s session; the
+        save-check spends `save_spends` s. Returns (result, events, ui phases/deadlines)."""
+        events, ui = [], []
+
+        def setup(native):
+            native.request.side_effect = lambda command, **kw: events.append(command) or "req"
+            native.restore.side_effect = lambda **kw: events.append("restore") or {"status": "VERIFIED"}
+
+        def ui_hook(kw):
+            ui.append((kw["phase"], kw["deadline_s"]))
+            if kw["phase"] == "menus":
+                self.fake_clock["now"] += 900.0 - left_after_menus
+
+        def save(*a, **kw):
+            events.append("save_check")
+            self.fake_clock["now"] += save_spends
+            return {"status": "PASS", "reason": "OK", "timings": {}, "commands": {}}
+        result = self._visual_run(camera_verdict=lambda group, **kw: {"status": "PASS"},
+                                  native_setup=setup, ui_hook=ui_hook, session_s=900.0, save_effect=save)
+        return result, events, ui
+
+    def test_menu_phase_deadline_comes_from_the_cost_table(self):
+        _result, _events, ui = self._budget_run(left_after_menus=800.0)
+        later = sum(wq.native_step_cost_s(s) for s in wq.MENUS_LATER_STEPS) + wq.NATIVE_TAIL_S
+        self.assertAlmostEqual(900.0 - later, ui[0][1], places=3)
+
+    def test_walk_is_skipped_as_session_budget_and_the_restore_follows(self):
+        result, events, _ui = self._budget_run(left_after_menus=60.0)
+        self.assertEqual(("UNVERIFIED", "NATIVE_SESSION_BUDGET"), (result["status"], result["reason"]))
+        self.assertNotIn("walk", result)
+        self.assertNotIn("save_check", events)
+        self.assertIn("restore", events)
+        self.assertEqual("walk_perf", result["evidence"]["native_session_budget"][0]["step"])
+
+    def test_save_check_is_skipped_as_session_budget(self):
+        result, events, _ui = self._budget_run(left_after_menus=150.0)
+        self.assertIn("walk", result)                    # walk, perf and idle still fit
+        self.assertNotIn("save_check", events)
+        self.assertEqual(("UNVERIFIED", "NATIVE_SESSION_BUDGET"), (result["status"], result["reason"]))
+        self.assertEqual(("UNVERIFIED", "NATIVE_SESSION_BUDGET"),
+                         (result["save_check"]["status"], result["save_check"]["reason"]))
+        self.assertEqual("restore", events[-1])
+
+    def test_mcm_is_skipped_as_session_budget(self):
+        result, events, ui = self._budget_run(left_after_menus=500.0, save_spends=300.0)
+        self.assertIn("save_check", events)
+        self.assertEqual(["menus"], [phase for phase, _d in ui])      # the MCM phase never started
+        self.assertEqual(("UNVERIFIED", "NATIVE_SESSION_BUDGET"), (result["status"], result["reason"]))
+        self.assertEqual("mcm_min", result["evidence"]["native_session_budget"][0]["step"])
+        self.assertEqual("restore", events[-1])
+
+    def test_fast_path_runs_every_step_and_the_mcm_budget_keeps_room_for_the_visits(self):
+        result, events, ui = self._budget_run(left_after_menus=600.0, save_spends=45.0)
+        self.assertIn("save_check", events)
+        self.assertEqual(["menus", "mcm"], [phase for phase, _d in ui])
+        self.assertAlmostEqual(
+            555.0 - wq.native_step_cost_s("visits") - wq.native_step_cost_s("menu_close") - wq.NATIVE_TAIL_S,
+            ui[1][1], places=3)
+        self.assertNotEqual("NATIVE_SESSION_BUDGET", result["reason"])
+        self.assertNotIn("native_session_budget", result["evidence"])
+
+    def _visits_run(self, *, left_after_menus, console_spends=(25.0, 25.0), mcm_spends=100.0,
+                    save_spends=45.0, restore_result=None, walk_spends=0.0, capture_spends=0.0,
+                    idle_pause=0.0, occluded=False, probe_kwargs=None):
+        """Non-smoke `_run` on a fake native clock with the real visit stage: SkyLink and the console
+        are faked, the visit loop's own clock and tick advance the same fake clock. Returns
+        (result, events) where events holds ("restore", t) and the console commands."""
+        import test_visits_e18 as visits_tests
+        import modops_combat_qa
+        self.skylink_catalogue(True)
+        self.skylink_qa_enabled()
+        self.skylink_log(r"plugin SKSE\Plugins\SkyrimMCPPlugin.dll (01000000 SkyrimMCPPlugin 01000000) "
+                         r"loaded correctly (handle 9)")
+        self.read_skse_log_regardless_of_launch_time()
+        events, world, mono = [], {"current": "riverwood", "queue": []}, {"t": 0.0}
+        spends = iter(console_spends)
+
+        def world_state(pid, timeout=None):
+            if world["queue"]:
+                world["current"] = world["queue"].pop(0)
+            return visits_tests.Driver.CELLS[world["current"]]
+
+        def console(sender, command, *, capture, visit_world_closed):
+            events.append(("console", command))
+            self.fake_clock["now"] += next(spends, 25.0)
+            world["queue"] = ["loading", "whiterun" if "whiterun" in command else "dungeon"]
+            return {"status": "SENT", "reason": "COMMAND_SUBMITTED", "keys": 20}
+        real_stage = wq.run_visits_stage
+
+        def stage(*a, **kw):
+            def tick(seconds):
+                self.fake_clock["now"] += seconds
+                mono["t"] += seconds
+                return False
+            return real_stage(*a, **dict(kw, wait=tick, clock=lambda: mono["t"]))
+
+        def setup(native):
+            native.request.side_effect = lambda command, **kw: events.append(("native", command)) or "req"
+            native.restore.side_effect = lambda **kw: (
+                events.append(("restore", self.fake_clock["now"])) or restore_result or {"status": "VERIFIED"})
+
+        def ui_hook(kw):
+            self.fake_clock["now"] += (900.0 - left_after_menus) if kw["phase"] == "menus" else mcm_spends
+
+        def save(*a, **kw):
+            events.append(("save_check", self.fake_clock["now"]))
+            self.fake_clock["now"] += save_spends
+            return {"status": "PASS", "reason": "OK", "timings": {}, "commands": {}}
+
+        def capture(pid, path, **kw):
+            self.fake_clock["now"] += capture_spends + (idle_pause if Path(path).stem == "final" else 0.0)
+            return {"path": str(path), "size": [64, 64], "image": {}}
+
+        def walk(sender, seconds, check, **kw):
+            self.fake_clock["now"] += walk_spends
+            return {"seconds": 6.0, "actions": 3, "refused": False, "failure": None, "status": "DONE",
+                    "log": [], "interruptions": []}
+        patches = [mock.patch.object(skylink, "world_state", side_effect=world_state),
+                   mock.patch.object(wq, "send_guarded_console_command", side_effect=console),
+                   mock.patch.object(wq, "run_visits_stage", side_effect=stage),
+                   mock.patch.object(modops_combat_qa, "world_gate", return_value=None),
+                   mock.patch.object(wq, "capture_window", side_effect=capture),
+                   mock.patch.object(wq, "after_walk_occluded", return_value=occluded)]
+        if walk_spends:
+            patches.append(mock.patch.object(wq, "walk_phase", side_effect=walk))
+        result = self._visual_run(
+            camera_verdict=lambda group, **kw: {"status": "PASS"}, native_setup=setup, ui_hook=ui_hook,
+            session_s=900.0, deadline_s=3600.0, save_effect=save, ui_phases=True, extra_patches=patches,
+            probe_kwargs=probe_kwargs, run_kwargs={"screenshots_override": True})
+        return result, events
+
+    def test_fast_vision_path_reaches_pass_with_both_visits_executed(self):
+        # REVIEW-F14d finding 4: the whole `_run`, not table arithmetic. Menus leave 551 s of the
+        # session; walk/idle, the save-check, the MCM pages and both visits each take their time.
+        result, events = self._visits_run(left_after_menus=551.0)
+        self.assertEqual(("PASS", "ALIVE"), (result["status"], result["reason"]), result.get("reason"))
+        self.assertEqual(["PASS", "PASS"], [result["visits"][k]["status"] for k in ("whiterun", "dungeon")])
+        self.assertEqual([("console", "coc whiterunorigin"), ("console", "coc bleakfallsbarrow01")],
+                         [e for e in events if e[0] == "console"])
+        self.assertEqual("restore", events[-1][0])
+        self.assertNotIn("native_session_budget", result["evidence"])
+        self.assertEqual("PASS", result["save_check"]["status"])
+
+    def test_a_second_visit_that_does_not_fit_ends_the_run_as_session_budget(self):
+        # whiterun spends 260 s: the dungeon visit (and its tail) no longer fits the session
+        result, events = self._visits_run(left_after_menus=551.0, console_spends=(260.0, 25.0))
+        self.assertEqual(("UNVERIFIED", "NATIVE_SESSION_BUDGET"), (result["status"], result["reason"]))
+        self.assertEqual("PASS", result["visits"]["whiterun"]["status"])
+        self.assertEqual(("NOT_RUN", "NATIVE_SESSION_BUDGET"),
+                         (result["visits"]["dungeon"]["status"], result["visits"]["dungeon"]["reason"]))
+        self.assertEqual([("console", "coc whiterunorigin")], [e for e in events if e[0] == "console"])
+        self.assertEqual("restore", events[-1][0])
+        self.assertEqual("visit", result["evidence"]["native_session_budget"][0]["step"])
+
+    def test_a_whiterun_visit_that_does_not_fit_makes_the_dungeon_a_budget_skip_too(self):
+        # the MCM pages leave too little for even one visit: Whiterun never ran
+        result, events = self._visits_run(left_after_menus=551.0, mcm_spends=340.0)
+        self.assertEqual(("UNVERIFIED", "NATIVE_SESSION_BUDGET"), (result["status"], result["reason"]))
+        self.assertEqual([("NOT_RUN", "NATIVE_SESSION_BUDGET")] * 2,
+                         [(result["visits"][k]["status"], result["visits"][k]["reason"])
+                          for k in ("whiterun", "dungeon")])
+        self.assertEqual([], [e for e in events if e[0] == "console"])
+        self.assertEqual("restore", events[-1][0])
+
+    def test_a_failed_restore_is_reported_the_same_after_every_budget_skip_point(self):
+        # REVIEW-F14d finding 5: walk, save-check, MCM and visit skips all end QA_PLAYER_RESTORE_UNVERIFIED
+        for name, kwargs in (("walk", dict(left_after_menus=60.0)),
+                             ("save_check", dict(left_after_menus=190.0)),
+                             ("mcm", dict(left_after_menus=551.0, save_spends=300.0)),
+                             ("visit", dict(left_after_menus=551.0, mcm_spends=340.0))):
+            with self.subTest(skip=name):
+                result, events = self._visits_run(restore_result={"status": "UNVERIFIED", "error": "X"}, **kwargs)
+                self.assertEqual(("UNVERIFIED", "QA_PLAYER_RESTORE_UNVERIFIED"),
+                                 (result["status"], result["reason"]))
+                self.assertEqual("UNVERIFIED", result["qa_player_restore"]["status"])
+                self.assertTrue(result["evidence"]["native_session_budget"])   # the skip itself stays recorded
+                self.assertEqual(1, len([e for e in events if e[0] == "restore"]))
+
+    def test_the_worst_walk_and_idle_started_at_the_gate_boundary_restore_before_the_tail(self):
+        # REVIEW-F14d finding 1 at `_run` level: the walk uses all three focus pauses (36 s with its
+        # own 6 s), the after-walk frame is occluded so all 4 recovery captures run, every capture
+        # takes the screenshot limit, the idle loses focus once (10 s inside the final capture), and
+        # the walk gate passes with exactly its cost + the tail left.
+        with mock.patch.object(wq, "PERF_EXTENSION_MAX_S", 0):       # `_visual_run` runs without the extension
+            cost = wq.native_step_cost_s("walk_perf") + wq.native_step_cost_s("idle") + wq.NATIVE_TAIL_S
+        result, events = self._visits_run(
+            left_after_menus=cost + 0.001, walk_spends=wq.WALK_SECONDS + 30.0, capture_spends=wq.CAPTURE_TIMEOUT_S,
+            idle_pause=wq.WALK_FOREGROUND_RETURN_S, occluded=True,
+            probe_kwargs={"save_check": False})
+        self.assertIn("walk", result)                                 # the walk really ran
+        self.assertEqual(4, result["walk"]["occlusion_recovery"]["attempts"])
+        restore_at = next(e[1] for e in events if e[0] == "restore")
+        self.assertLessEqual(restore_at + wq.NATIVE_RESTORE_S + wq.NATIVE_RESERVE_S, 1000.0 + 900.0)
+        self.assertGreater(restore_at, 1000.0 + 900.0 - cost + wq.NATIVE_TAIL_S)   # it really consumed the budget
+        # the table is tight: dropping the 3 focus pauses from the walk cost breaks the guarantee
+        with mock.patch.object(wq, "WALK_MAX_INTERRUPTIONS", 0), mock.patch.object(wq, "PERF_EXTENSION_MAX_S", 0):
+            thin = wq.native_step_cost_s("walk_perf") + wq.native_step_cost_s("idle") + wq.NATIVE_TAIL_S
+        self.assertLess(thin, cost - 29.0)
+
+    def test_slow_vision_never_delays_the_native_equipment_restore(self):
+        # A2r3: 14 verdicts were awaited (360 s each) before equipment_restore, which then landed
+        # after the plugin's fixed 900 s session. Native steps now run first; the vision wait ends
+        # at the session deadline and a pending verdict stays UNVERIFIED.
+        import modops_uiqa
+        release, events = threading.Event(), []
+        self.addCleanup(release.set)
+
+        def slow_camera(group, **kw):
+            release.wait(30)
+            return {"status": "PASS"}
+
+        def setup(native):
+            native.request.side_effect = lambda command, **kw: events.append(command) or "req"
+            native.restore.side_effect = lambda **kw: events.append("restore") or {"status": "VERIFIED"}
+        begin = time.monotonic()
+        result = self._visual_run(camera_verdict=slow_camera, native_setup=setup, deadline_s=0.5)
+        self.assertLess(time.monotonic() - begin, 10)
+        self.assertEqual("VERIFIED", result["qa_equipment_restore"]["status"])
+        self.assertEqual(["equipment_restore", "restore"],
+                         [e for e in events if e in ("equipment_restore", "restore")])
+        gating = result["camera_qa"][modops_uiqa.CAMERA_GATING_GROUP]
+        self.assertEqual("UNVERIFIED", gating["status"])
+        self.assertTrue(gating["reason"].startswith("JUDGE_NATIVE_SESSION_DEADLINE:"))
+        self.assertEqual(("UNVERIFIED", "VISUAL_OR_ACTION_QA_UNVERIFIED"),
+                         (result["status"], result["reason"]))
+
+    def test_vision_jobs_start_only_after_the_menu_phase_and_the_equipment_restore(self):
+        # REVIEW-F14r2 finding 3: verdicts submitted before the menus starved the navigation
+        # judgments (one System One lock) and computed during the frame-time sample of the walk.
+        events = []
+
+        def camera(group, **kw):
+            events.append("camera")
+            self.assertTrue(callable(kw.get("time_left")))   # bounds the second-frame recheck
+            return {"status": "PASS"}
+
+        def setup(native):
+            native.request.side_effect = lambda command, **kw: events.append(command) or "req"
+        result = self._visual_run(camera_verdict=camera, native_setup=setup,
+                                  ui_hook=lambda kw: events.append("ui:" + kw["phase"]))
+        self.assertIn("camera", events)
+        first_camera = events.index("camera")
+        self.assertLess(events.index("ui:menus"), first_camera)
+        self.assertLess(events.index("equipment_restore"), first_camera)
+        self.assertGreaterEqual(result["evidence"]["vision_jobs_submitted"], 2)
+
+    def test_expired_native_session_at_equipment_restore_is_its_own_reason(self):
+        proof = ["...QA_EQUIPMENT_RESTORED_VERIFIED", "...QA_NATIVE_STATE_RESTORED_VERIFIED",
+                 "...QA_NATIVE_SESSION_EXPIRED"]
+
+        def setup(native):
+            native.await_state.side_effect = wq.NativeQAError("NATIVE_REPLY_TIMEOUT")
+            native.session_expiry_restore.return_value = proof
+        result = self._visual_run(camera_verdict=lambda group, **kw: {"status": "PASS"},
+                                  native_setup=setup)
+        self.assertEqual(("UNVERIFIED", "QA_NATIVE_SESSION_EXPIRED"), (result["status"], result["reason"]))
+        self.assertEqual(proof, result["qa_equipment_restore"]["native_session_expired"])
+        self.assertNotIn("walk", result)
+
+    def test_equipment_restore_timeout_without_expiry_stays_restore_unverified(self):
+        def setup(native):
+            native.await_state.side_effect = wq.NativeQAError("NATIVE_REPLY_TIMEOUT")
+            native.session_expiry_restore.return_value = None
+        result = self._visual_run(camera_verdict=lambda group, **kw: {"status": "PASS"},
+                                  native_setup=setup)
+        self.assertEqual(("UNVERIFIED", "QA_PLAYER_RESTORE_UNVERIFIED"), (result["status"], result["reason"]))
+        self.assertNotIn("native_session_expired", result["qa_equipment_restore"])
 
 
 class StallEvidenceSmoke(WorldQaSmoke):

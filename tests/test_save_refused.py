@@ -260,6 +260,24 @@ class SaveRefusedOffline(unittest.TestCase):
         self.assertEqual(2, len(result["commands"]["save_attempts"]))
         self.assertEqual(["save " + wq.QA_SAVE_NAME, "load " + wq.QA_SAVE_NAME], c.sender.commands)
 
+    def test_the_refusal_retry_is_skipped_as_session_budget_when_it_does_not_fit(self):
+        # REVIEW-F14d finding 1: after a refusal the second attempt is a whole new save/load
+        c = self.case
+        c.capture = self.recovery_capture()
+        asked = []
+        result = c.run_check(second_attempt_fits=lambda: asked.append(1) or False)
+        self.assertEqual(("UNVERIFIED", wq.NATIVE_SESSION_BUDGET), (result["status"], result["reason"]))
+        self.assertEqual([1], asked)
+        self.assertEqual([], c.sender.commands)          # no second save command was typed
+        self.assertEqual(1, len(result["commands"]["save_attempts"]))
+
+    def test_the_refusal_retry_runs_when_it_fits(self):
+        c = self.case
+        c.capture = self.recovery_capture()
+        result = c.run_check(second_attempt_fits=lambda: True)
+        self.assertEqual("PASS", result["status"], result)
+        self.assertEqual(2, len(result["commands"]["save_attempts"]))
+
     def test_after_enter_refusal_closes_console_then_dismisses_with_only_escape_enter(self):
         c = self.case
         c.sender.make_save = False

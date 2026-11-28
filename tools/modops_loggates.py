@@ -10,7 +10,8 @@ A gate can block (UNVERIFIED, one reason per gate) or only report:
   BDI      an (event, graph) injection failure outside the baseline -> BDI_LOG_GATE
   Pandora  a WARN outside the allowlist is reported; it blocks (PANDORA_LOG_GATE) only when it
            names a failed or missing patch
-  TDM      API errors other than the SmoothCam and IDRC ones are reported only
+  TDM      API errors are reported only; an optional-integration one is dropped while its provider
+           DLL is not installed
 """
 
 from __future__ import annotations
@@ -152,8 +153,12 @@ def gate_pandora(text, allow, patch_codes=()):
     return row
 
 
-def gate_tdm(text, allow):
-    ignore = [re.compile(re.escape(str(item["pattern"])), re.I) for item in allow.get("tdm_ignore") or []]
+def gate_tdm(text, allow, plugins=None):
+    """API failures of TDM; an allowlisted optional-integration failure is dropped only while its
+    provider DLL (absent_dll) is verifiably not installed. plugins=None (unknown) drops none of them."""
+    ignore = [re.compile(re.escape(str(item["pattern"])), re.I) for item in allow.get("tdm_ignore") or []
+              if not item.get("absent_dll") or (
+                  plugins is not None and str(item["absent_dll"]).casefold() not in plugins)]
     reported = []
     for line in text.splitlines():
         if _severity(line) not in ("w", "warn", "warning", "e", "error", "c", "critical", "f", "fatal"):
@@ -170,10 +175,11 @@ def gate_tdm(text, allow):
 
 
 def evaluate(skse_dir, launched_at, *, pandora_log=None, allow=None, patch_codes=(),
-             oar=True, bdi=True, tdm=True):
+             oar=True, bdi=True, tdm=True, plugins=None):
     """Run every applicable gate; returns the `log_gates` record.
 
     oar/bdi/tdm say whether that plugin is enabled (a disabled plugin is N/A, never a failure).
+    plugins: lowercase enabled SKSE plugin DLL names (enabled_plugin_dlls), None when unknown.
     A stale, missing or unreadable required log is UNVERIFIED under that gate's reason."""
     allow = allow if allow is not None else load_allowlists()
     skse_dir = Path(skse_dir)
@@ -194,7 +200,7 @@ def evaluate(skse_dir, launched_at, *, pandora_log=None, allow=None, patch_codes
 
     run("oar", oar, "OpenAnimationReplacer.log", "OAR_LOG_GATE", gate_oar)
     run("bdi", bdi, "BehaviorDataInjector.log", "BDI_LOG_GATE", lambda t: gate_bdi(t, allow))
-    run("tdm", tdm, "TrueDirectionalMovement.log", "TDM_LOG_GATE", lambda t: gate_tdm(t, allow))
+    run("tdm", tdm, "TrueDirectionalMovement.log", "TDM_LOG_GATE", lambda t: gate_tdm(t, allow, plugins))
     if tdm and out["tdm"].get("blocking"):  # an unreadable TDM log is reported, never blocking
         out["tdm"]["blocking"] = False
         blockers.remove("TDM_LOG_GATE")
@@ -232,11 +238,13 @@ def summary_lines(gates):
 
 
 def enabled_plugin_dlls(ctx):
-    """Lowercase names of the SKSE plugin DLLs of enabled mods and of the game root."""
+    """Lowercase names of the SKSE plugin DLLs of enabled mods, MO2 overwrite and the game root."""
     from modops_conflicts import profile_mods
     names = {p.name.casefold() for name, enabled in profile_mods(ctx.profile_dir) if enabled
              for p in (Path(ctx.mo2) / "mods" / name / "SKSE" / "Plugins").glob("*.dll")}
-    names.update(p.name.casefold() for p in (Path(ctx.game) / "Data" / "SKSE" / "Plugins").glob("*.dll"))
+    # MO2 always mounts overwrite (last); a DLL that only lives there is still loaded.
+    for root in (Path(ctx.mo2) / "overwrite", Path(ctx.game) / "Data"):
+        names.update(p.name.casefold() for p in (root / "SKSE" / "Plugins").glob("*.dll"))
     return names
 
 
@@ -256,7 +264,7 @@ def evaluate_run(ctx, launched_at, *, allow=None):
                         pandora_log=engine if engine.parent.is_dir() else None, allow=allow,
                         patch_codes=codes, oar="openanimationreplacer.dll" in plugins,
                         bdi="behaviordatainjector.dll" in plugins,
-                        tdm="truedirectionalmovement.dll" in plugins)
+                        tdm="truedirectionalmovement.dll" in plugins, plugins=plugins)
     except Exception as exc:  # a gate that cannot run must not leave the world at PASS
         return {"status": "UNVERIFIED", "reason": "LOG_GATES_UNVERIFIED",
                 "error": f"{type(exc).__name__}: {exc}", "blockers": ["LOG_GATES_UNVERIFIED"]}
@@ -463,7 +471,11 @@ def gate_skse_cosave(text):
     if not text:
         return _e4_unverified("SKSE_LOG_FORMAT_UNKNOWN")
     if _skse_plugin_map(text) is None:
-        return _e4_unverified("SKSE_PLUGIN_LIST_NOT_FOUND")
+        # SKSE writes "Loading plugin list:" only when it loads a co-save; a run that loaded no
+        # save (no save-check) has nothing to judge. "Saving plugin list:" (autosaves) is no proof.
+        saves = sum(1 for line in text.splitlines() if line.strip() == "Saving plugin list:")
+        return _e4_unverified("SKSE_PLUGIN_LIST_NOT_FOUND",
+                              detail=f"no co-save was loaded in this run ({saves} co-save(s) written)")
     problems = skse_cosave_problems(text)
     if problems:
         return {"status": "FAIL", "reason": "SKSE_COSAVE_MISSING_PLUGIN", "blocking": True,

@@ -168,16 +168,30 @@ def run_visit(spec, *, send, sample, tick, alive, crash_probe, clock, sleep_s=PO
     return record, aborted
 
 
-def run_visits(*, send_for, sample, tick, alive, crash_probe, clock, **options):
+BUDGET_REASON = "NATIVE_SESSION_BUDGET"
+
+
+def run_visits(*, send_for, sample, tick, alive, crash_probe, clock, fits=None, **options):
     """Whiterun then the dungeon. The dungeon is not attempted after a Whiterun failure.
-    send_for(command, before) returns the console outcome. Returns (visits dict, failure or None, aborted)."""
+    send_for(command, before) returns the console outcome. fits(spec) is asked before every visit:
+    False means the native session cannot hold this visit plus the restore, so the visit is NOT_RUN
+    with reason NATIVE_SESSION_BUDGET (never a PASS) and the later visits follow it.
+    Returns (visits dict, failure or None, aborted)."""
     visits, failure, aborted = {}, None, False
     for spec in VISITS:
         if failure:
-            visits[spec["key"]] = build_record(spec, "NOT_RUN", "AFTER_" + failure[0].upper() + "_FAILED")
+            # a budget skip is the reason of every later visit too: the earlier visit never failed
+            visits[spec["key"]] = build_record(spec, "NOT_RUN", BUDGET_REASON if failure[1] == BUDGET_REASON
+                                               else "AFTER_" + failure[0].upper() + "_FAILED")
+            continue
+        if fits is not None and not fits(spec):
+            visits[spec["key"]] = build_record(spec, "NOT_RUN", BUDGET_REASON)
+            failure = (spec["key"], BUDGET_REASON)
             continue
         record, aborted = run_visit(spec, send=lambda before, spec=spec: send_for(spec["command"], before), sample=sample,
                                     tick=tick, alive=alive, crash_probe=crash_probe, clock=clock, **options)
+        if record["reason"] == "CONSOLE_" + BUDGET_REASON:   # the focus resend did not fit the session
+            record = dict(record, status="NOT_RUN", reason=BUDGET_REASON)
         visits[spec["key"]] = record
         if record["status"] != "PASS":
             failure = (spec["key"], record["reason"])

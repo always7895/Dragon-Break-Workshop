@@ -142,13 +142,13 @@ class LogGates(unittest.TestCase):
 
     def test_everything_clean(self):
         self.good_logs()
-        out = self.run_all()
+        out = self.run_all(plugins={"truedirectionalmovement.dll", "truehud.dll"})
         self.assertEqual("PASS", out["status"], out)
         self.assertEqual("LOG_GATES_CLEAN", out["reason"])
         self.assertEqual("PASS", out["oar"]["status"])
         self.assertEqual(2, out["bdi"]["allowlisted"])
         self.assertEqual("PANDORA_WARN_ALLOWLISTED", out["pandora"]["reason"])
-        self.assertEqual(["[W] Failed to obtain Dodge Framework API"], out["tdm"]["api_errors"])
+        self.assertEqual("TDM_API_CLEAN", out["tdm"]["reason"])  # no provider of a failed API installed
 
     def test_oar_error_line_blocks(self):
         self.good_logs()

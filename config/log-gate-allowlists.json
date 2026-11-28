@@ -729,11 +729,18 @@
  "tdm_ignore": [
   {
    "pattern": "SmoothCam",
-   "reason": "SmoothCam is not installed; TDM logs its absent API"
+   "absent_dll": "SmoothCam.dll",
+   "reason": "TDM asks SmoothCam for its API; dropped only while SmoothCam.dll is not installed"
   },
   {
    "pattern": "IDRC",
-   "reason": "IDRC is not installed; TDM logs its absent API"
+   "absent_dll": "IntuitiveDragonRideControl.dll",
+   "reason": "TDM asks Intuitive Dragon Ride Control for its API; dropped only while IntuitiveDragonRideControl.dll is not installed"
+  },
+  {
+   "pattern": "Dodge Framework API",
+   "absent_dll": "DodgeFramework.dll",
+   "reason": "TDM asks Dodge Framework for its API (TK Dodge RE is a different DLL); dropped only while DodgeFramework.dll is not installed"
   }
  ]
 }

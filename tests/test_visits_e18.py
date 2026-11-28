@@ -275,7 +275,8 @@ class Stage(unittest.TestCase):
             return Driver.CELLS[last["k"]]
         return sample
 
-    def run_stage(self, sample, *, sky_ok=True, crash=None, alive=True, recover=None, sender_status="SENT", sender_obj=None):
+    def run_stage(self, sample, *, sky_ok=True, crash=None, alive=True, recover=None, sender_status="SENT", sender_obj=None,
+                  visit_fits=None):
         calls = {"n": 0}
 
         def fake_send(sender, command, *, capture, visit_world_closed):
@@ -292,7 +293,7 @@ class Stage(unittest.TestCase):
             wait=self.tick, sample=sample, alive=lambda: alive, crash_probe=lambda: crash,
             finish=self.finish, mark=lambda e: None, since_launch=lambda: self.t["now"],
             latest_crash=lambda: {"log": crash} if crash else None, recover_focus=recover,
-            clock=lambda: self.t["now"])
+            clock=lambda: self.t["now"], visit_fits=visit_fits)
 
     def test_stage_gate_skips_smoke_no_screenshots_and_not_pass(self):
         self.assertTrue(wq.visits_due(True, False, True, "PASS"))
@@ -308,6 +309,50 @@ class Stage(unittest.TestCase):
         self.assertEqual("PASS", self.res["status"])
         self.assertEqual(["visit-whiterun-before", "visit-dungeon-before"], self.labels)
         self.assertTrue(self.sent_proof["verified"])
+
+    def budget(self, end):
+        return wq.NativeSessionBudget(end, clock=lambda: self.t["now"])
+
+    def test_first_visit_that_does_not_fit_the_session_is_budget_not_a_visit_failure(self):
+        budget = self.budget(wq.native_step_cost_s("visit") + wq.NATIVE_TAIL_S - 1)
+        self.assertTrue(self.run_stage(self.sample_fn(self.PASSING), visit_fits=lambda spec: budget.fits("visit")))
+        self.assertEqual(("UNVERIFIED", "NATIVE_SESSION_BUDGET"), (self.res["status"], self.res["reason"]))
+        self.assertEqual([], self.labels)   # no console command was typed
+        self.assertEqual(["NOT_RUN", "NOT_RUN"], [self.res["visits"][k]["status"] for k in ("whiterun", "dungeon")])
+        self.assertEqual("NATIVE_SESSION_BUDGET", self.res["visits"]["whiterun"]["reason"])
+        # REVIEW-F14d finding 5: Whiterun never ran, so the dungeon is not "after a Whiterun failure"
+        self.assertEqual("NATIVE_SESSION_BUDGET", self.res["visits"]["dungeon"]["reason"])
+
+    def test_a_focus_resend_that_does_not_fit_the_session_is_a_budget_skip(self):
+        # the focus thief took the first send; the second console send needs a whole visit again
+        budget = self.budget(wq.native_step_cost_s("visit") + wq.NATIVE_TAIL_S + 5)
+        spent = {"n": 0}
+
+        def fits(spec):
+            spent["n"] += 1
+            if spent["n"] == 2:
+                self.t["now"] += 30.0          # the 8 s focus wait and more went by
+            return budget.fits("visit")
+        self.assertTrue(self.run_stage(self.sample_fn(self.PASSING), recover=lambda: True,
+                                       sender_status=["REFUSED_FOREGROUND", "SENT"], visit_fits=fits))
+        self.assertEqual(("UNVERIFIED", "NATIVE_SESSION_BUDGET"), (self.res["status"], self.res["reason"]))
+        self.assertEqual(["NOT_RUN", "NOT_RUN"], [self.res["visits"][k]["status"] for k in ("whiterun", "dungeon")])
+        self.assertEqual(["visit-whiterun-before"], self.labels)   # the second console send never happened
+
+    def test_second_visit_that_does_not_fit_is_skipped_after_the_first_passed(self):
+        budget = self.budget(wq.native_step_cost_s("visit") + wq.NATIVE_TAIL_S + 5)
+        self.assertTrue(self.run_stage(self.sample_fn(self.PASSING), visit_fits=lambda spec: budget.fits("visit")))
+        self.assertEqual("PASS", self.res["visits"]["whiterun"]["status"])
+        self.assertEqual(("NOT_RUN", "NATIVE_SESSION_BUDGET"),
+                         (self.res["visits"]["dungeon"]["status"], self.res["visits"]["dungeon"]["reason"]))
+        self.assertEqual("NATIVE_SESSION_BUDGET", self.res["reason"])
+        self.assertEqual(["visit-whiterun-before"], self.labels)
+
+    def test_visits_that_fit_the_session_still_pass(self):
+        budget = self.budget(900.0)
+        self.assertFalse(self.run_stage(self.sample_fn(self.PASSING), visit_fits=lambda spec: budget.fits("visit")))
+        self.assertEqual("PASS", self.res["status"])
+        self.assertEqual([], budget.skipped)
 
     def test_wrong_cell_gives_visit_reason_and_skips_dungeon(self):
         self.assertTrue(self.run_stage(self.sample_fn(["riverwood"] + ["riverwood"] * 120)))
@@ -356,7 +401,8 @@ class Stage(unittest.TestCase):
 
     def test_worldqa_restore_check_keeps_an_earlier_visit_failure_reason(self):
         src = (Path(wq.__file__)).read_text(encoding="utf-8")
-        self.assertIn("visits_failed = True", src)
+        # a budget skip is not a visit failure (REVIEW-F14d finding 5): an unverified restore still names itself
+        self.assertIn("visits_failed = res.get(\"reason\") != NATIVE_SESSION_BUDGET", src)
         tail = src[src.index("and res[\"reason\"] not in (\"IN_GAME_MESSAGE_BOX\""):]
         self.assertIn("and not visits_failed", tail[:200])
 

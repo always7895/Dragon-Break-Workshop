@@ -117,9 +117,10 @@ class FinalMenuKeepsFail(unittest.TestCase):
         src = Path(uiqa.__file__).read_text(encoding="utf-8")
         import re
         body = src[src.index("def run_ui_checks"):]
-        calls = re.findall(r"steering\(judge\(path,.*?(?:_CHOICES|rows),", body, re.S)
+        calls = re.findall(r"steering\(bounded_judge\(path,.*?(?:_CHOICES|rows),", body, re.S)
         self.assertEqual(4, len(calls))
-        self.assertEqual(4, body.count("steering(judge("))
+        self.assertEqual(4, body.count("steering(bounded_judge("))
+        self.assertEqual(0, body.count("steering(judge("))  # F14: no unbounded navigation judge
         for forbidden in ("ui_verdict", "camera_verdict", "world_closed_verdict"):
             self.assertNotIn("steering(" + forbidden, src)
         # steering results only ever feed navigation records, never result["checks"] status

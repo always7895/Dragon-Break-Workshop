@@ -55,6 +55,7 @@ import zipfile
 import zlib
 from pathlib import Path
 
+import modops_visits
 from modops_shared import DesktopLeaseError, atomic_replace_bytes, game_launch_env, hash_file, require_desktop_lease
 from modops_size import SMOKE
 
@@ -1319,15 +1320,31 @@ class NativeQAControl:
                 "combat_weapon_unarmed", "face_dummy", "face_alvor", "face_sigrid", "face_end",
                 "perf_start", "perf_stop", "perf_sample"}
 
-    def __init__(self, ctx, pid, *, clock=None, sleep=None):
+    def __init__(self, ctx, pid, *, clock=None, sleep=None, launched_at=None):
         self.pid = pid
         self.request_path = Path(ctx.ini) / "SKSE" / f"ModOpsQACoc-{pid}.request"
         self.reply_path = self.request_path.with_suffix(".reply")
+        self.log_path = Path(ctx.ini) / "SKSE" / COC_LOG
+        self.launched_at = launched_at
         self.clock, self.sleep = clock or time.monotonic, sleep or time.sleep
         self.started, self.ids, self.receipts = False, set(), []
         self.latencies_s = []
         self.reply_timeouts = 0
         self.stage_timings = []
+
+    def session_expiry_restore(self):
+        """The plugin's own verified restore at its fixed control-session expiry, or None.
+
+        After expiry the plugin answers no request, so this log proof is the only one left."""
+        if self.launched_at is None:
+            return None
+        try:
+            if self.log_path.stat().st_mtime < self.launched_at:
+                return None
+            lines = self.log_path.read_text(encoding="utf-8-sig", errors="replace").splitlines()
+        except OSError:
+            return None
+        return native_session_expiry_restore(lines)
 
     def reply_for(self, ident):
         return self.reply_path.with_name(self.reply_path.name + "." + ident)
@@ -1456,6 +1473,11 @@ class NativeQAControl:
             return {"status": "NOT_REQUIRED"}
         if not alive():
             return {"status": "PROCESS_GONE", "memory_state": "discarded_with_owned_process"}
+        # An expired session cannot change state any more and answers nothing: its own
+        # verified restore is the proof, without waiting for a reply that never comes.
+        expired = self.session_expiry_restore()
+        if expired is not None:
+            return {"status": "VERIFIED", "source": "NATIVE_SESSION_EXPIRY_RESTORE", "evidence": expired}
         try:
             reply = self.await_state(self.request("restore"), lambda s:
                 s.get("ok") is True and s.get("restored") is True and s.get("equipment_restored") is True and
@@ -1463,6 +1485,10 @@ class NativeQAControl:
                 s.get("protected") == s["original_protected"] and s.get("tutorials_disabled") == (not s["original_tutorials"]))
             return {"status": "VERIFIED", "state": reply}
         except (NativeQAError, OSError, ValueError) as exc:
+            expired = self.session_expiry_restore()
+            if expired is not None:
+                return {"status": "VERIFIED", "source": "NATIVE_SESSION_EXPIRY_RESTORE",
+                        "error": str(exc), "evidence": expired}
             return {"status": "UNVERIFIED", "error": str(exc)}
 
     def cleanup(self):
@@ -1495,7 +1521,7 @@ def save_native_state_with_focus_recovery(sender, native, recovery, health_check
         if recovery is None or lost.owner_input_at_loss:
             raise
         restored = recovery.wait(
-            check=health_check, limit_s=8.0, stamp=stamp, phase="save_check",
+            check=health_check, limit_s=FOCUS_RETURN_S, stamp=stamp, phase="save_check",
             owner_input_at_loss=lost.owner_input_at_loss,
             injected_tick=getattr(sender, "_last_injected_tick", None))
         if restored.get("back") is not True or restored.get("failure"):
@@ -2667,7 +2693,8 @@ def visits_due(visual_checks, smoke, screenshots, status):
 
 
 def run_visits_stage(res, evidence, *, sky_ok, sender, capture, wait, sample, alive, crash_probe, finish,
-                     mark, since_launch, latest_crash, recover_focus=None, clock=time.monotonic):
+                     mark, since_launch, latest_crash, recover_focus=None, clock=time.monotonic,
+                     visit_fits=None):
     """The VERIFY visit stage. Writes res["visits"]; returns True when the caller must stop (failure recorded)."""
     import modops_visits as vm
     mark("visits_start")
@@ -2682,8 +2709,11 @@ def run_visits_stage(res, evidence, *, sky_ok, sender, capture, wait, sample, al
         except Exception as exc:  # a sampler bug is a failed observation, never an abort
             return {"loaded": False, "reason": f"sampler raised {type(exc).__name__}"}
 
+    def spec_for(command):
+        return next(spec for spec in vm.VISITS if spec["command"] == command)
+
     def send_for(command, before):
-        key = next(spec["key"] for spec in vm.VISITS if spec["command"] == command)
+        key = spec_for(command)["key"]
         world_closed = {"verified": isinstance(before, dict) and before.get("loaded") is True,
                         "source": "skylink_loaded_world"}
 
@@ -2693,8 +2723,12 @@ def run_visits_stage(res, evidence, *, sky_ok, sender, capture, wait, sample, al
                 visit_world_closed=world_closed)
         outcome = once()
         # A focus thief before any key: one bounded return and one resend, never after a key was sent.
+        # The resend is a second console send: it runs only while the native session still holds a
+        # whole visit (visit_fits), otherwise the visit ends NATIVE_SESSION_BUDGET.
         if (isinstance(outcome, dict) and outcome.get("status") == "REFUSED_FOREGROUND" and
                 outcome.get("keys") == 0 and recover_focus is not None and recover_focus()):
+            if visit_fits is not None and not visit_fits(spec_for(command)):
+                return {"status": "REFUSED", "reason": vm.BUDGET_REASON, "keys": 0, "focus_retry": False}
             # The focus loss may have opened the pause or system menu: sample the world again and
             # resend only into a loaded world.
             fresh = safe_sample()
@@ -2707,14 +2741,17 @@ def run_visits_stage(res, evidence, *, sky_ok, sender, capture, wait, sample, al
         return outcome
 
     visits, failure, aborted = vm.run_visits(
-        send_for=send_for, sample=safe_sample, tick=wait, alive=alive, crash_probe=crash_probe, clock=clock)
+        send_for=send_for, sample=safe_sample, tick=wait, alive=alive, crash_probe=crash_probe, clock=clock,
+        fits=visit_fits)
     res["visits"] = visits
     evidence["visits_stage"] = {"stage_s": round(since_launch(), 1)}
     mark("visits_end")
     if aborted:
         return True  # check() inside wait() already recorded the crash or exit
     if failure:
-        if failure[1] == "NEW_CRASH_LOG":
+        if failure[1] == vm.BUDGET_REASON:
+            finish(NATIVE_SESSION_BUDGET, status="UNVERIFIED")   # the budget, not a visit failure
+        elif failure[1] == "NEW_CRASH_LOG":
             finish("NEW_CRASH_LOG", crash=latest_crash())
         elif failure[1] == "PROCESS_EXIT":
             finish("PROCESS_EXIT", crash=latest_crash())
@@ -3281,8 +3318,12 @@ def run_save_load_check(ctx, sender, pid, *, health_check, process_alive,
                         load_timeout=SAVE_CHECK_LOAD_TIMEOUT,
                         post_seconds=SAVE_CHECK_POST_SECONDS, closed_world_reference=None,
                         run_dir=None, launched_at=None, pre_save_state=None, pre_save_restored=False,
-                        post_load_state=None, history_checkpoint=None):
+                        post_load_state=None, history_checkpoint=None, second_attempt_fits=None):
     """One in-process, fail-closed save/load probe; no second launch or other save edits.
+
+    second_attempt_fits() is asked after a game-refused save was dismissed, before the one retry:
+    False means the native session cannot hold another save/load, so the probe ends UNVERIFIED
+    NATIVE_SESSION_BUDGET instead of starting it.
 
     Injected callbacks make every path testable without Windows, MO2 or Skyrim.
     health_check is the world probe's crash/PID/dialog checker; when it reports a
@@ -3382,6 +3423,8 @@ def run_save_load_check(ctx, sender, pid, *, health_check, process_alive,
                 result["save_refusal_dismissal"] = dismissal
                 if not dismissal["closed"]:
                     return stop("UNVERIFIED", "SAVE_REFUSED_BY_GAME")
+                if second_attempt_fits is not None and not second_attempt_fits():
+                    return stop("UNVERIFIED", NATIVE_SESSION_BUDGET)
                 reference = dict(closed_world_reference or {}, frame=dismissal["frame"],
                                  sent_at_checkpoint=sender.sent)
                 continue
@@ -3936,6 +3979,210 @@ class SignalWatch:
 
 
 _COC_STAMP = re.compile(r"^\[(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})")
+_COC_EVENT_TID = re.compile(r"\bevent=(QA_[A-Z_]+)\b.*?\btid=(\d+)\b")
+_COC_STAMP_MS = re.compile(r"^\[(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3})\]")
+
+
+def native_session_expiry_restore(lines):
+    """Proof that ModOpsQACoc restored the player when its control session expired.
+
+    The plugin's control session is fixed (900 s from kDataLoaded); at expiry one main-thread
+    task runs RestoreAll() and then logs QA_NATIVE_SESSION_EXPIRED. RestoreAll checks the same
+    state as the restore reply (equipment, god mode and tutorials against the captured originals).
+    Only the last two events that task logged on that thread directly before the expiry, equipment
+    and native state both *_RESTORED_VERIFIED within one second of it, count; nothing else (an
+    older restore, an UNVERIFIED line, a missing line) does. Returns the three log lines, else None."""
+    events = []
+    for line in lines:
+        found = _COC_EVENT_TID.search(line)
+        if found:
+            events.append((found.group(1), found.group(2), line.strip()))
+    expiry = [i for i, (event, _tid, _line) in enumerate(events) if event == "QA_NATIVE_SESSION_EXPIRED"]
+    if len(expiry) != 1:
+        return None
+    tid = events[expiry[0]][1]
+    before = [row for row in events[:expiry[0]] if row[1] == tid][-2:]
+    if [row[0] for row in before] != ["QA_EQUIPMENT_RESTORED_VERIFIED", "QA_NATIVE_STATE_RESTORED_VERIFIED"]:
+        return None
+    if any(event == "QA_PREPARE_VERIFIED" for event, _tid, _line in events[expiry[0] + 1:]):
+        return None
+    proof = [row[2] for row in before] + [events[expiry[0]][2]]
+    try:
+        stamps = [dt.datetime.strptime(_COC_STAMP_MS.match(line).group(1), "%Y-%m-%d %H:%M:%S.%f")
+                  for line in proof]
+    except (AttributeError, ValueError):
+        return None
+    if not dt.timedelta(0) <= stamps[2] - stamps[0] <= dt.timedelta(seconds=1):
+        return None
+    return proof
+
+
+# ModOpsQACoc.cpp StartClockPoster: the control session ends a fixed 900 s after kDataLoaded
+# (QA_DATA_LOADED_ARMED); afterwards PostControl ignores every request.
+NATIVE_SESSION_S = 900.0
+# One table of worst-case step costs (seconds), all derived from the timeout constants the steps
+# really use (module globals are read when a cost is asked for, never cached). Every native step
+# after the menus is gated on session_left() >= its own cost + the mandatory tail (restore +
+# reserve); a step that does not fit is skipped as UNVERIFIED NATIVE_SESSION_BUDGET and the run
+# goes straight to native.restore.
+NATIVE_STATE_WAIT_S = 12.0         # await_state(timeout=12) default
+NATIVE_RESERVE_S = 20.0            # fixed safety reserve kept after native.restore
+NATIVE_MCM_MIN_S = 60.0            # least useful MCM budget [INFERENCE: both UI phases took ~106 s in the passing runs]
+NATIVE_OCCLUSION_RECOVERY_S = 4 * (0.8 + 0.5)   # recover_after_walk_occlusion: 4 x (S key 800 ms + settle 0.5 s)
+# Screenshots of the native steps are abandoned after this long (a capture that outlives it never
+# writes). The recorded full-size captures of the passing runs took at most 2.06 s
+# (modops-world.json "*_capture_s" of 20261125-091255 and 20261125-200542), so 4 s is twice that.
+CAPTURE_TIMEOUT_S = 4.0
+ARRIVAL_CAPTURE_TIMEOUT_S = 10  # arrival/protection frames: before the session budget matters, a timeout fails protection
+FOCUS_RETURN_S = 8.0               # one policy-checked focus return before a console send or a state read
+CONSOLE_OPEN_S, CONSOLE_PAUSE_S, CONSOLE_ENTER_S, CONSOLE_CLOSE_S = 0.6, 1.5, 1.0, 0.6  # send_guarded_console_command sleeps
+CONSOLE_KEY_GAP_S = 0.04           # sleep between two typed characters
+LOAD_POLL_OVERSHOOT_S = 3.0 + 2.0  # a loading frame (3 s capture) and the poll sleep after the last deadline check
+NATIVE_SESSION_BUDGET = "NATIVE_SESSION_BUDGET"
+NATIVE_RESTORE_S = NATIVE_REQUEST_TIMEOUT_S + NATIVE_STATE_WAIT_S
+NATIVE_TAIL_S = NATIVE_RESTORE_S + NATIVE_RESERVE_S   # mandatory after any skippable step
+VISION_RESULT_TIMEOUT_S = 360.0
+
+
+def console_cost_s(command, *, save=False):
+    """Worst-case seconds of one send_guarded_console_command: its fixed sleeps, the typing gap
+    and one capture per proof frame (before, open, paused, typed, after Enter and, for a save,
+    the closing frame), each bounded by CAPTURE_TIMEOUT_S."""
+    sleeps = CONSOLE_OPEN_S + CONSOLE_PAUSE_S + CONSOLE_ENTER_S + (CONSOLE_CLOSE_S if save else 0.0)
+    frames = 6 if save else 5
+    return sleeps + CONSOLE_KEY_GAP_S * (len(command) - 1) + frames * CAPTURE_TIMEOUT_S
+
+
+def native_step_cost_s(step):
+    """Worst-case seconds of one native step, derived from its real timeout constants."""
+    import modops_uiqa
+    visit_console = max(console_cost_s(c) for c in modops_visits.VISIT_COMMANDS)
+    visit = (visit_console + FOCUS_RETURN_S + modops_visits.ARRIVAL_TIMEOUT_S + modops_visits.STABLE_S
+             + modops_visits.POLL_S + SKYLINK_TIMEOUT)
+    # Walk interruptions (focus pauses of up to WALK_FOREGROUND_RETURN_S, at most
+    # WALK_MAX_INTERRUPTIONS), the after-walk capture, up to 4 recovery captures and their key presses,
+    # and the perf_stop request.
+    walk_post = (NATIVE_REQUEST_TIMEOUT_S + NATIVE_OCCLUSION_RECOVERY_S + 5 * CAPTURE_TIMEOUT_S)
+    # pre-save state, the re-read after combat_quiet, and the two post-load reads: each a request
+    # plus one focus return; combat_quiet adds a request and a 1 s sleep
+    state_reads = 4 * (NATIVE_REQUEST_TIMEOUT_S + FOCUS_RETURN_S) + NATIVE_REQUEST_TIMEOUT_S + 1.0
+    table = {
+        "equipment_restore": NATIVE_REQUEST_TIMEOUT_S + NATIVE_STATE_WAIT_S,
+        "walk_post": walk_post,
+        # perf yaw step of the extension: a request plus its 2 s wait
+        "perf_yaw": NATIVE_REQUEST_TIMEOUT_S + 2.0,
+        # walk + its focus pauses + perf_start and perf_sample + the 40 s perf extension + walk_post
+        "walk_perf": (WALK_SECONDS + WALK_MAX_INTERRUPTIONS * WALK_FOREGROUND_RETURN_S
+                      + 2 * NATIVE_REQUEST_TIMEOUT_S + PERF_EXTENSION_MAX_S + walk_post),
+        # the idle wait, one focus pause inside it and the final capture
+        "idle": IDLE_SECONDS + WALK_FOREGROUND_RETURN_S + CAPTURE_TIMEOUT_S,
+        # one attempt: state reads, save console + file wait, pre-load capture, load console + load
+        # wait, post-load capture, post-load window and the closing capture (the refusal retry and
+        # every extra diagnostic cycle are gated on their own)
+        "save_check": (state_reads + console_cost_s("save " + QA_SAVE_NAME, save=True)
+                       + SAVE_CHECK_SAVE_TIMEOUT + CAPTURE_TIMEOUT_S
+                       + console_cost_s("load " + QA_SAVE_NAME) + SAVE_CHECK_LOAD_TIMEOUT
+                       + LOAD_POLL_OVERSHOOT_S + CAPTURE_TIMEOUT_S + SAVE_CHECK_POST_SECONDS
+                       + 2.0 + CAPTURE_TIMEOUT_S),
+        # budget-exempt menu close after an early exit: 4 x (Escape + 0.2 s + polls) with a bounded
+        # state read after the Escape and after every poll, plus the cleanup read before it
+        "menu_close": (4 * (0.2 + modops_uiqa.CLOSE_POLLS * 0.25
+                            + (1 + modops_uiqa.CLOSE_POLLS) * modops_uiqa.CLOSE_READ_TIMEOUT_S)
+                       + modops_uiqa.CLOSE_READ_TIMEOUT_S),
+        "mcm_min": NATIVE_MCM_MIN_S,
+        "visit": visit,
+        "visits": len(modops_visits.VISITS) * visit,
+        "restore": NATIVE_RESTORE_S,
+        "reserve": NATIVE_RESERVE_S,
+    }
+    return table[step]
+
+
+MENUS_LATER_STEPS = ("menu_close", "equipment_restore", "walk_perf", "idle")
+
+
+def native_now():
+    return time.time()
+
+
+class NativeSessionBudget:
+    """session_left(now) = native session end (QA_DATA_LOADED_ARMED + 900 s) - now, plus the one
+    gate every later native step asks."""
+
+    def __init__(self, end, clock=None):
+        self.end, self.clock, self.skipped = end, clock or native_now, []
+
+    def session_left(self, now=None):
+        return self.end - (self.clock() if now is None else now)
+
+    def fits(self, step, *, extra=0.0):
+        """True when the step (own worst cost + `extra` for steps that must still follow) and the
+        mandatory tail fit into the session; otherwise the skip is recorded."""
+        left = self.session_left()
+        need = native_step_cost_s(step) + extra + NATIVE_TAIL_S
+        if left >= need:
+            return True
+        self.skipped.append({"step": step, "left_s": round(left, 1), "need_s": round(need, 1)})
+        return False
+
+    def deadline_before(self, *later):
+        """Epoch by which a bounded phase must end so that the `later` steps and the tail still fit."""
+        return self.end - sum(native_step_cost_s(s) for s in later) - NATIVE_TAIL_S
+
+
+def before_native_deadline(deadline, fn, *args, clock=time.time):
+    """Run a vision job only while the native session deadline (epoch) has not passed; a job
+    that starts late is UNVERIFIED and never calls the vision backend."""
+    if clock() >= deadline:
+        return {"status": "UNVERIFIED", "reason": "JUDGE_NATIVE_SESSION_DEADLINE"}
+    return fn(*args)
+
+
+def native_session_deadline(lines, launched):
+    """Wall-clock epoch by which every vision wait must have ended: the session end minus the
+    mandatory tail (native.restore + reserve)."""
+    return native_session_end(lines, launched) - NATIVE_TAIL_S
+
+
+def native_session_end(lines, launched):
+    """Wall-clock epoch at which the plugin's control session ends: the first QA_DATA_LOADED_ARMED
+    of this launch + 900 s. Without a readable arm line the launch time (always earlier)
+    is the base, so an unknown arm time only makes the bound stricter."""
+    base = launched
+    for line in lines:
+        found = _COC_EVENT_TID.search(line)
+        if found and found.group(1) == "QA_DATA_LOADED_ARMED":
+            stamp = _COC_STAMP_MS.match(line)
+            try:
+                armed = dt.datetime.strptime(stamp.group(1), "%Y-%m-%d %H:%M:%S.%f").timestamp()
+            except (AttributeError, ValueError, OverflowError):
+                break
+            if armed >= launched:
+                base = armed
+            break
+    return base + NATIVE_SESSION_S
+
+
+def settle_vision_jobs(jobs, deadline, *, clock=time.time, cap_s=VISION_RESULT_TIMEOUT_S):
+    """Collect vision verdicts without ever waiting past `deadline` (epoch).
+
+    A verdict still running at the deadline (or after cap_s) is UNVERIFIED, never PASS; a job
+    that has not started is cancelled so it stops occupying the vision backend."""
+    out = {}
+    for what, job in jobs.items():
+        if isinstance(job, dict):
+            out[what] = job
+            continue
+        remaining = deadline - clock()
+        try:
+            out[what] = job.result(timeout=max(0.0, min(cap_s, remaining)))
+        except TimeoutError:
+            job.cancel()
+            out[what] = {"status": "UNVERIFIED", "reason": (
+                "JUDGE_NATIVE_SESSION_DEADLINE:" if remaining <= cap_s else "JUDGE_TimeoutError:") + what}
+        except Exception as exc:
+            out[what] = {"status": "UNVERIFIED", "reason": "JUDGE_" + type(exc).__name__ + ":" + what}
+    return out
 
 
 def coc_command_time(ctx, since):
@@ -5667,6 +5914,37 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
     native_prepared = False
     native_restored = False
     visits_failed = False  # an earlier VISIT_* failure reason must survive the restore check
+    vision_jobs = {}  # pending screenshot verdicts: pool, deadline and futures until settled
+    native_budget = None  # NativeSessionBudget of a visual run; gates every native step after the menus
+
+    def budget_skip(step, *, extra=0.0, **details):
+        """True (and the run UNVERIFIED NATIVE_SESSION_BUDGET) when `step` plus the mandatory tail
+        no longer fits into the native session. The caller then goes straight to native.restore."""
+        if native_budget is None or native_budget.fits(step, extra=extra):
+            return False
+        evidence["native_session_budget"] = list(native_budget.skipped)
+        if res["status"] == "PASS" or res["reason"] is None:   # never hide an earlier failure reason
+            finish(NATIVE_SESSION_BUDGET, status="UNVERIFIED", **details)
+        return True
+
+    def settle_pending_vision():
+        """Verdicts change no game state, so they are awaited only after the native steps, and
+        never past the plugin's control session deadline: a pending verdict stays UNVERIFIED."""
+        if not vision_jobs:
+            return
+        import modops_uiqa
+        pool, deadline = vision_jobs.pop("pool"), vision_jobs.pop("deadline")
+        submit = vision_jobs.pop("submit")
+        try:
+            submit()   # an early exit never reached the walk: the verdicts still get judged (bounded)
+            res["camera_qa"] = settle_vision_jobs(vision_jobs["camera"], deadline)
+            res["combat_vision"] = settle_vision_jobs(vision_jobs["combat"], deadline)
+            res["main_menu_qa"] = settle_vision_jobs({"main_menu": vision_jobs["menu"]}, deadline)["main_menu"]
+            modops_uiqa.log_english_text("main_menu", res["main_menu_qa"])
+        finally:
+            vision_jobs.clear()
+            pool.shutdown(wait=False, cancel_futures=True)
+
     state = {"pid": None, "launched": 0.0, "watch": None, "sampled": 0.0, "foreground": None,
              "phase": "launch", "signal": None, "walk_action": None, "advised": float("-inf"),
              "advice_n": 0, "idle_loss_handled": False}
@@ -5865,10 +6143,12 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
                 on_tick()
         return False
 
-    def shot(label):
+    def shot(label, timeout=CAPTURE_TIMEOUT_S):
         if not screenshots or state["pid"] is None:
             return
-        out = capture_window(state["pid"], run_dir / f"{label}.png")
+        started = time.monotonic()
+        out = capture_window(state["pid"], run_dir / f"{label}.png", timeout=timeout)
+        out["capture_s"] = round(time.monotonic() - started, 3)
         out["label"] = label
         out["t"] = since_launch()
         res["screenshots"].append(out)
@@ -6100,7 +6380,7 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
                     observed = papyrus_activity_signal(ctx, state["launched"], include_coc_second=True)
                     if observed is not None:
                         if native is None:
-                            native = NativeQAControl(ctx, state["pid"])
+                            native = NativeQAControl(ctx, state["pid"], launched_at=state["launched"])
                         try:
                             reply = native.request("state", timeout=1.0)
                         except (NativeQAError, OSError, ValueError):
@@ -6110,7 +6390,7 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
                         observed["native_state"] = reply
                 if observed is None and manual_at is None and smoke:
                     if native is None:
-                        native = NativeQAControl(ctx, state["pid"])
+                        native = NativeQAControl(ctx, state["pid"], launched_at=state["launched"])
                     observed = _smoke_papyrus_followup(
                         ctx, state["launched"],
                         lambda: native.request("state", timeout=1.0, guard=_native_poll_guard(sender.guard)),
@@ -6260,18 +6540,18 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
                     res.update(process_alive=True)
                     finish_papyrus(no_foreground=True)  # no walk/frames: never PASS
                     return
-        arrival = shot("arrival")
+        arrival = shot("arrival", ARRIVAL_CAPTURE_TIMEOUT_S)
         retry_ime_when_responsive("arrival")
 
         # This function is the VERIFY-only launch path. Protect this disposable
         # player once, after arrival and before movement; establish/read back
         # native state and preserve the original values for verified restoration.
-        protected_capture = shot if screenshots else lambda label: capture_window(
-            state["pid"], run_dir / (label + ".png"))
+        protected_capture = (lambda label: shot(label, ARRIVAL_CAPTURE_TIMEOUT_S)) if screenshots             else lambda label: capture_window(state["pid"], run_dir / (label + ".png"),
+                                              timeout=ARRIVAL_CAPTURE_TIMEOUT_S)
         if arrival is None:
             arrival = protected_capture("arrival-protection")
         if native is None:
-            native = NativeQAControl(ctx, state["pid"])
+            native = NativeQAControl(ctx, state["pid"], launched_at=state["launched"])
         native_prepared = True
         protection = protect_qa_player(ui_sender, arrival, protected_capture, native=native)
         res["qa_player_protection"] = protection
@@ -6421,24 +6701,53 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
             import concurrent.futures
             vision_pool = concurrent.futures.ThreadPoolExecutor(
                 max_workers=4, thread_name_prefix="vision-judge")
-            camera_jobs = {
-                label: vision_pool.submit(
-                    camera_group_verdict, cam_groups.get(label) or {},
-                    judge=judge_frame, profile_dir=ctx.profile_dir,
-                    gating=(label == modops_uiqa.CAMERA_GATING_GROUP))
-                for label in CAMERA_JUDGED_GROUPS}
-            menu_job = vision_pool.submit(
-                ui_verdict, initial_menu_frame, "main_menu",
-                judge=judge_frame, profile_dir=ctx.profile_dir,
-                report_only=smoke_menu_report_only)
+            # Every vision wait ends before the plugin's control session does, and every later
+            # native step is gated on session_left() (native_step_cost_s: one cost table).
+            coc_lines = _coc_log_lines(ctx, state["launched"])
+            session_deadline = native_session_deadline(coc_lines, state["launched"])
+            native_budget = NativeSessionBudget(native_session_end(coc_lines, state["launched"]))
+            evidence["native_session_deadline_t"] = round(session_deadline - state["launched"], 1)
+            evidence["native_session_end_t"] = round(native_budget.end - state["launched"], 1)
+            menus_deadline = native_budget.deadline_before(*MENUS_LATER_STEPS)
+            evidence["native_menus_deadline_t"] = round(menus_deadline - state["launched"], 1)
+            camera_jobs, combat_jobs = {}, {}
 
-            def settle_vision(job, what):
-                if isinstance(job, dict):
-                    return job
-                try:
-                    return job.result(timeout=360)
-                except Exception as exc:
-                    return {"status": "UNVERIFIED", "reason": "JUDGE_" + type(exc).__name__ + ":" + what}
+            def session_time_left():
+                return session_deadline - time.time()
+
+            def submit_pending_vision():
+                """Start the stored screenshot verdicts once. They are submitted only after the
+                menu phase and the perf-gated walk, so they neither starve the navigation judgments
+                (one System One lock) nor compute during the frame-time sample. A job that starts
+                after the native session deadline never calls the vision backend."""
+                if vision_jobs.get("menu") is not None:
+                    return
+                for label in CAMERA_JUDGED_GROUPS:
+                    camera_jobs[label] = vision_pool.submit(
+                        camera_group_verdict, cam_groups.get(label) or {},
+                        judge=judge_frame, profile_dir=ctx.profile_dir,
+                        gating=(label == modops_uiqa.CAMERA_GATING_GROUP),
+                        time_left=session_time_left)
+                combat_result = res.get("combat_qa") if isinstance(res.get("combat_qa"), dict) else {}
+                for item in combat_result.get("faces") or []:
+                    combat_jobs["face-" + item["subject"]] = vision_pool.submit(
+                        before_native_deadline, session_deadline, functools.partial(
+                            combat_qa.judge_face, item["path"], judge_frame, ctx.profile_dir))
+                for item in combat_result.get("frames") or []:
+                    if item.get("label") in ("midswing", "shout", "mounted"):
+                        combat_jobs["tpose-" + item["label"]] = vision_pool.submit(
+                            before_native_deadline, session_deadline, functools.partial(
+                                combat_qa.judge_tpose, item["path"], judge_frame, ctx.profile_dir))
+                vision_jobs["menu"] = vision_pool.submit(
+                    before_native_deadline, session_deadline, functools.partial(
+                        ui_verdict, initial_menu_frame, "main_menu",
+                        judge=judge_frame, profile_dir=ctx.profile_dir,
+                        report_only=smoke_menu_report_only))
+                evidence["vision_jobs_submitted"] = len(camera_jobs) + len(combat_jobs) + 1
+
+            # Settled by settle_pending_vision after the native steps (or in the finally block).
+            vision_jobs.update(pool=vision_pool, deadline=session_deadline, camera=camera_jobs,
+                               combat=combat_jobs, menu=None, submit=submit_pending_vision)
             if skip_ui_menus:
                 res["ui_qa"] = {"status": "SKIPPED_DIAGNOSTIC"}
             else:
@@ -6448,21 +6757,8 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
                         state["pid"], run_dir / (label + ".png"),
                         timeout=3, max_width=1280, max_bytes=3_000_000),
                     profile_dir=ctx.profile_dir, health_check=check,
-                    judge=judge_frame, phase="menus", **smoke_ui_flags)
-            combat_jobs = {}
-            combat_result = res.get("combat_qa") if isinstance(res.get("combat_qa"), dict) else {}
-            for item in combat_result.get("faces") or []:
-                combat_jobs["face-" + item["subject"]] = vision_pool.submit(
-                    combat_qa.judge_face, item["path"], judge_frame, ctx.profile_dir)
-            for item in combat_result.get("frames") or []:
-                if item.get("label") in ("midswing", "shout", "mounted"):
-                    combat_jobs["tpose-" + item["label"]] = vision_pool.submit(
-                        combat_qa.judge_tpose, item["path"], judge_frame, ctx.profile_dir)
-            res["camera_qa"] = {label: settle_vision(job, label) for label, job in camera_jobs.items()}
-            res["combat_vision"] = {key: settle_vision(job, key) for key, job in combat_jobs.items()}
-            res["main_menu_qa"] = settle_vision(menu_job, "main_menu")
-            modops_uiqa.log_english_text("main_menu", res["main_menu_qa"])
-            vision_pool.shutdown(wait=False)
+                    judge=judge_frame, phase="menus",
+                    deadline_s=menus_deadline - native_budget.clock(), **smoke_ui_flags)
             if "CLOSE_UNVERIFIED" in res["ui_qa"].get("reason", ""):
                 if check():
                     return
@@ -6483,10 +6779,19 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
                 res["qa_equipment_restore"] = {"status": "UNVERIFIED", "error": str(exc)}
                 if check():
                     return
+                expired = getattr(native, "session_expiry_restore", lambda: None)()
+                if expired is not None:
+                    # Not a restore failure: the plugin's fixed control session ran out (the
+                    # player restore itself is proven by its log) and no native step can follow.
+                    res["qa_equipment_restore"]["native_session_expired"] = expired
+                    finish("QA_NATIVE_SESSION_EXPIRED", status="UNVERIFIED")
+                    return
                 finish("QA_PLAYER_RESTORE_UNVERIFIED", status="UNVERIFIED")
                 return
 
-        # -- walk
+        # -- walk (gated: walk/perf + idle must fit before the restore and the reserve)
+        if budget_skip("walk_perf", extra=native_step_cost_s("idle")):
+            return   # the finally block runs native.restore
         mark("walk_start")
         state["phase"] = "walk"
         if visual_checks and not smoke and isinstance(res.get("combat_qa"), dict) and res["combat_qa"].get("groups"):
@@ -6504,6 +6809,13 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
                 # Keep new views rendering while idling: turn the protected player 30 degrees every 2 s.
                 spent = 0.0
                 while spent < extra:
+                    if native_budget is not None and not native_budget.fits(
+                            "perf_yaw", extra=native_step_cost_s("walk_post") + native_step_cost_s("idle")):
+                        # The rest of the extension would push the idle and the restore past the
+                        # session: the perf sample stays short (its own non-PASS verdict).
+                        evidence["perf_extension_cut_s"] = round(spent, 1)
+                        evidence["native_session_budget"] = list(native_budget.skipped)
+                        break
                     perf_request("yaw_step")
                     step = min(2.0, extra - spent)
                     if wait(step):
@@ -6514,6 +6826,8 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
             vram.stop()
             res["perf"] = combat_qa.evaluate_perf(combat_qa.native_perf(perf_final), vram, active=seen or None)
             mark("perf_end")
+        if vision_jobs:
+            vision_jobs["submit"]()   # the perf sample has ended: verdicts may compute from here
         res["walk"] = {k: walk[k] for k in ("seconds", "actions", "refused", "status", "log",
                                             "interruptions")}
         mark("walk_end")
@@ -6563,6 +6877,10 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
             finish("WORLD_UNCALIBRATED")
         # The original walk/idle calibration must pass before any save is written.
         # The check runs while this exact game PID is still alive, before cleanup.
+        if save_check and res["status"] == "PASS" and budget_skip("save_check"):
+            # Not started: the save/load would run past the plugin's control session.
+            res["save_check"] = dict(res.get("save_check") or {}, status="UNVERIFIED",
+                                     reason=NATIVE_SESSION_BUDGET)
         if save_check and res["status"] == "PASS":
             state["phase"] = "save_check"
             res["stage"] = "save_check"
@@ -6611,6 +6929,10 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
                                 for key in CONSOLE_REQUIRED_WALK_CHECKS},
             }
             def one_save_check(cycle_no=1):
+                if (cycle_no > 1 and native_budget is not None and
+                        not native_budget.fits("save_check", extra=CAPTURE_TIMEOUT_S)):
+                    # every diagnostic cycle is a full save/load: it must fit on its own
+                    return {"status": "UNVERIFIED", "reason": NATIVE_SESSION_BUDGET, "timings": {}}
                 reference = closed_world_reference
                 checkpoint = history_checkpoint
                 if cycle_no > 1:
@@ -6630,7 +6952,9 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
                     closed_world_reference=reference,
                     run_dir=run_dir, launched_at=state["launched"],
                     pre_save_state=read_pre_save_state, pre_save_restored=False,
-                    post_load_state=read_save_check_state, history_checkpoint=checkpoint)
+                    post_load_state=read_save_check_state, history_checkpoint=checkpoint,
+                    second_attempt_fits=(None if native_budget is None else
+                                         lambda: native_budget.fits("save_check")))
                 if save_check_cycles > 1 and history_checkpoint is not None and checkpoint:
                     if checkpoint is not history_checkpoint:
                         history_checkpoint.clear()
@@ -6643,26 +6967,40 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
                 res["save_check_cycles"] = cycle_records
             res["save_check"] = outcome
             if outcome["status"] != "PASS" and res["status"] != "CRASH":
-                finish("SAVE_CHECK_" + outcome["reason"], status="UNVERIFIED")
+                if outcome["reason"] == NATIVE_SESSION_BUDGET:   # the budget, not a save-check failure
+                    evidence["native_session_budget"] = list(native_budget.skipped)
+                    finish(NATIVE_SESSION_BUDGET, status="UNVERIFIED")
+                else:
+                    finish("SAVE_CHECK_" + outcome["reason"], status="UNVERIFIED")
         if (visual_checks and res["status"] == "PASS" and
                 isinstance(res.get("ui_qa"), dict) and res["ui_qa"].get("phase") == "menus"):
             # The Mod Configuration pages run AFTER the save/load proof: opening
             # them before the save preceded a load crash, and no save may be
             # written from a game that has just visited mod script UI.
-            state["phase"] = "mcm_ui"
-            mcm_ui = modops_uiqa.run_ui_checks(
-                ui_sender, native,
-                capture=lambda label: capture_window(
-                    state["pid"], run_dir / (label + ".png"),
-                    timeout=3, max_width=1600, max_bytes=2_900_000),
-                profile_dir=ctx.profile_dir, health_check=check,
-                judge=judge_frame, phase="mcm", **smoke_ui_flags)
-            res["ui_qa"] = modops_uiqa.merge_ui_results(res["ui_qa"], mcm_ui)
-            if "CLOSE_UNVERIFIED" in mcm_ui.get("reason", ""):
-                if check():
+            # The MCM budget leaves room for the visits that follow (a PASS needs both), the menu
+            # close and the tail; without a useful MCM budget the phase is skipped.
+            mcm_extra = native_step_cost_s("visits") + native_step_cost_s("menu_close")
+            if budget_skip("mcm_min", extra=mcm_extra):
+                res["mcm_skipped"] = {"status": "UNVERIFIED", "reason": NATIVE_SESSION_BUDGET}
+            else:
+                state["phase"] = "mcm_ui"
+                mcm_ui = modops_uiqa.run_ui_checks(
+                    ui_sender, native,
+                    capture=lambda label: capture_window(
+                        state["pid"], run_dir / (label + ".png"),
+                        timeout=3, max_width=1600, max_bytes=2_900_000),
+                    profile_dir=ctx.profile_dir, health_check=check,
+                    judge=judge_frame, phase="mcm",
+                    deadline_s=native_budget.deadline_before("visits", "menu_close") - native_budget.clock(),
+                    **smoke_ui_flags)
+                res["ui_qa"] = modops_uiqa.merge_ui_results(res["ui_qa"], mcm_ui)
+                if "CLOSE_UNVERIFIED" in mcm_ui.get("reason", ""):
+                    if check():
+                        return
+                    finish("UI_MENU_CLOSE_UNVERIFIED")
                     return
-                finish("UI_MENU_CLOSE_UNVERIFIED")
-                return
+        # Every native step that the gate below depends on has run: now the verdicts.
+        settle_pending_vision()
         if visual_checks and res["status"] == "PASS":
             # Only the action-specific, explicitly recorded native absence
             # exceptions are acceptable; an image/model UNVERIFIED is never PASS.
@@ -6703,7 +7041,7 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
             def visit_recover():
                 if focus is None:
                     return False
-                back = focus.wait(check=check, limit_s=8.0, stamp=since_launch, phase="visits")
+                back = focus.wait(check=check, limit_s=FOCUS_RETURN_S, stamp=since_launch, phase="visits")
                 return back.get("back") is True and not back.get("failure")
 
             def visit_crash():
@@ -6718,8 +7056,14 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
                     crash_probe=visit_crash,
                     finish=finish, mark=mark, since_launch=since_launch,
                     latest_crash=lambda: st.latest_crash(ctx, after=baseline_mtime),
-                    recover_focus=visit_recover):
-                visits_failed = True
+                    recover_focus=visit_recover,
+                    visit_fits=(None if native_budget is None else
+                                lambda _spec: native_budget.fits("visit"))):
+                if native_budget is not None and native_budget.skipped:
+                    evidence["native_session_budget"] = list(native_budget.skipped)
+                # A budget skip is not a visit failure: an unverified restore still names itself,
+                # exactly as after the walk, save-check and MCM skips.
+                visits_failed = res.get("reason") != NATIVE_SESSION_BUDGET
                 return
         # Full native restore after the save-check and the MCM pages (T22).
         try:
@@ -6753,6 +7097,10 @@ def _run(ctx, st, res, *, walk_seconds, idle_seconds, screenshots, run_dir,
                     and res["reason"] not in ("IN_GAME_MESSAGE_BOX", "DESKTOP_LEASE_LOST")
                     and not visits_failed):
                 finish("QA_PLAYER_RESTORE_UNVERIFIED", status="UNVERIFIED")
+        try:
+            settle_pending_vision()  # early exit: after the restore, still bounded by the deadline
+        except Exception as exc:  # evidence only; the run already has a non-PASS reason
+            evidence["vision_settle_error"] = f"{type(exc).__name__}: {exc}"
         try:
             vram.stop()
         except Exception:
